@@ -31,7 +31,7 @@ members = [
     "longshot-rs",
     "game/crates/guest",
     "game/crates/host-sys",
-    "game/crates/oot",
+    "game/crates/game-core",
     "game/crates/site-table",
     "game/crates/game-sites",
     "game/crates/schema",
@@ -100,7 +100,7 @@ ui = { path = "builder/crates/ui" }
 launcher-profile = { path = "builder/crates/launcher-profile" }
 guest = { path = "game/crates/guest" }
 host-sys = { path = "game/crates/host-sys" }
-oot = { path = "game/crates/oot" }
+game-core = { path = "game/crates/game-core" }
 game-sites = { path = "game/crates/game-sites" }
 schema = { path = "game/crates/schema" }
 content = { path = "game/crates/content" }

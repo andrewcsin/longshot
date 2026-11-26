@@ -5,7 +5,7 @@
 //! to the options file or the mod's storage, and the setting reads it over the player's
 //! (`api::settings::Settings`'s run value). One the setting does not take is said in the log and the player's value used;
 //! a malformed entry is said once and left out. Replaces the switches that each set one setting
-//! (`HOS_OOT_CHEATS`, `HOS_OOT_PROTECT_HEARTS`, `HOS_SKIP_OPENING`, `HOS_DISCORD_APP_ID`).
+//! (`HOS_GAME_CHEATS`, `HOS_GAME_PROTECT_HEARTS`, `HOS_SKIP_OPENING`, `HOS_DISCORD_APP_ID`).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

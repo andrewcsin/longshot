@@ -143,7 +143,7 @@ int game_note_wait_poll(void) { return hos_oc_wait; }
 int game_note_kind(void) { return hos_oc_last_kind; }
 void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shortcut unbound"); }
 """
-    # (the host's own stick, for the game's menus' mouse (oot::menus): none here; the player's input time it hides
+    # (the host's own stick, for the game's menus' mouse (game_core::menus): none here; the player's input time it hides
     # the mouse by: not looked at. Its presses, hos_hid_tap and host_taps, are production's, below)
     host_spies = """
 static void host_stick_read(int32_t stick[4]) { (void)stick; }

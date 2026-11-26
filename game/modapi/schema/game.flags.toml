@@ -68,7 +68,7 @@ params = [{ name = "id", type = "string", doc = "The placement's id, 16 hex digi
 returns = { type = "bool?", doc = "Whether it is done; null when not known." }
 
 # ---- the kinds a mod may write, and their values ----
-# The game keeps a flag in one typed container (oot::flags). Only these two are written; an Enum, UInt, Float
+# The game keeps a flag in one typed container (game_core::flags). Only these two are written; an Enum, UInt, Float
 # or text flag is refused with WriteRefusedError, reason kind (their meanings are not known well enough to range-check them).
 
 [[writable]]
@@ -76,7 +76,7 @@ kind = "bool"
 since = "0.1"
 min = 0
 max = 1
-doc = """A switch. Written through the game's own Bool setter (oot::flags' set_bool_queued), which also queues the save's \
+doc = """A switch. Written through the game's own Bool setter (game_core::flags' set_bool_queued), which also queues the save's \
 copy, as the Debug tab's teleport writes the minimap flag."""
 
 [[writable]]
@@ -84,7 +84,7 @@ kind = "int"
 since = "0.1"
 min = -2147483648
 max = 2147483647
-doc = """A counter, 32 bits and signed in the game. Written in place (oot::flags' set_int), as \
+doc = """A counter, 32 bits and signed in the game. Written in place (game_core::flags' set_int), as \
 Longshot knows no setter of the game's for Int flags: the game sees the new value at once. Whether the save's copy takes \
 it then or at the game's own next change of the flag is not yet checked in the game (a switch written in place is \
 not saved, as the Debug tab's teleport found, which is why switches go through the setter)."""
@@ -98,7 +98,7 @@ flag = "Sequence_IsChildhood"
 since = "0.1"
 doc = """Link's age. The game sets it when the Master Sword moves him through time, together with a map change that \
 loads the other age's Link and map; written alone it leaves the wrong Link in the map and a save that loads him \
-there. The Debug tab's Age row writes it only with that map change (oot::travel), and \
+there. The Debug tab's Age row writes it only with that map change (game_core::travel), and \
 `game.state().age` reads it."""
 
 [[deny]]
@@ -112,7 +112,7 @@ flag = "MapIconDeactivateByAreaActor"
 since = "0.1"
 doc = """A saved switch that hides the minimap while Link is in certain areas. Set outside those areas it hides the \
 minimap in the save for good (Hookshot issues 2217 and 2588); the Debug tab's teleport clears it through the game's \
-setter when it leaves such an area (oot::travel)."""
+setter when it leaves such an area (game_core::travel)."""
 
 [[deny]]
 flag = "PlayerStatus.MaxLife"

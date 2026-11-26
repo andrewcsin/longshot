@@ -1,7 +1,7 @@
 //! `longshot/world` (world.c, worldstate.c, travel.c) and `player.setAge`: rays cast by the physics step, the
 //! destinations and travel through the host's own map change, and the world's story state by Longshot's names.
 //!
-//! A ray is asked into oot's slots and settled at a later frame's world step with its hit (or null: no world to ask,
+//! A ray is asked into game-core's slots and settled at a later frame's world step with its hit (or null: no world to ask,
 //! or not cast in [`RAY_FRAMES`] frames). A travel or an age switch goes into the host's one queue of map changes and
 //! is settled by ticket once taken (or given up after [`TRAVEL_WAIT_FRAMES`]). With nothing asked, a frame costs a
 //! load.
@@ -60,7 +60,7 @@ struct Travel {
     promise: Promise,
     /// `world.travel`'s or `player.setAge`'s resolver.
     settle: fn(Promise, Json),
-    ticket: oot::travel::Ticket,
+    ticket: game_core::travel::Ticket,
     frames: i64,
 }
 
@@ -86,7 +86,7 @@ fn travel_json(done: bool, map: Option<&str>, why: Option<&str>) -> Json {
     Json::from_value(&v).unwrap_or_else(|_| Json::null())
 }
 
-fn ray_json(a: &oot::rays::Answer) -> Json {
+fn ray_json(a: &game_core::rays::Answer) -> Json {
     let fin = |v: &[f32; 3]| v.iter().all(|c| c.is_finite());
     let Some(hit) = a.hit else { return Json::null() };
     if !fin(&a.position) || !a.distance.is_finite() || (hit && !fin(&a.normal)) {
@@ -103,7 +103,7 @@ fn ray_json(a: &oot::rays::Answer) -> Json {
 }
 
 impl Services {
-    fn travel_queue(&self, cx: &CallCx<'_>, ticket: Option<oot::travel::Ticket>, age: bool, promise: Promise) {
+    fn travel_queue(&self, cx: &CallCx<'_>, ticket: Option<game_core::travel::Ticket>, age: bool, promise: Promise) {
         let settle: fn(Promise, Json) =
             if age { crate::bindings::resolve::player_set_age } else { crate::bindings::resolve::world_travel };
         let mut w = self.world.borrow_mut();
@@ -134,7 +134,7 @@ impl Services {
                 return Err(ApiError::argument(format!("an age is \"child\" or \"adult\", not {shown:?}")));
             }
         };
-        self.travel_queue(cx, Some(oot::travel::ask_age(adult)), true, promise);
+        self.travel_queue(cx, Some(game_core::travel::ask_age(adult)), true, promise);
         Ok(())
     }
 
@@ -147,30 +147,30 @@ impl Services {
         if !w.rays.is_empty() {
             let rays = std::mem::take(&mut w.rays);
             for r in rays {
-                if let Some(a) = oot::rays::take(main, r.slot) {
+                if let Some(a) = game_core::rays::take(main, r.slot) {
                     crate::bindings::resolve::world_ray(r.promise, ray_json(&a));
                 } else if !running || frame - r.frame >= RAY_FRAMES {
-                    oot::rays::cancel(main, r.slot);
+                    game_core::rays::cancel(main, r.slot);
                     crate::bindings::resolve::world_ray(r.promise, Json::null());
                 } else {
                     w.rays.push(r);
                 }
             }
             if w.rays.is_empty() {
-                oot::rays::idle(main);
+                game_core::rays::idle(main);
             }
         }
         let travels = std::mem::take(&mut w.travels);
         for mut t in travels {
-            use oot::travel::{Outcome, TicketState};
-            match oot::travel::ticket_state(t.ticket) {
+            use game_core::travel::{Outcome, TicketState};
+            match game_core::travel::ticket_state(t.ticket) {
                 TicketState::Waiting => {
                     t.frames += 1;
                     if t.frames < TRAVEL_WAIT_FRAMES {
                         w.travels.push(t);
                         continue;
                     }
-                    oot::travel::cancel(t.ticket);
+                    game_core::travel::cancel(t.ticket);
                     let why = "not taken: Link was not in play (a menu, an event, a load) for 30 s";
                     (t.settle)(t.promise, travel_json(false, None, Some(why)));
                 }
@@ -197,7 +197,7 @@ impl Services {
         let mut w = self.world.borrow_mut();
         w.rays.retain(|r| {
             if &r.owner == id {
-                oot::rays::cancel(main, r.slot);
+                game_core::rays::cancel(main, r.slot);
                 false
             } else {
                 true
@@ -217,12 +217,15 @@ impl WorldApi for Services {
                 "{mine} rays in one frame already: at most {RAYS_A_FRAME} a frame a mod"
             )));
         }
-        let ask = oot::rays::Ask {
+        let ask = game_core::rays::Ask {
             from: [from.x as f32, from.y as f32, from.z as f32],
             to: [to.x as f32, to.y as f32, to.z as f32],
         };
-        let slot = oot::rays::ask(main, &ask).ok_or_else(|| {
-            ApiError::limit(format!("the game has {} rays waiting already, every mod's together", oot::rays::RAYS))
+        let slot = game_core::rays::ask(main, &ask).ok_or_else(|| {
+            ApiError::limit(format!(
+                "the game has {} rays waiting already, every mod's together",
+                game_core::rays::RAYS
+            ))
         })?;
         w.rays.push(Ray { owner: cx.mod_id.clone(), promise, slot, frame });
         Ok(())
@@ -230,7 +233,7 @@ impl WorldApi for Services {
 
     fn destinations(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
         let list: Vec<serde_json::Value> = (0..)
-            .map_while(oot::travel::destination_maps)
+            .map_while(game_core::travel::destination_maps)
             .map(|(child, adult)| serde_json::json!({ "child": child, "adult": adult }))
             .collect();
         Json::from_value(&serde_json::Value::Array(list))
@@ -238,7 +241,7 @@ impl WorldApi for Services {
 
     fn travel(&self, cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
         let index = (0..)
-            .map_while(|i| oot::travel::destination_maps(i).map(|m| (i, m)))
+            .map_while(|i| game_core::travel::destination_maps(i).map(|m| (i, m)))
             .find(|(_, (c, a))| *c == Some(map) || *a == Some(map));
         let Some((i, _)) = index else {
             let shown: String = map.chars().take(80).collect();
@@ -247,7 +250,7 @@ impl WorldApi for Services {
                 format!("{shown:?} is no destination's map (world.destinations() lists them)"),
             ));
         };
-        self.travel_queue(cx, oot::travel::ask_teleport(i), false, promise);
+        self.travel_queue(cx, game_core::travel::ask_teleport(i), false, promise);
         Ok(())
     }
 
@@ -257,7 +260,7 @@ impl WorldApi for Services {
 
     fn state(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<Option<bool>> {
         let s = find_state(name)?;
-        let Some(mgr) = oot::flags::GameData::current() else { return Ok(None) };
+        let Some(mgr) = game_core::flags::GameData::current() else { return Ok(None) };
         let mut on = true;
         for (h, want) in s.flags {
             let Some(v) = mgr.bool(*h) else { return Ok(None) };
@@ -269,8 +272,8 @@ impl WorldApi for Services {
     fn set_state(&self, cx: &mut CallCx<'_>, name: &str, value: bool) -> ApiResult<bool> {
         let main = cx.main()?;
         let s = find_state(name)?;
-        let Some(mgr) = oot::flags::GameData::current() else { return Ok(false) };
-        if self.game_mode() != GameMode::Play || oot::state::loading(mgr) == Some(true) {
+        let Some(mgr) = game_core::flags::GameData::current() else { return Ok(false) };
+        if self.game_mode() != GameMode::Play || game_core::state::loading(mgr) == Some(true) {
             return Ok(false);
         }
         for (h, _) in s.flags {
@@ -282,7 +285,7 @@ impl WorldApi for Services {
         for (h, on) in s.flags {
             let was = mgr.bool(*h).unwrap_or(false);
             let to = if value { *on } else { !*on };
-            if mgr.set_bool_queued(&mut oot::call::OwnThread, *h, to).is_ok() {
+            if mgr.set_bool_queued(&mut game_core::call::OwnThread, *h, to).is_ok() {
                 self.journal.borrow_mut().write(
                     main,
                     cx.mod_id,
@@ -318,6 +321,6 @@ mod tests {
 
     #[test]
     fn a_ray_with_no_world_settles_null() {
-        assert_eq!(ray_json(&oot::rays::Answer::default()).as_str(), "null");
+        assert_eq!(ray_json(&game_core::rays::Answer::default()).as_str(), "null");
     }
 }

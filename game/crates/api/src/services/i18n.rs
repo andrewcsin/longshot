@@ -600,8 +600,8 @@ mod tests {
         assert_eq!(fill("{missing} and {name}", &vars), "{missing} and Link", "an unknown one is left as it is");
         assert_eq!(fill("a { brace", &vars), "a { brace");
         let none = &mut |k: &str, _: Option<&serde_json::Value>| k.to_owned();
-        let rec = Value::Record(vec![("name".into(), Value::String("Zelda".into())), ("n".into(), Value::Int(2))]);
-        assert_eq!(fill_vars("{name} {n}", vars_json(Some(&rec)).as_ref(), none), "Zelda 2");
+        let rec = Value::Record(vec![("name".into(), Value::String("Ana".into())), ("n".into(), Value::Int(2))]);
+        assert_eq!(fill_vars("{name} {n}", vars_json(Some(&rec)).as_ref(), none), "Ana 2");
         let text = Value::Text(r#"{"name":"Impa","n":3,"x":[1]}"#.into());
         assert_eq!(
             fill_vars("{name} {n}", vars_json(Some(&text)).as_ref(), none),

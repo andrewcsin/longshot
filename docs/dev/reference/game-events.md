@@ -7,27 +7,27 @@ is [Game events](../../modding/game-events.md) in the modding docs.
 | What | Where |
 |---|---|
 | The API: the reads, the events, the filter | `game/crates/api/src/services/game.rs` |
-| A map's load, the save requests, the watched flags | `game/crates/oot/src/watch.rs` |
-| The game's state: mode, map, age, time of day, loads | `game/crates/oot/src/state.rs` |
-| Link's numbers: position, velocity, life, rupees, wallet | `game/crates/oot/src/player.rs`, `game/crates/oot/src/layout/player.rs` |
-| The texts a message box shows | `game/crates/oot/src/texts.rs`, `game/crates/oot/src/layout/texts.rs` |
+| A map's load, the save requests, the watched flags | `game/crates/game-core/src/watch.rs` |
+| The game's state: mode, map, age, time of day, loads | `game/crates/game-core/src/state.rs` |
+| Link's numbers: position, velocity, life, rupees, wallet | `game/crates/game-core/src/player.rs`, `game/crates/game-core/src/layout/player.rs` |
+| The texts a message box shows | `game/crates/game-core/src/texts.rs`, `game/crates/game-core/src/layout/texts.rs` |
 | The pause manager behind `paused` | [Camera: the game's pause manager](camera.md#the-games-pause-manager) |
 | Which features a build has | `game/crates/api/src/services/features.rs` |
-| The checks | `cargo test -p api`, `cargo test -p oot` |
+| The checks | `cargo test -p api`, `cargo test -p game-core` |
 
 ## Reads and events
 
-Every read is bounded (oot's, never a fault), made on the main thread at the acquire phase, and carries the frame it was
+Every read is bounded (game-core's, never a fault), made on the main thread at the acquire phase, and carries the frame it was
 made in. The events are polled once a frame while a mod listens; with no listener every watch is off and nothing of the
 game is read.
 
 - **A map load** is the game's flag `Sequence_IsLoadingBanc` going on and off again, the map being
-  `Sequence_CurrentBanc` (both read by `oot::state`). The map left is the last one read while nothing loaded and the
+  `Sequence_CurrentBanc` (both read by `game_core::state`). The map left is the last one read while nothing loaded and the
   game was not on the title screen. A load that starts and ends between two polls, or a map changed with no load
   seen, is told as both events.
 - **A save request** is the save manager's, at the site `save.request` (past the Transition autosave's suppression):
-  counted on the game's thread (`oot::watch::note_save`) and taken at the next poll.
-- **A watched flag** (up to 256, `oot::watch::FLAGS_MAX`) is read by its hash through `oot::flags` once a poll and
+  counted on the game's thread (`game_core::watch::note_save`) and taken at the next poll.
+- **A watched flag** (up to 256, `game_core::watch::FLAGS_MAX`) is read by its hash through `game_core::flags` once a poll and
   compared with the last read. The game's flags have many writers on many threads, so no writer is hooked: a change and
   its change back between two polls are not seen.
 - **`paused`** reads the game's pause manager: the pause menu's types and the game over screen's are what its `game`
@@ -37,7 +37,7 @@ game is read.
 
 Three fields read from the game's code since 2026-11-20, each absent (null) when its read fails:
 
-- **`state().timeOfDay`**, 0 up to 24: the world's clock as `QueryWorldGetCurrentTime` reads it (`oot::state::hours`).
+- **`state().timeOfDay`**, 0 up to 24: the world's clock as `QueryWorldGetCurrentTime` reads it (`game_core::state::hours`).
   The world's holder, the world, its clock and the clock's record are followed pointer by pointer, and the read is
   made only when the clock's time method in its vtable is the one the build's locations name
   (`state_worldClockTime`). The record holds whole seconds since midnight in one of two fields, chosen by a flag bit,
@@ -53,7 +53,7 @@ Three fields read from the game's code since 2026-11-20, each absent (null) when
 
 `game.textShown` lets a mod's filter change a message box's text. It is **Preview**: built and tested without the game,
 not yet run in it, so `features.rs` lists it as absent (`has("game.textShown")` is false). Two sites, both on the
-game's job threads, are on only while something watches (`oot::texts::watch`):
+game's job threads, are on only while something watches (`game_core::texts::watch`):
 
 - **`text.opened`**, before the dialog's text lookup is tested (f_80a8c460 +0x50): the lookup answered 0, so the text is
   at the screen's text fields, from the file and label the call was given (x20, x21). The text (up to 4,096 bytes), its

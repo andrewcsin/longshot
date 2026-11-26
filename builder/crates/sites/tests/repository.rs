@@ -302,7 +302,10 @@ fn the_output_sites_are_where_the_builders_patches_were() {
             assert!(!host.engine.contains(name), "{name}: a wrap site has no engine callback");
             continue;
         }
-        assert!(host.engine.contains(name), "{name}: an engine site (its callback in oot::output, or the host's C)");
+        assert!(
+            host.engine.contains(name),
+            "{name}: an engine site (its callback in game_core::output, or the host's C)"
+        );
         assert_eq!(c.can_return, name == "output.nativeRebuild", "{name}");
         if let Some(word) = word {
             let sig = c.signature.as_ref().unwrap_or_else(|| panic!("{name}: no signature"));

@@ -72,8 +72,8 @@ extern volatile uint32_t hos_frame_seconds_bits;   /* the frame's seconds, a flo
 extern volatile uint64_t hos_step_probe;
 extern volatile int64_t hos_present_count;
 extern volatile int hos_fps_timing;
-extern volatile int hos_scene_rgba16f;   /* (the rendering sites' state: game/crates/oot's render, through host-sys) */
-extern volatile int hos_scene_rgba16f_wanted;   /* (a mod asks for the RGBA16F scene: game/crates/oot's render) */
+extern volatile int hos_scene_rgba16f;   /* (the rendering sites' state: game/crates/game-core's render, through host-sys) */
+extern volatile int hos_scene_rgba16f_wanted;   /* (a mod asks for the RGBA16F scene: game/crates/game-core's render) */
 extern volatile uint32_t hos_fixed_scale_bits;
 extern volatile uint64_t hos_res_module;
 extern volatile float hos_camera_scale;   /* the Insert menu's Camera speed, 1.0 as shipped */
@@ -101,7 +101,7 @@ void hos_mouse_game_menu(void);
 void hos_mouse_game_menu_gone(void);
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel);
 int hos_mouse_wheel_take(void);
-/* (host/mouse_native.c) the native mouse look's host half, for game/crates/oot's camera::mouse at each camera update */
+/* (host/mouse_native.c) the native mouse look's host half, for game/crates/game-core's camera::mouse at each camera update */
 int hos_mouse_cam_on(void);
 int hos_mouse_cam_invert(int axis);
 void hos_mouse_cam_away(void);
@@ -176,7 +176,7 @@ int bc_restart_to_apply(void);
 int bc_has_channel(void);   /* 1 when the game holds a channel to its builder (host/builder_channel.c) */
 int bc_take(long long *rd, long long *wr);   /* the claimed ends to their one owner (host/builder_channel.h) */
 /* ---- what the game's Rust (game/crates/host-sys) needs besides (host/game_call.c) */
-/* The game build's named locations (game/crates/oot's Location): their names, NULL-terminated, and in *at their guest
+/* The game build's named locations (game/crates/game-core's Location): their names, NULL-terminated, and in *at their guest
    addresses, one each; both live for the whole run. gen/locations.c, which the lift writes for every build, answers it
    through the game module's table (host/game_module.c; a build whose tables name none: NULL, *at NULL). */
 const char *const *hos_locations_resolved(const uint64_t **at);

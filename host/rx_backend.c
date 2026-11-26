@@ -628,7 +628,7 @@ static void *texture_decoder;
    first): those calls are kept here and given to the renderer rx_start chose, in order. Without that the Vulkan back
    end never knew the first ~0x60 texture slots, and lit geometry sampled them as its black dummy.
    The texels the game writes then (WriteTexels) are kept too, with a copy of their data: without a renderer they went
-   nowhere (no WebGPU renderer to take them), and a texture filled so at boot kept zeros in its storage. OoT's
+   nowhere (no WebGPU renderer to take them), and a texture filled so at boot kept zeros in its storage. The game's
    4x4 white placeholder is one: bound in place of the ground fog's depth, it read 0 and hid the ground fog at some camera
    angles. That happened when the window's thread started the renderer after the game had begun (windowed, not headless). */
 typedef struct {
@@ -984,7 +984,7 @@ void rx_nvn_program_created(const nvn_prog *p) {
 }
 /* (longshot) A texture's texels read or written by the CPU (nvnTextureReadTexels / WriteTexels) wait in the Vulkan back end
    for the GPU to finish everything submitted before (vk_replay.cpp finish), and that work can itself wait for a signal the
-   game's main thread makes later (seen with the next frame's work held at OoT's frame limiter). The calling thread held its
+   game's main thread makes later (seen with the next frame's work held at the game's frame limiter). The calling thread held its
    virtual core through that wait, and the main thread's frame needed a worker allowed on that core only: SceneLowPriority's
    WriteTexels at an area change (and BootupBackgroundWorkThread's at the boot) held core 2 for ~1 s (until the present gave
    up waiting for the signal, RX_VK_FRAME_GATE_MS), ModuleSystemWorker2 waited for it and the game stood still for that
@@ -1028,7 +1028,7 @@ void rx_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
 }
 void rx_nvn_invalidate(uint64_t gpu, uint64_t size) {
     /* (longshot) nothing there it can wait for (the back end's lock-free look: nothing ever written back, no texture the GPU
-       wrote): done with the core kept, as on the console, where the call is a cache operation. OoT makes it per shape per
+       wrote): done with the core kept, as on the console, where the call is a cache operation. The game makes it per shape per
        view in its model work, each a release of the core and a wait for one again */
     if (vk && vk->nvn_invalidate_quick && vk->nvn_invalidate_quick(gpu, size)) return;
     /* The callback can wait for replay or GPU write-back: let another guest thread use this core meanwhile. */

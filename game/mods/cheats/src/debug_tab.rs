@@ -4,13 +4,13 @@
 //! place), and the inventory's Amount shows the chosen item's count, and sets it.
 //!
 //! **Its data** is the mod's own `debug.json`: the inventory's items in the menu's order, by section, each its label,
-//! its pouch name (the game's: `oot::travel::INVENTORY_ITEMS` holds them in the same order, as an edit names an item by
+//! its pouch name (the game's: `game_core::travel::INVENTORY_ITEMS` holds them in the same order, as an edit names an item by
 //! its place) and its kind (`have`: Link has it or not; `amount`: a count), and the teleport list's sections over
-//! `oot::travel::DESTINATIONS`. The rows' choices in `mod.json` are its labels (the tests check the three agree).
+//! `game_core::travel::DESTINATIONS`. The rows' choices in `mod.json` are its labels (the tests check the three agree).
 
 use std::sync::OnceLock;
 
-use oot::debug::{AGE_ACTION, HOUR_ACTION, INVENTORY_ACTION, INVENTORY_TOGGLE, POUCH_ACTION, TELEPORT_ACTION};
+use game_core::debug::{AGE_ACTION, HOUR_ACTION, INVENTORY_ACTION, INVENTORY_TOGGLE, POUCH_ACTION, TELEPORT_ACTION};
 
 /// Mark position's key.
 pub const MARK_POSITION: &str = "mark_position";
@@ -88,13 +88,13 @@ pub fn action_of(key: &str, mut choice: impl FnMut(&str) -> i64) -> Option<i32> 
             let item = index(choice(POUCH_ITEM), POUCH_ITEMS);
             POUCH_ACTION + item * 32 + pouch_delta(choice(POUCH_CHANGE)) + 10
         }
-        TELEPORT => TELEPORT_ACTION + index(choice(TELEPORT_TO), oot::travel::DESTINATIONS.len()),
+        TELEPORT => TELEPORT_ACTION + index(choice(TELEPORT_TO), game_core::travel::DESTINATIONS.len()),
         SWITCH_AGE => AGE_ACTION,
         _ => return None,
     })
 }
 
-/// The actions that set item `item` (an index of [`oot::travel::INVENTORY_ITEMS`]) from `have` to `want`: one unlock or
+/// The actions that set item `item` (an index of [`game_core::travel::INVENTORY_ITEMS`]) from `have` to `want`: one unlock or
 /// relock for an item Link has or not, else steps of at most 63 (the game side's `op - 64`). Empty when nothing changes.
 #[must_use]
 pub fn inventory_actions(item: usize, amount: bool, have: i32, want: i32) -> Vec<i32> {
@@ -134,7 +134,7 @@ pub struct Item {
 pub struct TeleportSection {
     /// Its name.
     pub name: String,
-    /// Its first place in [`oot::travel::DESTINATIONS`].
+    /// Its first place in [`game_core::travel::DESTINATIONS`].
     pub first: usize,
 }
 
@@ -230,7 +230,7 @@ mod tests {
     fn the_data_is_the_games_lists_in_order() {
         let d = parse(DEBUG_JSON).expect("debug.json reads");
         let pouches: Vec<&str> = d.items.iter().map(|i| i.pouch.as_str()).collect();
-        assert_eq!(pouches, oot::travel::INVENTORY_ITEMS, "an edit names an item by its place");
+        assert_eq!(pouches, game_core::travel::INVENTORY_ITEMS, "an edit names an item by its place");
         assert_eq!(d.sections().len(), INVENTORY_SECTIONS.len(), "a row a section");
         for (k, (name, _)) in d.sections().iter().enumerate() {
             let labels: Vec<String> = d.items.iter().filter(|i| &i.section == name).map(|i| i.label.clone()).collect();
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(item_at(&d, 1, 0), Some(d.sections()[0].1), "the Items' first follows the Equipment");
         assert_eq!(item_at(&d, 0, 99), None);
         assert_eq!(item_at(&d, 9, 0), None);
-        let places: Vec<String> = oot::travel::DESTINATIONS.iter().map(|p| p.name.to_owned()).collect();
+        let places: Vec<String> = game_core::travel::DESTINATIONS.iter().map(|p| p.name.to_owned()).collect();
         assert_eq!(choices(TELEPORT_TO), places, "a teleport names its place by its number");
         assert!(d.teleport_sections.iter().all(|s| s.first < places.len()));
         let mut seen = std::collections::BTreeSet::new();

@@ -396,7 +396,7 @@ HLE(_ZN2nn2os17SetMemoryHeapSizeEm) {
         hos_log("heap: %llu MB prefaulted in %.0f ms", (unsigned long long)((size - hos_heap_size) >> 20), (hos_now_ns() - t0) / 1e6);
     }
     /* (longshot) Windows: the heap is left reserved and committed as it is touched (mkw_glue.c commit_on_touch), not all at
-       once. OoT asks for ~6.9 GB and touches a fraction of it; committed, all of it counted against RAM plus the page file
+       once. The game asks for ~6.9 GB and touches a fraction of it; committed, all of it counted against RAM plus the page file
        (a 12 GB commit charge at the title screen against a 5 GB working set), and players hit "out of memory" with GBs of
        RAM free. Host calls that hand guest memory to the kernel (nn_fs.c ReadFile/WriteFile) commit their range first.
        HOS_HEAP_COMMIT=1: all of it committed here, as before. Linux's window is MAP_NORESERVE already */
@@ -447,7 +447,7 @@ HLE(_ZN2nn2os17FreeAddressRegionEm) {
 
 /* (longshot, 11-13) The pages the game holds through AllocateMemoryPages, counted. On the console they come out of the same
    memory as the heap: the application's total (hos_total_memory, 9809 MB) less the heap is all it can map, and past that
-   AllocateMemoryPages fails. Here it never did, and OoT held 8.4 GB of mapped pages beside a 6.9 GB heap (13 GB of guest
+   AllocateMemoryPages fails. Here it never did, and the game held 8.4 GB of mapped pages beside a 6.9 GB heap (13 GB of guest
    memory resident, a working set of 19.6 GB, against the console's 12 GB in all). One bit a 4 KB page of the guest window,
    so that pages mapped twice or freed twice count once. HOS_PAGES_LIMIT=1: past the console's total (heap + pages),
    AllocateMemoryPages fails as it would there; unset, only counted and logged.
@@ -626,7 +626,7 @@ HLE(_ZN2nn2os15QueryMemoryInfoEPNS0_10MemoryInfoE) {
     HOS_TRACE_CALL("QueryMemoryInfo");
     G64(info + 0x00) = hos_total_memory;                       /* total available */
     /* total used: program + system, and (longshot, 11-13) the heap and the pages the game has mapped, as Horizon counts it.
-       OoT's resource memory (0x8080f010) takes total - used as what it may still map, before each AllocateMemoryPages: with
+       the game's resource memory (0x8080f010) takes total - used as what it may still map, before each AllocateMemoryPages: with
        program + system alone it read ~9.6 GB free whatever it held, and mapped 7.9 GB of pages beside its 6.9 GB heap in 15
        minutes of play (2.9 GB is all the console leaves it), never giving any back. HOS_MEMINFO_OLD=1: program + system, as before */
     G64(info + 0x08) = hos_used_memory(hos_program_size + (16ULL << 20));

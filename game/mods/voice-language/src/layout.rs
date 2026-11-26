@@ -2,8 +2,8 @@
 //! question "was the Voice Language option written?" (x0 GameDataMgr, x1 the option's hash; the answer in x0 bit 0),
 //! asked once an update.
 //!
-//! The build e0f3ccfa (Ocarina of Time 1.1.1) addresses and fields this mod reads and writes, its own (they were
-//! `oot::layout`'s: the core names no mod).
+//! The build e0f3ccfa (the game's 1.1.1) addresses and fields this mod reads and writes, its own (they were
+//! `game_core::layout`'s: the core names no mod).
 
 /// GameDataMgr.
 pub const MGR_REG: usize = 0;
@@ -20,6 +20,6 @@ mod tests {
 
     #[test]
     fn the_flag_hash_is_its_name() {
-        assert_eq!(oot::flags::hash(b"OptionData.VoiceLanguage"), VOICE_OPTION);
+        assert_eq!(game_core::flags::hash(b"OptionData.VoiceLanguage"), VOICE_OPTION);
     }
 }

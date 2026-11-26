@@ -157,7 +157,7 @@ static void mouse_look_tick(void) {
     if (fabs(look_x) < 1e-6 && fabs(look_y) < 1e-6) look_x = look_y = 0;
 }
 
-/* (game/oot_menu.c) A drag of the free mouse in the game's own menus (the map, the tapestry): panned as
+/* (game/game_menu.c) A drag of the free mouse in the game's own menus (the map, the tapestry): panned as
    the camera's mouse is (mouse_look_move, mouse_look_tick: the same sensitivity, least deflection and decay), on the
    left stick (right = 0: the map's and the tapestry's pan) or the right (1: Key Items' stones turned). The pixels it
    moved (y up) come from the game's thread; the read takes them. The camera's 0.03 a count is for raw counts, several
@@ -468,7 +468,7 @@ static int parse_presses(const char *s, int64_t base_ms, int live) {
     return got;
 }
 
-/* the host's own presses and stick (game/oot_menu.c: the game's menus' mouse), below: taken with the script's */
+/* the host's own presses and stick (game/game_menu.c: the game's menus' mouse), below: taken with the script's */
 static void host_taps(void);
 static void host_stick_read(int32_t stick[4]);
 static void host_drag_read(int32_t stick[4]);   /* (above) */
@@ -500,7 +500,7 @@ static void scripted_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) 
     host_drag_read(stick);
 }
 
-/* (game/oot_menu.c) presses from the host, in the script's syntax ("0:A/100"), from now: the game's pause
+/* (game/game_menu.c) presses from the host, in the script's syntax ("0:A/100"), from now: the game's pause
    menu's clicks. Any thread; the next read takes them */
 static SRWLOCK tap_lock = SRWLOCK_INIT;
 static char tap_text[256];
@@ -553,7 +553,7 @@ static void stick_max(int32_t stick[4], const int32_t v[4]) {
    key_<button>=<key code>,<key code> (Windows key codes, 0 none), <button> one of bind_names. Read once, at the
    first use; what the file leaves out keeps its default. Keys only, after the Switch's buttons (HOS_KEY_*): the left
    stick's and the camera's directions, and Walk; the ocarina's five note controls take a gamepad input too, and so does
-   Sprint (held, or toggled, it sets the game's dash input: game/oot_sprint.c; none by default, the Controls tab's Sprint
+   Sprint (held, or toggled, it sets the game's dash input: game/game_sprint.c; none by default, the Controls tab's Sprint
    row gives it Shift and the left stick's press, gpu/vk/menu/sprint.cpp apply_sprint_layout).
    A key can be a mouse button (1 2 4 5 6: left, right, middle, 4, 5), which counts
    only while the mouse is captured; 4 and 5 also while one of the game's menus has it (mouse_buttons_arm) ---- */
@@ -1231,7 +1231,7 @@ static uint64_t flight_input;
 static uint64_t free_camera_axes;
 static int free_camera_height;
 static int move_stick_held;   /* (the left stick pushed as the game got it: hos_move_stick_held) */
-static int sprint_now;   /* (Sprint as read_input last read it, SPRINT_KEY | SPRINT_PAD | SPRINT_L3: game/oot_sprint.c's) */
+static int sprint_now;   /* (Sprint as read_input last read it, SPRINT_KEY | SPRINT_PAD | SPRINT_L3: game/game_sprint.c's) */
 enum { SPRINT_KEY = 1, SPRINT_PAD = 2, SPRINT_L3 = 4 };   /* (L3: the gamepad input held is the left stick's press) */
 
 /* Sprint's gamepad input held at the last read of the pads (pad_raw_now): SPRINT_PAD, and SPRINT_L3 when it is the left
@@ -1642,7 +1642,7 @@ static void npad_states(Ctx *c) {
         const int steered = abs(stick[0]) > 4096 || abs(stick[1]) > 4096;
         __atomic_store_n(&move_stick_held, steered, __ATOMIC_RELAXED);
         /* Sprint (the Controls page's line; the Controls tab's Sprint row on gives it Shift and the left stick's press):
-           game/oot_sprint.c, the game's dash input while Sprint's key or button is held, or from a press to the next with
+           game/game_sprint.c, the game's dash input while Sprint's key or button is held, or from a press to the next with
            its Toggle (the Controls page, on by default). The Toggle's sprint is Link's state's to end, not the buttons'
            toggles': opening Insert or the game's pause and the focus lost hold it as it is (away), and only the row turned
            off or the bindings laid out again end it here. The row off (the default): its key and button do nothing */
@@ -1725,7 +1725,7 @@ HLE(_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_2
 /* Handles: six-axis ones are opaque u32s; a vibration handle is {u8 style type (3 = full key), u8 npad id, u8 device
    index (0 left, 1 right), u8 reserved}, which the SDK's vibration classes read. Vibration goes nowhere yet. */
 HLE(_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE) {
-    /* (longshot) OoT asks for two (a Joy-Con pair) but runs its motion path only when three come back: at two its
+    /* (longshot) the game asks for two (a Joy-Con pair) but runs its motion path only when three come back: at two its
        third source (the console's own, through JCMS) stays dead, and that branch is what marks motion active for the
        aim. The count says three; only the handles asked for are written, so a caller's array
        sized for two is never written past (the handles are opaque: GetSixAxisSensorStates does not read them). */
@@ -1737,7 +1737,7 @@ HLE(_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util1
 }
 /* SixAxisSensorState, 0x60 bytes: {i64 delta time (ns), i64 sampling number, f32 acceleration[3] (G), angular velocity[3]
    (revolutions a second), angle[3] (revolutions), direction[3][3], u32 attributes (1 connected), pad}. Newest first.
-   (longshot) With Motion controls on and a pad with a gyroscope (host/pad_sdl.c), the state OoT aims with
+   (longshot) With Motion controls on and a pad with a gyroscope (host/pad_sdl.c), the state the game aims with
    (host/hos_motion.h: the full state, as the console and Eden build it); else a pad lying still. */
 HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE) {
     /* (the sampling number goes up once per reading, as the hardware's does: while live it is the readings' own count,
@@ -1824,8 +1824,8 @@ HLE(_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14Vibrati
 /* nn::hid::detail vibration: what the SDK's own classes (VibrationNode, VibrationTarget, VibrationPlayer) call; on
    hardware each is an IPC to hid. A device is an LRA on its side of the controller, always mounted and permitted. */
 /* A vibration value for one of the two motors of the pad (handle +2 = device index): the pads that rumble (SDL) get
-   the stronger of the two sides' heavy and light motor strengths. (OoT sends both sides the same values.) */
-/* An HD rumble amplitude is not a motor's: OoT asks for 0.02-0.06 for most effects, a few percent of a DualSense's or an
+   the stronger of the two sides' heavy and light motor strengths. (the game sends both sides the same values.) */
+/* An HD rumble amplitude is not a motor's: the game asks for 0.02-0.06 for most effects, a few percent of a DualSense's or an
    Xbox pad's motor, nothing you feel. Eden's SDL driver's mapping (Eglantine src/input_common/drivers/sdl_driver.cpp, GPL-3.0):
    (a + a^0.35) / 2, then less for higher frequencies, to give some feel of them */
 static float rumble_motor(float amp, float freq, float start, float width) {
@@ -1839,10 +1839,10 @@ static float rumble_motor(float amp, float freq, float start, float width) {
     return boosted * scale > 1.0f ? 1.0f : boosted * scale;
 }
 /* How much of a band at this frequency the heavy (low-frequency) motor plays, 0 to 1; the light motor plays the rest.
-   The Switch's HD rumble bands overlap (low about 41-626 Hz, high about 82-1253 Hz, 160 and 320 Hz by default; OoT asks
+   The Switch's HD rumble bands overlap (low about 41-626 Hz, high about 82-1253 Hz, 160 and 320 Hz by default; the game asks
    for about 100-130 Hz low and 250-300 Hz high), so the band a value came in says less than its frequency: up to 160 Hz
    is all heavy, from 200 Hz all light, and between them a crossfade on a log scale (log2(1.25), about a third of an
-   octave). The defaults and what OoT sends land on the same motors as before, with room below OoT's high band; a high
+   octave). The defaults and what the game sends land on the same motors as before, with room below the game's high band; a high
    band played low reaches the heavy motor, a low band played high the light one. */
 #define RUMBLE_HEAVY_TOP 160.0f
 #define RUMBLE_LIGHT_BOTTOM 200.0f

@@ -9,10 +9,10 @@ its map and its placement's 64-bit id.
 | What | Where |
 |---|---|
 | The API: `checked`, `granted`, `grant`, `held`, `remove`, the grant queue | `game/crates/api/src/services/items.rs` |
-| The game's half: the pouch's add watched, checks found, give and take | `game/crates/oot/src/items.rs` |
-| The rules' tables (`rules.rewards`, `prices`, `bottles`, `rupees`) | `game/crates/api/src/services/rules.rs`; the game's side `game/crates/oot/src/rewards.rs` and `game/crates/oot/src/rules.rs` |
+| The game's half: the pouch's add watched, checks found, give and take | `game/crates/game-core/src/items.rs` |
+| The rules' tables (`rules.rewards`, `prices`, `bottles`, `rupees`) | `game/crates/api/src/services/rules.rs`; the game's side `game/crates/game-core/src/rewards.rs` and `game/crates/game-core/src/rules.rs` |
 | The sites | `items.pouchAdd`, `items.pouchAdded`, `save.load`, `rewards.drop`, `rewards.dropOther`, `rewards.gift`, `rewards.giftCount`, `rules.rupees`, `rules.bottle`, `rules.price`, `rules.priceOther` in `game/sites/sites.toml` |
-| The checks | `cargo test -p api`, `cargo test -p oot` |
+| The checks | `cargo test -p api`, `cargo test -p game-core` |
 
 ## Items that reach Link
 
@@ -22,13 +22,13 @@ its return (bit 0 of w0: whether the add happened). They run on the game's threa
 per-thread stack, since the add calls itself to grow a wallet or a quiver) and handed over at the next poll on the main
 thread, which fires `items.granted`.
 
-The game's reason numbers map to Longshot's (`REASONS` in `oot/src/items.rs`): 0 `pickedUp`, 1 `used`, 2 `putBack`,
+The game's reason numbers map to Longshot's (`REASONS` in `game/src/items.rs`): 0 `pickedUp`, 1 `used`, 2 `putBack`,
 3 `broke`, 4 `sold`, 5 `bought`, 6 `borrowed`, 7 `event`, 8 `sequence`, 9 `script`, 10 `museumTrade`, 11
 `museumReturn`; any other number is `unknown`.
 
 Not pouch contents:
 
-- **Songs** are `IsGet.<actor>` Bool flags, read at each poll (`reason: "learned"`); `oot::songs` lists them from the
+- **Songs** are `IsGet.<actor>` Bool flags, read at each poll (`reason: "learned"`); `game_core::songs` lists them from the
   player's RomFS.
 - **Dungeon items** (`Item_Dungeon_<Map|Compass|BossKey|SmallKey>_<dungeon>`) are the game's `DungeonInfo.<dungeon>`
   flags, which give, held and take read and write. A dungeon the player's game has no flag for is no item.

@@ -546,7 +546,7 @@ int main(int argc, char **argv) {
         } else if (cam == 1) {
             if (!call)
                 printf("CAM %d %d %d %d %d %g %g\n", fr, mc.native, mc.free, mc.held, mc.moved, (double)mc.dyaw, (double)mc.dpitch);
-            hos_input_movie_cam_end(&mc);   /* (as oot::camera::mouse: recorded too when the replay is) */
+            hos_input_movie_cam_end(&mc);   /* (as game_core::camera::mouse: recorded too when the replay is) */
         }
         }
         /* the menu */
@@ -557,7 +557,7 @@ int main(int argc, char **argv) {
             MovieMenu m;
             while (hos_input_movie_menu_take(menu_screen, &m)) {
                 printf("MENU %d %d %llx %s\n", fr, m.kind, (unsigned long long)m.button, m.key);
-                if (getenv("MENUREFUSE")) {   /* (as hos_oot_menu_tick: no such button on the screen, or the setter refused) */
+                if (getenv("MENUREFUSE")) {   /* (as hos_game_menu_tick: no such button on the screen, or the setter refused) */
                     hos_input_movie_menu_done(0);
                     continue;
                 }
@@ -571,7 +571,7 @@ int main(int argc, char **argv) {
             if (fr == drift) x += 0.5f;   /* (a bump: he stays half a metre off unless put back) */
             const float pos[3] = {x, 2.0f, -3.0f};
             float to[3];
-            int dropped = 0;   /* (the Debug tools, before the marks: as oot_update_player_cheats before the link hook) */
+            int dropped = 0;   /* (the Debug tools, before the marks: as game_update_player_cheats before the link hook) */
             const int live = fr == action_at + (scramble ? 3 : 0) ? 1005 : 0;
             const int act = hos_input_movie_action(live, &dropped);
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
@@ -596,9 +596,9 @@ def check(ok, message):
 
 def wiring():
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-    debug = (ROOT / "game" / "crates" / "oot" / "src" / "debug.rs").read_text(encoding="utf-8")
+    debug = (ROOT / "game" / "crates" / "game-core" / "src" / "debug.rs").read_text(encoding="utf-8")
     mouse = (ROOT / "host" / "mouse_native.c").read_text(encoding="utf-8")
-    menus = (ROOT / "game" / "crates" / "oot" / "src" / "menus.rs").read_text(encoding="utf-8")
+    menus = (ROOT / "game" / "crates" / "game-core" / "src" / "menus.rs").read_text(encoding="utf-8")
     table = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     npad = block(hid, "static void npad_states(Ctx *c) {")
     begin, merge = npad.find("const int played = connected && hos_input_movie_begin(&given);"), npad.find("read_input(&buttons, &taps, stick);")
@@ -642,8 +642,8 @@ def wiring():
           "the motion read hands out readings the recording did not see")
     script = block(hid, "static void scripted_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {")
     check("script_mouse[0]" in script and "p.mouse[s[1] == 'Y']" in hid, "the script's MX= and MY= do not move the mouse")
-    # (the player camera's mouse look: game/crates/oot's camera::mouse, its host half in mouse_native.c)
-    look = (ROOT / "game" / "crates" / "oot" / "src" / "camera" / "mouse.rs").read_text(encoding="utf-8")
+    # (the player camera's mouse look: game/crates/game-core's camera::mouse, its host half in mouse_native.c)
+    look = (ROOT / "game" / "crates" / "game-core" / "src" / "camera" / "mouse.rs").read_text(encoding="utf-8")
     hook = look[look.index("    pub(crate) fn update(&mut self, h: &mut impl Host, cam: u64) {"):]
     hook = hook[:hook.index("\n    }\n}\n")]
     gate, ask = hook.find("let recorded = h.movie_active();"), hook.find("h.cam_begin(&mut mc, cam)")
@@ -657,7 +657,7 @@ def wiring():
     check(hook.count("end(h, movie, &mc);") == 6, "a way out of the camera's update is not recorded")
     check("(moved, dyaw, dpitch) = (mc.moved != 0, mc.dyaw, mc.dpitch);" in hook and "h.take()" in hook and
           "*dx += sx, *dy += sy" in mouse, "the turn is not the recording's or the script's")
-    # (the game side's: the menus' mouse (oot::menus) and Link's update (oot::debug), through host-sys's movie)
+    # (the game side's: the menus' mouse (game_core::menus) and Link's update (game_core::debug), through host-sys's movie)
     tick = menus[menus.index("if host_sys::movie::playing() {"):]
     check(tick.index("host_sys::movie::menu_take(screen)") < tick.index("host_sys::movie::menu_done(met);") <
           tick.index("} else if mine {"), "the menu mouse plays the player's mouse during a replay")

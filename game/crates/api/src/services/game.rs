@@ -3,7 +3,7 @@
 //! game's moments (game_events.c, text_shown.c): `game.mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`,
 //! `paused` and the filter `game.textShown`, polled once a frame while a mod listens.
 //!
-//! Every read is bounded (oot's), made on the main thread at the acquire phase, and carries the frame it was made in.
+//! Every read is bounded (game-core's), made on the main thread at the acquire phase, and carries the frame it was made in.
 //! With no listener every watch is off and nothing of the game is read.
 
 use std::collections::BTreeSet;
@@ -45,25 +45,25 @@ const PLACEMENT_CURSORS: usize = 64;
 pub(crate) struct Provided {
     heart_containers: Vec<(ModId, Option<i32>, LiveKey)>,
     /// Where each placement's flag was found (`game.flags.placement`), the latest read last.
-    cursors: Vec<(u64, oot::flags::Bool64Cursor)>,
+    cursors: Vec<(u64, game_core::flags::Bool64Cursor)>,
 }
 
 impl Provided {
     /// The count the game side uses: the last given.
     fn publish(&self) {
-        oot::travel::set_heart_containers_taken(self.heart_containers.last().and_then(|(_, v, _)| *v));
+        game_core::travel::set_heart_containers_taken(self.heart_containers.last().and_then(|(_, v, _)| *v));
     }
 }
 
 /// The game's hash of a flag's name.
 #[must_use]
 pub fn flag_hash(name: &str) -> u32 {
-    oot::flags::hash(name.as_bytes())
+    game_core::flags::hash(name.as_bytes())
 }
 
 /// A number flag of that name: `Ok(Some)` its value, `Ok(None)` none, `Err` the game's flags are not made yet.
 fn flag_value(hash: u32) -> Result<Option<i64>, ()> {
-    oot::watch::flag_value(hash).map_err(|_| ())
+    game_core::watch::flag_value(hash).map_err(|_| ())
 }
 
 fn vec3(v: [f32; 3]) -> Vec3 {
@@ -74,14 +74,14 @@ impl Services {
     /// The game's mode as the API names it: a mod's pause makes play read paused.
     #[must_use]
     pub fn game_mode(&self) -> GameMode {
-        let Some(s) = oot::state::read() else { return GameMode::Title };
+        let Some(s) = game_core::state::read() else { return GameMode::Title };
         match s.mode {
-            oot::state::Mode::Loading => GameMode::Loading,
-            oot::state::Mode::Play if self.pause_held() => GameMode::Paused,
-            oot::state::Mode::Play => GameMode::Play,
-            oot::state::Mode::Paused => GameMode::Paused,
-            oot::state::Mode::Movie => GameMode::Movie,
-            oot::state::Mode::Title => GameMode::Title,
+            game_core::state::Mode::Loading => GameMode::Loading,
+            game_core::state::Mode::Play if self.pause_held() => GameMode::Paused,
+            game_core::state::Mode::Play => GameMode::Play,
+            game_core::state::Mode::Paused => GameMode::Paused,
+            game_core::state::Mode::Movie => GameMode::Movie,
+            game_core::state::Mode::Title => GameMode::Title,
         }
     }
 
@@ -115,10 +115,10 @@ impl Services {
                 distinct.insert(g);
             }
         }
-        if !found && distinct.len() >= oot::watch::FLAGS_MAX {
+        if !found && distinct.len() >= game_core::watch::FLAGS_MAX {
             return Err(ApiError::limit(format!(
                 "longshot/game flagChanged.on(): {} flags are watched already, all mods together",
-                oot::watch::FLAGS_MAX
+                game_core::watch::FLAGS_MAX
             )));
         }
         Ok(())
@@ -142,7 +142,7 @@ impl Services {
             if names.iter().any(|(m, _)| m == n) {
                 continue;
             }
-            if names.len() == oot::watch::FLAGS_MAX || n.len() > FLAG_NAME {
+            if names.len() == game_core::watch::FLAGS_MAX || n.len() > FLAG_NAME {
                 full = true;
                 continue;
             }
@@ -154,42 +154,42 @@ impl Services {
                 ev.told_full = true;
                 host_sys::log::warn(&format!(
                     "script runtime: more than {} flags named by flagChanged listeners: the first {} are watched",
-                    oot::watch::FLAGS_MAX,
-                    oot::watch::FLAGS_MAX
+                    game_core::watch::FLAGS_MAX,
+                    game_core::watch::FLAGS_MAX
                 ));
             }
             ev.names.clone_from(&names);
         }
         // (the reload of the map follows the loads too, with no listener: `reload`)
         let maps = maps || super::reload::RELOAD.watching();
-        if maps != oot::watch::maps_on(main) {
-            oot::watch::maps(main, maps);
+        if maps != game_core::watch::maps_on(main) {
+            game_core::watch::maps(main, maps);
         }
-        if saves != oot::watch::saves_on() {
-            oot::watch::saves(saves);
+        if saves != game_core::watch::saves_on() {
+            game_core::watch::saves(saves);
         }
         let hashes: Vec<u32> = {
             let mut seen = BTreeSet::new();
             names.iter().map(|(_, h)| *h).filter(|h| seen.insert(*h)).collect()
         };
-        if !hashes.is_empty() || oot::watch::flags_count(main) > 0 {
-            oot::watch::flags_set(main, &hashes);
+        if !hashes.is_empty() || game_core::watch::flags_count(main) > 0 {
+            game_core::watch::flags_set(main, &hashes);
         }
         let frame = self.frame_no();
         if maps {
-            for e in oot::watch::maps_poll(main) {
+            for e in game_core::watch::maps_poll(main) {
                 match &e {
-                    oot::watch::MapEvent::Loading { .. } => {
+                    game_core::watch::MapEvent::Loading { .. } => {
                         super::reload::RELOAD.map_loading(&content::layers::LAYERS);
                     }
-                    oot::watch::MapEvent::Loaded { map, .. } => super::reload::RELOAD.map_loaded(map),
+                    game_core::watch::MapEvent::Loaded { map, .. } => super::reload::RELOAD.map_loaded(map),
                 }
                 let (id, payload) = match e {
-                    oot::watch::MapEvent::Loading { from } => (
+                    game_core::watch::MapEvent::Loading { from } => (
                         EventId::GameMapLoading,
                         MapLoading { frame, from: (!from.is_empty()).then_some(from) }.to_value(),
                     ),
-                    oot::watch::MapEvent::Loaded { map, from } => (
+                    game_core::watch::MapEvent::Loaded { map, from } => (
                         EventId::GameMapLoaded,
                         MapLoaded { frame, map, from: (!from.is_empty()).then_some(from) }.to_value(),
                     ),
@@ -199,12 +199,12 @@ impl Services {
         }
         if saves {
             // (each request its own event: two in a frame, two)
-            for _ in 0..oot::watch::saves_take() {
+            for _ in 0..game_core::watch::saves_take() {
                 scripts.fire(main, self, EventId::GameSaveWriting as u16, &SaveWriting { frame }.to_value(), None);
             }
         }
         if !hashes.is_empty() {
-            for c in oot::watch::flags_poll(main) {
+            for c in game_core::watch::flags_poll(main) {
                 // (a payload names the flag as its listener did: two names of one hash are each told)
                 for (name, _) in names.iter().filter(|(_, h)| *h == c.hash) {
                     let p = FlagChange { frame, flag: name.clone(), value: c.value, previous: c.previous };
@@ -213,7 +213,7 @@ impl Services {
             }
         }
         if pauses {
-            let game = oot::pause::types().is_some_and(|held| held & oot::pause::MENU_TYPES != 0);
+            let game = game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES != 0);
             let by_mod = self.pause_held();
             let was = self.game_events.borrow().paused_seen;
             if let Some((g, m)) = was
@@ -235,18 +235,18 @@ impl Services {
     pub(crate) fn text_shown_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         let want = !self.running.get_mut().is_empty()
             && scripts.filter_subscribed(FilterId::GameTextShown as u16) > 0
-            && oot::texts::features() & oot::texts::ON != 0
+            && game_core::texts::features() & game_core::texts::ON != 0
             && self.feature_by_name("game.textShown");
         let on = self.game_events.get_mut().texts_on;
         if want != on {
-            oot::texts::watch(main, want);
+            game_core::texts::watch(main, want);
             self.game_events.get_mut().texts_on = want;
         }
         if !want {
             return;
         }
         let tags = content::text::Tags::game();
-        while let Some(seen) = oot::texts::take(main) {
+        while let Some(seen) = game_core::texts::take(main) {
             let tagged = content::text::tags::tagged_text(&seen.text, content::text::Encoding::Utf8, tags);
             let draft = TextShown {
                 frame: self.frame_no(),
@@ -256,7 +256,7 @@ impl Services {
             };
             let len = u32::try_from(seen.text.len()).unwrap_or(u32::MAX);
             let Some(out) = scripts.filter(main, self, FilterId::GameTextShown as u16, draft.to_value()) else {
-                oot::texts::replace(main, seen.hash, len, b"");
+                game_core::texts::replace(main, seen.hash, len, b"");
                 continue;
             };
             let Ok(d) = TextShown::from_value(&out, "the draft") else { continue };
@@ -270,26 +270,26 @@ impl Services {
                 )),
                 Ok(mut bytes) => {
                     bytes.pop(); // (its terminator)
-                    if bytes.len() >= oot::texts::TEXT_MAX {
+                    if bytes.len() >= game_core::texts::TEXT_MAX {
                         host_sys::log::warn(&format!(
                             "game.textShown: the text of {}:{} is shown as the game has it: the filters made it {} bytes, past {}",
                             seen.file,
                             seen.label,
                             bytes.len(),
-                            oot::texts::TEXT_MAX - 1
+                            game_core::texts::TEXT_MAX - 1
                         ));
-                    } else if !oot::texts::replace(main, seen.hash, len, &bytes) {
+                    } else if !game_core::texts::replace(main, seen.hash, len, &bytes) {
                         host_sys::log::warn(&format!(
                             "game.textShown: the text of {}:{} is shown as the game has it: {} changed texts wait already",
                             seen.file,
                             seen.label,
-                            oot::texts::POOL
+                            game_core::texts::POOL
                         ));
                     }
                 }
             }
         }
-        oot::texts::frame(main);
+        game_core::texts::frame(main);
     }
 
     /// Whether the feature of that schema name is in this build.
@@ -307,7 +307,7 @@ impl Services {
     /// `game.state()`'s value now (a native mod's through [`super::ModApi::game_state`]).
     #[must_use]
     pub fn game_state_now(&self) -> GameState {
-        let s = oot::state::read();
+        let s = game_core::state::read();
         let mode = self.game_mode();
         let s = s.unwrap_or_default();
         GameState {
@@ -377,11 +377,11 @@ impl GameFlagsApi for Services {
                 "{shown:?} is no placement id (16 hex digits, 0x before them or not)"
             )));
         };
-        let Some(data) = oot::flags::GameData::current() else { return Ok(None) };
+        let Some(data) = game_core::flags::GameData::current() else { return Ok(None) };
         let mut p = self.provided.borrow_mut();
         let mut cursor = match p.cursors.iter().position(|(k, _)| *k == key) {
             Some(i) => p.cursors.remove(i).1,
-            None => oot::flags::Bool64Cursor::default(),
+            None => game_core::flags::Bool64Cursor::default(),
         };
         let done = data.bool64(key, &mut cursor);
         if p.cursors.len() >= PLACEMENT_CURSORS {
@@ -394,7 +394,7 @@ impl GameFlagsApi for Services {
 
 impl PlayerApi for Services {
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<PlayerState>> {
-        let p = oot::player::read();
+        let p = game_core::player::read();
         if !p.present {
             return Ok(None);
         }
@@ -416,7 +416,7 @@ impl PlayerApi for Services {
     }
 
     fn set_position(&self, cx: &mut CallCx<'_>, position: &Vec3) -> ApiResult<bool> {
-        let Some(link) = oot::player::actor() else { return Ok(false) };
+        let Some(link) = game_core::player::actor() else { return Ok(false) };
         self.actor_write_position(cx, link, position)
     }
 
@@ -427,7 +427,7 @@ impl PlayerApi for Services {
     fn provide_stat(&self, cx: &mut CallCx<'_>, stat: PlayerStat, value: &Json) -> ApiResult<()> {
         let main = cx.main()?;
         let PlayerStat::HeartContainers = stat;
-        let top = oot::travel::HEART_CONTAINERS;
+        let top = game_core::travel::HEART_CONTAINERS;
         let value = match value.to_value()? {
             serde_json::Value::Null => None,
             v => match v.as_i64().and_then(|n| i32::try_from(n).ok()) {

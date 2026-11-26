@@ -1,5 +1,5 @@
 //! Widescreen and ultrawide: the picture's size and shape, the engine's site logic at `wide.*` and `ui.*`
-//! (host/oot_wide_sites.c), and the game's 2D layouts as the HUD's planner reads and moves them (host/hos_wide_ui.c,
+//! (host/game_wide_sites.c), and the game's 2D layouts as the HUD's planner reads and moves them (host/hos_wide_ui.c,
 //! host/hos_wide_size.h).
 //!
 //! The game draws a 2560x1440 picture whatever the screen and renders its scene at 1920x1080; its cameras use a 16:9
@@ -25,10 +25,10 @@
 
 use guest::GuestCtx;
 
+use game_core::call::{self, Caller, GameCallError};
+use game_core::locations::Location;
+use game_core::mem;
 use guest::CallOpts;
-use oot::call::{self, Caller, GameCallError};
-use oot::locations::Location;
-use oot::mem;
 
 use crate::layout;
 
@@ -231,7 +231,7 @@ impl UiShape {
     }
 }
 
-// ---- the sites (host/oot_wide_sites.c) ----
+// ---- the sites (host/game_wide_sites.c) ----
 
 /// `wide.outSize`, `wide.outSizeOther` and `wide.sceneSize`: the size just made in x8 (`{w, h}` as two words) becomes
 /// the host's `size` when it gives one (not 0).

@@ -1,5 +1,5 @@
 """The game's Rust (longshot-rs) never builds with the features the builder's mod tools turn on: host-sys's `fake`
-host (and game-sites' and oot's) or serde_json's `preserve_order`. modtool depends on them, so they must never reach
+host (and game-sites' and game-core's) or serde_json's `preserve_order`. modtool depends on them, so they must never reach
 the game's own dependency graph; CI checks modtool in a cargo invocation of its own for the same reason."""
 
 import shutil
@@ -24,7 +24,7 @@ class GameFeaturesTest(unittest.TestCase):
             name, _, rest = line.partition(" ")
             features = rest[rest.rfind("[") + 1:rest.rfind("]")].split(",") if "[" in rest else []
             crates.setdefault(name, set()).update(f for f in features if f)
-        for name in ("host-sys", "game-sites", "oot"):
+        for name in ("host-sys", "game-sites", "game-core"):
             self.assertIn(name, crates)
             self.assertNotIn("fake", crates[name], f"{name} has its fake host in the game's build")
         self.assertNotIn("preserve_order", crates.get("serde_json", set()), "serde_json's preserve_order is in the game")

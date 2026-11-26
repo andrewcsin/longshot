@@ -199,7 +199,7 @@ def calm_after(g, want, start, limit_frames):
     return g.calm(want, max(60, limit_frames - (g.frame - start)))
 
 
-# what in a refusal's message says that asking again will never do (game/crates/oot's travel.rs Refusal: no map for
+# what in a refusal's message says that asking again will never do (game/crates/game-core's travel.rs Refusal: no map for
 # Link's age there, no such destination, a request the game could not build, Link's age not in its data, an input recording
 # playing, which takes its own and none of the bridge's: host/input_movie.c); the rest (an event playing, a map loading,
 # another teleport in the last 8 s, the event manager not there yet) pass
@@ -355,7 +355,7 @@ def start_game(game, run_dir, data, env, prefix=(), timeout=900):
 def run_environ(current, env):
     """The game's environment: this one's without its own Longshot switches (a player's RX_VK_NO_STATE_LIST=1 in the shell would
     change the list unsaid), then the run's (env, which report.json records)"""
-    full = {k: v for k, v in current.items() if not k.startswith(("HOS_", "RX_", "A64_", "OOT_"))}
+    full = {k: v for k, v in current.items() if not k.startswith(("HOS_", "RX_", "A64_", "GAME_"))}
     full.update(env)
     return full
 

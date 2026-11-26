@@ -1,4 +1,4 @@
-"""The pipeline tour's route: the Debug tab's action numbers as the source has them (game/crates/oot's debug.rs and
+"""The pipeline tour's route: the Debug tab's action numbers as the source has them (game/crates/game-core's debug.rs and
 travel.rs, the cheats mod's mod.json and debug.json), the stops each part visits and the presses made there."""
 import json
 import os
@@ -27,7 +27,7 @@ def const(text, name):
 
 
 def destinations(travel):
-    """The Debug tab's destinations, each its text, as game/crates/oot's travel.rs DESTINATIONS has them"""
+    """The Debug tab's destinations, each its text, as game/crates/game-core's travel.rs DESTINATIONS has them"""
     table = travel.split("pub const DESTINATIONS: &[Destination] = &[", 1)[1].split("\n];", 1)[0]
     starts = [m.start() for m in re.finditer(r"^    (?:both\(|Destination \{)", table, re.M)]
     return [table[a:b] for a, b in zip(starts, starts[1:] + [len(table)])]
@@ -52,7 +52,7 @@ def bancs(travel):
 def actions(root_read=read):
     """The action numbers and the lists they index: {age, item, bancs, teleports: [(name, adult_only)], dungeons,
     items: {pouch name: (index, kind)}}"""
-    debug, travel = root_read("game/crates/oot/src/debug.rs"), root_read("game/crates/oot/src/travel.rs")
+    debug, travel = root_read("game/crates/game-core/src/debug.rs"), root_read("game/crates/game-core/src/travel.rs")
     manifest, data = json.loads(root_read("game/mods/cheats/mod.json")), json.loads(root_read("game/mods/cheats/debug.json"))
     labels = next((s.get("options", []) for s in manifest.get("settings", []) if s.get("id") == "teleport_to"), [])
     ages = bancs(travel)

@@ -1,5 +1,5 @@
 //! Voice language, a system mod: the game's Voice Language option, saved in an earlier session, applied to the voices
-//! after a restart (ported from `host/oot_voice.c`).
+//! after a restart (ported from `host/game_voice.c`).
 //!
 //! The game reads `option.sav` after its voice resource has already picked the text language's voices, and that read
 //! is not listed as a write of the option, so a saved Voice Language stood in the Options screen while the voices stayed

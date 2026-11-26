@@ -16,7 +16,7 @@ game-sites.workspace = true
 guest.workspace = true
 
 [dev-dependencies]
-oot = { workspace = true, features = ["fake"] }
+game-core = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
 host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }

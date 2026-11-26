@@ -15,7 +15,7 @@ use crate::{GuestError, Pod, checked};
 /// pointer stored in guest memory is itself `Pod`, so `GuestPtr<GuestPtr<T>>::read` follows one.
 ///
 /// A struct's field is reached with [`field`](Self::field) and its offset in the game's layout, which callers keep as
-/// named constants (the `oot` crate's `layout` module), never as numbers in feature code.
+/// named constants (the `game-core` crate's `layout` module), never as numbers in feature code.
 #[repr(transparent)]
 pub struct GuestPtr<T> {
     addr: u64,

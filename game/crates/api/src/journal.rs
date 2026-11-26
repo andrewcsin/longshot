@@ -90,7 +90,7 @@ pub enum Write {
     },
 }
 
-/// What the journal needs of the game to undo a write: the game's half, the services' over `oot` (the tests' a
+/// What the journal needs of the game to undo a write: the game's half, the services' over `game-core` (the tests' a
 /// scripted game).
 pub trait UndoGame {
     /// A flag's value now, `None` when the game has none.

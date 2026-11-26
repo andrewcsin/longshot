@@ -2,12 +2,12 @@
 //! edits, the pouch edits, the hour, Mark and Return), the flight, the free camera and Movement speed; and Link's
 //! update itself, where they all run.
 //!
-//! (The C's `host/hos_main.c`: `hos_oot_lift_player`, `oot_update_player_cheats`, `oot_player_controller`,
-//! `oot_player_speed`, `hos_oot_cct_speed`, `oot_flight_moved_away`, `hos_oot_flight_rotation`,
-//! `hos_oot_flight_pose`, `oot_put_link`, `oot_gameplay_view`, `oot_camera_angles`, `oot_build_free_view`,
-//! `oot_mod_view`, `oot_record_matrix`, `hos_oot_free_view`, `oot_inventory_edit`, `oot_edit_pouch`,
-//! `oot_set_time`, `hos_oot_hearts_enabled`, `hos_oot_flight_shortcut_ready`; and their engine callbacks of
-//! `host/oot_sites.c`.)
+//! (The C's `host/hos_main.c`: `hos_game_lift_player`, `game_update_player_cheats`, `game_player_controller`,
+//! `game_player_speed`, `hos_game_cct_speed`, `game_flight_moved_away`, `hos_game_flight_rotation`,
+//! `hos_game_flight_pose`, `game_put_link`, `game_gameplay_view`, `game_camera_angles`, `game_build_free_view`,
+//! `game_mod_view`, `game_record_matrix`, `hos_game_free_view`, `game_inventory_edit`, `game_edit_pouch`,
+//! `game_set_time`, `hos_game_hearts_enabled`, `hos_game_flight_shortcut_ready`; and their engine callbacks of
+//! `host/game_sites.c`.)
 //!
 //! The Debug tab's ImGui, the window and the input devices stay the host's: the menu sets the knobs below, and the
 //! host's input reaches here through `host_sys::input`.
@@ -46,7 +46,7 @@ static SPEED_PERCENT: AtomicI32 = AtomicI32::new(100);
 static HEART_PROTECTION: AtomicBool = AtomicBool::new(false);
 /// The Debug tab's action waiting for Link's next update (`HOS_OPT_CHEAT_ACTION`'s take), 0 none.
 static MENU_ACTION: AtomicI32 = AtomicI32::new(0);
-/// The live input file's `!cheat <action>` waiting (test runs: `hos_oot_live_action`), 0 none.
+/// The live input file's `!cheat <action>` waiting (test runs: `hos_game_live_action`), 0 none.
 static LIVE_ACTION: AtomicI32 = AtomicI32::new(0);
 
 /// The Debug tools are on: the Cheats mod's row (a run's LONGSHOT_SET too), the mod itself on. Off by default.
@@ -87,12 +87,12 @@ pub fn speed_percent() -> i32 {
     if (100..=400).contains(&percent) { percent } else { 100 }
 }
 
-/// Sets heart protection (default off): Link takes no damage (read by the damage's site, `hos_oot_hearts_enabled`).
+/// Sets heart protection (default off): Link takes no damage (read by the damage's site, `hos_game_hearts_enabled`).
 pub fn set_heart_protection(on: bool) {
     HEART_PROTECTION.store(on, Ordering::Relaxed);
 }
 
-/// Whether heart protection is on (`hos_oot_hearts_enabled`): an input movie's, while one plays and holds it, else
+/// Whether heart protection is on (`hos_game_hearts_enabled`): an input movie's, while one plays and holds it, else
 /// the row's.
 #[must_use]
 pub fn hearts_protected() -> bool {
@@ -175,7 +175,7 @@ pub fn give_live_action(code: i32) {
     LIVE_ACTION.store(code, Ordering::Relaxed);
 }
 
-/// Whether the flight's double-jump shortcut may work: Link is in play (`hos_oot_flight_shortcut_ready`).
+/// Whether the flight's double-jump shortcut may work: Link is in play (`hos_game_flight_shortcut_ready`).
 #[must_use]
 pub fn flight_shortcut_ready() -> bool {
     crate::session::player_seen()
@@ -340,7 +340,7 @@ fn set_hold(f: impl FnOnce(&mut FlightHold)) {
     });
 }
 
-/// Link's update (player.update, `hos_oot_lift_player`): `actor` is the one the movement update runs for. Only Link's
+/// Link's update (player.update, `hos_game_lift_player`): `actor` is the one the movement update runs for. Only Link's
 /// (GameActor's vtable, his movement pointing back at him, his player record) goes on: the services are told he was
 /// seen, the opening skip lets go when no event plays, the high-fps fix and the actor spawner have their turn, then
 /// the Debug tab's tools, the control bridge's state tap and the input movie.
@@ -388,7 +388,7 @@ pub fn player_update(g: &mut GuestCtx<'_>, actor: u64) {
 }
 
 impl Tools {
-    /// The Debug tab's tools at Link's update (`oot_update_player_cheats`).
+    /// The Debug tab's tools at Link's update (`game_update_player_cheats`).
     fn update(&mut self, g: &mut GuestCtx<'_>, actor: u64, components: u64) {
         self.travel.perf_pose(actor);
         // An event that takes Link (a map change he flew into, the age switch's, a cutscene) waits for him to stand,
@@ -483,7 +483,7 @@ impl Tools {
         }
     }
 
-    /// Movement speed (`oot_player_speed`): Link's controller and the percent for [`cct_speed`], which scales the
+    /// Movement speed (`game_player_speed`): Link's controller and the percent for [`cct_speed`], which scales the
     /// forward speed the game sets on it. (The controller's speed rate beside it, +476, is no use: the game sets it
     /// again before each step.)
     fn player_speed(&mut self, components: u64) {
@@ -619,7 +619,7 @@ pub fn remainder(a: f32, b: f32) -> f32 {
     (a - (a / b).round_ties_even() * b) as f32
 }
 
-/// Whether the game moved Link since the flight last placed him (`oot_flight_moved_away`): more than 2 units (the
+/// Whether the game moved Link since the flight last placed him (`game_flight_moved_away`): more than 2 units (the
 /// flight moves him 4 a second) from where it holds him. A respawn after a fall or a warp keeps his actor, so the
 /// flight took him straight back over the same drop: he fell, respawned and fell again until the flight was switched
 /// off. It starts again from where the game put him instead.
@@ -664,7 +664,7 @@ fn read_vec3_f64(base: u64, off: u64) -> Option<[f64; 3]> {
     Some([mem::read(base, off)?, mem::read(base, off + 8)?, mem::read(base, off + 16)?])
 }
 
-/// Link's character controller from his components (`oot_player_controller`): the one OneShotPhysicsCctChangePosition
+/// Link's character controller from his components (`game_player_controller`): the one OneShotPhysicsCctChangePosition
 /// moves, `None` when the chain is not there or ends at something else.
 #[must_use]
 pub fn player_controller(components: u64) -> Option<u64> {
@@ -683,7 +683,7 @@ fn controller_moves() -> bool {
 }
 
 /// (issue 1113, `HOS_INPUT_SYNC`) Link put at `pos` through the game's own move of his character controller, as
-/// Mark and Return do, so his physics body moves with him (`oot_put_link`); `false` when the controller or the move is
+/// Mark and Return do, so his physics body moves with him (`game_put_link`); `false` when the controller or the move is
 /// not there.
 pub fn put_link(g: &mut GuestCtx<'_>, components: u64, pos: [f32; 3]) -> bool {
     let Some(controller) = player_controller(components) else { return false };
@@ -719,7 +719,7 @@ fn write_rotation(matrix: u64, yaw: f32) {
     }
 }
 
-/// player.flightRotation (`hos_oot_flight_rotation`): while the flight moves Link's controller, the rotation it is
+/// player.flightRotation (`hos_game_flight_rotation`): while the flight moves Link's controller, the rotation it is
 /// given is the flight's yaw.
 pub fn flight_rotation(controller: u64, matrix: u64) {
     let h = hold();
@@ -728,7 +728,7 @@ pub fn flight_rotation(controller: u64, matrix: u64) {
     }
 }
 
-/// player.pose (`hos_oot_flight_pose`): once after the flight moved him, Link's pose is turned to the flight's yaw.
+/// player.pose (`hos_game_flight_pose`): once after the flight moved him, Link's pose is turned to the flight's yaw.
 pub fn flight_pose(actor: u64, matrix: u64) {
     let h = hold();
     if actor != 0 && h.pose_actor == actor {
@@ -765,7 +765,7 @@ pub fn scaled_speed(speed: f32, percent: i32, unit: SpeedUnit) -> Option<f32> {
     (per_second <= SPEED_SCALED_MAX).then(|| speed * (percent as f32 / 100.0))
 }
 
-/// A character controller's forward speed being set (`hos_oot_cct_speed`, s0): Link's scaled by Movement speed while
+/// A character controller's forward speed being set (`hos_game_cct_speed`, s0): Link's scaled by Movement speed while
 /// it is above 1x and the player steers him (a scene's walk, as the one into a map, keeps its pace), the physics step
 /// moving him by it with its collisions. Every other controller as it is.
 pub fn cct_speed(g: &mut GuestCtx<'_>, controller: u64, unit: SpeedUnit) {
@@ -783,7 +783,7 @@ pub fn cct_speed(g: &mut GuestCtx<'_>, controller: u64, unit: SpeedUnit) {
 
 // ---- the gameplay camera and the free camera ----
 
-/// Camera zero's view (`oot_gameplay_view`), whatever its type; `None` when the cameras are not there.
+/// Camera zero's view (`game_gameplay_view`), whatever its type; `None` when the cameras are not there.
 #[must_use]
 pub fn gameplay_view() -> Option<u64> {
     let holder = mem::read_ptr(layout::CAMERA_HOLDER, 0)?;
@@ -810,7 +810,7 @@ pub fn float_within(v: f64) -> f32 {
     if f64::from(f).abs() > v.abs() { f32::from_bits(f.to_bits() - 1) } else { f }
 }
 
-/// The view's yaw and pitch in radians from its eye and target (`oot_camera_angles`), as the control bridge's camera
+/// The view's yaw and pitch in radians from its eye and target (`game_camera_angles`), as the control bridge's camera
 /// is: yaw 0 toward +z and pi/2 toward +x, in [-pi, pi]; pitch 0 level, positive looking up, in [-pi/2, pi/2]. (Not
 /// the view's fields at +0x1a4 and +0x18c: they read 0.0 all through a game.) `None` when the view has no direction
 /// (straight up or down, the eye on the target) or a value no place has.
@@ -834,7 +834,7 @@ pub fn view_axes(yaw: f64, pitch: f64) -> [[f64; 3]; 3] {
     [[cy, 0.0, -sy], [-sp * sy, cp, -sp * cy], [cp * sy, sp, cp * cy]]
 }
 
-/// The view matrix of an eye with those axes, as the game lays it out (`oot_write_view`): world to view, row-major
+/// The view matrix of an eye with those axes, as the game lays it out (`game_write_view`): world to view, row-major
 /// 3x4 floats, rows right, up and back, column 3 `-dot(row, eye)`.
 #[must_use]
 pub fn view_matrix(eye: [f64; 3], axes: [[f64; 3]; 3]) -> [f32; 12] {
@@ -870,7 +870,7 @@ static FREE: Mutex<FreeCamera> =
     Mutex::new(FreeCamera { active_view: 0, last_tick: 0, eye: [0.0; 3], yaw: 0.0, pitch: 0.0 });
 
 impl FreeCamera {
-    /// The free camera's step (`oot_build_free_view`): `view` the one it flies (0: off, it lets go), its matrix
+    /// The free camera's step (`game_build_free_view`): `view` the one it flies (0: off, it lets go), its matrix
     /// written at `out`. It starts from the game's eye, looking where the game looked, and flies with the host's
     /// free-camera input while the game has the input.
     fn step(&mut self, view: u64, out: u64) {
@@ -914,7 +914,7 @@ impl FreeCamera {
     }
 }
 
-/// A script mod's camera override, at the free camera's place (`oot_mod_view`): the game's eye and target recorded,
+/// A script mod's camera override, at the free camera's place (`game_mod_view`): the game's eye and target recorded,
 /// and the override's view written in place of the game's matrix. `true` when it wrote one.
 fn mod_view(view: u64) -> bool {
     if !crate::camera::active() {
@@ -934,7 +934,7 @@ fn mod_view(view: u64) -> bool {
 }
 
 /// The view matrix the frame is drawn with, once every writer has had its turn (the game's, the free camera's or a
-/// mod's), for the mods' world roots and projections (`oot_record_matrix`). With nothing watched, one load.
+/// mod's), for the mods' world roots and projections (`game_record_matrix`). With nothing watched, one load.
 fn record_matrix(view: u64) {
     if !crate::camera::active() {
         return;
@@ -947,7 +947,7 @@ fn record_matrix(view: u64) {
     crate::camera::matrix_hook(&m);
 }
 
-/// camera.view (`hos_oot_free_view`): each view the game builds, after its own camera update. Only camera zero's
+/// camera.view (`hos_game_free_view`): each view the game builds, after its own camera update. Only camera zero's
 /// gameplay view (the same matrix routine serves other cameras): a mod's view wins over the free camera (which starts
 /// again after it), then the free camera's, then the matrix is recorded for the mods.
 pub fn free_view(view: u64) {
@@ -967,7 +967,7 @@ pub fn free_view(view: u64) {
 
 // ---- the Cheats page's edits and the hour ----
 
-/// Sets the world clock to `hour`:00 (`oot_set_time`): `ExecuteWmSetTime` passes seconds since midnight to the world
+/// Sets the world clock to `hour`:00 (`game_set_time`): `ExecuteWmSetTime` passes seconds since midnight to the world
 /// manager.
 pub fn set_time(g: &mut GuestCtx<'_>, hour: u32) {
     let world = mem::read_ptr(Location::state_world.addr(), 0).and_then(|s| mem::read_ptr(s, 0));
@@ -979,7 +979,7 @@ pub fn set_time(g: &mut GuestCtx<'_>, hour: u32) {
     log::info(&format!("cheats: requested {hour:02}:00"));
 }
 
-/// A pouch edit (`oot_edit_pouch`): one of [`layout::POUCH_EDIT_ITEMS`] changed by -10 to 10, by its action code.
+/// A pouch edit (`game_edit_pouch`): one of [`layout::POUCH_EDIT_ITEMS`] changed by -10 to 10, by its action code.
 pub fn edit_pouch(g: &mut GuestCtx<'_>, code: i32) {
     let k = code - POUCH_ACTION;
     if k < 0 {
@@ -995,7 +995,7 @@ pub fn edit_pouch(g: &mut GuestCtx<'_>, code: i32) {
     }
 }
 
-/// An Inventory page edit (`oot_inventory_edit`): a song learned or forgotten (its saved flag; songs have no
+/// An Inventory page edit (`game_inventory_edit`): a song learned or forgotten (its saved flag; songs have no
 /// quantity), an item unlocked (one) or relocked (all), or a quantity changed. A mask returns whichever mask is in
 /// the shared slot first, and is added as `Item_Mask_X`, as the shop does, and removed under whichever spelling holds
 /// it.

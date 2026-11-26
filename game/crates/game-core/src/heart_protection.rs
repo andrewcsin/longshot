@@ -1,6 +1,6 @@
 //! Heart protection: Link keeps his life through a hit (the Cheats mod's Debug row, input movies, the test runs'
 //! switch: `crate::debug::hearts_protected`), at the two places the game writes his life, the hook sites
-//! `player.lifeHit` and `player.lifeWrite` (host/oot_damage.c's protection, the core's engine callbacks there:
+//! `player.lifeHit` and `player.lifeWrite` (host/game_damage.c's protection, the core's engine callbacks there:
 //! `crate::engine`). Damage taken, the mod that scaled the same writes, is TypeScript over a last damage rule now
 //! (`rules.damageTaken`, `crate::rules`); this is the part of it that every user of the hearts' protection shares.
 //!

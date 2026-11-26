@@ -1,5 +1,5 @@
 # rules.bottles: what an empty bottle is filled with (BottleRule, types.toml; api::services::rules over
-# oot::rewards). Applied where the event action that fills an empty bottle (a cow's milk) names its content
+# game_core::rewards). Applied where the event action that fills an empty bottle (a cow's milk) names its content
 # (the inline site rules.bottle); the contents' names are resolved to the game's numbers by the game's own lookup.
 
 [namespace]

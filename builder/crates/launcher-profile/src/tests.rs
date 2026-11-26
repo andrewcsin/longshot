@@ -14,13 +14,13 @@ fn scratch(name: &str) -> PathBuf {
 /// The launcher's own check file's profile (LongshotLauncher's ProfileModelChecks), with a key of the builder's and
 /// the Mod API's `"mods"` (a key this crate keeps without reading).
 const ANA: &str = r##"{ "v": 1, "name": "Ana", "builder_note": {"kept": [1, 2], "z": 0, "a": 1}, "mods": [ {"id": "local/a", "on": false, "granted": ["network"]}, {"id": "b"} ],
-  "upscalers": ["dlss", "xess"], "game": "/games/oot.nup", "start_slot": "slot_02" }"##;
+  "upscalers": ["dlss", "xess"], "game": "/games/game.nup", "start_slot": "slot_02" }"##;
 
 #[test]
 fn the_known_keys_are_read() {
     let p = Profile::parse(ANA).unwrap();
     assert_eq!(p.name().as_deref(), Some("Ana"));
-    assert_eq!(p.game().as_deref(), Some("/games/oot.nup"));
+    assert_eq!(p.game().as_deref(), Some("/games/game.nup"));
     assert_eq!(p.start_slot(), Some(Ok(2)));
     assert_eq!(p.upscalers(), Ok(vec![Upscaler::Dlss, Upscaler::Xess]));
     assert_eq!(p.version(), None, "none: the launcher's default");
@@ -107,7 +107,7 @@ fn written_whole_and_read_back() {
     assert_eq!(l.read(), Err(Error::Missing));
     let mut p = Profile::new();
     p.set_string("name", Some("Default"));
-    p.set_string("game", Some("/g/oot.nup"));
+    p.set_string("game", Some("/g/game.nup"));
     p.write(&l.file()).unwrap();
     assert_eq!(l.read().unwrap(), Profile::parse(&p.to_text()).unwrap());
     assert!(!d.join("profile.json.bak").exists(), "the backup taken away once written");
@@ -123,7 +123,7 @@ fn written_whole_and_read_back() {
         assert_eq!(l.read().unwrap(), Profile::parse(&q.to_text()).unwrap());
         p.write(&l.file()).unwrap();
     }
-    assert_eq!(p.to_text(), "{\n  \"v\": 1,\n  \"name\": \"Default\",\n  \"game\": \"/g/oot.nup\"\n}\n");
+    assert_eq!(p.to_text(), "{\n  \"v\": 1,\n  \"name\": \"Default\",\n  \"game\": \"/g/game.nup\"\n}\n");
     std::fs::write(l.file(), vec![b' '; FILE_MAX as usize]).unwrap();
     assert_eq!(l.read(), Err(Error::TooLarge));
     std::fs::remove_dir_all(&d).unwrap();

@@ -1,4 +1,4 @@
-# rules.falls: the damage Link takes from a fall (ScaleRule, types.toml; api::services::rules over oot::rules).
+# rules.falls: the damage Link takes from a fall (ScaleRule, types.toml; api::services::rules over game_core::rules).
 # Applied where the game works out a fall's damage (the inline site rules.fall).
 
 [namespace]

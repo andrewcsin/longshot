@@ -1,4 +1,4 @@
-//! The sprint at its two hook sites (`host/oot_sprint.c`'s `hos_sprint_link` and `hos_sprint_stance`, over
+//! The sprint at its two hook sites (`host/game_sprint.c`'s `hos_sprint_link` and `hos_sprint_stance`, over
 //! `crate::hooks`), and the sprint and the Walk key as the host's controller reads reach them.
 //!
 //! Two places load Link's input flags: his movement update (`sprint.link`, for the sprint's start and keep tests) and
@@ -35,7 +35,7 @@ pub(crate) fn on_link(cx: &mut SiteCx<'_, '_>) -> i32 {
             let resumed = SPRINT.link_updated();
             let (kind, id) = SPRINT.with_stillness(|still| game::state_kind(link, resumed, still));
             SPRINT.set_state_id(id);
-            let (on, said) = SPRINT.step(kind, resumed, oot::menus::sprint_active(), game::frame_step_frames());
+            let (on, said) = SPRINT.step(kind, resumed, game_core::menus::sprint_active(), game::frame_step_frames());
             if on {
                 game::dash_link(g);
             }
@@ -61,7 +61,7 @@ pub fn input(read: InputRead) -> u64 {
     if !RUNNING.load(Ordering::Acquire) {
         return read.buttons;
     }
-    let (buttons, said) = SPRINT.input(read, oot::state::event_running);
+    let (buttons, said) = SPRINT.input(read, game_core::state::event_running);
     if let Some(said) = said {
         log::say(said.line());
     }

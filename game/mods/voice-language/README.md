@@ -29,4 +29,4 @@ Longshot.exe mod check game/mods/voice-language
 
 ## Why it is built in
 
-It replaces `host/oot_voice.c` and its switch `HOS_VOICE_OPTION_FOLLOW`: turning the mod off is what `=0` did.
+It replaces `host/game_voice.c` and its switch `HOS_VOICE_OPTION_FOLLOW`: turning the mod off is what `=0` did.

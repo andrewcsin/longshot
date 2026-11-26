@@ -1,6 +1,6 @@
 //! The fake game's camera: the view the game builds each frame (a test's `game.camera.set`), handed to the hooks the
-//! game's view and lens sites call (`oot::camera`'s `view_hook`, `fov_hook`, `matrix_hook`), its angle scaled by the
-//! mods' field-of-view factors as the game's lens does (`oot::camera::lens`), and the view the game draws then: a
+//! game's view and lens sites call (`game_core::camera`'s `view_hook`, `fov_hook`, `matrix_hook`), its angle scaled by the
+//! mods' field-of-view factors as the game's lens does (`game_core::camera::lens`), and the view the game draws then: a
 //! mod's override while one is on.
 
 use serde_json::{Value as J, json};
@@ -78,19 +78,19 @@ impl Camera {
             self.drawn = None;
             return;
         };
-        let (e, t, overridden) = match oot::camera::view_hook(eye, target) {
+        let (e, t, overridden) = match game_core::camera::view_hook(eye, target) {
             Some((e, t)) => (e, t, true),
             None => (eye, target, false),
         };
         // (the game's lens: the mods' field-of-view factor on its angle, then an override's in its place)
         let game = fov.to_radians() as f32;
-        let scaled = oot::camera::lens::angle_at(game, oot::camera::lens::scale());
+        let scaled = game_core::camera::lens::angle_at(game, game_core::camera::lens::scale());
         let degrees = |a: f32| f64::from(a).to_degrees();
-        let angle = match oot::camera::fov_hook(scaled.unwrap_or(game)) {
+        let angle = match game_core::camera::fov_hook(scaled.unwrap_or(game)) {
             Some(a) => degrees(a),
             None => scaled.map_or(fov, degrees),
         };
-        oot::camera::matrix_hook(&matrix(e, t));
+        game_core::camera::matrix_hook(&matrix(e, t));
         // (the game's lens is an f32 in radians: its degrees are given as that f32's shortest decimal, 20 and not
         //  19.999999 for a mod's 20)
         let angle = (angle as f32).to_string().parse().unwrap_or(angle);

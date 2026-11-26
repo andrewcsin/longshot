@@ -1,7 +1,7 @@
 """Characterize the current #1519 host cap and swapchain policy with source cuts.
 
 The game's own limiter, its nominal rate and the frame's step are the game side's (game/game.h game_presented, which
-realtime_step calls with the cap it paces at: game/crates/oot's video.rs, whose tests check the limiter, the rate and
+realtime_step calls with the cap it paces at: game/crates/game-core's video.rs, whose tests check the limiter, the rate and
 the step); here a spy checks the host hands it the cap of each row.
 
 Run with python -I -B tests/test_pacing_policy.py [--cxx clang++].

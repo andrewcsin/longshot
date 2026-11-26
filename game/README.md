@@ -1,4 +1,4 @@
-# game/: Ocarina of Time
+# game/: the game
 
 Everything of Longshot's that is about the game, rather than the Switch it ran on. The host (`host/`) is the generic
 Horizon OS layer: memory, threads, files, input, audio, video. The renderer (`gpu/`) is the generic NVN-to-Vulkan
@@ -14,7 +14,7 @@ The line is two headers, one each way. `tests/test_game_boundary.py` checks it.
 | [`host/game_host.h`](../host/game_host.h) | What the host gives the game: guest memory and `Ctx`, calling guest code (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the frame's clock, the input recordings, the button prompts, the mods' network engine (`hos_net_*`), the run's switches and quit | `game/` only (with the lift's runtime, `a64.h`) |
 | [`game/game.h`](game.h) | What the game gives the host and the renderer: its start (`game_init`), the frame's hooks, input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance summary, the files mods replace, the game's rows of the Insert menu, the system mods' IPC endpoints the network engine opens (`game_system_ipc`) | `host/` and `gpu/` (with [`game/options.h`](options.h), the game's option ids) |
 
-A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hooks go by `game.h`'s generic names.
+A file of `host/` or `gpu/` names no `game_` or `hos_game_` symbol: the game's hooks go by `game.h`'s generic names.
 
 ## What is here
 
@@ -50,10 +50,10 @@ written as the camera's lens is:
 
 - the site's slot is `game-sites`', made from its row (`sites/sites.toml`, or a built-in mod's own site's
   `sites.toml`: Text speed and size's, in `mods/text`; an engine feature's row names its callback, `engine`); the core
-  installs its engine callbacks at start (`crates/oot/src/engine.rs`: the camera API's lens on `camera.lens`, `oot::camera::lens`, which the Field of view
+  installs its engine callbacks at start (`crates/game-core/src/engine.rs`: the camera API's lens on `camera.lens`, `game_core::camera::lens`, which the Field of view
   mod's `setFovScale` scales), and a Rust system mod puts its handler on the sites its manifest names;
 - the handler takes the site's registers as a `GuestCtx` and calls safe code: no `extern "C"` of its own;
-- the guest's addresses and the fields' offsets are named constants (`oot::layout`), never numbers in feature code;
+- the guest's addresses and the fields' offsets are named constants (`game_core::layout`), never numbers in feature code;
 - every access is checked (`GuestPtr::read` and `write`: not in the null page, aligned, inside the guest window) and
   copies the bytes in place through the host's range of the window; a write marks its pages, so the renderer's
   captures and the watches see it;
@@ -72,7 +72,7 @@ Ryzen 9 7900X (2026-11-24); a PC with no network and no fetched crates cannot ma
 
 ## The game side in Rust
 
-Everything about Ocarina of Time rather than about the Switch lives here: the hook sites and what runs at them, the
+Everything about the game rather than about the Switch lives here: the hook sites and what runs at them, the
 player features, the game's settings, mods and the whole mod API. The host (`host/`) emulates the Switch, the
 renderer (`gpu/`) draws; neither knows the game. The rules and the reasons are in [DESIGN.md](DESIGN.md); this page is
 where things are.
@@ -86,7 +86,7 @@ where things are.
 | `crates/guest` | Guest memory and registers: the only `unsafe` for them |
 | `crates/host-sys` | The host's side of the boundary (`host/game_host.h`), as Rust |
 | `crates/game-sites` | The hook-site runtime and the frame phases |
-| `crates/oot` | The game, typed: addresses, structs, game calls, game services, the core fixes |
+| `crates/game-core` | The game, typed: addresses, structs, game calls, game services, the core fixes |
 | `crates/content` | What mods add to the game's files: RomFS layers, texts, packs, patches |
 | `crates/api` | The mod API: services, permissions, the undo journal, storage, settings, the loader |
 | `crates/script` | Script mods: QuickJS-ng, budgets, TypeScript |
@@ -120,7 +120,7 @@ What stands in for something not in this tree yet, or binds what will move:
   cannot import thread-local data); the chains read and set it through `hos_site_callee_get` and `_set`.
 - `host_sys::sites` binds the host's C callbacks the core installs on sites: the zstd decodes (`host/hos_zstd.c`),
   declared in `game_host.h`. The renderer's sites (the scene format, dynamic resolution, the fixed scale) are Rust,
-  `oot::render`, reading and writing the host's state through `host_sys::render` (`host/nn_vi.c`'s variables).
+  `game_core::render`, reading and writing the host's state through `host_sys::render` (`host/nn_vi.c`'s variables).
 - `game.h` is one header for both host and renderer; every function in it is `longshot-game`'s.
 - Host functions the Rust needs that the host's C did not have, in `host/game_host.h` (or the host headers it
   re-exports): `game_run` (`host/game_call.c`, a call on a hook's context with no registers put back); `hos_locations_resolved`, the build's named
@@ -158,20 +158,20 @@ What stands in for something not in this tree yet, or binds what will move:
   derived the same on every PC, `content.md`), and the items' grant queue is still one a mod, not one a slot.
   `storage.profile` is the launcher profile's (its list, the `profile.json` of `LONGSHOT_PROFILE`), not the mod's
   own save folder's.
-- Camera rigs (`oot::camera::View`): a view on Link is his feet plus an offset turned by his facing, and
+- Camera rigs (`game_core::camera::View`): a view on Link is his feet plus an offset turned by his facing, and
   `camera.follow` puts it on any actor the same way (its address published, checked each update with
   `actors::is_game_actor`; gone once the actors' list drops it). Later: a true bone site. A rig on a bone goes through
   a hidden actor bound to the bone (`actors.attach`) and followed, a frame behind the bone; reading the model's bone
   matrices at a site after the skeleton's update needs their layout and that site, neither known yet. Left over: hiding
   a part of Link's model (his head, for first person) needs the model's parts (only the whole model's shown byte is
   known); a rig's `near` past the head stands in. `collide` cannot cast at the view site (the query takes the physics
-  world's lock, which the step holds while it waits on job batches, `oot::rays`): the main thread asks a ray from the
-  pivot to the eye each frame through `oot::rays` and the view site keeps the eye within the last answer's reach, a
+  world's lock, which the step holds while it waits on job batches, `game_core::rays`): the main thread asks a ray from the
+  pivot to the eye each frame through `game_core::rays` and the view site keeps the eye within the last answer's reach, a
   frame or two late; absent while `world.ray` is (Preview). `drivePlayerFacing` writes the player camera's yaw
-  (+0x1a4, the field `oot::camera::mouse` turns) at `camera.update`, in place of the mouse look that frame; the
+  (+0x1a4, the field `game_core::camera::mouse` turns) at `camera.update`, in place of the mouse look that frame; the
   view's yaw less the camera's is taken from the game's own views (a multiple of 90 degrees), not assumed. A rig's
   `near` is written into the gameplay projection at `camera.lens` (x20 there, sead's `PerspectiveProjection`:
-  `oot::layout::camera`), read from the code and not seen in a run.
+  `game_core::layout::camera`), read from the code and not seen in a run.
 - The unsafe tier is built and checked without the game, not yet played: a mod's `sites.toml` placed by the lift
   (`sites::modsites`, `gen/mod_sites.txt` into the game folder, read at the start), a manifest mod's `exefs/` under
   `exefs`, `vslot` sites (`game_sites::vslot`, a host call's thunk in the slot; no site of the supported build's table

@@ -185,9 +185,9 @@ impl Tables {
         Ok(out)
     }
 
-    /// The named locations the game's Rust reads: `crates/oot/src/locations.rs` (its `locations!` list).
+    /// The named locations the game's Rust reads: `crates/game-core/src/locations.rs` (its `locations!` list).
     pub fn game_list(&self) -> PathBuf {
-        self.dir.join("crates").join("oot").join("src").join("locations.rs")
+        self.dir.join("crates").join("game-core").join("src").join("locations.rs")
     }
 
     /// `path` as messages name it: from the repository's root (`game/sites/sites.toml`).

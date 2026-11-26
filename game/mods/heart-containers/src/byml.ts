@@ -1,6 +1,6 @@
 // The map files' placements, from their BYML: the 64-bit placement ids of the actors of one kind, read with bounds
 // (anything short or odd reads as "not found", never a fault). Ported from the native mod's containers.rs
-// (`byml_actor_ids`, itself host/oot_heart_containers.c's `heart_byml_actor_ids`), with its tests (test/byml.test.ts).
+// (`byml_actor_ids`, itself host/game_heart_containers.c's `heart_byml_actor_ids`), with its tests (test/byml.test.ts).
 //
 // A map file (`Banc/<map>/<map>_Static.bcett.byml`, once decoded) is a BYML document of either byte order ("YB" little,
 // "BY" big): a header with the key table's place at 4, the string table's at 8 and the root at 12; the root a

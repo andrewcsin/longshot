@@ -52,4 +52,4 @@ Longshot.exe mod check game/mods/shadows
 
 ## Why it is built in
 
-It replaces `host/oot_shadow.c`, `host/oot_shadow_fit.c` and their callbacks, keeping the old option's key (56). It needs the unsafe tier, which only a built-in mod gets without the player's code warning.
+It replaces `host/game_shadow.c`, `host/game_shadow_fit.c` and their callbacks, keeping the old option's key (56). It needs the unsafe tier, which only a built-in mod gets without the player's code warning.

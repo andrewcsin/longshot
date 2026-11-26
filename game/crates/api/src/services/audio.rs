@@ -78,7 +78,7 @@ impl Services {
                     Some(Place::At(p)) => (json!({ "x": p[0], "y": p[1], "z": p[2] }), serde_json::Value::Null),
                     Some(Place::On(h)) => (
                         serde_json::Value::Null,
-                        oot::actors::find(main, oot::actors::Handle { id: h.id, generation: h.generation })
+                        game_core::actors::find(main, game_core::actors::Handle { id: h.id, generation: h.generation })
                             .map_or(serde_json::Value::Null, |x| json!(x.address)),
                     ),
                     None => (serde_json::Value::Null, serde_json::Value::Null),
@@ -268,10 +268,10 @@ impl Services {
         if a.placed.is_empty() {
             return;
         }
-        match oot::camera::last() {
-            oot::camera::Last::Live(c) => a.view = Some((c.eye, c.target)),
-            oot::camera::Last::NotLive => a.view = None,
-            oot::camera::Last::Torn => {}
+        match game_core::camera::last() {
+            game_core::camera::Last::Live(c) => a.view = Some((c.eye, c.target)),
+            game_core::camera::Last::NotLive => a.view = None,
+            game_core::camera::Last::Torn => {}
         }
         let mixer = Arc::clone(&a.mixer);
         let view = a.view;
@@ -280,8 +280,9 @@ impl Services {
                 return false;
             }
             if let Place::On(h) = p.place
-                && let Some(pos) = oot::actors::find(main, oot::actors::Handle { id: h.id, generation: h.generation })
-                    .and_then(|x| x.pos)
+                && let Some(pos) =
+                    game_core::actors::find(main, game_core::actors::Handle { id: h.id, generation: h.generation })
+                        .and_then(|x| x.pos)
             {
                 p.at = pos.map(f64::from);
             }

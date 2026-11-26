@@ -32,7 +32,7 @@
 
    What reaches the game's memory while it runs is the game side's (the live part, below): the textures and the layouts
    the Button prompts system mod writes (game/mods/prompts), the font and the texts the core's engine callbacks
-   (game/crates/oot/src/prompts.rs). This file keeps the files served, the face, the controls and the runs they choose. */
+   (game/crates/game-core/src/prompts.rs). This file keeps the files served, the face, the controls and the runs they choose. */
 #include "hos.h"
 #include "romfs.h"
 #include "hos_paths.h"
@@ -187,7 +187,7 @@ static int choose_face(const char *dir) {
     int choice = 0;
     snprintf(path, sizeof path, "%sprompts/keyboard", dir);
     keyboard_built = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-    game_prompts_keyboard_built(keyboard_built);   /* (the texts' sticks: oot::prompts) */
+    game_prompts_keyboard_built(keyboard_built);   /* (the texts' sticks: game_core::prompts) */
     FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
     if (f) {
         while (fgets(line, sizeof line, f))
@@ -610,7 +610,7 @@ static int build_textures(char *out, size_t cap) {
      region (find_layouts); written by the mod only where the game's bytes are still the file's.
    - The font (External.bfotf, every face's icons): where FreeType reads it (found by the engine callback on font.glyphRender);
      only its cmap changes (for the texts set after), and the texts' button codes are rewritten to the face's own (the engine
-     callbacks on text.boxLayout and text.boxDraw: game/crates/oot/src/prompts.rs).
+     callbacks on text.boxLayout and text.boxDraw: game/crates/game-core/src/prompts.rs).
    A change puts the game's own bytes back where the runs written before fall, then writes the runs the new face and controls
    choose (as the start: texture_runs, layout_runs). Only within what was found: the rest waits for the next start. */
 static int in_runs(uint64_t a, uint64_t n, const Run *runs, size_t nruns) {

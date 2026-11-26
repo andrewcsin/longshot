@@ -1,5 +1,5 @@
 // Field of view's number: what the setting's value asks of the game's lens, as the native mod it replaced had it
-// (game/mods/fov/src/settings.rs and oot::sysmods::fov, removed).
+// (game/mods/fov/src/settings.rs and game_core::sysmods::fov, removed).
 
 /** The slider's values; anything else is the game's own angle. */
 export const MIN = 50;

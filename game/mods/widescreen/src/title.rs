@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::wide::has_draw_picture;
 use crate::wide::{PictureSite, draw_piece, drawer_packed};
+use game_core::mem;
 use guest::GuestCtx;
-use oot::mem;
 
 use crate::names::Rule;
 use crate::state::with_ui;

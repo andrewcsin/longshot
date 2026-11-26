@@ -1,7 +1,7 @@
-//! The state tap: OoT's read-only samples for the control bridge (docs/dev/reference/control-bridge.md), and its
-//! flags' changes. (This was host/oot_state_tap.c.)
+//! The state tap: the game's read-only samples for the control bridge (docs/dev/reference/control-bridge.md), and its
+//! flags' changes. (This was host/game_state_tap.c.)
 //!
-//! `status.game` holds the last snapshot ([`ask`], [`sample`]); `subscribe events:["oot"]` samples every n presents,
+//! `status.game` holds the last snapshot ([`ask`], [`sample`]); `subscribe events:["game-core"]` samples every n presents,
 //! with an optional watch list and changed flags ([`watch`], [`poll`]). There is no file channel. With the bridge off
 //! a tap costs one early return; with it on, a cheap atomic deadline skips the capture unless a status request is
 //! pending or a subscriber without a pending sample is due.
@@ -32,12 +32,12 @@ use crate::flags::{FlagKind, FlagTable, GameData, Slot};
 use crate::layout::state_tap as layout;
 use crate::mem;
 
-/// A sample's longest, its NUL included (`HOS_CONTROL_OOT_JSON`): 64 watched strings, each at most 63 bytes escaped to
+/// A sample's longest, its NUL included (`HOS_CONTROL_GAME_JSON`): 64 watched strings, each at most 63 bytes escaped to
 /// six JSON bytes, plus names, core fields and 32 changes.
 pub const JSON_MAX: usize = 32768;
-/// The bridge's connection slots (`HOS_CONTROL_OOT_CLIENTS`).
+/// The bridge's connection slots (`HOS_CONTROL_GAME_CLIENTS`).
 pub const CLIENTS: usize = 8;
-/// The most flags a watch names (`HOS_CONTROL_OOT_FLAGS`).
+/// The most flags a watch names (`HOS_CONTROL_GAME_FLAGS`).
 pub const FLAGS_MAX: usize = 64;
 /// The most changes a sample sends.
 pub const CHANGES_MAX: usize = 32;
@@ -373,7 +373,7 @@ impl Scan {
         self.reported = sizes;
         let total: u32 = sizes.iter().sum();
         host_sys::log::info(&format!(
-            "control: oot changes scan: Bool={} Int={} Enum={} UInt={} slots={total} slice={SCAN_SLOTS} presents={}",
+            "control: game changes scan: Bool={} Int={} Enum={} UInt={} slots={total} slice={SCAN_SLOTS} presents={}",
             sizes[0],
             sizes[1],
             sizes[2],
@@ -653,7 +653,7 @@ impl StateTap {
         }
     }
 
-    /// A status request (`hos_oot_sample_ask`): its ticket, answered by the next tap.
+    /// A status request (`hos_game_sample_ask`): its ticket, answered by the next tap.
     pub fn ask(&self) -> u64 {
         let mut s = lock(&self.shared);
         if s.waiters == 0 {
@@ -666,7 +666,7 @@ impl StateTap {
         ticket
     }
 
-    /// A request no longer waited for (`hos_oot_sample_cancel`).
+    /// A request no longer waited for (`hos_game_sample_cancel`).
     pub fn cancel(&self, ticket: u64) {
         if ticket == 0 || self.published.load(Ordering::Acquire) >= ticket {
             return;
@@ -678,7 +678,7 @@ impl StateTap {
         }
     }
 
-    /// The last snapshot (`hos_oot_sample`), once the request `ticket` is answered (0: whatever there is); `None`
+    /// The last snapshot (`hos_game_sample`), once the request `ticket` is answered (0: whatever there is); `None`
     /// while there is none.
     #[must_use]
     pub fn sample(&self, ticket: u64) -> Option<String> {
@@ -689,7 +689,7 @@ impl StateTap {
         (!s.latest.0.is_empty()).then(|| text_of(&s.latest.0))
     }
 
-    /// Sets or clears (`None`) a connection slot's watch (`hos_oot_watch`).
+    /// Sets or clears (`None`) a connection slot's watch (`hos_game_watch`).
     pub fn watch(&self, slot: usize, watch: Option<&Watch>) {
         if slot >= CLIENTS {
             return;
@@ -710,7 +710,7 @@ impl StateTap {
         s.schedule(&self.due);
     }
 
-    /// A connection slot's sample, when one is ready (`hos_oot_poll`); taken.
+    /// A connection slot's sample, when one is ready (`hos_game_poll`); taken.
     #[must_use]
     pub fn poll(&self, slot: usize) -> Option<String> {
         if slot >= CLIENTS {
@@ -732,7 +732,7 @@ impl StateTap {
         due != i64::MAX && frame >= due
     }
 
-    /// One update of Link at present `frame` (`hos_oot_state_tap`): the snapshot and the due samples, from `src`.
+    /// One update of Link at present `frame` (`hos_game_state_tap`): the snapshot and the due samples, from `src`.
     pub fn tap_with(&self, src: &impl Source, frame: i64, now_ns: i64) {
         if !self.has_work(frame) {
             return;
@@ -844,8 +844,8 @@ fn text_of(b: &[u8]) -> String {
 /// The game's tap.
 static TAP: StateTap = StateTap::new();
 
-/// Each update of Link (`hos_oot_state_tap`; `actor` his: the one whose +0x31c is his position, from host/hos_main.c's
-/// `hos_oot_lift_player`). With the control bridge off, one early return. Only this function reads guest memory.
+/// Each update of Link (`hos_game_state_tap`; `actor` his: the one whose +0x31c is his position, from host/hos_main.c's
+/// `hos_game_lift_player`). With the control bridge off, one early return. Only this function reads guest memory.
 pub fn tap(actor: u64) {
     if !host_sys::control::on() {
         return;
@@ -858,29 +858,29 @@ pub fn tap(actor: u64) {
     TAP.tap_with(&Game { actor, mgr }, frame, host_sys::time::now_ns());
 }
 
-/// A status request (`hos_oot_sample_ask`, the bridge's): its ticket.
+/// A status request (`hos_game_sample_ask`, the bridge's): its ticket.
 pub fn ask() -> u64 {
     TAP.ask()
 }
 
-/// A request no longer waited for (`hos_oot_sample_cancel`).
+/// A request no longer waited for (`hos_game_sample_cancel`).
 pub fn cancel(ticket: u64) {
     TAP.cancel(ticket);
 }
 
-/// The last snapshot once `ticket` is answered (`hos_oot_sample`). No guest reads here; `frame` and `t` still date a
+/// The last snapshot once `ticket` is answered (`hos_game_sample`). No guest reads here; `frame` and `t` still date a
 /// kept sample.
 #[must_use]
 pub fn sample(ticket: u64) -> Option<String> {
     TAP.sample(ticket)
 }
 
-/// Sets or clears a connection slot's watch (`hos_oot_watch`).
+/// Sets or clears a connection slot's watch (`hos_game_watch`).
 pub fn watch(slot: usize, watch: Option<&Watch>) {
     TAP.watch(slot, watch);
 }
 
-/// A connection slot's ready sample (`hos_oot_poll`).
+/// A connection slot's ready sample (`hos_game_poll`).
 #[must_use]
 pub fn poll(slot: usize) -> Option<String> {
     TAP.poll(slot)

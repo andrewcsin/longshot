@@ -2,7 +2,7 @@
 //! input movie's teleports and ages (`host/input_movie.c`), and the mod commands.
 //!
 //! Each export has `game/game.h`'s name and answer (#2411's, which were `host/hos_main.c`'s and
-//! `host/oot_state_tap.c`'s `hos_oot_*`), so `control.c` and `input_movie.c` call it as they are. Everything here is any
+//! `host/game_state_tap.c`'s `hos_game_*`), so `control.c` and `input_movie.c` call it as they are. Everything here is any
 //! thread: travel's asks are taken at Link's next update, the state tap's samples are made there, and nothing here
 //! reads guest memory.
 
@@ -10,8 +10,8 @@ use core::ffi::{c_char, c_int};
 use std::ffi::CString;
 use std::sync::OnceLock;
 
-use oot::bridge::{self, Slot, Watch};
-use oot::travel::{self, Outcome, Ticket, TicketState};
+use game_core::bridge::{self, Slot, Watch};
+use game_core::travel::{self, Outcome, Ticket, TicketState};
 
 use crate::options::{c_str, put_text};
 
@@ -59,7 +59,7 @@ pub fn ticket_result(t: i32) -> (i32, String, String) {
     (if st == 2 { 1 } else { st }, why, map)
 }
 
-// ---- travel (#2411's game/oot_tools.c bridge) ----
+// ---- travel (#2411's game/game_tools.c bridge) ----
 
 /// The destination `index`'s maps for the child and the adult (NULL when it has none): 1, or 0 past the last.
 ///
@@ -159,7 +159,7 @@ pub unsafe extern "C" fn game_current_map(out: *mut c_char, cap: usize) -> c_int
     1
 }
 
-// ---- the state tap (game/oot_state_tap.c) ----
+// ---- the state tap (game/game_state_tap.c) ----
 
 /// The next sample asked for: its ticket.
 #[unsafe(no_mangle)]

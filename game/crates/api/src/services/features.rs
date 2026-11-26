@@ -1,12 +1,12 @@
 //! Which features this game build has (`has()`, a manifest's `requires`): the host's own services always, the game's
-//! by what `oot` found in the build (services.c's `modrt_service_has`, services_game.c's `modrt_game_has`,
+//! by what `game-core` found in the build (services.c's `modrt_service_has`, services_game.c's `modrt_game_has`,
 //! services_input.c's `modrt_input_game_has`).
 //!
 //! A feature is matched by its schema name, so a name the schema adds and nothing here knows is absent until a service
 //! says it is there. A namespace's feature is false whenever its members all are; a member's is false whenever its
 //! namespace's is (the generated thunks check the member's alone).
 
-use oot::actors::Features as Actors;
+use game_core::actors::Features as Actors;
 
 use crate::bindings::{Feature, FeatureKind};
 
@@ -19,19 +19,19 @@ use super::Services;
 const PREVIEW_ABSENT: [&str; 3] = ["world.ray", "game.textShown", "camera.override.collide"];
 
 fn state_has(bit: u32) -> bool {
-    oot::state::features() & bit == bit
+    game_core::state::features() & bit == bit
 }
 
 fn player_has(bit: u32) -> bool {
-    oot::player::features() & bit == bit
+    game_core::player::features() & bit == bit
 }
 
 fn actors_have(f: Actors) -> bool {
-    oot::actors::features().contains(f)
+    game_core::actors::features().contains(f)
 }
 
-fn scale_has(k: oot::rules::ScaleKind) -> bool {
-    oot::rules::scale_features().contains(&k)
+fn scale_has(k: game_core::rules::ScaleKind) -> bool {
+    game_core::rules::scale_features().contains(&k)
 }
 
 impl Services {
@@ -139,7 +139,7 @@ fn named(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn) -> boo
 
 /// [`named`], with the preview features in `previews` here.
 fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, previews: &[String]) -> bool {
-    use oot::state::field as st;
+    use game_core::state::field as st;
     if (PREVIEW_ABSENT.contains(&name) && !previews.iter().any(|p| p == name)) || !drawn_for(name, drawn) {
         return false;
     }
@@ -154,8 +154,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
     if PREVIEW_ABSENT.contains(&name) && previews.iter().any(|p| p == name) {
         return true;
     }
-    let items = oot::items::features();
-    let rules = oot::rules::features();
+    let items = game_core::items::features();
+    let rules = game_core::rules::features();
     match name {
         "game.flags"
         | "game.flags.get"
@@ -166,23 +166,23 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
         "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
-        "game.flags.set" => oot::locations::Location::flags_setBool.func().is_some(),
-        "game.pause" => state_has(st::MODE) && oot::pause::features() & oot::pause::feature::HOLD != 0,
-        "player" | "player.state" => player_has(oot::player::field::PRESENT),
-        "player.state.position" => player_has(oot::player::field::POS),
-        "player.state.velocity" => player_has(oot::player::field::VEL),
-        "player.state.life" => player_has(oot::player::field::LIFE),
-        "player.state.maxLife" => player_has(oot::player::field::MAX_LIFE),
-        "player.state.rupees" => player_has(oot::player::field::RUPEES),
-        "player.state.maxRupees" => player_has(oot::player::field::WALLET),
-        "player.state.skulltulas" => player_has(oot::player::field::TOKENS),
-        "player.state.heartPieces" => player_has(oot::player::field::PIECES),
+        "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
+        "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
+        "player" | "player.state" => player_has(game_core::player::field::PRESENT),
+        "player.state.position" => player_has(game_core::player::field::POS),
+        "player.state.velocity" => player_has(game_core::player::field::VEL),
+        "player.state.life" => player_has(game_core::player::field::LIFE),
+        "player.state.maxLife" => player_has(game_core::player::field::MAX_LIFE),
+        "player.state.rupees" => player_has(game_core::player::field::RUPEES),
+        "player.state.maxRupees" => player_has(game_core::player::field::WALLET),
+        "player.state.skulltulas" => player_has(game_core::player::field::TOKENS),
+        "player.state.heartPieces" => player_has(game_core::player::field::PIECES),
         "player.set" => {
-            use oot::player::field as p;
+            use game_core::player::field as p;
             player_has(p::LIFE | p::MAX_LIFE | p::RUPEES)
         }
-        "player.setPosition" => player_has(oot::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
-        "player.provideStat" => player_has(oot::player::field::PIECES),
+        "player.setPosition" => player_has(game_core::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
+        "player.provideStat" => player_has(game_core::player::field::PIECES),
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
         "items" => items.checked || items.granted || items.give || items.held,
@@ -194,12 +194,12 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "rules.damageTaken" | "rules.damageTaken.add" | "rules.damageDealt" | "rules.damageDealt.add" => rules.damage,
         "rules.actorLife" | "rules.actorLife.add" => rules.spawn,
         "rules.skips" | "rules.skips.add" => true,
-        "rules.rewards" | "rules.rewards.add" => oot::rewards::features(),
-        "rules.heals" | "rules.heals.add" => scale_has(oot::rules::ScaleKind::Heal),
-        "rules.falls" | "rules.falls.add" => scale_has(oot::rules::ScaleKind::Fall),
-        "rules.rupees" | "rules.rupees.add" => scale_has(oot::rules::ScaleKind::Rupees),
-        "rules.bottles" | "rules.bottles.add" => oot::rewards::bottles_features(),
-        "rules.prices" | "rules.prices.add" => oot::rewards::prices_features(),
+        "rules.rewards" | "rules.rewards.add" => game_core::rewards::features(),
+        "rules.heals" | "rules.heals.add" => scale_has(game_core::rules::ScaleKind::Heal),
+        "rules.falls" | "rules.falls.add" => scale_has(game_core::rules::ScaleKind::Fall),
+        "rules.rupees" | "rules.rupees.add" => scale_has(game_core::rules::ScaleKind::Rupees),
+        "rules.bottles" | "rules.bottles.add" => game_core::rewards::bottles_features(),
+        "rules.prices" | "rules.prices.add" => game_core::rewards::prices_features(),
         "actors"
         | "actors.list"
         | "actors.info"
@@ -220,11 +220,13 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "actors.light" => actors_have(Actors::LIGHT),
         "actors.info.target" => actors_have(Actors::LIST | Actors::TARGET),
         "actors.info.behaviour" => actors_have(Actors::LIST | Actors::BEHAVIOUR),
-        "actors.attach" | "actors.detach" | "actors.attached" => oot::attach::features() && actors_have(Actors::LIST),
-        "actors.answer" => oot::queries::features() != 0 && actors_have(Actors::LIST),
+        "actors.attach" | "actors.detach" | "actors.attached" => {
+            game_core::attach::features() && actors_have(Actors::LIST)
+        }
+        "actors.answer" => game_core::queries::features() != 0 && actors_have(Actors::LIST),
         "actors.damaged" => actors_have(Actors::LIFE) && rules.damage,
-        "actors.spawn" | "actors.remove" => oot::spawn::features().spawn && actors_have(Actors::LIST),
-        "actors.despawn" => oot::spawn::features().despawn && actors_have(Actors::LIST),
+        "actors.spawn" | "actors.remove" => game_core::spawn::features().spawn && actors_have(Actors::LIST),
+        "actors.despawn" => game_core::spawn::features().despawn && actors_have(Actors::LIST),
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
@@ -232,7 +234,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "camera.override.near" => state_has(st::MODE),
         // (and the view site, where the game's own view shows how its camera's yaw turns the view)
         "camera.override.drivePlayerFacing" => state_has(st::MODE) && game_sites::placed("camera.view"),
-        "camera.override.collide" => state_has(st::MODE) && oot::rays::features() & oot::rays::ON != 0,
+        "camera.override.collide" => state_has(st::MODE) && game_core::rays::features() & game_core::rays::ON != 0,
         "camera.follow" => state_has(st::MODE) && actors_have(Actors::LIST),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),

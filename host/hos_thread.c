@@ -712,7 +712,7 @@ void hos_thread_destroy(HosThread *t) {
     free(t);
 }
 
-/* The frame's serial threads: OoT's game thread (sead::MainThread, the boot thread's MainThread before the game names
+/* The frame's serial threads: the game's game thread (sead::MainThread, the boot thread's MainThread before the game names
    it) and its Presentation Thread. A frame waits on each in turn, so a wait of theirs that ends late ends the frame late;
    the host keeps their short waits short (sleep_ns's pollers, the spin before a wait sleeps: hos_spin_ns). By name, as
    the game names them: kept in the thread's record when it is named, not read from the name while it may change. */
@@ -1196,7 +1196,7 @@ void hos_thread_pin(void *h, const char *name) {
     if ((p = match_name_spec(prios, nprios, name)) && p->value >= -2 && p->value <= 2)
         SetThreadPriority(h, levels[p->value + 2]);
     else if (strstr(name, "OptimizeChange") && !env_on("HOS_OCB_NORMAL")) {
-        /* (OoT's OptimizeChangeBank (guest priority 27, a background thread) walks every placed object of the
+        /* (the game's OptimizeChangeBank (guest priority 27, a background thread) walks every placed object of the
            area by name, again and again (Kokiri: ~344 names, ~250k lookups a second). On the console it only gets the
            time nothing more important wants; at the host's normal priority it took the renderer's and the driver's
            cores and the frame waited (Kokiri, RX 6600 + 5600G: 17-20 fps; lowest: 21-28). HOS_OCB_NORMAL=1: as before) */
@@ -1228,7 +1228,7 @@ static void sleep_ns(int64_t ns, int guest);
    asked: the value of HOS_SHORT_SLEEP_TIMER, NULL when it is not set; set, it is read by env_on's rule (on: the timer for
    all, 2; off: yielding for all, 0). threads: the logical processors this process may run on, 0 when not known. Not set:
    1 with SHORT_SLEEP_TIMER_THREADS of them or fewer, which is no more than the game's six cores, else 0.
-   OoT's idle job workers sleep 20 us and look again, about 7,600 times a second, and a yielding loop keeps a processor
+   the game's idle job workers sleep 20 us and look again, about 7,600 times a second, and a yielding loop keeps a processor
    busy for each: with so few processors that is time the frame's threads need. Measured with the game held to part of a
    5700X3D: on 4 threads Hyrule Field went from 47 to 51 fps and lost its long frames (over 250 ms in 2 of 4 runs
    yielding, in none with the timer), Kokiri's worst frame went from 53-422 ms to 30 ms; on 6 the frame rate stayed and a
@@ -1241,7 +1241,7 @@ static int hos_short_sleep_timer(const char *asked, int threads) {
 }
 /* Where the game's short sleeps yield (more than SHORT_SLEEP_TIMER_THREADS processors), at most this many of its
    threads yield through one at the same time; the game's next short sleep then waits on the timer until one is back.
-   OoT's idle job workers all poll their queues in 20 us steps: the first few notice new work within ~20 us, the rest
+   the game's idle job workers all poll their queues in 20 us steps: the first few notice new work within ~20 us, the rest
    stop keeping a processor busy each (as Go's scheduler keeps at most half of its idle threads looking for work, and
    RPCS3 yields below its host quantum only on CPUs with few threads). The frame's serial threads (hos_thread_serial:
    the game thread's wait for its own batch of jobs) and the host's sleeps always yield and are not counted.
@@ -1313,7 +1313,7 @@ static void sleep_ns(int64_t ns, int guest) {
         int how = hos_short_sleep_timer(getenv("HOS_SHORT_SLEEP_TIMER"), threads);
 #if !defined(_WIN32)
         /* (longshot) Linux: the game's own sleeps wait on the timer whatever the processors, the host's still yield (1).
-           Yielding, OoT's five idle job workers and sead::MainThread take 3.3-3.6 ms a frame each in Hyrule Field,
+           Yielding, the game's five idle job workers and sead::MainThread take 3.3-3.6 ms a frame each in Hyrule Field,
            ~9 ms of CPU a frame in all, while one of them waits on a GPU readback. With the timer for all sleeps the
            frame's CPU falls 44.8 -> 35.4 ms at the same median frame.
            The job workers are not on the frame's critical path there (HOS_CHAIN), so their ~0.5 ms later wake costs
@@ -1382,7 +1382,7 @@ HLE(_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi) {
 }
 
 /* nn::os::CreateThread(ThreadType*, void (*)(void*), void* arg, void* stack, unsigned long size, int prio,
-   int idealCore) (longshot: OoT's Porter thread pool uses this overload; left to the guest SDK it reached
+   int idealCore) (longshot: the game's Porter thread pool uses this overload; left to the guest SDK it reached
    ThreadManagerImplByHorizon::MapAliasStack, which needs svcMapMemory, and aborted) */
 HLE(_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mii) {
     HOS_TRACE_CALL("CreateThread");
@@ -1435,7 +1435,7 @@ HLE(_ZN2nn2os19GetCurrentStackInfoEPmS1_) {
 }
 
 /* (longshot) nn::os::YieldThread gives up the virtual core only, not the processor (HOS_OS_YIELD=1: SwitchToThread as
-   well, as before; HOS_AB may flip it, each yield deciding alone). OoT yields after every job and actor callback. On a
+   well, as before; HOS_AB may flip it, each yield deciding alone). The game yields after every job and actor callback. On a
    PC of 4 cores in Castle Town's market the job threads' CPU time was about their running time plus their time inside
    SwitchToThread (the six BaseProc executors 107 % of a core measured, 45.5 % of it running, 51.6 % in SwitchToThread):
    kernel time handing the processor to another thread and taking it back, about 0.75 of the four processors over the
@@ -1500,9 +1500,9 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
     ReleaseSRWLockExclusive(&lk);
 }
 
-/* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through MkwVkHost slept_ns): the time slept in OoT's present poll
+/* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through MkwVkHost slept_ns): the time slept in the game's present poll
    (present.pollSleep below: waiting for its frame's GPU work) and in the window's acquire (host/nn_vi.c: the frame pacing), whichever
-   thread they are on (OoT simulates on its main thread and records on its presentation thread, which waits for it), and each
+   thread they are on (the game simulates on its main thread and records on its presentation thread, which waits for it), and each
    thread's other guest sleeps. A clock read before and after a sleep, only while the Breakdown shows (hos_fps_timing, set by the
    back end through MkwVkHost fps_timing): off, a load of that flag */
 volatile int hos_fps_timing;
@@ -1574,10 +1574,10 @@ void hos_thread_background(void) {
 }
 
 /* (the game side's sync: a wait on a 32-bit word until another thread changes it and wakes it, at most ms; what
-   host/oot_barrier.c bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
+   host/game_barrier.c bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
    gpu/vk/vk_replay.cpp's recorder waits; none there on an old system (hos_wait_bound 0: every wait returns at once).
    Elsewhere: host/posix's, a futex. Two kinds of word: one in host memory (hos_wait_on, hos_wake_all: the job barriers'
-   own slots, game/crates/oot's fixes::barrier) and one in the guest window (hos_guest_wait32, hos_guest_wake32: the
+   own slots, game/crates/game-core's fixes::barrier) and one in the guest window (hos_guest_wait32, hos_guest_wake32: the
    SDK's sync words, game/crates/guest's GuestPtr<u32>::wait); both on the same bound functions. */
 static uint32_t *guest_word32(uint64_t a) {   /* (the aligned 32-bit word at guest address a, NULL outside the window) */
     return a % 4 ? NULL : (uint32_t *)hos_guest_range(a, 4);
@@ -1629,7 +1629,7 @@ void hos_guest_wake32(uint64_t a, int all) {
     if (w) wake_word(w, all);
 }
 
-/* (longshot) present.pollSleep (before the bl SleepThread of OoT's present poll, f_805902c0: `while
+/* (longshot) present.pollSleep (before the bl SleepThread of the game's present poll, f_805902c0: `while
    (nvnEventGetValue(e) != 1) SleepThread(ConvertToTimeSpan(frequency / 1000))`, ~1.6 ms a step): the sleep this thread
    makes next is the present poll's, counted apart for the Breakdown. HOS_SLEEP_LOG=1 (a diagnostic) logs its first three:
    the poll's function, its event and the step. */
@@ -1642,7 +1642,7 @@ int hos_site_present_poll_sleep(Ctx *A64_NOESC c) {
             const char *hos_hostcall_name(uint64_t addr);
             const uint64_t fp = G64(c->x[24]), sync = c->x[23] + (uint64_t)G32(c->x[22] + 0x164) * 64;
             const char *n = hos_hostcall_name(fp);
-            hos_log("sleep: OoT's present poll: fn %#llx (%s), arg %#llx, sleep %lld ns", (unsigned long long)fp,
+            hos_log("sleep: the game's present poll: fn %#llx (%s), arg %#llx, sleep %lld ns", (unsigned long long)fp,
                     n ? n : "guest code", (unsigned long long)sync, (long long)c->x[0]);
         }
     }
@@ -1750,7 +1750,7 @@ HLE(_ZN2nn2os13GetSystemTickEv) {
 }
 HLE(_ZN2nn2os22GetSystemTickFrequencyEv) { RET(HOS_TICK_HZ); }
 /* (longshot) At the counter's own rate, HOS_TICK_HZ (31.25 MHz: 32 ns a tick). These converted at the Switch 1's
-   19.2 MHz (ticks = ns * 12 / 625) while GetSystemTick counts 31.25 MHz, so a tick span came out 1.63x too long: OoT's
+   19.2 MHz (ticks = ns * 12 / 625) while GetSystemTick counts 31.25 MHz, so a tick span came out 1.63x too long: the game's
    present slept 1.63 ms for its 1 ms poll step (0x80590500: SleepThread(ConvertToTimeSpan(frequency / 1000))), and
    any of its timing through these was off by as much. HOS_TICK_CONVERT_192=1: as before */
 static int tick_convert_192(void) {
@@ -1769,7 +1769,7 @@ HLE(_ZN2nn2os17ConvertToTimeSpanENS0_4TickE) {
     RET(t * (int64_t)(1000000000ULL / HOS_TICK_HZ));
 }
 
-/* ---- fibers (longshot: nn::async's FiberTaskCoordinator, on OoT's nn.npln threads) ----------------------------
+/* ---- fibers (longshot: nn::async's FiberTaskCoordinator, on the game's nn.npln threads) ----------------------------
    A guest fiber is a Win32 fiber with its own guest context: the lifted frames on its host stack keep using that
    context wherever it runs, so a fiber may resume on another thread. Switching in, it takes the running thread's
    identity (TLS registers, host thread object); the thread's own context stays in HosThread.ctx. The fiber function

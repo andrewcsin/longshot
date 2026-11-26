@@ -31,7 +31,7 @@ pub const TYPE_NAME_CAP: usize = 64;
 pub const LIFE_ATTACKER_AT: u64 = 0x238;
 /// A life component's actor (whose components are at +0x270, as [`ACTOR_COMPONENTS`]).
 pub const LIFE_ACTOR: Field<u64> = Field::new(0x18);
-/// Link's life component's resource is named so (host/hos_main.c's `hos_oot_is_player` reads the same).
+/// Link's life component's resource is named so (host/hos_main.c's `hos_game_is_player` reads the same).
 pub const PLAYER_NAME: &str = "Player";
 
 // ---- an actor link, as the game keeps one ({ class, handle, id }) ----

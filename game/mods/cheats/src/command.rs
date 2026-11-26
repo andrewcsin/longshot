@@ -1,5 +1,5 @@
 //! The cheat action, a command: one of the Debug tab's actions (mark, return, set the clock, a pouch change, an age
-//! switch, a teleport, an inventory edit), by its action code (`oot::debug::Action::code`), taken at Link's next
+//! switch, a teleport, an inventory edit), by its action code (`game_core::debug::Action::code`), taken at Link's next
 //! update.
 //!
 //! It was the option `HOS_OPT_CHEAT_ACTION` (34), a number the game side took and set back to 0, which is no setting:
@@ -13,7 +13,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oot::debug::Action;
+use game_core::debug::Action;
 
 use crate::error::CheatError;
 
@@ -78,8 +78,8 @@ pub fn run(code: i64, from: Origin) -> Result<Option<Action>, CheatError> {
         return Err(CheatError::ActionsOff(code));
     }
     match from {
-        Origin::Menu => oot::debug::give_action(action.code()),
-        Origin::Live => oot::debug::give_live_action(action.code()),
+        Origin::Menu => game_core::debug::give_action(action.code()),
+        Origin::Live => game_core::debug::give_live_action(action.code()),
     }
     Ok(Some(action))
 }
@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn codes_are_checked() {
         assert_eq!(decode(0), Ok(None));
-        assert_eq!(decode(i64::from(oot::debug::AGE_ACTION)), Ok(Some(Action::AgeSwitch)));
+        assert_eq!(decode(i64::from(game_core::debug::AGE_ACTION)), Ok(Some(Action::AgeSwitch)));
         assert_eq!(decode(-5).map_err(|e| e.code()), Err("cheats.unknown_action"));
         assert_eq!(decode(i64::MAX).map_err(|e| e.code()), Err("cheats.unknown_action"));
     }
@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn nothing_is_taken_while_closed() {
         set_open(false);
-        let refused = run(i64::from(oot::debug::AGE_ACTION), Origin::Menu).map_err(|e| e.code());
+        let refused = run(i64::from(game_core::debug::AGE_ACTION), Origin::Menu).map_err(|e| e.code());
         assert_eq!(refused, Err("cheats.actions_off"));
         assert_eq!(run(0, Origin::Menu), Ok(None), "no action is no refusal");
     }

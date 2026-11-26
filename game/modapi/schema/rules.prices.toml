@@ -1,4 +1,4 @@
-# rules.prices: what a shop asks for an item (PriceRule, types.toml; api::services::rules over oot::rewards).
+# rules.prices: what a shop asks for an item (PriceRule, types.toml; api::services::rules over game_core::rewards).
 # Applied where the game reads a shop's entry's price as it sets the shop's offers up (the inline sites rules.price
 # and rules.priceOther, after the two calls of the price's reader), under the claim items.prices: one mod's table at a
 # time.

@@ -1,6 +1,6 @@
 //! The mouse in the game's own menus: the title and its lists, the pause menu, the panel of Key Items, Threads of Time
-//! and the Map, the options, the save files' dialogs. (This was host/oot_menu.c, and the menu.* callbacks of
-//! host/oot_sites.c.)
+//! and the Map, the options, the save files' dialogs. (This was host/game_menu.c, and the menu.* callbacks of
+//! host/game_sites.c.)
 //!
 //! The mouse frees itself over them (the host's window), points at their buttons (the focus as the pad moves it),
 //! clicks them (A), backs out (the right button: B) and scrolls their lists. Two of the game's functions call here
@@ -55,7 +55,7 @@ pub use host_sys::movie::MenuChoice;
 /// A screen of the game's menus updated since Sprint last looked.
 static SPRINT_MENU_SEEN: AtomicBool = AtomicBool::new(false);
 
-/// Whether a game menu's screen updated since the last call (`hos_oot_menu_sprint_active`): Sprint consumes it at
+/// Whether a game menu's screen updated since the last call (`hos_game_menu_sprint_active`): Sprint consumes it at
 /// Link's update, so the first update after the screens stop releases the sprint even when Link stands still. The
 /// panel's frame runs on all three panel pages and in pause.
 #[must_use]
@@ -1180,7 +1180,7 @@ static MOUSE: Mutex<Mouse> = Mutex::new(Mouse::new());
 /// mouse's own call into the game): the latest only, for the mouse to take. Held only to copy these words.
 static PENDING: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
 
-/// The pause menu's handler of a pane getting the focus (`hos_oot_menu_focus`): the screen, the pane and the
+/// The pause menu's handler of a pane getting the focus (`hos_game_menu_focus`): the screen, the pane and the
 /// caller's return address, before the handler runs.
 pub fn focus(screen: u64, pane: u64, lr: u64) {
     if !MOUSE_MENUS {
@@ -1358,7 +1358,7 @@ impl Screens {
     }
 }
 
-/// Every menu screen's update (`hos_oot_menu_tick`): the screens tracked, and the mouse for the one in front. While
+/// Every menu screen's update (`hos_game_menu_tick`): the screens tracked, and the mouse for the one in front. While
 /// an input recording plays, the mouse is the recording's: its focus changes and item choices given at the frame
 /// they were made at, on their screen (a button only when it is one of this screen's buttons now, an item key only
 /// when it is one of the page's items; any other, or one the setter refuses, counted as not met).

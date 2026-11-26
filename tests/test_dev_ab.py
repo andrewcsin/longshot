@@ -63,7 +63,7 @@ class Plan(unittest.TestCase):
 
     def test_wired_from_source(self):
         found = ab.wired_switches()
-        self.assertTrue({"HOS_COLLECT_WIDE", "HOS_OS_YIELD", "HOS_OOT_BARRIER_WAIT"} <= found, found)
+        self.assertTrue({"HOS_COLLECT_WIDE", "HOS_OS_YIELD", "HOS_GAME_BARRIER_WAIT"} <= found, found)
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "host"))

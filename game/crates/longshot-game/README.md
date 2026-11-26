@@ -11,7 +11,7 @@
 
 ## Used by / uses
 
-Used by `longshot-rs`. Uses `api`, `content`, `effect-compiler`, `game-sites`, `game-ui`, `guest`, `host-sys`, `oot`, `profile-mods`, `script` and the native system mods.
+Used by `longshot-rs`. Uses `api`, `content`, `effect-compiler`, `game-sites`, `game-ui`, `guest`, `host-sys`, `game-core`, `profile-mods`, `script` and the native system mods.
 
 ## Tests
 

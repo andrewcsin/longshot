@@ -707,9 +707,9 @@ def site_checks():
                                      ("zstd.frames", "f_8010b380", "hos_site_zstd_frames", "hos_zstd_frames(c)")):
         x = site(name, function, can_return=True)
         check(x.at == "entry" and x.can_return, "%s does not return when the host did the call" % name)
-        # (the core installs the host's function itself as the site's C callback: game/crates/oot's engine.rs, through
+        # (the core installs the host's function itself as the site's C callback: game/crates/game-core's engine.rs, through
         # host-sys's sites, which binds game_host.h's hos_zstd_*)
-        engine = (ROOT / "game" / "crates" / "oot" / "src" / "engine.rs").read_text(encoding="utf-8")
+        engine = (ROOT / "game" / "crates" / "game-core" / "src" / "engine.rs").read_text(encoding="utf-8")
         host_sys = (ROOT / "game" / "crates" / "host-sys" / "src" / "lib.rs").read_text(encoding="utf-8")
         short = name.split(".")[1]
         check('EngineCallback { site: "%s", handler: Handler::C(host_sys::sites::zstd_%s()) }' % (name, short) in engine and

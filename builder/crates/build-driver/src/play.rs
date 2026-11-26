@@ -606,12 +606,12 @@ mod tests {
   "name": "Ann",
   "color": "#3a7",
   "mods": [{"id": "x", "on": true}],
-  "game": "/games/Ocarina of Time.nup",
+  "game": "/games/game.nup",
   "upscalers": ["dlss", "fsr4"]
 }"##;
         std::fs::write(d.join(PROFILE_FILE), text).unwrap();
         let p = Profile::read(&d).unwrap().unwrap();
-        assert_eq!(p.game.as_deref(), Some(Path::new("/games/Ocarina of Time.nup")));
+        assert_eq!(p.game.as_deref(), Some(Path::new("/games/game.nup")));
         assert_eq!(p.upscalers, [Upscaler::Dlss, Upscaler::Fsr4]);
         assert_eq!(p.file.keys().collect::<Vec<_>>(), ["v", "name", "color", "mods", "game", "upscalers"]);
         // (written again: what it knows and what it does not, the same, in its place and as it was written)

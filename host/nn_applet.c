@@ -152,7 +152,7 @@ static int handheld(void) {
    else is the game's own size, said in the log. The menu offers 2048x1152 and the screen's display modes (gpu/vk/display_modes.h;
    where they are not known 1920x1080, 2560x1440, 3840x2160, 5120x1440 and 5120x2880), and any other size as its own choice. The numbers it saved before are read as their sizes: 0 the game's
    2048 x 1152, 1 2560 x 1440, 2 3840 x 2160, 3 1920 x 1080, 4 5120 x 1440, 5 5120 x 2880. The game's frame is its display size
-   (2560 x 1440 as shipped; the output size sites, game/sites/sites.toml output.* and game/crates/oot/src/output.rs, ask hos_output_size) times its graphics scale
+   (2560 x 1440 as shipped; the output size sites, game/sites/sites.toml output.* and game/crates/game-core/src/output.rs, ask hos_output_size) times its graphics scale
    (GetCurrentGraphicsScale's tier: 0 x1, 1 x0.8, 2 x0.667). The tier is not the operation mode: the console's library maps
    the system's graphics scaling parameter (10, 20, 30) to it, and 0 is the full picture. 2048x1152 asks for tier 1, the game's
    own reduced size (what every run drew before, from x0 left at the call before's answer); each other size, and none chosen
@@ -209,7 +209,7 @@ uint32_t hos_output_size(int height) {
     if (!output_mode()) return height ? 1440 : 2560;
     return height ? output_h : output_w;
 }
-/* (longshot) The render targets' GPU pool (the site output.rtPool, game/crates/oot/src/output.rs), 0x13100000 bytes as shipped, for 2560 x 1440: a 3840x2160 3D at
+/* (longshot) The render targets' GPU pool (the site output.rtPool, game/crates/game-core/src/output.rs), 0x13100000 bytes as shipped, for 2560 x 1440: a 3840x2160 3D at
    the 4K output ran out of it. Scaled with the output's pixels, or the widescreen picture's when it has more (host/hos_main.c:
    hos_wide_out, the output's height at the screen's shape: 7680 x 2160 for a 32:9 screen at the 4K output, twice the pixels the pool
    was scaled for, or the game crashes as Kokiri Forest loads, a null pointer or "texture handle ids -1");
@@ -311,12 +311,12 @@ static uint64_t now_posix(void) {
 HLE(_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE) { G64(ARG(0)) = now_posix(); RET(0); }
 HLE(_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE) { G64(ARG(0)) = now_posix(); RET(0); }
 /* StandardSteadyClock::now() -> time_point (std::chrono, rep int64, period seconds): one register, x0.
-   (longshot) It was a 24-byte SteadyClockTimePoint written through x8; OoT reads x0 and leaves x8 unset (it was 0:
+   (longshot) It was a 24-byte SteadyClockTimePoint written through x8; the game reads x0 and leaves x8 unset (it was 0:
    the write faulted at guest 0). MKW does not import it. */
 HLE(_ZN2nn4time19StandardSteadyClock3nowEv) { RET((uint64_t)(hos_now_ns() / 1000000000LL)); }
 
 /* (longshot) nn::socket::detail::Poll(pollfd* fds, unsigned long n, int timeout_ms): offline, no descriptor is ever
-   ready. OoT's gRPC poll engine (nn.npln.GrpcDispatcher) calls it through a function pointer, past the socket
+   ready. The game's gRPC poll engine (nn.npln.GrpcDispatcher) calls it through a function pointer, past the socket
    imports the runtime stubs, and the SDK's own Poll aborted on the uninitialized socket layer. It waits out the
    timeout (an infinite one in 50 ms steps, which the poll loop takes as a spurious wake) and reports a timeout. */
 static void socket_poll(Ctx *c) {
@@ -336,7 +336,7 @@ HLE(_ZN2nn6socket6detail4PollEP6pollfdmi) { socket_poll(c); }
 HLE(_ZN2nn6socket6detail4PollEPNS0_6PollFdEmi) { socket_poll(c); }
 
 /* (longshot) nn::account::EnsureNetworkServiceAccountIdTokenCacheAsync(AsyncContext*, UserHandle const&): offline,
-   so no network service account. The generic stub's 0 said the task started, and OoT's npln worker (main
+   so no network service account. The generic stub's 0 said the task started, and the game's npln worker (main
    0x8214eac0) then waited on the AsyncContext nothing had set up. This failure (account module 124, description
    280) takes the game's error branch right after the call. */
 HLE(_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE) {
@@ -344,7 +344,7 @@ HLE(_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncCon
 }
 
 /* (longshot) nn::nsd::GetEnvironmentIdentifier(EnvironmentIdentifier* out): char[8]; retail units say "lp1".
-   OoT (main 0x8243f490) only checks for a "t-" test prefix. Left to the SDK it asks the nsd service over HIPC. */
+   the game (main 0x8243f490) only checks for a "t-" test prefix. Left to the SDK it asks the nsd service over HIPC. */
 HLE(_ZN2nn3nsd24GetEnvironmentIdentifierEPNS0_21EnvironmentIdentifierE) {
     if (ARG(0)) { memset(GP(ARG(0)), 0, 8); memcpy(GP(ARG(0)), "lp1", 3); }
 }
@@ -422,7 +422,7 @@ HLE(_ZN2nn3err9ShowErrorENS_6ResultE) { hos_log("err: the game shows error %#x (
 HLE(_ZN2nn5prepo10PlayReport4SaveEv) { RET(0); }
 HLE(_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE) { RET(0); }
 /* (longshot) PlayReport::Send(Uid const&), SDK 22's: kept nowhere, as Save. Left to the SDK it opened the prepo
-   service through sm: and aborted on the empty reply (OoT's PlayReporter thread, ~5 minutes into a game). */
+   service through sm: and aborted on the empty reply (the game's PlayReporter thread, ~5 minutes into a game). */
 HLE(_ZN2nn5prepo10PlayReport4SendERKNS_7account3UidE) { RET(0); }
 /* (longshot) prepo::AsyncContext: the report "sent" at once. GetCompletionEvent(SystemEvent* out) gives an event
    already signaled (the SDK's own aborted on the context the empty IPC reply left), GetResult success. */

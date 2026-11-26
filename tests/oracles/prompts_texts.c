@@ -1,5 +1,5 @@
 /* (test oracle) host/prompts.c's texts and font cmap code as it was in C, before it moved to the game side's Rust
-   (game/crates/oot/src/prompts.rs, #2434). Frozen: game/crates/oot/src/prompts/tests.rs builds it and checks the Rust gives
+   (game/crates/game-core/src/prompts.rs, #2434). Frozen: game/crates/game-core/src/prompts/tests.rs builds it and checks the Rust gives
    the same codes, the same rewritten texts and the same bound fonts. The functions are copied as they were; what they read
    of the host (hos_binding, key_slot's font, the slots) is the driver's below.
 

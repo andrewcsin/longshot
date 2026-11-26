@@ -7,10 +7,10 @@ presses, rumble and the pointer's capture. The player's own input (the controlle
 | What | Where |
 |---|---|
 | The API: actions, `pad.state`, `pad.intercept`, `press`, `rumble`, `pointer.capture` | `game/crates/api/src/services/input.rs` |
-| The game side's hand-over to the host | `game/crates/oot/src/pad.rs` |
+| The game side's hand-over to the host | `game/crates/game-core/src/pad.rs` |
 | The host's half, applied at every controller read | [`host/pad_mods.c`](../../../host/pad_mods.c), [`host/pad_mods.h`](../../../host/pad_mods.h), `host/nn_hid.c`'s `npad_states` |
 | Keys, rumble and the pointer as the host gives them | `game/crates/host-sys/src/lib.rs` (`host_sys::input`) |
-| The checks | `cargo test -p api` (input), `cargo test -p oot` (pad) |
+| The checks | `cargo test -p api` (input), `cargo test -p game-core` (pad) |
 
 ## The frame
 
@@ -33,10 +33,10 @@ game while the chord holds it.
 ## The hand-over to the host
 
 The game reads the controller through the host, on whichever thread reads (its job workers too), so the service hands
-the host what the mods want at the acquire phase (`oot::pad`), and `npad_states` applies it at every read:
+the host what the mods want at the acquire phase (`game_core::pad`), and `npad_states` applies it at every read:
 
 - **a replacement** of the whole read (the filters' draft) and the buttons kept from it (actions' `consume`):
-  `oot::pad::set`. It lapses 250 ms after it was set: the acquire phase sets it again every frame while a mod wants it,
+  `game_core::pad::set`. It lapses 250 ms after it was set: the acquire phase sets it again every frame while a mod wants it,
   so if the phase stops, the player's own controller is back;
 - **buttons held until a time** (`input.press`, up to 256 presses at once and 64 calls a mod a frame), added after the
   replacement: `press`, `press_set`;

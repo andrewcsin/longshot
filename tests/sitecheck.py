@@ -16,7 +16,7 @@ place and of that form, with its host slot; the Site. slot(x, on=1): C defining 
 slot, holding the engine's callback its row names (a fixture defines the callback before it); engine_fn(x): that
 callback's name. run(cc, code): a fixture's C with hooks in it, compiled with cc and the hooks' object, run: its output.
 (callback(), hooked(), looks() and hands() cut the host's C callbacks from host/render_sites.c; they went with it: those
-callbacks are Rust now, game/crates/oot/src/render.rs, tested there.)
+callbacks are Rust now, game/crates/game-core/src/render.rs, tested there.)
 
 A failed check stops with SystemExit("FAIL: ...").
 """

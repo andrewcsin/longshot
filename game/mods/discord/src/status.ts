@@ -1,7 +1,7 @@
 // What the Discord status says (system/discord, docs/modding/system-mods.md#the-discord-status): the player's template
 // filled in with the place Link is, his age, his hearts and the version. Plain functions of their inputs, no API: main.ts
 // gathers the inputs from the game, and discord.ts makes Discord's frame of the result. This was the engine's own C
-// (host/discord_activity.c and oot_area_names.c) until the status became a system mod; it is the same rules, byte for
+// (host/discord_activity.c and game_area_names.c) until the status became a system mod; it is the same rules, byte for
 // byte, but for the place (the C kept a table of the game's place names: the place is now the player's game's own
 // name, which main.ts reads), and test/golden.json holds what that C said for a table of states.
 //

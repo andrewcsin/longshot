@@ -21,7 +21,7 @@ enum { HOS_OPT_DISABLE_CAMERA_CENTERING = 45 };
 /* Gameplay's vertical field of view, percent of the game's current angle; 100 is unchanged. */
 /* Walk mode and Walk speed use 49 and 50. */
 enum { HOS_OPT_FOV = 51 };
-/* (HOS_OPT_SKIP_OPENING, 52: Gameplay's Skip opening, oot::session. Off. The new-game story movie
+/* (HOS_OPT_SKIP_OPENING, 52: Gameplay's Skip opening, game_core::session. Off. The new-game story movie
    and Navi waking Link. 44 stays reserved for Skip title, 49 and 50 are Walk's, 60 is reserved for the item wheel. A new option id
    answered by the existing option callback does not change MkwVkHost or MkwVkRenderer.) */
 enum { HOS_OPT_SKIP_OPENING = 52 };
@@ -31,7 +31,7 @@ enum { HOS_OPT_DAMAGE_TAKEN = 55 };
    (gpu/vk/vk_menu.cpp menu_shadow_res), 0 the game's 1600, 1 2200, 2 3072, read each frame. The existing option callback:
    no new member.) */
 enum { HOS_OPT_SHADOW_RES = 56 };
-/* Transition autosave (oot::session): 1, the game's, a save as a map is crossed; 0 none */
+/* Transition autosave (game_core::session): 1, the game's, a save as a map is crossed; 0 none */
 enum { HOS_OPT_TRANSITION_AUTOSAVE = 59 };
 /* (HOS_OPT_HUD_LAYOUT, 71: Graphics' HUD layout, the widescreen system mod: on a screen
    that is not 16:9, 0 the HUD's corners at the screen's edges, 1 the HUD in the middle 16:9 as before #95 (on a narrower

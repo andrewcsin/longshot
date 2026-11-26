@@ -146,7 +146,7 @@ static const char *romfs_rel(const char *path) {
     return path + i;
 }
 
-/* (longshot) path's part under the RomFS (oot_damaged_files.c: then read it with romfs.h); NULL otherwise */
+/* (longshot) path's part under the RomFS (game_damaged_files.c: then read it with romfs.h); NULL otherwise */
 const char *hos_fs_romfs_rel(const char *path) { return romfs_rel(path); }
 
 
@@ -901,7 +901,7 @@ HLE(_ZN2nn2fs8MountRomEPKcPvm) {
     if (!hos_romfs_dir) hos_fatal(c, "fs: MountRom but no RomFS folder given (--romfs)");
     RET(mount(gstr(ARG(0)), hos_romfs_dir, 0) ? 0 : R_NOT_MOUNTED);
 }
-/* (longshot) MountRom(char const* name): the cacheless overload OoT uses (SDK 22). Left to the SDK it opens the
+/* (longshot) MountRom(char const* name): the cacheless overload the game uses (SDK 22). Left to the SDK it opens the
    file-system proxy over IPC and aborts on the empty reply. */
 HLE(_ZN2nn2fs8MountRomEPKc) {
     if (!hos_romfs_dir) hos_fatal(c, "fs: MountRom but no RomFS folder given (--romfs)");
@@ -1209,7 +1209,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     int writable = 0;
     const char *g = gstr(ARG(1));
     /* (mkw-recomp 16bc3bc: the host's file calls block, so the virtual core goes to another thread meanwhile, as
-       Horizon would run another while this one waits for the file system. OoT's ARes loaders held it up to 250 ms.)
+       Horizon would run another while this one waits for the file system. The game's ARes loaders held it up to 250 ms.)
        (longshot) From before host_path: the first open of a button-prompt file builds it there (prompts.c,
        ~300 ms on Linux), and other threads that open it meanwhile wait in there for the build; with the core held
        through that, threads waiting for the core would run without one */
@@ -1240,7 +1240,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
       if (!want_write && hos_ultrawide_redirect(g, alt, sizeof alt)) snprintf(path, sizeof path, "%s", alt); }
     if (!want_write && hos_blank_cached_icon(g, path)) { if (away) hos_vcore_back(); RET(R_PATH_NOT_FOUND); return; }
     if (!want_write) fs_overlay_path(g, path, sizeof path);
-    { int hos_stand_in_damaged(const char *guest, char *path, size_t cap);   /* (oot_damaged_files.c: an incomplete dump) */
+    { int hos_stand_in_damaged(const char *guest, char *path, size_t cap);   /* (game_damaged_files.c: an incomplete dump) */
       if (!want_write) hos_stand_in_damaged(g, path, sizeof path); }
     char relative[HOS_FS_PATH], checked[HOS_FS_PATH];
     Save *save = resolved == 2 ? save_for_path(path, relative) : NULL;

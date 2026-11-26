@@ -12,7 +12,7 @@ name = "sysmod_shadows"
 
 [dependencies]
 api.workspace = true
-oot.workspace = true
+game-core.workspace = true
 game-sites.workspace = true
 guest.workspace = true
 host-sys.workspace = true

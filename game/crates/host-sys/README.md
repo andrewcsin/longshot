@@ -10,7 +10,7 @@ The host's side of the game boundary as Rust: what `host/game_host.h` gives the 
 
 ## Used by / uses
 
-Used by every crate of the game side (`guest`, `game-sites`, `oot`, `content`, `api`, `script`, `modtool`, `longshot-game`, the native system mods). Uses no other crate of ours.
+Used by every crate of the game side (`guest`, `game-sites`, `game-core`, `content`, `api`, `script`, `modtool`, `longshot-game`, the native system mods). Uses no other crate of ours.
 
 ## Tests
 

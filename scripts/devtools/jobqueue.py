@@ -23,7 +23,7 @@ hold up. Timed runs of one group (the name's first word) go one at a time. Insid
 marker set, or a running job's process above it, whatever environment reached it) `run` runs CMD directly, with the job's
 markers: a job never queues again.
 
-A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an OOT_, RX_ or A64_ variable (those are the
+A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an GAME_, RX_ or A64_ variable (those are the
 build's and the game's switches: a variable naming the job would change what every job builds or runs); TMPDIR moved off a RAM file
 system; for the GPU modes its own NVIDIA shader cache folder (LONGSHOT_QUEUE_NV_CACHE); on Linux its own systemd scope (the
 OOM killer stops that job, not your terminal) and CPU affinity while a timed run measures. Every job also waits for memory
@@ -74,7 +74,7 @@ MEASURING = ("timing", "timing-cpu", "profile")
 # (MemorySwapMax=0) pushes the rest of a 32 GB PC into swap at 100 MB/s while its own stalls stay at 0.05 %)
 NOISY = {"cpu_pressure_max": 20.0, "memory_stall_max": 1.0, "io_stall_max": 10.0, "other_cpus_busy": 50.0}
 # (what a job's own variables must never start with: the build's and the game's switches)
-BUILD_SWITCH_PREFIXES = ("A64_", "OOT_", "RX_")
+BUILD_SWITCH_PREFIXES = ("A64_", "GAME_", "RX_")
 DEFAULTS = {
     "LONGSHOT_QUEUE_GPU_SHARED": "3",
     "LONGSHOT_QUEUE_BUILD_SLOTS": "2",
@@ -524,7 +524,7 @@ def safe(name):
 
 
 def job_env(environ, name, mode, s, me_pid, desc=None):
-    """The environment a job runs with (the module's notes): never a new OOT_, RX_ or A64_ variable. A game run (a mode
+    """The environment a job runs with (the module's notes): never a new GAME_, RX_ or A64_ variable. A game run (a mode
     with a GPU share) is named on screen: LONGSHOT_BUILD_NAME, under the version in the menu and on the start-up screen,
     is desc, else what the run already set, else the job's name"""
     env = without_queue_vars(environ)
@@ -710,9 +710,9 @@ def writable(environ=None):
 
 
 # (every variable a version of the PC's queue has marked its job's processes with: LONGSHOT_JOB, _NAME and _MODE (every
-# dev.py's, main's as well as later ones, and scripts/job_queue.py's before it), OOT_STATUS_LOCK (the GPU lock that queue
+# dev.py's, main's as well as later ones, and scripts/job_queue.py's before it), GAME_STATUS_LOCK (the GPU lock that queue
 # still counted). Any one of them left set is a job)
-JOB_MARKERS = ("LONGSHOT_JOB", "LONGSHOT_JOB_NAME", "LONGSHOT_JOB_MODE", "OOT_STATUS_LOCK")
+JOB_MARKERS = ("LONGSHOT_JOB", "LONGSHOT_JOB_NAME", "LONGSHOT_JOB_MODE", "GAME_STATUS_LOCK")
 # (job_above's answer when this process's parents can't be read while a job runs: inside one, for all it can tell)
 UNSURE = {"name": "a job (this process's parents can't be read)"}
 

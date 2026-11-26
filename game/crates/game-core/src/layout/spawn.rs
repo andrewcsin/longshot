@@ -86,7 +86,7 @@ pub const REQUEST_FAILED: [u32; 2] = [5, 6];
 /// under its stack pointer (#68).
 pub const CALL_BELOW_STACK: u64 = 0x100;
 
-// ---- the gate (#68's: host/oot_coop.c's flags) ----
+// ---- the gate (#68's: host/game_coop.c's flags) ----
 
 /// UInt: the save's total play time, in seconds.
 pub const F_PLAY_CLOCK: u32 = 0xe573_f564;

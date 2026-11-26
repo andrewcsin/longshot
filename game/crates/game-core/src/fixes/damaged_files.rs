@@ -1,5 +1,5 @@
 //! The textures an incomplete dump damages, read as a whole texture of their kind. (This was
-//! host/oot_damaged_files.c.)
+//! host/game_damaged_files.c.)
 //!
 //! The 23.3 GB dumps (a complete one is about 23.8 GB) hold three .zs textures whose start is zeros, not a zstd frame.
 //! The game fails each model that uses one and asks for it again: the Great Fairy Fountain's floor is in the Hyrule

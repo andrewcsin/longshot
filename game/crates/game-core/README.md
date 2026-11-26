@@ -1,4 +1,4 @@
-# oot
+# game-core
 
 The game itself, typed: its addresses and fields, its structs, calls into its functions, the game services the API reads through, and the core fixes that are always on. No raw offset is written anywhere else, there is no `unsafe` here, and nothing is exported: guest memory is `guest`'s, the host is `host-sys`'s.
 
@@ -16,7 +16,7 @@ Used by `api`, `longshot-game`, `longshot-rs`, `modtool` and the native system m
 ## Tests
 
 ```
-cargo test -p oot
+cargo test -p game-core
 ```
 
 The tests run on `host-sys`'s fake host.

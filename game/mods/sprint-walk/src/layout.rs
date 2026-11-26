@@ -2,10 +2,10 @@
 //! input flags into x10, for the sprint's start and keep tests) and `sprint.stance` (the stance and camera update,
 //! f_80c225d0 at 0x80c27f3c, after its load of the same flags' low byte into x8). Link is x19 at both.
 //!
-//! The build e0f3ccfa (Ocarina of Time 1.1.1) addresses and fields this mod reads and writes, its own (they were
-//! `oot::layout`'s: the core names no mod).
+//! The build e0f3ccfa (the game's 1.1.1) addresses and fields this mod reads and writes, its own (they were
+//! `game_core::layout`'s: the core names no mod).
 
-use oot::mem::Field;
+use game_core::mem::Field;
 
 /// Link, at both sites.
 pub const LINK_REG: usize = 19;

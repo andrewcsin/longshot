@@ -15,7 +15,7 @@ The host builds the prompts' files at the start (`host/prompts.c`: the face, the
 The swap is GPU data with no guest code point, so it is no site: the host's memory-pool HLE tells the mod.
 
 The texts' icons (the font, the text boxes' codes) are the core's engine callbacks on `text.boxDraw`,
-`text.boxLayout` and `font.glyphRender` (`game/crates/oot/src/prompts.rs`).
+`text.boxLayout` and `font.glyphRender` (`game/crates/game-core/src/prompts.rs`).
 
 ## Settings
 

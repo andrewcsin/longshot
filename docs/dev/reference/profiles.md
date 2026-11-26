@@ -52,7 +52,7 @@ One JSON object, UTF-8 (a byte order mark before it is read and not written):
   "start_slot": "slot_02",
   "last_played": "2026-11-24T21:04:00.0000000Z",
   "copy_of": "default",
-  "game": "/games/oot.nup",
+  "game": "/games/game.nup",
   "upscalers": ["dlss", "xess"]
 }
 ```

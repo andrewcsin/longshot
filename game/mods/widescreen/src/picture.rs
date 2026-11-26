@@ -2,7 +2,7 @@
 //! [`crate::wide`]'s size math), and the values every widescreen site reads (`hos_wide_out`,
 //! `hos_wide_scene`, `hos_wide_ratio`, `hos_wide_squeeze`, `hos_wide_margin`, `hos_wide_keep_mask`).
 //!
-//! The host decides the shape the screen asks for (the monitor's, `HOS_ASPECT`, the Aspect ratio row: `oot`'s
+//! The host decides the shape the screen asks for (the monitor's, `HOS_ASPECT`, the Aspect ratio row: `game-core`'s
 //! `aspect_on`) and the Output resolution; [`Picture::for_screen`] makes the picture of it, and the host's start sets
 //! it ([`set_picture`]) before the game makes its render targets. At 16:9 there is none, and every site leaves the
 //! game as it shipped.
@@ -40,7 +40,7 @@ pub struct Picture {
 
 impl Picture {
     /// The picture for a screen of ratio `want` (0: none known), at an Output resolution of `output` and at most
-    /// `max_px` pixels (`oot`'s `wide_max_px`): `None` for 16:9 (within 1%), the game's own picture. An output of a
+    /// `max_px` pixels (`game-core`'s `wide_max_px`): `None` for 16:9 (within 1%), the game's own picture. An output of a
     /// shape of its own (21:9, 16:10, 4:3, a 32:9 surround) asks for that shape, over `want`.
     #[must_use]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the C's casts of positive sizes")]
@@ -122,7 +122,7 @@ pub fn margin() -> f32 {
     f32::from_bits(MARGIN.load(Ordering::Relaxed))
 }
 
-/// The screens kept whole now (`hos_wide_keep_mask`, bits as `oot`'s `keep_bit`).
+/// The screens kept whole now (`hos_wide_keep_mask`, bits as `game-core`'s `keep_bit`).
 #[must_use]
 pub fn keep_mask() -> u32 {
     KEEP_MASK.load(Ordering::Relaxed)

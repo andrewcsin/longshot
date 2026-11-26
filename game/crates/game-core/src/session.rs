@@ -1,8 +1,8 @@
 //! A play session's plumbing: the save trace and the Transition autosave, whether a map loads, and when Link's update
 //! last ran; and the opening sites, where the mods' skipped events answer.
 //!
-//! (The C's `host/hos_main.c`: `hos_oot_trace_save`, `hos_oot_loading`, `hos_oot_player_seen`,
-//! `hos_oot_player_seen_ns`, `hos_oot_is_player`; and their engine callbacks of `host/oot_sites.c`.)
+//! (The C's `host/hos_main.c`: `hos_game_trace_save`, `hos_game_loading`, `hos_game_player_seen`,
+//! `hos_game_player_seen_ns`, `hos_game_is_player`; and their engine callbacks of `host/game_sites.c`.)
 //!
 //! # The new-game opening (build e0f3ccfa)
 //!
@@ -73,10 +73,10 @@ pub(crate) fn on_opening_skip_query(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 // ---- the save requests ----
 
-/// Whether `HOS_OOT_TRACE_SAVES` is on: each save request logged, read once.
+/// Whether `HOS_GAME_TRACE_SAVES` is on: each save request logged, read once.
 fn trace_saves() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| host_sys::paths::switch("HOS_OOT_TRACE_SAVES").is_some_and(|v| switch_on(&v)))
+    *ON.get_or_init(|| host_sys::paths::switch("HOS_GAME_TRACE_SAVES").is_some_and(|v| switch_on(&v)))
 }
 
 /// A switch's value read as the switches' one rule (`env_on`): "", "0", "false", "off" or "no" (any case, spaces
@@ -104,7 +104,7 @@ pub fn set_save_listener(f: fn()) -> bool {
     SAVE_LISTENER.set(f).is_ok()
 }
 
-/// save.request (`hos_oot_trace_save`): a save request before the save manager queues it, traced, and dropped when it
+/// save.request (`hos_game_trace_save`): a save request before the save manager queues it, traced, and dropped when it
 /// is the Transition autosave and that is off (`true`: dropped, x0 = 0). One that goes on is told to the item service,
 /// the game watch and the API's storage.
 pub fn trace_save(g: &mut GuestCtx<'_>) -> bool {
@@ -143,7 +143,7 @@ pub(crate) fn on_save_request(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 // ---- loading, and Link seen ----
 
-/// Whether the game is loading a map (`hos_oot_loading`): GameDataMgr's `Sequence_IsLoadingBanc`; `false` before
+/// Whether the game is loading a map (`hos_game_loading`): GameDataMgr's `Sequence_IsLoadingBanc`; `false` before
 /// GameDataMgr is made or without the flag. Any thread: one byte of the game's, read.
 #[must_use]
 pub fn loading() -> bool {
@@ -161,21 +161,21 @@ pub fn note_player_seen() {
     PLAYER_SEEN.store(host_sys::time::now_ns(), Ordering::Release);
 }
 
-/// When Link's update last ran (`hos_oot_player_seen_ns`, the Discord status's), `None` never.
+/// When Link's update last ran (`hos_game_player_seen_ns`, the Discord status's), `None` never.
 #[must_use]
 pub fn player_seen_ns() -> Option<i64> {
     let t = PLAYER_SEEN.load(Ordering::Acquire);
     (t != 0).then_some(t)
 }
 
-/// Whether Link's update ran within [`PLAYER_SEEN_NS`] (`hos_oot_player_seen`: Skip title's wait for play, the
+/// Whether Link's update ran within [`PLAYER_SEEN_NS`] (`hos_game_player_seen`: Skip title's wait for play, the
 /// flight's double jump).
 #[must_use]
 pub fn player_seen() -> bool {
     player_seen_ns().is_some_and(|t| host_sys::time::now_ns() - t < PLAYER_SEEN_NS)
 }
 
-/// Whether the record at `actor` is Link's (`hos_oot_is_player`): the player's vtable, which other actors share, and
+/// Whether the record at `actor` is Link's (`hos_game_is_player`): the player's vtable, which other actors share, and
 /// a resource named "Player".
 #[must_use]
 pub fn is_player(actor: u64) -> bool {

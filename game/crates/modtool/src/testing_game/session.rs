@@ -315,8 +315,8 @@ impl Session {
             };
             fault_rings.push(id, level, line);
         }));
-        oot::pause::fake_reset(&main);
-        oot::attach::fake_reset(&main);
+        game_core::pause::fake_reset(&main);
+        game_core::attach::fake_reset(&main);
         let grants = default_grants(&manifest);
         let manifest_for_systems = Arc::clone(&manifest);
         let game = Game {
@@ -586,7 +586,7 @@ impl Session {
         // (a mod that reads the actors has the list watched from its start, as the game's has it once the loader
         // starts it: the first frame's poll then sees the actors already there)
         if self.services.holds(&id, "actors.read") {
-            oot::actors::watch(&self.main, true);
+            game_core::actors::watch(&self.main, true);
         }
         let sm = ScriptMod { id: id.clone(), root, entry, system };
         // (its rules and handlers first, as the loader puts them in place before the entry runs)
@@ -923,7 +923,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // (every mod and the runner stopped, and one more frame: the services let go of what they watch in the game,
-        // which oot keeps across games in this process)
+        // which game-core keeps across games in this process)
         let id = ModId::new(self.game.borrow().id.as_str());
         self.scripts.cancel_tests();
         self.scripts.stop(&self.main, &id, "the test ended");

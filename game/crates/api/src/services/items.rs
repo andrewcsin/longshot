@@ -1,6 +1,6 @@
 //! `longshot/items` (items.c): the item service's events, and the mods' grants with their queue kept on the PC.
 //!
-//! **Events.** While a running mod holds `items.read` or `items.grant`, oot's item service watches and is polled after
+//! **Events.** While a running mod holds `items.read` or `items.grant`, game-core's item service watches and is polled after
 //! `update`: each check fires `items.checked`, each add `items.granted`, in the order the game made them.
 //!
 //! **Grants.** `grant(item, { count, key })` queues (mod, item, count, key) in one of three states: queued (waits; one
@@ -158,7 +158,7 @@ pub fn parse_line(line: &str) -> Option<Grant> {
     let owner = parts.next()?;
     let item = parts.next()?;
     let key = key_unescape(parts.next()?)?;
-    if parts.next().is_some() || !(1..=999).contains(&count) || owner.len() > 127 || !oot::items::name_ok(item) {
+    if parts.next().is_some() || !(1..=999).contains(&count) || owner.len() > 127 || !game_core::items::name_ok(item) {
         return None;
     }
     let state = match st {
@@ -193,8 +193,8 @@ pub(crate) struct ItemsService {
     pub(crate) path: Option<PathBuf>,
 }
 
-fn reason(r: oot::items::Reason) -> ItemReason {
-    use oot::items::Reason as R;
+fn reason(r: game_core::items::Reason) -> ItemReason {
+    use game_core::items::Reason as R;
     match r {
         R::PickedUp => ItemReason::PickedUp,
         R::Bought => ItemReason::Bought,
@@ -215,7 +215,7 @@ fn reason(r: oot::items::Reason) -> ItemReason {
 
 /// The game's number of an item reason, as the pouch's add gives it; `None` for one it never gives.
 pub(crate) fn reason_game_value(r: ItemReason) -> Option<u32> {
-    use oot::items::Reason as R;
+    use game_core::items::Reason as R;
     let o = match r {
         ItemReason::PickedUp => R::PickedUp,
         ItemReason::Bought => R::Bought,
@@ -231,7 +231,7 @@ pub(crate) fn reason_game_value(r: ItemReason) -> Option<u32> {
         ItemReason::MuseumReturn => R::MuseumReturn,
         ItemReason::Learned | ItemReason::Unknown => return None,
     };
-    oot::items::reason_value(o)
+    game_core::items::reason_value(o)
 }
 
 /// What a poll saw, gathered so the events fire with no borrow held.
@@ -243,14 +243,14 @@ struct Seen {
     saved: usize,
 }
 
-impl oot::items::Sink for Seen {
-    fn checked(&mut self, c: &oot::items::Check) {
+impl game_core::items::Sink for Seen {
+    fn checked(&mut self, c: &game_core::items::Check) {
         let id = format!("{:016x}", c.id);
         let map = if c.map.is_ascii() { c.map.clone() } else { String::new() };
         let ev = ItemCheckedEvent { location: format!("{map}/{id}"), map, id, resets: c.resets };
         self.out.push((EventId::ItemsChecked, ev.to_value(), 0));
     }
-    fn granted(&mut self, g: &oot::items::Grant) {
+    fn granted(&mut self, g: &game_core::items::Grant) {
         // (the mod and key are filled from the queue by tag, below)
         let ev = ItemGrantedEvent {
             item: g.item.clone(),
@@ -348,20 +348,20 @@ impl Services {
         let read = ids.iter().any(|id| self.holds(id, "items.read"));
         let grant_ids: Vec<ModId> = ids.iter().filter(|id| self.holds(id, "items.grant")).cloned().collect();
         let grant = !grant_ids.is_empty();
-        let f = oot::items::features();
+        let f = game_core::items::features();
         let has = f.checked || f.granted || f.give || f.held;
         let watch = (read || grant) && has;
         let disk = std::sync::Arc::clone(&self.disk);
         self.items.get_mut().frames += 1;
-        if watch != oot::items::watching() {
-            oot::items::watch(main, watch);
+        if watch != game_core::items::watching() {
+            game_core::items::watch(main, watch);
         }
         if watch {
             if grant {
                 self.items.get_mut().load(disk.as_ref());
             }
             let mut seen = Seen::default();
-            oot::items::poll(main, &mut seen);
+            game_core::items::poll(main, &mut seen);
             self.items_apply(seen, main, scripts);
             if grant && f.give {
                 self.give_one(main, &grant_ids);
@@ -460,16 +460,16 @@ impl Services {
         }) else {
             return;
         };
-        if !oot::items::ready() {
+        if !game_core::items::ready() {
             return;
         }
         it.next_tag = it.next_tag.wrapping_add(1).max(1);
         let tag = it.next_tag;
         let g = &mut it.grants[i];
         g.tag = tag;
-        match oot::items::give(main, &g.item, g.count, tag) {
-            Err(oot::items::GiveError::NotNow) => (),
-            Ok(oot::items::Given::Full) => {
+        match game_core::items::give(main, &g.item, g.count, tag) {
+            Err(game_core::items::GiveError::NotNow) => (),
+            Ok(game_core::items::Given::Full) => {
                 g.retry = frames + FULL_RETRY_FRAMES;
                 g.tag = 0;
                 if !g.told_full {
@@ -480,14 +480,14 @@ impl Services {
                     ));
                 }
             }
-            Ok(oot::items::Given::Taken) => {
+            Ok(game_core::items::Given::Taken) => {
                 g.state = GrantState::Given;
                 g.given_at = frames;
                 let (owner, item, count) = (ModId::new(g.owner.as_str()), g.item.clone(), g.count.unsigned_abs());
                 it.dirty = true;
                 self.journal.get_mut().write(main, &owner, Write::ItemGiven { item, count });
             }
-            Err(oot::items::GiveError::Refused) => {
+            Err(game_core::items::GiveError::Refused) => {
                 host_sys::log::warn(&format!(
                     "items: the game would not take {} {} from {}: the grant is dropped",
                     g.count, g.item, g.owner
@@ -526,7 +526,7 @@ fn not_an_item(item: &str) -> ApiError {
 impl ItemsApi for Services {
     fn grant(&self, cx: &mut CallCx<'_>, item: &str, options: &GrantOptions, promise: Promise) -> ApiResult<()> {
         let name = self.item_name(cx.mod_id, item);
-        if !oot::items::name_ok(&name) {
+        if !game_core::items::name_ok(&name) {
             return Err(not_an_item(&name));
         }
         let count = options.count.unwrap_or(1);
@@ -574,16 +574,16 @@ impl ItemsApi for Services {
 
     fn held(&self, cx: &mut CallCx<'_>, item: &str) -> ApiResult<Option<i64>> {
         let name = self.item_name(cx.mod_id, item);
-        if !oot::items::name_ok(&name) {
+        if !game_core::items::name_ok(&name) {
             return Err(not_an_item(&name));
         }
-        Ok(oot::items::held(&name).map(i64::from))
+        Ok(game_core::items::held(&name).map(i64::from))
     }
 
     fn remove(&self, cx: &mut CallCx<'_>, item: &str, options: &RemoveOptions) -> ApiResult<bool> {
         let main = cx.main()?;
         let name = self.item_name(cx.mod_id, item);
-        if !oot::items::name_ok(&name) {
+        if !game_core::items::name_ok(&name) {
             return Err(not_an_item(&name));
         }
         let count = options.count.unwrap_or(1);
@@ -591,11 +591,11 @@ impl ItemsApi for Services {
             return Err(ApiError::argument(format!("a remove's count is 1 to 999, not {count}")));
         }
         // (out of play, in an event, loading: nothing taken, false)
-        if !oot::items::ready() {
+        if !game_core::items::ready() {
             return Ok(false);
         }
         let n = i32::try_from(count).unwrap_or(1);
-        match oot::items::take(main, &name, n) {
+        match game_core::items::take(main, &name, n) {
             Ok(()) => {
                 host_sys::log::info(&format!("items: {} took {count} {name}", cx.mod_id));
                 self.journal.borrow_mut().write(
@@ -605,8 +605,8 @@ impl ItemsApi for Services {
                 );
                 Ok(true)
             }
-            Err(oot::items::GiveError::NotNow) => Ok(false),
-            Err(oot::items::GiveError::Refused) => Err(ApiError::new(
+            Err(game_core::items::GiveError::NotNow) => Ok(false),
+            Err(game_core::items::GiveError::Refused) => Err(ApiError::new(
                 ErrorClass::UnknownName,
                 format!("the game takes no {name:?} (no pouch content of that name, or this build cannot)"),
             )),

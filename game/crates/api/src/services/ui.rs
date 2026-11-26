@@ -520,7 +520,7 @@ impl Services {
                 let at = match w.at {
                     Some(WorldAt::Point(p)) => Some(p),
                     Some(WorldAt::Actor { id: a, generation }) if follows => {
-                        oot::actors::find(main, oot::actors::Handle { id: a, generation })
+                        game_core::actors::find(main, game_core::actors::Handle { id: a, generation })
                             .and_then(|a| a.pos)
                             .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
                     }

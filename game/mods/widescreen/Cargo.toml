@@ -12,14 +12,14 @@ name = "sysmod_widescreen"
 
 [dependencies]
 api.workspace = true
-oot.workspace = true
+game-core.workspace = true
 game-sites.workspace = true
 guest.workspace = true
 thiserror.workspace = true
 
 # (the tests link the crates the game side is built on with their fake host, as api's do)
 [dev-dependencies]
-oot = { workspace = true, features = ["fake"] }
+game-core = { workspace = true, features = ["fake"] }
 host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }

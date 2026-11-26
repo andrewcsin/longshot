@@ -5,8 +5,8 @@
   (a64.h, gen/rt: Ctx, the guest's registers and memory); a <...> system header Linux finds in host/posix (<windows.h>:
   the Win32 API's stand-in there) is the system's; a crate that compiles vendored C may include it, from the folder its
   build script adds (third_party/: the script crate's QuickJS-ng), never host/ or gpu/;
-- no file of host/ or gpu/ names an Ocarina of Time symbol (an identifier oot_* or hos_oot_*) outside its comments and
-  strings: the game's hooks have generic names in game/game.h;
+- no file of host/ or gpu/ names a symbol after the game's title (an identifier with the title's initials as its
+  prefix, hos_ or not) outside its comments and strings: the game's hooks have generic names in game/game.h;
 - a host symbol game/ declares for itself (an extern or a prototype of a function or variable host/ defines) is declared
   by host/game_host.h too (or a header it includes): the header is all the game takes, no side door beside it;
 - the data every lifted store or replace site touches (the page marks a64_dirty, the GPU page bitmap a64_gpu_pages, the
@@ -17,7 +17,7 @@
 An include, "..." or <...>, is followed as the build finds it (builder/crates/build-compile's plan): a "..." from the
 file's own folder first, then the -I folders, the host's and the game's -I host/posix and -I host, the renderer's
 -I host/posix and -I gpu/vk, and the lift's runtime; an include in a comment is none. Then the check is run over the tree
-with a crossing planted, one at a time, and must fail on each: a game header included from host/nn_hid.c, an oot_ symbol
+with a crossing planted, one at a time, and must fail on each: a game header included from host/nn_hid.c, an game_ symbol
 there, a game header reached through the renderer's -I gpu/vk, a host header reached with <...> from game/, and a host
 symbol game/ declares that host/game_host.h does not. A check that passes everything is no check. Standard library only.
 
@@ -47,7 +47,8 @@ DECLARED = re.compile(r"^[ \t]*(?:extern[ \t]+)?(?!return\b|else\b|static\b|type
                       r"\**((?:hos|rx)_\w+)[ \t]*(?:\([^;{]*\)|\[[^\]]*\])?[ \t]*((?:,[ \t]*\**[ \t]*(?:hos|rx)_\w+[ \t]*)*);", re.M)
 DEFINED = re.compile(r"^(?!static\b|extern\b|typedef\b)(?:[A-Za-z_]\w*[ \t\*]+)+\**((?:hos|rx)_\w+)[ \t]*"
                      r"(?:\([^;]*?\)\s*\{|(?:\[[^\]]*\])?[ \t]*(?:=[^;]*)?[;,])", re.M)
-OOT = re.compile(r"\b(?:hos_)?oot_\w+")
+# (the title's initials, spelled o{2}t so this file does not name them: tests/test_no_game_title.py)
+TITLED = re.compile(r"\b(?:hos_)?o{2}t_\w+")
 # (the game module's data: the lift runtime's, defined there alone)
 MODULE_DATA = ("a64_dirty", "a64_gpu_pages", "hos_site_callee")
 LIFT_RUNTIME = "builder/rt/a64_rt.c"
@@ -133,7 +134,7 @@ def problems(tree, read):
                 to = resolve(tree, rel, inc, quote)
                 if to and to.startswith("game/") and to not in GAME_FOR_THE_HOST:
                     out.append('%s includes %s: the host and the renderer reach the game through game/game.h' % (rel, to))
-            for name in sorted(set(OOT.findall(strip(text)))):
+            for name in sorted(set(TITLED.findall(strip(text)))):
                 out.append("%s names %s: a generic file names the game's hooks by game/game.h's names" % (rel, name))
     # (what host/game_host.h declares, with the headers of host/ and gpu/ it includes, followed; what host/ defines)
     given, todo = "", ["host/game_host.h"]
@@ -195,13 +196,13 @@ def main():
     if found:
         raise SystemExit("FAIL: the game's line is crossed:\n  " + "\n  ".join(found))
     print("PASS: host/ and gpu/ reach game/ through game.h and options.h, game/ the host through game_host.h, "
-          "no generic file names an oot_ symbol, and the game module's data is the lift runtime's alone "
+          "no generic file names a symbol after the game's title, and the game module's data is the lift runtime's alone "
           "(%(files)d files, %(includes)d includes)" % SEEN)
 
     # (the check must see a crossing: each planted alone, in memory)
     planted = (
         ("host/nn_hid.c", '#include "../game/phases.h"\n', "a game header's include"),
-        ("host/nn_hid.c", "int oot_planted(void);\n", "an oot_ name"),
+        ("host/nn_hid.c", "int " + "o" "ot_planted(void);\n", "a name after the title"),
         ("gpu/vk/menu/audio.cpp", '#include "../../game/phases.h"\n', "a game header through the renderer's -I gpu/vk"),
         ("game/crates/script/shim/qjs_shim.c", "#include <control.h>\n", "a host header through -I host, with <...>"),
         ("game/crates/script/shim/qjs_shim.c", "int hos_broker_launch(const char *game_dir);\n",

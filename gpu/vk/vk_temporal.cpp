@@ -1,9 +1,9 @@
-// (longshot) A temporal upscaler in place of OoT's gameplay upscale network: the frame chain (vk_temporal.h), shared by the
+// (longshot) A temporal upscaler in place of the game's gameplay upscale network: the frame chain (vk_temporal.h), shared by the
 // engines that draw with it, NVIDIA DLSS (vk_dlss.cpp), AMD FSR 4 (vk_fsr4.cpp) and Intel XeSS (vk_xess.cpp).
 // The chain was NVIDIA DLSS's: the camera, the inputs pass, the actor motion and the jitter's state, here so that DLSS and
 // FSR share them.
 //
-// OoT has no temporal upscaler of its own: its scene is drawn at a lower size and a network of its own (the program
+// The game has no temporal upscaler of its own: its scene is drawn at a lower size and a network of its own (the program
 // fd029a317a9a4b94 at 3/4, another for each other share; one dispatch, cooperative matrices) scales it up, from the
 // square root of the scene's tonemapped colour, into the frame's B10G11R11 picture (before the HUD). Here that dispatch is replaced:
 //  - the scene's camera is taken from the draws into the scene's colour target: their vertex stage's uniform buffer 3
@@ -1820,7 +1820,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     static const bool alternate = getenv("RX_VK_DLSS_DEBUG") && !strcmp(getenv("RX_VK_DLSS_DEBUG"), "alternate");
     if (alternate && (now & 1)) return false;
     if (route_told(s, engine.e, false))
-        logf("vk: %s draws OoT's upscale: %ux%u -> %ux%u%s", name_of(mode), rw, rh, ow, oh,
+        logf("vk: %s draws the game's upscale: %ux%u -> %ux%u%s", name_of(mode), rw, rh, ow, oh,
              show_motion ? " (its motion shown)" : "");
     route_drawn(upscale_route::Route::Engine, mode, rw, rh, ow, oh);
     return true;

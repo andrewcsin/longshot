@@ -223,8 +223,8 @@ impl ModApi<'_> {
     /// the pad is read while some running mod holds `input.read`, as the cheats mod's manifest does).
     pub fn pad_hid(&self) -> ApiResult<Option<u64>> {
         self.system_only("the raw pad")?;
-        Ok(match oot::pad::last() {
-            oot::pad::PadRead::Read(p) => Some(hid_buttons(p.buttons & 0xffff)),
+        Ok(match game_core::pad::last() {
+            game_core::pad::PadRead::Read(p) => Some(hid_buttons(p.buttons & 0xffff)),
             _ => None,
         })
     }

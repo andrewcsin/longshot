@@ -281,7 +281,7 @@ struct DevicePolicy {
     // AMD's older Windows shader compiler (the driver branch for RDNA 1 and 2, RX 5000 and RX 6000: its driverInfo names
     // the "AMD proprietary shader compiler" where the RDNA 3 and 4 driver names LLPC; the test of driverInfo is
     // totk-pc-recomp's vk_caps.c, MIT): isnan(x) as a test of x's bits, not OpIsNan (emit_spirv_floating_point.cpp IsNan).
-    // Players of OoT ports on those cards saw black and white blocks where a NaN test did not hold. The colour outputs'
+    // Players of the game ports on those cards saw black and white blocks where a NaN test did not hold. The colour outputs'
     // NaN guard is such a test too. RX_VK_NAN_BITS. Read (coopmat_init)
     bool nan_bits = false;
     // AMD's older Windows shader compiler (RDNA 1 and 2, RX 5000 and RX 6000: same driverInfo check as nan_bits): in

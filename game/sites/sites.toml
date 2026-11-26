@@ -1,8 +1,8 @@
 # The core's hook sites: what each site is and the contract of its callback (its form, shape, thread, arguments and
-# answer), and where it is in each supported game build (its builds.<build id> entry: e0f3ccfa is Ocarina of Time,
+# answer), and where it is in each supported game build (its builds.<build id> entry: e0f3ccfa is the game,
 # update v131072, the supported dump). Every site but a data rule has the host's flag and slot, made from its row; a
 # site an engine feature owns names its callback (engine = "<the C name it had>", a label for the reader and the log:
-# the core installs its Rust at start, game/crates/oot's engine.rs). At the end, the named locations, each with its
+# the core installs its Rust at start, game/crates/game-core's engine.rs). At the end, the named locations, each with its
 # builds entries too, and the values and tables the data rules read ([[value]], [[table]]). Read by the lifter (game/crates/site-table, the one reader of
 # every owner's sites) when the game is lifted, and by game-sites' build.rs; the format, how to add a site and what one
 # costs: docs/dev/reference/hooks.md. A site's place in this file is the order of several hooks at one instruction.
@@ -13,7 +13,7 @@
 # the site exactly once. No other byte of the game (docs/dev/reference/hooks.md, "What a table may hold").
 format = 1
 
-# Skip opening (oot::session).
+# Skip opening (game_core::session).
 [[site]]
 name = "opening.request"
 engine = "hos_site_opening_request"
@@ -21,7 +21,7 @@ doc = "A sequence asks for a one-shot event (x0 the request; the event's name at
 shape = "event"
 thread = "worker"
 args = ["x0:ptr:request"]
-# e0f3ccfa: Skip opening (oot::session): the request of a sequence's one-shot event, the
+# e0f3ccfa: Skip opening (game_core::session): the request of a sequence's one-shot event, the
 # start of an event's timeline and the skip query of the latest event.
 signature_offset = 0x1c
 signature = "910043fd b9596028"
@@ -51,7 +51,7 @@ signature_offset = 0x14
 signature = "9108d908 910023e1"
 builds.e0f3ccfa = { fn = "f_80de6cb0" }
 
-# The save requests' trace and the Insert menu's Transition autosave (oot::session).
+# The save requests' trace and the Insert menu's Transition autosave (game_core::session).
 [[site]]
 name = "save.request"
 engine = "hos_site_save_request"
@@ -60,13 +60,13 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["w1:u32:reason", "w2:u32:mode"]
-# e0f3ccfa: The save requests' trace and the Insert menu's Transition autosave (oot::session): the save
+# e0f3ccfa: The save requests' trace and the Insert menu's Transition autosave (game_core::session): the save
 # manager's request, before it queues it (x1 the reason, x2 the mode, x30 the caller).
 signature_offset = 0x4
 signature = "37100008/fff8001f b9415808"
 builds.e0f3ccfa = { fn = "f_80bc72d0" }
 
-# Camera speed (the Insert menu's Camera speed, oot::video over host/nn_vi.c hos_camera_scale).
+# Camera speed (the Insert menu's Camera speed, game_core::video over host/nn_vi.c hos_camera_scale).
 [[site]]
 name = "camera.yawSpeed"
 engine = "hos_site_camera_turn_speed"
@@ -75,7 +75,7 @@ at = "return"
 shape = "data"
 thread = "worker"
 args = ["s0:f32:speed"]
-# e0f3ccfa: Camera speed (the Insert menu's Camera speed, oot::video over host/nn_vi.c hos_camera_scale): the player
+# e0f3ccfa: Camera speed (the Insert menu's Camera speed, game_core::video over host/nn_vi.c hos_camera_scale): the player
 # camera's update (f_80644c80) turns the camera by the speeds these return in s0. Each site is the function's return.
 signature_offset = 0x30
 signature = "f9400108 39495115"
@@ -117,7 +117,7 @@ signature_offset = 0x20
 signature = "52800041 94000000/fc000000 bd400008"
 builds.e0f3ccfa = { fn = "f_82ea2220" }
 
-# Native mouse look (oot::camera::mouse).
+# Native mouse look (game_core::camera::mouse).
 [[site]]
 name = "camera.update"
 engine = "hos_site_mouse_camera"
@@ -125,14 +125,14 @@ doc = "The player camera's update is about to run (x0 the camera)"
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:camera"]
-# e0f3ccfa: Native mouse look (oot::camera::mouse): the player camera's update, f_80644c80 (a virtual method,
+# e0f3ccfa: Native mouse look (game_core::camera::mouse): the player camera's update, f_80644c80 (a virtual method,
 # the camera in x0), hands its camera to the host before anything else, once a frame; with the menu's Mouse camera on,
 # the mouse's motion turns the camera's yaw (+0x1a4) and pitch (+0x18c) there, before it reads its input.
 signature_offset = 0x30
 signature = "9102c3fd f9400408 aa0103f4 aa0003f3 f9400508"   # (add x29, sp, #0xb0; ldr x8, [x0, #8]; mov x20, x1; mov x19, x0; ...)
 builds.e0f3ccfa = { fn = "f_80644c80" }
 
-# The game's menus' mouse (oot::menus).
+# The game's menus' mouse (game_core::menus).
 [[site]]
 name = "menu.focus"
 engine = "hos_site_menu_focus"
@@ -140,7 +140,7 @@ doc = "A menu screen's pane is getting the focus (x0 the screen, x1 the pane, x3
 shape = "event"
 thread = "worker"
 args = ["x0:ptr:screen", "x1:ptr:pane", "x30:u64:lr"]
-# e0f3ccfa: The game's menus' mouse (oot::menus): a menu
+# e0f3ccfa: The game's menus' mouse (game_core::menus): a menu
 # screen's handler of a pane getting the focus (f_802ed660, the pause menu's vtable's), and every menu screen's update
 # (f_802f1380, each frame before its UI controller at +56 runs the buttons' requests).
 signature_offset = 0xb8
@@ -158,7 +158,7 @@ signature_offset = 0x24
 signature = "a9074ff4 d121c3ff"   # (stp x20, x19, [sp, #0x70]; sub sp, sp, #0x870)
 builds.e0f3ccfa = { fn = "f_802f1380" }
 
-# The button prompts changed while the game runs (the core's callbacks: game/crates/oot/src/prompts.rs).
+# The button prompts changed while the game runs (the core's callbacks: game/crates/game-core/src/prompts.rs).
 [[site]]
 name = "text.boxDraw"
 engine = "hos_site_text_box_draw"
@@ -166,7 +166,7 @@ doc = "A text box is about to be drawn (x0 the box pane)"
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:box"]
-# e0f3ccfa: The button prompts changed while the game runs (oot::prompts): a text box's draw (f_8152b670, each time the game
+# e0f3ccfa: The button prompts changed while the game runs (game_core::prompts): a text box's draw (f_8152b670, each time the game
 # shows it) and its layout (f_8152aec0: laid out again when its status at +8 has bit 0x20000) have the box's codes for
 # the prompts rewritten and the box marked to be laid out again; FreeType's ft_smooth_render (f_81680c60, x1 the glyph
 # slot) tells where the game keeps the prompts' font.
@@ -226,7 +226,7 @@ signature_offset = 0x20
 signature = "d11a43ff f9005be2"   # (sub sp, sp, #0x690; str x2, [sp, #0xb0])
 builds.e0f3ccfa = { fn = "f_8010b380" }
 
-# Above 60 fps with HOS_FPS_CLOTH_60=1, Havok cloth solved at most 60 times a second (oot::fixes::high_fps).
+# Above 60 fps with HOS_FPS_CLOTH_60=1, Havok cloth solved at most 60 times a second (game_core::fixes::high_fps).
 [[site]]
 name = "cloth.solve"
 engine = "hos_site_cloth_solve"
@@ -234,14 +234,14 @@ doc = "A cloth's solve job is about to run; a callback that answers non-zero hol
 can_return = true
 shape = "data"
 thread = "worker"
-# e0f3ccfa: Above 60 fps with HOS_FPS_CLOTH_60=1, Havok cloth solved at most 60 times a second (oot::fixes::high_fps): the cloth's
+# e0f3ccfa: Above 60 fps with HOS_FPS_CLOTH_60=1, Havok cloth solved at most 60 times a second (game_core::fixes::high_fps): the cloth's
 # solve job, f_81b47080 (run by the job runner f_8016b620 once a frame for each cloth near the camera). A held frame
 # returns at once with the job's own result, 0, before it saves anything.
 signature_offset = 0x28
 signature = "d107c3ff aa0103fb"   # (sub sp, sp, #0x1f0; mov x27, x1)
 builds.e0f3ccfa = { fn = "f_81b47080" }
 
-# A movie's frame count above a 60 cap (issue 1742; oot::video).
+# A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"
 engine = "hos_site_movie_frame_count"
@@ -250,7 +250,7 @@ at = "replace"
 shape = "data"
 thread = "worker"
 args = ["x20:ptr:player", "w8:u32:count"]
-# e0f3ccfa: A movie's frame count above a 60 cap (issue 1742; oot::video). The game's movie player counts its updates while a
+# e0f3ccfa: A movie's frame count above a 60 cap (issue 1742; game_core::video). The game's movie player counts its updates while a
 # movie plays (f_83b7c710: one more at +760 of the player, x20, each update), and a cutscene that shows a movie places
 # its narration, its rumble and its end by that count. The count grows by the frames' time instead (1 an update as
 # shipped while the host gives no frame time). The same three instructions are in the player's other branch, at +0x1f8,
@@ -277,7 +277,7 @@ signature_offset = 0xe0
 signature = "5280058a 2a490ee9 7100013f 52800349 1a891149"   # (mov w10, #0x2c; orr w9, w23, w9, lsr #3; cmp w9, #0; mov w9, #0x1a; csel w9, w10, w9, ne)
 builds.e0f3ccfa = { fn = "f_80672260", offset = 0xec }
 
-# The mods' damage rules (game/crates/oot's rules; docs/dev/reference/actors.md). Before player.lifeHit at the same
+# The mods' damage rules (game/crates/game-core's rules; docs/dev/reference/actors.md). Before player.lifeHit at the same
 # instruction, so it runs first: the Debug tab's scale is applied to the ruled hit.
 [[site]]
 name = "rules.lifeHit"
@@ -292,8 +292,8 @@ signature_offset = 0x42c
 signature = "7201019f 1a8b13ec 2a0a03eb 88ab7dac 6b0a017f"   # (tst w12, #0x80000000; csel w12, wzr, w11, ne; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
 builds.e0f3ccfa = { fn = "f_804bd8c0", offset = 0x438 }
 
-# Heart protection and Link's last damage rules (oot::engine, oot::rules::life_last). The core's: its engine callbacks
-# here are heart protection (oot::debug::hearts_protected: the Cheats mod's row, an input movie's, the test runs'
+# Heart protection and Link's last damage rules (game_core::engine, game_core::rules::life_last). The core's: its engine callbacks
+# here are heart protection (game_core::debug::hearts_protected: the Cheats mod's row, an input movie's, the test runs'
 # switch) and, at player.lifeWrite, the mods' last rules (Damage taken, TypeScript, is one); no mod has a handler here.
 [[site]]
 name = "player.lifeHit"
@@ -324,7 +324,7 @@ signature_offset = 0x608
 signature = "0b0a016c 2a0a03eb 88ab7dac 6b0a017f"   # (add w12, w11, w10; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
 builds.e0f3ccfa = { fn = "f_804bd8c0", offset = 0x610 }
 
-# Link's update and the Debug tab's flight (oot::debug).
+# Link's update and the Debug tab's flight (game_core::debug).
 [[site]]
 name = "player.update"
 engine = "hos_site_player_update"
@@ -333,8 +333,8 @@ at = "before"
 shape = "data"
 thread = "worker"
 args = ["x19:ptr:actor"]
-# e0f3ccfa: Link's update and the Debug tab's flight (oot::debug). f_82c415e0, an actor's movement update (x19 the actor), tests
-# its flag byte at +0x6a5 (tbnz w8, #1) before it moves the body: hos_oot_lift_player sees Link there (the state tap,
+# e0f3ccfa: Link's update and the Debug tab's flight (game_core::debug). f_82c415e0, an actor's movement update (x19 the actor), tests
+# its flag byte at +0x6a5 (tbnz w8, #1) before it moves the body: hos_game_lift_player sees Link there (the state tap,
 # the player service, the flight's lift); its pose matrix (x25) is written at +0x198, where its two paths meet, and the
 # flight's rotation goes over it. f_806d2530 hands a controller's transform (x0, the matrix x1) to its virtual method at
 # +0x94.
@@ -366,7 +366,7 @@ signature_offset = 0x88
 signature = "f9412908 bd002fe1 bd003fe0 d63f0100"   # (ldr x8, [x8, #0x250]; str s1, [sp, #0x2c]; str s0, [sp, #0x3c]; blr x8)
 builds.e0f3ccfa = { fn = "f_806d2530", offset = 0x94 }
 
-# The Debug tab's free camera (oot::debug).
+# The Debug tab's free camera (game_core::debug).
 [[site]]
 name = "camera.view"
 engine = "hos_site_camera_view"
@@ -375,13 +375,13 @@ at = "before"
 shape = "data"
 thread = "worker"
 args = ["x20:ptr:view"]
-# e0f3ccfa: The Debug tab's free camera (oot::debug): the head of f_804e48c0's loop
+# e0f3ccfa: The Debug tab's free camera (game_core::debug): the head of f_804e48c0's loop
 # over a camera's views (x20 the view), each time round.
 signature_offset = 0x7a4
 signature = "2d060283 f9401268 b4000008/ff00001f"   # (stp s3, s0, [x20, #0x30]; ldr x8, [x19, #0x20]; cbz x8, *)
 builds.e0f3ccfa = { fn = "f_804e48c0", offset = 0x7a8 }
 
-# The Debug tab's Movement speed (oot::debug).
+# The Debug tab's Movement speed (game_core::debug).
 [[site]]
 name = "player.speedMove"
 engine = "hos_site_speed_per_frame"
@@ -390,7 +390,7 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:controller", "s0:f32:speed"]
-# e0f3ccfa: The Debug tab's Movement speed (oot::debug): a character controller's forward speed (s0), on its way to
+# e0f3ccfa: The Debug tab's Movement speed (game_core::debug): a character controller's forward speed (s0), on its way to
 # *(controller+40)+472, which the physics step moves the body by with its collisions; the host scales Link's while the
 # row is above 1x. Four places set it, each after the controller is in x0: f_809552f0, the move Link's own walk, run and
 # swim go through (the speed in metres a frame), at its two inlined calls of the setter; the setter itself, f_80559df0
@@ -434,7 +434,7 @@ args = ["x0:ptr:controller", "s0:f32:speed"]
 signature = "f9400400 f9400008 f9403901 90000008/9f00001f"   # (ldr x0, [x0, #8]; ldr x8, [x0]; ldr x1, [x8, #0x70]; adrp x8, *)
 builds.e0f3ccfa = { fn = "f_80964bf0", offset = 0x0 }
 
-# A horse's jump blend above 60 fps (oot::fixes::high_fps).
+# A horse's jump blend above 60 fps (game_core::fixes::high_fps).
 [[site]]
 name = "horse.jumpStep"
 engine = "hos_site_horse_jump_step"
@@ -443,7 +443,7 @@ at = "branch"
 shape = "data"
 thread = "worker"
 args = ["s10:f32:step"]
-# e0f3ccfa: A horse's jump blend above 60 fps (oot::fixes::high_fps). A horse's jump state machine, f_82c59eb0 (s10 its step):
+# e0f3ccfa: A horse's jump blend above 60 fps (game_core::fixes::high_fps). A horse's jump state machine, f_82c59eb0 (s10 its step):
 # while the horse gets ready to jump it sets the blend frames into its JumpReady animation each frame, and with a step
 # under 1 (slow motion at 60 fps) it takes them from last frame's plus the step. Above 60 fps every step is under 1, and
 # Epona galloped through fences while her body went over them. The branch past the slow-motion branch (fcmp s10, 1.0;
@@ -452,7 +452,7 @@ signature_offset = 0xf64
 signature = "f85d83a8 1e2e1009 1e292140 54000005/ff00001f"   # (ldur x8, [x29, #-0x28]; fmov s9, #1.0; fcmp s10, s9; b.pl *)
 builds.e0f3ccfa = { fn = "f_82c59eb0", offset = 0xf70 }
 
-# The texture data heap's compaction asked for once in a while (oot::fixes::tex_compact, HOS_TEX_COMPACT_MS).
+# The texture data heap's compaction asked for once in a while (game_core::fixes::tex_compact, HOS_TEX_COMPACT_MS).
 [[site]]
 name = "texture.compactAsk"
 engine = "hos_site_tex_compact_ask"
@@ -461,7 +461,7 @@ at = "branch"
 shape = "data"
 thread = "worker"
 args = ["w8:u32:flags"]
-# e0f3ccfa: The texture data heap's compaction asked for once in a while (oot::fixes::tex_compact, HOS_TEX_COMPACT_MS). The
+# e0f3ccfa: The texture data heap's compaction asked for once in a while (game_core::fixes::tex_compact, HOS_TEX_COMPACT_MS). The
 # texture data manager's per-frame step, f_80797240: with no round asked for (+776) and its flag bit 1 set (+960, set
 # once at its setup) it asks the Compaction thread for one (+776 = 1). The test of bit 1 (tbz w8, #1 past the ask) also
 # asks the host whether it may ask now.
@@ -469,7 +469,7 @@ signature_offset = 0x34
 signature = "394f0268 36080008/fff8001f 910c2268"   # (ldrb w8, [x19, #0x3c0]; tbz w8, #1, *; add x8, x19, #0x308)
 builds.e0f3ccfa = { fn = "f_80797240", offset = 0x38 }
 
-# The physics solver's step count above 60 fps (issue 1798; oot::fixes::high_fps).
+# The physics solver's step count above 60 fps (issue 1798; game_core::fixes::high_fps).
 [[site]]
 name = "physics.solverSteps"
 engine = "hos_site_solver_steps"
@@ -478,7 +478,7 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["w1:u32:steps", "s0:f32:scaled", "s1:f32:perFrame"]
-# e0f3ccfa: The physics solver's step count above 60 fps (issue 1798; oot::fixes::high_fps): f_838ceb80 and f_838cfc10 (the same
+# e0f3ccfa: The physics solver's step count above 60 fps (issue 1798; game_core::fixes::high_fps): f_838ceb80 and f_838cfc10 (the same
 # code in both) cut frame step * steps a frame + 0.001 (s0; s1 the steps a frame) to the solver's step count (fcvtzs w1,
 # s0) and store it at +712 of the solver (x0). With the frames' own time the host rounds it up instead, at least 1, so
 # Link stays on moving platforms.
@@ -498,7 +498,7 @@ signature_offset = 0xfc
 signature = "bd403a60 bd440d02 f9400008 5e21d821 1f010800 1e380001 b902c801"   # (ldr s0, [x19, #0x38]; ...; fcvtzs w1, s0; str w1, [x0, #0x2c8])
 builds.e0f3ccfa = { fn = "f_838cfc10", offset = 0x110 }
 
-# Above a Frame rate cap of 60, the sound job at 60 Hz and the music manager's time and flags (oot::fixes::high_fps; at
+# Above a Frame rate cap of 60, the sound job at 60 Hz and the music manager's time and flags (game_core::fixes::high_fps; at
 # a cap of 60 the host hands back what the game computed).
 [[site]]
 name = "sound.job"
@@ -508,7 +508,7 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["w2:u32:phase"]
-# e0f3ccfa: Above a Frame rate cap of 60, the sound job at 60 Hz and the music manager's time and flags (oot::fixes::high_fps; at
+# e0f3ccfa: Above a Frame rate cap of 60, the sound job at 60 Hz and the music manager's time and flags (game_core::fixes::high_fps; at
 # a cap of 60 the host hands back what the game computed). After zortos293/Lichii PR #1289 (auz466), which does the same
 # as a code patch for the emulator. - The sound manager's job, f_80435300 (its phase in w2; phase 0 loads the game step,
 # [[slot]]+0x10, the slot the pointer to the time object at 0x84c9e890, and hands it to the sound engine): its entry
@@ -604,7 +604,7 @@ signature_offset = 0x64c
 signature = "39626348 36300008/fff8001f"   # (ldrb w8, [x26, #0x898]; tbz w8, #6, *)
 builds.e0f3ccfa = { fn = "f_83373400", offset = 0x64c }
 
-# Link's driven body's target above 60 fps (issue 1494; oot::fixes::high_fps).
+# Link's driven body's target above 60 fps (issue 1494; game_core::fixes::high_fps).
 [[site]]
 name = "physics.driveTarget"
 engine = "hos_site_drive_target"
@@ -613,7 +613,7 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x20:ptr:controller", "x23:ptr:body"]
-# e0f3ccfa: Link's driven body's target above 60 fps (issue 1494; oot::fixes::high_fps). A rigid body's update before the physics
+# e0f3ccfa: Link's driven body's target above 60 fps (issue 1494; game_core::fixes::high_fps). A rigid body's update before the physics
 # step, f_804f5030, on its path for a body driven to a target (x20 the controller): the game sets the target (+0x3c) to
 # the body's position plus this frame's move and asks for (target - position) / dt. Above 60 fps Havok's solve delivers
 # only part of it, the next target starts from where the body ended up, and Link's pull-up onto a ledge fell short.
@@ -635,7 +635,7 @@ signature_offset = 0xe6c
 signature = "f9407a98 2d478682 bd404680"   # (ldr x24, [x20, #0xf0]; ldp s2, s1, [x20, #0x3c]; ldr s0, [x20, #0x44])
 builds.e0f3ccfa = { fn = "f_804f5030", offset = 0xe6c }
 
-# Below 60 fps, Havok cloth (Link's cap, romfs Phive/Cloth; oot::fixes::high_fps).
+# Below 60 fps, Havok cloth (Link's cap, romfs Phive/Cloth; game_core::fixes::high_fps).
 [[site]]
 name = "cloth.time"
 engine = "hos_site_cloth_time"
@@ -644,7 +644,7 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x22:ptr:context", "s0:f32:seconds"]
-# e0f3ccfa: Below 60 fps, Havok cloth (Link's cap, romfs Phive/Cloth; oot::fixes::high_fps): the simulate operator's per-frame
+# e0f3ccfa: Below 60 fps, Havok cloth (Link's cap, romfs Phive/Cloth; game_core::fixes::high_fps): the simulate operator's per-frame
 # setup, f_81b3aa48, loads its step context's time (x22 + 8, ldr d0) and stores it with a substep's (+44, +48 of its
 # frame data). The time is a 60th whatever the frame, so the cloth ran slow (0.3 of the clock at 18 fps). The host
 # multiplies it by the game's frame step while that is over 1 (the float f_83b6ea90 writes at 0x84d61fc8).
@@ -652,8 +652,8 @@ signature_offset = 0x220
 signature = "fd4006c0 bd417ea1 1e211800"   # (ldr d0, [x22, #8]; ldr s1, [x21, #0x17c]; fdiv s0, s0, s1)
 builds.e0f3ccfa = { fn = "f_81b3aa48", offset = 0x220 }
 
-# Counters that add the frame step, or the step times a whole number, cut to whole frames (game/crates/oot/src/video.rs
-# frame_whole, frame_whole_times; registered in game/crates/oot/src/engine.rs).
+# Counters that add the frame step, or the step times a whole number, cut to whole frames (game/crates/game-core/src/video.rs
+# frame_whole, frame_whole_times; registered in game/crates/game-core/src/engine.rs).
 [[site]]
 name = "frame.wholePickup"
 engine = "hos_site_whole_pickup"
@@ -754,7 +754,7 @@ signature_offset = 0x4c
 signature = "1e201900 1e380016 bd4b8a60"   # (fdiv s0, s8, s0; fcvtzs w22, s0; ldr s0, [x19, #0xb88])
 builds.e0f3ccfa = { fn = "f_80652cb0", offset = 0x50 }
 
-# A moving floor's carry above 60 fps (issue 439; oot::fixes::high_fps).
+# A moving floor's carry above 60 fps (issue 439; game_core::fixes::high_fps).
 [[site]]
 name = "physics.floorCarry"
 engine = "hos_site_floor_carry"
@@ -763,7 +763,7 @@ at = "allow"
 shape = "data"
 thread = "worker"
 args = ["s0:f32:invDt"]
-# e0f3ccfa: A moving floor's carry above 60 fps (issue 439; oot::fixes::high_fps). Three characters' update modules (f_80159dc0,
+# e0f3ccfa: A moving floor's carry above 60 fps (issue 439; game_core::fixes::high_fps). Three characters' update modules (f_80159dc0,
 # f_8015d490, f_838baa40) carry a character that stands on a moving floor by the floor's velocity, but first test the
 # physics time object's 1/dt (its +40, s0) against 100 and, above it (a frame under 10 ms: at 60 fps, time slowed below
 # 0.6), carry it by a tenth of it (b.gt to that branch). Above 100 fps every frame is under 10 ms, so Link and the
@@ -797,7 +797,7 @@ signature_offset = 0x1dc
 signature = "bd402900 52a85908 1e270101 1e212000 5400000c/ff00001f 39424b28 37080008/fff8001f f9400680"   # (ldr s0, [x8, #0x28]; ...; b.gt *; ldrb w8, [x25, #0x92]; tbnz w8, #1, *; ldr x0, [x20, #8])
 builds.e0f3ccfa = { fn = "f_838baa40", offset = 0x1ec }
 
-# The OptimizeChangeBank thread's allocations tried again when their heap is full (issue 1697; oot::fixes::heap_retry;
+# The OptimizeChangeBank thread's allocations tried again when their heap is full (issue 1697; game_core::fixes::heap_retry;
 # from TomShafford/Hookshot 55d68e8cd6 and 65c1998222).
 [[site]]
 name = "heap.gpuAlloc"
@@ -808,12 +808,12 @@ shape = "data"
 thread = "worker"
 hot = true
 args = ["x1:ptr:request", "x2:u64:size"]
-# e0f3ccfa: The OptimizeChangeBank thread's allocations tried again when their heap is full (issue 1697; oot::fixes::heap_retry;
+# e0f3ccfa: The OptimizeChangeBank thread's allocations tried again when their heap is full (issue 1697; game_core::fixes::heap_retry;
 # from TomShafford/Hookshot 55d68e8cd6 and 65c1998222). f_804566e0 makes a model's material block: two calls of
 # f_80522050, its GPU memory (x1 the request), and two tryAllocs (blr x8: x0 the heap, x1 the size, x2 the alignment) of
 # CPU buffers at its MatBlock's +200 and +168. A full heap's null went on and the game crashed writing through it. Each
-# call is the host's: the GPU memory through hos_oot_gpu_alloc (the game's call, then the heap's parents), a CPU buffer
-# the game's tryAlloc and, for a null, the heap's parents (hos_oot_heap_retry). f_80522050's other callers stay as they
+# call is the host's: the GPU memory through hos_game_gpu_alloc (the game's call, then the heap's parents), a CPU buffer
+# the game's tryAlloc and, for a null, the heap's parents (hos_game_heap_retry). f_80522050's other callers stay as they
 # are.
 signature_offset = 0x82c
 signature = "91000108/ffc003ff f90033e8 a9044ff7 94000000/fc000000"   # (add x8, x8, *; str x8, [sp, #0x60]; stp x23, x19, [sp, #0x40]; bl *)
@@ -962,7 +962,7 @@ signature_offset = 0xa98
 signature = "f9401fe8 f9400500 f9400008 f9404108 d63f0100 f9400fe8"   # (ldr x8, [sp, #0x38]; ldr x0, [x8, #8]; ldr x8, [x0]; ldr x8, [x8, #0x80]; blr x8; ldr x8, [sp, #0x18])
 builds.e0f3ccfa = { fn = "f_804566e0", offset = 0xaa8 }
 
-# A song's playback after the ocarina above 60 fps (oot::fixes::high_fps).
+# A song's playback after the ocarina above 60 fps (game_core::fixes::high_fps).
 [[site]]
 name = "song.noteCue"
 engine = "hos_site_song_cue_played"
@@ -971,7 +971,7 @@ at = "before"
 shape = "data"
 thread = "worker"
 args = ["x0:u64:flag"]
-# e0f3ccfa: A song's playback after the ocarina above 60 fps (oot::fixes::high_fps). The ocarina's state machine f_8019bad0 runs
+# e0f3ccfa: A song's playback after the ocarina above 60 fps (game_core::fixes::high_fps). The ocarina's state machine f_8019bad0 runs
 # f_832b2af0 in state 5 (the song just played) and f_832b2dc0 in state 6 (its other melody playback): each update while
 # the melody plays it calls f_832b7b50, whether the note flag the sound engine sets for one of its runs at each of the
 # melody's notes is set (x0 bit 0), and goes on to the next note when it is. Above 60 fps the sound job runs at 60 Hz
@@ -1084,7 +1084,7 @@ signature = "52800061 94000000/fc000000 90000008/9f00001f 91208908"   # (mov w1,
 builds.e0f3ccfa = { fn = "f_828a9280", offset = 0x164 }
 
 # A looping animation one frame long (the frozen Zoras under the ice in adult Zora's Domain: start 0, end 1) is one pose
-# (issue 988; game/crates/oot/src/video.rs on_anim_loop_step, registered in game/crates/oot/src/engine.rs).
+# (issue 988; game/crates/game-core/src/video.rs on_anim_loop_step, registered in game/crates/game-core/src/engine.rs).
 [[site]]
 name = "anim.loopStep"
 engine = "hos_site_loop_step"
@@ -1095,7 +1095,7 @@ thread = "worker"
 hot = true
 args = ["x20:ptr:entry", "s8:f32:step"]
 # e0f3ccfa: A looping animation one frame long (the frozen Zoras under the ice in adult Zora's Domain: start 0, end 1) is one pose
-# (issue 988; host/loop_step.h through host/nn_vi.c's hos_loop_step and hos_loop_pose and oot::engine). Under a Frame
+# (issue 988; host/loop_step.h through host/nn_vi.c's hos_loop_step and hos_loop_pose and game_core::engine). Under a Frame
 # rate cap above 60 the step is the frame's own time, the phase moved by it each frame, and each frame drew another
 # phase. The time a skeleton is drawn at comes from two places: - f_802cfca0 advances the clock of each animation entry
 # ([x20]: flags +0, time +4, speed +12, start +16, end +20). Its two advances multiply the step (s8) by the definition's
@@ -1133,7 +1133,7 @@ signature_offset = 0x3a4
 signature = "2d408ac1 a94102c8 d63f0100 bd0002c0"   # (ldp s1, s2, [x22, #4]; ldp x8, x0, [x22, #0x10]; blr x8; str s0, [x22])
 builds.e0f3ccfa = { fn = "f_80944aa0", offset = 0x3b0 }
 
-# The saved steering rate above 60 fps (issue 312; oot::fixes::high_fps).
+# The saved steering rate above 60 fps (issue 312; game_core::fixes::high_fps).
 [[site]]
 name = "steer.rateLower"
 engine = "hos_site_turn_rate_lower"
@@ -1142,7 +1142,7 @@ at = "replace"
 shape = "data"
 thread = "worker"
 args = ["s0:f32:turn", "s1:f32:bound", "s8:f32:step"]
-# e0f3ccfa: The saved steering rate above 60 fps (issue 312; oot::fixes::high_fps). f_8263e8e0, the steering update: after
+# e0f3ccfa: The saved steering rate above 60 fps (issue 312; game_core::fixes::high_fps). f_8263e8e0, the steering update: after
 # applying a turn it clamps the saved rate (+36) to the turn's magnitude times the step (s8). The turn was already
 # scaled by the step, so a rate-limited update keeps rate * step squared: above 60 fps Gohma can keep circling the
 # ceiling without reaching her next point. For 0 < step < 1 both bounds are divided by the step instead (the turn back
@@ -1165,7 +1165,7 @@ signature_offset = 0x230
 signature = "1e2abc00 6d432beb 1e210801 1e280800 6d4423e9"
 builds.e0f3ccfa = { fn = "f_8263e8e0", offset = 0x23c }
 
-# The game's job barriers waiting for their work (oot::fixes::barrier has the protocol and why; HOS_OOT_BARRIER_WAIT, on
+# The game's job barriers waiting for their work (game_core::fixes::barrier has the protocol and why; HOS_GAME_BARRIER_WAIT, on
 # by default).
 [[site]]
 name = "barrier.sleepClaim"
@@ -1175,14 +1175,14 @@ at = "replace"
 shape = "event"
 thread = "worker"
 hot = true
-# e0f3ccfa: The game's job barriers waiting for their work (oot::fixes::barrier has the protocol and why; HOS_OOT_BARRIER_WAIT, on
+# e0f3ccfa: The game's job barriers waiting for their work (game_core::fixes::barrier has the protocol and why; HOS_GAME_BARRIER_WAIT, on
 # by default). Three parallel-for jobs (f_800998a0, f_800738e0, f_8007e200) are run by several threads over one job
 # block P: every pass over the job's items takes an item by an atomic OR (ldset) into a claim mask in P and, the item
 # done, ORs it into a done mask; a thread with nothing to take sleeps (bl to SleepThread's stub, which the lift calls as
 # f_85106220, of the tick frequency / 50000: 20 us) and goes back to its loop until the masks it polls are full. Each
-# sleep is a replace site: hos_oot_barrier_wait(P, the polled words' offsets, the values the loop's pass saw, the full
+# sleep is a replace site: hos_game_barrier_wait(P, the polled words' offsets, the values the loop's pass saw, the full
 # mask), and the game's sleep when the switch is off or the wait says so. Each OR into a polled word is followed by an
-# after site, hos_oot_barrier_wake(P), P the register the OR's address was made from. What the waits are told (read from
+# after site, hos_game_barrier_wake(P), P the register the OR's address was made from. What the waits are told (read from
 # the supported build's code with every path followed back from each sleep): f_800998a0 (P in x24 at each sleep; the
 # full mask stored at x29-100 once): sleep at +0xbd4 polls the claim masks P+0x1f4 and P+0x1fc against w22, read at the
 # call; +0x1990 polls P+0x200 through its value at that loop's head (w25) against w22; +0x174c polls P+0x208 through its
@@ -1408,8 +1408,8 @@ signature_offset = 0x978
 signature = "d2c00028 9a888128 52a7f009"   # (mov x8, #0x100000000; csel x8, x9, x8, hi; mov w9, #0x3f800000)
 builds.e0f3ccfa = { fn = "f_80825aa0", offset = 0x980 }
 
-# The fixed path's scale (hos_fixed_scale_bits: the Insert menu's Resolution) reaching the 3D (oot::render's callbacks,
-# installed by oot::engine).
+# The fixed path's scale (hos_fixed_scale_bits: the Insert menu's Resolution) reaching the 3D (game_core::render's callbacks,
+# installed by game_core::engine).
 [[site]]
 name = "render.fixedScaleApply"
 engine = "hos_site_fixed_scale_apply"
@@ -1419,7 +1419,7 @@ shape = "data"
 thread = "worker"
 args = ["x20:ptr:object", "w8:u32:recompute"]
 # e0f3ccfa: The fixed path's scale (hos_fixed_scale_bits: the Insert menu's Resolution) reaching the 3D, in the caller f_831f3200
-# (x20 its object; oot::render, installed by oot::engine). It recomputes the 3D's scale (+0xe5c = scale * +0xe58
+# (x20 its object; game_core::render, installed by game_core::engine). It recomputes the 3D's scale (+0xe5c = scale * +0xe58
 # / +0xe50) only while +0xe2c bit 3 is set (w8 ORed into it at +0xd00). The dynamic path sets it on a level change; the
 # fixed path's flag 1 calls f_831f41d0, whose bit 3 the apply block clears in the same frame, before any recompute. So
 # the fixed path kept the dynamic path's last scale (0.75 docked: 1536x864 at every setting). On the fixed path the
@@ -1443,8 +1443,8 @@ builds.e0f3ccfa = { fn = "f_831f3200", offset = 0xd08 }
 
 # The present and the output preview's window swap (host/nvn_native.c holds their state; host/hos_thread.c the present
 # poll's sleeps). Their C handlers were HLE code that matched the guest's return address (x30) in nvnEventGetValue,
-# SleepThread, ReceiveLightMessageQueue, WaitEvent and nvnWindowInitialize; installed by oot::engine.
-# e0f3ccfa: f_805902c0 is OoT's present: it reads its frame's NVN event through nvnEventGetValue (blr x8, x8 from [x24])
+# SleepThread, ReceiveLightMessageQueue, WaitEvent and nvnWindowInitialize; installed by game_core::engine.
+# e0f3ccfa: f_805902c0 is the game's present: it reads its frame's NVN event through nvnEventGetValue (blr x8, x8 from [x24])
 # once, and while it is not 1, loops `SleepThread(ConvertToTimeSpan(frequency / 1000)); nvnEventGetValue(...)`.
 [[site]]
 name = "present.eventPoll"
@@ -1568,7 +1568,7 @@ signature = "5e21d800 1e201820 bd000100"   # (scvtf s0, s0; fdiv s0, s1, s0; str
 builds.e0f3ccfa = { fn = "f_83b6ea90", offset = 0x68 }
 
 # The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
-# (oot::fixes::ocb_hold has why, the rule and HOS_OCB_HOLD_MS).
+# (game_core::fixes::ocb_hold has why, the rule and HOS_OCB_HOLD_MS).
 [[site]]
 name = "preload.choice"
 engine = "hos_site_preload_choice"
@@ -1578,7 +1578,7 @@ shape = "data"
 thread = "worker"
 args = ["x19:ptr:manager", "w21:u32:unit"]
 # e0f3ccfa: The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
-# (oot::fixes::ocb_hold has why, the rule and HOS_OCB_HOLD_MS). f_832b9880 is the preload manager's update: at +0x548
+# (game_core::fixes::ocb_hold has why, the rule and HOS_OCB_HOLD_MS). f_832b9880 is the preload manager's update: at +0x548
 # the unit it chose is in w21 (bit 31: none) and the manager in x19; from there it asks for that unit and lets the
 # others go. The site runs on every way into that instruction (after its label, as the text patch it replaced did), and
 # its callback puts the host's choice in x21 before the game tests it.
@@ -1586,7 +1586,7 @@ signature_offset = 0x548
 signature = "37f80015/fff8001f 52802508 710042bf aa1303e0"   # (tbnz w21, #31, *; mov w8, #0x128; cmp w21, #0x10; mov x0, x19)
 builds.e0f3ccfa = { fn = "f_832b9880", offset = 0x548 }
 
-# A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, oot::fixes::high_fps).
+# A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, game_core::fixes::high_fps).
 [[site]]
 name = "jump.takeoffSpeed"
 engine = "hos_site_jump_takeoff_speed"
@@ -1595,11 +1595,11 @@ at = "after"
 shape = "event"
 thread = "worker"
 args = ["x19:ptr:velocity"]
-# e0f3ccfa: A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, oot::fixes::high_fps). f_80b97d10 writes a jump's takeoff speed
+# e0f3ccfa: A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, game_core::fixes::high_fps). f_80b97d10 writes a jump's takeoff speed
 # (sqrt(2 g h) - g dt / 2 along the character's up) to the vector in x19; after its last store the host keeps it
-# (hos_oot_jump_speed). f_804f5030 hands Havok a body's velocity with the world's set-velocity call (its vtable +0x190:
+# (hos_game_jump_speed). f_804f5030 hands Havok a body's velocity with the world's set-velocity call (its vtable +0x190:
 # x2 the linear velocity, x19 the body's object); before that call the host gives a body handed the takeoff's speed the
-# rest of a 60 fps takeoff step's rise on its next update (hos_oot_takeoff_velocity). The same call is written twice in
+# rest of a 60 fps takeoff step's rise on its next update (hos_game_takeoff_velocity). The same call is written twice in
 # f_804f5030 (a copy at +0x920); the site is the one the text patch it replaced had, the one after the driven body's
 # other copy (physics.driveTargetOther), found by what it is rather than by words of its own.
 signature_offset = 0x8c
@@ -1621,8 +1621,8 @@ within = "physics.driveTargetOther"   # (its function, f_804f5030)
 # after the driven body's other copy, the second; the first hands Havok a zero velocity)
 point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1, of = 2 }
 
-# The gameplay field of view (game/crates/oot/src/camera/lens.rs). The core's: its engine callback here serves the public
-# camera API (the mods' setFovScale factors, which the Field of view mod's setting is; oot::camera's fov_hook and
+# The gameplay field of view (game/crates/game-core/src/camera/lens.rs). The core's: its engine callback here serves the public
+# camera API (the mods' setFovScale factors, which the Field of view mod's setting is; game_core::camera's fov_hook and
 # near_hook, api::services::camera: a mod's camera hears the angle, an override puts its own in place).
 [[site]]
 name = "camera.lens"
@@ -1632,7 +1632,7 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = ["x19:ptr:camera", "s0:f32:angle"]
-# e0f3ccfa: The gameplay field of view (game/crates/oot/src/fov.rs): the camera update loads its vertical angle (+0x13c) and then
+# e0f3ccfa: The gameplay field of view (game/crates/game-core/src/fov.rs): the camera update loads its vertical angle (+0x13c) and then
 # writes the angle and its half-angle's sine, cosine and tangent into sead's perspective projection. After that load the
 # host scales the angle, so the game builds both its rendering and its CPU culling from the chosen one.
 signature_offset = 0xa38
@@ -1684,7 +1684,7 @@ builds.e0f3ccfa = { fn = "f_806dc520", offset = 0xa7c }
 # ---- The output size (the Insert menu's Output resolution, host/nn_applet.c hos_output_size; 2560 x 1440 as the game
 # ships) and what grows with it: the window's and the frame's sizes, the 3D's largest size, the render targets' GPU pool
 # (hos_rt_pool_size, the host's policy, with the sun shadows' grant) and the "Graphics" heap that holds it; and a native
-# output rebuild deferred while a detached output is published (host/nvn_native.c). The callbacks: oot::output (Rust,
+# output rebuild deferred while a detached output is published (host/nvn_native.c). The callbacks: game_core::output (Rust,
 # over the host's sizes) and, for output.nativeRebuild, the host's C. No inline rule form writes these, so each is an
 # engine site. Each was a hand patch of builder/crates/edits, found by its instructions in its function.
 [[site]]
@@ -1835,7 +1835,7 @@ args = ["x0:ptr:screen"]
 within = "menu.update"
 builds.e0f3ccfa = { fn = "f_802f1380" }
 
-# ---- the mod API's sites that hand registers to the game side (game/crates/oot: texts, rays, items, actors), placed
+# ---- the mod API's sites that hand registers to the game side (game/crates/game-core: texts, rays, items, actors), placed
 # again from the C era's table
 
 [[site]]
@@ -1929,7 +1929,7 @@ signature_offset = 0x24
 signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (sub sp, sp, #0x3e0; mov x20, x1; mov x19, x0; bl *; ldr w8, [x19, #0x6a4])
 builds.e0f3ccfa = { fn = "f_82c3d740" }
 
-# ---- the mod API's rule sites (game/crates/oot: rules, rewards, actors' writes, attach, queries, lights), placed again
+# ---- the mod API's rule sites (game/crates/game-core: rules, rewards, actors' writes, attach, queries, lights), placed again
 # from the C era's table: each an inline rule over a table of this file's [[table]]s (at the end), read by the lifter's
 # own code (builder/crates/edits rules). actors.write and actors.bind are at actors.update's entry, after it, in this
 # order.
@@ -2199,9 +2199,9 @@ offset = 0x200
 args = ["x21:ptr:node", "x22:ptr:shop", "x23:u64:at", "w0:u32:price"]
 
 # ---- The named locations: a function or a datum of the game's that the game side's Rust reads by its name
-# (game/crates/oot/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
+# (game/crates/game-core/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
 # locations").
-# the items (oot::items)
+# the items (game_core::items)
 [[location]]
 name = "items.pouchAdd"           # (the pouch's add: the site items.pouchAdd's function)
 builds.e0f3ccfa = { fn = "f_8112d570" }
@@ -2229,7 +2229,7 @@ builds.e0f3ccfa = { data = 0x84e98e28 }
 [[location]]
 name = "items.reasonScript"       # (the reason's text the action is given: the script's)
 builds.e0f3ccfa = { data = 0x83f0a6d8 }
-# the actors (oot::actors) and Link (oot::player)
+# the actors (game_core::actors) and Link (game_core::player)
 [[location]]
 name = "actors.update"            # (GameActor's per-frame method: the site actors.update's function)
 builds.e0f3ccfa = { fn = "f_82c3d740" }
@@ -2260,7 +2260,7 @@ builds.e0f3ccfa = { fn = "f_82b03400" }
 [[location]]
 name = "actors.bsaVerbName"       # (the query that names a BSA action's verb: ActorInfo.behaviour's names)
 builds.e0f3ccfa = { fn = "f_829d9470" }
-# attaching (oot::attach)
+# attaching (game_core::attach)
 [[location]]
 name = "attach.modelBindVtable"   # (the ModelBind component's class)
 builds.e0f3ccfa = { data = 0x84c81350 }
@@ -2276,7 +2276,7 @@ builds.e0f3ccfa = { fn = "f_802dc440" }
 [[location]]
 name = "attach.linkClass"         # (an actor link's class's slot)
 builds.e0f3ccfa = { data = 0x84c9e270 }
-# the mods' rays (oot::rays): the game's synchronous ray query, as its ground check f_80e865e0 builds one on its stack:
+# the mods' rays (game_core::rays): the game's synchronous ray query, as its ground check f_80e865e0 builds one on its stack:
 # the executor, the query's vtable, the slot holding its collision filter's vtable, and the filter's set-up from a
 # preset of the game's collision table
 [[location]]
@@ -2291,7 +2291,7 @@ builds.e0f3ccfa = { data = 0x8499fb90 }
 [[location]]
 name = "rays.filterVtableSlot"    # (the slot holding the filter's vtable; the filter holds it + 0x10)
 builds.e0f3ccfa = { data = 0x84cd7580 }
-# the answered queries (oot::queries)
+# the answered queries (game_core::queries)
 [[location]]
 name = "queries.dead"
 builds.e0f3ccfa = { fn = "f_808541b0" }
@@ -2301,7 +2301,7 @@ builds.e0f3ccfa = { fn = "f_82a6b220" }
 [[location]]
 name = "queries.put"
 builds.e0f3ccfa = { fn = "f_82a6aeb0" }
-# pausing and the layers (oot::pause)
+# pausing and the layers (game_core::pause)
 [[location]]
 name = "pause.request"
 builds.e0f3ccfa = { fn = "f_80b1b980" }
@@ -2320,7 +2320,7 @@ builds.e0f3ccfa = { data = 0x84eb50a8 }
 [[location]]
 name = "pause.layerList"          # (the render layers' slot)
 builds.e0f3ccfa = { data = 0x84ea1cf0 }
-# the player camera's mouse look (oot::camera::mouse)
+# the player camera's mouse look (game_core::camera::mouse)
 [[location]]
 name = "camera.viewInputs"        # (the slot of the object the player camera's inputs are in: an input recording's)
 builds.e0f3ccfa = { data = 0x84c9ede0 }
@@ -2341,7 +2341,7 @@ builds.e0f3ccfa = { data = 0x84e42540 }
 [[location]]
 name = "turf.resourceVtable"      # (the turf resource's class: the first word of the area's turf resource)
 builds.e0f3ccfa = { data = 0x84b43228 }
-# the game's state and flags (oot::state, oot::flags)
+# the game's state and flags (game_core::state, game_core::flags)
 [[location]]
 name = "state.eventMgr"           # (the event manager's holder)
 builds.e0f3ccfa = { data = 0x84c9e090 }
@@ -2357,7 +2357,7 @@ builds.e0f3ccfa = { data = 0x84c9e180 }
 [[location]]
 name = "flags.setBool"            # (a Bool flag's setter)
 builds.e0f3ccfa = { fn = "f_806a2b20" }
-# the rewards and the rules (oot::rewards, oot::rules)
+# the rewards and the rules (game_core::rewards, game_core::rules)
 [[location]]
 name = "rewards.dropRead"
 builds.e0f3ccfa = { fn = "f_80bf1c00" }
@@ -2385,7 +2385,7 @@ builds.e0f3ccfa = { fn = "f_829364c0" }
 [[location]]
 name = "rules.bottleContent"      # (the pouch's lookup of a content's number by its name)
 builds.e0f3ccfa = { fn = "f_80a90030" }
-# spawning (oot::spawn)
+# spawning (game_core::spawn)
 [[location]]
 name = "spawn.actorMgr"           # (the actor manager's slot)
 builds.e0f3ccfa = { data = 0x84eb1888 }
@@ -2428,7 +2428,7 @@ builds.e0f3ccfa = { fn = "f_80d0feb0" }
 [[location]]
 name = "spawn.respawnSet"         # (whether a placed actor comes back: OneShotActorChangeIsRespawn's call)
 builds.e0f3ccfa = { fn = "f_80f27130" }
-# the engine's sites' callbacks (oot::engine, and the widescreen mod's access)
+# the engine's sites' callbacks (game_core::engine, and the widescreen mod's access)
 [[location]]
 name = "time.slot"                # (the time object's pointer)
 builds.e0f3ccfa = { data = 0x84c9e890 }

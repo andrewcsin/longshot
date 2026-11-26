@@ -1,12 +1,12 @@
 """The rendering sites and their wiring, game-free: Native HDR's scene format (render.sceneFormat), the dynamic
 resolution's three (dynres.fixedPath, dynres.dynamicFrame, dynres.fixedScale) and the fixed scale's two
 (render.fixedScaleApply, render.fixedScaleFlags) are in the supported build's table at the places the old builder's text
-patches were, each with its host slot and an engine callback; the core installs its Rust there (game/crates/oot/src/render.rs,
-listed by oot::engine), the host's C callbacks (host/render_sites.c) are gone, and the host still sets the switches they
+patches were, each with its host slot and an engine callback; the core installs its Rust there (game/crates/game-core/src/render.rs,
+listed by game_core::engine), the host's C callbacks (host/render_sites.c) are gone, and the host still sets the switches they
 read at each present (host/nn_vi.c) from the renderer's rows.
 
 What the callbacks do, against the C they replaced (and its text patch before it) over every setting, is tested in Rust:
-game/crates/oot/src/render/tests.rs. This file was tests/test_scene_format.py, test_dynres_sites.py and
+game/crates/game-core/src/render/tests.rs. This file was tests/test_scene_format.py, test_dynres_sites.py and
 test_fixed_scale_sites.py, whose C fixtures cut the callbacks from host/render_sites.c.
 
 python -I -B tests/test_render_sites.py
@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from srccut import block   # noqa: E402
 from sitecheck import engine_callback, site   # noqa: E402
 
-# (name, function, form, offset, the Rust callback oot::render installs there)
+# (name, function, form, offset, the Rust callback game_core::render installs there)
 SITES = (
     ("render.sceneFormat", "f_80672260", "replace", 0xec, "on_scene_format"),
     ("dynres.fixedPath", "f_80825aa0", "branch", 0x130, "on_fixed_path"),
@@ -45,10 +45,10 @@ class RenderSitesTests(unittest.TestCase):
         self.assertIn("w9:u32:format", site("render.sceneFormat", "f_80672260", "replace", 0xec).args)
 
     def test_the_core_installs_its_rust_there(self):
-        render = read("game/crates/oot/src/render.rs")
+        render = read("game/crates/game-core/src/render.rs")
         for name, _, _, _, fn in SITES:
             self.assertRegex(render, r'\("%s", %s\)' % (re.escape(name), fn), "%s's callback is not listed" % name)
-        self.assertIn("crate::render::ENGINE_CALLBACKS", read("game/crates/oot/src/engine.rs"))
+        self.assertIn("crate::render::ENGINE_CALLBACKS", read("game/crates/game-core/src/engine.rs"))
         self.assertFalse((ROOT / "host/render_sites.c").exists(), "the host's C callbacks are gone")
         self.assertNotRegex(read("host/game_host.h"), r"hos_site_(scene_format|dynres_|fixed_scale)")
 
@@ -65,7 +65,7 @@ class RenderSitesTests(unittest.TestCase):
         self.assertIn("host->scene_rgba16f && host->scene_rgba16f() != 0", read("gpu/vk/vk_menu.cpp"))
         self.assertNotIn("HOS_OPT_HDR_TONEMAP", read("gpu/vk/vk_api.h") + read("gpu/vk/vk_replay.cpp") + vi)
         # (a mod asks through the core's render module: the hdr system mod)
-        self.assertIn("pub fn want_scene_rgba16f(on: bool)", read("game/crates/oot/src/render.rs"))
+        self.assertIn("pub fn want_scene_rgba16f(on: bool)", read("game/crates/game-core/src/render.rs"))
 
 
 if __name__ == "__main__":

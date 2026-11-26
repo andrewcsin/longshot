@@ -1,11 +1,11 @@
 //! Widescreen and ultrawide: the hook sites `wide.*` and `ui.*`, each after one of the game's instructions
-//! (host/oot_wide_sites.c), and the HUD's layouts (host/hos_wide_ui.c).
+//! (host/game_wide_sites.c), and the HUD's layouts (host/hos_wide_ui.c).
 //!
-//! The build e0f3ccfa (Ocarina of Time 1.1.1) addresses and fields this mod reads and writes, its own (they were
-//! `oot::layout`'s: the core names no mod).
+//! The build e0f3ccfa (the game's 1.1.1) addresses and fields this mod reads and writes, its own (they were
+//! `game_core::layout`'s: the core names no mod).
 
+use game_core::mem::Field;
 use guest::GameFn;
-use oot::mem::Field;
 
 /// 16:9, the game's ratio.
 pub const SIXTEEN_NINE: f32 = 16.0 / 9.0;
@@ -225,6 +225,6 @@ mod tests {
     fn the_builds_layout_agrees() {
         assert_eq!(HUD_PROJECTION, 0x1c0);
         assert_eq!(REC_UV.len(), 6, "at most 6 textures a record");
-        assert_eq!(oot::layout::camera::PROJECTION_ANGLE.offset() + 0x10, PROJECTION_RATIO.offset());
+        assert_eq!(game_core::layout::camera::PROJECTION_ANGLE.offset() + 0x10, PROJECTION_RATIO.offset());
     }
 }

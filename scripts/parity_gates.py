@@ -22,7 +22,7 @@ progress and its game.
 
 run: one game, the scenario below, from a save in the repository (assets/saves; kokiri-start by default) in a test profile of
 its own (scripts/longshot_bridge.py start_session: a profile and --user in the run folder, so the player's saves and options
-are never read or written), with no mods (the profile's mods/ is empty) and none of the caller's own HOS_, RX_, A64_ or OOT_
+are never read or written), with no mods (the profile's mods/ is empty) and none of the caller's own HOS_, RX_, A64_ or GAME_
 switches. It refuses to start a game outside a --mode shared job of the queue, on Windows, and with a run or game folder on a
 RAM file system. It writes <out>/<name>/: result.json (each checkpoint, the save files as they were when the game had stopped
 writing them, the process's threads and children for gate 5), saves/ (a copy of those files, made before the game was told
@@ -31,7 +31,7 @@ user folder). --watch-from: results of runs of the other build, whose changed fl
 SIGTERM or Ctrl+C ends the game (the bridge's quit, then SIGTERM through its supervisor) and records why.
 
 The scenario (SCENARIO): through the title to the save's spawn (A pressed until Link stands in play, or with --boot-save the
-game started straight in the save, HOS_OOT_BOOT_SAVE: pull request #1577), standing, a scripted walk in the house, the debug
+game started straight in the save, HOS_GAME_BOOT_SAVE: pull request #1577), standing, a scripted walk in the house, the debug
 teleport to Hyrule Field, a walk and a camera turn there, the teleport back to Kokiri Forest, and the save folder once the
 game's autosaves have settled. Every press is timed in the game's frames (the bridge's sequence), and every frame is a 60th
 of a second of game time (the 60 cap, Game speed Per frame), so the same presses move Link the same way on any PC at any
@@ -93,14 +93,14 @@ BASE_ENV = {
     "HOS_FPS_STEP": "0",              # (no frame-time step: it is off at the 60 cap anyway, and kept off for --env HOS_FPS_MAX)
     "HOS_OUTPUT_RES": "640x360",
     "HOS_RT_POOL_MB": "320",
-    "HOS_OOT_TRACE_SAVES": "1",       # (save trace: a line each save request)
+    "HOS_GAME_TRACE_SAVES": "1",       # (save trace: a line each save request)
     "RX_VK_FRAMEGEN": "0",
 }
 # The game's settings a run sets in its profile's settings.ini (start_session's options), where no switch sets them: text at
 # once (the Text speed system mod's row, which HOS_TEXT_SPEED=3 set before the mods' port)
 BASE_OPTIONS = "text_speed=3\n"
 # (the caller's own switches of these families never reach the game: only BASE_ENV, --env and what the run sets)
-SWITCH_PREFIXES = ("HOS_", "RX_", "A64_", "OOT_")
+SWITCH_PREFIXES = ("HOS_", "RX_", "A64_", "GAME_")
 SAVE = "kokiri-start"
 FIRST_FRAME_S = 1800      # (a first start prepares the shaders before its first frame)
 CALM_FRAMES = 60 * 60 * 3
@@ -111,7 +111,7 @@ SETTLE_FRAMES = 120       # (after control, before the first checkpoint: the arr
 SETTLED_SAMPLES = 4
 SETTLED_GAP = 30
 CHECKPOINT_TRIES = 5
-SCAN_LINE = re.compile(r"control: oot changes scan: .*presents=(\d+)")
+SCAN_LINE = re.compile(r"control: game changes scan: .*presents=(\d+)")
 SAVE_TRACE = re.compile(r"save trace: reason=")
 FLAG_BATCH = 64           # (a subscription's watch list: docs/dev/reference/control-bridge.md, subscribe flags)
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -278,7 +278,7 @@ def catch_stops():
 
 
 class Flags:
-    """The oot subscription's changed flags (docs/dev/reference/control-bridge.md, subscribe changes), on a connection of its own read on a thread:
+    """The game subscription's changed flags (docs/dev/reference/control-bridge.md, subscribe changes), on a connection of its own read on a thread:
     each flag's last value seen since the baseline, and how many changes the bridge could not report (more)"""
 
     def __init__(self, session):
@@ -286,7 +286,7 @@ class Flags:
         self.lock = threading.Lock()
         self.values, self.more, self.frame, self.error = {}, 0, -1, None
         self.stop = threading.Event()
-        self.b.send({"id": "parity-flags", "cmd": "subscribe", "events": ["oot"], "every": 1, "changes": True})
+        self.b.send({"id": "parity-flags", "cmd": "subscribe", "events": ["game"], "every": 1, "changes": True})
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
 
@@ -308,7 +308,7 @@ class Flags:
             if msg.get("id") == "parity-flags" and msg.get("ok") is False:
                 self.error = "subscribe: %s: %s" % (msg.get("error"), msg.get("message", ""))
                 return
-            if msg.get("event") != "oot" or msg.get("sub") != "parity-flags":
+            if msg.get("event") != "game" or msg.get("sub") != "parity-flags":
                 continue
             game = msg.get("game") or {}
             with self.lock:
@@ -344,7 +344,7 @@ def lookup(session, keys, timeout=30):
     try:
         for i in range(0, len(keys), FLAG_BATCH):
             rid = "parity-lookup-%d" % i
-            b.send({"id": rid, "cmd": "subscribe", "events": ["oot"], "every": 1, "flags": keys[i:i + FLAG_BATCH]})
+            b.send({"id": rid, "cmd": "subscribe", "events": ["game"], "every": 1, "flags": keys[i:i + FLAG_BATCH]})
             end = time.monotonic() + timeout
             while True:
                 msg = b.line(max(0.1, end - time.monotonic()))
@@ -352,7 +352,7 @@ def lookup(session, keys, timeout=30):
                     raise Failed("the game closed the lookup's connection")
                 if msg.get("id") == rid and msg.get("ok") is False:
                     raise Failed("flags lookup: %s: %s" % (msg.get("error"), msg.get("message", "")))
-                if msg.get("event") == "oot" and msg.get("sub") == rid:
+                if msg.get("event") == "game" and msg.get("sub") == rid:
                     flags = (msg.get("game") or {}).get("flags") or {}
                     out.update({k: flags.get(k) for k in keys[i:i + FLAG_BATCH]})
                     break
@@ -364,7 +364,7 @@ def lookup(session, keys, timeout=30):
 
 def scan_presents(log_path, cursor, g, limit_frames=60 * 60):
     """The presents of one full pass of the flags' scan, from its log line (written once the four tables have a baseline:
-    game/crates/oot's state_tap.rs), waited for from the log's byte cursor"""
+    game/crates/game-core's state_tap.rs), waited for from the log's byte cursor"""
     start = g.frame
     while True:
         with open(log_path, "rb") as f:
@@ -374,7 +374,7 @@ def scan_presents(log_path, cursor, g, limit_frames=60 * 60):
         if m:
             return int(m.group(1)), m.group(0)
         if g.frame - start > limit_frames:
-            raise Failed("no 'control: oot changes scan:' line in %d frames: the flags' tables were not read" % limit_frames)
+            raise Failed("no 'control: game changes scan:' line in %d frames: the flags' tables were not read" % limit_frames)
         g.frames(30)
 
 
@@ -538,12 +538,12 @@ def run_env(args):
             raise SystemExit("parity_gates: --env NAME=VALUE, not %r" % kv)
         env[k] = v
     if args.boot_save:
-        env["HOS_OOT_BOOT_SAVE"] = "1"
+        env["HOS_GAME_BOOT_SAVE"] = "1"
     return env
 
 
 def drop_callers_switches(keep):
-    """The caller's own HOS_, RX_, A64_ and OOT_ variables out of this process's environment, which the game's supervisor
+    """The caller's own HOS_, RX_, A64_ and GAME_ variables out of this process's environment, which the game's supervisor
     inherits (longshot_bridge.py runs it with os.environ plus the run's): a player's RX_VK_X=1 in the shell would change one
     side unsaid. Returns the names dropped"""
     gone = sorted(k for k in os.environ if k.startswith(SWITCH_PREFIXES) and k not in keep)
@@ -660,7 +660,7 @@ def drive(args, game, run_dir, env, watch, result):
         for step in SCENARIO:
             g.note("step %s: %s" % (step["name"], step["do"]))
             if step["do"] == "control":
-                if args.boot_save:   # (the game loads the save itself: no presses; HOS_OOT_BOOT_SAVE, #1577)
+                if args.boot_save:   # (the game loads the save itself: no presses; HOS_GAME_BOOT_SAVE, #1577)
                     first = g.ask("wait", timeout=FIRST_FRAME_S, event="frame", frame=1)
                     if not first.get("ok"):
                         raise Failed("no first frame in %d s" % FIRST_FRAME_S)
@@ -1282,7 +1282,7 @@ def main(argv=None):
 
     def run_flags(q):
         q.add_argument("--save", default=SAVE, help="a save in assets/saves (default %s)" % SAVE)
-        q.add_argument("--boot-save", action="store_true", help="HOS_OOT_BOOT_SAVE=1: no presses at the title (#1577)")
+        q.add_argument("--boot-save", action="store_true", help="HOS_GAME_BOOT_SAVE=1: no presses at the title (#1577)")
         q.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="a switch for the run(s)")
         q.add_argument("--dry-run", action="store_true", help="say what would run, with the queue's commands; start nothing")
 

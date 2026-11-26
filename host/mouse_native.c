@@ -3,7 +3,7 @@
    smoothing and no top speed, in place of the mouse as the right stick (nn_hid.c's mouse_stick).
 
    Where the angles are: the player camera's update, f_80644c80 (a virtual method, the camera in x0), calls the game side's
-   mouse look first (the hook site camera.update, game/sites/sites.toml; game/crates/oot's camera::mouse turns the angles),
+   mouse look first (the hook site camera.update, game/sites/sites.toml; game/crates/game-core's camera::mouse turns the angles),
    on the game's thread, once a frame while that camera runs. This file keeps what the host must own: the switches and
    the menu's rows, the mouse's motion, the handshake with the controller's reads (nn_hid.c) and the clock the camera
    last ran by (hos_mouse_cam_*, through host-sys's mouse). The camera holds its pitch limits at +0x178 ({-85, 89} in the field), its pitch at +0x18c and its yaw at +0x1a4.
@@ -14,7 +14,7 @@
    The camera's state at +0x204 is 3 while it follows Link by itself, and then it eases the pitch back toward its rest and,
    as Link walks, turns the yaw back behind him; the right stick makes it 4 (the player's), where the angles stay. The
    mouse does not move the stick, so the game's follow kept easing the view back toward Link's: after a while of playing,
-   the camera drifted to where Link faced. So the angles the mouse chose are the mouse look's own (oot::camera::mouse's target
+   the camera drifted to where Link faced. So the angles the mouse chose are the mouse look's own (game_core::camera::mouse's target
    angles), put back into the camera every frame: the camera's update still runs inside the frame -- its easing, its
    follow, its collision -- but what it does to the angles never adds up over the frames. The game's own right stick is
    let through: while the camera's keys or a pad turn it (nn_hid.c, hos_mouse_native_stick), its angles become the mouse's
@@ -95,7 +95,7 @@ void hos_mouse_native_free(int free) { InterlockedExchange(&camera_left_free, fr
    mouse both turn the camera instead of undoing each other. */
 void hos_mouse_native_stick(int held) { InterlockedExchange(&stick_held, held ? 1 : 0); }
 
-/* ---- the game side's mouse look (game/crates/oot's camera::mouse, through host-sys's mouse), at each camera update ---- */
+/* ---- the game side's mouse look (game/crates/game-core's camera::mouse, through host-sys's mouse), at each camera update ---- */
 
 /* 1 while the native mouse camera is on (the menu's Mouse camera, or HOS_MOUSE_NATIVE) */
 int hos_mouse_cam_on(void) { return native_on(); }

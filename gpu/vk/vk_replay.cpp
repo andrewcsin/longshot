@@ -158,7 +158,7 @@ VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
 // ---- (longshot) recordings by number: a second timeline, signalled at the end of every recording with its number, and the
 // recording each submission was finished in. The timeline above is signalled only as far as no older submission is stopped
 // at a wait, and every NVN queue's submissions share its numbers: a fence taken on one queue waited for the other queues'
-// stopped work too, and a wait for it forced that work past the waits it stopped at (OoT's presentation work run ahead of
+// stopped work too, and a wait for it forced that work past the waits it stopped at (the game's presentation work run ahead of
 // the scene work it waits for: a frame of the fog, haze and sun shafts of the frame before). NVN's fences are per queue: a
 // wait for one is a wait for that queue's work, here for the recordings it was finished in. RX_VK_PER_QUEUE_FENCES=0: as
 // before ----
@@ -578,7 +578,7 @@ void gpu_time_end(Recording& r) {
     if (gtl_on()) gtl_submit_ns[r.slot] = gtl_now();   // (the submit follows at once: submit_recording)
 }
 
-// (longshot) Real occlusion counts (on unless RX_VK_OCC_QUERIES=0; from Hookshot's draft by jordanella). Ocarina of Time
+// (longshot) Real occlusion counts (on unless RX_VK_OCC_QUERIES=0; from Hookshot's draft by jordanella). The game
 // reads its z-prepass samples-passed reports back on the CPU a frame or two later and leaves out of its draw lists the
 // objects whose count was 0 (RX_VK_OCC_QUERIES's row in switches.def); with every report reading 4096 nothing was ever left out. Each draw from
 // a samples-passed reset to its report gets an occlusion query, numbered from one counter for all the game's queues
@@ -1291,7 +1291,7 @@ thread_local bool suspend_ok = false;               // (a serial replay that sto
 thread_local const uint8_t* suspend_at = nullptr;   // (the wait it stopped at)
 // ---- (longshot) a wait for an event the CPU signals that is met already when the replay reaches it ----
 // The game writes part of a frame's data after it has submitted the frame's work, then signals the event that work waits
-// for (OoT: the scene buffer's light grid, among others). The console's GPU reads memory after its wait. Here a queue that
+// for (the game: the scene buffer's light grid, among others). The console's GPU reads memory after its wait. Here a queue that
 // stopped at the wait gets a capture when it goes on (resume_queue). One that found the wait met would go on with its submit's
 // capture, and when the signal came after that capture was begun, the frame would be drawn with that data as it was before
 // the game wrote it: the lit scene and Link dark for a frame. Such a wait stops there too, once, and schedule()
@@ -1827,7 +1827,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 ns = base + (uint64_t)((double)(ns - base) * ts_scale);
             }
             // (longshot) Every samples-passed report reads 4096: everything visible. The count of 16 a draw since the reset went
-            // up and down from frame to frame, and OoT's sun visibility followed it: for one frame in ~70 the sunlight left the
+            // up and down from frame to frame, and the game's sun visibility followed it: for one frame in ~70 the sunlight left the
             // ground and the haze brightened over the whole picture (one-frame flicker, most of it at load-in; 30-52 per 2,700
             // frames in Kokiri, 4-6 with this, RX 7900 GRE). RX_VK_OCC_FIXED=<n>: that value; -1: the per-draw count as before
             static const int64_t occ_fixed = getenv("RX_VK_OCC_FIXED") ? atoll(getenv("RX_VK_OCC_FIXED")) : 4096;
@@ -2895,7 +2895,7 @@ void resume_queue(uint64_t queue, bool forced) {
     for (;;) {
         if (q.waiting) {
             // (longshot) a wait for an event the CPU signals, met: the game wrote what this work reads after it submitted it,
-            // up to the signal (OoT's presentation queue waits for its frame's data this way, 1 frame in 12 here). The
+            // up to the signal (the game's presentation queue waits for its frame's data this way, 1 frame in 12 here). The
             // console's GPU reads memory after its wait; the capture taken at the submit had the frame before's: the fog and
             // exposure of the frame before, for a frame. A capture now, for what follows the wait.
             bool cpu_event = false;
@@ -4011,7 +4011,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
     // (EvilBoyce) GPU results in buffers: the CPU reads them once the submission that writes them back is done. The game
     // reads them when its own pacing says the GPU has finished that frame, which on the console's coherent memory means the
     // values are there; here they reach guest memory only with the write-back at the end of the submission that the replay
-    // may not have recorded or the GPU not finished yet. OoT reads its exposure meter (a sum the GPU adds to each frame and
+    // may not have recorded or the GPU not finished yet. The game reads its exposure meter (a sum the GPU adds to each frame and
     // the CPU reads and sets to 0) this way: it read 0 one frame, then the old sum came back over the CPU's 0 and the next
     // frame added to it (2x): the exposure stepped 0.2 EV up and down several times a second (the white flashes).
     if (size) {
@@ -4026,7 +4026,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
             static const bool no_catchup = env_on("RX_VK_READBACK_NO_CATCHUP");   // (A/B: recorded work only)
             // (longshot) not on the submitting thread's replay (the default): there what is handed over is recorded at once, and
             // the work not recorded yet is stopped at an event wait. Catching up forced it past that wait, ahead of the work it
-            // waits for (OoT's presentation work before the scene's: the fog of the frame before, for a frame, at 1 in 20 of the
+            // waits for (the game's presentation work before the scene's: the fog of the frame before, for a frame, at 1 in 20 of the
             // exposure readbacks). The write-back is waited for on the recordings' timeline instead, which a stopped queue
             // does not hold back. The stopped work whose waits are met goes on first, never forced (sync_settle): it may be what
             // writes this range, and its write-back is known only once it is recorded. Without it the CPU read the range
@@ -4206,7 +4206,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
     // only, after probes that found no texture, left MKW's Grand Prix waiting at its map for a texture's texels)
     if (!size) return;
     // (longshot) and on the submitting thread's replay, the catch-up lets on what may go without forcing anything past its wait
-    // (once the exposure readback above no longer did, this one forced OoT's presentation work on, every frame or two)
+    // (once the exposure readback above no longer did, this one forced the game's presentation work on, every frame or two)
     // (RX_VK_ASYNC=1, the render thread: wait_queue_empty there waits for what was handed over before this call, nothing
     // forced)
     const bool unforced = !async_on() && sync_waits_on() && !per_queue_fences_off();
@@ -4240,7 +4240,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
 /// the host calls it with the core given up, as before. Read without a lock, from marks set and never taken off
 /// (page_marks.h): no page there ever written back (memory_writeback_ever: invalidate's `ever`, none of its waits), no texture
 /// the GPU wrote ever listed there (texture_gpu_written_ever: texture_gpu_written_in false, no texels to write back) and no
-/// live texture's storage (tex_pages_any, as invalidate reads it: no catch-up, behind or not). OoT's model calc invalidates
+/// live texture's storage (tex_pages_any, as invalidate reads it: no catch-up, behind or not). The game's model calc invalidates
 /// each shape's 64-byte occlusion-query slot, per view, from the stage slot jobs: the counts are written there on the CPU
 /// (REPORT_COUNTER and occ_collect, guest_cpu_write), never written back, and each call gave up the core, let another thread
 /// on it and queued to get one back, for nothing to wait for. On the console the call is a cache operation and the thread
@@ -7310,7 +7310,7 @@ int presents_ahead() {   // (RX_VK_PRESENTS_AHEAD=<n>: how many presents the gam
 
 // ---- (longshot) Frame overlap: what each recording does to the game's memory, and the GPU's time between recordings.
 // frame_overlap.h has the rules; docs/dev/reference/architecture.md, The frame pipeline the frame's sequence. ----
-// The game waits once a frame, with no timeout, for the fence of the frame before's present (OoT's main thread, at
+// The game waits once a frame, with no timeout, for the fence of the frame before's present (the game's main thread, at
 // 0x8042cde0), and makes the CPU signal its next frame's work waits for only after it: the render thread gets a frame once
 // the GPU has finished the one before. Counted always, with the render thread: per recording, whether it reads the game's
 // memory at the GPU's time (a dispatch, a draw that follows pointers, a binding in place) and whether its part's end writes
@@ -7492,7 +7492,7 @@ int render_thread_mode() {
     return mode;
 }
 /// (longshot) RX_VK_ASYNC=1 (any value but 0): the render thread. Off by default: the replay on the submitting thread
-/// (TotK Recomp's reason for it: OoT rewrites double-buffered data right after a submit with no fence, which lands
+/// (TotK Recomp's reason for it: the game rewrites double-buffered data right after a submit with no fence, which lands
 /// inside a replay running behind).
 /// The replay on a thread of its own, with the game let run a frame ahead of it, so a frame costs the larger of the
 /// game's work and the replay's, not their sum. The older replay thread (RX_VK_ASYNC=1 before, the render thread =2;
@@ -7591,7 +7591,7 @@ void replay_thread_main() {
         }
     }
     // (longshot, the render thread) A present that comes while a queue is stopped at a wait for an event the CPU signals is
-    // held until that signal's job, RX_VK_HOLD_MS at most. OoT submits its presentation queue's work before the frame's data
+    // held until that signal's job, RX_VK_HOLD_MS at most. The game submits its presentation queue's work before the frame's data
     // is all written, behind such a wait, and signals when it is; its presenting thread then polls the frame's event, which
     // the GPU signals at that work's end, and presents. With the poll answered at once (host/nvn_native.c) the present is
     // handed over before the main thread's signal about every other frame: forced on by it (drain 0), the frame was
@@ -7907,7 +7907,7 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
         // (the replay here is on the submitting thread, but the game's other threads go on writing their next frames: a pool
         // synced from guest memory later in the frame read those. The capture is taken here too)
         // (EvilOOT) on by default: without it every mirror sync read guest memory as it was at the replay, the game's later
-        // frames. OoT's GPU culling alternates two list sets: every other frame its setup read the next frame's records,
+        // frames. The game's GPU culling alternates two list sets: every other frame its setup read the next frame's records,
         // counted into the other set, and the foliage, grass, characters and particles of that frame were never drawn.
         // With it the syncs take the submits' captures, as the console's GPU sees its memory.
         memory_capture_submit();

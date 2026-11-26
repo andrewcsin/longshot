@@ -12,11 +12,11 @@ name = "sysmod_hdr"
 
 [dependencies]
 api.workspace = true
-oot.workspace = true
+game-core.workspace = true
 
 # (the tests read the host's word the mod sets through the fake host, as the other system mods' do)
 [dev-dependencies]
-oot = { workspace = true, features = ["fake"] }
+game-core = { workspace = true, features = ["fake"] }
 host-sys = { workspace = true, features = ["fake"] }
 
 [lints]

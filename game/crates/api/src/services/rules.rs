@@ -1,5 +1,5 @@
 //! `longshot/rules` (rules.c): data rules (spec 8.2). A rule is a value the mod gives once; the service keeps every
-//! running mod's rules and, at the frame's rules point after `update`, makes each changed kind into one table oot
+//! running mod's rules and, at the frame's rules point after `update`, makes each changed kind into one table game-core
 //! publishes, which the game applies on its own threads. No script runs where a rule applies.
 //!
 //! Kinds: the damage taken and dealt and the actors' life (one table), what placements and events give
@@ -22,8 +22,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::journal::LiveKey;
 use crate::value::Handle;
 
-use oot::rewards::{Bottle, Gift, ItemName, MapName, Price, Reward};
-use oot::rules::{LifeRule, ScaleKind, Side, SourceKind};
+use game_core::rewards::{Bottle, Gift, ItemName, MapName, Price, Reward};
+use game_core::rules::{LifeRule, ScaleKind, Side, SourceKind};
 
 use super::Services;
 use super::slots::Slots;
@@ -66,7 +66,7 @@ enum Rule {
     Gift(Gift),
     Skip(String),
     Price { price: Price, has_map: bool },
-    Scale(ScaleKind, oot::rules::ScaleRule),
+    Scale(ScaleKind, game_core::rules::ScaleRule),
     Bottle(Bottle),
 }
 
@@ -113,11 +113,11 @@ pub(crate) struct RulesService {
 impl Default for RulesService {
     fn default() -> Self {
         let cap = RULES_MAX
-            + oot::layout::rewards::REWARDS_MAX
-            + oot::layout::skips::SKIPS_MAX
-            + oot::layout::rewards::PRICES_MAX
+            + game_core::layout::rewards::REWARDS_MAX
+            + game_core::layout::skips::SKIPS_MAX
+            + game_core::layout::rewards::PRICES_MAX
             + SCALES_MAX
-            + oot::layout::rewards::BOTTLES_MAX;
+            + game_core::layout::rewards::BOTTLES_MAX;
         Self {
             rules: Slots::new(HandleType::Rule, cap),
             added: 0,
@@ -171,7 +171,7 @@ pub fn placement_id(s: &str) -> Option<u64> {
 }
 
 fn item_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() < oot::layout::rewards::ITEM_CAP && oot::items::name_ok(s)
+    !s.is_empty() && s.len() < game_core::layout::rewards::ITEM_CAP && game_core::items::name_ok(s)
 }
 
 fn arg(m: impl Into<String>) -> ApiError {
@@ -219,7 +219,7 @@ fn life_amounts(
 }
 
 fn hash(s: &str) -> u32 {
-    oot::flags::hash(s.as_bytes())
+    game_core::flags::hash(s.as_bytes())
 }
 
 impl Services {
@@ -318,8 +318,8 @@ impl Services {
     pub(crate) fn rules_step(&mut self, _main: &MainThread) {
         {
             let r = self.rules.get_mut();
-            if r.published.contains(&Kind::Reward) && oot::rewards::given() != r.rewards_told {
-                r.rewards_told = oot::rewards::given();
+            if r.published.contains(&Kind::Reward) && game_core::rewards::given() != r.rewards_told {
+                r.rewards_told = game_core::rewards::given();
                 host_sys::log::info(&format!("script runtime: {} placements' drops rewarded so far", r.rewards_told));
             }
         }
@@ -335,7 +335,7 @@ impl Services {
                 Kind::Life => {
                     let t: Vec<LifeRule> =
                         rules.iter().filter_map(|x| if let Rule::Life(l) = x { Some(*l) } else { None }).collect();
-                    oot::rules::life_set(&t).is_ok()
+                    game_core::rules::life_set(&t).is_ok()
                 }
                 Kind::Reward => {
                     let drops: Vec<Reward> =
@@ -346,12 +346,12 @@ impl Services {
                     let gifts_ok = if gifts.is_empty() && !r.gifts_published {
                         true
                     } else {
-                        oot::rewards::gifts_set(&gifts).is_ok()
+                        game_core::rewards::gifts_set(&gifts).is_ok()
                     };
                     if gifts_ok {
                         r.gifts_published = !gifts.is_empty();
                     }
-                    oot::rewards::set(&drops).is_ok() && gifts_ok
+                    game_core::rewards::set(&drops).is_ok() && gifts_ok
                 }
                 Kind::Skip => {
                     let mut names: Vec<String> = Vec::new();
@@ -362,24 +362,24 @@ impl Services {
                             names.push(n.clone());
                         }
                     }
-                    oot::skips::set(&names).is_ok()
+                    game_core::skips::set(&names).is_ok()
                 }
                 Kind::Price => {
                     let t: Vec<Price> = rules
                         .iter()
                         .filter_map(|x| if let Rule::Price { price, .. } = x { Some(*price) } else { None })
                         .collect();
-                    oot::rewards::prices_set(&t).is_ok()
+                    game_core::rewards::prices_set(&t).is_ok()
                 }
                 Kind::Scale(k) => {
-                    let t: Vec<oot::rules::ScaleRule> =
+                    let t: Vec<game_core::rules::ScaleRule> =
                         rules.iter().filter_map(|x| if let Rule::Scale(_, s) = x { Some(*s) } else { None }).collect();
-                    oot::rules::scale_set(k, &t).is_ok()
+                    game_core::rules::scale_set(k, &t).is_ok()
                 }
                 Kind::Bottle => {
                     let t: Vec<Bottle> =
                         rules.iter().filter_map(|x| if let Rule::Bottle(b) = x { Some(*b) } else { None }).collect();
-                    oot::rewards::bottles_set(&t).is_ok()
+                    game_core::rewards::bottles_set(&t).is_ok()
                 }
             };
             if ok {
@@ -410,16 +410,17 @@ impl Services {
             return;
         }
         let mut map = String::new();
-        if need && let Some(mgr) = oot::flags::GameData::current() {
-            let current = oot::state::map(mgr).unwrap_or_default();
-            let loading = oot::state::loading(mgr) == Some(true);
-            let reserved = if loading { oot::state::reserved_map(mgr).unwrap_or_default() } else { String::new() };
+        if need && let Some(mgr) = game_core::flags::GameData::current() {
+            let current = game_core::state::map(mgr).unwrap_or_default();
+            let loading = game_core::state::loading(mgr) == Some(true);
+            let reserved =
+                if loading { game_core::state::reserved_map(mgr).unwrap_or_default() } else { String::new() };
             if !loading {
                 r.map_before = Some(current.clone());
             }
-            map = oot::rules::map_pick(loading, &reserved, &current, r.map_before.as_deref());
+            map = game_core::rules::map_pick(loading, &reserved, &current, r.map_before.as_deref());
         }
-        oot::rules::map_set(&map);
+        game_core::rules::map_set(&map);
         r.map_published = need;
     }
 }
@@ -513,7 +514,7 @@ impl Services {
         if !(0.0..=limit).contains(&scale) {
             return Err(arg(format!("a rule's scale is 0 to {limit}, not {scale}")));
         }
-        let rule = oot::rules::ScaleRule { scale, has_key: key.is_some(), key: key.unwrap_or(0) };
+        let rule = game_core::rules::ScaleRule { scale, has_key: key.is_some(), key: key.unwrap_or(0) };
         let per = format!("a mod may have {SCALES_PER_MOD} heal, fall and rupee rules at once (remove one first)");
         // (the three kinds share one pool: counted together)
         let id = cx.mod_id;
@@ -580,7 +581,7 @@ impl RulesRewardsApi for Services {
         if !item_ok(item) {
             return Err(arg(format!(
                 "a reward's give.item is an item by its actor's name (as Item_Bomb), up to {} bytes",
-                oot::layout::rewards::ITEM_CAP - 1
+                game_core::layout::rewards::ITEM_CAP - 1
             )));
         }
         let r = if gift {
@@ -596,7 +597,7 @@ impl RulesRewardsApi for Services {
                 count: 0,
             };
             if let Some(m) = &w.map {
-                if !word_ok(m, oot::layout::rewards::MAP_CAP - 1) {
+                if !word_ok(m, game_core::layout::rewards::MAP_CAP - 1) {
                     return Err(arg("a reward's where.map is a map's name (as state().map gives it)"));
                 }
                 g.map = MapName::new(m);
@@ -606,7 +607,7 @@ impl RulesRewardsApi for Services {
                     .ok_or_else(|| arg("a reward's where.giver is a placement's id (16 hex digits, not all 0)"))?;
             }
             if let Some(c) = give.count {
-                let max = oot::layout::rewards::GIFT_COUNT_MAX;
+                let max = game_core::layout::rewards::GIFT_COUNT_MAX;
                 if !(1..=i64::from(max)).contains(&c) {
                     return Err(arg(format!("a reward's give.count is 1 to {max}, not {c}")));
                 }
@@ -624,7 +625,7 @@ impl RulesRewardsApi for Services {
             })?;
             Rule::Reward(Reward { id, item: ItemName::new(item) })
         };
-        let max = oot::layout::rewards::REWARDS_MAX;
+        let max = game_core::layout::rewards::REWARDS_MAX;
         let per = format!("a mod may have {max} rewards at once (remove one first)");
         self.rule_add(cx, r, Some((max, &per)), (max, "no room for another reward now"), Some(REWARD_CLAIM))
     }
@@ -632,7 +633,7 @@ impl RulesRewardsApi for Services {
 
 impl RulesSkipsApi for Services {
     fn add(&self, cx: &mut CallCx<'_>, rule: &SkipRule) -> ApiResult<Handle> {
-        let cap = oot::layout::skips::NAME_CAP;
+        let cap = game_core::layout::skips::NAME_CAP;
         let e = rule.event.as_deref().unwrap_or_default();
         if !word_ok(e, cap - 1) {
             return Err(arg(format!(
@@ -641,13 +642,15 @@ impl RulesSkipsApi for Services {
             )));
         }
         let per = format!("a mod may skip {SKIPS_PER_MOD} events at once (remove one first)");
-        let all =
-            format!("no room for another skip now ({} skips at most, every mod's)", oot::layout::skips::SKIPS_MAX);
+        let all = format!(
+            "no room for another skip now ({} skips at most, every mod's)",
+            game_core::layout::skips::SKIPS_MAX
+        );
         self.rule_add(
             cx,
             Rule::Skip(e.to_owned()),
             Some((SKIPS_PER_MOD, &per)),
-            (oot::layout::skips::SKIPS_MAX, &all),
+            (game_core::layout::skips::SKIPS_MAX, &all),
             None,
         )
     }
@@ -661,7 +664,7 @@ impl RulesPricesApi for Services {
         if w.item.is_none() && w.map.is_none() && w.giver.is_none() {
             return Err(shape());
         }
-        let max = oot::layout::rewards::PRICE_MAX;
+        let max = game_core::layout::rewards::PRICE_MAX;
         if !(0..=i64::from(max)).contains(&price) {
             return Err(arg(format!("a price is 0 to {max} rupees, not {price}")));
         }
@@ -682,7 +685,7 @@ impl RulesPricesApi for Services {
             p.giver = placement_id(g)
                 .ok_or_else(|| arg("a price's where.giver is a placement's id (16 hex digits, not all 0)"))?;
         }
-        let n = oot::layout::rewards::PRICES_MAX;
+        let n = game_core::layout::rewards::PRICES_MAX;
         let per = format!("a mod may have {n} prices at once (remove one first)");
         self.rule_add(
             cx,
@@ -731,7 +734,7 @@ impl RulesBottlesApi for Services {
             return Err(shape());
         }
         let per = format!("a mod may have {BOTTLES_PER_MOD} bottle rules at once (remove one first)");
-        let max = oot::layout::rewards::BOTTLES_MAX;
+        let max = game_core::layout::rewards::BOTTLES_MAX;
         self.rule_add(
             cx,
             Rule::Bottle(Bottle { gives: ItemName::new(gives), item: ItemName::new(item) }),

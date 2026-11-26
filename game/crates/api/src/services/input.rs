@@ -52,7 +52,7 @@ struct Action {
 
 struct Press {
     owner: ModId,
-    button: oot::pad::Button,
+    button: game_core::pad::Button,
     until: i64,
 }
 
@@ -71,8 +71,8 @@ struct ApiPad {
     connected: bool,
     buttons: u32,
     stick: [f32; 4],
-    device: oot::pad::Device,
-    motion: Option<oot::pad::Motion>,
+    device: game_core::pad::Device,
+    motion: Option<game_core::pad::Motion>,
 }
 
 /// The input service's state.
@@ -183,19 +183,19 @@ fn buttons_bits(p: &PadButtons) -> u32 {
     all.iter().enumerate().fold(0, |acc, (i, on)| if *on { acc | 1 << i } else { acc })
 }
 
-fn device_of(d: oot::pad::Device) -> PadDevice {
+fn device_of(d: game_core::pad::Device) -> PadDevice {
     match d {
-        oot::pad::Device::Switch => PadDevice::Nintendo,
-        oot::pad::Device::Xbox => PadDevice::Xbox,
-        oot::pad::Device::Ps4 => PadDevice::Ps4,
-        oot::pad::Device::Ps5 => PadDevice::Ps5,
-        oot::pad::Device::SteamDeck => PadDevice::SteamDeck,
-        oot::pad::Device::Keyboard => PadDevice::Keyboard,
+        game_core::pad::Device::Switch => PadDevice::Nintendo,
+        game_core::pad::Device::Xbox => PadDevice::Xbox,
+        game_core::pad::Device::Ps4 => PadDevice::Ps4,
+        game_core::pad::Device::Ps5 => PadDevice::Ps5,
+        game_core::pad::Device::SteamDeck => PadDevice::SteamDeck,
+        game_core::pad::Device::Keyboard => PadDevice::Keyboard,
     }
 }
 
 /// The host's motion as the API's: turns a second as degrees a second; a reading that is no number, none.
-fn gyro_of(m: &oot::pad::Motion) -> Option<PadGyro> {
+fn gyro_of(m: &game_core::pad::Motion) -> Option<PadGyro> {
     let v = |a: [f32; 3], scale: f64| Vec3 {
         x: f64::from(a[0]) * scale,
         y: f64::from(a[1]) * scale,
@@ -211,7 +211,7 @@ fn gyro_of(m: &oot::pad::Motion) -> Option<PadGyro> {
 /// The record a mod sees: the controller read (none: not watched, or not read yet: nothing held, and the kind of
 /// controller asked of the host).
 fn state_of(frame: i64, p: Option<ApiPad>) -> PadState {
-    let device = p.map_or_else(oot::pad::device, |p| p.device);
+    let device = p.map_or_else(game_core::pad::device, |p| p.device);
     let p = p.unwrap_or_default();
     PadState {
         frame,
@@ -224,8 +224,8 @@ fn state_of(frame: i64, p: Option<ApiPad>) -> PadState {
     }
 }
 
-fn host_pad(p: &ApiPad) -> oot::pad::Pad {
-    oot::pad::Pad { connected: i32::from(p.connected), buttons: p.buttons, stick: p.stick }
+fn host_pad(p: &ApiPad) -> game_core::pad::Pad {
+    game_core::pad::Pad { connected: i32::from(p.connected), buttons: p.buttons, stick: p.stick }
 }
 
 impl InputService {
@@ -236,18 +236,18 @@ impl InputService {
             if !self.pad_watching {
                 self.pad_now = None;
             } else {
-                match oot::pad::last() {
-                    oot::pad::PadRead::Read(p) => {
+                match game_core::pad::last() {
+                    game_core::pad::PadRead::Read(p) => {
                         self.pad_now = Some(ApiPad {
                             connected: p.connected != 0,
                             buttons: p.buttons & 0xffff,
                             stick: p.stick,
-                            device: oot::pad::device(),
-                            motion: oot::pad::motion(),
+                            device: game_core::pad::device(),
+                            motion: game_core::pad::motion(),
                         });
                     }
-                    oot::pad::PadRead::NotYet => self.pad_now = None,
-                    oot::pad::PadRead::Torn => {}
+                    game_core::pad::PadRead::NotYet => self.pad_now = None,
+                    game_core::pad::PadRead::Torn => {}
                 }
             }
         }
@@ -260,7 +260,7 @@ impl InputService {
     }
 
     /// A button's end over every mod's presses still held.
-    fn press_end(&self, button: oot::pad::Button, now: i64) -> i64 {
+    fn press_end(&self, button: game_core::pad::Button, now: i64) -> i64 {
         self.presses.iter().filter(|p| p.button == button && p.until > now).map(|p| p.until).max().unwrap_or(0)
     }
 }
@@ -286,22 +286,22 @@ impl Services {
             ids.iter().any(|id| ["state.read", "camera.write", "ui.hud", "audio"].iter().any(|p| self.holds(id, p)));
         let i = self.input.get_mut();
         if want_pad != i.pad_watching {
-            oot::pad::watch(want_pad);
+            game_core::pad::watch(want_pad);
             i.pad_watching = want_pad;
             i.pad_frame = -1;
             i.pad_now = None;
         }
         if want_camera != i.camera_watching {
-            oot::camera::watch(want_camera);
+            game_core::camera::watch(want_camera);
             i.camera_watching = want_camera;
         }
         // (nothing of a mod's left: the game reads the controller as it always did, and its mouse look has the mouse)
         if i.published && filters == 0 && i.consumed() == 0 {
-            oot::pad::set(None, 0);
+            game_core::pad::set(None, 0);
             i.published = false;
         }
         if i.pointer_on && i.captures.len() == 0 {
-            oot::pad::pointer_hold(false);
+            game_core::pad::pointer_hold(false);
             i.pointer_on = false;
         }
     }
@@ -396,7 +396,7 @@ impl Services {
         {
             let i = self.input.get_mut();
             if capture.is_some() != i.pointer_on {
-                oot::pad::pointer_hold(capture.is_some());
+                game_core::pad::pointer_hold(capture.is_some());
                 i.pointer_on = capture.is_some();
             }
         }
@@ -423,19 +423,19 @@ impl Services {
             let still = scripts.filter_subscribed(FilterId::InputPadIntercept as u16) > 0;
             let i = self.input.get_mut();
             if still {
-                oot::pad::set(Some(&host_pad(&out)), consume);
+                game_core::pad::set(Some(&host_pad(&out)), consume);
                 i.published = true;
             } else if consume != 0 || i.published {
-                oot::pad::set(None, consume);
+                game_core::pad::set(None, consume);
                 i.published = consume != 0;
             }
         } else {
             let i = self.input.get_mut();
             if consume != 0 {
-                oot::pad::set(None, consume);
+                game_core::pad::set(None, consume);
                 i.published = true;
             } else if i.published {
-                oot::pad::set(None, 0);
+                game_core::pad::set(None, 0);
                 i.published = false;
             }
         }
@@ -466,7 +466,7 @@ impl Services {
             }
         });
         for b in touched {
-            oot::pad::press_set(b, i.press_end(b, now));
+            game_core::pad::press_set(b, i.press_end(b, now));
         }
         if i.rumble.as_ref().is_some_and(|(m, _)| m == id) {
             if i.rumble.as_ref().is_some_and(|(_, until)| now < *until) {
@@ -577,9 +577,9 @@ impl InputApi for Services {
         if i.presses.len() >= PRESS_RECORDS {
             return Err(ApiError::limit(format!("the mods hold {PRESS_RECORDS} presses at once already")));
         }
-        let Some(b) = oot::pad::Button::from_index(button_index(button)) else { return Ok(()) };
+        let Some(b) = game_core::pad::Button::from_index(button_index(button)) else { return Ok(()) };
         i.presses.push(Press { owner: cx.mod_id.clone(), button: b, until });
-        oot::pad::press(b, until);
+        game_core::pad::press(b, until);
         Ok(())
     }
 
@@ -719,7 +719,7 @@ mod tests {
         i.pad_watching = true;
         fake::set_pad(Some(host_sys::ffi::HosPad { connected: 1, buttons: 0, stick: [0; 4] }));
         fake::set_pad_device(3);
-        fake::set_pad_motion(Some(oot::pad::Motion { accel: [0.0, 0.0, -1.0], gyro: [0.5, -0.25, 0.0] }));
+        fake::set_pad_motion(Some(game_core::pad::Motion { accel: [0.0, 0.0, -1.0], gyro: [0.5, -0.25, 0.0] }));
         let st = state_of(2, i.pad_read(2));
         assert_eq!(st.device, PadDevice::Ps5);
         let g = st.gyro.expect("motion");
@@ -728,10 +728,10 @@ mod tests {
         // (a controller lying still, and a reading that is no number: none)
         fake::set_pad_motion(None);
         assert_eq!(state_of(3, i.pad_read(3)).gyro, None);
-        fake::set_pad_motion(Some(oot::pad::Motion { accel: [f32::NAN; 3], gyro: [0.0; 3] }));
+        fake::set_pad_motion(Some(game_core::pad::Motion { accel: [f32::NAN; 3], gyro: [0.0; 3] }));
         assert_eq!(state_of(4, i.pad_read(4)).gyro, None);
         // (every kind by the host's number, an unknown one the keyboard)
-        let kinds = [0, 1, 2, 3, 4, 5, 9].map(|n| device_of(oot::pad::Device::from_host(n)));
+        let kinds = [0, 1, 2, 3, 4, 5, 9].map(|n| device_of(game_core::pad::Device::from_host(n)));
         assert_eq!(
             kinds,
             [
@@ -757,8 +757,8 @@ mod tests {
 
     #[test]
     fn a_stopped_mods_presses_are_let_go_to_the_others_end_and_its_rumble_ended() {
+        use game_core::pad::Button;
         use host_sys::fake;
-        use oot::pad::Button;
         let s = services();
         fake::set_now(1_000);
         let (a, b) = (ModId::new("a"), ModId::new("b"));
@@ -766,7 +766,7 @@ mod tests {
             let mut i = s.input.borrow_mut();
             for (owner, button, until) in [(&a, Button::L, 5_000), (&b, Button::L, 3_000), (&a, Button::A, 4_000)] {
                 i.presses.push(Press { owner: owner.clone(), button, until });
-                oot::pad::press(button, until);
+                game_core::pad::press(button, until);
             }
             i.rumble = Some((a.clone(), 2_000));
         }

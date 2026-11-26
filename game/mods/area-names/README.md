@@ -32,4 +32,4 @@ Longshot.exe mod test game/mods/area-names
 
 ## Why it is built in
 
-It was a native feature of the game (`host/oot_area_names.c`), ported to the public API; as a system mod it is on in every profile and keeps the old row's place. The names are in `src/places.ts`.
+It was a native feature of the game (`host/game_area_names.c`), ported to the public API; as a system mod it is on in every profile and keeps the old row's place. The names are in `src/places.ts`.

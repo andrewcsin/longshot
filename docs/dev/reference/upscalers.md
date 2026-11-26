@@ -184,7 +184,7 @@ chain's images.
 
 ## Camera jitter
 
-The jitter is applied in the game's code (the hook sites `jitter.view*`, the core's engine callbacks in game/crates/oot/src/engine.rs): the scene's projection gets a Halton (2, 3)
+The jitter is applied in the game's code (the hook sites `jitter.view*`, the core's engine callbacks in game/crates/game-core/src/engine.rs): the scene's projection gets a Halton (2, 3)
 sub-pixel offset in its uniform buffers only, so shadows and culling see the unjittered camera.
 
 1. After each evaluation, the chain publishes one `MkwVkJitter` (render width, height, sequence length) in a
@@ -285,7 +285,7 @@ before replacing images; size and multiplier are committed only after every imag
 
 A selected menu row proves nothing. Check the log:
 
-- `vk: <engine> draws OoT's upscale: WxH -> WxH`, and the status line's drawn-frame counts;
+- `vk: <engine> draws the game's upscale: WxH -> WxH`, and the status line's drawn-frame counts;
 - `vk: <engine>: the game's upscale runs (<reason>)` when the chain falls back (`vk: fsr3: ...` for FSR 3.1 on its own
   inputs);
 - frame generation's maker in the FPS counter and the Frame generation by row (`framegen_maker`), and DLSS-G's skip

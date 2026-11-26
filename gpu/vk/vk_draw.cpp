@@ -2196,7 +2196,7 @@ uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {
         if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) fs = &st;
     if (!fs || i >= 8 || !fs->info.stores_frag_color[i]) return 0;
     // (amd-fix) and none of the components it does not write: Vulkan writes undefined values there, AMD its
-    // export registers' garbage (NaN and saturated pixels above OoT's horizon, which the bloom spread)
+    // export registers' garbage (NaN and saturated pixels above the game's horizon, which the bloom spread)
     const uint32_t written = fs->info.frag_color_components[i];
     return (s.chmask.mask >> (4 * i)) & 0xF & (!written ? 0xFu : (uint32_t)written);
 }
@@ -3516,7 +3516,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         // (-13 here) or takes minutes on some Ocarina shaders it builds in seconds unoptimized.
         static const bool noopt = env_on("RX_VK_NOOPT");
         if (noopt) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
-        // (on AMD's driver the task and mesh programs (OoT's foliage culling, following pointers through its tables) hang the
+        // (on AMD's driver the task and mesh programs (the game's foliage culling, following pointers through its tables) hang the
         // GPU when its optimizer builds them, a device lost minutes into Kokiri; built without it they do not. They are built
         // without it on AMD. RX_VK_MESH_OPT=1: with it, as the others)
         // (longshot) Not on Mesa's RADV: there the task programs built without it run long enough to reset the GPU while the
@@ -3832,7 +3832,7 @@ VkSamplerAddressMode wrap(uint8_t w) {
 }
 // (longshot) The Anisotropic filtering row (opts.anisotropy): the samplers that filter linearly between texels and have mip
 // levels get at least n-times anisotropic filtering (the game's value if it asks for more; the device's limit if n is above it):
-// surfaces seen at a slant, the ground ahead above all, keep their detail. OoT asks for 1x or 2x (its log line below), which
+// surfaces seen at a slant, the ground ahead above all, keep their detail. The game asks for 1x or 2x (its log line below), which
 // at a PC's resolutions smears paths and floors a few metres off. 16x by default; Game's: what the game asks for
 uint32_t anisotropy_row() {
     static const uint32_t times[] = {0, 2, 4, 8, 16};
@@ -3846,7 +3846,7 @@ uint32_t aniso_override() {
     static const int env = getenv("RX_VK_ANISO") ? std::clamp(atoi(getenv("RX_VK_ANISO")), 0, 16) : -1;
     return env >= 0 ? (uint32_t)env : anisotropy_row();
 }
-// (longshot) The upscalers' texture LOD bias. OoT draws its 3D at 3/4 of the output and gives its world's materials a LOD bias of
+// (longshot) The upscalers' texture LOD bias. The game draws its 3D at 3/4 of the output and gives its world's materials a LOD bias of
 // -0.5 for that (sampler_make's log line). An upscaler that draws from another share adds to the samplers the game biases below 0
 // (upscaler_rows.h upscale_lod_bias_for): DLSS and DLAA NVIDIA's log2(render / output) - 1 in all (Quality -1.17 more, DLAA -0.58,
 // Auto -1), FSR 3.1 and FSR 4 log2(share / 0.75) below 75 %; 0 with the game's own upscale, Off and FSR 4's native AA.
@@ -3973,12 +3973,12 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
                  (unsigned)p.minf, ci.mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR ? "linear" : "nearest", (double)p.lod_bias, row_aniso,
                  one_level ? ", an image of one level: not the row's" : "");
     }
-    // (a linear filter with mip levels, linear or nearest between them: OoT asks for both, 2x with linear levels and 1x with
+    // (a linear filter with mip levels, linear or nearest between them: the game asks for both, 2x with linear levels and 1x with
     // nearest ones, its world's materials with a LOD bias of -0.5 either way. Not for an image of one level: the game's own
     // pictures it reads back (a half-size fog and particle layer, the scene's depth), where a 2x2 block of pixels across an
     // object's edge has texture coordinates far apart. An anisotropic filter then takes texels along that whole span, from
     // the sky behind a mountain's ridge into the ridge: dashed bright lines along every edge on AMD's RX 7900 XTX. With
-    // the row's 16x the game's mipmapped sampler did that to OoT's composite of its half-size layer)
+    // the row's 16x the game's mipmapped sampler did that to the game's composite of its half-size layer)
     if (row_aniso && ci.minFilter == VK_FILTER_LINEAR && p.minf != NVN_MIN_FILTER_LINEAR)
         aniso = std::max(aniso, (float)row_aniso);
     ci.anisotropyEnable = aniso > 1.0f && dev.features.samplerAnisotropy;
@@ -3986,7 +3986,7 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     ci.compareEnable = compare && p.cmp_mode != 0;
     ci.compareOp = compare_op(p.cmp_func);
     {   // (amd-fix) A depth-reference sample through a sampler that does not compare is undefined in Vulkan: NVIDIA's driver
-        // compares anyway, AMD's does not (OoT samples this way: compare mode 0, function 0). A shader that compares gets
+        // compares anyway, AMD's does not (the game samples this way: compare mode 0, function 0). A shader that compares gets
         // a comparing sampler: the game's function when it set one, LEQUAL otherwise
         if (compare && !ci.compareEnable) {
             ci.compareEnable = VK_TRUE;
@@ -4252,7 +4252,7 @@ struct BankCache {
 };
 TLS_OBJECT(bank_cache, std::array<std::array<BankCache, kNvnStages>, 2>)   // [c0 or c2][NVN stage]: the last upload (draws in a row share most of it)
 // An indirect dispatch's grid as its program reads it from c0+0..0xc. dispatch() fills it from guest
-// memory as the recording saw it, but OoT's foliage culling chains write the next pass's group counts on the GPU in the same
+// memory as the recording saw it, but the game's foliage culling chains write the next pass's group counts on the GPU in the same
 // frame: the program read stale counts (its own work bounds) and culled plants or kept last frame's. grid_patch_want: c0 gets an
 // upload of its own, grid_patch_at, into which dispatch() copies the 12 bytes of arguments on the GPU just before the dispatch,
 // as the console's hardware sees them
@@ -4856,20 +4856,20 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         continue;
                     }
                 }
-                // (as EvilOOT, for OoT's culling tables in c4) through the stage's banks as
+                // (as EvilOOT, for the game's culling tables in c4) through the stage's banks as
                 // its program reads them (c1 from the program, c3+ from the bound uniform buffer with the stream's inline updates):
                 // a storage buffer named there read 0 from the driver banks and was bound to nothing
                 const uint64_t addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
                                       (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
                 uint64_t size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
-                // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
+                // (EvilOOT) a table entry that is a bare pointer (its size word 0, as the game's culling setup keeps them): bound up to
                 // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
                 // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
                 // the CPU's own data beside it (a pool header's pointer, the game crashed). What the GPU writes there (the
                 // culling passes' group counts) is read by later GPU work, which binds the same mirror.
                 bool bare = false;
                 // A read-only one is the base of an object pool the shader reads
-                // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). OoT's froxel fog
+                // anywhere in: bound to the pool's end, as far as a storage buffer reaches (at most 1 GB). The game's froxel fog
                 // finds its light probes this way, up to ~130 MB past the pointer: the probes past the binding read 0 and the
                 // fog took an overbright constant from them (the white haze, zones overexposed or too dark). Written ones keep
                 // 1 MB. RX_VK_BARE_READ_MB=<MB> caps it (1: the written ones' 1 MB)
@@ -5107,7 +5107,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, d.count);
             const size_t first = out.imgs.size();
             const VkImageViewType vt = view_type(d.type);
-            // (Lichii bd0171f7) A handle table's array: the shader indexes it per pixel with an index it read itself (OoT's
+            // (Lichii bd0171f7) A handle table's array: the shader indexes it per pixel with an index it read itself (the game's
             // clustered lights: a light index from the pixel's list), and element k is table entry k's texture (that light's
             // shadow map). The handles of all elements at once: the constant words and storage addresses the program reads
             // are read once
@@ -5120,7 +5120,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             bool have_prev = false;
             for (uint32_t k = 0; k < d.count; k++) {
                 // (Fritchii d603d98bb) A handle word where a storage buffer of the same program keeps its address is not a
-                // handle: OoT's water samples each light's texture with a handle loaded per pixel from the light buffer, and
+                // handle: the game's water samples each light's texture with a handle loaded per pixel from the light buffer, and
                 // the translation falls back to the first constant word on its path, c0[0x520], the light buffer's address.
                 // Its low bits named an unrelated texture that changed with the double-buffered buffer: the water flickered
                 // every other frame. No texture there now
@@ -5836,7 +5836,7 @@ Targets targets(NvnState& s) {
         at.color_level[i] = level, at.color_layer[i] = v ? view_layer(v) : 0;
         uint32_t w = std::max(1u, tex->width >> level), h = std::max(1u, tex->height >> level);
         // (a raw view of a compressed target is one texel a block: its extent in blocks. The texels' 64 x 64 over the 16 x 16
-        // view of OoT's noise volumes put the render area past the attachment)
+        // view of the game's noise volumes put the render area past the attachment)
         const auto bc = [](VkFormat x) { return x >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && x <= VK_FORMAT_BC7_SRGB_BLOCK; };
         if (bc(tex->format) && !bc(f)) w = (w + 3) / 4, h = (h + 3) / 4;
         at.width = at.width ? std::min(at.width, w) : w;
@@ -7202,7 +7202,7 @@ void log_dump_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
 }
 extern int64_t presents_now;   // (vk_replay.cpp)
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
-// (longshot) RX_VK_EXPOSURE_LOG=1: the final pass's exposure (c3+0x38 of its fragment stage, OoT's 73320e720a317817) at each
+// (longshot) RX_VK_EXPOSURE_LOG=1: the final pass's exposure (c3+0x38 of its fragment stage, the game's 73320e720a317817) at each
 // frame, kept for exposure_log_dump when the frame log sees a white picture
 struct ExposureRing { int64_t present; uint32_t word; };
 std::mutex exposure_mu;
@@ -7891,7 +7891,7 @@ void occ_draw_counts(uint64_t out[3]) {
 // ---- (EvilOOT) NVN2's indirect mesh draws in Vulkan's layout ----
 // NVN2 keeps an indirect mesh draw as {task count, first task} (as its direct DrawMeshTasks(first, count) and NVIDIA's
 // mesh shading always did); vkCmdDrawMeshTasksIndirectEXT reads {x, y, z} workgroups. Read as they were, "7 tasks from 0"
-// was 7 x 0 x 1: no work, so every GPU-built mesh draw (OoT's foliage, grass, falling leaves, fireflies) drew nothing even
+// was 7 x 0 x 1: no work, so every GPU-built mesh draw (the game's foliage, grass, falling leaves, fireflies) drew nothing even
 // once its counts were right. Before each, outside the pass, its records go to a ring as {count, 1, 1} (a fill of 1s,
 // then each record's count word copied over x). RX_VK_MESH_IND_COUNT_WORD=1 takes the second word for the count
 // instead. A first task other than 0 has no Vulkan
@@ -8631,7 +8631,7 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
     logf("%s", line);
 }
 
-/// (longshot) A skinned draw into the scene, for the temporal upscaler's actor motion (vk_temporal.cpp: DLSS's and FSR's). OoT's characters and the things that
+/// (longshot) A skinned draw into the scene, for the temporal upscaler's actor motion (vk_temporal.cpp: DLSS's and FSR's). The game's characters and the things that
 /// move by themselves are indexed draws of one vertex stream: the position at attribute 0 (RGB32F or RGBA16F), the weights at 4
 /// (and 5, RGBA8), the joints at 6 (and 7, RGBA16UI or RGBA8UI), the bone palette in the vertex stage's uniform buffer 6 (NVN's
 /// binding 3: 3 x 4 matrices, a whole number of them) and the object's origin in its buffer 4 (binding 1, at 0x40).
@@ -8696,7 +8696,7 @@ static void skin_check(const NvnState& s, const Program& p, const DrawArgs& d, c
 // So those draws are left out: the game's own draws, nothing added. The rule is gpu/vk/hidden_mesh.h's: a mesh (a vertex
 // buffer) is hidden after kHiddenAfter frames in a row with such depth draws and no colour draw from it into any target,
 // following colour; its depth draws are drawn again from the frame after its colour comes back. Never left out: a draw the
-// game asks about with an occlusion query (OoT's culling counts its z-prepass: vk_replay.cpp occ_take), a draw into another
+// game asks about with an occlusion query (the game's culling counts its z-prepass: vk_replay.cpp occ_take), a draw into another
 // depth target (shadows, other views), a mesh that never had colour.
 // Asked right after skin_check, before the draw is given to actor motion and before its descriptors are built. Nothing here
 // runs without a temporal upscaler or frame generation's inputs (skin_check's own rule): no mesh is followed then. With
@@ -9074,7 +9074,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     program_hooks_drawn(cp->key);
     if (skip_live(cp->key)) return;   // (EvilOOT, RX_VK_SKIP_FILE)
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
-        // (OoT's 53509044401d78d2, by default only while its targets have no view: 128 draws, once while an area loads, that render
+        // (the game's 53509044401d78d2, by default only while its targets have no view: 128 draws, once while an area loads, that render
         // the slices of two 64^3 BC4 noise volumes through raw RGBA16UI views. Those views were not made (no attachment usage) and
         // the pass would run over no target at the texels' 64 x 64 and can lose the device. Left out, the volumes stay zero and
         // the foliage's LOD crossfade leaves trees bare at mid distance. Where the driver takes the usage (vk_texture.cpp) the views are made and the pass is sized in blocks
@@ -9889,7 +9889,7 @@ struct DispatchClock {   // (a dispatch over 2 ms: logged, with where its time w
     }
 };
 
-/// (longshot) OoT's neural upscaler (about 13 tensor-core compute passes a frame over storage-buffer feature maps,
+/// (longshot) the game's neural upscaler (about 13 tensor-core compute passes a frame over storage-buffer feature maps,
 /// 1920x1080 in, 2560x1440 out) does not translate: its matrix multiplies and a few other native opcodes have no
 /// lowering. Its last pass reads the network's result, the input colour and a noise texture and writes the output
 /// image; left out, the output stays black under the UI drawn over it. Here a rejected compute pass that writes a
@@ -10184,7 +10184,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     return true;
 }
 
-/// (longshot) OoT's gameplay TAAU network (fd029a317a9a4b94) stood in for: its input upscaled into its output
+/// (longshot) the game's gameplay TAAU network (fd029a317a9a4b94) stood in for: its input upscaled into its output
 /// (shaders/taau_upscale.comp). The network's translation loses the blue channel, the yellow cast over every
 /// scene; with this the picture is right, without the network's temporal anti-aliasing.
 /// RX_VK_TAAU_KEYS=<program key prefixes,...> (default fd029a317a9a4b94; "-": none, the network runs)

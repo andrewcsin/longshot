@@ -1,5 +1,5 @@
 // The boss heart containers: where they are, and how many of them Link has taken. Ported from the native mod's
-// containers.rs (host/oot_heart_containers.c's `hos_oot_heart_containers_load` and `_taken`).
+// containers.rs (host/game_heart_containers.c's `hos_game_heart_containers_load` and `_taken`).
 //
 // Each of the eight dungeons with a boss places one container, an `Obj_Heart_Container` actor in its map file, and
 // the game data keeps whether Link took it in a Bool64bitKey flag named by the actor's placement id. The ids are read

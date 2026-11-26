@@ -1,5 +1,5 @@
 //! The performance summary's game part (`game.h`'s `hos_perf_info` and `hos_perf_tracking`, #2411's names, which were
-//! `game/oot_tools.c`'s): the map line and Link's pose (`oot::travel`'s), with the host's version and movie totals.
+//! `game/game_tools.c`'s): the map line and Link's pose (`game_core::travel`'s), with the host's version and movie totals.
 //! The renderer's thread (`gpu/vk/perf_report.cpp`, through `MkwVkHost`).
 
 use core::ffi::{c_char, c_int};
@@ -22,7 +22,7 @@ pub unsafe extern "C" fn hos_perf_info(
     pose: *mut f32,
     has_pose: *mut c_int,
 ) -> *const c_char {
-    let place = oot::travel::perf_place();
+    let place = game_core::travel::perf_place();
     let cap = usize::try_from(cap).unwrap_or(0);
     // SAFETY: the caller's contract.
     unsafe { put_text(&place.map, map, cap) };
@@ -47,7 +47,7 @@ pub unsafe extern "C" fn hos_perf_info(
 /// Whether the opt-in performance sample tracks Link's pose; off clears it.
 #[unsafe(no_mangle)]
 pub extern "C" fn hos_perf_tracking(enabled: c_int) {
-    oot::travel::perf_tracking(enabled != 0);
+    game_core::travel::perf_tracking(enabled != 0);
 }
 
 #[cfg(test)]

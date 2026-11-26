@@ -466,7 +466,7 @@ risk = "high"
 told = "Can make characters, enemies and things appear in your game, and take away the ones it made"
 since = "0.1"
 # What it allows: longshot/actors' spawn and remove, the game's own create and delete made from Link's update
-# (oot::spawn, taken from co-op's #68). Apart from actors.write: a mod that only moves or heals actors does not
+# (game_core::spawn, taken from co-op's #68). Apart from actors.write: a mod that only moves or heals actors does not
 # gain the power to add them. It changes the world everyone in a room plays in, so a mod with it is not "local".
 
 [[permission]]
@@ -475,7 +475,7 @@ risk = "high"
 told = "Can take away characters, enemies and things that are in your game"
 since = "0.1"
 # What it allows: longshot/actors' despawn, the game's own delete (OneShotGenericDeleteThisActor's, from Link's update:
-# oot::spawn) of an actor of the game's, and whether a placed one comes back (OneShotActorChangeIsRespawn's).
+# game_core::spawn) of an actor of the game's, and whether a placed one comes back (OneShotActorChangeIsRespawn's).
 # Apart from actors.spawn, which takes away only what the mod made. It changes the world everyone in a room plays in,
 # so a mod with it is not "local".
 

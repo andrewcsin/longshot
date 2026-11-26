@@ -1,5 +1,5 @@
 """Game-free: the button prompts' constants agree across the build and the game. The font patch and the texts' codes at
-run time are the core's Rust (game/crates/oot/src/prompts.rs, whose tests check them against the C they replaced); this
+run time are the core's Rust (game/crates/game-core/src/prompts.rs, whose tests check them against the C they replaced); this
 checks what ties them to the font as built (builder/crates/build-assets/src/prompts/): prompts.rs's code points, bases,
 the sticks' icons and ways and the default movement keys; and the faces' order and the defaults in the host:
 host/prompts.c faces[] and switch_pad, gpu/vk/vk_api.h HOS_PROMPT_*, build-assets' FACES (after the Switch, then the
@@ -52,7 +52,7 @@ def check(cond, what):
 
 def rs_const(src, name):
     m = re.search(r"const %s: [^=]+=\s*(.*?);\n" % name, src, re.S)
-    check(m is not None, "game/crates/oot/src/prompts.rs has no %s" % name)
+    check(m is not None, "game/crates/game-core/src/prompts.rs has no %s" % name)
     return m.group(1)
 
 
@@ -64,7 +64,7 @@ def main():
     P = Prompts()
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
-    rs = (ROOT / "game" / "crates" / "oot" / "src" / "prompts.rs").read_text(encoding="utf-8")
+    rs = (ROOT / "game" / "crates" / "game-core" / "src" / "prompts.rs").read_text(encoding="utf-8")
 
     faces = re.search(r"faces\[HOS_PROMPT_N\] = \{([^}]*)\}", src)
     check(faces is not None, "host/prompts.c has no faces[HOS_PROMPT_N]")

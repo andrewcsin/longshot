@@ -11,7 +11,7 @@ fake game with `Longshot.exe mod test`.
 > the loader of script mods (pieces 3 to 5), in Rust under `game/crates/` ([below](#layout); game/DESIGN.md has the
 > crates' design). Every namespace's service is a file of `game/crates/api/src/services/` (`api::services`), one
 > `impl` of the generated trait each, on the one `Services` value the runtime owns. `game.flags`, `game.state` and
-> `player` (`api::services::game`) read the game through the `oot` crate (`oot::flags`, `oot::state`, `oot::player`);
+> `player` (`api::services::game`) read the game through the `game-core` crate (`game_core::flags`, `game_core::state`, `game_core::player`);
 > a field no service reads has its feature absent (`api::services::features`; `timeOfDay`, `velocity` and `maxRupees`
 > are read since 2026-11-20, from the game's code:
 > [game-events.md](../dev/reference/game-events.md#the-time-of-day-the-wallet-and-links-velocity)).
@@ -20,10 +20,10 @@ fake game with `Longshot.exe mod test`.
 > and `player.set`, behind `state.write`) are `api::services::writes`', checked at the call and made after `update`,
 > with their rules in the schema ([below](#the-write-rules); [writes.md](writes.md)). `longshot/input` and
 > `longshot/camera` (M7 piece 6, with the claims of piece 8) are `api::services::input` and `api::services::camera`,
-> with `api::claims`, over `oot::pad` and `oot::camera`; they brought the schema's [handles](#handles) and
+> with `api::claims`, over `game_core::pad` and `game_core::camera`; they brought the schema's [handles](#handles) and
 > [filters](#filters). `longshot/rules` and `longshot/actors` (M7 pieces 2 and 4) are `api::services::rules` and
-> `api::services::actors` over `oot::rules`, `oot::rewards` and `oot::actors` (its spawning over `oot::spawn`, the
-> create co-op's #68 makes its bodies with; its attaching and answers over `oot::attach` and `oot::queries`);
+> `api::services::actors` over `game_core::rules`, `game_core::rewards` and `game_core::actors` (its spawning over `game_core::spawn`, the
+> create co-op's #68 makes its bodies with; its attaching and answers over `game_core::attach` and `game_core::queries`);
 > `longshot/settings`, `longshot/permissions`, `longshot/time` and `longshot/dev` (M4) are `api::settings`,
 > `api::perms`, `api::services::time` and `api::services::dev`. `longshot/audio` is `api::services::audio` over
 > `api::services::audio_mix` (decoding on a thread of its own, the mods' bus mixed by `host/nn_audio.c`'s mixer through
@@ -91,7 +91,7 @@ game/crates/modtool/                     the builder's Longshot.exe mod <command
                                          Rust (world, input, camera, ui, net, disk...); fake.js, a test's game members
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md (built by script's build.rs)
 third_party/oxc-runtime/                 oxc's runtime helpers a compiled module may import, served by the game
-game/crates/oot/                         the game's services the API reads through (flags, state, actors, items, ...)
+game/crates/game-core/                         the game's services the API reads through (flags, state, actors, items, ...)
 game/crates/game-sites/                  the hook-site runtime; modsite.rs, the mods' own site slots (unsafe.md)
 game/crates/content/                     the content stage's outputs, the RomFS layers, content.read's formats
 game/crates/longshot-game/               the crates wired together behind game/game.h: the services' host parts
@@ -119,7 +119,7 @@ Why these names:
   it (no `sdk/`). The system mods are crates and folders of `game/mods/`, beside the code they use.
 - **`api` and `script` apart**: `api` holds the services and the loader and knows no interpreter; it starts script
   mods through its own trait (`api::script::ScriptHost`), which `script` implements. A native system mod depends on
-  `api` alone. The game's own reads and writes are `oot`'s, which `api` calls; no service touches guest memory itself.
+  `api` alone. The game's own reads and writes are `game-core`'s, which `api` calls; no service touches guest memory itself.
 - **`docs/modding/`** gathers every page for mod authors, read on the forge; the loader's contract, [mods.md](../dev/reference/mods.md), and
   the players' [using-mods.md](../user/using-mods.md) stay with the developers' and the players' pages in
   `docs/`, which these pages link on the forge.
@@ -342,7 +342,7 @@ reference are made from one copy ([writes.md](writes.md) explains them for autho
 
 ```toml
 [[writable]]                       # a kind of flag a mod may write, and its values
-kind = "bool"                      # "bool" or "int" (the game's containers, oot::flags)
+kind = "bool"                      # "bool" or "int" (the game's containers, game_core::flags)
 since = "0.1"
 min = 0
 max = 1
@@ -688,7 +688,7 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
    bindings. A call checks its context, permission, feature and arguments exactly as in the game, and fails the same
    way. A function added to the schema is there as soon as its service is.
 2. What is faked, in Rust, is the game under the services: its records in a stand-in host's guest memory, laid out
-   as `oot` reads them (`world.rs`), so the services read the game through the same code; the controller, keyboard
+   as `game-core` reads them (`world.rs`), so the services read the game through the same code; the controller, keyboard
    and mouse (`input.rs`), the camera, UI's headless core (`ui.rs`), the network engine
    (`net.rs`: a test's servers), the disk (`disk.rs`) and the mapped memory of the unsafe tier (`memory.rs`).
 3. Each test gets a game of its own (`session.rs`): the engine, the services, the mod started when the test asks
@@ -723,10 +723,10 @@ library's `mod.d.ts` with `--lib`, from its exports' isolated declarations (oxc'
    accessor of `ApiServices`) or the new methods of an existing one fail the build until `Services` implements them.
    Write them in a file of `game/crates/api/src/services/` (`game.rs` for `longshot/game`'s; a new namespace gets a
    file of its own, a `mod` line in `services/mod.rs` and its accessor in `services/frame.rs`); a service that reads
-   or writes the game does it through `oot`, never by an address of its own. Turn its feature on in
+   or writes the game does it through `game-core`, never by an address of its own. Turn its feature on in
    `api::services::features` once the game gives what it needs: until then the function throws `NotAvailableError`
    and its feature stays absent. A service with events fires them from its step in `Services::frame`, at its order.
-   Test it beside its code (the services' tests use `MainThread::for_tests()` and the fakes of `host-sys` and `oot`).
+   Test it beside its code (the services' tests use `MainThread::for_tests()` and the fakes of `host-sys` and `game-core`).
 5. Bump `[api] version` (and the API package's `version`) when the release that carries the change is cut; while the
    API is 0.x, a minor may break.
 

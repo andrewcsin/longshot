@@ -249,7 +249,7 @@ fn the_mods_tab_writes_a_profiles_mods() {
     disk.put(
         "/p/profile.json",
         "{\"v\": 1, \"name\": \"Ana\", \"mods\": [{\"id\": \"local/trees\", \"on\": true, \"x\": 7}], \"game\": \
-         \"/games/oot.nup\", \"upscalers\": [\"dlss\"]}",
+         \"/games/game.nup\", \"upscalers\": [\"dlss\"]}",
     );
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -263,7 +263,7 @@ fn the_mods_tab_writes_a_profiles_mods() {
     assert_eq!(
         text,
         "{\n  \"v\": 1,\n  \"name\": \"Ana\",\n  \"mods\": [\n    { \"id\": \"local/trees\", \"on\": false, \"x\": 7 },\n    \
-         { \"id\": \"local/grass\", \"on\": true, \"path\": \"mods/grass\" }\n  ],\n  \"game\": \"/games/oot.nup\",\n  \"upscalers\": [\"dlss\"]\n}\n"
+         { \"id\": \"local/grass\", \"on\": true, \"path\": \"mods/grass\" }\n  ],\n  \"game\": \"/games/game.nup\",\n  \"upscalers\": [\"dlss\"]\n}\n"
     );
     use profile_mods::ProfileMods as _;
     let p = profile_mods::parse(&text).unwrap();

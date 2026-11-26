@@ -20,7 +20,7 @@ checks of the script itself are `tests/test_parity_gates.py`.
 - **Every pull request that changes how the game's code is changed, for a game with no mods**: the hook sites and every
   feature moved onto them, game services and frame phases, and the Debug tab, the control bridge and the state tap
   moved onto them. Gates 1 to 5.
-- **A refactor that claims "no change in behaviour"** in `host/` code that runs in play (`oot_*.c`, `hos_main.c`'s
+- **A refactor that claims "no change in behaviour"** in `host/` code that runs in play (`game_*.c`, `hos_main.c`'s
   game hooks, `nn_fs.c`, `nn_hid.c`) should run gates 3 and 4 too; it is the cheapest way to back the claim.
 - Not for a renderer-only change: the gates compare what the game does, and a renderer change cannot move Link.
 
@@ -45,7 +45,7 @@ its turn beside other agents' builds and runs; `parity_gates.py run` refuses to 
 another folder); a folder on a RAM file system (tmpfs) is refused, for the game folders too. Each run plays in a test
 profile of its own (`longshot_ctl.py`'s `--profile test`: a user folder in the run folder), so your saves and options
 are never read or written, from the repository's save `kokiri-start` (`--save` for another in `assets/saves`). Your
-shell's own `HOS_`, `RX_`, `A64_` and `OOT_` variables are dropped before the game starts (the result names them):
+shell's own `HOS_`, `RX_`, `A64_` and `GAME_` variables are dropped before the game starts (the result names them):
 only the gates' switches and `--env` reach it.
 
 Stopping it: `dev.py queue cancel`, SIGTERM or Ctrl+C on `ab` reaches the run in progress, which records why in its
@@ -118,7 +118,7 @@ What makes two runs comparable:
 - **The same settings.** A fresh options file (the test profile's), no mods (the run's own profile, whose `mods/` is
   empty), no window, sound or controller, the smallest output, text at once, no frame generation. These change how
   fast and how big frames are, not what the game does in one.
-- **The flags of both sides.** The bridge's `oot` subscription with `changes` reports each changed flag by hash; at each
+- **The flags of both sides.** The bridge's `game-core` subscription with `changes` reports each changed flag by hash; at each
   checkpoint the run also reads the current value of every flag it saw change, and of every flag the other build's runs
   saw change (`run --watch-from`, which `ab` passes): B reads what A saw, and the second run of A reads what A and B
   saw, so a flag either side changed has a value from both builds. A flag with a value on one side only is
@@ -159,7 +159,7 @@ inconclusive. Where the nondeterminism comes from, so far as the source tells:
   the controller from a job worker at times (as the logs show), so a walk can start a frame earlier or later
   relative to the game's own clocks. The presses of one step are frame-exact relative to each other.
 - **The title.** Getting from the title into the save takes A presses, about one every 45 frames, which race the
-  game's start ([#659](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/659)): one can land in the first frames of control. With `HOS_OOT_BOOT_SAVE` ([#1577](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1577),
+  game's start ([#659](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/659)): one can land in the first frames of control. With `HOS_GAME_BOOT_SAVE` ([#1577](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1577),
   unmerged) the game loads the save itself with no presses: `--boot-save` uses it, and should become the default once
   it lands.
 - **Threads.** Actor creation, loading and placement run on background threads that never stop; a load ends in a
@@ -184,7 +184,7 @@ file on one side only fails.
 - **A save the run wrote, on both sides.** A slot file that is not the copied repository save's same bytes counts;
   `account.sav` and `option.sav` do not (the game makes them on loading the slot). A run that wrote none, or an empty
   folder, makes the gate inconclusive when it is A's (the scenario saves nothing on this PC), and fails when A wrote one
-  and B did not. The result also counts the log's `save trace: reason=` lines (`HOS_OOT_TRACE_SAVES`).
+  and B did not. The result also counts the log's `save trace: reason=` lines (`HOS_GAME_TRACE_SAVES`).
 
 - **Byte for byte**, but for the bytes the game writes from outside the game's state. The host writes none of its own:
   `host/nn_fs.c` passes the game's writes straight into the files (`Commit` does nothing), so every varying byte is the

@@ -1,6 +1,6 @@
 // Field of view's tests, on the fake game (Longshot.exe mod test game/mods/fov; cargo test -p modtool runs them too):
 // its row and its line in longshot_options.ini, the factor each value asks for as the native mod had it, and the angle
-// the fake game's lens draws with it. The lens itself is oot::camera::lens's test.
+// the fake game's lens draws with it. The lens itself is game_core::camera::lens's test.
 
 import type { Tests } from "longshot/testing";
 import { fovScale } from "../src/fov.ts";

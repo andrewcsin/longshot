@@ -1,6 +1,6 @@
 //! The heap retry: allocations of the game's "OptimizeChangeBank" thread tried again when their heap has no room,
-//! instead of the game going on with a null pointer and crashing a few frames later. (This was host/oot_heap_retry.c
-//! and the heap.* callbacks of host/oot_sites.c.)
+//! instead of the game going on with a null pointer and crashing a few frames later. (This was host/game_heap_retry.c
+//! and the heap.* callbacks of host/game_sites.c.)
 //!
 //! The OptimizeChangeBank thread rebuilds a model's material block (f_804566e0, "gsys::ModelResource(MatBlock)") and
 //! takes memory for it from heaps its caller names (its second argument's +8 for the CPU's parts, +16 for the GPU's):
@@ -383,7 +383,7 @@ fn count_moved(site: Option<usize>, bytes: u64, say: bool) {
     let b = BYTES[i].fetch_add(bytes, Ordering::Relaxed).wrapping_add(bytes);
     if say || n.is_multiple_of(16) {
         host_sys::log::info(&format!(
-            "oot: heap-full retries so far: {name} {n} blocks, {} KB in parent heaps",
+            "game: heap-full retries so far: {name} {n} blocks, {} KB in parent heaps",
             b >> 10
         ));
     }
@@ -410,7 +410,7 @@ fn gpu_alloc_in(g: &mut GuestCtx<'_>, game: u64, regs: [u64; 3], lr: u64, heap: 
     g.x(layout::RESULT_REG) & 1 != 0
 }
 
-/// The GPU memory (`hos_oot_gpu_alloc`): f_80522050(x0 the memory block, x1 the request: +0 the count, +8 the heap,
+/// The GPU memory (`hos_game_gpu_alloc`): f_80522050(x0 the memory block, x1 the request: +0 the count, +8 the heap,
 /// +0x20 what it is for; x2 the size of one), `game` the game's function. Called in place of f_804566e0's two calls of
 /// it; tried again in the heap's parents when it fails.
 pub fn gpu_alloc(g: &mut GuestCtx<'_>, game: u64) {
@@ -421,7 +421,7 @@ pub fn gpu_alloc(g: &mut GuestCtx<'_>, game: u64) {
     if refused && !on {
         // (the failure alone, as a full heap gives it)
         host_sys::log::info(&format!(
-            "oot: GPU memory refused by HOS_GPU_ALLOC_TEST_FAIL, not tried again (HOS_GPU_ALLOC_RETRY=0) (lr {})",
+            "game: GPU memory refused by HOS_GPU_ALLOC_TEST_FAIL, not tried again (HOS_GPU_ALLOC_RETRY=0) (lr {})",
             hex(lr)
         ));
         g.set_x(layout::RESULT_REG, 0);
@@ -443,7 +443,7 @@ pub fn gpu_alloc(g: &mut GuestCtx<'_>, game: u64) {
     if say {
         let how = if refused { "refused by HOS_GPU_ALLOC_TEST_FAIL" } else { "failed" };
         host_sys::log::info(&format!(
-            "oot: GPU memory for {name}, {} bytes from {where_}, {how} (lr {})",
+            "game: GPU memory for {name}, {} bytes from {where_}, {how} (lr {})",
             hex(need),
             hex(lr)
         ));
@@ -455,7 +455,7 @@ pub fn gpu_alloc(g: &mut GuestCtx<'_>, game: u64) {
         if say {
             let where_ = t.describe(h);
             let what = if ok { "made" } else { "not made either" };
-            host_sys::log::info(&format!("oot: GPU memory: {what} in its parent {where_}"));
+            host_sys::log::info(&format!("game: GPU memory: {what} in its parent {where_}"));
         }
         if ok { Attempt::Made(1) } else { Attempt::Failed }
     });
@@ -465,7 +465,7 @@ pub fn gpu_alloc(g: &mut GuestCtx<'_>, game: u64) {
         ok = gpu_alloc_in(g, game, regs, lr, heap, 0);
         if say {
             let what = if ok { "made" } else { "not made either" };
-            host_sys::log::info(&format!("oot: GPU memory: {what} in the game's default heap"));
+            host_sys::log::info(&format!("game: GPU memory: {what} in the game's default heap"));
         }
     }
     if ok {
@@ -473,7 +473,7 @@ pub fn gpu_alloc(g: &mut GuestCtx<'_>, game: u64) {
     }
     if !ok && say {
         host_sys::log::info(
-            "oot: GPU memory: no heap had room: the game goes on without it (and crashes writing to it)",
+            "game: GPU memory: no heap had room: the game goes on without it (and crashes writing to it)",
         );
     }
 }
@@ -548,12 +548,12 @@ fn test_fill(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) {
     }
     let where_ = GuestHeaps { g }.describe(heap);
     host_sys::log::info(&format!(
-        "oot: HOS_GPU_ALLOC_TEST_FILL: {blocks} blocks, {} KB, taken and kept: {where_} is full",
+        "game: HOS_GPU_ALLOC_TEST_FILL: {blocks} blocks, {} KB, taken and kept: {where_} is full",
         bytes >> 10
     ));
 }
 
-/// Whether a test switch refuses this CPU allocation (`hos_oot_heap_refuse`): the site then makes no call.
+/// Whether a test switch refuses this CPU allocation (`hos_game_heap_refuse`): the site then makes no call.
 /// `HOS_GPU_ALLOC_TEST_FILL` fills the heap first when this is its place.
 pub fn heap_refuse(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) -> bool {
     let Some(site) = cpu_site(lr) else { return false };
@@ -562,7 +562,7 @@ pub fn heap_refuse(g: &mut GuestCtx<'_>, heap: u64, holder: u64, lr: u64) -> boo
 }
 
 /// A CPU allocation of [`CPU_SITES`] its heap's tryAlloc did not give (x0 = 0, or [`heap_refuse`] refused it), tried
-/// in each parent with room (`hos_oot_heap_retry`): x0 the block, or 0 still; and the rest of the build handed to that
+/// in each parent with room (`hos_game_heap_retry`): x0 the block, or 0 still; and the rest of the build handed to that
 /// parent. `holder` is the heaps' holder as the place reads it: its +8 is the heap the build's allocations name, its
 /// +16 the GPU heap.
 pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u64, holder: u64) {
@@ -570,7 +570,7 @@ pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u6
     let what = site.map_or("allocation", |k| CPU_SITES[k].what);
     if !retry_on() {
         host_sys::log::info(&format!(
-            "oot: {what}, {} bytes from heap {}, failed: not tried again (HOS_GPU_ALLOC_RETRY=0) (lr {})",
+            "game: {what}, {} bytes from heap {}, failed: not tried again (HOS_GPU_ALLOC_RETRY=0) (lr {})",
             hex(size),
             hex(heap),
             hex(lr)
@@ -581,7 +581,7 @@ pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u6
     let mut tree = GuestHeaps { g: &mut *g };
     if say {
         let where_ = tree.describe(heap);
-        host_sys::log::info(&format!("oot: {what}, {} bytes from {where_}, failed (lr {})", hex(size), hex(lr)));
+        host_sys::log::info(&format!("game: {what}, {} bytes from {where_}, failed (lr {})", hex(size), hex(lr)));
     }
     let rest = REST.get();
     let handover = rest_on() && holder != 0 && readable(heap) && holder_word(holder, layout::HOLDER_CPU_HEAP) == heap;
@@ -597,13 +597,13 @@ pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u6
         if say {
             let where_ = t.describe(h);
             let made = if got != 0 { "made" } else { "not made either" };
-            host_sys::log::info(&format!("oot: {what}: {made} in its parent {where_}"));
+            host_sys::log::info(&format!("game: {what}: {made} in its parent {where_}"));
         }
         if got != 0 { Attempt::Made(got) } else { Attempt::Failed }
     });
     if made.is_none() && say {
         host_sys::log::info(&format!(
-            "oot: {what}: no heap had room: the game goes on without it (and crashes writing to it)"
+            "game: {what}: no heap had room: the game goes on without it (and crashes writing to it)"
         ));
     }
     let got = made.map_or(0, |(v, _)| v);
@@ -627,7 +627,7 @@ pub fn heap_retry(g: &mut GuestCtx<'_>, heap: u64, size: u64, align: u64, lr: u6
             let where_ = GuestHeaps { g: &mut *g }.describe(inn);
             let gpu = if r.gpu { ", the GPU's too," } else { "" };
             host_sys::log::info(&format!(
-                "oot: {what}: the rest of the build takes its memory{gpu} from {where_} ({n} builds so far)"
+                "game: {what}: the rest of the build takes its memory{gpu} from {where_} ({n} builds so far)"
             ));
         }
     }

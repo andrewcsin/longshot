@@ -1,12 +1,12 @@
 """The present's and the output preview's hook sites (game/sites/sites.toml present.*), game-free.
 
-OoT's present poll, its sleeps, the presentation thread's idle wait, the wait before the window's acquisition and the
+The game's present poll, its sleeps, the presentation thread's idle wait, the wait before the window's acquisition and the
 window's making were HLE code that matched the guest's return address (x30) inside nvnEventGetValue, SleepThread,
 ReceiveLightMessageQueue, WaitEvent and nvnWindowInitialize. Each is a site now, with a C callback of the host's
-(host/nvn_native.c keeps their state; the poll's sleep is host/hos_thread.c's), installed by oot::engine. Checked here:
+(host/nvn_native.c keeps their state; the poll's sleep is host/hos_thread.c's), installed by game_core::engine. Checked here:
 
 - the sites are in the table where those return addresses were (the call before each), of the form that keeps what the
-  HLE did, each with its engine callback, a host slot, and its install in game/crates/oot/src/engine.rs;
+  HLE did, each with its engine callback, a host slot, and its install in game/crates/game-core/src/engine.rs;
 - the framework's slot is the named location present.framework, not a literal in the host's C;
 - no host or renderer C matches those return addresses any more, and the HOS_PRESENT_POLL experiment is gone;
 - the callbacks' logic, cut from the source and run: the poll's answer (HOS_PRESENT_NOWAIT, else the renderer's
@@ -55,7 +55,7 @@ def read(rel):
 
 
 def table():
-    engine = read("game/crates/oot/src/engine.rs")
+    engine = read("game/crates/game-core/src/engine.rs")
     for name, fn, at, offset, callback, ret, on_call in SITES:
         x = site(name, fn, at, offset)
         # (a replace site, and a `before` site on the call, are on the call, which returns to ret; a `before` site
@@ -66,7 +66,7 @@ def table():
         check(engine_callback(x.ident) == callback, "%s's row does not name %s" % (name, callback))
         short = callback.removeprefix("hos_site_")
         check('site: "%s", handler: Handler::C(host_sys::sites::%s())' % (name, short) in engine,
-              "oot::engine does not install %s on %s" % (callback, name))
+              "game_core::engine does not install %s on %s" % (callback, name))
         check("%s => %s;" % (short, callback) in read("game/crates/host-sys/src/lib.rs"),
               "host-sys has no host_sys::sites::%s" % short)
         check("int %s(Ctx *c);" % callback in read("host/game_host.h"), "game_host.h does not declare " + callback)
@@ -74,8 +74,8 @@ def table():
     framework = [r for r in rows if r["name"] == "present.framework"]
     check(len(framework) == 1 and framework[0]["builds"]["e0f3ccfa"] == {"data": FRAMEWORK},
           "the table's present.framework is not the framework's slot %#x" % FRAMEWORK)
-    check('present_framework = "present.framework",' in read("game/crates/oot/src/locations.rs"),
-          "oot::locations does not list present.framework")
+    check('present_framework = "present.framework",' in read("game/crates/game-core/src/locations.rs"),
+          "game_core::locations does not list present.framework")
 
 
 def sources():

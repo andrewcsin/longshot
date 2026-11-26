@@ -39,7 +39,7 @@
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
-#include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS)
+#include "../../game/game.h"   // (the game's: the Debug tab's inventory items, GAME_CHEAT_ITEMS)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "ui_draw.h"   // ((longshot) MKW_UI_OUT_*: what the hosted page asks
@@ -126,7 +126,7 @@ enum MenuTab {
     TAB_CONTROLS = 3,
     TAB_NFC = 4,     // (longshot: the player's NFC tags, held to the game's reader: host/nn_nfp.c)
     TAB_MODS = 5,    // (the Mods tab: the mods-tab system mod's, in the menu mod's mods slot)
-    TAB_DEBUG = 6,   // (the OoT debug tools, a tab of their own)
+    TAB_DEBUG = 6,   // (the game's debug tools, a tab of their own)
     TAB_COUNT = 7,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)

@@ -214,7 +214,7 @@ static int64_t next_frame_at, window_start, frames_in_window;
 static volatile LONG64 presents;
 int hos_vi_native_interval(Ctx *c, int requested) {
     (void)c;
-    /* (longshot) OoT's frame-rate controller asks for 2, 3 or 4 vsyncs a frame whenever one runs long (480 changes a minute
+    /* (longshot) the game's frame-rate controller asks for 2, 3 or 4 vsyncs a frame whenever one runs long (480 changes a minute
        in Kokiri): paced to them, frames snapped to 33, 50 and 67 ms, the stutter, and the frame rate sat far under what the
        PC managed. With game time following the clock (the Insert menu's Real time, realtime_step), a frame is shown as soon
        as it is ready, 60 at most; the game still reads back its own interval. HOS_GAME_INTERVAL=1, or Game speed Per frame:
@@ -232,7 +232,7 @@ int hos_vi_native_interval(Ctx *c, int requested) {
 /* (longshot) The window's textures as the console's display queue has them: each present is shown at its display
    time, the later of its present and one interval after the frame shown before it, and a texture is free again once
    the frame presented after it is shown. The acquire of a frame waits for its texture: with `active` textures, the
-   texture of the frame `active` back, freed when the frame after that one is shown. With three (OoT) a frame slower
+   texture of the frame `active` back, freed when the frame after that one is shown. With three (the game) a frame slower
    than the display waits for nothing and a fast one is held to the display's rate, two frames queued at most;
    the acquire waited for one interval after the last present before (two textures' behaviour), which held every
    frame over 16.7 ms to the next vsync step (gameplay at 27 ms frames, 5 ms of them in this sleep). HOS_VI_DOUBLE=1:
@@ -320,15 +320,15 @@ static void scan_dt(long long presents) {
    display intervals there, the rounding error carried to the next frame so that no time is lost; a step is at most
    1/15 s, as TotK Recomp's frame_rate.c (slower frames slow the game down, as on the console), at least 1/60 s (the game's
    own limit holds it at 60). HOS_REALTIME_STEP=0: the shipping whole steps. The step is the game side's (game/game.h
-   game_presented, game/crates/oot's video), called from realtime_step below; the host keeps the pacing and the
+   game_presented, game/crates/game-core's video), called from realtime_step below; the host keeps the pacing and the
    renderer's rows (the dynamic resolution, the scene format). */
-volatile int hos_fixed_resolution = 0;   /* (the hook sites dynres.* and render.fixedScale* read these: game/crates/oot's render) */
+volatile int hos_fixed_resolution = 0;   /* (the hook sites dynres.* and render.fixedScale* read these: game/crates/game-core's render) */
 volatile uint32_t hos_fixed_scale_bits = 0x3f800000;   /* (HOS_RES_SCALE: the fixed path's scale) */
 volatile int hos_dynres_runs = 0;   /* (the dynamic path's frames: it fills fields the 3D reads, +8 +16 +168) */
 volatile int hos_scene_rgba16f = 0;   /* (the scene buffer RGBA16F, not R11G11B10F, f_80672260: the hook site render.sceneFormat; a
                                          mod asked for it (hos_scene_rgba16f_wanted: the hdr system mod's tone mapper) and
                                          HDR is Native. The renderer asks for it, MkwVkHost.scene_rgba16f) */
-volatile int hos_scene_rgba16f_wanted = 0;   /* (set by the game side: game/crates/oot's render::want_scene_rgba16f) */
+volatile int hos_scene_rgba16f_wanted = 0;   /* (set by the game side: game/crates/game-core's render::want_scene_rgba16f) */
 volatile uint64_t hos_step_probe = 0;   /* (f_80706be0's object, set by the lifted code when the frame-time hook is in this build; its
                                             +0xd58 is the game clock in 1/60 s: the site frame.stepProbe, game/sites/sites.toml) */
 volatile uint32_t hos_frame_seconds_bits = 0;   /* (the frame's seconds as a float's bits for that hook, 0: the game's own step; the

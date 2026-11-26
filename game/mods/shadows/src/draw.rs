@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-/// OoT's tree-shadow pass: a full-screen draw that writes G and B of an RGBA8 mask at the scene's size, MIN blended.
+/// The game's tree-shadow pass: a full-screen draw that writes G and B of an RGBA8 mask at the scene's size, MIN blended.
 /// It offsets each pixel's shadow-map lookup by a normal it rebuilds from a gather of the neighbouring depths; on grass
 /// blades and leaf edges those neighbours flip between the blade and the ground behind it with the camera's sub-pixel
 /// shift, so pixels flip between lit and shadowed every frame: fast thin streaks over sunlit ground, which the

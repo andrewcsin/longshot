@@ -91,7 +91,7 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
     }
     let hidden = HUD_HIDDEN.load(Ordering::Relaxed);
     if !is_map_screen(screen) {
-        let vtable = oot::mem::read::<u64>(screen, VTABLE).unwrap_or(0);
+        let vtable = game_core::mem::read::<u64>(screen, VTABLE).unwrap_or(0);
         if hidden && is_gameplay_hud_screen(vtable) {
             u.collapsed = collapse_projection(screen).map(|saved| (screen, saved));
         }

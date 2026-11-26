@@ -13,7 +13,7 @@ wrote its line. What is done another way, and why, is [below](#what-is-done-anot
 | The resolver and the placement | `builder/crates/sites`, called by the lift (`lift::whole`) after discovery |
 | Each form as mid IR, over the host's ABI | `builder/crates/edits/src/site.rs`, written in by the function builder (`builder/crates/lift`) |
 | Each site's flag byte and callback slot, and what runs there | made from the site's row (every row that is not a rule; the values and tables from the core's `[[value]]` and `[[table]]`), the Rust runtime `game/crates/game-sites` (its `build.rs` makes the symbols the lifted code names; `chain` runs a site; [game/DESIGN.md](../../../game/DESIGN.md#site-chains)) |
-| The core's own callbacks, on their sites from the start | `game/crates/oot` (`oot::engine::install`) |
+| The core's own callbacks, on their sites from the start | `game/crates/game-core` (`game_core::engine::install`) |
 | The mods' own sites (the unsafe tier: a manifest mod's `sites.toml`) | `builder/crates/sites/src/modsites.rs`, placed by the lift after the game's (`lift::whole::mod_sites`), taken by the build (`build-driver`'s `modsites.rs`); the slots they call, `game_sites::modsite` ([below](#a-mods-own-sites-the-unsafe-tier)) |
 | `vslot` sites: a thunk in a vtable's slot | `builder/crates/sites/src/vslot.rs` (the slot checked and named), `game_sites::vslot` (the thunk put in at the start) ([below](#vslot-sites)) |
 | The checks | `cargo test -p sites`, `cargo test -p edits`, `cargo test -p lift` (game-free tables and functions), and each feature's own: its callback run behind its hook as the lift lowers it (`tests/sitehooks.py`, `longshot-builder dev site-hooks`: [the builder](builder.md#building-and-checking-the-builder)) |
@@ -301,7 +301,7 @@ before the callback (`game_sites::SiteCx::callee`), so the callback names no add
 held), or call it and then change what it returned. A `bl` to a function the lift does not call plainly (no entry, or a
 setjmp owner, whose call takes a host setjmp) cannot be replaced: the lift stops.
 
-A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `oot::layout` keeps those in
+A callback that names an address of the game's, a global's slot (the time object's, the cloth's clock) or a function, belongs to the one build whose table names its site: `game_core::layout` keeps those in
 one block each, named, for build e0f3ccfa. A second build's table brings its own values for them before it can reuse the callbacks. What a
 callback reads elsewhere in the function (a register a loop's head loaded, a stack slot written at the entry) the site
 checks with `guards`, so code that moved them does not resolve.
@@ -321,7 +321,7 @@ and its subscribers (`chain::subscribe`, in order: the engine first, then the se
 of which one answers. A Rust callback is a `fn(&mut SiteCx) -> i32` (or a shared closure, a mod's, let go after the
 grace below); the host's own C features on sites are `Handler::C` (the zstd decodes, `host/hos_zstd.c`: they wrap the
 native libzstd). The renderer's sites (Native HDR's `render.sceneFormat`, the dynamic resolution's `dynres.*`, the
-fixed scale's `render.fixedScale*`) are Rust too, `oot::render`, over the renderer's state the host sets at each
+fixed scale's `render.fixedScale*`) are Rust too, `game_core::render`, over the renderer's state the host sets at each
 present (`host_sys::render`). The C functions below (`hos_site_set`,
 `hos_site_add`, `hos_site_next` ...) stay, over the same runtime, for that C. Handlers chain
 around the core with `chain::add(site, priority, handler)` (`hos_site_add(name, fn, priority)` from C), as MixinExtras'
@@ -359,9 +359,9 @@ with no frame phase around it to hand anything over. There, a site that changes 
 does the work in its place), is one of two things:
 
 - **an engine feature's**: its row names the callback (`engine = "..."`), the core's own, installed at
-  start (`oot::engine::install`), or a built-in mod's in its own crate (Voice language's `options.voiceWritten`, in the
+  start (`game_core::engine::install`), or a built-in mod's in its own crate (Voice language's `options.voiceWritten`, in the
   mod's `sites.toml`: `longshot-game`'s `NATIVE_ENGINE`, installed right after, whether the mod runs or not, and
-  listed in `oot::engine::MOD_OUTCOME_SITES`); a system mod whose feature sits there sets a value the callback reads,
+  listed in `game_core::engine::MOD_OUTCOME_SITES`); a system mod whose feature sits there sets a value the callback reads,
   never a handler on the site (Disable camera centering's `jump`, a moving floor's carry's `allow`, the zstd decodes' `can_return`, the heap
   retries' replaced calls); or
 - **an inline data rule** (below): the lifter's own code over a host value, no callback at all.
@@ -404,7 +404,7 @@ table: [the values and tables](#the-values-and-tables-the-rules-read)). Off is a
 A table names a template and its registers, never code. Templates are added to `Rule` (`builder/crates/sites/src/table.rs`)
 and their lowering to `builder/crates/edits/src/site.rs` (a value's) or `builder/crates/edits/src/rules.rs` (a table's)
 with their first user. A rule over a table hands the context, the table and its registers to the game side's function
-for it (`game/crates/longshot-game`'s `tables.rs`, each a `#[no_mangle]` export that casts the table back to the `oot`
+for it (`game/crates/longshot-game`'s `tables.rs`, each a `#[no_mangle]` export that casts the table back to the `game-core`
 type it was published as); one whose function answers a register's new value writes the answer's 32 bits,
 zero-extended, to that register. Off, it costs one relaxed load of the pointer and a branch (the life rule tests first
 that the write lowers the life, as most of the writes it sits at do not); on, the reader count around the call, as
@@ -734,14 +734,14 @@ builds.e0f3ccfa = { data = 0x8xxxxxxx }
 
 | Key | What |
 |---|---|
-| `name` | dot-separated words, as a site's; its line in `game/crates/oot/src/locations.rs`'s `locations!` list is `<ident> = "<name>"` (the ident is the name with dots made underscores) |
+| `name` | dot-separated words, as a site's; its line in `game/crates/game-core/src/locations.rs`'s `locations!` list is `<ident> = "<name>"` (the ident is the name with dots made underscores) |
 | `builds.<id>` | where it is in that build: `{ fn = "f_<address>" }`, a function the lift found, or `{ data = <address> }`, a guest address in main's module outside its `.text` |
 
-The Rust reads each through `oot::locations::Location` (`.addr()`, `.func()`). The lift checks every location the build
+The Rust reads each through `game_core::locations::Location` (`.addr()`, `.func()`). The lift checks every location the build
 has (`builder/crates/sites` `named`): one the game's list does not have, a function the lift did not find or a datum in
 main's code stops it, naming each, as a signature not found does; the addresses go into `gen/locations.c`
 (`hos_locations_resolved`, the game module's `a64_locations_resolved` through its table, written for every build: none, NULL). A build a location has no entry for has 0 for it, so
-what needs it is off there. Struct offsets are not locations: they stay in `oot::layout`, beside what reads them.
+what needs it is off there. Struct offsets are not locations: they stay in `game_core::layout`, beside what reads them.
 
 The host's C reads a few by their names too, through `hos_locations_resolved` (each still has its line in the Rust
 list): `thread.wrapperEntry`, `thread.coreTlsKey` and `thread.coreTlsOwner` (`host/hos_thread.c`'s CPU pinning: the
@@ -769,14 +769,14 @@ build that names neither leaves the turf as the game has it.
    <work folder>/image --tables host/game` places the sites over the image's own discovery, a line each, and exits 1
    naming any that does not resolve or fit, as the lift would stop.
 4. Its flag and slot are made from its row. For a core feature's site, name its callback in the row (`engine =
-   "hos_site_<what>"`, installed at start by `oot::engine::install`); a site a service sets at run time, or a built-in
+   "hos_site_<what>"`, installed at start by `game_core::engine::install`); a site a service sets at run time, or a built-in
    mod's own, has none. A site that changes the outcome on a worker thread must be an engine feature's (the reader stops
    otherwise), and is an outcome site from its keys alone.
    The callback is a `fn(&mut SiteCx) -> i32`: it reads and writes the registers `args` names through `cx.guest()`
-   (by the names in `oot::layout`, never a number), and returns the site's answer (0 where its form takes none). A
+   (by the names in `game_core::layout`, never a number), and returns the site's answer (0 where its form takes none). A
    system mod's handler goes through the API (`hooks.unsafe`). A host feature whose state is the host's C (the
    renderer's, the NVN layer's) keeps its callback in C, `int hos_site_<what>(Ctx *c)` declared in `host/game_host.h`,
-   and the core installs it as a `Handler::C` (`host_sys::sites`, listed in `oot::engine`): `host/render_sites.c`'s, and
+   and the core installs it as a `Handler::C` (`host_sys::sites`, listed in `game_core::engine`): `host/render_sites.c`'s, and
    the present's ([below](#the-present-and-the-output-preview)).
 5. After a lift, read the hooked function: `gen/edits.txt` names it and what changes it, and its unit's `.ll` holds
    it (a `return` site's wrapper `f_<entry>` and its body `f_1<entry>`). It is lifted code: it stays in your work
@@ -790,7 +790,7 @@ build that names neither leaves the turf as the game has it.
 ### The present and the output preview
 
 Host code never asks which guest call reached it (an HLE matching `x30`, the return address, against an address of one
-build): the call point is a site, and its callback is the host's. OoT's present and the output preview's window swap
+build): the call point is a site, and its callback is the host's. The game's present and the output preview's window swap
 ([#1859](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/1859)) are the core's `present.*` sites, their state
 in `host/nvn_native.c`:
 
@@ -848,14 +848,14 @@ A point by an anchor, or a function by a fingerprint alone, is found only in the
 
 The output size (the Insert menu's Output resolution) and the gameplay HUD's wrapper were the builder's hand patches
 (`edits::patches`) until they became sites of the core's table: `output.*` (engine sites, their callbacks in
-`oot::output`, Rust over the host's `hos_output_size` and `hos_rt_pool_size`, the pool's size the host's policy with
+`game_core::output`, Rust over the host's `hos_output_size` and `hos_rt_pool_size`, the pool's size the host's policy with
 the sun shadows' grant; `output.nativeRebuild`'s the host's C, `hos_defer_native_output_rebuild`, whose state is
 `host/nvn_native.c`'s) and `hud.screenUpdate` (a `wrap` site). No inline rule form writes what they write, so they are
 engine sites, not rules. Everything below is a mid IR edit too, written by the same function builder over the same host
 ABI, but not as a site of the table:
 - **Boot and a thread's entry** (`host/hos_main.c` `call_guest_args`, `host/hos_thread.c`): they start the game's code on
   a fresh stack, before anything a `game_call` needs exists. Every other call the host makes into the game's functions
-  goes through `game_call` (`host/game_call.h`, which `guest::call` and `oot::call` reach through `host-sys`), or
+  goes through `game_call` (`host/game_call.h`, which `guest::call` and `game_core::call` reach through `host-sys`), or
   `game_call_more` where it needs x8, its own LR or s0 and s1 back.
 - **The button prompts' textures** changed while the game runs (the Button prompts system mod, `game/mods/prompts`):
   they are GPU data in a memory pool the game makes over its texture file, and no guest code reads them where a site
@@ -863,6 +863,6 @@ ABI, but not as a site of the table:
   `nvnMemoryPoolFinalize`) tells the mod of each pool as the game makes and finalizes it (`game.h`'s
   `game_prompts_pool`, `game_prompts_pool_gone`), and the mod knows the textures' pool by bytes no run writes. The
   texts' icons are sites: the core's callbacks on `text.boxDraw`, `text.boxLayout` and `font.glyphRender`
-  (`oot::prompts`) rewrite a text box's button codes and find the prompts' font where FreeType reads it.
+  (`game_core::prompts`) rewrite a text box's button codes and find the prompts' font where FreeType reads it.
 - **The SDK's functions** are hooked by symbol (`edits::entry_hooks`, from `host/`'s `ENTRY_HOOK_SYM` lines), not by
   the table: they are found by name in every build.

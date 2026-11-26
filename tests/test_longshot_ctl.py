@@ -1,7 +1,7 @@
 """scripts/longshot_ctl.py, the control bridge's command line, and scripts/longshot_bridge.py, its client library, against a tiny fake game: a Python stand-in for the executable
 that serves the bridge's protocol on $HOS_CONTROL (docs/dev/reference/control-bridge.md) and writes down each request. The commands' requests
 and plain output, --json, exit codes (an error reply, a timeout, no game), watch, launch (which starts the stand-in as a
-game folder's longshot and waits for its socket), the mem commands, and complete OoT status/watch snapshots.
+game folder's longshot and waits for its socket), the mem commands, and complete the game status/watch snapshots.
 Linux uses a Unix socket; Windows uses the named pipe.
 
 python -I -B tests/test_longshot_ctl.py [--source-root OTHER_CHECKOUT]
@@ -220,19 +220,19 @@ def serve(f):
         elif cmd == "mem_write":
             r.update(wrote=len(bytes.fromhex(req["hex"])), addr=req["addr"])
         elif cmd == "subscribe":
-            if ("flags" in req or "changes" in req) and "oot" not in req.get("events", []):
-                f.write((json.dumps(dict(r, ok=False, error="bad_request", message="flags and changes need events:[oot]")) + "\n").encode())
+            if ("flags" in req or "changes" in req) and "game" not in req.get("events", []):
+                f.write((json.dumps(dict(r, ok=False, error="bad_request", message="flags and changes need events:[game]")) + "\n").encode())
                 continue
             f.write((json.dumps({"id": rid, "ok": True, "frame": frame[0], "events": req.get("events")}) + "\n").encode())
             for i in range(5):
-                if "oot" in req.get("events", []):
+                if "game" in req.get("events", []):
                     g = dict(game_state[0])
                     g["frame"] = 94 + i * req.get("every", 60)
                     if "flags" in req:
                         g["flags"] = {name: {"Test.Flag": 1, "0x00000110": 1}.get(name) for name in req["flags"]}
                     if req.get("changes"):
                         g["changed"] = {} if not i else {"0x12345678": i}
-                    event = {"event": "oot", "sub": rid, "frame": frame[0] + i * req.get("every", 60), "game": g}
+                    event = {"event": "game", "sub": rid, "frame": frame[0] + i * req.get("every", 60), "game": g}
                 else:
                     event = {"event": "present", "sub": rid, "frame": frame[0] + i, "fps": 60.0, "state": "play"}
                 f.write((json.dumps(event) + "\n").encode())
@@ -600,7 +600,7 @@ class Sessions(unittest.TestCase):
         plain = ctl(*args, "status", check=0).stdout
         self.assertEqual(json.loads(plain.splitlines()[1][7:]), game)
         self.assertNotIn("\x1b", plain)
-        watched = ctl("--json", *args, "watch", "--events", "oot", "--every", "6",
+        watched = ctl("--json", *args, "watch", "--events", "game", "--every", "6",
                       "--flags", "Test.Flag,0x00000110", "--changes", "--count", "3", check=0)
         events = [json.loads(line) for line in watched.stdout.splitlines()]
         self.assertEqual([e["game"]["frame"] for e in events], [94, 100, 106])
@@ -1606,21 +1606,21 @@ class LongshotCtl(unittest.TestCase):
         ctl("watch", "--count", "1", "--events", "present", "--log", "x", env=self.env, check=0)
         self.assertEqual(self.last("subscribe")["events"], ["present", "log"])
 
-    def test_watch_oot(self):
-        r = ctl("--json", "watch", "--events", "oot", "--every", "6", "--flags", "Test.Flag,0x00000110",
+    def test_watch_game(self):
+        r = ctl("--json", "watch", "--events", "game", "--every", "6", "--flags", "Test.Flag,0x00000110",
                 "--changes", "--count", "3", env=self.env, check=0)
         request = self.last("subscribe")
         self.assertEqual((request["events"], request["every"], request["flags"], request["changes"]),
-                         (["oot"], 6, ["Test.Flag", "0x00000110"], True))
+                         (["game"], 6, ["Test.Flag", "0x00000110"], True))
         events = [json.loads(line) for line in r.stdout.splitlines()]
         self.assertEqual(len(events), 3)
         self.assertEqual([e["game"]["frame"] for e in events], [94, 100, 106])
         for event in events:
-            self.assertEqual((event["event"], event["sub"]), ("oot", request["id"]))
+            self.assertEqual((event["event"], event["sub"]), ("game", request["id"]))
             self.assertGreaterEqual(event["frame"], event["game"]["frame"])
             self.assertEqual(event["game"]["flags"], {"Test.Flag": 1, "0x00000110": 1})
         self.assertEqual([e["game"]["changed"] for e in events], [{}, {"0x12345678": 1}, {"0x12345678": 2}])
-        r = ctl("watch", "--events", "oot", "--count", "2", env=self.env, check=0)
+        r = ctl("watch", "--events", "game", "--count", "2", env=self.env, check=0)
         request = self.last("subscribe")
         self.assertEqual(request["every"], 60)
         self.assertNotIn("flags", request)
@@ -1633,8 +1633,8 @@ class LongshotCtl(unittest.TestCase):
             self.assertNotIn("flags", game)
             self.assertNotIn("changed", game)
             self.assertEqual(game["pos"], [-20.1, 0.0, 6.8])
-        ctl("watch", "--events", "oot", "--log", "x", "--count", "1", env=self.env, check=0)
-        self.assertEqual(self.last("subscribe")["events"], ["oot", "log"])
+        ctl("watch", "--events", "game", "--log", "x", "--count", "1", env=self.env, check=0)
+        self.assertEqual(self.last("subscribe")["events"], ["game", "log"])
         r = ctl("watch", "--events", "present", "--flags", "Test.Flag", "--count", "1", env=self.env, check=1)
         self.assertIn("bad_request", r.stderr)
         ctl("watch", "--every", "six", env=self.env, check=2)

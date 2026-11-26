@@ -118,7 +118,7 @@ pub unsafe extern "C" fn hos_mods_dir_extras(
 // ---- the damaged files (host/nn_fs.c) ----
 
 /// OpenFile's host path for a game file: one of the damaged textures of an incomplete dump becomes its whole stand-in
-/// (`oot::fixes::damaged_files`): 1 with `path` rewritten, 0 left as it is. The calling thread's.
+/// (`game_core::fixes::damaged_files`): 1 with `path` rewritten, 0 left as it is. The calling thread's.
 ///
 /// # Safety
 ///
@@ -130,7 +130,7 @@ pub unsafe extern "C" fn hos_stand_in_damaged(guest: *const c_char, path: *mut c
     if cap == 0 {
         return 0;
     }
-    match oot::fixes::damaged_files::stand_in(guest, host, cap - 1) {
+    match game_core::fixes::damaged_files::stand_in(guest, host, cap - 1) {
         Some(p) if p.len() < cap => {
             // SAFETY: the caller's contract; p fits with its NUL.
             unsafe { crate::options::put_text(&p, path, cap) };

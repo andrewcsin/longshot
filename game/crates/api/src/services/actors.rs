@@ -1,4 +1,4 @@
-//! `longshot/actors` (actors.c, attach.c, spawn.c): the game's live actors through oot's actor list, their events,
+//! `longshot/actors` (actors.c, attach.c, spawn.c): the game's live actors through game-core's actor list, their events,
 //! the writes made at each actor's next update, lighting bombs, attaching one actor to another's bone, the mods'
 //! answers to the game's behaviour queries, spawning and despawning.
 //!
@@ -28,7 +28,7 @@ use crate::journal::{LiveKey, Write};
 use crate::script::ScriptHost;
 use crate::value::{CallbackId, Handle, Json, ToValue, Value};
 
-use oot::actors::{Actor, ActorWrite, Hit, WriteTarget};
+use game_core::actors::{Actor, ActorWrite, Hit, WriteTarget};
 
 use super::Services;
 
@@ -67,8 +67,8 @@ fn handle_of(a: &Actor) -> Handle {
     Handle { ty: HandleType::Actor as u16, id: a.handle.id, generation: a.handle.generation }
 }
 
-fn oot_handle(h: Handle) -> oot::actors::Handle {
-    oot::actors::Handle { id: h.id, generation: h.generation }
+fn game_handle(h: Handle) -> game_core::actors::Handle {
+    game_core::actors::Handle { id: h.id, generation: h.generation }
 }
 
 /// An actor's key: its handle as text.
@@ -80,8 +80,8 @@ fn v3f(v: [f32; 3]) -> Vec3 {
     Vec3 { x: f64::from(v[0]), y: f64::from(v[1]), z: f64::from(v[2]) }
 }
 
-fn lift_state(l: oot::actors::Lift) -> LiftState {
-    use oot::actors::Lift as L;
+fn lift_state(l: game_core::actors::Lift) -> LiftState {
+    use game_core::actors::Lift as L;
     match l {
         L::Free => LiftState::Free,
         L::Lifting => LiftState::Lifting,
@@ -119,7 +119,7 @@ struct Attachment {
 struct Hook {
     owner: ModId,
     cb: CallbackId,
-    query: oot::queries::Query,
+    query: game_core::queries::Query,
     filter: AnswerFilter,
     live: LiveKey,
 }
@@ -163,7 +163,7 @@ struct Seen {
     out: Vec<(EventId, Actor, Option<DropKind>)>,
 }
 
-impl oot::actors::ActorsSink for Seen {
+impl game_core::actors::ActorsSink for Seen {
     fn spawned(&mut self, a: &Actor) {
         self.out.push((EventId::ActorsSpawned, a.clone(), None));
     }
@@ -202,8 +202,8 @@ fn dist2(p: &Vec3, c: &crate::bindings::ActorPoint) -> f64 {
 
 impl Services {
     fn actor_info(&self, main: &MainThread, a: &Actor) -> ActorInfo {
-        let by = |r: Option<oot::actors::ActorRef>| {
-            r.and_then(|r| oot::actors::by_address(main, r.address, r.serial)).map(|t| handle_of(&t))
+        let by = |r: Option<game_core::actors::ActorRef>| {
+            r.and_then(|r| game_core::actors::by_address(main, r.address, r.serial)).map(|t| handle_of(&t))
         };
         ActorInfo {
             actor: handle_of(a),
@@ -213,7 +213,7 @@ impl Services {
             position: a.pos.map(v3f),
             life: a.life.map(i64::from),
             max_life: a.max_life.map(i64::from),
-            rotation: a.rot.as_ref().and_then(oot::actors::rotation_to_angles).map(|g| Rotation {
+            rotation: a.rot.as_ref().and_then(game_core::actors::rotation_to_angles).map(|g| Rotation {
                 yaw: g.yaw,
                 pitch: g.pitch,
                 roll: g.roll,
@@ -231,7 +231,8 @@ impl Services {
     }
 
     fn lift_event(&self, main: &MainThread, a: &Actor) -> ActorLiftEvent {
-        let lifter = a.lifter.and_then(|r| oot::actors::by_address(main, r.address, r.serial)).map(|t| handle_of(&t));
+        let lifter =
+            a.lifter.and_then(|r| game_core::actors::by_address(main, r.address, r.serial)).map(|t| handle_of(&t));
         ActorLiftEvent {
             actor: handle_of(a),
             key: key_of(a),
@@ -255,9 +256,9 @@ impl Services {
                 return;
             }
         }
-        let n = oot::actors::count(main);
+        let n = game_core::actors::count(main);
         let infos: Vec<ActorInfo> =
-            (0..n).filter_map(|i| oot::actors::at(main, i)).map(|a| self.actor_info(main, &a)).collect();
+            (0..n).filter_map(|i| game_core::actors::at(main, i)).map(|a| self.actor_info(main, &a)).collect();
         let mut s = self.actors.borrow_mut();
         s.snapshots = infos;
         s.snap_frame = frame;
@@ -268,12 +269,12 @@ impl Services {
     /// Link's life written by `player.set` or `game.flags.set`: the same value to his life component, at his next
     /// update (the flag alone does not hold: the game copies his component into it each frame).
     pub(crate) fn actor_player_life(&self, id: &ModId, life: i64) {
-        let Some(link) = oot::player::actor() else { return };
-        if !oot::actors::features().contains(oot::actors::Features::LIFE) {
+        let Some(link) = game_core::player::actor() else { return };
+        if !game_core::actors::features().contains(game_core::actors::Features::LIFE) {
             return;
         }
         let mut s = self.actors.borrow_mut();
-        if s.queued.len() >= oot::actors::WRITES_MAX / 2 {
+        if s.queued.len() >= game_core::actors::WRITES_MAX / 2 {
             return;
         }
         let mut w = ActorWrite::new(WriteTarget::Address(link));
@@ -290,8 +291,8 @@ impl Services {
             )));
         }
         if self.game_mode() != GameMode::Play
-            || !oot::actors::features().contains(oot::actors::Features::WRITE_POS)
-            || oot::actors::controller(link).is_none()
+            || !game_core::actors::features().contains(game_core::actors::Features::WRITE_POS)
+            || game_core::actors::controller(link).is_none()
         {
             return Ok(false);
         }
@@ -303,7 +304,7 @@ impl Services {
     /// A write queued for the frame, merged into one queued before for the same actor by the same mod (never a hit).
     fn queue_write(&self, main: &MainThread, id: &ModId, perm: &'static str, w: ActorWrite) -> ApiResult<bool> {
         let mut s = self.actors.borrow_mut();
-        let frame_max = oot::actors::WRITES_MAX / 2;
+        let frame_max = game_core::actors::WRITES_MAX / 2;
         let mine = s.queued.iter().filter(|q| &q.owner == id).count();
         if let Some(q) = s.queued.iter_mut().find(|q| {
             &q.owner == id && q.perm == perm && q.w.target == w.target && q.w.damage.is_none() && w.damage.is_none()
@@ -320,7 +321,7 @@ impl Services {
                 "a mod may write to {WRITES_PER_MOD} actors a frame, and the mods together to {frame_max}"
             )));
         }
-        if s.queued.len() >= oot::actors::writes_room(main) {
+        if s.queued.len() >= game_core::actors::writes_room(main) {
             return Err(ApiError::limit(
                 "the game's table of writes waiting for their actors is full: try again at a later frame",
             ));
@@ -332,10 +333,10 @@ impl Services {
     /// The common checks of a listed actor's write: in play, listed and able to take it now; then queued.
     fn queue_checked(&self, cx: &CallCx<'_>, actor: Handle, w: ActorWrite) -> ApiResult<bool> {
         let main = cx.main()?;
-        let h = oot_handle(actor);
-        if oot::actors::find(main, h).is_none()
+        let h = game_handle(actor);
+        if game_core::actors::find(main, h).is_none()
             || self.game_mode() != GameMode::Play
-            || !oot::actors::can_write(main, h, w.kinds())
+            || !game_core::actors::can_write(main, h, w.kinds())
         {
             return Ok(false);
         }
@@ -351,20 +352,20 @@ impl Services {
             read |= s.spawned.iter().any(|x| x.owner.is_some() && x.key.is_none() && !x.removing);
             read |= !s.attachments.is_empty() || !s.hooks.is_empty();
         }
-        let f = oot::actors::features();
-        let watch = read && f.contains(oot::actors::Features::LIST);
-        if watch != oot::actors::watching() {
-            oot::actors::watch(main, watch);
+        let f = game_core::actors::features();
+        let watch = read && f.contains(game_core::actors::Features::LIST);
+        if watch != game_core::actors::watching() {
+            game_core::actors::watch(main, watch);
         }
         let damage_listened =
             scripts.subscriptions(EventId::ActorsDamaged as u16).iter().any(|(id, _)| self.holds(id, "actors.read"));
-        let damage = watch && oot::rules::features().damage && damage_listened;
-        if damage != oot::rules::damage_watching() {
-            let _ = oot::rules::damage_watch(main, damage);
+        let damage = watch && game_core::rules::features().damage && damage_listened;
+        if damage != game_core::rules::damage_watching() {
+            let _ = game_core::rules::damage_watch(main, damage);
         }
         if watch {
             let mut seen = Seen::default();
-            oot::actors::poll(main, &mut seen, self.frame_no());
+            game_core::actors::poll(main, &mut seen, self.frame_no());
             self.actors.get_mut().polls += 1;
             for (ev, a, how) in seen.out {
                 match ev {
@@ -392,23 +393,23 @@ impl Services {
                 };
                 scripts.fire(main, self, ev as u16, &payload, None);
             }
-            if oot::rules::damage_watching() {
+            if game_core::rules::damage_watching() {
                 self.fire_damage(main, scripts);
             }
         }
         self.spawn_step(main);
         self.answers_step(main, scripts);
-        oot::attach::frame(main);
+        game_core::attach::frame(main);
     }
 
     fn fire_damage(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
         loop {
-            let d = oot::rules::damage_take(main, 64);
+            let d = game_core::rules::damage_take(main, 64);
             let n = d.len();
             for hit in d {
-                let Some(a) = oot::actors::by_life(main, hit.target) else { continue };
-                let src = oot::actors::by_address(main, hit.source.source, hit.source.source_serial);
-                let own = oot::actors::by_address(main, hit.source.owner, hit.source.owner_serial);
+                let Some(a) = game_core::actors::by_life(main, hit.target) else { continue };
+                let src = game_core::actors::by_address(main, hit.source.source, hit.source.source_serial);
+                let own = game_core::actors::by_address(main, hit.source.owner, hit.source.owner_serial);
                 let e = ActorDamage {
                     actor: handle_of(&a),
                     key: key_of(&a),
@@ -417,8 +418,8 @@ impl Services {
                     amount: i64::from(hit.hit),
                     life: i64::from(hit.life),
                     source_kind: hit.from.map(|k| match k {
-                        oot::rules::SourceKind::Player => DamageSourceKind::Player,
-                        oot::rules::SourceKind::Other => DamageSourceKind::Other,
+                        game_core::rules::SourceKind::Player => DamageSourceKind::Player,
+                        game_core::rules::SourceKind::Other => DamageSourceKind::Other,
                     }),
                     source_key: src.as_ref().map(key_of),
                     source_type: src.as_ref().map(|s| s.type_name.clone()),
@@ -439,10 +440,10 @@ impl Services {
         let lights = std::mem::take(&mut self.actors.get_mut().lights);
         for (id, h) in lights {
             if self.runs(&id) && self.holds(&id, "actors.write") {
-                oot::actors::light(main, oot_handle(h));
+                game_core::actors::light(main, game_handle(h));
             }
         }
-        oot::actors::lights_frame(main);
+        game_core::actors::lights_frame(main);
         let queued = std::mem::take(&mut self.actors.get_mut().queued);
         let w: Vec<ActorWrite> =
             queued.into_iter().filter(|q| self.runs(&q.owner) && self.holds(&q.owner, q.perm)).map(|q| q.w).collect();
@@ -451,9 +452,9 @@ impl Services {
             s.told_writes = true;
             host_sys::log::info("script runtime: a mod wrote to an actor: made at the actor's next update");
         }
-        oot::actors::writes(main, &w);
+        game_core::actors::writes(main, &w);
         // (the despawns' respawn writes are their mods' writes: the journal's)
-        let respawns = oot::spawn::respawn_writes(main);
+        let respawns = game_core::spawn::respawn_writes(main);
         for r in respawns {
             let who = self
                 .actors
@@ -470,7 +471,7 @@ impl Services {
                 );
             }
         }
-        if oot::spawn::despawns() == 0 {
+        if game_core::spawn::despawns() == 0 {
             self.actors.get_mut().despawned.clear();
         }
     }
@@ -500,7 +501,7 @@ impl Services {
 
     fn attach_undo(main: &MainThread, a: &mut Attachment) {
         if !a.ending {
-            oot::attach::unbind(main, a.slot);
+            game_core::attach::unbind(main, a.slot);
             a.ending = true;
         }
     }
@@ -518,7 +519,7 @@ impl Services {
                     Self::attach_undo(main, a);
                 } else {
                     lines.push((a.owner.clone(), "the child went", a.what.clone()));
-                    oot::attach::forget(main, a.slot);
+                    game_core::attach::forget(main, a.slot);
                     a.ending = true;
                 }
             } else if a.parent == h {
@@ -536,8 +537,8 @@ impl Services {
         s.attachments.retain(|a| {
             !(a.ending
                 && matches!(
-                    oot::attach::poll(main, a.slot),
-                    oot::attach::AttachState::None | oot::attach::AttachState::Ended(_)
+                    game_core::attach::poll(main, a.slot),
+                    game_core::attach::AttachState::None | game_core::attach::AttachState::Ended(_)
                 ))
         });
     }
@@ -569,10 +570,10 @@ impl Services {
             .collect();
         self.actors.get_mut().hooks = keep;
         let order = self.load_order.get_mut().clone();
-        let n = oot::actors::count(main);
+        let n = game_core::actors::count(main);
         let mut any = false;
-        for q in oot::queries::Query::ALL {
-            let mut got: Vec<oot::queries::QueryAnswer> = Vec::new();
+        for q in game_core::queries::Query::ALL {
+            let mut got: Vec<game_core::queries::QueryAnswer> = Vec::new();
             let mut hooked = 0;
             let hooks: Vec<(ModId, CallbackId, AnswerFilter)> = order
                 .iter()
@@ -590,10 +591,10 @@ impl Services {
                 hooked += 1;
                 let mut asked = 0;
                 for i in 0..n {
-                    if asked >= ANSWER_ACTORS || got.len() >= oot::queries::ANSWERS_MAX {
+                    if asked >= ANSWER_ACTORS || got.len() >= game_core::queries::ANSWERS_MAX {
                         break;
                     }
-                    let Some(a) = oot::actors::at(main, i) else { continue };
+                    let Some(a) = game_core::actors::at(main, i) else { continue };
                     let info = self.actor_info(main, &a);
                     let fq = ActorQuery {
                         r#type: f.r#type.clone(),
@@ -608,7 +609,9 @@ impl Services {
                     asked += 1;
                     let at = format!("longshot/actors answer() hook ({})", query_name(q));
                     match scripts.call_kept(main, self, &owner, cb, &[info.to_value()], &at) {
-                        Some(Value::Bool(v)) => got.push(oot::queries::QueryAnswer { actor: a.address, value: v }),
+                        Some(Value::Bool(v)) => {
+                            got.push(game_core::queries::QueryAnswer { actor: a.address, value: v })
+                        }
                         Some(Value::Null) | None => {}
                         Some(_) => host_sys::log::warn(&format!(
                             "mod runtime: {owner}: {at}: its answer is true or false, or null or undefined for the game's own: nothing answered"
@@ -619,7 +622,7 @@ impl Services {
                     }
                 }
             }
-            let published = oot::queries::set(main, q, &got);
+            let published = game_core::queries::set(main, q, &got);
             any |= published > 0;
             let s = self.actors.get_mut();
             if hooked > 0 && s.answer_lines < TOLD_MAX && !got.is_empty() {
@@ -644,14 +647,14 @@ impl Services {
     // ---- spawns ----
 
     fn spawn_step(&mut self, main: &MainThread) {
-        let (none, despawns) = (self.actors.get_mut().spawned.is_empty(), oot::spawn::despawns());
+        let (none, despawns) = (self.actors.get_mut().spawned.is_empty(), game_core::spawn::despawns());
         if none && despawns == 0 {
             return;
         }
         let mode = self.game_mode();
         let played =
             matches!(mode, GameMode::Play | GameMode::Paused | GameMode::Movie) && self.storage.get_mut().save_open();
-        oot::spawn::play(played);
+        game_core::spawn::play(played);
         let frame = self.frame_no();
         let running: Vec<ModId> = self.running_ids();
         let s = self.actors.get_mut();
@@ -659,24 +662,24 @@ impl Services {
         while i < s.spawned.len() {
             let x = &mut s.spawned[i];
             if x.owner.as_ref().is_some_and(|o| !running.contains(o)) && !x.removing {
-                oot::spawn::remove(x.slot);
+                game_core::spawn::remove(x.slot);
                 x.removing = true;
                 x.promise = None;
             }
-            let info = oot::spawn::poll(x.slot);
+            let info = game_core::spawn::poll(x.slot);
             match info.state {
-                oot::spawn::SpawnState::Ended(_) | oot::spawn::SpawnState::None => {
+                game_core::spawn::SpawnState::Ended(_) | game_core::spawn::SpawnState::None => {
                     if let Some(p) = x.promise.take() {
                         crate::bindings::resolve::actors_spawn(p, Json::null());
                     }
-                    oot::spawn::release(main, x.slot);
+                    game_core::spawn::release(main, x.slot);
                     s.spawned.swap_remove(i);
                     continue;
                 }
-                oot::spawn::SpawnState::Made if x.key.is_none() && !x.removing => {
+                game_core::spawn::SpawnState::Made if x.key.is_none() && !x.removing => {
                     let made = *x.made_frame.get_or_insert(frame);
-                    let listed = (0..oot::actors::count(main))
-                        .filter_map(|k| oot::actors::at(main, k))
+                    let listed = (0..game_core::actors::count(main))
+                        .filter_map(|k| game_core::actors::at(main, k))
                         .find(|a| a.address == info.actor);
                     if let Some(a) = listed {
                         let key = key_of(&a);
@@ -692,7 +695,7 @@ impl Services {
                             "mods: actors.spawn: an actor {} asked for was made but never listed: removed",
                             x.owner.as_ref().map_or("a gone mod".into(), ToString::to_string)
                         ));
-                        oot::spawn::remove(x.slot);
+                        game_core::spawn::remove(x.slot);
                         x.removing = true;
                         if let Some(p) = x.promise.take() {
                             crate::bindings::resolve::actors_spawn(p, Json::null());
@@ -711,18 +714,18 @@ impl Services {
             x.owner = None;
             x.promise = None;
             if !x.removing {
-                oot::spawn::remove(x.slot);
+                game_core::spawn::remove(x.slot);
                 x.removing = true;
             }
         }
     }
 }
 
-fn query_name(q: oot::queries::Query) -> &'static str {
+fn query_name(q: game_core::queries::Query) -> &'static str {
     match q {
-        oot::queries::Query::Dead => "isDead",
-        oot::queries::Query::Thrown => "isThrown",
-        oot::queries::Query::Put => "isPutAway",
+        game_core::queries::Query::Dead => "isDead",
+        game_core::queries::Query::Thrown => "isThrown",
+        game_core::queries::Query::Put => "isPutAway",
     }
 }
 
@@ -761,9 +764,9 @@ impl ActorsApi for Services {
             return Err(ApiError::argument("nearest needs near: the point to be nearest to"));
         }
         if let Some(l) = q.limit
-            && !(1..=oot::actors::ACTORS_MAX as i64).contains(&l)
+            && !(1..=game_core::actors::ACTORS_MAX as i64).contains(&l)
         {
-            return Err(ApiError::argument(format!("limit is 1 to {}, not {l}", oot::actors::ACTORS_MAX)));
+            return Err(ApiError::argument(format!("limit is 1 to {}, not {l}", game_core::actors::ACTORS_MAX)));
         }
         self.snapshots(main);
         let mut s = self.actors.borrow_mut();
@@ -798,31 +801,31 @@ impl ActorsApi for Services {
 
     fn info(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<ActorInfo>> {
         let main = cx.main()?;
-        Ok(oot::actors::find(main, oot_handle(actor)).map(|a| self.actor_info(main, &a)))
+        Ok(game_core::actors::find(main, game_handle(actor)).map(|a| self.actor_info(main, &a)))
     }
 
     fn alive(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<bool> {
         let main = cx.main()?;
-        Ok(oot::actors::find(main, oot_handle(actor)).is_some())
+        Ok(game_core::actors::find(main, game_handle(actor)).is_some())
     }
 
     fn damage(&self, cx: &mut CallCx<'_>, actor: Handle, amount: i64, source: Handle) -> ApiResult<bool> {
         let main = cx.main()?;
-        let max = oot::layout::actors::DAMAGE_MAX;
+        let max = game_core::layout::actors::DAMAGE_MAX;
         if !(1..=i64::from(max)).contains(&amount) {
             return Err(ApiError::argument(format!("damage is 1 to {max} quarter hearts")));
         }
-        if oot::actors::find(main, oot_handle(source)).is_none() {
+        if game_core::actors::find(main, game_handle(source)).is_none() {
             return Ok(false);
         }
-        let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
-        w.damage = Some(Hit { amount: amount as i32, source: oot_handle(source) });
+        let mut w = ActorWrite::new(WriteTarget::Listed(game_handle(actor)));
+        w.damage = Some(Hit { amount: amount as i32, source: game_handle(source) });
         self.queue_checked(cx, actor, w)
     }
 
     fn set_life(&self, cx: &mut CallCx<'_>, actor: Handle, life: i64) -> ApiResult<bool> {
         let main = cx.main()?;
-        let a = oot::actors::find(main, oot_handle(actor));
+        let a = game_core::actors::find(main, game_handle(actor));
         if let Some(max) = a.as_ref().and_then(|a| a.max_life)
             && !(1..=i64::from(max)).contains(&life)
         {
@@ -830,7 +833,7 @@ impl ActorsApi for Services {
                 "an actor's life is 1 to its maxLife ({max}), not {life} (0 is not set: a defeat is the game's)"
             )));
         }
-        let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
+        let mut w = ActorWrite::new(WriteTarget::Listed(game_handle(actor)));
         w.life = Some(life.clamp(0, i64::from(i32::MAX)) as i32);
         self.queue_checked(cx, actor, w)
     }
@@ -842,7 +845,7 @@ impl ActorsApi for Services {
                 "a position is finite and within {POSITION_LIMIT:.0} m of the origin on each axis"
             )));
         }
-        let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
+        let mut w = ActorWrite::new(WriteTarget::Listed(game_handle(actor)));
         w.pos = Some(p.map(|v| v as f32));
         self.queue_checked(cx, actor, w)
     }
@@ -853,8 +856,8 @@ impl ActorsApi for Services {
                 "a rotation's angles are finite and within {ANGLE_LIMIT:.0} degrees"
             )));
         }
-        let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
-        w.rot = Some(oot::actors::rotation_from_angles(rotation.yaw, rotation.pitch, rotation.roll));
+        let mut w = ActorWrite::new(WriteTarget::Listed(game_handle(actor)));
+        w.rot = Some(game_core::actors::rotation_from_angles(rotation.yaw, rotation.pitch, rotation.roll));
         self.queue_checked(cx, actor, w)
     }
 
@@ -865,27 +868,27 @@ impl ActorsApi for Services {
                 "a velocity is finite and within {VELOCITY_LIMIT:.0} m/s on each axis"
             )));
         }
-        let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
+        let mut w = ActorWrite::new(WriteTarget::Listed(game_handle(actor)));
         w.vel = Some(v.map(|c| c as f32));
         self.queue_checked(cx, actor, w)
     }
 
     fn set_visible(&self, cx: &mut CallCx<'_>, actor: Handle, visible: bool) -> ApiResult<bool> {
-        let mut w = ActorWrite::new(WriteTarget::Listed(oot_handle(actor)));
+        let mut w = ActorWrite::new(WriteTarget::Listed(game_handle(actor)));
         w.shown = Some(visible);
         self.queue_checked(cx, actor, w)
     }
 
     fn light(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<bool> {
         let main = cx.main()?;
-        if self.game_mode() != GameMode::Play || !oot::actors::can_light(main, oot_handle(actor)) {
+        if self.game_mode() != GameMode::Play || !game_core::actors::can_light(main, game_handle(actor)) {
             return Ok(false);
         }
         let mut s = self.actors.borrow_mut();
         if s.lights.iter().any(|(_, h)| *h == actor) {
             return Ok(true);
         }
-        if s.lights.len() >= oot::actors::LIGHTS_MAX {
+        if s.lights.len() >= game_core::actors::LIGHTS_MAX {
             return Ok(false);
         }
         s.lights.push((cx.mod_id.clone(), actor));
@@ -908,7 +911,7 @@ impl ActorsApi for Services {
         } else {
             t.to_owned()
         };
-        let cap = oot::spawn::NAME_MAX;
+        let cap = game_core::spawn::NAME_MAX;
         if ty.is_empty() || ty.len() >= cap || !ty.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
             return Err(ApiError::argument(format!(
                 "an actor's type is 1 to {} letters, digits and _ (the game's own name of its actor file, as Obj_Pot_Middle), or :id for the mod's own",
@@ -946,11 +949,11 @@ impl ActorsApi for Services {
         }
         let played = matches!(self.game_mode(), GameMode::Play | GameMode::Paused | GameMode::Movie);
         let slot = if played {
-            let rot = oot::actors::rotation_from_angles(yaw, pitch, roll);
-            Some(oot::spawn::ask(main, &ty, &[x as f32, y as f32, z as f32], &rot).ok_or_else(|| {
+            let rot = game_core::actors::rotation_from_angles(yaw, pitch, roll);
+            Some(game_core::spawn::ask(main, &ty, &[x as f32, y as f32, z as f32], &rot).ok_or_else(|| {
                 ApiError::limit(format!(
                     "the mods together have {} actors spawned or waiting, the most there may be",
-                    oot::spawn::SLOTS
+                    game_core::spawn::SLOTS
                 ))
             })?)
         } else {
@@ -991,7 +994,7 @@ impl ActorsApi for Services {
             else {
                 return Ok(false);
             };
-            oot::spawn::remove(x.slot);
+            game_core::spawn::remove(x.slot);
             x.removing = true;
             x.live
         };
@@ -1001,29 +1004,29 @@ impl ActorsApi for Services {
 
     fn despawn(&self, cx: &mut CallCx<'_>, actor: Handle, options: &DespawnOptions) -> ApiResult<bool> {
         let main = cx.main()?;
-        let a = oot::actors::find(main, oot_handle(actor));
+        let a = game_core::actors::find(main, game_handle(actor));
         if a.as_ref().is_some_and(|a| a.type_name == "Player") {
             return Err(ApiError::argument("Link is never despawned: he is the game's"));
         }
         let Some(a) = a else { return Ok(false) };
-        if self.game_mode() != GameMode::Play || Some(a.address) == oot::player::actor() {
+        if self.game_mode() != GameMode::Play || Some(a.address) == game_core::player::actor() {
             return Ok(false);
         }
-        if a.lift.is_some_and(oot::actors::Lift::is_bound) || oot::actors::held(a.address) {
+        if a.lift.is_some_and(game_core::actors::Lift::is_bound) || game_core::actors::held(a.address) {
             return Ok(false);
         }
         let respawn = match options.respawn {
-            None => oot::spawn::Respawn::Game,
-            Some(true) => oot::spawn::Respawn::Back,
-            Some(false) => oot::spawn::Respawn::Never,
+            None => game_core::spawn::Respawn::Game,
+            Some(true) => game_core::spawn::Respawn::Back,
+            Some(false) => game_core::spawn::Respawn::Never,
         };
-        let done = oot::spawn::despawn(main, a.address, a.serial, options.fade == Some(true), respawn);
+        let done = game_core::spawn::despawn(main, a.address, a.serial, options.fade == Some(true), respawn);
         if done {
             let mut s = self.actors.borrow_mut();
-            if respawn != oot::spawn::Respawn::Game
+            if respawn != game_core::spawn::Respawn::Game
                 && !s.despawned.iter().any(|(_, ad, se)| *ad == a.address && *se == a.serial)
             {
-                if s.despawned.len() >= oot::spawn::DESPAWNS {
+                if s.despawned.len() >= game_core::spawn::DESPAWNS {
                     s.despawned.remove(0);
                 }
                 s.despawned.push((cx.mod_id.clone(), a.address, a.serial));
@@ -1036,7 +1039,7 @@ impl ActorsApi for Services {
                 ));
             }
             drop(s);
-            oot::spawn::play(self.storage.borrow().save_open());
+            game_core::spawn::play(self.storage.borrow().save_open());
         }
         Ok(done)
     }
@@ -1045,10 +1048,10 @@ impl ActorsApi for Services {
         let main = cx.main()?;
         let id = cx.mod_id.clone();
         let bone = options.bone.as_deref().unwrap_or_default();
-        if bone.is_empty() || bone.len() >= oot::attach::BONE_MAX {
+        if bone.is_empty() || bone.len() >= game_core::attach::BONE_MAX {
             return Err(ApiError::argument(format!(
                 "options.bone is the bone's name, 1 to {} bytes: it must be given",
-                oot::attach::BONE_MAX - 1
+                game_core::attach::BONE_MAX - 1
             )));
         }
         if !bone.bytes().all(|c| (0x21..=0x7e).contains(&c)) {
@@ -1074,8 +1077,8 @@ impl ActorsApi for Services {
         if child == parent {
             return Err(ApiError::argument("an actor is not attached to itself"));
         }
-        let c = oot::actors::find(main, oot_handle(child));
-        let pa = oot::actors::find(main, oot_handle(parent));
+        let c = game_core::actors::find(main, game_handle(child));
+        let pa = game_core::actors::find(main, game_handle(parent));
         if c.as_ref().is_some_and(|c| c.type_name == "Player") {
             return Err(ApiError::argument(
                 "Link is never attached: his place is the game's and player.setPosition's (he can be a parent)",
@@ -1099,15 +1102,15 @@ impl ActorsApi for Services {
             return Ok(false);
         }
         let again = self.actors.borrow().attachments.iter().any(|a| a.owner == id && !a.ending && a.child == child);
-        if !again && c.lift.is_some_and(oot::actors::Lift::is_bound) {
+        if !again && c.lift.is_some_and(game_core::actors::Lift::is_bound) {
             self.attach_refused(&id, &c.type_name, "its lifter holds it");
             return Ok(false);
         }
-        if !again && let Some(why) = oot::attach::why_not(c.address) {
+        if !again && let Some(why) = game_core::attach::why_not(c.address) {
             self.attach_refused(&id, &c.type_name, &why);
             return Ok(false);
         }
-        if !oot::attach::parent_ok(pa.address) {
+        if !game_core::attach::parent_ok(pa.address) {
             self.attach_refused(&id, &c.type_name, "the parent is not a live GameActor now");
             return Ok(false);
         }
@@ -1119,14 +1122,14 @@ impl ActorsApi for Services {
                     "a mod has at most {ATTACH_PER_MOD} actors attached at once (detach one first)"
                 )));
             }
-            if s.attachments.len() >= oot::attach::SLOTS {
+            if s.attachments.len() >= game_core::attach::SLOTS {
                 return Err(ApiError::limit(format!(
                     "the mods together have {} actors attached, the most there may be",
-                    oot::attach::SLOTS
+                    game_core::attach::SLOTS
                 )));
             }
         }
-        let rot = oot::actors::rotation_from_angles(yaw, pitch, roll);
+        let rot = game_core::actors::rotation_from_angles(yaw, pitch, roll);
         let t =
             off.map_or([0.0; 3], |p| [p.x.unwrap_or(0.0) as f32, p.y.unwrap_or(0.0) as f32, p.z.unwrap_or(0.0) as f32]);
         let mut offset = [0f32; 12];
@@ -1135,18 +1138,19 @@ impl ActorsApi for Services {
             offset[4 * row + 3] = t[row];
         }
         let mode = match options.mode.unwrap_or(AttachMode::Follow) {
-            AttachMode::Follow => oot::attach::AttachMode::Follow,
-            AttachMode::Upright => oot::attach::AttachMode::Upright,
-            AttachMode::Position => oot::attach::AttachMode::Position,
-            AttachMode::ModelTurn => oot::attach::AttachMode::ModelTurn,
-            AttachMode::Scaled => oot::attach::AttachMode::Scaled,
-            AttachMode::PositionScaled => oot::attach::AttachMode::PositionScaled,
+            AttachMode::Follow => game_core::attach::AttachMode::Follow,
+            AttachMode::Upright => game_core::attach::AttachMode::Upright,
+            AttachMode::Position => game_core::attach::AttachMode::Position,
+            AttachMode::ModelTurn => game_core::attach::AttachMode::ModelTurn,
+            AttachMode::Scaled => game_core::attach::AttachMode::Scaled,
+            AttachMode::PositionScaled => game_core::attach::AttachMode::PositionScaled,
         };
         if again && let Some(k) = self.attach_drop(main, &id, child) {
             self.live_end(k);
         }
-        let ask = oot::attach::AttachAsk { child: c.address, parent: pa.address, bone: bone.to_owned(), mode, offset };
-        let Some(slot) = oot::attach::bind(main, &ask) else {
+        let ask =
+            game_core::attach::AttachAsk { child: c.address, parent: pa.address, bone: bone.to_owned(), mode, offset };
+        let Some(slot) = game_core::attach::bind(main, &ask) else {
             self.attach_refused(
                 &id,
                 &c.type_name,
@@ -1192,7 +1196,10 @@ impl ActorsApi for Services {
         let Some(a) = s.attachments.iter().find(|a| &a.owner == cx.mod_id && !a.ending && a.child == child) else {
             return Ok(false);
         };
-        Ok(matches!(oot::attach::poll(main, a.slot), oot::attach::AttachState::Asked | oot::attach::AttachState::Made))
+        Ok(matches!(
+            game_core::attach::poll(main, a.slot),
+            game_core::attach::AttachState::Asked | game_core::attach::AttachState::Made
+        ))
     }
 
     fn answer(
@@ -1241,11 +1248,11 @@ impl ActorsApi for Services {
             return Err(ApiError::argument("filter.key is an actor's key (ActorInfo.key)"));
         }
         let q = match query {
-            BehaviourQuery::IsDead => oot::queries::Query::Dead,
-            BehaviourQuery::IsThrown => oot::queries::Query::Thrown,
-            BehaviourQuery::IsPutAway => oot::queries::Query::Put,
+            BehaviourQuery::IsDead => game_core::queries::Query::Dead,
+            BehaviourQuery::IsThrown => game_core::queries::Query::Thrown,
+            BehaviourQuery::IsPutAway => game_core::queries::Query::Put,
         };
-        if !oot::queries::has(q) {
+        if !game_core::queries::has(q) {
             return Err(ApiError::new(
                 ErrorClass::NotAvailable,
                 format!("this game build has no query {} to answer", query.name()),

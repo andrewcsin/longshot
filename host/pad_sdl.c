@@ -10,7 +10,7 @@
 
    (longshot) Motion: with the Insert menu's Motion controls on (the default), the open pad with a gyroscope and an
    accelerometer (Switch Pro and pads in Switch mode, DualSense, DualShock 4, others) that was used last has them read
-   each poll and turned into the six-axis state OoT aims with (host/hos_motion.h), which nn_hid.c's
+   each poll and turned into the six-axis state the game aims with (host/hos_motion.h), which nn_hid.c's
    GetSixAxisSensorStates gives the game; Motion sensitivity X/Y and Invert motion X/Y apply there. Off, or with no such pad, the game sees the pad
    lying still, as before. */
 #include "hos.h"

@@ -3,7 +3,7 @@ drives hos_oc_note_bits and its keys and gamepad inputs are consumed, so they pr
 pads_read's pads, and the Move/Cam stick keys all let the consumed inputs through as nothing). A row left unset takes
 nothing over: that Switch button keeps its own binding. The microphone wait (2) and wait off change nothing.
 
-The wait is the game side's (game/crates/oot's video.rs: the ocarina sites set it, and its NotePoll ends a button wait
+The wait is the game side's (game/crates/game-core's video.rs: the ocarina sites set it, and its NotePoll ends a button wait
 nobody ticked for half a second, which its own tests check); here a stand-in for game.h's game_note_wait,
 game_note_wait_poll and game_note_kind does the same over the fixture's hos_oc_wait and hos_oc_beat, so the cases check
 what the host does with the wait.
@@ -251,7 +251,7 @@ int main(int argc, char **argv) {
     oc_front = 1;
     CHECK((oc_pad_word(raw2) & (1ULL << HOS_SW_R)) && !(oc_pad_word(raw2) & (1ULL << HOS_SW_L)));
     /* (k) a wait that goes off at the poll (the game side's NotePoll ends a button wait nobody ticked for half a second:
-       its own test is game/crates/oot video.rs a_wait_nobody_ticks_goes_stale; the stand-in above does the same, so the
+       its own test is game/crates/game-core video.rs a_wait_nobody_ticks_goes_stale; the stand-in above does the same, so the
        500 ms here is the stand-in's): the host must give the shared keys back at once, and take them again when a live
        action re-arms the wait, or they stay eaten forever. What is checked is the host's side of it */
     hos_oc_beat++;

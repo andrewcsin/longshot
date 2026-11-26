@@ -4,7 +4,7 @@ host/hos_thread.c's CPU pinning matched the game's thread-wrapper entry and read
 owner at addresses of build e0f3ccfa written in the C. They are the named locations thread.wrapperEntry,
 thread.coreTlsKey and thread.coreTlsOwner now, read through hos_locations_resolved. Checked here:
 
-- the table gives each one, for e0f3ccfa, the address the C had, of the right kind, and oot::locations lists it;
+- the table gives each one, for e0f3ccfa, the address the C had, of the right kind, and game_core::locations lists it;
 - no host or renderer C names those addresses any more, and hos_thread.c reads each by its name;
 - the lookup, cut from the source and run: build e0f3ccfa's table gives the old addresses; a build that names none (or
   a table without thread.*) leaves them 0, and the wrapper's mask and the TLS key then match nothing (inert).
@@ -46,14 +46,14 @@ def read(rel):
 
 def table():
     rows = {r["name"]: r for r in tomllib.loads(read("game/sites/sites.toml"))["location"]}
-    rust = read("game/crates/oot/src/locations.rs")
+    rust = read("game/crates/game-core/src/locations.rs")
     for name, kind, value, old in LOCATIONS:
         check(name in rows, "sites.toml has no location " + name)
         check(rows[name]["builds"].get("e0f3ccfa") == {kind: value},
               "%s's e0f3ccfa entry is not { %s = %r }" % (name, kind, value))
         got = int(value[2:], 16) if kind == "fn" else value
         check(got == old, "%s resolves to %#x in e0f3ccfa, not the old %#x" % (name, got, old))
-        check('%s = "%s",' % (name.replace(".", "_"), name) in rust, "oot::locations does not list " + name)
+        check('%s = "%s",' % (name.replace(".", "_"), name) in rust, "game_core::locations does not list " + name)
 
 
 def sources():

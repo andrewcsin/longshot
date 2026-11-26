@@ -11,7 +11,7 @@ The game's memory and a guest thread's registers, from Rust: the one crate of th
 
 ## Used by / uses
 
-Used by `api`, `game-sites`, `oot`, `longshot-game` and the native system mods. Uses `host-sys`.
+Used by `api`, `game-sites`, `game-core`, `longshot-game` and the native system mods. Uses `host-sys`.
 
 ## Tests
 

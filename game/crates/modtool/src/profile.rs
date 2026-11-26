@@ -990,7 +990,7 @@ mod tests {
   "name": "Ana",
   "mods": [{"id": "a/one", "version": "1.0.0", "hash": "h1", "on": true, "granted": ["storage"], "x": {"k": [1, 2]}},
            {"id": "b/two", "path": "mods/two", "on": false}],
-  "game": "/g/oot.nup"
+  "game": "/g/game.nup"
 }"#;
 
     #[test]

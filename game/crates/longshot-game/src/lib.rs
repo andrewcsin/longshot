@@ -70,7 +70,7 @@ use core::ffi::c_int;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Installs the built-in mods' engine callbacks on their outcome sites (`oot::engine::MOD_OUTCOME_SITES`,
+/// Installs the built-in mods' engine callbacks on their outcome sites (`game_core::engine::MOD_OUTCOME_SITES`,
 /// [`registry::NATIVE_ENGINE`]): nothing may set a handler there at run time, so each is installed at start after the
 /// core's, whether its mod runs or not, and reads what the mod sets while it runs. Each callback whose site this build
 /// has.
@@ -104,7 +104,7 @@ pub extern "C" fn game_init() -> c_int {
     if STARTED.swap(true, Ordering::AcqRel) {
         return 0;
     }
-    oot::engine::install();
+    game_core::engine::install();
     install_native_engine();
     // (the vslot sites: a thunk in each one's vtable slot, before the guest's first instruction)
     let hooked = game_sites::vslot::install(&host_sys::locations::resolved());
@@ -186,8 +186,8 @@ mod native_engine_tests {
     fn the_mods_engine_callbacks_are_their_outcome_sites() {
         let mut ours: Vec<&str> = NATIVE_ENGINE.iter().flat_map(|l| l.iter()).map(|(s, _)| *s).collect();
         ours.sort_unstable();
-        let mut want = oot::engine::MOD_OUTCOME_SITES.to_vec();
+        let mut want = game_core::engine::MOD_OUTCOME_SITES.to_vec();
         want.sort_unstable();
-        assert_eq!(ours, want, "oot::engine::MOD_OUTCOME_SITES");
+        assert_eq!(ours, want, "game_core::engine::MOD_OUTCOME_SITES");
     }
 }

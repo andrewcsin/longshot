@@ -1,5 +1,5 @@
 //! Shadows, a system mod: the sun's shadow maps at the game's own larger sizes, and the nearest one kept steady near
-//! Link (ported from `host/oot_shadow.c`, `host/oot_shadow_fit.c` and their three callbacks in `host/oot_sites.c`).
+//! Link (ported from `host/game_shadow.c`, `host/game_shadow_fit.c` and their three callbacks in `host/game_sites.c`).
 //!
 //! The game's side of both is [`hooks`], at the mod's own sites (`sites.toml`); this crate is the mod around it: its settings, and handlers on
 //! the three sites (`shadow.cascadeSize`, `shadow.fitBasis`, `shadow.fitBox`), which are not outcome sites, so the

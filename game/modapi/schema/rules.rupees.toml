@@ -1,5 +1,5 @@
 # rules.rupees: how many rupees a gain adds to the wallet (RupeeRule, types.toml; api::services::rules over
-# oot::rules). Applied in the pouch's add, where it adds rupees to the wallet (the inline site rules.rupees).
+# game_core::rules). Applied in the pouch's add, where it adds rupees to the wallet (the inline site rules.rupees).
 
 [namespace]
 name = "rules.rupees"

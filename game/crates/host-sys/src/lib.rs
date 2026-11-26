@@ -797,7 +797,7 @@ pub mod sites {
         zstd_stream => hos_zstd_stream;
         /// `zstd.frames`: the whole-buffer decode (host/hos_zstd.c).
         zstd_frames => hos_zstd_frames;
-        /// `present.eventPoll` and `present.eventPollLoop`: OoT's present poll answered at once with the render thread,
+        /// `present.eventPoll` and `present.eventPollLoop`: the game's present poll answered at once with the render thread,
         /// else the call made (host/nvn_native.c).
         present_event_poll => hos_site_present_event_poll;
         /// `present.pollSleep`: the next sleep counted as the present poll's (host/hos_thread.c).
@@ -815,7 +815,7 @@ pub mod sites {
 }
 
 /// The renderer's state on the rendering sites (`host/nn_vi.c` sets it from the Insert menu's rows at each present): what
-/// the core's callbacks there read (`oot::render`), and what they hand back to the host.
+/// the core's callbacks there read (`game_core::render`), and what they hand back to the host.
 pub mod render {
     #[cfg(not(feature = "fake"))]
     use core::sync::atomic::Ordering::Relaxed;
@@ -2023,7 +2023,7 @@ pub mod mouse {
     }
 
     /// The native mouse camera's host half (host/mouse_native.c): its switches and rows, the mouse's motion, and the
-    /// handshake with the controller's reads. The game side's mouse look (oot's `camera::mouse`) turns the camera.
+    /// handshake with the controller's reads. The game side's mouse look (game-core's `camera::mouse`) turns the camera.
     pub mod camera {
         /// Whether the native mouse camera is on (the menu's Mouse camera, or `HOS_MOUSE_NATIVE`).
         #[must_use]

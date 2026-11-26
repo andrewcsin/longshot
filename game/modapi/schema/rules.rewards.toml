@@ -1,5 +1,5 @@
 # rules.rewards: what a placement gives (a chest's item), by its placement id, for randomizers (RewardRule, types.toml;
-# api::services::rules over oot::rewards). Applied where the game sets up an actor's drop from its placement
+# api::services::rules over game_core::rewards). Applied where the game sets up an actor's drop from its placement
 # (the inline sites rewards.drop and rewards.dropOther), under the claim items.rewards: one mod's table at a time.
 
 [namespace]

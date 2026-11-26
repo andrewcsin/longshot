@@ -1,7 +1,7 @@
 // Damage taken's tests, on the fake game (Longshot.exe mod test game/mods/damage; cargo test -p modtool runs them
 // too): its row and its options line, each choice's scale as the native mod had it, and the hits Link takes through
 // its rule, after another mod's, while the Cheats mod's Debug tools are on. The rule's arithmetic at both of the game's
-// writes is oot::rules' test.
+// writes is game_core::rules' test.
 
 import type { Tests } from "longshot/testing";
 import { damageScale } from "../src/damage.ts";

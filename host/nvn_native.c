@@ -176,7 +176,7 @@ int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
 }
 
 /* ---- device ---- */
-static volatile LONG depth_minus_w = 1;   /* (OoT's mode from the start: the shaders prepared before the game made its device were
+static volatile LONG depth_minus_w = 1;   /* (the game's mode from the start: the shaders prepared before the game made its device were
                                             translated without the depth conversion, and the menu's text and logo fell outside the depth range
                                             on a first start. d3zessete, Longshot PR 54) */
 int nvn_depth_minus_w(void) { return depth_minus_w != 0; }
@@ -209,7 +209,7 @@ NV(nvnDeviceGetProcAddress) {
     char name[256];
     RET(U64(1) ? nvn_native_proc(guest_name(U64(1), name, sizeof name)) : 0);
 }
-/* (longshot) API version 231.40: OoT (SDK 22.2.8) skips its graphics setup unless the minor is >= 40 (main
+/* (longshot) API version 231.40: the game (SDK 22.2.8) skips its graphics setup unless the minor is >= 40 (main
    0x8348c11c); MKW's driver said 39, which MKW accepts too. */
 /* The Switch 2 NVN2 driver's device limits: its nvnDeviceGetInteger (sdk+0x65b680) run for every id under
    Unicorn with a zeroed device. The few it reads from device state (0 there) keep NVN1's value (TOTKPort). */
@@ -1204,20 +1204,20 @@ NV(nvnEventInitialize) {
     RET(1);
 }
 NV(nvnEventFinalize) { ((nvn_event *)P(0))->magic = 0; }
-/* (longshot) OoT's present reads its frame's event here (present.eventPoll, present.eventPollLoop: the sites' handler
+/* (longshot) the game's present reads its frame's event here (present.eventPoll, present.eventPollLoop: the sites' handler
    below), every other caller as the GPU wrote it */
 NV(nvnEventGetValue) {
     uint32_t v = 0; nvn_gpu_read(((const nvn_event *)P(0))->gpu, &v, 4); RET(v);
     if (sync_log()) hos_log("nvn: EventGetValue %p = %u (lr %#llx)", P(0), v, (unsigned long long)c->x[30]);
 }
-/* (longshot) Whether OoT's present poll is answered 1 at once (1), read from the GPU (0), or not known yet (-1): the
+/* (longshot) Whether the game's present poll is answered 1 at once (1), read from the GPU (0), or not known yet (-1): the
    switch HOS_PRESENT_NOWAIT when set (env, any value but an off one), else the renderer's answer for its render thread
    (option: HOS_OPT_RENDER_THREAD, -1 while no renderer has answered). */
 int nvn_present_nowait(const char *env, int option) {
     if (env) return !env_value_off(env);
     return option < 0 ? -1 : option != 0;
 }
-/* (longshot) present.eventPoll and present.eventPollLoop (replace of OoT's present's two `blr x8` to nvnEventGetValue,
+/* (longshot) present.eventPoll and present.eventPollLoop (replace of the game's present's two `blr x8` to nvnEventGetValue,
    x0 the frame's event): with the render thread, the poll sees its frame's event signalled at once (HOS_PRESENT_NOWAIT=1
    too). The event is signalled by the GPU at the end of the frame's work, so the poll held the game until the replay it
    had just handed over was recorded and run (20 of a 37 ms frame asleep here). Answered at once, the presenting thread
@@ -1891,7 +1891,7 @@ NV(nvnCommandBufferWaitSync) {
     if (k <= 40 || k % 5000 == 0) hos_log("nvn: CommandBufferWaitSync #%ld (lr %#llx)", (long)k, (unsigned long long)c->x[30]);
 }
 /* (longshot) nvnCommandBufferPushComputeConstants(cmdbuf, int ?, offset, size, const void* data): compute push
-   constants, which NVN2 compute programs read from their driver bank (c0) after the workgroup counts. OoT pushes a
+   constants, which NVN2 compute programs read from their driver bank (c0) after the workgroup counts. The game pushes a
    colour matrix (0x40 bytes) for the shader that turns its movie's NV12 planes into RGBA. Copied at record time, as
    UpdateUniformBuffer; the replay keeps them in the compute state (vk_bank.cpp serves them). */
 NV(nvnCommandBufferPushComputeConstants) {
@@ -1941,7 +1941,7 @@ NV(nvnCommandBufferReportCounter) {
         r->type |= NVN_COUNTER_WRITTEN;
     }
 }
-/* (longshot) nvnCommandBufferClearBuffer(cmdbuf, BufferAddress dst, size_t size, uint32_t value): OoT's gameplay
+/* (longshot) nvnCommandBufferClearBuffer(cmdbuf, BufferAddress dst, size_t size, uint32_t value): the game's gameplay
    clears small GPU buffers (counters, 8 bytes) with it */
 NV(nvnCommandBufferClearBuffer) {
     nvn_p_clear_buf *r = REC(CB(P(0)), NOP_CLEAR_BUF, nvn_p_clear_buf);
@@ -2363,7 +2363,7 @@ static void clear_tex(Ctx *c, int is_uint) {
 NV(nvnCommandBufferClearTexture) { clear_tex(c, 0); }
 NV(nvnCommandBufferClearTextureui) { clear_tex(c, 1); }
 NV(nvnCommandBufferSetCopyRowStride) { REC(CB(P(0)), NOP_COPY_STRIDE, nvn_p_copy_stride)->stride = (int64_t)U64(1); }
-/* (longshot) the buffer stride between layers of a 3D / array copy; OoT sets 0 (tightly packed, the default the
+/* (longshot) the buffer stride between layers of a 3D / array copy; the game sets 0 (tightly packed, the default the
    replay assumes). A real stride is logged: the replay would need it. */
 NV(nvnCommandBufferSetCopyImageStride) {
     static int once;
@@ -2612,7 +2612,7 @@ NV(nvnWindowGetPresentInterval) { RET((uint32_t)((const nvn_win *)P(0))->interva
 /* the game picks its interval from its frame time; in real-time mode (nn_vi.c) frames are paced by our limiter */
 NV(nvnWindowSetPresentInterval) {
     nvn_win *o = (nvn_win *)P(0);
-    {   /* (OoT changes it several times a second: logged with a backtrace only the first times, it was a syscall-heavy cost) */
+    {   /* (the game changes it several times a second: logged with a backtrace only the first times, it was a syscall-heavy cost) */
         static int told;
         if (o->interval != I(1) && told++ < 6) hos_log("nvn: the game sets present interval %d -> %d", o->interval, I(1)), hos_backtrace();
     }

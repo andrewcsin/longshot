@@ -13,7 +13,7 @@ controls out for it, the Controls page has Sprint's line and writes its pad_ lin
 What the game does with Sprint's input (the dash input while held or toggled, ended by Link's state, ZL, standing still
 or the host's reset, kept through a roll; A never added; in a conversation the left stick's press handed to the game as
 LS) is the sprint-walk system mod's (game/mods/sprint-walk's machine.rs and its hooks.rs, with
-their tests), which replaced game/oot_sprint.c and the hook sites' callbacks in game/oot_sites.c.
+their tests), which replaced game/game_sprint.c and the hook sites' callbacks in game/game_sites.c.
 
 Physical review: compare ae8e78b0910d with the updated head using an Xbox controller and keyboard on Windows and a
 controller on Linux or Steam Deck. With Sprint Off and On, release Sprint while steering, press A during Sprint and press the left stick in a conversation;
@@ -309,7 +309,7 @@ class SprintTests(unittest.TestCase):
 class SprintWiringTests(unittest.TestCase):
     """npad_states hands Sprint's input to game.h's hos_sprint_input (the sprint-walk system mod's: what it does with it,
     the dash input while held or toggled and ended by Link's state, is its own tests' (machine.rs) and
-    the mod's hooks.rs's, which replaced game/oot_sprint.c and its fake-game check here)"""
+    the mod's hooks.rs's, which replaced game/game_sprint.c and its fake-game check here)"""
 
     def test_wiring(self):
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")

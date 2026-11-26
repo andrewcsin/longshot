@@ -1,5 +1,5 @@
-//! Shadow resolution and steady sun shadows near Link (host/oot_shadow.c, host/oot_shadow_fit.c; the hook sites
-//! `shadow.cascadeSize`, `shadow.fitBasis` and `shadow.fitBox` of host/oot_sites.c).
+//! Shadow resolution and steady sun shadows near Link (host/game_shadow.c, host/game_shadow_fit.c; the hook sites
+//! `shadow.cascadeSize`, `shadow.fitBasis` and `shadow.fitBox` of host/game_sites.c).
 //!
 //! **Shadow resolution**: the sun's cascades at the game's own larger sizes. At the quality level the game runs at,
 //! its table holds 1600 (the size it uses) and 2200 (the largest of that level's entries); 3072 is its highest
@@ -38,7 +38,7 @@ use guest::GuestCtx;
 
 use crate::layout;
 use crate::wide::ResSwitch;
-use oot::mem;
+use game_core::mem;
 
 /// The Shadow resolution row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,7 +98,7 @@ impl CascadeSize {
     }
 }
 
-/// `shadow.cascadeSize`'s logic (`hos_oot_shadow`): the sun's shadow object's (x19) rounded size in w23 made the
+/// `shadow.cascadeSize`'s logic (`hos_game_shadow`): the sun's shadow object's (x19) rounded size in w23 made the
 /// size's.
 pub fn cascade_size(g: &mut GuestCtx<'_>, size: Option<CascadeSize>) {
     let Some(size) = size else { return };

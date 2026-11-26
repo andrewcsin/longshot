@@ -11,7 +11,7 @@ What it does:
     are, as the fake game does (no build, no dist/);
   - starts the runtime (default rt-<checkout>, else rt-base, as `dev.py ab`) once, headless unless --window, as one job
     of the queue in shared mode (`dev.py queue run game-tests --mode shared`), through the control bridge's supervisor,
-    with none of this shell's game switches (HOS_, RX_, A64_, OOT_, LONGSHOT_ but the queue's and LONGSHOT_DEV_*: said,
+    with none of this shell's game switches (HOS_, RX_, A64_, GAME_, LONGSHOT_ but the queue's and LONGSHOT_DEV_*: said,
     and left out), from the repository save NAME (assets/saves/; default kokiri-start) copied into a user folder of the
     run's own, with HOS_MOD_TESTS naming the target (the game's test mode, game/crates/longshot-game/src/mod_tests.rs:
     the mods load alone, in dev mode, their tests run once the save is loaded, then the game quits) and
@@ -46,7 +46,7 @@ COMMON_ENV = {"HOS_AUDIO_MUTE": "1", "HOS_WINDOW_NOACTIVATE": "1"}
 # HOS_NO_MODS would leave every mod tested out, HOS_HEADLESS defeat --window, an RX_ one change the renderer
 # unsaid. The development folder's and the queue's own (its settings, a job's marks) stay: the queue and this folder
 # need them)
-SWITCHES = ("HOS_", "RX_", "A64_", "OOT_", "LONGSHOT_")
+SWITCHES = ("HOS_", "RX_", "A64_", "GAME_", "LONGSHOT_")
 KEPT = ("LONGSHOT_DEV_", "LONGSHOT_QUEUE_", "LONGSHOT_JOB")
 # (the switches HOS_MOD_TESTS_OUT and the run folder's paths must fit: game/crates/longshot-game/src/mod_tests.rs OUT_MAX)
 OUT_MAX = 999

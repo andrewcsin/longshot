@@ -21,7 +21,7 @@
 //! leave each cascade's slice nearer and shorter than the next one's (an area with a nearer far plane) keep the
 //! game's, with a line in the log.
 
-use oot::mem;
+use game_core::mem;
 
 use crate::{hooks, layout, wide};
 

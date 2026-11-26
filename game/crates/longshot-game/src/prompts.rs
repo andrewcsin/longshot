@@ -1,12 +1,12 @@
 //! The `game.h` entries of the button prompts (`host/prompts.c`, `host/nvn_native.c`): the base files and the patch
 //! of the files served, the textures' memory pool (the host's events for the Button prompts system mod,
 //! `sysmod_prompts`), the layouts where the host found them, and the font and the texts' state the core's engine
-//! callbacks read (`oot::prompts`). Any thread; each takes its file's lock.
+//! callbacks read (`game_core::prompts`). Any thread; each takes its file's lock.
 
 use core::ffi::{c_char, c_int, c_void};
 use std::sync::Arc;
 
-use oot::prompts::{BINDS, FontWrite};
+use game_core::prompts::{BINDS, FontWrite};
 use sysmod_prompts::base::{Base, Run};
 
 /// `game.h`'s `GamePromptsRun`: a run over a game file (its offset, length, place in the list chosen, bytes).
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn game_prompts_layouts_write(
     1
 }
 
-// ---- the texts (oot::prompts, the engine callbacks' state) ----
+// ---- the texts (game_core::prompts, the engine callbacks' state) ----
 
 /// The controls the C's `bind` holds (`GAME_PROMPTS_BINDS` ints).
 ///
@@ -313,14 +313,14 @@ unsafe fn binds(bind: *const c_int) -> [i32; BINDS] {
 pub unsafe extern "C" fn game_prompts_now(face: c_int, bind: *const c_int) {
     if !bind.is_null() {
         // SAFETY: the caller's contract.
-        oot::prompts::set_now(face, &unsafe { binds(bind) });
+        game_core::prompts::set_now(face, &unsafe { binds(bind) });
     }
 }
 
 /// The build drew the keyboard face (1) or not (0).
 #[unsafe(no_mangle)]
 pub extern "C" fn game_prompts_keyboard_built(on: c_int) {
-    oot::prompts::set_keyboard_built(on != 0);
+    game_core::prompts::set_keyboard_built(on != 0);
 }
 
 /// The font served: `n` bytes with its 8-byte header, `head` its first 64 bytes after it, decrypted.
@@ -332,14 +332,14 @@ pub extern "C" fn game_prompts_keyboard_built(on: c_int) {
 pub unsafe extern "C" fn game_prompts_font_served(n: u32, head: *const u8) {
     if !head.is_null() {
         // SAFETY: the caller's contract.
-        oot::prompts::set_font_served(n, &unsafe { core::ptr::read_unaligned(head.cast::<[u8; 64]>()) });
+        game_core::prompts::set_font_served(n, &unsafe { core::ptr::read_unaligned(head.cast::<[u8; 64]>()) });
     }
 }
 
 /// Where the game keeps the served font (`font.glyphRender` found it), 0 not yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_prompts_font_at() -> u64 {
-    oot::prompts::font_at()
+    game_core::prompts::font_at()
 }
 
 /// A new font (`otf`, `n` bytes decrypted, behind its header) written where the game keeps it, the keys' codes given
@@ -354,7 +354,7 @@ pub unsafe extern "C" fn game_prompts_font_write(otf: *mut u8, n: usize) -> c_in
         return -1;
     }
     // SAFETY: the caller's contract.
-    match oot::prompts::font_write(unsafe { core::slice::from_raw_parts_mut(otf, n) }) {
+    match game_core::prompts::font_write(unsafe { core::slice::from_raw_parts_mut(otf, n) }) {
         FontWrite::Written => 1,
         FontWrite::Moved => 0,
         FontWrite::None => -1,
@@ -374,5 +374,5 @@ pub unsafe extern "C" fn game_prompts_font_bind(otf: *mut u8, n: usize, face: c_
     }
     // SAFETY: the caller's contract.
     let (otf, bind) = unsafe { (core::slice::from_raw_parts_mut(otf, n), binds(bind)) };
-    oot::prompts::bind_font(otf, face, &bind)
+    game_core::prompts::bind_font(otf, face, &bind)
 }

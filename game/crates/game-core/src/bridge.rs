@@ -8,31 +8,31 @@
 //!
 //! | C (`HosControlGame`, what it pointed at) | Rust |
 //! |---|---|
-//! | `oot_state` (`hos_oot_state`, host/hos_main.c) | [`state`] |
-//! | `map` (`hos_oot_current_map`, host/hos_main.c) | [`map`] |
-//! | `oot_sample_ask` (`hos_oot_sample_ask`, host/oot_state_tap.c) | [`sample_ask`] |
-//! | `oot_sample_cancel` (`hos_oot_sample_cancel`) | [`sample_cancel`] |
-//! | `oot_sample` (`hos_oot_sample`) | [`sample`] |
-//! | `oot_watch` (`hos_oot_watch`), with control.c's `oot_watch_args` checks | [`watch`], [`Watch::new`] |
-//! | `oot_poll` (`hos_oot_poll`) | [`poll`] |
+//! | `game_state` (`hos_game_state`, host/hos_main.c) | [`state`] |
+//! | `map` (`hos_game_current_map`, host/hos_main.c) | [`map`] |
+//! | `game_sample_ask` (`hos_game_sample_ask`, host/game_state_tap.c) | [`sample_ask`] |
+//! | `game_sample_cancel` (`hos_game_sample_cancel`) | [`sample_cancel`] |
+//! | `game_sample` (`hos_game_sample`) | [`sample`] |
+//! | `game_watch` (`hos_game_watch`), with control.c's `game_watch_args` checks | [`watch`], [`Watch::new`] |
+//! | `game_poll` (`hos_game_poll`) | [`poll`] |
 //!
 //! The teleports, the age switch and the destinations (`teleport`, `teleport_result`, `teleport_cancel`, `age`,
 //! `destination`) are travel's, and the input recordings' (`record_start` ...) the session's: `longshot-game` calls
 //! those directly.
 
-/// The connections the bridge serves at once, each with a watch of its own (`HOS_CONTROL_OOT_CLIENTS`).
+/// The connections the bridge serves at once, each with a watch of its own (`HOS_CONTROL_GAME_CLIENTS`).
 pub const CLIENTS: usize = 8;
-/// The flags one watch may name (`HOS_CONTROL_OOT_FLAGS`).
+/// The flags one watch may name (`HOS_CONTROL_GAME_FLAGS`).
 pub const WATCH_FLAGS: usize = 64;
 /// The longest flag name a watch takes, in bytes (the C kept 48 with its NUL).
 pub const FLAG_NAME_MAX: usize = 47;
-/// A sample's largest JSON, in bytes (`HOS_CONTROL_OOT_JSON`): 64 watched strings of 63 bytes, each escaped to six
+/// A sample's largest JSON, in bytes (`HOS_CONTROL_GAME_JSON`): 64 watched strings of 63 bytes, each escaped to six
 /// JSON bytes a byte, plus the names, the core fields and 32 changes.
 pub const SAMPLE_MAX: usize = 32768;
 /// The longest a watch waits between samples, in presents (an hour at 60 fps).
 pub const EVERY_MAX: i64 = 216_000;
 
-/// What the game is doing, as travel last saw it at Link's update: 0 before any (`hos_oot_state`).
+/// What the game is doing, as travel last saw it at Link's update: 0 before any (`hos_game_state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct State {
     /// An event plays (a cutscene, a map change's).
@@ -57,7 +57,7 @@ impl From<crate::travel::Situation> for State {
     }
 }
 
-/// The game's state, `None` before Link's first update with a save (the bridge's `oot_state`; also Discord's and
+/// The game's state, `None` before Link's first update with a save (the bridge's `game_state`; also Discord's and
 /// the input recordings').
 #[must_use]
 pub fn state() -> Option<State> {
@@ -166,7 +166,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// A watch, checked as the bridge checks a subscribe request (`oot_watch_args` and `every`'s range).
+    /// A watch, checked as the bridge checks a subscribe request (`game_watch_args` and `every`'s range).
     pub fn new<S: AsRef<str>>(every: i64, flags: &[S], changes: bool) -> Result<Self, WatchError> {
         if !(1..=EVERY_MAX).contains(&every) {
             return Err(WatchError::BadEvery(every));
@@ -198,26 +198,26 @@ impl Watch {
 }
 
 /// Asks for the next sample made at a safe Link update: a ticket for [`sample`]. Asks made before that sample is
-/// made share one ticket (`hos_oot_sample_ask`).
+/// made share one ticket (`hos_game_sample_ask`).
 #[must_use]
 pub fn sample_ask() -> u64 {
     crate::state_tap::ask()
 }
 
-/// Drops an ask that was not answered (`hos_oot_sample_cancel`): the state tap stops making samples nobody waits for.
+/// Drops an ask that was not answered (`hos_game_sample_cancel`): the state tap stops making samples nobody waits for.
 pub fn sample_cancel(ticket: u64) {
     crate::state_tap::cancel(ticket);
 }
 
 /// The sample that answers `ticket`, `None` while it is not made yet; ticket 0 reads the last one kept, whatever its
-/// age (its frame and time date it). No guest reads (`hos_oot_sample`).
+/// age (its frame and time date it). No guest reads (`hos_game_sample`).
 #[must_use]
 pub fn sample(ticket: u64) -> Option<String> {
     crate::state_tap::sample(ticket)
 }
 
 /// Puts a connection's watch in place of the one it had; `None` cancels it and forgets its pending sample
-/// (`hos_oot_watch`). No guest reads.
+/// (`hos_game_watch`). No guest reads.
 pub fn watch(slot: Slot, watch: Option<&Watch>) {
     let tap = watch.map(|w| crate::state_tap::Watch {
         every: w.every,
@@ -228,7 +228,7 @@ pub fn watch(slot: Slot, watch: Option<&Watch>) {
 }
 
 /// The latest sample a connection's watch made and nobody took yet, taken; `None` when there is none
-/// (`hos_oot_poll`). No guest reads, no socket.
+/// (`hos_game_poll`). No guest reads, no socket.
 #[must_use]
 pub fn poll(slot: Slot) -> Option<String> {
     crate::state_tap::poll(slot.index())

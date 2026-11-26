@@ -3,7 +3,7 @@
 //! opened since its map began loading (`content::layers::Layers::opened`) asks for it ([`MapReload::ask`]), which the
 //! Mods tab offers as "Reload the map to see the change" ([`MapReload::offer`], [`MapReload::now`]); in dev mode it is
 //! made at once. What the game loaded keeps its bytes until it loads them again, so the reload is the game's own load
-//! of the same map: Link is taken there through the game's map change (`oot::travel`'s queue, as `world.travel` is),
+//! of the same map: Link is taken there through the game's map change (`game_core::travel`'s queue, as `world.travel` is),
 //! and once the map has loaded again and he is in play, put back where he stood, facing as he faced.
 //!
 //! The map is entered again through the destination that has it (`world.destinations()`), at its start, then Link is
@@ -13,7 +13,7 @@
 //! game's map loads are polled (`services::game` polls them for this too, and hands each load here): a load that begins
 //! forgets the paths opened ([`MapReload::map_loading`]), and the reload's own load is known by its end.
 //!
-//! The game's side is [`Game`] ([`OotGame`]: `oot::travel`, `oot::player`, `oot::state`, Link's move as an actor
+//! The game's side is [`Game`] ([`GameGame`]: `game_core::travel`, `game_core::player`, `game_core::state`, Link's move as an actor
 //! write), so the steps are tested without a game. The main thread runs [`MapReload::frame`] (the loader's frame);
 //! the Mods tab's two calls are any thread's. Nothing asked: nothing read, one check a frame.
 
@@ -381,19 +381,19 @@ impl MapReload {
     }
 }
 
-/// The game's side, over `oot`: the state's mode and map, Link, the destinations and the travel queue; Link's move an
+/// The game's side, over `game-core`: the state's mode and map, Link, the destinations and the travel queue; Link's move an
 /// actor write of his position and facing (his controller's, as `player.setPosition`'s).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct OotGame;
+pub struct GameGame;
 
-impl Game for OotGame {
+impl Game for GameGame {
     fn in_play(&self) -> Option<String> {
-        let s = oot::state::read()?;
-        (s.mode == oot::state::Mode::Play).then(|| s.map.unwrap_or_default())
+        let s = game_core::state::read()?;
+        (s.mode == game_core::state::Mode::Play).then(|| s.map.unwrap_or_default())
     }
 
     fn player(&self) -> Option<([f32; 3], Option<f64>)> {
-        let p = oot::player::read();
+        let p = game_core::player::read();
         if !p.present {
             return None;
         }
@@ -401,20 +401,20 @@ impl Game for OotGame {
     }
 
     fn destination(&self, map: &str) -> Option<usize> {
-        oot::travel::destination_of_map(map, None).map(|(i, _)| i)
+        game_core::travel::destination_of_map(map, None).map(|(i, _)| i)
     }
 
     fn can(&self) -> bool {
-        oot::actors::features().contains(oot::actors::Features::WRITE_POS)
+        game_core::actors::features().contains(game_core::actors::Features::WRITE_POS)
     }
 
     fn travel(&self, index: usize) -> Option<i32> {
-        oot::travel::ask_teleport(index).map(|t| t.0)
+        game_core::travel::ask_teleport(index).map(|t| t.0)
     }
 
     fn travel_state(&self, ticket: i32) -> Travel {
-        use oot::travel::{Outcome, TicketState};
-        match oot::travel::ticket_state(oot::travel::Ticket(ticket)) {
+        use game_core::travel::{Outcome, TicketState};
+        match game_core::travel::ticket_state(game_core::travel::Ticket(ticket)) {
             TicketState::Waiting => Travel::Waiting,
             TicketState::Done(Outcome::Sent { accepted: true, .. }) => Travel::Taken,
             TicketState::Done(Outcome::Sent { accepted: false, .. }) => Travel::NotTaken,
@@ -425,18 +425,18 @@ impl Game for OotGame {
     }
 
     fn cancel(&self, ticket: i32) {
-        oot::travel::cancel(oot::travel::Ticket(ticket));
+        game_core::travel::cancel(game_core::travel::Ticket(ticket));
     }
 
     fn move_to(&self, main: &MainThread, pos: [f32; 3], facing: Option<f64>) -> bool {
-        let Some(link) = oot::player::actor() else { return false };
-        if oot::actors::controller(link).is_none() || oot::actors::writes_room(main) == 0 {
+        let Some(link) = game_core::player::actor() else { return false };
+        if game_core::actors::controller(link).is_none() || game_core::actors::writes_room(main) == 0 {
             return false;
         }
-        let mut w = oot::actors::ActorWrite::new(oot::actors::WriteTarget::Address(link));
+        let mut w = game_core::actors::ActorWrite::new(game_core::actors::WriteTarget::Address(link));
         w.pos = Some(pos);
         w.rot = facing.map(rotation_of);
-        oot::actors::writes(main, &[w]) > 0
+        game_core::actors::writes(main, &[w]) > 0
     }
 }
 

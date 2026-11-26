@@ -7,12 +7,12 @@ docs: [World drawing](../../modding/world.md) and [Writes](../../modding/writes.
 | What | Where |
 |---|---|
 | `longshot/world` and `player.setAge`: rays, destinations and travel, the world's state | `game/crates/api/src/services/world.rs` |
-| The rays' cast on the physics step, and the query's layout | `game/crates/oot/src/rays.rs`, `game/crates/oot/src/layout/rays.rs` |
-| The map changes: teleports, the age switch, the destinations, their queue | `game/crates/oot/src/travel.rs` |
+| The rays' cast on the physics step, and the query's layout | `game/crates/game-core/src/rays.rs`, `game/crates/game-core/src/layout/rays.rs` |
+| The map changes: teleports, the age switch, the destinations, their queue | `game/crates/game-core/src/travel.rs` |
 | The shapes and models a mod draws, checked and capped | `game/crates/api/src/services/gfx.rs`, `game/crates/api/src/services/models.rs` |
 | Their frame's list handed to the renderer (`game_world_draws`, `game_world_models`) | `game/crates/longshot-game/src/world.rs`, `game/game.h` |
-| The actors' list, their places and attachments | `game/crates/api/src/services/actors.rs`, `game/crates/oot/src/actors.rs`, `game/crates/oot/src/attach.rs` |
-| The checks | `cargo test -p api` (world, gfx, models), `cargo test -p oot` (the layouts, the slots), `cargo test -p longshot-game`, `tests/test_gfx_world.py` |
+| The actors' list, their places and attachments | `game/crates/api/src/services/actors.rs`, `game/crates/game-core/src/actors.rs`, `game/crates/game-core/src/attach.rs` |
+| The checks | `cargo test -p api` (world, gfx, models), `cargo test -p game-core` (the layouts, the slots), `cargo test -p longshot-game`, `tests/test_gfx_world.py` |
 
 ## Rays
 
@@ -28,7 +28,7 @@ thread's (its read side lets its own writer in). (`physics.stepped` was first pl
 `physics.steppedOther` is; a listener there heard nothing in a minute of play, and that step's code is cold in the
 shipped profile, as the other's is.)
 
-The hand-over is a fixed array of 256 slots (`oot::rays::RAYS`), with no lock. The main thread writes a slot's ask and
+The hand-over is a fixed array of 256 slots (`game_core::rays::RAYS`), with no lock. The main thread writes a slot's ask and
 marks it asked (a release store); the step takes each asked slot with a compare-and-swap, casts, writes the answer and
 marks it done; the main thread reads a done answer (an acquire load) and frees the slot. A ray not answered within 4
 frames (`RAY_FRAMES`) is cancelled and settles null: an asked slot is freed at once, a casting one is marked dropped
@@ -39,7 +39,7 @@ The query object is built as the game's own ground check (f_80e865e0) builds it 
 the ray's start and end, a collision filter from a preset of the game's table and a layer, and outputs for the hit,
 position, normal, fraction and distance (`layout/rays.rs`). A ray hits the scenery only. Which preset is the scenery
 (48, `PRESET_SCENERY`) is a best guess from the read, and the build offers rays only when the executor, the filter's
-setup, the query's vtable and both sites are found (`oot::rays::features`); elsewhere a ray settles null.
+setup, the query's vtable and both sites are found (`game_core::rays::features`); elsewhere a ray settles null.
 
 ### What a game run must confirm
 
@@ -53,7 +53,7 @@ setup, the query's vtable and both sites are found (`oot::rays::features`); else
 ## Destinations and travel
 
 `world.destinations()` lists the maps a mod may travel to; `world.travel(map)` and `player.setAge(age)` ask for a map
-change. Both go into the host's one queue of map changes (`oot::travel::ask_teleport`, `ask_age`), shared with the Debug
+change. Both go into the host's one queue of map changes (`game_core::travel::ask_teleport`, `ask_age`), shared with the Debug
 tab, the control bridge and the input movie: one at a time, a later ask replacing one not taken yet, the outcome kept by
 its ticket. At most 8 asks wait at once, all mods together.
 
@@ -99,9 +99,9 @@ and what a run must confirm are in [World drawing](../../modding/world.md#for-co
 
 ## Actors' places
 
-The world services take actors' places from oot's actor list (`oot::actors`), read on the main thread with bounded
+The world services take actors' places from game-core's actor list (`game_core::actors`), read on the main thread with bounded
 reads; an actor's handle is its list (slot, generation), and a gone actor's handle is stale. A shape or model that
 follows an actor is drawn at the actor's position each frame (a model turned with its facing too), and is not drawn
 while the actor is not listed. A camera rig follows an actor the same way ([Camera](camera.md#an-override-and-its-rig)).
 `actors.attach` binds an actor to another's bone with the game's own model bind, made at the child's own update
-(`oot::attach`).
+(`game_core::attach`).

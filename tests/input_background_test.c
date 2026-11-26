@@ -305,7 +305,7 @@ static void sprint_toggle_case(void) {
 }
 #undef SPY
 
-/* The game's menus' mouse clicks (oot::menus), through the real hos_hid_tap and host_taps: a click is a short
+/* The game's menus' mouse clicks (game_core::menus), through the real hos_hid_tap and host_taps: a click is a short
    press of the host's own, which a Toggle on that button must not latch; the player's presses of it still do. */
 static void hold_taps_case(void) {
     front = controls_case = 1;

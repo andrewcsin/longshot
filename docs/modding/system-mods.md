@@ -153,8 +153,8 @@ them (not to `longshot_options.ini`, not to the mod's storage): `longshot-builde
 (repeated for each) passes it. A value is written as the options file writes it (a toggle `1` or `0`, a choice's
 index, a number, a text; `\,` is a comma in it); one the setting does not take is said in the log and the player's value
 kept, a malformed entry said and left out (`game/crates/longshot-game/src/run_set.rs`). A test run's switches that set one
-setting each are these now: `system/cheats:debug_tools=1` (was `HOS_OOT_CHEATS=1`),
-`system/cheats:heart_protection=1` (`HOS_OOT_PROTECT_HEARTS=1`), `system/skip-title:skip_opening=1`
+setting each are these now: `system/cheats:debug_tools=1` (was `HOS_GAME_CHEATS=1`),
+`system/cheats:heart_protection=1` (`HOS_GAME_PROTECT_HEARTS=1`), `system/skip-title:skip_opening=1`
 (`HOS_SKIP_OPENING=1`) and `system/discord:appId=<id>` (`HOS_DISCORD_APP_ID`).
 
 ## The longshot/mods API for system mods
@@ -389,11 +389,11 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 
 The sites a built-in mod uses stay the core's (in `game/sites/sites.toml`, not the mod's `sites.toml`) when something
 other than that mod uses them too: a public API, the core's own features, or several mods. Its handler then goes on the
-core's site through its manifest's `sites`, and the shared game access stays in the core (`oot::heart_protection`, `oot::state`):
+core's site through its manifest's `sites`, and the shared game access stays in the core (`game_core::heart_protection`, `game_core::state`):
 
 | Site | Used by | Why it stays the core's |
 |---|---|---|
-| `camera.lens` | the camera API (Field of view, TypeScript, is its `setFovScale`) | The core's engine callback there is the camera API's lens (`oot::camera::lens`): it applies every mod's field-of-view factor, tells a mod's camera the angle and puts an override's in place. No mod has a handler there |
+| `camera.lens` | the camera API (Field of view, TypeScript, is its `setFovScale`) | The core's engine callback there is the camera API's lens (`game_core::camera::lens`): it applies every mod's field-of-view factor, tells a mod's camera the angle and puts an override's in place. No mod has a handler there |
 | `player.lifeHit`, `player.lifeWrite` | heart protection (the Cheats mod's Debug row, input movies, the test runs' switch); the mods' last damage rules (Damage taken, TypeScript, is one) | The core's engine callbacks there are heart protection, and at `player.lifeWrite` Link's last rules (`rules.damageTaken`'s `last`). `rules.lifeHit`, the mods' damage rules at the same instruction, is the core's too. No mod has a handler there |
 
 A built-in mod's settings are any mod's ([settings](settings.md)): `store` (`"options"`: kept in `longshot_options.ini`

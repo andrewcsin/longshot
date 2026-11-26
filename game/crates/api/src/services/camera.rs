@@ -138,8 +138,8 @@ fn rig_of(r: &CameraRig, start: ([f64; 3], [f64; 3]), now_ns: i64) -> ApiResult<
         ));
     }
     let near = r.near.unwrap_or(0.0);
-    if r.near.is_some() && !oot::camera::NEAR_RANGE.contains(&near) {
-        let (lo, hi) = (oot::camera::NEAR_RANGE.start(), oot::camera::NEAR_RANGE.end());
+    if r.near.is_some() && !game_core::camera::NEAR_RANGE.contains(&near) {
+        let (lo, hi) = (game_core::camera::NEAR_RANGE.start(), game_core::camera::NEAR_RANGE.end());
         return Err(ApiError::argument(format!("near is from {lo} to {hi} metres, given {near}")));
     }
     let blend = r.blend_seconds.unwrap_or(0.0);
@@ -177,15 +177,19 @@ fn offset_of(o: &Vec3) -> ApiResult<[f64; 3]> {
 
 impl Override {
     /// What the view hook works out from it.
-    fn view(&self) -> oot::camera::View {
+    fn view(&self) -> game_core::camera::View {
         let r = &self.rig;
-        oot::camera::View {
+        game_core::camera::View {
             eye: self.eye,
             target: self.target,
             fov: if self.fov > 0.0 { self.fov.to_radians() } else { 0.0 },
             attach_player: r.attach == CameraAttach::Player,
             offset: r.offset,
-            look: if r.look == CameraLook::Target { oot::camera::Look::Point } else { oot::camera::Look::Angles },
+            look: if r.look == CameraLook::Target {
+                game_core::camera::Look::Point
+            } else {
+                game_core::camera::Look::Angles
+            },
             yaw: r.yaw,
             pitch: r.pitch,
             blend_start_ns: r.blend_start_ns,
@@ -196,7 +200,7 @@ impl Override {
             reach: r.reach,
             follow: match r.follow {
                 None => 0,
-                Some(f) if f.gone => oot::camera::FOLLOW_GONE,
+                Some(f) if f.gone => game_core::camera::FOLLOW_GONE,
                 Some(f) => f.address,
             },
         }
@@ -282,7 +286,7 @@ pub struct Projected {
 }
 
 /// How far from its pivot a colliding rig's eye may be, by its ray's answer: in front of what it hit, else anywhere.
-fn reach_of(a: &oot::rays::Answer) -> f64 {
+fn reach_of(a: &game_core::rays::Answer) -> f64 {
     if a.hit == Some(true) && a.distance.is_finite() {
         (f64::from(a.distance) - COLLIDE_CLEARANCE).max(COLLIDE_MIN)
     } else {
@@ -341,27 +345,29 @@ fn orthonormal(rows: &[[f64; 4]; 3]) -> bool {
 impl CameraService {
     /// The game's view now (a torn read keeps the last one).
     fn read_view(&mut self) -> Option<View> {
-        match oot::camera::last() {
-            oot::camera::Last::Live(c) => {
+        match game_core::camera::last() {
+            game_core::camera::Last::Live(c) => {
                 let v = View { eye: c.eye, target: c.target, fov: c.fov().filter(|f| f.is_finite()) };
                 self.seen = Some(v);
                 Some(v)
             }
-            oot::camera::Last::NotLive => {
+            game_core::camera::Last::NotLive => {
                 self.seen = None;
                 None
             }
-            oot::camera::Last::Torn => self.seen,
+            game_core::camera::Last::Torn => self.seen,
         }
     }
 
     /// The mods' field-of-view factors handed to the game's lens, composed.
     fn publish_fov_scale(&self) {
-        oot::camera::lens::set_scale(oot::camera::lens::compose(self.fov_scales.iter().map(|(_, k, _)| *k)));
+        game_core::camera::lens::set_scale(game_core::camera::lens::compose(
+            self.fov_scales.iter().map(|(_, k, _)| *k),
+        ));
     }
 
     fn publish(&self) {
-        oot::camera::set(self.over.iter().next().map(|(_, _, o)| o.view()).as_ref());
+        game_core::camera::set(self.over.iter().next().map(|(_, _, o)| o.view()).as_ref());
     }
 
     /// Whether an override looks by the right stick (`look: "input"`): the controller is then read each frame.
@@ -395,23 +401,23 @@ impl CameraService {
                 continue;
             }
             if let Some((slot, asked)) = o.rig.ray {
-                if let Some(a) = oot::rays::take(main, slot) {
+                if let Some(a) = game_core::rays::take(main, slot) {
                     o.rig.ray = None;
                     let reach = reach_of(&a);
                     moved |= reach.to_bits() != o.rig.reach.to_bits();
                     o.rig.reach = reach;
                 } else if frame.saturating_sub(asked) >= COLLIDE_FRAMES {
-                    oot::rays::cancel(main, slot);
+                    game_core::rays::cancel(main, slot);
                     o.rig.ray = None;
                 }
             }
             if o.rig.ray.is_none()
-                && let Some((pivot, eye)) = oot::camera::reach_ray(&o.view())
+                && let Some((pivot, eye)) = game_core::camera::reach_ray(&o.view())
             {
                 let to = beyond(pivot, eye, COLLIDE_CLEARANCE);
                 #[allow(clippy::cast_possible_truncation, reason = "a place in a map, within 100 km: a float's")]
-                let ask = oot::rays::Ask { from: pivot.map(|v| v as f32), to: to.map(|v| v as f32) };
-                o.rig.ray = oot::rays::ask(main, &ask).map(|slot| (slot, frame));
+                let ask = game_core::rays::Ask { from: pivot.map(|v| v as f32), to: to.map(|v| v as f32) };
+                o.rig.ray = game_core::rays::ask(main, &ask).map(|slot| (slot, frame));
             }
         }
         if moved {
@@ -426,7 +432,7 @@ impl CameraService {
         for (_, _, o) in self.over.iter_mut() {
             if let Some(f) = o.rig.follow.as_mut()
                 && !f.gone
-                && oot::actors::by_address(main, f.address, f.serial).is_none()
+                && game_core::actors::by_address(main, f.address, f.serial).is_none()
             {
                 f.gone = true;
                 moved = true;
@@ -441,14 +447,14 @@ impl CameraService {
         if self.proj_frame == frame {
             return self.proj;
         }
-        let c = match oot::camera::last() {
-            oot::camera::Last::Torn => return self.proj,
-            oot::camera::Last::NotLive => {
+        let c = match game_core::camera::last() {
+            game_core::camera::Last::Torn => return self.proj,
+            game_core::camera::Last::NotLive => {
                 self.proj_frame = frame;
                 self.proj = Projection::default();
                 return self.proj;
             }
-            oot::camera::Last::Live(c) => c,
+            game_core::camera::Last::Live(c) => c,
         };
         self.proj_frame = frame;
         self.proj = Projection::default();
@@ -543,7 +549,7 @@ impl Services {
                 )));
             };
             // (the first: the game asked; the others count on it)
-            if first && !oot::pause::hold(main, true) {
+            if first && !game_core::pause::hold(main, true) {
                 c.pauses.remove(&id, h);
                 return Err(ApiError::context(
                     "the game cannot be held still now (its pause manager is not there yet)",
@@ -564,7 +570,7 @@ impl Services {
     fn pause_give(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut c = self.camera.borrow_mut();
         let key = c.pauses.remove(id, h)?;
-        if c.pauses.len() == 0 && !oot::pause::hold(main, false) {
+        if c.pauses.len() == 0 && !game_core::pause::hold(main, false) {
             host_sys::log::warn("mods: the game's pause could not be released (not the game's thread)");
         }
         Some(key)
@@ -579,7 +585,7 @@ impl Services {
                 "{HOLDS_MAX} hides are held at once, all mods together: release one first"
             )));
         };
-        if first && !oot::pause::hud_hide(main, true) {
+        if first && !game_core::pause::hud_hide(main, true) {
             c.hides.remove(id, h);
             return Err(ApiError::context("the game's HUD cannot be hidden now (its 2D layer is not there yet)"));
         }
@@ -604,7 +610,7 @@ impl Services {
     fn hud_give(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut c = self.camera.borrow_mut();
         let key = c.hides.remove(id, h)?;
-        if c.hides.len() == 0 && !oot::pause::hud_hide(main, false) {
+        if c.hides.len() == 0 && !game_core::pause::hud_hide(main, false) {
             host_sys::log::warn("mods: the game's HUD could not be shown again (not the game's thread)");
         }
         Some(key)
@@ -613,22 +619,23 @@ impl Services {
     /// Whether the game's HUD can be hidden in this build.
     #[must_use]
     pub fn hud_hidable(&self) -> bool {
-        oot::state::features() & oot::state::field::MODE != 0 && oot::pause::features() & oot::pause::feature::HUD != 0
+        game_core::state::features() & game_core::state::field::MODE != 0
+            && game_core::pause::features() & game_core::pause::feature::HUD != 0
     }
 
     /// Whether the game shows its HUD now (not in a cutscene; shown when it cannot be read).
     #[must_use]
     pub fn hud_shown(&self) -> bool {
-        if oot::state::read().is_some_and(|s| s.mode == oot::state::Mode::Movie) {
+        if game_core::state::read().is_some_and(|s| s.mode == game_core::state::Mode::Movie) {
             return false;
         }
-        oot::pause::hud_shown().unwrap_or(true)
+        game_core::pause::hud_shown().unwrap_or(true)
     }
 
     /// The game's HUD kept hidden while a mod hides it (each frame, in the input step).
     pub(crate) fn hud_step(&self, main: &MainThread) {
         if self.camera.borrow().hides.len() > 0 {
-            oot::pause::hud_frame(main);
+            game_core::pause::hud_frame(main);
         }
     }
 
@@ -659,8 +666,8 @@ impl Services {
         let mut c = self.camera.borrow_mut();
         let o = c.over.remove(id, h)?;
         if let Some((slot, _)) = o.rig.ray {
-            oot::rays::cancel(main, slot);
-            oot::rays::idle(main);
+            game_core::rays::cancel(main, slot);
+            game_core::rays::idle(main);
         }
         c.publish();
         drop(c);
@@ -672,7 +679,7 @@ impl Services {
 impl CameraApi for Services {
     fn follow(&self, cx: &mut CallCx<'_>, view: Handle, actor: Handle) -> ApiResult<bool> {
         let main = cx.main()?;
-        let a = oot::actors::find(main, oot::actors::Handle { id: actor.id, generation: actor.generation });
+        let a = game_core::actors::find(main, game_core::actors::Handle { id: actor.id, generation: actor.generation });
         self.follow_actor(cx.mod_id, view, a.as_ref())
     }
 
@@ -774,8 +781,8 @@ impl CameraApi for Services {
 }
 
 impl Services {
-    /// `camera.follow`'s work, `actor` the oot list's entry (`None`: not listed now).
-    fn follow_actor(&self, id: &ModId, view: Handle, actor: Option<&oot::actors::Actor>) -> ApiResult<bool> {
+    /// `camera.follow`'s work, `actor` the game-core list's entry (`None`: not listed now).
+    fn follow_actor(&self, id: &ModId, view: Handle, actor: Option<&game_core::actors::Actor>) -> ApiResult<bool> {
         let mut c = self.camera.borrow_mut();
         let o = c.over.get_mut(id, view).ok_or_else(|| ApiError::stale("override"))?;
         let Some(a) = actor else { return Ok(false) };
@@ -946,24 +953,24 @@ mod tests {
             let mut cx = CallCx::on_main(&main, id, h);
             CameraApi::set_fov_scale(s, &mut cx, k)
         };
-        oot::camera::lens::set_scale(1.0);
+        game_core::camera::lens::set_scale(1.0);
         scale(&s, &a, &mut h, 1.5).unwrap();
-        assert_eq!(oot::camera::lens::scale(), 1.5);
+        assert_eq!(game_core::camera::lens::scale(), 1.5);
         scale(&s, &b, &mut h, 0.5).unwrap();
-        assert_eq!(oot::camera::lens::scale(), 0.75, "every mod's factor multiplies");
+        assert_eq!(game_core::camera::lens::scale(), 0.75, "every mod's factor multiplies");
         scale(&s, &a, &mut h, 2.0).unwrap();
-        assert_eq!(oot::camera::lens::scale(), 1.0, "a call replaces the mod's own factor");
+        assert_eq!(game_core::camera::lens::scale(), 1.0, "a call replaces the mod's own factor");
         for bad in [0.05, 10.5, f64::NAN, f64::INFINITY] {
             let e = scale(&s, &a, &mut h, bad).expect_err("out of range");
             assert_eq!(e.class, ErrorClass::Argument, "{bad}");
         }
         s.mod_stopped(&main, &b);
-        assert_eq!(oot::camera::lens::scale(), 2.0, "the stopped mod's factor is undone");
+        assert_eq!(game_core::camera::lens::scale(), 2.0, "the stopped mod's factor is undone");
         scale(&s, &a, &mut h, 1.0).unwrap();
-        assert_eq!(oot::camera::lens::scale(), 1.0, "1 takes the factor away");
+        assert_eq!(game_core::camera::lens::scale(), 1.0, "1 takes the factor away");
         assert!(s.camera.borrow().fov_scales.is_empty());
         s.mod_stopped(&main, &a);
-        assert_eq!(oot::camera::lens::scale(), 1.0);
+        assert_eq!(game_core::camera::lens::scale(), 1.0);
     }
 
     #[test]
@@ -1057,18 +1064,23 @@ mod tests {
         o.rig.look = CameraLook::Fixed;
         assert!(!o.turn([1.0, 1.0], 0.1), "fixed: the stick does not turn it");
         let v = o.view();
-        assert_eq!(v.look, oot::camera::Look::Angles);
+        assert_eq!(v.look, game_core::camera::Look::Angles);
         assert!(!v.attach_player);
     }
 
     #[test]
     fn a_colliding_rigs_reach_is_in_front_of_what_its_ray_hit() {
-        let hit = |distance| oot::rays::Answer { hit: Some(true), distance, ..oot::rays::Answer::default() };
+        let hit =
+            |distance| game_core::rays::Answer { hit: Some(true), distance, ..game_core::rays::Answer::default() };
         assert!((reach_of(&hit(3.0)) - 2.8).abs() < 1e-9, "the clearance in front of the wall");
         assert_eq!(reach_of(&hit(0.05)), COLLIDE_MIN, "never into the pivot");
         assert_eq!(reach_of(&hit(f32::NAN)), f64::INFINITY);
-        assert_eq!(reach_of(&oot::rays::Answer { hit: Some(false), ..hit(3.0) }), f64::INFINITY, "nothing between");
-        assert_eq!(reach_of(&oot::rays::Answer { hit: None, ..hit(3.0) }), f64::INFINITY, "not cast");
+        assert_eq!(
+            reach_of(&game_core::rays::Answer { hit: Some(false), ..hit(3.0) }),
+            f64::INFINITY,
+            "nothing between"
+        );
+        assert_eq!(reach_of(&game_core::rays::Answer { hit: None, ..hit(3.0) }), f64::INFINITY, "not cast");
         assert_eq!(beyond([0.0; 3], [0.0, 0.0, 2.0], 0.5), [0.0, 0.0, 2.5]);
         assert_eq!(beyond([1.0; 3], [1.0; 3], 0.5), [1.0; 3]);
     }

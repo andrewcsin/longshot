@@ -1,7 +1,7 @@
 # The control bridge
 
 The control bridge is a local socket inside the game process. Tools, tests and coding agents use it to drive a running
-game and read its state: presses timed in frames, screenshots, the Insert menu's settings, the OoT debug teleport, save
+game and read its state: presses timed in frames, screenshots, the Insert menu's settings, the game's debug teleport, save
 listings, game snapshots and, with a second opt-in, guest memory. Every reply carries the frame it was made at (except
 the `busy` sent to a client over the limit).
 
@@ -9,14 +9,14 @@ the `busy` sent to a client over the limit).
 
 | Tool | What it is |
 |---|---|
-| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/oot/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch), `host/posix/display_sdl.c` (key, pointer) and `host/rx_backend.c` (renderer) |
+| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start), `game/crates/longshot-game/src/control.rs` (map, teleport, age), `game/crates/game-core/src/state_tap.rs` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch), `host/posix/display_sdl.c` (key, pointer) and `host/rx_backend.c` (renderer) |
 | [`scripts/longshot_ctl.py`](../../../scripts/longshot_ctl.py) | The command line: starts a game with the bridge on, sends commands, manages run folders |
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
 | [`scripts/pipeline_tour.py`](../../../scripts/pipeline_tour.py) | The pipeline tour, another client (its parts in `scripts/tours/`); see [pipeline states](pipeline-states.md#the-pipeline-tour) |
 | `tests/test_control.py`, `tests/control_test.c` | The bridge built with a fake game, driven over the real socket or pipe |
 | `tests/test_longshot_ctl.py` | The command line and the client library against a fake bridge, including run folders, readiness and stopping |
-| `game/crates/oot/src/state_tap.rs` (its tests) | Snapshots, flag watches and changes against fake guest memory |
+| `game/crates/game-core/src/state_tap.rs` (its tests) | Snapshots, flag watches and changes against fake guest memory |
 | `tests/test_control_pipe_security.py` | The Windows pipe's DACL in the source, and a Windows compile of the bridge when a compiler is present |
 
 ## Turning it on
@@ -287,11 +287,11 @@ Streams events on this connection until `unsubscribe`, another `subscribe` (whic
 
 | Argument | Meaning |
 |---|---|
-| `events` | Any of `present`, `state`, `log`, `map`, `oot`. Default `["present", "state"]` |
-| `every` | Frames between `present` events and between `oot` samples (default 60, 1 to 216000) |
+| `events` | Any of `present`, `state`, `log`, `map`, `game`. Default `["present", "state"]` |
+| `every` | Frames between `present` events and between `game` samples (default 60, 1 to 216000) |
 | `log` | Only log lines containing this text (turns `log` on) |
-| `flags` | With `oot`: up to 64 flag names (1 to 47 of letters, digits, `_`, `.`) or `0x` plus eight hex digits |
-| `changes` | With `oot`: `true` adds changed Bool/Int/Enum/UInt flags by hash |
+| `flags` | With `game`: up to 64 flag names (1 to 47 of letters, digits, `_`, `.`) or `0x` plus eight hex digits |
+| `changes` | With `game`: `true` adds changed Bool/Int/Enum/UInt flags by hash |
 
 Events carry `sub`, the subscribe request's `id`:
 
@@ -301,10 +301,10 @@ Events carry `sub`, the subscribe request's `id`:
 < {"event":"log","sub":10,"frame":5721,"line":"..."}
 < {"event":"log_dropped","sub":10,"lines":40}
 < {"event":"map","sub":10,"frame":5900,"map":"HyruleField_Child","from":"KokiriForest_Child"}
-< {"event":"oot","sub":11,"frame":6002,"game":{...,"flags":{"PlayerStatus.Life":12},"changed":{}}}
+< {"event":"game","sub":11,"frame":6002,"game":{...,"flags":{"PlayerStatus.Life":12},"changed":{}}}
 ```
 
-About `oot` events:
+About `game` events:
 
 - The first sample comes at the next Link update, then no sooner than `every` presents after the last. `game.frame` dates
   the sample; the envelope's `frame` is the bridge's current present. Nothing is sent while Link is not updated.
@@ -312,7 +312,7 @@ About `oot` events:
   `"#"` plus eight hex digits (MurmurHash3 of its name).
 - `changes`: the first sample reports `{}`. The four tables are scanned 4096 slots per present against one shared
   baseline, so a full pass takes `ceil(slots / 4096)` presents, and a value that changes and changes back between scans
-  is missed. The log line `control: oot changes scan: ...` gives the real table sizes and presents per pass. Each
+  is missed. The log line `control: game changes scan: ...` gives the real table sizes and presents per pass. Each
   subscriber holds up to 32 pending changes; a nonzero `more` counts the ones dropped, and means re-read the flags you
   care about. Tables over 2^22 slots are rejected.
 
@@ -445,7 +445,7 @@ bad usage, 3 a timeout. `python -I scripts/longshot_ctl.py --help` lists everyth
 
 ```sh
 CTL="python -I scripts/longshot_ctl.py"
-export HOS_CONTROL=$($CTL launch ~/Games/Longshot --data /tmp/oot-data --headless)
+export HOS_CONTROL=$($CTL launch ~/Games/Longshot --data /tmp/game-data --headless)
 $CTL wait frame --frame 1 --timeout 900        # a first start prepares shaders before the first frame
 until [ "$($CTL --json status | jq -r .state)" = play ]; do
     $CTL press A --frames 8; $CTL wait present --frames 60
@@ -457,7 +457,7 @@ $CTL shot out.png
 $CTL option set text_speed 3
 $CTL teleport 1 --arrive 30                     # no argument lists the destinations
 $CTL age adult --arrive 30
-$CTL watch --events oot --every 6 --flags PlayerStatus.Life,0x31ab5580 --changes
+$CTL watch --events game --every 6 --flags PlayerStatus.Life,0x31ab5580 --changes
 $CTL raw '{"cmd": "wait", "event": "frame", "frame": 9000}'
 $CTL mem read 0x1000000000 16 --format u32      # needs HOS_CONTROL_MEM=ro or rw
 $CTL relaunch --timeout 120

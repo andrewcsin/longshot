@@ -1,4 +1,4 @@
-// A temporal upscaler in place of OoT's gameplay upscale network (vk_temporal.cpp): the frame chain any such upscaler
+// A temporal upscaler in place of the game's gameplay upscale network (vk_temporal.cpp): the frame chain any such upscaler
 // needs, and the engines that draw with it. The chain finds the scene's camera and depth, makes the inputs at the render
 // size (the colour as the network samples it, the depth, motion vectors with the skinned draws' own), keeps the camera
 // jitter's state for the host (the hook sites jitter.view*) and writes the engine's picture into the network's output. An engine

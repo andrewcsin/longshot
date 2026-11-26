@@ -665,7 +665,7 @@ given, else the `mod.json` of `--mod DIR`, else of the folder you are in. With n
 | `eval` | Code run in the mod's own runtime, with its grants and budgets, as a module whose imports are the mod's; its default export printed as JSON, then its log lines and its error. Only with `run --eval`, for a folder mod that is no system mod and is granted nothing of the unsafe tier |
 | `shot` | A PNG of the next frame: at `PATH`, else in the bridge's `shots/` folder |
 | `press`, `stick`, `sequence` | Buttons (`"A"`, `"A+B"`, `"ZL+LUP"`) or a stick (x and y from -1 to 1) held for N frames (8), or a file of steps: JSON (`[{"buttons": "A", "at": 0, "frames": 8}]`) or `HOS_INPUT_SCRIPT`'s text (`0:A,30:B/12`) |
-| `teleport` | (OoT) to a destination's index or map; with none, the destinations |
+| `teleport` | to a destination's index or map; with none, the destinations |
 | `wait` | Until a state (`boot`, `intro`, `menu`, `loading`, `play`) or an event (`in_play`, `loading_start`, `loading_end`, `change`, `map [NAME]`, `frames N`); `--timeout` 60 s |
 | `raw` | One request of the bridge's protocol (`'{"cmd": "status"}'`), its reply printed |
 | `stop` | The game closed |

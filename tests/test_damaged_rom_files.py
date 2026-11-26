@@ -1,15 +1,15 @@
 """An incomplete dump's damaged textures are read as a whole texture of their kind, whoever unpacked the romfs
-(host/nn_fs.c OpenFile, game/crates/oot's fixes/damaged_files.rs, exported as game.h's hos_stand_in_damaged).
+(host/nn_fs.c OpenFile, game/crates/game-core's fixes/damaged_files.rs, exported as game.h's hos_stand_in_damaged).
 
 The 23.3 GB dumps hold three .zs textures that start with zeros instead of a zstd frame. The builder points each at a
 stand-in (builder/crates/game-files romfs.rs stand_ins), but only in a .nup's index; a romfs another tool unpacked kept them,
 and the game asked for the model that uses the Great Fairy Fountain's floor about 15 times a second for as long as Link
 stood in Kokiri or the Market.
 
-What OpenFile does with a stand-in is the game side's Rust now (its tests: oot::fixes::damaged_files, a frame told from
+What OpenFile does with a stand-in is the game side's Rust now (its tests: game_core::fixes::damaged_files, a frame told from
 zeros, another file left as it is, the table's paths). Here, from the source: the table names the three damaged textures
 and their stand-ins, OpenFile asks hos_stand_in_damaged for a read and not for a write, and longshot-game exports it over
-oot::fixes::damaged_files::stand_in.
+game_core::fixes::damaged_files::stand_in.
 
 python -I -B tests/test_damaged_rom_files.py
 """
@@ -37,7 +37,7 @@ def main():
         if not ok:
             failures.append(what)
 
-    layout = text("game", "crates", "oot", "src", "layout", "fixes.rs")
+    layout = text("game", "crates", "game-core", "src", "layout", "fixes.rs")
     pairs = dict(re.findall(r'\(\s*"(Tex/[^"]+)",\s*"(Tex/[^"]+)",?\s*\)', layout))
     check("the table names the three damaged textures of the 23.3 GB dumps (%r)" % sorted(pairs),
           sorted(pairs) == sorted((FAIRY, GATE, GANON)))
@@ -51,7 +51,7 @@ def main():
           "if (!want_write) hos_stand_in_damaged(g, path, sizeof path);" in open_file)
 
     exports = text("game", "crates", "longshot-game", "src", "romfs.rs")
-    check("longshot-game exports hos_stand_in_damaged over oot::fixes::damaged_files::stand_in",
+    check("longshot-game exports hos_stand_in_damaged over game_core::fixes::damaged_files::stand_in",
           'pub unsafe extern "C" fn hos_stand_in_damaged(' in exports and "damaged_files::stand_in(" in exports)
     check("game.h declares hos_stand_in_damaged",
           "int hos_stand_in_damaged(const char *guest, char *path, size_t cap);" in text("game", "game.h"))

@@ -2,7 +2,7 @@
 
 use crate::mem::Field;
 
-/// The camera manager's holder (host/hos_main.c `oot_gameplay_view`).
+/// The camera manager's holder (host/hos_main.c `game_gameplay_view`).
 pub const CAMERAS_SLOT: u64 = 0x84ca_6bc0;
 /// The camera manager: how many cameras.
 pub const CAMERAS_COUNT: Field<u32> = Field::new(32);
@@ -10,7 +10,7 @@ pub const CAMERAS_COUNT: Field<u32> = Field::new(32);
 pub const CAMERAS_LIST: Field<u64> = Field::new(40);
 /// A camera's view.
 pub const CAMERA_VIEW: Field<u64> = Field::new(120);
-/// A camera's view's vtable (`hos_oot_free_view`): its first word.
+/// A camera's view's vtable (`hos_game_free_view`): its first word.
 pub const VIEW_VTABLE: u64 = 0x84c1_8a88;
 /// A view's eye, three doubles.
 pub const VIEW_EYE: u64 = 96;

@@ -205,9 +205,9 @@ static int fake_save_root(char *out, size_t cap) {
     snprintf(out, cap, "%s", save_root);
     return 1;
 }
-/* (OoT) the map and the teleport: a teleport asked for is taken by the game's thread at its next frame, as the player's
+/* (the game) the map and the teleport: a teleport asked for is taken by the game's thread at its next frame, as the player's
    update takes it, unless teleport_held (not in play: nobody takes it). Link is the child: destination 2 has no child map,
-   so it is refused, as the game side's teleport (game/crates/oot travel.rs) refuses it */
+   so it is refused, as the game side's teleport (game/crates/game-core travel.rs) refuses it */
 static const char *const dest_child[3] = {"KokiriForest_Child", "HyruleField_Child", NULL};
 static const char *const dest_adult[3] = {"KokiriForest_Adult", "HyruleField_Adult", "GerudoFortress_Adult"};
 static char fake_map_now[80];
@@ -226,7 +226,7 @@ static int fake_destination(int i, const char **child, const char **adult) {
     return 1;
 }
 /* (the age switch: asked as a teleport is, with teleport_asked = AGE_ASKED + 1 for the adult, + 0 the child; taken, Link
-   that age already: nothing done (result 2), else his age flips and the map reloads in it, as the game side's age switch (game/crates/oot travel.rs) does.
+   that age already: nothing done (result 2), else his age flips and the map reloads in it, as the game side's age switch (game/crates/game-core travel.rs) does.
    stale_age: the state's sample of the age is the other one, as an old sample can be) */
 enum { AGE_ASKED = 100 };
 static volatile int fake_child = 1, stale_age;
@@ -1145,7 +1145,7 @@ int main(int argc, char **argv) {
         puts("PASS: subscribe: presents, state changes, filtered log lines; unsubscribe");
     }
 
-    /* (OoT) the map and the teleport */
+    /* (the game) the map and the teleport */
     {
         ask(c, "{\"id\":70,\"cmd\":\"status\"}\n", "70", line, sizeof line, 2000);
         CHECK(strstr(line, "\"map\":null") && strstr(line, "\"game\":null"));
@@ -1237,7 +1237,7 @@ int main(int argc, char **argv) {
         status_until(c, "798", "\"age\":\"child\"", "\"map\":\"KokiriForest_Child\"", line, sizeof line, 2000);
         CHECK(strstr(line, "\"map\":\"KokiriForest_Child\"") && strstr(line, "\"age\":\"child\""));
         hangup(sub);
-        puts("PASS: (OoT) the map in status, events and waits; the teleport by index or map, and its list; the age switch");
+        puts("PASS: (the game) the map in status, events and waits; the teleport by index or map, and its list; the age switch");
     }
 
     /* a client gone in the middle of a press: its input is let go */

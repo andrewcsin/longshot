@@ -24,7 +24,7 @@ fn profile(name: &str) -> Scratch {
         r#"{"v": 1, "name": "Ana",
   "mods": [{"id": "me/code", "path": "mods/code", "on": false, "granted": ["storage"]},
            {"id": "me/plain", "path": "mods/plain", "on": true, "note": {"kept": true}}],
-  "game": "/g/oot.nup"}"#,
+  "game": "/g/game.nup"}"#,
     );
     s
 }
@@ -62,7 +62,7 @@ fn set_mods_reorders_switches_and_keeps_every_other_key() {
     assert_eq!(events.last(), Some(&Event::Done { id: 7 }));
     let text = std::fs::read_to_string(s.path().join("profile.json")).unwrap();
     assert!(text.contains(r#""granted": ["storage"]"#) && text.contains(r#""note": {"kept": true}"#), "{text}");
-    assert!(text.contains(r#""game": "/g/oot.nup""#));
+    assert!(text.contains(r#""game": "/g/game.nup""#));
     assert_eq!(std::fs::read(s.path().join(TRUST_FILE)).unwrap(), trust_before, "trust never touched");
     assert!(!s.path().join(profile::LOCK_FILE).exists());
 

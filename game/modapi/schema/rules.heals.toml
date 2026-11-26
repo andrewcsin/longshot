@@ -1,5 +1,5 @@
 # rules.heals: how much a heart or a magic pickup restores (ScaleRule, types.toml; api::services::rules over
-# oot::rules). Applied where the game works out a pickup's heal (the inline site rules.heal).
+# game_core::rules). Applied where the game works out a pickup's heal (the inline site rules.heal).
 
 [namespace]
 name = "rules.heals"

@@ -1,5 +1,5 @@
 // Damage taken's numbers: what each choice asks of the damage rules, as the native mod it replaced had it
-// (game/mods/damage/src and oot::sysmods::damage's DamageScale, removed).
+// (game/mods/damage/src and game_core::sysmods::damage's DamageScale, removed).
 
 /** Normal's choice: the game's own damage. */
 export const NORMAL = 1;

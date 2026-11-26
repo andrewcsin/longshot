@@ -94,7 +94,7 @@ type, and no host code runs from a mod.
 
 A path no mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them. Last, a texture an incomplete dump damages (zeros where its zstd frame
-starts) is read as the stand-in the builder would have put there (`oot::fixes::damaged_files`, `game/crates/oot`), whether a mod, the
+starts) is read as the stand-in the builder would have put there (`game_core::fixes::damaged_files`, `game/crates/game-core`), whether a mod, the
 overlay or the game's romfs supplied it.
 
 ## Resource size table

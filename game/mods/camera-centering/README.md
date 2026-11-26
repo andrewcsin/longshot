@@ -29,5 +29,5 @@ Longshot.exe mod test game/mods/camera-centering
 
 ## Why it is built in
 
-It answers an outcome site, as Voice language does. It replaces `oot::engine`'s callback over the host's option 45
+It answers an outcome site, as Voice language does. It replaces `game_core::engine`'s callback over the host's option 45
 (`host/mouse_native.c` `hos_disable_camera_centering`); the mouse camera's input stays the host's.

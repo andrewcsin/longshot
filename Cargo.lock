@@ -113,6 +113,7 @@ name = "api"
 version = "0.1.0"
 dependencies = [
  "content",
+ "game-core",
  "game-files",
  "game-sites",
  "game-ui",
@@ -122,7 +123,6 @@ dependencies = [
  "lewton",
  "mod-store",
  "mods-stamp",
- "oot",
  "profile-mods",
  "schema",
  "serde",
@@ -1787,6 +1787,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-core"
+version = "0.1.0"
+dependencies = [
+ "game-sites",
+ "guest",
+ "host-sys",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "game-files"
 version = "0.1.0"
 dependencies = [
@@ -3035,11 +3045,11 @@ dependencies = [
  "api",
  "content",
  "effect-compiler",
+ "game-core",
  "game-sites",
  "game-ui",
  "guest",
  "host-sys",
- "oot",
  "profile-mods",
  "schema",
  "script",
@@ -3067,8 +3077,8 @@ dependencies = [
 name = "longshot-rs"
 version = "0.1.0"
 dependencies = [
+ "game-core",
  "longshot-game",
- "oot",
 ]
 
 [[package]]
@@ -3249,6 +3259,7 @@ dependencies = [
  "content",
  "ed25519-dalek",
  "effect-compiler",
+ "game-core",
  "game-files",
  "game-sites",
  "game-ui",
@@ -3260,7 +3271,6 @@ dependencies = [
  "mod-format",
  "mod-store",
  "mods-stamp",
- "oot",
  "oxc_allocator",
  "oxc_ast",
  "oxc_codegen",
@@ -3879,16 +3889,6 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 dependencies = [
  "critical-section",
  "portable-atomic",
-]
-
-[[package]]
-name = "oot"
-version = "0.1.0"
-dependencies = [
- "game-sites",
- "guest",
- "host-sys",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5921,10 +5921,10 @@ name = "sysmod-camera-centering"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "game-sites",
  "guest",
  "host-sys",
- "oot",
 ]
 
 [[package]]
@@ -5932,8 +5932,8 @@ name = "sysmod-cheats"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "host-sys",
- "oot",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -5971,8 +5971,8 @@ name = "sysmod-grass"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "host-sys",
- "oot",
  "serde_json",
 ]
 
@@ -5981,8 +5981,8 @@ name = "sysmod-hdr"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "host-sys",
- "oot",
 ]
 
 [[package]]
@@ -6013,10 +6013,10 @@ name = "sysmod-shadows"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "game-sites",
  "guest",
  "host-sys",
- "oot",
  "script",
  "serde_json",
 ]
@@ -6026,10 +6026,10 @@ name = "sysmod-sprint-walk"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "game-sites",
  "guest",
  "host-sys",
- "oot",
  "thiserror 2.0.21",
 ]
 
@@ -6038,10 +6038,10 @@ name = "sysmod-voice-language"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "game-sites",
  "guest",
  "host-sys",
- "oot",
 ]
 
 [[package]]
@@ -6049,10 +6049,10 @@ name = "sysmod-widescreen"
 version = "0.1.0"
 dependencies = [
  "api",
+ "game-core",
  "game-sites",
  "guest",
  "host-sys",
- "oot",
  "thiserror 2.0.21",
 ]
 

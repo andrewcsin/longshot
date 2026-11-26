@@ -2,7 +2,7 @@
 // (docs/modding/rules.md): one last rule of rules.damageTaken scales the hit the other mods' rules made, applied by the
 // game where it writes Link's life (both of its writes), natively, with no script running then. Half rounds up, so a
 // quarter-heart hit still hurts; healing is never changed; heart protection (the Cheats mod's) comes after it. Its
-// parity with the native mod it replaced, on written hits, was oot::rules' test in the commit before its crate went.
+// parity with the native mod it replaced, on written hits, was game_core::rules' test in the commit before its crate went.
 //
 // It works while the Debug tools are on (the Cheats mod's debug_tools, read through mod.json's "reads"): Normal
 // otherwise, or while the Cheats mod is off. Its setting keeps the Insert menu's key, damage_taken ("store": "options")

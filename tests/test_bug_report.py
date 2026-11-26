@@ -11,7 +11,7 @@ Checked:
   ### heading each), the GPU as written and the system naming its OS; its link fills in the form's own fields
   (Forgejo's field:<id> query, for ids the form has) and stays within 2000 characters: more switches than fit are
   counted, not listed;
-- where the player is comes from the last map line (the game side's oot::travel logs them), the run before's crash line is named;
+- where the player is comes from the last map line (the game side's game_core::travel logs them), the run before's crash line is named;
 - the switches set are listed by name, and a value only when it is a number, a size or on/off and its name holds none of
   TOKEN, KEY, ROOM, SECRET, PASS, SERVER, USER: paths, addresses, scripts and secrets are left out; other variables are not
   listed; the link carries the switches' names and never a value;
@@ -223,7 +223,7 @@ def wiring():
     check("blit_crop(cmd, src, sw, sh, crop, ask_image," in record and "menu" not in record and "ReportShot" not in replay,
           "the picture is not copied from the game's frame into shot_ask's own image, or the menu is drawn into it")
     host = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    travel = (ROOT / "game" / "crates" / "oot" / "src" / "travel.rs").read_text(encoding="utf-8")
+    travel = (ROOT / "game" / "crates" / "game-core" / "src" / "travel.rs").read_text(encoding="utf-8")
     check('log::info(&format!("map: {line}"));' in travel and "m.text(layout::SEQ_CURRENT_BANC)" in travel,
           "the host does not log the map (Sequence_CurrentBanc) the report's place comes from")
     # (the switches the report lists are the names longshot_env.txt takes: env_line_allowed's prefixes)

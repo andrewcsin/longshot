@@ -1,4 +1,4 @@
-//! Voice language: the game's Voice Language option kept after a restart (host/oot_voice.c).
+//! Voice language: the game's Voice Language option kept after a restart (host/game_voice.c).
 //!
 //! The game's voice resource (its update, f_80a9ca30) picks the voice files' language in two places only:
 //!
@@ -26,10 +26,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::layout;
+use game_core::call;
+use game_core::flags::{FlagKind, GameData};
 use game_sites::{SiteCx, SiteFn};
 use guest::GuestCtx;
-use oot::call;
-use oot::flags::{FlagKind, GameData};
 
 /// Whether the saved option is followed: on while the mod runs, off (the game's own answer, as shipped) otherwise.
 /// Set on any thread; the site reads it with one relaxed load at each hit, so a change shows at the next.
@@ -76,7 +76,7 @@ static WATCH: OptionWatch = OptionWatch::new();
 /// Whether a failed call of the game's function was logged.
 static CALL_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// `options.voiceWritten`'s logic (`hos_oot_voice_option`): the game's own function (`callee`) answers the voice
+/// `options.voiceWritten`'s logic (`hos_game_voice_option`): the game's own function (`callee`) answers the voice
 /// resource's question (x0 GameDataMgr, x1 the flag's hash; the answer in x0 bit 0); with `follow` on and the question
 /// the Voice Language option's, a change of its value since the update before also answers yes.
 pub fn voice_written(g: &mut GuestCtx<'_>, callee: u64, follow: bool, watch: &OptionWatch) {

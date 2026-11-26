@@ -139,12 +139,12 @@ the switches, the controls and the file). It holds:
   the mouse as a stick, the script, the bridge, the toggles, the menus' filters), and the flight and free camera cheats'
   inputs;
 - each motion read (`GetSixAxisSensorStates`): the gyroscope's readings the game is handed;
-- each player camera update (`oot::camera::mouse`, `game/crates/oot`): whether the native mouse camera was on, whether
+- each player camera update (`game_core::camera::mouse`, `game/crates/game-core`): whether the native mouse camera was on, whether
   the camera was free, whether a stick turned it, and the mouse's turn in degrees;
-- the mouse in the game's menus (`oot::menus`, `game/crates/oot`, Windows): the focus changes and Items page choices it makes by
+- the mouse in the game's menus (`game_core::menus`, `game/crates/game-core`, Windows): the focus changes and Items page choices it makes by
   calling the game (its clicks and scrolls are the controller's). A replay hands a focus only to one of the screen's
   buttons then, and an item only when it is one of Key Items'; any other is counted as not met;
-- the Debug tools' actions where the game takes them (`oot::debug`, `game/crates/oot`, over the cheats system mod's settings): teleports, the age
+- the Debug tools' actions where the game takes them (`game_core::debug`, `game/crates/game-core`, over the cheats system mod's settings): teleports, the age
   switch, items, Mark and Return, the hour, from the Insert menu, `HOS_INPUT_LIVE`'s `!cheat` or the control bridge;
 - the Debug tools' rows that change what the game does (heart protection, flight, the free camera, Link's speed, damage
   taken), at the start and at each change;
@@ -205,7 +205,7 @@ HOS_INPUT_PLAY=run.jsonl   HOS_REALTIME_STEP=0 HOS_FIXED_TIME=1767225600 ./longs
   actors and timers stay the replay's own: a corrected replay follows a route, it does not prove the run. The end gives
   the corrections' count, the largest and the mean.
 - **The host's own time-based choices.** A run that records or plays takes the OptimizeChangeBank hold
-  (`oot::fixes::ocb_hold`) and the texture heap's compaction gap (`oot::fixes::tex_compact`) by the game clock's time
+  (`game_core::fixes::ocb_hold`) and the texture heap's compaction gap (`game_core::fixes::tex_compact`) by the game clock's time
   instead of the wall's (`hos_input_movie_time`), so they land on the same frame of a replay as of its recording. One
   that records or plays from its start has no movie pacing (`host/nn_vi.c`).
 - **An exact replay** needs the same game: the 60 cap with Per frame (`HOS_REALTIME_STEP=0`), `HOS_FIXED_TIME`, the same

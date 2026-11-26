@@ -87,7 +87,7 @@ def main():
     need(pres.index("fs::kFrameTime") < pres.index("fps_clock()"), "fps_presented reads the clock below Frame time")
     need("fps_breakdown_on()" in body(fps, "FpsRender::FpsRender()"), "the renderer's timer runs while the Breakdown is off")
     need("fps_breakdown_on()" in (vk / "vk_fps.h").read_text(encoding="utf-8"), "FpsWait is not gated on the Breakdown")
-    need("host->slept_ns" in pres, "the host's sleeps (pacing, OoT's present poll) are not read")
+    need("host->slept_ns" in pres, "the host's sleeps (pacing, the game's present poll) are not read")
 
     api = (vk / "vk_api.h").read_text(encoding="utf-8")
     ver = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
@@ -99,7 +99,7 @@ def main():
     need("present_poll_next = 1;" in body(threads, "int hos_site_present_poll_sleep(")
          and "slept_since(present_poll, t0)" in body(threads, "HLE(_ZN2nn2os11SleepThread")
          and "hos_poll_slept_ns" in backend and "hos_acquire_slept_ns" in backend,
-         "the guest's sleeps are not counted, OoT's present poll apart")
+         "the guest's sleeps are not counted, the game's present poll apart")
     # (off: the host reads no clock for them)
     need("hos_fps_timing ? hos_now_ns() : 0" in body(threads, "HLE(_ZN2nn2os11SleepThread")
          and "if (hos_fps_timing)" in body((ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8"), "void hos_vi_native_acquire(")

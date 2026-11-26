@@ -2,7 +2,7 @@
 (a 4:3 CRT, 16:10, 5:4 and narrower, 21:9, 32:9, 48:9), and the game's own picture for 16:9.
 
 The math is the widescreen system mod's Rust now (game/mods/widescreen/src/picture.rs Picture::for_screen, over
-game/crates/oot's sysmods/widescreen.rs, exported as game/game.h's game_wide_picture). Its test
+game/crates/game-core's sysmods/widescreen.rs, exported as game/game.h's game_wide_picture). Its test
 the_shapes_of_every_screen runs this check's cases (cargo test, with the game side's other tests); here, from the
 source: the Rust test holds every case below, unchanged and no others, game_wide_picture makes the picture with
 Picture::for_screen at HOS_WIDE_MAX_PX's pixels, and host/hos_main.c hands the screen's ratio and the Output resolution

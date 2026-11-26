@@ -519,7 +519,7 @@ unsafe extern "C" {
     pub fn hos_prompts_font_entry(entry: u32) -> u32;
 }
 
-// The mouse in the game's own menus (host/display.c): Windows only, as the game's menus' mouse is (game/oot_menu.c
+// The mouse in the game's own menus (host/display.c): Windows only, as the game's menus' mouse is (game/game_menu.c
 // has it under `_WIN32`; host/posix's display has none of it).
 #[cfg(windows)]
 unsafe extern "C" {
@@ -562,7 +562,7 @@ unsafe extern "C" {
 // The present's and the output preview's C site callbacks (`game_host.h`; host/nvn_native.c, which keeps their state,
 // and host/hos_thread.c for the poll's sleep), which the core installs as the engine's callbacks on their sites.
 unsafe extern "C" {
-    /// `present.eventPoll and present.eventPollLoop`, OoT's present poll answered at once with the render thread, else the call made.
+    /// `present.eventPoll and present.eventPollLoop`, the game's present poll answered at once with the render thread, else the call made.
     pub fn hos_site_present_event_poll(c: *mut Ctx) -> c_int;
     /// `present.pollSleep`, the next sleep counted as the present poll's.
     pub fn hos_site_present_poll_sleep(c: *mut Ctx) -> c_int;

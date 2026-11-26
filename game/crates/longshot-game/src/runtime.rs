@@ -438,7 +438,7 @@ pub fn frame(main: &MainThread, frame: u64) {
     with(main, |main, rt| {
         let now = host_sys::time::now_ns();
         // (the frame's seconds as the game counts them, else the wall clock's, at most a tenth of a second)
-        let dt = oot::video::frame_seconds().map_or_else(
+        let dt = game_core::video::frame_seconds().map_or_else(
             || if rt.last_ns == 0 { 0.0 } else { ((now - rt.last_ns) as f64 / 1e9).clamp(0.0, 0.1) },
             f64::from,
         );
@@ -482,15 +482,15 @@ pub struct TravelHooks;
 
 impl script::testing::TestHooks for TravelHooks {
     fn destination(&self, i: usize) -> Option<(Option<String>, Option<String>)> {
-        oot::travel::destination_maps(i).map(|(c, a)| (c.map(str::to_owned), a.map(str::to_owned)))
+        game_core::travel::destination_maps(i).map(|(c, a)| (c.map(str::to_owned), a.map(str::to_owned)))
     }
 
     fn teleport(&self, index: i32) -> i32 {
-        usize::try_from(index).ok().and_then(oot::travel::ask_teleport).map_or(0, |t| t.0)
+        usize::try_from(index).ok().and_then(game_core::travel::ask_teleport).map_or(0, |t| t.0)
     }
 
     fn age(&self, adult: bool) -> i32 {
-        oot::travel::ask_age(adult).0
+        game_core::travel::ask_age(adult).0
     }
 
     fn result(&self, ticket: i32) -> (i32, String, String) {

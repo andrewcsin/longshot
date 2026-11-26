@@ -1,5 +1,5 @@
 """The Debug tab's inventory items: the cheats system mod's data (game/mods/cheats/debug.json), whose pouch names must be
-game/crates/oot's travel.rs INVENTORY_ITEMS in its order, as an edit's action names an item by its place. No two items
+game/crates/game-core's travel.rs INVENTORY_ITEMS in its order, as an edit's action names an item by its place. No two items
 share a label or a pouch name, and travel.rs's INVENTORY_PROBES names no spelling twice. The Hookshot and the Longshot
 are two items of the game, each with its own row: the project's rename to Longshot once made the Hookshot's row a second
 Longshot (Item_Hookshot and Weapon_Range_Hookshot gone), so the Debug tab could not give the Hookshot.
@@ -26,7 +26,7 @@ def rust_list(text, name):
 def main():
     data = json.loads((ROOT / "game/mods/cheats/debug.json").read_text(encoding="utf-8"))
     items = [i for s in data["items"] for i in s["items"]]
-    travel = (ROOT / "game/crates/oot/src/travel.rs").read_text(encoding="utf-8")
+    travel = (ROOT / "game/crates/game-core/src/travel.rs").read_text(encoding="utf-8")
     failures = []
     if [i[1] for i in items] != rust_list(travel, "INVENTORY_ITEMS"):
         failures.append("debug.json's pouch names are not travel.rs INVENTORY_ITEMS in its order")

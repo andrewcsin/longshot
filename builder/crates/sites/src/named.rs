@@ -1,5 +1,5 @@
 //! The named locations (docs/dev/reference/hooks.md, "Named locations"): a function or a datum of the game's that the
-//! game side's Rust reads by its name (`game/crates/oot/src/locations.rs`, `Location`), and where each is in each build:
+//! game side's Rust reads by its name (`game/crates/game-core/src/locations.rs`, `Location`), and where each is in each build:
 //! the core's `game/sites/sites.toml`, its `[[location]]` tables beside its sites, each with a `builds` entry a build. The port of nx2/hooks.py's
 //! `parse_named`, `check_named` and `locations_table_c`.
 //!
@@ -115,7 +115,7 @@ pub fn parse_named(text: &str, place: &str, build_id: &str) -> Result<Vec<Named>
     Ok(out)
 }
 
-/// The names the game's Rust reads (`game/crates/oot/src/locations.rs`): each `<ident> = "<name>",` line of its
+/// The names the game's Rust reads (`game/crates/game-core/src/locations.rs`): each `<ident> = "<name>",` line of its
 /// `locations!` list, by its identifier. A name's identifier is the name with each dot an underscore.
 pub fn game_list(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -167,7 +167,7 @@ pub fn check_named(
             && list.get(&ident(&l.name)) != Some(&l.name)
         {
             bad.push(format!(
-                "  {}: game/crates/oot/src/locations.rs has no {} = \"{}\" line (the game would never read it)",
+                "  {}: game/crates/game-core/src/locations.rs has no {} = \"{}\" line (the game would never read it)",
                 l.name,
                 ident(&l.name),
                 l.name
@@ -188,7 +188,7 @@ pub fn locations_c(locs: &[Named]) -> String {
     pairs.sort_unstable();
     let mut s = String::from(
         "/* Written by longshot-builder: the build's named locations, each one's guest address (game/sites/\n   \
-         sites.toml's [[location]] tables, each one's builds entry for the build; game/crates/oot's Location reads them\n   \
+         sites.toml's [[location]] tables, each one's builds entry for the build; game/crates/game-core's Location reads them\n   \
          through host_sys::locations). */\n\
          #include <stdint.h>\n\
          const char *const *a64_locations_resolved(const uint64_t **at);\n",

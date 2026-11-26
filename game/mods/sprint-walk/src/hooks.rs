@@ -1,5 +1,5 @@
-//! Sprint: Link sprints while his input flags hold the dash input (host/oot_sprint.c, the hook sites `sprint.link` and
-//! `sprint.stance` of host/oot_sites.c).
+//! Sprint: Link sprints while his input flags hold the dash input (host/game_sprint.c, the hook sites `sprint.link` and
+//! `sprint.stance` of host/game_sites.c).
 //!
 //! The dash input is the flag the game sets itself for the run that follows a roll. Two places load Link's input
 //! flags, and right after each load the sites OR the bit in while the sprint is on, so the game's own sprint runs: its
@@ -15,7 +15,7 @@ use game_sites::ValueId;
 use guest::GuestCtx;
 
 use crate::layout;
-use oot::mem;
+use game_core::mem;
 
 /// Whether `link` is the Link the player controls. Link's class has one more instance the player does not control:
 /// the game's actor manager names the controlled one, whose actor must be Link's own.

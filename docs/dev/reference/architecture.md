@@ -15,7 +15,7 @@ how the renderer accounts for memory and decides per PC, and the rules the code 
 |---|---|---|
 | The builder | [`builder/`](../../../builder) | `longshot-builder`: reads the dump, lays out the image, lifts each guest function to LLVM IR through its mid IR, compiles and links the game and the renderer, writes the game folder ([the builder](builder.md)) |
 | The host | [`host/`](../../../host) | Horizon OS: threads, SVCs, memory, file system, HID, audio, display, and NVN2 (`nvn_native.c`) |
-| The game | [`game/`](../../../game) | Everything about Ocarina of Time: the hook sites (as data the lift reads) and their callbacks ([hook sites](hooks.md)), the game's features, the mods' loader, its Insert menu rows and its Rust; behind [`game/game.h`](../../../game/game.h) and [`host/game_host.h`](../../../host/game_host.h) ([the game side](#the-game-side)) |
+| The game | [`game/`](../../../game) | Everything about the game: the hook sites (as data the lift reads) and their callbacks ([hook sites](hooks.md)), the game's features, the mods' loader, its Insert menu rows and its Rust; behind [`game/game.h`](../../../game/game.h) and [`host/game_host.h`](../../../host/game_host.h) ([the game side](#the-game-side)) |
 | The game's Rust | [`longshot-rs/`](../../../longshot-rs), [`game/crates/`](../../../game/crates) | The one staticlib the game links (`liblongshot_rs.a`): the game's crates, ported from its C one part at a time |
 | The renderer | [`gpu/vk/`](../../../gpu/vk) | The Vulkan back end: replays NVN2 command streams, translates shaders, presents, runs upscalers and frame generation |
 | Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | Eden's SM86 shader recompiler, SDL, ImGui, zstd, libopus, Tracy, the upscaler SDKs' headers. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
@@ -44,7 +44,7 @@ mkw-recomp so its fixes still apply as a patch, which is why game-specific code 
 ### The game side
 
 `host/` and `gpu/` are the generic Switch: Horizon OS and the NVN2 replay, which know nothing of the game. Everything
-about Ocarina of Time is in `game/` ([its README](../../../game/README.md)). The line between them is two headers:
+about the game is in `game/` ([its README](../../../game/README.md)). The line between them is two headers:
 
 - [`host/game_host.h`](../../../host/game_host.h): what the host gives the game. Guest memory and `Ctx`, calling the
   game's functions (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the
@@ -54,7 +54,7 @@ about Ocarina of Time is in `game/` ([its README](../../../game/README.md)). The
   frame's hooks, the input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance
   summary, the files mods replace, the game's settings for the Insert menu and its post-process passes. With [`game/options.h`](../../../game/options.h), the game's option ids, it is
   all `host/` and `gpu/` include of `game/`. Its names are generic (`game_*`): no file of `host/` or `gpu/` names an
-  `oot_` symbol.
+  `game_` symbol.
 
 `tests/test_game_boundary.py` checks both sides. Each hook is a plain C function; a table of function pointers is used
 only where the host keeps one already (the control bridge's `HosControlGame`). The game's C is compiled with the
@@ -133,7 +133,7 @@ flowchart TD
     overlay -->|yes| ovfile["the overlay's file"]
     overlay -->|no| mods{"a mod has the file?<br/>(mods.c)"}
     mods -->|yes| modfile["the mod's file"]
-    mods -->|no| damaged{"a texture damaged in this dump,<br/>with a whole stand-in? (oot::fixes::damaged_files)"}
+    mods -->|no| damaged{"a texture damaged in this dump,<br/>with a whole stand-in? (game_core::fixes::damaged_files)"}
     damaged -->|yes: the stand-in| api
     damaged -->|no| api["host/romfs.h"]
     api --> where{"an index open?"}
@@ -691,7 +691,7 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    `finish_upscale_picture`, on every path that writes the picture (FSR 3.1's, the temporal chain's, the TAAU
    stand-in's, the network's own dispatch, the upscale stub's), **before** ReShade's and `framegen_hud_before`, so frame
    generation's HUD-less copy and its made frames carry the effect. `beforeHud` (`GAME_PASS_OUTPUT`) is the same moment
-   in OoT (its HUD is drawn right after the upscale), after the `afterUpscale` effects. The input is not written where the
+   in the game (its HUD is drawn right after the upscale), after the `afterUpscale` effects. The input is not written where the
    network reads it in another format than the image's (the fixed shares' RGB9E5 bits in a B10G11R11 image) or on the
    stub's path: the effect is told `unsupported`.
 4. **The passes are the renderer's own images, the game's picture written once.** `fx_load.comp` copies the picture into an
@@ -771,7 +771,7 @@ The game side keeps the hooks (`api::services::gfx_programs`) and publishes them
    leaves the program as it is and logs why. A change of the curves (the table's `curves_hash`) drops the programs
    picked before it. The renderer knows no fit and no curve: the hdr system mod's PsychoV35 is one
    (`game/mods/hdr`).
-5. **The scene buffer's format is the host's.** A mod asks for the RGBA16F scene (`oot::render::want_scene_rgba16f`);
+5. **The scene buffer's format is the host's.** A mod asks for the RGBA16F scene (`game_core::render::want_scene_rgba16f`);
    the host takes it with Native HDR alone (`hos_scene_rgba16f`, the site `render.sceneFormat`), and the renderer asks
    the host (`MkwVkHost.scene_rgba16f`, version 73) where the upscalers decide which scene they take
    (`vk_menu.h scene_rgba16f`).

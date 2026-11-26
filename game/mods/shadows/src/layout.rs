@@ -3,10 +3,10 @@
 //! cascade, after the light basis main+0x713620; `shadow.fitBox`, x20 the cascade, where the box fit's modes meet,
 //! main+0x713efc).
 //!
-//! The build e0f3ccfa (Ocarina of Time 1.1.1) addresses and fields this mod reads and writes, its own (they were
-//! `oot::layout`'s: the core names no mod).
+//! The build e0f3ccfa (the game's 1.1.1) addresses and fields this mod reads and writes, its own (they were
+//! `game_core::layout`'s: the core names no mod).
 
-use oot::mem::Field;
+use game_core::mem::Field;
 
 /// The shadow object, at `shadow.cascadeSize`.
 pub const SHADOW_REG: usize = 19;

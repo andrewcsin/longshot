@@ -141,7 +141,7 @@ def main():
     os.makedirs(out)
     pinned = os.path.join(out, "options.ini")
     ab.pin_options(a.options, pinned, False, False)
-    for k in [k for k in os.environ if k.startswith(("HOS_", "RX_", "A64_", "OOT_"))]:
+    for k in [k for k in os.environ if k.startswith(("HOS_", "RX_", "A64_", "GAME_"))]:
         del os.environ[k]
     results = []
     for k in range(1, a.pairs + 1):

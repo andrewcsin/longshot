@@ -6,7 +6,7 @@
 //! - built with the workspace's `game` profile (`panic = "abort"`): a panic stops the game, it never unwinds into C;
 //! - no `extern "C"` function lets a panic out (with abort, none can).
 
+/// The game's code (game/crates/game-core): its engine callbacks and the inline sites' functions.
+pub use game_core;
 /// The game side: `game/game.h`'s functions (game/crates/longshot-game), over every game crate.
 pub use longshot_game;
-/// Ocarina of Time's code (game/crates/oot): its engine callbacks and the inline sites' functions.
-pub use oot;

@@ -1,7 +1,7 @@
 //! The high-fps correctness fixes: the game's per-frame steps kept right under a Frame rate cap above 60, where the
 //! frame step is the frame's own time (`frame.seconds`, host/nn_vi.c: 0.5 at 120 fps), and the cloth's time below 60.
 //! At a cap of 60 (no frame time given: `frame.seconds` is 0, "not timed") every rule returns what the game computed,
-//! so nothing changes. (This was host/oot_high_fps.c and .h, and the sites' callbacks of host/oot_sites.c.)
+//! so nothing changes. (This was host/game_high_fps.c and .h, and the sites' callbacks of host/game_sites.c.)
 //!
 //! - **The sound manager's job** (f_80435300, its phase in w2): phase 0 hands the game step to the sound engine, whose
 //!   fade and delay timers and parameter ramps count updates of at least one whole step. Fed less, some sounds are not
@@ -265,7 +265,7 @@ pub fn sound_partial(step: f32, timed: bool) -> bool {
     timed && step > 0.0 && step < 1.0
 }
 
-/// The sound job's gate for one phase (`oot_sound_gate`): `true` runs the job now, `false` returns from it at once.
+/// The sound job's gate for one phase (`game_sound_gate`): `true` runs the job now, `false` returns from it at once.
 pub fn sound_gate_step(g: &mut SoundGate, phase: u32, step: f32, timed: bool) -> bool {
     if !timed {
         // (a cap of 60: every phase of every frame, whatever came before)
@@ -294,21 +294,21 @@ pub fn sound_gate_step(g: &mut SoundGate, phase: u32, step: f32, timed: bool) ->
 }
 
 /// The step phase 0 hands to the sound engine (a float's bits): a whole one while the gate holds the job to whole
-/// steps (`oot_sound_step`).
+/// steps (`game_sound_step`).
 #[must_use]
 pub fn sound_step_rule(step_bits: u32, timed: bool) -> u32 {
     if sound_partial(float(step_bits), timed) { bits(1.0) } else { step_bits }
 }
 
 /// The frame's seconds the music manager reads beside the step: a whole step's while the gate holds the job (the
-/// seconds over the step; the game's own base, 60 or the half-rate mode's 30, stays in it) (`oot_sound_seconds`).
+/// seconds over the step; the game's own base, 60 or the half-rate mode's 30, stays in it) (`game_sound_seconds`).
 #[must_use]
 pub fn sound_seconds_rule(seconds_bits: u32, step_bits: u32, timed: bool) -> u32 {
     let step = float(step_bits);
     if sound_partial(step, timed) { bits(float(seconds_bits) / step) } else { seconds_bits }
 }
 
-/// The solver's steps (`oot_solver_steps`): `game` the game's own count, `scaled_bits` the float it cut (frame step
+/// The solver's steps (`game_solver_steps`): `game` the game's own count, `scaled_bits` the float it cut (frame step
 /// x the steps of a 60 fps frame + 0.001), `per_frame_bits` the steps of a 60 fps frame.
 #[must_use]
 pub fn solver_steps_rule(game: i32, scaled_bits: u32, per_frame_bits: u32, timed: bool) -> i32 {
@@ -323,7 +323,7 @@ pub fn solver_steps_rule(game: i32, scaled_bits: u32, per_frame_bits: u32, timed
     steps.max(game)
 }
 
-/// A horse's jump (`oot_horse_whole_step`): `true` when f_82c59eb0's step is under 1 only because the frame is short,
+/// A horse's jump (`game_horse_whole_step`): `true` when f_82c59eb0's step is under 1 only because the frame is short,
 /// so its branch for steps under 1 (slow motion) is skipped; `false` when the game's own test decides. `frame_step_bits`
 /// is this frame's step (0 when there is none). The step is the frame's own when within 0.1% of it.
 #[must_use]
@@ -335,7 +335,7 @@ pub fn horse_whole_step_rule(step_bits: u32, frame_step_bits: u32, timed: bool) 
     step >= frame * 0.999
 }
 
-/// A moving floor's carry (`oot_floor_carry_slow`): `true` when the modules' slow-time test stands (asked once the
+/// A moving floor's carry (`game_floor_carry_slow`): `true` when the modules' slow-time test stands (asked once the
 /// game's, 1/dt over 100, held), `false` when the frame is short and not slow, so the floor carries in full. On a frame
 /// of a 60 fps one or longer 1/dt times the step is at least 1/dt: the game's verdict.
 #[must_use]
@@ -347,7 +347,7 @@ pub fn floor_carry_slow_rule(inv_dt_bits: u32, frame_step_bits: u32, timed: bool
     inv_dt * step > 100.0
 }
 
-/// Whether a body's vertical speed on a jump's takeoff update is the takeoff's (`oot_takeoff_match`): upward and within
+/// Whether a body's vertical speed on a jump's takeoff update is the takeoff's (`game_takeoff_match`): upward and within
 /// 2% of the jump's, on a frame under a 60 fps one.
 #[must_use]
 pub fn takeoff_match(vy: f32, jump: f32, step: f32) -> bool {
@@ -357,7 +357,7 @@ pub fn takeoff_match(vy: f32, jump: f32, step: f32) -> bool {
     (vy - jump).abs() <= 0.02 * jump
 }
 
-/// A body's vertical speed on the update after a jump's takeoff (`oot_takeoff_rest_speed`): `vy` now, `vy0` and
+/// A body's vertical speed on the update after a jump's takeoff (`game_takeoff_rest_speed`): `vy` now, `vy0` and
 /// `step0` the takeoff update's speed and step, `step` this frame's. When the game asks for no vertical speed now (at
 /// most 10% of `vy0` either way: a backflip's fall starts from rest), the rest of the takeoff's 60 fps step,
 /// `vy0 (1 - step0) / 60` m, over this frame's time, `step / 60` s, is added. A body still rising is left as it is.
@@ -417,7 +417,7 @@ impl DriveCarry {
     }
 }
 
-/// A driven body's target with last update's shortfall carried (`oot_drive_carry`). `body` the body; `update` Link's
+/// A driven body's target with last update's shortfall carried (`game_drive_carry`). `body` the body; `update` Link's
 /// update count now; `driven`: Link's body driven to a target above a 60 fps cap on a frame under a 60 fps one
 /// (`false`: the game's target is left as it is, and the next driven call comes after a gap); `at` the body's position
 /// now; `target` the game's (the position plus this frame's move), changed in place.
@@ -463,7 +463,7 @@ pub fn drive_carry(st: &mut DriveCarry, body: u64, update: u32, driven: bool, at
     st.held = true;
 }
 
-/// The cloth's time (`oot_cloth_seconds`): the step context's time, times the game's frame step below 60 fps (floats'
+/// The cloth's time (`game_cloth_seconds`): the step context's time, times the game's frame step below 60 fps (floats'
 /// bits). A step of 1 or less, or not a number, 0, below 0 or over 8 (the host's longest step is 4), and `on` false
 /// (`HOS_FPS_CLOTH=0`), keep the game's.
 #[must_use]
@@ -504,7 +504,7 @@ impl ClothGate {
     }
 }
 
-/// The cloth's solve gate (`oot_cloth_gate`): `true` solves the cloth now, `false` holds it this frame. `clock` the
+/// The cloth's solve gate (`game_cloth_gate`): `true` solves the cloth now, `false` holds it this frame. `clock` the
 /// game clock in 60ths, `step` the game's frame step, `on` `HOS_FPS_CLOTH_60`, `timed` a cap above 60.
 pub fn cloth_gate_step(g: &mut ClothGate, clock: f64, step: f32, on: bool, timed: bool) -> bool {
     if !on || !timed || !(step > 0.0 && step < 1.0) || clock.is_nan() {
@@ -530,7 +530,7 @@ pub struct SongCue {
     pub runs: u64,
 }
 
-/// The note flag a song's playback reads (`oot_song_cue`): `set` the game's, `runs` the sound job's runs so far.
+/// The note flag a song's playback reads (`game_song_cue`): `set` the game's, `runs` the sound job's runs so far.
 /// `true` when the playback goes on a note.
 pub fn song_cue_step(s: &mut SongCue, set: bool, runs: u64, timed: bool) -> bool {
     // (read before the job ran again: the same note)
@@ -575,7 +575,7 @@ mod sound {
 
 static SOUND: SpinCell<{ sound::WORDS }> = SpinCell::new();
 
-/// The sound manager's job at its head (f_80435300, `hos_oot_sound_gate`): `phase` its w2. `false`: the job returns at
+/// The sound manager's job at its head (f_80435300, `hos_game_sound_gate`): `phase` its w2. `false`: the job returns at
 /// once.
 pub fn sound_gate(phase: u32) -> bool {
     let t = timed();
@@ -606,12 +606,12 @@ pub fn sound_gate(phase: u32) -> bool {
     });
     if let Some(ran) = ran {
         let held = if sound_partial(step, t) { ", held to 60 Hz" } else { "" };
-        host_sys::log::info(&format!("oot: sound job ran {ran} of the last 600 frames (step {:.3}{held})", step));
+        host_sys::log::info(&format!("game: sound job ran {ran} of the last 600 frames (step {:.3}{held})", step));
     }
     run
 }
 
-/// After f_832b7b50 in a song's playback (`hos_oot_song_cue`; `site` 0: f_832b2af0, the song just played; 1:
+/// After f_832b7b50 in a song's playback (`hos_game_song_cue`; `site` 0: f_832b2af0, the song just played; 1:
 /// f_832b2dc0, the ocarina's other melody playback): `game` its result (bit 0: the note flag is set). Above a cap of
 /// 60, bit 0 cleared when the flag was read set before and the sound job has not run since.
 #[must_use]
@@ -638,30 +638,30 @@ pub fn song_cue(site: usize, game: u64) -> u64 {
     });
     if let Some(held) = held {
         host_sys::log::info(&format!(
-            "oot: a song's playback read its note flag set again before the sound job ran {held} of the last 600 reads"
+            "game: a song's playback read its note flag set again before the sound job ran {held} of the last 600 reads"
         ));
     }
     if cue { game } else { game & !1 }
 }
 
-/// The step f_80435300's phase 0 hands to the sound engine, and the music manager's update reads (`hos_oot_sound_step`).
+/// The step f_80435300's phase 0 hands to the sound engine, and the music manager's update reads (`hos_game_sound_step`).
 #[must_use]
 pub fn sound_step(step_bits: u32) -> u32 {
     sound_step_rule(step_bits, timed())
 }
 
-/// The frame's seconds f_83373400 reads, with the step beside it (`hos_oot_sound_seconds`).
+/// The frame's seconds f_83373400 reads, with the step beside it (`hos_game_sound_seconds`).
 #[must_use]
 pub fn sound_seconds(seconds_bits: u32, step_bits: u32) -> u32 {
     sound_seconds_rule(seconds_bits, step_bits, timed())
 }
 
-/// f_83373400's head (`hos_oot_bgm_begin`): the change flags held back since its last run are this run's.
+/// f_83373400's head (`hos_game_bgm_begin`): the change flags held back since its last run are this run's.
 pub fn bgm_begin() {
     SOUND.with(|w| w[sound::BGM] = (w[sound::BGM] & 0xff) << 8);
 }
 
-/// f_83373400's reads of the change flags (`hos_oot_bgm_flags`; `at` their guest address, `flags` the byte it read):
+/// f_83373400's reads of the change flags (`hos_game_bgm_flags`; `at` their guest address, `flags` the byte it read):
 /// with the ones held back.
 #[must_use]
 pub fn bgm_flags(at: u64, flags: u64) -> u64 {
@@ -672,7 +672,7 @@ pub fn bgm_flags(at: u64, flags: u64) -> u64 {
     flags | run
 }
 
-/// The solver steps of f_838ceb80 / f_838cfc10 (`hos_oot_solver_steps`).
+/// The solver steps of f_838ceb80 / f_838cfc10 (`hos_game_solver_steps`).
 #[must_use]
 pub fn solver_steps(game: u32, scaled_bits: u32, per_frame_bits: u32) -> u32 {
     static CALLS: AtomicI64 = AtomicI64::new(0);
@@ -680,7 +680,7 @@ pub fn solver_steps(game: u32, scaled_bits: u32, per_frame_bits: u32) -> u32 {
     if fps_log() && CALLS.fetch_add(1, Ordering::Relaxed) % 600 == 0 {
         let per_frame = float(per_frame_bits);
         host_sys::log::info(&format!(
-            "oot: physics solver steps {steps} (the game's {}: frame step {:.3} x {:.0} steps a 60 fps frame)",
+            "game: physics solver steps {steps} (the game's {}: frame step {:.3} x {:.0} steps a 60 fps frame)",
             game as i32,
             f64::from((float(scaled_bits) - 0.001) / per_frame),
             f64::from(per_frame)
@@ -689,7 +689,7 @@ pub fn solver_steps(game: u32, scaled_bits: u32, per_frame_bits: u32) -> u32 {
     steps as u32
 }
 
-/// f_82c59eb0's test of its step against 1, a horse's jump (`hos_oot_horse_whole_step`): `true`, the step is the whole
+/// f_82c59eb0's test of its step against 1, a horse's jump (`hos_game_horse_whole_step`): `true`, the step is the whole
 /// frame's, the branch for steps under 1 is skipped.
 #[must_use]
 pub fn horse_whole_step(step_bits: u32) -> bool {
@@ -703,7 +703,7 @@ pub fn horse_whole_step(step_bits: u32) -> bool {
         let n = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
         if n % 600 == 0 {
             host_sys::log::info(&format!(
-                "oot: a horse's jump blend: the whole-frame step skipped the slow-motion branch {s} of {n} times (step \
+                "game: a horse's jump blend: the whole-frame step skipped the slow-motion branch {s} of {n} times (step \
                  {:.3}, the frame's {:.3})",
                 f64::from(float(step_bits)),
                 f64::from(float(frame))
@@ -714,7 +714,7 @@ pub fn horse_whole_step(step_bits: u32) -> bool {
 }
 
 /// The three modules' slow-time test before they carry a character by a tenth of its floor's velocity
-/// (`hos_oot_floor_carry_slow`; `inv_dt_bits` the physics' 1/dt, which was over 100): `true`, the tenth (the game's
+/// (`hos_game_floor_carry_slow`; `inv_dt_bits` the physics' 1/dt, which was over 100): `true`, the tenth (the game's
 /// verdict).
 #[must_use]
 pub fn floor_carry_slow(inv_dt_bits: u32) -> bool {
@@ -727,7 +727,7 @@ pub fn floor_carry_slow(inv_dt_bits: u32) -> bool {
         let n = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
         if n % 600 == 0 {
             host_sys::log::info(&format!(
-                "oot: a moving floor's carry: the slow-time tenth kept {k} of {n} times (1/dt {:.1}, the frame's step \
+                "game: a moving floor's carry: the slow-time tenth kept {k} of {n} times (1/dt {:.1}, the frame's step \
                  {:.3})",
                 f64::from(float(inv_dt_bits)),
                 f64::from(float(frame))
@@ -752,7 +752,7 @@ const TAKEOFF_BODIES: usize = 8;
 /// the next update is still to come; the speed and that frame's step), then the next one to fill.
 static TAKEOFF: SpinCell<{ TAKEOFF_BODIES * 3 + 1 }> = SpinCell::new();
 
-/// f_80b97d10's end (`hos_oot_jump_speed`): the velocity it wrote (`vec`: x, y, z). Its vertical part, when (host
+/// f_80b97d10's end (`hos_game_jump_speed`): the velocity it wrote (`vec`: x, y, z). Its vertical part, when (host
 /// time) and which takeoff it is are kept for the bodies' velocities in the next 50 ms.
 pub fn jump_speed(vec: u64) {
     if vec == 0 || mem::at(vec, 0, layout::VEC_SIZE).is_none() {
@@ -764,7 +764,7 @@ pub fn jump_speed(vec: u64) {
     JUMP_NS.store(host_sys::time::now_ns(), Ordering::Release);
 }
 
-/// f_804f5030, before its set-velocity call for a body (`hos_oot_takeoff_velocity`): `object` the body's object,
+/// f_804f5030, before its set-velocity call for a body (`hos_game_takeoff_velocity`): `object` the body's object,
 /// `velocity` the guest address of the linear velocity the call reads (x, y, z). A body handed the takeoff's speed in
 /// the takeoff's own update (within half that frame of f_80b97d10) is kept; on its next call, the vertical speed
 /// [`takeoff_rest_speed`] gives. It returns at once while no takeoff is waiting.
@@ -836,7 +836,7 @@ pub fn takeoff_velocity(object: u64, velocity: u64) {
         let n = LIFTS.fetch_add(1, Ordering::Relaxed) + 1;
         if n % 20 == 1 {
             host_sys::log::info(&format!(
-                "oot: a jump's takeoff: a body rises {:.1} cm more on the update after it ({:.3} m/s, the game's {:.3}; \
+                "game: a jump's takeoff: a body rises {:.1} cm more on the update after it ({:.3} m/s, the game's {:.3}; \
                  steps {:.3}, {:.3}; {n} lifts)",
                 100.0 * f64::from(speed - vy) * f64::from(step) / 60.0,
                 f64::from(speed),
@@ -857,7 +857,7 @@ static LINK_UPDATES: AtomicU32 = AtomicU32::new(0);
 /// The driven body's [`DriveCarry`].
 static DRIVE: SpinCell<5> = SpinCell::new();
 
-/// Link's update (`hos_oot_note_link`, from host/hos_main.c's `hos_oot_lift_player`): his components (actor +624);
+/// Link's update (`hos_game_note_link`, from host/hos_main.c's `hos_game_lift_player`): his components (actor +624);
 /// their +0x50, +0x20, +0x10, +8 is his physics character, whose +0x20 is his rigid body. Each pointer is checked to be
 /// in guest memory. The count of his updates goes first, whatever the walk finds.
 pub fn note_link(components: u64) {
@@ -876,7 +876,7 @@ fn read_vec3(base: u64, offs: [u64; 3]) -> Option<[f32; 3]> {
     Some([mem::read::<f32>(base, offs[0])?, mem::read::<f32>(base, offs[1])?, mem::read::<f32>(base, offs[2])?])
 }
 
-/// f_804f5030, on its path for a body driven to a target, before it reads the target (`hos_oot_drive_target`):
+/// f_804f5030, on its path for a body driven to a target, before it reads the target (`hos_game_drive_target`):
 /// `controller` (its target at +0x3c, its flags at +0x100), `body` (its position at +0x8c, +0x9c, +0xac).
 pub fn drive_target(controller: u64, body: u64) {
     static CALLS: AtomicI64 = AtomicI64::new(0);
@@ -915,7 +915,7 @@ pub fn drive_target(controller: u64, body: u64) {
     if fps_log() && (CALLS.fetch_add(1, Ordering::Relaxed) + 1) % 600 == 0 {
         let d: f32 = (0..3).map(|i| (target[i] - game[i]) * (target[i] - game[i])).sum::<f32>().sqrt();
         host_sys::log::info(&format!(
-            "oot: Link's driven body: its target carried {:.4} m more than the game's (step {:.3})",
+            "game: Link's driven body: its target carried {:.4} m more than the game's (step {:.3})",
             f64::from(d),
             f64::from(step)
         ));
@@ -925,7 +925,7 @@ pub fn drive_target(controller: u64, body: u64) {
 // ---- the cloth ----
 
 /// The time f_81b3aa48 loads from the cloth's step context, times the game's frame step below 60 fps
-/// (`hos_oot_cloth_seconds`).
+/// (`hos_game_cloth_seconds`).
 #[must_use]
 pub fn cloth_seconds(seconds_bits: u32, step_bits: u32) -> u32 {
     static CALLS: AtomicI64 = AtomicI64::new(0);
@@ -935,7 +935,7 @@ pub fn cloth_seconds(seconds_bits: u32, step_bits: u32) -> u32 {
         let n = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
         if n % 600 == 1 {
             host_sys::log::info(&format!(
-                "oot: cloth time {:.2} ms (the game's {:.2} ms: frame step {:.3}; {n} setups)",
+                "game: cloth time {:.2} ms (the game's {:.2} ms: frame step {:.3}; {n} setups)",
                 f64::from(float(seconds) * 1000.0),
                 f64::from(float(seconds_bits) * 1000.0),
                 f64::from(float(step_bits)),
@@ -948,7 +948,7 @@ pub fn cloth_seconds(seconds_bits: u32, step_bits: u32) -> u32 {
 /// The cloth's [`ClothGate`], and `HOS_FPS_LOG`'s counts (the jobs and their solves).
 static CLOTH: SpinCell<4> = SpinCell::new();
 
-/// f_81b47080's head, the cloth's solve job (`hos_oot_cloth_solve`): `step_bits` the game's frame step. `false`: the
+/// f_81b47080's head, the cloth's solve job (`hos_game_cloth_solve`): `step_bits` the game's frame step. `false`: the
 /// job returns at once, the cloth held this frame. `HOS_FPS_CLOTH_60=1` (by the switches' rule): at most 60 solves a
 /// second above a cap of 60.
 #[must_use]
@@ -982,14 +982,14 @@ pub fn cloth_solve(step_bits: u32) -> bool {
     });
     if let Some((solved, calls)) = said {
         host_sys::log::info(&format!(
-            "oot: cloth solved {solved} of the last 600 solve jobs (step {:.3}, HOS_FPS_CLOTH_60; {calls} jobs)",
+            "game: cloth solved {solved} of the last 600 solve jobs (step {:.3}, HOS_FPS_CLOTH_60; {calls} jobs)",
             f64::from(step)
         ));
     }
     solve
 }
 
-// ---- the sites' callbacks (host/oot_sites.c) ----
+// ---- the sites' callbacks (host/game_sites.c) ----
 
 fn low32(g: &GuestCtx<'_>, v: usize) -> u32 {
     g.vreg(v)[0] as u32

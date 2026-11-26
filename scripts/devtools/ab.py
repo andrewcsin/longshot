@@ -879,7 +879,7 @@ def cmd_ab(a):
     os.makedirs(folder)
     with open(os.path.join(folder, "plan.json"), "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=1)
-    leaked = sorted(k for k in os.environ if k.startswith(("HOS_", "RX_", "A64_", "OOT_")))
+    leaked = sorted(k for k in os.environ if k.startswith(("HOS_", "RX_", "A64_", "GAME_")))
     if leaked:   # (after the builds, which name these themselves: a switch in this shell would reach both sides unsaid)
         say("left out of the runs (set in this shell): %s; --set passes one to both sides" % ", ".join(leaked))
         for k in leaked:

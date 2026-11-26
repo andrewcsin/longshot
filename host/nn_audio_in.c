@@ -461,7 +461,7 @@ HLE(_ZN2nn5audio41IsVirtualInputDeviceStreamFormatSupportedERKNS0_15AudioDeviceN
 
 /* OpenInputStream(InputStreamType *, void *work, size_t, const AudioDeviceName &, const StreamFormat &, int frames).
    StreamFormat: {SampleFormat, channel count, sample rate} (the game's: {2, 1, 48000}). (The overload with an
-   os::SystemEvent is not here: OoT does not import it, and a stub of it logs its first call, where an event never signalled
+   os::SystemEvent is not here: the game does not import it, and a stub of it logs its first call, where an event never signalled
    could leave a waiter blocked) */
 HLE(_ZN2nn5audio15OpenInputStreamEPNS0_15InputStreamTypeEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEi) {
     const uint64_t obj = ARG(0), name = ARG(3), format = ARG(4);

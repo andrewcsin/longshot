@@ -4,7 +4,7 @@ This is the contract the Rust code under `game/` follows. It is short on purpose
 between parts, and where every piece of the C went. Read it before you change a crate's public items, and change it in
 the same commit when you do.
 
-The game side is everything that is about Ocarina of Time rather than about the Switch: the hook sites and their
+The game side is everything that is about the game rather than about the Switch: the hook sites and their
 callbacks, the player features, the game's settings, mods and the whole mod API. The host (`host/`) and the renderer
 (`gpu/`) are generic Switch emulation. The two sides talk through two C headers and nothing else:
 
@@ -42,7 +42,7 @@ the core's sites and its own. A build with no place for one of a mod's required 
 loader holds it back with why (`game_sites::placed_in_build`); it never fails the build. Their callbacks are in its
 `src/hooks.rs` ([system mods](../docs/modding/system-mods.md#built-in-rust-mods)); Text speed and size
 (`game/mods/text`, TypeScript) holds all of its own (its site, and its `rules.toml` over it) and is named nowhere
-else. `oot` keeps the guest
+else. `game-core` keeps the guest
 helpers more than one user shares and the core's sites.
 
 ## The crates
@@ -56,7 +56,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
 | `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the trust file's change through the sandbox's broker, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). The mods folder's change notices (`host_sys::watch`, over `host/mod_watch.h`). | yes, FFI only |
-| `oot` | `game/crates/oot` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `oot::layout`. | no |
+| `game-core` | `game/crates/game-core` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `game_core::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader, hot reload's watch. Without its `runtime` feature (default on), the manifest's reader alone, for `longshot-game`'s build. | no |
 | `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index and the resource size table fitted to them, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits, the BNTX textures and their BC7 blocks (bc7enc's port). | no |
@@ -74,9 +74,9 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 Dependencies point one way:
 
 ```
-host-sys  <-  guest  <-  game-sites  <-  oot
+host-sys  <-  guest  <-  game-sites  <-  game-core
 host-sys  <-  content
-oot, game-sites, content  <-  api  <-  script
+game-core, game-sites, content  <-  api  <-  script
 api (and guest, for a site handler's registers)  <-  game/mods/*
 everything  <-  longshot-game  <-  longshot-rs
 schema: a build dependency of api, the library of schema-gen
@@ -86,7 +86,7 @@ mods-stamp, launcher-profile  <-  profile-mods  <-  api, longshot-game, and the 
 
 The loader in `api` starts script mods through a trait of its own (`api::script::ScriptHost`), which `script`
 implements, so `api` does not depend on the interpreter. A system mod depends on `api` (and `guest`) alone; never on
-`oot`, `game-sites`, `content` or `host-sys`.
+`game-core`, `game-sites`, `content` or `host-sys`.
 
 **Libraries.** serde, serde_json, thiserror and toml, as the builder. Also:
 
@@ -230,7 +230,7 @@ why:
 | Mod | Why it is Rust | What moves it |
 |---|---|---|
 | `shadows` | Its fit runs in place on the game's worker threads at `shadow.cascadeSize`, `shadow.fitSplits`, `shadow.fitBasis` and `shadow.fitBox`, about 7 to 9 hits a frame, each reading and writing floats over 4 to 6 args: a script listener there is told a frame later and changes nothing | The site runtime (hooks step e), once it measures close enough to native there: shadows' fit is its first measured case |
-| `grass` | The simulated turf: each area's turf resource found through the named locations `turf.sceneManager` and `turf.resourceVtable` (`oot::locations`, the build's addresses) and its words written by address; a script has neither the named locations nor writes by address short of `memory.write`, the unsafe tier. (Grass distance alone is `gfx.programs.scaleConstant`, any script's.) | Named locations and a checked write of a game resource's words in the public API |
+| `grass` | The simulated turf: each area's turf resource found through the named locations `turf.sceneManager` and `turf.resourceVtable` (`game_core::locations`, the build's addresses) and its words written by address; a script has neither the named locations nor writes by address short of `memory.write`, the unsafe tier. (Grass distance alone is `gfx.programs.scaleConstant`, any script's.) | Named locations and a checked write of a game resource's words in the public API |
 | `scene` | The present reads its world flag on the presenting thread, each present, to tell the renderer (`hos_wide_ui_tick`'s `GameWideSides.world`); a script's state is not reachable there | A per-present tick as public API, with widescreen's |
 | `sprint-walk` | A synchronous filter of the controller's input on the input thread (the walk stick, the sprint button) and in-place handlers on `sprint.link` and `sprint.stance`, worker sites, on the same hit as the game reads them | Mod-declared input actions with a synchronous pad filter, and in-place handlers on worker sites (hooks steps c and g) |
 | `widescreen` | The per-pane UI: it calls game functions and wraps them (the HUD's panes moved and scaled each), ticks at each present, and sizes the picture at start; none of it is in the public API | Calling and wrapping game functions, a per-present tick and the start-time picture size, as public API |
@@ -243,7 +243,7 @@ why:
 Heart containers is TypeScript: `romfs.load` reads the eight dungeons' map files on Longshot's reader thread (zstd
 with the game's dictionaries, `bcett.byml.zsdic` for a frame that names none), its own BYML reader finds each one's
 `Obj_Heart_Container` placement id, `game.flags.placement` reads their flags every 2 s, and `player.provideStat`
-gives the count to the core's map refresh (`oot::travel`), which makes the pieces of heart from it; its BYML reader
+gives the count to the core's map refresh (`game_core::travel`), which makes the pieces of heart from it; its BYML reader
 and count are the native ones', their tests its parity test (`test/parity.test.ts`, the native tests' cases and
 fixture). Skip title screen is TypeScript: a capture rule at its own sites `menu.buttonWait` and
 `menu.buttonWaitNoDecideAnim` takes each wait's screen name (`[[node+0xe8]&~3]`, 47 bytes), read at the next frame;
@@ -254,7 +254,7 @@ opening's events, which leave their timelines (`Dm_Kokiri_0000`, `Dm_Kokiri_0030
 as the core's own opening skip did. Damage taken is TypeScript over one last rule of `rules.damageTaken` (`last`: after the other mods' rules, at both of
 the game's writes of Link's life; its parity with the native mod on written hits in the commit before its crate went),
 gated on the Cheats mod's Debug tools through `"reads"`. Field of view is TypeScript over `longshot/camera`'s `setFovScale`, a factor the core's lens at `camera.lens` applies
-(`oot::camera::lens`; its parity with the native lens on written hits in the commit before its crate went). Text speed
+(`game_core::camera::lens`; its parity with the native lens on written hits in the commit before its crate went). Text speed
 and size went first: `rules.toml` on
 `text.letterStep` (a scale and a keep), its parity with the native handler on written hits in the commit before its
 crate went, and kept by game-sites' tests of the same file.
@@ -888,9 +888,9 @@ content reader). What the design said and the build does otherwise:
   the start served, then published. `Layers::enable_rebuilds` is called by `publish_layers` while the watch is on.
   *Changed from the C:* a rebuild needs the start's order and switches whole (`Loader::changed() == 0`).
 - **The map's reload** (`api::services::reload`, from `reload.c`): `MapReload` (`RELOAD`), its game side a trait
-  (`reload::Game`, `OotGame` over `oot::travel`, `oot::player`, `oot::state`), stepped at the loader's frame; the
+  (`reload::Game`, `GameGame` over `game_core::travel`, `game_core::player`, `game_core::state`), stepped at the loader's frame; the
   map loads reach it through `services::game`'s poll, which polls them for it with no listener. Link's move back is
-  an `oot::actors` write of his position and facing (`reload::rotation_of`).
+  an `game_core::actors` write of his position and facing (`reload::rotation_of`).
 - **Not built (stand-ins, `game/README.md`):** a mod added or removed and a package replaced are logged and apply
   at the next start: the loader's rescan and a package's reload are not ported (a changed `profile.json`'s switches
   and the mods' code status are, `Loader::files_changed`), and the Mods tab
@@ -1650,45 +1650,45 @@ pause-menu slots, behaviour-tree calls) never ran in the game.
 ### The game's features (as #2411, `game-boundary` at `f79e6c57`, moved them)
 
 #2411 moved the game's C out of `host/` into `game/`, behind `game/game.h` and `host/game_host.h`, and gave the host's
-hooks generic names (`hos_oot_state` is `game_state`). The Rust exports those names where it takes a function over.
+hooks generic names (`hos_game_state` is `game_state`). The Rust exports those names where it takes a function over.
 
 | C (#2411's path) | Rust |
 |---|---|
-| `host/game_call.c`, `game_call.h` (the host's: they stay) | `guest::call`, `oot::call`, through `host-sys` |
-| `game/flags.c`, `flags.h` | `oot::flags` |
+| `host/game_call.c`, `game_call.h` (the host's: they stay) | `guest::call`, `game_core::call`, through `host-sys` |
+| `game/flags.c`, `flags.h` | `game_core::flags` |
 | `game/phases.c`, `phases.h` | `game_sites::phase` |
 | `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (the site tables are the list; `sites.def` is gone, its facts in the rows); `hos_site_callee`, the thread-local the lifted code writes, is the game module's (`builder/rt/a64_rt.c`) |
-| the mod API's `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` (never in #2411: Phase 5's tip) | `oot::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
-| `game/oot_sites.c` | each callback beside its feature; the registrations in `oot::engine`. The renderer's six (the scene format, dynamic resolution, the fixed scale) are `oot::render`'s, over the host's state through `host_sys::render` (they were `host/render_sites.c`) |
-| `game/oot_heap_retry.c` | `oot::fixes::heap_retry` (core) |
-| `game/oot_barrier.c/h` | `oot::fixes::barrier` (core) |
-| `game/oot_high_fps.c/h` | `oot::fixes::high_fps` (core) |
-| `game/oot_damaged_files.c` | `oot::fixes::damaged_files` (core), exported as `hos_stand_in_damaged` |
-| `game/oot_tex_compact.c/h` | `oot::fixes::tex_compact` (core) |
-| `game/oot_ocb_hold.c/h` | `oot::fixes::ocb_hold` (core; its switch is a setting) |
-| `game/oot_state_tap.c` | `oot::state_tap` (core), exported as `game_sample_*`, `game_watch`, `game_poll` |
-| `game/oot_tools.c` (hos_main.c's game half: the Debug tab's tools, the bridge's game commands, the opening's skip (now `mods/skip-title`'s two `rules.skips`, over `oot::skips`), the save trace, Link's pose), `game/oot_teleport_check.h`, `game/oot_cheat_items.h` | `oot::{travel,session,debug,player}`, `longshot-game::{control,input,cheats}`, `mods/cheats` |
-| `game/oot_menu.c` | `oot::menus` (the menus' mouse; core) |
-| `game/oot_wide_sites.c`, `game/hos_wide_ui.c` (`host/hos_wide_size.h` stays the host's) | `mods/widescreen` |
-| `game/oot_text_step.c`, `oot_text_size.c` | `mods/text` |
-| #2411's `oot::fov` (`game/crates/oot/src/fov.rs`, which replaced `oot_fov.c`), `oot::options` | `mods/fov`, TypeScript over `camera.setFovScale`, and the core's lens `oot::camera::lens` (the export `hos_oot_fov` went with `oot_sites.c`: oot exports nothing) |
-| `game/oot_damage.c` | `mods/damage`, TypeScript over `rules.damageTaken`'s last rule; heart protection the core's (`oot::engine`) |
-| `game/oot_sprint.c`, the walk rows | `mods/sprint-walk` |
-| `game/oot_autoload.c` | `mods/skip-title`, TypeScript over a capture rule and `input.press`; the newest save and the launcher's slot `api::save_start` (`storage.saves.start`) |
+| the mod API's `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` (never in #2411: Phase 5's tip) | `game_core::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
+| `game/game_sites.c` | each callback beside its feature; the registrations in `game_core::engine`. The renderer's six (the scene format, dynamic resolution, the fixed scale) are `game_core::render`'s, over the host's state through `host_sys::render` (they were `host/render_sites.c`) |
+| `game/game_heap_retry.c` | `game_core::fixes::heap_retry` (core) |
+| `game/game_barrier.c/h` | `game_core::fixes::barrier` (core) |
+| `game/game_high_fps.c/h` | `game_core::fixes::high_fps` (core) |
+| `game/game_damaged_files.c` | `game_core::fixes::damaged_files` (core), exported as `hos_stand_in_damaged` |
+| `game/game_tex_compact.c/h` | `game_core::fixes::tex_compact` (core) |
+| `game/game_ocb_hold.c/h` | `game_core::fixes::ocb_hold` (core; its switch is a setting) |
+| `game/game_state_tap.c` | `game_core::state_tap` (core), exported as `game_sample_*`, `game_watch`, `game_poll` |
+| `game/game_tools.c` (hos_main.c's game half: the Debug tab's tools, the bridge's game commands, the opening's skip (now `mods/skip-title`'s two `rules.skips`, over `game_core::skips`), the save trace, Link's pose), `game/game_teleport_check.h`, `game/game_cheat_items.h` | `game_core::{travel,session,debug,player}`, `longshot-game::{control,input,cheats}`, `mods/cheats` |
+| `game/game_menu.c` | `game_core::menus` (the menus' mouse; core) |
+| `game/game_wide_sites.c`, `game/hos_wide_ui.c` (`host/hos_wide_size.h` stays the host's) | `mods/widescreen` |
+| `game/game_text_step.c`, `game_text_size.c` | `mods/text` |
+| #2411's `game_core::fov` (`game/crates/game-core/src/fov.rs`, which replaced `game_fov.c`), `game_core::options` | `mods/fov`, TypeScript over `camera.setFovScale`, and the core's lens `game_core::camera::lens` (the export `hos_game_fov` went with `game_sites.c`: game-core exports nothing) |
+| `game/game_damage.c` | `mods/damage`, TypeScript over `rules.damageTaken`'s last rule; heart protection the core's (`game_core::engine`) |
+| `game/game_sprint.c`, the walk rows | `mods/sprint-walk` |
+| `game/game_autoload.c` | `mods/skip-title`, TypeScript over a capture rule and `input.press`; the newest save and the launcher's slot `api::save_start` (`storage.saves.start`) |
 | `game/cheats.c`, the cheat rows | `mods/cheats` (its list through `hos_cheat_info`/`hos_cheat_set`'s successors) |
-| `game/oot_heart_containers.c/h` | `mods/heart-containers`, TypeScript over `romfs.load`, `game.flags.placement` and `player.provideStat`; the pieces' sum the core's (`oot::travel`) |
-| `game/oot_shadow.c`, `oot_shadow_fit.c` | `mods/shadows` |
-| `game/oot_voice.c` | `mods/voice-language` |
-| `oot::engine`'s `camera.followYaw` over `host/mouse_native.c`'s option 45 | `mods/camera-centering` (the host keeps the mouse camera's input) |
+| `game/game_heart_containers.c/h` | `mods/heart-containers`, TypeScript over `romfs.load`, `game.flags.placement` and `player.provideStat`; the pieces' sum the core's (`game_core::travel`) |
+| `game/game_shadow.c`, `game_shadow_fit.c` | `mods/shadows` |
+| `game/game_voice.c` | `mods/voice-language` |
+| `game_core::engine`'s `camera.followYaw` over `host/mouse_native.c`'s option 45 | `mods/camera-centering` (the host keeps the mouse camera's input) |
 | `host/audio_source.h`'s sound classes, the renderer's Controller speaker rows for them | `mods/controller-speaker`, TypeScript over `audio.routeToPad` (`audio.pad`); the host keeps the archives' reading and the speaker (`host/audio_source.c`, `host/pad_speaker.c`) |
-| `game/oot_area_names.c/h` | `mods/area-names` (and its banner, new: the place's name at the top of the screen on entering an area, through `longshot/ui`) |
+| `game/game_area_names.c/h` | `mods/area-names` (and its banner, new: the place's name at the top of the screen on entering an area, through `longshot/ui`) |
 | `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |
 | `game/game_layout.c/h` | `longshot-game::layout` |
 | `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader` (`Loader::publish_layers`: each layer's files, member files and patch files, the merged files of `content::merge`), `content::layers` (the size table's fit: `content::restbl`, `Builder::fit_sizes`, called by `publish_layers`) through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats` |
 | `game/mods.c`'s Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`: the list, its order and switches, the ExeFS patches' state, `modcache/mods_json.txt`, `mods.json` carried into the user folder), `game/mods_list.c/h` | `api::loader` (`Loader::scan`, `list`, `tab`), run by `game_init`; `longshot-game::mods_page` (`game_mods_snapshot`, `game_mod_edit`, `game_mod_setting_set`, `game_mod_permission_set`, `game_mod_prompt_answer`), which `MkwVkHost` version 50 hands the renderer (Still to port, 9) |
 | `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, each placed by its declaration |
-| the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `oot::video` and `mods/sprint-walk` |
+| the game parts of `host/nn_hid.c`, `nn_vi.c`, `hos_thread.c`, `control.c`, `input_movie.c`: the walk (`walk_held`, `walk_percent`, `move_keys_stick`), the ocarina's note wait (`hos_oc_wait`, `hos_oc_last_kind`, `hos_oc_beat`), `realtime_step`'s game part, `hos_camera_scale`, `hos_text_scale`, `hos_movie_frames`, the whole-frame counters and the loops' step (`host/frame_whole.h`, `loop_step.h`), `hos_gfx_module`, `hos_input_movie_option` | `longshot-game::{input,sysmods,runtime,control}` through `game.h` (`game_walk_read`, `game_walk_stick`, `game_note_wait`, `game_note_wait_poll`, `game_note_kind`, `game_presented`, `game_camera_scale`, `game_clock_read`, `game_movie_seen_ns`, `game_movie_setting`, `game_movie_setting_value`), over `game_core::video` and `mods/sprint-walk` |
 | `gpu/vk/menu/{sprint,walk,widescreen,discord}.cpp`, the cheat and debug rows of `debug_tools.cpp`, `camera.cpp`'s game rows | each system mod's settings, each placed by its declaration |
 | `gpu/vk/menu/{crt,colour_vision}.cpp` | `mods/crt`, `mods/colour-vision` (settings and an output effect each, their shaders in their folders, through the public `longshot/gfx`); the renderer's CRT and colour-vision passes are gone ([The post-process interface](#the-post-process-interface)) |
 

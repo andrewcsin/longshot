@@ -3,7 +3,7 @@
 //! [`crate::cheats`].)
 
 use core::ffi::{c_char, c_int};
-use oot::debug::{self, movie, movie::Knob};
+use game_core::debug::{self, movie, movie::Knob};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -12,28 +12,28 @@ use std::sync::OnceLock;
 /// Whether the Debug tab's flight shortcut may act now (Link in play).
 #[unsafe(no_mangle)]
 pub extern "C" fn game_flight_shortcut_ready() -> c_int {
-    c_int::from(oot::debug::flight_shortcut_ready())
+    c_int::from(game_core::debug::flight_shortcut_ready())
 }
 
 /// The ocarina's note wait as the game's sites left it, for the note controls (`host/nn_hid.c`): 0 none, 1 for the
 /// note buttons, 2 another way (the game's own). Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_note_wait() -> c_int {
-    c_int::from(oot::video::note_wait() as u8)
+    c_int::from(game_core::video::note_wait() as u8)
 }
 
 /// As [`game_note_wait`], read once a controller read (`oc_notes`): a wait for the buttons that nobody ticked for half
 /// a second is over, and a change of the wait is logged. The input thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_note_wait_poll() -> c_int {
-    c_int::from(oot::video::note_wait_poll() as u8)
+    c_int::from(game_core::video::note_wait_poll() as u8)
 }
 
 /// The input kind of the last note wait that began (2: the song lesson, whose own note buttons the note controls add
 /// to, never replace). Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_note_kind() -> c_int {
-    oot::video::note_kind()
+    game_core::video::note_kind()
 }
 
 // ---- the frame (host/nn_vi.c, host/hos_thread.c) ----
@@ -43,20 +43,20 @@ pub extern "C" fn game_note_kind() -> c_int {
 /// thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_clock_read(lr: u64, x19: u64) {
-    oot::video::clock_read(lr, x19);
+    game_core::video::clock_read(lr, x19);
 }
 
 /// When a movie player last updated, on the host's clock in nanoseconds (0: none yet): the host's movie pacing
 /// (`host/nn_vi.c`'s `fps_refresh`) counts a movie as playing for a quarter second after it. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_movie_seen_ns() -> i64 {
-    oot::video::movie_seen_ns().unwrap_or(0)
+    game_core::video::movie_seen_ns().unwrap_or(0)
 }
 
 /// The camera's turn speed scale for this frame (Controls' Camera speed): 1 the game's own.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_camera_scale() -> f32 {
-    oot::video::camera_scale()
+    game_core::video::camera_scale()
 }
 
 /// The game presented a frame, at `now_ns` on the host's clock, the host pacing at `cap` frames a second (after its
@@ -64,7 +64,7 @@ pub extern "C" fn game_camera_scale() -> f32 {
 /// limiter, the engine's rate and the frame's seconds). The present's thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_presented(now_ns: i64, cap: u32) {
-    oot::video::presented(now_ns, cap);
+    game_core::video::presented(now_ns, cap);
 }
 
 // ---- the input movie (host/input_movie.c) ----
@@ -72,7 +72,7 @@ pub extern "C" fn game_presented(now_ns: i64, cap: u32) {
 /// Link's age now, `"child"` or `"adult"` (`""` when not known), for a movie's header. Static text.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_movie_age() -> *const c_char {
-    match oot::bridge::state() {
+    match game_core::bridge::state() {
         Some(s) if s.child => c"child".as_ptr(),
         Some(_) => c"adult".as_ptr(),
         None => c"".as_ptr(),
@@ -150,7 +150,7 @@ pub unsafe extern "C" fn game_movie_setting_value(legacy_id: c_int, value: *mut 
 }
 
 /// A setting a movie recorded by its old number (`HOS_OPT_*`): 1 set, 0 no such setting. The Debug rows it holds
-/// are given to the game as the knobs' values for the rest of the run (`oot::debug::movie`), over the rows, without
+/// are given to the game as the knobs' values for the rest of the run (`game_core::debug::movie`), over the rows, without
 /// touching the player's settings or asking for the replaying run's Debug tools, as the old replay answered them;
 /// another is set by key as the menu sets it (at the next acquire phase).
 #[unsafe(no_mangle)]
@@ -170,7 +170,7 @@ pub extern "C" fn game_movie_setting(legacy_id: c_int, value: c_int) -> c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oot::debug;
+    use game_core::debug;
 
     fn value(legacy_id: c_int) -> Option<c_int> {
         let mut v = 0;

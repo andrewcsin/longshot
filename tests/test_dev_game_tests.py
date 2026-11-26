@@ -6,7 +6,7 @@ of the PC's queue in shared mode. With the control bridge stood in for (its star
 not, and the game exits with a code), what a run takes as its results: the reports of its own folder alone (HOS_MOD_TESTS_OUT,
 a folder each run), only whole (results.json and junit.xml, both read) and only when the game's exit code is the one they
 say; a stale report of an earlier run in the runtime is never taken; and the game switches of the caller's shell (HOS_,
-RX_, A64_, OOT_, LONGSHOT_ but the queue's and the development folder's) left out of the run, said, and given back.
+RX_, A64_, GAME_, LONGSHOT_ but the queue's and the development folder's) left out of the run, said, and given back.
 
     python -I -B tests/test_dev_game_tests.py
 """
@@ -274,7 +274,7 @@ class Run(unittest.TestCase):
         # (a shell's game switches reach the run only as the run declares them: HOS_NO_MODS would leave the
         # suite out, HOS_HEADLESS defeat --window. The queue's settings and the development folder's stay)
         shell = {"HOS_HEADLESS": "1", "HOS_NO_MODS": "1", "HOS_MOD_TESTS_OUT": "/elsewhere",
-                 "RX_VK_NO_STATE_LIST": "1", "A64_HOT_CHUNK": "0", "OOT_WORK": "/w", "LONGSHOT_TRACY": "1",
+                 "RX_VK_NO_STATE_LIST": "1", "A64_HOT_CHUNK": "0", "GAME_WORK": "/w", "LONGSHOT_TRACY": "1",
                  "LONGSHOT_QUEUE_GPU_SHARED": "2"}
         code, _, err = self.run_tests(self.reports, environ=shell, window=True)
         self.assertEqual(code, 0, err)

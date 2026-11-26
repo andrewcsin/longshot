@@ -1,6 +1,6 @@
 //! The services' frame: one call a phase ([`Services::frame`]) that steps every service in the order the C's loader
 //! did (loader.c `on_frame`, `on_update`), firing the events of `bindings::EVENTS` in their phase's order, polling
-//! oot's watches and settling the Promises; and the generated `ApiServices`, the services as the thunks reach them.
+//! game-core's watches and settling the Promises; and the generated `ApiServices`, the services as the thunks reach them.
 
 use game_sites::{MainThread, Phase};
 
@@ -10,7 +10,7 @@ use crate::script::ScriptHost;
 use crate::value::ToValue;
 
 use super::Services;
-use super::writes::OotUndo;
+use super::writes::GameUndo;
 
 impl Services {
     /// One phase of the game's frame (the acquire phase, once a game frame on the main thread): every service's step
@@ -45,7 +45,7 @@ impl Services {
         // (before any script runs or reads: Link's life held to a write)
         self.writes_frame_step(main);
         // (the save's moments: the stores and the journal follow them)
-        let on_title = oot::state::read().map(|s| s.mode == oot::state::Mode::Title);
+        let on_title = game_core::state::read().map(|s| s.mode == game_core::state::Mode::Title);
         self.save_frame(main, host_sys::time::now_ns(), on_title);
         // (the answers settled since the last frame handed to their scripts)
         scripts.settle(main, self);
@@ -84,7 +84,7 @@ impl Services {
         self.writes_apply_step(main);
         self.memory_step(main);
         self.actor_writes_step(main);
-        for r in self.journal.get_mut().frame(main, frame, &mut OotUndo { main }) {
+        for r in self.journal.get_mut().frame(main, frame, &mut GameUndo { main }) {
             if r.left > 0 || r.waiting > 0 {
                 host_sys::log::info(&format!(
                     "mod runtime: {}: undo: {} undone, {} left, {} waiting",

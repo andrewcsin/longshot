@@ -50,7 +50,7 @@ them, then the mods' bus and the game's frame go through one limiter. The output
 ## Placed voices
 
 A voice played at a point or on an actor gets its gain and its side each frame from the camera's last view
-(`oot::camera::last`) and the point (an actor's position, read again each frame while it is listed). With no live
+(`game_core::camera::last`) and the point (an actor's position, read again each frame while it is listed). With no live
 camera, it keeps where it was last heard.
 
 ## The game's groups

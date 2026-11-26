@@ -3,13 +3,13 @@
 //!
 //! - [`session`]: one game, made for each test: the engine, the services, the mod started when the test asks, and
 //!   the game's own test runner (runner.js in its fake mode) running the test;
-//! - [`world`]: the game's records in the stand-in host's guest memory, as `oot` reads them;
+//! - [`world`]: the game's records in the stand-in host's guest memory, as `game-core` reads them;
 //! - [`hooks`] and `fake.js`: the members a test's `game` has on the fake game (setup and inspection) and their calls;
 //! - [`camera`]: the game's camera, and the view drawn with a mod's override;
 //! - [`input`]: the controller, the keyboard and the mouse, and what the game reads after the mods;
 //! - [`disk`]: the files: the mod's folder read, the stores kept in memory.
 //!
-//! The game's crates keep some state of the game in globals (`oot`'s watches, Link's last update), so one game runs
+//! The game's crates keep some state of the game in globals (`game-core`'s watches, Link's last update), so one game runs
 //! at a time in a process: [`run`] holds a lock while it runs.
 
 mod beside;

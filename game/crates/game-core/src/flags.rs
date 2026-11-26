@@ -1,4 +1,4 @@
-//! The game's flags (OoT's GameDataMgr): the one reader and writer of them on the game side.
+//! The game's flags (the game's GameDataMgr): the one reader and writer of them on the game side.
 //!
 //! The Debug tab's tools and the map line, the control bridge's samples and their changes scan
 //! ([`crate::state_tap`]), the boss heart containers, the Voice Language option and the mods' writes all come here.

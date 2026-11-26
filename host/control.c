@@ -15,7 +15,7 @@
    (gpu/vk/vk_replay.cpp shot_ask), the Insert menu's settings through its own setter. The game never waits for the
    bridge: the controller's read takes one short lock that the bridge never holds over I/O.
 
-   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
+   Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (the game),
    subscribe, unsubscribe, quit, relaunch, key (Linux: SDL key events, for tests), the mods' (mods, mod_*: the
    game's game_control_mods), and guest memory (mem_read, mem_read_many, mem_write) when HOS_CONTROL_MEM allows it.
    Inputs are timed in frames, from the first controller read after the request. The state (intro, menu, loading,
@@ -305,7 +305,7 @@ typedef struct Conn {
     int closing;
     int eof;   /* (the client shut its sending side: no more requests; the connection lasts until its replies are out) */
     /* subscribe */
-    int sub_on, sub_present, sub_state, sub_log, sub_map, sub_oot;
+    int sub_on, sub_present, sub_state, sub_log, sub_map, sub_game;
     int64_t sub_every, sub_next;
     char sub_id[256], sub_filter[256];
     unsigned log_seen;   /* (the log ring's count it has seen) */
@@ -1295,7 +1295,7 @@ static int watch_args(const JDoc *d, int req, HosControlGameWatch *watch) {
 }
 static void cmd_subscribe(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
-    int present = 1, state = 1, log = 0, map = 0, oot = 0, bad = 0;
+    int present = 1, state = 1, log = 0, map = 0, game_sub = 0, bad = 0;
     const JNode *ev = j_get(d, req, "events");
     if (ev && ev->type == J_ARR) {
         present = state = 0;
@@ -1305,10 +1305,10 @@ static void cmd_subscribe(int ci, const JDoc *d, int req, const char *id) {
             else if (!strcmp(s, "state")) state = 1;
             else if (!strcmp(s, "log")) log = 1;
             else if (!strcmp(s, "map")) map = 1;
-            else if (!strcmp(s, "oot")) oot = 1;
-            else return reply_error(c, id, "bad_request", "events: present, state, log, map, oot");
+            else if (!strcmp(s, "game")) game_sub = 1;
+            else return reply_error(c, id, "bad_request", "events: present, state, log, map, game");
         }
-    } else if (ev) return reply_error(c, id, "bad_request", "events: a list (present, state, log, map, oot)");
+    } else if (ev) return reply_error(c, id, "bad_request", "events: a list (present, state, log, map, game)");
     const char *filter = str_arg(d, req, "log");
     if (filter) log = 1;
     const int64_t every = whole(num_arg(d, req, "every", 60, &bad));
@@ -1316,12 +1316,12 @@ static void cmd_subscribe(int ci, const JDoc *d, int req, const char *id) {
     HosControlGameWatch watch = {.every = every};
     if (!watch_args(d, req, &watch))
         return reply_error(c, id, "bad_request", "flags: up to 64 names (1 to 47 letters, digits, _ or .) or 0x and 8 hex digits; changes: boolean");
-    if (!oot && (j_get(d, req, "flags") || j_get(d, req, "changes")))
-        return reply_error(c, id, "bad_request", "flags and changes need events:[\"oot\"]");
-    if (oot && (!G.game->game_watch || !G.game->game_poll))
-        return reply_error(c, id, "unavailable", "OoT sampling is not available");
-    if (G.game->game_watch) G.game->game_watch(ci, oot ? &watch : NULL);
-    c->sub_oot = oot;
+    if (!game_sub && (j_get(d, req, "flags") || j_get(d, req, "changes")))
+        return reply_error(c, id, "bad_request", "flags and changes need events:[\"game\"]");
+    if (game_sub && (!G.game->game_watch || !G.game->game_poll))
+        return reply_error(c, id, "unavailable", "the game sampling is not available");
+    if (G.game->game_watch) G.game->game_watch(ci, game_sub ? &watch : NULL);
+    c->sub_game = game_sub;
     c->sub_on = 1, c->sub_present = present, c->sub_state = state, c->sub_log = log, c->sub_map = map, c->sub_every = every;
     c->sub_next = G.frame + every;
     snprintf(c->sub_id, sizeof c->sub_id, "%s", id);
@@ -1333,8 +1333,8 @@ static void cmd_subscribe(int ci, const JDoc *d, int req, const char *id) {
     Buf b = {0};
     reply_start(&b, id, 1);
     buf_puts(&b, ",\"events\":[");
-    const char *names[5] = {"present", "state", "log", "map", "oot"};
-    const int on[5] = {present, state, log, map, oot};
+    const char *names[5] = {"present", "state", "log", "map", "game"};
+    const int on[5] = {present, state, log, map, game_sub};
     for (int k = 0, n = 0; k < 5; k++)
         if (on[k]) buf_printf(&b, "%s\"%s\"", n++ ? "," : "", names[k]);
     buf_printf(&b, "],\"every\":%lld", (long long)every);
@@ -1352,10 +1352,10 @@ static void subs_tick(void) {
             if (G.map[0]) buf_puts(&c->out, ",\"map\":"), buf_str(&c->out, G.map);
             buf_puts(&c->out, "}\n");
         }
-        if (c->sub_oot) {
+        if (c->sub_game) {
             char sample[HOS_CONTROL_GAME_JSON];
             if (G.game->game_poll(i, sample, sizeof sample)) {
-                buf_printf(&c->out, "{\"event\":\"oot\",\"sub\":%s,\"frame\":%lld,\"game\":", c->sub_id, (long long)G.frame);
+                buf_printf(&c->out, "{\"event\":\"game\",\"sub\":%s,\"frame\":%lld,\"game\":", c->sub_id, (long long)G.frame);
                 buf_puts(&c->out, sample);
                 buf_puts(&c->out, "}\n");
             }
@@ -1379,7 +1379,7 @@ static void subs_tick(void) {
     }
 }
 
-/* ---- (OoT) the debug teleport by destination: the Cheats page's Teleport list's. The game takes it at the player's next
+/* ---- (the game) the debug teleport by destination: the Cheats page's Teleport list's. The game takes it at the player's next
    update, in play: the reply says whether it was sent (and to which map) or refused (and why), unless "wait": false.
    wait map then tells when it arrived ---- */
 static void destination_json(Buf *b, int index, const char *child, const char *adult) {
@@ -1445,7 +1445,7 @@ static void cmd_teleport(int ci, const JDoc *d, int req, const char *id) {
     buf_puts(&b, ",\"sent\":null");
     reply_end(c, &b);
 }
-/* ---- (OoT) the Debug tab's Switch age: Link's age flipped and the map reloaded in the other age, as the menu does it,
+/* ---- (the game) the Debug tab's Switch age: Link's age flipped and the map reloaded in the other age, as the menu does it,
    taken at the player's next update as a teleport is (the same tickets: a later teleport or age ask replaces one not taken
    yet). to: "child" or "adult", none the other age (from game_state's sample). The age asked for goes to the game, which
    checks it when it takes it (the sample can be old): already that age, nothing is done and the reply says so. The reply

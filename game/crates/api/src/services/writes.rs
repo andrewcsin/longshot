@@ -163,8 +163,8 @@ impl Writes {
 
 /// A flag of that hash the game has: its kind's name and its value (`Err`: the game's flags are not made yet).
 fn find(hash: u32) -> Result<Option<(&'static str, i64)>, ()> {
-    use oot::flags::FlagKind as K;
-    let mgr = oot::flags::GameData::current().ok_or(())?;
+    use game_core::flags::FlagKind as K;
+    let mgr = game_core::flags::GameData::current().ok_or(())?;
     if let Some(b) = mgr.bool(hash) {
         return Ok(Some(("bool", i64::from(b))));
     }
@@ -190,18 +190,18 @@ fn kind_bounds(kind: &str) -> Option<(FlagKind, i64, i64)> {
 
 /// A flag's value now, by its kind.
 pub(crate) fn flag_now(hash: u32, kind: FlagKind) -> Option<i64> {
-    let mgr = oot::flags::GameData::current()?;
+    let mgr = game_core::flags::GameData::current()?;
     match kind {
         FlagKind::Bool => mgr.bool(hash).map(i64::from),
-        FlagKind::Int => mgr.number(oot::flags::FlagKind::Int, hash),
+        FlagKind::Int => mgr.number(game_core::flags::FlagKind::Int, hash),
     }
 }
 
 /// Writes a flag: a switch through the game's own Bool setter (which queues the save's copy), a counter in place.
 pub(crate) fn flag_write(hash: u32, kind: FlagKind, value: i64) -> bool {
-    let Some(mgr) = oot::flags::GameData::current() else { return false };
+    let Some(mgr) = game_core::flags::GameData::current() else { return false };
     match kind {
-        FlagKind::Bool => mgr.set_bool_queued(&mut oot::call::OwnThread, hash, value != 0).is_ok(),
+        FlagKind::Bool => mgr.set_bool_queued(&mut game_core::call::OwnThread, hash, value != 0).is_ok(),
         FlagKind::Int => i32::try_from(value).is_ok_and(|v| mgr.set_int(hash, v).is_ok()),
     }
 }
@@ -396,7 +396,7 @@ impl Services {
         }
         let hash = flag_hash(LIFE_FLAG);
         let flag = flag_now(hash, FlagKind::Int);
-        let life = oot::player::actor().and_then(oot::actors::life_now);
+        let life = game_core::player::actor().and_then(game_core::actors::life_now);
         let set = matches!((flag, life), (Some(f), Some(l)) if i64::from(l) == w.life.value && f != i64::from(l))
             && flag_write(hash, FlagKind::Int, i64::from(life.unwrap_or(0)));
         let line = format!(
@@ -480,13 +480,13 @@ impl Services {
     }
 }
 
-/// The game's half of the journal's undo, over `oot` (main thread, the acquire phase).
-pub(crate) struct OotUndo<'a> {
+/// The game's half of the journal's undo, over `game-core` (main thread, the acquire phase).
+pub(crate) struct GameUndo<'a> {
     /// The main thread's token.
     pub main: &'a MainThread,
 }
 
-impl UndoGame for OotUndo<'_> {
+impl UndoGame for GameUndo<'_> {
     fn flag_value(&mut self, hash: u32, kind: FlagKind) -> Option<i64> {
         flag_now(hash, kind)
     }
@@ -494,30 +494,30 @@ impl UndoGame for OotUndo<'_> {
         flag_write(hash, kind, value)
     }
     fn items_ready(&mut self) -> bool {
-        oot::items::ready()
+        game_core::items::ready()
     }
     fn items_held(&mut self, item: &str) -> u32 {
-        oot::items::held(item).and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+        game_core::items::held(item).and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
     }
     fn items_take(&mut self, item: &str, count: u32) -> bool {
-        i32::try_from(count).is_ok_and(|c| oot::items::take(self.main, item, c).is_ok())
+        i32::try_from(count).is_ok_and(|c| game_core::items::take(self.main, item, c).is_ok())
     }
     fn items_give(&mut self, item: &str, count: u32) -> bool {
-        i32::try_from(count).is_ok_and(|c| oot::items::give(self.main, item, c, 0).is_ok())
+        i32::try_from(count).is_ok_and(|c| game_core::items::give(self.main, item, c, 0).is_ok())
     }
     fn placement_value(&mut self, id: u64) -> Option<bool> {
-        let mgr = oot::flags::GameData::current()?;
-        mgr.bool64(id, &mut oot::flags::Bool64Cursor::default())
+        let mgr = game_core::flags::GameData::current()?;
+        mgr.bool64(id, &mut game_core::flags::Bool64Cursor::default())
     }
     fn placement_write(&mut self, id: u64, value: bool) -> bool {
-        oot::spawn::respawn_set(self.main, id, value)
+        game_core::spawn::respawn_set(self.main, id, value)
     }
     fn memory_read(&mut self, addr: u64, len: usize) -> Option<Vec<u8>> {
         let mut buf = vec![0; len];
-        oot::mem::read_bytes(addr, 0, &mut buf).then_some(buf)
+        game_core::mem::read_bytes(addr, 0, &mut buf).then_some(buf)
     }
     fn memory_write(&mut self, addr: u64, bytes: &[u8]) -> bool {
-        oot::mem::write_bytes(addr, 0, bytes)
+        game_core::mem::write_bytes(addr, 0, bytes)
     }
 }
 

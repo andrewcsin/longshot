@@ -1,11 +1,11 @@
 //! Camera centering, a system mod (`system/camera-centering`): the Controls row Disable camera centering (it was
-//! `oot::engine`'s callback over `host/mouse_native.c`'s option 45).
+//! `game_core::engine`'s callback over `host/mouse_native.c`'s option 45).
 //!
 //! The site, `camera.followYaw`, is the mod's own (its `sites.toml`) and an outcome site: nothing may set a handler on
 //! it at run time. Its engine callback is the mod's ([`hooks::ENGINE_CALLBACKS`]), installed by `longshot-game` at
 //! start beside the core's, and reads [`DISABLED`]. While the mod runs, [`DISABLED`] is its setting's value; its stop
 //! sets it back off (the game as shipped) through the undo journal. The mouse camera's input stays the host's
-//! (`host/mouse_native.c`) and the game side's `oot::camera::mouse`: this is the game's own centering alone.
+//! (`host/mouse_native.c`) and the game side's `game_core::camera::mouse`: this is the game's own centering alone.
 
 pub mod hooks;
 pub mod layout;

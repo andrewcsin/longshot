@@ -1,5 +1,5 @@
 //! The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers. (This was
-//! host/oot_ocb_hold.c and .h, and the preload.choice callback of host/oot_sites.c.)
+//! host/game_ocb_hold.c and .h, and the preload.choice callback of host/game_sites.c.)
 //!
 //! OptimizeChangeBancMgr (vtable 0x84bc1a28) preloads one neighbouring map at a time: its layouts, then every actor
 //! pack and model in them, set up on its own thread (f_8002f7a0). Its per-frame update (f_832b9880) picks that map among
@@ -64,7 +64,7 @@ pub fn hold_ms() -> i64 {
     HOLD_MS.load(Ordering::Relaxed)
 }
 
-/// The old switch's text as a hold in ms (`oot_ocb_hold_ms`), for a setting kept as `HOS_OCB_HOLD_MS` was: not set or
+/// The old switch's text as a hold in ms (`game_ocb_hold_ms`), for a setting kept as `HOS_OCB_HOLD_MS` was: not set or
 /// empty, `default_ms`; a whole number of ms (at most [`HOLD_MAX_MS`]); 0, a negative whole number or `off`: 0;
 /// anything else, `default_ms`. Never below 0.
 #[must_use]
@@ -140,7 +140,7 @@ impl Hold {
     }
 }
 
-/// The unit the update goes on with (`oot_ocb_pick`): `chosen` (-1: none in range; `key` its identity) or `held` (-1:
+/// The unit the update goes on with (`game_ocb_pick`): `chosen` (-1: none in range; `key` its identity) or `held` (-1:
 /// nothing held).
 pub fn pick(s: &mut Hold, chosen: i32, key: u64, held: i32, hold_ns: i64, now_ns: i64) -> i32 {
     if hold_ns <= 0 || held < 0 || chosen == held {
@@ -186,7 +186,7 @@ fn slot(mgr: u64, k: i32) -> u64 {
     mgr + layout::SLOTS + layout::SLOT_SIZE * k as u64
 }
 
-/// Whether `mgr` is the manager as this file knows it (`oot_ocb_layout`): its vtable, each path pointing at the
+/// Whether `mgr` is the manager as this file knows it (`game_ocb_layout`): its vtable, each path pointing at the
 /// manager's own buffer of 0x100 bytes, a state the game has, in-use flags of 0 or 1. `false`: the game's own choice.
 pub fn layout_ok(ld: &impl Load, mgr: u64) -> bool {
     if mgr == 0 || mgr & 7 != 0 || ld.load(mgr, 8) != layout::VTABLE {
@@ -233,7 +233,7 @@ fn same(ld: &impl Load, a: u64, b: u64) -> bool {
     true
 }
 
-/// The unit (0-15) whose map the manager goes on with (`oot_ocb_held`): the one asked for next (+0x1e8), else, while
+/// The unit (0-15) whose map the manager goes on with (`game_ocb_held`): the one asked for next (+0x1e8), else, while
 /// it loads or is loaded (state 1-4), the current one (+0x70); -1 when none, or a direct request (+0x28) is in. Read
 /// from the manager's own buffers: [`layout_ok`] first.
 ///
@@ -275,7 +275,7 @@ pub fn held_unit(ld: &impl Load, mgr: u64, chosen: i32) -> i32 {
     if asked >= 0 { asked } else { first }
 }
 
-/// The identity of the update's choice (`oot_ocb_key`; 0-15, or negative: none): the manager, the unit and the map in
+/// The identity of the update's choice (`game_ocb_key`; 0-15, or negative: none): the manager, the unit and the map in
 /// it (FNV-1a of its path).
 pub fn key(ld: &impl Load, mgr: u64, chosen: i32) -> u64 {
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -305,7 +305,7 @@ fn classify(ld: &impl Load, mgr: u64, chosen: i32) -> Option<(u64, i32)> {
     Some((key(ld, mgr, chosen), held_unit(ld, mgr, chosen)))
 }
 
-/// One update of the manager (`oot_ocb_step`): the unit it goes on with. `chosen`: the update's own unit (0-15), any
+/// One update of the manager (`game_ocb_step`): the unit it goes on with. `chosen`: the update's own unit (0-15), any
 /// negative value none. A manager this file does not know, or a choice that is not an in-use unit: the game's own,
 /// counted in `refused`.
 pub fn step(s: &mut Hold, ld: &impl Load, mgr: u64, chosen: i32, hold_ns: i64, now_ns: i64) -> i32 {
@@ -333,7 +333,7 @@ fn build_ok() -> bool {
 /// log (plus 1; 0 none yet).
 static STATE: SpinCell<12> = SpinCell::new();
 
-/// preload.choice's rule (`hos_oot_ocb_pick`): `chosen` the update's unit (x21, its low 32 bits; bit 31: none), `mgr`
+/// preload.choice's rule (`hos_game_ocb_pick`): `chosen` the update's unit (x21, its low 32 bits; bit 31: none), `mgr`
 /// the manager (x19). The unit it goes on with.
 #[must_use]
 pub fn ocb_pick(mgr: u64, chosen: u64) -> u64 {

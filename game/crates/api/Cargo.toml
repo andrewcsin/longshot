@@ -11,7 +11,7 @@ build = "build.rs"
 [dependencies]
 guest = { workspace = true, optional = true }
 host-sys = { workspace = true, optional = true }
-oot = { workspace = true, optional = true }
+game-core = { workspace = true, optional = true }
 game-sites = { workspace = true, optional = true }
 content = { workspace = true, optional = true }
 mods-stamp = { workspace = true, optional = true }
@@ -34,7 +34,7 @@ default = ["runtime"]
 runtime = [
     "dep:guest",
     "dep:host-sys",
-    "dep:oot",
+    "dep:game-core",
     "dep:game-sites",
     "dep:content",
     "dep:mods-stamp",

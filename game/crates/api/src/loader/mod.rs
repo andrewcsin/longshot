@@ -3220,7 +3220,7 @@ impl Loader {
         // (the reload of the map a rebuild asked for, under way or asked)
         let reload = &crate::services::reload::RELOAD;
         if reload.watching() {
-            reload.frame(main, &crate::services::reload::OotGame);
+            reload.frame(main, &crate::services::reload::GameGame);
         }
         self.reload_key();
         let due = self.watch.frame(main);

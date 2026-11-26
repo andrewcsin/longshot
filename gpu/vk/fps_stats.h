@@ -69,9 +69,9 @@ inline const char* corner_name(int v) {
 }
 
 /// Where a frame's time went, on the thread that presents (the parts add up to the frame's time): the game's code (what
-/// is left), the renderer's recording and submitting, waits for the GPU (a recording slot, OoT's own poll for its frame's
+/// is left), the renderer's recording and submitting, waits for the GPU (a recording slot, the game's own poll for its frame's
 /// GPU work), and the wait for the frame's turn (the frame pacing, the game's own sleeps, vsync). (longshot) And the game's
-/// waits for its fences, on any of its threads (OoT's main thread makes most): for work the renderer had not recorded yet
+/// waits for its fences, on any of its threads (the game's main thread makes most): for work the renderer had not recorded yet
 /// (kWaitRender), or had and the GPU had not run yet (kWaitGpu). On another thread they are carved out of the game's part:
 /// the presenting thread waited for that thread meanwhile. kWaitRender also takes the present's wait for room (the render
 /// thread a frame behind). kWaitMain: with the render thread, the present's wait for the main thread's signal that the frame

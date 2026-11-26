@@ -1,4 +1,4 @@
-// The place a map of the game is, in English (host/oot_area_names.c, then the Rust mod's places.rs): what the banner
+// The place a map of the game is, in English (host/game_area_names.c, then the Rust mod's places.rs): what the banner
 // shows. No game state: a map's name in, a place out.
 //
 // The game names its maps in its data (80 of them on the supported build), with the age, a changed state or Master

@@ -9,15 +9,15 @@ read from the lifted code of one game build (e0f3ccfa); each feature is offered 
 | What | Where |
 |---|---|
 | The API: the list, events, writes, lights, answers, attach, spawn and despawn | `game/crates/api/src/services/actors.rs` |
-| The list, its poll and its events; the reads | `game/crates/oot/src/actors.rs`, `game/crates/oot/src/actors/list.rs` |
-| The fields read and written | `game/crates/oot/src/layout/actors.rs` |
-| The writes and the lights | `game/crates/oot/src/actors/writes.rs`, `game/crates/oot/src/actors/lights.rs` |
-| The answers to behaviour-tree queries | `game/crates/oot/src/queries.rs`, `game/crates/oot/src/layout/queries.rs` |
-| Attaching | `game/crates/oot/src/attach.rs`, `game/crates/oot/src/layout/attach.rs` |
-| Spawning and despawning | `game/crates/oot/src/spawn.rs` |
-| The rules: damage, life at spawn, heals, falls, rupees | `game/crates/oot/src/rules.rs`, `game/crates/oot/src/layout/rules.rs` |
+| The list, its poll and its events; the reads | `game/crates/game-core/src/actors.rs`, `game/crates/game-core/src/actors/list.rs` |
+| The fields read and written | `game/crates/game-core/src/layout/actors.rs` |
+| The writes and the lights | `game/crates/game-core/src/actors/writes.rs`, `game/crates/game-core/src/actors/lights.rs` |
+| The answers to behaviour-tree queries | `game/crates/game-core/src/queries.rs`, `game/crates/game-core/src/layout/queries.rs` |
+| Attaching | `game/crates/game-core/src/attach.rs`, `game/crates/game-core/src/layout/attach.rs` |
+| Spawning and despawning | `game/crates/game-core/src/spawn.rs` |
+| The rules: damage, life at spawn, heals, falls, rupees | `game/crates/game-core/src/rules.rs`, `game/crates/game-core/src/layout/rules.rs` |
 | The sites | `actors.update`, `actors.write`, `actors.bind`, `actors.lights`, `actors.answers.*`, `rules.*` in `game/sites/sites.toml` |
-| The checks | `cargo test -p oot`, `cargo test -p api` (game-free: the tables, the slots, the rules' arithmetic) |
+| The checks | `cargo test -p game-core`, `cargo test -p api` (game-free: the tables, the slots, the rules' arithmetic) |
 
 ## The list
 
@@ -176,7 +176,7 @@ game.
 
 Each kind of rule is a table published whole for an inline data rule of the lifted code: the site's C tests the table's
 pointer and calls the host function for it (`hos_rules_life`, `hos_rules_spawn_max`, ...), which runs the rule in
-`oot::rules`. Never a script on a game thread.
+`game_core::rules`. Never a script on a game thread.
 
 ### Who dealt a hit
 
@@ -184,7 +184,7 @@ The damage site `rules.lifeHit` is just before the damage's compare-and-swap of 
 A write that lowers a life reaches the rules with the life component, the life loaded, the life the game is about to
 write and the hit. The same function's other compare-and-swap (`player.lifeWrite`: `add w12, w11, w10`, the life plus
 a change of the game's own reckoning) is not the damage's write: the mods' rules never ran there, and only Link's last
-rules (`last`, Damage taken's) do, in the core's engine callback (`oot::rules::life_last`, over the published table
+rules (`last`, Damage taken's) do, in the core's engine callback (`game_core::rules::life_last`, over the published table
 read with its reader count). Which of the two a hit goes through is said in the log, the first 32 at each
 (`damage: Link's life <old> -> <new> at <site>`); not yet seen in a run. Who hit is read there, only when a rule names it or the hits are watched:
 

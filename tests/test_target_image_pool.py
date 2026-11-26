@@ -1,7 +1,7 @@
 """A render target's image whose texture is gone waits in a pool by its create info, and a new texture of that create info
-takes it, instead of each of OoT's shifting transient targets being a new image made and destroyed.
+takes it, instead of each of the game's shifting transient targets being a new image made and destroyed.
 
-OoT makes a frame's transient targets in a scratch heap whose offsets shift with what came before them in the frame, so each
+The game makes a frame's transient targets in a scratch heap whose offsets shift with what came before them in the frame, so each
 shifted one is a texture of its own (vk_texture.cpp's dead targets). Every 60 presents the sweep let go of the dead ones,
 300-700 at once, and the next present destroyed them all: 20-65 ms on the replaying thread, about once a second while the
 camera moves. These checks keep the pool's rules: what is pooled, that a pooled image is still put into GENERAL from UNDEFINED

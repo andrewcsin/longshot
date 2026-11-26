@@ -1,7 +1,7 @@
 """Press edges latch once; menu/focus/pause reset requires release before rearming.
 
 The pause menu's focus hook that drops the latch where the menus have no mouse (Linux) is the game side's
-(game/crates/oot's menus.rs focus, which was game/oot_menu.c's hos_oot_menu_focus): read from its source here."""
+(game/crates/game-core's menus.rs focus, which was game/game_menu.c's hos_game_menu_focus): read from its source here."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -15,7 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    menus = (ROOT / "game/crates/oot/src/menus.rs").read_text(encoding="utf-8")
+    menus = (ROOT / "game/crates/game-core/src/menus.rs").read_text(encoding="utf-8")
     focus = menus[menus.index("pub fn focus(screen: u64, pane: u64, lr: u64) {"):]
     focus = focus[:focus.index("\n}\n")]
     without_mouse = focus[focus.index("if !MOUSE_MENUS {"):focus.index("return;")]

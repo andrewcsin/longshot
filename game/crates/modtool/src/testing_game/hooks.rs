@@ -147,8 +147,8 @@ fn saves(g: &mut Game, s: &Services, main: &MainThread, op: &str, a: &J) -> Resu
             };
             g.world.save_slot(slot);
             // (the save request, as the game's save.request site notes it)
-            oot::items::note_save();
-            oot::watch::note_save();
+            game_core::items::note_save();
+            game_core::watch::note_save();
             said.push(Note::Request);
             said.push(Note::Written(slot));
         }
@@ -189,7 +189,7 @@ fn saves(g: &mut Game, s: &Services, main: &MainThread, op: &str, a: &J) -> Resu
     for n in said {
         notes.note(n);
     }
-    let on_title = oot::state::read().map(|st| st.mode == oot::state::Mode::Title);
+    let on_title = game_core::state::read().map(|st| st.mode == game_core::state::Mode::Title);
     s.storage.borrow_mut().frame(main, host_sys::time::now_ns(), on_title, &mut s.journal.borrow_mut());
     Ok(J::Null)
 }
@@ -219,8 +219,8 @@ fn names_u8(v: &J) -> Vec<u8> {
 }
 
 /// A lift state by the schema's name (`LiftState`).
-fn lift_of(name: &str) -> Option<oot::actors::Lift> {
-    use oot::actors::Lift as L;
+fn lift_of(name: &str) -> Option<game_core::actors::Lift> {
+    use game_core::actors::Lift as L;
     Some(match name {
         "free" => L::Free,
         "lifting" => L::Lifting,
@@ -236,8 +236,8 @@ fn lift_of(name: &str) -> Option<oot::actors::Lift> {
 }
 
 /// An item reason by the schema's name (`ItemReason`).
-fn item_reason(name: &str) -> Option<oot::items::Reason> {
-    use oot::items::Reason as R;
+fn item_reason(name: &str) -> Option<game_core::items::Reason> {
+    use game_core::items::Reason as R;
     Some(match name {
         "pickedUp" => R::PickedUp,
         "bought" => R::Bought,
@@ -394,12 +394,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             // (his tokens and pieces of heart, as the game counts them every 2 s: counted at once here; a count not
             //  given is kept, and null is not counted)
             if a.get("skulltulas").is_some() || a.get("heartPieces").is_some() {
-                let was = oot::player::read();
+                let was = game_core::player::read();
                 let count = |key: &str, was: Option<i64>| match a.get(key) {
                     Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()),
                     None => was.and_then(|n| u32::try_from(n).ok()),
                 };
-                oot::player::progress(count("skulltulas", was.tokens), count("heartPieces", was.pieces));
+                game_core::player::progress(count("skulltulas", was.tokens), count("heartPieces", was.pieces));
             }
             Ok(J::Null)
         }
@@ -647,8 +647,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                     None => {
                         let Some(actor) = g.world.actor(k) else { continue };
                         let listed = main.and_then(|m| {
-                            (0..oot::actors::count(m))
-                                .filter_map(|i| oot::actors::at(m, i))
+                            (0..game_core::actors::count(m))
+                                .filter_map(|i| game_core::actors::at(m, i))
                                 .find(|a| a.address == actor.address)
                         });
                         let key = listed.as_ref().map(|a| format!("{}.{}", a.handle.id, a.handle.generation));
@@ -656,7 +656,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                         let rot = listed
                             .as_ref()
                             .and_then(|a| a.rot)
-                            .and_then(|r| oot::actors::rotation_to_angles(&r))
+                            .and_then(|r| game_core::actors::rotation_to_angles(&r))
                             .map_or(json!(null), |r| json!({ "yaw": r.yaw, "pitch": r.pitch, "roll": r.roll }));
                         live.push(json!({
                             "testKey": k, "key": key, "type": ty,
@@ -722,7 +722,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.world.set_hud_shown(a.as_bool().unwrap_or(true));
             Ok(J::Null)
         }
-        "paused" => Ok(json!(oot::pause::held())),
+        "paused" => Ok(json!(game_core::pause::held())),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
         // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
         "menuDeclare" => super::menu::declare(a),
@@ -762,14 +762,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "modsTabEdits" => Ok(super::menu::edits()),
         "allowPause" => {
             if a.as_bool() == Some(false) {
-                World::lack(oot::locations::Location::pause_request);
-                World::lack(oot::locations::Location::pause_release);
+                World::lack(game_core::locations::Location::pause_request);
+                World::lack(game_core::locations::Location::pause_release);
             }
             Ok(J::Null)
         }
         "allowHideHud" => {
             if a.as_bool() == Some(false) {
-                World::lack(oot::locations::Location::pause_layerSetVisible);
+                World::lack(game_core::locations::Location::pause_layerSetVisible);
             }
             Ok(J::Null)
         }
@@ -789,7 +789,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "rewards" => {
             // (the rewards the game was given, by placement id: what each place drops now)
             let Some(t) = game_sites::rules::TableId::by_name("rewards.drop") else { return Ok(json!({})) };
-            let list = game_sites::rules::with_published::<oot::rewards::RewardTable, _>(t, |t| {
+            let list = game_sites::rules::with_published::<game_core::rewards::RewardTable, _>(t, |t| {
                 t.map_or_else(Vec::new, |t| {
                     t.rewards().iter().map(|r| (format!("{:016x}", r.id), r.item.as_str().to_owned())).collect()
                 })
@@ -903,7 +903,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             host_sys::fake::remove_romfs(str_of(&a["path"], "romfs.remove(path): the path")?);
             Ok(J::Null)
         }
-        "stats" => Ok(json!({ "heartContainers": oot::travel::heart_containers_taken() })),
+        "stats" => Ok(json!({ "heartContainers": game_core::travel::heart_containers_taken() })),
         "netServer" => {
             let origin = str_of(&a["origin"], "net.server(origin): the server's origin")?;
             g.net.server(origin, a["local"].as_bool().unwrap_or(false));
@@ -990,7 +990,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "takeItem" | "setHeld" => {
             let item = str_of(&a["item"], "takeItem(item): the item's name")?;
-            if !oot::items::name_ok(item) {
+            if !game_core::items::name_ok(item) {
                 return Err(format!("{op}(item): \"{item}\" is no item name (1 to 63 of A-Z, a-z, 0-9, _)"));
             }
             let count = a["count"].as_i64().unwrap_or(1);

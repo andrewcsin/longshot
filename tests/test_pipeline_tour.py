@@ -8,7 +8,7 @@ where the game would, with the real client (scripts/longshot_bridge.py Bridge) i
 profile on the tour's route: a counting renderer told apart, RX_VK_PGO_FILE's reset after control and dump at each run's end
 against a stand-in for host/pgo_rt.c's writer, the refusals when nothing counts, and merge-profile (a stand-in llvm-profdata).
 
-The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, game/crates/oot's debug.rs and travel.rs),
+The tour teleports through the bridge by the destination's index and switches the age through it (host/control.c, game/crates/game-core's debug.rs and travel.rs),
 and gives the items through the live input file's "!cheat <action>" lines (host/nn_hid.c), whose numbers are the cheats
 mod's (game/mods/cheats: its debug.json and its Debug tools' rows): a renumbered action or a reordered teleport list must not
 send the tour somewhere else.
@@ -63,19 +63,19 @@ def text(path):
 def source(tour, a):
     """What the tour reads from the source, and what it relies on there"""
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
-    debug, travel = text("game/crates/oot/src/debug.rs"), text("game/crates/oot/src/travel.rs")
+    debug, travel = text("game/crates/game-core/src/debug.rs"), text("game/crates/game-core/src/travel.rs")
     hid, menu, ctl_c = text("host/nn_hid.c"), menu_text(), text("host/control.c")
     cheats = text("game/mods/cheats/src/debug_tab.rs")
     # the bridge: a teleport by index is the Debug tab's TELEPORT_ACTION + index, the age switch AGE_ACTION
     if "Ask::Teleport(i) => code = Action::Teleport(i).code()," not in debug or "code = AGE_ACTION;" not in debug or \
             "Action::Teleport(i) => TELEPORT_ACTION + i as i32," not in debug:
-        fail("game/crates/oot's debug.rs no longer takes the bridge's teleport and age switch as the Debug tab's actions")
+        fail("game/crates/game-core's debug.rs no longer takes the bridge's teleport and age switch as the Debug tab's actions")
     for cmd in ("teleport", "age", "status", "wait", "sequence", "press", "quit"):
         if '!strcmp(cmd, "%s")' % cmd not in ctl_c:
             fail("host/control.c has no %s command" % cmd)
-    # (status's game: the fields as game_state reads them, or the sampled state of the state tap (game/crates/oot's
+    # (status's game: the fields as game_state reads them, or the sampled state of the state tap (game/crates/game-core's
     # state_tap.rs), whose event, loading and age are filled from game_state where the sample could not read them)
-    tap = text("game/crates/oot/src/state_tap.rs")
+    tap = text("game/crates/game-core/src/state_tap.rs")
     if 'buf_puts(&b, ",\\"game\\":");' not in ctl_c or '"{\\"event\\":%s,\\"loading\\":%s,\\"age\\":\\"%s\\"}"' not in ctl_c or \
             'const char *keys[] = {"event", "loading", "age"};' not in ctl_c:
         fail("host/control.c's status no longer says the game's event, loading and age, which the tour waits on")
@@ -94,7 +94,7 @@ def source(tour, a):
     refusals = travel.split("pub enum Refusal {", 1)[1].split("\n}\n", 1)[0]
     whys = re.findall(r'#\[error\("([^"]+)"\)\]', refusals)
     if not whys:
-        fail("game/crates/oot's travel.rs teleport refusals not found")
+        fail("game/crates/game-core's travel.rs teleport refusals not found")
     for why in whys:
         permanent = any(p in why for p in drive.PERMANENT)
         transient = any(w in why for w in ("event is playing", "map is loading", "in progress", "not there yet"))
@@ -110,7 +110,7 @@ def source(tour, a):
     # the teleports: one for each destination, in its order; the adult-only ones those without a child map
     entries = [(re.search(r'"([^"]+)"', e).group(1), child) for e, (child, _) in zip(route.destinations(travel), route.bancs(travel))]
     if [label for label, _ in entries] != [name for name, _ in a["teleports"]]:
-        fail("the teleport names and game/crates/oot's travel.rs DESTINATIONS differ:\n%s\n%s" % (
+        fail("the teleport names and game/crates/game-core's travel.rs DESTINATIONS differ:\n%s\n%s" % (
             [label for label, _ in entries], [name for name, _ in a["teleports"]]))
     for (label, child), (_, adult_only) in zip(entries, a["teleports"]):
         if (child is None) != adult_only:
@@ -122,7 +122,7 @@ def source(tour, a):
     hour = re.search(r"pub const HOUR_ACTION: i32 = (\d+);", debug)
     if not hour or int(hour.group(1)) != route.TIME_ACTION or "(HOUR_ACTION..HOUR_ACTION + 24).contains(&code)" not in debug or \
             "Some(Action::SetHour((code - HOUR_ACTION) as u32))" not in debug:
-        fail("game/crates/oot's debug.rs clock action is not TIME_ACTION + hour")
+        fail("game/crates/game-core's debug.rs clock action is not TIME_ACTION + hour")
     # the inventory: the item list's order is the action's index; kinds 0 (unlock) and 1 (a quantity)
     names = list(a["items"])
     for must in ("Item_Bomb", "Item_Hookshot", "Item_Longshot", "Item_Arrow_Fire", "Item_DinFire", "Weapon_Range_Bow",
@@ -878,7 +878,7 @@ def memory_guard(tour, a):
         fail("a scope though scope_gb is 0")
     ok = type("R", (), {"returncode": 0})
     bad = type("R", (), {"returncode": 1})
-    if tour.shutil.which("systemd-run") and not os.environ.get("OOT_NO_SCOPE"):
+    if tour.shutil.which("systemd-run") and not os.environ.get("GAME_NO_SCOPE"):
         pre = memory.scope_prefix(mem, run=lambda *x, **k: ok)
         if pre[:3] != ["systemd-run", "--user", "--scope"] or "MemoryMax=%dG" % mem["scope_gb"] not in pre or pre[-1] != "--":
             fail("the scope: %s" % pre)

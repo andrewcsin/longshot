@@ -6,7 +6,7 @@ environment a job gets.
 - A timed run that uses no GPU lets shared game runs go beside it; timed runs of one group go one at a time.
 - Priorities and aging (another version's tickets may carry one): a low ticket that waited an hour is at normal's level,
   never above high.
-- A job's environment never gains an OOT_, RX_ or A64_ variable (switches a build reads: a variable naming the job would
+- A job's environment never gains an GAME_, RX_ or A64_ variable (switches a build reads: a variable naming the job would
   give every build its own keys, so no build took another's).
 - The RAM file system check takes the longest mount holding a path.
 - The queue's tickets are where every version of it looks (scripts/job_queue.py before dev.py): in
@@ -237,7 +237,7 @@ class InsideAJob(unittest.TestCase):
     """A process inside a job never queues again, whatever reached it: a ticket of its own would wait for jobs that wait for
     the job around it. On 2026-11-24 a build job ran `dev.py vk`, whose build environment dropped LONGSHOT_JOB on its way to
     `dev.py packs run`; that queued longshot-builder's compile as a ticket, which waited behind a queued timed run, which
-    waited for the build job to end: neither went on. Any queue's marker (main's, scripts/job_queue.py's OOT_STATUS_LOCK)
+    waited for the build job to end: neither went on. Any queue's marker (main's, scripts/job_queue.py's GAME_STATUS_LOCK)
     says so, and so does a running job's ticket, any version's, whose runner or command is above the process"""
     CHAIN = [(300, 30), (200, 20), (100, 10), (1, 1)]   # (this process, its parent, ...: (pid, start))
 

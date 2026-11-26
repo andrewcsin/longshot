@@ -19,7 +19,7 @@
 //! **Its life.**
 //!
 //! - `start`: the cheat rows put back to their defaults (they hold for the run: [`crate::settings::PER_RUN`]), the
-//!   rows applied to the game's Debug knobs (`oot::debug`), the cheats found and loaded, their log lines, the Mods
+//!   rows applied to the game's Debug knobs (`game_core::debug`), the cheats found and loaded, their log lines, the Mods
 //!   tab's list published ([`crate::tab`]).
 //! - `frame` (the acquire phase, once a game frame, as the C ran at each frame the game presented): the switches the
 //!   Mods tab asked for, then the cheats that are on, from the 60th frame.
@@ -77,7 +77,7 @@ pub struct Rows {
 }
 
 /// The Debug knobs the rows give (the C's `menu_heart_protection`, `menu_player_flight`, `menu_free_camera`,
-/// `menu_link_speed`, `hos_oot_hearts_enabled`).
+/// `menu_link_speed`, `hos_game_hearts_enabled`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Knobs {
     /// Link takes no damage.
@@ -111,11 +111,11 @@ impl Knobs {
 
     /// Sets them in the game.
     pub fn apply(self) {
-        oot::debug::set_tools_on(self.actions);
-        oot::debug::set_heart_protection(self.hearts);
-        oot::debug::set_flight(self.flight);
-        oot::debug::set_free_camera(self.camera);
-        oot::debug::set_speed_percent(i32::from(self.speed));
+        game_core::debug::set_tools_on(self.actions);
+        game_core::debug::set_heart_protection(self.hearts);
+        game_core::debug::set_flight(self.flight);
+        game_core::debug::set_free_camera(self.camera);
+        game_core::debug::set_speed_percent(i32::from(self.speed));
         command::set_open(self.actions);
     }
 }
@@ -376,7 +376,7 @@ impl CheatsMod {
     /// The Amount row follows the chosen item's count as the game has it (when it moved, or another item was chosen).
     fn show_amount(&mut self, cx: &mut ModCx<'_>) {
         let item = self.inventory_item(cx);
-        let counts = oot::travel::inventory().counts;
+        let counts = game_core::travel::inventory().counts;
         let have = usize::try_from(item).ok().and_then(|i| counts.get(i).copied().flatten()).unwrap_or(0);
         if self.amount_shown == Some((item, have)) {
             return;
@@ -392,7 +392,7 @@ impl CheatsMod {
         let item = self.inventory_item(cx);
         let want = i32::try_from(Self::choice(cx, debug_tab::INVENTORY_AMOUNT)).unwrap_or(0);
         let Some(i) = usize::try_from(item).ok() else { return };
-        let Some(have) = oot::travel::inventory().counts.get(i).copied().flatten() else {
+        let Some(have) = game_core::travel::inventory().counts.get(i).copied().flatten() else {
             host_sys::log::info("cheats: load a save to edit the inventory");
             return;
         };
@@ -485,14 +485,16 @@ mod tests {
     #[test]
     fn the_knobs_reach_the_game_flight_and_the_tools_too() {
         Knobs::of(ON).apply();
-        assert!(oot::debug::flight(), "the flight row on, the tools on: Link flies");
-        assert!(oot::debug::tools_on() && oot::debug::free_camera() && oot::debug::hearts_protected());
-        assert_eq!(oot::debug::speed_percent(), 200);
+        assert!(game_core::debug::flight(), "the flight row on, the tools on: Link flies");
+        assert!(
+            game_core::debug::tools_on() && game_core::debug::free_camera() && game_core::debug::hearts_protected()
+        );
+        assert_eq!(game_core::debug::speed_percent(), 200);
         Knobs::of(Rows { flight: false, ..ON }).apply();
-        assert!(!oot::debug::flight(), "the row off (the shortcut's landing): he lands");
+        assert!(!game_core::debug::flight(), "the row off (the shortcut's landing): he lands");
         Knobs::OFF.apply();
-        assert!(!oot::debug::flight() && !oot::debug::tools_on() && !oot::debug::free_camera());
-        assert_eq!(oot::debug::speed_percent(), 100);
+        assert!(!game_core::debug::flight() && !game_core::debug::tools_on() && !game_core::debug::free_camera());
+        assert_eq!(game_core::debug::speed_percent(), 100);
     }
 
     #[test]

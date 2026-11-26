@@ -1,7 +1,7 @@
 // Heart containers on the fake game (Longshot.exe mod test game/mods/heart-containers; cargo test -p modtool runs it
 // too): the eight map files read with romfs.load once Link is in play, the containers' flags counted every 2 s, and
 // the count given to Longshot (player.provideStat), which its map refresh makes the pieces of heart from
-// (oot::travel's test). The map files are the test's own fixtures, not the game's.
+// (game_core::travel's test). The map files are the test's own fixtures, not the game's.
 
 import type { FakeGame, Tests } from "longshot/testing";
 import { CONTAINER_GYAML, DUNGEONS, mapFile as path } from "../src/containers.ts";

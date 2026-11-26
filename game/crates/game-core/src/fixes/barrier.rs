@@ -1,5 +1,5 @@
-//! OoT's job barriers: a wait that ends when the work it waits for is done, in place of the game's 20 us sleep
-//! (`HOS_OOT_BARRIER_WAIT`). (This was host/oot_barrier.c and .h, and the barrier.* callbacks of host/oot_sites.c.)
+//! The game's job barriers: a wait that ends when the work it waits for is done, in place of the game's 20 us sleep
+//! (`HOS_GAME_BARRIER_WAIT`). (This was host/game_barrier.c and .h, and the barrier.* callbacks of host/game_sites.c.)
 //!
 //! Three of the game's parallel-for jobs (f_800998a0, f_800738e0, f_8007e200) run on several threads at once over one
 //! job block P: each pass over the job's items takes an item and marks its progress with an atomic OR into a bitmask
@@ -35,7 +35,7 @@
 //! host's `WaitOnAddress`.
 //!
 //! On by default (18 Nov): in-run A/Bs standing in Castle Town's market, 4 cores: frame time -3.2 % in both runs (frames
-//! of 16.7 ms or more 30 -> 19 % and 26 -> 16 %); 16 cores: no difference either way. `HOS_OOT_BARRIER_WAIT=0`: the
+//! of 16.7 ms or more 30 -> 19 % and 26 -> 16 %); 16 cores: no difference either way. `HOS_GAME_BARRIER_WAIT=0`: the
 //! game's sleeps, as before. Read once, then through the A/B (`HOS_AB` may flip it): a flip to off leaves a waiter to
 //! its timeout (no wake comes while off), at most 1 ms.
 
@@ -112,7 +112,7 @@ impl Default for Barrier {
 }
 
 /// Whether a polled word differs from what the pass saw (`w[i]` against `seen[i]`), or every one is full: the game's
-/// loop then has something to look at (`oot_barrier_moved`).
+/// loop then has something to look at (`game_barrier_moved`).
 pub fn moved(words: &impl Words, seen: &[u32; WORDS], full: u32) -> bool {
     // (the look's loads ordered after the arming and the generation's load, as the C's sequentially consistent loads)
     fence(Ordering::SeqCst);
@@ -140,7 +140,7 @@ impl Barrier {
         &self.slots[h as usize % SLOTS].0
     }
 
-    /// Waits until a polled word moves ([`moved`]) or `timeout_ns` passes (`oot_barrier_wait`); the caller has looked at
+    /// Waits until a polled word moves ([`moved`]) or `timeout_ns` passes (`game_barrier_wait`); the caller has looked at
     /// the words already and given its virtual core up. [`WaitEnd::Moved`] or [`WaitEnd::TimedOut`].
     pub fn wait(
         &self,
@@ -176,7 +176,7 @@ impl Barrier {
         how
     }
 
-    /// After an OR into a polled word of job block `key` (`oot_barrier_wake`): wakes the slot's waiters (`true`), or
+    /// After an OR into a polled word of job block `key` (`game_barrier_wake`): wakes the slot's waiters (`true`), or
     /// nothing when no thread waits (`false`).
     pub fn wake(&self, p: &impl Platform, key: u64) -> bool {
         // (the OR before it, whatever order the lift gave it)
@@ -239,14 +239,14 @@ fn bound() -> bool {
     *BOUND.get_or_init(host_sys::sync::available)
 }
 
-/// Whether the barriers wait (`true`) or the game sleeps as before (`hos_oot_barrier_on`): `HOS_OOT_BARRIER_WAIT`, read
+/// Whether the barriers wait (`true`) or the game sleeps as before (`hos_game_barrier_on`): `HOS_GAME_BARRIER_WAIT`, read
 /// once, and the A/B may flip it. The one place the sites ask.
 #[must_use]
 pub fn on() -> bool {
     let mut m = MODE.load(Ordering::Acquire);
     if m < 0 {
         let off =
-            host_sys::paths::switch("HOS_OOT_BARRIER_WAIT").is_some_and(|v| crate::fixes::high_fps::value_off(&v));
+            host_sys::paths::switch("HOS_GAME_BARRIER_WAIT").is_some_and(|v| crate::fixes::high_fps::value_off(&v));
         let mut want = i32::from(!off);
         if want == 1 && !bound() {
             host_sys::log::info("barrier: no WaitOnAddress on this system: the game's job barriers sleep as before");
@@ -255,12 +255,12 @@ pub fn on() -> bool {
         if MODE.compare_exchange(-1, want, Ordering::Release, Ordering::Acquire).is_ok() && want == 1 {
             host_sys::log::info(
                 "barrier: the game's job barriers (f_800998a0, f_800738e0, f_8007e200) wait until their masks move \
-                 instead of sleeping 20 us (HOS_OOT_BARRIER_WAIT)",
+                 instead of sleeping 20 us (HOS_GAME_BARRIER_WAIT)",
             );
         }
         m = MODE.load(Ordering::Acquire);
     }
-    bound() && host_sys::paths::ab_value(c"HOS_OOT_BARRIER_WAIT", m) != 0
+    bound() && host_sys::paths::ab_value(c"HOS_GAME_BARRIER_WAIT", m) != 0
 }
 
 #[allow(clippy::cast_precision_loss, reason = "counts and nanoseconds, for a log line")]
@@ -284,7 +284,7 @@ fn count(how: WaitEnd, waited: i64) {
     }
 }
 
-/// In place of a barrier loop's SleepThread (`hos_oot_barrier_wait`): `p` the job block; `words` the offsets in it of
+/// In place of a barrier loop's SleepThread (`hos_game_barrier_wait`): `p` the job block; `words` the offsets in it of
 /// the mask words the loop polls and their values when the loop's pass looked (the same twice for one word); `full`
 /// the value at which the loop leaves. `true`: the wait was done here (the loop then looks again, without the sleep);
 /// `false`: the switch is off, or a word cannot be read (the sleep runs).
@@ -321,7 +321,7 @@ pub fn wait(p: u64, words: [(u32, u32); 2], full: u32) -> bool {
     true
 }
 
-/// Right after an atomic OR into a polled mask word of job block `p` (`hos_oot_barrier_wake`).
+/// Right after an atomic OR into a polled mask word of job block `p` (`hos_game_barrier_wake`).
 pub fn wake(p: u64) {
     if !on() {
         return;

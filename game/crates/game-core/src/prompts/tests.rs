@@ -44,7 +44,7 @@ impl Oracle {
             return None;
         }
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let dir = std::env::temp_dir().join(format!("oot-prompts-oracle-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("game-prompts-oracle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).ok()?;
         let exe = dir.join("prompts_texts");
         let ok = Command::new(&cc)

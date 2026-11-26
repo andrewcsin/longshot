@@ -1,5 +1,5 @@
 //! The texture data heap's compaction, asked for once in a while and not at every frame. (This was
-//! host/oot_tex_compact.c and .h, and the texture.compactAsk callback of host/oot_sites.c.)
+//! host/game_tex_compact.c and .h, and the texture.compactAsk callback of host/game_sites.c.)
 //!
 //! The game keeps its textures' storage in one heap (2,400 MB; in Castle Town's market it stays at its line of 5 %
 //! free). Its manager's per-frame step (f_80797240) asks the heap's Compaction thread for a round whenever none is
@@ -38,7 +38,7 @@ pub struct Compact {
     pub asked: bool,
 }
 
-/// Whether the manager may ask for a round now (`oot_tex_compact_due`); a yes is taken as asked. `gap_ns`: 0, every
+/// Whether the manager may ask for a round now (`game_tex_compact_due`); a yes is taken as asked. `gap_ns`: 0, every
 /// frame no round is running, as the game has it; below 0, never; else at least that long from one round's start to
 /// the next. `now_ns`: any clock that does not go back.
 pub fn due_rule(s: &mut Compact, gap_ns: i64, now_ns: i64) -> bool {
@@ -55,7 +55,7 @@ pub fn due_rule(s: &mut Compact, gap_ns: i64, now_ns: i64) -> bool {
     true
 }
 
-/// The switch's text as a gap in ns (`oot_tex_compact_gap_ns`): not set or empty, `default_ms`; a whole number of
+/// The switch's text as a gap in ns (`game_tex_compact_gap_ns`): not set or empty, `default_ms`; a whole number of
 /// milliseconds (0: the game's own); `off` or `never` or a negative number: never (-1); anything else: `default_ms`.
 #[must_use]
 pub fn gap_ns(value: Option<&str>, default_ms: i64) -> i64 {
@@ -105,7 +105,7 @@ fn gap() -> i64 {
 /// The rule's state: [`Compact`] (2 words), its [`MovieTime`] (3), and the log's counts (2).
 static STATE: SpinCell<7> = SpinCell::new();
 
-/// Whether f_80797240 may ask for a compaction round now (`hos_oot_tex_compact_due`).
+/// Whether f_80797240 may ask for a compaction round now (`hos_game_tex_compact_due`).
 #[must_use]
 pub fn due() -> bool {
     let wall = host_sys::time::now_ns();

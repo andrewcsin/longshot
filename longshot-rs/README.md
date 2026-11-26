@@ -4,11 +4,11 @@ The Rust the game links, as one staticlib (`liblongshot_rs.a`): it re-exports th
 
 ## Main parts
 
-- [`src/lib.rs`](src/lib.rs): `pub use longshot_game; pub use oot;`.
+- [`src/lib.rs`](src/lib.rs): `pub use longshot_game; pub use game-core;`.
 
 ## Used by / uses
 
-Used by the game's link (the builder links it). Uses `longshot-game` and `oot`.
+Used by the game's link (the builder links it). Uses `longshot-game` and `game-core`.
 
 ## Tests
 

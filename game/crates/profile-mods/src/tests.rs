@@ -10,7 +10,7 @@ fn scratch(name: &str) -> PathBuf {
 
 /// The launcher's own check file's profile (LongshotLauncher's ProfileModelChecks), with a key of the builder's.
 const ANA: &str = r##"{ "v": 1, "name": "Ana", "builder_note": {"kept": [1, 2], "z": 0, "a": 1}, "mods": [ {"id": "local/a", "on": false, "granted": ["network"]}, {"id": "b"} ],
-  "upscalers": ["dlss", "xess"], "game": "/games/oot.nup", "start_slot": "slot_02" }"##;
+  "upscalers": ["dlss", "xess"], "game": "/games/game.nup", "start_slot": "slot_02" }"##;
 
 #[test]
 fn the_mods_are_read() {

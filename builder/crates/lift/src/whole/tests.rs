@@ -191,7 +191,7 @@ fn the_named_locations_are_checked_and_written_or_none() {
     }
 
     // (the game's list names them: one it has not stops the lift)
-    let list = t.join("crates").join("oot").join("src");
+    let list = t.join("crates").join("game-core").join("src");
     std::fs::create_dir_all(&list).unwrap();
     std::fs::write(list.join("locations.rs"), "locations! {\n    t_fn = \"t.fn\",\n}\n").unwrap();
     let e = run(&o, &quiet()).unwrap_err().to_string();

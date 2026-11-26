@@ -3,7 +3,7 @@
 //! ```json
 //! { "v": 1, "name": "Ana", "color": "#7CC242", "version": "v4.0.0",
 //!   "start_slot": "slot_02", "last_played": "2026-11-24T21:04:00.0000000Z", "copy_of": "default",
-//!   "game": "/games/oot.nup", "upscalers": ["dlss", "xess"], "licenses": {"nvidia": "<the pin accepted>"} }
+//!   "game": "/games/game.nup", "upscalers": ["dlss", "xess"], "licenses": {"nvidia": "<the pin accepted>"} }
 //! ```
 //!
 //! Every key is optional; a file without `"v"` is read as v1 (the launcher's rule too). Each value is kept as the

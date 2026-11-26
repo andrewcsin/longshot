@@ -3,7 +3,7 @@
 // camera's and the skinned draws' own) and the camera jitter. Here are AMD's library, the upscale context and its dispatch.
 // The host side follows the API guide of FidelityFX SDK 2.4 (Kits/FidelityFX/docs/getting-started/ffx-api.md): a Vulkan
 // backend description chained to the upscale context description, inputs read in SHADER_READ_ONLY_OPTIMAL, the output
-// written in GENERAL. First written for Lichii's OoT branch (madebyjordan, vk_fsr4_upscaler.cpp), GPL-3.0-or-later; its Linux
+// written in GENERAL. First written for Lichii's branch for the game (madebyjordan, vk_fsr4_upscaler.cpp), GPL-3.0-or-later; its Linux
 // path (a Vulkan FSR 4 library through dlopen) by N3oTraX.
 //
 // AMD's library is looked for in RX_VK_FSR_DIR=<folder> when set, the executable's folder (bin\ beside the launcher), then

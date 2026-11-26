@@ -228,7 +228,7 @@ static Obj *obj(uint64_t key, int kind) {
    poke_multiwait: a stall until the 250 ms vcore escape) */
 /* (longshot) HOS_OBJ_CACHE=<entries> (16384 when unset): the per-thread cache with that many entries (256 to 65536,
    rounded up to a power of two), made on the heap at the thread's first lookup, instead of the fixed 1024; and a log
-   line every 10 s with its lookups and misses. OoT's f_80364080 (under the graphics front end's record pass,
+   line every 10 s with its lookups and misses. The game's f_80364080 (under the graphics front end's record pass,
    0x806602e0) searches a table whose every slot has its own mutex, locking and unlocking each slot it passes: a search
    over more slots than the cache holds misses at every step, and obj_lookup was ~80 % of that function's time on the
    main thread and 2 % of the main thread's samples in the Market (RTX 3090, 5900X). Four ways a set (a set is one
@@ -437,7 +437,7 @@ static void mw_watch_remove_locked(uint64_t key) {
     }
 }
 /* o: the object that changed. Only an object some holder links into a multi-wait can make a WaitAny ready, so the
-   others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and OoT's three
+   others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and the game's three
    nn.npln threads (offline: their own events never set) woke ~8,500 times a second each to sleep again, 57% of the game's
    context switches. The check is under mw_lock, as Link and WaitAny's scan are: a link before it is seen here, one after
    it is followed by a scan that sees the stored state. HOS_MW_WAKE=all: every change, as before */
@@ -1218,7 +1218,7 @@ HLE(_ZN2nn2os24InitializeLightSemaphoreEPNS0_18LightSemaphoreTypeEii) { sema_ini
 HLE(_ZN2nn2os22FinalizeLightSemaphoreEPNS0_18LightSemaphoreTypeE) { drop(ARG(0)); }
 HLE(_ZN2nn2os21AcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE) { sema_acquire(obj(ARG(0), K_SEMA)); }
 HLE(_ZN2nn2os21ReleaseLightSemaphoreEPNS0_18LightSemaphoreTypeE) { sema_release(obj(ARG(0), K_SEMA), 1); }
-/* (longshot) the count overload, which OoT imports: left to the guest SDK it would bypass the host's state */
+/* (longshot) the count overload, which the game imports: left to the guest SDK it would bypass the host's state */
 HLE(_ZN2nn2os21ReleaseLightSemaphoreEPNS0_18LightSemaphoreTypeEi) { sema_release(obj(ARG(0), K_SEMA), (int)ARG(1)); }
 /* (longshot) the timed and try acquires: left to the guest SDK they read its count words, which the HLE never writes, and
    wait on a kernel key no HLE release signals (the C library's timed semaphore wait and NVIDIA's OS layer call

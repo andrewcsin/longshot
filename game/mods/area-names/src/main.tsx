@@ -1,5 +1,5 @@
 // Area names, a system mod: a banner at the top of the screen with the name of the place, for a few seconds as Link
-// enters a new area (the names: places.ts, ported from host/oot_area_names.c). TypeScript, through the public API
+// enters a new area (the names: places.ts, ported from host/game_area_names.c). TypeScript, through the public API
 // alone: the game's state (state.read), a HUD root (ui.hud) of a Box and its Text, and one setting.
 //
 // While its setting (area_name_banner, the Gameplay tab, off by default: "store": "options" keeps it in

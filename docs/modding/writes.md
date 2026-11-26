@@ -233,7 +233,7 @@ into the fake game's `schema.json` and into the reference. The game applies them
 (`game/crates/api/src/services/writes.rs`), from its own copy of the tables (`DENY`, `RANGES`), which a change of the
 rules changes in the same commit; the fake game's `lib/services.js` applies them in the same order. Both queue what
 passes and make it after `update` (`Services::writes_apply_step`, in the services' frame after the update event; the
-fake game's `_applyWrites`). The writes themselves are `oot::flags`': `set_bool_queued` (the game's Bool setter,
+fake game's `_applyWrites`). The writes themselves are `game_core::flags`': `set_bool_queued` (the game's Bool setter,
 through `game_call`) and `set_int`, called by `api::services::writes`. To deny a flag or bound one, add an entry
 with its reason to the schema and to `api::services::writes`' table, and run `cargo run -p schema-gen`. `player.set`
 takes the options record `PlayerChanges`, whose fields must be exactly the ranges' `field`s (the generator checks both

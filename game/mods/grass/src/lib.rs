@@ -17,7 +17,7 @@ pub mod turf;
 use api::mods::{Mod, ModCx, ModError};
 use api::settings::{Publish, SettingValue};
 use api::value::Handle;
-use oot::locations::Location;
+use game_core::locations::Location;
 use turf::{Addrs, Config, Guest, Turf};
 
 /// The mod's id.
@@ -100,10 +100,10 @@ struct Live;
 
 impl Guest for Live {
     fn read(&self, addr: u64, out: &mut [u8]) -> bool {
-        oot::mem::read_bytes(addr, 0, out)
+        game_core::mem::read_bytes(addr, 0, out)
     }
     fn write(&mut self, addr: u64, bytes: &[u8]) -> bool {
-        oot::mem::write_bytes(addr, 0, bytes)
+        game_core::mem::write_bytes(addr, 0, bytes)
     }
 }
 
@@ -112,7 +112,7 @@ fn addrs() -> Addrs {
 }
 
 fn area() -> String {
-    oot::travel::perf_place().map
+    game_core::travel::perf_place().map
 }
 
 fn presets_path() -> Option<std::path::PathBuf> {

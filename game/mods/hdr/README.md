@@ -18,7 +18,7 @@ With HDR on Native, an HDR display (the renderer's `hdr`) and the tone mapper on
 - a curve patch (`gfx.programs.patchCurve`, `gfx.curve`): the game's scene mapping programs, found by their Narkowicz
   fit's five constants and the luminance weights of its channels, take PsychoV35 (`src/psychov35.rs`, built as a list
   of float operations with `api::services::curve::CurveBuilder`) in place of the fit; the renderer knows neither;
-- the scene buffer in RGBA16F (`oot::render::want_scene_rgba16f`, the hook site `render.sceneFormat`), for the curve's
+- the scene buffer in RGBA16F (`game_core::render::want_scene_rgba16f`, the hook site `render.sceneFormat`), for the curve's
   highlights past 1. The host takes it with Native HDR alone, and the upscalers take that scene.
 
 Vanilla, Expanded, Off or an SDR display keep the game's fit and its R11G11B10F scene. Stopping the mod releases the

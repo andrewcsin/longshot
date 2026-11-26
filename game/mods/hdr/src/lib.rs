@@ -9,7 +9,7 @@
 //! **HDR tone mapper** (`hdr_tone_mapper`): with HDR on Native and an HDR display (the renderer's `hdr`), PsychoV35.
 //! The mod puts it in the game's scene mapping programs as a curve patch (`gfx.programs.patchCurve`, [`psychov35`]):
 //! the renderer finds them by their Narkowicz fit's constants and channels and emits the curve in place of the fit,
-//! knowing neither. And it asks for the scene buffer in RGBA16F (`oot::render::want_scene_rgba16f`, the hook site
+//! knowing neither. And it asks for the scene buffer in RGBA16F (`game_core::render::want_scene_rgba16f`, the hook site
 //! `render.sceneFormat`), for the curve's highlights past 1; the host takes it with Native HDR alone, and the
 //! upscalers take that scene. Vanilla keeps the game's own fit and its R11G11B10F scene.
 
@@ -62,9 +62,9 @@ fn setting_i64(cx: &mut ModCx<'_>, key: &str) -> i64 {
     cx.settings().get(key).map_or(0, |v: SettingValue| i64::of_value(&v))
 }
 
-/// Says the scene buffer is wanted RGBA16F, or no more (the host's word: `oot::render`).
+/// Says the scene buffer is wanted RGBA16F, or no more (the host's word: `game_core::render`).
 fn want_scene(on: bool) {
-    oot::render::want_scene_rgba16f(on);
+    game_core::render::want_scene_rgba16f(on);
 }
 
 impl Hdr {

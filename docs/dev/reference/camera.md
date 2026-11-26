@@ -7,24 +7,24 @@ sees is [Camera](../../modding/camera.md) in the modding docs.
 | What | Where |
 |---|---|
 | The API: the view each frame, an override and its rig, the pauses and hides, the projection of a world point | `game/crates/api/src/services/camera.rs` |
-| The game's half: the shared records the hooks read and write, the rig worked out at the view site | `game/crates/oot/src/camera.rs` |
-| The gameplay lens (`camera.lens`'s engine callback: the mods' field-of-view factor, events, camera zero's view) | `game/crates/oot/src/camera/lens.rs` |
-| The fields a rig writes (the player camera's angles and state, the projection's near plane), the lens's links | `game/crates/oot/src/layout/camera.rs` |
-| The pause manager and the 2D layer | `game/crates/oot/src/pause.rs`, `game/crates/oot/src/layout/pause.rs` |
-| The mouse turning the player camera (Mouse camera: Native) | [`game/crates/oot/src/camera/mouse.rs`](../../../game/crates/oot/src/camera/mouse.rs) (its host half: [`host/mouse_native.c`](../../../host/mouse_native.c)) |
+| The game's half: the shared records the hooks read and write, the rig worked out at the view site | `game/crates/game-core/src/camera.rs` |
+| The gameplay lens (`camera.lens`'s engine callback: the mods' field-of-view factor, events, camera zero's view) | `game/crates/game-core/src/camera/lens.rs` |
+| The fields a rig writes (the player camera's angles and state, the projection's near plane), the lens's links | `game/crates/game-core/src/layout/camera.rs` |
+| The pause manager and the 2D layer | `game/crates/game-core/src/pause.rs`, `game/crates/game-core/src/layout/pause.rs` |
+| The mouse turning the player camera (Mouse camera: Native) | [`game/crates/game-core/src/camera/mouse.rs`](../../../game/crates/game-core/src/camera/mouse.rs) (its host half: [`host/mouse_native.c`](../../../host/mouse_native.c)) |
 | The sites | `camera.view`, `camera.lens`, `camera.update` in `game/sites/sites.toml` |
 | Disable camera centering (`camera.followYaw`, an outcome site: the follow camera's movement yaw skipped) | the camera-centering system mod, [`game/mods/camera-centering`](../../../game/mods/camera-centering) |
-| The checks | `cargo test -p api` (the rig's options, its angles, the projection), `cargo test -p oot` (the records, the layouts) |
+| The checks | `cargo test -p api` (the rig's options, its angles, the projection), `cargo test -p game-core` (the records, the layouts) |
 
 ## Reading the view
 
 The free camera's view site (`camera.view`: camera zero's view, after the game's own camera update) calls
-`oot::camera::view_hook` with the game's eye and target, and `matrix_hook` once the frame's view matrix is written (the
+`game_core::camera::view_hook` with the game's eye and target, and `matrix_hook` once the frame's view matrix is written (the
 12 floats at the view's +8: world to view, row-major 3x4, rows right, up and back). The lens site (`camera.lens`, the
 projection's vertical angle outside events) calls `fov_hook`. The service reads none of the game's camera itself: the
 sites hand it what they already hold.
 
-The lens site is the core's engine callback (`oot::camera::lens::lens`). Before it tells `fov_hook`, it multiplies the
+The lens site is the core's engine callback (`game_core::camera::lens::lens`). Before it tells `fov_hook`, it multiplies the
 angle of camera zero's gameplay view by the mods' field-of-view factor (`setFovScale`: each mod's, a live effect in the
 journal, composed on the main thread into one f32 the callback reads with a relaxed load), held to 5 to 140 degrees.
 Event cameras, other views and a broken link keep the game's angle, and s0 is written only when it changes. The Field of
@@ -47,7 +47,7 @@ rows from eye and target; points nearer than 5 cm (`PROJECT_NEAR`) are not proje
 ## An override and its rig
 
 `camera.override(rig)` takes the claim `camera` (one mod at a time), starts from the game's view now and publishes an
-`oot::camera::View`. The view hook works the rig out each time the game builds its view, so a rig on Link follows him
+`game_core::camera::View`. The view hook works the rig out each time the game builds its view, so a rig on Link follows him
 with no frame of delay, and the site writes the rig's eye and target in place of the game's. The override is a live
 effect in the journal: a stopped mod's is taken back and the game's view returns.
 
@@ -80,7 +80,7 @@ The player camera (`camera.update`, x0) holds its pitch limits at +0x178, pitch 
 multiple of 90 degrees within 20 degrees of slack), so the left stick walks Link where the view looks. It does this only
 while the player camera is the view (state 3 or 4) and the offset is known.
 
-The same site is where the native mouse look (`oot::camera::mouse`, its host half in `host/mouse_native.c`) turns the
+The same site is where the native mouse look (`game_core::camera::mouse`, its host half in `host/mouse_native.c`) turns the
 camera with the mouse. While a rig drives
 the yaw, `facing_hook` returns true and the mouse look leaves the camera alone; when the rig lets go, the mouse look has
 missed updates for more than 150 ms and starts again from the camera's angles, not from where the mouse left them.
@@ -105,7 +105,7 @@ after the eye reaches it.
 Both are asked for and given back on the game's main thread at the acquire phase, counted over all mods (32 pauses and
 32 hides at most, `HOLDS_MAX`): the first hold asks the game, the last release gives it back. Each is a live effect. With
 no mod holding either, nothing here runs. Each feature is offered only on the game build whose layouts are known
-(`oot::pause::features`); elsewhere `has("game.pause")` is false.
+(`game_core::pause::features`); elsewhere `has("game.pause")` is false.
 
 ### The game's pause manager
 

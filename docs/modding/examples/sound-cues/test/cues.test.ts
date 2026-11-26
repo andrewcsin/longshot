@@ -57,6 +57,7 @@ export default {
   },
 
   "the mod's Sound volume is the player's, squared into its voices' gain": async (game, assert) => {
+    await game.frames(1);
     assert.equal(game.audio.soundGain, 1, "100% until set");
     game.audio.setSoundVolume(50);
     assert.equal(game.audio.soundGain, 0.25);

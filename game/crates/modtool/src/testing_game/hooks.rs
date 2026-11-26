@@ -511,6 +511,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             }
             Ok(J::Null)
         }
+        "soundGain" => {
+            // (the mod's Sound volume as the gain its sounds load with: the Audio tab's curve, 100% until set)
+            let Some(s) = services.filter(|_| started) else { return Ok(json!(1.0)) };
+            let Some(m) = s.manifest(&g.id) else { return Ok(json!(1.0)) };
+            Ok(json!(s.settings.borrow().sound_volume(&s.storage.borrow(), &g.id, m.version)))
+        }
         "setting" => {
             let id = str_of(a, "setting(id): the id")?;
             let (Some(s), Some(main)) = (services, main) else { return Ok(J::Null) };

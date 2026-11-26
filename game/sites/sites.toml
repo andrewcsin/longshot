@@ -1511,7 +1511,7 @@ shape = "event"
 thread = "worker"
 args = ["x0:ptr:out", "x1:ptr:queue"]
 signature_offset = 0x4
-signature = "d10083ff a9017bfd 910043fd aa0003e8 910023e0 35000001/ff00001f aa0803e1 94000000/fc000000 f94007e0"   # (sub sp, sp, #0x20; stp x29, x30, [sp, #0x10]; add x29, sp, #0x10; mov x8, x0; add x0, sp, #8; cbnz w1, *; mov x1, x8; bl *; ldr x0, [sp, #8])
+signature = "d10083ff a9017bfd 910043fd aa0003e8 910023e0 35000001/ff00001f aa0803e1 94000000/fc000000"   # (sub sp, sp, #0x20; stp x29, x30, [sp, #0x10]; add x29, sp, #0x10; mov x8, x0; add x0, sp, #8; cbnz w1, *; mov x1, x8; bl *)
 builds.e0f3ccfa = { fn = "f_834a3060", offset = 0x20 }
 
 # e0f3ccfa: f_81207a50 waits on its receiver's event (+0x1f8, bl WaitEvent) before the window's next acquisition.

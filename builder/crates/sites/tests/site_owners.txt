@@ -125,6 +125,7 @@ camera.lens	core
 shadow.cascadeSize	system/shadows
 shadow.fitBasis	system/shadows
 shadow.fitBox	system/shadows
+shadow.fitSplits	system/shadows
 jitter.viewRows	core
 jitter.viewRowX	core
 jitter.viewRowY	core

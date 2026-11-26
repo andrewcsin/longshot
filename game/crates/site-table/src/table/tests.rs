@@ -143,7 +143,13 @@ fn the_forms_rules_and_returns() {
 fn a_wrap_site_names_its_wrapper() {
     let wrap = |more: &[(&str, Option<&str>)]| {
         let mut keys = vec![("at", Some("\"wrap\"")), ("offset", None), ("wrapper", Some("\"hos_test_wrap\""))];
-        keys.extend_from_slice(more);
+        for &(k, v) in more {
+            // (a key given again replaces the wrap's own: site() would keep both when the fixture lacks it)
+            match keys.iter_mut().find(|(have, _)| *have == k) {
+                Some(slot) => slot.1 = v,
+                None => keys.push((k, v)),
+            }
+        }
         site(&keys)
     };
     let s = read(&table(&[&wrap(&[])]), None).unwrap();

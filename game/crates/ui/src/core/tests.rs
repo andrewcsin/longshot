@@ -232,6 +232,20 @@ fn the_screen_is_1080_high_and_wider_on_a_wide_one() {
 }
 
 #[test]
+fn a_window_painted_before_its_controls_takes_the_focus_when_the_first_shows() {
+    // (the Insert menu's page is "Loading…" for a frame or two: its Tabs, when they come, get the focus)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["create", 2, "Text", {}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.output().focus, None, "nothing to focus yet");
+    u.commit(json!([["remove", 2], ["create", 3, "Tabs", {"titles": ["Video", "Audio"], "selected": 0}],
+        ["insert", 1, 3, 0]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.output().focus.as_deref(), Some("Video"), "the first control that shows");
+}
+
+#[test]
 fn the_focused_controls_name_is_its_label_else_its_tabs_shown_title_else_its_focus_key() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],

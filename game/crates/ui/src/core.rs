@@ -196,7 +196,9 @@ pub struct Core {
     /// The hosted page's asks for the next output, once: [`out::BACK`], [`out::CLOSE`].
     host_asks: u32,
     cascade: u32,
-    want_focus: Vec<Key>,
+    /// The windows (and the hosted page) that asked for the focus as they opened, and whether each took the window's
+    /// focus already: one painted with no control yet (a page still loading) keeps its ask until a control shows.
+    want_focus: Vec<(Key, bool)>,
     /// The World roots' places.
     world: HashMap<Key, WorldPlace>,
     /// The player's places for HUD roots: (region, hidden).
@@ -372,7 +374,8 @@ impl Core {
                             self.z.retain(|x| *x != k);
                             self.z.push(k);
                             if *focus {
-                                self.want_focus.push(k);
+                                self.want_focus.retain(|w| w.0 != k);
+                                self.want_focus.push((k, false));
                             }
                         }
                         Change::Mount(id, _) => {
@@ -668,7 +671,8 @@ impl Core {
                 self.post_if(h, want::OPEN, Ev::Open, Payload::None);
             }
             if let Some(h) = hosted {
-                self.want_focus.push(h);
+                self.want_focus.retain(|w| w.0 != h);
+                self.want_focus.push((h, false));
                 self.widgets.closed.remove(&h);
             }
             self.serial += 1;
@@ -1233,9 +1237,16 @@ impl Core {
             r.painted = painted;
             r.dirty = false;
         }
-        // (a window that asked for the focus as it opened takes it now it has controls)
-        if let Some(i) = self.want_focus.iter().position(|w| *w == k) {
-            self.want_focus.remove(i);
+        // (a window that asked for the focus as it opened takes it now it has controls; painted with none yet, as the
+        //  menu's "Loading…" is, it takes the window's focus and keeps its ask for the first control that shows, unless
+        //  the focus went elsewhere meanwhile)
+        if let Some(i) = self.want_focus.iter().position(|w| w.0 == k) {
+            let took = self.want_focus[i].1;
+            if took && (self.window_focus != Some(k) || self.focus.is_some_and(|f| f.0 == k.0 && self.hit(f).is_some()))
+            {
+                self.want_focus.remove(i);
+                return;
+            }
             self.window_focus = Some(k);
             let first = self.roots.get(&k).and_then(|r| {
                 let hits = &r.painted.hits;
@@ -1247,8 +1258,12 @@ impl Core {
                     })
                     .map(|h| h.id)
             });
-            if let Some(id) = first {
-                self.set_focus(Some((k.0, id)));
+            match first {
+                Some(id) => {
+                    self.want_focus.remove(i);
+                    self.set_focus(Some((k.0, id)));
+                }
+                None => self.want_focus[i].1 = true,
             }
         }
     }

@@ -36,9 +36,16 @@ const SOURCE_MAX: u64 = 16 << 20;
 pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let a = Args::parse("check", args, &["--types"], &[])?;
     let dir = moddir::folder(a.at_most("check", 1)?);
-    let m = ModDir::open(&dir)?;
+    // (a built-in mod of a checkout's game/mods/ is checked as the game takes its own: a system/ id allowed there only)
+    let built_in = moddir::is_built_in(&dir);
+    let reader = if built_in { api::manifest::Reader::System } else { api::manifest::Reader::Player };
+    let m = ModDir::open_as(&dir, reader)?;
     let mut report = Report::default();
-    check(&m, &mut report)?;
+    if built_in {
+        check_built_in(&dir, &mut report)?;
+    } else {
+        check(&m, &mut report)?;
+    }
     let types = if a.has("--types") { Some(types(&m, &mut report)?) } else { None };
     report.print(out);
     let (errors, warnings) = (report.count(Severity::Error), report.count(Severity::Warning));
@@ -173,7 +180,6 @@ fn declarations(m: &ModDir, report: &mut Report) {
 /// A built-in mod of a checkout (`game/mods/<name>`), into `report`, as the build takes it: a script one by the system
 /// mods' reader and every rule of [`check`]; a Rust one (a folder with a `Cargo.toml`) by
 /// `api::manifest::native`, and its own `sites.toml` as the game's table of sites (the core's format, not a player's).
-#[cfg(test)]
 pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
     let file = dir.join(moddir::MANIFEST);
     let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
@@ -562,6 +568,24 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn a_built_in_mod_is_checked_in_game_mods_and_its_id_refused_elsewhere() {
+        let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game/mods");
+        let fov = mods.join("fov");
+        assert!(moddir::is_built_in(&fov), "{} is a built-in mod's folder", fov.display());
+        let mut r = Report::default();
+        check_built_in(&fov, &mut r).expect("checked");
+        assert_eq!(r.count(Severity::Error), 0, "game/mods/fov has problems");
+        // (the same folder copied out of game/mods/ is a player's, and a player's mod may not claim a system/ id)
+        let s = Scratch::new("check-system-id");
+        let copy = s.path().join("fov");
+        std::fs::create_dir_all(&copy).expect("copy dir");
+        std::fs::copy(fov.join("mod.json"), copy.join("mod.json")).expect("mod.json");
+        assert!(!moddir::is_built_in(&copy));
+        let m = ModDir::open(&copy).expect("a mod folder");
+        assert!(m.manifest.is_err(), "a player's folder claiming system/fov is refused");
     }
 
     #[test]

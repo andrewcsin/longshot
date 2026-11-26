@@ -180,6 +180,10 @@ The mod as the game would take it, without running it:
 - with `--types`: the API's types written (as `types` writes them) and TypeScript 7's `tsgo --noEmit -p <folder>` run,
   the mod's own (`node_modules/.bin`) else the PATH's. Without tsgo it says so and exits 77.
 
+A folder of a checkout's `game/mods/` is a built-in mod, checked as the game takes its own: its `system/` id
+allowed, a Rust one's `mod.json` by the native reader and its `sites.toml` as the core's. Anywhere else a `system/` id is
+refused, as the game refuses a player's mod claiming one.
+
 Errors fail it; warnings and hints do not. Result: `{"id", "version", "problems": [{"file", "line", "col", "severity",
 "code", "text"}], "errors", "warnings", "types": "checked" | "not installed" | null}` (`line` and `col` when the
 problem has a place).

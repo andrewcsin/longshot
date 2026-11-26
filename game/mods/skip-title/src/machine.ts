@@ -55,8 +55,9 @@ export const TAKEN_MS = RELEASED_MS + SETTLE_MS;
  *  landed as the file list opened would be the list's A, on the newest save. */
 export const SLOT_TITLE_AGAIN_MS = 8_000;
 
-/** A press: A (held PRESS_SECONDS), A as a one-game-frame tap, or a move on the file list. */
-export type Press = "a" | "aTap" | "down" | "up";
+/** A press: A (held PRESS_SECONDS), A as a one-game-frame tap, a move on the file list, or B (back from a check that
+ *  opened too soon). */
+export type Press = "a" | "aTap" | "down" | "up" | "b";
 
 /** A tap's hold, in game frames: with a slot chosen the title's A is pressed in one frame and released in the next,
  *  whatever the frame rate, so the file list it opens never takes it as its own A (a held one did: the list chose
@@ -136,6 +137,9 @@ export class Machine {
   private listOnly = false;
   /** The file list's cursor moves still to make before its A (down when positive). */
   private movesLeft = 0;
+  /** The check opened before the moves: B on it once, back to the list, whose cursor is still on the newest save. */
+  private backing = false;
+  private backs = 0;
 
   /** Whether the skip is over: the sites read nothing more. */
   finished(): boolean {
@@ -264,9 +268,17 @@ export class Machine {
     // screen's own press, and the screen is pressed again only as its repeat)
     if (this.explicit && screen === 2 && this.movesLeft !== 0) {
       // (the check opened before the list's cursor reached the chosen slot: the list took an A on the newest save,
-      // not the launcher's: the check is left for the player, who can go back)
+      // not the launcher's. B on the check once goes back to the list, its cursor still on the newest save, and the
+      // moves are made there; a second time the check is left for the player, who can go back)
+      if (this.backs < 1) {
+        this.backs++;
+        this.backing = true;
+        env.log(`skip title: the check opened at frame ${frame} before the file list's cursor reached the chosen `
+          + "slot: the list took an A on the newest save: B on the check, back to the list");
+        return true;
+      }
       env.log(`skip title: the check opened at frame ${frame} before the file list's cursor reached the chosen `
-        + "slot: the list took an A on the newest save: no more presses");
+        + "slot again: no more presses");
       this.finish();
       return false;
     }
@@ -338,6 +350,15 @@ export class Machine {
     const screen = wait.screen;
     if (now < wait.begunMs + SETTLE_MS || this.ownMs < this.nextOwn)
       return;
+    if (this.backing) {
+      // (B, back from the check to the list: not an A, so no screen takes it as its choice)
+      this.backing = false;
+      this.wait = null;
+      env.tap("b");
+      env.log(`skip title: B on ${PRESS_ON[screen]} at frame ${env.frame()}`);
+      this.nextOwn = this.ownMs + AGAIN_MS;
+      return;
+    }
     if (this.explicit && screen === 1 && this.movesLeft !== 0) {
       // (the chosen slot: the list's cursor moved first, one slot a press; not an A, so not a press a next screen
       // could take)

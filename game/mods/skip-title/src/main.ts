@@ -61,7 +61,8 @@ function startOf(): Start {
   return { kind: "newest" };
 }
 
-const BUTTONS: { [p in Press]: "a" | "dpadDown" | "dpadUp" } = { a: "a", aTap: "a", down: "dpadDown", up: "dpadUp" };
+const BUTTONS: { [p in Press]: "a" | "b" | "dpadDown" | "dpadUp" } = { a: "a", aTap: "a", down: "dpadDown", up: "dpadUp",
+  b: "b" };
 
 /** A for exactly TAP_FRAMES game frames: a filter sets it in the frames it reads, and is let go at the next (the
  *  button released there), so the game samples it once at any frame rate. */

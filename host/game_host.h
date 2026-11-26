@@ -179,6 +179,10 @@ void hos_site_callee_set(uint64_t callee);
    system answers neither), and its page faults that waited for the disk so far, -1 where they are not counted */
 int64_t hos_thread_cpu_ns(void);
 int64_t hos_thread_major_faults(void);
+/* (host/hos_thread.c) The calling thread's user-mode CPU time in ns, what the mods' budgets count: Linux RUSAGE_THREAD's
+   ru_utime (its page faults and the kernel's zram work are system time, left out), Windows GetThreadTimes' user time;
+   elsewhere its whole CPU time (hos_thread_cpu_ns) */
+int64_t hos_thread_user_ns(void);
 /* The game's folders, UTF-8: the game folder with its separator at the end, "" when not known (host/game_host.c); the RomFS
    folder the game is served from, NULL for a .nup, and the user folder (the saves' and the player's settings), both set
    once at the start before any game thread (host/nn_fs.c, host/hos_main.c) */

@@ -488,7 +488,8 @@ pub mod time {
         }
     }
 
-    /// The calling thread's CPU time, in nanoseconds: what the mods' time budgets count.
+    /// The calling thread's CPU time, in nanoseconds, user and kernel (the mods' budgets count the user part:
+    /// [`thread_user_ns`]).
     #[must_use]
     pub fn thread_cpu_ns() -> i64 {
         #[cfg(not(feature = "fake"))]
@@ -499,6 +500,21 @@ pub mod time {
         #[cfg(feature = "fake")]
         {
             crate::fake::cpu_ns()
+        }
+    }
+
+    /// The calling thread's user-mode CPU time, in nanoseconds: what the mods' time budgets count. The kernel's time
+    /// for the thread (its page faults, zram's decompression, the system calls) is [`thread_cpu_ns`] less this.
+    #[must_use]
+    pub fn thread_user_ns() -> i64 {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: reads a clock.
+            unsafe { crate::ffi::hos_thread_user_ns() }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::user_ns()
         }
     }
 

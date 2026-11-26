@@ -1548,6 +1548,19 @@ int64_t hos_thread_cpu_ns(void) {
     return hos_now_ns();
 #endif
 }
+int64_t hos_thread_user_ns(void) {
+#ifdef _WIN32
+    FILETIME created, ended, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) return hos_thread_cpu_ns();
+    return (int64_t)(((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime) * 100);
+#elif defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage u;
+    if (getrusage(RUSAGE_THREAD, &u)) return hos_thread_cpu_ns();
+    return (int64_t)u.ru_utime.tv_sec * 1000000000LL + (int64_t)u.ru_utime.tv_usec * 1000LL;
+#else
+    return hos_thread_cpu_ns();
+#endif
+}
 int64_t hos_thread_major_faults(void) {
 #if !defined(_WIN32) && defined(__linux__) && defined(RUSAGE_THREAD)
     struct rusage u;

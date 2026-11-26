@@ -771,11 +771,11 @@ impl Services {
             if e.raw && self.has_net(&m) {
                 continue; // (spec 12.5: not delivered)
             }
-            let t0 = host_sys::time::thread_cpu_ns();
+            let t0 = host_sys::time::thread_user_ns();
             let args = [Value::String(e.name.clone()), Value::Json(e.data.clone()), Value::String(e.from.to_string())];
             scripts.deliver(main, self, &m, "event", &args);
             // (copying it to each listener is the emitter's cost)
-            scripts.charge_ns(&e.from, host_sys::time::thread_cpu_ns() - t0);
+            scripts.charge_ns(&e.from, host_sys::time::thread_user_ns() - t0);
         }
     }
 

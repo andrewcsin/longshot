@@ -48,6 +48,8 @@ struct Host {
     log: Vec<(Level, String)>,
     now: i64,
     cpu: i64,
+    /// The kernel's part of `cpu`.
+    sys: i64,
     present: i64,
     functions: HashMap<u64, FakeFn>,
     callee: u64,
@@ -528,6 +530,35 @@ pub(crate) fn cpu_ns() -> i64 {
         h.cpu += h.tick;
         h.cpu
     })
+}
+
+pub(crate) fn user_ns() -> i64 {
+    with(|h| {
+        h.cpu += h.tick;
+        h.cpu - h.sys
+    })
+}
+
+/// Moves the thread's CPU time on by `ns` of user time (the wall clock with it): a script's own work.
+pub fn spend_user(ns: i64) {
+    with(|h| {
+        h.now += ns;
+        h.cpu += ns;
+    });
+}
+
+/// Moves the thread's CPU time on by `ns` of the kernel's time (the wall clock with it): page faults, zram.
+pub fn spend_sys(ns: i64) {
+    with(|h| {
+        h.now += ns;
+        h.cpu += ns;
+        h.sys += ns;
+    });
+}
+
+/// Moves the wall clock alone on by `ns`: the thread waited off its core.
+pub fn wait(ns: i64) {
+    with(|h| h.now += ns);
 }
 
 /// Sets the present count.

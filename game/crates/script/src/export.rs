@@ -14,7 +14,7 @@ use api::call::{HeapCharge, ModId};
 use api::error::{ApiError, ErrorClass};
 use api::script::{ExportCall, ExportOutcome};
 use api::services::together::{ARGS, CALL_BYTES};
-use host_sys::time::thread_cpu_ns;
+use host_sys::time::thread_user_ns;
 
 use crate::bind::values;
 use crate::error::FaultKind;
@@ -212,9 +212,9 @@ pub(crate) fn call(callee: &Rc<ModState>, caller: Option<&Rc<ModState>>, call: &
     let at = format!("its export {}, called by {}", crate::budget::cut(name, 64), call.caller);
     let saved_caller = callee.caller.replace(Some(call.caller.clone()));
     let saved_to = callee.fault_to.replace(caller.map(|c| c.weak()));
-    let t0 = thread_cpu_ns();
+    let t0 = thread_user_ns();
     let called = callee.call_ex(&f, &cx.undefined(), &argv, &at, call.budget_ns, true);
-    let took = thread_cpu_ns() - t0;
+    let took = thread_user_ns() - t0;
     *callee.caller.borrow_mut() = saved_caller;
     // (the caller's budget pays for it: spec 9.8)
     callee.frame_ns.set(callee.frame_ns.get() - took);
@@ -225,7 +225,7 @@ pub(crate) fn call(callee: &Rc<ModState>, caller: Option<&Rc<ModState>>, call: &
     // answers with, the name or a field of what it threw. It is the call's: under what is left of the call's budget,
     // at least 1 ms, charged to the caller's frame, and an overrun there is the caller's fault)
     let conv = (call.budget_ns - took).max(CONVERSION_MIN_NS);
-    let t1 = thread_cpu_ns();
+    let t1 = thread_user_ns();
     let saved = callee.deadline_in(conv);
     callee.interrupted.set(Interrupt::No);
     let outcome = answer(callee, call, called);
@@ -233,7 +233,7 @@ pub(crate) fn call(callee: &Rc<ModState>, caller: Option<&Rc<ModState>>, call: &
     callee.deadline_restore(saved);
     callee.interrupted.set(Interrupt::No);
     *callee.fault_to.borrow_mut() = saved_to;
-    let conv_took = thread_cpu_ns() - t1;
+    let conv_took = thread_user_ns() - t1;
     if let Some(c) = caller {
         c.frame_ns.set(c.frame_ns.get() + conv_took);
         if interrupted || conv_took > conv {

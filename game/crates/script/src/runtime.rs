@@ -21,7 +21,7 @@ use api::call::Settlements;
 use api::services::Services;
 use api::{Context as Place, ModId};
 use game_sites::MainThread;
-use host_sys::time::{now_ns, thread_cpu_ns};
+use host_sys::time::{now_ns, thread_user_ns};
 
 use crate::budget::{
     Cost, Deadline, Deadlines, FaultWindow, History, Past, Slow, cost_line, cut, frame_average, gc_plan,
@@ -395,7 +395,7 @@ impl ModState {
     pub fn deadline_in(&self, budget_ns: i64) -> Deadlines {
         self.stray_polls.set(0);
         let now = now_ns();
-        let cpu = thread_cpu_ns();
+        let cpu = thread_user_ns();
         let d = Deadline::cpu(budget_ns).from(cpu, now);
         let saved = self.deadlines.replace(d);
         self.watch.set_watch_at(d.watch_at(cpu, now));
@@ -405,7 +405,7 @@ impl ModState {
     /// The deadlines put back as they were.
     pub fn deadline_restore(&self, saved: Deadlines) {
         self.deadlines.set(saved);
-        self.watch.set_watch_at(saved.watch_at(thread_cpu_ns(), now_ns()));
+        self.watch.set_watch_at(saved.watch_at(thread_user_ns(), now_ns()));
     }
 
     /// No call runs: no deadline, and nothing for the watchdog.
@@ -415,7 +415,7 @@ impl ModState {
     }
 
     fn past(&self) -> Past {
-        self.deadlines.get().past(thread_cpu_ns(), now_ns())
+        self.deadlines.get().past(thread_user_ns(), now_ns())
     }
 
     /// The running call's deadlines moved on by a compile no budget counts: `cpu_ns` of CPU and `wall_ns` waited.
@@ -615,7 +615,8 @@ impl ModState {
         let saved_budget = self.budget_ns.get();
         let api0 = self.api_cpu_ns.get();
         let script0 = self.script_cpu_ns.get();
-        let t0 = thread_cpu_ns();
+        let t0 = thread_user_ns();
+        let k0 = host_sys::time::thread_cpu_ns();
         let w0 = now_ns();
         let saved = self.deadline_in(budget_ns);
         let wall_cap = self.deadlines.get().wall - w0;
@@ -655,9 +656,11 @@ impl ModState {
             ok = false;
         }
         self.drop_rejections();
-        // (the thread's CPU, the API's synchronous calls in it included: they ran on the mod's thread, in the frame. What
-        // a service does off this thread is on no budget. The script's own, apart, for the API calls' accounting)
-        let took = thread_cpu_ns() - t0;
+        // (the thread's user time, the API's synchronous calls in it included: they ran on the mod's thread, in the frame.
+        // What a service does off this thread is on no budget, nor is the kernel's time for this one (page faults,
+        // zram): that is shown, never counted. The script's own, apart, for the API calls' accounting)
+        let took = thread_user_ns() - t0;
+        let kernel = (host_sys::time::thread_cpu_ns() - k0 - took).max(0);
         let own = (took - (self.api_cpu_ns.get() - api0) - (self.script_cpu_ns.get() - script0)).max(0);
         self.script_cpu_ns.set(self.script_cpu_ns.get().saturating_add(own));
         let wall = now_ns() - w0;
@@ -671,6 +674,7 @@ impl ModState {
             }
             let mut c = self.cost.borrow_mut();
             c.cpu_ns += took;
+            c.sys_ns += kernel;
             c.wall_ns += wall;
             let paged = match (faults0, host_sys::time::major_faults()) {
                 (Some(a), Some(b)) if c.major_faults >= 0 => {
@@ -687,10 +691,11 @@ impl ModState {
             if paged > 0 && now - self.paged_at.get() > WARN_EVERY_NS {
                 self.paged_at.set(now);
                 host_sys::log::info(&format!(
-                    "script runtime: {}: {paged} major page faults in one call ({at}), {:.1} ms on the wall clock for \
-                     {:.1} ms of its own CPU: the PC is paging (not counted against the mod)",
+                    "script runtime: {}: {paged} major page faults in one call ({at}), {:.1} ms on the wall clock and \
+                     {:.1} ms in the kernel for {:.1} ms of its user CPU: the PC is paging (not counted against the mod)",
                     self.label,
                     say_ms(wall),
+                    say_ms(kernel),
                     say_ms(took)
                 ));
             }
@@ -768,7 +773,7 @@ impl ModState {
     /// why not when it did not.
     pub fn run_entry(&self, entry: &str, budget_ns: i64) -> Result<(), String> {
         self.cx.update_stack_top();
-        let t0 = thread_cpu_ns();
+        let t0 = thread_user_ns();
         let w0 = now_ns();
         let ts0 = self.ts_ns.get();
         self.deadline_in(budget_ns);
@@ -821,7 +826,7 @@ impl ModState {
         self.depth.set(self.depth.get() - 1);
         // (compiling aside: the TypeScript compiler's time is no budget's)
         // (compiling aside: the TypeScript compiler's time is no budget's)
-        let took = thread_cpu_ns() - t0 - (self.ts_ns.get() - ts0);
+        let took = thread_user_ns() - t0 - (self.ts_ns.get() - ts0);
         let wall = now_ns() - w0;
         self.deadline_off();
         if ok && took > budget_ns {
@@ -933,10 +938,10 @@ impl ModState {
             return 0;
         }
         self.cx.update_stack_top();
-        let c0 = thread_cpu_ns();
+        let c0 = thread_user_ns();
         let w0 = now_ns();
         self.cx.run_gc();
-        let cpu = thread_cpu_ns() - c0;
+        let cpu = thread_user_ns() - c0;
         let wall = now_ns() - w0;
         {
             let mut c = self.cost.borrow_mut();
@@ -1361,19 +1366,22 @@ mod tests {
         m.call(&cb, &[f], "a test callback", CALLBACK_NS)
     }
 
-    fn spin_cpu(ns: i64) {
-        let t0 = thread_cpu_ns();
-        while thread_cpu_ns() - t0 < ns {
-            std::hint::black_box(0u64);
-        }
+    /// A native that moves the host's fake clocks (the tests' clock: nothing else moves it) by `step`.
+    fn clock_fn(m: &Rc<ModState>, step: impl Fn() + 'static) -> Val {
+        m.cx.new_function("clock", 0, move |cx, _, _| {
+            step();
+            Ok(cx.undefined())
+        })
+        .unwrap()
     }
 
     #[test]
     fn a_callback_past_its_cpu_budget_is_interrupted() {
+        // (each call spends 1 ms of user time: the script's loop is cut at the next poll past 5 ms)
         let (m, r) = with_entry("");
         assert_eq!(r, Ok(()));
-        let none = m.cx.undefined();
-        assert!(!call_with(&m, "(function (_) { for (;;) {} })", none));
+        let f = clock_fn(&m, || host_sys::fake::spend_user(1_000_000));
+        assert!(!call_with(&m, "(function (f) { for (;;) f(); })", f));
         let e = m.last_error.borrow().clone();
         assert!(e.contains("past the 5 ms of CPU it may"), "{e}");
         m.destroy();
@@ -1384,37 +1392,47 @@ mod tests {
         // (a page fault or a disk read: the thread waits off its core, 150 ms, three times the old 50 ms cap)
         let (m, r) = with_entry("");
         assert_eq!(r, Ok(()));
-        let stall =
-            m.cx.new_function("stall", 0, |cx, _, _| {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                Ok(cx.undefined())
-            })
-            .unwrap();
-        assert!(call_with(
-            &m,
-            "(function (stall) { stall(); let n = 0; for (let i = 0; i < 1000; i++) n += i; })",
-            stall
-        ));
+        let f = clock_fn(&m, || host_sys::fake::wait(150_000_000));
+        assert!(call_with(&m, "(function (f) { f(); let n = 0; for (let i = 0; i < 1000; i++) n += i; })", f));
         assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
         m.destroy();
     }
 
     #[test]
-    fn the_wall_clock_guards_against_a_hang() {
+    fn the_kernels_time_is_no_budgets() {
+        // (41 major page faults and zram: 40 ms of the thread's CPU in the kernel, 1 ms of its own user time)
         let (m, r) = with_entry("");
         assert_eq!(r, Ok(()));
-        // (seconds would pass first: the guard's deadline is moved to now instead, as a hang's would be reached)
-        let weak = Rc::downgrade(&m);
-        let hang =
-            m.cx.new_function("hang", 0, move |cx, _, _| {
-                if let Some(m) = weak.upgrade() {
-                    let d = m.deadlines.get();
-                    m.deadlines.set(Deadlines { cpu: d.cpu, wall: now_ns() });
-                }
-                Ok(cx.undefined())
-            })
-            .unwrap();
-        assert!(!call_with(&m, "(function (hang) { hang(); for (;;) {} })", hang));
+        let f = clock_fn(&m, || {
+            host_sys::fake::spend_sys(40_000_000);
+            host_sys::fake::spend_user(1_000_000);
+        });
+        assert!(call_with(&m, "(function (f) { f(); })", f));
+        assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
+        let c = m.cost.borrow().clone();
+        assert_eq!((c.cpu_ns, c.sys_ns), (1_000_000, 40_000_000), "user time counted, the kernel's shown");
+        m.destroy();
+    }
+
+    #[test]
+    fn user_time_past_the_budget_faults_even_inside_a_native() {
+        // (6 ms of user time in one native call, where no interrupt reaches: a fault when it returns)
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        let f = clock_fn(&m, || host_sys::fake::spend_user(6_000_000));
+        assert!(!call_with(&m, "(function (f) { f(); })", f));
+        let e = m.last_error.borrow().clone();
+        assert!(e.contains("it ran 6.0 ms of CPU, over the 5 ms a callback may"), "{e}");
+        m.destroy();
+    }
+
+    #[test]
+    fn the_wall_clock_guards_against_a_hang() {
+        // (5 s and a little more pass on the wall clock with no CPU: the guard interrupts at the loop's next poll)
+        let (m, r) = with_entry("");
+        assert_eq!(r, Ok(()));
+        let f = clock_fn(&m, || host_sys::fake::wait(5_000_000_001));
+        assert!(!call_with(&m, "(function (f) { f(); for (;;) {} })", f));
         let e = m.last_error.borrow().clone();
         assert!(e.contains("the wall clock's hang guard (5 s"), "{e}");
         m.destroy();
@@ -1422,39 +1440,33 @@ mod tests {
 
     #[test]
     fn the_apis_synchronous_cpu_is_the_budgets() {
-        // (an API call that spends 20 ms of CPU on the mod's thread, as a costly service would: the budget is 5 ms)
+        // (an API call that spends 20 ms of user time on the mod's thread, as a costly service would: the budget is 5 ms)
         let (m, r) = with_entry("");
         assert_eq!(r, Ok(()));
         let weak = Rc::downgrade(&m);
-        let api =
-            m.cx.new_function("api", 0, move |cx, _, _| {
-                let t0 = thread_cpu_ns();
-                spin_cpu(20_000_000);
-                if let Some(m) = weak.upgrade() {
-                    m.api_cpu_spent(thread_cpu_ns() - t0);
-                }
-                Ok(cx.undefined())
-            })
-            .unwrap();
-        assert!(!call_with(&m, "(function (api) { api(); })", api));
+        let f = clock_fn(&m, move || {
+            host_sys::fake::spend_user(20_000_000);
+            if let Some(m) = weak.upgrade() {
+                m.api_cpu_spent(20_000_000);
+            }
+        });
+        assert!(!call_with(&m, "(function (f) { f(); })", f));
         let e = m.last_error.borrow().clone();
         assert!(e.contains("over the 5 ms a callback may"), "{e}");
-        assert!(m.api_cpu_ns() >= 20_000_000, "counted apart for the stats");
+        assert_eq!(m.api_cpu_ns(), 20_000_000, "counted apart for the stats");
         m.destroy();
     }
 
     #[test]
     fn work_off_the_mods_thread_is_no_budgets() {
-        // (a service's work on another thread, as romfs.load's read or a worker: 20 ms of CPU there, waited for here)
+        // (a service's work on another thread, as romfs.load's read or a worker: 20 ms of CPU there (its own fake
+        // clocks: they are the thread's), waited for here)
         let (m, r) = with_entry("");
         assert_eq!(r, Ok(()));
-        let off =
-            m.cx.new_function("off", 0, |cx, _, _| {
-                std::thread::spawn(|| spin_cpu(20_000_000)).join().expect("the worker thread");
-                Ok(cx.undefined())
-            })
-            .unwrap();
-        assert!(call_with(&m, "(function (off) { off(); })", off));
+        let f = clock_fn(&m, || {
+            std::thread::spawn(|| host_sys::fake::spend_user(20_000_000)).join().expect("the worker thread");
+        });
+        assert!(call_with(&m, "(function (f) { f(); })", f));
         assert_eq!(m.faults_total.get(), 0, "{}", m.last_error.borrow());
         assert!(m.cost.borrow().cpu_ns < CALLBACK_NS, "this thread's CPU: {}", m.cost.borrow().cpu_ns);
         m.destroy();

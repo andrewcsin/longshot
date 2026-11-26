@@ -619,7 +619,8 @@ fn last_slow(s: &J) -> J {
     let own = s["ownMs"].as_f64().unwrap_or_else(|| (wall - api_ms - gc).max(0.0));
     json!({
         "frame": s["frame"].as_u64().unwrap_or(0), "faulted": s["faulted"].as_bool().unwrap_or(false), "cpuMs": cpu,
-        "wallMs": wall, "apiMs": api_ms, "apiCpuMs": api_cpu_ms, "apiCalls": api_calls, "calls": calls, "gcMs": gc,
+        "wallMs": wall, "apiMs": api_ms, "apiCpuMs": api_cpu_ms, "kernelMs": num(s, "kernelMs"),
+        "apiCalls": api_calls, "calls": calls, "gcMs": gc,
         "gcRuns": s["gcRuns"].as_u64().unwrap_or(0), "ownMs": own,
         "pageFaults": s["pageFaults"].as_u64().map_or(J::Null, |n| json!(n)),
     })

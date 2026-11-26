@@ -125,6 +125,8 @@ pub struct Cost {
     pub host_ns: i64,
     /// The API's calls' own CPU on the mod's thread.
     pub host_cpu_ns: i64,
+    /// The kernel's time for the thread while its callbacks ran (page faults, zram, system calls): shown, no budget's.
+    pub sys_ns: i64,
     /// In the collector the runtime ran at the frame's end.
     pub gc_ns: i64,
     /// Major page faults while its callbacks ran (-1: not counted here).
@@ -160,7 +162,7 @@ fn ms(ns: i64) -> f64 {
 }
 
 /// "6.1 ms of CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms, 9.0 ms of CPU (1, the most actors.list 9.8 ms in 1, 9.0 ms of CPU), the garbage
-/// collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 3 major page faults" for the cost `now` less `before` (none:
+/// collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 0.0 ms in the kernel (not counted), 3 major page faults" for the cost `now` less `before` (none:
 /// from zero).
 #[must_use]
 pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
@@ -170,6 +172,7 @@ pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
     let wall = now.wall_ns - before.wall_ns;
     let host = now.host_ns - before.host_ns;
     let host_cpu = now.host_cpu_ns - before.host_cpu_ns;
+    let sys = now.sys_ns - before.sys_ns;
     let gc = now.gc_ns - before.gc_ns;
     let calls = now.host_calls - before.host_calls;
     let gcs = now.gcs - before.gcs;
@@ -203,7 +206,7 @@ pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
     format!(
         "{:.1} ms of CPU, {:.1} ms on the wall clock: the API's calls {:.1} ms, {:.1} ms of CPU ({calls}{tops}), the \
          garbage collector \
-         {:.1} ms ({gcs} run{}{gcs_s}), its own JavaScript ~{:.1} ms; {faults}",
+         {:.1} ms ({gcs} run{}{gcs_s}), its own JavaScript ~{:.1} ms; {:.1} ms in the kernel (not counted), {faults}",
         ms(cpu),
         ms(wall),
         ms(host),
@@ -211,6 +214,7 @@ pub fn cost_line(now: &Cost, before: Option<&Cost>) -> String {
         ms(gc),
         if gcs == 1 { "" } else { "s" },
         ms(own),
+        ms(sys),
     )
 }
 
@@ -230,6 +234,8 @@ pub struct Slow {
     pub host_ns: i64,
     /// The API's calls' own CPU on the mod's thread.
     pub host_cpu_ns: i64,
+    /// The kernel's time for the thread (page faults, zram): no budget's.
+    pub sys_ns: i64,
     /// In the collector.
     pub gc_ns: i64,
     /// Its own JavaScript (the rest).
@@ -268,6 +274,7 @@ impl Slow {
             wall_ns: cost.wall_ns,
             host_ns: cost.host_ns,
             host_cpu_ns: cost.host_cpu_ns,
+            sys_ns: cost.sys_ns,
             gc_ns: cost.gc_ns,
             own_ns: (cost.wall_ns - cost.host_ns - cost.gc_ns).max(0),
             major_faults: cost.major_faults,
@@ -430,7 +437,7 @@ mod tests {
         assert_eq!(
             cost_line(&c, None),
             "6.1 ms of CPU, 14.8 ms on the wall clock: the API's calls 9.8 ms, 9.0 ms of CPU (1, the most actors.list \
-             9.8 ms in 1, 9.0 ms of CPU), the garbage collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 3 major page faults"
+             9.8 ms in 1, 9.0 ms of CPU), the garbage collector 0.0 ms (0 runs), its own JavaScript ~5.0 ms; 0.0 ms in the kernel (not counted), 3 major page faults"
         );
         let before = c.clone();
         c.cpu_ns += 1_000_000;
@@ -442,8 +449,8 @@ mod tests {
         assert_eq!(
             cost_line(&c, Some(&before)),
             "1.0 ms of CPU, 2.0 ms on the wall clock: the API's calls 0.0 ms, 0.0 ms of CPU (0), the garbage collector 0.5 ms (1 run \
-             and 2 of QuickJS-ng's own inside it, not timed), its own JavaScript ~1.5 ms; major page faults not counted \
-             here"
+             and 2 of QuickJS-ng's own inside it, not timed), its own JavaScript ~1.5 ms; 0.0 ms in the kernel (not counted), major page faults \
+             not counted here"
         );
     }
 

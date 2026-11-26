@@ -294,9 +294,9 @@ impl Compiler {
         {
             return Ok(Compiled { code, map, compile_ns: 0 });
         }
-        let t0 = host_sys::time::thread_cpu_ns();
+        let t0 = host_sys::time::thread_user_ns();
         let (code, map) = transform_caught(src, rel, tsx)?;
-        let compile_ns = host_sys::time::thread_cpu_ns() - t0;
+        let compile_ns = host_sys::time::thread_user_ns() - t0;
         if let Some(p) = &path {
             self.write(p, &key, &code, &map);
         }

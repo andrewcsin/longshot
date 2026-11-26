@@ -199,9 +199,12 @@ declare module "longshot/mods" {
     readonly frame: number;
     /** It was a fault for time (a callback past its budget, or the frame past `budget.frameFaultMs`), else only warned. */
     readonly faulted: boolean;
-    /** Its script's CPU time, and the time on the wall clock its callbacks took. */
+    /** Its script's CPU time (user time on its thread, what the budget counts), and the time on the wall clock its
+     * callbacks took. */
     readonly cpuMs: number;
     readonly wallMs: number;
+    /** The kernel's time for its thread meanwhile (page faults, swapping): shown, never counted. */
+    readonly kernelMs: number;
     /** The API's calls together (wall clock), their own CPU on the mod's thread (in `cpuMs`, the budget's), and how many. */
     readonly apiMs: number;
     readonly apiCpuMs: number;

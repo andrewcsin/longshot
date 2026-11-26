@@ -20,7 +20,7 @@ use api::call::{CallCx, CallHost, Promise, Settled};
 use api::error::{ApiError, ApiResult, ErrorClass};
 use api::value::{Handle, Json};
 use api::{CallbackId, Context as Place, ModId, Value};
-use host_sys::time::{now_ns, thread_cpu_ns};
+use host_sys::time::{now_ns, thread_user_ns};
 
 use crate::error::{EngineError, FaultKind};
 use crate::limits::{ARGS, CALLBACK_NS, DESCRIBE_NS, KEYED, PROMISES, SUBSCRIPTIONS};
@@ -1223,10 +1223,10 @@ pub(crate) fn promise_drop(m: &ModState, id: u64) {
 fn run_thunk(m: &ModState, thunk: Thunk, vals: &[Value]) -> (ApiResult<Value>, u64) {
     let api0 = m.api_cpu_ns();
     let script0 = m.script_cpu_ns();
-    let c0 = thread_cpu_ns();
+    let c0 = thread_user_ns();
     let out = run_with(m, |svc, cx| thunk(svc, cx, vals));
     let inner = (m.api_cpu_ns() - api0) + (m.script_cpu_ns() - script0);
-    m.api_cpu_spent(thread_cpu_ns() - c0 - inner);
+    m.api_cpu_spent(thread_user_ns() - c0 - inner);
     out
 }
 

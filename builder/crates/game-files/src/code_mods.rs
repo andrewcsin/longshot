@@ -202,6 +202,12 @@ pub fn code_hash(dir: &Path, files: &[String]) -> Option<String> {
     Some(format!("sha256:{}", build_core::key::to_hex(&h.finalize())))
 }
 
+/// Whether manifest mod `m` with code files `files` ([`code_files`]) is observe-only: its code taken with no acceptance
+/// (`mods_stamp::observe_only`, the game's rule too).
+pub fn observe_only(m: &ManifestMod, files: &[String]) -> bool {
+    mods_stamp::observe_only(files, &m.permissions)
+}
+
 /// What the build knows of the player's mods in a profile: each mod its `profile.json` lists, with its switch, in its
 /// order, and the accepted hashes of its `trust.json`.
 #[derive(Clone, Debug, Default)]
@@ -280,7 +286,15 @@ fn found_with(profile: Option<&Path>, choices: &Choices) -> Vec<mods_stamp::Foun
         .map(|m| {
             let files = code_files(&m);
             let accepted = choices.accepted.iter().find(|(id, _)| *id == m.id).map(|(_, h)| h.clone());
-            mods_stamp::Found { id: m.id, manifest: true, code_hash: code_hash(&m.path, &files), files, accepted }
+            let observe_only = observe_only(&m, &files);
+            mods_stamp::Found {
+                id: m.id,
+                manifest: true,
+                code_hash: code_hash(&m.path, &files),
+                files,
+                accepted,
+                observe_only,
+            }
         })
         .collect()
 }

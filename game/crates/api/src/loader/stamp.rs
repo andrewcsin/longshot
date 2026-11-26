@@ -36,12 +36,14 @@ impl Loader {
             RowKind::Manifest { .. } if !r.system => {
                 let files = self.code_files(i);
                 let accepted = self.trust.entry(&r.id).and_then(|e| e.string("accepted")).flatten();
+                let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
                 Some(Found {
                     id: r.id.clone(),
                     manifest: true,
-                    files: files.iter().map(|(n, _)| n.clone()).collect(),
                     code_hash: (!files.is_empty()).then(|| code_hash(&files)),
                     accepted,
+                    observe_only: self.observe_only(i, &names),
+                    files: names,
                 })
             }
             _ => None,

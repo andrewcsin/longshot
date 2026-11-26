@@ -533,9 +533,11 @@ Each result is a document with `"format": 1`; within a format, keys are only eve
     `null` when its `mod.json` is refused, and `manifest_problem` is then `{"field", "text"}`, `field` the top-level key
     at fault (`""` the file itself).
   - `code_hash`: the hash of its own code (its `sites.toml`, and with `exefs` its ExeFS patches), `null` without.
-    `trust`: `{"accepted", "asks", "unsafe": {"required", "granted", "missing"}}`: `accepted` its code is what the
-    player accepted (or it has none); `asks` the game holds it until the player accepts `warning`, the text the Mods
-    tab shows (`null` when it asks nothing). A system mod is accepted and granted what it lists.
+    `trust`: `{"accepted", "asks", "observe_only", "unsafe": {"required", "granted", "missing"}}`: `accepted` its code
+    is what the player accepted (or it has none, or needs no acceptance); `asks` the game holds it until the player
+    accepts `warning`, the text the Mods tab shows (`null` when it asks nothing); `observe_only` its code is its
+    `sites.toml` alone under `hooks.observe` alone, taken with no acceptance and no warning
+    ([observe-only](unsafe.md)). A system mod is accepted and granted what it lists.
   - `build`: as `build-state` gives it.
   - `sha256`, `source`, `pinned`, `update`, `path`: the profile's entry, as the mod operations' `installed` has them
     (`null` for a mod the profile has no entry of). `pinned` is the version it is pinned at, and a pinned mod's

@@ -8,6 +8,7 @@ fn manifest(id: &str, files: &[&str], hash: &str) -> Found {
         files: files.iter().map(|f| (*f).to_owned()).collect(),
         code_hash: Some(hash.into()),
         accepted: Some(hash.into()),
+        observe_only: false,
     }
 }
 
@@ -19,6 +20,7 @@ fn emulator(name: &str, files: &[&str], hash: &str) -> Found {
         files: files.iter().map(|f| (*f).to_owned()).collect(),
         code_hash: Some(hash.into()),
         accepted: None,
+        observe_only: false,
     }
 }
 
@@ -159,4 +161,42 @@ fn a_trust_answer_changed() {
     let mut tampered = built.clone();
     tampered.trust = "0".repeat(64);
     assert_eq!(compare(&tampered, &built), [Change::Trust], "the set differs and no mod says why");
+}
+
+#[test]
+fn an_observe_only_mod_is_its_sites_alone_under_hooks_observe_alone() {
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+    let sites = names(&["sites.toml"]);
+    assert!(observe_only(&sites, &names(&["hooks.observe"])));
+    assert!(observe_only(&sites, &names(&["hooks.observe", "state.read"])), "other permissions are the prompt's");
+    for higher in ["hooks.change", "hooks.unsafe", "exefs"] {
+        assert!(!observe_only(&sites, &names(&["hooks.observe", higher])), "{higher}: its code needs acceptance");
+    }
+    assert!(!observe_only(&sites, &[]), "no hooks permission: its sites are left out, as before");
+    assert!(
+        !observe_only(&names(&["exefs/x.ips", "sites.toml"]), &names(&["hooks.observe"])),
+        "ExeFS patches are code"
+    );
+    assert!(!observe_only(&[], &names(&["hooks.observe"])), "no code");
+}
+
+#[test]
+fn an_observe_only_mods_sites_are_taken_with_no_acceptance_and_kept_out_of_the_trust() {
+    let mut watcher = manifest("a/watch", &["sites.toml"], "sha256:w");
+    watcher.accepted = None;
+    let held = of(std::slice::from_ref(&watcher), &[], &[]);
+    assert!(held.mods.is_empty(), "not accepted, not observe-only: held");
+    watcher.observe_only = true;
+    let taken = of(std::slice::from_ref(&watcher), &[], &[]);
+    assert_eq!(taken.mods, [Entry { id: "a/watch".into(), code_hash: "sha256:w".into(), parts: vec![Part::Sites] }]);
+    assert_eq!(taken.trust, hex(&sha256(b"")), "no acceptance relied on");
+    // (its code changed: taken as it is, nothing asked again; only the list's hash moves)
+    watcher.code_hash = Some("sha256:w2".into());
+    let changed = of(std::slice::from_ref(&watcher), &[], &[]);
+    assert_eq!(changed.mods[0].code_hash, "sha256:w2");
+    assert_eq!(changed.trust, taken.trust);
+    assert_eq!(compare(&taken, &changed), [Change::Changed("a/watch".into())]);
+    // (a list or trust file that cannot be read still takes no manifest mod's code)
+    let broken = stamp(&[watcher], Choices { list: &[], switches: &[], broken: true });
+    assert!(broken.mods.is_empty());
 }

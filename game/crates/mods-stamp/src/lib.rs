@@ -19,8 +19,9 @@
 //!   it at its start);
 //! - its code modules (`exefs/subsdk0` .. `subsdk9`): when it is on.
 //!
-//! A manifest mod's code is taken only when the player accepted it as it is now (its hash in the trust file); a mod of
-//! the emulators' layout asks nothing.
+//! A manifest mod's code is taken only when the player accepted it as it is now (its hash in the trust file), unless
+//! it is observe-only ([`observe_only`]: its sites hook only the game's own, as events, and it asks for no more than
+//! `hooks.observe`), which asks for no acceptance; a mod of the emulators' layout asks nothing.
 
 mod sha;
 
@@ -89,6 +90,28 @@ pub struct Found {
     pub code_hash: Option<String>,
     /// The hash the trust file keeps as accepted for it (a manifest mod's), if any.
     pub accepted: Option<String>,
+    /// A manifest mod whose code needs no acceptance ([`observe_only`] of its files and permissions).
+    pub observe_only: bool,
+}
+
+/// The hooks permission an observe-only mod holds, and the two above it that make a mod's code need acceptance.
+const OBSERVE: &str = "hooks.observe";
+const ABOVE_OBSERVE: [&str; 2] = ["hooks.change", "hooks.unsafe"];
+
+/// Whether a manifest mod with code files `files` (names from its folder) and the permissions `permissions` is
+/// observe-only, its code taken with no acceptance (and so never asked again when it changes): its code is its
+/// `sites.toml` alone (no ExeFS patch, no code module, no `exefs` permission), and it asks for `hooks.observe` and
+/// neither `hooks.change` nor `hooks.unsafe`. Its sites can then only hook the game's own sites by name (the build
+/// leaves out a table with a site of the mod's own without `hooks.unsafe`), and the game lets it listen only to
+/// events, their arguments captured (a filter needs `hooks.change`; a field or string capture `hooks.unsafe`): it
+/// sees the game, never changes its code. The builder and the game both ask this.
+#[must_use]
+pub fn observe_only(files: &[String], permissions: &[String]) -> bool {
+    let holds = |p: &str| permissions.iter().any(|q| q == p);
+    matches!(files, [only] if only == "sites.toml")
+        && holds(OBSERVE)
+        && !ABOVE_OBSERVE.iter().any(|p| holds(p))
+        && !holds("exefs")
 }
 
 /// What the build takes of the mods, and what the list's order and switches are.
@@ -162,7 +185,7 @@ fn place(list: &[(String, bool)], id: &str) -> (usize, String, String) {
 }
 
 /// The stamp of the mods `found` under `choices`: each mod whose code the build takes ([`Found`]: accepted, or no
-/// acceptance needed), with the parts it takes, in the list's order (the mods it does not name after, by id in lower
+/// acceptance needed: observe-only, or a mod of the emulators' layout), with the parts it takes, in the list's order (the mods it does not name after, by id in lower
 /// case), and the hashes of the list and of the accepted set.
 #[must_use]
 pub fn stamp(found: &[Found], choices: Choices<'_>) -> Stamp {
@@ -173,7 +196,7 @@ pub fn stamp(found: &[Found], choices: Choices<'_>) -> Stamp {
     let mut accepted = Vec::new();
     for f in found {
         let Some(hash) = &f.code_hash else { continue };
-        if f.manifest && (choices.broken || f.accepted.as_ref() != Some(hash)) {
+        if f.manifest && (choices.broken || (!f.observe_only && f.accepted.as_ref() != Some(hash))) {
             continue;
         }
         let on = choices.list.iter().find(|(i, _)| *i == f.id).is_none_or(|(_, on)| *on);
@@ -194,7 +217,7 @@ pub fn stamp(found: &[Found], choices: Choices<'_>) -> Stamp {
         if parts.is_empty() {
             continue;
         }
-        if f.manifest {
+        if f.manifest && !f.observe_only {
             accepted.push((f.id.clone(), hash.clone()));
         }
         mods.push(Entry { id: f.id.clone(), code_hash: hash.clone(), parts });

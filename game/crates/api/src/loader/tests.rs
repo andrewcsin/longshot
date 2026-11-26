@@ -652,6 +652,39 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
 }
 
 #[test]
+fn an_observe_only_mods_sites_ask_for_no_acceptance_and_show_no_warning() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/watch/mod.json", script_mod("a/watch", "\"hooks.observe\""));
+    disk.put("/p/mods/a/watch/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
+    disk.put("/p/mods/a/change/mod.json", script_mod("a/change", "\"hooks.change\""));
+    disk.put("/p/mods/a/change/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/watch\",\"on\":true},{\"id\":\"a/change\",\"on\":true}]}");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let rows = l.tab().snapshot(false).rows.clone();
+    let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap().clone();
+    let (watch, change) = (row("a/watch"), row("a/change"));
+    assert!(!watch.asks && watch.warning.is_empty(), "observe-only: no acceptance, no warning");
+    assert!(watch.build, "its sites still wait for a build that has them");
+    assert!(l.rows()[l.row("a/watch").unwrap()].observe_only);
+    assert!(change.asks && change.warning.contains("changes the game's code"), "hooks.change: the warning first");
+    assert!(!l.rows()[l.row("a/change").unwrap()].observe_only);
+    // (the stamp takes its sites with no acceptance, and the trust file is never written for it)
+    let stamp = l.mods_stamp();
+    assert_eq!(stamp.mods.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a/watch"]);
+    assert!(disk.text("/p/trust.json").is_none());
+    // (its sites changed: nothing is asked again; only a build that has them as they are now lets it start)
+    disk.put("/p/mods/a/watch/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeWrite\"\n");
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let watch = l.tab().snapshot(false).rows.iter().find(|r| r.id == "a/watch").unwrap().clone();
+    assert!(!watch.asks && watch.warning.is_empty() && watch.build);
+}
+
+#[test]
 fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));

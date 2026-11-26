@@ -528,6 +528,9 @@ pub struct Row {
     pub code_hash: Option<String>,
     /// Its code waits for the player to accept its warning (the Mods tab's [`Edit::Accept`]).
     pub asks: bool,
+    /// Its code is observe-only (`mods_stamp::observe_only`): taken with no acceptance and no warning, never asked
+    /// again when it changes.
+    pub observe_only: bool,
     /// Its code is accepted and not in the game's build as it is now: it waits for a build.
     pub waits_build: bool,
     /// Its `"granted"` list as the start read it (`profile.json`'s merged with the trust file's unsafe ones), given to the
@@ -573,6 +576,7 @@ impl Row {
             modules: Vec::new(),
             code_hash: None,
             asks: false,
+            observe_only: false,
             waits_build: false,
             listed_granted: None,
             chosen: None,
@@ -1158,7 +1162,8 @@ impl Loader {
     /// Each manifest mod's own code, as an ExeFS patch is (docs: `unsafe.md`): its hook sites (its `sites.toml`) and,
     /// when its `mod.json` asks for `exefs`, its `exefs/` patch files ([`Loader::code_files`]). Hashed
     /// ([`code_hash`]), held back until the player accepts its warning (the hash kept as its `"accepted"` in the trust
-    /// file), then held back whole until the game's build has its code as it is now: its sites in the build's
+    /// file; an observe-only mod's, [`Loader::observe_only`], asks nothing and has no warning), then held back whole
+    /// until the game's build has its code as it is now: its sites in the build's
     /// `mod_sites.txt` with this hash, and each patch file in `exefs_patches.txt` under its id with its bytes' hash. A
     /// build that could not place its sites (not found in this game, or left out with why) holds it with the build's
     /// reason. A system mod's code is Longshot's own: never asked.
@@ -1191,8 +1196,11 @@ impl Loader {
             }
             let hash = code_hash(&files);
             let id = self.rows[i].id.clone();
-            let accepted =
-                self.trust.entry(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
+            // (an observe-only mod's code asks nothing: its sites can only watch the game's own as events)
+            let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+            let observe_only = self.observe_only(i, &names);
+            let accepted = observe_only
+                || self.trust.entry(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
             let mine: Vec<&Vec<&str>> = built.iter().filter(|f| f.len() >= 4 && f[0] == id && f[1] == hash).collect();
             let has_sites = files.iter().any(|(n, _)| n == "sites.toml");
             let sites_in = !has_sites || !mine.is_empty();
@@ -1208,6 +1216,7 @@ impl Loader {
             let r = &mut self.rows[i];
             // (its code is the start's: its switch never takes effect while the game runs)
             r.fixed = true;
+            r.observe_only = observe_only;
             r.asks = !accepted;
             r.waits_build = accepted && !(sites_in && patches_in);
             if r.asks {
@@ -1223,6 +1232,12 @@ impl Loader {
             }
             r.code_hash = Some(hash);
         }
+    }
+
+    /// Whether row `i`, a manifest mod with code files `files` (names), is observe-only (`mods_stamp::observe_only` of
+    /// them and its `mod.json`'s permissions: the builder's rule too).
+    fn observe_only(&self, i: usize, files: &[String]) -> bool {
+        self.manifest(&self.rows[i].id).is_some_and(|m| mods_stamp::observe_only(files, &m.permissions))
     }
 
     /// A manifest mod's code files: a folder mod's [`folder_code_files`]; a package's its `sites.toml` alone (its

@@ -466,8 +466,12 @@ the ones below it (`api::manifest::permission::HOOK_TIERS`; a grant of `hooks.un
 a row of `sites.toml` naming one of the game's sites (`site = "items.pouchAdd"`) needs `hooks.observe` for an event and
 `hooks.change` for a filter, a site of the mod's own `hooks.unsafe`. The build takes a `sites.toml` whose rows all name
 the game's sites from a mod holding `hooks.observe` or above, one with a site of its own only with `hooks.unsafe`
-(`sites::modsites::table_tier`); `Longshot.exe mod check` says the same (`sites.permission`). Every mod's `sites.toml`
-is still its code: hashed and accepted in the Mods tab before a build takes it, whatever its tier.
+(`sites::modsites::table_tier`); `Longshot.exe mod check` says the same (`sites.permission`). A mod's `sites.toml` is
+its code, hashed and accepted in the Mods tab before a build takes it, except an observe-only mod's: its `sites.toml`
+is its only code and it asks for `hooks.observe` and no higher tier (nor `exefs`), so it can only hear the game's sites'
+events and their arguments (`mods_stamp::observe_only`, which the builder's `game_files::code_mods`, `modsites::collect`
+and the game's `api::loader` all ask). It is taken with no acceptance and no code warning, and never asked again when
+it changes.
 
 ## The published snapshot
 
@@ -599,7 +603,7 @@ format above, read by the same reader, with the mods' rules ([unsafe.md](../../m
 no `value`, `kind`, `module`, `point`, `within`, `fingerprint` or `require`, an entry holding only `fn`, `offset`,
 `signature`, `signature_offset`, `guards` and `args`, the forms a mod may use, a worker site an event or a data rule. The build takes
 the table of each mod whose code the player accepted as it is now (the hash the Mods tab keeps in the profile's `trust.json`;
-`build-driver`'s `modsites::collect`, over `game_files::code_mods`), on or off, and hands them to the lift in the
+`build-driver`'s `modsites::collect`, over `game_files::code_mods`), or that is observe-only (no acceptance), on or off, and hands them to the lift in the
 list's order (`LiftOptions::mod_sites`; their ids, hashes and tables are in the lift's key, so a mod accepted, edited
 or moved lifts again, and none changes nothing).
 

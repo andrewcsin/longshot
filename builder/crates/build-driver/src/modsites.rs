@@ -4,7 +4,8 @@
 //! A mod's sites are its code, as an ExeFS patch is: the build takes them only when its `mod.json` asks for the
 //! hooks tier its rows need (`hooks.unsafe` for a site of its own, `hooks.observe` at least when every row hooks one of
 //! the game's sites by name) and the player accepted its code as it is now (its hash in the trust file, the one the game's Mods
-//! tab keeps: `game_files::code_mods`). The build takes every accepted mod, on or off (a site nobody listens to costs
+//! tab keeps: `game_files::code_mods`), unless it is observe-only (`code_mods::observe_only`: its sites.toml alone, under
+//! `hooks.observe` alone), which asks for no acceptance. The build takes every accepted mod, on or off (a site nobody listens to costs
 //! one byte load), so switching such a mod needs no build. The lift places the taken ones (each whole or not at all)
 //! and lists what became of each; the mods left out before the lift get a whole-mod line (`*`, with why), so the
 //! game's Mods tab says why a mod still waits.
@@ -35,7 +36,8 @@ pub fn collect(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<Found
         if !m.path.join(SITES).is_file() {
             continue;
         }
-        let hash = code_mods::code_hash(&m.path, &code_mods::code_files(&m)).unwrap_or_default();
+        let files = code_mods::code_files(&m);
+        let hash = code_mods::code_hash(&m.path, &files).unwrap_or_default();
         // (the tier its rows need: hooks.unsafe for a site of its own, hooks.observe when every row names one of the
         // game's sites; a table the reader refuses needs the highest, and the lift says what is wrong with it)
         let tier = std::fs::read_to_string(m.path.join(SITES))
@@ -52,7 +54,7 @@ pub fn collect(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<Found
             }
         } else if hash.is_empty() {
             format!("its code cannot be read, or its {SITES} is over {} KB", code_mods::SITES_MAX >> 10)
-        } else if !choices.is_accepted(&m.id, &hash) {
+        } else if !code_mods::observe_only(&m, &files) && !choices.is_accepted(&m.id, &hash) {
             let before = choices.accepted.iter().any(|(id, _)| id == &m.id);
             if before {
                 "not accepted yet: its code changed since it was accepted, and the Mods tab asks again".to_string()
@@ -176,6 +178,33 @@ mod tests {
         let found = collect(Some(&d), &mut |_| {});
         assert!(found[0].text.is_some(), "hooks.observe is enough: {found:?}");
         assert!(found[1].text.is_none() && found[1].why.contains("hooks.observe"), "{found:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_observe_only_mods_sites_are_taken_with_no_acceptance() {
+        let d = crate::scratch("modsites-observe");
+        let put = |rel: &str, bytes: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        let table = b"format = 1\n[[site]]\nsite = \"items.pouchAdd\"\n";
+        put("mods/a/mod.json", br#"{"id":"x/a","permissions":["hooks.observe"]}"#);
+        put("mods/a/sites.toml", table);
+        put("mods/b/mod.json", br#"{"id":"x/b","permissions":["hooks.change"]}"#);
+        put("mods/b/sites.toml", table);
+        put("mods/c/mod.json", br#"{"id":"x/c","permissions":["hooks.observe","exefs"]}"#);
+        put("mods/c/sites.toml", table);
+        // (no trust file at all: nothing accepted)
+        let found = collect(Some(&d), &mut |_| {});
+        assert!(found[0].id == "x/a" && found[0].text.is_some() && found[0].why.is_empty(), "observe-only: {found:?}");
+        assert!(found[1].id == "x/b" && found[1].why.contains("not accepted yet"), "hooks.change asks: {found:?}");
+        assert!(found[2].id == "x/c" && found[2].why.contains("not accepted yet"), "exefs asks: {found:?}");
+        // (an observe-only mod with a site of its own is left out for want of hooks.unsafe, as before)
+        put("mods/a/sites.toml", b"format = 1\n[[site]]\nname = \"mine\"\nsignature = \"00 00\"\n");
+        let found = collect(Some(&d), &mut |_| {});
+        assert!(found[0].text.is_none() && found[0].why.contains("hooks.unsafe"), "{found:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

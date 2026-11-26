@@ -132,6 +132,35 @@ fn installed_shows_every_mod_as_the_game_reads_it() {
 }
 
 #[test]
+fn installed_says_an_observe_only_mod_asks_nothing_and_has_no_warning() {
+    let (s, b) = fixture("state-observe");
+    s.write(
+        "profile/mods/watch/mod.json",
+        r#"{"id": "me/watch", "name": "Watch", "version": "1.0.0", "permissions": ["hooks.observe"]}"#,
+    );
+    s.write("profile/mods/watch/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
+    s.write(
+        "profile/mods/change/mod.json",
+        r#"{"id": "me/change", "name": "Change", "version": "1.0.0", "permissions": ["hooks.change"]}"#,
+    );
+    s.write("profile/mods/change/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
+    let r = result(&b, &["installed"]);
+    let watch = by_id(&r, "me/watch");
+    assert_eq!(
+        (&watch["trust"]["accepted"], &watch["trust"]["asks"], &watch["trust"]["observe_only"]),
+        (&json!(true), &json!(false), &json!(true)),
+        "{watch}"
+    );
+    assert_eq!(watch["warning"], Value::Null, "no warning: {watch}");
+    assert_ne!(watch["build"]["code"], "asks");
+    let change = by_id(&r, "me/change");
+    assert_eq!((&change["trust"]["asks"], &change["trust"]["observe_only"]), (&json!(true), &json!(false)));
+    assert!(change["warning"].as_str().is_some_and(|w| w.contains("changes the game's code")), "{change}");
+    // (its sites are in the stamp the next start would want built, with no acceptance)
+    assert!(r["game"]["stamp"].is_string(), "{}", r["game"]);
+}
+
+#[test]
 fn installed_writes_nothing() {
     let (s, b) = fixture("state-ro");
     let before = std::fs::read(s.path().join("profile/profile.json")).unwrap();

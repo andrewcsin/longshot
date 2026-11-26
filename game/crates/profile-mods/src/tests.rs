@@ -74,6 +74,7 @@ fn manifest(id: &str, hash: &str) -> mods_stamp::Found {
         files: vec!["sites.toml".into()],
         code_hash: Some(hash.into()),
         accepted: Some(hash.into()),
+        observe_only: false,
     }
 }
 

@@ -112,8 +112,10 @@ fn build_json(r: &Row) -> Value {
     })
 }
 
-/// A row's trust: `{accepted, asks, unsafe: {required, granted, missing}}`. `accepted`: its code (when it has any) is
-/// what the player accepted, or it has none; `asks`: the game holds it until the player accepts its warning. A system
+/// A row's trust: `{accepted, asks, observe_only, unsafe: {required, granted, missing}}`. `accepted`: its code (when it
+/// has any) is what the player accepted, or it has none, or needs no acceptance; `asks`: the game holds it until the
+/// player accepts its warning; `observe_only`: its code is its `sites.toml` alone under `hooks.observe` alone
+/// (`mods_stamp::observe_only`), taken with no acceptance and no warning, never asked again when it changes. A system
 /// mod is Longshot's own: accepted, granted what it lists.
 fn trust_json(r: &Row, m: Option<&ModManifest>, trust: Option<&Trust>) -> Value {
     let required: Vec<String> = m
@@ -124,6 +126,7 @@ fn trust_json(r: &Row, m: Option<&ModManifest>, trust: Option<&Trust>) -> Value 
     json!({
         "accepted": r.system || !r.asks,
         "asks": r.asks,
+        "observe_only": r.observe_only,
         "unsafe": {"required": required, "granted": granted, "missing": missing},
     })
 }

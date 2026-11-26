@@ -54,6 +54,12 @@ A mod with **its own hook sites** (a `sites.toml` in its folder) changes the gam
 3. If the build cannot find one of its sites in your game version, the Mods tab says "Not available for your game
    version" with the reason, and the mod stays off. A hook is never placed by guess.
 
+An **observe-only** mod is the exception to step 1: its `sites.toml` names only the game's own sites, it asks for
+`hooks.observe` and neither `hooks.change` nor `hooks.unsafe` (nor `exefs`), so it can only hear those sites' events and
+their arguments, never change the game. It has no code warning and nothing to accept, and is not asked again when it
+is updated: you see its low-risk permission when it is installed, as any mod's. Its sites still go into the game at the
+next build (step 2). A mod asking for `hooks.change` or `hooks.unsafe` has the warning.
+
 A mod with **ExeFS patches** (`exefs/*.ips`, `*.pchtxt`) or a **code module** (`exefs/subsdk*`) is the same trust
 level and follows the same steps: [Using mods](../user/using-mods.md) has them.
 
@@ -217,7 +223,9 @@ row hooks (`engine`), and each one's place in its chain (`place` of `chain`, 1 o
 **The life of such a mod.** Your sites are your mod's code: hashed (the SHA-256 of `sites.toml`; with ExeFS patches as
 well, of every code file, below), off until the player accepts the warning, built in by Restart to apply, held back
 whole while the game's build of them is not the `sites.toml` as it is now. The build takes a mod's sites only when its
-`mod.json` asks for `hooks.unsafe` and the player accepted it; it takes every such mod, on or off, so switching it
+`mod.json` asks for the tier its rows need (`hooks.unsafe` for a site of its own) and the player accepted it, or with no
+acceptance when the mod is observe-only (its `sites.toml` alone, every row one of the game's sites, `hooks.observe` and
+no higher hooks tier nor `exefs`: `mods_stamp::observe_only`, the builder's and the game's one rule); it takes every such mod, on or off, so switching it
 needs no build (a site nobody listens to costs one byte load). A packaged mod (`.lsmod`, `.zip`) with a `sites.toml` at
 its root is read from the copy the game unpacked into `modcache/packages/` (start the game once after adding it, then
 Restart to apply); its hash is the folder's, so a mod accepted as a folder stays accepted packed (a folder of the same

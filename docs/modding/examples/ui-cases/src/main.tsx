@@ -1,14 +1,22 @@
 // UI cases: a test mod for longshot/ui's reconciler, never to be published. Each case is a small tree, chosen by the
 // setting "case" (a test sets it before the mod starts), that its tests in test/ drive through the fake game: keys,
 // effects, a component that throws, hooks out of order, useFrame, useGame and its equality, settings and their rows, slots,
-// a refused batch.
+// a refused batch. Most cases are a Window; the settings cases are the mod's settings page.
 // TSX, compiled by the game as it loads it.
 
-import { Badge, Button, Canvas, Column, Hud, Icon, Image, List, Row, SettingRow, SettingsPage, Slot, Text, TextInput, Toggle,
-  Window, memo, mount, project, useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
+import { Canvas, Icon, Image, List, Slot, Text, TextInput, Window, memo, mount, project, styles, useEffect, useFrame,
+  useGame, useRef, useSetting, useState } from "longshot/ui";
 import type { Component, Projected as ProjectedPoint, UiNode } from "longshot/ui";
+import { Badge, Button, Column, Row, SettingRow, Toggle } from "longshot/ui/kit";
 import player from "longshot/player";
 import log from "longshot/log";
+
+const s = styles({
+  list: { size: { width: 300, height: 200 } },
+  canvas: { size: { width: 100, height: 60 } },
+  small: { size: { width: 10, height: 10 } },
+  picture: { size: { width: 64, height: 64 } },
+});
 
 // keys: each Counter keeps its count when the list is reversed (moved, not made again)
 function Counter({ name }: { name: string }) {
@@ -19,7 +27,7 @@ function Counter({ name }: { name: string }) {
 function Keys() {
   const [names, setNames] = useState(["a", "b", "c"]);
   return (
-    <Window id="keys" title="Keys">
+    <Window title="keys">
       <Column>{names.map((name) => <Counter key={name} name={name} />)}</Column>
       <Button onPress={() => setNames(names.slice().reverse())}>Reverse</Button>
       <Button onPress={() => setNames(names.slice(1))}>Drop first</Button>
@@ -28,7 +36,7 @@ function Keys() {
 }
 
 function Idle() {
-  return <Window id="idle"><Text>still</Text></Window>;
+  return <Window title="idle"><Text>still</Text></Window>;
 }
 
 function Child() {
@@ -42,7 +50,7 @@ function Child() {
 function Effects() {
   const [show, setShow] = useState(true);
   return (
-    <Window id="effects">
+    <Window title="effects">
       {show ? <Child /> : null}
       <Button onPress={() => setShow(!show)}>Toggle child</Button>
     </Window>
@@ -56,7 +64,7 @@ function Bomb(): UiNode {
 function Throws() {
   const [armed, setArmed] = useState(false);
   return (
-    <Window id="throws">
+    <Window title="throws">
       {armed ? <Bomb /> : <Text>safe</Text>}
       <Button onPress={() => setArmed(true)}>Arm</Button>
     </Window>
@@ -79,7 +87,7 @@ function Hanger() {
 function Hang() {
   const [on, setOn] = useState(false);
   return (
-    <Window id="hang">
+    <Window title="hang">
       {on ? <Hanger /> : <Text>waiting</Text>}
       <Button onPress={() => setOn(true)}>Hang</Button>
     </Window>
@@ -91,59 +99,62 @@ function Order() {
   if (flip)
     useRef(0);   // (wrong on purpose: a hook in an if; no type can say so)
   useState(1);
-  return <Window id="order"><Button onPress={() => setFlip(true)}>Flip</Button></Window>;
+  return <Window title="order"><Button onPress={() => setFlip(true)}>Flip</Button></Window>;
 }
 
 function Ticker() {
   const [n, setN] = useState(0);
   useFrame(() => setN((x) => x + 1));
-  return <Window id="frame"><Text>{"ticks " + n}</Text></Window>;
+  return <Window title="frame"><Text>{"ticks " + n}</Text></Window>;
 }
 
 function Rupees() {
   const renders = useRef(0);
   renders.current++;
   const rupees = useGame(() => player.state()?.rupees ?? null);
-  return <Window id="game"><Text>{"rupees " + rupees}</Text><Text>{"renders " + renders.current}</Text></Window>;
+  return <Window title="game"><Text>{"rupees " + rupees}</Text><Text>{"renders " + renders.current}</Text></Window>;
 }
 
+// the settings page's cases (mounted on "settings"): a Toggle bound by useSetting
 function Settings() {
   const [loud, setLoud] = useSetting("loud");
-  return <SettingsPage><Toggle label="Loud" value={loud} onChange={setLoud} /></SettingsPage>;
+  return <Column><Toggle label="Loud" value={loud} onChange={setLoud} /></Column>;
 }
 
 // the declared settings as their standard rows: <SettingRow>, bound as useSetting binds them
 function SettingRows() {
-  return <SettingsPage><SettingRow id="loud" /><SettingRow id="case" /></SettingsPage>;
+  return <Column><SettingRow id="loud" /><SettingRow id="case" /></Column>;
 }
 
+// a slot of the mod's own, filled by a mount on it, after the window's own children
 function Slots() {
   useEffect(() => {
     const fill = mount(<Badge>filled</Badge>, { surface: "slot", mod: "local/ui-cases", name: "extra" });
     return () => fill.unmount();
   }, []);
-  return <Window id="slots"><Text>host</Text><Slot name="extra" as="Row"><Text>own</Text></Slot></Window>;
+  return <Window title="slots"><Text>host</Text><Text>own</Text><Slot name="extra" /></Window>;
 }
 
 function Chat() {
   const [draft, setDraft] = useState("");
   const [sent, setSent] = useState<string[]>([]);
   return (
-    <Window id="chat">
-      <TextInput value={draft} placeholder="Message" onChange={setDraft}
+    <Window title="chat">
+      <TextInput label="Message" value={draft} placeholder="Message" onChange={setDraft}
         onSubmit={(text) => { setSent([...sent, text]); setDraft(""); }} />
-      <List items={sent} keyOf={(s, i) => i} render={(s) => <Text>{s}</Text>}
-        onPress={(s, i) => log.info("picked " + i + " " + s)} />
+      <List items={sent} itemSize={40} keyOf={(_, i) => i} render={(line) => <Text>{line}</Text>} style={s.list}
+        onPress={(line, i) => log.info("picked " + i + " " + line)} />
     </Window>
   );
 }
 
+// refused: an opacity of 2 has a number's shape (the runtime's check) but not its range (the host's), so the host
+// refuses the batch
 function Refused() {
   const [bad, setBad] = useState(false);
   return (
-    <Window id="refused">
-      {/* @ts-expect-error -- "huge" is no text size: the types refuse it, and the host refuses the batch (the case) */}
-      <Text {...(bad ? { size: "huge" } : {})}>x</Text>
+    <Window title="refused">
+      <Text style={bad ? { opacity: 2 } : undefined}>x</Text>
       <Button onPress={() => setBad(true)}>Break</Button>
     </Window>
   );
@@ -157,7 +168,7 @@ function Purse() {
   const link = useGame(() => ({ life: player.state()?.life ?? 0, rupees: player.state()?.rupees ?? 0 }));
   const tens = useGame(() => player.state()?.rupees ?? 0, (a, b) => Math.floor(a / 10) === Math.floor(b / 10));
   return (
-    <Window id="purse">
+    <Window title="purse">
       <Text>{"life " + link.life + " tens " + Math.floor(tens / 10)}</Text>
       <Text>{"renders " + renders.current}</Text>
     </Window>
@@ -168,7 +179,7 @@ function Tens() {
   const renders = useRef(0);
   renders.current++;
   const rupees = useGame(() => player.state()?.rupees ?? 0, (a, b) => Math.floor(a / 10) === Math.floor(b / 10));
-  return <Window id="tens"><Text>{"rupees " + rupees}</Text><Text>{"renders " + renders.current}</Text></Window>;
+  return <Window title="tens"><Text>{"rupees " + rupees}</Text><Text>{"renders " + renders.current}</Text></Window>;
 }
 
 // canvas: onDraw runs when the Canvas renders (its props changed), and its list is sent only when it changed; a clip is
@@ -179,12 +190,12 @@ function Drawing() {
   const [other, setOther] = useState(0);
   const [boom, setBoom] = useState(false);
   return (
-    <Window id="canvas">
-      <Canvas width={100} height={60} onDraw={(d) => {
+    <Window title="canvas">
+      <Canvas style={s.canvas} onDraw={(d) => {
         draws++;
         if (boom)
           throw new RangeError("drawn wrong");
-        d.rect({ x: 0, y: 0, w: d.width ?? 100, h: d.height ?? 60, stroke: "muted" });   // (its props: never null here)
+        d.rect({ x: 0, y: 0, w: 100, h: 60, stroke: "$border" });
         d.clip({ x: 10, y: 10, w: 40, h: 40 }, () => {
           for (let i = 0; i < n; i++)
             d.circle({ x: 20 + i * 10, y: 30, r: 4, fill: "#ff000080" });
@@ -203,10 +214,10 @@ function Drawing() {
 function Pictures() {
   const [bad, setBad] = useState(false);
   return (
-    <Window id="pictures">
-      <Image src="images/missing.png" fit="cover" tint="accent" />
+    <Window title="pictures">
+      <Image src="images/missing.png" fit="cover" tint="$accent" style={s.picture} />
       {/* @ts-expect-error -- "smiley" is no built-in icon: the types refuse it, and so does the host (the case) */}
-      <Icon name={bad ? "smiley" : "heart"} color="danger" />
+      <Icon name={bad ? "smiley" : "heart"} tint="$danger" />
       <Button onPress={() => setBad(true)}>Bad icon</Button>
     </Window>
   );
@@ -215,8 +226,8 @@ function Pictures() {
 // many: past a canvas's 10,000 commands, the call throws at once (no batch is refused)
 function Many() {
   return (
-    <Window id="many">
-      <Canvas width={10} height={10} onDraw={(d) => {
+    <Window title="many">
+      <Canvas style={s.small} onDraw={(d) => {
         for (let i = 0; i < 10001; i++)
           d.line({ x1: 0, y1: 0, x2: 1, y2: 1 });
       }} />
@@ -228,14 +239,14 @@ function Many() {
 // (hideWithGame false: a timer)
 function Huds() {
   useEffect(() => {
-    const hearts = mount(<Hud><Text>hearts</Text></Hud>);
-    const timer = mount(<Hud region="top-right"><Text>timer</Text></Hud>, { hideWithGame: false });
+    const hearts = mount(<Text>hearts</Text>, { surface: "hud" });
+    const timer = mount(<Text>timer</Text>, { surface: "hud", region: "top-right", hideWithGame: false });
     return () => {
       hearts.unmount();
       timer.unmount();
     };
   }, []);
-  return <Window id="huds"><Text>huds</Text></Window>;
+  return <Window title="huds"><Text>huds</Text></Window>;
 }
 
 // project: a point in front of the camera and one behind it, as project() places them each frame
@@ -247,7 +258,7 @@ function Projected() {
     if (now !== text)
       setText(now);
   });
-  return <Window id="project"><Text>{text}</Text></Window>;
+  return <Window title="project"><Text>{text}</Text></Window>;
 }
 
 // memo: a line drawn again only when its props changed by their fields (its row is made anew each render)
@@ -261,7 +272,7 @@ function Memoed() {
   const [b, setB] = useState(0);
   const rows = [{ name: "a", n: 0 }, { name: "b", n: b }];
   return (
-    <Window id="memo">
+    <Window title="memo">
       <Column>{rows.map((r) => <MemoLine key={r.name} row={r} />)}</Column>
       <Button onPress={() => setAgain(again + 1)}>Again</Button>
       <Button onPress={() => setB(b + 1)}>Bump b</Button>
@@ -269,16 +280,18 @@ function Memoed() {
   );
 }
 
-const CASES: { readonly [name: string]: Component } = { keys: Keys, idle: Idle, effects: Effects, throws: Throws,
-  order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens, hang: Hang, settings: Settings, settingrows: SettingRows,
-  slots: Slots,
-  chat: Chat, refused: Refused, canvas: Drawing, pictures: Pictures, many: Many, huds: Huds, project: Projected,
-  memo: Memoed };
+type Cases = { readonly [name: string]: Component };
+// the cases that are a window, and those that are the settings page: each mount renders nothing for the other's
+const WINDOWS: Cases = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker,
+  game: Rupees, purse: Purse, tens: Tens, hang: Hang, slots: Slots, chat: Chat, refused: Refused, canvas: Drawing,
+  pictures: Pictures, many: Many, huds: Huds, project: Projected, memo: Memoed };
+const PAGES: Cases = { settings: Settings, settingrows: SettingRows };
 
-function Pick() {
+function Pick({ of }: { of: Cases }) {
   const [name] = useSetting("case");
-  const Case = CASES[name];
+  const Case = of[name];
   return Case ? <Case /> : null;
 }
 
-export const handle = mount(<Pick />, { open: true });
+export const handle = mount(<Pick of={WINDOWS} />, { open: true });
+export const page = mount(<Pick of={PAGES} />, { surface: "settings" });

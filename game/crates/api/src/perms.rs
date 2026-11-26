@@ -294,7 +294,9 @@ pub struct Perms {
     prompts_drawn: bool,
 }
 
-fn risk_name(i: &permission::Info) -> &'static str {
+/// A permission's risk as its word, as the Mods tab and the launchers show it ("low" ...).
+#[must_use]
+pub fn risk_name(i: &permission::Info) -> &'static str {
     use crate::bindings::Risk;
     match i.risk {
         Risk::Low => "low",

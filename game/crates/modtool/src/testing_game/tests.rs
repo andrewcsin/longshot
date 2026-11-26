@@ -143,26 +143,25 @@ fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
         "ui",
         r#"import { update } from "longshot/game";
 import player from "longshot/player";
-import { Hud, Text, mount, useGame, useSetting } from "longshot/ui";
+import { Text, mount, styles, useGame, useSetting } from "longshot/ui";
 import { jsx } from "longshot/ui/jsx-runtime";
+const s = styles({ ok: { color: "$ink" }, low: { color: "$danger" } });
 function Hearts() {
   const life = useGame(() => player.state()?.life ?? null);
   const [warnAt] = useSetting("warn_at");
-  if (life === null) return jsx(Hud, { region: "top-left" });
-  return jsx(Hud, { region: "top-left", children: jsx(Text, { color: life <= warnAt * 4 ? "danger" : "ink",
-    children: `${life / 4} hearts` }) });
+  if (life === null) return null;
+  return jsx(Text, { style: life <= warnAt * 4 ? s.low : s.ok, children: `${life / 4} hearts` });
 }
-mount(jsx(Hearts, {}));"#,
+mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
         r#"export default {
   "the HUD": async (game, assert) => {
     game.enterMap("test-field").setPlayer({ life: 8, maxLife: 12 });
     await game.frames(1);
-    const [hud] = game.ui.hud();
-    assert.equal(game.ui.text(hud), "2 hearts");
-    assert.equal(game.ui.find("2 hearts").props.color, "ink");
+    assert.equal(game.ui2.text(), "2 hearts");
+    assert.deepEqual(game.ui2.look("2 hearts").color, game.ui2.color("$ink"));
     game.setSetting("warn_at", 2);
     await game.frames(2);
-    assert.equal(game.ui.find("2 hearts").props.color, "danger");
+    assert.deepEqual(game.ui2.look("2 hearts").color, game.ui2.color("$danger"));
   },
   "flags": async (game, assert) => {
     game.setFlag("Test.Bool", true).setFlag("Test.Int", 7).setFlag("Test.Text", "hello");

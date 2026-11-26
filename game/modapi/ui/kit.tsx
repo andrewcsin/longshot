@@ -165,29 +165,33 @@ export function Progress(p: { value: number; max?: number; style?: StyleRef }): 
   return <Box style={withStyle(s.track, p.style)}><Box style={[s.fill, { size: { width: share + "%", height: "100%" } }]} /></Box>;
 }
 
-/** A button: its label (children) on the theme's raised cell, gold or blue when focused, filled while pressed */
+/** A button: its label (children) on the theme's raised cell, gold or blue when focused, filled while pressed; label
+ *  is its name for the help box (its text, when left out, is not) */
 export function Button(p: {
-  onPress?: () => void; disabled?: boolean; help?: string; focusKey?: string; autoFocus?: boolean;
-  onFocus?: () => void; onBlur?: () => void; style?: StyleRef; children?: UiNode;
+  onPress?: () => void; disabled?: boolean; label?: string; help?: string; focusKey?: string; autoFocus?: boolean;
+  onFocus?: () => void; onBlur?: () => void; onReset?: () => void; style?: StyleRef; children?: UiNode;
 }): UiNode {
   const label = typeof p.children === "string" || typeof p.children === "number"
     ? <Text style={s.label}>{p.children}</Text> : p.children;
   return (
-    <Pressable style={withStyle(s.button, p.style)} onPress={p.onPress} disabled={p.disabled} help={p.help}
-      focusKey={p.focusKey} autoFocus={p.autoFocus} onFocus={p.onFocus} onBlur={p.onBlur}>
+    <Pressable style={withStyle(s.button, p.style)} onPress={p.onPress} disabled={p.disabled} label={p.label}
+      help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus} onFocus={p.onFocus} onBlur={p.onBlur}
+      onReset={p.onReset}>
       {label}
     </Pressable>
   );
 }
 
-/** On or off: its label, and a switch that is `value`; onChange(!value) when pressed */
+/** On or off: its label (also its name for the help box), and a switch that is `value`; onChange(!value) when
+ *  pressed */
 export function Toggle(p: {
   label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
-  focusKey?: string; autoFocus?: boolean; style?: StyleRef;
+  focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef;
 }): UiNode {
   return (
-    <Pressable style={withStyle(s.toggle, p.style)} selected={p.value} disabled={p.disabled} help={p.help}
-      focusKey={p.focusKey} autoFocus={p.autoFocus} onPress={p.onChange ? () => p.onChange?.(!p.value) : undefined}>
+    <Pressable style={withStyle(s.toggle, p.style)} selected={p.value} disabled={p.disabled} label={p.label}
+      help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus} onReset={p.onReset}
+      onPress={p.onChange ? () => p.onChange?.(!p.value) : undefined}>
       {p.label !== undefined ? <Text style={s.fieldLabel}>{p.label}</Text> : null}
       <Box style={s.switchTrack}><Box style={s.switchKnob} /></Box>
     </Pressable>

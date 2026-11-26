@@ -701,6 +701,73 @@ declare module "longshot/testing" {
     readonly settings?: { readonly global: object; readonly profile: object; readonly slots: { readonly [slot: string]: object } };
   }
 
+  /** A node of UI2's trees as the fake game's UI thread holds it (game.ui2.tree(), nodes(), find()). */
+  export interface Ui2Node {
+    readonly id: number;
+    /** Its primitive: "Box", "Text", "Pressable", "Tabs", "Slot", ... */
+    readonly kind: string;
+    /** A Text's. */
+    readonly text?: string;
+    /** A TextInput's or a Keybind's text; a Slider's, a Choice's or a Compare's number. */
+    readonly value?: string | number;
+    /** What a test finds a control by, those given: focusKey, label, help, title, options (a Choice's, a Tabs' titles),
+     *  selected (a Tabs' or a List's index; a Pressable's true), disabled, name (a Slot's), of (a ModPage's). */
+    readonly props?: Readonly<Record<string, unknown>>;
+    readonly children?: readonly Ui2Node[];
+    /** nodes() and find(): its mod's serial, its root's id, its root's surface and its parent's id (0 at the root). */
+    readonly mod?: number;
+    readonly root?: number;
+    readonly surface?: string;
+    readonly parent?: number;
+  }
+  /** A query: a Text's exact text, a RegExp of it, or a node's kind, its text (all of it under it) and props. */
+  export type Ui2Query = string | RegExp | { kind?: string; text?: string | RegExp; focusKey?: string; label?: string;
+    title?: string; name?: string; of?: string; props?: Record<string, unknown> };
+  /** A target: a node, its id, or a text shown (the control it is in). */
+  export type Ui2Target = Ui2Node | number | string;
+  /** longshot/ui as the game runs it, headless: UI2's own layout, text and drawing (docs/modding/ui.md, "Testing
+   *  it"). The UI shows from the end of the first frame; what the player does reaches the mod at its next frame. */
+  export interface FakeUi2 {
+    /** Every mod's mounted roots: { mod, root, surface, closed, node }. */
+    tree(): { mod: number; root: number; surface: string; closed: boolean; node: Ui2Node }[];
+    nodes(surface?: string): Ui2Node[];
+    findAll(query: Ui2Query, options?: { within?: Ui2Node }): Ui2Node[];
+    /** Exactly one node that matches, or it throws. */
+    find(query: Ui2Query, options?: { within?: Ui2Node }): Ui2Node;
+    query(query: Ui2Query, options?: { within?: Ui2Node }): Ui2Node | null;
+    /** The text under a node, or of every root shown, joined by spaces. */
+    text(of?: Ui2Node): string;
+    /** Its box as laid out: virtual px of the 1920 x 1080 screen. */
+    layout(target: Ui2Target): { x: number; y: number; width: number; height: number };
+    /** The pointer pressed and let go over it. */
+    press(target: Ui2Target): void;
+    click(target: Ui2Target): void;
+    /** A control given a value by the player at once: a Slider's or a Choice's number, a Tabs' tab, a List's row, a
+     *  TextInput's text, a Keybind's key. */
+    change(target: Ui2Target, value: number | string): void;
+    /** The player confirms a control at once (a Pressable pressed, wherever it is scrolled to). */
+    activate(target: Ui2Target): void;
+    /** A TextInput's text given and submitted (its Enter). */
+    submit(target: Ui2Target, text: string): void;
+    /** Delete on a control: its default asked for. */
+    reset(target: Ui2Target): void;
+    /** The page the Insert menu hosts (its body, the menu's input): a mod's settings or debug page; null: none. */
+    host(mod: string | null, surface?: "settings" | "debug"): void;
+    /** How a node is drawn as laid out: its text's colour, its background, its text's size and weight, its opacity. */
+    look(target: Ui2Target): { color: number[]; background: number[]; fontSize: number; fontWeight: number;
+      opacity: number };
+    /** A colour ("#rrggbb", "#rrggbbaa", "$token") as the theme draws it (linear light, premultiplied): what look's are. */
+    color(text: string): number[];
+    nav(dir: "up" | "down" | "left" | "right" | "confirm" | "back" | "tabPrev" | "tabNext" | "reset"): void;
+    type(text: string): void;
+    /** A key pressed: a Windows virtual-key code. */
+    key(vk: number): void;
+    /** The window (or hosted page) with the focus and its focused control, by their ids. */
+    focused(): { window: number | null; control: number | null };
+    /** The picture as the reference renderer draws it: a PNG's bytes. */
+    snapshot(): Uint8Array;
+  }
+
   export type StorageScope = "global" | "profile" | "save";
 
   export class FakeGame {
@@ -717,6 +784,8 @@ declare module "longshot/testing" {
     readonly stopped: boolean;
     /** The mod's UI (longshot/ui): its tree, and the player's side. */
     readonly ui: FakeUi;
+    /** longshot/ui as the game runs it: UI2's trees, layout and picture, and the player's side. */
+    readonly ui2: FakeUi2;
     /** The controller and the camera. */
     readonly input: FakeInput;
     readonly camera: FakeCamera;

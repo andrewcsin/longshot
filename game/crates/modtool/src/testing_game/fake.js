@@ -744,12 +744,114 @@
     const self = runner.self;
     const info = call("info");
     const ui = new Ui(info.id);
-    // (UI2's helpers: a target is a node id or a text shown; each acts as the player at a present of its own)
+    // (UI2's helpers: a target is a node (as tree() and find() give it), a node id or a text shown; each acts as the
+    //  player at a present of its own)
+    const ui2Nodes = (surface) => {
+      const out = [];
+      const walk = (n, r, parent) => {
+        if (!n)
+          return;
+        const node = { ...n, mod: r.mod, root: r.root, surface: r.surface, parent };
+        out.push(node);
+        for (const c of n.children ?? [])
+          walk(c, r, n.id);
+      };
+      for (const r of call("ui2.tree"))
+        if (!r.closed && (surface === undefined || r.surface === surface))
+          walk(r.node, r, 0);
+      return out;
+    };
+    const ui2Text = (n) => {
+      const parts = [];
+      const walk = (x) => {
+        if (x.kind === "Text" && x.text)
+          parts.push(x.text);
+        for (const c of x.children ?? [])
+          walk(c);
+      };
+      walk(n);
+      return parts.join(" ");
+    };
+    const ui2Match = (q) => {
+      if (typeof q === "string")
+        return (n) => n.kind === "Text" && n.text === q;
+      if (q instanceof RegExp)
+        return (n) => n.kind === "Text" && q.test(n.text ?? "");
+      if (q && typeof q === "object")
+        return (n) => {
+          if (q.kind !== undefined && n.kind !== q.kind)
+            return false;
+          if (q.text !== undefined) {
+            const t = n.kind === "Text" ? n.text ?? "" : ui2Text(n);
+            if (q.text instanceof RegExp ? !q.text.test(t) : t !== q.text)
+              return false;
+          }
+          const props = n.props ?? {};
+          for (const k of ["focusKey", "label", "title", "name", "of"])
+            if (q[k] !== undefined && props[k] !== q[k])
+              return false;
+          for (const [k, v] of Object.entries(q.props ?? {}))
+            if (JSON.stringify(props[k]) !== JSON.stringify(v))
+              return false;
+          return true;
+        };
+      throw new Error("a UI2 query is a text, a RegExp or { kind, text, focusKey, label, title, name, of, props }");
+    };
+    let all0 = new Map();   // (the nodes by "mod:id", for within's walk up)
+    const ui2FindAll = (q, within) => {
+      const all = within ? ui2Nodes().filter((n) => {
+        for (let at = n; at; at = all0.get(`${at.mod}:${at.parent}`))
+          if (at.mod === within.mod && at.id === within.id)
+            return true;
+        return false;
+      }) : ui2Nodes();
+      return all.filter(ui2Match(q));
+    };
+    const ui2Index = () => {
+      all0 = new Map(ui2Nodes().map((n) => [`${n.mod}:${n.id}`, n]));
+    };
+    const ui2Target = (t) => (t && typeof t === "object" && "id" in t ? { mod: t.mod, id: t.id } : t);
     const ui2 = Object.freeze({
       tree: () => call("ui2.tree"),
-      layout: (target) => call("ui2.layout", target),
-      press: (target) => { call("ui2.press", target); },
-      click: (target) => { call("ui2.click", target); },
+      /** Every node of the roots shown (a surface's alone, when given), depth first, each with its mod, root, surface and
+       *  parent's id. */
+      nodes: (surface) => ui2Nodes(surface),
+      findAll: (query, options) => {
+        ui2Index();
+        return ui2FindAll(query, options?.within);
+      },
+      find: (query, options) => {
+        ui2Index();
+        const all = ui2FindAll(query, options?.within);
+        if (all.length !== 1)
+          throw new Error(`${all.length ? all.length + " nodes match" : "no node matches"} `
+            + `${query instanceof RegExp ? String(query) : JSON.stringify(query)} in UI2's trees`);
+        return all[0];
+      },
+      query: (query, options) => {
+        ui2Index();
+        return ui2FindAll(query, options?.within)[0] ?? null;
+      },
+      /** The text under a node, or of every root shown, joined by spaces. */
+      text: (of) => (of ? ui2Text(of) : ui2Nodes().filter((n) => n.parent === 0).map(ui2Text).join(" ")),
+      layout: (target) => call("ui2.layout", ui2Target(target)),
+      press: (target) => { call("ui2.press", ui2Target(target)); },
+      click: (target) => { call("ui2.click", ui2Target(target)); },
+      /** The player gives a control a value at once: a Slider's or a Choice's number, a Tabs' tab, a List's row, a
+       *  TextInput's text, a Keybind's key. */
+      change: (target, value) => { call("ui2.change", { target: ui2Target(target), value }); },
+      /** The player confirms a control at once (a Pressable pressed, wherever it is scrolled). */
+      activate: (target) => { call("ui2.activate", { target: ui2Target(target) }); },
+      /** A TextInput's text given and submitted (its Enter). */
+      submit: (target, text) => { call("ui2.submit", { target: ui2Target(target), text: text ?? "" }); },
+      /** Delete on a control: its default asked for. */
+      reset: (target) => { call("ui2.reset", { target: ui2Target(target) }); },
+      /** The page the Insert menu hosts: a mod's settings page (or its debug page), its input the menu's; null: none. */
+      host: (mod, surface) => { call("ui2.host", mod === null ? null : { mod, surface: surface ?? "settings" }); },
+      /** How a node is drawn: { color, background, fontSize, fontWeight, opacity }, its colours as color() gives one. */
+      look: (target) => call("ui2.look", ui2Target(target)),
+      /** A colour ("#rrggbb", "#rrggbbaa", "$token") as the theme draws it: linear light, premultiplied. */
+      color: (text) => call("ui2.color", text),
       nav: (dir) => { call("ui2.nav", dir); },
       type: (text) => { call("ui2.type", text); },
       key: (vk) => { call("ui2.key", vk); },

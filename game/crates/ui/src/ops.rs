@@ -251,6 +251,19 @@ pub enum Dock {
     End,
 }
 
+impl Dock {
+    /// Its name in the wire format.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Start => "start",
+            Self::End => "end",
+        }
+    }
+}
+
 /// A ButtonPrompt's action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Action {

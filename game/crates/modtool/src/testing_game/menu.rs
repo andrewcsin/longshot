@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use api::loader::{Edit, Page, PageStatus, TabRow, TabSnapshot};
+use api::perms::PermissionRow;
 use api::services::host::{CheatLine, ModsTabHost};
 use host_sys::renderer_settings::{Decl, Kind, State};
 use serde_json::{Value as J, json};
@@ -244,7 +245,27 @@ pub fn put(a: &J) -> Result<J, String> {
                     can_restart: b(&p, "canRestart").unwrap_or(false),
                     settings: Vec::new(),
                     debug_key: None,
-                    permissions: Vec::new(),
+                    // (each { name, granted?, optional?, names? }: its words and risk the schema's)
+                    permissions: p
+                        .get("permissions")
+                        .and_then(J::as_array)
+                        .into_iter()
+                        .flatten()
+                        .map(|q| {
+                            let name = text(q, "name");
+                            let info = api::manifest::permission::info(&name);
+                            let optional = b(q, "optional").unwrap_or(false);
+                            PermissionRow {
+                                optional,
+                                told: info.as_ref().map_or("", |i| i.told),
+                                risk: info.as_ref().map_or("high", api::perms::risk_name),
+                                granted: b(q, "granted").unwrap_or(true),
+                                switchable: optional,
+                                names: list(q, "names"),
+                                name,
+                            }
+                        })
+                        .collect(),
                     changes: text(&p, "changes"),
                 })
             }

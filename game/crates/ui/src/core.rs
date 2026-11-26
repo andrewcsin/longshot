@@ -549,6 +549,26 @@ impl Core {
         None
     }
 
+    /// How a node is drawn as last laid out, for `mod test` (`game.ui2.look`): its text's colour, its background (each
+    /// linear light, premultiplied, as [`Core::color`] gives one), its text's size and weight, and its opacity.
+    #[must_use]
+    pub fn look_of(&self, mod_serial: u32, id: u32) -> Option<serde_json::Value> {
+        let l = self
+            .roots
+            .iter()
+            .filter(|(k, r)| k.0 == mod_serial && r.shown)
+            .find_map(|(_, r)| r.layout.index.get(&id).and_then(|i| r.layout.nodes.get(*i)))?;
+        let v = &l.computed.visual;
+        Some(serde_json::json!({ "color": l.inh.color, "background": v.background, "fontSize": l.inh.font_size,
+            "fontWeight": l.inh.font_weight, "opacity": v.opacity }))
+    }
+
+    /// A colour's text (`"#rrggbb"`, `"#rrggbbaa"`, `"$token"`) as the theme draws it: linear light, premultiplied.
+    #[must_use]
+    pub fn color(&self, text: &str) -> Option<[f32; 4]> {
+        crate::style::parse_color(text).ok().map(|c| self.theme.color(c))
+    }
+
     /// The window with the focus, and the control with it.
     #[must_use]
     pub fn focused(&self) -> (Option<Key>, Option<Key>) {
@@ -1735,7 +1755,9 @@ impl Core {
     }
 
     /// Every mod's mounted trees as plain data, for `mod test` (`game.ui2.tree()`): `[{mod, root, surface, node}]`,
-    /// each node `{id, kind, text?, children}`.
+    /// each node `{id, kind, text?, value?, props?, children}`: `value` a Keybind's or a TextInput's text, a Slider's,
+    /// a Choice's or a Compare's number; `props` what a test finds a control by and reads, those given (focusKey,
+    /// label, help, title, options, selected, disabled, autoFocus, name, of, unit, dock, passInput).
     #[must_use]
     pub fn tree(&self) -> serde_json::Value {
         fn node(d: &ModDoc, id: u32, depth: usize) -> serde_json::Value {
@@ -1746,8 +1768,45 @@ impl Core {
             if n.kind == Kind::Text {
                 o.insert("text".into(), (*n.text).into());
             }
-            if let Some(t) = &n.props.text {
+            let p = &n.props;
+            if let Some(t) = &p.text {
                 o.insert("value".into(), (**t).into());
+            } else if matches!(n.kind, Kind::Slider | Kind::Choice | Kind::Compare) {
+                o.insert("value".into(), p.value.into());
+            }
+            let mut props = serde_json::Map::new();
+            let texts = [
+                ("focusKey", &p.focus_key),
+                ("label", &p.label),
+                ("help", &p.help),
+                ("title", &p.title),
+                ("name", &p.slot),
+                ("of", &p.slot_of),
+                ("unit", &p.unit),
+            ];
+            for (k, v) in texts {
+                if let Some(v) = v {
+                    props.insert(k.into(), (**v).into());
+                }
+            }
+            if !p.options.is_empty() {
+                props.insert("options".into(), p.options.iter().map(|t| serde_json::Value::from(&**t)).collect());
+            }
+            if let Some(i) = p.selected_index {
+                props.insert("selected".into(), i.into());
+            } else if p.selected {
+                props.insert("selected".into(), true.into());
+            }
+            for (k, on) in [("disabled", p.disabled), ("autoFocus", p.auto_focus), ("passInput", p.pass_input)] {
+                if on {
+                    props.insert(k.into(), true.into());
+                }
+            }
+            if let Some(dock) = p.dock {
+                props.insert("dock".into(), dock.name().into());
+            }
+            if !props.is_empty() {
+                o.insert("props".into(), props.into());
             }
             if depth < crate::caps::DEPTH {
                 let kids: Vec<serde_json::Value> = n.children.iter().map(|c| node(d, *c, depth + 1)).collect();
@@ -1802,6 +1861,58 @@ impl Core {
             }
         }
         None
+    }
+
+    /// The player gives a control a value at once, as its own input would (for `mod test`, `game.ui2.change`): a
+    /// Slider's or a Choice's number, a Tabs' tab, a List's row, a TextInput's text, a Keybind's key; heard as its
+    /// change at the mod's next frame. False when it is no such control, is disabled or hears no change.
+    pub fn change(&mut self, k: Key, payload: Payload) -> bool {
+        let Some(n) = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)) else { return false };
+        let (kind, p) = (n.kind, Arc::clone(&n.props));
+        if p.disabled || !self.props_want(k, want::CHANGE) {
+            return false;
+        }
+        let index = match &payload {
+            Payload::Number(v) if *v >= 0.0 && v.fract() == 0.0 => u32::try_from(*v as u64).ok(),
+            _ => None,
+        };
+        match (kind, &payload) {
+            (Kind::Tabs, _) => {
+                let Some(t) = index.filter(|t| (*t as usize) < p.options.len()) else { return false };
+                if p.selected_index.is_none() {
+                    self.widgets.tab.insert(k, t);
+                    self.dirty_root_of(k);
+                }
+            }
+            (Kind::List, _) => {
+                let Some(i) = index.filter(|i| *i < p.count) else { return false };
+                self.widgets.list.insert(k, (i, p.selected_index));
+                self.dirty_root_of(k);
+            }
+            (Kind::Slider | Kind::Choice | Kind::Compare, Payload::Number(_))
+            | (Kind::TextInput | Kind::Keybind, Payload::Text(_)) => {}
+            _ => return false,
+        }
+        self.post(k.0, k.1, Ev::Change, payload);
+        true
+    }
+
+    /// The player acts on a control at once, as its own input would (for `mod test`: `game.ui2.activate`, `submit`,
+    /// `reset`): a Pressable pressed (its confirm), a TextInput's text submitted (its Enter), a control's default asked
+    /// for (Delete); heard at the mod's next frame. False when it is disabled or hears no such event.
+    pub fn act(&mut self, k: Key, kind: Ev, payload: Payload) -> bool {
+        let w = match kind {
+            Ev::Press => want::PRESS,
+            Ev::Submit => want::SUBMIT,
+            Ev::Reset => want::RESET,
+            _ => return false,
+        };
+        let disabled = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).is_none_or(|n| n.props.disabled);
+        if disabled || !self.props_want(k, w) {
+            return false;
+        }
+        self.post(k.0, k.1, kind, payload);
+        true
     }
 
     /// Where a node was drawn, target px (its middle), for a test's click.

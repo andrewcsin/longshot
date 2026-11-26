@@ -397,13 +397,15 @@ declare module "longshot/ui/kit" {
   export function Card(props: FlexProps): UiNode;
   export function Badge(props: { tone?: "plain" | "accent" | "danger"; style?: StyleRef; children?: UiNode }): UiNode;
   export function Progress(props: { value: number; max?: number; style?: StyleRef }): UiNode;
+  /** label: its name for the help box (the Insert menu's title over its help). */
   export function Button(props: {
-    onPress?: () => void; disabled?: boolean; help?: string; focusKey?: string; autoFocus?: boolean;
-    onFocus?: () => void; onBlur?: () => void; style?: StyleRef; children?: UiNode;
+    onPress?: () => void; disabled?: boolean; label?: string; help?: string; focusKey?: string; autoFocus?: boolean;
+    onFocus?: () => void; onBlur?: () => void; onReset?: () => void; style?: StyleRef; children?: UiNode;
   }): UiNode;
+  /** Its label drawn at the start, and its name for the help box. */
   export function Toggle(props: {
     label?: string; value: boolean; onChange?: (value: boolean) => void; disabled?: boolean; help?: string;
-    focusKey?: string; autoFocus?: boolean; style?: StyleRef;
+    focusKey?: string; autoFocus?: boolean; onReset?: () => void; style?: StyleRef;
   }): UiNode;
   /** A labelled row: the label at the start, the control at the end. */
   export function Field(props: { label: string; style?: StyleRef; children?: UiNode }): UiNode;

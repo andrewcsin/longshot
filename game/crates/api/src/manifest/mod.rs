@@ -48,7 +48,7 @@ pub enum Reader {
     /// The engine's own content: a `longshot/` id is allowed.
     Builtin,
     /// Longshot's own system mod, from the game folder's `system_mods/` (trusted by the build's table, never by this
-    /// id): a `system/` id is allowed, and so are the system-only fields (`legacyOption`, `ipc`, `system`).
+    /// id): a `system/` id is allowed, and so are the system-only fields (`ipc`, `system`).
     System,
 }
 
@@ -140,8 +140,6 @@ pub struct SystemBlock {
     pub always: bool,
     /// The player cannot switch it off.
     pub required: bool,
-    /// The options-file key that was its switch before it was a mod.
-    pub legacy_switch: Option<String>,
 }
 
 /// A mod's manifest, checked.
@@ -741,20 +739,7 @@ fn read_system(v: Option<&J>) -> Result<Option<SystemBlock>, ManifestError> {
             None => return bad("system", "\"required\" is true or false"),
         },
     };
-    let legacy_switch = match o.get("legacySwitch") {
-        None => None,
-        Some(l) => match l.as_str() {
-            Some(k)
-                if !k.is_empty()
-                    && k.len() <= 64
-                    && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') =>
-            {
-                Some(k.to_owned())
-            }
-            _ => return bad("system", "\"legacySwitch\" is an options file key (a-z, 0-9 and _, at most 64)"),
-        },
-    };
-    Ok(Some(SystemBlock { always, required, legacy_switch }))
+    Ok(Some(SystemBlock { always, required }))
 }
 
 fn whole32(v: &J) -> Option<i64> {
@@ -893,10 +878,10 @@ mod tests {
 
     #[test]
     fn system_fields_are_the_system_readers() {
-        let t = "{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"system\":{\"enabled\":\"always\",\"required\":true,\"legacySwitch\":\"x_on\"}}";
+        let t = "{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"system\":{\"enabled\":\"always\",\"required\":true}}";
         assert_eq!(parse(t.as_bytes(), Reader::Player).unwrap_err().field, "id");
         let s = parse(t.as_bytes(), Reader::System).unwrap();
-        assert_eq!(s.system, Some(SystemBlock { always: true, required: true, legacy_switch: Some("x_on".into()) }));
+        assert_eq!(s.system, Some(SystemBlock { always: true, required: true }));
     }
 
     #[test]

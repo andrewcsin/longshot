@@ -1509,24 +1509,6 @@
           {
             "if": {
               "required": [
-                "legacyOption"
-              ]
-            },
-            "then": {
-              "properties": {
-                "type": {
-                  "enum": [
-                    "toggle",
-                    "text",
-                    "number"
-                  ]
-                }
-              }
-            }
-          },
-          {
-            "if": {
-              "required": [
                 "store"
               ]
             },
@@ -1585,11 +1567,6 @@
             "maximum": 65535,
             "minimum": 0,
             "type": "integer"
-          },
-          "legacyOption": {
-            "description": "(Longshot's own system mods only) a longshot_options.ini key whose line was this setting before it was the mod's: taken once as its first value. A toggle, a text or a number; a player's mod naming it is refused",
-            "pattern": "^[a-z0-9_]{1,64}$",
-            "type": "string"
           },
           "max": {
             "description": "(slider, number) Its highest; a slider's is required",
@@ -1783,11 +1760,6 @@
             "always",
             "with-mods"
           ]
-        },
-        "legacySwitch": {
-          "description": "The longshot_options.ini key whose line was its switch before it was a mod",
-          "pattern": "^[a-z0-9_]{1,64}$",
-          "type": "string"
         },
         "required": {
           "description": "The player cannot switch it off",

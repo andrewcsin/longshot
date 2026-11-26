@@ -265,8 +265,6 @@ pub struct SystemMod {
     pub enabled: String,
     /// Whether the player cannot switch it off.
     pub required: bool,
-    /// The `longshot_options.ini` key that was its switch before it was a mod.
-    pub legacy_switch: Option<String>,
 }
 
 /// Every system mod's row and the local endpoints they declare (`"ipc"`, each once, in order).
@@ -276,10 +274,6 @@ pub struct SystemMods {
     pub mods: Vec<SystemMod>,
     /// Every `"ipc"` pattern, each once.
     pub ipc: Vec<String>,
-}
-
-fn options_key(s: &str) -> bool {
-    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// Reads and checks every system mod of the repository: its id, its `"system"` object, its permissions (each one of
@@ -317,26 +311,19 @@ pub fn read_leaving(schema: &Schema, leave_uncompiled: bool) -> Result<(SystemMo
         }
         let empty = J::Obj(Vec::new());
         let sysd = man.get("system").unwrap_or(&empty);
-        let allowed = ["enabled", "required", "legacySwitch"];
+        let allowed = ["enabled", "required"];
         let J::Obj(sys_members) = sysd else {
             return fail(
                 at,
-                "\"system\" is an object of \"enabled\", \"required\" and \"legacySwitch\" (a run sets a setting with LONGSHOT_SET)",
+                "\"system\" is an object of \"enabled\" and \"required\" (a run sets a setting with LONGSHOT_SET)",
             );
         };
         if sys_members.iter().any(|(k, _)| !allowed.contains(&k.as_str())) {
             return fail(
                 at,
-                "\"system\" is an object of \"enabled\", \"required\" and \"legacySwitch\" (a run sets a setting with LONGSHOT_SET)",
+                "\"system\" is an object of \"enabled\" and \"required\" (a run sets a setting with LONGSHOT_SET)",
             );
         }
-        let legacy = match sysd.get("legacySwitch") {
-            None | Some(J::Null) => None,
-            Some(J::Str(k)) if options_key(k) => Some(k.clone()),
-            Some(_) => {
-                return fail(at, "\"system\".\"legacySwitch\" is an options file key (a-z, 0-9 and _, at most 64)");
-            }
-        };
         let enabled = match sysd.get("enabled") {
             None => "with-mods",
             Some(J::Str(e)) if SYSTEM_ENABLED.iter().any(|(n, _)| n == e) => e.as_str(),
@@ -370,7 +357,6 @@ pub fn read_leaving(schema: &Schema, leave_uncompiled: bool) -> Result<(SystemMo
             flags: bits,
             enabled: enabled.to_owned(),
             required,
-            legacy_switch: legacy,
         });
         match man.get("ipc") {
             None => {}
@@ -430,7 +416,6 @@ mod tests {
     #[test]
     fn names_and_keys() {
         assert!(id_name("mod-inspector") && !id_name("Mod") && !id_name(""));
-        assert!(options_key("discord_rpc") && !options_key("Discord"));
     }
 
     #[test]

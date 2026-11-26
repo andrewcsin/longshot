@@ -109,7 +109,7 @@ pub fn setting(s: &SettingSpec) -> J {
 /// builds, permissions: {required, optional}, net, ipc, exports, dependencies: [{kind, id, range}], requires, claims,
 /// reads, replaces, multiplayer, saves, saveFlags: [{id, kind, default, min, max}], defaultLanguage, sites, settings, switch}`.
 ///
-/// `switch` is how the player switches it: `{system, enabled, required, legacySwitch}`, `enabled` `"always"` (a system
+/// `switch` is how the player switches it: `{system, enabled, required}`, `enabled` `"always"` (a system
 /// mod that loads with no mod of the player's too), `"with-mods"` (a system mod that loads beside one) or `"player"`
 /// (a player's mod: off until the player switches it on); `required`: the player cannot switch it off.
 #[must_use]
@@ -117,9 +117,8 @@ pub fn to_json(m: &ModManifest) -> J {
     let switch = match &m.system {
         Some(s) => json!({
             "system": true, "enabled": if s.always { "always" } else { "with-mods" }, "required": s.required,
-            "legacySwitch": s.legacy_switch,
         }),
-        None => json!({"system": false, "enabled": "player", "required": false, "legacySwitch": null}),
+        None => json!({"system": false, "enabled": "player", "required": false}),
     };
     let flags: Vec<J> = m
         .save_flags
@@ -210,7 +209,7 @@ mod tests {
             ])
         );
         assert_eq!(j["multiplayer"], "local");
-        assert_eq!(j["switch"], json!({"system": false, "enabled": "player", "required": false, "legacySwitch": null}));
+        assert_eq!(j["switch"], json!({"system": false, "enabled": "player", "required": false}));
         let s = &j["settings"][0];
         assert_eq!(s["type"], "slider");
         assert_eq!(s["store"], "profile");
@@ -244,14 +243,11 @@ mod tests {
     fn a_system_mods_switch_rules() {
         let m = parse(
             br#"{"id": "system/x", "name": "X", "version": "1.0.0",
-                "system": {"enabled": "always", "required": true, "legacySwitch": "x_on"}}"#,
+                "system": {"enabled": "always", "required": true}}"#,
             Reader::System,
         )
         .unwrap();
-        assert_eq!(
-            to_json(&m)["switch"],
-            json!({"system": true, "enabled": "always", "required": true, "legacySwitch": "x_on"})
-        );
+        assert_eq!(to_json(&m)["switch"], json!({"system": true, "enabled": "always", "required": true}));
     }
 
     #[test]

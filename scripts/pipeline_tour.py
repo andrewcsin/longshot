@@ -122,7 +122,7 @@ BASE_ENV = {
 # in the file before the game starts: several rows take effect only at a start
 BASE_INI = {"output_res": "640x360", "dlss": "0", "upscaling": "0", "resolution": "4", "frame_generation": "0", "sharpness": "0",
             "hdr": "0", "frame_rate_cap": "6", "game_speed": "0", "vsync": "0", "text_speed": "3", "fps_counter": "0",
-            "frame_pacing": "0", "discord_status": "0"}
+            "frame_pacing": "0"}
 
 
 def aside_name(rel):

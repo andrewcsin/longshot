@@ -43,9 +43,6 @@ pub struct Manifest {
     pub enabled: Enabled,
     /// The player cannot switch it off.
     pub required: bool,
-    /// The options-file key that was its switch before it was a mod (`"discord_status"`), kept so a player's
-    /// choice carries over.
-    pub legacy_switch: Option<Cow<'static, str>>,
 }
 
 /// Why a native mod did not start.

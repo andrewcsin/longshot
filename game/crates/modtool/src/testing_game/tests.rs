@@ -686,13 +686,13 @@ update.on(() => {
 }
 
 #[test]
-fn a_system_mods_switch_its_legacy_line_its_dependents_and_the_ipc_pid() {
+fn a_system_mods_switch_its_dependents_and_the_ipc_pid() {
     let s = Scratch::new("switch");
     s.write(
         "mod.json",
         r#"{ "id": "system/sw", "name": "Sw", "version": "0.1.0", "api": "0.1", "runtime": "js",
   "entry": "src/main.js", "permissions": ["ipc"], "ipc": ["unix:/tmp/sw-{0-9}"], "exports": ["hi"],
-  "system": { "enabled": "always", "required": false, "legacySwitch": "sw_on" } }"#,
+  "system": { "enabled": "always", "required": false } }"#,
     );
     s.write(
         "src/main.js",
@@ -736,15 +736,14 @@ export default {
     assert.equal(game.stopped, true);
     assert.equal(game.switches["system/sw"], false);
   },
-  "its legacy line 0 carried once as its entry; 1 writes none": async (game, assert) => {
+  "an old options line is not its switch: on, no entry written": async (game, assert) => {
     game.optionsFile.sw_on = "0";
     await game.frames(2);
-    assert.equal(game.turnedOff, true);
-    assert.equal(game.switches["system/sw"], false);
-    assert.equal(game.optionsLine("sw_on"), "0");
+    assert.equal(game.turnedOff, false);
+    assert.equal("system/sw" in game.switches, false);
+    assert.equal(game.optionsLine("sw_on"), "0", "the line left as it is");
   },
-  "the default line writes no entry, and the pid is the test's": async (game, assert) => {
-    game.optionsFile.sw_on = "1";
+  "the pid is the test's": async (game, assert) => {
     game.ipc.pid = 77;
     await game.frames(2);
     assert.equal(game.turnedOff, false);
@@ -757,8 +756,8 @@ export default {
     let r = run_dir(&s, None);
     for name in [
         "off by its switch: not started, its dependent not loaded, an optional one loads; on, it starts",
-        "its legacy line 0 carried once as its entry; 1 writes none",
-        "the default line writes no entry, and the pid is the test's",
+        "an old options line is not its switch: on, no entry written",
+        "the pid is the test's",
     ] {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
     }

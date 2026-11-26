@@ -283,7 +283,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.stop_wanted = true;
             Ok(J::Null)
         }
-        // (its switch, before the start (game.switches, a legacySwitch line) or the player's in the Mods tab: off, it
+        // (its switch, before the start (game.switches) or the player's in the Mods tab: off, it
         // stops and is not started again; on, it starts at the next step as at the game's start)
         "switch" => {
             let on = a.as_bool().ok_or("switch: true or false")?;

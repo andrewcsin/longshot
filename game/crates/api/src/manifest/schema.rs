@@ -4,7 +4,7 @@
 //! at [`URL`]. Its descriptions are `docs/modding/manifest.md`'s and `settings.md`'s wording.
 //!
 //! The schema takes every manifest [`super::parse`] takes, for every reader: Longshot's own built-in mods' fields
-//! (a setting's `legacyOption`, `legacyId` and `button`, `ipc`, `system`) are in it, each said to be built-in only. What a schema cannot say is left to the reader, and `mod check` says it: a value twice across two lists (a
+//! (a setting's `legacyId` and `button`, `ipc`, `system`) are in it, each said to be built-in only. What a schema cannot say is left to the reader, and `mod check` says it: a value twice across two lists (a
 //! permission in both lists, a setting's id, a dependency), a mod naming itself, a default against its own bounds, the
 //! reserved owners `longshot/` and `system/`, and the strict JSON rules (no key twice). The tests hold it to the
 //! shared vectors: every manifest they take passes it, and every one they refuse fails it, but for those.
@@ -35,8 +35,6 @@ const ID_HALF: &str = "[a-z0-9]+(?:[._-][a-z0-9]+)*";
 const HOST: &str = "[a-z0-9](?:(?:[a-z0-9-]|\\.[a-z0-9-])*\\.?[a-z0-9])?";
 /// Text with no control character.
 const NO_CONTROL: &str = "^[^\\x00-\\x1f\\x7f]*$";
-/// An options file's key.
-const OPTIONS_KEY: &str = "^[a-z0-9_]{1,64}$";
 /// The permissions a mod that is `"local"` may not ask for: what it does is in everyone's world.
 const SHARED: [&str; 5] = ["state.write", "items.grant", "content.add", "actors.spawn", "actors.remove"];
 /// The permissions that read raw game data, never held with a way off the PC.
@@ -155,8 +153,6 @@ fn setting() -> J {
         json!({"if": {"required": ["store"]},
                "then": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_-]{{0,{}}}$", ID_MAX - 1)}}},
                "else": {"properties": {"id": {"pattern": format!("^[a-z][A-Za-z0-9_]{{0,{}}}$", ID_MAX - 1)}}}}),
-        json!({"if": {"required": ["legacyOption"]},
-               "then": {"properties": {"type": {"enum": ["toggle", "text", "number"]}}}}),
         json!({"if": {"required": ["store"]}, "then": {"not": {"required": ["scope"]}}}),
     ]);
     let number = |d: &str| json!({"type": "number", "description": d});
@@ -232,13 +228,6 @@ fn setting() -> J {
                  has no button (\"L+R\")"}),
         ),
         (
-            "legacyOption",
-            json!({"type": "string", "pattern": OPTIONS_KEY, "description":
-                "(Longshot's own system mods only) a longshot_options.ini key whose line was this setting before it \
-                 was the mod's: taken once as its first value. A toggle, a text or a number; a player's mod naming it \
-                 is refused"}),
-        ),
-        (
             "store",
             json!({"enum": ["options", "run"], "description":
                 "In place of scope: options, kept in longshot_options.ini under its id (a key no other mod's setting \
@@ -303,9 +292,7 @@ fn system() -> J {
         "properties": {
             "enabled": {"enum": ["always", "with-mods"], "description":
                 "always: loads with no mod of the player's too; with-mods (the default): only beside one"},
-            "required": {"type": "boolean", "description": "The player cannot switch it off"},
-            "legacySwitch": {"type": "string", "pattern": OPTIONS_KEY, "description":
-                "The longshot_options.ini key whose line was its switch before it was a mod"}
+            "required": {"type": "boolean", "description": "The player cannot switch it off"}
         }
     })
 }

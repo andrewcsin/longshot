@@ -82,8 +82,8 @@ pub fn lines_of(text: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// The options file read once at `game_init`, before the renderer starts and hands its lines over (`game_options_load`
-/// gives them again, the same): the loader's scan reads the system mods' switches from before they were mods
-/// (`legacySwitch`) there. Nothing when the file cannot be read.
+/// gives them again, the same), so the settings kept there have their lines from the start. Nothing when the file
+/// cannot be read.
 pub fn preload(path: &std::path::Path) {
     let Ok(text) = std::fs::read_to_string(path) else { return };
     let o = options();

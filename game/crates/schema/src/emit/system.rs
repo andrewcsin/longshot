@@ -13,12 +13,8 @@ fn lit(s: &str) -> String {
     format!("{s:?}")
 }
 
-fn opt(v: Option<&str>) -> String {
-    v.map_or_else(|| "None".to_owned(), |x| format!("Some({})", lit(x)))
-}
-
 /// The table of the repository's system mods, as Rust for a build script to write into `$OUT_DIR` and include:
-/// `SYSTEM_MODS` (name, tree hash, flags, legacy switch) and `SYSTEM_IPC`.
+/// `SYSTEM_MODS` (name, tree hash, flags) and `SYSTEM_IPC`.
 pub fn system_mods_rust(s: &Schema) -> Result<String, SchemaError> {
     Ok(system_mods_rust_leaving(s, false)?.0)
 }
@@ -89,22 +85,19 @@ fn render(sm: &SystemMods) -> String {
          #[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct SystemMod {{\n    \
          /// Its folder's name; its id is `system/<name>`.\n    pub name: &'static str,\n    \
          /// Its shipped files' tree hash.\n    pub sha256: &'static str,\n    \
-         /// `SYSTEM_ON`, `SYSTEM_ALWAYS`, `SYSTEM_REQUIRED`.\n    pub flags: u32,\n    \
-         /// `\"system\".\"legacySwitch\"`: the longshot_options.ini key that was its switch before it was a mod.\n    \
-         pub legacy_switch: Option<&'static str>,\n}}\n"
+         /// `SYSTEM_ON`, `SYSTEM_ALWAYS`, `SYSTEM_REQUIRED`.\n    pub flags: u32,\n}}\n"
     );
     let _ = writeln!(o, "/// Every system mod, by name.\npub static SYSTEM_MODS: [SystemMod; {}] = [", sm.mods.len());
     for m in &sm.mods {
         let _ = writeln!(
             o,
-            "    // {}: \"enabled\": \"{}\"{}\n    SystemMod {{ name: {}, sha256: {}, flags: {}, legacy_switch: {} }},",
+            "    // {}: \"enabled\": \"{}\"{}\n    SystemMod {{ name: {}, sha256: {}, flags: {} }},",
             m.rel,
             m.enabled,
             if m.required { ", required" } else { "" },
             lit(&m.name),
             lit(&m.sha256),
-            m.flags,
-            opt(m.legacy_switch.as_deref())
+            m.flags
         );
     }
     let _ = writeln!(o, "];\n");
@@ -134,12 +127,11 @@ mod tests {
                 flags: 3,
                 enabled: "always".into(),
                 required: true,
-                legacy_switch: Some("discord".into()),
             }],
             ipc: vec!["discord-ipc-*".into()],
         };
         let t = render(&sm);
-        assert!(t.contains("    // game/mods/discord: \"enabled\": \"always\", required\n    SystemMod { name: \"discord\", sha256: \"ab\", flags: 3, legacy_switch: Some(\"discord\") },"));
+        assert!(t.contains("    // game/mods/discord: \"enabled\": \"always\", required\n    SystemMod { name: \"discord\", sha256: \"ab\", flags: 3 },"));
         assert!(t.contains("pub static SYSTEM_IPC: [&str; 1] = [\"discord-ipc-*\"];"));
     }
 }

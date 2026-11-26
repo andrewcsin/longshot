@@ -157,9 +157,6 @@ pub struct SettingSpec {
     pub hints: Vec<String>,
     /// A slider's or a number's own text at its default (`"defaultText"`: `"100% (original)"`).
     pub default_text: Option<String>,
-    /// (system mods only, until input movies name settings by key: the clean break takes it away) the
-    /// `longshot_options.ini` key whose line was this setting before it was a mod's, taken once as its first value.
-    pub legacy_option: Option<String>,
     /// (system mods only, until input movies name settings by key: the clean break takes it away) its old `HOS_OPT_*`
     /// number, which an input movie recorded before holds.
     pub legacy_id: Option<u16>,
@@ -487,7 +484,7 @@ pub(crate) fn place_of(p: &J) -> Result<crate::settings::Section, String> {
 }
 
 /// One entry of `"settings"` read and checked as `settings.md` says; why not (the field at fault is `"settings"`).
-/// `system`: Longshot's own system mod's manifest, which alone may name a `legacyOption` or a `legacyId` (until input
+/// `system`: Longshot's own system mod's manifest, which alone may name a `legacyId` (until input
 /// movies name settings by key: the clean break) and have a `"button"`.
 pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
     let Some(obj) = x.as_object() else { return Err("an entry that is not an object".into()) };
@@ -605,24 +602,6 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
             Some(r) => r,
         },
     };
-    let legacy_option = match obj.get("legacyOption") {
-        None => None,
-        Some(_) if !system => return bad("\"legacyOption\" is for Longshot's own built-in mods".into()),
-        Some(l) => {
-            let key = l.as_str().filter(|k| {
-                !k.is_empty()
-                    && k.len() <= 64
-                    && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-            });
-            let Some(key) = key else {
-                return bad("\"legacyOption\" is an options file key (a-z, 0-9 and _, at most 64)".into());
-            };
-            if !["toggle", "text", "number"].contains(&ty) {
-                return bad("\"legacyOption\" is for a toggle, a text or a number".into());
-            }
-            Some(key.to_owned())
-        }
-    };
     let place = match obj.get("place") {
         None => None,
         Some(p) => match place_of(p) {
@@ -666,7 +645,6 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         shown_if,
         hints,
         default_text,
-        legacy_option,
         legacy_id,
     };
     match ty {
@@ -861,8 +839,6 @@ mod tests {
         assert!(e.starts_with("\"n\": its default is not one of its values"), "{e}");
         assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "secret": true})).is_err());
         assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "options": []})).is_err());
-        assert!(spec(json!({"id": "t", "type": "toggle", "label": "T", "legacyOption": "x"})).is_err());
-        assert!(read(&json!({"id": "t", "type": "toggle", "label": "T", "legacyOption": "x"}), true).is_ok());
     }
 
     #[test]

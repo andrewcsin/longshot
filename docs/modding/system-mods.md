@@ -19,7 +19,7 @@ TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rus
 [The longshot/mods API for system mods](#the-longshotmods-api-for-system-mods) · [System mods as libraries](#system-mods-as-libraries) ·
 [The mod inspector](#the-mod-inspector) · [The Discord status](#the-discord-status) ·
 [Other mods and the Discord status](#other-mods-and-the-discord-status) ·
-[Settings that were the engine's](#settings-that-were-the-engines) · [A switch that was an options line](#a-switch-that-was-an-options-line) ·
+[Settings and switches that were the engine's](#settings-and-switches-that-were-the-engines) ·
 [Built-in Rust mods](#built-in-rust-mods) · [Making one](#making-a-system-mod) · [For contributors](#for-contributors)
 
 ## What is different
@@ -69,7 +69,7 @@ What is refused, and how it shows:
 | A system mod whose files were changed | a row in the Mods tab's Built in group that never loads, saying why. An error in the log |
 | A mod in `mods/` whose id is `system/...` | refused by the manifest reader: it is `local/<its path>`, and never loads |
 | A mod in `mods/` that lists `mods.inspect` or `mods.control` | never starts, granted or not. Its row says "it asks for mods.inspect, which only Longshot's built-in mods may hold" |
-| A mod in `mods/` that names `ipc`, or `"ipc"` endpoints, or a setting's `legacyOption` | refused by the manifest reader: it never loads |
+| A mod in `mods/` that names `ipc`, or `"ipc"` endpoints | refused by the manifest reader: it never loads |
 
 Whoever can write the game folder can also change the game itself, so this check cannot stop that. What it stops is a
 mod the player installs, or copies in, passing for one of Longshot's own.
@@ -97,8 +97,7 @@ A system mod's `mod.json` says when it is on, in a `system` object (only a syste
 "system": { "enabled": "with-mods", "required": false }
 ```
 
-It may also name a `"legacySwitch"`, the `longshot_options.ini` key whose line was its switch before it was a mod
-([below](#a-switch-that-was-an-options-line)). A run turns a system mod off with `HOS_SYSTEM_MODS_OFF` and sets any mod's
+A run turns a system mod off with `HOS_SYSTEM_MODS_OFF` and sets any mod's
 setting with `LONGSHOT_SET` ([below](#a-setting-for-one-run-longshot_set)).
 
 | `enabled` | Means |
@@ -254,10 +253,7 @@ the PC itself, over [`longshot/ipc`](ipc.md):
 
 **Its switch** is its switch in the Mods tab (Built in > Discord status), the one every mod has, kept in the profile's `profile.json`:
 off, the mod does not run at all, and tries no connection. It was the Insert menu's Gameplay > Discord status and its
-line `discord_status=`, which is the mod's [`legacySwitch`](#a-switch-that-was-an-options-line): a player's
-`discord_status=0` switches it off once, at the first start of this version, written then as its `profile.json` entry.
-(Until 2026-11-20 it also had a setting of its own, Show what I am playing, carrying that line: two switches for one
-thing. The setting is gone.)
+line `discord_status=`; that line is not read any more.
 
 **Its settings** are its page in the Mods tab, scope global:
 
@@ -269,9 +265,9 @@ thing. The setting is gone.)
 | `appId`, Discord application id | Longshot's application, `1570559772111933578` | `discord_app_id=` |
 | `modsMaySet`, Let mods set my Discord status | off | (new: [other mods](#other-mods-and-the-discord-status)) |
 
-Each that was a line names it as its [`legacyOption`](#settings-that-were-the-engines), so a player's texts are carried
-over once. The Insert menu's row is gone: its key `discord_status` is retired, never reused
-(`tests/test_menu_ini_keys.py`, which reads it from the manifest's `legacySwitch`). It has no menu row and no place:
+The old lines are not read: a player's texts from before the mod start again at their defaults. The Insert menu's row
+is gone: its key `discord_status` is retired, never reused (`tests/test_menu_ini_keys.py`'s `RETIRED`). It has no menu
+row and no place:
 the Mods tab switches the mod, and `game/crates/longshot-game/tests/menu_places.tsv` leaves it out
 (`game/mods/discord/README.md`). `HOS_SYSTEM_MODS_OFF=discord` keeps the mod off for the run, and
 `LONGSHOT_SET=system/discord:appId=<id>` sets the application id for the run, over the `appId` setting.
@@ -351,34 +347,11 @@ await clearActivity();   // { shown: false }: Longshot's own status (or the next
 - **Off.** The Discord status switched off by the player: a mod that needs it (`"system/discord"`) does not load; one
   that names it optional runs, and its calls are refused (`ModCallError`, `not-running`).
 
-## Settings that were the engine's
+## Settings and switches that were the engine's
 
-A system mod's setting may name `"legacyOption"`: a key of `longshot_options.ini` whose line was this setting before it
-became the mod's (the Discord status's `"legacyOption": "discord_text"`). At the mod's start, while nothing is stored
-for the setting, the engine reads that line and, when it is one of the setting's values (a toggle's `0`, `1`, `false` or
-`true`, a text, a number), stores it as its first value, once: from then on the store wins, and the line is never read
-again (a player who switches it in the Mods tab keeps their choice). A line that is not one of its values is left, and
-the default holds. Toggles, texts and numbers only.
-
-Why the engine and not the mod: it is a move made once, of data the mod declares, so it needs no API and no permission
-bit; the value is in the store before the mod's first `get`, so the Mods tab and the launcher show the same; and the
-engine still names no key of the mod's. A player's mod naming `legacyOption` is refused: only Longshot's own settings
-ever had a line there. The fake game takes the lines from `game.optionsFile` ([tools.md](tools.md)).
-
-## A switch that was an options line
-
-A system mod's `"system"` may name `"legacySwitch"`: a key of `longshot_options.ini` (a-z, 0-9 and `_`, at most 64)
-whose line, `0`/`1` (or `false`/`true`), was its switch before it was a mod: the Discord status's
-`"legacySwitch": "discord_status"`. At the start, while `profile.json` has no entry for the mod, the loader
-(`api::loader`'s `put_systems`) reads that line; when it is not the manifest's default, it is the mod's switch, and it is written as its
-`profile.json` entry then (once: from then on the entry is the switch, and the line is never read again). A line that says
-the default changes nothing and writes nothing; one that is not a switch is left. Safe start takes the line for that
-start alone (it writes nothing). It is system-only: the key is in the build's table (`api::system::built`'s `SYSTEM_MODS`, its
-`legacy_switch`), made by the schema crate at `api`'s build from the trusted manifest, never from a player's `mod.json` (whose
-`"system"` is never read). The fake game takes the line from `game.optionsFile` and keeps the switches in
-`game.switches`.
-
-Why the engine and not the mod: a mod that is off does not run, so it cannot read the line that says it is off.
+A system mod's settings and switch are its own, in its store and in `profile.json`, from their defaults: the engine's
+old `longshot_options.ini` lines for them (`discord_*=`, `discord_status=`) and an older list's `"cheats"` are not
+read. (They were carried over once before the mod API's clean break.)
 
 ## Built-in Rust mods
 
@@ -463,18 +436,16 @@ The built-in mods are checked as the build takes them instead (`modtool`'s `chec
 - **Loader.** `api::system` scans and checks the folder (`verify`, again before each start). `api::loader`
   (`scan_systems`) makes the row: its grants, its required flag, the system-only refusal for every other row, no dev
   watch; native system mods come from the compile-time list in `longshot-game`. The loader puts system mods first,
-  keeps them from being moved, and writes their switch only once changed (or carried over from its `legacySwitch` line,
-  `put_systems`); it reads `profile.json` for their switches with no mod of the player's and in Safe start too (Safe start
+  keeps them from being moved, and writes their switch only once changed (`put_systems`); it reads `profile.json` for their switches with no mod of the player's and in Safe start too (Safe start
   never writing). The Mods tab (`gpu/vk/vk_menu.cpp` `mod_lines`) groups them under **Built in**, by their `system/`
   id: only the loader gives one.
 - **The Discord status.** All of it is `game/mods/discord` (TypeScript: `src/` ships as it is, and the game compiles it); its
   tests, in the fake game against a fake Discord (`game.ipc`), are `test/`. The engine's part is generic:
   [`longshot/ipc`](ipc.md) (`api::services::net`, the engine `host/broker_net.c`), the `"always"` start
-  (`api::system`, `api::loader`), `legacyOption` (`api::settings::options`), `legacySwitch` (`api::loader`'s
-  `put_systems`), a system mod as a library (`api::services::together`: the exports of the build's system mods are
+  (`api::system`, `api::loader`), a system mod as a library (`api::services::together`: the exports of the build's system mods are
   known while they are off) and `time.gameStarted()` (`api::services::time`). Its API to
   other mods is `src/mods.ts` (the slots) and `src/main.ts`'s exports; its tests' callers are `test/callers/`, and
   `test/fake-discord.js` the fake Discord client a dependent's tests use too.
 - **Tests.** `api::system`'s: the tree hash's vectors, a system mod trusted only when its tree is the build's (a file
-  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `profile.json`, and `legacySwitch` carried once. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
+  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `profile.json`. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
   `system/` id refused by the manifest reader. The inspector's own tests: `game/mods/mod-inspector/test/`.

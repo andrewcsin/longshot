@@ -14,12 +14,10 @@
 //! `"granted"`), entries of mods that are not there. Which kind an entry is (a manual mod in the profile's `mods/`, a
 //! source mod in the mod store) is [`super::source`]'s.
 //!
-//! `"cheats"` is read only to be kept (an older list's; the cheats' switches are the cheats mod's own storage).
-//!
 //! Read strictly: the text is one JSON object (RFC 8259) in UTF-8, a byte order mark before it allowed; `"mods"` an
 //! array of objects, each with one `"id"` that is a string and at most one `"on"` that is `true` or `false` (none: on);
-//! `"cheats"` an object; `"mods"` and `"cheats"` at most once. Anything else is not a list, and nothing of it is used.
-//! An id twice: its first entry is the mod's. A cheat's key twice: the later one counts, and both are kept.
+//! `"mods"` at most once. Anything else is not a list, and nothing of it is used. An id twice: its first entry is the
+//! mod's.
 
 use crate::json::{self, Kind, Node, Rules};
 
@@ -103,29 +101,14 @@ impl ListMod {
     }
 }
 
-/// One cheat's entry of `"cheats"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cheat {
-    /// Its key.
-    pub key: String,
-    /// Its switch.
-    pub on: bool,
-    /// `None` for a switch; else what the file has, kept (the cheat has no switch then).
-    pub raw: Option<String>,
-}
-
 /// The list as the file has it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModsList {
     /// `"mods"`, in order.
     pub mods: Vec<ListMod>,
-    /// `"cheats"`, in order (a key twice kept twice).
-    pub cheats: Vec<Cheat>,
-    /// The file has `"cheats"`, also when it holds nothing.
-    pub has_cheats: bool,
     /// The other top-level keys, in order.
     pub extra: Vec<Extra>,
-    /// How many of [`ModsList::extra`] come before `"mods"` (`"cheats"` follows it): `None` when the file has no
+    /// How many of [`ModsList::extra`] come before `"mods"`: `None` when the file has no
     /// `"mods"` (written after the profile's other keys).
     pub mods_at: Option<usize>,
 }
@@ -138,7 +121,7 @@ impl ModsList {
         let raw = |n: &Node| String::from_utf8_lossy(&text[n.start..n.end]).into_owned();
         let Kind::Object(top) = &root.kind else { return Err(ListError::Shape("it is not a JSON object")) };
         let mut list = ModsList::default();
-        let (mut had_mods, mut had_cheats) = (false, false);
+        let mut had_mods = false;
         for (key, v) in top {
             match key.as_str() {
                 "mods" => {
@@ -187,24 +170,6 @@ impl ModsList {
                         list.mods.push(m);
                     }
                 }
-                "cheats" => {
-                    if had_cheats {
-                        return Err(ListError::Shape("\"cheats\" twice"));
-                    }
-                    had_cheats = true;
-                    let Kind::Object(cheats) = &v.kind else {
-                        return Err(ListError::Shape("\"cheats\" is not an object"));
-                    };
-                    list.has_cheats = true;
-                    for (k, c) in cheats {
-                        // (not a switch: kept as it is written, and the cheat has none)
-                        let (on, raw) = match c.kind {
-                            Kind::Bool(on) => (on, None),
-                            _ => (false, Some(raw(c))),
-                        };
-                        list.cheats.push(Cheat { key: k.clone(), on, raw });
-                    }
-                }
                 _ => list.extra.push(Extra { key: key.clone(), raw: raw(v) }),
             }
         }
@@ -222,33 +187,13 @@ impl ModsList {
         self.mods.iter_mut().find(|m| m.id == id)
     }
 
-    /// A cheat's switch: the list's (the last entry of the key) when it has one, else `otherwise`.
-    #[must_use]
-    pub fn cheat(&self, key: &str, otherwise: bool) -> bool {
-        match self.cheats.iter().rev().find(|c| c.key == key) {
-            Some(c) if c.raw.is_none() => c.on,
-            _ => otherwise,
-        }
-    }
-
-    /// A cheat's switch set (its last entry, or a new one after the others).
-    pub fn set_cheat(&mut self, key: &str, on: bool) {
-        match self.cheats.iter_mut().rev().find(|c| c.key == key) {
-            Some(c) => {
-                c.on = on;
-                c.raw = None;
-            }
-            None => self.cheats.push(Cheat { key: key.to_owned(), on, raw: None }),
-        }
-    }
-
     /// The list as the file's text: a line a mod, what was not known after what is.
     #[must_use]
     pub fn write(&self) -> String {
         self.write_with(true)
     }
 
-    /// The list as the trust file's text (`trust.json`): the same, without an entry's `"on"` or the `"cheats"`.
+    /// The list as the trust file's text (`trust.json`): the same, without an entry's `"on"`.
     #[must_use]
     pub fn write_trust(&self) -> String {
         self.write_with(false)
@@ -271,19 +216,7 @@ impl ModsList {
             mods.push_str(if i + 1 < self.mods.len() { " },\n" } else { " }\n" });
         }
         mods.push_str(if self.mods.is_empty() { "]" } else { "  ]" });
-        let mut members = vec![mods];
-        if switches && (!self.cheats.is_empty() || self.has_cheats) {
-            let mut t = String::from(if self.cheats.is_empty() { "\"cheats\": {" } else { "\"cheats\": {\n" });
-            for (i, c) in self.cheats.iter().enumerate() {
-                t.push_str("    ");
-                json::push_string(&mut t, &c.key);
-                t.push_str(": ");
-                t.push_str(c.raw.as_deref().unwrap_or(if c.on { "true" } else { "false" }));
-                t.push_str(if i + 1 < self.cheats.len() { ",\n" } else { "\n" });
-            }
-            t.push_str(if self.cheats.is_empty() { "}" } else { "  }" });
-            members.push(t);
-        }
+        let members = [mods];
         let extra = |e: &Extra| {
             let mut t = String::new();
             put_extra(&mut t, e);
@@ -314,20 +247,17 @@ mod tests {
 
     #[test]
     fn what_is_not_known_is_kept_byte_for_byte() {
+        // (an older list's "cheats" is no part of the list now: a key kept as it is)
         let text = "\u{feff}{\"mods\":[{\"id\":\"a/b\",\"version\":  \"1.0.0\",\"on\":false},{\"id\":\"gone/x\"}],\
-                    \"cheats\":{\"inf\":true,\"odd\":[1, 2],\"inf\":false},\"later\":{ \"x\" : 1 }}";
-        let mut l = ModsList::parse(text.as_bytes()).unwrap();
+                    \"cheats\":{\"inf\":true},\"later\":{ \"x\" : 1 }}";
+        let l = ModsList::parse(text.as_bytes()).unwrap();
         assert_eq!(l.mods[0].raw("version"), Some("\"1.0.0\""));
         assert!(!l.mods[0].enabled && l.mods[1].enabled);
-        assert!(!l.cheat("inf", true), "the later key counts");
-        assert!(l.cheat("odd", true), "a value that is no switch is none");
-        l.set_cheat("new", true);
         let out = l.write();
         assert_eq!(
             out,
             "{\n  \"mods\": [\n    { \"id\": \"a/b\", \"on\": false, \"version\": \"1.0.0\" },\n    { \"id\": \
-             \"gone/x\", \"on\": true }\n  ],\n  \"cheats\": {\n    \"inf\": true,\n    \"odd\": [1, 2],\n    \
-             \"inf\": false,\n    \"new\": true\n  },\n  \"later\": { \"x\" : 1 }\n}\n"
+             \"gone/x\", \"on\": true }\n  ],\n  \"cheats\": {\"inf\":true},\n  \"later\": { \"x\" : 1 }\n}\n"
         );
         assert_eq!(ModsList::parse(out.as_bytes()).unwrap().write(), out, "written again: the same");
     }
@@ -371,7 +301,6 @@ mod tests {
             ("{\"mods\":[{\"id\":\"a\",\"on\":1}]}", "a mod's \"on\" is not true or false"),
             ("{\"mods\":[{\"id\":\"a\",\"on\":true,\"on\":true}]}", "an entry of \"mods\" has \"on\" twice"),
             ("{\"mods\":[],\"mods\":[]}", "\"mods\" twice"),
-            ("{\"cheats\":[]}", "\"cheats\" is not an object"),
         ] {
             assert_eq!(ModsList::parse(t.as_bytes()), Err(ListError::Shape(why)), "{t}");
         }

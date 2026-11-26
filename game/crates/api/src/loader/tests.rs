@@ -5,7 +5,6 @@ use super::*;
 use crate::disk::MemDisk;
 use crate::mods::{Manifest, ModCx, ModError};
 use crate::script::StartError;
-use crate::settings::options::MemOptions;
 use crate::value::Value;
 
 #[derive(Default)]
@@ -83,7 +82,6 @@ fn config(disk: &Arc<MemDisk>, native: &'static [NativeMod]) -> LoaderConfig {
     LoaderConfig {
         disk: Arc::clone(disk) as Arc<dyn Disk>,
         packages: Arc::new(NoPackages),
-        options: Arc::new(MemOptions::default()),
         game_dir: "/g".into(),
         profile: Some("/p".into()),
         dev_mods: Vec::new(),
@@ -310,26 +308,6 @@ fn with_a_list_sink_the_tab_sends_its_switches_and_writes_nothing() {
     assert!(!l.tab().snapshot(false).unsaved);
 }
 
-/// `mods.json`'s older `"cheats"` reach the cheats mod at the start (each key once, its last switch; a value that is
-/// no switch left out), and the list keeps them as they are.
-#[test]
-fn an_older_lists_cheats_reach_the_cheats_mod() {
-    let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/inf/cheats/0123456789abcdef.txt", "[Infinite]\n");
-    disk.put(
-        "/p/profile.json",
-        "{\"mods\":[],\"cheats\":{\"cheat_a\":true,\"cheat_b\":[1],\"cheat_a\":false,\"cheat_c\":true}}",
-    );
-    let main = MainThread::for_tests();
-    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, &[]));
-    l.start(&main, &mut services);
-    let mut s = Scripts::default();
-    l.frame(&main, &mut services, &mut s);
-    let legacy = services.start.borrow().as_ref().map(|i| i.legacy_cheats.clone()).unwrap();
-    assert_eq!(legacy, [("cheat_a".to_owned(), false), ("cheat_c".to_owned(), true)]);
-}
-
 /// A profile's file that is not a list is never put aside: it is the launcher's, and more than the list.
 #[test]
 fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
@@ -388,26 +366,21 @@ static CLOCK_MANIFEST: LazyLock<Manifest> = LazyLock::new(|| Manifest {
     settings: Cow::Borrowed(&[]),
     enabled: Enabled::Always,
     required: false,
-    legacy_switch: Some(Cow::Borrowed("clock_on")),
 });
 
 static CLOCK: [NativeMod; 1] =
     [NativeMod { name: "clock", json: "", parsed: &CLOCK_MANIFEST, ctor: || Box::new(Clock) }];
 
 #[test]
-fn native_system_mods_come_first_and_their_legacy_switch_carries_over_once() {
+fn native_system_mods_come_first_on_as_their_manifest_says() {
     let disk = Arc::new(MemDisk::new());
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     disk.make_dirs(Path::new("/p"));
-    let mut cfg = config(&disk, &CLOCK);
-    cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
-    let mut l = Loader::new(cfg);
+    let mut l = Loader::new(config(&disk, &CLOCK));
     l.start(&main, &mut services);
     assert_eq!(l.rows()[0].id, "system/clock");
-    assert!(!l.rows()[0].enabled, "the options line said off");
-    let text = disk.text("/p/profile.json").unwrap();
-    assert!(text.contains("{ \"id\": \"system/clock\", \"on\": false }"), "{text}");
+    assert!(l.rows()[0].enabled, "no entry in profile.json: on, as its manifest says");
 }
 
 #[test]
@@ -437,7 +410,6 @@ static LOST_MANIFEST: LazyLock<Manifest> = LazyLock::new(|| Manifest {
     settings: Cow::Borrowed(&[]),
     enabled: Enabled::Always,
     required: false,
-    legacy_switch: None,
 });
 
 static LOST: [NativeMod; 1] = [NativeMod { name: "lost", json: "", parsed: &LOST_MANIFEST, ctor: || Box::new(Clock) }];
@@ -783,13 +755,11 @@ fn safe_start_finds_no_players_mod_and_writes_nothing() {
     files_mod(&disk, "grass");
     disk.make_dirs(Path::new("/u"));
     let mut cfg = config(&disk, &CLOCK);
-    cfg.options = Arc::new(MemOptions::with(&[("clock_on", "0")]));
     cfg.safe_start = true;
     let mut l = Loader::new(cfg);
     l.scan();
     let ids: Vec<&str> = l.rows().iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["system/clock"], "an always system mod alone");
-    assert!(!l.rows()[0].enabled, "its legacy switch read");
     assert!(disk.get("/p/profile.json").is_none(), "read again at the next start, never written");
 }
 

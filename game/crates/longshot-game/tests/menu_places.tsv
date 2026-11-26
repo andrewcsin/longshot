@@ -1,7 +1,7 @@
 # key	owner	tab	section	order	after	before: where each system mod's row of the Insert menu goes (the places the
 # Game settings mod's LAYOUT gave them, kept so the menu looks the same; game/crates/longshot-game/src/menu.rs checks
-# every native system mod declares these). Discord's discord_status has no row and no place: it is its mod.json's
-# legacySwitch alone (tests/test_menu_ini_keys.py keeps its key)
+# every native system mod declares these). Discord's old discord_status has no row and no place: nothing reads it
+# (tests/test_menu_ini_keys.py keeps its key retired)
 crt_filter	system/crt	graphics	screen	30	fullscreen_monitor	
 crt_lines	system/crt	graphics	screen	40	fullscreen_monitor	
 ultrawide_menus	system/widescreen	graphics	screen	50	fullscreen_monitor	

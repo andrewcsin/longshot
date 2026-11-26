@@ -50,7 +50,6 @@ use crate::mods::{Enabled, Mod, NativeMod};
 use crate::perms::Grants;
 use crate::script::{ScriptHost, ScriptMod};
 use crate::services::Services;
-use crate::settings::options::{self, OptionsFile};
 use crate::system::{self, SystemTable};
 use crate::watch::{Due, Mode, Reason, Watch};
 pub use hot::LayersHost;
@@ -303,8 +302,6 @@ pub struct LoaderConfig {
     pub disk: Arc<dyn Disk>,
     /// The archive reader.
     pub packages: Arc<dyn Packages>,
-    /// `longshot_options.ini`'s lines (the system mods' `legacySwitch`).
-    pub options: Arc<dyn OptionsFile>,
     /// The game folder.
     pub game_dir: PathBuf,
     /// The profile the run plays (`LONGSHOT_PROFILE`): its `profile.json` is the list, its `mods/` the manual mods, its
@@ -641,8 +638,8 @@ pub struct Loader {
     tab: TabHandle,
     tab_dirty: bool,
     edits_done: u64,
-    /// The system mods found, before the list puts them first (with their `legacySwitch`).
-    pending_systems: Vec<(Row, Option<String>)>,
+    /// The system mods found, before the list puts them first.
+    pending_systems: Vec<Row>,
     /// Hot reload's watch of the mods folder and `profile.json`.
     watch: Arc<Watch>,
     /// Shift+F8 was down at the last frame.
@@ -850,8 +847,7 @@ impl Loader {
 
     /// A loader for a tool that reads what the game's next start would make of the mods (`Longshot.exe mod
     /// installed`, `mod resolve`), without the game: [`Loader::scan`] alone, the API features the game's build has not
-    /// checked (the game knows them only when it runs). Give it a disk that writes nothing: the scan writes the list
-    /// when a system mod's old switch is carried over.
+    /// checked (the game knows them only when it runs). Give it a disk that writes nothing.
     #[must_use]
     pub fn offline(cfg: LoaderConfig) -> Self {
         let mut l = Self::new(cfg);
@@ -1893,7 +1889,7 @@ impl Loader {
             row.system = true;
             row.required = man.required;
             row.held = native_not_here(man);
-            systems.push((row, man.legacy_switch.as_ref().map(ToString::to_string)));
+            systems.push(row);
         }
         let switch = self.cfg.switch;
         let scan = system::scan(
@@ -1956,7 +1952,7 @@ impl Loader {
             let mut row = Row::new(s.id, s.folder, RowKind::ScriptSystem, s.entry.on);
             row.system = true;
             row.required = s.entry.required;
-            systems.push((row, s.entry.legacy_switch.as_ref().map(ToString::to_string)));
+            systems.push(row);
         }
         self.pending_systems = systems;
     }
@@ -2025,29 +2021,13 @@ impl Loader {
         self.sync_tab();
     }
 
-    /// The system mods first in the tab's list, each on as `profile.json` says; else, once, as its `legacySwitch`'s line
-    /// of the options file says (an entry is written then, when that is not its default); else as its manifest does.
+    /// The system mods first in the tab's list, each on as `profile.json` says, else as its manifest does.
     fn put_systems(&mut self) {
         let systems = std::mem::take(&mut self.pending_systems);
-        let mut carried = Vec::new();
-        for (k, (mut row, legacy)) in systems.into_iter().enumerate() {
+        for (k, mut row) in systems.into_iter().enumerate() {
             let listed = self.list.entry(&row.id).map(|e| e.enabled);
             if let Some(on) = listed.filter(|_| !row.required) {
                 row.enabled = on;
-            } else if !row.required
-                && let Some(key) = &legacy
-                && let Some(was) = options::switch_line(self.cfg.options.as_ref(), key)
-                && was != row.enabled
-            {
-                row.enabled = was;
-                carried.push(k);
-                log(&format!(
-                    "mods: {} is {}: longshot_options.ini's {key}={}, its switch before it was a mod, carried over once{}",
-                    row.id,
-                    if was { "on" } else { "off" },
-                    u8::from(was),
-                    if self.cfg.safe_start { " (not written in Safe start: read again at the next start)" } else { "" }
-                ));
             }
             if row.required {
                 row.enabled = true;
@@ -2056,15 +2036,6 @@ impl Loader {
             self.rows.insert(k, row);
         }
         self.sync_tab();
-        if !carried.is_empty() && !self.cfg.safe_start {
-            // (a switch the line set counts as changed, so its entry is written now)
-            for k in carried {
-                if let Some(s) = self.synced.get_mut(k) {
-                    s.1 = !s.1;
-                }
-            }
-            self.write_state();
-        }
     }
 
     fn sync_tab(&mut self) {
@@ -2678,24 +2649,11 @@ impl Loader {
 
     // ---- running: the acquire phase ----
 
-    /// The list's older `"cheats"` switches (the cheats mod's own storage keeps them now): each key once, its last
-    /// switch; a value that is no switch left out.
-    fn legacy_cheats(&self) -> Vec<(String, bool)> {
-        let mut out: Vec<(String, bool)> = Vec::new();
-        for c in self.list.cheats.iter().filter(|c| c.raw.is_none()) {
-            match out.iter_mut().find(|(k, _)| *k == c.key) {
-                Some(e) => e.1 = c.on,
-                None => out.push((c.key.clone(), c.on)),
-            }
-        }
-        out
-    }
-
     /// The loader's steps of the acquire phase: the Mods tab's edits, the permission prompt's answers, one mod's start,
     /// the native mods' frames, the switches, the mods that stopped reaped, and the tab's snapshot.
     pub fn frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
         if services.start.borrow().is_none() {
-            services.set_start(&self.cfg.mods_dir().unwrap_or_default(), !self.cfg.safe_start, self.legacy_cheats());
+            services.set_start(&self.cfg.mods_dir().unwrap_or_default(), !self.cfg.safe_start);
         }
         for e in self.tab.take_edits() {
             self.edit(main, services, e);
@@ -3413,12 +3371,10 @@ impl Loader {
             }
             Edit::Accept { id } => self.accept(&id),
             Edit::Answer { serial, allow } => services.perms.borrow().answer(serial, allow),
-            Edit::Command { id, command, args } => {
-                match services.command_run(&id, &command, &args) {
-                    Ok(()) => log(&format!("mods: {id}: the player ran its command {command}")),
-                    Err(why) => log(&format!("mods: {id}: the command {command} was not run: {why}")),
-                }
-            }
+            Edit::Command { id, command, args } => match services.command_run(&id, &command, &args) {
+                Ok(()) => log(&format!("mods: {id}: the player ran its command {command}")),
+                Err(why) => log(&format!("mods: {id}: the command {command} was not run: {why}")),
+            },
             Edit::Hud { id, key, place } => {
                 if !services.hud_place_set(&id, &key, place) {
                     log(&format!("mods: {id}: its HUD root {key} was not moved"));
@@ -3976,11 +3932,7 @@ fn native_manifest(m: &crate::mods::Manifest) -> Result<ModManifest, String> {
         "multiplayer": "all",
     });
     let mut parsed = manifest::parse(text.to_string().as_bytes(), Reader::System).map_err(|e| e.to_string())?;
-    parsed.system = Some(manifest::SystemBlock {
-        always: m.enabled == Enabled::Always,
-        required: m.required,
-        legacy_switch: m.legacy_switch.as_ref().map(ToString::to_string),
-    });
+    parsed.system = Some(manifest::SystemBlock { always: m.enabled == Enabled::Always, required: m.required });
     Ok(parsed)
 }
 

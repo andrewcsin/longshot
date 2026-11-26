@@ -123,14 +123,8 @@ fn more_refusals_the_schema_says() {
             json!({"settings": [{"id": "a", "type": "toggle", "label": "A",
                                          "place": {"tab": "x", "after": "y", "before": "z"}}]}),
         ),
-        with(
-            &base,
-            json!({"settings": [{"id": "a", "type": "choice", "label": "A", "options": ["x"],
-                                         "legacyOption": "a_b"}]}),
-        ),
         with(&base, json!({"settings": [{"id": "a", "type": "button", "label": "A", "default": 1}]})),
         with(&base, json!({"system": {"enabled": "sometimes"}})),
-        with(&base, json!({"system": {"legacySwitch": "Has-Capitals"}})),
     ];
     for m in &cases {
         assert!(parse(m.to_string().as_bytes(), Reader::System).is_err(), "taken: {m}");

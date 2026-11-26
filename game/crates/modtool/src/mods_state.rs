@@ -160,7 +160,6 @@ pub(crate) fn read_with(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: 
     let cfg = LoaderConfig {
         disk,
         packages: Arc::new(api::loader::ArchivePackages),
-        options: Arc::new(IniFile::open(&places.options)),
         game_dir: places.game_dir.clone(),
         profile: places.profile.clone(),
         dev_mods: Vec::new(),

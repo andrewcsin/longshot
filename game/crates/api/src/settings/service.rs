@@ -135,7 +135,6 @@ fn host_row() -> SettingSpec {
         shown_if: None,
         hints: Vec::new(),
         default_text: None,
-        legacy_option: None,
         legacy_id: None,
     }
 }
@@ -198,7 +197,6 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         shown_if: d.shown_if.as_ref().map(ToString::to_string),
         hints,
         default_text: d.format.default_text.as_ref().map(ToString::to_string),
-        legacy_option: None,
         legacy_id: d.legacy_id,
     }
 }
@@ -692,31 +690,6 @@ impl Settings {
             self.native.remove(id);
             self.hints_now.retain(|(m, _), _| m != id);
             self.menu_dirty = true;
-        }
-    }
-
-    /// A system mod's settings that were the engine's (`legacyOption`): the options file's line taken once as the
-    /// first value, while nothing is stored.
-    pub fn migrate(&mut self, storage: &mut Storage, id: &str, m: &ModManifest) {
-        for s in m.settings.iter().filter(|s| s.legacy_option.is_some()) {
-            let key = s.legacy_option.as_deref().expect("filtered");
-            // (a value is stored, or the file is a newer one's: the store wins, once and for all)
-            if !matches!(storage.setting_get(id, m.version, s.scope, &s.id), Ok(None)) {
-                continue;
-            }
-            let Some(text) = self.options.line(key) else { continue };
-            match line_value(s, &text) {
-                Some(v) if self.put(storage, id, m.version, s, Kept::Mod, Some(&v), true).is_ok() => {
-                    host_sys::log::info(&format!(
-                        "mods: {id}: its setting {} takes the options file's {key}= once, as its first value",
-                        s.id
-                    ))
-                }
-                _ => host_sys::log::warn(&format!(
-                    "mods: {id}: the options file's {key}= is not one of {}'s values: left as the default",
-                    s.id
-                )),
-            }
         }
     }
 
@@ -1261,7 +1234,7 @@ mod tests {
             parse(
                 b"{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"permissions\":[\"audio\"],\"settings\":[\
                   {\"id\":\"speed\",\"type\":\"slider\",\"label\":\"Speed\",\"min\":0,\"max\":10,\"default\":5},\
-                  {\"id\":\"on\",\"type\":\"toggle\",\"label\":\"On\",\"legacyOption\":\"x_on\"}]}",
+                  {\"id\":\"on\",\"type\":\"toggle\",\"label\":\"On\"}]}",
                 Reader::System,
             )
             .unwrap(),
@@ -1315,8 +1288,7 @@ mod tests {
         let mut s = Settings::new(Arc::new(MemOptions::with(&[("x_on", "1")])), Box::new(|_, _| None));
         let m = man();
         s.attach(&main, &mut st, "system/x", &m);
-        s.migrate(&mut st, "system/x", &m);
-        assert_eq!(s.get(&main, &st, "system/x", &m, "on").unwrap(), "true", "the options line, once");
+        assert_eq!(s.get(&main, &st, "system/x", &m, "on").unwrap(), "false", "an old options line is not read");
         assert_eq!(s.get(&main, &st, "system/x", &m, "speed").unwrap(), "5");
         assert_eq!(
             s.set(&main, &mut st, "system/x", &m, "speed", &J::from(11)).unwrap_err().class,

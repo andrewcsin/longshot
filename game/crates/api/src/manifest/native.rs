@@ -5,7 +5,7 @@
 //!
 //! The file is in the player's format (`docs/modding/manifest.md`): `id`, `name`, `version`, `description`,
 //! `permissions`, `sites` (the hook sites its handlers use), `dependencies`, `settings` (with their `place`), and
-//! `system` (`enabled`, `required`, `legacySwitch`), as [`super::parse`] reads them for a system mod: that reader reads
+//! `system` (`enabled`, `required`), as [`super::parse`] reads them for a system mod: that reader reads
 //! it, settings and all (their `store`, `place`, `presetExempt`, `shownIf`, `hints` and `defaultText` are any mod's),
 //! and each setting is made a [`SettingDecl`](crate::settings::SettingDecl) by
 //! [`decl_of`](crate::settings::decl::decl_of), as a script mod's is. A folder with a `Cargo.toml` is a Rust mod: its
@@ -67,9 +67,9 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
         Some(d) if setting::text_ok(d, 1024) => d.to_owned(),
         _ => return bad("description", "text of 1 to 1024 bytes, with no control character"),
     };
-    let (enabled, required, legacy_switch) = match &read.system {
-        Some(s) => (if s.always { Enabled::Always } else { Enabled::WithMods }, s.required, s.legacy_switch.clone()),
-        None => (Enabled::WithMods, false, None),
+    let (enabled, required) = match &read.system {
+        Some(s) => (if s.always { Enabled::Always } else { Enabled::WithMods }, s.required),
+        None => (Enabled::WithMods, false),
     };
     // (a built-in mod's number is a row of the menu: it has its bounds)
     if let Some(s) = read
@@ -90,7 +90,6 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
             settings: Cow::Owned(settings),
             enabled,
             required,
-            legacy_switch: legacy_switch.map(Cow::Owned),
         },
         description,
     })

@@ -43,7 +43,6 @@ At most 64 settings. Every setting has:
 | `shownIf` | no | Its row shows only while this setting is on (not `0` or `false`): one of the mod's own by its id, or another mod's as `"<mod id>:<setting id>"` (`"system/crt:crt_filter"`) |
 | `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
 | `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
-| `legacyOption` | no | (Longshot's own system mods only, until input movies name settings by key) a `longshot_options.ini` key whose line was this setting before it was the mod's: taken once as its first value ([system mods](system-mods.md#settings-that-were-the-engines)). A toggle, a text or a number; a player's mod naming it is refused |
 | `legacyId` | no | (Longshot's own system mods only, until input movies name settings by key) its old option number, which an input movie recorded before holds |
 
 and the fields of its type (a field of another type is refused, so a typo does not go unnoticed; fields the reader does

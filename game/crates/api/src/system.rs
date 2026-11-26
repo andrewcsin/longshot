@@ -49,8 +49,6 @@ pub struct SystemEntry {
     pub always: bool,
     /// The player cannot switch it off.
     pub required: bool,
-    /// The `longshot_options.ini` key that was its switch before it was a mod (`"system"."legacySwitch"`).
-    pub legacy_switch: Option<Cow<'static, str>>,
 }
 
 /// The build's table of script system mods, and the local endpoints they declare (the only ones the network engine
@@ -76,7 +74,6 @@ pub fn table() -> SystemTable {
             on: m.flags & SYSTEM_ON != 0,
             always: m.flags & SYSTEM_ALWAYS != 0,
             required: m.flags & SYSTEM_REQUIRED != 0,
-            legacy_switch: m.legacy_switch.map(Into::into),
         })
         .collect();
     SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
@@ -97,7 +94,6 @@ pub fn native_manifest(name: &str, json: &str) -> crate::mods::Manifest {
             settings: Vec::new().into(),
             enabled: crate::mods::Enabled::WithMods,
             required: false,
-            legacy_switch: None,
         },
         |n| n.manifest,
     )
@@ -360,7 +356,6 @@ mod tests {
                 on: true,
                 always: false,
                 required: false,
-                legacy_switch: None,
             }]
             .into(),
             ipc: Vec::new().into(),

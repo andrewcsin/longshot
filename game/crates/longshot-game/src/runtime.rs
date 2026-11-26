@@ -232,7 +232,6 @@ pub fn loader_config(game_dir: &Path, hosts: &Hosts) -> LoaderConfig {
     LoaderConfig {
         disk: disk(),
         packages: Arc::new(api::loader::ArchivePackages),
-        options: crate::options::options(),
         game_dir: game_dir.to_path_buf(),
         profile: profile_dir(),
         dev_mods: api::loader::dev_mods(paths::switch(api::loader::DEV_MODS_SWITCH).as_deref()),

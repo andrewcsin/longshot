@@ -94,19 +94,6 @@ impl SwitchStore for HashMap<String, bool> {
     }
 }
 
-/// The switches an older list kept (`mods.json`'s `"cheats"`: key, on) taken into `store`, each key it does not
-/// hold yet (a switch set since is the player's, and wins); how many were taken.
-pub fn carry_legacy(store: &mut dyn SwitchStore, legacy: &[(String, bool)]) -> usize {
-    let mut n = 0;
-    for (key, on) in legacy {
-        if store.get(key).is_none() {
-            store.set(key, *on);
-            n += 1;
-        }
-    }
-    n
-}
-
 /// What a cheat is, as the Mods tab lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheatKind {
@@ -534,17 +521,6 @@ mod tests {
         assert_eq!(refused, Some("cheats.not_switchable"));
         let refused = cheats.set("cheat_00000000", true, &mut switches).map_err(|e| e.code()).err();
         assert_eq!(refused, Some("cheats.unknown_cheat"));
-    }
-
-    #[test]
-    fn an_older_lists_switches_are_taken_once() {
-        let mut store: BTreeMap<String, bool> = BTreeMap::new();
-        store.insert("cheat_00000002".into(), false);
-        let legacy = [("cheat_00000001".to_owned(), true), ("cheat_00000002".to_owned(), true)];
-        assert_eq!(carry_legacy(&mut store, &legacy), 1, "a switch the storage holds is the player's since");
-        assert_eq!(store.get("cheat_00000001"), Some(&true));
-        assert_eq!(store.get("cheat_00000002"), Some(&false));
-        assert_eq!(carry_legacy(&mut store, &legacy), 0, "taken once");
     }
 
     #[test]

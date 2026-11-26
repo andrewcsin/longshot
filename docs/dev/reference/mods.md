@@ -53,8 +53,8 @@ type, and no host code runs from a mod.
 - **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on their
   mod's page in the Mods tab and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
   A and C0 to C3); `{Master}` cheats are always on. A cheat that writes the game's code is listed as not supported.
-  Their switches are the cheats mod's own (its global storage, a key a cheat); a list's older `"cheats"` (`api::services::native`'s
-  `legacy_cheats`) is taken from there for a key the storage has not got yet, and left in the file.
+  Their switches are the cheats mod's own (its global storage, a key a cheat); a list's older `"cheats"` is not read
+  (a key of the file kept as it is).
 
 ## Discovery and order
 

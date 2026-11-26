@@ -184,7 +184,6 @@ mod tests {
                 shown_if: None,
                 hints: Vec::new(),
                 default_text: None,
-                legacy_option: None,
                 legacy_id: None,
             },
             value: value.into(),

@@ -7,8 +7,7 @@
 //     the map's own name;
 //   - the mod against a fake Discord: game.ipc puts a program at Discord's endpoint that speaks its
 //     IPC (the handshake answered by Ready, SET_ACTIVITY answered, Ping, Close), as a Discord client on the PC would;
-//   - its switch (the Mods tab's, profile.json; discord_status= carried over once), its settings, the texts and a player's
-//     old longshot_options.ini lines carried over once;
+//   - its switch (the Mods tab's, profile.json; an old discord_status= line not read), its settings and the texts;
 //   - other mods setting the status (setActivity, clearActivity): slots, priority, a stopped mod's slot gone, the limits,
 //     the player's modsMaySet (off until the player turns it on), the caller's discord.status, a caller with raw game
 //     data refused (spec 12.5), through caller mods in test/callers (a stand-in, test/driver, tells them what to call).
@@ -353,34 +352,12 @@ export default {
     assert.equal(game.switches["system/discord"], false);
   },
 
-  "a player's old discord_status=0 is its switch, carried over once into profile.json": async (game, assert) => {
-    assert.equal(game.manifest.system.legacySwitch, "discord_status");
+  "an old discord_status=0 line is not read: the switch is profile.json's alone": async (game, assert) => {
     game.optionsFile.discord_status = "0";
     const d = fakeDiscord(game);
     await started(game);
-    assert.equal(game.turnedOff, true);
-    assert.equal(game.switches["system/discord"], false, "written as its entry");
-    await seconds(game, 20);
-    assert.equal(d.handshakes.length, 0);
-    await game.turnOn();   // (the player turns it on in the Mods tab: profile.json's entry wins from now on)
-    assert.equal(game.switches["system/discord"], true);
-    await game.frames(3);
-    assert.equal(d.handshakes.length, 1);
-  },
-
-  "discord_status=1 (the default) writes no entry": async (game, assert) => {
-    game.optionsFile.discord_status = "1";
-    await started(game);
     assert.equal(game.turnedOff, false);
-    assert.equal("system/discord" in game.switches, false);
-  },
-
-  "profile.json's entry wins over the old line": async (game, assert) => {
-    game.optionsFile.discord_status = "0";
-    game.switches["system/discord"] = true;
-    const d = fakeDiscord(game);
-    await started(game);
-    assert.equal(game.turnedOff, false);
+    assert.equal("system/discord" in game.switches, false, "no entry written");
     assert.equal(d.handshakes.length, 1);
   },
 
@@ -606,12 +583,12 @@ export default {
     assert.deepEqual(answers(game, "test/caller-opt"), ["error ModCallError not-running"]);
   },
 
-  "the player's old texts and picture are carried over, and used; a picture's link is not (an art asset's key only)": async (game, assert) => {
-    game.optionsFile.discord_text = "{map}{break}{rupees} rupees";
-    game.optionsFile.discord_image = "https://example.org/a.png";
-    game.optionsFile.discord_image_text = "";
+  "a picture's link is not used (an art asset's key only)": async (game, assert) => {
     const d = fakeDiscord(game);
     await started(game);
+    game.setSetting("text", "{map}{break}{rupees} rupees");
+    game.setSetting("image", "https://example.org/a.png");
+    game.setSetting("imageText", "");
     game.enterMap("CopperFord_Child", { age: "child" }).setPlayer(PLAYER);
     await seconds(game, 16);
     assert.deepEqual(d.last(), { details: "CopperFord_Child", state: "120 rupees", timestamps: { start: 1700000000 },

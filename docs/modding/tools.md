@@ -140,7 +140,7 @@ Prints `mod.json`'s JSON Schema (draft 2020-12): every field with its descriptio
 ids and versions, and the rules between fields ([the manifest](manifest.md#every-field)). It is made from the game's
 own reader of manifests, so it is this Longshot's. A mod's `mod.json` names the served copy,
 `"$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json"`, and [`init`](#init) and [`types`](#types) write a copy into `types/mod.schema.json`.
-Longshot's own built-in mods' fields are in it too (`rust`, a setting's `native` and `place`, `legacyOption`, `ipc`,
+Longshot's own built-in mods' fields are in it too (`rust`, a setting's `native` and `place`, `ipc`,
 `system`), each said to be theirs alone. Result: `{"url", "schema"}`.
 
 ### permissions
@@ -559,7 +559,7 @@ fails with the code `no_game` (exit status 1).
     "exports", "dependencies": [{"kind", "id", "range"}], "requires", "claims", "reads", "replaces", "multiplayer",
     "saves", "saveFlags": [{"id", "kind", "default", "min", "max"}], "defaultLanguage", "sites", "settings", "switch"}`.
     `reads`: the other mods' settings it reads, `"<mod>:<id>"` (with the permission `settings.read`). A dependency's `kind` is `required`, `optional`, `hidden`, `incompatible` or `unordered`, its `range` `>= 1.2.0` or
-    `*`. `switch` is how the player switches it: `{"system", "enabled", "required", "legacySwitch"}`, `enabled`
+    `*`. `switch` is how the player switches it: `{"system", "enabled", "required"}`, `enabled`
     `always` or `with-mods` (a system mod) or `player`. `settings` are as `settings` gives them, without values. It is
     `null` when its `mod.json` is refused, and `manifest_problem` is then `{"field", "text"}`, `field` the top-level key
     at fault (`""` the file itself).

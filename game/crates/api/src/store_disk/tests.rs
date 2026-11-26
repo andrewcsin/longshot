@@ -8,7 +8,6 @@ use crate::disk::MemDisk;
 use crate::loader::{Loader, LoaderConfig, NoPackages, RowKind};
 use crate::manifest::Version;
 use crate::services::Services;
-use crate::settings::options::MemOptions;
 use crate::system::SystemTable;
 
 /// A scratch folder on the disk (the store is a real one), under the target folder, removed when dropped.
@@ -127,7 +126,6 @@ fn the_loader_reads_a_pinned_mod_from_the_store_and_a_manual_one_by_path() {
     let cfg = LoaderConfig {
         disk: Arc::clone(&disk),
         packages: Arc::new(NoPackages),
-        options: Arc::new(MemOptions::default()),
         game_dir: "/g".into(),
         profile: Some("/p".into()),
         dev_mods: Vec::new(),

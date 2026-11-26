@@ -882,8 +882,8 @@ mod that owns the feature (`game/mods/<name>`, a `SettingDecl` with the row's ke
 (`game/crates/longshot-game/tests/menu_places.tsv` holds each row's place, checked against the declarations by `cargo
 test -p longshot-game`). The game side keeps the value and writes the line of `longshot_options.ini`. A slider's
 value reads in the setting's `Format`: its unit (`"%"`), and the default's own text where it has one (Field of view's
-`"100% (original)"`), which `game_setting_text` gives the menu. Discord's `discord_status` is no row: it has no place, only its
-`mod.json`'s `legacySwitch` (the mod's switch, read once from an old options line).
+`"100% (original)"`), which `game_setting_text` gives the menu. Discord's old `discord_status` is no row and is not read:
+the mod is switched in the Mods tab.
 
 The renderer's module reaches the game side only through `MkwVkHost` (version 49: `game_setting_count`, `_row`, `_get`,
 `_set`, `_text`, `_hint` over [`game/game.h`](../../../game/game.h)'s `GameSettingRow`). One generic module,

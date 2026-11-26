@@ -171,7 +171,7 @@ declare module "longshot/testing" {
     storage?: StorageSnapshot;
     /** The content stage's fake RomFS: its file names (FakeRomfs's mals, tables, flags, actors, maps). */
     romfs?: Partial<Pick<FakeRomfs, "mals" | "tables" | "flags" | "actors" | "maps">>;
-    /** longshot_options.ini's lines a system mod's "legacyOption" settings and "legacySwitch" take once (key -> text). */
+    /** longshot_options.ini's lines (key -> text), there from the start: the settings kept there read them. */
     optionsFile?: { [key: string]: string };
     /** mods.json's switches (id -> on) the game's mods start by; a mod with none takes its default. */
     switches?: { [id: string]: boolean };
@@ -873,8 +873,8 @@ declare module "longshot/testing" {
     turnOn(): Promise<this>;
     /** It was stopped by turnOff() (not by its faults or stop()), or its switch was off at the start. */
     readonly turnedOff: boolean;
-    /** mods.json's switches (id -> on) of the game the test made: what start() takes (a system mod's legacySwitch line
-     *  of optionsFile carried in once), and what turnOff() and turnOn() write. */
+    /** mods.json's switches (id -> on) of the game the test made: what start() takes, and what turnOff() and turnOn()
+     *  write. */
     switches: { [id: string]: boolean };
     /** Items (docs/dev/reference/items.md): each is reported to the mod at the next frame, as the game's own are. A save
      *  (saveGame) keeps the grants given so far; a load (loadSlot, reload) gives back those given since. */

@@ -655,20 +655,13 @@
     let switches = {};
     let optionsFile = {};
     let turnedOff = false;
-    /** The start's switch, as the loader takes it: mods.json's entry; else, once, a system mod's legacySwitch line (an
-     *  entry written when it is not its default, on); the options file's lines written first, for its settings */
+    /** The start's switch, as the loader takes it: profile.json's entry (a required mod's none); the options file's
+     *  lines written first, for its settings kept there */
     function switchAtStart() {
       for (const [key, text] of Object.entries(optionsFile))
         call("setOptionsLine", { key, text: String(text) });
-      const legacy = info.manifest?.system?.legacySwitch;
-      const required = info.manifest?.system?.required === true;
-      if (required) {
+      if (info.manifest?.system?.required === true)
         delete switches[info.id];
-      } else if (!(info.id in switches) && typeof legacy === "string" && legacy in optionsFile) {
-        const was = String(optionsFile[legacy]).trim();
-        if (was === "0")
-          switches[info.id] = false;
-      }
       if (switches[info.id] === false) {
         turnedOff = true;
         call("switch", false);
@@ -843,8 +836,7 @@
           throw new TypeError("game.switches: { [id]: on }");
         switches = v;
       },
-      /** longshot_options.ini's lines (key -> text) a system mod's legacyOption settings and legacySwitch take, once,
-       *  at the start */
+      /** longshot_options.ini's lines (key -> text), there from the start: the settings kept there read them */
       get optionsFile() { return optionsFile; },
       set optionsFile(v) {
         if (!v || typeof v !== "object")

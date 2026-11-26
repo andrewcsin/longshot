@@ -1,5 +1,4 @@
-//! `longshot_options.ini`, as the game side reads and writes its lines: the settings kept there (`Store::Options`),
-//! the system mods' switches and settings from before they were mods (`legacySwitch`, `legacyOption`).
+//! `longshot_options.ini`, as the game side reads and writes its lines: the settings kept there (`Store::Options`).
 //!
 //! The renderer owns the file (its own options are in it too); `longshot-game` implements [`OptionsFile`] over it.
 //! Each line is `key=text`; the game side's values are written in these forms, which the renderer's reader takes:
@@ -44,15 +43,5 @@ impl OptionsFile for MemOptions {
 
     fn set_line(&self, key: &str, text: &str) {
         self.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.to_owned(), text.to_owned());
-    }
-}
-
-/// A `legacySwitch` line read as a switch: `0`/`false` off, `1`/`true` on, `None` for anything else or no line.
-#[must_use]
-pub fn switch_line(options: &dyn OptionsFile, key: &str) -> Option<bool> {
-    match options.line(key)?.as_str() {
-        "0" | "false" => Some(false),
-        "1" | "true" => Some(true),
-        _ => None,
     }
 }

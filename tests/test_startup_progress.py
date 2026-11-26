@@ -38,7 +38,8 @@ int main() {
     CHECK(left_text(150).key == "about %d min left" && left_text(3).vars.empty());
     CHECK(fill_format("environ %d s restantes", left_text(36).vars) == "environ 40 s restantes");
     CHECK((fill_format("%s / %s pipelines, 100%%", {"1,234", "5,678"}) == "1,234 / 5,678 pipelines, 100%"));
-    CHECK((fill_format("%s et %s", {"a"}) == "a et %s"));   // (past the values: as it is)
+    CHECK((fill_format("%s et %s", {"a"}) == "a et %s"));
+    CHECK((fill_format("Basis %.0f, %s", {"60", "DLSS FG"}) == "Basis 60, DLSS FG"));   // (the FPS counter's footer)   // (past the values: as it is)
     CHECK(version_text("v2.0.5 (source 1a2b3c4d)") == "v2.0.5");
     CHECK(version_text("v2.0.5") == "v2.0.5");
     CHECK(version_text("v2.0.5-2-g619c897-dirty (source 2c44105b)") == "v2.0.5 dev");

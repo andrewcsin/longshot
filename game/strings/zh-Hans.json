@@ -59,5 +59,7 @@
  "Close": "关闭",
  "Longshot's menu stopped": "Longshot 的菜单已停止",
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "菜单的系统模组 (%s) 在 %s 次故障后停止，因此显示的是备用菜单。最后一次：%s",
- "Restart the menu": "重新启动菜单"
+ "Restart the menu": "重新启动菜单",
+ "Base %.0f": "基础 %.0f",
+ "Base %.0f, %s": "基础 %.0f, %s"
 }

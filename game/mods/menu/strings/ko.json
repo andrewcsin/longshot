@@ -70,8 +70,6 @@
  "Automatic: the game adjusts the 3D resolution dynamically to maintain frame rate.": "자동: 게임이 프레임 속도를 유지하기 위해 3D 해상도를 동적으로 조절합니다.",
  "Back": "뒤로",
  "Balanced (8GB)": "균형 (8GB)",
- "Base %.0f": "기본 %.0f",
- "Base %.0f, %s": "기본 %.0f, %s",
  "Basic": "기본",
  "Between Native and Quality: sharper than Quality, a little slower.": "네이티브와 품질의 중간입니다. 품질보다 선명하지만 조금 느립니다.",
  "Between Performance and Ultra Performance.": "성능과 울트라 성능의 중간입니다.",

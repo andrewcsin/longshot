@@ -70,8 +70,6 @@
  "Automatic: the game adjusts the 3D resolution dynamically to maintain frame rate.": "Автоматически: игра динамически меняет разрешение 3D для поддержания частоты кадров.",
  "Back": "Назад",
  "Balanced (8GB)": "Средний (8GB)",
- "Base %.0f": "База %.0f",
- "Base %.0f, %s": "База %.0f, %s",
  "Basic": "Базовая",
  "Between Native and Quality: sharper than Quality, a little slower.": "Между режимами «Нативно» и «Качество»: чётче, чем «Качество», чуть медленнее.",
  "Between Performance and Ultra Performance.": "Между режимами «Производительность» и «Ультрапроизводительность».",

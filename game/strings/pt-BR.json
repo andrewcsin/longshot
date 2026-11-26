@@ -59,5 +59,7 @@
  "Close": "Fechar",
  "Longshot's menu stopped": "O menu do Longshot parou",
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "O mod de sistema do menu (%s) parou após %s falhas, então este é o menu reserva. A última: %s",
- "Restart the menu": "Reiniciar o menu"
+ "Restart the menu": "Reiniciar o menu",
+ "Base %.0f": "Base %.0f",
+ "Base %.0f, %s": "Base %.0f, %s"
 }

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <string>
 #include <utility>
@@ -67,8 +68,9 @@ inline std::string with_commas(size_t v) {
     return s;
 }
 
-/// `format` with its conversions (%s, %d, %u, %%) filled from `vars` in order, each already a text: how a translated format
-/// of the engine's strings (game/strings) is filled in. One past the values is left as it is
+/// `format` with its conversions (%s, %d, %u, %.0f: any flags, width and precision, %%) filled from `vars` in order, each
+/// already a text: how a translated format of the engine's strings (game/strings) is filled in. One past the values, or
+/// a conversion it does not know, is left as it is
 inline std::string fill_format(const char* format, const std::vector<std::string>& vars) {
     std::string out;
     size_t next = 0;
@@ -77,11 +79,14 @@ inline std::string fill_format(const char* format, const std::vector<std::string
             out += *p;
             continue;
         }
-        const char c = p[1];
-        if (c == '%') out += '%';
-        else if ((c == 's' || c == 'd' || c == 'u') && next < vars.size()) out += vars[next++];
-        else out += *p, out += c;
-        p++;
+        if (p[1] == '%') {
+            out += '%', p++;
+            continue;
+        }
+        const char* q = p + 1;   // (flags, a width and a precision: the value is a text already)
+        while (*q && std::strchr("-+ #0123456789.", *q)) q++;
+        if (*q && std::strchr("sduf", *q) && next < vars.size()) out += vars[next++], p = q;
+        else out += *p;
     }
     return out;
 }

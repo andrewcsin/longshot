@@ -59,5 +59,7 @@
  "Close": "닫기",
  "Longshot's menu stopped": "Longshot 메뉴가 중지되었습니다",
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "메뉴의 시스템 모드(%s)가 오류 %s회 후 중지되어 대체 메뉴를 표시합니다. 마지막 오류: %s",
- "Restart the menu": "메뉴 다시 시작"
+ "Restart the menu": "메뉴 다시 시작",
+ "Base %.0f": "기본 %.0f",
+ "Base %.0f, %s": "기본 %.0f, %s"
 }

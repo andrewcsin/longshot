@@ -88,8 +88,6 @@ UNTRANSLATED = {
 # (formats the renderer fills and draws itself, never a declaration's: English there, as before)
 RENDERER_DRAWN = {
     "Testing: %d%% -> %d%%": "mic_meter_label, the renderer's own help box (the row's text is mic_meter_text's, mtext)",
-    "Base %.0f": "the FPS counter's footer, drawn by the renderer",
-    "Base %.0f, %s": "the FPS counter's footer, drawn by the renderer",
 }
 # (keys some files leave out: the same word in those languages)
 SAME_IN_SOME = {

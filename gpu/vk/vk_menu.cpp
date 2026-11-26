@@ -4412,11 +4412,15 @@ void menu_tick() {
             fps_rate_now = opts.framegen >= 1 ? game : shown;   // (the game's own against its cap, with frame generation too)
             // (the game's own rate, "Base", and who makes the frames: DLSS FG, FSR 3.1 FG or Built-in FG, or DLSS FG paused)
             const char* who = framegen_maker_name();
-            if (opts.framegen >= 1 && who) snprintf(fps_sub, sizeof fps_sub, "Base %.0f, %s", game, who);
-            else if (opts.framegen >= 1) snprintf(fps_sub, sizeof fps_sub, "Base %.0f", game);
-            else fps_sub[0] = 0;
-            // (in the menu's language: the counter draws with Tab, past ui::'s translation, so it is put in here)
-            if (const char* t = i18n::tr(fps_sub); t != fps_sub) snprintf(fps_sub, sizeof fps_sub, "%s", t);
+            // (in the menu's language: the engine's strings, game/strings, its key's translation filled once, as the
+            // start-up screen's: the counter draws with Tab, past ui::'s translation)
+            if (opts.framegen >= 1) {
+                const ProgressText sub = who ? ProgressText{"Base %.0f, %s", {std::to_string(std::lround(game)), who}}
+                                             : ProgressText{"Base %.0f", {std::to_string(std::lround(game))}};
+                snprintf(fps_sub, sizeof fps_sub, "%s", fill_format(i18n::engine(sub.key.c_str()), sub.vars).c_str());
+            } else {
+                fps_sub[0] = 0;
+            }
         }
         static int64_t texts_next = 0;   // (the lines past the number: four times a second, each over the last half second)
         if (now >= texts_next) texts_next = now + fps_stats::kSecond / 4, fps_texts(now);

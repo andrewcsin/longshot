@@ -69,8 +69,6 @@
  "Automatic: the game adjusts the 3D resolution dynamically to maintain frame rate.": "自動：遊戲會動態調整 3D 解析度以維持幀率。",
  "Back": "返回",
  "Balanced (8GB)": "平衡 (8GB)",
- "Base %.0f": "基礎 %.0f",
- "Base %.0f, %s": "基礎 %.0f, %s",
  "Basic": "基本",
  "Between Native and Quality: sharper than Quality, a little slower.": "介於原生和品質之間：比品質更清晰，稍慢。",
  "Between Performance and Ultra Performance.": "介於效能和超高效能之間。",

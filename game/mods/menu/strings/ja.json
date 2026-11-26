@@ -69,8 +69,6 @@
  "Automatic: the game adjusts the 3D resolution dynamically to maintain frame rate.": "自動：フレームレートを保つためにゲームが3D解像度を動的に調整します。",
  "Back": "戻る",
  "Balanced (8GB)": "バランス (8GB)",
- "Base %.0f": "ベース %.0f",
- "Base %.0f, %s": "ベース %.0f, %s",
  "Basic": "基本",
  "Between Native and Quality: sharper than Quality, a little slower.": "ネイティブとクオリティの中間です。クオリティより鮮明で、少し遅くなります。",
  "Between Performance and Ultra Performance.": "パフォーマンスとウルトラパフォーマンスの中間です。",

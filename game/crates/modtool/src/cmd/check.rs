@@ -183,6 +183,14 @@ fn declarations(m: &ModDir, report: &mut Report) {
 pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
     let file = dir.join(moddir::MANIFEST);
     let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
+    // (each built-in mod says what it does, its settings, permissions and sites, and how to test it)
+    if !dir.join("README.md").is_file() {
+        report.error(
+            "readme",
+            None,
+            "a built-in mod has a README.md: what it does, its settings, permissions and sites, how to test it",
+        );
+    }
     let rust = dir.join("Cargo.toml").is_file();
     if !rust {
         return check(&ModDir::open_as(dir, api::manifest::Reader::System)?, report);

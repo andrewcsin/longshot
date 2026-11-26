@@ -129,7 +129,10 @@ fn ev_type(e: &Event) -> String {
         Some(filt) => {
             format!("{}<{}, {filt}>", if e.filter_required { "WatchedEvent" } else { "FilteredEvent" }, e.payload)
         }
-        None => format!("Event<{}>", e.payload),
+        None => match &e.filter_ids {
+            Some(ids) => format!("IdFilteredEvent<{}, {ids}>", e.payload),
+            None => format!("Event<{}>", e.payload),
+        },
     }
 }
 
@@ -350,6 +353,32 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             "@throws {PermissionError} {NotAvailableError} {ArgumentError} {LimitError}",
         ],
         &inner,
+    );
+    o += &format!("{ind}  on(listener: (e: T) => void, options?: {SUBSCRIBE_OPTIONS}): Subscription;\n");
+    o += &format!("{ind}}}\n\n");
+    o += &doc(
+        &[
+            "An event whose `on()` may name, first, the ids it is told of: `changed.on(\"text_speed\", fn)` or",
+            "`changed.on([\"text_speed\", \"text_size\"], fn)` calls `fn` only with the payloads whose `id` is one of",
+            "them. Without ids, with all.",
+        ],
+        ind,
+    );
+    o += &format!("{ind}export interface IdFilteredEvent<T, K extends string> extends Event<T> {{\n");
+    o += &doc(
+        &[
+            "Calls `listener` each time the event fires for one of `ids`, from the next time on.",
+            "",
+            "@param ids An id, or a list of them: each the mod's own (one it does not declare is an",
+            "{@link UnknownNameError}, when it subscribes).",
+            "@param listener Called with the event's payload.",
+            "@param options None yet: a field this version does not have is an {@link ArgumentError}.",
+            "@throws {PermissionError} {NotAvailableError} {ArgumentError} {UnknownNameError} {LimitError}",
+        ],
+        &inner,
+    );
+    o += &format!(
+        "{ind}  on(ids: K | readonly K[], listener: (e: T) => void, options?: {SUBSCRIBE_OPTIONS}): Subscription;\n"
     );
     o += &format!("{ind}  on(listener: (e: T) => void, options?: {SUBSCRIBE_OPTIONS}): Subscription;\n");
     o += &format!("{ind}}}\n\n");
@@ -634,7 +663,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
                         names.insert(filt.clone());
                     }
                     None => {
-                        names.insert("Event".into());
+                        names.insert((if e.filter_ids.is_some() { "IdFilteredEvent" } else { "Event" }).into());
                         names.insert(e.payload.clone());
                     }
                 }

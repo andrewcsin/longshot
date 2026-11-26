@@ -460,7 +460,11 @@ fn no_options(m: &ModState, what: &str, args: &[Val]) -> JsResult<()> {
 
 /// Whether a payload is one the filter takes: each field the filter gives equals the payload's, and a payload without
 /// that field (an optional one absent) never matches it.
+/// An id filter (a list of ids: an event's `filter_ids`) takes a payload whose `id` is one of them.
 pub(crate) fn filter_takes(matcher: Option<&Value>, payload: &Value) -> bool {
+    if let Some(Value::List(ids)) = matcher {
+        return payload.field("id").is_some_and(|id| ids.contains(id));
+    }
     let Some(Value::Record(fields)) = matcher else { return true };
     fields.iter().filter(|(_, v)| *v != Value::Null).all(|(name, v)| match payload.field(name) {
         None | Some(Value::Null) => false,
@@ -471,13 +475,56 @@ pub(crate) fn filter_takes(matcher: Option<&Value>, payload: &Value) -> bool {
     })
 }
 
-/// An event's `on(listener, options)`.
+/// An id filter's ids (`on(ids, listener)` of an event with `filter_ids`, `settings.changed`): a string or an array of strings, each a
+/// setting the mod declares; else ArgumentError, or UnknownNameError naming the id, when the subscribe is made, so a
+/// typo is said at once and not by a listener that never runs.
+fn id_filter(m: &ModState, what: &str, v: &Val) -> JsResult<Value> {
+    let cx = &m.cx;
+    let arg_err = |msg: String| throw_error(m, ErrorClass::Argument, &msg, &[]);
+    let mut ids = Vec::new();
+    if cx.is_string(v) {
+        ids.push(cx.to_string_lossy(v)?);
+    } else if cx.is_array(v) {
+        let n = cx.length(v)?;
+        if n == 0 {
+            return Err(arg_err(format!("{what}: its ids are empty: name one setting, or give no ids for them all")));
+        }
+        for i in 0..n {
+            let id = cx.get_index(v, i)?;
+            if !cx.is_string(&id) {
+                return Err(arg_err(format!("{what}: its ids are strings, the settings' ids")));
+            }
+            ids.push(cx.to_string_lossy(&id)?);
+        }
+    } else {
+        return Err(arg_err(format!("{what}: its first argument is a listener, or the ids it is told of")));
+    }
+    let unknown = m.shared.full.with(|s| {
+        let manifest = s.and_then(|s| s.manifest(m.id.as_str()))?;
+        ids.iter().find(|id| manifest.setting(id).is_none()).cloned()
+    });
+    if let Some(id) = unknown {
+        let msg = format!("{what}: \"{id}\" is not one of the mod's settings (its mod.json's \"settings\")");
+        return Err(throw_error(m, ErrorClass::UnknownName, &msg, &[]));
+    }
+    Ok(Value::List(ids.into_iter().map(Value::String).collect()))
+}
+
+/// An event's `on(listener, options)` (one with `filter_ids` also `on(ids, listener, options)`: `on("text_speed", fn)`,
+/// `on(["a", "b"], fn)`, the payloads whose `id` is one of them; no event per setting).
 fn api_on(m: &ModState, ei: usize, args: &[Val]) -> JsResult<Val> {
     let t = m.shared.tables;
     let cx = &m.cx;
     let ev = &t.events[ei];
     let what = t.member_what(ev.ns, ev.name, ".on()");
     sub_enter(m, &what, ev.permission, ev.feature)?;
+    if ev.filter_ids && args.first().is_some_and(|a| !cx.is_function(a) && !cx.is_undefined(a)) {
+        let ids = id_filter(m, &what, &args[0])?;
+        no_options(m, &what, &args[1..])?;
+        let mut sub = plain_sub(SubKind::Event(ei), &args[1]);
+        sub.matcher = Some(ids);
+        return subscribe(m, &what, sub);
+    }
     // a filtered event's filter (its record, checked as an argument is), or the options (SubscribeOptions)
     let mut matcher = None;
     let filtered = ev.filter.as_ref();

@@ -102,6 +102,8 @@ pub(crate) struct EvDesc {
     pub handle: Option<usize>,
     pub to_mod: bool,
     pub filter: Option<EventFilter>,
+    /// `on()` also takes, first, the mod's own setting ids it is told of (`settings.changed`).
+    pub filter_ids: bool,
 }
 
 /// One filter (a draft of a record handed to each subscriber in turn).
@@ -232,6 +234,7 @@ fn from_bindings() -> Tables {
             handle: e.handle.map(handle_index),
             to_mod: e.to_mod,
             filter: e.filter.map(|f| EventFilter { name: f.record, parse: Some(f.parse), required: e.filter_required }),
+            filter_ids: e.filter_ids,
         })
         .collect();
     let filters = b::FILTERS

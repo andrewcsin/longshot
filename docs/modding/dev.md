@@ -39,7 +39,7 @@ mod's files, once the folder has been still for 0.3 s (an editor or a copy still
 checked against what the mod started with (by name, size and time; dot files and `node_modules/` anywhere, and `src/` and
 `test/` at the top unless the entry is in them, are left out: a mod whose entry is `src/main.ts` has `src/` watched). Changed, at the end of a frame:
 
-1. `dev.reloading` fires (order 17, after `update`, the settings' and permissions' events and the input's), with
+1. `dev.reloading` fires (order 18, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for the inspector's Reload and Shift+F8;
 2. the values the mod keeps with `dev.keep` are taken (as JSON);
 3. the mod stops as when it is turned off ([lifecycle](scripting.md#when-the-player-turns-your-mod-off), without `stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay

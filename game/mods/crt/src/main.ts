@@ -41,9 +41,7 @@ function update() {
 }
 
 update();
-changed.on(({ id }) => {
-  if (id !== "crt_filter" && id !== "crt_lines")
-    return;
+changed.on(["crt_filter", "crt_lines"], () => {
   try {
     update();
   } catch (e) {

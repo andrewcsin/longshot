@@ -1024,7 +1024,4 @@ function showCorner(on: boolean): void {
   }
 }
 showCorner(settings.get("overlay") === true);
-settings.changed.on((e) => {
-  if (e.id === "overlay")
-    showCorner(settings.get("overlay") === true);
-});
+settings.changed.on("overlay", () => showCorner(settings.get("overlay") === true));

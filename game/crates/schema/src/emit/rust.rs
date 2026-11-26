@@ -1450,7 +1450,8 @@ fn tables(o: &mut String, s: &Schema) {
          /// Fired for one mod at a time (scope \"mod\").\n    pub to_mod: bool,\n    \
          /// An event of each handle of this type.\n    pub handle: Option<HandleType>,\n    \
          /// Its filter: `on()` takes it in place of `SubscribeOptions`.\n    pub filter: Option<EventFilter>,\n    \
-         /// `on()` needs the filter, a field of it given: it tells only what it is asked.\n    pub filter_required: bool,\n}}\n\n\
+         /// `on()` needs the filter, a field of it given: it tells only what it is asked.\n    pub filter_required: bool,\n    \
+         /// `on()` also takes, first, the ids (the payload's `id`, the mod's own settings) it is told of.\n    pub filter_ids: bool,\n}}\n\n\
          impl EventSpec {{\n    /// What `on(listener, filter)` gave as its second argument, read: the filter's fields given (`None` for none),\n    \
          /// or `ArgumentError` for a bad one, and for none (or one with no field) where the filter is required.\n    \
          pub fn filter_of(&self, given: Option<&crate::value::Value>, what: &str) -> crate::error::ApiResult<Option<crate::value::Value>> {{\n        \
@@ -1489,7 +1490,7 @@ fn tables(o: &mut String, s: &Schema) {
         let _ = writeln!(
             o,
             "    EventSpec {{ id: EventId::{}, path: {}, namespace: {}, name: {}, phase: Phase::{}, order: {}, thread: Thread::{}, \
-             permission: {}, feature: {}, payload: {}, since: {}, to_mod: {}, handle: {}, filter: {}, filter_required: {} }},",
+             permission: {}, feature: {}, payload: {}, since: {}, to_mod: {}, handle: {}, filter: {}, filter_required: {}, filter_ids: {} }},",
             camel(&e.path),
             lit(&e.path),
             opt(ns),
@@ -1504,7 +1505,8 @@ fn tables(o: &mut String, s: &Schema) {
             e.to_mod,
             opt(e.handle.as_ref().map(|h| format!("HandleType::{h}"))),
             opt(filter),
-            e.filter_required
+            e.filter_required,
+            e.filter_ids.is_some()
         );
     }
     let _ = writeln!(o, "];\n");

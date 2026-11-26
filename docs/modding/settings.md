@@ -111,8 +111,8 @@ update.on(() => {
   if (settings.get("enabled") && rupees >= settings.get("threshold")) log.info(settings.get("note"));
 });
 
-changed.on(({ id, by }) => {     // by: "player", "mod" or "save"
-  if (id === "threshold") log.debug(`the amount is ${settings.get("threshold")} now (by ${by})`);
+changed.on("threshold", ({ by }) => {     // by: "player", "mod" or "save"
+  log.debug(`the amount is ${settings.get("threshold")} now (by ${by})`);
 });
 
 settings.set("badge", "#40a0e0"); // the mod changes one
@@ -133,6 +133,9 @@ settings.set("note", null);       // null puts back its default
   `get` gives the new value at once, so that frame's `update` has already read it when `changed` fires: what `update`
   works out from a setting is best kept with the value it was worked out for (rupee-alarm keeps the amount it told the
   player about), not reset from `changed`, or `update` acts on the new value twice.
+- `changed.on("threshold", fn)` hears one setting, `changed.on(["text_speed", "text_size"], fn)` a few, and
+  `changed.on(fn)` them all. Each id is one `mod.json` declares: another is `UnknownNameError` when the mod subscribes,
+  so a typo is said at once, not by a listener that never runs. `changed` tells only the mod's own settings.
 
 Settings need no permission: they are the mod's own.
 
@@ -148,7 +151,8 @@ prints them):
 ```
 
 `settings.get("system/cheats:debug_tools")` is its value now, or `null` while that mod does not run (it is off, or not
-installed); `changed` tells its changes with that `id`. An id `reads` does not list is `UnknownNameError`. Damage taken
+installed). `readChanged` tells its changes, `{ mod, id, value }`: `mod` the mod whose setting it is, `id` its id as
+that mod declares it, `value` the new value as `get` reads it (`changed` never tells another mod's setting). An id `reads` does not list is `UnknownNameError`. Damage taken
 (`game/mods/damage`) reads the Cheats mod's Debug tools this way. In the fake game, `game.systemMod("cheats")` is that
 mod's game (a system mod named in `reads` is in the game, as one named in `dependencies` is), and its `setSetting` is
 what the mod reads.

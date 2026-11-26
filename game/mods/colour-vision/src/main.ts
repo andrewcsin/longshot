@@ -42,9 +42,7 @@ function update() {
 }
 
 update();
-changed.on(({ id }) => {
-  if (id !== "colour_vision")
-    return;
+changed.on("colour_vision", () => {
   try {
     update();
   } catch (e) {

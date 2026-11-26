@@ -41,10 +41,7 @@ function updateOpening() {
 }
 
 updateOpening();
-changed.on(({ id }) => {
-  if (id === OPENING_KEY)
-    updateOpening();
-});
+changed.on(OPENING_KEY, updateOpening);
 
 // ---- Skip title screen ----
 

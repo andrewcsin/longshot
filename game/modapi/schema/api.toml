@@ -425,8 +425,7 @@ name = "settings.read"
 risk = "low"
 told = "Can see the settings of other mods it names"
 since = "0.1"
-host = "longshot/settings' get() of another mod's setting, \"<mod>:<id>\" (api::services::store)"
-# (read only: settings.get("<mod>:<id>") for the ids mod.json's "reads" lists, and settings.changed for them; the
+# (read only: settings.readChanged, and settings.get("<mod>:<id>") for the ids mod.json's "reads" lists; the
 # prompt and the Mods tab name each one)
 
 [[permission]]

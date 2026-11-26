@@ -17,7 +17,4 @@ function update() {
 }
 
 update();
-changed.on(({ id }) => {
-  if (id === "field_of_view")
-    update();
-});
+changed.on("field_of_view", update);

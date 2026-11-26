@@ -42,7 +42,7 @@ use crate::json;
 use crate::manifest::setting::{self, SettingScope, SettingSpec, SettingType};
 use crate::manifest::{ModManifest, Version};
 use crate::storage::{Refused, Storage};
-use crate::value::Value;
+use crate::value::{Json, Value};
 
 /// Changes waiting at once; more are dropped (logged): a mod hears of them as its next change.
 pub const CHANGES: usize = 256;
@@ -1053,14 +1053,16 @@ impl Settings {
     // ---- the phase ----
 
     /// At the settings point (after `update`, order 12): the menu's sets made, a save's values (each setting of scope
-    /// `save` of a mod that runs took the slot's), the published values stored, and `settings.changed`'s payloads,
-    /// each mod's own (natives' kept for their next frame). `running`: the mods that run, with their manifests.
+    /// `save` of a mod that runs took the slot's), the published values stored, and the events' payloads, each
+    /// `(mod, event, payload)`: `settings.changed` of a mod's own setting, to it (natives' kept for their next frame),
+    /// and `settings.readChanged` to each other mod whose `reads` lists it. `running`: the mods that run, with their
+    /// manifests.
     pub fn fire(
         &mut self,
         _main: &MainThread,
         storage: &mut Storage,
         running: &[(String, Arc<ModManifest>)],
-    ) -> Vec<(String, Value)> {
+    ) -> Vec<(String, &'static str, Value)> {
         let edits =
             std::mem::take(&mut *self.menu.shared.edits.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for (id, key, v) in edits {
@@ -1107,16 +1109,33 @@ impl Settings {
         }
         let mut out = Vec::new();
         for (id, key, by) in std::mem::take(&mut self.changes) {
-            // (the mods whose "reads" list it hear it too, as "<mod>:<id>")
+            // (the mods whose "reads" list it are told by settings.readChanged, with its value now: null while its mod
+            // does not run, as settings.get("<mod>:<id>") reads it)
             let read = format!("{id}:{key}");
-            for (r, _) in running.iter().filter(|(r, m)| *r != id && m.reads.contains(&read)) {
-                out.push((
-                    r.clone(),
-                    Value::Record(vec![
-                        ("id".into(), Value::String(read.clone())),
-                        ("by".into(), Value::String(by.name().into())),
-                    ]),
-                ));
+            let mut readers = running.iter().filter(|(r, m)| *r != id && m.reads.contains(&read)).peekable();
+            if readers.peek().is_some() {
+                let owner = running.iter().find(|(r, _)| *r == id).map(|(_, m)| m.as_ref());
+                // (a native mod's, from its registration, running or not listed)
+                let native = || {
+                    self.native.get(&id).filter(|n| !n.script)?;
+                    self.native_get_any(storage, &id, &key).ok().map(|v| to_json(&v).to_string())
+                };
+                let value = self
+                    .other_value(storage, &id, owner, &key)
+                    .or_else(native)
+                    .and_then(|text| Json::parse(&text).ok())
+                    .map_or(Value::Null, Value::Json);
+                for (r, _) in readers {
+                    out.push((
+                        r.clone(),
+                        "settings.readChanged",
+                        Value::Record(vec![
+                            ("mod".into(), Value::String(id.clone())),
+                            ("id".into(), Value::String(key.clone())),
+                            ("value".into(), value.clone()),
+                        ]),
+                    ));
+                }
             }
             if self.native.get(&id).is_some_and(|n| n.script) {
                 // (a script mod's row: the menu shows its new value; the mod hears it by settings.changed, below)
@@ -1134,6 +1153,7 @@ impl Settings {
             if running.iter().any(|(r, m)| *r == id && m.setting(&key).is_some()) {
                 out.push((
                     id,
+                    "settings.changed",
                     Value::Record(vec![
                         ("id".into(), Value::String(key)),
                         ("by".into(), Value::String(by.name().into())),
@@ -1246,6 +1266,45 @@ mod tests {
             )
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn a_read_setting_is_told_by_read_changed_not_changed() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let mut s = Settings::new(Arc::new(MemOptions::with(&[])), Box::new(|_, _| None));
+        let owner = Arc::new(
+            parse(
+                br#"{"id":"mooki/a","name":"A","version":"1.0.0","runtime":"js","entry":"main.js","settings":[
+                  {"id":"speed","type":"slider","label":"Speed","min":0,"max":10,"default":5}]}"#,
+                Reader::Player,
+            )
+            .unwrap(),
+        );
+        let reader = Arc::new(
+            parse(
+                br#"{"id":"mooki/b","name":"B","version":"1.0.0","runtime":"js","entry":"main.js",
+                  "permissions":["settings.read"],"reads":["mooki/a:speed"]}"#,
+                Reader::Player,
+            )
+            .unwrap(),
+        );
+        s.attach(&main, &mut st, "mooki/a", &owner);
+        s.set(&main, &mut st, "mooki/a", &owner, "speed", &J::from(7)).unwrap();
+        let running = [("mooki/a".to_owned(), Arc::clone(&owner)), ("mooki/b".to_owned(), Arc::clone(&reader))];
+        let told = s.fire(&main, &mut st, &running);
+        assert_eq!(told.len(), 2, "{told:?}");
+        let to = |m: &str| told.iter().filter(|(r, _, _)| r == m).collect::<Vec<_>>();
+        let (_, ev, p) = to("mooki/a")[0];
+        assert_eq!((*ev, p.field("id")), ("settings.changed", Some(&Value::String("speed".into()))));
+        let b = to("mooki/b");
+        assert_eq!(b.len(), 1, "the reader's changed is not told: {told:?}");
+        let (_, ev, p) = b[0];
+        assert_eq!(*ev, "settings.readChanged");
+        assert_eq!(p.field("mod"), Some(&Value::String("mooki/a".into())));
+        assert_eq!(p.field("id"), Some(&Value::String("speed".into())));
+        assert_eq!(p.field("value"), Some(&Value::Json(Json::parse("7").unwrap())));
     }
 
     #[test]

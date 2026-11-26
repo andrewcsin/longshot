@@ -646,7 +646,7 @@ events' `order` in the schema; the fake game runs the same `Services::frame` (`g
 1. The Mods tab's edits, then the player's answers to the permission prompt; a mod that waited for a grant, or one in
    the start queue, starts (one a frame, in the resolver's load order).
 2. The native system mods' `frame`.
-3. `dev.reloading` (17) and the reloads ([dev.md](dev.md)), then `stopping` (18) and the Mods tab's switches
+3. `dev.reloading` (18) and the reloads ([dev.md](dev.md)), then `stopping` (19) and the Mods tab's switches
    (a mod turned off is stopped, one turned on starts at the next frame; [lifecycle](scripting.md#when-the-player-turns-your-mod-off)).
 4. The mods that stopped reaped, and the Mods tab's rows published.
 
@@ -663,11 +663,11 @@ In the game's test mode, a mod's test runner starts or ends next ([testing.md](t
    `died`, `lifted`, `thrown`, `dropped` (5 to 10), then `actors.damaged` (11), `actors.spawn`'s Promises settled from
    what the game made since; then what the mods' worker sites recorded since the last frame, to their listeners
    ([unsafe.md](unsafe.md)).
-8. `settings.changed` (12) and `permissions.changed` (13), for each mod on its own.
-9. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (14 to 16), then the
+8. `settings.changed` (12), `settings.readChanged` (13) and `permissions.changed` (14), for each mod on its own.
+9. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (15 to 17), then the
    pad's filters, and what the game reads until the next frame.
-10. The game's moments ([game-events.md](game-events.md)): `game.mapLoading` and `game.mapLoaded` (19, 20),
-    `game.saveWriting` (21), `game.flagChanged` (22) and `game.paused` (23).
+10. The game's moments ([game-events.md](game-events.md)): `game.mapLoading` and `game.mapLoaded` (20, 21),
+    `game.saveWriting` (22), `game.flagChanged` (23) and `game.paused` (24).
 11. Mods together (`Services::together_step`): the network's events, the workers' messages, calls between mods and
     their answers, mods' events and registries.
 12. The frame's writes (`api::services::writes`), the memory writes, the writes to actors, then a turned-off mod's

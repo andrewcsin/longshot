@@ -9,7 +9,9 @@ since = "0.1"
 doc = """The mod's declared settings: the `settings` of its mod.json, each with an id, a type, a label and a scope. \
 Their values are kept with the mod's data in the setting's scope (`global`, `profile` or `save`) and set by the player \
 in the mod's page of the Mods tab, or by the launcher with the game closed. A mod reads them with `get`, changes them \
-with `set`, and hears every change with `changed`. Needs no permission: they are the mod's own. With \
+with `set`, and hears every change with `changed` (`changed.on("text_speed", fn)` for some). Needs no permission: \
+they are the mod's own; another mod's that mod.json's `reads` lists is read with `get("<mod>:<id>")` and heard with \
+`readChanged`. With \
 `Longshot.exe mod types`, TypeScript knows each id and its value's type. See the [settings guide](settings.md)."""
 
 [[function]]
@@ -76,7 +78,21 @@ phase = "acquire"
 order = 12
 scope = "mod"
 payload = "SettingChanged"
-doc = """One of the mod's settings changed: the player set it in the Mods tab, the mod set it, or a setting of scope \
-`save` took a loaded save's value. Delivered in the acquire phase, after `update` and the items' events, \
-once for each setting that changed (a setting changed twice in a frame, once). Another mod's setting that \
-mod.json's `reads` lists is told too, its `id` as `"<mod>:<id>"`."""
+filter_ids = "SettingId"
+doc = """One of the mod's own settings changed: the player set it in the Mods tab, the mod set it, or a setting of \
+scope `save` took a loaded save's value. Delivered in the acquire phase, after `update` and the items' events, \
+once for each setting that changed (a setting changed twice in a frame, once). `changed.on("text_speed", fn)` or \
+`changed.on(["text_speed", "text_size"], fn)` hears only those (each one mod.json declares: another is \
+UnknownNameError when it subscribes); `changed.on(fn)` hears them all. Another mod's setting is never told here: \
+`readChanged` tells those."""
+
+[[event]]
+name = "readChanged"
+since = "0.1"
+permission = "settings.read"
+phase = "acquire"
+order = 13
+scope = "mod"
+payload = "SettingReadChanged"
+doc = """Another mod's setting that mod.json's `reads` lists changed (by its player, that mod, or a loaded save), with \
+its value now (null while that mod does not run). Delivered with `changed`, once a setting a frame."""

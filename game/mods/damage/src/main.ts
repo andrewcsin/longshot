@@ -9,7 +9,7 @@
 // and its row's place. Turning the mod off takes its rule away.
 
 import { damageTaken } from "longshot/rules";
-import settings, { changed } from "longshot/settings";
+import settings, { changed, readChanged } from "longshot/settings";
 import { damageScale } from "./damage.ts";
 
 /** The Cheats mod's Debug tools row, read only (null while that mod does not run). */
@@ -26,7 +26,8 @@ function update() {
 }
 
 update();
-changed.on(({ id }) => {
-  if (id === "damage_taken" || id === TOOLS)
+changed.on("damage_taken", update);
+readChanged.on(({ mod, id }) => {
+  if (`${mod}:${id}` === TOOLS)
     update();
 });

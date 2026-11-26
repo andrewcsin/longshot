@@ -307,6 +307,16 @@ fields = [
 ]
 
 [[record]]
+name = "SettingReadChanged"
+since = "0.1"
+doc = "What `settings.readChanged` carries: which setting of another mod, one mod.json's `reads` lists, changed, and its value now."
+fields = [
+  { name = "mod", type = "string", doc = "The mod whose setting it is (`\"mooki/text\"`)." },
+  { name = "id", type = "string", doc = "The setting's id, as that mod declares it (`get(\"<mod>:<id>\")` reads it)." },
+  { name = "value", type = "value", doc = "Its value now, as `get` reads it; null while that mod does not run." },
+]
+
+[[record]]
 name = "SettingsHostChanged"
 since = "0.1"
 doc = "What `settingsHost.changed` carries: the declarations' generation and whether the Insert menu is open."
@@ -1199,7 +1209,7 @@ name = "pressed"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 14
+order = 15
 payload = "ActionEvent"
 doc = "The action went down this frame (its key or its buttons, whichever came first)."
 
@@ -1208,7 +1218,7 @@ name = "released"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 15
+order = 16
 payload = "ActionEvent"
 doc = "The action went up this frame."
 
@@ -1231,7 +1241,7 @@ name = "moved"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 16
+order = 17
 payload = "PointerMoved"
 doc = "The mouse moved since the last frame, while the capture applies (not while the Insert menu is open)."
 

@@ -494,7 +494,7 @@ fn properties() -> J {
             json!({"type": "array", "uniqueItems": true, "maxItems": READS_MAX,
                    "items": {"type": "string", "maxLength": 160, "pattern": "^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*:[a-z][a-z0-9_-]*$"},
                    "description": "Other mods' settings the mod reads, read only: \"<mod id>:<setting id>\", at \
-                                   most 32 (settings.get and settings.changed with that id). Needs the permission \
+                                   most 32 (settings.get with that id, and settings.readChanged). Needs the permission \
                                    settings.read, which needs it; the prompt and the Mods tab name each. Only with \
                                    runtime"}),
         ),

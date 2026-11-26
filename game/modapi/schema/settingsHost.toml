@@ -220,7 +220,7 @@ name = "changed"
 since = "0.1"
 permission = "settings.host"
 phase = "acquire"
-order = 24
+order = 25
 payload = "SettingsHostChanged"
 doc = """The declarations' generation moved on (built, the menu's language changed), the declarations `decls` answered \
 not ready for are ready, or the Insert menu opened or closed: read `decls` again when the generation is new or it was \

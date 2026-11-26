@@ -279,6 +279,20 @@ pub fn reference(s: &Schema) -> String {
                             squash(&e.doc)
                         );
                     }
+                    None if e.filter_ids.is_some() => {
+                        o += &format!(
+                            "```\n{0}.on(listener: (e: {1}) => void, options?: {SUBSCRIBE_OPTIONS}) -> Subscription\n\
+                             {0}.on(ids: string | string[], listener: (e: {1}) => void, options?: {SUBSCRIBE_OPTIONS}) -> \
+                             Subscription\n```\n\n",
+                            local_name(n, &e.name),
+                            e.payload
+                        );
+                        o += &format!(
+                            "An [event](#event){to_mod}, told of every `id`, or of the ids given first (each the mod's \
+                             own: another is UnknownNameError when it subscribes). {}\n\n",
+                            squash(&e.doc)
+                        );
+                    }
                     None => {
                         o += &format!(
                             "```\n{}.on(listener: (e: {}) => void, options?: {SUBSCRIBE_OPTIONS}) -> Subscription\n```\n\n",

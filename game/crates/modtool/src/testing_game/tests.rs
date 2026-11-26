@@ -157,6 +157,48 @@ update.on(() => { throw new RangeError("out of range"); });"#,
 }
 
 #[test]
+fn changed_on_ids_hears_only_those_settings() {
+    let s = Scratch::new("changed-ids");
+    s.write(
+        "mod.json",
+        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": [],
+  "settings": [{ "id": "a", "type": "toggle", "label": "A" }, { "id": "b", "type": "toggle", "label": "B" },
+    { "id": "c", "type": "toggle", "label": "C" }] }"#,
+    );
+    s.write(
+        "src/main.js",
+        r#"import log from "longshot/log";
+import { changed } from "longshot/settings";
+changed.on("a", ({ id }) => log.info(`one ${id}`));
+changed.on(["a", "b"], ({ id }) => log.info(`two ${id}`));
+changed.on(({ id }) => log.info(`all ${id}`));
+for (const bad of ["nope", ["a", "nope"], [], 3]) {
+  try { changed.on(bad, () => {}); log.info("refused none"); } catch (e) { log.info(`refused ${e.name}`); }
+}"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "ids": async (game, assert) => {
+    await game.frames(1);
+    for (const id of ["a", "b", "c"]) game.setSetting(id, true);
+    await game.frames(2);
+    const said = game.logs.map((l) => l.text);
+    assert.deepEqual(said.filter((t) => t.startsWith("one ")), ["one a"], said.join("\n"));
+    assert.deepEqual(said.filter((t) => t.startsWith("two ")), ["two a", "two b"], said.join("\n"));
+    assert.deepEqual(said.filter((t) => t.startsWith("all ")), ["all a", "all b", "all c"], said.join("\n"));
+    assert.deepEqual(said.filter((t) => t.startsWith("refused ")),
+      ["refused UnknownNameError", "refused UnknownNameError", "refused ArgumentError", "refused ArgumentError"],
+      said.join("\n"));
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "ids").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",

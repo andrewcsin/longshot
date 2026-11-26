@@ -395,7 +395,8 @@ impl Services {
             .collect()
     }
 
-    /// `settings.changed` (order 12) then `permissions.changed` (order 13), after `update`.
+    /// `settings.changed` and `settings.readChanged` (orders 12 and 13, each change's together) then
+    /// `permissions.changed` (order 14), after `update`.
     pub fn changed_events(&mut self, main: &MainThread) -> Vec<Outgoing> {
         let running = self.running();
         let mut out: Vec<Outgoing> = self
@@ -403,7 +404,7 @@ impl Services {
             .get_mut()
             .fire(main, self.storage.get_mut(), &running)
             .into_iter()
-            .map(|(id, payload)| Outgoing { path: "settings.changed", to: Some(ModId::new(id)), payload })
+            .map(|(id, path, payload)| Outgoing { path, to: Some(ModId::new(id)), payload })
             .collect();
         let changed = self.perms.get_mut().fire(main);
         // (a mod whose grants changed has its network grant sent again: game/DESIGN.md "Still to port", 2)

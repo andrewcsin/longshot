@@ -934,10 +934,7 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 return fail(at, "declared twice");
             }
             let t = names.parse(&at, string(&at, "type", &f["type"])?, true)?;
-            if matches!(
-                t,
-                Type::Value | Type::Bytes | Type::List(_) | Type::Feature | Type::Callback | Type::Subscription
-            ) {
+            if matches!(t, Type::Bytes | Type::List(_) | Type::Feature | Type::Callback | Type::Subscription) {
                 return fail(at, format!("a record field cannot be {} yet", t.text()));
             }
             // (an options record's field may be another options record declared before it: `where` of a rule)
@@ -1125,6 +1122,7 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 filter: None,
                 filter_fields: Vec::new(),
                 filter_required: false,
+                filter_ids: None,
             });
         }
         handles[i].functions = fns;
@@ -1298,7 +1296,7 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 &at,
                 ev,
                 &["name", "since", "permission", "phase", "order", "payload", "doc"],
-                &["scope", "filter", "filter_required"],
+                &["scope", "filter", "filter_required", "filter_ids"],
             )?;
             let to_mod = match e.get("scope").map(Tv::as_str) {
                 None | Some(Some("all")) => false,
@@ -1374,6 +1372,12 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 Some(Tv::Boolean(b)) if !*b || filter.is_some() => *b,
                 Some(_) => return fail(at, "filter_required is true or false, and true only with a filter"),
             };
+            // (filter_ids: on() takes the payload's ids it is told of first, of this TypeScript type)
+            let filter_ids = match e.get("filter_ids") {
+                None => None,
+                Some(Tv::String(t)) if filter.is_none() && !t.is_empty() => Some(t.clone()),
+                Some(_) => return fail(at, "filter_ids is the ids' TypeScript type, on an event with no filter"),
+            };
             // (the module longshot's own event, `stopping`, is named alone, as its functions are)
             let path = if ns == ROOT_NS { ename.clone() } else { format!("{ns}.{ename}") };
             out.events.push(Event {
@@ -1392,6 +1396,7 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
                 filter,
                 filter_fields,
                 filter_required,
+                filter_ids,
             });
         }
 

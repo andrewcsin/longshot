@@ -16,7 +16,4 @@ function update() {
 }
 
 update();
-changed.on(({ id }) => {
-  if (id === "text_speed" || id === "text_size")
-    update();
-});
+changed.on(["text_speed", "text_size"], update);

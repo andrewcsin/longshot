@@ -15,8 +15,9 @@ use super::writes::OotUndo;
 impl Services {
     /// One phase of the game's frame (the acquire phase, once a game frame on the main thread): every service's step
     /// and every event, in the events' order (`frame` 0, `storage.save.loaded` 1, `update` 2, the items' and actors'
-    /// 3 to 11, `settings.changed` 12, `permissions.changed` 13, the actions' and the pointer's 14 to 16, the game's
-    /// moments 19 to 23, the system modules' 24 to 26), the filters at their points, the together step (calls between mods, their events and
+    /// 3 to 11, `settings.changed` 12, `settings.readChanged` 13, `permissions.changed` 14, the actions' and the pointer's 15 to 17,
+    /// the game's
+    /// moments 20 to 24, the system modules' 25 to 27), the filters at their points, the together step (calls between mods, their events and
     /// registries, the network's and the workers' deliveries), the writes asked this frame, and the frame's end (the
     /// rules' tables, the world's answers,
     /// the placed sounds, the passes and the world layer published). `dt`: the frame's seconds. The loader's own
@@ -70,7 +71,7 @@ impl Services {
         }
         self.input_step(main, scripts);
         self.game_events_step(main, scripts);
-        // (the system modules' events: the Insert menu's settings, the Mods tab; orders 24 to 26)
+        // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 27)
         self.settings_host_step(main, scripts);
         self.mods_host_step(main, scripts);
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)

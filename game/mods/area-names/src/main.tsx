@@ -68,7 +68,7 @@ update.on(() => {
   const s = game.state();
   apply(banner.step(seenOf(s.mode), s.map, now, settings.get("area_name_banner")));
 });
-changed.on(({ id }) => {
-  if (id === "area_name_banner" && !settings.get("area_name_banner"))
+changed.on("area_name_banner", () => {
+  if (!settings.get("area_name_banner"))
     apply(banner.hide());
 });

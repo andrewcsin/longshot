@@ -45,12 +45,12 @@ A file of `host/` or `gpu/` names no `oot_` or `hos_oot_` symbol: the game's hoo
 
 The C is gone where the Rust replaced it, and the host and the renderer call the Rust through `game.h` by the names the
 C had (the hook sites' slots and tables, `game_*`, the `hos_*` the host already called). A feature on a hook site is
-written as Field of view is:
+written as the camera's lens is:
 
 - the site's slot is `game-sites`', made from `sites.def` (a built-in mod's own site's from its `sites.toml`, with
   no line there: Text speed and size's, in `mods/text`); the core installs its engine callbacks at start
-  (`crates/oot/src/engine.rs`), and a system mod puts its handler on the sites its manifest names (the Field of view mod
-  on `camera.lens`, over `oot::sysmods::fov::lens`);
+  (`crates/oot/src/engine.rs`: the camera API's lens on `camera.lens`, `oot::camera::lens`, which the Field of view
+  mod's `setFovScale` scales), and a Rust system mod puts its handler on the sites its manifest names;
 - the handler takes the site's registers as a `GuestCtx` and calls safe code: no `extern "C"` of its own;
 - the guest's addresses and the fields' offsets are named constants (`oot::layout`), never numbers in feature code;
 - every access is checked (`GuestPtr::read` and `write`: not in the null page, aligned, inside the guest window) and

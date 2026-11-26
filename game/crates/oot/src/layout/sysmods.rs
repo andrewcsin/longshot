@@ -1,4 +1,4 @@
-//! The game of the built-in mods whose code is still the core's (Field of view, Damage, Skip title screen: each moves
+//! The game of the built-in mods whose code is still the core's (Damage, Skip title screen: each moves
 //! into its mod's folder with its port): the registers their sites hand over, the fields of the game's records they
 //! read and write, and the fixed addresses of build e0f3ccfa (Ocarina of Time 1.1.1) the C named. The other built-in
 //! mods' layouts are their own (`game/mods/<name>/src/layout.rs`).
@@ -18,39 +18,6 @@ pub mod shared {
     /// The event manager's active event, the field the game's `SeqQueryIsEventRunning` reads: not 0 while an event (a
     /// conversation, a cutscene) runs. (also layout::state)
     pub const EVENT_ACTIVE: Field<u64> = Field::new(0x68);
-}
-
-/// Field of view: the hook site `camera.lens` (after the camera update loads its vertical angle into s0; x19 the
-/// camera), before the game builds its projection (including the cached half-angle tangent CPU culling uses).
-pub mod fov {
-    use super::Field;
-
-    /// The camera, at the site.
-    pub const CAMERA_REG: usize = 19;
-    /// The vertical angle the game just loaded, in radians (`s0`).
-    pub const ANGLE_VREG: usize = 0;
-    /// A camera's views.
-    pub const CAMERA_VIEWS: Field<u64> = Field::new(0x18);
-    /// The views' first: the view the camera builds.
-    pub const VIEWS_FIRST: Field<u64> = Field::new(8);
-    /// The vtable of `sead::LookAtCamera`: only such a view is a gameplay view.
-    pub const LOOK_AT_CAMERA_VTABLE: u64 = 0x84c1_8a88;
-    /// The pointer to CameraMgr's pointer (`0x84ca6bc0`). (also layout::camera: the free view makes the same check)
-    pub const CAMERA_MGR_HOLDER: u64 = 0x84ca_6bc0;
-    /// CameraMgr's count of cameras.
-    pub const CAMERA_MGR_COUNT: Field<u32> = Field::new(32);
-    /// CameraMgr's cameras: the first is camera zero, the one that supplies the gameplay view.
-    pub const CAMERA_MGR_CAMERAS: Field<u64> = Field::new(40);
-    /// A camera's view (camera zero's is the gameplay view).
-    pub const CAMERA_VIEW: Field<u64> = Field::new(120);
-    /// The smallest vertical lens the scaled angle keeps: 5 degrees, in radians.
-    pub const ANGLE_MIN: f32 = 0.087_266_46;
-    /// The largest: 140 degrees, in radians.
-    pub const ANGLE_MAX: f32 = 2.443_461;
-    /// An angle at or past this (pi) is no lens.
-    pub const ANGLE_PI: f32 = core::f32::consts::PI;
-    /// The percentages the row takes; anything else is 100.
-    pub const PERCENT_RANGE: core::ops::RangeInclusive<i32> = 50..=150;
 }
 
 /// Damage taken: the hook sites `player.lifeHit` (before the damage's cas: the hit in x9, whole, before the game

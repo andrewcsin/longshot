@@ -26,7 +26,8 @@ sites hand it what they already hold.
 The lens site is the core's engine callback (`oot::camera::lens::lens`). Before it tells `fov_hook`, it multiplies the
 angle of camera zero's gameplay view by the mods' field-of-view factor (`setFovScale`: each mod's, a live effect in the
 journal, composed on the main thread into one f32 the callback reads with a relaxed load), held to 5 to 140 degrees.
-Event cameras, other views and a broken link keep the game's angle, and s0 is written only when it changes.
+Event cameras, other views and a broken link keep the game's angle, and s0 is written only when it changes. The Field of
+view setting is a TypeScript mod over that call (`game/mods/fov`).
 
 The hooks may run on the game's job workers, so two records are shared, each under a sequence count: the view as the
 hooks last saw it (the hooks write, the main thread reads) and the override (the main thread writes, the hooks read).

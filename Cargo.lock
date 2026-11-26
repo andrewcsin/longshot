@@ -3034,7 +3034,6 @@ dependencies = [
  "serde_json",
  "sysmod-cheats",
  "sysmod-damage",
- "sysmod-fov",
  "sysmod-heart-containers",
  "sysmod-shadows",
  "sysmod-skip-title",
@@ -5903,18 +5902,6 @@ dependencies = [
 
 [[package]]
 name = "sysmod-damage"
-version = "0.1.0"
-dependencies = [
- "api",
- "game-sites",
- "guest",
- "host-sys",
- "oot",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sysmod-fov"
 version = "0.1.0"
 dependencies = [
  "api",

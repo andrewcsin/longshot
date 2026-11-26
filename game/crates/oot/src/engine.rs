@@ -9,10 +9,10 @@
 //! Outcome sites (`HOS_SITE_OUTCOME`: a branch, allow, jump, replace or can-return site on a worker thread) can only be
 //! set at start: nothing is set there at run time. A built-in mod's outcome site (Voice language's
 //! `options.voiceWritten`, in its own `sites.toml`) has its engine callback in the mod's crate, installed by
-//! `longshot-game` at start right after these ([`MOD_OUTCOME_SITES`] lists them). The system mods' other sites (Field of view, text speed,
+//! `longshot-game` at start right after these ([`MOD_OUTCOME_SITES`] lists them). The system mods' other sites (text speed,
 //! Damage taken, sprint, widescreen, Skip title, shadows) are not installed here: each mod handles its own through
-//! the API. `camera.lens` has both: the core's callback serves the mods' cameras, and the Field of view mod's handler
-//! hands its row to it while it runs.
+//! the API. `camera.lens` is the core's: its callback applies the mods' field-of-view factors (`longshot/camera`'s
+//! `setFovScale`, the Field of view mod's setting among them) and serves the mods' cameras.
 
 use game_sites::{Handler, SiteCx, SiteId, chain};
 use guest::GuestCtx;
@@ -54,8 +54,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
         EngineCallback { site: "zstd.stream", handler: Handler::C(host_sys::sites::zstd_stream()) },
         EngineCallback { site: "zstd.frames", handler: Handler::C(host_sys::sites::zstd_frames()) },
         rust("camera.followYaw", on_camera_follow_yaw),
-        // (the gameplay angle scaled by the Field of view mod's row, which its handler hands down the chain; the mods'
-        // cameras' field of view)
+        // (the gameplay angle scaled by the mods' field-of-view factors; the mods' cameras' field of view)
         rust("camera.lens", on_camera_lens),
         // (heart protection, the Debug tab's, whichever mod set it: the Damage taken mod's handler scales before it)
         rust("player.lifeHit", on_life_hit),
@@ -145,13 +144,9 @@ fn on_camera_update(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 /// `camera.lens`: the gameplay view's angle scaled by the mods' field-of-view factors (`longshot/camera`'s
-/// `setFovScale`, and the Field of view mod's row while its handler hands it down the chain,
-/// `sysmods::fov::with_row`), a mod's camera told it, and a mod's override with a field of view in its place.
+/// `setFovScale`), a mod's camera told it, and a mod's override with a field of view in its place.
 fn on_camera_lens(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let row = crate::sysmods::fov::percent(crate::sysmods::fov::row_now());
-    let k = crate::camera::lens::scale();
-    let k = if row == 100 { k } else { crate::camera::lens::compose([f64::from(k), f64::from(row) / 100.0]) };
-    crate::camera::lens::lens_by(cx.guest(), k);
+    crate::camera::lens::lens(cx.guest());
     0
 }
 

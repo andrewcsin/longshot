@@ -49,7 +49,6 @@ members = [
     # (the native system mods: one crate each, game/mods/<name>; the TypeScript ones beside them are no crates)
     "game/mods/cheats",
     "game/mods/damage",
-    "game/mods/fov",
     "game/mods/heart-containers",
     "game/mods/shadows",
     "game/mods/skip-title",
@@ -108,7 +107,6 @@ game-ui = { path = "game/crates/ui" }
 # (the native system mods, for longshot-game's list)
 sysmod-cheats = { path = "game/mods/cheats" }
 sysmod-damage = { path = "game/mods/damage" }
-sysmod-fov = { path = "game/mods/fov" }
 sysmod-heart-containers = { path = "game/mods/heart-containers" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-skip-title = { path = "game/mods/skip-title" }

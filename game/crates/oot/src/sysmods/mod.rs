@@ -9,21 +9,18 @@
 //!
 //! A feature's site callbacks and game access that only its mod uses are the mod's own (`game/mods/<name>/src`,
 //! beside its `sites.toml`). What stays here is what more than one user shares: the guest access the core's callbacks
-//! use too (Field of view's lens, which serves the camera API; Damage taken's life writes, which heart protection
-//! uses), the widescreen picture `longshot-game` reads, and the helpers below. A mod's outcome site (`HOS_SITE_OUTCOME`
+//! use too (Damage taken's life writes, which heart protection uses), the widescreen picture `longshot-game` reads, and the helpers below. A mod's outcome site (`HOS_SITE_OUTCOME`
 //! in `game/sites.def`, which nothing may set at run time: Voice language's `options.voiceWritten`) has its engine
 //! callback in the mod's own crate, installed by `longshot-game` at start ([`crate::engine::MOD_OUTCOME_SITES`]).
 //!
 //! | Feature | Module |
 //! |---|---|
-//! | Field of view (`host/oot_fov.c`) | [`fov`] |
 //! | Damage taken (`host/oot_damage.c`) | [`damage`] |
 
 use crate::layout::sysmods::shared as layout;
 use crate::mem;
 
 pub mod damage;
-pub mod fov;
 
 /// Whether an event (a conversation, a cutscene) is running: the event manager has an active event, the field the
 /// game's `SeqQueryIsEventRunning` reads. No event manager reads as none.

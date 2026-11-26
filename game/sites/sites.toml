@@ -1457,10 +1457,9 @@ within = "physics.driveTargetOther"   # (its function, f_804f5030)
 # after the driven body's other copy, the second; the first hands Havok a zero velocity)
 point = { from = "physics.driveTargetOther", vcall = 0x190, ordinal = 1, of = 2 }
 
-# The gameplay field of view (game/crates/oot/src/sysmods/fov.rs). The core's, not the Field of view mod's: the core's
-# engine callback here serves the public camera API (oot::camera's fov_hook and near_hook, api::services::camera: a
-# mod's camera hears the angle, an override puts its own in place) whether that mod runs or not; the mod's handler only
-# hands its row down the chain (oot::sysmods::fov::with_row).
+# The gameplay field of view (game/crates/oot/src/camera/lens.rs). The core's: its engine callback here serves the public
+# camera API (the mods' setFovScale factors, which the Field of view mod's setting is; oot::camera's fov_hook and
+# near_hook, api::services::camera: a mod's camera hears the angle, an override puts its own in place).
 [[site]]
 name = "camera.lens"
 doc = "The camera update has loaded the camera's vertical angle into s0 (x19 the camera), before it builds the projection"

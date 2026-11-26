@@ -220,12 +220,6 @@ unsafe extern "C" {
     pub fn hos_mouse_cam_take(dx: *mut i32, dy: *mut i32) -> c_int;
     /// host/nn_hid.c: the menu's Mouse sensitivity (1 the default).
     pub fn hos_mouse_sensitivity() -> c_double;
-    /// host/prompts.c: the button prompts, given a text box before the game draws it.
-    pub fn hos_prompts_text_draw(text_box: u64);
-    /// host/prompts.c: the same, given a text box before its layout reads its status.
-    pub fn hos_prompts_text_layout(text_box: u64);
-    /// host/prompts.c: the same, given FreeType's glyph slot before it is rendered.
-    pub fn hos_prompts_glyph(slot: u64);
     /// host/rx_backend.c: the temporal upscalers' camera jitter for the projection at guest address `projection`, in
     /// clip space: 1 with it in `out` (two floats), 0 when none is added this frame.
     pub fn hos_dlss_jitter_clip(projection: u64, out: *mut f32) -> c_int;

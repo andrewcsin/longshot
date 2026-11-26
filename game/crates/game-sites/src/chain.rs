@@ -43,7 +43,7 @@ pub enum Handler {
     Fn(SiteFn),
     /// A Rust closure with its state; let go once no hook can run it any more.
     Shared(SharedSiteFn),
-    /// A C function of the host's (a host feature on a site: the zstd decodes, the prompts, the mouse look).
+    /// A C function of the host's (a host feature on a site: the zstd decodes, the mouse look).
     C(CSiteFn),
 }
 

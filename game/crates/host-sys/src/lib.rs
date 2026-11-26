@@ -725,39 +725,6 @@ pub mod locations {
 /// The host's own features that sit on the game's sites: the game side's callbacks read the site's registers and hand
 /// them over.
 pub mod features {
-    /// The button prompts, given a text box before the game draws it.
-    pub fn prompts_text_draw(text_box: u64) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call; the host reads the guest through its own checked reads.
-        unsafe {
-            crate::ffi::hos_prompts_text_draw(text_box);
-        }
-        #[cfg(feature = "fake")]
-        let _ = text_box;
-    }
-
-    /// The button prompts, given a text box before its layout reads its status.
-    pub fn prompts_text_layout(text_box: u64) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call; the host reads the guest through its own checked reads.
-        unsafe {
-            crate::ffi::hos_prompts_text_layout(text_box);
-        }
-        #[cfg(feature = "fake")]
-        let _ = text_box;
-    }
-
-    /// The button prompts, given FreeType's glyph slot before it is rendered.
-    pub fn prompts_glyph(slot: u64) {
-        #[cfg(not(feature = "fake"))]
-        // SAFETY: a value call; the host reads the guest through its own checked reads.
-        unsafe {
-            crate::ffi::hos_prompts_glyph(slot);
-        }
-        #[cfg(feature = "fake")]
-        let _ = slot;
-    }
-
     /// The Output resolution's size, `(width, height)`: 2560 x 1440 as the game ships (`hos_output_size`). Under the
     /// stand-in host, the shipped size.
     #[must_use]
@@ -2442,6 +2409,29 @@ pub mod romfs {
         #[cfg(feature = "fake")]
         {
             crate::fake::romfs_get(rel).map(|b| b[..b.len().min(want)].to_vec())
+        }
+    }
+
+    /// A `.zs` file of the RomFS decoded as it streams, each piece handed to `piece` in order (`false` from it stops
+    /// the stream): `true` when the whole file came and `piece` took every part. The stand-in host's RomFS files are
+    /// taken as decoded already, in one piece.
+    pub fn zs_stream(rel: &str, mut piece: impl FnMut(&[u8]) -> bool) -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            type Piece<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
+            extern "C" fn each(arg: *mut core::ffi::c_void, p: *const u8, n: usize) -> core::ffi::c_int {
+                // SAFETY: arg is the Piece below, alive for the call; p holds n bytes the host decoded.
+                let (f, s) = unsafe { (&mut *arg.cast::<Piece<'_>>(), core::slice::from_raw_parts(p, n)) };
+                core::ffi::c_int::from(f(s))
+            }
+            let r = crate::c_string(rel);
+            let mut f: Piece<'_> = &mut piece;
+            // SAFETY: a NUL-terminated path, a callback of the host's type and its argument, alive for the call.
+            unsafe { crate::ffi::hos_zs_romfs_stream(r.as_ptr(), each, (&raw mut f).cast()) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::romfs_get(rel).is_some_and(|b| piece(&b))
         }
     }
 

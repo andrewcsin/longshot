@@ -3,9 +3,10 @@
 //!
 //! Each callback lives beside its feature (the high-fps fixes in [`crate::fixes::high_fps`], the barriers in
 //! [`crate::fixes::barrier`], the opening skip in [`crate::session`] ...); this module only lists them, and holds the
-//! few that sit over a host feature (the mouse look, the button prompts, the zstd decodes, the camera centering, the
-//! upscalers' jitter): those read their site's registers here and hand them to the host's C through `host-sys`. The
-//! rendering sites' (Native HDR's scene format, the dynamic resolution, the fixed scale) are [`crate::render`]'s.
+//! few that sit over a host feature (the mouse look, the zstd decodes, the camera centering, the upscalers' jitter):
+//! those read their site's registers here and hand them to the host's C through `host-sys`. The button prompts' three
+//! (`text.boxDraw`, `text.boxLayout`, `font.glyphRender`) read theirs here and run in [`crate::prompts`]. The rendering
+//! sites' (Native HDR's scene format, the dynamic resolution, the fixed scale) are [`crate::render`]'s.
 //!
 //! Outcome sites (a branch, allow, jump, replace or can-return site on a worker thread) can only be
 //! set at start: nothing is set there at run time. A built-in mod's outcome site (Voice language's
@@ -213,19 +214,19 @@ fn on_life_write(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// `text.boxDraw` (entry): the text box, before the game draws it, to the button prompts (changed while the game
 /// runs).
 fn on_text_box_draw(cx: &mut SiteCx<'_, '_>) -> i32 {
-    host_sys::features::prompts_text_draw(cx.guest().x(layout::PROMPTS_BOX_REG));
+    crate::prompts::text_draw(cx.guest().x(layout::PROMPTS_BOX_REG));
     0
 }
 
 /// `text.boxLayout` (entry): the text box, before its layout looks at its status.
 fn on_text_box_layout(cx: &mut SiteCx<'_, '_>) -> i32 {
-    host_sys::features::prompts_text_layout(cx.guest().x(layout::PROMPTS_BOX_REG));
+    crate::prompts::text_layout(cx.guest().x(layout::PROMPTS_BOX_REG));
     0
 }
 
 /// `font.glyphRender` (entry): FreeType's glyph slot, before `ft_smooth_render` reads it.
 fn on_font_glyph_render(cx: &mut SiteCx<'_, '_>) -> i32 {
-    host_sys::features::prompts_glyph(cx.guest().x(layout::PROMPTS_GLYPH_REG));
+    crate::prompts::glyph(cx.guest().x(layout::PROMPTS_GLYPH_REG));
     0
 }
 

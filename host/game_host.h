@@ -149,9 +149,6 @@ int hos_site_present_pre_acquire(Ctx *c);
 int hos_site_present_window_made(Ctx *c);
 uint32_t hos_prompts_font_entry(uint32_t entry);
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap);
-void hos_prompts_text_draw(uint64_t box);
-void hos_prompts_text_layout(uint64_t box);
-void hos_prompts_glyph(uint64_t slot);
 int hos_mem_mapped(uint64_t addr, uint64_t n);
 
 /* ---- main's image (gen/image.c, the lift's; hos.h has its build id) */

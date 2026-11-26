@@ -1,5 +1,5 @@
-//! The C functions of the site runtime, for the host's own C that sits on sites (the zstd decodes, the button
-//! prompts, the mouse look, the scene format) and for the host's frame (`game_phase_run`). Their names and meanings
+//! The C functions of the site runtime, for the host's own C that sits on sites (the zstd decodes, the mouse look,
+//! the scene format) and for the host's frame (`game_phase_run`). Their names and meanings
 //! are the C runtime's (`host/game/sites.h`, `phases.h`), so that C keeps working unchanged.
 
 use core::ffi::{CStr, c_char, c_int, c_void};

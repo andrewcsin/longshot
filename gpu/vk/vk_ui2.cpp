@@ -3,7 +3,7 @@
 // into a draw list each present; the renderer only uploads what changed and draws it.
 //
 // Each present, ui2_tick (menu_tick, after modui_tick) gathers the input the way modui_tick does for the old mods' windows (the
-// mouse through MkwVkHost.pointer, read once a present for both: modui_pointer_read; the controller's D-pad, confirm and back
+// mouse through MkwVkHost.pointer, read once a present for both: ui_input.h; the controller's D-pad, confirm and back
 // as the menu answers them, with its repeat; the keys from the window's queue, and typed text while a field is typed into,
 // both only while the last frame said a UI2 window has the focus and no old window has it), hands it over
 // (MkwVkHost.ui2_present) and keeps the frame it gets back, the host's until the next call. ui2_draw (menu_record, inside the
@@ -38,12 +38,12 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // (ImGui::ShadeVertsLinearUV: a polygon textured as AddImageRounded is)
 #include "ui2_draw.h"
+#include "ui_input.h"       // (the pointer read this present, and whether an old window has the focus)
 #include "vk_game_font.h"   // (the game's own menu font, for the UI's fallbacks)
 #include "vk_imgui.h"       // (user_texture, user_texture_kept: the pages' and images' textures)
 #include "vk_menu.h"        // (opts.menu_theme, menu_is_open)
 #include "vk_menu_hit.h"    // (to_image: the pointer in the window image's pixels)
 #include "vk_menu_keys.h"   // (the buttons that confirm and go back)
-#include "vk_modui.h"       // (the old mods' UI: its focus, and the pointer it read this present)
 #include "vk_world_depth.h"  // (World roots tested against the scene's depth)
 #include "vk_world_layer.h"  // (World roots drawn in the scene: occlude "depth")
 #include "world_depth.h"
@@ -535,7 +535,7 @@ void ui2_tick() {
         // the mouse: what modui_tick read of it this present, or read here when it did not (one read a present clears its
         // presses: both UIs see the same ones)
         MkwVkPointer ptr{};
-        int got = modui_pointer_read(&ptr);
+        int got = ui_input_pointer_read(&ptr);
         if (got < 0) got = host->pointer && host->pointer(&ptr) ? 1 : 0;
         if (got > 0) {
             int mx = 0, my = 0;
@@ -550,7 +550,7 @@ void ui2_tick() {
         in.released = held_buttons & ~in.buttons;
         held_buttons = in.buttons;
         if (hosting) in.flags |= MKW_UI2_IN_MENU_OPEN | MKW_UI2_IN_HOSTED;
-        else if (modui_own_focus()) in.flags |= MKW_UI2_IN_OLD_FOCUS;   // (an old window has the input: it keeps it)
+        else if (ui_input_old_focus()) in.flags |= MKW_UI2_IN_OLD_FOCUS;   // (an old window has the input: it keeps it)
         // (the keyboard's state as the system has it, only while a window of the game's is in front, as modui_tick)
         HWND fg = GetForegroundWindow();
         DWORD fg_pid = 0;
@@ -714,7 +714,7 @@ void transform_since(ImDrawList* dl, int v0, int c0, ImVec2 from, ImVec2 to, flo
 }
 
 /// The game's picture in the window (pixels), as the present places it (letterboxed to its aspect): a World root's
-/// point is a fraction of it (as modui_layout.cpp picture_rect)
+/// point is a fraction of it
 void picture_rect(float w, float h, float aspect, float out[4]) {
     if (!(aspect > 0) || !(aspect < 1e3f)) aspect = 16.0f / 9.0f;
     out[0] = 0, out[1] = 0, out[2] = w, out[3] = h;

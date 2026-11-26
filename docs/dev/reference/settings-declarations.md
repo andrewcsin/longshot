@@ -13,7 +13,7 @@ the generic mod UI, for every mod.
 
 ## The interface
 
-`MkwVkRenderer` (`gpu/vk/vk_api.h`, `MKWVK_API_VERSION` 57) has eight members, in the shape of `game.h`'s
+`MkwVkRenderer` (`gpu/vk/vk_api.h`, `MKWVK_API_VERSION` 57) has eight members, and a ninth since version 67, in the shape of `game.h`'s
 `game_setting_*` (a system mod's settings the other way round). The host wraps them as `rx_setting_*`
 (`host/rx_backend.c`, `host/game_host.h`), and the game side reads them through `host_sys::renderer_settings`.
 
@@ -26,7 +26,10 @@ the generic mod UI, for every mod.
 | `renderer_setting_set(key, v)` | the value set as the menu's arrows set it (the Quality preset made Custom, a restart noted, saved): 1, 0 no such row, -1 fixed on this PC, -2 no step reaches it |
 | `renderer_setting_press(key)` | a button's action, made at the menu's next tick (1 taken) |
 | `renderer_setting_put_text(key, utf8)` | a text row's text, applied at the menu's next tick as its Enter applies it (1 taken) |
+| `renderer_setting_states(keys, n, out, found)` | (version 67, right after the eight) `n` rows' states, as `renderer_setting_state` gives each, under one hold of the menu's lock: `found[i]` 1 read, 0 no such row (`out[i]` zeroed); the rows read. A page's rows a frame in one call, where a call a row cost a lock and a crossing each (`settings_host`'s `rows`) |
 
+`tests/test_renderer_setting_states.py` checks the wiring: the version-67 member right after version 57's (the
+order rule of `tests/vk_host_members.py`, `renderer_members`), set in `mkwvk_init`, wrapped by `rx_setting_states`.
 Every call is short and takes the menu's lock: any thread. A press and a text are queued for the menu's own thread, as
 the menu's own keys act there.
 

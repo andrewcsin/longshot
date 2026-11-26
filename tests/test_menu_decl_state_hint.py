@@ -4,7 +4,8 @@ that has no line for a value (hint(v, -1) returning nullptr, as most do) must no
 The TS menu (system/menu) reads every row's state at the start (MkwVkTable.renderer_setting_state, gpu/vk/vk_menu.cpp
 menu_decl_state). Its hint line was once made as std::string(hint(v, -1)), which throws std::logic_error ("basic_string:
 construction from null") for a row with no line now, and the renderer stopped the game at start ("vk: FATAL:
-std::logic_error came out of renderer_setting_state"). This cuts the lines of menu_decl_state that make the hint out of
+std::logic_error came out of renderer_setting_state"). This cuts the lines of decl_state_locked (menu_decl_state's and
+version 67's menu_decl_states' row read, the menu's lock held) that make the hint out of
 the real source and runs them, with the real modules and model (tests/menu_model_fixture.py), over each row's every
 value, the restart tag on and off.
 
@@ -103,7 +104,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
-    state = block(MENU.read_text(encoding="utf-8"), "int menu_decl_state(const char* key, MkwVkSettingState* out) {")
+    state = block(MENU.read_text(encoding="utf-8"), "int decl_state_locked(const char* key, MkwVkSettingState* out) {")
     hint = between(state, START, END)
     with tempfile.TemporaryDirectory(prefix="menu-decl-state-") as tmp:
         subprocess.run([str(compile_menu(args.cxx, MAIN.replace("// HINT", hint), tmp))], check=True)

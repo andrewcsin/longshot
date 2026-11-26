@@ -4107,7 +4107,10 @@ void menu_tick() {
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
     const bool mine = pid == GetCurrentProcessId();
-    struct MicTick { bool focused; ~MicTick() { mic_test_tick(focused); } } mic_tick{mine};
+    // (the microphone test stops without the focus; RX_VK_MENU_SCRIPT's runs never have it (headless, or an unfocused
+    // window), so there it counts as focused: its scripted Enter on Test microphone starts the test as a player's does)
+    static const bool menu_scripted = getenv("RX_VK_MENU_SCRIPT") != nullptr;
+    struct MicTick { bool focused; ~MicTick() { mic_test_tick(focused); } } mic_tick{mine || menu_scripted};
     bool press[K_N] = {};
     for (int i = 0; i < K_N; i++) {
         const bool down = mine && (GetAsyncKeyState(keys[i]) & 0x8000) != 0;

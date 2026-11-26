@@ -210,6 +210,35 @@ mod tests {
     }
 
     #[test]
+    fn move_before_upgrading_can_reuse_an_unmarked_custom_store_cache() {
+        let root = crate::scratch("shader-cache-pre-upgrade-move");
+        let cache = root.join("builder");
+        let original = root.join("custom-store");
+        let moved = root.join("relocated");
+        let driver = "gpu and driver\n";
+        let legacy = format!("{driver}LONGSHOT_SHADER_STORE={}\n", original.display());
+        let old = super::super::cache_dir(&cache, "translator", &legacy).unwrap();
+        let env = |k: &str| (k == "LONGSHOT_SHADER_STORE").then(|| moved.display().to_string());
+        let hint = |k: &str| match k {
+            "LONGSHOT_PREVIOUS_SHADER_STORE" => Some(original.display().to_string()),
+            _ => env(k),
+        };
+        store(&original, 42);
+        file(&old, "longshot_programs.bin", b"HSP1", 42, 1);
+        fs::rename(&original, &moved).unwrap(); // The old builder has never written a marker.
+        assert!(!old.join(LEGACY_STORE).exists());
+        assert_ne!(resolve(&cache, "translator", driver, &env), Some(old.clone()));
+        assert_ne!(resolve(&cache, "translator", "another GPU\n", &hint), Some(old.clone()));
+        store(&moved, 7);
+        assert_ne!(resolve(&cache, "translator", driver, &hint), Some(old.clone()));
+        store(&moved, 42);
+        assert_eq!(resolve(&cache, "translator", driver, &hint), Some(old.clone()));
+        assert_eq!(legacy_driver(&old, driver, hint), Some(legacy));
+        remember_legacy(&old, driver, hint);
+        assert_eq!(resolve(&cache, "translator", driver, &env), Some(old));
+    }
+
+    #[test]
     fn truncated_or_inconsistent_store_does_not_validate_the_program_cache() {
         let root = crate::scratch("shader-store-bounds");
         let dir = root.join("pack");

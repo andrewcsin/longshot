@@ -215,6 +215,8 @@ struct Build<'d, 'c, 'x, 'r> {
     rt: &'r mut RootTree,
     seen: std::collections::HashSet<u32>,
     order: Vec<Item>,
+    /// The taffy nodes given up for fresh ones this layout (see `lose_children`), removed once it is built.
+    dropped: Vec<NodeId>,
 }
 
 struct Item {
@@ -396,13 +398,42 @@ impl Build<'_, '_, '_, '_> {
                 let Some(cn) = self.node(*c, at, &mine, down, depth + 1, place) else { continue };
                 kids.push(cn);
             }
-            if self.rt.tree.children(me).ok().as_deref() != Some(&kids[..]) {
+            let was = self.rt.tree.children(me).unwrap_or_default();
+            if was != kids {
+                let me = self.lose_children(id, at, me, &was, &kids);
                 let _ = self.rt.tree.set_children(me, &kids);
+                return Some(me);
             }
         } else if self.rt.tree.child_count(me) > 0 {
+            let was = self.rt.tree.children(me).unwrap_or_default();
+            let me = self.lose_children(id, at, me, &was, &[]);
             let _ = self.rt.tree.set_children(me, &[]);
+            return Some(me);
         }
         Some(me)
+    }
+
+    /// `me` (node `id`, `order[at]`) about to have `kids` for `was`: a fresh taffy node in its place when it loses one.
+    /// taffy keeps the out-of-flow boxes a node lays out (a List's rows, anything absolute) in a list of its own that
+    /// only the node's own layout pass rewrites: a node left with no children (laid out as a leaf) or hidden keeps it,
+    /// and rounding the layout then reads a child already removed from the tree ("invalid SlotMap key used"). Its
+    /// parent loses it in turn, so the path up to the root is fresh too; the subtrees below keep their caches.
+    fn lose_children(&mut self, id: u32, at: usize, me: NodeId, was: &[NodeId], kids: &[NodeId]) -> NodeId {
+        if was.iter().all(|c| kids.contains(c)) {
+            return me;
+        }
+        let style = self.rt.tree.style(me).cloned().unwrap_or_default();
+        let fresh = match self.rt.tree.get_node_context(me).copied() {
+            Some(m) => self.rt.tree.new_leaf_with_context(style, m),
+            None => self.rt.tree.new_leaf(style),
+        };
+        let Ok(fresh) = fresh else { return me };
+        self.rt.ids.insert(id, fresh);
+        if let Some(it) = self.order.get_mut(at) {
+            it.nid = fresh;
+        }
+        self.dropped.push(me);
+        fresh
     }
 }
 
@@ -430,15 +461,25 @@ pub fn layout_root(
 ) -> RootLayout {
     let inh = Inherited::root(cx.theme);
     let serial = doc.serial;
-    let mut b = Build { doc, cx, rt, seen: std::collections::HashSet::new(), order: Vec::new() };
+    let mut b = Build {
+        doc,
+        cx,
+        rt,
+        seen: std::collections::HashSet::new(),
+        order: Vec::new(),
+        dropped: Vec::new(),
+    };
     let Some(top) = b.node(root, usize::MAX, &inh, 0, 1, Placed::Own) else {
         return RootLayout::default();
     };
     let room = |a: Option<f32>| a.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
     let space = Size { width: room(avail[0]), height: room(avail[1]) };
-    let Build { order, cx, rt, seen, .. } = b;
-    // (what is no longer in the root let go of)
+    let Build { order, cx, rt, seen, dropped, .. } = b;
+    // (what is no longer in the root let go of, and the nodes given up for fresh ones)
     let tree = &mut rt.tree;
+    for nid in dropped {
+        let _ = tree.remove(nid);
+    }
     rt.ids.retain(|id, nid| {
         let keep = seen.contains(id);
         if !keep {

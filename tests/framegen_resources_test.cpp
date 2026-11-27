@@ -23,6 +23,7 @@ using VmaAllocation = void*;
 constexpr int kMaxMult = 8;
 struct Device { VkDevice device{}; bool push_descriptor = true, offscreen = false; std::mutex present_mu; } dev;
 struct Options { int framegen = 2; } opts;
+namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
 auto vkCmdPushDescriptorSetKHR = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(uintptr_t(1));
 constexpr uint32_t FG_COPY_COMP_SPV[] = {0}, FG_LUMA_COMP_SPV[] = {0}, FG_FLOW_COMP_SPV[] = {0},
                    FG_MEDIAN_COMP_SPV[] = {0}, FG_SYNTH_COMP_SPV[] = {0}, FG_SCALE_COMP_SPV[] = {0};
@@ -132,6 +133,7 @@ int run(const std::string& phase) {
     // Resize must drain old work before releasing it, then roll back a partially allocated replacement.
     clear_model(); opts.framegen = 2; CHECK(init()); CHECK(ensure_size({}, 1720, 720));
     CHECK(live.size() == 53 && barriers == 12 && framegen_on());
+    headset::is = true; CHECK(!framegen_on()); headset::is = false;   // (no made frames with the headset)
     const int count = attempts; CHECK(ensure_size({}, 1720, 720) && attempts == count);
     submitted = true; idle = false; fail_at = attempts + 8;
     CHECK(!ensure_size({}, 3440, 1440)); CHECK(waits == 2 && idle);

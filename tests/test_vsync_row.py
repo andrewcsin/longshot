@@ -52,6 +52,7 @@ static int unsetenv(const char* name) { return _putenv_s(name, ""); }
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 /* OPTIONS */
 Options opts;
+namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
 /* VSYNC */
 int main(int argc, char** argv) {
     const int run = argc > 1 ? std::atoi(argv[1]) : -1;   // (the environment's choice for the run, -1: none: the row's)
@@ -59,6 +60,9 @@ int main(int argc, char** argv) {
     for (int v = 0; v <= 2; v++) {
         opts.vsync = v;
         CHECK(menu_vsync() == (run >= 0 ? run : v) && opts.vsync == v);   // (for the run; the row keeps the player's)
+        headset::is = true;   // (the window must not pace the headset's frames: Auto is Off, the player's On stays)
+        CHECK(menu_vsync() == (run >= 0 ? run : v ? v : 2) && opts.vsync == v);
+        headset::is = false;
     }
     unsetenv("RX_VK_FIFO");   // (read once, at the first present: a run's switches are its own from the start)
     unsetenv("RX_VK_IMMEDIATE");
@@ -92,6 +96,7 @@ bool temporal = true;       // (a temporal Upscaler chosen: DLSS-G's inputs, vk_
 bool temporal_wanted() { return temporal; }
 DlssWhy dlss_why() { return why; }
 void logf(const char*, ...) {}
+namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
 /* RUNS */
 /* MOST */
 /* CAPPED */
@@ -189,6 +194,11 @@ int main() {
     if (framegen_now() != 4 || swapchain_framegen() != 4 || swapchain_dlssg())
         return std::fprintf(stderr, "FAIL: 4x without a temporal Upscaler runs at %dx, DLSS-G's swapchain %d\n", framegen_now(),
                             (int)swapchain_dlssg()), 1;
+    // (the headset on: no frame is made, whatever the row says)
+    headset::is = true;
+    if (framegen_now() || swapchain_framegen() || swapchain_dlssg())
+        return std::fprintf(stderr, "FAIL: frame generation runs at %dx with the headset on\n", framegen_now()), 1;
+    headset::is = false;
     temporal = true;
     std::puts(windows ? "PASS: the present mode for each V-Sync choice (Windows)" : "PASS: the present mode for each V-Sync choice (Linux)");
 }

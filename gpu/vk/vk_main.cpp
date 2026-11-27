@@ -1070,14 +1070,16 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     static std::string told_display;
     if (!opts.hdr) told = -1;
     if (opts.hdr) {
+        const bool headset_on = headset::wanted();   // (its picture is the game's SDR one)
         for (const auto& f : formats)
             if ((f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
-                f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
+                f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && !headset_on)
                 fmt = f, dev.hdr = true;
         std::string display;   // (the display Windows was asked about, named in the line: a PC can have several)
         if (!dev.hdr) {
-            const int system_hdr = dev.swapchain_colorspace ? system_hdr_on(&display) : -1;
-            dev.hdr_sdr_why = !dev.swapchain_colorspace ? hdr_sdr_no_extension
+            const int system_hdr = dev.swapchain_colorspace && !headset_on ? system_hdr_on(&display) : -1;
+            dev.hdr_sdr_why = headset_on            ? hdr_sdr_headset
+                              : !dev.swapchain_colorspace ? hdr_sdr_no_extension
                               : system_hdr == 0     ? hdr_sdr_os_off
                               : system_hdr == 1     ? hdr_sdr_driver
                                                     : hdr_sdr_unknown;
@@ -1089,11 +1091,13 @@ bool create_swapchain(uint32_t width, uint32_t height) {
                 "", " (no VK_EXT_swapchain_colorspace)", " (HDR is off for this display in Windows' display settings)",
                 (" though Windows has HDR on for this display: the graphics driver offers the game none (a clean reinstall of "
                  "the driver, then a restart: longshot.magicbean.dev/help)"),
-                " (is HDR on in the display settings?)"};
+                " (is HDR on in the display settings?)", ""};
             static_assert(sizeof why / sizeof *why == hdr_sdr_count, "create_swapchain: a line for each HdrSdrWhy");
             if (dev.hdr)
                 logf("vk: HDR: an HDR10 surface (format %d), paper white %d nits, peak %d nits", (int)fmt.format, opts.hdr_white,
                      opts.hdr_peak);
+            else if (headset_on)
+                logf("vk: HDR: the headset is on: SDR");
             else
                 logf("vk: HDR: the display%s lists no HDR10 surface%s: SDR", display.c_str(), why[dev.hdr_sdr_why]);
         }

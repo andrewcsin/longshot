@@ -12,6 +12,8 @@ on the compute path (issue 2245), and "mesh shaders no" there was read as a driv
 
     python -I -B tests/test_mesh_mode_switch.py
 """
+import sys
+import os
 import argparse
 import re
 import subprocess
@@ -21,6 +23,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 
 RULE = r'''#include "mesh_mode.h"
 #include <cstdio>
@@ -129,9 +133,9 @@ def check_source():
         raise SystemExit("FAIL: save() keeps an old mesh_shaders= line among the lines it does not write")
     # (#2434: the game owns the settings: no area mod declares a Mesh shaders row, so nothing reads or writes the line;
     # an old one is kept as any line the game does not know)
-    for mod in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
-        if '"mesh_shaders"' in mod.read_text(encoding="utf-8") or '"mesh_mode"' in mod.read_text(encoding="utf-8"):
-            raise SystemExit("FAIL: %s declares a Mesh shaders setting" % mod.relative_to(ROOT).as_posix())
+    for mod in mod_manifest.folders(ROOT / "game" / "mods"):
+        if {s.get("id") for s in mod_manifest.read(mod).get("settings", [])} & {"mesh_shaders", "mesh_mode"}:
+            raise SystemExit("FAIL: %s declares a Mesh shaders setting" % Path(mod).relative_to(ROOT).as_posix())
     if "mesh_mode" in (vk / "vk_menu.h").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: the options still have a mesh_mode field")
 

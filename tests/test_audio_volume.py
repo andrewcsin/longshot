@@ -11,8 +11,8 @@ defaults.
 
     python -I -B tests/test_audio_volume.py [--cc gcc]
 """
+import sys
 import argparse
-import json
 import os
 import re
 import subprocess
@@ -22,6 +22,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 
 
 def read(*parts):
@@ -134,7 +136,7 @@ def source_checks():
             "HOS_SETTING(mute_in_background, HOS_OPT_MUTE_BACKGROUND, 0)" not in player:
         raise SystemExit("nn_audio.c: the volume is not read as volume (default 100) and mute_in_background (off)")
     # (the game owns both: system/audio declares them, 0 to 100% by 5 and off, outside the quality preset)
-    audio_mod = json.loads(read("game", "mods", "audio", "mod.json"))
+    audio_mod = mod_manifest.read(ROOT / "game" / "mods" / "audio")
     decls = {s["id"]: s for s in audio_mod["settings"]}
     volume, mute = decls.get("volume"), decls.get("mute_in_background")
     if not volume or (volume.get("type"), volume.get("min"), volume.get("max"), volume.get("step"), volume.get("default")) != \

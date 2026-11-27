@@ -70,6 +70,15 @@ class Classify(unittest.TestCase):
         self.assertEqual(self.kind([p], {p: mod_json()}, {}), "pack")
         self.assertEqual(self.kind([p], {p: mod_json()}, {p: "{not json"}), "pack")
 
+    def test_mod_toml_is_read_as_its_json_twin(self):
+        j, t = "game/mods/fov/mod.json", "game/mods/fov/mod.toml"
+        toml_text = 'id = "system/fov"\nname = "Field of view (wide)"\napi = "0.1"\n'
+        # (a mod.json made a mod.toml with the same build keys: TypeScript only; with another api: a pack)
+        old = {j: json.dumps({"id": "system/fov", "name": "Field of view", "api": "0.1"})}
+        self.assertEqual(self.kind([j, t], old, {t: toml_text}), "ts")
+        self.assertEqual(self.kind([j, t], old, {t: toml_text.replace('"0.1"', '"0.2"')}), "pack")
+        self.assertEqual(self.kind([t], {t: toml_text}, {t: "id = ["}), "pack")
+
     def test_rust_system_mod_is_a_pack(self):
         self.assertEqual(self.kind(["game/mods/audio/src/lib.rs"], {}, {"game/mods/audio/Cargo.toml": "[package]"}), "pack")
         self.assertEqual(self.kind(["game/mods/audio/src/x.ts"], {"game/mods/audio/Cargo.toml": "[package]"}, {}), "pack")

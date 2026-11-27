@@ -13,7 +13,7 @@ C and #2411's hos_game_fov export are gone.
 
 python -I -B tests/test_game_fov.py
 """
-import json
+import os
 import re
 import sys
 import unittest
@@ -21,6 +21,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 from sitecheck import engine_callback, host_sites, site  # noqa: E402
 
 
@@ -49,7 +51,7 @@ class FieldOfViewTests(unittest.TestCase):
         engine = read("game/crates/game-core/src/engine.rs")
         self.assertRegex(engine, r'rust\("camera\.lens", on_camera_lens\)', "the core's callback is not installed on camera.lens")
         self.assertIn("crate::camera::lens::lens(cx.guest())", engine, "the core's lens is not the mods' factor")
-        manifest = json.loads(read("game/mods/fov/mod.json"))
+        manifest = mod_manifest.read(ROOT / "game/mods/fov")
         self.assertEqual((manifest["runtime"], manifest["entry"]), ("js", "src/main.ts"))
         self.assertNotIn("sites", manifest, "the Field of view mod has no site of its own: the lens is the core's")
         self.assertEqual(manifest["permissions"], ["camera.write"])
@@ -61,7 +63,7 @@ class FieldOfViewTests(unittest.TestCase):
         self.assertFalse((ROOT / "game/crates/game-core/src/fov.rs").exists())
 
     def test_the_setting_keeps_the_rows_key_range_and_id(self):
-        (row,) = json.loads(read("game/mods/fov/mod.json"))["settings"]
+        (row,) = mod_manifest.read(ROOT / "game/mods/fov")["settings"]
         self.assertEqual((row["id"], row["type"], row["min"], row["max"], row["step"], row["default"]),
                          ("field_of_view", "slider", 50, 150, 5, 100))
         self.assertEqual((row["store"], row["legacyId"], row["defaultText"]), ("options", 51, "100% (original)"))

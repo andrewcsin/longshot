@@ -9,8 +9,8 @@ speaker page (its rows' keys and the host's answers for them).
 
 python -I -B tests/test_pad_speaker.py [--cc gcc]
 """
+import sys
 import argparse
-import json
 import os
 import re
 from pathlib import Path
@@ -19,6 +19,8 @@ import tempfile
 
 RUN_ALL_ARGS = []
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 SWITCHES = [name for name in os.environ if name.startswith("HOS_PAD_SPEAKER")]
 
 
@@ -59,7 +61,7 @@ def main():
     assert "game_pad_route_mode(i)" in speaker and "Navi" not in speaker and "ocarina_seen" not in speaker
     # (#2434: the game owns the speaker's own rows now: system/audio declares each, in the page's order, and the host
     # reads them from the game's snapshot)
-    audio = json.loads((ROOT / "game/mods/audio/mod.json").read_text(encoding="utf-8"))
+    audio = mod_manifest.read(ROOT / "game/mods/audio")
     decls = {s["id"]: s for s in audio["settings"] if s["id"].startswith("pad_speaker_")}
     assert list(decls) == keys, (list(decls), keys)
     assert (decls["pad_speaker_sync"]["min"], decls["pad_speaker_sync"]["max"], decls["pad_speaker_sync"]["step"]) == (-100, 150, 10)

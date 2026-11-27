@@ -9,7 +9,6 @@ renderer's option table (gpu/vk/vk_replay.cpp) and the other ids. Rumble changes
     python -I -B tests/test_rumble_menu.py [--cxx g++]
 """
 import argparse
-import json
 import os
 import re
 import subprocess
@@ -21,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from menu_model_fixture import menu_model_prelude, menu_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 MENU = ROOT / "gpu" / "vk" / "vk_menu.cpp"
 
 
@@ -234,7 +235,7 @@ def option_ids():
     if not re.search(r"\bHOS_SETTING\(\s*rumble_strength\s*,\s*9\s*,\s*100\s*\)", pad):
         raise SystemExit("host/pad_sdl.c does not read Vibration strength from the game's settings (rumble_strength, #2434)")
     # (#2434: the game owns the row: system/controls declares it, 25% to 200% in steps of 25, stopping at its ends)
-    controls = json.loads(read("game", "mods", "controls", "mod.json"))
+    controls = mod_manifest.read(ROOT / "game" / "mods" / "controls")
     decl = next((s for s in controls["settings"] if s["id"] == "rumble_strength"), None)
     if not decl or (decl.get("min"), decl.get("max"), decl.get("step"), decl.get("default")) != (25, 200, 25, 100) \
             or decl.get("stopsAtEnds") is not True or "host" not in decl.get("abi", []):

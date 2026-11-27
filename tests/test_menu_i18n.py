@@ -7,6 +7,7 @@ present in every translated table. No game, no compiler.
 Run with: python -I tests/test_menu_i18n.py
 """
 from pathlib import Path
+import os
 import json
 import re
 import sys
@@ -16,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from menu_model_fixture import menu_sources  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 VK = ROOT / "gpu" / "vk"
 
 
@@ -69,11 +72,11 @@ class MenuI18nTests(unittest.TestCase):
         # its own: their labels, help, choices and hints, as game/mods/*/src writes them, a Rust string's line breaks joined)
         for path in sorted((ROOT / "game" / "mods").glob("*/src/*.rs")):
             self.menu.update(c_strings(re.sub(r"\\\n\s*", "", path.read_text(encoding="utf-8"))))
-        # (and a built-in mod's rows of the menu as its mod.json declares them: a Rust mod's every setting, a script
+        # (and a built-in mod's rows of the menu as its manifest declares them: a Rust mod's every setting, a script
         # mod's with a place)
-        for path in sorted((ROOT / "game" / "mods").glob("*/mod.json")):
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-            rust = (path.parent / "Cargo.toml").is_file()
+        for folder in mod_manifest.folders(ROOT / "game" / "mods"):
+            manifest = mod_manifest.read(folder)
+            rust = (Path(folder) / "Cargo.toml").is_file()
             for s in manifest.get("settings", []):
                 if not rust and "place" not in s:
                     continue

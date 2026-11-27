@@ -64,7 +64,7 @@ import subprocess
 import sys
 import time
 
-from . import common, packs, vcs
+from . import common, mod_manifest, packs, vcs
 
 ROOT = common.ROOT
 WHO = "dev.py check"
@@ -75,8 +75,8 @@ FULL_PATHS = re.compile(r"^(builder/crates/(a64|lift|llvm|mir|passes|sem|sites|e
                         r"synthetic-game|longshot-builder)/|builder/Cargo\.(toml|lock)$|game/sites/|"
                         r"game/crates/(site-table|game-sites|guest)/|(.*/)?sites\.toml$|gen/|toolchain/|(.*/)?Cargo\.lock$|"
                         r"rust-toolchain)")
-TS_SOURCE = re.compile(r"^game/mods/([^/]+)/(src/.+|mod\.json)$")
-# (a mod.json key whose change the game takes only from a build or at a start of its table: the API it is written for, its
+TS_SOURCE = re.compile(r"^game/mods/([^/]+)/(src/.+|mod\.json|mod\.toml)$")
+# (a manifest key whose change the game takes only from a build or at a start of its table: the API it is written for, its
 # hooks and sites, what it may do, its id, its runtime and how a system mod is switched on)
 RESTART_KEYS = ("abi", "api", "hooks", "sites", "permissions", "id", "runtime", "system")
 KINDS = ("none", "ts", "pack", "full")
@@ -93,17 +93,29 @@ def die(text):
 
 # ---- what changed, and what to build ----
 
+def manifest_text(text_of, folder):
+    """(name, text) of the mod `folder`'s manifest through text_of (mod.toml first, then mod.json), None when it has
+    neither"""
+    for name in mod_manifest.NAMES:
+        text = text_of("%s/%s" % (folder, name))
+        if text is not None:
+            return name, text
+    return None
+
+
 def mod_json_change(old, new):
-    """Why a mod.json's change needs a build (its texts at the two revisions, None where it is not there), or None: only
-    keys outside RESTART_KEYS changed. Compared parsed, so spacing and key order never count"""
+    """Why a manifest's change needs a build (its (name, text) at the two revisions, None where it is not there; a bare
+    text is a mod.json's), or None: only keys outside RESTART_KEYS changed. Compared parsed, so the format (mod.toml
+    or mod.json), spacing and key order never count"""
+    old, new = (("mod.json", t) if isinstance(t, str) else t for t in (old, new))
     if old is None or new is None:
-        return "a mod.json %s" % ("added" if old is None else "removed")
+        return "a manifest %s" % ("added" if old is None else "removed")
     try:
-        a, b = json.loads(old), json.loads(new)
+        a, b = mod_manifest.loads(*old), mod_manifest.loads(*new)
     except ValueError as e:
-        return "a mod.json that is not JSON (%s)" % e
+        return "a manifest that does not parse (%s)" % e
     if not isinstance(a, dict) or not isinstance(b, dict):
-        return "a mod.json that is not an object"
+        return "a manifest that is not an object"
     keys = [k for k in RESTART_KEYS if a.get(k) != b.get(k)]
     return "its %s changed" % ", ".join(keys) if keys else None
 
@@ -126,8 +138,9 @@ def classify(changed, old_text, new_text):
         cargo = "game/mods/%s/Cargo.toml" % m.group(1)
         if new_text(cargo) is not None or old_text(cargo) is not None:
             why = why or "%s is a Rust system mod's (compiled into the game)" % p
-        elif m.group(2) == "mod.json":
-            r = mod_json_change(old_text(p), new_text(p))
+        elif m.group(2) in mod_manifest.NAMES:
+            folder = "game/mods/%s" % m.group(1)
+            r = mod_json_change(manifest_text(old_text, folder), manifest_text(new_text, folder))
             if r:
                 why = why or "%s: %s" % (p, r)
     if why:

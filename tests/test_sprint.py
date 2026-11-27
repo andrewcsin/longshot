@@ -21,7 +21,7 @@ capture menu screenshots before and after. Report the Linux build, applicable Ti
 any suite failures also present on the baseline. This fixture does not exercise physical L3 or either platform's input.
 python -I -B tests/test_sprint.py   (needs a C and a C++ compiler)
 """
-import json
+import os
 import re
 import subprocess
 import sys
@@ -31,6 +31,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 from compiler_command import compiler_command, windows_arguments  # noqa: E402
 import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code out of a source)
 
@@ -245,7 +247,7 @@ class SprintTests(unittest.TestCase):
         rows = (ROOT / "game" / "mods" / "sprint-walk" / "src" / "settings.rs").read_text(encoding="utf-8")
         self.assertIn('pub const SPRINT: &str = "sprint";', rows, "the Sprint setting does not save as sprint=")
         self.assertIn("pub const SPRINT: u16 = 97;", rows, "the Sprint setting is not HOS_OPT_SPRINT's for input movies")
-        manifest = json.loads((ROOT / "game" / "mods" / "sprint-walk" / "mod.json").read_text(encoding="utf-8"))
+        manifest = mod_manifest.read(ROOT / "game" / "mods" / "sprint-walk")
         sprint_row = next(s for s in manifest["settings"] if s["id"] == "sprint")
         self.assertEqual((sprint_row["type"], sprint_row.get("default")), ("toggle", False), "Sprint is not off by default")
         self.assertEqual(sprint_row["legacyId"], 97)

@@ -1,14 +1,26 @@
 """The pipeline tour's route: the Debug tab's action numbers as the source has them (game/crates/game-core's debug.rs and
-travel.rs, the cheats mod's mod.json and debug.json), the stops each part visits and the presses made there."""
+travel.rs, the cheats mod's manifest and debug.json), the stops each part visits and the presses made there."""
 import json
 import os
 import re
 
+from devtools import mod_manifest
 from tours import ROOT
 
 def read(path):
     with open(os.path.join(ROOT, path), encoding="utf-8") as f:
         return f.read()
+
+
+def manifest_of(root_read, folder):
+    """The manifest of the mod `folder` (from the root), mod.toml or mod.json, through `root_read`"""
+    for name in mod_manifest.NAMES:
+        try:
+            text = root_read("%s/%s" % (folder, name))
+        except OSError:
+            continue
+        return mod_manifest.loads(name, text)
+    raise SystemExit("pipeline_tour: %s has no mod.toml or mod.json" % folder)
 
 
 def define(text, name):
@@ -53,7 +65,7 @@ def actions(root_read=read):
     """The action numbers and the lists they index: {age, item, bancs, teleports: [(name, adult_only)], dungeons,
     items: {pouch name: (index, kind)}}"""
     debug, travel = root_read("game/crates/game-core/src/debug.rs"), root_read("game/crates/game-core/src/travel.rs")
-    manifest, data = json.loads(root_read("game/mods/cheats/mod.json")), json.loads(root_read("game/mods/cheats/debug.json"))
+    manifest, data = manifest_of(root_read, "game/mods/cheats"), json.loads(root_read("game/mods/cheats/debug.json"))
     labels = next((s.get("options", []) for s in manifest.get("settings", []) if s.get("id") == "teleport_to"), [])
     ages = bancs(travel)
     if len(ages) != len(labels):

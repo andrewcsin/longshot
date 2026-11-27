@@ -7,7 +7,6 @@ Measurements section, the runtime's freshness against its base and pack, the pin
     python -I -B tests/test_dev_ab.py
 """
 import argparse
-import glob
 import json
 import os
 import re
@@ -20,6 +19,8 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 from devtools import ab, packs  # noqa: E402
 from tours import route  # noqa: E402
 
@@ -123,12 +124,11 @@ class Scenes(unittest.TestCase):
                 with open(os.path.join(menu, name), encoding="utf-8") as f:
                     for m in re.finditer(r'\.row\(\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
                         rows[m.group(1)] = (m.group(2), m.group(3), name)
-        # (and the built-in mods' settings, Rust or TypeScript, as each one's game/mods/<name>/mod.json declares them; a key
+        # (and the built-in mods' settings, Rust or TypeScript, as each one's game/mods/<name> manifest declares them; a key
         # the renderer's rows still hold is theirs here: the area mods declare the same keys, #2434, until step f takes the
         # rows away)
-        for path in sorted(glob.glob(os.path.join(ROOT, "game", "mods", "*", "mod.json"))):
-            with open(path, encoding="utf-8") as f:
-                manifest = json.load(f)
+        for path in mod_manifest.folders(os.path.join(ROOT, "game", "mods")):
+            manifest = mod_manifest.read(path)
             for s in manifest.get("settings", []):
                 rows.setdefault(s["id"], (s["label"], s, path))
         with open(os.path.join(ROOT, "game", "options.h"), encoding="utf-8") as f:

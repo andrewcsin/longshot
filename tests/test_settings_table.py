@@ -12,8 +12,8 @@ here has not: their lines are checked to be the system mods' (their labels in ga
 
     python -I -B tests/test_settings_table.py [--cxx g++]
 """
+import os
 import argparse
-import json
 from functools import lru_cache
 from pathlib import Path
 import sys
@@ -25,6 +25,8 @@ from menu_model_fixture import built_menu  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 PAGE = (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8")
 ACTIONS = {"Restart", "Quit"}
 # (the system mods' settings on the four tabs, by their labels: each placed by its declaration, menu_places.tsv)
@@ -107,7 +109,7 @@ class SettingsTableTests(unittest.TestCase):
         self.assertEqual(found, [("Debug", "Player: Damage taken", "Normal")])
         # (the damage system mod's setting, drawn from the game side: its declaration places it on the Debug tab, under
         # Heart protection, and the renderer describes no row of it)
-        mod = json.loads((ROOT / "game" / "mods" / "damage" / "mod.json").read_text(encoding="utf-8"))
+        mod = mod_manifest.read(ROOT / "game" / "mods" / "damage")
         setting = next(s for s in mod["settings"] if s["label"] == "Damage taken")
         self.assertEqual((setting["place"]["tab"], setting["place"].get("after")), ("debug", "heart_protection"))
         self.assertEqual(setting["options"][setting["default"]], "Normal")

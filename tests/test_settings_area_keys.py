@@ -9,12 +9,15 @@ system/controls. Each area mod's fields are the reader's: "abi" names
 
     python -I -B tests/test_settings_area_keys.py
 """
+import os
 import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 import test_menu_ini_keys as ini   # noqa: E402
 
 AREAS = ["audio", "controls", "developer", "gameplay", "graphics", "interface"]
@@ -36,12 +39,12 @@ def declared():
     """{key: (area, setting)} of every area mod's settings"""
     out = {}
     for area in AREAS:
-        path = ROOT / "game/mods" / area / "mod.json"
-        if not path.is_file():
-            fail(f"game/mods/{area}/mod.json is missing: an area mod (api::settings::AREA_MODS)")
-        m = json.loads(path.read_text(encoding="utf-8"))
+        folder = ROOT / "game/mods" / area
+        if not mod_manifest.has(folder):
+            fail(f"game/mods/{area}'s manifest is missing: an area mod (api::settings::AREA_MODS)")
+        m = mod_manifest.read(folder)
         if m.get("id") != f"system/{area}":
-            fail(f"game/mods/{area}/mod.json: its id is not system/{area}")
+            fail(f"game/mods/{area}'s manifest: its id is not system/{area}")
         for s in m.get("settings", []):
             key = s.get("id")
             if key in out:

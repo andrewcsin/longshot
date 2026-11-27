@@ -36,6 +36,8 @@ from menu_model_fixture import menu_text  # noqa: E402
 RUN_ALL_SKIP = {"windows": "the tour runs on Linux (/proc, the bridge's Unix socket): checked on Linux"}
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+from devtools import mod_manifest  # noqa: E402
 TOUR = ROOT / "scripts" / "pipeline_tour.py"
 bridge = drive = lists = memory = route = vkprofile = None   # (the client and the tour's parts: main imports them)
 
@@ -160,8 +162,8 @@ def source(tour, a):
         keys.update(re.findall(r'\.key = "([^"]+)"', text("game/menu/rows.c")))
     for p in sorted((ROOT / "game" / "mods").glob("*/src/*.rs")):
         keys.update(re.findall(r'&str = "([a-z0-9_\-]+)";', p.read_text(encoding="utf-8")))
-    for p in sorted((ROOT / "game" / "mods").glob("*/mod.json")):   # (a script system mod's settings: their ids)
-        keys.update(re.findall(r'"id":\s*"([a-z0-9_\-]+)"', p.read_text(encoding="utf-8")))
+    for p in mod_manifest.folders(ROOT / "game" / "mods"):   # (a system mod's settings: their ids)
+        keys.update(s["id"] for s in mod_manifest.read(p).get("settings", []) if "id" in s)
     for key in tour.BASE_INI:
         if key not in keys:
             fail("%s: no Insert menu row writes it to longshot_options.ini" % key)

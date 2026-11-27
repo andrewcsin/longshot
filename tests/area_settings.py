@@ -1,13 +1,15 @@
-"""The game's settings as the checks read them (#2434): the area mods' declarations (game/mods/<area>/mod.json, the
+"""The game's settings as the checks read them (#2434): the area mods' declarations (game/mods/<area>/mod.toml or mod.json, the
 settings' owner since the cutover) and a stand-in for host/game_settings.h's HOS_SETTING in the checks that compile host
 code alone.
 
     from area_settings import setting, HOS_SETTING_C
 """
-import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from devtools import mod_manifest  # noqa: E402
 AREAS = ["audio", "controls", "developer", "gameplay", "graphics", "interface"]
 
 
@@ -15,7 +17,7 @@ def settings():
     """{key: (area, declaration)} of every area mod's settings"""
     out = {}
     for area in AREAS:
-        m = json.loads((ROOT / "game" / "mods" / area / "mod.json").read_text(encoding="utf-8"))
+        m = mod_manifest.read(ROOT / "game" / "mods" / area)
         for s in m.get("settings", []):
             out[s["id"]] = (area, s)
     return out

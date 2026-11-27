@@ -163,7 +163,8 @@ mod tests {
     fn the_manifest_names_every_site_and_row() {
         let m = crate::manifest();
         assert_eq!(m.id, "system/widescreen");
-        assert_eq!(m.permissions.as_ref(), ["hooks.unsafe"]);
+        // (gfx.seen: the ring wheel's drawing, which the menu sides follow)
+        assert_eq!(m.permissions.as_ref(), ["hooks.unsafe", "gfx.seen"]);
         assert_eq!(m.sites.len(), 23);
         assert!(m.sites.iter().all(|s| s.starts_with("wide.") || s.starts_with("ui.")));
         assert_eq!(m.settings.len(), 12);

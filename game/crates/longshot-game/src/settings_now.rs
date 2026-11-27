@@ -322,6 +322,11 @@ impl DocOptions {
     pub fn from_renderer(&self, key: &str, text: &str) {
         let text = text.trim_end_matches(['\r', '\n']);
         let mut changed = !key.is_empty() && self.put(key, text);
+        // (a new install's size, menu_init's: the start's, not a change for the restart question)
+        if key == "output_res" && LINES_AT_START.get().is_some_and(|l| !l.contains_key("output_res")) {
+            let (w, h) = options_store::parse_size(text);
+            let _ = OUTPUT_HANDED.set((i32::try_from(w).unwrap_or(0), i32::try_from(h).unwrap_or(0)));
+        }
         // (the renderer's own lines, typed in its status: made before its lines, whose options_version says so)
         if key == "options_version"
             && let Some(st) = host_sys::settings_link::status().filter(|s| s.lines_known != 0)
@@ -637,6 +642,9 @@ static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
 /// screen's), for the restart question.
 static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+/// The Output resolution the renderer handed back first when the file chose none (a new install: menu_init's size, the
+/// one the host started the game at), the start's ([`started_size`]).
+static OUTPUT_HANDED: OnceLock<(i32, i32)> = OnceLock::new();
 
 /// A setting's value as a restart compares it: two that run the same are one (the renderer's speaker_restart_value:
 /// Speaker layout's Mono, 3, changes live from Stereo, 1, so it is Stereo's).
@@ -656,8 +664,16 @@ fn changed_from_start(key: &str, ints: (Option<i32>, Option<i32>), lines: (Optio
 
 /// The Output resolution the run started with, as a restart and the preview compare it: the start snapshot's size
 /// (`start`). `handed`: the size the renderer handed back at its start when the file chose none.
-fn started_size(start: (i32, i32), _handed: Option<(i32, i32)>) -> (i32, i32) {
-    start
+fn started_size(start: (i32, i32), handed: Option<(i32, i32)>) -> (i32, i32) {
+    match handed {
+        Some(size) if start == (0, 0) => size,
+        _ => start,
+    }
+}
+
+/// The start's Output resolution as [`started_size`] takes it, from [`AT_START`] and [`OUTPUT_HANDED`].
+fn started_output(start: &LsSettings) -> (i32, i32) {
+    started_size((start.output_res_w, start.output_res_h), OUTPUT_HANDED.get().copied())
 }
 
 /// The start's snapshot beside today's, for the settings service (`api::services::host::SettingsAtStart`).
@@ -680,9 +696,7 @@ impl api::services::host::SettingsAtStart for AtStart {
         let lines = LINES_AT_START.get();
         keys.iter()
             .filter(|k| match **k {
-                "output_res" => {
-                    (now.output_res_w, now.output_res_h) != started_size((start.output_res_w, start.output_res_h), None)
-                }
+                "output_res" => (now.output_res_w, now.output_res_h) != started_output(start),
                 k => {
                     let line_now = doc.as_ref().and_then(|d| d.file_line(k));
                     let line_then = lines.and_then(|l| l.get(k)).map(String::as_str);
@@ -701,9 +715,8 @@ impl api::services::host::SettingsAtStart for AtStart {
         let start = AT_START.get()?;
         // SAFETY: as changed_since_start: read at once.
         let now = unsafe { game_settings().as_ref() }?;
-        let size =
-            |s: &LsSettings| (u32::try_from(s.output_res_w).unwrap_or(0), u32::try_from(s.output_res_h).unwrap_or(0));
-        Some((size(start), size(now)))
+        let size = |(w, h): (i32, i32)| (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
+        Some((size(started_output(start)), size((now.output_res_w, now.output_res_h))))
     }
 
     fn controls_changed(&self) {

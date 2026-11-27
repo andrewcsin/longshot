@@ -88,6 +88,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "sim_turf_minimum_blades": "&values[2]",
     "sim_turf_minimum_blades_multiplier": "&multipliers[2]",
     "gpu_device": "&opts.gpu_device",
+    "predictive_streaming": "&opts.predictive_streaming",
     "gpu_slot_waits_line": "&opts.fps_dev_show[8]",
     "handheld_profile": "&opts.handheld",
     "hdr": "&opts.hdr",

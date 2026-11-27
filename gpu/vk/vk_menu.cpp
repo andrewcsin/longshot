@@ -109,6 +109,7 @@ HWND app_window();
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR, bypassing the SDR CRT filters)
 
 Options opts;
+static std::atomic<bool> predictive_streaming_at_start{false};
 
 namespace {
 enum MenuTab {
@@ -4386,6 +4387,8 @@ void menu_init() {
         env_override(menu_game_value(HOS_OPT_SKIP_OPENING), !env_value_off(e));
     // (vk_texture.cpp reads RX_VK_ASTC_RGBA8 over the row: the row shows it, fixed (row_fixed), and the ini keeps the player's)
     if (const char* e = getenv("RX_VK_ASTC_RGBA8")) env_override(&opts.astc_rgba8, !env_value_off(e));
+    if (const char* e = getenv("RX_VK_PREDICT_STREAM")) env_override(&opts.predictive_streaming, !env_value_off(e));
+    predictive_streaming_at_start.store(opts.predictive_streaming != 0, std::memory_order_relaxed);
     // (vk_main.cpp create_device reads RX_VK_PRESENT_QUEUE over the Present queue row, an empty value not: the same here)
     if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) env_override(&opts.present_queue, !env_value_off(e));
     if (const char* e = getenv("RX_VK_NO_INTEL_SERIAL")) env_override(&opts.intel_compiles, env_value_off(e) ? 2 : 1);
@@ -4540,6 +4543,12 @@ int menu_memory_tier() {
     if (opts.preset > 0 && opts.preset < kAutoPreset) return opts.preset;   // (a file with a preset and memory_budget=0)
     return auto_choice.tier;
 }
+
+bool predictive_streaming_setting() {
+    menu_init();
+    return predictive_streaming_at_start.load(std::memory_order_relaxed);
+}
+
 /// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
 /// Auto the one for the card's memory tier, the preset's (opts.budget) or else Auto's own for this PC (auto_choice): the
 /// game's on Minimum and Low (4 and 6 GB, where 113 MB is a lot), 2200 on Balanced (8 GB), 3072 from High (12 GB) up

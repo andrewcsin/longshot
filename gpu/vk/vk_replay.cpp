@@ -4913,7 +4913,7 @@ void status_tick() {
         static int64_t l_draws = 0;
         int64_t draws = 0, sk = 0, di = 0, pl = 0;
         draw_stats(&draws, &sk, &di, &pl);
-        texture_ahead_frame(draws - l_draws);
+        texture_ahead_frame(draws - l_draws, static_cast<uint64_t>(gpu_time_ns()));
         temporal_note_frame(draws - l_draws);   // (and RX_VK_DLSS_PREWARM's)
         l_draws = draws;
     }

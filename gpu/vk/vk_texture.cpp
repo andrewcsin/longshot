@@ -51,6 +51,12 @@
 #include "texture_budget.h"
 #include "mem_account.h"
 #include "texture_ahead.h"
+#include "stream_uma_pressure.h"
+#include "stream_prediction_file.h"
+#include "stream_pressure.h"
+#include "stream_portals.h"
+#include <queue>
+#include "vk_fps.h"
 #include "texture_tiles.h"
 #include "vk_paths.h"
 
@@ -625,6 +631,7 @@ constexpr uint64_t kArena = 16ull << 20;   // (16 MB arenas)
 // (every arena staging() made, and the time making them took: the memory line's "made so far")
 std::atomic<uint64_t> st_arena_makes{0};
 std::atomic<int64_t> st_arena_make_ns{0};
+
 
 struct Staging {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -2022,16 +2029,38 @@ void upload_frame_report() {
 bool upload_inner(Texture& tex, const Ranges* dirty);
 // (longshot, smoothness: textures prepared ahead, further down) a first upload a draw asked for is remembered
 thread_local bool ahead_running = false;
+thread_local uint64_t stream_image_ceiling=0;
+thread_local Texture* stream_created_image = nullptr;
+bool stream_enabled(){ static const bool enabled=predictive_streaming_setting();return enabled; }
+std::atomic<uint64_t> stream_pose_generation{0};
+thread_local Texture* stream_confirmed_texture = nullptr;
+thread_local uint64_t stream_confirmed_serial = 0;
+thread_local uint64_t stream_expected_gpu = 0, stream_expected_registration = 0;
+void stream_use(Texture&, uint64_t);
+// Gate repeated lookups here, before the observation/accounting function call.
+inline Texture* stream_sampled(Texture* tex) {
+    if (!ahead_running) {
+        const uint64_t generation = stream_pose_generation.load(std::memory_order_relaxed);
+        if (tex->stream.pending.load(std::memory_order_acquire) ||
+            (generation && tex->stream.observed.load(std::memory_order_relaxed) < generation &&
+             tex->stream_signature.load(std::memory_order_relaxed))) stream_use(*tex, generation);
+    }
+    return tex;
+}
+void stream_after_upload(Texture&,bool,bool,int64_t);
+void stream_freed(Texture&);
 void ahead_learn(const Texture& tex);
 bool upload(Texture& tex, const Ranges* dirty) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("texture upload");
 #endif
-    if (!tex.uploaded && !ahead_running) ahead_learn(tex);
+    const bool first_upload = !tex.uploaded;
+    if (first_upload && !ahead_running) ahead_learn(tex);
     const auto t0 = std::chrono::steady_clock::now();
     up_route = UP_CPU;
     const bool ok = upload_inner(tex, dirty);
     const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    if (stream_enabled()) stream_after_upload(tex,first_upload,ok,ns);
     frame_upload_ns.fetch_add(ns, std::memory_order_relaxed);
     std::lock_guard lk(up_mu);
     UpStat& u = up_frame[up_route];
@@ -2700,6 +2729,8 @@ void gone_note(uint32_t id) {
 /// this one waited, to be destroyed unused 120 presents later (first seen in Hookshot-old's 7bba12ad). One the GPU may still
 /// read, a timed-out write-back's source, waits in the dead list as before)
 void destroy_later(Texture& tex, uint64_t completed) {
+    if (tex.stream.pending.load(std::memory_order_relaxed) || tex.stream.successful.load(std::memory_order_relaxed) ||
+        tex.stream_signature.load(std::memory_order_relaxed)) stream_freed(tex);
     gone_note(tex.id);
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
@@ -3028,6 +3059,16 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = x.usage;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (stream_image_ceiling) {
+        VkMemoryRequirements req{};
+        if (x.sparse || !image_requirements(ci,&req) || req.size>stream_image_ceiling) return nullptr;
+        // A first BC encode can allocate large persistent scratch images. Leave that
+        // allocation to demand instead of borrowing it from a speculative ticket.
+        if (x.bc) {
+            std::lock_guard lock(bc_mu);
+            if (!bc_have || (x.bc_resized && !bc_scratch2)) return nullptr;
+        }
+    }
     if (output_probe) {
         if (!x.sparse && create_image(ci, x.image, x.allocation, false, as_target))
             *output_probe = {x.image, x.allocation, ci};
@@ -3172,6 +3213,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     Texture* p = tex.get();
     static uint32_t ids;
     p->id = ++ids;
+    if (stream_image_ceiling) stream_created_image = p;
     p->first_seen = frame_no;
     st_made++;
     {
@@ -3519,7 +3561,7 @@ bool ahead_on() {
         const char* e = getenv("RX_VK_TEX_AHEAD");
         return e && atoi(e) != 0;
     }();
-    return on;
+    return on || stream_enabled();
 }
 std::mutex ahead_mu;   // (the host's threads announce textures, the replay's prepare them: the queue, the list, the counts)
 texture_ahead::Queue<nvn_tex> ahead_queue;
@@ -3542,12 +3584,14 @@ bool ahead_wanted(const nvn_texdesc& d, uint64_t gpu, uint64_t size) {
     return nvn_block_size(d.format, &bw, &bh) > 0 && (bw > 1 || bh > 1);
 }
 /// The list's entry for a texture: what it is, and where the game put it (texture_ahead::place says why)
+uint64_t stream_content_at(const nvn_texdesc& d,const nvn_texlayout& L,uint64_t gpu) {
+    uint64_t avail=0;
+    const uint8_t* p=host->gpu_ptr(gpu,&avail);
+    return texture_ahead::signature(static_cast<uint32_t>(d.format),d.width,d.height,d.depth,d.levels,L.size,
+                                    p && avail>=L.size?p:nullptr);
+}
 uint64_t ahead_signature(const nvn_texdesc& d, const nvn_texlayout& L, uint64_t gpu) {
-    uint64_t avail = 0;
-    const uint8_t* p = host->gpu_ptr(gpu, &avail);
-    return texture_ahead::place(texture_ahead::signature((uint32_t)d.format, d.width, d.height, d.depth, d.levels, L.size,
-                                                         p && avail >= L.size ? p : nullptr),
-                                gpu);
+    return texture_ahead::place(stream_content_at(d,L,gpu),gpu);
 }
 void ahead_load() {   // (ahead_mu held)
     if (ahead_loaded) return;
@@ -3575,19 +3619,33 @@ void ahead_learn(const Texture& tex) {
     else
         ahead_n.late++;   // (known, and its first draw came before it was prepared)
 }
+#include "predictive_streaming.inc"
 }  // namespace
 void texture_ahead_made(const nvn_tex* t) {
     if (!ahead_on() || !t || !ahead_wanted(t->d, t->gpu, t->L.size)) return;
     std::lock_guard lk(ahead_mu);
     ahead_queue.made(t->gpu, ahead_now_ms(), *t);
+    if(stream_enabled())stream_register_locked(*t);
 }
 void texture_ahead_gone(const nvn_tex* t) {
     if (!ahead_on() || !t) return;
     std::lock_guard lk(ahead_mu);
     ahead_queue.gone(t->gpu);
+    if(stream_enabled())stream_gone_locked(*t);
 }
-void texture_ahead_frame(int64_t draws) {
+void texture_stream_finish() {
+    if(!stream_enabled())return;
+    auto& s=streaming();std::lock_guard lk(ahead_mu);
+    stream_observations_locked(s);
+    if(s.loaded){stream_boot_save(s);s.gates.save(stream_history_path()+".gates");}
+    if(s.loaded && s.model.dirty()) {
+        const bool saved=::stream_prediction::save_file_atomic(s.model,stream_history_path());
+        logf("vk: predictive streaming history %s (%zu bins, %zu entries)",saved?"saved":"save failed",s.model.bin_count(),s.model.entry_count());
+    }
+}
+void texture_ahead_frame(int64_t draws, uint64_t gpu_total_ns) {
     if (!ahead_on()) return;
+    if(stream_enabled())stream_frame(draws,gpu_total_ns);
     static const int64_t budget_ns = (int64_t)((getenv("RX_VK_TEX_AHEAD_MS") ? atof(getenv("RX_VK_TEX_AHEAD_MS")) : 12.0) * 1e6);
     ahead_allow_ns = texture_ahead::allowance_ns(draws, budget_ns);
     ahead_spent_ns = 0;
@@ -3615,6 +3673,13 @@ void texture_ahead_frame(int64_t draws) {
     }
 }
 void texture_ahead_run() {
+    if(stream_enabled() && ::stream_uma_pressure::cgroup_speculation_inhibited())return;
+    if(stream_enabled()){
+        stream_run();
+        // Keep the already-tested loading-screen prewarm, with a stricter pressure gate
+        // and prioritized registered entry assets when the previous load taught us them.
+        if(!streaming().legacy_open.load(std::memory_order_relaxed))return;
+    }
     if (!ahead_on() || ahead_spent_ns >= ahead_allow_ns) return;
     const auto t0 = std::chrono::steady_clock::now();
     const auto spent = [&] {
@@ -3624,8 +3689,11 @@ void texture_ahead_run() {
     const int64_t now = ahead_now_ms();
     ahead_running = true;
     while (spent() < ahead_allow_ns) {
+        if(stream_enabled() && ::stream_uma_pressure::cgroup_speculation_inhibited())break;
         nvn_tex t;
-        bool known = false;
+        bool known = false, entry = false;
+        stream_pressure::Ticket loading_ticket;
+        StreamLoadingQuota loading_quota;
         {
             std::lock_guard lk(ahead_mu);
             ahead_load();
@@ -3633,17 +3701,43 @@ void texture_ahead_run() {
                 ahead_n.no_room++;
                 break;
             }
-            if (!ahead_queue.take(now, &t)) break;
-            known = ahead_drawn.count(ahead_signature(t.d, t.L, t.gpu)) != 0;
+            entry=stream_enabled() && stream_take_entry_locked(streaming(),t,loading_ticket,loading_quota);
+            if(!entry && !ahead_queue.take(now,&t))break;
+            if(stream_enabled()) {
+                auto e=streaming().registered.find(t.gpu);
+                if(e!=streaming().registered.end() && e->second.item.serial==t.serial && e->second.resident_id){
+                    if(loading_ticket){
+                        streaming().pressure.cancel(loading_ticket);++streaming().loading_cancelled;
+                        stream_loading_refund_locked(streaming(),loading_quota,0);
+                    }
+                    continue;
+                }
+            }
+            known=entry || ahead_drawn.count(ahead_signature(t.d,t.L,t.gpu))!=0;
             if (!known) ahead_n.not_drawn_before++;
+            if(stream_enabled() && known && !entry)++streaming().counts.selected;
         }
         if (!known) continue;
         // (as a draw's first use of it would: made, and uploaded from the game's memory, into this recording's uploads)
         const uint64_t bytes0 = total_bytes;
-        if (texture_get(&t, true)) {
+        const uint64_t job_start=stream_clock();
+        stream_created_image=nullptr;
+        stream_confirmed_texture=nullptr;stream_confirmed_serial=0;
+        stream_expected_gpu=t.gpu;stream_expected_registration=t.serial;
+        stream_image_ceiling=loading_ticket.resident_limit_bytes;
+        Texture* tex=texture_get(&t, true);
+        stream_image_ceiling=0;
+        if (loading_ticket) {
             std::lock_guard lk(ahead_mu);
-            ahead_n.prepared++, ahead_n.bytes += (int64_t)(total_bytes - std::min(total_bytes, bytes0));
+            const bool performed=stream_complete_job_locked(streaming(),t,loading_ticket,tex,entry,stream_clock()-job_start,&loading_quota);
+            if(performed)ahead_n.prepared++,ahead_n.bytes+=(int64_t)(total_bytes-std::min(total_bytes,bytes0));
+        } else if (tex) {
+            std::lock_guard lk(ahead_mu);
+            const bool performed=stream_enabled() && stream_prepared_locked(streaming(),*tex,entry,t.serial);
+            if(!stream_enabled() || performed)
+                ahead_n.prepared++, ahead_n.bytes += (int64_t)(total_bytes - std::min(total_bytes, bytes0));
         }
+        stream_expected_gpu=stream_expected_registration=0;
     }
     ahead_running = false;
     const int64_t ns = spent() - ahead_spent_ns;
@@ -3750,10 +3844,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         // (longshot) and a texture the GPU only cleared: the game's font cache, whose letters the CPU writes as text appears. Its menu text
         // went missing at random (Longshot issues 40 and 44), whenever the clear reached the image first
         static const bool take = env_on("RX_VK_CPU_OVER_GPU");
-        if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return tex;
+        if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return stream_sampled(tex);
         tex->checked_epoch = epoch;
         static thread_local Ranges cpu, inner;
-        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;
+        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return stream_sampled(tex);
         const uint64_t first = (0x1000 - (tex->gpu & 0xFFF)) & 0xFFF;
         const uint64_t last = ((tex->gpu + tex->guest_size) & ~0xFFFull) - tex->gpu;
         inner.clear();
@@ -3770,7 +3864,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                      tex->width, tex->height, tex->layers, tex->nvn_format, (unsigned long long)(bytes >> 10));
         }
         tex->upload_gen = gen;
-        return tex;
+        return stream_sampled(tex);
     }
     {   // (RX_VK_REUPLOAD_DIM=<w>x<h> (debugging): textures that size uploaded whole again every frame: is what a
         // sampled texture misses in guest memory, unseen by the write tracking, or not there at all?)
@@ -3786,15 +3880,15 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             last = frame_no;
             tex->checked_epoch = epoch;
             upload(*tex, nullptr);
-            return tex;
+            return stream_sampled(tex);
         }
     }
-    if (tex->uploaded && tex->checked_epoch == epoch) return tex;
+    if (tex->uploaded && tex->checked_epoch == epoch) return stream_sampled(tex);
     tex->checked_epoch = epoch;
     // (longshot) an image whose last upload failed waits before the next try, before anything is checked or taken as seen:
     // a BC3 image's upload stages the whole ASTC source (some 200 MB for a terrain array), not to be repeated every
     // submission while the memory it needs is not there
-    if (tex->retry_frame > frame_no) return tex;
+    if (tex->retry_frame > frame_no) return stream_sampled(tex);
     static thread_local Ranges dirty;
     // (a buffer the GPU wrote over its storage, done since: all of it again; the tiles of MKW's terrain are filled so
     // and stayed the flat placeholder they were made with)
@@ -3814,7 +3908,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
-    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
+    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return stream_sampled(tex);
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
@@ -3868,7 +3962,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                 remade.erase(r);
             }
         }
-        return tex;
+        return stream_sampled(tex);
     }
     if (partial && env_on("RX_VK_LOG_PARTIAL")) {
         static int logged;
@@ -4004,7 +4098,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                      (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format);
         }
     }
-    return tex;
+    return stream_sampled(tex);
 }
 
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
@@ -4897,8 +4991,10 @@ bool texture_touch_quick(Texture* tex, bool for_sampling) {
     tex->last_frame = frame_no;   // (the same values whichever thread stores them)
     tex->last_value = rec_value;
     if (!for_sampling) return true;
-    if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
-    return tex->uploaded && tex->checked_epoch == epoch;
+    const bool current = (tex->gpu_written && !tex->released && !tex->only_cleared) ||
+                         (tex->uploaded && tex->checked_epoch == epoch);
+    if (current) stream_sampled(tex);
+    return current;
 }
 void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
     if (!gpu || !size) return;
@@ -6210,6 +6306,7 @@ void texture_frame(uint64_t completed) {
     // this takes more than that share of the allowance free in their pool. Otherwise the pass is the hold's, and what the
     // limit and the 90% rule ask for goes by rule_to)
     if (budget < evict_to) evict_to = hold_to = 0;
+    if(stream_enabled())streaming().effective_budget.store(budget,std::memory_order_relaxed);
     if (frame_no % 600 == 0) {
         vma_log_heaps();
         vma_log_image_blocks();
@@ -6454,6 +6551,7 @@ void texture_frame(uint64_t completed) {
             if (frame_no - last < need_unused && !shifted) continue;
             if (shifted || drawn_over(tex)) hold_dead += tex->bytes + tex->pad;
         }
+    if(stream_enabled() && !sweep)stream_prioritize(order,need_dead);
     for (auto& [last, tex] : order) {
         // (total_bytes can have drifted below the textures' sum (destroy_later clamps it): the chosen ones' bytes past it mean the
         // budget is met, not a wrapped difference that never is)
@@ -6493,7 +6591,7 @@ void texture_frame(uint64_t completed) {
                      tex->height, tex->nvn_format, (unsigned long long)(frame_no - last));
         }
         if (!overwritten && tex->gpu_written && !tex->released && frame_no - last < keep_rendered) continue;
-        if (sweep && !overwritten && !obsolete) continue;
+        if (sweep && !overwritten && !obsolete && !(stream_enabled() && stream_trim(*tex,completed))) continue;
         // (longshot) nor a live texture the GPU drew whose texels cannot be written back into its memory (ASTC kept as BC3, sparse,
         // past the write-back's size, ...): its image is the only copy, and one made again over that storage is not uploaded (the
         // memory counts as the GPU's), so it would show whatever its new memory held: rainbow/garbled textures spreading over play
@@ -6600,6 +6698,7 @@ void texture_frame(uint64_t completed) {
             evicted_at[evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format)] = {frame_no, tex->gpu_written};
             remade.erase(tex);
         }
+        if(stream_enabled() && !e.overwritten && !tex->released)stream_evicted(*tex);
         destroy_later(*tex, completed);
         forget_gpu(tex);
         gone.insert(tex);

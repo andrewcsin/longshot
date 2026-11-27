@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "vk_internal.h"
+#include "stream_observations.h"
 
 namespace mkwvk {
 
@@ -85,6 +86,8 @@ struct Texture {
     uint64_t last_value = 0;  // the timeline value of the last submission that used it
     uint64_t bytes = 0;       // device memory it holds (the texels', or a sparse image's chunks)
     uint64_t pad = 0;         // (what the allocator gave it beyond that: padding and alignment; counted in the budget with bytes)
+    stream_observations::TextureState stream;
+    std::atomic<uint64_t> stream_signature{0};
     uint32_t id = 0;          // (its creation number: diagnostics tell images at one address apart)
     uint64_t first_seen = 0;  // (the present it was made at)
     uint64_t owned_frame = 0; // (the present its storage was last noted as render targets' (gpu_owned))
@@ -170,7 +173,8 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling);
 void texture_ahead_made(const nvn_tex* t);
 void texture_ahead_gone(const nvn_tex* t);
 /// Once a game frame, with the frame's draws: the next frame's allowance, and the list of textures drawn kept
-void texture_ahead_frame(int64_t draws);
+void texture_ahead_frame(int64_t draws, uint64_t gpu_total_ns);
+void texture_stream_finish();
 /// In a submission's recording (its uploads have their command buffer), before its commands: what the allowance lets through
 void texture_ahead_run();
 /// A view of it: the view's levels and layers (all when v is null), as view_type, in the view's format

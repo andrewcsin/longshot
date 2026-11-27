@@ -25,6 +25,7 @@
 #include "vk_draw.h"
 #include "vk_framegen.h"
 #include "vk_internal.h"
+#include "vk_texture.h"
 #include "vk_new.h"
 #include "cxx_escape.h"
 #include "renderer_guard.h"
@@ -2028,6 +2029,7 @@ void mkwvk_close_asked(void) {
     // after a quit, and must not count as a crash either)
     crash_markers::close();
     programs_census_log("close");
+    texture_stream_finish();
     perf_report_final(-1);    // (the performance summary's last: ExitProcess is _exit on Linux, so no atexit runs there)
     descriptor_arrays_log("close");   // (the indexed descriptor arrays of the programs translated or read: vk_programs.cpp)
     module_ids_flush();

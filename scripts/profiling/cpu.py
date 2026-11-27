@@ -372,8 +372,8 @@ def machine(folder):
         env = process.get("env", {})
         keep = ("HOS_FPS_MAX", "HOS_FPS_LOG", "HOS_WINDOW_SIZE", "HOS_ASPECT", "RX_VK_ASYNC", "RX_VK_PIPE_SKIP", "HOS_INPUT_FRAME_CLOCK")
         info["switches"] = " ".join("%s=%s" % (k, env[k]) for k in keep if k in env)
-        rendering = {k: env[k] for k in env if k.startswith(("RX_VK_UPSCALE", "RX_VK_FRAMEGEN", "RX_VK_DLSS", "RX_VK_FSR",
-                                                              "LONGSHOT_SET", "HOS_HANDHELD"))}
+        rendering = {k: env[k] for k in env if k.startswith(("RX_VK_FRAMEGEN", "RX_VK_DLSS", "RX_VK_FSR", "LONGSHOT_SET",
+                                                              "HOS_HANDHELD"))}
         if rendering:
             info["switches"] += " " + " ".join("%s=%s" % kv for kv in sorted(rendering.items()))
     ini = read_text(os.path.join(folder, "longshot_options.ini"))   # (a runner may copy the game folder's options into the run)

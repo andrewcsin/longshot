@@ -173,14 +173,8 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 
 These override a menu row for the run only (kind `player`). Any other row's setting is set for a run by
 `LONGSHOT_SET=<mod id>:<key>=<value>` (`longshot --list-settings` names them): the switches that only stood in for a
-setting are gone, each with its `LONGSHOT_SET` in `gpu/vk/switches.def`'s `GONE` rows (`HOS_OUTPUT_RES`: `system/graphics:output_res`,
-`HOS_DYNRES`: `system/graphics:resolution`, `HOS_REALTIME_STEP`: `system/gameplay:game_speed`, `RX_VK_PACE`:
-`system/developer:frame_pacing`, `RX_VK_UPSCALE`: `system/graphics:upscaling`, `RX_VK_FRAMEGEN_MULT`:
-`system/graphics:frame_generation` and `frame_generation_multiplier`, `RX_VK_COMPUTE_QUICK_FIRST`:
-`system/developer:intel_quick_compute_builds`, `RX_VK_DLSS_PRE_BLOOM`: `system/graphics:dlss_pre_bloom`,
-`RX_VK_ASTC_RGBA8`: `system/developer:astc_as_rgba8`, `RX_VK_PRESENT_QUEUE`: `system/developer:present_queue`,
-`RX_VK_NO_INTEL_SERIAL=1` and `=0`: `system/developer:intel_shader_compiles=side-by-side` and `=one-at-a-time`,
-`RX_VK_FSR4_MODEL`: `system/graphics:fsr4_model`, `auto-amd-s` or `lite-int8`).
+setting are gone, each with a `GONE` row in `gpu/vk/switches.def` ([the gone switches](#the-gone-switches) lists what
+took each one's place).
 
 | Switch | Menu row |
 |---|---|
@@ -195,6 +189,59 @@ setting are gone, each with its `LONGSHOT_SET` in `gpu/vk/switches.def`'s `GONE`
 | `RX_VK_FRAMEGEN=0`, `RX_VK_DLSS_FG=0/1`, `RX_VK_FSR_FG=0/1` | Frame generation (`RX_VK_FRAMEGEN=0` keeps it off whatever the menu says) |
 | `RX_VK_ASYNC=0/1`, `RX_VK_RECORDER=sync\|defer\|thread` | Threaded rendering: the render thread, the recorder (the parallel replay is gone: [threads.md](threads.md)) |
 | `RX_VK_COMPILE_SHADERS=most\|all` | Compile shaders |
+
+
+### The gone switches
+
+The switches #2434 took away, and what took each one's place: a setting (set for a run with `LONGSHOT_SET`), a system
+mod, or nothing, the behaviour now fixed. A run that still sets one gets the `GONE` row's words in the log
+(`gpu/vk/switches.def`); the three renamed `HOS_OOT_*`, `HOS_PRESENT_POLL`, `RX_VK_GRASS_DISTANCE` and the
+controller speaker's kinds of sound have none.
+
+| Switch | Now |
+|---|---|
+| `HOS_DISCORD` | `HOS_SYSTEM_MODS_OFF=discord` leaves the Discord system mod out |
+| `HOS_DISCORD_APP_ID` | `LONGSHOT_SET=system/discord:appId=<id>` |
+| `HOS_DYNRES` | `LONGSHOT_SET=system/graphics:resolution=0` (Auto, dynamic) or a fixed Render resolution |
+| `HOS_FPS_CLOTH` | nothing: below 60 fps the cloth always steps by the frame's own time |
+| `HOS_FPS_MOVIE` | nothing: movie players' updates are always timed by the frames' own time |
+| `HOS_FPS_TAKEOFF` | nothing: a backflip's takeoff always lifts Link as far as a 60 fps step would |
+| `HOS_FRAME_CARRY` | nothing: a step that is not a whole frame always keeps its fractions |
+| `HOS_HUD_FULL_RATIO`, `HOS_HUD_MAX_RATIO` | nothing: the widescreen system mod draws the 16:9 HUD smaller below 3:2 and stops its side moves past 12:5 |
+| `HOS_MODS` | the profile's `mods/` (`LONGSHOT_PROFILE`), and a development run's `LONGSHOT_DEV_MODS` |
+| `HOS_OCB_HOLD_MS` | nothing: the preload hold is 2 s |
+| `HOS_OOT_BARRIER_WAIT`, `HOS_OOT_FIRST_NIGHT_FIX`, `HOS_OOT_TRACE_SAVES` | renamed `HOS_GAME_BARRIER_WAIT`, `HOS_GAME_FIRST_NIGHT_FIX`, `HOS_GAME_TRACE_SAVES` |
+| `HOS_OOT_CHEATS` | `LONGSHOT_SET=system/cheats:debug_tools=1` |
+| `HOS_OOT_PROTECT_HEARTS` | `LONGSHOT_SET=system/cheats:heart_protection=1` (with the Debug tools on) |
+| `HOS_OOT_TELEPORT_EVENT`, `HOS_OOT_TELEPORT_STARTER` | nothing: the Debug tab's teleport runs `Dm_SY_BancChangeGo`, with its starter |
+| `HOS_OUTPUT_RES` | `LONGSHOT_SET=system/graphics:output_res=<width>x<height>` |
+| `HOS_PAD_SPEAKER_AGONY`, `_BOTTLE`, `_FAIRY`, `_FISHING`, `_ITEM`, `_LOW_HEALTH`, `_NAVI_SOUND`, `_NAVI_VOICE`, `_OCARINA`, `_PICKUP`, `_TARGET`, `_UI` | the controller-speaker system mod's settings, `LONGSHOT_SET=system/controller-speaker:pad_speaker_<kind>=<0 to 2>` |
+| `HOS_PAD_SPEAKER_OCARINA_RUMBLE` | the ocarina route's `rumble` (the controller-speaker mod's, 50) |
+| `HOS_PRESENT_POLL` | nothing: the experiment is gone (the present poll sleeps its step, `present.pollSleep`) |
+| `HOS_REALTIME_STEP` | `LONGSHOT_SET=system/gameplay:game_speed=<0 Per frame, 1 Real time>` |
+| `HOS_REALTIME_WINDOW` | nothing: the real-time step averages 5 frames |
+| `HOS_SHADOW_STABLE` | the Shadows system mod's Steady sun shadows, `LONGSHOT_SET=system/shadows:shadow_steady_fit=<choice>` |
+| `HOS_SKIP_OPENING` | `LONGSHOT_SET=system/skip-title:skip_opening=1` |
+| `HOS_TEXT_SIZE`, `HOS_TEXT_SPEED` | the Text speed and size system mod's Text size and Text speed settings |
+| `HOS_VOICE_OPTION_FOLLOW` | the Voice language system mod (turning it off is what `=0` did) |
+| `HOS_WIDE_UI` | the widescreen system mod's HUD layout setting |
+| `HOS_WIDE_UI_LOG` | nothing: the widescreen system mod logs no plan changes |
+| `RX_VK_ASTC_RGBA8` | `LONGSHOT_SET=system/developer:astc_as_rgba8=<true or false>` |
+| `RX_VK_CASCADE_BIAS` | `LONGSHOT_SET=system/shadows:sun_shadow_bias=<units>,<slope>` |
+| `RX_VK_COMPUTE_QUICK_FIRST` | `LONGSHOT_SET=system/developer:intel_quick_compute_builds=<0 or 1>` |
+| `RX_VK_DLSS_PRE_BLOOM` | `LONGSHOT_SET=system/graphics:dlss_pre_bloom=<true or false>` |
+| `RX_VK_FRAMEGEN_MULT` | `LONGSHOT_SET=system/graphics:frame_generation=2,system/graphics:frame_generation_multiplier=<2 to 8>` |
+| `RX_VK_FSR4_MODEL` | `LONGSHOT_SET=system/graphics:fsr4_model=<auto-amd-s or lite-int8>` |
+| `RX_VK_GRASS_DISTANCE` | `LONGSHOT_SET=system/grass:grass_distance=<0 to 3>` |
+| `RX_VK_LOG_CASCADE_BIAS` | nothing: the sun's shadow bias is the Shadows system mod's |
+| `RX_VK_MASK_BLEND` | `LONGSHOT_SET=system/shadows:tree_shadow_smoothing=<percent>` |
+| `RX_VK_MASK_RADIUS` | `LONGSHOT_SET=system/shadows:tree_shadow_radius=<r>` |
+| `RX_VK_NO_INTEL_SERIAL` | `LONGSHOT_SET=system/developer:intel_shader_compiles=side-by-side` (was `=1`) or `one-at-a-time` (was `=0`) |
+| `RX_VK_PACE` | `LONGSHOT_SET=system/developer:frame_pacing=<0 or 1>` |
+| `RX_VK_PRESENT_QUEUE` | `LONGSHOT_SET=system/developer:present_queue=<true or false>` |
+| `RX_VK_PSYCHOV35_DLSS` | nothing: the tone mapper is the hdr system mod's, and the upscalers take the RGBA16F scene whenever the scene buffer is one |
+| `RX_VK_SHADOW_BIAS` | `LONGSHOT_SET=system/shadows:character_shadow_bias=<units>,<slope>` |
+| `RX_VK_UPSCALE` | `LONGSHOT_SET=system/graphics:upscaling=<0 to 2>` |
 
 ### The controller speaker
 

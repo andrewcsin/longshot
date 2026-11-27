@@ -157,7 +157,8 @@ at `<store>/@pin/<hex id>/<hex version>/<hash>/`, a folder in no disk, through `
 `RecordFiles` (`read` for the loader and the scripts, `disk_path` for the RomFS layers, which serve the blob itself).
 A pin the store does not hold whole with that content hash is no folder: the loader says so and leaves it out (the
 builder fetches it again at Play). The trust hash the loader computes over those files is the record's content hash.
-Manual mods are found in the profile's `mods/` (`HOS_MODS`) by the folders' scan, as before.
+Manual mods are found in the profile's `mods/` (and a development run's `LONGSHOT_DEV_MODS`) by the folders' scan, as
+before.
 
 ## The game's sandbox
 

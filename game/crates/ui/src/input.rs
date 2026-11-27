@@ -129,6 +129,10 @@ pub struct InputC {
     /// [`flag::TAKEN`]: the serial of the last frame whose texture changes the renderer took. Until then a frame's
     /// changes are handed over again (carried into newer frames), never dropped.
     pub taken: u64,
+    /// `host_surface` 1: the Insert menu's unit (pixels per point of a 720-line window, at its Menu size).
+    pub menu_unit: f32,
+    /// And the edge it keeps clear, pixels (the menu's frame is drawn by them: `longshot-game` `screens`).
+    pub menu_safe: f32,
 }
 
 /// `MkwUiOutput`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not

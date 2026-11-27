@@ -13,7 +13,7 @@
 //! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
 
 /// `MKW_UI_VERSION`: the layout of every struct below.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// A quad's kind (`MKW_UI_QUAD_*`).
 pub mod quad {
@@ -678,7 +678,8 @@ mod tests {
         assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8);
         assert_eq!(std::mem::offset_of!(FrameC, roots), 136);
         assert_eq!(size_of::<RootGroup>(), 88);
-        assert_eq!(size_of::<crate::input::InputC>(), 144);
+        assert_eq!(size_of::<crate::input::InputC>(), 152);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, menu_unit), 144);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, taken), 136);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, bar_rect), 120);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, host_mod), 104);

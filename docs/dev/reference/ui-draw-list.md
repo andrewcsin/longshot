@@ -20,7 +20,7 @@ colours carried along; a border's band piece by piece, unfringed). The colours a
 this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
 swap, against the same frames.
 
-`MKW_UI_VERSION` is 6 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI_VERSION` is 7 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -248,7 +248,7 @@ controller's face for prompts), `keys` (Windows key codes pressed), `text` (type
 `host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
 page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
 `MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
-`WM_IME_COMPOSITION`), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose texture changes the
+`WM_IME_COMPOSITION`), `menu_unit` and `menu_safe` (with `host_surface` 1: the Insert menu's unit, pixels per point of a 720-line window at its Menu size, and the edge it keeps clear; the game side lays out the menu's frame by them, an engine screen under the hosted page), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose texture changes the
 renderer took).
 
 - While the **Insert menu is open** the renderer sets `MKW_UI_IN_MENU_OPEN` and gives nothing else, unless the page it

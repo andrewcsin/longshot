@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 15u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 16u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -214,3 +214,23 @@ typedef struct LsEffectStatus {
     uint32_t gpu_us;      /* its GPU time a frame, in microseconds, 0 not measured */
     char why[LS_FX_WHY_BYTES];   /* why it is stopped or not drawn, "" none (English, cut to fit) */
 } LsEffectStatus;
+
+/* (#2434) The start-up screen as the renderer has it now (MkwVkRenderer.startup_view, version 78): the game side draws it
+   (longshot-game screens/startup.rs, on UI). Its texts are in the menu's language already, UTF-8, NUL-ended */
+typedef struct LsStartupView {
+    uint32_t size;            /* sizeof(LsStartupView) */
+    uint32_t layout;          /* LS_CAPS_LAYOUT */
+    uint32_t on;              /* 1 while the start-up screen shows; 0: only version and run_name are filled */
+    float fraction;           /* the bar, 0 to 1; negative: none */
+    float fade;               /* its end's fade to black, 0 to 1 */
+    uint32_t serial;          /* moves on whenever any field below changes */
+    char version[64];         /* "v2.0.5", "Nightly 46 · 434712bb" */
+    char run_name[96];        /* a development run's name for what it tests (LONGSHOT_BUILD_NAME), "" none */
+    char step[48];            /* "Step 1 of 2", "" none */
+    char title[128];          /* "Preparing shaders"; "" the wordmark alone */
+    char pct[16];             /* "32%" */
+    char left[128];           /* under the bar, left: "12,345 / 38,809 shaders" */
+    char right[128];          /* and right: "about 40 s left" */
+    char hint[256];
+    char menu_lang[16];       /* the menu's language now (its BCP-47 code, as LsRendererStatus.menu_lang): always filled */
+} LsStartupView;

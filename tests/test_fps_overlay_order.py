@@ -1,6 +1,6 @@
-"""The overlays (the start-up screen, the mods' UI, the menu, the FPS counter) over the window's image: menu_record draws them
-with Dear ImGui in one frame and one recording, the start-up screen under the menu, the mods' UI over the game and under the
-menu (never over the start-up screen) and the counter over all; nothing at all (no ImGui frame,
+"""The overlays (the mods' UI with the start-up screen, the menu, the FPS counter) over the window's image: menu_record draws them
+with Dear ImGui in one frame and one recording, the mods' UI (the start-up screen is the game side's: one of its screens) over
+the game and under the menu and the counter over all; nothing at all (no ImGui frame,
 no render pass, only ui::idle letting old textures go) while none shows (but one frame that bakes the glyphs after a resize), and no "0 FPS" over the start-up screen.
 
 python -I -B tests/test_fps_overlay_order.py [--cxx g++] [--source path/to/vk_menu.cpp]
@@ -57,7 +57,6 @@ ui::Ctx ui_ctx(uint32_t, uint32_t) { return {}; }
 void prebake(const ui::Ctx&) { calls += "p"; }
 bool resized = false;
 bool prebake_needed(uint32_t, uint32_t) { return resized; }
-void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
 bool ui_on = false;   // (vk_ui.h: UI's frame has something: drawn over the game, under the menu)
@@ -84,7 +83,6 @@ int main() {
         }
         if (!can) { CHECK(calls == "b"); continue; }                           // (no ImGui here: nothing recorded)
         std::string want = "bp";
-        if (startup) want += "s";
         if (ui) want += "2";
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";

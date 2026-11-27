@@ -1014,6 +1014,14 @@ impl Core {
         if let Some(h) = hosted {
             order.push(h);
         }
+        // (the engine's screens over everything: the start-up screen)
+        for (s, d) in &self.mods {
+            for r in &d.roots {
+                if d.nodes.get(r).and_then(|n| n.mount) == Some(Surface::Screen) {
+                    order.push((*s, *r));
+                }
+            }
+        }
         // (each filler root's slot: a slot of its name, or a ModPage's of its mod's settings page)
         self.filler_of.clear();
         {
@@ -1147,6 +1155,16 @@ impl Core {
                     let r = self.roots.entry(*k).or_default();
                     r.at = [rect[0], rect[1]];
                     r.layout.size = [rect[2], rect[3]];
+                    r.dirty = true;
+                }
+            } else if surface == Some(Surface::Screen) {
+                // (an engine screen: the whole screen, laid out again when it changes or the screen does)
+                let r = self.roots.entry(*k).or_default();
+                if was_dirty || r.layout.size != self.screen {
+                    self.relayout_in(*k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
+                    let r = self.roots.entry(*k).or_default();
+                    r.at = [0.0, 0.0];
+                    r.layout.size = self.screen;
                     r.dirty = true;
                 }
             } else if was_dirty
@@ -2351,6 +2369,7 @@ impl Core {
                     Some(Surface::Debug) => "debug",
                     Some(Surface::World) => "world",
                     Some(Surface::Slot { .. }) => "slot",
+                    Some(Surface::Screen) => "screen",
                     None => continue,
                 };
                 let closed =

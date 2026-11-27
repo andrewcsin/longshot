@@ -33,6 +33,7 @@ impl Grants {
             Surface::Settings | Surface::Debug => self.settings,
             Surface::World => self.world,
             Surface::Slot { .. } => self.hud || self.window || self.settings,
+            Surface::Screen => false,
         }
     }
 }
@@ -319,6 +320,7 @@ impl Shadow {
                     Surface::Debug => (1, count(&|s| s == Surface::Debug)),
                     Surface::World => (caps::WORLD_ROOTS, count(&|s| s == Surface::World)),
                     Surface::Slot { .. } => (caps::SLOT_FILLS, count(&|s| matches!(s, Surface::Slot { .. }))),
+                    Surface::Screen => (1, count(&|s| s == Surface::Screen)),
                 };
                 if many >= most {
                     return Err(format!("a mod has at most {most} {} mounted", surface_name(surface)));
@@ -369,6 +371,7 @@ fn surface_name(s: Surface) -> &'static str {
         Surface::Slot { .. } => "slot filler",
         Surface::Settings => "settings page",
         Surface::Debug => "debug page",
+        Surface::Screen => "screen",
     }
 }
 

@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 15;
+pub const CAPS_LAYOUT: u32 = 16;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -511,6 +511,75 @@ pub fn status() -> Option<LsRendererStatus> {
     }
 }
 
+/// `LsStartupView` (`game/settings_caps.h`): the start-up screen as the renderer has it now.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsStartupView {
+    pub size: u32,
+    pub layout: u32,
+    pub on: u32,
+    pub fraction: f32,
+    pub fade: f32,
+    pub serial: u32,
+    pub version: [u8; 64],
+    pub run_name: [u8; 96],
+    pub step: [u8; 48],
+    pub title: [u8; 128],
+    pub pct: [u8; 16],
+    pub left: [u8; 128],
+    pub right: [u8; 128],
+    pub hint: [u8; 256],
+    pub menu_lang: [u8; 16],
+}
+
+const _: () = assert!(std::mem::size_of::<LsStartupView>() == 904);
+
+impl Default for LsStartupView {
+    fn default() -> Self {
+        Self {
+            size: u32::try_from(std::mem::size_of::<Self>()).unwrap_or(0),
+            layout: CAPS_LAYOUT,
+            on: 0,
+            fraction: -1.0,
+            fade: 0.0,
+            serial: 0,
+            version: [0; 64],
+            run_name: [0; 96],
+            step: [0; 48],
+            title: [0; 128],
+            pct: [0; 16],
+            left: [0; 128],
+            right: [0; 128],
+            hint: [0; 256],
+            menu_lang: [0; 16],
+        }
+    }
+}
+
+/// The start-up screen as the renderer has it now; `None` with no renderer (or one before version 78). The fake
+/// host's: the last [`fake_startup`] set.
+#[must_use]
+pub fn startup_view() -> Option<LsStartupView> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut out = LsStartupView::default();
+        // SAFETY: out is a whole LsStartupView the renderer fills.
+        let ok = unsafe { crate::ffi::rx_startup_view(&raw mut out) } == 1;
+        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::lock(&fake::STARTUP).clone()
+    }
+}
+
+/// The fake host's start-up screen (the tests').
+#[cfg(feature = "fake")]
+pub fn fake_startup(v: Option<LsStartupView>) {
+    *fake::lock(&fake::STARTUP) = v;
+}
+
 /// What the game asks the renderer to do (`LS_ACTION_*`, `game/settings_caps.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action<'a> {
@@ -725,11 +794,12 @@ pub fn fake_applied() -> Option<LsSettings> {
 mod fake {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use super::{LsCapabilities, LsEffectStatus, LsRendererStatus, LsSettings};
+    use super::{LsCapabilities, LsEffectStatus, LsRendererStatus, LsSettings, LsStartupView};
 
     pub(super) static APPLIED: Mutex<Option<LsSettings>> = Mutex::new(None);
     pub(super) static CAPS: Mutex<Option<LsCapabilities>> = Mutex::new(None);
     pub(super) static STATUS: Mutex<Option<LsRendererStatus>> = Mutex::new(None);
+    pub(super) static STARTUP: Mutex<Option<LsStartupView>> = Mutex::new(None);
     pub(super) static EFFECTS: Mutex<Vec<(String, LsEffectStatus)>> = Mutex::new(Vec::new());
     pub(super) static ACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub(super) static PREVIEW: Mutex<FakePreview> =

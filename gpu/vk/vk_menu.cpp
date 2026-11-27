@@ -449,55 +449,6 @@ float mic_help_font_size(ui::Ctx& c, const char* help, float width, float height
         if (!help || ui::para(c, c.f.body, px * c.s, ImVec2(), 0, help, width, false) <= height) return px * c.s;
     return 14 * c.s;
 }
-/// The help box from (x0, y0) to x1: a title, the help, a line set off by a bar, a gold line at its foot. min_h: its height at
-/// least (the tallest help the page can have, so it does not jump)
-constexpr float kHelpCentre = -1;   // (help_box's y0: the box centred in its room)
-void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const char* help, const char* hint, const char* gold_line,
-              float min_h = 0, bool after_restart = false, float y_min = 0, float y_max = FLT_MAX, bool microphone = false) {
-    // (y_max: the box ends above it, the prompt strip's top: moved up as far as y_min (under the banner) when it is taller than
-    // the room below y0, its reserved height (min_h) given up first, its text cut at its foot only if it still does not fit)
-    const float s = c.s, w = x1 - x0 - 48 * s;
-    const std::string explanation = microphone ? mic_help_text(help) : "";
-    if (microphone) help = explanation.c_str();
-    const float meter_h = microphone ? mic_meter_height(c, w) : 0;
-    const float hh = hint ? ui::para(c, c.f.body, 16 * s, ImVec2(), 0, hint, w - 18 * s, false) : 0;
-    const float note = after_restart ? 30 * s : 0;
-    const float fixed = 22 * s + (title ? 32 * s : 0) + note + (gold_line ? 52 * s : 0) + 22 * s;
-    const float help_px = microphone ? mic_help_font_size(c, help, w, y_max - y_min - fixed - meter_h - (hint ? 14 * s + hh : 0)) : 18 * s;
-    const float th = help ? ui::para(c, c.f.body, help_px, ImVec2(), 0, help, w, false) : 0;
-    const float text_h = th + (hint ? 14 * s + hh : 0) + meter_h;
-    float body = std::max(min_h, text_h);
-    if (y0 < 0) y0 = std::max(y_min, (y_min + y_max - fixed - body) * 0.5f);   // (kHelpCentre: centred between y_min and y_max)
-    if (y0 + fixed + body > y_max) y0 = std::max(y_min, y_max - fixed - body);
-    if (y0 + fixed + body > y_max) body = std::max(text_h, y_max - y0 - fixed);
-    const float y1 = std::min(y0 + fixed + body, y_max);
-    ui::box(c, ImVec2(x0, y0), ImVec2(x1, y1));
-    c.d->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
-    float y = y0 + 22 * s;
-    if (title) ui::text(c, c.f.heading, 21 * s, ImVec2(x0 + 24 * s, y), ui::kInk, title), y += 32 * s;
-    if (after_restart) {   // (this row's change applies at the next start: said here, not in the row, where it would cut the name)
-        ui::diamond(c, ImVec2(x0 + 29 * s, y + 10 * s), 4 * s, ui::kGoldHi);
-        ui::text_mid(c, c.f.strong, 16 * s, x0 + 42 * s, y + 10 * s, ui::kGoldHi, "Takes effect after a restart");
-        y += note;
-    }
-    if (microphone && mic_testing) {
-        mic_help_meter(c, ImVec2(x0 + 24 * s, y), ImVec2(x1 - 24 * s, y + 42 * s));
-        y += meter_h;
-    }
-    if (help) ui::para(c, c.f.body, help_px, ImVec2(x0 + 24 * s, y), ui::kInk, help, w);
-    if (hint) {
-        const float hy = y + th + 14 * s;
-        c.d->AddRectFilled(ImVec2(x0 + 24 * s, hy + 2 * s), ImVec2(x0 + 26.5f * s, hy + hh - 2 * s), ui::kAccent, s);
-        ui::para(c, c.f.body, 16 * s, ImVec2(x0 + 40 * s, hy), ui::kSoft, hint, w - 18 * s);
-    }
-    if (gold_line) {
-        y = y0 + 22 * s + (title ? 32 * s : 0) + note + body + 20 * s;
-        c.d->AddLine(ImVec2(x0 + 24 * s, y), ImVec2(x1 - 24 * s, y), ui::alpha(ui::kEdge, 0.8f), std::max(1.0f, s));
-        ui::diamond(c, ImVec2(x0 + 29 * s, y + 20 * s), 4 * s, ui::kGoldHi);
-        ui::text_mid(c, c.f.strong, 16 * s, x0 + 42 * s, y + 20 * s, ui::kGoldHi, gold_line);
-    }
-    c.d->PopClipRect();
-}
 /// The menu's column: from the safe margin to about 58% of the width (wide enough for a row at any unit); the help box beside it,
 /// or, on a narrow window, over the column's foot (*narrow)
 void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, bool* narrow) {
@@ -800,110 +751,22 @@ int menu_control_state(char* out, size_t cap) {
     return (int)j.size();
 }
 namespace {   // (the anonymous namespace again)
-void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
-    const float s = c.s, bar_top = ui::prompt_bar_top(c);
-    // ((longshot) UI: system/menu's settings page laid out by the game side into the body's rect, from the next present;
-    // once it shows, the page is UI's and so is the menu's input: vk_ui.cpp ui_tick)
+/// The menu's page: the hosted tree (system/menu's, or the engine's fallback page) in the menu's column and its top Tabs'
+/// titles in the banner. Its frame (the game dimmed, the column, the banner, the help box, the prompts) is the game
+/// side's, drawn on UI under it (longshot-game screens/menu_frame.rs)
+void draw_options(ui::Ctx& c) {
     float body[4], bar[4];
     host_rects(c, body, bar);
-    const float top = body[1], bottom = body[3];
-    ui_host(body, bar, kHostedMod, 1);
-    if (ui_hosted()) {
-        c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
-        ui_draw_hosted(c.d);
-        c.d->PopClipRect();
-        ui_draw_hosted_bar(c.d);
-        const std::string& t2 = ui_help_label();
-        const std::string& h2 = ui_help_text();
-        const char* hint2 = ui_owns_text() ? "Type it: Enter sets it, Esc puts it back." : nullptr;
-        const char* tt = t2.empty() ? nullptr : t2.c_str();
-        const char* ht = h2.empty() ? nullptr : h2.c_str();
-        if ((tt || ht || hint2) && narrow)
-            help_box(c, hx0, hx1, bottom + 8 * s, tt, ht, hint2, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
-        else if (tt || ht || hint2)
-            help_box(c, hx0, hx1, kHelpCentre, tt, ht, hint2, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
-        const ui::Prompt typing_list[] = {{ui::kConfirm, "Set"}, {ui::kBack, "Put back"}};
-        const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},
-                                          {ui::kTabs, "Tabs"}, {ui::kBack, "Back"}};
-        if (ui_owns_text()) ui::prompt_bar(c, typing_list, 2);   // (the text field's prompt bar)
-        else ui::prompt_bar(c, prompt_list, 5);
-    }
-}
-
-void draw_options(ui::Ctx& c) {
-    const float s = c.s, hh = banner_h(c);
-    ui::banner(c, hh);
-    const float ty = hh * 0.5f + s;
-    // (the hosted tree's Tabs are drawn on the banner, centred: the logo and the version keep to the sides beside them)
-    const float room_each = banner_side(c);
-    {   // (the banner's left: the Longshot logo and its name, a little larger than the tabs' ink; at Small and Medium smaller
-        // until it fits, at Large at its size or not at all, as the version)
-        const float room = room_each - 60 * s - c.safe, px = 24 * s;
-        float aspect = 1;
-        ImTextureData* logo = ui::logo(&aspect);
-        const auto width = [&](float p) {
-            return (logo ? p * 1.25f * aspect + 10 * s : 0) + ui::size_of(c.f.heading, p, "Longshot").x;
-        };
-        const float fit = ui::fit_px(px, opts.menu_size == 3 ? px : 14 * s, 0.5f * s, room, width);
-        if (fit > 0) {
-            float lx = c.safe;
-            if (logo) {
-                const float lh = fit * 1.25f;
-                c.d->AddImage(logo->GetTexRef(), ImVec2(lx, ty - lh * 0.5f), ImVec2(lx + lh * aspect, ty + lh * 0.5f));
-                lx += lh * aspect + 10 * s;
-            }
-            ui::text_mid(c, c.f.heading, fit, lx, ty, ui::kBannerInk, "Longshot");
-        }
-    }
-    {   // (which build, at the banner's right, so a report can say it without opening the log: as players see it, version_text,
-        // "v3.0.0-rc.1" or "Nightly 46 · 434712bb"; the log and the bug report keep the whole name. Under it, a development
-        // run's own name for what it tests, LONGSHOT_BUILD_NAME (dev.py queue run --desc), when the run sets one; draw_startup shows it too)
-        const std::string ver = version_text(LONGSHOT_VERSION);
-        const char* named = getenv("LONGSHOT_BUILD_NAME");
-        const std::string name = named ? named : "";
-        const float room = room_each - 60 * s - c.safe, px = 15 * s, right = c.w - c.safe;
-        const auto width = [&](float p) { return ui::size_of(c.f.body, p, ver.c_str()).x; };
-        // (still too long, as a source build's "v2.0.11-821-g7b81752-dirty": at Small and Medium smaller
-        // until it fits, on half-point steps, 10 points at the least; at Large, the size for a TV across the room, at its size
-        // or not at all)
-        const float fit = ui::fit_px(px, opts.menu_size == 3 ? px : kVersionMinPt * s, 0.5f * s, room, width);
-        const auto name_width = [&](float p) { return ui::size_of(c.f.body, p, name.c_str()).x; };
-        const float name_fit = name.empty() ? 0 : ui::fit_px(13 * s, opts.menu_size == 3 ? 13 * s : kVersionMinPt * s, 0.5f * s, room, name_width);
-        const float vy = name_fit > 0 ? ty - 8 * s : ty;
-        if (fit > 0) ui::text_mid_right(c, c.f.body, fit, right, vy, ui::kBannerInk, ver.c_str());
-        if (name_fit > 0) ui::text_mid_right(c, c.f.body, name_fit, right, ty + 9 * s, ui::alpha(ui::kBannerInk, 0.8f), name.c_str());
-    }
+    ui_host(body, bar, kHostedMod, 1);   // ((longshot) UI's page asked for, at the rects it shows in)
+    if (!ui_hosted()) return;
     float cx0, cx1, hx0, hx1;
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
-    column(c, cx0, cx1, hh);
-    if (ui_hosted()) {
-        menu_host_draw(c, cx0, cx1, hx0, hx1, narrow, hh);
-        return;
-    }
-    {   // ((longshot) UI's page asked for before it first shows, at the rects it shows in)
-        float body[4], bar[4];
-        host_rects(c, body, bar);
-        ui_host(body, bar, kHostedMod, 1);
-    }
-    // (no tree yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)
-    ui::text_mid(c, c.f.body, 18 * s, cx0 + 44 * s, hh + 60 * s, ui::kSoft, i18n::engine("The menu is starting."));
-    const ui::Prompt prompt_list[] = {{ui::kBack, i18n::engine("Close")}};
-    ui::prompt_bar(c, prompt_list, 1);
+    c.d->PushClipRect(ImVec2(cx0, body[1]), ImVec2(cx1, body[3]), true);
+    ui_draw_hosted(c.d);
+    c.d->PopClipRect();
+    ui_draw_hosted_bar(c.d);
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 void draw_menu(ui::Ctx& c);
 /// The menu's text sizes at this window's unit, baked ahead by vk_imgui.cpp a few a frame: the first open then draws with no
@@ -934,8 +797,7 @@ void draw_menu(ui::Ctx& c) {
         reshade_menu::draw_comparison(c, hits);
         return;
     }
-    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::kShade);   // (the game behind, dimmed)
-    ui::Ctx k = c;
+    ui::Ctx k = c;   // (the game behind dimmed: the menu's frame, the game side's)
     const menu_hit::Column col = menu_hit::column_of(c.w, c.h);   // (the mouse's too: menu_tick's and ui_tick's to_column)
     k.w = col.w, menu_ox = col.ox;
     const int vtx0 = c.d->VtxBuffer.Size, cmd0 = c.d->CmdBuffer.Size;
@@ -1451,77 +1313,11 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     }
 }
 
-/// The start-up screen: the logo, the wordmark, what the start is doing, a bar, on the Menu theme's dark. A little below the middle; what
-/// is under the logo at 0.86 of the logo's scale. startup_fade, 0 to 1, darkens it all to black as it ends
 /// A start-up screen's text in the menu's language (i18n::engine): its key's translation, filled with its values once
 /// (vk_progress.h ProgressText: "%s / %s pipelines" with its counts, "about %d s left" with its seconds)
 std::string startup_text(const ProgressText& t) {
     if (t.empty()) return "";
     return fill_format(i18n::engine(t.key.c_str()), t.vars);
-}
-void draw_startup(ui::Ctx& c) {
-    StartupView v;
-    {
-        std::lock_guard lk(startup_mu);
-        v = startup;
-    }
-    // (in the menu's language: the engine's strings, game/strings)
-    const std::string left = startup_text(v.left), right = startup_text(v.right);
-    v.title = startup_text(v.title), v.hint = startup_text(v.hint);
-    const float s = c.s, w = c.w, h = c.h, cx = w * 0.5f, k = s * 0.86f;   // (k: the scale of what is under the logo)
-    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::kStartBg);
-    const float lh = 112 * s, top = h * 0.5f - 176 * s;
-    for (int i = 40; i >= 1; i--) c.d->AddCircleFilled(ImVec2(cx, top + lh * 0.5f + 70 * s), h * 0.021f * i, ui::kStartGlow, 128);
-    float aspect = 1;
-    ImTextureData* logo = ui::logo(&aspect);
-    if (logo) c.d->AddImage(logo->GetTexRef(), ImVec2(cx - lh * aspect * 0.5f, top), ImVec2(cx + lh * aspect * 0.5f, top + lh));
-    float y = top + lh + 16 * s;
-    ui::spaced(c, c.f.heading, 42 * k, ImVec2(cx, y), ui::kWordmark, "LONGSHOT", 6 * k);
-    ui::text_centre(c, c.f.body, 14.5f * k, ImVec2(cx, y + 64 * k), ui::kDim, v.version.c_str());
-    {   // (under it, as under the menu's version: a development run's name for what it tests, LONGSHOT_BUILD_NAME, so a
-        // screenshot or a stream of the first start says which change it is)
-        static const std::string run_name = getenv("LONGSHOT_BUILD_NAME") ? getenv("LONGSHOT_BUILD_NAME") : "";
-        if (!run_name.empty())
-            ui::text_centre(c, c.f.body, 13 * k, ImVec2(cx, y + 82 * k), ui::alpha(ui::kDim, 0.8f), run_name.c_str());
-    }
-    if (!v.title.empty()) {
-        y += 120 * k;
-        if (!v.step.empty()) {   // ("STEP 2 OF 2" as "Step 2 of 2")
-            std::string step = v.step;
-            for (size_t i = 1; i < step.size(); i++) step[i] = (char)tolower((unsigned char)step[i]);
-            step = i18n::engine(step.c_str());
-            ui::text_centre(c, c.f.body, 15 * k, ImVec2(cx, y), ui::kAccent, step.c_str());
-        }
-        ui::text_centre(c, c.f.heading, 24 * k, ImVec2(cx, y + 20 * k), ui::kInk, v.title.c_str());
-        const float x0 = cx - 270 * k, x1 = cx + 270 * k, by = y + 64 * k;
-        float under = by;
-        if (v.fraction >= 0) {   // (the bar as a value cell: a dark cell, gold inside, the percentage on it)
-            const float bh = 26 * k, in = 4 * k, fx = x0 + in + (x1 - x0 - 2 * in) * (float)std::min(v.fraction, 1.0);
-            // (its corners: square in Classic; in Modern dark rounded around the fill's, ui::gold's, the same gap all round)
-            const float r = ui::kRound > 0 ? ui::kRound * s + in : 0;
-            c.d->AddRectFilled(ImVec2(x0, by), ImVec2(x1, by + bh), ui::kCellDark, r);
-            c.d->AddRect(ImVec2(x0, by), ImVec2(x1, by + bh), ui::kEdge, r, 0, std::max(1.0f, s));
-            if (fx > x0 + in) ui::gold(c, ImVec2(x0 + in, by + in), ImVec2(fx, by + bh - in));
-            // (the percentage in the middle of the whole bar, drawn twice: dark ink where the gold is under it, light where the
-            // empty bar is, each clipped to its part, so every letter keeps its contrast as the edge passes through it)
-            const float split = std::max(fx, x0 + in);
-            c.d->PushClipRect(ImVec2(x0, by), ImVec2(split, by + bh), true);
-            ui::text_mid_centre(c, c.f.strong, 15 * k, cx, by + bh * 0.5f, ui::kGoldInk, v.pct.c_str());
-            c.d->PopClipRect();
-            c.d->PushClipRect(ImVec2(split, by), ImVec2(x1, by + bh), true);
-            ui::text_mid_centre(c, c.f.strong, 15 * k, cx, by + bh * 0.5f, ui::kInk, v.pct.c_str());
-            c.d->PopClipRect();
-            under = by + bh;
-        }
-        const float px = 16.5f * k;
-        ui::text(c, c.f.body, px, ImVec2(v.fraction >= 0 ? x0 : cx - ui::size_of(c.f.body, px, left.c_str()).x * 0.5f, under + 12 * k),
-                 ui::kSoft, left.c_str());
-        if (!right.empty())
-            ui::text(c, c.f.body, px, ImVec2(x1 - ui::size_of(c.f.body, px, right.c_str()).x, under + 12 * k), ui::kSoft, right.c_str());
-        if (!v.hint.empty()) ui::text_centre(c, c.f.body, 15.5f * k, ImVec2(cx, by + 92 * k), ui::kDim, v.hint.c_str());
-    }
-    if (const float f = startup_fade.load(std::memory_order_relaxed); f > 0)   // (the end: to black, the game's first frame next)
-        c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::rgba(0, 0, 0, (int)(std::min(f, 1.0f) * 255 + 0.5f)));
 }
 
 } // namespace
@@ -1641,6 +1437,62 @@ static void probe_upscalers_soon() {
 }
 
 void upscalers_probe_start() { probe_upscalers_soon(); }
+
+/// (version 78) The start-up screen as it is now, for the game side, which draws it on UI (longshot-game
+/// screens/startup.rs): its texts in the menu's language, its serial moved on whenever they or the bar or the fade change
+void menu_unit_now(uint32_t h, float* unit, float* safe) {
+    float m = 0;
+    *unit = ui::unit((float)h, opts.menu_size, &m);
+    *safe = m;
+}
+int menu_startup_view(LsStartupView* out) {
+    if (!out) return 0;
+    *out = LsStartupView{};
+    out->size = sizeof(LsStartupView);
+    out->layout = LS_CAPS_LAYOUT;
+    static const std::string run_name = getenv("LONGSHOT_BUILD_NAME") ? getenv("LONGSHOT_BUILD_NAME") : "";
+    static const std::string version = version_text(LONGSHOT_VERSION);
+    const auto put = [](char* to, size_t cap, const std::string& t) {
+        // (cut at a character, never inside one: UTF-8)
+        size_t n = std::min(t.size(), cap - 1);
+        while (n > 0 && n < t.size() && ((unsigned char)t[n] & 0xc0) == 0x80) n--;
+        memcpy(to, t.data(), n), to[n] = 0;
+    };
+    // (the build's name and a run's, always: the menu's banner shows them too)
+    put(out->version, sizeof out->version, version);
+    put(out->run_name, sizeof out->run_name, run_name);
+    put(out->menu_lang, sizeof out->menu_lang, i18n::lang_code());
+    if (!startup_on.load(std::memory_order_acquire)) return 1;
+    StartupView v;
+    {
+        std::lock_guard lk(startup_mu);
+        v = startup;
+    }
+    out->on = 1;
+    out->fraction = v.fraction >= 0 ? (float)std::min(v.fraction, 1.0) : -1.0f;
+    out->fade = std::clamp(startup_fade.load(std::memory_order_relaxed), 0.0f, 1.0f);
+    if (!v.version.empty()) put(out->version, sizeof out->version, v.version);
+    if (!v.step.empty()) {   // ("STEP 2 OF 2" as "Step 2 of 2", in the menu's language)
+        std::string step = v.step;
+        for (size_t i = 1; i < step.size(); i++) step[i] = (char)tolower((unsigned char)step[i]);
+        put(out->step, sizeof out->step, i18n::engine(step.c_str()));
+    }
+    put(out->title, sizeof out->title, startup_text(v.title));
+    put(out->pct, sizeof out->pct, v.pct);
+    put(out->left, sizeof out->left, startup_text(v.left));
+    put(out->right, sizeof out->right, startup_text(v.right));
+    put(out->hint, sizeof out->hint, startup_text(v.hint));
+    // (the serial: a hash of what is shown, so the game side builds again only on a change)
+    uint32_t h = 2166136261u;
+    for (const unsigned char ch : std::string_view((const char*)out + 24, sizeof *out - 24)) h = (h ^ ch) * 16777619u;
+    for (const float f : {out->fraction, out->fade}) {
+        uint32_t bits;
+        memcpy(&bits, &f, 4);
+        h = (h ^ bits) * 16777619u;
+    }
+    out->serial = h | 1u;
+    return 1;
+}
 
 void startup_screen(const StartupView* view) {
     if (!view) {
@@ -2511,7 +2363,6 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
-    if (start) draw_startup(c);   // (under the menu)
     if (ui) ui_draw(c.d);   // ((longshot) UI: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);

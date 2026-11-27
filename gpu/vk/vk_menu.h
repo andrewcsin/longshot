@@ -209,6 +209,10 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 /// counter and the menu. Null takes it away.
 struct StartupView;
 void startup_screen(const StartupView* view);
+/// (MkwVkRenderer.startup_view, version 78) The start-up screen as it is now, for the game side, which draws it
+int menu_startup_view(LsStartupView* out);
+/// The Insert menu's unit for a window h pixels high (pixels per point, at the Menu size) and the edge it keeps clear
+void menu_unit_now(uint32_t h, float* unit, float* safe);
 /// The start-up screen's fade to black as it ends: 0 none, 1 black (vk_main.cpp prepare_with_screen)
 void startup_fade_to(float f);
 /// (longshot) The Upscaler row's one-time questions (NGX's start among them) asked on a thread of their own, once a run, as the

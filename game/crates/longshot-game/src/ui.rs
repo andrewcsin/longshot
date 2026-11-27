@@ -60,6 +60,10 @@ thread_local! {
     static VIEW: RefCell<Option<FrameView>> = const { RefCell::new(None) };
     /// What the UI asked, whose texts the output's C view points into until the next present.
     static ASKED: RefCell<Output> = RefCell::new(Output::default());
+    /// The start-up screen's state (the engine's screen, `crate::screens::startup`).
+    static STARTUP: RefCell<crate::screens::startup::Startup> = RefCell::new(crate::screens::startup::Startup::default());
+    /// The Insert menu's frame's state, and whether the last frame had the hosted page.
+    static MENU_FRAME: RefCell<(crate::screens::menu_frame::MenuFrame, bool)> = RefCell::new(Default::default());
 }
 
 /// `n` items of `p`, or none for a null or empty one.
@@ -133,12 +137,44 @@ pub unsafe extern "C" fn game_ui_present(
 ) -> *const FrameC {
     let Some(t) = thread() else { return std::ptr::null() };
     // SAFETY: the caller's: null or a valid input.
+    let (unit, safe) = unsafe { input.as_ref() }.map_or((0.0, 0.0), |c| (c.menu_unit, c.menu_safe));
+    // SAFETY: the caller's: null or a valid input.
     let inp = unsafe { input.as_ref() }.map_or_else(Input::default, |c| {
         // SAFETY: the caller's: its arrays as its counts say.
         unsafe { input_of(c) }
     });
+    // (the start-up screen, as the renderer has it now: the engine's own tree, sent before this present's input)
+    let startup = host_sys::settings_link::startup_view();
     let mut g = t.lock().unwrap_or_else(PoisonError::into_inner);
+    STARTUP.with(|s| s.borrow_mut().tick(startup.as_ref(), &mut |m| g.send(m)));
+    // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
+    let menu = inp.host.as_ref().filter(|h| h.surface == 1 && unit > 0.0).map(|_| {
+        let hosted = MENU_FRAME.with(|m| m.borrow().1);
+        let (label, help, typing) = ASKED.with(|a| {
+            let a = a.borrow();
+            let t = |x: &Option<Arc<str>>| x.as_deref().unwrap_or("").to_owned();
+            (t(&a.label), t(&a.help), a.flags & game_ui::input::out::TEXT != 0)
+        });
+        let text = |b: Option<&[u8]>| b.map(host_sys::settings_link::c_text).unwrap_or_default();
+        #[allow(clippy::cast_precision_loss, reason = "a window's size")]
+        crate::screens::menu_frame::FrameIn {
+            w: width as f32,
+            h: height as f32,
+            unit,
+            safe,
+            hosted,
+            label,
+            help,
+            typing,
+            version: text(startup.as_ref().map(|v| &v.version[..])),
+            run_name: text(startup.as_ref().map(|v| &v.run_name[..])),
+            lang: text(startup.as_ref().map(|v| &v.menu_lang[..])),
+        }
+    });
+    MENU_FRAME.with(|m| m.borrow_mut().0.tick(menu, &mut |x| g.send(x)));
     let (frame, o) = g.present(inp, width, height);
+    let hosted = frame.is_some_and(|f| f.roots.iter().any(|r| r.kind == game_ui::draw::root::HOSTED));
+    MENU_FRAME.with(|m| m.borrow_mut().1 = hosted);
     let view = frame.map(game_ui::draw::Frame::view);
     drop(g);
     let c = ASKED.with(|a| {

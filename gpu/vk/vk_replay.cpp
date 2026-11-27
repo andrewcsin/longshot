@@ -8286,6 +8286,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.capabilities = menu_capabilities;
     t.renderer_action = menu_renderer_action;   // (version 74: the game's actions typed, #2434 f)
     t.renderer_effects = menu_renderer_effects;
+    t.startup_view = menu_startup_view;   // (version 78: the game side draws the start-up screen)
     t.output_preview = [](int op, uint32_t w, uint32_t h) -> int {   // (version 76: the game drives the preview, #2434 f)
         switch (op) {
         case LS_PREVIEW_REQUEST: return output_preview_request(w, h) ? 1 : 0;

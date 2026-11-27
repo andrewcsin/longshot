@@ -296,7 +296,8 @@ export default {
     // (it opens on the first mod not itself: row 1, mooki/aaa; the table has the focus)
     assert.ok(game.ui.query(/^mooki\/aaa /), windowText(game));
     game.ui.nav("down");
-    await game.frames(2);
+    // (until drawn whole, not two frames: the reconciler renders 2 ms a frame, so a busy PC's took more)
+    await drawn(game);
     assert.ok(game.ui.query(/^mooki\/bbb /), "Down: the next row, " + windowText(game));
     assert.equal(stored(game).mod, "mooki/bbb");
   },

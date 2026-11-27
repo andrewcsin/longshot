@@ -508,7 +508,7 @@ pub mod fake {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "fake"))]
 mod tests {
     use super::*;
 

@@ -31,7 +31,8 @@
   "use strict";
   // (the built-ins it uses, taken once: the mod's own code runs later and may put its own names on its global)
   const ObjectC = Object, ArrayC = Array, ErrorC = Error, TypeErrorC = TypeError, JSONC = JSON, MapC = Map, SetC = Set,
-    WeakSetC = WeakSet, PromiseC = Promise, StringC = String, SymbolC = Symbol, RangeErrorC = RangeError, MathC = Math;
+    WeakSetC = WeakSet, WeakMapC = WeakMap, PromiseC = Promise, StringC = String, SymbolC = Symbol,
+    RangeErrorC = RangeError, MathC = Math;
   const freezeOne = ObjectC.freeze, isArray = ArrayC.isArray, is = ObjectC.is, keysOf = ObjectC.keys,
     hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
     OBJECT_PROTO = ObjectC.prototype;
@@ -187,6 +188,7 @@
   const LENGTH_TEXT = /^(?:-?\d+(?:\.\d+)?%|auto|\$[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)?)$/;
   const MAX_STYLES = 4096, MAX_STYLE_BYTES = 4096;
   const styleIds = new MapC();   // canonical JSON -> sid
+  const frozenText = new WeakMapC();   // a deep-frozen definition -> its canonical JSON (it never changes)
   const styleDefs = new MapC();  // sid -> its definition (canonical)
   const styleSent = new SetC();  // the sids the host has, since the last reset
   const styleAt = new MapC();    // sid -> the index of its "style" op in this flush's ops (a torn-down root drops it)
@@ -326,11 +328,18 @@
   function intern(def, where) {
     if (def === null || typeof def !== "object" || isArray(def) || !plain(def))
       throw new TypeErrorC(where + " is a style: an object of properties (and of states' blocks)");
-    const c = canon(def, where, 0);
-    const text = stringifyJSON(c);
+    // (a frozen definition, all the way down, never changes: its canonical text is kept by the object, so one the kit
+    //  or a mod makes once and names again is not written again each render)
+    let text = frozenText.get(def);
+    if (text === undefined) {
+      text = stringifyJSON(canon(def, where, 0));
+      if (deepFrozen(def, 0))
+        frozenText.set(def, text);
+    }
     const had = styleIds.get(text);
     if (had !== undefined)   // (checked when it was first interned: the same text is the same definition)
       return had;
+    const c = canon(def, where, 0);
     styleBlock(c, where, false);
     if (text.length > MAX_STYLE_BYTES)
       throw new RangeErrorC(where + ": a style's definition is at most " + MAX_STYLE_BYTES + " bytes: split it into two "
@@ -346,8 +355,38 @@
     return sid;
   }
 
+  function deepFrozen(v, depth) {
+    if (v === null || typeof v !== "object")
+      return true;
+    if (depth > 4 || !ObjectC.isFrozen(v))
+      return false;
+    const ks = keysOf(v);
+    for (let i = 0; i < ks.length; i++)
+      if (!deepFrozen(v[ks[i]], depth + 1))
+        return false;
+    return true;
+  }
+
   /** The style ids a host fiber names now: each newly named counted, each no longer named let go of */
   function holdStyles(f, ref) {
+    const had0 = f.styles;
+    if (ref === null || ref === undefined) {
+      if (had0 === null)
+        return;
+    } else if (had0 !== null) {   // (named as before, the common case of a render again: nothing to count)
+      if (typeof ref === "number") {
+        if (had0.length === 1 && had0[0] === ref)
+          return;
+      } else if (had0.length === ref.length) {
+        let same = true;
+        for (let i = 0; i < ref.length && same; i++)
+          same = had0[i] === ref[i];
+        if (same) {
+          f.styles = ref;
+          return;
+        }
+      }
+    }
     const now = ref === null || ref === undefined ? [] : isArray(ref) ? ref : [ref];
     const had = f.styles || [];
     for (const sid of now)
@@ -407,24 +446,35 @@
   /** A node's style prop as the host takes it: a style id, or an array of them (later ones win); null for none. It
    *  takes an id of styles(), a plain object (interned), or an array of them, with null, undefined and false as holes */
   function styleRef(v, where) {
+    if (v === null || v === undefined || v === false)
+      return null;
+    if (typeof v === "number")   // (the common case, one id: no array made)
+      return styleId(v, where);
+    if (!isArray(v))
+      return intern(v, where);
     const ids = [];
-    const add = (x, depth) => {
-      if (x === null || x === undefined || x === false)
-        return;
-      if (typeof x === "number") {
-        if (!styleDefs.has(x))
-          throw new TypeErrorC(where + ": " + x + " is no style of styles() (a style is an id styles() gave, or an "
-            + "object of properties)");
-        ids.push(x);
-      } else if (isArray(x) && depth < 4) {
-        for (const y of x)
-          add(y, depth + 1);
-      } else {
-        ids.push(intern(x, where));
-      }
-    };
-    add(v, 0);
+    addStyleRef(ids, v, 0, where);
     return ids.length === 0 ? null : ids.length === 1 ? ids[0] : ids;
+  }
+
+  function styleId(x, where) {
+    if (!styleDefs.has(x))
+      throw new TypeErrorC(where + ": " + x + " is no style of styles() (a style is an id styles() gave, or an "
+        + "object of properties)");
+    return x;
+  }
+
+  function addStyleRef(ids, x, depth, where) {
+    if (x === null || x === undefined || x === false)
+      return;
+    if (typeof x === "number") {
+      ids.push(styleId(x, where));
+    } else if (isArray(x) && depth < 4) {
+      for (let i = 0; i < x.length; i++)
+        addStyleRef(ids, x[i], depth + 1, where);
+    } else {
+      ids.push(intern(x, where));
+    }
   }
 
   /** The styles a style ref names that the host has not had since the last reset sent now, before the op naming them */
@@ -535,7 +585,9 @@
   function hostProps(f, props) {
     const out = {};
     let handlers = null;
-    for (const k of keysOf(props)) {
+    const ks = keysOf(props);
+    for (let i = 0; i < ks.length; i++) {
+      const k = ks[i];
       if (k === "children")
         continue;   // ("key" is never in props: h() and jsx() take it out; ButtonPrompt's own key is its keyName)
       const v = props[k];
@@ -605,9 +657,11 @@
     const ka = keysOf(a), kb = keysOf(b);
     if (ka.length !== kb.length)
       return false;
-    for (const k of ka)
+    for (let i = 0; i < ka.length; i++) {
+      const k = ka[i];
       if (!hasOwn.call(b, k) || !sameValue(a[k], b[k], 0))
         return false;
+    }
     return true;
   }
 
@@ -632,12 +686,17 @@
 
   function propsDiff(before, after) {
     let d = null;
-    for (const k of keysOf(after))
+    const ka = keysOf(after), kb = keysOf(before);
+    for (let i = 0; i < ka.length; i++) {
+      const k = ka[i];
       if (!hasOwn.call(before, k) || !sameValue(before[k], after[k]))
         (d || (d = {}))[k] = after[k];
-    for (const k of keysOf(before))
+    }
+    for (let i = 0; i < kb.length; i++) {
+      const k = kb[i];
       if (!hasOwn.call(after, k))
         (d || (d = {}))[k] = null;
+    }
     return d;
   }
 
@@ -659,14 +718,18 @@
     const ka = keysOf(a), kb = keysOf(b);
     if (ka.length !== kb.length || isArray(a) !== isArray(b))
       return false;
-    for (const k of ka)
+    for (let i = 0; i < ka.length; i++) {
+      const k = ka[i];
       if (!hasOwn.call(b, k) || !is(a[k], b[k]))
         return false;
+    }
     return true;
   }
 
   /** A Text's text: its children, which are strings and numbers only */
   function textOf(children) {
+    if (typeof children === "string")   // (the common case: one string, no walk)
+      return wellFormed(children);
     let s = "";
     const add = (c) => {
       if (c === null || c === undefined || typeof c === "boolean")
@@ -684,7 +747,11 @@
 
   /** s with every lone surrogate and NUL made U+FFFD: they have no place in the host's text (UTF-8, C strings), and a
    *  Text that shows a replacement character is better than a batch refused and a fault for a typo in a string */
+  const ILL_FORMED = /[\0\uD800-\uDFFF]/;   // (a NUL or a surrogate: the walk below says which are lone)
+
   function wellFormed(s) {
+    if (!ILL_FORMED.test(s))
+      return s;
     let out = null;
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
@@ -845,22 +912,35 @@
   }
 
   /** Children against the fiber's: by key (an element's own, or its place), the same type kept, the rest made again */
+  const seenKeys = new SetC();   // (flatten's keys of one reconcile: it is done before any child renders)
+
   function reconcile(parent, children) {
-    const list = flatten(children, [], "", new SetC(), parent);
+    seenKeys.clear();
+    const list = flatten(children, [], "", seenKeys, parent);
+    seenKeys.clear();
     const old = parent.kids;
-    const byKey = new MapC();
-    for (const o of old)
-      byKey.set(o.key, o);
     const keep = new ArrayC(list.length);
-    for (let i = 0; i < list.length; i++) {
-      const o = byKey.get(list[i].key);
-      if (o && sameType(o, list[i].el)) {
-        keep[i] = o;
-        byKey.delete(list[i].key);
+    // (the same keys in the same places, each of the same type: the common case of a render again, no map made)
+    let same = old.length === list.length;
+    for (let i = 0; i < list.length && same; i++)
+      same = old[i].key === list[i].key && sameType(old[i], list[i].el);
+    if (same) {
+      for (let i = 0; i < list.length; i++)
+        keep[i] = old[i];
+    } else {
+      const byKey = new MapC();
+      for (const o of old)
+        byKey.set(o.key, o);
+      for (let i = 0; i < list.length; i++) {
+        const o = byKey.get(list[i].key);
+        if (o && sameType(o, list[i].el)) {
+          keep[i] = o;
+          byKey.delete(list[i].key);
+        }
       }
+      for (const o of byKey.values())   // (gone first: the host's node count never holds both)
+        unmount(o, true);
     }
-    for (const o of byKey.values())   // (gone first: the host's node count never holds both)
-      unmount(o, true);
     const next = new ArrayC(list.length);
     for (let i = 0; i < list.length; i++) {
       if (keep[i]) {

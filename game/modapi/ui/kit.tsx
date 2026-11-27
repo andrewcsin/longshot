@@ -87,6 +87,23 @@ export interface FlexProps {
   children?: UiNode;
 }
 
+/** Frozen style objects by their text: made once, so the reconciler does not write the same definition again each render
+ *  (a frozen definition's text is kept by the object) */
+const made = new Map<string, StyleRef>();
+function once(o: Record<string, unknown>): StyleRef {
+  const k = JSON.stringify(o);
+  let v = made.get(k);
+  if (v === undefined) {
+    for (const [name, x] of Object.entries(o))   // (a copy of a mod's array or object: theirs is left as it is)
+      if (x !== null && typeof x === "object")
+        o[name] = Object.freeze(Array.isArray(x) ? [...x] : { ...x });
+    v = Object.freeze(o) as StyleRef;
+    if (made.size < 512)
+      made.set(k, v);
+  }
+  return v;
+}
+
 /** The props of a container as one style object (interned by its values: the same values are the same style) */
 function flex(p: FlexProps): StyleRef | undefined {
   const o: Record<string, unknown> = {};
@@ -98,7 +115,7 @@ function flex(p: FlexProps): StyleRef | undefined {
       ?? p.justify;
   if (p.wrap !== undefined) o.flexWrap = p.wrap ? "wrap" : "noWrap";
   if (p.grow !== undefined) o.flexGrow = p.grow;
-  return Object.keys(o).length ? (o as StyleRef) : undefined;
+  return Object.keys(o).length ? once(o) : undefined;
 }
 
 /** Children along the line, in the text's direction (right to left in an RTL page) */
@@ -124,7 +141,7 @@ export function Stack(p: FlexProps): UiNode {
 /** Cells of `columns` equal tracks (or the tracks given), rows as tall as their tallest */
 export function Grid(p: FlexProps & { columns?: number | readonly (number | string)[] }): UiNode {
   return (
-    <Box style={[{ display: "grid", gridTemplateColumns: p.columns ?? 2, gap: p.gap ?? "$space.3" }, flex(p), p.style]}
+    <Box style={[once({ display: "grid", gridTemplateColumns: p.columns ?? 2, gap: p.gap ?? "$space.3" }), flex(p), p.style]}
       onLayout={p.onLayout}>
       {p.children}
     </Box>
@@ -133,7 +150,7 @@ export function Grid(p: FlexProps & { columns?: number | readonly (number | stri
 
 /** Room: `size` virtual px along its parent, or all the free room there is */
 export function Spacer(p: { size?: number }): UiNode {
-  return <Box style={p.size === undefined ? s.grow : { size: { width: p.size, height: p.size }, flexShrink: 0 }} />;
+  return <Box style={p.size === undefined ? s.grow : once({ size: { width: p.size, height: p.size }, flexShrink: 0 })} />;
 }
 
 /** A fine line across its parent (`vertical`: down a Row) */
@@ -167,7 +184,7 @@ export function Badge(p: { tone?: "plain" | "accent" | "danger"; style?: StyleRe
 export function Progress(p: { value: number; max?: number; tone?: "accent" | "danger"; style?: StyleRef }): UiNode {
   const max = p.max ?? 1;
   const share = max > 0 ? Math.round(Math.min(1, Math.max(0, p.value / max)) * 100) : 0;
-  const fill = [s.fill, p.tone === "danger" ? s.fillDanger : null, { size: { width: share + "%", height: "100%" } }];
+  const fill = [s.fill, p.tone === "danger" ? s.fillDanger : null, once({ size: { width: share + "%", height: "100%" } })];
   return <Box style={withStyle(s.track, p.style)}><Box style={fill} /></Box>;
 }
 

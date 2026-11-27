@@ -59,6 +59,9 @@ pub struct DocOptions {
     overrides: Mutex<BTreeMap<String, String>>,
     /// A write is owed.
     dirty: AtomicBool,
+    /// Held by a flush from taking the text to the file moved over: one write at a time, in the order of the changes
+    /// (the ls-options writer thread, `game_shutdown`'s flush, the menu's save now).
+    writing: Mutex<()>,
     /// The last write failed, and said so in the log (once, until a write succeeds again).
     unwritten: AtomicBool,
     generation: AtomicU64,
@@ -160,6 +163,7 @@ impl DocOptions {
             optional: options_store::optional_owners(),
             overrides: Mutex::new(held),
             dirty: AtomicBool::new(dirty),
+            writing: Mutex::new(()),
             unwritten: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             listed: Mutex::new(Vec::new()),
@@ -279,8 +283,10 @@ impl DocOptions {
         self.doc().keys().into_iter().map(str::to_owned).collect()
     }
 
-    /// Writes the file when a write is owed. False: not written.
+    /// Writes the file when a write is owed. False: not written. One at a time: a flush that finds another writing
+    /// waits for it, then writes the text of the changes since.
     pub fn flush(&self) -> bool {
+        let _writing = lock(&self.writing);
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return false;
         }
@@ -542,9 +548,11 @@ fn same_text(key: &str, a: &str, b: &str) -> bool {
 }
 
 /// `text` written over the file at `path` whole: through a link to the file it names, beside it as `<name>.part` with
-/// the file's permissions, then moved over it. Never in place: where nothing can be written beside it (a full disk, a
-/// folder that takes no new file) the old file is kept whole and the error returned, so a write cut short never
-/// leaves the file cut short. A read-only file is kept.
+/// the file's permissions, flushed to the disk, then moved over it and the move flushed (the folder on Unix, a
+/// write-through move on Windows), so a crash or a power cut leaves the old file or the new one. Never in place: where
+/// nothing can be written beside it (a full disk, a folder that takes no new file) the old file is kept whole and the
+/// error returned, so a write cut short never leaves the file cut short. A read-only file is kept. One writer at a time
+/// ([`DocOptions::flush`]): the `.part` is its own.
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let perms = std::fs::metadata(&real).ok().map(|m| m.permissions());
@@ -554,13 +562,54 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let mut part = real.clone().into_os_string();
     part.push(".part");
     let part = PathBuf::from(part);
-    let beside = std::fs::write(&part, text.as_bytes())
-        .and_then(|()| perms.map_or(Ok(()), |p| std::fs::set_permissions(&part, p)))
-        .and_then(|()| std::fs::rename(&part, &real));
+    let beside = (|| {
+        let mut f = std::fs::File::create(&part)?;
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
+        if let Some(p) = perms {
+            f.set_permissions(p)?;
+        }
+        f.sync_all()?;
+        drop(f);
+        move_durably(&part, &real)
+    })();
     if beside.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     beside
+}
+
+/// `from` moved over `to` (in one folder), the move itself on the disk when this returns.
+#[cfg(unix)]
+fn move_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)?;
+    // (the folder's entry: without this a power cut can bring back the old name's file, or none)
+    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// `from` moved over `to` (in one folder), the move itself on the disk when this returns: `MoveFileExW` with
+/// `MOVEFILE_WRITE_THROUGH`.
+#[cfg(windows)]
+fn move_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (f, t) = (wide(from), wide(to));
+    // SAFETY: two NUL-terminated UTF-16 paths that live across the call.
+    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn move_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
 }
 
 /// A test's pause between a flush's text and its write.

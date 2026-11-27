@@ -135,7 +135,7 @@ inline int initial_stop(int upscaler, bool integrated_gpu) {
 
 /// Native target frame rate (never FG-multiplied): honors positive caps (including > 60 such as 90, 120, 144);
 /// when uncapped (0), targets 60 native FPS. Under FIFO V-Sync (`fifo_vsync == true`), clamps to `display_hz`
-/// — or `display_hz / fg_fixed_mult` with a fixed frame-generation multiplier (e.g. 30 FPS on 60 Hz @ 2x) —
+/// (or `display_hz / fg_fixed_mult` with a fixed frame-generation multiplier, e.g. 30 FPS on 60 Hz @ 2x)
 /// so the native budget follows the physical FIFO ceiling without clamping V-Sync-off / Mailbox runs.
 inline float target_fps(int cap_fps, int display_hz, bool framegen_active,
                         bool fifo_vsync = false, int fg_fixed_mult = 0) {

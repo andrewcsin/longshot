@@ -1126,14 +1126,11 @@ uint32_t drs_load_snapshot() {
 void drs_publish_snapshot() {
     std::lock_guard lk(menu_mu);
     drs_probe_dirty.exchange(false, std::memory_order_acq_rel);
-    const int saved = opts.resolution;
     const int u = upscaler();
-    int res = saved;
-    if (saved == 0 && drs_enabled() && !ur::full_scale(u)) {
-        res = (drs_state.resolution_id > 0 && drs_state.upscaler == u)
-                  ? drs_state.resolution_id
-                  : drs::initial_stop(u, drs_integrated_gpu());
-    }
+    // Publish stays read-only on drs_state so menu_init() (before pick_device() fills dev.props) cannot latch
+    // a discrete-GPU initial stop onto an iGPU before menu_auto_for_gpu() / menu_drs_tick() observe real props.
+    drs::State tmp = drs_state;
+    const int res = drs::effective_resolution(tmp, opts.resolution, u, drs_integrated_gpu(), drs_enabled());
     drs_snapshot.store(drs_pack_snapshot(u, res), std::memory_order_release);
 }
 void drs_reset() {

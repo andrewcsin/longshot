@@ -397,6 +397,17 @@ static void test_switch_bypass_and_saved_resolution() {
     CHECK(st.resolution_id == 0);
     const auto fixed = drs::update(st, make_sample(20.0f, 1200.0f, 35.0f, ur::GAME, 60, 120, false, false, 2, true));
     CHECK(fixed.action == drs::Action::Inactive && st.resolution_id == 0);
+
+    // Pre-pick_device() read-only publish (integrated=false before dev.props is filled) must NOT latch 100%
+    // onto a fresh State so subsequent integrated=true publish & first update() still start at 67% on an iGPU.
+    drs::State fresh{};
+    drs::State tmp0 = fresh;
+    CHECK(ur::percent(drs::effective_resolution(tmp0, 0, ur::FSR3, false, true)) == 100);
+    CHECK(fresh.resolution_id == 0 && fresh.upscaler == -1);
+    drs::State tmp1 = fresh;
+    CHECK(ur::percent(drs::effective_resolution(tmp1, 0, ur::FSR3, true, true)) == 67);
+    const auto first_igpu = drs::update(fresh, make_sample(14.0f, 1200.0f, 60.0f, ur::FSR3, 60, 120, false, true, 0, true));
+    CHECK(first_igpu.action == drs::Action::Hold && ur::percent(fresh.resolution_id) == 67);
 }
 
 int main() {
@@ -682,6 +693,10 @@ def check_wiring():
         if "opts.resolution" in ers or "upscaler()" in ers:
             print("FAIL: effective_resolution_scale must read only the atomic snapshot", file=sys.stderr)
             ok = False
+    if "void drs_publish_snapshot()" in menu:
+        pub = block(menu, "void drs_publish_snapshot()")
+        need("vk_menu.cpp drs_publish_snapshot", pub, "drs::State tmp = drs_state;")
+        need("vk_menu.cpp drs_publish_snapshot", pub, "drs::effective_resolution(tmp,")
     if "void set_row(" in menu:
         sr = block(menu, "void set_row(")
         need("vk_menu.cpp set_row", sr, "drs_reset();")

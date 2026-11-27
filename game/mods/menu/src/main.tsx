@@ -98,6 +98,8 @@ const REREAD_S = 0.25;
 
 /** The declarations of the generation read last (host.decls is called once a generation). */
 let declsRead: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
+/** The declarations read this frame, laid out at the next (the generation's read and its layout: a frame each). */
+let declsPending: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
 /** A read wanted at the next frame: a change the menu made settled, the menu opened, the generation moved on. */
 let stale = true;
 /** Game seconds since the rows were read. */
@@ -174,12 +176,19 @@ function read(before: Data, view: View, dt: number): Data {
   since += Number.isFinite(dt) && dt > 0 ? dt : 0;
   const same = (): Data => view === before.view ? before : { ...before, view };
   const due = stale || since >= REREAD_S || !before.ready;
-  if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
-    // (the renderer moves the generation on when the menu's language changes: the texts are made again)
-    const d = host.decls();
+  if (declsPending !== null) {
+    // (the declarations read last frame laid out in a frame of their own: the read and the layout together ran past a
+    // callback's 5 ms on a loaded PC, l8 run 5's system/menu faults)
+    const d = declsPending;
+    declsPending = null;
     declsRead = { generation: d.generation, decls: laidOut(d.decls, (english) => t(english)) };
     texts.clear();
-    stale = true;   // (the rows next frame: the declarations' read is a frame's work of its own)
+    stale = true;   // (the rows next frame)
+    return before;
+  }
+  if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
+    // (the renderer moves the generation on when the menu's language changes: the texts are made again)
+    declsPending = host.decls();
     return before;
   }
   const decls = declsRead?.decls ?? [];

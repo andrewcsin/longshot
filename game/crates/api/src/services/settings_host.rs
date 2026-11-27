@@ -286,7 +286,7 @@ fn numbers_of(r: &MenuRow, n: usize) -> (i64, i64, i64, i64) {
 pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
     let choices = choices_of(r, caps);
     let (lo, hi, step, default) = numbers_of(r, choices.len());
-    let hi = top_of(r).map_or(hi, |t| hi.min(t).max(lo));
+    let hi = top_in(r, caps).map_or(hi, |t| hi.min(t).max(lo));
     let unit = match &r.kind {
         // (a row whose values' texts are the game's own words: none, so the menu asks for them, `texts`)
         SettingKind::Slider { .. } if VALUE_TEXT_ROWS.contains(&r.key.as_str()) => None,
@@ -313,8 +313,14 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
 
 /// The top a row's values stop at on this PC (`"choiceTop"`), `None` for none.
 fn top_of(r: &MenuRow) -> Option<i64> {
+    r.native.choice_top.as_ref()?;
+    top_in(r, link::capabilities().as_ref())
+}
+
+/// [`top_of`] from capabilities read already (the declarations' read: one capabilities read for all its rows).
+fn top_in(r: &MenuRow, caps: Option<&LsCapabilities>) -> Option<i64> {
     let name = r.native.choice_top.as_deref()?;
-    let most = link::capabilities().map_or(0, |c| i64::from(c.dlss_fg_most));
+    let most = caps.map_or(0, |c| i64::from(c.dlss_fg_most));
     crate::settings::decl::choice_top(name, most)
 }
 

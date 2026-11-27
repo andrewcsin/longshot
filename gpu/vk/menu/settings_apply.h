@@ -56,10 +56,11 @@ namespace mkwvk {
 /// The renderer holds a value now (an output preview in trial, a module's lock, the environment): a snapshot leaves it,
 /// and the next one tries again
 bool menu_value_held(const int* value);
-/// held set to v, kept in lo..hi, when it differs and the renderer does not hold it: true when it moved (run the effect)
-inline bool take_setting(int& held, int v, int lo, int hi) {
+/// held set to v, kept in lo..hi, when it differs and the renderer does not hold it (menu_value_held, and the module's
+/// own lock when it has one: MENU_LOCK's function): true when it moved (run the effect)
+inline bool take_setting(int& held, int v, int lo, int hi, const char* (*lock)() = nullptr) {
     v = v < lo ? lo : v > hi ? hi : v;
-    if (held == v || menu_value_held(&held)) return false;
+    if (held == v || menu_value_held(&held) || (lock && lock())) return false;
     held = v;
     return true;
 }

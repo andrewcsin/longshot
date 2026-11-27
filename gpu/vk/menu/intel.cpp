@@ -90,7 +90,7 @@ MENU_MODULE(intel) {
 #ifndef MENU_LAYOUT_ONLY
 // (#2434 f: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(intel_rows, "intel_shader_compiles", "intel_quick_compute_builds") {
-    take_setting(opts.intel_compiles, at_start.intel_shader_compiles, 0, 2);
+    take_setting(opts.intel_compiles, at_start.intel_shader_compiles, 0, 2, lock_intel_shader_compiles);
     take_setting(opts.intel_quick, now.intel_quick_compute_builds, 0, 1);
 }
 #endif

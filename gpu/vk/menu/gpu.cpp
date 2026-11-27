@@ -87,7 +87,7 @@ MENU_MODULE(gpu) {
 MENU_SETTINGS(gpu_rows, "gpu_device", "robust_buffers", "astc_as_rgba8") {
     take_setting(opts.gpu_device, at_start.gpu_device, 0, 8);
     take_setting(opts.robust, at_start.robust_buffers, 0, 2);
-    take_setting(opts.astc_rgba8, at_start.astc_as_rgba8, 0, 1);
+    take_setting(opts.astc_rgba8, at_start.astc_as_rgba8, 0, 1, lock_astc_as_rgba8);
 }
 #endif
 

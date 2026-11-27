@@ -231,13 +231,20 @@ bool preview_busy() { return output_preview_seconds() != 0; }
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool module_locked(const int* value);   // (#1633: a module's row with this value, locked by its own locked(): below)
 bool preview_locked(const int* value);
+/// (#2434 f) A value the renderer holds now apart from any row's lock: the output's shape and the preview's path while a
+/// preview is under way, the window filter where nothing is scaled, Frame generation by with nothing to choose. The
+/// appliers ask it (menu_value_held), each with its module's own lock besides (take_setting)
+bool held_now(const int* value) {
+    if (preview_busy() && (value == &opts.output_res || value == &opts.ultrawide || value == &opts.handheld ||
+                           value == &opts.preset || value == &opts.vsync || value == &opts.framegen || value == &opts.hdr ||
+                           value == &opts.reflex || value == &opts.dlss)) return true;
+    return (value == &opts.upscale && !filter_needed()) ||
+           (value == &opts.framegen_by && framegen_by_fixed());   // (its line says why)
+}
 bool row_fixed(const int* value) {
     // Output and the settings that can change its shape or invalidate the preview path wait for the trial.
-    if (preview_busy() && (value == &opts.output_res || value == &opts.ultrawide ||
-        value == &opts.handheld || value == &opts.preset || value == &opts.vsync || value == &opts.framegen ||
-        value == &opts.hdr || value == &opts.reflex || value == &opts.dlss || preview_locked(value))) return true;
-    return module_locked(value) || (value == &opts.upscale && !filter_needed()) ||
-           (value == &opts.framegen_by && framegen_by_fixed());   // (its line says why)
+    if (held_now(value) || (preview_busy() && preview_locked(value))) return true;
+    return module_locked(value);
 }
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
 // (longshot) Menu size: how large the overlays are drawn (vk_ui_theme.h unit), Medium unless the player chooses Small or Large. It
@@ -4482,7 +4489,7 @@ bool settings_applier_owns(const char* key) {
     return false;
 }
 } // namespace menu
-bool menu_value_held(const int* value) { return row_fixed(value); }
+bool menu_value_held(const int* value) { return held_now(value); }
 // (#2434 f) The core's settings from the game's snapshot: the HDR values the renderer presents with (the hdr system mod's,
 // which has no row of the renderer's), and the rows whose effects are the core's own: the samplers made again for the
 // filtering and the preset, the transition autosave told to the host, the Button prompts' restart value when the host

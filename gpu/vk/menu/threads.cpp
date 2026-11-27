@@ -81,7 +81,7 @@ MENU_MODULE(threads) {
 // (#2434 f: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(threads_rows, "threaded_rendering", "present_queue") {
     take_setting(opts.threaded_rendering, at_start.threaded_rendering, 0, 2);
-    take_setting(opts.present_queue, at_start.present_queue, 0, 1);
+    take_setting(opts.present_queue, at_start.present_queue, 0, 1, lock_present_queue);
 }
 #endif
 

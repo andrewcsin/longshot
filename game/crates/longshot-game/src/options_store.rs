@@ -455,7 +455,7 @@ mod tests {
     fn values_are_read_by_their_codecs_and_held_to_their_ranges() {
         let doc = OptionsDoc::parse(FILE);
         let v = read_values(&doc, &area_decls());
-        assert_eq!(v["fps_counter"], Saved::Int(2));
+        assert!(!v.contains_key("fps_counter"), "a script system mod's line (system/fps-counter's): kept as it is");
         assert_eq!(v["autosave:"], Saved::Int(0));
         assert_eq!(v["amd_anti-lag_2"], Saved::Int(1));
         assert_eq!(v["output_res"], Saved::Size(3840, 2160));
@@ -523,13 +523,13 @@ mod tests {
     #[test]
     fn a_change_to_a_key_of_two_lines_is_the_one_read_at_the_next_start() {
         let decls = area_decls();
-        let mut doc = OptionsDoc::parse("fps_counter=1\nvsync=0\nfps_counter=2\n");
+        let mut doc = OptionsDoc::parse("menu_size=1\nvsync=0\nmenu_size=2\n");
         let mut v = read_values(&doc, &decls);
-        assert_eq!(v["fps_counter"], Saved::Int(2), "the last line, as the renderer's reader read it");
-        v.insert("fps_counter".into(), Saved::Int(0));
+        assert_eq!(v["menu_size"], Saved::Int(2), "the last line, as the renderer's reader read it");
+        v.insert("menu_size".into(), Saved::Int(3));
         write_values(&mut doc, &decls, &v);
-        assert_eq!(doc.render(), "fps_counter=1\nvsync=0\nfps_counter=0\n", "the line read, not the old one");
-        assert_eq!(read_values(&doc, &decls)["fps_counter"], Saved::Int(0), "the next start reads the change");
+        assert_eq!(doc.render(), "menu_size=1\nvsync=0\nmenu_size=3\n", "the line read, not the old one");
+        assert_eq!(read_values(&doc, &decls)["menu_size"], Saved::Int(3), "the next start reads the change");
         let mut one = OptionsDoc::parse("a=1\n");
         one.set("a", "2");
         one.set("b", "3");
@@ -609,7 +609,7 @@ mod tests {
         let s = snapshot(&v, 7);
         assert_eq!((s.layout, s.generation), (host_sys::settings_abi::LAYOUT, 7));
         assert_eq!((s.output_res_w, s.output_res_h), (3840, 2160));
-        assert_eq!((s.fps_counter, s.autosave, s.amd_anti_lag_2, s.menu_size), (2, 0, 1, 3));
+        assert_eq!((s.autosave, s.amd_anti_lag_2, s.menu_size), (0, 1, 3));
         assert_eq!(&s.microphone_id[..8], b"USB Mic\0");
         assert_eq!(s.int("frame_rate_cap"), Some(-1));
     }

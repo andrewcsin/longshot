@@ -57,12 +57,6 @@ struct Options {
                           // options_version 6: host/hos_wide_size.h hos_aspect_on). In the menu, from menu_init on: a place in
                           // vk_menu.cpp's output_shapes, the shapes of the sizes offered, the monitor's own marked; another shape than
                           // 16:9 and the monitor's is output_res's own (outputs_sync, save)
-    int show_fps = 0;     // (longshot) the FPS counter: 0 Off, 1 FPS, 2 Frame time, 3 Graph, 4 Breakdown (fps_stats.h; saved as fps_counter=, an old On is 1)
-    int fps_corner = 0;   // (longshot) its corner: 0 top right, 1 top left, 2 bottom right, 3 bottom left
-    int fps_size = 0;     // (longshot) its size: 0 Auto (the window's height and Menu size), 1 Small, 2 Medium, 3 Large (fixed)
-    int fps_version_always = 0;   // (longshot) the version and the hardware lines at every level of the counter, not only at Dev
-    // (longshot) which of the Dev level's lines show: fps_stats.h's DevLine order, then the CPU, GPU and driver lines; all by default
-    int fps_dev_show[13] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};   // (the Dev lines, then the footer's CPU, GPU and driver, and its render lines)
     int menu_shortcut = 2;   // 0 Insert or F1, 1 F1 only, 2 Insert, F1 or Esc (F1 always opens the menu). 2 by default, as a PC
                              // game's pause menu; an older file's 0, the default it then was, moves to 2 (options_version 5)
     int compact_menu_key = 0; // 0 Right Shift, 1 Right Ctrl (key to switch to or open the compact menu)
@@ -211,6 +205,8 @@ struct StartupView;
 void startup_screen(const StartupView* view);
 /// (MkwVkRenderer.startup_view, version 78) The start-up screen as it is now, for the game side, which draws it
 int menu_startup_view(LsStartupView* out);
+/// (MkwVkRenderer.frame_stats, version 79) The frame statistics a mod reads (longshot/stats); detail what it needs measured
+int menu_frame_stats(LsFrameStats* out, int detail);
 /// The Insert menu's unit for a window h pixels high (pixels per point, at the Menu size) and the edge it keeps clear
 void menu_unit_now(uint32_t h, float* unit, float* safe);
 /// The start-up screen's fade to black as it ends: 0 none, 1 black (vk_main.cpp prepare_with_screen)

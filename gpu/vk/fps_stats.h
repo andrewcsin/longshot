@@ -11,7 +11,7 @@
 
 namespace mkwvk::fps_stats {
 
-/// The FPS counter row (opts.show_fps, saved as fps_counter=): an options file from before the levels has 0 Off or 1 On,
+/// The FPS counter row (the fps-counter mod's fps_counter setting; LsFrameStats.detail): an options file from before the levels has 0 Off or 1 On,
 /// and 1 is the counter as it was, the number alone. Dev: the Breakdown and the renderer's own numbers under it (dev_line)
 enum Level { kOff, kFps, kFrameTime, kGraph, kBreakdown, kDev, kLevels };
 inline int level_of(int saved) { return std::clamp(saved, (int)kOff, (int)kLevels - 1); }
@@ -62,7 +62,7 @@ inline int rate_line(char* b, size_t n, int64_t bytes, double seconds) {
     return snprintf(b, n, "%.1f MB/s", std::max<int64_t>(bytes, 0) / (1024.0 * 1024.0) / seconds);
 }
 
-/// The FPS counter position row (opts.fps_corner): bit 0 the left side, bit 1 the bottom
+/// The FPS counter position row (the fps-counter mod's fps_counter_position): bit 0 the left side, bit 1 the bottom
 inline const char* corner_name(int v) {
     static const char* const t[] = {"Top right", "Top left", "Bottom right", "Bottom left"};
     return t[std::clamp(v, 0, 3)];

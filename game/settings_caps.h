@@ -234,3 +234,53 @@ typedef struct LsStartupView {
     char hint[256];
     char menu_lang[16];       /* the menu's language now (its BCP-47 code, as LsRendererStatus.menu_lang): always filled */
 } LsStartupView;
+
+/* (#2434) The frame statistics a mod reads (MkwVkRenderer.frame_stats, version 79; longshot/stats, permission stats.read):
+   what the FPS counter showed, measured only while a mod asks (detail, LS_STATS_*: what is measured is the most asked
+   within the last second). The renderer writes them four times a second, the graph's columns sixty times */
+#define LS_STATS_FPS 1         /* the frame rate */
+#define LS_STATS_FRAME_TIME 2  /* and the frame time, its 1% low */
+#define LS_STATS_GRAPH 3       /* and the graph's columns */
+#define LS_STATS_BREAKDOWN 4   /* and the frame's parts, the render thread's, the GPU's time, shaders built, draws left out */
+#define LS_STATS_DEV 5         /* and the renderer's counters */
+#define LS_STATS_RENDER 16     /* a bit over the others: and the render lines (the drawing paths note them only while asked) */
+#define LS_STATS_PARTS 7       /* gpu/vk/fps_stats.h Part */
+#define LS_STATS_RT_PARTS 3    /* fps_stats.h RenderPart */
+#define LS_STATS_DEV_LINES 11  /* fps_stats.h DevLine */
+#define LS_STATS_COLUMNS 64    /* the graph's 4 s, a column each 62.5 ms */
+typedef struct LsStatsColumn {
+    int64_t at_ns;            /* its slowest frame's present (the frame's own id while it scrolls by), 0 none */
+    float ms;                 /* that frame's time, 0 none */
+    float part[LS_STATS_PARTS];
+    float rt[LS_STATS_RT_PARTS];
+    uint32_t marked;          /* one of its frames built shaders or left draws out */
+} LsStatsColumn;
+typedef struct LsFrameStats {
+    uint32_t size;            /* sizeof(LsFrameStats) */
+    uint32_t layout;          /* LS_CAPS_LAYOUT */
+    uint32_t detail;          /* what was measured for these (LS_STATS_*, 0 nothing yet) */
+    uint32_t frames;          /* frames in the last half second */
+    uint32_t framegen;        /* frame generation on */
+    uint32_t render_thread;   /* a render thread was measured */
+    uint32_t vram_over;       /* the VRAM in use past what the driver allows */
+    int32_t shaders_built;    /* over the graph's 4 s */
+    int32_t draws_left_out;   /* likewise */
+    uint32_t reserved;
+    double fps;               /* the frames shown a second, over the last half second */
+    double game_fps;          /* the game's own (fps without frame generation) */
+    double target_ms;         /* the frame time aimed for (the cap's, or V-Sync's), 0 none */
+    double frame_ms;          /* the mean frame time over the last half second, 0 no frames */
+    double low_fps;           /* the 1% low over 10 s, 0 none */
+    double gpu_ms;            /* the GPU's own time a frame */
+    double part[LS_STATS_PARTS];
+    double rt[LS_STATS_RT_PARTS];
+    double scroll;            /* how far into its slot the newest column is, 0 to 1 */
+    LsStatsColumn columns[LS_STATS_COLUMNS];   /* oldest first */
+    char framegen_by[32];     /* who makes the frames ("DLSS FG"), "" none */
+    char dev[LS_STATS_DEV_LINES][32];   /* the Dev lines' values, as the counter wrote them ("5.2 of 7.8 GB", "2481", "-") */
+    char version[64];         /* "Longshot v2.0.5" */
+    char cpu[96];
+    char gpu[96];
+    char driver[96];
+    char render[2][128];      /* the render size, and the upscaler and anti-aliasing, as the last frame drew them */
+} LsFrameStats;

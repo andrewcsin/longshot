@@ -961,7 +961,7 @@ mod tests {
         }
         // (the rest of FROZEN is the optional system mods' own settings, a mod's line like any, and a few that are not
         // the options file's values: each is still some built-in mod's declaration)
-        assert!(held > 80, "the area mods hold FROZEN's engine keys ({held})");
+        assert!(held > 70, "the area mods hold FROZEN's engine keys ({held})");
         let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
         let manifests: Vec<String> = std::fs::read_dir(&mods)
             .expect("game/mods")
@@ -979,7 +979,7 @@ mod tests {
              auto_for=00ab00cd00ef0012\nauto_tuned=00ab00cd00ef0012\nauto_steps=2,1\noptions_version=9\n\
              pad_a=1,2\ntoggle_a=0\nkey_a=65,0\ntoggle_sprint=1\nsprint_auto_bind=3\nfrom_a_mod=hello\n",
         );
-        for key in ["autosave:", "amd_anti-lag_2", "write-backs_line", "output_res", "menu_size", "frame_rate_cap"] {
+        for key in ["autosave:", "amd_anti-lag_2", "output_res", "menu_size", "frame_rate_cap"] {
             assert!(text.lines().any(|l| l.starts_with(&format!("{key}="))), "{key}");
         }
         let d = doc(&text, &[]);

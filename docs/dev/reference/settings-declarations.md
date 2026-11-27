@@ -131,7 +131,7 @@ moves the generation on when the language changes. The menu mod shows each text 
 [`longshot/i18n`](../../modding/i18n.md)'s `t(text.key, text.vars)`, as any mod does: `game/mods/menu/strings/<lang>.json`,
 keyed by the English text, formats included (`"%d of %d": "%d sur %d"`). `tests/test_menu_text_keys.py` checks every
 key the declarations can give has a translation in every file, or is on its list of texts with none (no words, the
-debug tools', not translated yet). What the engine draws itself (the start-up screen, the FPS counter, the menu frame's prompts
+debug tools', not translated yet). What the engine draws itself (the start-up screen, the menu frame's prompts
 and the fallback menu) comes from one strings set of its own in the same format, `game/strings/<lang>.json`, built into
 longshot-game (`engine_text.rs`): the renderer asks for each text through `MkwVkHost.engine_text(lang, english)`
 (`i18n::engine`), the fallback menu reads it in Rust. A new text the engine draws gets a line in each of its files

@@ -580,6 +580,161 @@ pub fn fake_startup(v: Option<LsStartupView>) {
     *fake::lock(&fake::STARTUP) = v;
 }
 
+/// `LS_STATS_*` (`game/settings_caps.h`): how much [`frame_stats`] measures, each level holding the ones before it.
+pub const STATS_FPS: i32 = 1;
+/// And the frame time.
+pub const STATS_FRAME_TIME: i32 = 2;
+/// And the graph's columns.
+pub const STATS_GRAPH: i32 = 3;
+/// And the frame's parts, the GPU's time, the shaders built and the draws left out.
+pub const STATS_BREAKDOWN: i32 = 4;
+/// And the renderer's counters.
+pub const STATS_DEV: i32 = 5;
+/// A bit over the levels: and the render lines.
+pub const STATS_RENDER: i32 = 16;
+/// `LS_STATS_PARTS`.
+pub const STATS_PARTS: usize = 7;
+/// `LS_STATS_RT_PARTS`.
+pub const STATS_RT_PARTS: usize = 3;
+/// `LS_STATS_DEV_LINES`.
+pub const STATS_DEV_LINES: usize = 11;
+/// `LS_STATS_COLUMNS`.
+pub const STATS_COLUMNS: usize = 64;
+
+/// `LsStatsColumn` (`game/settings_caps.h`): one column of the 4 s graph, its slowest frame.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsStatsColumn {
+    pub at_ns: i64,
+    pub ms: f32,
+    pub part: [f32; STATS_PARTS],
+    pub rt: [f32; STATS_RT_PARTS],
+    pub marked: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<LsStatsColumn>() == 56);
+
+/// `LsFrameStats` (`game/settings_caps.h`): the frame statistics a mod reads (longshot/stats).
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsFrameStats {
+    pub size: u32,
+    pub layout: u32,
+    pub detail: u32,
+    pub frames: u32,
+    pub framegen: u32,
+    pub render_thread: u32,
+    pub vram_over: u32,
+    pub shaders_built: i32,
+    pub draws_left_out: i32,
+    pub reserved: u32,
+    pub fps: f64,
+    pub game_fps: f64,
+    pub target_ms: f64,
+    pub frame_ms: f64,
+    pub low_fps: f64,
+    pub gpu_ms: f64,
+    pub part: [f64; STATS_PARTS],
+    pub rt: [f64; STATS_RT_PARTS],
+    pub scroll: f64,
+    pub columns: [LsStatsColumn; STATS_COLUMNS],
+    pub framegen_by: [u8; 32],
+    pub dev: [[u8; 32]; STATS_DEV_LINES],
+    pub version: [u8; 64],
+    pub cpu: [u8; 96],
+    pub gpu: [u8; 96],
+    pub driver: [u8; 96],
+    pub render: [[u8; 128]; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<LsFrameStats>() == 4752);
+
+impl Default for LsFrameStats {
+    fn default() -> Self {
+        Self {
+            size: u32::try_from(std::mem::size_of::<Self>()).unwrap_or(0),
+            layout: CAPS_LAYOUT,
+            detail: 0,
+            frames: 0,
+            framegen: 0,
+            render_thread: 0,
+            vram_over: 0,
+            shaders_built: 0,
+            draws_left_out: 0,
+            reserved: 0,
+            fps: 0.0,
+            game_fps: 0.0,
+            target_ms: 0.0,
+            frame_ms: 0.0,
+            low_fps: 0.0,
+            gpu_ms: 0.0,
+            part: [0.0; STATS_PARTS],
+            rt: [0.0; STATS_RT_PARTS],
+            scroll: 0.0,
+            columns: [LsStatsColumn::default(); STATS_COLUMNS],
+            framegen_by: [0; 32],
+            dev: [[0; 32]; STATS_DEV_LINES],
+            version: [0; 64],
+            cpu: [0; 96],
+            gpu: [0; 96],
+            driver: [0; 96],
+            render: [[0; 128]; 2],
+        }
+    }
+}
+
+/// `text` into a fixed field, cut at a whole character to leave its NUL (the fake's and the tests').
+pub fn put_text(field: &mut [u8], text: &str) {
+    field.fill(0);
+    let mut n = text.len().min(field.len().saturating_sub(1));
+    while n > 0 && !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    field[..n].copy_from_slice(&text.as_bytes()[..n]);
+}
+
+/// The frame statistics now, measured from this read on at `detail` (`STATS_*`, [`STATS_RENDER`]'s bit too); `None`
+/// with no renderer (or one before version 79), and while the start-up screen shows. The fake host's: the last
+/// [`fake_stats`] set, and the detail asked (more than 0) is kept ([`fake_stats_asked`]).
+#[must_use]
+pub fn frame_stats(detail: i32) -> Option<LsFrameStats> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut out = LsFrameStats::default();
+        // SAFETY: out is a whole LsFrameStats the renderer fills.
+        let ok = unsafe { crate::ffi::rx_frame_stats(&raw mut out, detail) } == 1;
+        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+    }
+    #[cfg(feature = "fake")]
+    {
+        if detail > 0 {
+            *fake::lock(&fake::STATS_ASKED) = detail;
+        }
+        fake::lock(&fake::STATS).clone()
+    }
+}
+
+/// The fake host's frame statistics (the tests').
+#[cfg(feature = "fake")]
+pub fn fake_stats(v: Option<LsFrameStats>) {
+    *fake::lock(&fake::STATS) = v;
+}
+
+/// (the stand-in renderer) The detail the last [`frame_stats`] asked for, 0 none.
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_stats_asked() -> i32 {
+    *fake::lock(&fake::STATS_ASKED)
+}
+
+/// (the stand-in renderer) Forget the detail asked.
+#[cfg(feature = "fake")]
+pub fn fake_stats_forget() {
+    *fake::lock(&fake::STATS_ASKED) = 0;
+}
+
 /// What the game asks the renderer to do (`LS_ACTION_*`, `game/settings_caps.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action<'a> {
@@ -794,12 +949,14 @@ pub fn fake_applied() -> Option<LsSettings> {
 mod fake {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use super::{LsCapabilities, LsEffectStatus, LsRendererStatus, LsSettings, LsStartupView};
+    use super::{LsCapabilities, LsEffectStatus, LsFrameStats, LsRendererStatus, LsSettings, LsStartupView};
 
     pub(super) static APPLIED: Mutex<Option<LsSettings>> = Mutex::new(None);
     pub(super) static CAPS: Mutex<Option<LsCapabilities>> = Mutex::new(None);
     pub(super) static STATUS: Mutex<Option<LsRendererStatus>> = Mutex::new(None);
     pub(super) static STARTUP: Mutex<Option<LsStartupView>> = Mutex::new(None);
+    pub(super) static STATS: Mutex<Option<LsFrameStats>> = Mutex::new(None);
+    pub(super) static STATS_ASKED: Mutex<i32> = Mutex::new(0);
     pub(super) static EFFECTS: Mutex<Vec<(String, LsEffectStatus)>> = Mutex::new(Vec::new());
     pub(super) static ACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub(super) static PREVIEW: Mutex<FakePreview> =
@@ -1002,5 +1159,71 @@ mod tests {
         caps.n_gpus = 1;
         caps.gpus[0][..3].copy_from_slice(b"RTX");
         assert_eq!(caps.gpus(), ["RTX"]);
+    }
+
+    #[test]
+    fn the_frame_stats_mirror_the_header() {
+        let names = |v: Vec<(String, String)>| v.into_iter().map(|(_, n)| n).collect::<Vec<_>>();
+        assert_eq!(names(c_fields("LsStatsColumn")), ["at_ns", "ms", "part", "rt", "marked"]);
+        assert_eq!(
+            names(c_fields("LsFrameStats")),
+            [
+                "size",
+                "layout",
+                "detail",
+                "frames",
+                "framegen",
+                "render_thread",
+                "vram_over",
+                "shaders_built",
+                "draws_left_out",
+                "reserved",
+                "fps",
+                "game_fps",
+                "target_ms",
+                "frame_ms",
+                "low_fps",
+                "gpu_ms",
+                "part",
+                "rt",
+                "scroll",
+                "columns",
+                "framegen_by",
+                "dev",
+                "version",
+                "cpu",
+                "gpu",
+                "driver",
+                "render"
+            ]
+        );
+        for (name, n) in [
+            ("LS_STATS_FPS", STATS_FPS),
+            ("LS_STATS_FRAME_TIME", STATS_FRAME_TIME),
+            ("LS_STATS_GRAPH", STATS_GRAPH),
+            ("LS_STATS_BREAKDOWN", STATS_BREAKDOWN),
+            ("LS_STATS_DEV", STATS_DEV),
+            ("LS_STATS_RENDER", STATS_RENDER),
+        ] {
+            assert!(CAPS_H.contains(&format!("#define {name} {n} ")), "{name}");
+        }
+        for (name, n) in [
+            ("LS_STATS_PARTS", STATS_PARTS),
+            ("LS_STATS_RT_PARTS", STATS_RT_PARTS),
+            ("LS_STATS_DEV_LINES", STATS_DEV_LINES),
+            ("LS_STATS_COLUMNS", STATS_COLUMNS),
+        ] {
+            assert!(CAPS_H.contains(&format!("#define {name} {n} ")), "{name}");
+        }
+    }
+
+    #[test]
+    fn put_text_cuts_at_a_whole_character_and_ends_with_its_nul() {
+        let mut f = [0xffu8; 6];
+        put_text(&mut f, "ab\u{e9}cd");
+        assert_eq!(c_text(&f), "ab\u{e9}c");
+        put_text(&mut f, "a\u{e9}\u{e9}\u{e9}");
+        assert_eq!(c_text(&f), "a\u{e9}\u{e9}", "the third é left out whole");
+        assert_eq!(f[5], 0);
     }
 }

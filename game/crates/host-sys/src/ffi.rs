@@ -331,6 +331,8 @@ unsafe extern "C" {
     pub fn rx_output_preview(op: c_int, width: u32, height: u32) -> c_int;
     /// The start-up screen as the renderer has it now (version 78): 1 filled.
     pub fn rx_startup_view(out: *mut crate::settings_link::LsStartupView) -> c_int;
+    /// The frame statistics a mod reads (version 79), measured from now at `detail` (`LS_STATS_*`): 1 filled.
+    pub fn rx_frame_stats(out: *mut crate::settings_link::LsFrameStats, detail: c_int) -> c_int;
     /// A mod's screen effects (version 74): their count, `out` filled up to `cap` of them.
     pub fn rx_renderer_effects(
         mod_id: *const std::ffi::c_char,

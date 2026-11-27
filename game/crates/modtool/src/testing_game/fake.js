@@ -715,6 +715,10 @@
       get view() { return call("cameraView"); },
     });
     const members = {
+      /** The renderer's frame statistics as longshot/stats reads them (null: none): longshot-testing.d.ts FakeStats */
+      frameStats(st) { call("frameStats", st ?? null); return self(); },
+      /** What the mod's last stats.frame asked for ({ detail, render }); reading it forgets it */
+      get frameStatsAsked() { return call("frameStatsAsked"); },
       get input() { return input; },
       get camera() { return camera; },
       get faults() { return faults(); },

@@ -60,6 +60,7 @@ int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 /* (version 76) the Output resolution's live preview, the game's op (LS_PREVIEW_*: game/settings_caps.h) */
 int rx_output_preview(int op, uint32_t width, uint32_t height);
 int rx_startup_view(LsStartupView *out);   /* (version 78: the start-up screen the game side draws) */
+int rx_frame_stats(LsFrameStats *out, int detail);   /* (version 79: the frame statistics longshot/stats reads) */
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]);   /* the temporal upscalers' jitter, in the game's projection */
 
 /* ---- the frame's clock and the picture (host/nn_vi.c, host/display.c, host/hos_main.c, host/hos_thread.c) */

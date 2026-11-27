@@ -294,7 +294,8 @@ helper asks you to.
   **Breakdown** (where each frame's time went: the game, the renderer, the waits); **Dev** (the renderer's own numbers,
   for bug reports). Its footer shows the version, CPU, GPU and driver, then the resolution the 3D was drawn at and what
   upscaled and anti-aliased it, as the last frame drew them. **FPS counter details** turns the Dev level's lines on or off
-  and can show the footer at every level.
+  and can show the footer at every level. The counter is the system mod *FPS counter*: turning it off in the Mods tab
+  takes the counter and its rows away.
 - **Game speed:** Per frame slows the game whenever it is below 60 fps; Real time keeps normal speed down to 15 fps.
 - **Field of view** changes the gameplay camera's angle: 100% is the game's. Cutscenes, the HUD and movies keep theirs.
 - **Skip title screen** loads your most recent save at the start, once you have saved once. It presses A for you on the

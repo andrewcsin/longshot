@@ -230,6 +230,24 @@ MOVED = {
     "&values[1]": "game:GRASS",
     "&values[2]": "game:GRASS",
     "&values[3]": "game:GRASS",
+    # (the FPS counter, #2434: the system mod fps-counter's, which draws it on the mods' UI from longshot/stats)
+    "&opts.show_fps": "game:FPS_COUNTER",
+    "&opts.fps_corner": "game:FPS_COUNTER",
+    "&opts.fps_size": "game:FPS_COUNTER",
+    "&opts.fps_version_always": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[0]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[1]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[2]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[3]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[4]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[5]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[6]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[7]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[8]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[9]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[10]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[11]": "game:FPS_COUNTER",
+    "&opts.fps_dev_show[12]": "game:FPS_COUNTER",
 }
 # (keys players' files may hold that nothing reads since the clean break (the mod API's: the system mods' old lines are not
 # carried over): their old owner's, so no row takes one again and reads a stale line)

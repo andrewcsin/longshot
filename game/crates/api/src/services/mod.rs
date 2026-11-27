@@ -74,6 +74,7 @@ pub mod rules;
 pub mod settings_host;
 pub mod shared;
 mod slots;
+mod stats;
 mod store;
 pub mod time;
 pub mod together;

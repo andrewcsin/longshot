@@ -849,6 +849,9 @@ int rx_output_preview(int op, uint32_t width, uint32_t height) {
 int rx_startup_view(LsStartupView *out) {
     return vk && vk->version >= 78 && vk->startup_view ? vk->startup_view(out) : 0;
 }
+int rx_frame_stats(LsFrameStats *out, int detail) {
+    return vk && vk->version >= 79 && vk->frame_stats ? vk->frame_stats(out, detail) : 0;
+}
 
 /* (#2434 e) The renderer's status as the host's reads take it per use (the menu holding input, HDR, dynamic resolution,
    the zstd answer, the render thread): asked at most once a millisecond on each thread, NULL with no renderer status */

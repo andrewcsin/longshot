@@ -1,7 +1,7 @@
-"""The overlays (the mods' UI with the start-up screen, the menu, the FPS counter) over the window's image: menu_record draws them
-on the painter in one frame and one recording, the mods' UI (the start-up screen is the game side's: one of its screens) over
-the game and under the menu and the counter over all; nothing at all (no painter's
-frame, no render pass, only ui::idle letting old textures go) while none shows, and no "0 FPS" over the start-up screen.
+"""The overlays (the mods' UI with the start-up screen and the FPS counter, the menu) over the window's image: menu_record draws
+them on the painter in one frame and one recording, the mods' UI (the start-up screen is the game side's: one of its screens;
+the FPS counter the system mod fps-counter's, #2434) over the game and under the menu; nothing at all (no painter's
+frame, no render pass, only ui::idle letting old textures go) while none shows.
 
 python -I -B tests/test_fps_overlay_order.py [--cxx g++] [--source path/to/vk_menu.cpp]
 Executes the real menu_record with recording stubs; no GPU or game data.
@@ -32,7 +32,6 @@ def main():
 #include <string>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkCommandBuffer = int;
-struct { bool show_fps = false; } opts;
 std::atomic<bool> open_now{false}, startup_on{false};
 std::string calls;
 bool can_draw = true;
@@ -55,22 +54,20 @@ void boundary(Bound) { calls += "d"; }
 }
 ui::Ctx ui_ctx(uint32_t, uint32_t) { return {}; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
-void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
 bool ui_on = false;   // (vk_ui.h: UI's frame has something: drawn over the game, under the menu)
 bool ui_shown() { return ui_on; }
 void ui_draw(paint::List*) { calls += "2"; }
 ''' + fn + r'''
 int main() {
-    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true})
+    for (bool startup : {false, true}) for (bool menu : {false, true})
     for (bool can : {true, false}) for (bool ui : {false, true}) {
-        opts.show_fps = fps;
         ui_on = ui;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !fps && !menu && !ui) {   // (nothing shows: no painter's frame at all, only the reaping)
+        if (!startup && !menu && !ui) {   // (nothing shows: no painter's frame at all, only the reaping)
             CHECK(calls == "i");
             continue;
         }
@@ -78,7 +75,6 @@ int main() {
         std::string want = "b";
         if (ui) want += "2";
         if (menu) want += "m";
-        if (fps && !startup) want += menu ? "F" : "f";
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }

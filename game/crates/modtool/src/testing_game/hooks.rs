@@ -763,6 +763,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuSetLang" => super::menu::set_lang(a),
         "menuPreview" => super::menu::preview(a),
         "menuCaps" => super::menu::caps(a),
+        "frameStats" => super::menu::stats(a),
+        "frameStatsAsked" => Ok(super::menu::stats_asked()),
         "modsTabPut" => super::menu::put(a),
         "modsTabEdits" => Ok(super::menu::edits()),
         "allowPause" => {

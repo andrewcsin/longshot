@@ -345,21 +345,11 @@ StartupView startup;
 std::atomic<bool> startup_on{false};
 std::atomic<float> startup_fade{0};   // (the start-up screen's fade to black at its end, 0 to 1: startup_fade_to)
 std::atomic<int64_t> game_frames{0}, shown_frames{0};
-char fps_text[48] = "";
-char fps_sub[96] = "";   // (UTF-8: a translation's line can be three bytes a character)
-// (the FPS counter's levels past the number, written every half second by menu_tick: the frame time and its 1% low; the
-// Breakdown's parts, the GPU's time, the shaders built and draws left out over the graph's 4 s)
-char fps_ms_text[24] = "", fps_low_text[24] = "";
-double fps_ms_now = 0;   // (the frame time, for its colour)
-double fps_rate_now = 0;   // (the number's rate, the game's own with frame generation: its colour)
-char fps_part_text[fps_stats::kParts][24];
-char fps_gpu_text[24] = "";
-char fps_rt_text[fps_stats::kRtParts][24];   // (the render thread's parts, fps_texts)
-char fps_gpu_busy_text[24] = "";              // (the GPU's share of the frame)
-bool fps_rt_on = false;                       // (a render thread was measured)
-char fps_built_text[16] = "", fps_left_text[16] = "";
-char fps_dev_text[fps_stats::kDevLines][32];   // (the Dev level's values, fps_texts)
-bool fps_vram_over = false;                    // (the VRAM line in red: past what the driver allows)
+// (#2434) The FPS counter is the system mod fps-counter's (game/mods/fps-counter), drawn on the mods' UI from longshot/stats:
+// menu_tick writes what a mod asked for into stats_now (stats_fill), menu_frame_stats hands a copy to the game's thread
+std::mutex stats_mu;
+LsFrameStats stats_now{};
+std::atomic<int> stats_asked{0};   // (the most detail asked since the last second began: LS_STATS_*, LS_STATS_RENDER's bit)
 /// The FPS counter's target frame time, ms: the Game frame rate cap row's (HOS_FPS_MAX over it, as host/nn_vi.c, which follows
 /// the row in play), or the display's refresh with V-Sync On and no frame generation when that is slower; 0 for none (Uncapped
 /// without V-Sync)
@@ -663,62 +653,6 @@ void draw_menu(ui::Ctx& c) {
 }
 
 
-// (the FPS counter below was written on Dear ImGui's draw list: its names, for the painter's, until the counter moves to a
-// mod and this goes with it)
-using ImVec2 = paint::Vec2;
-using ImU32 = paint::Col;
-using ImFont = paint::Font;
-using ImDrawList = paint::List;
-using ImDrawIdx = uint32_t;
-constexpr int IM_COL32_A_SHIFT = paint::kAlphaShift;
-constexpr int ImDrawFlags_None = 0;
-namespace ImGui {
-inline paint::Vec2 GetFontTexUvWhitePixel() { return paint::white_uv(); }
-}
-
-/// (the FPS counter's lines past the number) Text with a soft shadow: a thin dark outline, lighter than the number's, and a
-/// darker copy a step down, so it reads over sand and sky as over a dungeon. Digits on even steps (tabular: the widest
-/// digit's advance), so a changing value does not shift
-struct Tab {
-    ImFont* font;
-    float px, digit;
-    Tab(ImFont* f, float size) : font(f), px(size), digit(0) {
-        char d[2] = {0, 0};
-        for (char k = '0'; k <= '9'; k++) d[0] = k, digit = std::max(digit, ui::size_of(f, size, d).x);
-    }
-    static bool dig(char c) { return c >= '0' && c <= '9'; }
-    /// Each piece of t: a digit alone (in its even cell), or a run of what is not one (drawn whole). fn(begin, end, x, width)
-    template <class Fn>
-    float pieces(const char* t, float x, Fn fn) const {
-        const float x0 = x;
-        for (const char* q = t; *q;) {
-            const char* e = q + 1;
-            if (!dig(*q))
-                while (*e && !dig(*e)) e++;
-            const float w = dig(*q) ? digit : font->CalcTextSizeA(px, FLT_MAX, 0, q, e).x;
-            fn(q, e, x, w);
-            x += w, q = e;
-        }
-        return x - x0;
-    }
-    float width(const char* t) const { return pieces(t, 0, [](const char*, const char*, float, float) {}); }
-    /// Each piece five times under itself (a faint copy at each diagonal step, a darker one a step down) and once in col: a
-    /// dozen strings make a few hundred quads' worth of glyphs, not a glyph each ten times
-    void draw(ImDrawList* d, float x, float y, ImU32 col, const char* t, float s) const {
-        const float o = std::max(1.0f, s);
-        const int a = std::max(200, (int)((col >> IM_COL32_A_SHIFT) & 0xff));
-        const ImU32 shade = ui::rgba(0, 0, 0, a * 210 / 255), faint = ui::rgba(0, 0, 0, a * 160 / 255);
-        pieces(t, x, [&](const char* q, const char* e, float px0, float w) {
-            if (*q == ' ' && e == q + 1) return;
-            const float gx = px0 + (dig(*q) ? (w - font->CalcTextSizeA(px, FLT_MAX, 0, q, e).x) * 0.5f : 0);
-            static const float dx[4] = {-1, 1, -1, 1}, dy[4] = {-1, -1, 1, 1};
-            for (int k = 0; k < 4; k++) d->AddText(font, px, ImVec2(gx + dx[k] * o * 0.8f, y + dy[k] * o * 0.8f), faint, q, e);
-            d->AddText(font, px, ImVec2(gx, y + o), shade, q, e);
-            d->AddText(font, px, ImVec2(gx, y), col, q, e);
-        });
-    }
-};
-
 /// The processor's name without its marks, clock and core count: "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz" is "Intel Core
 /// i7-8700K", "AMD Ryzen 5 5600X 6-Core Processor" is "AMD Ryzen 5 5600X"
 static std::string hardware_cpu_name(std::string t) {
@@ -750,427 +684,12 @@ static std::string hardware_gpu_name(std::string t) {
     return t;
 }
 
-static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats::kDevLines + 2,
-              "a details page toggle for each Dev line and the footer's CPU, GPU and driver, and render lines");
-
-/// Whether the FPS counter's footer shows its render lines (Dev, or the version and hardware at every level, with the Render
-/// lines row on): vk_temporal.cpp and vk_draw.cpp note the gameplay upscale's sizes only then
 /// The FPS counter's footer lines under the driver: the gameplay upscale as it was last drawn (upscale_route.h, published by
 /// whichever path drew it, within the last half second), with the Upscaler and Render resolution rows for what was asked for
 static void fps_render_lines(std::string out[2]) {
     upscale_route::Sample r;
     const bool drawn = upscale_route::latest(&r, fps_stats::kSecond / 2);
     upscale_route::footer_lines(drawn ? &r : nullptr, std::clamp(upscaler(), 0, ur::kUpscalers - 1), opts.resolution, out);
-}
-
-/// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
-/// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
-float fps_scale(const ui::Ctx& c) {
-    if (opts.fps_size < 1 || opts.fps_size > 3) return c.s;
-    static const float fixed[] = {1.0f, 1.5f, 2.0f};
-    return std::min(fixed[opts.fps_size - 1], c.h / 720.0f * 1.3f);
-}
-
-/// The FPS counter, in the corner the FPS counter position row chooses (the safe area's; under the banner at the top right
-/// while the menu is open, unless it fits beside the menu's column on a very wide window). The number as it always looked:
-/// green outlined bold, "FPS" small beside it, the frame generation line under them, no plate.
-/// Past FPS (the row's levels, fps_stats.h), a tidy column under it, aligned to the same edge, with the same soft-shadowed
-/// text and no plate either: the frame time (green, amber or red against the cap's) and the 1% low; the graph of the last
-/// 4 s, a thin line over a soft fill, one column a frame span with its slowest frame (a stutter never falls between two), a
-/// faint dashed line at the cap's frame time, red ticks over frames past twice it; the Breakdown, where the time goes
-/// stacked in the graph's columns, its legend with the values, the GPU's time and the stutters' causes (their columns get a
-/// red tick too). Dev adds the renderer's own numbers, and at the foot the version, the CPU, GPU and driver.
-void draw_fps(ui::Ctx& c, bool under_banner) {
-    namespace fs = fps_stats;
-    int level = fs::level_of(opts.show_fps);
-    const float s = fps_scale(c), big = 28 * s, small = 13 * s, label = 12 * s;
-    const ImU32 green = ui::rgba(72, 255, 110), ink = ui::kInkBright, dim = ui::kSoft, soft = ui::kInk;
-    const Tab num(c.f.strong, big), tab(c.f.strong, small), lab(c.f.strong, label);
-    const float nw = num.width(fps_text), lw = ui::size_of(c.f.strong, small, "FPS").x;
-    const float sw = fps_sub[0] ? tab.width(fps_sub) : 0;
-    const float gw = (fs::level_of(opts.show_fps) >= fs::kBreakdown ? 280 : 208) * s;   // (the column's width from the graph on; wider with the lanes)
-    // (while the menu is open: the top right under the banner, the number and the frame time only, unless the window is so much
-    // wider than 16:9 that the column fits beside the menu's, in its own corner)
-    const bool beside = menu_ox >= (level >= fs::kGraph ? gw : nw + lw) + 2 * c.safe + 8 * s;
-    int corner = std::clamp(opts.fps_corner, 0, 3);
-    if (under_banner && !beside) corner = 0, level = std::min(level, (int)fs::kFrameTime);
-    const bool left = corner & 1, bottom = corner >= 2;
-    // (the column's height, to anchor it at the bottom)
-    const float row = 17 * s, gh = 50 * s, lh = 16 * s;
-    float h = 32 * s + (fps_sub[0] ? row : 0);
-    if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
-    if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
-    const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
-    if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
-    // (the Dev lines the details page leaves on, laid out by their width: VRAM on a row of its own, the rest two to a row while the
-    // name and the value fit in half the column, a row of their own when not ("2089, 3.9 GB"). A line that went wide stays wide
-    // until it fits with room to spare: its value changes every half second, and it would jump between the two)
-    struct DevRow { int a, b; };   // (b: the right half's line; -1 a row of its own, -2 the left half alone)
-    static DevRow dev_layout[fs::kDevLines];
-    static bool dev_wide[fs::kDevLines];
-    int dev_shown = 0, dev_rows = 0;
-    if (level >= fs::kDev) {
-        const float room = gw * 0.5f - 8 * s;
-        int pending = -1;
-        for (int i = 0; i < fs::kDevLines; i++) dev_shown += opts.fps_dev_show[i] != 0;
-        if (opts.fps_dev_show[fs::kVram]) dev_layout[dev_rows++] = {fs::kVram, -1};
-        for (int g : fs::kDevGrid) {
-            if (!opts.fps_dev_show[g]) continue;
-            const float need = lab.width(fs::dev_short(g)) + tab.width(fps_dev_text[g]) + 8 * s;
-            dev_wide[g] = need > room || (dev_wide[g] && need > room * 0.85f);
-            if (dev_wide[g]) dev_layout[dev_rows++] = {g, -1};
-            else if (pending < 0) pending = g;
-            else dev_layout[dev_rows++] = {pending, g}, pending = -1;
-        }
-        if (pending >= 0) dev_layout[dev_rows++] = {pending, -2};
-    }
-    if (level >= fs::kDev && dev_shown) h += 6 * s + dev_rows * lh;
-    // (the footer, under everything: the version, the CPU, the GPU and its driver, what the counter ran on: at Dev, or at every
-    // level with Version and hardware at every level; the CPU, GPU and driver, and render rows turn theirs off)
-    const bool footer = level >= fs::kDev || opts.fps_version_always;
-    // (the footer's lines, by their toggles: 0 the version, 1 the CPU, 2-3 the GPU and its driver, 4-5 the render size and the
-    // upscaler (fps_render_lines))
-    int foot_lines[6], foot = 0;
-    if (footer) {
-        foot_lines[foot++] = 0;
-        if (opts.fps_dev_show[fs::kDevLines]) foot_lines[foot++] = 1, foot_lines[foot++] = 2, foot_lines[foot++] = 3;
-        if (opts.fps_dev_show[fs::kDevLines + 1]) foot_lines[foot++] = 4, foot_lines[foot++] = 5;
-    }
-    if (foot) h += 6 * s + foot * lh;
-    // (a column taller than the window gives up the footer's last lines first, the render lines, then the hardware's: the
-    // counter's own numbers keep their place at either anchor)
-    while (foot > 1 && h > c.h - 2 * c.safe) foot--, h -= lh;
-    const bool render_lines = std::find(foot_lines, foot_lines + foot, 4) != foot_lines + foot;
-    const float edge = left ? c.safe : c.w - c.safe;
-    const float top = bottom ? c.h - c.safe - h : under_banner && page != 5 && !beside ? banner_h(c) + 10 * s : c.safe;
-    // (x for a width at the column's edge)
-    const auto at = [&](float w) { return left ? edge : edge - w; };
-    // (the number's colour: at FPS the classic green whatever the rate, the counter as it always was; from Frame time on
-    // green at the cap's rate, amber under it, red under two thirds of it, as the frame time beside it)
-    const double target = fps_target_ms();   // (0: none, Uncapped: the colours against the console's 60, no line)
-    const ImU32 grade_col[3] = {green, ui::rgba(255, 200, 60), ui::rgba(255, 95, 80)};
-    const ImU32 num_col = level >= fs::kFrameTime && fps_rate_now > 0 ? grade_col[fs::rate_grade(fps_rate_now, target)] : green;
-    {   // (the number and "FPS", as they always looked: outlined, the number's digits on even steps)
-        const float x = at(nw + 4 * s + lw), o = std::max(1.0f, s);
-        for (int dy = -1; dy <= 1; dy++)
-            for (int dx = -1; dx <= 1; dx++)
-                if (dx || dy) {
-                    float gx = x;
-                    char one[2] = {0, 0};
-                    for (const char* q = fps_text; *q; q++) {
-                        one[0] = *q;
-                        const float adv = ui::size_of(c.f.strong, big, one).x;
-                        c.d->AddText(c.f.strong, big, ImVec2(gx + (num.digit - adv) * 0.5f + dx * o, top + dy * o), ui::rgba(0, 0, 0, 230), one);
-                        gx += num.digit;
-                    }
-                    c.d->AddText(c.f.strong, small, ImVec2(x + nw + 4 * s + dx * o, top + 14 * s + dy * o), ui::rgba(0, 0, 0, 230), "FPS");
-                }
-        float gx = x;
-        char one[2] = {0, 0};
-        for (const char* q = fps_text; *q; q++) {
-            one[0] = *q;
-            const float adv = ui::size_of(c.f.strong, big, one).x;
-            c.d->AddText(c.f.strong, big, ImVec2(gx + (num.digit - adv) * 0.5f, top), num_col, one);
-            gx += num.digit;
-        }
-        c.d->AddText(c.f.strong, small, ImVec2(x + nw + 4 * s, top + 14 * s), num_col, "FPS");
-    }
-    float y = top + 32 * s;
-    if (fps_sub[0]) tab.draw(c.d, at(sw), y, soft, fps_sub, s), y += row;
-    if (level >= fs::kFrameTime && fps_ms_text[0]) {   // ("16.7 ms" coloured by its distance from the cap's frame time, "1% low 20.1 ms" beside it)
-        const ImU32 ms_col = grade_col[fps_ms_now > 0 ? fs::rate_grade(1000.0 / fps_ms_now, target) : 0];
-        const float mw = tab.width(fps_ms_text), gap = 10 * s, low_w = tab.width(fps_low_text);
-        const float x = at(mw + gap + low_w);
-        tab.draw(c.d, x, y, ms_col, fps_ms_text, s);
-        tab.draw(c.d, x + mw + gap, y, soft, fps_low_text, s);
-        y += row;
-    }
-    if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver. A line
-        // too long for the column's width loses its end)
-        static std::string cpu, gpu, drv, fit[6], fit_lines[2];
-        static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
-        static float fit_w = 0;
-        if (gpu.empty()) cpu = hardware_cpu_name(bug_report::cpu_name()), gpu = hardware_gpu_name(device_name_text()), drv = driver_text(), fit_w = 0;
-        const auto shorten = [&](std::string t, float room) {
-            if (lab.width(t.c_str()) <= room) return t;
-            while (!t.empty() && lab.width((t + "...").c_str()) > room) {
-                t.pop_back();
-                while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
-            }
-            while (!t.empty() && t.back() == ' ') t.pop_back();
-            return t + "...";
-        };
-        if (fit_w != gw) {
-            fit_w = gw;
-            fit[0] = shorten(ver, gw);
-            fit[1] = shorten(cpu.empty() ? "-" : cpu, gw);
-            fit[2] = shorten(gpu.empty() ? "-" : gpu, gw);
-            fit[3] = shorten(drv.empty() ? "-" : drv, gw);
-            fit[4] = shorten(fit_lines[0], gw), fit[5] = shorten(fit_lines[1], gw);
-        }
-        if (render_lines) {   // (the render size and the upscaler change in play: made again when their text does)
-            upscale_route::want();   // (the drawing paths publish what they drew while this shows)
-            static int64_t render_at = 0;
-            const int64_t now_at = fps_clock();
-            if (!render_at || now_at < render_at || now_at - render_at >= fs::kSecond / 4) {
-                render_at = now_at;
-                std::string now[2];
-                fps_render_lines(now);
-                if (now[0] != fit_lines[0] || now[1] != fit_lines[1])
-                    fit_lines[0] = now[0], fit_lines[1] = now[1], fit[4] = shorten(now[0], gw), fit[5] = shorten(now[1], gw);
-            }
-        }
-        float fy = top + h - foot * lh;
-        for (int i = 0; i < foot; i++) {
-            const std::string& t = fit[foot_lines[i]];
-            lab.draw(c.d, at(lab.width(t.c_str())), fy + 1 * s, soft, t.c_str(), s), fy += lh;
-        }
-    }
-    if (level < fs::kGraph) return;
-    // (the graph)
-    constexpr int kCols = 64;   // (wider columns, the lanes' parts readable)
-    static fs::Frame col[kCols];
-    static bool mark[kCols];
-    // (the columns from the ring at most 60 times a second: at the cap Uncapped's 1000 fps, 4 s of frames each present cost
-    // more than the drawing; a 4 s graph moves a column every 40 ms)
-    static double topms = 0, scroll = 0;
-    static int64_t graph_at = 0;
-    if (const int64_t now = fps_clock(); now - graph_at >= fs::kSecond / 60 || now < graph_at) {
-        graph_at = now;
-        (void)fps_graph(now, kCols, col, mark, &scroll);   // (fixed slots, scrolled by how far into the newest one now is)
-        static float ms[kCols];   // (the scale from the usual frame, not the slowest: a spike past the top is drawn at it, and marked)
-        int k = 0;
-        for (int i = 0; i < kCols; i++)
-            if (col[i].ms > 0) ms[k++] = col[i].ms;
-        // (up at once, down slowly, so the whole graph does not rescale with each frame that scrolls out: 0.5% a 60th of a second,
-        // whatever the frame rate the counter is drawn at)
-        const double want = fs::graph_top(target, fs::typical_ms(ms, k));
-        static int64_t decayed_at = 0;
-        const double ticks = decayed_at && now > decayed_at ? std::min(60.0, (now - decayed_at) / (fs::kSecond / 60.0)) : 1.0;
-        decayed_at = now;
-        topms = want >= topms ? want : std::max(want, topms * std::pow(0.995, ticks));
-    }
-    const bool parts = level >= fs::kBreakdown;
-    const float x0 = at(gw), x1 = x0 + gw, gy0 = y + 8 * s, gy1 = gy0 + gh;
-    const float cw = gw / kCols, py = (float)(gh / topms);
-    const float thin = std::max(1.0f, 1.75f * s);
-    const ImU32 line_col = ui::rgba(130, 240, 150), fill_top = ui::rgba(120, 225, 140, 80), fill_bot = ui::rgba(120, 225, 140, 0);
-    // (the floor: a faint line; the cap's frame time: a dashed one, its value at the inner end. The dashes are drawn last, over
-    // the columns and the line, with a dark line under them: in view over any part's colour)
-    c.d->AddLine(ImVec2(x0, std::floor(gy1) + 0.5f), ImVec2(x1, std::floor(gy1) + 0.5f), ui::rgba(255, 255, 255, 60), std::max(1.0f, s));
-    const auto cap_line = [&](float ty) {
-        const float dash = 4 * s, gap = 3 * s, w = std::max(1.0f, 1.25f * s);
-        c.d->AddLine(ImVec2(x0, ty + w), ImVec2(x1, ty + w), ui::rgba(0, 0, 0, 140), w);
-        for (float x = x0; x < x1; x += dash + gap)
-            c.d->AddLine(ImVec2(x, ty), ImVec2(std::min(x + dash, x1), ty), ui::rgba(255, 255, 255, 230), w);
-    };
-    const float cap_y = target > 0 ? std::floor(gy1 - (float)target * py) + 0.5f : -1;   // (Uncapped without V-Sync: no line)
-    {
-        // (the scale's two values outside the graph, on its inner side: the cap's frame time at its line, the top at the top)
-        char t[16];
-        if (target > 0) {
-            const float ty = cap_y;
-            snprintf(t, sizeof t, "%.1f", target);
-            lab.draw(c.d, left ? x1 + 5 * s : x0 - 5 * s - lab.width(t), ty - label * 0.55f, ui::rgba(235, 235, 235), t, s);
-        }
-        snprintf(t, sizeof t, topms < 10 ? "%.1f" : "%.0f", topms);
-        lab.draw(c.d, left ? x1 + 5 * s : x0 - 5 * s - lab.width(t), gy0 - label * 0.55f, ui::rgba(200, 200, 200), t, s);
-    }
-    // (the soft fill: a column each, fading down; then the line over it, broken where a column had no frame, a faint dark line
-    // under it for the bright scenes. with the Breakdown, each column its frame's parts stacked instead of the fill, and
-    // with a render thread a lane under the graph on the same time axis, the render thread's frame)
-    static ImVec2 pts[kCols];
-    const auto yv = [&](float ms) { return std::max(gy0, gy1 - ms * py); };
-    const auto cx_of = [&](int i) { return x0 + (i + 0.5f - (float)scroll) * cw; };   // (scrolled smoothly)
-    // (the parts' colours, one meaning in every lane: blue the game's work, red the waits for the GPU, purple the render thread,
-    // grey the pacing and idle; the lighter shade of a family its smaller part)
-    static const ImU32 part_col[fs::kParts] = {ui::rgba(96, 160, 232), ui::rgba(160, 200, 245), ui::rgba(246, 150, 130),
-                                                ui::rgba(120, 120, 120), ui::rgba(168, 132, 230), ui::rgba(232, 72, 60),
-                                                ui::rgba(56, 108, 196)};
-    static const char* const names[fs::kParts] = {"Game", "Renderer", "GPU present", "Pacing", "Render thread", "GPU fence",
-                                                  "Game's main thread"};
-    static const bool part_waits[fs::kParts] = {false, false, true, false, true, true, true};   // (under the legend's "Waiting on")
-    static const int order[fs::kParts] = {fs::kGame, fs::kRender, fs::kWaitMain, fs::kWaitRender, fs::kWaitGpu, fs::kGpuWait,
-                                          fs::kPace};
-    static const ImU32 rt_col[fs::kRtParts] = {ui::rgba(168, 132, 230), ui::rgba(232, 72, 60), ui::rgba(110, 110, 110)};
-    static const char* const rt_names[fs::kRtParts] = {"Recording", "GPU slot", "Idle"};
-    const auto alpha = [](ImU32 c, int a) { return (c & 0x00FFFFFF) | ((ImU32)a << 24); };
-    c.d->PushClipRect(ImVec2(x0, gy0 - 8 * s), ImVec2(x1, gy1 + 1), true);
-    if (parts)
-        for (int i = 0; i < kCols; i++) {
-            if (col[i].ms <= 0) continue;
-            const float l = cx_of(i) - cw * 0.5f + 0.5f, r = l + cw - 0.5f;   // (a hairline between columns)
-            float yb = gy1;
-            for (int o = 0; o < fs::kParts && yb > gy0; o++) {
-                const float hgt = col[i].part[order[o]] * py;
-                if (hgt <= 0) continue;
-                const float yt = std::max(gy0, yb - hgt);
-                c.d->AddRectFilled(ImVec2(l, yt), ImVec2(r, yb), alpha(part_col[order[o]], 190));
-                yb = yt;
-            }
-        }
-    // (the columns with a frame, joined across those without: a slow stretch has fewer frames than columns)
-    int n = 0;
-    for (int i = 0; i < kCols; i++)
-        if (col[i].ms > 0) pts[n++] = ImVec2(cx_of(i), yv(col[i].ms));
-    if (n >= 2 && !parts) {   // (the fill: a quad under each segment, its colour at the line fading to nothing at the floor)
-        const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
-        c.d->PrimReserve((n - 1) * 6, (n - 1) * 4);
-        for (int k = 0; k + 1 < n; k++) {
-            const ImDrawIdx i0 = (ImDrawIdx)c.d->_VtxCurrentIdx;
-            c.d->PrimWriteVtx(pts[k], uv, fill_top);
-            c.d->PrimWriteVtx(pts[k + 1], uv, fill_top);
-            c.d->PrimWriteVtx(ImVec2(pts[k + 1].x, gy1), uv, fill_bot);
-            c.d->PrimWriteVtx(ImVec2(pts[k].x, gy1), uv, fill_bot);
-            c.d->PrimWriteIdx(i0), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 1)), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 2));
-            c.d->PrimWriteIdx(i0), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 2)), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 3));
-        }
-    }
-    if (n == 1) pts[n++] = ImVec2(pts[0].x + 1, pts[0].y);
-    if (n >= 2) {
-        static ImVec2 under[kCols];
-        for (int k = 0; k < n; k++) under[k] = ImVec2(pts[k].x, pts[k].y + std::max(1.0f, s));
-        c.d->AddPolyline(under, n, ui::rgba(0, 0, 0, 150), ImDrawFlags_None, thin + std::max(1.0f, s));
-        c.d->AddPolyline(pts, n, line_col, ImDrawFlags_None, thin);
-    }
-    if (cap_y > gy0) cap_line(cap_y);
-    // (red ticks: spikes, frames past twice the cap's and half again the graph's usual (a steady slow stretch is not a row of
-    // them), and with the Breakdown the frames that built shaders or left draws out. A frame's tick is decided once, the first
-    // time a column shows it, and kept while it scrolls by: decided again at every drawing from the columns on screen, a frame
-    // near the line went on and off as others scrolled in and out and the scale settled)
-    float usual = 0;
-    {
-        int k = 0;
-        for (int i = 0; i < kCols; i++)
-            if (col[i].ms > 0) usual += col[i].ms, k++;
-        usual = k ? usual / k : 0;
-    }
-    static std::unordered_map<int64_t, bool> spike_of;   // (a frame's at_ns: its tick)
-    if (spike_of.size() > 4 * kCols) {   // (the frames past the window's left end)
-        int64_t oldest = INT64_MAX;
-        for (int i = 0; i < kCols; i++)
-            if (col[i].ms > 0) oldest = std::min(oldest, col[i].at_ns);
-        for (auto it = spike_of.begin(); it != spike_of.end();) it = it->first < oldest ? spike_of.erase(it) : std::next(it);
-    }
-    for (int i = 0; i < kCols; i++) {
-        if (col[i].ms <= 0) continue;
-        auto [it, fresh] = spike_of.try_emplace(col[i].at_ns, false);
-        if (fresh)   // (no target: past half again the usual)
-            it->second = (col[i].ms > 2 * target && col[i].ms > 1.5f * usual) || col[i].ms > topms;
-        if (it->second || (parts && mark[i])) {
-            const float cx = cx_of(i);
-            c.d->AddCircleFilled(ImVec2(cx, gy0 - 3 * s), 2.2f * s, ui::rgba(0, 0, 0, 120));
-            c.d->AddCircleFilled(ImVec2(cx, gy0 - 3 * s), 1.6f * s, ui::rgba(240, 100, 85));
-        }
-    }
-    c.d->PopClipRect();
-    if (!parts) return;
-    // (longshot) the render thread's lane: its frame in ms on the frame graph's scale (its own height), the work and the waits
-    // stacked and idle left empty, so a column's height is what the render thread spent of the frame; the cap's line and the
-    // top's value beside it, as the frame graph's
-    const float lane_gap = 6 * s, rh = rt_lane ? 30 * s : 0;
-    const float ry0 = gy1 + (rt_lane ? lane_gap : 0), ry1 = ry0 + rh, rpy = (float)(rh / topms);
-    if (rt_lane) {
-        const auto scale_label = [&](const char* t, float ty, ImU32 col_) {
-            lab.draw(c.d, left ? x1 + 5 * s : x0 - 5 * s - lab.width(t), ty - label * 0.55f, col_, t, s);
-        };
-        c.d->AddLine(ImVec2(x0, std::floor(ry1) + 0.5f), ImVec2(x1, std::floor(ry1) + 0.5f), ui::rgba(255, 255, 255, 60), std::max(1.0f, s));
-        {
-            char t[16];
-            if (target > 0) {
-                const float ty = std::floor(ry1 - (float)target * rpy) + 0.5f;
-                snprintf(t, sizeof t, "%.1f", target);
-                scale_label(t, ty, ui::rgba(235, 235, 235));
-            }
-            snprintf(t, sizeof t, topms < 10 ? "%.1f" : "%.0f", topms);
-            scale_label(t, ry0, ui::rgba(200, 200, 200));
-        }
-        c.d->PushClipRect(ImVec2(x0, ry0), ImVec2(x1, ry1 + 1), true);
-        for (int i = 0; i < kCols && fps_rt_on; i++) {
-            if (col[i].ms <= 0) continue;
-            const float l = cx_of(i) - cw * 0.5f + 0.5f, r = l + cw - 0.5f;
-            float yb = ry1;
-            for (int k = 0; k < fs::kRtParts && yb > ry0; k++) {
-                if (k == fs::kRtIdle) continue;   // (idle: the space above)
-                const float hgt = col[i].rt[k] * rpy;
-                if (hgt <= 0) continue;
-                const float yt = std::max(ry0, yb - hgt);
-                c.d->AddRectFilled(ImVec2(l, yt), ImVec2(r, yb), alpha(rt_col[k], 190));
-                yb = yt;
-            }
-        }
-        if (target > 0) {   // (over the lane's columns, as the frame graph's)
-            const float ty = std::floor(ry1 - (float)target * rpy) + 0.5f;
-            if (ty > ry0) cap_line(ty);
-        }
-        c.d->PopClipRect();
-    }
-    // (the legend: the frame's parts first, adding up to the frame time shown under the number, then the render thread's to the same
-    // span on its own clock, the GPU's beside them; the render thread and the GPU run in parallel with the frame, not after it.
-    // The waits under a "Waiting on" sub-heading of their own, which has no value)
-    float by = ry1 + 10 * s;
-    const float half_w = gw * 0.5f;
-    const auto swatch = [&](float sx, ImU32 col) {
-        c.d->AddRectFilled(ImVec2(sx, by + lh * 0.5f - 3 * s), ImVec2(sx + 6 * s, by + lh * 0.5f + 3 * s), col, 1.5f * s);
-    };
-    const auto cell = [&](int column, ImU32 dot, bool indent, const char* name, const char* value, ImU32 value_col) {
-        const float cx0 = column < 0 ? x0 : x0 + column * half_w, cx1 = column < 0 ? x1 : cx0 + half_w - (column ? 0 : 8 * s);   // (-1: the whole width)
-        float nx = cx0 + (indent ? 10 * s : 0);   // (indent: a part under "Waiting on")
-        if (dot) swatch(nx, dot), nx += 10 * s;
-        lab.draw(c.d, nx, by + 1 * s, soft, i18n::engine(name), s);
-        tab.draw(c.d, cx1 - tab.width(value), by, value_col, value, s);
-    };
-    const auto header = [&](const char* t, const char* value, ImU32 value_col) {
-        lab.draw(c.d, x0, by + 1 * s, ui::rgba(255, 255, 255, 200), i18n::engine(t), s);
-        if (value) tab.draw(c.d, x1 - tab.width(value), by, value_col, i18n::engine(value), s);
-        by += lh;
-    };
-    // (a sub-heading over the waits, without a value of its own: the values in the column are the parts, and they add up)
-    const auto waiting_on = [&] {
-        lab.draw(c.d, x0, by + 1 * s, soft, i18n::engine("Waiting on"), s);
-        by += lh;
-    };
-    for (int o = 0; o < fs::kParts; o++) {   // (the work first, then the waits under their sub-heading, then the pacing)
-        if (part_waits[order[o]] && (o == 0 || !part_waits[order[o - 1]])) waiting_on();
-        cell(-1, part_col[order[o]], part_waits[order[o]], names[order[o]], fps_part_text[order[o]], ink);
-        by += lh;
-    }
-    if (rt_lane) {
-        header("Render thread", "in parallel", dim);
-        for (int k = 0; k < fs::kRtParts; k++) {
-            const bool waits = k == fs::kRtGpu;
-            if (k == fs::kRtGpu) waiting_on();
-            cell(-1, rt_col[k], waits, rt_names[k], fps_rt_text[k], ink);
-            by += lh;
-        }
-    }
-    header("GPU", "in parallel", dim);
-    {
-        char busy[48];
-        snprintf(busy, sizeof busy, "%s  %s", fps_gpu_text, fps_gpu_busy_text);
-        cell(-1, 0, false, "GPU time", busy, ink);
-        by += lh;
-    }
-    c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
-    by += 6 * s;
-    const ImU32 red = ui::rgba(240, 100, 85);
-    cell(0, 0, false, "Shaders built", fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
-    cell(1, 0, false, "Draws left out", fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
-    by += lh;
-    if (level < fs::kDev || !dev_shown) return;
-    // (Dev: the renderer's own numbers, for debugging; those the details page leaves on)
-    c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
-    by += 6 * s;
-    const auto dev_cell = [&](int column, int i) {
-        const bool alarm = (i == fs::kVram && fps_vram_over) || (i == fs::kSkipped && strcmp(fps_dev_text[i], "0") && strcmp(fps_dev_text[i], "-"));
-        cell(column, 0, false, fs::dev_short(i), fps_dev_text[i], alarm ? red : ink);
-    };
-    for (int r = 0; r < dev_rows; r++) {   // (as laid out with the column's height, above)
-        const DevRow& d = dev_layout[r];
-        dev_cell(d.b == -1 ? -1 : 0, d.a);
-        if (d.b >= 0) dev_cell(1, d.b);
-        by += lh;
-    }
 }
 
 /// A start-up screen's text in the menu's language (i18n::engine): its key's translation, filled with its values once
@@ -1475,7 +994,6 @@ void menu_init() {
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
-    fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as the snapshot has it)
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
@@ -1631,27 +1149,35 @@ void fullscreen_tick() {
     }
 }
 
-/// The FPS counter's lines past the number, four times a second: the game's frame time over the last half second and
-/// the 1% low over 10 s; the Breakdown's parts and the GPU's time over the half second, the shaders built and the draws left
-/// out over the graph's 4 s
-void fps_texts(int64_t now) {
+/// A text into a fixed field of LsFrameStats, cut at a whole UTF-8 character
+static void stats_put(char* out, size_t n, const std::string& t) {
+    size_t k = std::min(t.size(), n - 1);
+    while (k > 0 && k < t.size() && ((unsigned char)t[k] & 0xC0) == 0x80) k--;
+    std::memcpy(out, t.data(), k);
+    out[k] = 0;
+}
+
+/// The numbers longshot/stats hands a mod (LsFrameStats), four times a second at the detail asked (fps_stats.h Level): the
+/// game's frame time over the last half second and the 1% low over 10 s; the Breakdown's parts and the GPU's time over the
+/// half second, the shaders built and the draws left out over the graph's 4 s; at Dev the renderer's counters every half
+/// second, by the frames presented in that time
+static void fps_texts(int64_t now, int level, LsFrameStats& out) {
     namespace fs = fps_stats;
-    const int level = fs::level_of(opts.show_fps);
+    out.target_ms = fps_target_ms();
     if (level < fs::kFrameTime) return;
     const fs::Summary half = fps_summary(now, fs::kSecond / 2, fs::kLowWindow);
-    fs::frame_time_text(fps_ms_text, sizeof fps_ms_text, half.avg_ms);
-    fs::low_text(fps_low_text, sizeof fps_low_text, half.low_fps);
-    if (!half.frames) fps_ms_text[0] = 0;
-    fps_ms_now = half.avg_ms;
+    out.frames = (uint32_t)half.frames;
+    out.frame_ms = half.frames ? half.avg_ms : 0;
+    out.low_fps = half.low_fps;
     if (level < fs::kBreakdown) return;
-    for (int p = 0; p < fs::kParts; p++) fs::frame_time_text(fps_part_text[p], sizeof fps_part_text[p], half.part[p]);
-    fs::frame_time_text(fps_gpu_text, sizeof fps_gpu_text, half.gpu_ms);
-    for (int k = 0; k < fs::kRtParts; k++) fs::frame_time_text(fps_rt_text[k], sizeof fps_rt_text[k], half.rt[k]);
-    fps_rt_on = half.rt[fs::kRtWork] + half.rt[fs::kRtGpu] + half.rt[fs::kRtIdle] > 0;
-    snprintf(fps_gpu_busy_text, sizeof fps_gpu_busy_text, "%.0f%%", half.avg_ms > 0 ? std::min(100.0, 100.0 * half.gpu_ms / half.avg_ms) : 0.0);
+    static_assert(LS_STATS_PARTS == fs::kParts && LS_STATS_RT_PARTS == fs::kRtParts && LS_STATS_DEV_LINES == fs::kDevLines);
+    for (int p = 0; p < fs::kParts; p++) out.part[p] = half.part[p];
+    out.gpu_ms = half.gpu_ms;
+    for (int k = 0; k < fs::kRtParts; k++) out.rt[k] = half.rt[k];
+    out.render_thread = half.rt[fs::kRtWork] + half.rt[fs::kRtGpu] + half.rt[fs::kRtIdle] > 0;
     const fs::Summary graph = fps_summary(now, fs::kGraphWindow, 0);
-    snprintf(fps_built_text, sizeof fps_built_text, "%d", graph.pipelines);
-    snprintf(fps_left_text, sizeof fps_left_text, "%d", graph.left_out);
+    out.shaders_built = graph.pipelines;
+    out.draws_left_out = graph.left_out;
     if (level < fs::kDev) return;
     // (Dev: the renderer's counters since the last time, every half second, by the frames presented in that time)
     static int64_t at = 0, last[8] = {};
@@ -1670,24 +1196,125 @@ void fps_texts(int64_t now) {
     const int frames = first ? 0 : fps_summary(now, now - at, 0).frames;
     uint64_t used = 0, allowed = 0;
     const bool known = vram_usage(&used, &allowed) && dev.memory_budget;   // (the status line asks the driver anew: vram_usage_now)
-    fps_vram_over = known && allowed && used > allowed;
-    fs::vram_line(fps_dev_text[fs::kVram], sizeof fps_dev_text[0], used, allowed, known);
-    fs::textures_line(fps_dev_text[fs::kTextures], sizeof fps_dev_text[0], texture_count(), texture_bytes());
-    fs::per_frame_line(fps_dev_text[fs::kDraws], sizeof fps_dev_text[0], counts[0] - last[0], frames);
-    fs::per_frame_line(fps_dev_text[fs::kDispatches], sizeof fps_dev_text[0], counts[1] - last[1], frames);
-    fs::per_frame_line(fps_dev_text[fs::kPasses], sizeof fps_dev_text[0], counts[2] - last[2], frames);
-    fs::per_frame_line(fps_dev_text[fs::kSkipped], sizeof fps_dev_text[0], counts[3] - last[3], frames);
-    fs::rate_line(fps_dev_text[fs::kUploads], sizeof fps_dev_text[0], counts[4] - last[4], seconds);
-    snprintf(fps_dev_text[fs::kPipelines], sizeof fps_dev_text[0], "%lld", (long long)pipelines);
+    out.vram_over = known && allowed && used > allowed;
+    char (*t)[32] = out.dev;
+    fs::vram_line(t[fs::kVram], sizeof t[0], used, allowed, known);
+    fs::textures_line(t[fs::kTextures], sizeof t[0], texture_count(), texture_bytes());
+    fs::per_frame_line(t[fs::kDraws], sizeof t[0], counts[0] - last[0], frames);
+    fs::per_frame_line(t[fs::kDispatches], sizeof t[0], counts[1] - last[1], frames);
+    fs::per_frame_line(t[fs::kPasses], sizeof t[0], counts[2] - last[2], frames);
+    fs::per_frame_line(t[fs::kSkipped], sizeof t[0], counts[3] - last[3], frames);
+    fs::rate_line(t[fs::kUploads], sizeof t[0], counts[4] - last[4], seconds);
+    snprintf(t[fs::kPipelines], sizeof t[0], "%lld", (long long)pipelines);
     const auto per_frame = [&](int line, int64_t d, double unit, const char* fmt) {   // (ms or MB a frame; "-" with no frames yet)
-        if (frames > 0) snprintf(fps_dev_text[line], sizeof fps_dev_text[0], fmt, d / unit / frames);
-        else snprintf(fps_dev_text[line], sizeof fps_dev_text[0], "-");
+        if (frames > 0) snprintf(t[line], sizeof t[0], fmt, d / unit / frames);
+        else snprintf(t[line], sizeof t[0], "-");
     };
     per_frame(fs::kSlotWait, counts[5] - last[5], 1e6, "%.2f ms");
     per_frame(fs::kQueueSubmit, counts[6] - last[6], 1e6, "%.2f ms");
     per_frame(fs::kWriteBack, counts[7] - last[7], 1048576.0, "%.1f MB");
     at = now;
     std::memcpy(last, counts, sizeof last);
+}
+
+/// The footer's lines (LsFrameStats version, cpu, gpu, driver, render): the version and the hardware once, the render lines
+/// (the render size, the upscaler and its anti-aliasing as the last frame drew them) while asked
+static void stats_footer(bool render, LsFrameStats& out) {
+    if (!out.version[0]) {
+        stats_put(out.version, sizeof out.version, std::string("Longshot ") + version_text(LONGSHOT_VERSION));
+        stats_put(out.cpu, sizeof out.cpu, hardware_cpu_name(bug_report::cpu_name()));
+        stats_put(out.gpu, sizeof out.gpu, hardware_gpu_name(device_name_text()));
+        stats_put(out.driver, sizeof out.driver, driver_text());
+    }
+    if (!render) {
+        out.render[0][0] = out.render[1][0] = 0;
+        return;
+    }
+    std::string now[2];
+    fps_render_lines(now);
+    for (int i = 0; i < 2; i++) stats_put(out.render[i], sizeof out.render[i], now[i]);
+}
+
+int menu_frame_stats(LsFrameStats* out, int detail) {
+    if (!out) return 0;
+    if (detail > 0) {   // (the most detail any reader asked this second, and the render lines if one did)
+        int was = stats_asked.load(std::memory_order_relaxed), want;
+        do want = std::max(was & 15, detail & 15) | ((was | detail) & LS_STATS_RENDER);
+        while (want != was && !stats_asked.compare_exchange_weak(was, want, std::memory_order_relaxed));
+        if (detail & LS_STATS_RENDER) upscale_route::want();   // (the drawing paths publish what they drew while it is read)
+    }
+    if (startup_on.load(std::memory_order_acquire)) return 0;   // (no game frames yet: not "0 FPS" over the start-up screen)
+    {
+        std::lock_guard<std::mutex> lk(stats_mu);
+        *out = stats_now;
+    }
+    out->size = sizeof *out;
+    out->layout = LS_CAPS_LAYOUT;
+    return 1;
+}
+
+/// (menu_tick, the present's thread) The statistics a mod reads, measured at the most detail asked within the last second
+/// (vk_fps.cpp measures nothing while none asks): the rates every half second, the lines four times a second, the graph's
+/// columns sixty times
+bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* last_shown, int64_t* last_game,
+              double* shown_rate, double* game_rate);
+static void stats_tick() {
+    namespace fs = fps_stats;
+    static int64_t window_at = 0;
+    static int held = 0;   // (what the last second asked)
+    const int64_t clock = fps_clock();
+    if (clock - window_at >= fs::kSecond || clock < window_at) window_at = clock, held = stats_asked.exchange(0, std::memory_order_relaxed);
+    const int asked = stats_asked.load(std::memory_order_relaxed);
+    const int want = std::max(held & 15, asked & 15) | ((held | asked) & LS_STATS_RENDER);
+    const int level = fs::level_of(want & 15);
+    fps_level_now.store(level, std::memory_order_relaxed);   // (what vk_fps.cpp measures)
+    static LsFrameStats work{};
+    static int64_t next = 0, last_game = 0, last_shown = 0, texts_next = 0, graph_at = 0;
+    if (!level) {
+        if (work.detail) {
+            work = LsFrameStats{}, next = texts_next = graph_at = 0;
+            std::lock_guard<std::mutex> lk(stats_mu);
+            stats_now = work;
+        }
+        return;
+    }
+    bool changed = (int)work.detail != (level | (want & LS_STATS_RENDER));
+    work.detail = level | (want & LS_STATS_RENDER);
+    const int64_t now = prof_now();
+    double shown = 0, game = 0;
+    if (fps_take(now, shown_frames.load(), game_frames.load(), &next, &last_shown, &last_game, &shown, &game)) {
+        work.fps = shown;
+        work.framegen = opts.framegen >= 1;
+        work.game_fps = work.framegen ? game : shown;   // (the game's own against its cap, with frame generation too)
+        const char* who = work.framegen ? framegen_maker_name() : nullptr;   // (DLSS FG, FSR 3.1 FG or Built-in FG, or DLSS FG paused)
+        stats_put(work.framegen_by, sizeof work.framegen_by, who ? who : "");
+        changed = true;
+    }
+    if (now >= texts_next) {   // (the lines past the number: four times a second, each over the last half second)
+        texts_next = now + fs::kSecond / 4;
+        fps_texts(clock, level, work);
+        stats_footer((want & LS_STATS_RENDER) != 0, work);
+        changed = true;
+    }
+    // (the columns from the ring at most 60 times a second: at the cap Uncapped's 1000 fps, 4 s of frames each present cost
+    // more than the reading; a 4 s graph moves a column every 62.5 ms)
+    if (level >= fs::kGraph && (clock - graph_at >= fs::kSecond / 60 || clock < graph_at)) {
+        graph_at = clock;
+        static fs::Frame col[LS_STATS_COLUMNS];
+        static bool mark[LS_STATS_COLUMNS];
+        (void)fps_graph(clock, LS_STATS_COLUMNS, col, mark, &work.scroll);   // (fixed slots, scrolled by how far into the newest one now is)
+        for (int i = 0; i < LS_STATS_COLUMNS; i++) {
+            LsStatsColumn& c = work.columns[i];
+            c.at_ns = col[i].ms > 0 ? col[i].at_ns : 0, c.ms = col[i].ms, c.marked = mark[i];
+            for (int p = 0; p < fs::kParts; p++) c.part[p] = col[i].part[p];
+            for (int k = 0; k < fs::kRtParts; k++) c.rt[k] = col[i].rt[k];
+        }
+        changed = true;
+    }
+    if (changed) {
+        std::lock_guard<std::mutex> lk(stats_mu);
+        stats_now = work;
+    }
 }
 
 /// A rate over the half-second that just ended. The first call only starts that interval: the frames since launch,
@@ -2170,29 +1797,7 @@ void menu_tick() {
             PostMessageA(app_window(), WM_APP + 8, (WPARAM)free_mouse, (LPARAM)(now_open && esc_opens));
         }
     }
-    fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
-    if (opts.show_fps) {
-        static int64_t next = 0, last_game = 0, last_shown = 0;
-        const int64_t now = prof_now();
-        double shown = 0, game = 0;
-        if (fps_take(now, shown_frames.load(), game_frames.load(), &next, &last_shown, &last_game, &shown, &game)) {
-            snprintf(fps_text, sizeof fps_text, "%.0f", shown);
-            fps_rate_now = opts.framegen >= 1 ? game : shown;   // (the game's own against its cap, with frame generation too)
-            // (the game's own rate, "Base", and who makes the frames: DLSS FG, FSR 3.1 FG or Built-in FG, or DLSS FG paused)
-            const char* who = framegen_maker_name();
-            // (in the menu's language: the engine's strings, game/strings, its key's translation filled once, as the
-            // start-up screen's: the counter draws with Tab, past ui::'s translation)
-            if (opts.framegen >= 1) {
-                const ProgressText sub = who ? ProgressText{"Base %.0f, %s", {std::to_string(std::lround(game)), who}}
-                                             : ProgressText{"Base %.0f", {std::to_string(std::lround(game))}};
-                snprintf(fps_sub, sizeof fps_sub, "%s", fill_format(i18n::engine(sub.key.c_str()), sub.vars).c_str());
-            } else {
-                fps_sub[0] = 0;
-            }
-        }
-        static int64_t texts_next = 0;   // (the lines past the number: four times a second, each over the last half second)
-        if (now >= texts_next) texts_next = now + fps_stats::kSecond / 4, fps_texts(now);
-    }
+    stats_tick();   // (#2434: the frame statistics a mod reads, longshot/stats; the FPS counter is the fps-counter mod's)
 }
 
 /// (longshot) Once a present: the Vibration strength row changed with the menu open, and the new strength is felt at once,
@@ -2204,10 +1809,9 @@ void menu_rumble_tick() {
 }
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {
     const bool start = startup_on.load(std::memory_order_acquire);
-    const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool ui = ui_shown();      // ((longshot) UI's frame: something to draw, or textures to take)
-    if (!start && !fps && !open && !ui) {   // (nothing shows: no painter's frame, no render pass)
+    if (!start && !open && !ui) {   // (nothing shows: no painter's frame, no render pass)
         ui::idle();
         return;
     }
@@ -2215,22 +1819,19 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     ui::Ctx c = ui_ctx(w, h);
     if (ui) ui_draw(c.d);   // ((longshot) UI: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
-    if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }
 
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
-    const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
     ui_shot_size(w, h);
     const bool ui = ui_shown();   // ((longshot) UI's frame, laid out at this size)
-    if (!open && !fps && !ui) return;
+    if (!open && !ui) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (ui) ui_draw(c.d);
     if (open) draw_menu(c);
-    if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

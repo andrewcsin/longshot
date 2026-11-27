@@ -389,13 +389,14 @@ fn every_example_passes_its_tests() {
 /// The Insert menu's system mods (TypeScript, `game/mods/menu` and `game/mods/mods-tab`) pass their own tests on the fake
 /// game: the menu's parity with the C++ menu's every row, the Mods tab's lines and edits; and the system mods that were
 /// Rust (the CRT filter, Colour vision, Area names) theirs: the effects, rows and options lines the Rust mods made; and
-/// the mod inspector its window over stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`).
+/// the mod inspector its window over stand-ins' numbers (`game.fakeMod`, `game.modStats`, `game.controls`), and the FPS
+/// counter its levels over the fake renderer's statistics (`game.frameStats`).
 #[test]
 fn the_typescript_system_mods_pass_their_tests() {
     let mods = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods");
     // (every mod's failures together: one mod's do not hide the next one's)
     let mut failed = Vec::new();
-    for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names", "mod-inspector"] {
+    for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names", "mod-inspector", "fps-counter"] {
         let r = run(&mods.join(name), None, false, &mut |_| {}).expect("a run");
         failed.extend(
             r.tests

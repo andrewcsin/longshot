@@ -4,7 +4,29 @@
 // and the loader's (a row's detail, note, state, warning and changes). The tab's own words are in the menu's language
 // (longshot/i18n: strings/<lang>.json, keyed by the English, `{name}` a part filled in); the loader's are as it says them.
 
-import { t } from "longshot/i18n";
+import { t as translate } from "longshot/i18n";
+
+/** longshot/i18n's t, each text (with its values) kept until the language changes (`textsOf`): a draw of the tab looked
+ *  up fifty texts or more each time */
+const said = new Map<string, string>();
+let saidLang: string | null = null;
+/** The language the tab draws in now (read once a draw): another clears the texts kept. */
+export function textsOf(lang: string): void {
+  if (lang !== saidLang) {
+    saidLang = lang;
+    said.clear();
+  }
+}
+export function t(key: string, vars?: Parameters<typeof translate>[1]): string {
+  const k = vars === undefined ? key : `${key}\u0000${JSON.stringify(vars)}`;
+  let out = said.get(k);
+  if (out === undefined) {
+    out = translate(key, vars);
+    if (said.size < 4096)
+      said.set(k, out);
+  }
+  return out;
+}
 import type { ModsHostMod, ModsHostTab } from "longshot/mods-host";
 
 /** A page of the tab. */

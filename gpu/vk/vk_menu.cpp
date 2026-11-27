@@ -2553,9 +2553,11 @@ void startup_screen(const StartupView* view) {
 }
 
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
-/// (#2434 d) The snapshot the host handed over before the start, over the lines read: the environment's values the game
-/// holds for this run (HOS_REALTIME_STEP, RX_VK_PACE, HOS_OUTPUT_RES...), set on the rows as a line read sets them (no
-/// effect run: menu_init's own steps follow). A row that takes a restart takes the start's value, the same here
+static bool start_pass = false;   // (menu::starting: apply_first_snapshot's pass over the appliers)
+/// (#2434 d, f) The snapshot the host handed over before the start, over the lines read: the environment's values the game
+/// holds for this run (HOS_REALTIME_STEP, RX_VK_PACE, HOS_OUTPUT_RES...). A start pass over the modules' appliers, which
+/// take their fields and run no effect (menu_init's own steps follow); the rows no applier takes as a line read sets them.
+/// A field that takes a restart: the start's value
 static void apply_first_snapshot() {
     struct Field {
         const char* key;
@@ -2568,10 +2570,14 @@ static void apply_first_snapshot() {
     };
     for (const Field& f : fields)
         for (Row& r : rows) {
-            if (!r.value || r.heading || r.value == &opts.game_lang || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key))
+            if (!r.value || r.heading || r.value == &opts.game_lang || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key) ||
+                menu::settings_applier_owns(f.key))
                 continue;
             *r.value = std::min(std::max(r.restart ? f.start : f.now, r.lo), r.hi);
         }
+    start_pass = true;
+    for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(first_now, first_at_start);
+    start_pass = false;
     if (first_at_start.output_res_w > 0 && first_at_start.output_res_h > 0) {
         char size[32];
         snprintf(size, sizeof size, "%dx%d", first_at_start.output_res_w, first_at_start.output_res_h);
@@ -4209,6 +4215,7 @@ int add_settings_applier(const char* name, std::initializer_list<const char*> ke
 }
 const std::vector<SettingsApplier>& settings_appliers() { return appliers(); }
 const LsSettings* first_snapshot() { return have_first ? &first_now : nullptr; }
+bool starting() { return start_pass; }
 namespace {
 std::vector<Press>& presses() {
     static std::vector<Press> all;

@@ -27,6 +27,9 @@ const std::vector<SettingsApplier>& settings_appliers();
 bool settings_applier_owns(const char* key);
 /// The snapshot handed over before menu_init, the values this run started from; nullptr when there was none
 const LsSettings* first_snapshot();
+/// The start pass (#2434 f: menu_init's, over the first snapshot): the appliers take their values and run no effect, as
+/// a line read did; menu_init's own steps follow
+bool starting();
 
 /// A button of the renderer's, pressed by its key (#2434 f: LS_ACTION_PRESS, the game's typed press), apart from the
 /// rows: what it does, and whether it asks first (Restart, Quit: the options and the pipeline cache saved before it)
@@ -60,6 +63,7 @@ bool menu_value_held(const int* value);
 /// own lock when it has one: MENU_LOCK's function): true when it moved (run the effect)
 inline bool take_setting(int& held, int v, int lo, int hi, const char* (*lock)() = nullptr) {
     v = v < lo ? lo : v > hi ? hi : v;
+    if (menu::starting()) return held = v, false;   // (the start pass: taken, no effect)
     if (held == v || menu_value_held(&held) || (lock && lock())) return false;
     held = v;
     return true;

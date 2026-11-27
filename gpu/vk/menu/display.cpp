@@ -158,6 +158,7 @@ MENU_SETTINGS(display, "fullscreen", "fullscreen_monitor", "vsync", "upscaling")
     take_setting(opts.fullscreen, now.fullscreen, 0, 1);
     take_setting(opts.vsync, now.vsync, 0, 2);
     take_setting(opts.upscale, now.upscaling, 0, 2);
+    if (menu::starting()) return;   // (the start pass: the monitor is menu_init's, from the same line)
     const std::string id = monitor_choice::id_key(now.fullscreen_monitor_id);
     if (id != monitor_want && can_monitors()) {
         monitor_want = id;

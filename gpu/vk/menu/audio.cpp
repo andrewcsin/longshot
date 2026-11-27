@@ -317,6 +317,7 @@ MENU_MODULE(audio) {
 MENU_SETTINGS(audio, "output_device", "audio_output", "microphone", "microphone_gain") {
     take_setting(opts.audio_output, at_start.audio_output, 0, 3);
     take_setting(opts.microphone_gain, now.microphone_gain, 0, 400);
+    if (menu::starting()) return;   // (the start pass: the devices are menu_init's, from the same lines)
     {
         const std::string id = output_id_key(now.output_device_id);
         if (id != output_want && can_outputs() && !output_forced()) {

@@ -113,7 +113,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     if "key: release-rust-target-" in step:
                         kinds.add("rust-target")
                         self.assertIn("path: ${{ runner.temp }}/rust-work/target\n", step)
-                        self.assertRegex(step, r"key: release-rust-target-(linux|windows)-dist-[a-z0-9_-]+-\$\{\{ hashFiles\('scripts/renhdrum\.py'\) \}\}-\$\{\{ hashFiles\('Cargo\.lock'\) \}\}\n")
+                        self.assertRegex(step, r"key: release-rust-target-(linux|windows)-dist-[a-z0-9_-]+-\$\{\{ hashFiles\('scripts/renhdrum\.py', 'Cargo\.toml'\) \}\}-\$\{\{ hashFiles\('Cargo\.lock'\) \}\}\n")
                         continue
                     self.assertRegex(step, r"key: release-downloads-")
                     kinds.add("downloads")
@@ -126,6 +126,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 build = workflow.index("longshot_builder.py build --target")
                 self.assertLess(workflow.index("id: rust-target"), build)
                 self.assertLess(build, workflow.index("key: release-rust-target-", workflow.index("id: rust-target") + 300))
+                # (the checkout's unchanged files dated before the build, by content (scripts/ci_source_times.py), and
+                # its files recorded into the target folder before it is saved)
+                apply = workflow.index('ci_source_times.py apply "$RUNNER_TEMP/rust-work/target"')
+                self.assertLess(workflow.index("id: rust-target"), apply)
+                self.assertLess(apply, build)
+                record = workflow.index('ci_source_times.py record "$RUNNER_TEMP/rust-work/target"')
+                self.assertLess(build, record)
+                self.assertLess(record, workflow.index("name: Save the shipped builder's compiled Rust"))
                 upload = workflow.index("name: " + artifact)
                 for made in ("dev release files", "dev release recomplauncher"):
                     self.assertLess(workflow.index(made), upload)

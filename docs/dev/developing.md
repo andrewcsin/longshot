@@ -76,7 +76,7 @@ python -I scripts/dev.py bases            # the bases, their packs, when each wa
 | `dev.py` | What it does |
 |---|---|
 | `base [REV]` | Build `REV`'s base (default: where this checkout left `main`) unless someone has: one per commit, in the development folder's `bases/` |
-| `pack` | Build this checkout as a pack over the nearest base in its history. Renderer-only changes build the renderer alone; docs, checks, CI files and developer tools nothing (`NOT_BUILT` in `scripts/devtools/packs.py`); anything else builds the game, without the renderer when only `host/` C files or the lift changed |
+| `pack [--own-work]` | Build this checkout as a pack over the nearest base in its history. Renderer-only changes build the renderer alone; docs, checks, CI files and developer tools nothing (`NOT_BUILT` in `scripts/devtools/packs.py`); anything else builds the game, without the renderer when only `host/` C files or the lift changed |
 | `rt [--empty]` | A game folder to run: the base's files copied (copy-on-write clones on btrfs or XFS), its romfs index with them, so it reads the same .nup; the pack over it. Run again, it refreshes the runtime in place: only files that differ are replaced, and its caches, logs, saves and settings stay |
 | `bases` | The shared bases, their packs and when each was last used |
 | `game [--quick \| --timing] [--fsr]` | A whole game folder, `build-linux/game/` (`--quick`: `-O1` hot code; `--timing`: a measured build) |
@@ -102,6 +102,11 @@ python -I scripts/dev.py packs run [--tree <checkout>] -- <longshot-builder args
   message box ([output](reference/build.md#output)).
 - `--game` is a .nup, or a dump folder with `romfs/` and `exefs/`. A pack is built in one work folder the base keeps,
   `<base>/pack-work`; its objects come from the store, so a pack compiles only what its change touched.
+  `--own-work` (`dev.py pack --own-work`, `dev.py packs pack ... --own-work`) builds in the pack's own
+  `<base>/pack-work.d/<name>/` instead, seeded once from `pack-work` without its `rust-target/`: a checkout that packs
+  again and again keeps its lift and its game Rust warm whatever other checkouts build, and never takes another tree's
+  Rust for its own. A checkout far past its base (`dev.py pack` says when) builds much of what lies between: agree
+  with the PC's other users before anyone builds a newer base.
 
 - `--seed` copies an older game folder's shader caches into a new base first, so the preparation redoes only what changed.
 - A base built from a .nup has no `romfs` folder: it and its runtimes read the romfs from the .nup through

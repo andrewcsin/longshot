@@ -246,6 +246,20 @@ def test_pack_folders(d):
     check("the same folders for every pack", f == packs.pack_folders(str(d)) and
           not f["game_work"].startswith(os.path.join(str(d), "packs")))
     check("a work folder and a game folder", sorted(f) == ["game_out", "game_work"])
+    own, other = packs.pack_folders(str(d), "mine"), packs.pack_folders(str(d), "theirs")
+    check("--own-work: a pack's own folders, another pack's apart, neither the shared ones nor inside packs/",
+          own != other and own["game_work"] != f["game_work"] and
+          not own["game_work"].startswith(os.path.join(str(d), "packs" + os.sep)) and
+          own["game_work"].startswith(os.path.join(str(d), packs.OWN_WORK)))
+    write(d / "pack-work" / "lift" / "unit.ll", b"lifted")
+    write(d / "pack-work" / "rust-target" / "release" / "liblongshot_rs.a", b"another tree's Rust")
+    seeded = packs.seed_own_work(str(d), {"work": str(d / "base-work")}, own)
+    check("...seeded once from the shared pack work folder, without rust-target/",
+          seeded == f["game_work"] and os.path.isfile(os.path.join(own["game_work"], "lift", "unit.ll")) and
+          not os.path.exists(os.path.join(own["game_work"], "rust-target")))
+    check("...and not again once it is there", packs.seed_own_work(str(d), {"work": str(d / "base-work")}, own) is None)
+    refused("a base whose work folder is a pack's own work folder",
+            lambda: packs.check_folders(str(d), {"work": own["game_work"], "game": str(d / "g")}), "packs are built")
 
 
 def test_generated_and_runtime(d):

@@ -17,7 +17,9 @@ checkout's own builder/ (docs/dev/developing.md, *Test a change against a base*)
         anything else is longshot-builder's build of T in one work folder every pack of the base shares (DIR/pack-work), with
         the stores every base and pack on this PC share, so only the units and objects the change reaches are lifted and
         compiled. The pack keeps a module when an object it is linked from differs from the base's (module_changed), and
-        every other file of the game folder that differs.
+        every other file of the game folder that differs. --own-work: in the pack's own work folder instead
+        (DIR/pack-work.d/NAME, seeded once from DIR/pack-work without its rust-target/), so a checkout that builds packs
+        again and again keeps its lift and its game Rust warm, whatever other checkouts build.
     dev.py packs rt DIR RUNTIME [PACK...]
         A game folder to run: the base's (a dump's romfs hard-linked; the rest copied, as clones where the file system has
         them: the game writes its caches), the packs' files over it, the shaders prepared again when a pack changed the
@@ -591,10 +593,35 @@ def write_base(d, b):
         json.dump(b, f, indent=1)
 
 
-def pack_folders(d):
-    """Where a base's packs are built: one work folder and one game folder, the same for every pack (one pack builds at a
-    time). longshot-builder keeps the lift there by its key, and takes the objects from the stores"""
+OWN_WORK = "pack-work.d"   # (a base's per-pack work folders, `packs pack --own-work`: <base>/pack-work.d/<name>/)
+
+
+def pack_folders(d, own=None):
+    """Where a base's packs are built: by default one work folder and one game folder, the same for every pack (one pack
+    builds at a time). longshot-builder keeps the lift there by its key, and takes the objects from the stores.
+    own (a pack's name, `--own-work`): that pack's own two folders under <base>/pack-work.d/<name>/, kept warm between its
+    builds: no other checkout's build replaces its lift or its cargo target (rust-target/, whose freshness cargo judges by
+    paths, so another tree's game Rust could pass for this one's)"""
+    if own:
+        top = os.path.join(d, OWN_WORK, own)
+        return {"game_work": os.path.join(top, "work"), "game_out": os.path.join(top, "out")}
     return {"game_work": os.path.join(d, "pack-work"), "game_out": os.path.join(d, "pack-out")}
+
+
+def seed_own_work(d, b, w):
+    """A pack's own work folder made, the first time, as a copy of the shared pack work folder (else the base's work
+    folder), without rust-target/ (copy-on-write clones: no time and no space on btrfs or XFS): its first build lifts and
+    compiles only what the change touched. Returns where it was seeded from, or None (already there, or nothing to copy)"""
+    if os.path.isdir(w["game_work"]):
+        return None
+    for src in (pack_folders(d)["game_work"], b["work"]):
+        if os.path.isdir(src):
+            tmp = w["game_work"] + ".new"
+            shutil.rmtree(tmp, ignore_errors=True)
+            copy_build(src, tmp, HEAD_SKIP)
+            os.replace(tmp, w["game_work"])
+            return src
+    return None
 
 
 def overlaps(a, b):
@@ -610,7 +637,7 @@ def check_folders(d, b):
     """A base whose work or game folder is, holds or lies in one of its packs' folders would be rebuilt or deleted by its own
     packs, and compared with itself"""
     for what in ("work", "game"):
-        for f in list(pack_folders(d).values()) + [os.path.join(d, "packs")]:
+        for f in list(pack_folders(d).values()) + [os.path.join(d, "packs"), os.path.join(d, OWN_WORK)]:
             if overlaps(b[what], f):
                 sys.exit("the base's %s folder %s overlaps %s, where its packs are built: give the base other folders" %
                          (what, b[what], f))
@@ -713,8 +740,12 @@ def cmd_pack(a):
         shutil.rmtree(pack)
     os.makedirs(pack)
     say("%d files changed since the base: %s" % (len(changed), "the game" if how else "nothing to build"), flush=True)
-    t, w, files, extra, gone = time.time(), pack_folders(d), {}, [], []
+    t, w, files, extra, gone = time.time(), pack_folders(d, a.name if a.own_work else None), {}, [], []
     whole = link_inputs_changed(changed) or bool(switched)
+    if how and a.own_work:
+        seeded = seed_own_work(d, b, w)
+        say("pack %s: its own work folder %s%s" % (a.name, w["game_work"], ", seeded from %s" % seeded if seeded else ""),
+            flush=True)
     if how:
         program = builder(tree, os.path.join(pack, "longshot-builder" + (".exe" if os.name == "nt" else "")))
         clear_output(w["game_out"], PACK_KEEPS)
@@ -896,7 +927,7 @@ def cmd_rt(a):
     made = read_runtime(rt) if os.path.exists(rt) else None
     if os.path.exists(rt) and made is None:
         sys.exit("%s exists and is not a runtime (no dev_packs.json): delete it, or name another folder" % rt)
-    for f in [b["game"], b["work"], os.path.join(d, "packs")] + list(pack_folders(d).values()):
+    for f in [b["game"], b["work"], os.path.join(d, "packs"), os.path.join(d, OWN_WORK)] + list(pack_folders(d).values()):
         if overlaps(rt, f):
             sys.exit("%s overlaps %s: a runtime goes in a folder of its own" % (rt, f))
     over, needs_prepare = {}, False   # (a file in the runtime -> the pack and the path it comes from, or None: the pack removes it)
@@ -1169,6 +1200,8 @@ def add_commands(sub):
     s.add_argument("dir")
     s.add_argument("name")
     s.add_argument("--tree", default=ROOT)
+    s.add_argument("--own-work", action="store_true", help="build in the pack's own work folder (<dir>/pack-work.d/<name>/, "
+                   "seeded from the shared one without rust-target/), kept warm for its next build")
     s = ps.add_parser("rt", help="a game folder to run: the base with packs over it")
     s.add_argument("dir")
     s.add_argument("runtime")

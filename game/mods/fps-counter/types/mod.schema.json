@@ -1942,6 +1942,21 @@
             "description": "Quality presets leave its row alone",
             "type": "boolean"
           },
+          "renamedFrom": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            ],
+            "description": "its old id, or its old ids (newest first): a value kept under one and none under its id is read as this setting's once, and written back under its id"
+          },
           "restart": {
             "description": "true: it applies at the next start, and its row says so (the mod still reads the new value at once)",
             "type": "boolean"

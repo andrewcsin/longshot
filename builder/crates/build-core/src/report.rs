@@ -528,9 +528,9 @@ impl Reporter {
     }
 
     /// Announce the stages and their initial time estimates, then use their live progress to refine them.
-    pub fn plan(&self, estimates: Vec<(Stage, f64)>) {
+    pub fn plan(&self, estimates: Vec<(Stage, f64)>, shaders_cached: bool) {
         let plan = Event::BuildPlan { stages: estimates.iter().map(|&(stage, _)| stage).collect() };
-        let (forecast, progress) = forecast::Forecast::new(estimates, Instant::now());
+        let (forecast, progress) = forecast::Forecast::new(estimates, Instant::now(), shaders_cached);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if self.format == Format::Json {
             json_line(&mut st.out, &plan);
@@ -547,6 +547,14 @@ impl Reporter {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(forecast) = &mut st.forecast {
             forecast.parallel_shaders(Box::new(progress));
+        }
+    }
+
+    /// Revise the shader estimate once the new build's preparation can be checked.
+    pub fn shaders_cached(&self, cached: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(forecast) = &mut st.forecast {
+            forecast.shaders_cached(cached);
         }
     }
 
@@ -833,7 +841,7 @@ mod tests {
     #[test]
     fn json_announces_the_plan_and_reaches_one_before_the_build_done_event() {
         let output: Vec<serde_json::Value> = lines(Format::Json, |r| {
-            r.plan(vec![(Stage::Read, 10.0), (Stage::Shaders, 90.0)]);
+            r.plan(vec![(Stage::Read, 10.0), (Stage::Shaders, 90.0)], false);
             r.stage(Stage::Read, "Read");
             r.stage(Stage::Shaders, "Prepare the shaders");
             r.progress(0.5);

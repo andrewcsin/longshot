@@ -853,6 +853,11 @@ pub trait SettingsAtStart: Send + Sync {
     fn set_dynamic_resolution(&self, _on: bool) -> bool {
         false
     }
+    /// How many times Auto (this PC) set its rows this run (a first start, or the hardware changed): each time, the
+    /// rows it changed that take a restart count as the player's Later ([`super::menu_flow::MenuFlow::auto_set`]).
+    fn auto_count(&self) -> u32 {
+        0
+    }
 }
 
 /// A mod's screen effect compiled from its GLSL (the `effect-compiler` crate): a fragment shader for Vulkan 1.0 that

@@ -657,7 +657,12 @@ impl Services {
                 self.menu_effect(e);
             }
         }
-        let want = self.settings_host.borrow().flow.should_ask(&self.restart_pending());
+        let pending = self.restart_pending();
+        if let Some(at) = self.hosts().at_start {
+            let count = at.auto_count();
+            self.settings_host.borrow_mut().flow.auto_set(count, &pending, link::menu_open());
+        }
+        let want = self.settings_host.borrow().flow.should_ask(&pending);
         let mut sv = self.settings_host.borrow_mut();
         if want != sv.flow.held && link::action(link::Action::HoldClose(want)) == 1 {
             sv.flow.held = want;

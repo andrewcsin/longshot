@@ -247,6 +247,8 @@ impl DocOptions {
             }
             // (#2434 f: Auto (this PC) asked for, a first start or the hardware changed: its preset and rows the game's)
             if self.auto_seen.swap(st.auto_asked, Ordering::AcqRel) != st.auto_asked {
+                // (its restart rows count as the player's Later: the first close of the menu asks nothing)
+                AUTO_COUNT.fetch_add(1, Ordering::AcqRel);
                 self.put("quality_preset", &engine_rules::AUTO_PRESET.to_string());
                 self.rules_after("quality_preset");
                 changed = true;
@@ -530,6 +532,8 @@ fn writer_wake() {
 static NOW: AtomicPtr<LsSettings> = AtomicPtr::new(core::ptr::null_mut());
 static RING: Mutex<VecDeque<Box<LsSettings>>> = Mutex::new(VecDeque::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
+/// Auto (this PC)'s sets this run ([`api::services::host::SettingsAtStart::auto_count`]).
+static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
 /// screen's), for the restart question.
 static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
@@ -554,6 +558,10 @@ fn changed_from_start(key: &str, ints: (Option<i32>, Option<i32>), lines: (Optio
 pub struct AtStart;
 
 impl api::services::host::SettingsAtStart for AtStart {
+    fn auto_count(&self) -> u32 {
+        AUTO_COUNT.load(Ordering::Acquire)
+    }
+
     fn int_at_start(&self, key: &str) -> Option<i64> {
         AT_START.get()?.int(key).map(i64::from)
     }
@@ -747,6 +755,8 @@ mod tests {
         d.from_renderer("options_version", "9");
         assert!(has_line(&d, "quality_preset=6"), "Auto (this PC)");
         assert!(d.owed.load(Ordering::Acquire), "a snapshot owed at the next frame, not sent from inside the save");
+        use api::services::host::SettingsAtStart as _;
+        assert!(AtStart.auto_count() >= 1, "counted: its restart rows are the player's Later");
         d.from_renderer("options_version", "9");
         assert!(d.owed.swap(false, Ordering::AcqRel), "the same ask is not taken twice, the first still owed");
         // (what changed() hands the renderer: the fake's last applied snapshot is shared by every test in the binary,

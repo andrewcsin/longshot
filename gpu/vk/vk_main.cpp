@@ -517,8 +517,8 @@ bool create_device() {
     q.queueFamilyIndex = dev.queue_family;
     q.queueCount = 1;
     q.pQueuePriorities = &priority;
-    // (longshot) The presents on a queue of a compute family of their own, beside the replay's: RX_VK_PRESENT_QUEUE=1 (the
-    // switches' yes/no rule; off by default on every PC). On the replay's queue vkQueuePresentKHR blocks with dev.present_mu
+    // (longshot) The presents on a queue of a compute family of their own, beside the replay's: the Present queue row (off
+    // by default on every PC). On the replay's queue vkQueuePresentKHR blocks with dev.present_mu
     // held, ~0.8 ms a present with frame interpolation at 4x and up to 8, and the game's main and presentation threads wait
     // there to submit. A second queue of the graphics family takes that lock off the presents, but its presents block longer
     // (~2-4 ms: the graphics work of the two queues takes turns on the GPU) and the made frames are shown late more often.
@@ -526,15 +526,15 @@ bool create_device() {
     // evenly shown made frames. The swapchain's images are shared by both families (vk_main.cpp create_swapchain), and a
     // family that cannot present to the window leaves it off.
     // Off by default: it loses the GPU on some NVIDIA cards (RTX 4090, RTX 5080) seconds after frame generation starts, a
-    // fault never placed; RX_VK_PRESENT_QUEUE=0 stops it.
-    // The Debug tab's Present queue row chooses (present_queue= in longshot_options.ini, read here at the start as
-    // robust_buffers= below: the menu's options are not loaded yet); RX_VK_PRESENT_QUEUE over it, by the switches' yes/no rule.
+    // fault never placed; the row Off (LONGSHOT_SET=system/developer:present_queue=false for a run) stops it.
+    // The Debug tab's Present queue row chooses: the game's value as the run has it (the run's --set or LONGSHOT_SET over the
+    // file's), read here at the start through the host: the menu's options are not loaded yet.
     uint32_t compute_family = UINT32_MAX;
     {
         bool want = false;
-        if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) {
-            want = !env_value_off(e);
-        } else if (char t[32]; options_line("present_queue", t, sizeof t)) {   // (vk_paths.h)
+        if (host && host->game_setting_get) {
+            want = host->game_setting_get("present_queue") != 0;   // (game/game.h: the run's value)
+        } else if (char t[32]; options_line("present_queue", t, sizeof t)) {   // (vk_paths.h: no game, the file's)
             want = atoi(t) != 0;
         }
         for (uint32_t i = 0; want && i < n && compute_family == UINT32_MAX; i++)
@@ -1823,7 +1823,7 @@ static void choose_present_queue() {
         return;
     }
     dev.present_queue_supported = true;
-    logf("vk: presents on a queue of their own, of compute family %u (the Debug tab's Present queue; RX_VK_PRESENT_QUEUE=0: off)",
+    logf("vk: presents on a queue of their own, of compute family %u (the Debug tab's Present queue row)",
          dev.present_family);
 }
 

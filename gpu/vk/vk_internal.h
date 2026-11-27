@@ -166,7 +166,7 @@ struct Device {
     // swapchain itself and drains every presenter, so after that there is nothing to present to and present_image must not
     // make a new chain. Only a close sets this (a window closed by the compositor's own death takes the lost-surface path)
     std::atomic<bool> closing{false};
-    // (longshot) a queue of a compute family for vkQueuePresentKHR alone (vk_main.cpp create_device; RX_VK_PRESENT_QUEUE=0 / 1).
+    // (longshot) a queue of a compute family for vkQueuePresentKHR alone (vk_main.cpp create_device).
     // VK_NULL_HANDLE: presents go on `queue` under present_mu. Its own lock: taken after present_mu, never before it
     VkQueue present_queue = VK_NULL_HANDLE;
     bool present_queue_supported = false;
@@ -184,8 +184,7 @@ extern Device dev;
 /// pipelines can freeze the PC; on a UHD, a read of address 0x170 inside igvk64 during the first scene's compiles, outside
 /// guarded_graphics). One thread enters vkCreateShaderModule and vkCreate*Pipelines.
 /// Other vendors, and Intel on other systems, are not held. The Intel shader compiles row's Side by side, its Auto on
-/// the Arc B-series (intel_compiles.h: where side by side was measured), or RX_VK_NO_INTEL_SERIAL=1 over it: side by
-/// side.
+/// the Arc B-series (intel_compiles.h: where side by side was measured): side by side.
 /// ask: a create that compiles nothing (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT), on the replay thread so a
 /// draw or dispatch never waits for a compile. It never waits here either: while a worker holds the gate, busy is set and
 /// the caller answers VK_PIPELINE_COMPILE_REQUIRED (cold) without asking the driver.
@@ -198,7 +197,7 @@ inline bool intel_gate_on() {
     static const bool on = [] {
         if (dev.props.vendorID == 0x8086 && intel_compiles_side_by_side())   // (said once: which it is shows in every log)
             logf("vk: Intel's compiler is entered side by side (Intel shader compiles row: Side by side, its Auto on the Arc "
-                 "B-series, or RX_VK_NO_INTEL_SERIAL=1)");
+                 "B-series)");
         return !intel_compiles_side_by_side() && dev.props.vendorID == 0x8086;
     }();
     return on;
@@ -240,7 +239,7 @@ struct IntelDriverGate {
         static std::mutex mu;
         static std::once_flag once;
         std::call_once(once, [] {
-            logf("vk: Intel's compiler is entered by one thread (Intel shader compiles row, RX_VK_NO_INTEL_SERIAL: side by side)");
+            logf("vk: Intel's compiler is entered by one thread (the Intel shader compiles row: Side by side)");
         });
         if (ask) {
             hold = std::unique_lock<std::mutex>(mu, std::try_to_lock);

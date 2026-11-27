@@ -160,7 +160,7 @@ On every PC since 2026-11-19 (`RX_VK_PRESENT_THREAD` is gone). With NVIDIA's dri
 on the CPU until the frame's copy into the window is done on the GPU, on the frame's critical path: ~2.4 ms a frame on an
 RTX 3090 in Kokiri Forest on Wayland (architecture.md, The frame pipeline), 4.5 ms of the copy's fence in [the frame
 pipeline](architecture.md#the-frame-pipeline)'s measurement. The presenter waits for the copy's fence itself, then presents on the presents' own queue:
-the replay's queue under `dev.present_mu`, or the Present queue row's queue under its own lock (`RX_VK_PRESENT_QUEUE`).
+the replay's queue under `dev.present_mu`, or the Present queue row's queue under its own lock (`present_queue`).
 Elsewhere the call returns at once and the thread costs a hand-off.
 
 - No second queue. The presenter once had a queue of its own (a second queue of the replay's family, else a compute

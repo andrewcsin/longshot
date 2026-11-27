@@ -514,7 +514,7 @@ frame rate. `tests/test_framegen_fixed_pace.py` runs the timing functions throug
    - Whatever a copy reads must live through `kPresentSlotsMax` presents after it: the overlays' staging buffers and
      old textures (`kFramesLater` in `vk_paint.cpp`), and the painter's vertex buffers (`kRing`).
 5. **A present waits on the queue it is made on.** On the replay's graphics queue it waits behind the game's next
-   frame. A compute family's queue runs beside it and gives far more even frames (`RX_VK_PRESENT_QUEUE`,
+   frame. A compute family's queue runs beside it and gives far more even frames (the Debug tab's Present queue row, `present_queue`,
    `create_device`). It is **off by default on every PC**, because with frame generation it lost the device on
    an RTX 5080 and gave an RTX 4090 a black screen. The cause has not been found.
 6. **Under FIFO the made frames do not queue** (`fifo_catch_up` and `fifo_pick` in `vk_framegen.cpp`;

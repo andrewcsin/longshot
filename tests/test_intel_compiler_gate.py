@@ -5,7 +5,7 @@ in longshot_vk.dll and then the thread start, and the log had no "driver faulted
 inside guarded_graphics or guarded_compute. vkCreateShaderModule (translation, the movie and upscale helpers, a masked
 clear) and gpl_link's vkCreateGraphicsPipelines were not guarded, and graphics pipelines were still built side by side.
 NVIDIA, AMD, and Intel on other systems are not held. The Debug tab's Intel shader compiles row (Intel graphics on
-Windows only), or RX_VK_NO_INTEL_SERIAL over it, leaves them side by side. The renderer's own compute pipelines (ASTC, BC
+Windows only), leaves them side by side. The renderer's own compute pipelines (ASTC, BC
 and unswizzle, write-back diff, reactive mask, FSR 3.1 and its inputs and interpolation, frame generation, the
 cooperative-matrix check) are guarded and held too: one of them built beside a worker's is the same two threads in it.
 
@@ -60,12 +60,13 @@ def main():
     side = block(menu, "bool intel_compiles_side_by_side() {")
     need("return intel_side_by_side_chosen(opts.intel_compiles, dev.props.deviceID, dev.props.driverVersion);" in side,
          "the lock does not read the Intel shader compiles row (its Auto with the GPU and the driver: intel_compiles.h)")
-    # (#2434 f: RX_VK_NO_INTEL_SERIAL over the row is the game's switch layer, =0 one at a time, else side by side)
-    rules = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
-    need('put("intel_shader_compiles", if env_off(&e) { "2" } else { "1" }.to_owned());' in rules,
-         "RX_VK_NO_INTEL_SERIAL does not turn the lock off")
+    # (#2434: RX_VK_NO_INTEL_SERIAL is gone; LONGSHOT_SET=system/developer:intel_shader_compiles=side-by-side or
+    # one-at-a-time sets the row for a run, the game's run layer)
+    switches = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
+    need("GONE(RX_VK_NO_INTEL_SERIAL," in switches and "intel_shader_compiles=side-by-side" in switches,
+         "RX_VK_NO_INTEL_SERIAL's GONE row does not name the LONGSHOT_SET that replaces it")
     # (the row: system/graphics' declaration on the Debug tab, shown on Intel graphics on Windows (needs "intel": the
-    # capabilities' LS_CAP_INTEL from intel_compiler_row), held while the switch holds it)
+    # capabilities' LS_CAP_INTEL from intel_compiler_row), held by the game while the run sets it)
     decl = setting("intel_shader_compiles")
     need(decl is not None and decl.get("options") == ["Auto", "Side by side", "One at a time"] and decl.get("needs") == "intel"
          and decl["place"]["tab"] == "debug", "no Intel shader compiles row")
@@ -73,8 +74,7 @@ def main():
     need("#ifdef _WIN32" in shown and "dev.props.vendorID == 0x8086" in shown and
          "if (intel_compiler_row()) bits |= LS_CAP_INTEL;" in menu, "the row shows where the lock never holds")
     intel = (ROOT / "gpu/vk/menu/intel.cpp").read_text(encoding="utf-8")
-    need('return getenv("RX_VK_NO_INTEL_SERIAL") ? hn_intel_compiles(0, -1) : nullptr;' in intel and
-         "lock_intel_shader_compiles);" in intel, "the row can be changed while RX_VK_NO_INTEL_SERIAL holds it")
+    need("RX_VK_NO_INTEL_SERIAL" not in intel, "gpu/vk/menu/intel.cpp still reads RX_VK_NO_INTEL_SERIAL")
     need("std::unique_lock<std::mutex>(mu)" in gate, "the compiler is not entered by one thread")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     win = block(draw, "__declspec(noinline) VkResult guarded_shader_module(")

@@ -4539,8 +4539,8 @@ uint64_t vk_retirement_value() {
                   why ? why
                       : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
                         "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)",
-                  dev.present_queue_supported ? ". The presents were on a queue of their own: RX_VK_PRESENT_QUEUE=0 in "
-                                                "longshot_env.txt turns that off; please report your GPU and driver" : "");
+                  dev.present_queue_supported ? ". The presents were on a queue of their own: the Debug tab's Present queue "
+                                                "row Off turns that off; please report your GPU and driver" : "");
     replay_fatal(lost);
 }
 

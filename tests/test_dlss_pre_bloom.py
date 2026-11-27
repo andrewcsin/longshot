@@ -73,11 +73,13 @@ def check_sources():
     assert "present_native_pq.load(std::memory_order_relaxed) || temporal_hdr_input()" in prepare, \
         "vk_dlss.cpp prepare: an HDR feature for the scene's linear colour"
 
-    assert "SW(RX_VK_DLSS_PRE_BLOOM, player, bool," in switches, "switches.def: RX_VK_DLSS_PRE_BLOOM's row"
+    assert "GONE(RX_VK_DLSS_PRE_BLOOM," in switches and "SW(RX_VK_DLSS_PRE_BLOOM," not in switches, \
+        "switches.def: RX_VK_DLSS_PRE_BLOOM is gone (LONGSHOT_SET=system/graphics:dlss_pre_bloom sets the row for a run)"
     wanted = block(chain, "bool pre_bloom_wanted(int mode)")
     assert "opts.dlss_pre_bloom != 0" in wanted, "pre_bloom_wanted: the DLAA before the bloom row (off by default)"
     # (#2434 f: the row is system/graphics' declaration, under DLSS model with the upscaler rows, shown while DLSS or
-    # DLAA is the Upscaler; the renderer's module takes it, locked while the Upscaler or the switch holds it)
+    # DLAA is the Upscaler; the renderer's module takes it, locked while the Upscaler holds it, and by the game while the
+    # run sets it)
     module = (vk / "menu" / "upscaler.cpp").read_text(encoding="utf-8")
     row, model, res = setting("dlss_pre_bloom"), setting("dlss_model"), setting("resolution")
     assert row and row["type"] == "toggle" and row.get("store") == "options" and not row.get("default"), "the row (off by default)"
@@ -85,11 +87,7 @@ def check_sources():
         model["place"]["order"] < row["place"]["order"] < res["place"]["order"], "the row under DLSS model, with the upscaler rows"
     assert row.get("shownIf") == "dlss" and row.get("needs") == "dlaa", "the row's shown condition"
     assert "take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, 0, 1, lock_dlss_pre_bloom);" in module and \
-        "ur::pre_bloom_fixed(upscaler(), pre_bloom_env())" in module, "the row's lock"
-    # (RX_VK_DLSS_PRE_BLOOM over the row for a run: the game's switch layer, engine_rules.rs env_overrides)
-    rules = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
-    assert 'get("RX_VK_DLSS_PRE_BLOOM")' in rules and 'put("dlss_pre_bloom", on(&e));' in rules, \
-        "RX_VK_DLSS_PRE_BLOOM over the row for a run"
+        "ur::pre_bloom_fixed(upscaler())" in module and "RX_VK_DLSS_PRE_BLOOM" not in module, "the row's lock"
     assert "mode == ur::DLAA" in wanted, "pre_bloom_wanted: DLAA only"
 
 

@@ -5,7 +5,7 @@ IntelDriverGate (gpu/vk/vk_internal.h) lets one thread at a time into Intel's Wi
 32.0.101.9154 that froze the picture for four to seven minutes at an area's first visit, and side by side did not, with
 no fault in ten areas. gpu/vk/intel_compiles.h says where Auto, the row's default, is side by side: compiled alone here
 against a table of GPUs and drivers and of the row's three values (0 Auto, 1 Side by side, 2 One at a time). The menu's
-half (the row's range and texts, RX_VK_NO_INTEL_SERIAL's two values, what the gate asks) is checked in the source.
+half (the row's range and texts, what the gate asks) is checked in the source.
 
     python -I -B tests/test_intel_compiles_auto.py [--cxx g++]
 """
@@ -83,17 +83,14 @@ def main():
             raise SystemExit(r.stdout.strip() or "FAIL: the fixture ended with %d" % r.returncode)
 
     # (#2434 f: the row is system/graphics' declaration: Auto (0, the default, what every saved file has), Side by side
-    # (1), One at a time (2), one help for them; RX_VK_NO_INTEL_SERIAL over it the game's switch layer, both ways)
+    # (1), One at a time (2), one help for them; a run's LONGSHOT_SET over it, the game's run layer)
     menu = menu_sources(ROOT)
     row = setting("intel_shader_compiles")
     need(row is not None and row.get("options") == ["Auto", "Side by side", "One at a time"] and not row.get("default"),
          "the row no longer has three values with Auto, 0, the default")
-    need("take_setting(opts.intel_compiles, at_start.intel_shader_compiles, 0, 2, lock_intel_shader_compiles);" in menu,
+    need("take_setting(opts.intel_compiles, at_start.intel_shader_compiles, 0, 2);" in menu,
          "the renderer does not take the row as 0 to 2 at the start")
     need("int intel_compiles = 0;" in (VK / "vk_menu.h").read_text(encoding="utf-8"), "the row's default is not Auto")
-    rules = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
-    need('put("intel_shader_compiles", if env_off(&e) { "2" } else { "1" }.to_owned());' in rules,
-         "RX_VK_NO_INTEL_SERIAL no longer chooses both ways (1 side by side, 0 one at a time)")
     need("intel_side_by_side_chosen(opts.intel_compiles, dev.props.deviceID, dev.props.driverVersion)"
          in block(menu, "bool intel_compiles_side_by_side() {"), "the gate is not asked with the row, the GPU and its driver")
     print("ok: %d cases: Auto is side by side on the Arc B-series from 101.9154, one at a time on other Intel GPUs; "

@@ -238,7 +238,7 @@ pub unsafe extern "C" fn game_setting_by_run(key: *const c_char) -> core::ffi::c
 
 /// The game's settings for a reader that may come before `game_init` (the host's C at its start, the renderer):
 /// opened now when they are not yet.
-fn early_doc() -> Option<std::sync::Arc<crate::settings_now::DocOptions>> {
+pub(crate) fn early_doc() -> Option<std::sync::Arc<crate::settings_now::DocOptions>> {
     crate::settings_now::opened().or_else(|| api::settings::AREA_SETTINGS_LIVE.then(crate::settings_now::open))
 }
 

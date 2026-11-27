@@ -88,20 +88,8 @@ FsrWhy fsr4_why() {
     return w < 0 ? FSR_OK : (FsrWhy)w;
 }
 
-int fsr4_model_env() {
-    static const int env = [] {
-        const char* e = getenv("RX_VK_FSR4_MODEL");
-        const int v = fsr4_models::parse_model_env(e);
-        if (e && *e && v < 0) logf("vk: AMD FSR 4: RX_VK_FSR4_MODEL=%s is not auto|lite; using Auto", e);
-        return e && *e && v < 0 ? (int)FSR4_MODEL_AUTO : v;
-    }();
-    return env;
-}
-
 Fsr4Model fsr4_model() {
     if (!fsr4_built()) return FSR4_MODEL_AUTO;
-    const int env = fsr4_model_env();
-    if (env >= 0) return (Fsr4Model)env;
     return (Fsr4Model)g_model.load(std::memory_order_relaxed);
 }
 
@@ -1174,7 +1162,7 @@ bool load() {
     g_lite_available = dev.props.vendorID == 0x1002 && !g_standin && fsr4_models::hook_installed() &&
                        fsr4_models::has_model(fsr4_models::MODEL_LITE);
     if (g_lite_available)
-        logf("vk: AMD FSR 4: model: Lite is available (RX_VK_FSR4_MODEL=lite selects it)");
+        logf("vk: AMD FSR 4: model: Lite is available (the FSR 4 model row, or LONGSHOT_SET=system/graphics:fsr4_model=lite-int8, selects it)");
     else if (g_standin)
         logf("vk: AMD FSR 4: model: INT8 Lite is the only one here; the FSR 4 model row is not shown");
     else if (fsr4_models::has_model(fsr4_models::MODEL_LITE))

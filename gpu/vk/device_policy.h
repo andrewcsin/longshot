@@ -348,8 +348,8 @@ struct DevicePolicy {
     // them (an RX 580); Mesa's Intel driver its own (20000); 0 elsewhere, no limit. RX_VK_FALLBACK_PHI_LIMIT. Site (vk_draw.cpp), step 5
     uint32_t fallback_phi_limit = 0;
     // Intel on Windows: one thread at a time in igvk64's compiler, which faults with two.
-    // Not where the row's Auto is side by side (intel_side_by_side_auto); the Intel shader compiles row and
-    // RX_VK_NO_INTEL_SERIAL open it. Site (vk_internal.h intel_gate_on), step 4
+    // Not where the row's Auto is side by side (intel_side_by_side_auto); the Intel shader compiles row
+    // opens it. Site (vk_internal.h intel_gate_on), step 4
     bool intel_compile_gate = false;
     // Intel's Windows driver: compute pipelines built one at a time on a thread of their own, as igvk64 can freeze the PC
     // with four at once. By the driver, not the vendor: Mesa's driver is not held. RX_VK_COMPUTE_SERIAL. Read (vk_draw.cpp serial_builds_on)

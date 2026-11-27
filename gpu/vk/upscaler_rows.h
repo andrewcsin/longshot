@@ -337,10 +337,10 @@ inline float upscale_lod_bias_for(int upscaler, int share, float offset) {
 
 /// The FSR 4 model row (opts.fsr4_model, saved as fsr4_model): 0 Auto (AMD's own pick for this GPU), 1 Lite (the faster
 /// INT8 network, ffxProvider_FSR4Lite_Int8). The row is shown only where FSR 4 runs and the loaded library has a Lite
-/// provider with the hook installed; it has nothing to choose while the Upscaler is not FSR 4, or RX_VK_FSR4_MODEL is set
+/// provider with the hook installed; it has nothing to choose while the Upscaler is not FSR 4
 enum { FSR4_MODEL_AUTO = 0, FSR4_MODEL_LITE = 1, kFsr4Models = 2 };
 inline bool fsr4_model_shown(bool fsr4_ok, bool lite_available) { return fsr4_ok && lite_available; }
-inline bool fsr4_model_fixed(int upscaler, bool env_set) { return !is_fsr4(upscaler) || env_set; }
+inline bool fsr4_model_fixed(int upscaler) { return !is_fsr4(upscaler); }
 
 /// The DLSS model row (opts.dlss_model, saved as dlss_model): which of NVIDIA's networks DLSS and DLAA draw with, by its
 /// preset (NVSDK_NGX_DLSS_Hint_Render_Preset_*). 0 the transformer, preset K (the default here, the one tested), or on a
@@ -400,8 +400,7 @@ inline bool model_fixed(int upscaler, bool env_set) { return !is_dlss(upscaler) 
 /// DLAA), and changeable with DLAA alone: in DLSS's other modes the scene, the bloom and the tone map are drawn smaller than
 /// the output DLSS draws, so its picture cannot go back into the scene (vk_temporal.cpp temporal_pre_bloom)
 inline bool pre_bloom_shown(bool dlss_ok, int upscaler) { return dlss_ok && is_dlss(upscaler); }
-/// (env_set: RX_VK_DLSS_PRE_BLOOM is set, and wins over the row for this run)
-inline bool pre_bloom_fixed(int upscaler, bool env_set) { return upscaler != DLAA || env_set; }
+inline bool pre_bloom_fixed(int upscaler) { return upscaler != DLAA; }
 /// The Window scaling filter does something only when the window's size is not the game's picture's (the Output resolution);
 /// a size not known yet (0) counts as different
 inline bool filter_needed(unsigned picture_w, unsigned picture_h, unsigned window_w, unsigned window_h) {

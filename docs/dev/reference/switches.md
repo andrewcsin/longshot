@@ -131,7 +131,7 @@ renumbering an option doesn't break a player's file.
 
 ## Switches developers use
 
-The switches players are pointed to (`RX_VK_ASTC_RGBA8`, `RX_VK_MESH_NOCULL` on the Steam Deck, `HOS_DAV1D_THREADS`,
+The switches players are pointed to (`RX_VK_MESH_NOCULL` on the Steam Deck, `HOS_DAV1D_THREADS`,
 `LONGSHOT_SET` for the Debug tools) are explained on the player pages that need them
 ([advanced setup](../../user/advanced.md#switches-longshot_envtxt), [common problems](../../user/common-issues.md)).
 Scripted input, screenshots, frame dumps and crash switches are in [developing](../developing.md#run-the-game-for-a-test).
@@ -175,7 +175,10 @@ setting are gone, each with its `LONGSHOT_SET` in `gpu/vk/switches.def`'s `GONE`
 `HOS_DYNRES`: `system/graphics:resolution`, `HOS_REALTIME_STEP`: `system/gameplay:game_speed`, `RX_VK_PACE`:
 `system/developer:frame_pacing`, `RX_VK_UPSCALE`: `system/graphics:upscaling`, `RX_VK_FRAMEGEN_MULT`:
 `system/graphics:frame_generation` and `frame_generation_multiplier`, `RX_VK_COMPUTE_QUICK_FIRST`:
-`system/developer:intel_quick_compute_builds`).
+`system/developer:intel_quick_compute_builds`, `RX_VK_DLSS_PRE_BLOOM`: `system/graphics:dlss_pre_bloom`,
+`RX_VK_ASTC_RGBA8`: `system/developer:astc_as_rgba8`, `RX_VK_PRESENT_QUEUE`: `system/developer:present_queue`,
+`RX_VK_NO_INTEL_SERIAL=1` and `=0`: `system/developer:intel_shader_compiles=side-by-side` and `=one-at-a-time`,
+`RX_VK_FSR4_MODEL`: `system/graphics:fsr4_model`, `auto-amd-s` or `lite-int8`).
 
 | Switch | Menu row |
 |---|---|
@@ -186,13 +189,10 @@ setting are gone, each with its `LONGSHOT_SET` in `gpu/vk/switches.def`'s `GONE`
 | `RX_VK_DEVICE=<n>` | GPU device (the index of `vk: device <n>` in the log) |
 | `RX_VK_FIFO=1`, `RX_VK_IMMEDIATE=1` | V-Sync on, off |
 | `RX_VK_DLSS=0/1/2`, `RX_VK_FSR4=0/1/2`, `RX_VK_XESS=0/1/2`, `RX_VK_FSR=0/1` | Upscaler: `0` never, `1` the upscaler, `2` its native AA |
-| `RX_VK_FSR4_MODEL=auto\|lite` | The FSR 4 network for one run: Auto lets AMD pick, Lite forces the INT8 Lite provider |
 | `RX_VK_FSR4_STANDIN=0` | No FSR 4 on a GPU AMD's library lists no FSR 4 model for (by default the INT8 Lite provider stands in there) |
 | `RX_VK_FRAMEGEN=0`, `RX_VK_DLSS_FG=0/1`, `RX_VK_FSR_FG=0/1` | Frame generation (`RX_VK_FRAMEGEN=0` keeps it off whatever the menu says) |
 | `RX_VK_ASYNC=0/1`, `RX_VK_RECORDER=sync\|defer\|thread` | Threaded rendering: the render thread, the recorder (the parallel replay is gone: [threads.md](threads.md)) |
 | `RX_VK_COMPILE_SHADERS=most\|all` | Compile shaders |
-| `RX_VK_NO_INTEL_SERIAL=1/0` | Intel shader compiles: Side by side, One at a time ([below](#intels-compiler-on-windows)) |
-| `RX_VK_ASTC_RGBA8=1` | ASTC as RGBA8 (Debug tab): ASTC textures decoded to RGBA8 instead of BC, which takes much more memory |
 
 ### The controller speaker
 
@@ -249,7 +249,8 @@ these (`vk: asked cold: Intel's gate busy`, the first 8, then at each power of t
 
 The Debug tab's Intel shader compiles row lifts the gate after a restart: Auto (default) is side by side on the Arc
 B-series (PCI device `0xE2xx`) with driver 101.9154 or newer, one at a time on every other Intel GPU
-(`intel_compiles.h`). `RX_VK_NO_INTEL_SERIAL=1` is side by side for a run, `=0` one at a time.
+(`intel_compiles.h`). `LONGSHOT_SET=system/developer:intel_shader_compiles=side-by-side` is side by side for a run,
+`=one-at-a-time` one at a time.
 
 The shader preparation (the launcher's Prepare shaders, and the start-up screen) goes further on Auto: from driver
 101.9175 its graphics pipelines and shader modules go side by side on every Intel GPU (`IntelPrepareLane`,
@@ -259,7 +260,7 @@ put in for was the pipeline cache's data fetched beside builds (#252), which `pc
 Side by side there, the threads that build pipelines are held to the free memory, 768 MB each past 4 GB
 (`intel_prepare_workers`): 16 on a 16 GB A730M ran into the commit limit (#1717). The log says it once a step
 (`vk: preparation (...): Intel's compiler takes the graphics pipelines side by side on N threads of M`). One at a time
-on the row, or `RX_VK_NO_INTEL_SERIAL=0`, keeps the preparation one at a time too.
+on the row keeps the preparation one at a time too.
 
 ### Mesh shaders
 
@@ -287,7 +288,7 @@ above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`,
 | `RX_VK_LOW_SPEC=1` | A first run (no settings file yet) starts on Minimum (4GB) with frame generation and the upscaling filter off, keeps no staging blocks and uses no capture copy helpers |
 | `RX_VK_WB_MAX_KB=<KB>` | Size from which a GPU-written binding is written back only where the CPU reads or writes it (1024; `0`: every written binding written back whole) |
 | `RX_VK_WB_PROBATION=<n>` | Submissions that write such a binding back whole before it may be left out (8) |
-| `RX_VK_ASTC_BC7=1` | Re-encode big ASTC textures as BC7 instead of BC3: the same memory, better gradients and alpha. `RX_VK_ASTC_RGBA8=1` wins over it |
+| `RX_VK_ASTC_BC7=1` | Re-encode big ASTC textures as BC7 instead of BC3: the same memory, better gradients and alpha. the ASTC as RGBA8 row wins over it |
 | `RX_VK_ASTC_CHUNK_MPX=<n>`, `RX_VK_ASTC_CPU=1` | Decoded megatexels per GPU ASTC upload submission before flushing (16; `0`: one submission), or decode ASTC on the CPU to RGBA8 instead |
 | `RX_VK_LOW_VRAM_MIPS=0` | No smaller texture limits on low-VRAM PCs (below) |
 | `RX_VK_TEX_MAX_DIM=<px>` | Width above which a big decoded ASTC texture leaves out top mip levels (2048; 1024 under the low-VRAM rule) |

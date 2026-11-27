@@ -110,7 +110,9 @@ fn snapshot() -> Arc<Vec<MenuRow>> {
 fn startup_rows() -> Arc<Vec<MenuRow>> {
     static ROWS: OnceLock<Arc<Vec<MenuRow>>> = OnceLock::new();
     Arc::clone(ROWS.get_or_init(|| {
-        let options: std::sync::Arc<dyn api::settings::OptionsFile> = match crate::settings_now::opened() {
+        // (the run's values over the file's: the renderer reads its start's rows here before the first publish,
+        // game_setting_get)
+        let options: std::sync::Arc<dyn api::settings::OptionsFile> = match crate::options::early_doc() {
             Some(doc) => doc,
             None => crate::options::options(),
         };

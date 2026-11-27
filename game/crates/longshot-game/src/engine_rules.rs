@@ -273,41 +273,6 @@ pub fn preset_lines(p: i64, dlss: i64, has: impl Fn(&str) -> bool, auto: AutoCho
 /// The shadows system mod's setting a tier sets to its Auto (0): `(mod's key, value)`.
 pub const SHADOW_RESOLUTION: (&str, i32) = ("shadow_resolution", 0);
 
-/// C's `env_value_off`: blank, `0`, `false`, `off` or `no` (any case, blanks around).
-#[must_use]
-pub fn env_off(v: &str) -> bool {
-    let t = v.trim_matches([' ', '\t', '\r', '\n']);
-    t.is_empty() || ["0", "false", "off", "no"].iter().any(|w| t.eq_ignore_ascii_case(w))
-}
-
-/// The switches the renderer still reads itself that stand in for a setting, as the run's lines (below `--set` and
-/// `LONGSHOT_SET`, never written): the renderer reads each before its row (its device, its textures, the launcher's
-/// Intel choice), so the row shows what it does. Every other setting is set for a run by `LONGSHOT_SET` alone. `get`
-/// reads a switch (`None` unset).
-#[must_use]
-pub fn env_overrides(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
-    let on = |v: &str| if env_off(v) { "0" } else { "1" }.to_owned();
-    let mut out = Vec::new();
-    let mut put = |key: &str, v: String| out.push((key.to_owned(), v));
-    if let Some(e) = get("RX_VK_DLSS_PRE_BLOOM").filter(|e| !e.is_empty()) {
-        put("dlss_pre_bloom", on(&e));
-    }
-    if let Some(e) = get("RX_VK_ASTC_RGBA8") {
-        put("astc_as_rgba8", on(&e));
-    }
-    if let Some(e) = get("RX_VK_PRESENT_QUEUE").filter(|e| !e.is_empty()) {
-        put("present_queue", on(&e));
-    }
-    if let Some(e) = get("RX_VK_NO_INTEL_SERIAL") {
-        put("intel_shader_compiles", if env_off(&e) { "2" } else { "1" }.to_owned());
-    }
-    if let Some(e) = get("RX_VK_FSR4_MODEL").filter(|e| !e.is_empty()) {
-        // (fsr4_model_env: lite or 1 the Lite network, anything else Auto)
-        put("fsr4_model", if e == "lite" || e == "1" { "1" } else { "0" }.to_owned());
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -403,22 +368,5 @@ mod tests {
                 "{p}: no preset sets the Output resolution (read at the start, before the card is known)"
             );
         }
-    }
-
-    #[test]
-    fn the_switches_the_renderer_reads_are_read_as_it_reads_them() {
-        let env = |k: &str| match k {
-            "RX_VK_NO_INTEL_SERIAL" => Some("1".to_owned()),
-            "RX_VK_PRESENT_QUEUE" => Some(String::new()),
-            "RX_VK_FSR4_MODEL" => Some("lite".to_owned()),
-            "HOS_REALTIME_STEP" => Some("0".to_owned()),
-            _ => None,
-        };
-        let o = env_overrides(env);
-        assert!(o.contains(&("intel_shader_compiles".into(), "1".into())));
-        assert!(o.contains(&("fsr4_model".into(), "1".into())));
-        assert!(!o.iter().any(|(k, _)| k == "present_queue"), "an empty RX_VK_PRESENT_QUEUE is not read");
-        assert!(!o.iter().any(|(k, _)| k == "game_speed"), "HOS_REALTIME_STEP is gone: LONGSHOT_SET sets it");
-        assert!(env_off(" No ") && env_off("") && !env_off("1"));
     }
 }

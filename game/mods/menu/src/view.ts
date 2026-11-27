@@ -23,6 +23,12 @@ function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, pa
       hints: false, game: false, live: false } };
 }
 
+/** A declaration on a page and in a section: a copy with its prototype, whose getters look its texts up (host.ts
+ *  decl); a spread would drop them, leaving its label, help and choices undefined. */
+function placed(d: SettingsHostDecl, page: string, section: string): SettingsHostDecl {
+  return Object.assign(Object.create(Object.getPrototypeOf(d) as object) as SettingsHostDecl, d, { page, section });
+}
+
 /** The lines of one tab or page: the layout's in order, each row its declaration's (a key with none is left out), then
  *  each declaration the layout does not name whose place is this page, where its place says: after or before a row of
  *  it, else at its section's end, else at the page's end; several at one anchor by their order (lower first). */
@@ -34,7 +40,7 @@ function panelLines(panel: Panel, decls: readonly SettingsHostDecl[], byKey: Rea
     if (typeof e === "string") {
       const d = byKey.get(e);
       if (d)
-        out.push({ ...d, page: panel.key, section });
+        out.push(placed(d, panel.key, section));
     } else if ("heading" in e) {
       section = e.heading;
       out.push(own("heading", e.heading, panel.key, e.heading, tr(e.label)));
@@ -80,7 +86,7 @@ function panelLines(panel: Panel, decls: readonly SettingsHostDecl[], byKey: Rea
           return out[i]?.key ?? "";
       return "";
     })();
-    out.splice(at, 0, { ...d, page: panel.key, section: sectionAt });
+    out.splice(at, 0, placed(d, panel.key, sectionAt));
     placedAt.set(anchor, (placedAt.get(anchor) ?? 0) + 1);
   }
   return out;

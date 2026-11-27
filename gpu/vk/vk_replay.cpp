@@ -7166,11 +7166,16 @@ void write_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNco
     // shadows, the page stamp, the textures' flags) is the render thread's, a job in order with the submits. A submit handed
     // over before the write and not replayed yet may load the new texels, as the console's GPU, running behind the CPU,
     // reads them: a game that needs the old ones waits for a fence first. RX_VK_TEXELS_NO_WAIT=0, or without the render
-    // thread: all GPU work first, under replay_mu, as before
+    // thread: all GPU work first, under replay_mu, as before.
+    // A texture any of whose pages was ever written back from a mirror (memory_writeback_ever, as a CPU read's invalidate asks)
+    // waits as before: a submit made before the write, not written back yet, has those pages in its mirror as its capture
+    // took them, and its write-back would put that older copy over the new texels (tests/test_write_texels_coherency.py)
     static const bool no_wait = env_on_or("RX_VK_TEXELS_NO_WAIT", 1) && async_on();
-    if (no_wait) {
-        texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true, false);
-        if (t) texels_written_job(t);
+    const bool written_back = no_wait && t && t->gpu && memory_writeback_ever(host->gpu_guest(t->gpu), t->L.size);
+    if (no_wait && !written_back) {
+        // (a write that copied nothing, as without the switch: no bookkeeping, which would let a texture the GPU drew at that
+        // address be loaded again from guest memory)
+        if (texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true, false)) texels_written_job(t);
         return;
     }
     finish();   // (after the submits before it read the texture)

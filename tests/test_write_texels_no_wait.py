@@ -23,12 +23,23 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r"""
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <vector>
-struct nvn_tex { uint64_t gpu = 0; int id = 0; };
+struct Layout { uint64_t size = 4096; };
+struct nvn_tex { uint64_t gpu = 0; int id = 0; Layout L; };
+struct Host { uint64_t gpu_guest(uint64_t gpu) { return gpu; } };
+static Host the_host;
+[[maybe_unused]] static Host* host = &the_host;
+static uint64_t written_back_at = 0;   // (a texture there has a page written back from a mirror before)
+[[maybe_unused]] static bool memory_writeback_ever(uint64_t guest, uint64_t size) {
+    return written_back_at && written_back_at >= guest && written_back_at < guest + size;
+}
+[[maybe_unused]] static bool env_on(const char*) { return false; }
+[[maybe_unused]] static void logf(const char*, ...) {}
 struct NVNcopyRegion { int width = 0; };
 struct Mu {   // (replay_mu: whether it is held, without a second lock by its own thread)
     bool held = false;
@@ -44,9 +55,10 @@ static int finishes;
 static void finish() { finishes++; }
 struct Call { bool write, bookkeeping, locked; };
 static std::vector<Call> reads;
-static void texture_read_texels(const nvn_tex*, unsigned, unsigned, const NVNcopyRegion*, uint8_t*, uint64_t, uint64_t,
+static bool texture_read_texels(const nvn_tex* t, unsigned, unsigned, const NVNcopyRegion*, uint8_t*, uint64_t, uint64_t,
                                 bool write, bool bookkeeping = true) {
     reads.push_back({write, bookkeeping, replay_mu.held});
+    return t && t->gpu;   // (false: nothing copied, as vk_texture.cpp's early returns)
 }
 static std::vector<int> written;
 static bool written_locked;
@@ -89,6 +101,22 @@ int main(int argc, char** argv) {
                "the bookkeeping is a job of the render thread's, for that texture");
         for (Job& j : jobs) run_job(j);
         expect(written.size() == 1 && written[0] == 7 && written_locked, "the job does the texture's bookkeeping under replay_mu");
+        // a WriteTexels that copies nothing (no storage, no region or no block size: texture_read_texels false): no job, as
+        // without the switch, where the early return skipped the bookkeeping too
+        nvn_tex none;
+        none.gpu = 0, none.id = 8;
+        jobs.clear();
+        write_texels(&none, 0, 0, &r, texels, 16, 64);
+        expect(jobs.empty(), "a write that copied nothing schedules no bookkeeping");
+        // a texture with a page written back from a mirror before: as without the switch (an earlier submit's write-back
+        // would put its capture's older copy over the texels: tests/test_write_texels_coherency.py)
+        nvn_tex back;
+        back.gpu = 0x9000, back.id = 9;
+        written_back_at = 0x9000 + 100;
+        reads.clear(), jobs.clear();
+        write_texels(&back, 0, 0, &r, texels, 16, 64);
+        expect(finishes == 1 && reads.size() == 1 && reads[0].locked && reads[0].bookkeeping && jobs.empty(),
+               "a texture whose pages were written back before: all GPU work first, the write and its bookkeeping under replay_mu");
     } else {
         const char* what = !std::strcmp(mode, "off") ? "RX_VK_TEXELS_NO_WAIT=0" : "without the render thread";
         char line[160];

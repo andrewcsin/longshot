@@ -15,7 +15,7 @@ the generic mod UI, for every mod.
 
 `MkwVkRenderer` (`gpu/vk/vk_api.h`, `MKWVK_API_VERSION` 57; texts as keys and values and a slider's `unit` since 70) has eight members, and a ninth since version 67, in the shape of `game.h`'s
 `game_setting_*` (a system mod's settings the other way round). The host wraps them as `rx_setting_*`
-(`host/rx_backend.c`, `host/game_host.h`), and the game side reads them through `host_sys::renderer_settings`.
+(`host/rx_backend.c`, `host/game_host.h`), and the game side no longer reads them (#2434 f: `longshot/settings-host` serves the settings service's rows; the renderer's table goes in 4b-4).
 
 | Member | Gives |
 |---|---|
@@ -99,7 +99,7 @@ input gets the slot's old input in its place (or loses it, when the slot had non
 Toggle from the control's `bind_*` setting; a bind still goes through the renderer's row (it writes the `pad_`/`key_`
 lines) until the game's options file does.
 `renderer_setting_text(key, MKWVK_BIND(slot, code))` names any input; `renderer_setting_press(key)` puts the control's
-defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`, `bind::ASK` and `bind::SWAP`.
+defaults back. The game binds through the host itself (`host_sys::bindings::bind`, its `slot` values: `slot::value`, `slot::ASK`, `slot::SWAP`).
 
 **The renderer's question.** `@ask` (`QUESTION`) is no row: it is the question the renderer waits on (Restart Needed
 when the menu closes with a restart-taking change waiting, Keep changes? with the Output resolution preview's

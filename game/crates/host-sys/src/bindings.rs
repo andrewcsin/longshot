@@ -246,6 +246,111 @@ pub fn conflicts(set: Set, button: i32, slot: i32, code: i32) -> u64 {
     }
 }
 
+/// A binding's slots and the values that name them (the Controls grid's, `MKWVK_BIND`): slot 0 and 1 the gamepad's,
+/// 2 and 3 the keys, 4 the Toggle.
+pub mod slot {
+    /// The gamepad's first and second inputs.
+    pub const PAD: [u16; 2] = [0, 1];
+    /// The first and second keys.
+    pub const KEY: [u16; 2] = [2, 3];
+    /// The Toggle (a code: 0 off, 1 on).
+    pub const TOGGLE: u16 = 4;
+    /// Or'd into a value: the question to ask first when another control uses the input.
+    pub const ASK: i32 = 1 << 25;
+    /// Or'd into a value: the player said Rebind.
+    pub const SWAP: i32 = 1 << 24;
+
+    /// The value that binds `code` to `slot` (`None`: clears the slot).
+    #[must_use]
+    pub fn value(slot: u16, code: Option<u16>) -> i32 {
+        (i32::from(slot) << 16) | i32::from(code.unwrap_or(0xFFFF))
+    }
+}
+
+/// `HOS_REBIND_ONE_KEY`: a key binds that slot alone.
+const REBIND_ONE_KEY: u64 = 1 << 61;
+/// `HOS_REBIND_SWAP`: each control that used the input gets the slot's old one.
+const REBIND_SWAP: u64 = 1 << 63;
+
+/// What a bind did: bound, refused (an input the slot cannot take), or in use by others (nothing changed: ask first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// Bound.
+    Done,
+    /// An input this slot cannot take.
+    Refused,
+    /// Another control uses it: nothing changed.
+    Taken,
+}
+
+/// `code` bound to a control's `slot` (0 or 1 of its set) when no other control uses it, or `swap` (the player said
+/// Rebind): each that did gets the slot's old input, as the Controls page's `binding_take` did. `None` clears the slot.
+#[must_use]
+pub fn bind(set: Set, button: i32, slot: i32, code: Option<i32>, swap: bool) -> Bound {
+    let Some(code) = code.filter(|c| match set {
+        Set::Pad => *c >= 0,
+        Set::Key => *c > 0,
+    }) else {
+        clear(set, button, slot);
+        return Bound::Done;
+    };
+    let one = if set == Set::Key { REBIND_ONE_KEY } else { 0 };
+    let (done, conflicts) = rebind(set, button, slot, code, one);
+    if done {
+        return Bound::Done;
+    }
+    if conflicts == 0 {
+        return Bound::Refused;
+    }
+    if !swap {
+        return Bound::Taken;
+    }
+    if rebind(set, button, slot, code, conflicts | one | REBIND_SWAP).0 { Bound::Done } else { Bound::Taken }
+}
+
+/// `hos_rebind_control`: whether it bound, and the controls that use the input.
+fn rebind(set: Set, button: i32, slot: i32, code: i32, approved: u64) -> (bool, u64) {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut out = 0u64;
+        // SAFETY: out lives for the call; the host checks every value.
+        let done = unsafe { ffi::hos_rebind_control(set as i32, button, slot, code, approved, &raw mut out) } != 0;
+        (done, out)
+    }
+    #[cfg(feature = "fake")]
+    {
+        let c = conflicts(set, button, slot, code);
+        let mine = approved & !(REBIND_ONE_KEY | REBIND_SWAP | REBIND_PROBE);
+        if c != 0 && c != mine {
+            return (false, c);
+        }
+        fake::with(|f| {
+            // (the others lose it; Rebind gives them the slot's old one)
+            let old = f.binds.get(&(set as i32, button, slot)).copied();
+            for v in f.binds.iter_mut().filter(|((s, b, _), v)| *s == set as i32 && *b != button && **v == code) {
+                *v.1 = if approved & REBIND_SWAP != 0 { old.unwrap_or(-1) } else { -1 };
+            }
+            f.binds.insert((set as i32, button, slot), code);
+            f.changed.insert(button);
+        });
+        (true, c)
+    }
+}
+
+/// A control's slot cleared (`hos_bind` with no input).
+fn clear(set: Set, button: i32, slot: i32) {
+    let none = if set == Set::Pad { -1 } else { 0 };
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: the host's own entry, any value allowed.
+        unsafe { ffi::hos_bind(set as i32, button, slot, none) };
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::with(|f| f.binds.insert((set as i32, button, slot), none));
+    }
+}
+
 /// The controller whose names the gamepad's inputs take (`HOS_PROMPT_*`): the Button prompts setting's (`prompts`: 0
 /// Auto, else its controller + 1), Auto the face the host shows; -1 none known (by their places).
 #[must_use]
@@ -467,6 +572,7 @@ mod ffi {
             conflicts: *mut u64,
         ) -> i32;
         pub fn hos_prompts_face() -> i32;
+        pub fn hos_bind(set: i32, button: i32, slot: i32, code: i32);
     }
 }
 

@@ -102,7 +102,6 @@ fn with<R>(f: impl FnOnce(&mut Host) -> R) -> R {
 
 pub mod net;
 mod run;
-pub mod settings;
 pub use run::quit_code;
 pub(crate) use run::{set_quit, switch_set};
 
@@ -111,7 +110,6 @@ pub fn reset() {
     with(|h| *h = Host::default());
     net::reset();
     run::reset();
-    settings::reset();
     crate::movies::fake::reset();
     crate::bindings::fake::reset();
 }

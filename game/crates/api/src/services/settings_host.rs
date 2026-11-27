@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use game_sites::MainThread;
 use host_sys::bindings as hb;
-use host_sys::renderer_settings::bind;
+use host_sys::bindings::slot as bind;
 use host_sys::settings_link as link;
 
 use super::menu_flow::{Effect, Target};
@@ -191,7 +191,20 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
         "audioOutputs" => c.outputs().iter().map(|n| name_json(n)).collect(),
         "microphones" => c.mics().iter().map(|n| name_json(n)).collect(),
         "reshadePresets" => c.reshade_files().iter().map(|n| name_json(n)).collect(),
-        // (aspects, menuLanguages, gameLanguages, nfcTags: not in the capabilities yet)
+        // (a shape, "21:9"; the monitor's own named so, as the Aspect ratio row named it; "" its shape not known)
+        "aspects" => c
+            .aspects()
+            .into_iter()
+            .map(|(shape, own)| match (shape.is_empty(), own) {
+                (true, _) => text_json("Monitor's shape"),
+                (false, true) => json!({ "key": "%s (monitor's)", "vars": [shape] }),
+                (false, false) => name_json(&shape),
+            })
+            .collect(),
+        // (each language by its own name: never translated)
+        "menuLanguages" => c.menu_langs().iter().map(|n| name_json(n)).collect(),
+        "gameLanguages" => c.game_langs().iter().map(|n| name_json(n)).collect(),
+        "nfcTags" => c.nfc_tags().iter().map(|n| name_json(n)).collect(),
         _ => Vec::new(),
     }
 }
@@ -949,10 +962,26 @@ impl SettingsHostApi for Services {
             }
             return Ok(());
         }
-        let v = bind::value(slot, code) | if swap { bind::SWAP } else { 0 };
-        // TODO(4b-3, item 1): the host's binding calls (host_sys::bindings) once the game's options file writes the
-        // pad_/key_ lines and the layout preset; until then the renderer's grid binds and saves them.
-        settle_set(host_sys::renderer_settings::set(key, v), key, promise);
+        let Some(button) = hb::button_of(key) else {
+            promise.reject(ApiError::settings_host("unknown_row", format!("The menu has no row \"{key}\".")));
+            return Ok(());
+        };
+        let (set, at) = if bind::PAD.contains(&slot) { (hb::Set::Pad, slot) } else { (hb::Set::Key, slot - 2) };
+        if set == hb::Set::Pad && !hb::has_pad(button) {
+            promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
+            return Ok(());
+        }
+        match hb::bind(set, button, i32::from(at), code.map(i32::from), swap) {
+            hb::Bound::Done => {
+                // (the controls' lines and the Layout preset written as the host now holds them)
+                if let Some(a) = self.hosts().at_start {
+                    a.controls_changed();
+                }
+                promise.resolve(Value::Bool(true));
+            }
+            hb::Bound::Taken => settle_set(-3, key, promise),
+            hb::Bound::Refused => settle_set(-2, key, promise),
+        }
         Ok(())
     }
 }

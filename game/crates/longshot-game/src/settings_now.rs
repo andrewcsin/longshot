@@ -231,12 +231,7 @@ impl DocOptions {
         // (#2434 f: the controls' lines and the Layout preset the game's, from the host's bindings, at the renderer's
         // save: a preset chosen, or a binding changed, reads back as what the inputs make, Custom when not one whole)
         if key == "options_version" {
-            for (k, v) in host_sys::bindings::control_lines() {
-                changed |= self.put(&k, &v);
-            }
-            let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
-            let layout = host_sys::bindings::detect_pad_layout(int("button_prompts"), int("layout_preset"));
-            changed |= self.put("layout_preset", &layout.to_string());
+            changed |= self.put_controls();
         }
         if !changed {
             return;
@@ -244,6 +239,27 @@ impl DocOptions {
         self.dirty.store(true, Ordering::Release);
         self.publish_host();
         writer_wake();
+    }
+
+    /// The controls' lines and the Layout preset put as the host's bindings make them: true when one changed.
+    fn put_controls(&self) -> bool {
+        let mut changed = false;
+        for (k, v) in host_sys::bindings::control_lines() {
+            changed |= self.put(&k, &v);
+        }
+        let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
+        let layout = host_sys::bindings::detect_pad_layout(int("button_prompts"), int("layout_preset"));
+        changed |= self.put("layout_preset", &layout.to_string());
+        changed
+    }
+
+    /// A bind made in the menu (the game's): the controls' lines and the Layout preset written.
+    pub fn controls_changed(&self) {
+        if self.put_controls() {
+            self.dirty.store(true, Ordering::Release);
+            self.publish_host();
+            writer_wake();
+        }
     }
 
     /// Dynamic resolution as its row shows it: on while the Render resolution is Auto and the upscaler runs below
@@ -536,6 +552,12 @@ impl api::services::host::SettingsAtStart for AtStart {
         let size =
             |s: &LsSettings| (u32::try_from(s.output_res_w).unwrap_or(0), u32::try_from(s.output_res_h).unwrap_or(0));
         Some((size(start), size(now)))
+    }
+
+    fn controls_changed(&self) {
+        if let Some(d) = opened() {
+            d.controls_changed();
+        }
     }
 
     fn dynamic_resolution(&self) -> Option<bool> {

@@ -195,7 +195,8 @@ const HARNESS: &str = r#"
 #include <sys/mman.h>
 #endif
 uint8_t a64_dirty[1u << 27];
-void f_80002000(uint8_t *c) { uint64_t x0; memcpy(&x0, c, 8); x0 = x0 * 3 + 7; memcpy(c, &x0, 8); }
+int calls;   /* (the guest call is in the region moved out alone: a call says that region ran) */
+void f_80002000(uint8_t *c) { uint64_t x0; memcpy(&x0, c, 8); x0 = x0 * 3 + 7; memcpy(c, &x0, 8); calls++; }
 void f_80001000(uint8_t *c);
 int main(void) {
     const uint64_t guest = 0x20000000, size = 0x10000;
@@ -214,11 +215,12 @@ int main(void) {
         memcpy(c + 8, &x1, 8);
         c[264 + 1] = (uint8_t)z;   /* (the context's flags: n, z, c, v from 264) */
         memset(want, 0, 0x200);   /* (the region walks the page by the values it loads: from zeros, by x0 a step) */
+        calls = 0;
         f_80001000(c);
         uint64_t h = 1469598103934665603ULL;
         for (int k = 0; k < 864; k++) h = (h ^ c[k]) * 1099511628211ULL;
         for (int k = 0; k < 0x200; k++) h = (h ^ want[k]) * 1099511628211ULL;
-        printf("z=%d %016llx\n", z, (unsigned long long)h);
+        printf("z=%d calls=%d %016llx\n", z, calls, (unsigned long long)h);
     }
     return 0;
 }
@@ -247,9 +249,10 @@ fn run_through_the_region_moved_out_it_gives_what_the_program_without_the_switch
     let asm = std::fs::read_to_string(compile(clang, &on, None, true, &tmp("hot-split-run-asm"), "s")).unwrap();
     assert!(asm.contains("f_80001000.cold.1"), "the region moved out in this PC's build too:\n{asm}");
     let on = run(clang, &on, true, "on");
-    let lines: Vec<&str> = off.lines().collect();
-    assert_eq!(lines.len(), 2, "{off}");
-    assert_ne!(lines[0][4..], lines[1][4..], "both sides of the branch change something: {off}");
+    let lines: Vec<&str> = on.lines().collect();
+    assert_eq!(lines.len(), 2, "{on}");
+    // (Z clear: the side that ran, no call; Z set: the region moved out, its guest call made once)
+    assert!(lines[0].starts_with("z=0 calls=0 ") && lines[1].starts_with("z=1 calls=1 "), "{on}");
     assert_eq!(on, off, "the same registers and memory from both sides");
 }
 
@@ -309,11 +312,15 @@ fn a_compile_on_its_own_refuses_a_lift_made_with_the_switch_otherwise() {
     let gen_dir = tmp("hot-split-compile-check");
     std::fs::create_dir_all(&gen_dir).unwrap();
     let key = gen_dir.join(lift::whole::KEY_FILE);
-    // (no lift there: nothing to check against)
+    // (no complete lift there (a lift that stopped or failed deletes its key file, its texts can stay): refused with the
+    // switch on, as before without it)
     let _ = std::fs::remove_file(&key);
     set_flag("LONGSHOT_HOT_SPLIT", "1");
     set_flag("LONGSHOT_HOT_SPLIT_SKIP", "");
+    assert!(check_hot_split(&gen_dir).is_err());
+    set_flag("LONGSHOT_HOT_SPLIT", "0");
     assert!(check_hot_split(&gen_dir).is_ok());
+    set_flag("LONGSHOT_HOT_SPLIT", "1");
     // (an off lift, the switch on: refused; off too: fine)
     std::fs::write(&key, "k\nfunctions 2\nedited 0\nunits 2\n").unwrap();
     let e = check_hot_split(&gen_dir).unwrap_err().to_string();

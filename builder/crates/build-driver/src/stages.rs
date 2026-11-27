@@ -306,6 +306,11 @@ pub fn check_hot_split(gen_dir: &Path) -> Result<()> {
     let now = hot_split(crate::env("LONGSHOT_HOT_SPLIT").as_deref(), crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref())
         .map_err(|w| Error::format("LONGSHOT_HOT_SPLIT_SKIP", format!("{w:?} is not a function's entry (hex)")))?;
     match lift::whole::hot_split_of(gen_dir) {
+        // (no complete lift: a lift that stopped, or failed at the link, deletes its key file and can leave its texts)
+        None if now.is_some() => Err(Error::format(
+            "LONGSHOT_HOT_SPLIT",
+            "gen/ holds no complete lift (no lift.key) to compile with the switch on: lift again",
+        )),
         Some(made) if made != now => {
             let say = |s: &Option<BTreeSet<u64>>| match s {
                 None => "off".to_string(),

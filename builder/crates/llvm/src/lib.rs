@@ -752,12 +752,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     fn weights(&mut self, pc: u64, then: Edge, otherwise: Edge) -> String {
         let Some(c) = self.runs.counts else { return String::new() };
         let Some(&n) = c.blocks.get(&pc) else { return String::new() };
-        // (made for hot-cold splitting ([`Module::split_cold`]), unless the function is left out, or this is the first
-        // block of a split function's later piece: passes::split makes it at the function's entry address, so the
-        // profile's counts there are the entry block's, not its own)
-        let later_piece_start =
-            self.f.pieces.as_ref().is_some_and(|p| p.index > 0) && self.cur == self.f.start.0 as usize;
-        let split = !later_piece_start && self.m.split.as_ref().is_some_and(|skip| !skip.contains(&self.f.entry));
+        // (made for hot-cold splitting ([`Module::split_cold`]), unless the function is left out)
+        let split = self.m.split.as_ref().is_some_and(|skip| !skip.contains(&self.f.entry));
+        // (the first block of a split function's piece: passes::split makes it at the function's entry address, so the
+        // profile's counts there are the entry block's, not its own. Made for hot-cold splitting, its branch has no
+        // weights at all: any of them could be 0 for a side that ran)
+        if split && self.piece_start(BlockId(self.cur as u32)) {
+            return String::new();
+        }
         // (a branch never taken has no taken count in a profile; made for hot-cold splitting it is weighted 0 to n)
         let t = match c.taken.get(&pc) {
             Some(&t) => t,
@@ -776,8 +778,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             // never ran: an edge never taken into a block that ran through another edge (a join), or one taken that
             // the scaling made 0, is weighted 1, and the other side kept to 2^30, so that its probability stays above
             // the compile's 2^-31: build_compile::hotsplit)
+            // (a piece's first block: its counts are not its own, so it is taken to have run)
             let ran = |e: Edge| match e.to {
-                Dest::Block(b) => c.blocks.get(&self.f.block(b).pc).is_some_and(|&k| k > 0),
+                Dest::Block(b) => self.piece_start(b) || c.blocks.get(&self.f.block(b).pc).is_some_and(|&k| k > 0),
                 _ => false,
             };
             if tw == 0 && (t > 0 || ran(then)) {
@@ -791,6 +794,12 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
         let node = self.m.node(format!("!{{!\"branch_weights\", i32 {tw}, i32 {nw}}}"));
         format!(", !prof {node}")
+    }
+
+    /// Whether `b` is the first block of a split function's piece, which passes::split makes at the function's entry
+    /// address whatever block it holds (a piece's first block is the entry's only in the piece that holds the entry).
+    fn piece_start(&self, b: BlockId) -> bool {
+        self.f.pieces.as_ref().is_some_and(|p| p.index > 0) && b == self.f.start
     }
 
     fn call_guest(&mut self, target: u64) {

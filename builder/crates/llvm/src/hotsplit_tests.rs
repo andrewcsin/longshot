@@ -81,15 +81,35 @@ fn split_a_function_that_calls_setjmp_is_noinline() {
 
 #[test]
 fn split_a_later_piece_s_first_block_is_written_as_off_and_a_rare_branch_keeps_a_weight_of_one() {
-    // (passes::split makes a later piece's first block at the function's entry address: the counts there are the
-    // entry block's, so its branch is written as without the switch)
+    // (passes::split makes a piece's first block at the function's entry address: the counts there are the entry
+    // block's, so, split, its branch gets no weights, neither (0, n) from no taken count nor (n, 0) from the entry's)
     let c = counts(&[(0x8000_1000, 1000), (0x8000_1020, 1000)], &[]);
+    let taken = counts(&[(0x8000_1000, 1000), (0x8000_1020, 1000)], &[(0x8000_1000, 1000)]);
     let mut piece = branchy();
     piece.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 2 });
-    assert_eq!(written(&piece, &c, Some(BTreeSet::new())), written(&piece, &c, None));
-    // (piece 0 starts at the entry for real: weighted as any function)
-    piece.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 0 });
-    assert!(written(&piece, &c, Some(BTreeSet::new())).contains("i32 0, i32 1000"));
+    for p in [&c, &taken] {
+        let on = written(&piece, p, Some(BTreeSet::new()));
+        let branch = on.lines().find(|l| l.contains("br i1")).expect("the branch");
+        assert!(!branch.contains("!prof"), "no weights: {branch}\n{on}");
+    }
+    assert!(written(&piece, &c, None).lines().all(|l| !l.contains("i32 0, i32 1000")), "off as before");
+    assert!(written(&piece, &taken, None).contains("i32 1000, i32 0"), "off as before: the entry's counts");
+    // (a branch into a piece's first block: its counts are not its own, so it is taken to have run: weighted 1)
+    let mut looped = Function::new(0x8000_1000);
+    let (b0, b1, b2) = (looped.start, looped.add_block(0x8000_1010), looped.add_block(0x8000_1020));
+    looped.terminate(b0, Term::Jump(Edge::new(Dest::Block(b1), false)));
+    let z = looped.push(b1, Op::Get(Loc::Flag(Flag::Z)));
+    looped.terminate(
+        b1,
+        Term::Branch { cond: z, then: Edge::new(Dest::Block(b0), false), otherwise: Edge::new(Dest::Block(b2), false) },
+    );
+    looped.terminate(b2, Term::Return);
+    looped.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 2 });
+    looped.verify().unwrap();
+    let ran = counts(&[(0x8000_1010, 1000), (0x8000_1020, 1000)], &[]);
+    assert!(written(&looped, &ran, Some(BTreeSet::new())).contains("!{!\"branch_weights\", i32 1, i32 1000}"));
+    // (not a piece: weighted as any function)
+    assert!(written(&branchy(), &c, Some(BTreeSet::new())).contains("i32 0, i32 1000"));
     // (taken once in 2^33 runs: scaled, 1 / 5 is 0; split it stays 1, the other side kept to 2^30)
     let rare = counts(&[(0x8000_1000, 1 << 33), (0x8000_1010, 1), (0x8000_1020, 1 << 33)], &[(0x8000_1000, 1)]);
     let on = written(&branchy(), &rare, Some(BTreeSet::new()));

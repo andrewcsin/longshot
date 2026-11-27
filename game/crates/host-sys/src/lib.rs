@@ -1581,6 +1581,38 @@ pub mod input {
         }
     }
 
+    /// Whether a key is down, the player's input the game's or not (an action's key closing its mod's focused window).
+    #[must_use]
+    pub fn key_held(name: &str) -> Option<bool> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let vk = key_vk(name)?;
+            // SAFETY: a value call; the host reads its keyboard's state.
+            Some(unsafe { crate::ffi::hos_key_held(vk as i32) } != 0)
+        }
+        #[cfg(feature = "fake")]
+        {
+            key_vk(name)?;
+            Some(crate::fake::key_held(name).unwrap_or(false))
+        }
+    }
+
+    /// A press of the key since the last take, once (held or let go since: a tap shorter than a game frame, the control
+    /// bridge's presses, are not lost); false for a name that is no key's.
+    #[must_use]
+    pub fn key_take_press(name: &str) -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            let Some(vk) = key_vk(name) else { return false };
+            // SAFETY: a value call; the host's latch.
+            unsafe { crate::ffi::hos_key_take_press(vk as i32) != 0 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            crate::fake::key_take_press(name)
+        }
+    }
+
     /// Whether the player's input is not the game's now (the Insert menu has it, or another window is in front).
     #[must_use]
     pub fn input_taken() -> bool {

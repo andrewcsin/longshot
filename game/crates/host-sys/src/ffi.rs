@@ -348,6 +348,10 @@ unsafe extern "C" {
     pub fn hos_input_taken() -> c_int;
     /// 1 while the key of this Windows key code (1 to 255) is down for the game; 0 while the input is not the game's.
     pub fn hos_key_down(vk: c_int) -> c_int;
+    /// 1 while the key is down, the input the game's or not.
+    pub fn hos_key_held(vk: c_int) -> c_int;
+    /// 1 once for a press of the key since the last take (a tap between two reads too).
+    pub fn hos_key_take_press(vk: c_int) -> c_int;
     /// The Debug tools' flight input, the axes as 16-bit fields (right, forward, up from bit 0).
     pub fn hos_flight_input() -> u64;
     /// The free camera's input, its axes as 16-bit fields, and its height key in `*height`.

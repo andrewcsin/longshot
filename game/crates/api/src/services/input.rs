@@ -335,11 +335,14 @@ impl Services {
         let mut close_on: Vec<(ModId, String)> = Vec::new();
         for (h, owner, a) in self.input.get_mut().actions.iter_mut() {
             // (taken: a press of its key or chord goes to the UI thread, which closes the mod's focused Window if
-            // that Window's closeOn names this action; the action itself waits until it is let go)
-            let down =
-                (!a.key.is_empty() && host_sys::input::key_down(&a.key) == Some(true) && !(a.key == "F8" && shift))
-                    || (a.chord != 0 && buttons & a.chord == a.chord);
-            if taken && down && !a.down {
+            // that Window's closeOn names this action; the action itself waits until it is let go. The key read as
+            // it is (key_held: key_down reads every key up while the input is taken), and a press latched by the host
+            // (a tap between two frames, the control bridge's) counts as one)
+            let f8_shifted = a.key == "F8" && shift;
+            let tapped = !a.key.is_empty() && host_sys::input::key_take_press(&a.key) && !f8_shifted;
+            let held_key = !a.key.is_empty() && host_sys::input::key_held(&a.key) == Some(true) && !f8_shifted;
+            let down = held_key || (a.chord != 0 && buttons & a.chord == a.chord);
+            if taken && ((down && !a.down) || (tapped && !a.down)) {
                 host_sys::log::info(&format!(
                     "mods: {owner}: action {} pressed while the input is taken: its window's closeOn asked",
                     a.setting
@@ -347,10 +350,7 @@ impl Services {
                 close_on.push((owner.clone(), a.setting.clone()));
             }
             a.down = down;
-            let by_key = !taken
-                && !a.key.is_empty()
-                && host_sys::input::key_down(&a.key) == Some(true)
-                && !(a.key == "F8" && shift);
+            let by_key = !taken && held_key;
             let by_pad = !taken && a.chord != 0 && buttons & a.chord == a.chord;
             if taken {
                 a.wait_up = true;
@@ -359,17 +359,19 @@ impl Services {
             }
             a.by_pad = by_pad && !a.wait_up;
             let held = (by_key && !a.wait_up) || a.by_pad;
+            // (a tap no frame saw held: pressed and released at once, both this frame)
+            if !taken && tapped && !held && !a.held && !a.wait_up {
+                log_first(a, owner, true);
+                fired.push((EventId::ActionPressed, h));
+                fired.push((EventId::ActionReleased, h));
+                continue;
+            }
             if held == a.held {
                 continue;
             }
             a.held = held;
-            if held && !a.pressed_once {
-                a.pressed_once = true;
-                host_sys::log::info(&format!(
-                    "mods: {owner}: action {} pressed, its first time (by {})",
-                    a.setting,
-                    if by_key { format!("key {}", a.key) } else { "its pad chord".into() }
-                ));
+            if held {
+                log_first(a, owner, by_key);
             }
             fired.push((if held { EventId::ActionPressed } else { EventId::ActionReleased }, h));
         }
@@ -665,6 +667,19 @@ impl PointerCaptureApi for Services {
         }
         Ok(())
     }
+}
+
+/// The action's first press this run, said once.
+fn log_first(a: &mut Action, owner: &ModId, by_key: bool) {
+    if a.pressed_once {
+        return;
+    }
+    a.pressed_once = true;
+    host_sys::log::info(&format!(
+        "mods: {owner}: action {} pressed, its first time (by {})",
+        a.setting,
+        if by_key { format!("key {}", a.key) } else { "its pad chord".into() }
+    ));
 }
 
 #[cfg(test)]

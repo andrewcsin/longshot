@@ -217,6 +217,11 @@ void hos_options_save(void);
    whether the key of a Windows key code (VK_*, 1 to 255) is down for the game now: never while the input is not its */
 int hos_input_taken(void);
 int hos_key_down(int vk);
+/* (host/game_host.c, host/rx_backend.c) The key's own state, the input the game's or not (an action's key closing its
+   mod's focused window, closeOn); and a press of it since the last take, held or let go since (a tap shorter than a game
+   frame, the control bridge's presses), 1 once a press */
+int hos_key_held(int vk);
+int hos_key_take_press(int vk);
 /* (host/rx_backend.c) Level 0 of a texture of the game's BNTX files (format the BRTI's, width x height pixels, the Switch 2's
    block-linear layout with 2^block_height_log2 GOBs a block, size bytes at data) made RGBA8 into rgba (width * height * 4
    bytes, the values as stored) by the renderer's CPU decoder, for an upscale recipe's job: 1 done, 0 a format it does not

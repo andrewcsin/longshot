@@ -198,8 +198,13 @@ static void guest_refused_why(int err) {
     if (f) fclose(f);
     struct rlimit as;
     if (!getrlimit(RLIMIT_AS, &as) && as.rlim_cur != RLIM_INFINITY && n < sizeof guest_refused)
-        snprintf(guest_refused + n, sizeof guest_refused - n, "; the address-space limit (ulimit -v) is %llu MB",
-                 (unsigned long long)(as.rlim_cur >> 20));
+        n += (size_t)snprintf(guest_refused + n, sizeof guest_refused - n, "; the address-space limit (ulimit -v) is %llu MB",
+                              (unsigned long long)(as.rlim_cur >> 20));
+    /* (a fixed-address executable sits under the window, and its heap may start inside it: the build refuses one at a low
+       base, builder/crates/build-compile link.rs not_pie_at_low_base) */
+    if ((uintptr_t)(void *)guest_refused_why < lo && n < sizeof guest_refused)
+        snprintf(guest_refused + n, sizeof guest_refused - n, "; this executable is not position-independent (PIE): its heap "
+                 "starts right after it, under the window");
 }
 #endif
 /* (a low base) a guard below the window, reserved and never accessible: a guest address a little under 0 (a negative

@@ -310,6 +310,31 @@ pub fn image_too_big(exe: &Path) -> Option<String> {
     ))
 }
 
+/// (Linux) The link's failure when the game's guest window is under 2 GB (`base`, the lift's `A64_HOST_BASE`) and the
+/// executable is not position-independent (an ELF of type ET_EXEC; the image is deleted then, so nothing starts it). The
+/// window runs from 1.75 GB to 514 GB, and Linux puts a fixed-address program's brk heap up to 1 GB past its image: with
+/// the game's ~800 MB the heap started inside the window in 5 of 200 starts (the checker's probe), and those starts fail.
+/// A position-independent one (ET_DYN) is loaded at 0x55..., its heap with it. None for anything else, or no ELF.
+pub fn not_pie_at_low_base(exe: &Path, base: Option<u64>) -> Option<String> {
+    if !base.is_some_and(|b| b < 0x8000_0000) {
+        return None;
+    }
+    let mut head = [0u8; 18];
+    let mut f = std::fs::File::open(exe).ok()?;
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    if &head[..4] != b"\x7fELF" || u16::from_le_bytes([head[16], head[17]]) != 2 {
+        return None;
+    }
+    drop(f);
+    let _ = std::fs::remove_file(exe);
+    Some(
+        "link FAILED: the game is not a position-independent executable (ELF ET_EXEC), and its guest window is under 2 GB \
+         (0x70000000): a fixed-address program's heap can start inside the window, and such a start fails. Link it as PIE \
+         (no -no-pie), or build with LONGSHOT_MEMORY_BASE=high"
+            .into(),
+    )
+}
+
 /// (Linux) The renderer's module is opened with RTLD_NOW, so one unresolved symbol stops it loading with no symbol
 /// named; the link itself does not fail (a shared object may leave symbols to its loader). So anything still undefined
 /// that is not weak, not the C or C++ runtime's (and not Tracy's C API, in a Tracy build) is a mistake: named here.
@@ -353,6 +378,32 @@ pub fn write_compdb(out: &Path, entries: &[(Vec<String>, PathBuf, PathBuf)]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_low_window_refuses_a_fixed_address_linux_executable() {
+        let d = crate::testdir("pie");
+        let elf = |kind: u16| {
+            let mut b = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            b.extend_from_slice(&kind.to_le_bytes());
+            b.extend_from_slice(&[0x3e, 0]);
+            b
+        };
+        let (pie, fixed, pe) = (d.join("pie"), d.join("fixed"), d.join("game.exe"));
+        let write = |p: &std::path::Path, b: &[u8]| std::fs::write(p, b).unwrap();
+        write(&pie, &elf(3));
+        write(&pe, b"MZ\x90\x00not an elf at all");
+        for (exe, base) in [(&pie, Some(0x7000_0000)), (&pe, Some(0x7000_0000))] {
+            assert_eq!(super::not_pie_at_low_base(exe, base), None, "{}", exe.display());
+            assert!(exe.exists());
+        }
+        // (a fixed-address one: refused, and deleted, at the low base alone)
+        write(&fixed, &elf(2));
+        for base in [Some(0x1000_0000_0000), None] {
+            assert_eq!(super::not_pie_at_low_base(&fixed, base), None, "{base:?}: as before");
+        }
+        let said = super::not_pie_at_low_base(&fixed, Some(0x7000_0000)).expect("refused");
+        assert!(said.contains("position-independent") && !fixed.exists(), "{said}");
+    }
+
     use super::*;
 
     #[test]

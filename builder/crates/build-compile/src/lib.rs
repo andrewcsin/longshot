@@ -1061,6 +1061,10 @@ fn links(
             r.log(too_big.as_str());
             return Ok(link_failure(Stopped::GameLink, too_big));
         }
+        if let Some(fixed) = link::not_pie_at_low_base(&exe, plan::lift_base(&l.rt)).filter(|_| linux) {
+            r.log(fixed.as_str());
+            return Ok(link_failure(Stopped::GameLink, fixed));
+        }
         if !res.skipped {
             let mb = std::fs::metadata(&exe).map_or(0, |m| m.len() >> 20);
             r.log(format!("linked {}: {mb} MB ({:.0}s)", exe.display(), compile::since(t)));

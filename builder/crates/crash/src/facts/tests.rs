@@ -430,8 +430,15 @@ fn crash_unclean_quit_clean_and_failed_starts() {
         "[hos host] fatal: guest_window_refused: the game's memory (512 GB at 0x70000000) can't be reserved: File exists",
         "cannot reserve the guest window (512 GB at 0x70000000): File exists",
     ]);
-    assert_eq!(v(&none, &refused, None), (Verdict::Start, Cause::Memory), "the low window refused: a start, its memory");
-    assert!(!facts(&["[hos host] mem: the guest window: 512 GB at 0x70000000 (a low base)"]).reserve, "the start's own line");
+    assert_eq!(
+        v(&none, &refused, None),
+        (Verdict::Start, Cause::Memory),
+        "the low window refused: a start, its memory"
+    );
+    assert!(
+        !facts(&["[hos host] mem: the guest window: 512 GB at 0x70000000 (a low base)"]).reserve,
+        "the start's own line"
+    );
     assert_eq!(v(&crash, &no_vulkan, None), (Verdict::Crash, Cause::Vulkan));
     assert_eq!(
         v(&crash, &facts(&["[hos host] mem: Windows is out of memory (RAM and page file)"]), None).1,

@@ -80,6 +80,8 @@ unsafe impl Sync for Built {}
 
 struct Lists {
     current: Arc<Built>,
+    /// The renderer's capabilities' generation `current` was made with: its rows' listed choices (`choicesFrom`).
+    caps: u64,
     /// The list before `current`, only held: a pointer the renderer took from it stays valid one generation more.
     _before: Option<Arc<Built>>,
 }
@@ -195,10 +197,15 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>, every: bool) -> Arc<Built> {
     let mut rows = Vec::with_capacity(from.len());
     // (the area mods' settings are the renderer's own rows until the menu mod lays them out, #2434 step e: not twice)
     for r in from.iter().filter(|r| every || !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
-        let (k, lo, hi, step) = kind_of(&r.kind);
+        let (k, lo, mut hi, step) = kind_of(&r.kind);
         let (choice_ptrs, n) = match &r.kind {
             SettingKind::Choice { choices: c, .. } => {
-                let v: Vec<*const c_char> = c.iter().map(|s| text(s)).collect();
+                // (its own choices, then its list's from the renderer's capabilities (`choicesFrom`: the Output
+                // resolution's sizes), as the menu shows them: the bridge names and sets them by these)
+                let listed = r.native.choices_from.as_deref().map(api::services::settings_host::list_choice_texts);
+                let mut v: Vec<*const c_char> = c.iter().map(|s| text(s)).collect();
+                v.extend(listed.iter().flatten().map(|s| text(s)));
+                hi = c_int::try_from(v.len()).unwrap_or(c_int::MAX).saturating_sub(1).max(0);
                 let n = c_int::try_from(v.len()).unwrap_or(0);
                 (v, n)
             }
@@ -245,17 +252,35 @@ fn current() -> Arc<Built> {
 /// A list ([`LISTS`], or every setting's: [`CONTROL_LISTS`]) for the snapshot now.
 fn current_of(lists: &Mutex<Option<Lists>>, every: bool) -> Arc<Built> {
     let snap = snapshot();
+    let caps = caps_generation();
     let mut g = lists.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(l) = g.as_ref()
         && Arc::ptr_eq(&l.current.from, &snap)
+        && l.caps == caps
     {
         return Arc::clone(&l.current);
     }
     let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     let new = build(generation, snap, every);
     let before = g.take().map(|l| l.current);
-    *g = Some(Lists { current: Arc::clone(&new), _before: before });
+    *g = Some(Lists { current: Arc::clone(&new), caps, _before: before });
     new
+}
+
+/// The renderer's capabilities' generation (0 none yet), read at most every 100 ms: the lists are asked for a row at a
+/// time, and each read of the capabilities is a copy of their whole table.
+fn caps_generation() -> u64 {
+    static KEPT: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
+    let mut k = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = std::time::Instant::now();
+    if let Some((at, g)) = *k
+        && now.duration_since(at) < std::time::Duration::from_millis(100)
+    {
+        return g;
+    }
+    let g = host_sys::settings_link::capabilities().map_or(0, |c| c.generation.wrapping_add(1));
+    *k = Some((now, g));
+    g
 }
 
 fn row_of<'a>(snap: &'a [MenuRow], key: &str) -> Option<&'a MenuRow> {
@@ -368,7 +393,14 @@ fn text_of(r: &MenuRow, value: i32) -> String {
     match &r.kind {
         SettingKind::Toggle => if value != 0 { "On" } else { "Off" }.to_owned(),
         SettingKind::Choice { choices, .. } => {
-            usize::try_from(value).ok().and_then(|i| choices.get(i)).map_or_else(String::new, |c| (*c).to_owned())
+            let Ok(i) = usize::try_from(value) else { return String::new() };
+            if let Some(c) = choices.get(i) {
+                return (*c).to_owned();
+            }
+            // (past its own: its list's, as its bridge row lists them, build)
+            r.native.choices_from.as_deref().map_or_else(String::new, |l| {
+                api::services::settings_host::list_choice_texts(l).get(i - choices.len()).cloned().unwrap_or_default()
+            })
         }
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
             r.format.value_text(f64::from(value), value == int_of(&r.default))
@@ -601,7 +633,7 @@ mod tests {
             caps.sizes[i] = LsSize { w, h, ..LsSize::default() };
         }
         caps.n_sizes = 2;
-        fake_set(Some(caps), None);
+        fake_set(Some(caps.clone()), None);
         let own: &'static [&'static str] = &["Game's (2048x1152)"];
         let mut r = row(
             "output_res",
@@ -618,6 +650,11 @@ mod tests {
             unsafe { core::ffi::CStr::from_ptr(*b.rows[0].choices.add(i)) }.to_str().unwrap().to_owned()
         };
         assert_eq!((text(0), text(1), text(2)), ("Game's (2048x1152)".into(), "1280x720".into(), "1920x1080".into()));
+        // (and its value's text, the bridge's row's text: a listed size by its own)
+        fake_set(Some(caps), None);
+        let said = text_of(&b.from[0], 2);
+        fake_set(None, None);
+        assert_eq!(said, "1920x1080");
     }
 
     #[test]

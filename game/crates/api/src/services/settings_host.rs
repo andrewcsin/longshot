@@ -238,6 +238,44 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
     }
 }
 
+/// The choices `list` (a row's `choicesFrom`) goes on with now, each as its English text (`"%ux%u"` with its numbers):
+/// the control bridge's rows (longshot-game's menu.rs), which name a choice by its text.
+#[must_use]
+pub fn list_choice_texts(list: &str) -> Vec<String> {
+    list_choices(list, link::capabilities().as_ref()).iter().map(plain_text).collect()
+}
+
+/// A text value (`{"key", "vars"}`) with its `%s`, `%u` and `%d` filled in from its vars, in order; `%%` a `%`.
+fn plain_text(t: &J) -> String {
+    let key = t.get("key").and_then(J::as_str).unwrap_or("");
+    let mut vars = t.get("vars").and_then(J::as_array).into_iter().flatten();
+    let mut out = String::with_capacity(key.len() + 8);
+    let mut chars = key.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.peek() {
+                Some('s' | 'u' | 'd') => {
+                    chars.next();
+                    match vars.next() {
+                        Some(J::String(s)) => out.push_str(s),
+                        Some(v) => out.push_str(&v.to_string()),
+                        None => {}
+                    }
+                    continue;
+                }
+                Some('%') => {
+                    chars.next();
+                    out.push('%');
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A row's choices, its own then its list's, then the chosen device while it is not connected (its last entry).
 fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
     let SettingKind::Choice { choices, .. } = &r.kind else { return Vec::new() };

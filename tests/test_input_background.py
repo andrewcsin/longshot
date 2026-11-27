@@ -32,7 +32,6 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 from compiler_command import compiler_command, parse_compiler  # noqa: E402
@@ -57,7 +56,6 @@ def main():
     a = p.parse_args()
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
 
     read = block(hid, "static void read_input(")
     behind = read[read.index("if (!input_in_front)"):]
@@ -68,8 +66,6 @@ def main():
         raise SystemExit("behind another window the keyboard or mouse would reach the game")
     if "t.option = " in replay:   # (#2434 f, MKWVK 75: the host reads the game's snapshot, below)
         raise SystemExit("vk_replay.cpp: the renderer still answers settings by number (t.option)")
-    if '"Controller in background", &opts.pad_background' not in menu:
-        raise SystemExit("the Insert menu has no row for it")
     if "HOS_SETTING(controller_in_background, 4, 0)" not in read:
         raise SystemExit("read_input does not read Controller in background from the game's settings (#2434)")
     decl = setting("controller_in_background")

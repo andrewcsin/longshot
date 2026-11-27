@@ -1,26 +1,17 @@
 """The mouse's sensitivity and inversions are the Insert menu's (options 7, 8 and 61), and - and = change the menu's value.
 
-Reads the sources: the menu's rows and their options, the renderer's option_set back to the menu, and the host reading
-both options where the mouse is used (host/nn_hid.c's stick, host/mouse_native.c).
+Reads the sources: system/controls' declarations of the three, the renderer's option_set back to the menu (- and =),
+and the host reading the game's snapshot where the mouse is used (host/nn_hid.c's stick, host/mouse_native.c).
 python -I -B tests/test_mouse_settings.py
 """
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 from area_settings import setting  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def preset_exempt(menu, value):
-    """the menu's row for opts.<value> leaves the quality preset alone (Row::preset_exempt, which set_row checks)"""
-    # (#1633: a row a module describes is among the modules' table lines, menu_model_fixture.menu_text)
-    table = "Row module_rows[] = {" if "&opts.%s," % value in menu[menu.index("Row module_rows[] = {"):] else "Row rows[] = {"
-    start = menu.index("&opts.%s," % value, menu.index(table))
-    row = menu[start:menu.index("},", start)]
-    return row.rstrip().endswith(", true") and "if (!r.preset_exempt)" in menu
 
 
 def read(*parts):
@@ -29,16 +20,12 @@ def read(*parts):
 
 def main():
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
-    menu, replay, api = menu_text(), read("gpu", "vk", "vk_replay.cpp"), read("gpu", "vk", "vk_api.h")
+    menu, replay, api = menu_sources(), read("gpu", "vk", "vk_replay.cpp"), read("gpu", "vk", "vk_api.h")
     hid, native, backend = read("host", "nn_hid.c"), read("host", "mouse_native.c"), read("host", "rx_backend.c")
-    for row in ('"Mouse sensitivity", &opts.mouse_sens, 10, 500,', '"Invert mouse vertical", &opts.mouse_invert, 0, 1,',
-                '"Invert mouse horizontal", &opts.mouse_invert_x, 0, 1,'):
-        if row not in menu:
-            raise SystemExit("the menu lost a mouse row: " + row)
-    if "id == 7 ? opts.mouse_sens" not in replay or "id == 8 ? opts.mouse_invert" not in replay:
-        raise SystemExit("options 7 and 8 do not reach the host")
-    if "HOS_OPT_MOUSE_INVERT_X = 61" not in api or "id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;" not in replay:
-        raise SystemExit("option 61, the mouse's left and right swapped, does not reach the host")
+    # (#2434 f: the renderer answers no setting by number; the host reads the game's snapshot. The - and = keys still
+    # hand the renderer option 7, which takes it as the menu's sensitivity and saves: its save hands the line to the game)
+    if "if (id != 7) return;" not in menu or "opts.mouse_sens = std::min(std::max(value, 10), 500);" not in menu:
+        raise SystemExit("menu_option_set does not take option 7 as the sensitivity, 10 to 500")
     if "t.option_set = menu_option_set" not in replay or "void (*option_set)(int id, int value);" not in api:
         raise SystemExit("the host cannot change the menu's sensitivity")
     if "vk->option_set(id, value)" not in backend:
@@ -55,8 +42,6 @@ def main():
         raise SystemExit("the menu's inversion is not read by both mouse paths")
     if "HOS_SETTING(invert_mouse_horizontal, 61, 0)" not in hid or "HOS_SETTING(invert_mouse_horizontal, 61, 0)" not in native:
         raise SystemExit("the menu's horizontal inversion is not read by both mouse paths")
-    if not preset_exempt(menu, "mouse_sens") or not preset_exempt(menu, "mouse_invert_x"):
-        raise SystemExit("a mouse setting turns the quality preset to Custom")
     # (the game owns the three: system/controls declares them, for the host, none of them the quality preset's)
     sens = setting("mouse_sensitivity")
     if not sens or (sens.get("type"), sens.get("min"), sens.get("max"), sens.get("default")) != ("slider", 10, 500, 100):

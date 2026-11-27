@@ -36,20 +36,30 @@ the end.
 
 ### Where the launcher puts `Longshot.exe`
 
-The Longshot Launcher keeps each version of Longshot it installs in a folder of its own, in the launcher's data folder:
+The Longshot Launcher keeps each version of Longshot it installs in a folder of its own, in `versions/` of the
+launcher's data folder. A fresh install uses these folders:
 
-| System | The version's folder |
-|---|---|
-| Windows | `%LOCALAPPDATA%\LongshotLauncher\versions\<version>\` |
-| Linux | `~/.local/share/longshot/launcher/versions/<version>/` (`$XDG_DATA_HOME/longshot/launcher/...` when that is set) |
+| System | The version's folder | The launcher's own folder (settings, lock) |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\Longshot\data\versions\<version>\` | `%LOCALAPPDATA%\LongshotLauncher\` |
+| Linux | `~/.local/share/longshot/versions/<version>/` (`$XDG_DATA_HOME/longshot/...` when that is set) | `~/.local/share/longshot/launcher/` |
 
-A portable launcher keeps its data beside itself instead: `LongshotLauncher-data\` beside `LongshotLauncher.exe` on
-Windows, `<the AppImage>.home/` beside the AppImage on Linux. `LONGSHOT_LAUNCHER_HOME`, when set, is the data folder on
-both.
+The launcher has no macOS build. Some setups move the data folder, and the version's folder with it:
+
+- **A data folder you chose** in the launcher's settings (its folder settings) holds `versions/` instead.
+- **An upgraded launcher** that already had versions or profiles in its own folder keeps using that folder as its data
+  folder: `%LOCALAPPDATA%\LongshotLauncher\versions\<version>\` on Windows,
+  `~/.local/share/longshot/launcher/versions/<version>/` on Linux.
+- **A portable launcher** keeps everything in a `Longshot` folder beside itself (`LongshotLauncher.exe`, or the
+  AppImage on Linux), marked by a `.portable` file in it: the versions in `Longshot/data/versions/<version>/`, the
+  cache in `Longshot/cache/`. A portable copy from before that layout keeps its older folder:
+  `LongshotLauncher-data\` beside the launcher on Windows, `<the AppImage>.home/` beside the AppImage on Linux.
+- **`LONGSHOT_LAUNCHER_HOME`**, when set, is the launcher's folder and its data folder in one: the versions are in
+  `$LONGSHOT_LAUNCHER_HOME/versions/<version>/`.
 
 In a version's folder, `Longshot.exe` (`Longshot.x86_64` on Linux) is Longshot's program, the builder (`longshot-builder`
 in Longshot's repository): it builds and starts the game, and it is the program to run `mod` commands and `mod test`
-with. The game it built is in `builds/default/`, as `bin/longshot.exe` (`bin/longshot` on Linux); mods never need that
+with. The game it built is in `builds/default/`, as `longshot.exe` (`longshot` on Linux); mods never need that
 one.
 
 - **Which version:** the folder is named for the version (a release's or a nightly's), and each version has its own.

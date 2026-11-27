@@ -539,11 +539,17 @@ fn the_float_middle_path_is_off_by_default_in_the_hot_units_and_their_keys_only(
     let made_texts = texts(&fresh, &made.units);
     assert_eq!(made_texts[&cold], off_texts[&cold]);
     assert!(made_texts[&hot].contains("lifter.fp.mid."), "{}", made_texts[&hot]);
-    // (and off again: the first lift's key and units, the hot one lifted again)
+    // (off again after on: the first lift's key and units, the hot one lifted again, the cold one kept)
+    fresh.fp_nan_mid = None;
+    let back = run(&fresh, &quiet()).unwrap();
+    assert_eq!(back.key, off.key);
+    assert_eq!(by_name(&back.units), off_units);
+    assert_eq!(back.units_lifted, 1);
+    // (and off after every function left out: the lift's key moves back, no unit's (they were the off ones already))
     o.fp_nan_mid = None;
     let back = run(&o, &quiet()).unwrap();
     assert_eq!(back.key, off.key);
     assert_eq!(by_name(&back.units), off_units);
-    assert_eq!(back.units_lifted, 1);
+    assert_eq!(back.units_lifted, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }

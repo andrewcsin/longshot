@@ -24,6 +24,12 @@ kernel call:
   on ABI 8 and the fallback when refused, a refused socket rule skipped alone, a restart's broker meaning no second layer
   only when the kernel says the run before confined the process whole (else it confines itself again), and the folders made
   before their rules;
+- the Headset row (headset= in the settings file): the active OpenXR runtime found as the OpenXR loader finds it
+  (XR_RUNTIME_JSON alone, else the first openxr/1 of the config folders, both names there; a link's target), its manifest
+  read alone, its library's folder read and run (a relative library_path against the manifest's folder; never the home
+  itself), its one socket by the library's name (Monado's, WiVRn's) when it is there, bound back below ABI 9; nothing
+  for a manifest, library or socket not there, nothing for the shader preparation, and with the row off today's rules
+  and lines exactly;
 - the private folders below ABI 9 (host/sandbox_plan.h sbx_private_*): which folders are hidden, which paths are bound back
   into them from a given environment (XDG_RUNTIME_DIR, WAYLAND_DISPLAY, PULSE_SERVER, PIPEWIRE_REMOTE, the runtime folder's
   names, missing ones), where the session bus's address leaves the bus, /proc/self/mountinfo read for a restart, the
@@ -64,7 +70,7 @@ PLAN_DRIVER = r"""
 #include <stdlib.h>
 #include <string.h>
 
-static void rules(int abi, int nvidia, int steam) {
+static void rules(int abi, int nvidia, int steam, int headset) {
     SbxInput in;
     memset(&in, 0, sizeof in);
     in.home = "/home/p";
@@ -96,6 +102,11 @@ static void rules(int abi, int nvidia, int steam) {
     static const char *names[] = {"bus", "wayland-0", "wayland-0.lock", "wayland-1", "pipewire-0", "pipewire-0-manager", "pulse",
                                   "discord-ipc-0", "gamescope-0", NULL};
     for (int i = 0; names[i]; i++) in.runtime_entries[i] = names[i];
+    if (headset) {   /* (the Headset row on: what host/sandbox_linux.c openxr_runtime found) */
+        in.openxr_manifests[0] = "/home/p/.config/openxr/1/active_runtime.json";
+        in.openxr_lib_dirs[0] = "/home/p/xr/lib/wivrn";
+        in.openxr_sockets[0] = "/run/user/1000/wivrn/comp_ipc";
+    }
     static SbxRule out[256];
     int dropped = -1;
     const SbxAbiPlan p = sbx_abi_plan(abi);
@@ -182,7 +193,9 @@ int main(int argc, char **argv) {
         text[n] = 0;
         for (int i = 3; i < argc; i++) printf("mounted %d %s\n", sbx_mountinfo_private(text, argv[i]), argv[i]);
     } else if (!strcmp(argv[1], "rules")) {
-        rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0);
+        rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0, argc > 5 ? atoi(argv[5]) : 0);
+    } else if (!strcmp(argv[1], "openxr")) {
+        for (int i = 2; i < argc; i++) printf("openxr %s %s\n", argv[i], sbx_openxr_socket(argv[i]) ? sbx_openxr_socket(argv[i]) : "-");
     } else if (!strcmp(argv[1], "bpf")) {
         SbxBpf prog[64];
         const unsigned arch = (unsigned)strtoul(argv[2], NULL, 0);
@@ -236,6 +249,21 @@ DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
     return (DWORD)snprintf(out, cap, "%s", getenv("T_EXE"));
 }
 const char *hos_options_file(void) { return getenv("T_OPTIONS") ? getenv("T_OPTIONS") : ""; }
+/* The game's settings interface, standing in for its TOML reader in this sandbox-only harness. */
+int game_options_has(const char *key) { return strcmp(key, "headset") == 0; }
+void game_options_value(const char *key, char *out, size_t cap) {
+    int graphics = 0, on = 0;
+    FILE *f = fopen(hos_options_file(), "r");
+    char line[256];
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            if (line[0] == '[') graphics = strncmp(line, "[\"system/graphics\"]", 19) == 0;
+            else if (graphics && strcmp(key, "headset") == 0 && strncmp(line, "headset = true", 14) == 0) on = 1;
+        }
+        fclose(f);
+    }
+    snprintf(out, cap, "%d", on);
+}
 void hos_log(const char *fmt, ...) { (void)fmt; }
 static int write_text(const char *path, const void *data, size_t size) {
     FILE *f = fopen(path, "wb");
@@ -711,8 +739,8 @@ def test_private_plan(exe, tmp):
 
 
 def test_rules(exe):
-    def rules_for(abi, nvidia=0, steam=0):
-        out = run(exe, "rules", abi, nvidia, steam)
+    def rules_for(abi, nvidia=0, steam=0, headset=0):
+        out = run(exe, "rules", abi, nvidia, steam, headset)
         check(out[0] == "dropped 0", "no rule dropped")
         return [(int(line.split(" ", 2)[1]), line.split(" ", 2)[2]) for line in out[1:]]
     r9 = rules_for(9)
@@ -773,6 +801,24 @@ def test_rules(exe):
     check(not any(acc & FS_RESOLVE_UNIX for acc, _ in rules_for(8)), "no RESOLVE_UNIX before ABI 9")
     check(not any(acc & FS_IOCTL_DEV for acc, _ in rules_for(4)), "no IOCTL_DEV before ABI 5")
     check(rt + "bus" not in [p for _, p in rules_for(7)] and rt + "wayland-0" not in [p for _, p in rules_for(7)], "no empty rule")
+    # the Headset row on: the OpenXR runtime's manifest read alone, its library's folder read and run, its one socket;
+    # nothing else of the runtime folder or the home, and with the row off not a rule more
+    h9 = rules_for(9, headset=1)
+    manifest, lib, sock = "/home/p/.config/openxr/1/active_runtime.json", "/home/p/xr/lib/wivrn", rt + "wivrn/comp_ipc"
+    check(allowed(h9, manifest) == FS_READ_FILE, "Headset: the manifest read alone (%d)" % allowed(h9, manifest))
+    check(allowed(h9, lib + "/libopenxr_wivrn.so") & (FS_READ_FILE | FS_EXECUTE) == FS_READ_FILE | FS_EXECUTE and
+          not allowed(h9, lib + "/x") & (W | FS_MAKE_REG), "Headset: the library's folder read and run, not written")
+    check(allowed(h9, sock) == FS_RESOLVE_UNIX, "Headset: the runtime's socket reachable, nothing more (%d)" % allowed(h9, sock))
+    for other in (rt + "wivrn/other", rt + "monado_comp_ipc", rt + "bus", "/home/p/.config/openxr/1/other.json", "/home/p/xr/x"):
+        check(not allowed(h9, other) & (FS_RESOLVE_UNIX | FS_READ_FILE), "Headset: %s neither read nor reached" % other)
+    check(sorted(h9) == sorted(r9 + [(FS_READ_FILE, manifest), (FS_READ_FILE | FS_READ_DIR | FS_EXECUTE, lib), (FS_RESOLVE_UNIX, sock)]),
+          "Headset: three rules more, the rest the same")
+    check(not allowed(rules_for(8, headset=1), sock) & FS_RESOLVE_UNIX, "Headset: no RESOLVE_UNIX before ABI 9 (the private folders bind it)")
+    table = dict(line.split(" ")[1:] for line in run(exe, "openxr", "libopenxr_wivrn.so", "/usr/lib/libopenxr_monado.so.25",
+                                                     "libopenxr_monado.so", "vrclient.so", "libopenxr_wivrn_extra.txt", "lib"))
+    check(table == {"libopenxr_wivrn.so": "wivrn/comp_ipc", "/usr/lib/libopenxr_monado.so.25": "monado_comp_ipc",
+                    "libopenxr_monado.so": "monado_comp_ipc", "vrclient.so": "-", "libopenxr_wivrn_extra.txt": "-", "lib": "-"},
+          "the runtimes' sockets by library: %r" % table)
 
 
 def test_bpf(exe):
@@ -815,17 +861,18 @@ def profile_of(home):
     return home / ".local/share/longshot-launcher/profiles/ana"
 
 
-def layout(tmp, trust=False, nup=False):
+def layout(tmp, trust=False, nup=False, headset=None):
     """A launcher's layout: ~/.local/share/longshot (the launcher's launcher/ and the game's user folder), an installed game
     folder with bin/longshot, and a profile with a mod (whatever mods are on, every run is confined). nup: the game's files
     read in place from a .nup in ~/Downloads, which the game folder's index names. trust: the profile's trust.json there
-    already, as the run before a restart made it"""
+    already, as the run before a restart made it. headset: "1" for the Headset row on, "0" for off"""
     home = tmp / "home"
     user = home / ".local/share/longshot"
     (user / "launcher/work").mkdir(parents=True, exist_ok=True)
     (user / "launcher/settings.json").write_text("{}", encoding="utf-8")
     (profile_of(home) / "settings").mkdir(parents=True, exist_ok=True)   # (the settings' own folder: host/options_path.c)
-    (profile_of(home) / "settings/settings.toml").write_text("fps_cap = 60\n", encoding="utf-8")
+    (profile_of(home) / "settings/settings.toml").write_text(
+        '["system/graphics"]\n' + ("headset = %s\n" % ("true" if headset == "1" else "false") if headset else ""), encoding="utf-8")
     (home / ".cache").mkdir(parents=True, exist_ok=True)
     (home / ".ssh").mkdir(exist_ok=True)
     (home / ".ssh/id_ed25519").write_text("k", encoding="utf-8")
@@ -862,7 +909,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, no_profile=F
     home, user, game, run_dir = layout(tmp, **kw)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_", "LONGSHOT_", "XDG_", "VK_", "LD_", "MESA_",
                                                                        "__GL_", "Steam", "STEAM_", "WAYLAND", "PULSE", "PIPEWIRE",
-                                                                       "DBUS_", "T_"))}
+                                                                       "DBUS_", "T_", "XR_"))}
     env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), WAYLAND_DISPLAY="wayland-0", T_EXE=str(game / "bin/longshot"),
                T_GAME=str(game), T_OPTIONS=str(profile_of(home) / "settings/settings.toml"), T_ABI=str(abi))
     if not no_profile:
@@ -1114,6 +1161,137 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
     check(not any("the profile's saves/" in s for s in said), "no profile: no rule of its saves")
 
+    # the Headset row in settings.toml: the active OpenXR runtime as the OpenXR loader finds it, its manifest
+    # read alone, its library's folder read and run, its one socket. With the row off, today's rules exactly
+    def runtime(case, manifest, library, socket=None):   # (a manifest naming library, the library made, the socket's stand-in)
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"file_format_version": "1.0.0", "runtime": {"name": "R", "library_path": str(library)}}),
+                            encoding="utf-8")
+        lib = library if library.is_absolute() else manifest.parent / library
+        lib.parent.mkdir(parents=True, exist_ok=True)
+        lib.write_text("x", encoding="utf-8")
+        if socket:
+            (case / "run" / socket).parent.mkdir(parents=True, exist_ok=True)
+            (case / "run" / socket).write_text("", encoding="utf-8")
+        return lib.resolve().parent
+    def headset_rules(rules):
+        return [r for r in rules if "openxr" in r[1] or "/xr/" in r[1] or "/flatpak/" in r[1] or "comp_ipc" in r[1]]
+    case = fresh()
+    active = case / "home/.config/openxr/1/active_runtime.json"
+    lib = runtime(case, active, case / "home/xr/wivrn/libopenxr_wivrn.so", "wivrn/comp_ipc")
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, headset="1")
+    check(allowed(rules, str(active)) == FS_READ_FILE, "Headset: the manifest read alone (%d)" % allowed(rules, str(active)))
+    check(allowed(rules, str(lib / "libopenxr_wivrn.so")) & (FS_READ_FILE | FS_EXECUTE) == FS_READ_FILE | FS_EXECUTE and
+          not allowed(rules, str(lib / "x")) & (W | FS_MAKE_REG), "Headset: the library's folder read and run, not written")
+    check(allowed(rules, str(run_dir / "wivrn/comp_ipc")) == FS_RESOLVE_UNIX and not allowed(rules, str(run_dir / "bus")) and
+          not allowed(rules, str(run_dir / "wivrn/x")) and not allowed(rules, str(home / "xr/x")) & FS_READ_FILE and
+          not allowed(rules, str(home / ".config/openxr/1/other.json")) & FS_READ_FILE, "Headset: the socket alone, nothing beside")
+    check(len([s for s in said if s.startswith("sandbox: allowed") and s.endswith("(Headset))")]) == 3 and info["result"] == "0 confined 1 net 1",
+          "Headset: one allowed line each, confined (%r)" % [s for s in said if "Headset" in s])
+    # (the row off, a runtime there: the same rules and lines as with no runtime at all, the case's folder aside)
+    def same(case):
+        rules, said, info, _ = apply(exe, case)
+        return sorted((a, p.replace(str(case), "@")) for a, p in rules), [s.replace(str(case), "@") for s in said]
+    off = fresh()
+    runtime(off, off / "home/.config/openxr/1/active_runtime.json", off / "home/xr/wivrn/libopenxr_wivrn.so", "wivrn/comp_ipc")
+    check(same(off) == same(fresh()), "Headset off: today's rules and lines, byte for byte")
+    check(not headset_rules(apply(exe, off)[0]) and not any("Headset" in s for s in apply(exe, off)[1]), "Headset off: nothing given")
+    rules, said, _, _ = apply(exe, off, headset="0")
+    check(not headset_rules(rules) and not any("Headset" in s for s in said), "Headset off (headset=0): nothing given")
+    # (the Builder's shader preparation never starts the headset: nothing given)
+    case = fresh()
+    runtime(case, case / "home/.config/openxr/1/active_runtime.json", case / "home/xr/wivrn/libopenxr_wivrn.so", "wivrn/comp_ipc")
+    check(not headset_rules(apply(exe, case, headset="1", extra={"LONGSHOT_PREPARE_ONLY": "1"})[0]), "the shader preparation: nothing given")
+    # (a relative library_path, against the manifest's folder; Monado's socket)
+    case = fresh()
+    active = case / "home/.config/openxr/1/active_runtime.json"
+    lib = runtime(case, active, Path("../../../xr/monado/libopenxr_monado.so"), "monado_comp_ipc")
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, headset="1")
+    check(lib == home / "xr/monado" and allowed(rules, str(lib / "libopenxr_monado.so")) & FS_EXECUTE and
+          allowed(rules, str(run_dir / "monado_comp_ipc")) == FS_RESOLVE_UNIX, "Headset: a relative library_path, Monado's socket")
+    # (active_runtime.json a link, as WiVRn's Flatpak makes it: its target read, the library against the target's folder)
+    case = fresh()
+    target = case / "flatpak/files/share/openxr/1/openxr_wivrn.json"
+    lib = runtime(case, target, Path("../../../lib/wivrn/libopenxr_wivrn.so"), "wivrn/comp_ipc")
+    active = case / "home/.config/openxr/1/active_runtime.json"
+    active.parent.mkdir(parents=True)
+    active.symlink_to(target)
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, headset="1")
+    check(lib == case / "flatpak/files/lib/wivrn" and allowed(rules, str(target)) == FS_READ_FILE and
+          allowed(rules, str(lib / "libopenxr_wivrn.so")) & FS_EXECUTE and not allowed(rules, str(home / "lib/wivrn/x")) and
+          not allowed(rules, str(active)) and allowed(rules, str(run_dir / "wivrn/comp_ipc")) & FS_RESOLVE_UNIX,
+          "Headset: a linked manifest: the target read, its library beside it (%r)" % headset_rules(rules))
+    # (XR_RUNTIME_JSON alone when set, as the loader; one not there: nothing given, no crash)
+    case = fresh()
+    runtime(case, case / "home/.config/openxr/1/active_runtime.json", case / "home/xr/wivrn/libopenxr_wivrn.so", "wivrn/comp_ipc")
+    named = case / "dev/rt.json"
+    lib = runtime(case, named, case / "dev/lib/libstandin.so")
+    rules, said, info, _ = apply(exe, case, headset="1", extra={"XR_RUNTIME_JSON": str(named)})
+    check(allowed(rules, str(named)) == FS_READ_FILE and allowed(rules, str(lib / "libstandin.so")) & FS_EXECUTE and
+          not allowed(rules, str(case / "home/.config/openxr/1/active_runtime.json")) and not allowed(rules, str(case / "run/wivrn/comp_ipc")),
+          "Headset: XR_RUNTIME_JSON alone (%r)" % headset_rules(rules))
+    rules, said, info, _ = apply(exe, case, headset="1", extra={"XR_RUNTIME_JSON": str(case / "missing.json")})
+    check(not headset_rules(rules) and info["result"] == "0 confined 1 net 1" and any("missing.json is not there" in s for s in said),
+          "Headset: a manifest not there: nothing given, confined, said (%r)" % headset_rules(rules))
+    # (the library in the home itself: not given; the socket not there: not given; both said)
+    case = fresh()
+    runtime(case, case / "home/.config/openxr/1/active_runtime.json", case / "home/libopenxr_wivrn.so")
+    rules, said, info, (home, *_) = apply(exe, case, headset="1")
+    check(not allowed(rules, str(home / "libopenxr_wivrn.so")) & FS_READ_FILE and not allowed(rules, str(home / ".ssh/id_ed25519")) and
+          any("the home, the root or a system folder" in s for s in said) and any("comp_ipc is not there" in s for s in said),
+          "Headset: a library in the home itself and a socket not there: not given, said (%r)" % [s for s in said if "Headset" in s])
+    # (both names in the first folder: both read, newer loaders taking the architecture's)
+    case = fresh()
+    plain, arch = case / "home/.config/openxr/1/active_runtime.json", case / "home/.config/openxr/1/active_runtime.x86_64.json"
+    runtime(case, plain, case / "home/xr/a/libopenxr_monado.so")
+    runtime(case, arch, case / "home/xr/b/libopenxr_monado.so")
+    rules, said, info, _ = apply(exe, case, headset="1")
+    if os.uname().machine == "x86_64":
+        check(allowed(rules, str(plain)) & FS_READ_FILE and allowed(rules, str(arch)) & FS_READ_FILE and
+              allowed(rules, str(case / "home/xr/a/x.so")) & FS_EXECUTE and allowed(rules, str(case / "home/xr/b/x.so")) & FS_EXECUTE,
+              "Headset: active_runtime.x86_64.json and active_runtime.json both read")
+    # (a folder named as the manifest, by XR_RUNTIME_JSON or a link: never given whole; a manifest with no library_path:
+    # nothing given; each said)
+    case = fresh()
+    rules, said, info, (home, *_) = apply(exe, case, headset="1", extra={"XR_RUNTIME_JSON": str(case / "home")})
+    check(not headset_rules(rules) and not allowed(rules, str(home / ".ssh/id_ed25519")) & FS_READ_FILE and
+          any("is not an OpenXR runtime's manifest" in s for s in said), "Headset: a folder as the manifest: nothing given (%r)" % rules[-3:])
+    case = fresh()
+    (case / "home/.config/openxr/1").mkdir(parents=True)
+    (case / "home/.config/openxr/1/active_runtime.json").symlink_to(case / "home")
+    rules, said, info, (home, *_) = apply(exe, case, headset="1")
+    check(not allowed(rules, str(home / ".ssh/id_ed25519")) & FS_READ_FILE and any("is not an OpenXR runtime's manifest" in s for s in said),
+          "Headset: active_runtime.json linked to the home: nothing given")
+    case = fresh()
+    broken = case / "home/.config/openxr/1/active_runtime.json"
+    broken.parent.mkdir(parents=True)
+    broken.write_text('{"file_format_version": "1.0.0", "runtime": {"name": "R"}}', encoding="utf-8")
+    rules, said, info, _ = apply(exe, case, headset="1")
+    check(not headset_rules(rules) and any("is not an OpenXR runtime's manifest" in s for s in said), "Headset: no library_path: nothing given")
+    # (a bare library name: the system's search, no folder given, the socket by its name; a runtime found in XDG_CONFIG_DIRS
+    # when the config home has none, a relative entry skipped)
+    case = fresh()
+    bare = case / "home/.config/openxr/1/active_runtime.json"
+    bare.parent.mkdir(parents=True)
+    bare.write_text('{"file_format_version": "1.0.0", "runtime": {"name": "R", "library_path": "libopenxr_wivrn.so"}}', encoding="utf-8")
+    (case / "run/wivrn").mkdir(parents=True)
+    (case / "run/wivrn/comp_ipc").write_text("", encoding="utf-8")
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, headset="1")
+    check(sorted(p for _, p in headset_rules(rules)) == sorted([str(bare), str(run_dir / "wivrn/comp_ipc")]),
+          "Headset: a bare library name: the manifest and the socket, no folder (%r)" % headset_rules(rules))
+    case = fresh()
+    system = case / "xdg/openxr/1/active_runtime.json"
+    lib = runtime(case, system, case / "opt/xr/libopenxr_monado.so")
+    rules, said, info, _ = apply(exe, case, headset="1", extra={"XDG_CONFIG_DIRS": "relative/x:" + str(case / "xdg")})
+    check(allowed(rules, str(system)) == FS_READ_FILE and allowed(rules, str(lib / "libopenxr_monado.so")) & FS_EXECUTE,
+          "Headset: found in XDG_CONFIG_DIRS (%r)" % headset_rules(rules))
+    # (below ABI 9 the socket is bound back into the private runtime folder)
+    case = fresh()
+    runtime(case, case / "home/.config/openxr/1/active_runtime.json", case / "home/xr/wivrn/libopenxr_wivrn.so", "wivrn/comp_ipc")
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, abi=7, headset="1", extra={"T_PRIVATE": "ok"})
+    check(str(run_dir / "wivrn/comp_ipc") in info["bind"] and str(run_dir / "wivrn") not in info["bind"],
+          "Headset, ABI 7: the runtime's socket alone bound back (%r)" % info["bind"])
+
     # no profile: no list, no trust file and no player's mods (the loader has none either); the game folder's mods.json and
     # mods-trust.json of before profiles neither made nor granted
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh(), no_profile=True)
@@ -1261,6 +1439,16 @@ def test_source():
     check(plan.index("hos_broker_launch(game)") < plan.index("private_folders(plan.abi, &in, bus_before, 1);") <
           plan.index("apply_landlock(&confine, &in, threads)") < plan.index("apply_seccomp(threads)"),
           "the broker is started before the process is confined; the private folders before Landlock and seccomp")
+    # (the OpenXR runtime's rules only with the Headset row on, its key read as the renderer reads it)
+    check("    if (headset_on(options)) openxr_runtime(&in);" in plan and plan.count("openxr_runtime(&in)") == 1 and
+          plan.index("if (headset_on(options))") < plan.index("private_folders(plan.abi, &in, bus_before, 1);"),
+          "the OpenXR runtime found only with the Headset row on, before the private folders and the rules")
+    headset = (ROOT / "gpu/vk/vk_headset.cpp").read_text(encoding="utf-8")
+    check('options_line("headset"' in block(headset, "bool asked() {") and
+          'game_options_value("headset"' in block(plan, "static int headset_on(const char *options) {") and
+          all('env_on("LONGSHOT_PREPARE_ONLY")' in b for b in (block(headset, "bool asked() {"),
+                                                              block(plan, "static int headset_on(const char *options) {"))),
+          "the sandbox reads the Headset row as gpu/vk/vk_headset.cpp asked does")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     check("SW(HOS_SANDBOX, kill, enum," in table, "HOS_SANDBOX has its row")
 

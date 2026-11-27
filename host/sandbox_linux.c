@@ -34,6 +34,7 @@
 #include "options_path.h"
 #include "romfs_index.h"   /* (hos_romfs_index_nup_of: the player's .nup the RomFS is read from in place) */
 #include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's list, trust file and mods) */
+#include "../gpu/vk/compat/longshot_env.h"   /* (env_on: the switches' one rule, as the renderer reads LONGSHOT_PREPARE_ONLY) */
 #ifndef HOS_SANDBOX_TEST
 #include "hos_atomic_file.h"
 #include "save_dir.h"   /* (the profile's saves/, chosen and made before the rules: hos_main.c main) */
@@ -327,21 +328,23 @@ static void writable_file(SbxInput *in, const char *path) {
 /* The folders of the libraries named by Vulkan JSON files (drivers' and layers': Steam's overlay, MangoHud, OBS, and the
    drivers VK_ICD_FILENAMES or VK_DRIVER_FILES name): read, so the loader can load them. An absolute library_path names its
    folder; a relative one with a '/' is beside the JSON file; a bare name is the system's search */
-static void json_lib_dir(SbxInput *in, const char *json_path) {
+/* a JSON file's "library_path" value into lib (cap): 1 found */
+static int json_library(const char *json_path, char *lib, size_t cap) {
     size_t n = 0;
     char *text = read_small(json_path, 64 << 10, &n);
-    if (!text) return;
+    if (!text) return 0;
     const char *at = strstr(text, "\"library_path\"");
     const char *q = at ? strchr(at + 14, ':') : NULL;
     q = q ? strchr(q, '"') : NULL;
-    if (q) {
-        const size_t len = strcspn(q + 1, "\"");
-        char lib[PATH_MAX];
-        snprintf(lib, sizeof lib, "%.*s", (int)len, q + 1);
-        if (lib[0] == '/') add_to(in->lib_dirs, SBX_LIST_MAX, parent_of(keep("%s", lib)));
-        else if (strchr(lib, '/')) add_to(in->lib_dirs, SBX_LIST_MAX, parent_of(keep("%s/%s", parent_of(json_path), lib)));
-    }
+    if (q) snprintf(lib, cap, "%.*s", (int)strcspn(q + 1, "\""), q + 1);
     free(text);
+    return q != NULL;
+}
+static void json_lib_dir(SbxInput *in, const char *json_path) {
+    char lib[PATH_MAX];
+    if (!json_library(json_path, lib, sizeof lib)) return;
+    if (lib[0] == '/') add_to(in->lib_dirs, SBX_LIST_MAX, parent_of(keep("%s", lib)));
+    else if (strchr(lib, '/')) add_to(in->lib_dirs, SBX_LIST_MAX, parent_of(keep("%s/%s", parent_of(json_path), lib)));
 }
 static void json_dir_libs(SbxInput *in, const char *dir) {
     DIR *d = dir ? opendir(dir) : NULL;
@@ -394,6 +397,75 @@ static void steam_dirs(SbxInput *in) {
         const char *dir = is_dir(fossilize) ? fossilize : parent_of(fossilize);
         if (sbx_folder_narrow(dir, in->home)) add_to(in->writable, SBX_LIST_MAX, dir);
     }
+}
+
+/* The Headset row, read from the game's settings as the renderer reads it. */
+static int headset_on(const char *options) {
+    if (!options || env_on("LONGSHOT_PREPARE_ONLY")) return 0;
+    char value[32];
+    if (!game_options_has("headset")) return 0;
+    game_options_value("headset", value, sizeof value);
+    return atoi(value) != 0;
+}
+/* The active OpenXR runtime, when the Headset row is on, found as the OpenXR loader finds it on Linux (its
+   manifest_file.cpp): XR_RUNTIME_JSON alone when set; else the first folder of $XDG_CONFIG_HOME, each of $XDG_CONFIG_DIRS
+   (/etc/xdg) and /etc whose openxr/1 has active_runtime.<arch>.json (newer loaders) or active_runtime.json (every loader),
+   both when both are there. A link is followed to its target, as the loader does before it makes a relative library_path
+   whole against the manifest's folder. Its manifests read, its library's folder read and run (never the home, the root or
+   a system folder), its socket (sbx_openxr_socket) when it is there. Nothing found: nothing given */
+static void openxr_runtime(SbxInput *in) {
+#if defined(__x86_64__)
+    const char *const arch = "active_runtime.x86_64.json";
+#elif defined(__aarch64__)
+    const char *const arch = "active_runtime.aarch64.json";
+#else
+    const char *const arch = NULL;
+#endif
+    const char *found[2] = {NULL, NULL};
+    if (env("XR_RUNTIME_JSON")) {
+        found[0] = whole(env("XR_RUNTIME_JSON"), NULL);
+    } else {
+        const char *dirs[16] = {in->xdg_config_home};
+        int nd = 1;
+        char list[4096];
+        snprintf(list, sizeof list, "%s", env("XDG_CONFIG_DIRS") ? env("XDG_CONFIG_DIRS") : "/etc/xdg");
+        for (char *save = NULL, *d = strtok_r(list, ":", &save); d && nd < 15; d = strtok_r(NULL, ":", &save))
+            if (d[0] == '/') dirs[nd++] = keep("%s", d);
+        dirs[nd++] = "/etc";
+        for (int i = 0; i < nd && !found[0] && !found[1]; i++) {
+            if (!dirs[i]) continue;
+            const char *a = arch ? keep("%s/openxr/1/%s", dirs[i], arch) : NULL, *p = keep("%s/openxr/1/active_runtime.json", dirs[i]);
+            found[0] = exists(a) ? a : NULL;
+            found[1] = exists(p) ? p : NULL;
+        }
+    }
+    int any = 0;
+    for (int i = 0; i < 2; i++) {
+        char real[PATH_MAX], lib[PATH_MAX], lib_real[PATH_MAX];
+        if (!found[i]) continue;
+        if (!realpath(found[i], real)) {
+            say("sandbox: Headset: the OpenXR runtime's manifest %s is not there: nothing given for it", found[i]);
+            continue;
+        }
+        any = 1;
+        struct stat st;   /* (a file with a library_path only: a folder named here must never be given whole) */
+        if (stat(real, &st) || !S_ISREG(st.st_mode) || !json_library(real, lib, sizeof lib) || !lib[0]) {
+            say("sandbox: Headset: %s is not an OpenXR runtime's manifest (no file with a library_path): nothing given", real);
+            continue;
+        }
+        in->openxr_manifests[i] = keep("%s", real);
+        const char *sock = sbx_openxr_socket(lib), *at = sock && in->xdg_runtime_dir ? keep("%s/%s", in->xdg_runtime_dir, sock) : NULL;
+        if (at && exists(at)) in->openxr_sockets[i] = at;
+        else if (at) say("sandbox: Headset: the OpenXR runtime's socket %s is not there (its service is not running): not given", at);
+        if (!strchr(lib, '/')) continue;   /* (a bare name: the system's search, which the rules read already) */
+        const char *named = lib[0] == '/' ? keep("%s", lib) : keep("%s/%s", parent_of(in->openxr_manifests[i]), lib);
+        const char *dir = named && realpath(named, lib_real) ? parent_of(keep("%s", lib_real)) : NULL;
+        if (sbx_folder_narrow(dir, in->home)) in->openxr_lib_dirs[i] = dir;
+        else if (!dir) say("sandbox: Headset: the OpenXR runtime's library %s is not there: nothing given for it", named ? named : lib);
+        else say("sandbox: Headset: the OpenXR runtime's library's folder %s is the home, the root or a system folder: not "
+                 "given (a system folder is read already)", dir);
+    }
+    if (!any) say("sandbox: Headset: no active OpenXR runtime found (XR_RUNTIME_JSON, openxr/1/active_runtime.json): nothing given");
 }
 
 /* The folders diagnostic switches write to, when the real environment sets them (longshot_env.txt cannot: host/hos_main.c
@@ -931,6 +1003,7 @@ int hos_sandbox_start(int argc, char **argv) {
     in.pipewire_remote = env("PIPEWIRE_REMOTE");
     in.pulse_server = env("PULSE_SERVER");
     vulkan_libs(&in);
+    if (headset_on(options)) openxr_runtime(&in);   /* (the row off: not a rule more) */
     steam_dirs(&in);
     runtime_entries(&in);
     dev_nodes(&in);

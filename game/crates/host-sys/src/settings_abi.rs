@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x2c2d4cb8e0fd9a08;
+pub const LAYOUT: u64 = 0xe45b62778a5b759b;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 128;
 
@@ -92,6 +92,7 @@ pub struct LsSettings {
     pub amd_anti_lag_2: i32,
     pub gpu_device: i32,
     pub gpu_device_id: [u8; 128],
+    pub headset: i32,
     pub ultrawide: i32,
     pub output_res_w: i32,
     pub output_res_h: i32,
@@ -121,7 +122,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 95] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 96] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -192,6 +193,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 95] = [
     ("nvidia_reflex", "int", &["renderer"], false),
     ("amd_anti-lag_2", "int", &["renderer"], false),
     ("gpu_device", "gpu", &["renderer"], true),
+    ("headset", "int", &["renderer"], true),
     ("ultrawide", "aspect", &["renderer", "host"], true),
     ("output_res", "size", &["renderer", "host"], true),
     ("handheld_profile", "int", &["renderer", "host"], true),
@@ -302,6 +304,7 @@ impl LsSettings {
             amd_anti_lag_2: 0,
             gpu_device: 0,
             gpu_device_id: [0; 128],
+            headset: 0,
             ultrawide: 0,
             output_res_w: 0,
             output_res_h: 0,
@@ -405,6 +408,7 @@ impl LsSettings {
             "nvidia_reflex" => self.nvidia_reflex = v,
             "amd_anti-lag_2" => self.amd_anti_lag_2 = v,
             "gpu_device" => self.gpu_device = v,
+            "headset" => self.headset = v,
             "ultrawide" => self.ultrawide = v,
             "handheld_profile" => self.handheld_profile = v,
             "quality_preset" => self.quality_preset = v,
@@ -508,6 +512,7 @@ impl LsSettings {
             "nvidia_reflex" => self.nvidia_reflex,
             "amd_anti-lag_2" => self.amd_anti_lag_2,
             "gpu_device" => self.gpu_device,
+            "headset" => self.headset,
             "ultrawide" => self.ultrawide,
             "handheld_profile" => self.handheld_profile,
             "quality_preset" => self.quality_preset,

@@ -35,6 +35,7 @@
 #include "vk_dlss.h"
 #include "vk_fsr4.h"
 #include "vk_xess.h"
+#include "vk_headset.h"
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "vk_gpu_clock.h"
@@ -276,6 +277,7 @@ bool create_instance() {
         vkEnumerateInstanceExtensionProperties(nullptr, &n, all.data());
         dlss_instance_extensions(ext_list, all);
         xess_instance_extensions(ext_list, all, app.apiVersion);   // (longshot: Intel XeSS's, when its library is there: vk_xess.cpp)
+        headset::instance_extensions(ext_list, all);   // (longshot: the headset's runtime's, with the Headset row on: vk_headset.cpp)
         // (longshot) the HDR10 colour space for the Insert menu's HDR (the menu's settings are read after the instance is made, so
         // whenever the driver has it; the SDR choice in create_swapchain keeps to the sRGB surface)
         if (has_extension(all, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
@@ -501,6 +503,7 @@ bool create_device() {
     xess_device_extensions(want, exts);   // (longshot: Intel XeSS's, when its library is there and the instance took its own)
     reflex_device_extensions(want, exts);   // (longshot: NVIDIA Reflex's, vk_reflex.cpp)
     antilag_device_extensions(want, exts);   // (longshot: AMD Anti-Lag 2's, vk_antilag.cpp)
+    headset::device_extensions(want, exts);   // (longshot: the headset's runtime's, vk_headset.cpp)
 
     // the queue: one family for graphics, compute and transfer
     vkGetPhysicalDeviceQueueFamilyProperties(dev.physical, &n, nullptr);
@@ -1057,14 +1060,16 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     static std::string told_display;
     if (!opts.hdr) told = -1;
     if (opts.hdr) {
+        const bool headset_on = headset::on();   // (its picture is the game's SDR one)
         for (const auto& f : formats)
             if ((f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
-                f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
+                f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && !headset_on)
                 fmt = f, dev.hdr = true;
         std::string display;   // (the display Windows was asked about, named in the line: a PC can have several)
         if (!dev.hdr) {
-            const int system_hdr = dev.swapchain_colorspace ? system_hdr_on(&display) : -1;
-            dev.hdr_sdr_why = !dev.swapchain_colorspace ? hdr_sdr_no_extension
+            const int system_hdr = dev.swapchain_colorspace && !headset_on ? system_hdr_on(&display) : -1;
+            dev.hdr_sdr_why = headset_on            ? hdr_sdr_headset
+                              : !dev.swapchain_colorspace ? hdr_sdr_no_extension
                               : system_hdr == 0     ? hdr_sdr_os_off
                               : system_hdr == 1     ? hdr_sdr_driver
                                                     : hdr_sdr_unknown;
@@ -1076,11 +1081,13 @@ bool create_swapchain(uint32_t width, uint32_t height) {
                 "", " (no VK_EXT_swapchain_colorspace)", " (HDR is off for this display in Windows' display settings)",
                 (" though Windows has HDR on for this display: the graphics driver offers the game none (a clean reinstall of "
                  "the driver, then a restart: longshot.magicbean.dev/help)"),
-                " (is HDR on in the display settings?)"};
+                " (is HDR on in the display settings?)", ""};
             static_assert(sizeof why / sizeof *why == hdr_sdr_count, "create_swapchain: a line for each HdrSdrWhy");
             if (dev.hdr)
                 logf("vk: HDR: an HDR10 surface (format %d), paper white %d nits, peak %d nits", (int)fmt.format, opts.hdr_white,
                      opts.hdr_peak);
+            else if (headset_on)
+                logf("vk: HDR: the headset is on: SDR");
             else
                 logf("vk: HDR: the display%s lists no HDR10 surface%s: SDR", display.c_str(), why[dev.hdr_sdr_why]);
         }
@@ -1918,6 +1925,7 @@ int start(void* hwnd) {
         switches::report(env, [](const char* line) { logf("%s", line); });
     }
     auto_profile();   // (the Quality preset Auto (this PC): before the game first asks its mode, which reads the options)
+    headset::start();   // (longshot: before the window's swapchain, which follows it: V-Sync Auto, Frame generation)
     if (!hwnd) {   // (HOS_HEADLESS: no window; the frames are rendered all the same, RX_VK_SHOTS writes them out)
         dev.offscreen = true;
         dev.swap_extent = {1920, 1080};
@@ -2032,6 +2040,7 @@ void mkwvk_close_asked(void) {
         if (WaitForSingleObject(prep_ended, 10000) != WAIT_OBJECT_0) logf("vk: the preparation did not stop within 10 s: closing anyway");
     }
     dlss_fg_close();   // (NVIDIA DLSS Frame Generation through NGX: its feature let go before the process exits, vk_dlss.cpp)
+    headset::close();   // (longshot: the headset's session ended, its thread joined)
     // (longshot) let go of the window's swapchain and everything it pins while the process is still here. The compositor
     // (gamescope on the Deck, any Wayland/X server) reprograms the display right as the window goes away, and on the Deck an
     // atomic commit there failed with ENOMEM after a long run had this process holding most of the system's memory: the

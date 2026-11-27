@@ -3,7 +3,7 @@
 NVIDIA's Vulkan driver can list no HDR10 surface while Windows has HDR on for the display (seen on an RTX 4090, where
 NvAPI's own HDR capabilities query failed too, until a clean reinstall of the same driver). The log said
 "is HDR on in the display settings?" all the same, which sent players to a setting that was already on. create_swapchain
-now tells the cases apart (dev.hdr_sdr_why): no VK_EXT_swapchain_colorspace, HDR off in Windows, HDR on in Windows but no
+now tells the cases apart (dev.hdr_sdr_why): a headset on (vk_headset.h), no VK_EXT_swapchain_colorspace, HDR off in Windows, HDR on in Windows but no
 HDR10 surface from the driver, and not known (Linux, or a Windows that doesn't say). Compile create_swapchain's HDR lines
 with stubs and check each case, that the line names the display asked about, and that it
 is said again only when the reason or the display changes, or the menu's HDR was turned off in between. On Windows, also
@@ -49,6 +49,7 @@ struct VkSurfaceFormatKHR { VkFormat format; VkColorSpaceKHR colorSpace; };
 /* ENUM */
 struct Device { bool swapchain_colorspace = true, hdr = false; HdrSdrWhy hdr_sdr_why = hdr_sdr_none; } dev;
 struct Options { int hdr = 1, hdr_white = 200, hdr_peak = 1000; } opts;
+namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
 int windows_says = -1;   // (system_hdr_on's answer: 1 on, 0 off, -1 not known)
 const char* windows_display = "Screen A";   // (and the display it names)
 int system_hdr_on(std::string* display) {
@@ -120,6 +121,12 @@ int main() {
     CHECK(dev.hdr && lines == 7 && std::strstr(said.c_str(), "an HDR10 surface"));
     pick(hdr);
     CHECK(lines == 7);
+    // (the headset on: SDR whatever the display lists, Windows not asked, and that reason in the line)
+    headset::is = true, windows_says = 0;
+    CHECK(pick(hdr) == VK_FORMAT_B8G8R8A8_UNORM && !dev.hdr && dev.hdr_sdr_why == hdr_sdr_headset && lines == 8);
+    CHECK(std::strstr(said.c_str(), "the headset is on") && !std::strstr(said.c_str(), "lists no HDR10"));
+    headset::is = false;
+    CHECK(pick(hdr) == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && dev.hdr);
     std::puts("PASS: with HDR on and an SDR swapchain, the log says why (Windows' setting asked)");
 }
 """

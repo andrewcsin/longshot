@@ -112,12 +112,22 @@ function row(key: string, s: SettingsHostRow | null): Row | null {
   return { ...s, text, hint: say(s.hint), locked: say(s.locked) };
 }
 
+/** The declarations as read: the read alone, the generation's heaviest call (`made` turns them into the menu's). */
+export type ReadDecls = { readonly generation: number; readonly decls: readonly SettingsHostDecl[] };
+export function readDecls(): ReadDecls {
+  return raw.decls();
+}
+
+/** Declarations read (`readDecls`) as the menu's, translated: a frame's work of its own after the read's. */
+export function made(d: ReadDecls): { generation: number; decls: Decl[] } {
+  langNow();
+  typed = new Set(d.decls.filter((x) => x.kind === "text").map((x) => x.key));
+  return { generation: d.generation, decls: d.decls.map(decl) };
+}
+
 /** The declarations, translated (the read itself as the module's, and its generation). */
 export function decls(): { generation: number; decls: Decl[] } {
-  langNow();
-  const d = raw.decls();
-  typed = new Set(d.decls.filter((x) => x.kind === "text").map((x) => x.key));
-  return { ...d, decls: d.decls.map(decl) };
+  return made(readDecls());
 }
 
 /** Each key's row as last read, as the renderer gave it and as shown: a row read again with the same fields is the same

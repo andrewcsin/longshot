@@ -106,6 +106,8 @@ let declsAsked = false;
 let declsWait = 0;
 /** The declarations read this frame, laid out at the next (the generation's read and its layout: a frame each). */
 let declsPending: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
+/** The declarations as read this frame, made the menu's at the next (then laid out at the one after). */
+let declsRaw: host.ReadDecls | null = null;
 /** A read wanted at the next frame: a change the menu made settled, the menu opened, the generation moved on. */
 let stale = true;
 /** Game seconds since the rows were read. */
@@ -182,6 +184,12 @@ function read(before: Data, view: View, dt: number): Data {
   since += Number.isFinite(dt) && dt > 0 ? dt : 0;
   const same = (): Data => view === before.view ? before : { ...before, view };
   const due = stale || since >= REREAD_S || !before.ready;
+  if (declsRaw !== null) {
+    // (the read, its making and its layout a frame each: together they ran past a callback's 5 ms)
+    declsPending = host.made(declsRaw);
+    declsRaw = null;
+    return before;
+  }
   if (declsPending !== null) {
     // (the declarations read last frame laid out in a frame of their own: the read and the layout together ran past a
     // callback's 5 ms on a loaded PC, l8 run 5's system/menu faults)
@@ -203,7 +211,7 @@ function read(before: Data, view: View, dt: number): Data {
   if (due && declsWait <= 0 && (declsRead === null || host.state().generation !== declsRead.generation)) {
     // (the renderer moves the generation on when the menu's language changes: the texts are made again)
     declsAsked = true;
-    declsPending = host.decls();
+    declsRaw = host.readDecls();
     declsAsked = false;
     return before;
   }

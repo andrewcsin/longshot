@@ -421,9 +421,9 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 // (game/mods/mods-tab): each mod's keys (game.h game_mod_keys: a debug page's key opens it, a mod's keys close its focused
 // window) and the permission prompt, which opens the menu for the hosted tree to show (game_mod_prompt) ----
 int64_t mods_now_ns() { return prof_now(); }
-/// The page whose rows the menu system mod read last, and when (mods_now_ns): it reads a page's rows only while it shows the
-/// page, so this is the page on screen (menu_on_tab)
-std::atomic<int64_t> page_read_ns{0};
+/// The page the menu system mod shows, as the game told it (LS_ACTION_PAGE: the page of the rows it read last; it reads a
+/// page's rows as it shows it, and only then): menu_on_tab's. (It was the rows' reads themselves, timed, until MKWVK 77
+/// took the rows off the API: never told since, so the microphone test stopped at once)
 std::mutex page_read_mu;
 std::string page_read;
 /// A Keybind's name of a virtual key ("A", "F5", "Num3", "LShift", ...), nullptr for one it does not name
@@ -718,8 +718,8 @@ void menu_quit_game() {
     if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
 }
 bool menu_on_tab(const char* tab) {
-    // (the menu system mod's page on screen: the one whose rows it read in the last half second)
-    if (!open_now.load() || page != 0 || mods_now_ns() - page_read_ns.load() > 500000000LL) return false;
+    // (the menu system mod's page on screen, as the game told it: LS_ACTION_PAGE)
+    if (!open_now.load() || page != 0) return false;
     std::lock_guard lk(page_read_mu);
     return page_read == tab;
 }
@@ -1497,6 +1497,11 @@ int menu_renderer_action(const LsRendererAction* a) {
     case LS_ACTION_SAVE_CACHE:
         pipeline_cache_save(true);
         return 1;
+    case LS_ACTION_PAGE: {
+        std::lock_guard lk(page_read_mu);
+        page_read = key;
+        return 1;
+    }
     case LS_ACTION_CLOSE:
         close_asked.store(false, std::memory_order_release);
         close_wanted.store(true, std::memory_order_release);

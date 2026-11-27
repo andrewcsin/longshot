@@ -753,6 +753,9 @@ pub enum Action<'a> {
     },
     /// A mod's debug page opened in play (the menu closes).
     Debug(&'a str),
+    /// The page the menu shows now, by its id (a tab's, or the page a link opened): the microphone test runs while it
+    /// is Audio.
+    Page(&'a str),
     /// Closing the menu asks the game first (`close_asked`), or not.
     HoldClose(bool),
     /// The menu closed, as the player closes it.
@@ -815,6 +818,7 @@ pub fn action(a: Action<'_>) -> i32 {
         Action::HoldClose(on) => (5, "", i32::from(on), false),
         Action::Close => (6, "", 0, false),
         Action::SaveCache => (7, "", 0, false),
+        Action::Page(k) => (8, k, 0, false),
     };
     let Ok(key) = std::ffi::CString::new(key) else { return -2 };
     let raw = LsRendererAction {

@@ -47,6 +47,8 @@ pub const TEXT_MAX: usize = 4096;
 #[derive(Debug, Default)]
 pub(crate) struct SettingsHostService {
     told: Option<(u64, bool)>,
+    /// The page last told to the renderer ([`tell_page`]).
+    page_told: Option<String>,
     /// The Play recording page's (the host's input recordings).
     recordings: super::recordings::Recordings,
     /// The menu's questions, the game's own: the Output resolution's preview and the restart asked at the close.
@@ -1105,6 +1107,9 @@ impl SettingsHostApi for Services {
             .collect::<ApiResult<Vec<&str>>>()?;
         read_count(1, keys.len());
         let rows = self.menu_rows();
+        tell_page(&mut self.settings_host.borrow_mut().page_told, &rows, &keys, &|a| {
+            let _ = link::action(a);
+        });
         let caps = link::capabilities();
         let status = link::status();
         let pending = self.restart_pending();
@@ -1308,6 +1313,18 @@ fn set_takes(binding: bool, v: i32) -> bool {
     !(binding && v & (bind::ASK | bind::SWAP) != 0)
 }
 
+/// The page the menu shows told to the renderer (`Action::Page`) when it moved: the page of the first placed row among
+/// the keys `rows` read (the menu reads a page's rows as it shows it; a key of no row, the Play recording page's, says
+/// nothing). The renderer runs the microphone test while it is Audio (menu_on_tab).
+fn tell_page(told: &mut Option<String>, rows: &[MenuRow], keys: &[&str], act: &dyn Fn(link::Action<'_>)) {
+    let page = keys.iter().find_map(|k| rows.iter().find(|r| r.key == *k && placed(r) && !r.section.tab.is_empty()));
+    let Some(page) = page.map(|r| r.section.tab.as_ref()) else { return };
+    if told.as_deref() != Some(page) {
+        act(link::Action::Page(page));
+        *told = Some(page.to_owned());
+    }
+}
+
 /// Restart now, in the old order: nothing lost. The options file written and the pipeline cache saved whole, then the
 /// renderer's Restart pressed (the window closes, the game starts again).
 fn restart_now(save_options: &dyn Fn(), act: &dyn Fn(link::Action<'_>)) {
@@ -1324,6 +1341,47 @@ mod tests {
         let log = RefCell::new(Vec::new());
         restart_now(&|| log.borrow_mut().push("options".to_owned()), &|a| log.borrow_mut().push(format!("{a:?}")));
         assert_eq!(*log.borrow(), ["options", "SaveCache", "Press(\"restart\")"], "the saves first, then the restart");
+    }
+
+    #[test]
+    fn the_rows_read_tell_the_renderer_the_page_shown() {
+        use std::cell::RefCell;
+        let row = |key: &str, tab: &str| MenuRow {
+            mod_id: "system/audio".into(),
+            key: key.into(),
+            label: key.into(),
+            help: String::new(),
+            kind: SettingKind::Button,
+            section: crate::settings::Section {
+                tab: tab.to_owned().into(),
+                heading: "".into(),
+                order: 0,
+                after: None,
+                before: None,
+            },
+            restart: false,
+            preset_exempt: true,
+            value: SettingValue::None,
+            text: String::new(),
+            format: crate::settings::Format::PLAIN,
+            default: SettingValue::None,
+            shown: true,
+            locked: String::new(),
+            native: crate::settings::NativeUse::default(),
+        };
+        let rows = [row("test_microphone", "audio"), row("vsync", "graphics"), row("fov", "mods")];
+        let log = RefCell::new(Vec::new());
+        let act = |a: link::Action<'_>| log.borrow_mut().push(format!("{a:?}"));
+        let mut told = None;
+        tell_page(&mut told, &rows, &["@question", "test_microphone"], &act);
+        tell_page(&mut told, &rows, &["test_microphone"], &act);
+        tell_page(&mut told, &rows, &["fov", "recording_1"], &act);
+        tell_page(&mut told, &rows, &["vsync"], &act);
+        assert_eq!(
+            *log.borrow(),
+            ["Page(\"audio\")", "Page(\"graphics\")"],
+            "Audio told once (the mic test runs there: menu_on_tab), nothing for keys of no placed row, then Graphics"
+        );
     }
 
     #[test]

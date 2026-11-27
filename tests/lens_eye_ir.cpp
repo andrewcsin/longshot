@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Lens of Truth eye pass (ir_opt/lens_eye_pass.h) on synthetic fragment programs: the game's eye edge, 0.9 - 0.9 (1.26984131 x)^2,
+// takes the picture's shape over 1.4 from the camera bank's projection (16:9 the game's constant again, 2.37 wider, a projection
+// with no sane shape the game's constant); the shapes it must not take are left as they are. The pass's IR is interpreted here.
+// tests/test_lens_eye_pass.py builds and runs it.
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#include <unordered_map>
+#include "shader_recompiler/frontend/ir/ir_emitter.h"
+#include "shader_recompiler/frontend/ir/program.h"
+#include "shader_recompiler/object_pool.h"
+#include "shader_recompiler/ir_opt/lens_eye_pass.h"
+
+using namespace Shader;
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
+
+enum class Shape { Game, NoEdge, OtherEdge, TwoEyes, Vertex, NoCameraBank };
+
+struct Built {
+    ObjectPool<IR::Inst> insts{256};
+    ObjectPool<IR::Block> blocks{4};
+    IR::Program program;
+    IR::Inst* scale{};
+    IR::Inst* edge{};
+};
+
+void build(Built& b, Shape shape) {
+    IR::Block* block = b.blocks.Create(b.insts);
+    b.program.blocks.push_back(block);
+    b.program.post_order_blocks.push_back(block);
+    b.program.stage = shape == Shape::Vertex ? Stage::VertexB : Stage::Fragment;
+    // (as the game's program has it: the camera bank read already, its near and far)
+    if (shape != Shape::NoCameraBank) {
+        b.program.info.constant_buffer_mask |= 1u << 13;
+        b.program.info.constant_buffer_used_sizes[13] = 0x30;
+    }
+    IR::IREmitter ir{*block};
+    const IR::F32 x = ir.GetAttribute(IR::Attribute::Generic0X);
+    const IR::F32 y = ir.GetAttribute(IR::Attribute::Generic0Y);
+    const auto eye = [&](IR::F32 at) {
+        const IR::F32 scaled = ir.FPMul(at, ir.Imm32(1.26984131f));
+        b.scale = scaled.InstRecursive();
+        const IR::F32 square = ir.FPMul(scaled, scaled);
+        const float k = shape == Shape::OtherEdge ? 0.8f : 0.9f;
+        const IR::F32 edge = shape == Shape::NoEdge ? IR::F32{ir.FPAdd(square, ir.Imm32(0.9f))}
+                                                    : IR::F32{ir.FPFma(square, ir.Imm32(-k), ir.Imm32(k))};
+        b.edge = edge.InstRecursive();
+        return edge;
+    };
+    IR::F32 inside = ir.FPFma(IR::F32{ir.FPAbs(y)}, ir.Imm32(-1.0f), eye(x));
+    if (shape == Shape::TwoEyes) inside = ir.FPAdd(inside, eye(y));
+    ir.SetFragColor(0, 0, inside);
+}
+
+struct Eval {
+    float x, y, px, py;
+    std::unordered_map<const IR::Inst*, double> memo;
+    double operator()(const IR::Value& v) {
+        if (v.IsImmediate()) {
+            const IR::Value r = v.Resolve();
+            if (r.Type() == IR::Type::U1) return r.U1() ? 1.0 : 0.0;
+            if (r.Type() == IR::Type::F32) return r.F32();
+            return r.U32();
+        }
+        const IR::Inst* n = v.InstRecursive();
+        if (const auto it = memo.find(n); it != memo.end()) return it->second;
+        auto a = [&](size_t i) { return float((*this)(n->Arg(i))); };
+        float r;
+        switch (n->GetOpcode()) {
+        case IR::Opcode::GetAttribute: r = n->Arg(0).Attribute() == IR::Attribute::Generic0X ? x : y; break;
+        case IR::Opcode::GetCbufF32: {
+            if (n->Arg(0).U32() != 13) throw std::runtime_error("bank");
+            const u32 at = n->Arg(1).U32();
+            r = at == 0x80 ? px : at == 0x94 ? py : throw std::runtime_error("cbuf");
+            break;
+        }
+        case IR::Opcode::FPAdd32: r = a(0) + a(1); break;
+        case IR::Opcode::FPMul32: r = a(0) * a(1); break;
+        case IR::Opcode::FPFma32: r = std::fma(a(0), a(1), a(2)); break;
+        case IR::Opcode::FPAbs32: r = std::fabs(a(0)); break;
+        case IR::Opcode::FPRecip32: r = 1.0f / a(0); break;
+        case IR::Opcode::SelectF32: r = a(0) != 0.0f ? a(1) : a(2); break;
+        case IR::Opcode::FPOrdGreaterThan32: r = a(0) > a(1); break;
+        case IR::Opcode::FPOrdLessThan32: r = a(0) < a(1); break;
+        case IR::Opcode::LogicalAnd: r = a(0) != 0.0f && a(1) != 0.0f; break;
+        default: throw std::runtime_error("an opcode the fixture does not evaluate");
+        }
+        return memo[n] = r;
+    }
+};
+
+/// Whether every instruction's operands are made before it in the block (the pass's insertion point dominates its uses)
+bool defined_before_use(const IR::Block& block) {
+    std::unordered_map<const IR::Inst*, size_t> at;
+    size_t i = 0;
+    for (const IR::Inst& inst : block.Instructions()) at[&inst] = i++;
+    for (const IR::Inst& inst : block.Instructions())
+        for (size_t a = 0; a < inst.NumArgs(); a++)
+            if (!inst.Arg(a).IsImmediate()) {
+                const auto it = at.find(inst.Arg(a).InstRecursive());
+                if (it == at.end() || it->second >= at[&inst]) return false;
+            }
+    return true;
+}
+
+/// The eye's half width on the picture, in half heights, for a projection: where its edge meets y = 0
+float half_width(Built& b, float px, float py) {
+    float lo = 0.0f, hi = 4.0f;   // (past the picture's side: 4:3 has the eye wider than the picture)
+    for (int i = 0; i < 60; i++) {
+        const float mid = 0.5f * (lo + hi);
+        Eval e{mid, 0.0f, px, py, {}};
+        (e(IR::Value{b.edge}) > 0.0 ? lo : hi) = mid;
+    }
+    return lo * (py / px);
+}
+
+int main() {
+    const float py = 2.14450693f;   // (50 degrees high, as the camera bank had it)
+    {
+        Built b;
+        build(b, Shape::Game);
+        const char* why = Optimization::LensEyePass(b.program);
+        if (why) std::fprintf(stderr, "the game's shape refused: %s\n", why);
+        CHECK(why == nullptr);
+        CHECK(defined_before_use(*b.program.blocks.front()));
+        CHECK(b.program.info.constant_buffer_used_sizes[13] >= 0x98);
+        // (16:9: the game's constant, to the bit)
+        Eval e169{1.0f, 0.0f, py / (16.0f / 9.0f), py, {}};
+        const float s169 = float(e169(b.scale->Arg(1)));
+        CHECK(std::fabs(s169 - 1.26984131f) <= 2e-7f);
+        // (each shape: the eye 1.4 half heights wide, as the reveal)
+        for (const float shape : {16.0f / 9.0f, 2.37037037f, 2.4f, 32.0f / 9.0f, 4.0f / 3.0f}) {
+            const float w = half_width(b, py / shape, py);
+            if (std::fabs(w - 1.4f) > 1e-4f) std::fprintf(stderr, "shape %g: half width %g\n", shape, w);
+            CHECK(std::fabs(w - 1.4f) <= 1e-4f);
+        }
+        // (no sane projection: an unbound bank's zeros, NaN: the game's constant)
+        for (const auto& [px, pyy] : {std::pair{0.0f, py}, std::pair{0.0f, 0.0f}, std::pair{std::nanf(""), py}, std::pair{py, 0.0f}}) {
+            Eval e{1.0f, 0.0f, px, pyy, {}};
+            CHECK(float(e(b.scale->Arg(1))) == 1.26984131f);
+        }
+    }
+    for (const Shape shape : {Shape::NoEdge, Shape::OtherEdge, Shape::TwoEyes, Shape::Vertex, Shape::NoCameraBank}) {
+        Built b;
+        build(b, shape);
+        const size_t before = b.program.blocks.front()->Instructions().size();
+        const char* why = Optimization::LensEyePass(b.program);
+        CHECK(why != nullptr);
+        CHECK(b.program.blocks.front()->Instructions().size() == before);
+        CHECK(b.scale->Arg(1).IsImmediate());
+    }
+    std::printf("PASS: the Lens of Truth eye pass\n");
+    return 0;
+}

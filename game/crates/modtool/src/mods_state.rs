@@ -419,7 +419,10 @@ impl TomlFile {
             return Ok(false);
         }
         if self.broken {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the settings file is not TOML: left as it is"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the settings file is not TOML: left as it is",
+            ));
         }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -443,9 +446,15 @@ impl OptionsFile for TomlFile {
 
     fn set_line(&self, key: &str, text: &str) {
         let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = tables.iter().find(|(_, t)| t.as_table().is_some_and(|t| t.contains_key(key))).map(|(n, _)| n.clone());
+        let held =
+            tables.iter().find(|(_, t)| t.as_table().is_some_and(|t| t.contains_key(key))).map(|(n, _)| n.clone());
         let table = held.unwrap_or_else(|| {
-            self.owners.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned().unwrap_or_else(|| LINES.to_owned())
+            self.owners
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| LINES.to_owned())
         });
         let t = tables.entry(table).or_insert_with(|| toml::Value::Table(toml::Table::new()));
         let Some(t) = t.as_table_mut() else { return };
@@ -472,7 +481,8 @@ mod tests {
     #[test]
     fn the_settings_file_keeps_every_other_line() {
         let s = Scratch::new("toml-keep");
-        let p = s.write("settings.toml", "[\"system/graphics\"]\nvsync = true\nfov = 100\n\n[lines]\npad_a = \"1,2\"\n");
+        let p =
+            s.write("settings.toml", "[\"system/graphics\"]\nvsync = true\nfov = 100\n\n[lines]\npad_a = \"1,2\"\n");
         let f = TomlFile::open(&p, None);
         assert_eq!(f.line("fov").as_deref(), Some("100"));
         assert_eq!(f.line("vsync").as_deref(), Some("1"));

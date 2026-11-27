@@ -228,8 +228,13 @@ fn settings_are_shown_and_changed_as_the_mods_tab_does() {
     assert_eq!(r["changed"], json!(["speed", "zoom"]));
     assert_eq!(r["settings"][0]["value"], 7);
     assert_eq!(r["settings"][1]["value"], true);
-    let file: toml::Table = std::fs::read_to_string(s.path().join("profile/settings/settings.toml")).unwrap().parse().unwrap();
-    assert_eq!(file["me/good"]["zoom"].as_integer(), Some(1), "an options setting is its line, under its mod, in settings.toml");
+    let file: toml::Table =
+        std::fs::read_to_string(s.path().join("profile/settings/settings.toml")).unwrap().parse().unwrap();
+    assert_eq!(
+        file["me/good"]["zoom"].as_integer(),
+        Some(1),
+        "an options setting is its line, under its mod, in settings.toml"
+    );
     let store = std::fs::read_dir(s.path().join("user/modstore/profile")).unwrap().next().unwrap().unwrap().path();
     let text = std::fs::read_to_string(store.join("me~good+settings.json")).unwrap();
     assert!(text.contains("\"speed\":7"), "{text}");

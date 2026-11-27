@@ -31,8 +31,6 @@ UNTRANSLATED = {   # (rebuilt for #2434 f: the renderer's formats gone, the game
     '%s': 'a name as it is',
     '%s\n\n%s': 'two paragraphs',
     '%s, %s': 'a list',
-    '%ux%u': 'a size',
-    '%s / %s': 'two times',
     '%u:%02u': 'a time',
     '%d %s %02d:%02d': 'a date (its month a text of its own)',
     '%d %s %02d:%02d · %s': 'a date and a map',
@@ -86,18 +84,8 @@ UNTRANSLATED = {   # (rebuilt for #2434 f: the renderer's formats gone, the game
     'Toggle HUD': 'no translation yet',
     'Upscaler': 'no translation yet',
     'Walk': 'no translation yet',
-    '12.5m': 'a number and its unit',
-    'Busy': 'no translation yet',
-    'F7': "a key's name",
-    'k': "a key's name",
-    'menu.close': "a key the menu mod's own strings give",
-    'Nov': "a month (the debug tab's dates)",
-    'Visit an area with simulated turf to tune it.': 'no translation yet',
     'Applied': 'no translation yet',
     'CNN (E)': 'no translation yet',
-    'Intel XeSS: off for this run (RX_VK_XESS=0).': 'no translation yet',
-    "No tag was found in ten seconds. Hold it flat on the controller's logo and scan again.": 'no translation yet',
-    "The picture stays SDR: HDR is off for this display in Windows' display settings.": 'no translation yet',
 }
 # (keys some files leave out: the same word in those languages)
 SAME_IN_SOME = {
@@ -132,7 +120,7 @@ def keys_now():
     layout = (ROOT / "game" / "mods" / "menu" / "src" / "layout.ts").read_text(encoding="utf-8")
     keys.update(re.findall(r'label: "((?:[^"\\]|\\.)*)"', layout))
     for p in sorted((ROOT / "game" / "crates" / "api" / "src" / "services").glob("*.rs")):
-        text = p.read_text(encoding="utf-8")
+        text = p.read_text(encoding="utf-8").split("\n#[cfg(test)]")[0]   # (a test's made-up rows are no menu's)
         for lit in re.findall(r'"key": "((?:[^"\\]|\\.)*)"', text) + re.findall(r'text_json\("((?:[^"\\]|\\.)*)"\)', text):
             if lit:
                 keys.add(rust_unescape(lit))

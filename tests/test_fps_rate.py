@@ -22,7 +22,8 @@ def main():
     # (menu_tick measures the statistics a mod reads in stats_tick, longshot/stats)
     if "stats_tick();" not in tick or "fps_take(" not in block(source, "static void stats_tick("):
         raise SystemExit("the counter still divides the frames since launch by one second")
-    fn = block(source, "bool fps_take(")
+    declared = source.index("bool fps_take(")   # (declared above stats_tick, defined after it)
+    fn = block(source[source.index("bool fps_take(", declared + 1):], "bool fps_take(")
     fixture = r'''#include <cstdint>
 #include <cstdio>
 #include <cstdlib>

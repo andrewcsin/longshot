@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
-use crate::mods_state::{self, TomlFile, ModsState, ReadOnly};
+use crate::mods_state::{self, ModsState, ReadOnly, TomlFile};
 use crate::ops::{self, OpError};
 use crate::out::Out;
 use crate::profile::Trust;

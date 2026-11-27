@@ -2618,8 +2618,12 @@ MENU_SETTINGS(toggles, "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r
         {HOS_SW_L, now.bind_l},       {HOS_SW_R, now.bind_r},         {HOS_SW_ZL, now.bind_zl},     {HOS_SW_ZR, now.bind_zr},
         {HOS_SW_LS, now.bind_ls},     {HOS_SW_RS, now.bind_rs},       {HOS_SW_UP, now.bind_up},     {HOS_SW_DOWN, now.bind_down},
         {HOS_SW_LEFT, now.bind_left}, {HOS_SW_RIGHT, now.bind_right}, {HOS_KEY_SPRINT, now.bind_sprint}};
-    for (const auto& [button, v] : on)
-        if (toggle_on(button) != (v != 0)) toggle_set(button, v != 0);
+    for (const auto& [button, v] : on) {
+        if (toggle_on(button) == (v != 0)) continue;
+        // (the start pass: the values alone; menu_init tells the host Sprint's after it)
+        if (menu::starting() && button == HOS_KEY_SPRINT) opts.sprint_toggle = v != 0;
+        else toggle_set(button, v != 0);
+    }
 }
 // (#2434 f: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
 // play it changes through the game's preview, LS_PREVIEW_*)

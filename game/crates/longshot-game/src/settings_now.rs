@@ -690,7 +690,21 @@ mod tests {
             }
             held += 1;
         }
-        assert!(held > 100, "the area mods hold FROZEN's engine keys ({held})");
+        // (the rest of FROZEN is the optional system mods' own settings, a mod's line like any, and a few that are not
+        // the options file's values: each is still some built-in mod's declaration)
+        assert!(held > 80, "the area mods hold FROZEN's engine keys ({held})");
+        let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+        let manifests: Vec<String> = std::fs::read_dir(&mods)
+            .expect("game/mods")
+            .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("mod.json")).ok())
+            .collect();
+        let declared = |k: &str| {
+            let (a, b) = (format!("\"id\": \"{k}\""), format!("\"id\":\"{k}\""));
+            manifests.iter().any(|m| m.contains(&a) || m.contains(&b))
+        };
+        let unknown: Vec<&String> =
+            frozen.iter().filter(|k| !declared(k) && k.as_str() != "discord_status").collect();
+        assert!(unknown.is_empty(), "FROZEN keys no built-in mod declares: {unknown:?}");
         text.push_str(
             "audio_output_device_id={0.0.1.00000000}.{abc}\naudio_output_device_name=Speakers\nfullscreen_monitor_id=DISPLAY2\n\
              fullscreen_monitor_name=LG\nmicrophone_device=USB Mic\ngpu_device_id=10de:2204\nmemory_budget=3\n\

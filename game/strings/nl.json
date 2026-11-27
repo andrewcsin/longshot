@@ -61,5 +61,6 @@
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "De systeemmod van het menu (%s) is na %s fouten gestopt, dus dit is het reservemenu. De laatste: %s",
  "Restart the menu": "Menu opnieuw starten",
  "Base %.0f": "Basis %.0f",
- "Base %.0f, %s": "Basis %.0f, %s"
+ "Base %.0f, %s": "Basis %.0f, %s",
+ "%ux%u (native)": "%ux%u (native)"
 }

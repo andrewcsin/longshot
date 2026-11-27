@@ -61,5 +61,6 @@
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "Системный мод меню (%s) остановлен после %s сбоев, поэтому показано запасное меню. Последний: %s",
  "Restart the menu": "Перезапустить меню",
  "Base %.0f": "База %.0f",
- "Base %.0f, %s": "База %.0f, %s"
+ "Base %.0f, %s": "База %.0f, %s",
+ "%ux%u (native)": "%ux%u (нативное)"
 }

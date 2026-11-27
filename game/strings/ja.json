@@ -61,5 +61,6 @@
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "メニューのシステム MOD (%s) が %s 回のエラーで停止したため、これは代替メニューです。最後のエラー: %s",
  "Restart the menu": "メニューを再起動",
  "Base %.0f": "ベース %.0f",
- "Base %.0f, %s": "ベース %.0f, %s"
+ "Base %.0f, %s": "ベース %.0f, %s",
+ "%ux%u (native)": "%ux%u (ネイティブ)"
 }

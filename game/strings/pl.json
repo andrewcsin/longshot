@@ -61,5 +61,6 @@
  "The menu's system mod (%s) stopped after %s faults, so this is the fallback. The last: %s": "Mod systemowy menu (%s) zatrzymał się po %s błędach, więc to jest menu zastępcze. Ostatni: %s",
  "Restart the menu": "Uruchom menu ponownie",
  "Base %.0f": "Bazowe %.0f",
- "Base %.0f, %s": "Bazowe %.0f, %s"
+ "Base %.0f, %s": "Bazowe %.0f, %s",
+ "%ux%u (native)": "%ux%u (natywna)"
 }

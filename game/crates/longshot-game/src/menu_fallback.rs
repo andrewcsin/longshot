@@ -8,7 +8,7 @@
 //!
 //! Its rows: what happened to the menu (it never started, or it stopped after its faults, the last one's reason), Resume
 //! (closes the menu: the host's `@close` key), Restart the menu (system/menu started again, when it stopped), Output
-//! resolution (the renderer's `output_res` row), Turn mods off (every mod of the player's switched off, from the next
+//! resolution (the `output_res` setting, this PC's sizes from the renderer's capabilities), Turn mods off (every mod of the player's switched off, from the next
 //! start) with Restart now after it, and Quit (asked first). Built only while the menu is open.
 
 use std::collections::BTreeMap;
@@ -19,9 +19,9 @@ use api::json::string as js;
 use api::loader::{Edit, Loader, State};
 use api::script::FaultStop;
 use api::services::Services;
+use api::settings::{SettingKind, SettingValue};
 use game_sites::MainThread;
 use game_ui::events::{Kind, Payload};
-use host_sys::renderer_settings as rs;
 use host_sys::settings_link;
 
 /// The engine tree's id.
@@ -30,7 +30,7 @@ pub const ID: &str = "engine:menu-fallback";
 pub const MENU_MODS: [&str; 2] = ["system/menu", "system/mods-tab"];
 /// The menu's own system mod (the one Restart the menu starts again).
 pub const MENU: &str = "system/menu";
-/// The renderer's row of the output resolution.
+/// The Output resolution setting's key.
 pub const RESOLUTION: &str = "output_res";
 /// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
 #[cfg(test)]
@@ -121,8 +121,11 @@ impl Down {
 pub struct Facts {
     /// Why the menu is not there.
     pub down: Down,
-    /// `output_res`'s texts of its values, its values and its value now (`None`: no such row).
+    /// `output_res`'s texts of its values (in English: the page translates them), its values and its value now
+    /// (`None`: no such row).
     pub resolution: Option<(Vec<String>, Vec<i32>, i32)>,
+    /// Which of those values is the monitor's own size (`WxH`, shown `%ux%u (native)` in the menu's language).
+    pub native: Option<usize>,
     /// The player's mods that are on (the ones Turn mods off switches off).
     pub mods_on: Vec<String>,
 }
@@ -251,7 +254,12 @@ pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Bu
             t.button(sec, "@restart-menu", &tr("Restart the menu"), "", Some(Action::RestartMenu(id.clone())));
         }
         if let Some((texts, values, now)) = &facts.resolution {
-            let options = texts.iter().map(|o| js(o)).collect::<Vec<_>>().join(",");
+            let options = texts
+                .iter()
+                .enumerate()
+                .map(|(i, o)| js(&if facts.native == Some(i) { native_text(&tr, o) } else { tr(o) }))
+                .collect::<Vec<_>>()
+                .join(",");
             let index = values.iter().position(|v| v == now).unwrap_or(0);
             let label = tr("Output resolution");
             let field = t.node(sec, "Box", &format!("\"style\":{FIELD}"));
@@ -284,29 +292,47 @@ pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Bu
     Built { ops: format!("[{}]", t.ops.join(",")), actions: t.actions }
 }
 
-/// The facts now: why the menu is down (as given), the renderer's resolution row and the loader's mods.
-/// A renderer's text as the page shows it: its English, never the key and values a made text carries after it
-/// (`"5120x1440\u{1f}{\"key\":\"%ux%u\",...}"` is `5120x1440`).
-fn shown(text: &str) -> String {
-    rs::text_parts(text).0.to_owned()
+/// The Output resolution setting's choices as the page shows them: its own (the game's size), then this PC's output
+/// sizes (`WxH`, `WxH (native)` the monitor's own: the renderer's capabilities), with their values (each its index) and
+/// the one chosen; `None` with no such setting.
+#[allow(clippy::type_complexity, reason = "Facts' fields, as they are")]
+fn resolution_of(services: &Services) -> Option<((Vec<String>, Vec<i32>, i32), Option<usize>)> {
+    let rows = services.settings.borrow().menu().rows();
+    let r = rows.iter().find(|r| r.key == RESOLUTION)?;
+    let SettingKind::Choice { choices, .. } = &r.kind else { return None };
+    let mut texts: Vec<String> = choices.iter().map(|c| (*c).to_owned()).collect();
+    let mut native = None;
+    if let Some(caps) = host_sys::settings_link::capabilities() {
+        native = caps.sizes().iter().position(|z| z.monitors == 1).map(|i| i + texts.len());
+        texts.extend(caps.sizes().iter().map(size_text));
+    }
+    texts.truncate(CHOICES);
+    let values = (0..i32::try_from(texts.len()).unwrap_or(0)).collect();
+    let now = match r.value {
+        SettingValue::Int(i) => i32::try_from(i).unwrap_or(0),
+        _ => 0,
+    };
+    Some(((texts, values, now), native.filter(|i| *i < CHOICES)))
 }
 
-fn facts(down: Down) -> Facts {
-    let (_, decls) = rs::list();
-    let resolution = decls.iter().find(|d| d.key == RESOLUTION).and_then(|d| {
-        let step = d.step.max(1);
-        let values: Vec<i32> =
-            std::iter::successors(Some(d.lo), |v| v.checked_add(step).filter(|n| *n <= d.hi)).take(CHOICES).collect();
-        let texts = values
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| shown(&d.choices.get(i).cloned().unwrap_or_else(|| rs::text(&d.key, v))))
-            .collect();
-        rs::state(&d.key).map(|s| (texts, values, s.value))
-    });
+/// An output size as the page names it, `WxH`. (The Aspect ratio's widening of a 16:9 size to the monitor's shape,
+/// the renderer's `picture_for`, is not in the capabilities: shown as the size itself.)
+fn size_text(z: &host_sys::settings_link::LsSize) -> String {
+    format!("{}x{}", z.w, z.h)
+}
+
+/// The monitor's own size `WxH` as `%ux%u (native)` says it, in the language `tr` looks up.
+fn native_text(tr: &dyn Fn(&str) -> String, size: &str) -> String {
+    let (w, h) = size.split_once('x').unwrap_or((size, ""));
+    tr("%ux%u (native)").replacen("%u", w, 1).replacen("%u", h, 1)
+}
+
+/// The facts now: why the menu is down (as given), the Output resolution setting and the loader's mods.
+fn facts(down: Down, services: &Services) -> Facts {
+    let (resolution, native) = resolution_of(services).map_or((None, None), |(r, n)| (Some(r), n));
     let snap = crate::mods_host::latest(true);
     let mods_on = snap.rows.iter().filter(|r| r.enabled && !r.system && !r.required).map(|r| r.id.clone()).collect();
-    Facts { down, resolution, mods_on }
+    Facts { down, resolution, native, mods_on }
 }
 
 /// Why the first of the menu's system mods that does not run (`runs` says which do) is down, as the loader's row of it
@@ -335,7 +361,7 @@ struct Fallback {
 static STATE: Mutex<Option<Fallback>> = Mutex::new(None);
 
 impl Fallback {
-    fn apply(&mut self, node: u32, kind: Kind, number: Option<f64>) {
+    fn apply(&mut self, services: &Services, node: u32, kind: Kind, number: Option<f64>) {
         let Some(a) = self.built.actions.get(&node).cloned() else { return };
         match (a, kind) {
             (Action::AskQuit, Kind::Press) => self.asking = true,
@@ -345,7 +371,7 @@ impl Fallback {
                 let _ = settings_link::action(settings_link::Action::Press("quit"));
             }
             (Action::ModsOff, Kind::Press) => {
-                for id in facts(Down::default()).mods_on {
+                for id in facts(Down::default(), services).mods_on {
                     crate::mods_host::queue(Edit::Switch { id, on: false });
                 }
                 self.turned_off = true;
@@ -360,7 +386,10 @@ impl Fallback {
                 let i = number.filter(|v| v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 1e6);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 if let Some(&v) = i.and_then(|i| values.get(i as usize)) {
-                    rs::set(RESOLUTION, v);
+                    let menu = services.settings.borrow().menu();
+                    if let Some(r) = menu.rows().iter().find(|r| r.key == RESOLUTION) {
+                        menu.set(&r.mod_id, RESOLUTION, SettingValue::Int(i64::from(v)));
+                    }
                 }
             }
             _ => {}
@@ -379,7 +408,7 @@ pub fn frame(main: &MainThread, services: &Services, down: Down) {
             Payload::Number(n) => Some(n),
             _ => None,
         };
-        st.apply(e.node, e.kind, n);
+        st.apply(services, e.node, e.kind, n);
     }
     let want = wanted(&|m| services.runs(&ModId::new(m)));
     if !want {
@@ -392,7 +421,7 @@ pub fn frame(main: &MainThread, services: &Services, down: Down) {
     if !host_sys::settings_link::menu_open() && st.shown {
         return;
     }
-    let b = build(&facts(down), st.asking, st.turned_off);
+    let b = build(&facts(down, services), st.asking, st.turned_off);
     if b.ops != st.built.ops {
         st.built = b;
         st.shown = true;
@@ -405,10 +434,17 @@ pub fn frame(main: &MainThread, services: &Services, down: Down) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_made_text_shows_its_english_alone() {
-        let made = "5120x1440\u{1f}{\"key\":\"%ux%u\",\"vars\":[5120,1440]}";
-        assert_eq!(shown(made), "5120x1440", "never the separator and the key's JSON");
-        assert_eq!(shown("Native"), "Native");
+    fn an_output_size_is_its_width_and_height_never_a_made_text() {
+        let z = |w, h, monitors| host_sys::settings_link::LsSize { w, h, monitors, reserved: [0; 3] };
+        assert_eq!(size_text(&z(5120, 1440, 0)), "5120x1440");
+        assert_eq!(size_text(&z(3840, 2160, 1)), "3840x2160", "the monitor's own: marked by the page");
+        let f = Facts {
+            resolution: Some((vec!["Game's (2048x1152)".into(), "3840x2160".into()], vec![0, 1], 1)),
+            native: Some(1),
+            ..Facts::default()
+        };
+        let b = build_in("en", &f, false, false);
+        assert!(b.ops.contains("\"3840x2160 (native)\""), "{}", b.ops);
     }
 
     use super::*;

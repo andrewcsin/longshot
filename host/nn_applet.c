@@ -134,7 +134,7 @@ static int handheld(void) {
     }
     return v;
 }
-/* (longshot) The Insert menu's Output resolution (output_res=, HOS_OUTPUT_RES over it), docked only: a size, "<width>x<height>",
+/* (longshot) The Insert menu's Output resolution (output_res=, the run's LONGSHOT_SET over it), docked only: a size, "<width>x<height>",
    each side a multiple of 8 (rounded down to one), at least 640 x 360, at most 5120 x 2880's pixels (the largest the render
    targets' pool, hos_rt_pool_size, was played at) and between 5:4 and 48:9 in shape (host/hos_main.c's screen shapes); anything
    else is the game's own size, said in the log. The menu offers 2048x1152 and the screen's display modes (gpu/vk/display_modes.h;
@@ -174,9 +174,8 @@ static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
     if (!read) {
         read = 1;
         char text[80] = "";
-        const char *e = getenv("HOS_OUTPUT_RES");
-        const int chosen = e || ini_text("output_res", text, sizeof text);
-        if (!handheld() && chosen) hos_output_parse(e ? e : text, &output_w, &output_h);
+        const int chosen = ini_text("output_res", text, sizeof text);   /* (the run's value over the file's: LONGSHOT_SET) */
+        if (!handheld() && chosen) hos_output_parse(text, &output_w, &output_h);
         /* (none chosen, a new install: the game's 2560 x 1440, or the screen's size where that has fewer pixels,
            hos_output_default; the menu's first start saves the same. A 2048 x 1152 screen: the game's own reduced size, as
            hos_output_parse reads what the menu saves for it. The window's thread made the window before the game's thread

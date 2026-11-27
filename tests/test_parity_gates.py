@@ -565,7 +565,7 @@ class Scenario(unittest.TestCase):
 
     def test_the_runs_settings_are_per_frame_game_time(self):
         self.assertEqual(pg.BASE_ENV["HOS_FPS_STEP"], "0")
-        self.assertEqual(pg.BASE_ENV["HOS_REALTIME_STEP"], "0")
+        self.assertIn("system/gameplay:game_speed=0", pg.BASE_ENV["LONGSHOT_SET"].split(","))   # (Per frame)
         # the 60 cap: at any other the game's rate follows the frames' own, and a frame under 60 fps steps more than a
         # 60th (two runs of main walked 0.3 m and 4.7 m on the same presses, Uncapped on a busy PC)
         self.assertEqual(pg.BASE_ENV["HOS_FPS_MAX"], "60")

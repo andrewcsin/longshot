@@ -44,6 +44,24 @@ using DWORD = unsigned long;
 constexpr int MAX_PATH = 260;
 DWORD hos_game_path_a(char *path, int size) { return snprintf(path, size, "./longshot.exe"); }
 const char *hos_options_file() { return "./longshot_options.ini"; }   // (host/options_path.c: the user folder's)
+// (the game's lines, host/options_path.h hos_options_line: the run's value, TEST_RUN_OUTPUT_RES here as LONGSHOT_SET's in the
+// game, over the file's)
+static int hos_options_line(const char *key, char *out, size_t cap) {
+    const size_t len = strlen(key);
+    if (!strcmp(key, "output_res") && getenv("TEST_RUN_OUTPUT_RES")) return snprintf(out, cap, "%s", getenv("TEST_RUN_OUTPUT_RES")), 1;
+    FILE *f = fopen(hos_options_file(), "r");
+    if (!f) return 0;
+    char line[80];
+    int found = 0;
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, key, len) && line[len] == '=') {
+            snprintf(out, cap, "%s", line + len + 1);
+            out[strcspn(out, "\r\n")] = 0;
+            found = 1;
+        }
+    fclose(f);
+    return found;
+}
 void hos_log(const char *, ...) {}
 // (the main screen at boot, for an options file with no output_res=: none known here, so the game's 2560x1440)
 constexpr int SM_CXSCREEN = 0, SM_CYSCREEN = 1;
@@ -104,16 +122,15 @@ int main(int argc, char **argv) {
         hos_wide_out = 0;
         assert(hos_rt_pool_size(305ull << 20) == ((uint64_t)(sixteen ? pool + 84 : pool) << 20));
     }
-    // (the menu reads the same text: the ini's, or HOS_OUTPUT_RES over it)
-    const char* e = getenv("HOS_OUTPUT_RES");
+    // (the menu reads the same text: the game's, the run's over the player's)
     char text[80] = "";
-    if (!e && !ini_text("output_res", text, sizeof text)) {   // (none chosen: the default, as vk_menu.cpp menu_init takes it)
+    if (!ini_text("output_res", text, sizeof text)) {   // (none chosen: the default, as vk_menu.cpp menu_init takes it)
         uint32_t dw = 0, dh = 0;
         hos_output_default(0, 0, &dw, &dh);
         snprintf(text, sizeof text, "%ux%u", dw, dh);
     }
     opts.handheld = handheld();
-    opts.output_res = opts.handheld ? 0 : parse_output(e ? e : text);
+    opts.output_res = opts.handheld ? 0 : parse_output(text);
     if (!opts.handheld) assert(opts.output_res == mode);
     assert(custom_index() == 6);
     assert(output_choice(-1) == 0 && output_choice(5) == 5 && output_choice(7) == 0);
@@ -289,7 +306,7 @@ int main(int argc, char **argv) {
     }
 }
 '''
-    # (saved, handheld, HOS_OUTPUT_RES, the menu's choice, the size, its label, the pool for 305 MB, what the menu saves)
+    # (saved, handheld, the run's output_res (LONGSHOT_SET), the menu's choice, the size, its label, the pool for 305 MB, what the menu saves)
     cases = (
         ("0", 0, None, 0, 2560, 1440, "2048x1152 (reduced)", 512, "2048x1152"),   # (the numbers saved before)
         ("1", 0, None, 2, 2560, 1440, "2560x1440", 512, "2560x1440"),
@@ -371,10 +388,10 @@ int main() {
             (work / "longshot_options.ini").write_text(   # (saved None: no output_res= line, a new install)
                 ("" if saved is None else f"output_res={saved}\n") + f"handheld_profile={handheld}\n", encoding="ascii")
             env = os.environ.copy()
-            for key in ("HOS_OUTPUT_RES", "HOS_HANDHELD", "HOS_RT_POOL_MB", "HOS_SHADOW_RES"):
+            for key in ("TEST_RUN_OUTPUT_RES", "HOS_HANDHELD", "HOS_RT_POOL_MB", "HOS_SHADOW_RES"):
                 env.pop(key, None)
             if override is not None:
-                env["HOS_OUTPUT_RES"] = override
+                env["TEST_RUN_OUTPUT_RES"] = override
             subprocess.run([str(exe), str(mode), str(w), str(h), label, str(pool), writes], cwd=work, env=env, check=True)
     print("PASS: output sizes and the numbers saved before, sizes of the player's own, menu order, what the menu saves, 1080p "
           "override, handheld, render-target budgets and DLSS sizes at 1080p")

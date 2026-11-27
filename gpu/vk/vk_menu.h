@@ -107,7 +107,7 @@ struct Options {
                               // intel_compiles.h, else one thread at a time), 1 side by side, 2 one at a time (vk_internal.h
                               // IntelDriverGate; RX_VK_NO_INTEL_SERIAL over it). Read once, at the start
     int intel_quick = 1;   // (longshot) Intel's one-at-a-time compute builds: a dispatch's pipeline first without the optimizer,
-                           // the optimized one bound once made (vk_draw.cpp compute_optimize; RX_VK_COMPUTE_QUICK_FIRST over it)
+                           // the optimized one bound once made (vk_draw.cpp compute_optimize)
     int preset = 0;       // quality preset: 0 Custom, 1 Minimum (4GB), 2 Low (6GB), 3 Balanced (8GB), 4 High (12GB), 5 Ultra (16GB+),
                           // 6 Auto (this PC), kAutoPreset (its tier: budget)
     int budget = 0;       // the preset the settings came from, kept when another row turns the preset to Custom: Minimum's (1)

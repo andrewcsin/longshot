@@ -724,7 +724,7 @@ static void load_longshot_env(void) {
     FILE *f = fopen(path, "r");
     if (!f) return;
     /* The environment the game was started with wins over the file: a switch set for one launch (HOS_FULLSCREEN=0 in a
-       shell, a script's RX_VK_PACE=1) beats the same name saved in the file. The file's own later lines still replace its
+       shell, a script's RX_VK_FRAMEGEN=0) beats the same name saved in the file. The file's own later lines still replace its
        earlier ones: the names it set are kept here (for the whole run: a second read sets them again), so they are not taken
        for the environment's */
     static char from_file[256][128];   /* (names of up to 127 characters; a file with more names than this has its later

@@ -376,8 +376,9 @@ def cli(tour, a):
     # the switches: fast and headless by default; a window, the Game Over's hearts, the opening, --env over them
     env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o"]))
     for k, v in (("HOS_HEADLESS", "1"), ("HOS_FPS_MAX", "1000"), ("HOS_FPS_STEP", "0"), ("HOS_NO_PACING", "1"),
-                 ("HOS_OUTPUT_RES", "640x360"), ("RX_VK_FRAMEGEN", "0"),
-                 ("LONGSHOT_SET", "system/cheats:debug_tools=1,system/cheats:heart_protection=1,system/skip-title:skip_opening=0")):
+                 ("RX_VK_FRAMEGEN", "0"),
+                 ("LONGSHOT_SET", "system/gameplay:game_speed=0,system/graphics:output_res=640x360,system/cheats:debug_tools=1,"
+                                  "system/cheats:heart_protection=1,system/skip-title:skip_opening=0")):
         if env.get(k) != v:
             fail("the run's %s is %s, not %s" % (k, env.get(k), v))
     env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o", "--window", "960x540", "--part", "gameover",
@@ -389,10 +390,11 @@ def cli(tour, a):
     for part in route.PARTS:   # (the speed settings in every part's game, the opening's too)
         env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o", "--part", part] + (["--skip-opening"] if part != "opening"
                                                                                              else [])))
-        for k, v in (("HOS_HEADLESS", "1"), ("HOS_OUTPUT_RES", "640x360"), ("HOS_NO_PACING", "1"), ("HOS_FPS_MAX", "1000"),
-                     ("HOS_FPS_STEP", "0")):
+        for k, v in (("HOS_HEADLESS", "1"), ("HOS_NO_PACING", "1"), ("HOS_FPS_MAX", "1000"), ("HOS_FPS_STEP", "0")):
             if env.get(k) != v:
                 fail("the %s part's %s is %s, not %s" % (part, k, env.get(k), v))
+        if "system/graphics:output_res=640x360" not in env["LONGSHOT_SET"]:
+            fail("the %s part's output is not 640x360: %s" % (part, env["LONGSHOT_SET"]))
     for k, v in (("output_res", "640x360"), ("frame_pacing", "0"), ("frame_rate_cap", "6"), ("vsync", "0")):
         if tour.BASE_INI.get(k) != v:
             fail("the runs' options: %s=%s, not %s" % (k, tour.BASE_INI.get(k), v))

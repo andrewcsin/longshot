@@ -536,8 +536,8 @@ that went another way is seen, not taken for a result.
    action=stop` (its `path`). From the start: `HOS_INPUT_RECORD=<file>`. A recording to commit is a
    [route](reference/input.md#routes): `dev.py route record --save <name> --name <route>`. Record at the 60 cap with the
    Per frame step and `HOS_FIXED_TIME`, as a replay runs.
-2. **Play it on the change**, through the queue (`--mode shared`), with `HOS_REALTIME_STEP=0
-   HOS_FIXED_TIME=1767225600 HOS_FPS_MAX=60` as it was recorded:
+2. **Play it on the change**, through the queue (`--mode shared`), with
+   `LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 HOS_FPS_MAX=60` as it was recorded:
    - **a recording made in the game** (the menu or the bridge's `record`): in a running game, the bridge's `play
      path=<file>` or the Debug tab's Play recording page. Link is taken to the recording's age and map and put at its
      start first, so it plays from wherever the game is. Wait on `status`'s `recorder` until `mode` is `off` again;

@@ -1,6 +1,7 @@
 /* Guest memory map: the system region (our own objects), the heap, address regions.
    The whole 4 GB window is committed up front (hos_main.c), so "mapping" here is only bookkeeping and zeroing. */
 #include "hos.h"
+#include "options_path.h"   /* (hos_options_run_set: the run's Output resolution) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -49,7 +50,7 @@ static uint64_t low_hole[2][2];
 void hos_mem_init(uint64_t image_end) {
 #ifdef _WIN32
     uint32_t hos_output_size(int height);
-    output_boot_enabled = !env_on("HOS_HEADLESS") && !getenv("HOS_OUTPUT_RES") &&
+    output_boot_enabled = !env_on("HOS_HEADLESS") && !hos_options_run_set("output_res") &&
                           !strcmp(hos_main_build_id, "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348") &&
                           hos_output_size(0) == 1280 && hos_output_size(1) == 720;
 #endif

@@ -203,7 +203,7 @@ void sync_transition_autosave() {
 }
 int ultrawide_read = 1;   // (ultrawide= as read: the Aspect ratio the Output resolution read with)
 /// (longshot) The Aspect ratio and Output resolution rows' ends from the screen's sizes and the player's own (known once the
-/// options and HOS_OUTPUT_RES are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
+/// options are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
 /// a 16:9 one is the monitor's shape or 16:9, as ultrawide= says (menu_init, before restart_init: what the run starts with)
 void outputs_sync() {
     const std::vector<dm::Shape> shapes = output_shapes();
@@ -892,7 +892,7 @@ void startup_screen(const StartupView* view) {
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
 static bool start_pass = false;   // (menu::starting: apply_first_snapshot's pass over the appliers)
 /// (#2434 d, f) The snapshot the host handed over before the start, over the lines read: the environment's values the game
-/// holds for this run (HOS_REALTIME_STEP, RX_VK_PACE, HOS_OUTPUT_RES...). A start pass over the modules' appliers, which
+/// holds for this run (LONGSHOT_SET, the game's --set). A start pass over the modules' appliers, which
 /// take their fields and run no effect (menu_init's own steps follow); the rows no applier takes as a line read sets them.
 /// A field that takes a restart: the start's value
 static void apply_first_snapshot() {
@@ -969,7 +969,7 @@ void menu_init() {
     if (!has_output && !(handheld_env ? !env_value_off(handheld_env) : opts.handheld != 0)) {
         // (none chosen, a new install: the size host/nn_applet.c took at boot, the game's 2560x1440 or the main screen's where
         // it has fewer pixels (a Steam Deck's 1280x800), hos_output_default. Saved from now on, so the two never part.
-        // HOS_OUTPUT_RES, below, is over it, as over a chosen one)
+        // a run's output_res (LONGSHOT_SET) is over it, as over a chosen one)
         uint32_t sw = 0, sh = 0, w = 0, h = 0;
         host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
         hos_output_default(sw, sh, &w, &h);

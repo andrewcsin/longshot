@@ -13,19 +13,21 @@ const char *hos_options_file(void);
    from before, copied into the profile's settings/settings.ini once (which the game reads into settings.toml): when the profile
    has no settings and it holds a setting (not only longshot-builder's compile_shaders=). Once the log is open */
 void hos_options_carry(void);
-/* A line of the game's settings, as longshot_options.ini held it (key=text: the game's lines, game/game.h game_options_value;
-   the game reads settings.toml for them at the first ask): its text into out, whether there is one. Any thread, from the
-   start on (after hos_options_choose) */
+/* A line of the game's settings, as longshot_options.ini held it (key=text: the game's lines, game/game.h; the game reads
+   settings.toml for them at the first ask), the run's value over the file's: its text into out, whether there is one. Any
+   thread, from the start on (after hos_options_choose) */
 int game_options_has(const char *key);
 const char *game_options_key(int i);   /* (each key in turn, NULL past the last: index 0 takes a new list) */
 void game_options_value(const char *key, char *out, size_t cap);
+/* (the run's value: the game's --set and LONGSHOT_SET over the file's, game/crates/longshot-game/src/options.rs) */
+int game_setting_line(const char *key, char *out, size_t cap);
+int game_setting_by_run(const char *key);
 static inline int hos_options_line(const char *key, char *out, size_t cap) {
     if (!cap) return 0;
-    out[0] = 0;
-    if (!game_options_has(key)) return 0;
-    game_options_value(key, out, cap);
-    return 1;
+    return game_setting_line(key, out, cap);
 }
+/* Whether the run sets key over the file (the game's --set, --settings, LONGSHOT_SET) */
+static inline int hos_options_run_set(const char *key) { return game_setting_by_run(key); }
 /* hos_options_line's whole number (C's atoi), otherwise when there is no line */
 static inline int hos_options_int(const char *key, int otherwise) {
     char t[64];

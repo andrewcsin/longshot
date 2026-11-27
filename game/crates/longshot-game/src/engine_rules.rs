@@ -280,31 +280,17 @@ pub fn env_off(v: &str) -> bool {
     t.is_empty() || ["0", "false", "off", "no"].iter().any(|w| t.eq_ignore_ascii_case(w))
 }
 
-/// The run's environment switches over saved settings (`menu_init`'s `env_override`s): each named switch set gives
-/// its setting's value for this run, never written to the file. `get` reads a switch (`None` unset).
+/// The switches the renderer still reads itself that stand in for a setting, as the run's lines (below `--set` and
+/// `LONGSHOT_SET`, never written): the renderer reads each before its row (its device, its textures, the launcher's
+/// Intel choice), so the row shows what it does. Every other setting is set for a run by `LONGSHOT_SET` alone. `get`
+/// reads a switch (`None` unset).
 #[must_use]
-pub fn env_overrides(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+pub fn env_overrides(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     let on = |v: &str| if env_off(v) { "0" } else { "1" }.to_owned();
     let mut out = Vec::new();
-    let mut put = |key: &'static str, v: String| out.push((key, v));
-    if let Some(e) = get("RX_VK_FRAMEGEN_MULT") {
-        put("frame_generation", "2".to_owned()); // (Fixed, at the environment's multiplier)
-        put("frame_generation_multiplier", crate::options_store::atoi(&e).clamp(2, 8).to_string());
-    }
-    if let Some(e) = get("RX_VK_PACE") {
-        put("frame_pacing", on(&e));
-    }
+    let mut put = |key: &str, v: String| out.push((key.to_owned(), v));
     if let Some(e) = get("RX_VK_DLSS_PRE_BLOOM").filter(|e| !e.is_empty()) {
         put("dlss_pre_bloom", on(&e));
-    }
-    if let Some(e) = get("RX_VK_UPSCALE") {
-        put("upscaling", crate::options_store::atoi(&e).to_string()); // (held to its range as it is read)
-    }
-    if let Some(e) = get("HOS_REALTIME_STEP") {
-        put("game_speed", on(&e));
-    }
-    if let Some(e) = get("HOS_DYNRES") {
-        put("resolution", if env_off(&e) { "1" } else { "0" }.to_owned());
     }
     if let Some(e) = get("RX_VK_ASTC_RGBA8") {
         put("astc_as_rgba8", on(&e));
@@ -314,14 +300,6 @@ pub fn env_overrides(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str,
     }
     if let Some(e) = get("RX_VK_NO_INTEL_SERIAL") {
         put("intel_shader_compiles", if env_off(&e) { "2" } else { "1" }.to_owned());
-    }
-    if let Some(e) = get("RX_VK_COMPUTE_QUICK_FIRST") {
-        put("intel_quick_compute_builds", on(&e));
-    }
-    if let Some(e) = get("HOS_OUTPUT_RES") {
-        // (parse_output's: each side down to a multiple of 8)
-        let (w, h) = crate::options_store::parse_size(&e);
-        put("output_res", format!("{}x{}", w & !7, h & !7));
     }
     if let Some(e) = get("RX_VK_FSR4_MODEL").filter(|e| !e.is_empty()) {
         // (fsr4_model_env: lite or 1 the Lite network, anything else Auto)
@@ -428,23 +406,19 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_switches_are_read_as_the_renderer_read_them() {
+    fn the_switches_the_renderer_reads_are_read_as_it_reads_them() {
         let env = |k: &str| match k {
-            "HOS_REALTIME_STEP" => Some("off".to_owned()),
-            "RX_VK_FRAMEGEN_MULT" => Some("12".to_owned()),
-            "HOS_OUTPUT_RES" => Some("2563x1441".to_owned()),
             "RX_VK_NO_INTEL_SERIAL" => Some("1".to_owned()),
             "RX_VK_PRESENT_QUEUE" => Some(String::new()),
+            "RX_VK_FSR4_MODEL" => Some("lite".to_owned()),
+            "HOS_REALTIME_STEP" => Some("0".to_owned()),
             _ => None,
         };
         let o = env_overrides(env);
-        assert!(o.contains(&("game_speed", "0".into())));
-        assert!(
-            o.contains(&("frame_generation", "2".into())) && o.contains(&("frame_generation_multiplier", "8".into()))
-        );
-        assert!(o.contains(&("output_res", "2560x1440".into())));
-        assert!(o.contains(&("intel_shader_compiles", "1".into())));
-        assert!(!o.iter().any(|(k, _)| *k == "present_queue"), "an empty RX_VK_PRESENT_QUEUE is not read");
+        assert!(o.contains(&("intel_shader_compiles".into(), "1".into())));
+        assert!(o.contains(&("fsr4_model".into(), "1".into())));
+        assert!(!o.iter().any(|(k, _)| k == "present_queue"), "an empty RX_VK_PRESENT_QUEUE is not read");
+        assert!(!o.iter().any(|(k, _)| k == "game_speed"), "HOS_REALTIME_STEP is gone: LONGSHOT_SET sets it");
         assert!(env_off(" No ") && env_off("") && !env_off("1"));
     }
 }

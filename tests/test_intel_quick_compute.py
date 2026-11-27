@@ -4,8 +4,8 @@ A UHD Graphics (i3-1115G4, 2 cores, 4 threads, 16 GB shared) took 0.3 s to 6.5 m
 game's dispatches, 22 minutes on the one serial thread, and every pass over the scene (its light, its exposure) was left
 out until its turn: the Deku Tree's dialogue drawn blown out. The first build is made without the optimizer; the optimized
 one is queued behind the builds asked for first and bound once made, the first kept for the session. The Debug tab's Intel
-quick compute builds row (Intel graphics on Windows, as the Intel shader compiles row), or RX_VK_COMPUTE_QUICK_FIRST over
-it, turns that off. The same tab's Set up for a weak laptop button (integrated graphics) sets that laptop's rows at once.
+quick compute builds row (Intel graphics on Windows, as the Intel shader compiles row), or a run's
+LONGSHOT_SET over it, turns that off. The same tab's Set up for a weak laptop button (integrated graphics) sets that laptop's rows at once.
 
 python -I -B tests/test_intel_quick_compute.py
 """
@@ -85,16 +85,13 @@ def main():
          "the first dispatch of a precompiled quick pipeline does not queue its optimized build once, before binding")
 
     # (#2434 f: the row is system/graphics' declaration on the Debug tab, on by default, shown on Intel graphics on Windows
-    # (needs "intel": LS_CAP_INTEL from intel_compiler_row); RX_VK_COMPUTE_QUICK_FIRST over it is the game's switch layer)
+    # (needs "intel": LS_CAP_INTEL from intel_compiler_row); LONGSHOT_SET's system/developer:intel_quick_compute_builds over it for a run)
     menu = menu_sources(ROOT)
     row = setting("intel_quick_compute_builds")
     need(row is not None and row.get("type") == "toggle" and row.get("default") is True and row.get("needs") == "intel"
          and row["place"]["tab"] == "debug", "no Intel quick compute builds row, on by default, for Intel graphics only")
     intel = (ROOT / "gpu/vk/menu/intel.cpp").read_text(encoding="utf-8")
     need("take_setting(opts.intel_quick, now.intel_quick_compute_builds, 0, 1);" in intel, "the renderer does not take the row")
-    rules = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
-    need('get("RX_VK_COMPUTE_QUICK_FIRST")' in rules and 'put("intel_quick_compute_builds", on(&e));' in rules,
-         "RX_VK_COMPUTE_QUICK_FIRST does not set the row")
     need("bool intel_quick_compute() { return opts.intel_quick != 0 && intel_compiler_row(); }" in menu,
          "the quick builds do not follow the row, or run where it is hidden (Mesa's ANV ignores DISABLE_OPTIMIZATION)")
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")

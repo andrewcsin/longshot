@@ -834,7 +834,7 @@ pub trait SettingsAtStart: Send + Sync {
         None
     }
     /// Whether the Output resolution takes no live preview this run: handheld at the start, or the size the
-    /// environment's (`HOS_OUTPUT_RES`).
+    /// run's (`LONGSHOT_SET`).
     fn preview_held(&self) -> bool {
         true
     }

@@ -169,22 +169,26 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 
 ### Settings for one run
 
-These override a menu row for the run only (kind `player`).
+These override a menu row for the run only (kind `player`). Any other row's setting is set for a run by
+`LONGSHOT_SET=<mod id>:<key>=<value>` (`longshot --list-settings` names them): the switches that only stood in for a
+setting are gone, each with its `LONGSHOT_SET` in `gpu/vk/switches.def`'s `GONE` rows (`HOS_OUTPUT_RES`: `system/graphics:output_res`,
+`HOS_DYNRES`: `system/graphics:resolution`, `HOS_REALTIME_STEP`: `system/gameplay:game_speed`, `RX_VK_PACE`:
+`system/developer:frame_pacing`, `RX_VK_UPSCALE`: `system/graphics:upscaling`, `RX_VK_FRAMEGEN_MULT`:
+`system/graphics:frame_generation` and `frame_generation_multiplier`, `RX_VK_COMPUTE_QUICK_FIRST`:
+`system/developer:intel_quick_compute_builds`).
 
 | Switch | Menu row |
 |---|---|
 | `HOS_FULLSCREEN=0/1` | Fullscreen |
-| `HOS_OUTPUT_RES=<w>x<h>`, `HOS_ASPECT=<ratio>`, `HOS_HANDHELD=1` | Output resolution, Aspect ratio, handheld profile |
-| `HOS_DYNRES=0/1`, `HOS_REALTIME_STEP=0/1` | Resolution (Auto), Game speed |
+| `HOS_ASPECT=<ratio>`, `HOS_HANDHELD=1` | Aspect ratio, handheld profile |
 | `HOS_FPS_MAX=<30 or 61..1000>` | Game frame rate cap |
 | `HOS_PAD_SPEAKER_VOLUME=<0-200>`, `HOS_PAD_SPEAKER_HEADPHONE_MODE=<0-2>` | Controller speaker: Speaker volume, Headphones on the controller (0 Off, 1 Controller sounds, 2 All sound). The kinds of sound's rows are the controller-speaker system mod's settings (`game/mods/controller-speaker`): no switch |
 | `RX_VK_DEVICE=<n>` | GPU device (the index of `vk: device <n>` in the log) |
 | `RX_VK_FIFO=1`, `RX_VK_IMMEDIATE=1` | V-Sync on, off |
-| `RX_VK_PACE=0/1`, `RX_VK_UPSCALE=0..2` | Frame pacing, upscaling filter |
 | `RX_VK_DLSS=0/1/2`, `RX_VK_FSR4=0/1/2`, `RX_VK_XESS=0/1/2`, `RX_VK_FSR=0/1` | Upscaler: `0` never, `1` the upscaler, `2` its native AA |
 | `RX_VK_FSR4_MODEL=auto\|lite` | The FSR 4 network for one run: Auto lets AMD pick, Lite forces the INT8 Lite provider |
 | `RX_VK_FSR4_STANDIN=0` | No FSR 4 on a GPU AMD's library lists no FSR 4 model for (by default the INT8 Lite provider stands in there) |
-| `RX_VK_FRAMEGEN=0`, `RX_VK_FRAMEGEN_MULT=2..8`, `RX_VK_DLSS_FG=0/1`, `RX_VK_FSR_FG=0/1` | Frame generation (`RX_VK_FRAMEGEN=0` keeps it off whatever the menu says) |
+| `RX_VK_FRAMEGEN=0`, `RX_VK_DLSS_FG=0/1`, `RX_VK_FSR_FG=0/1` | Frame generation (`RX_VK_FRAMEGEN=0` keeps it off whatever the menu says) |
 | `RX_VK_ASYNC=0/1`, `RX_VK_RECORDER=sync\|defer\|thread` | Threaded rendering: the render thread, the recorder (the parallel replay is gone: [threads.md](threads.md)) |
 | `RX_VK_COMPILE_SHADERS=most\|all` | Compile shaders |
 | `RX_VK_NO_INTEL_SERIAL=1/0` | Intel shader compiles: Side by side, One at a time ([below](#intels-compiler-on-windows)) |

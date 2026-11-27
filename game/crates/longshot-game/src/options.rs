@@ -206,6 +206,36 @@ pub unsafe extern "C" fn game_options_value(key: *const c_char, out: *mut c_char
     unsafe { put_text(&text, out, cap) };
 }
 
+/// A setting's line as the run has it, the run's layer over the file's (`--set`, `LONGSHOT_SET`: what the host's C
+/// reads, never writes back), into `out` of `cap` bytes: 1 when there is one, 0 (and `""`) when not.
+///
+/// # Safety
+///
+/// `key` null or NUL-terminated; `out` writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_setting_line(key: *const c_char, out: *mut c_char, cap: usize) -> core::ffi::c_int {
+    // SAFETY: the caller's contract.
+    let text = unsafe { c_str(key) }.and_then(|k| match early_doc() {
+        Some(doc) => doc.line(k),
+        None => options().line(k),
+    });
+    // SAFETY: the caller's contract.
+    unsafe { put_text(text.as_deref().unwrap_or_default(), out, cap) };
+    core::ffi::c_int::from(text.is_some())
+}
+
+/// Whether the run sets `key`'s line over the file (`--set`, `--settings`, `LONGSHOT_SET`): 1 when it does.
+///
+/// # Safety
+///
+/// `key` null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_setting_by_run(key: *const c_char) -> core::ffi::c_int {
+    // SAFETY: the caller's contract.
+    let Some(k) = (unsafe { c_str(key) }) else { return 0 };
+    core::ffi::c_int::from(early_doc().is_some_and(|d| d.set_by_run(k)))
+}
+
 /// The game's settings for a reader that may come before `game_init` (the host's C at its start, the renderer):
 /// opened now when they are not yet.
 fn early_doc() -> Option<std::sync::Arc<crate::settings_now::DocOptions>> {

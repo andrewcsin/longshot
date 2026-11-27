@@ -54,7 +54,7 @@ bool intel_prepare_side_by_side() {
 }
 // (Intel's Windows driver only, where the row shows: Mesa's ANV ignores DISABLE_OPTIMIZATION, same instructions, spills and
 // compile time on an Iris Xe, its slow part register allocation at SIMD32)
-bool intel_quick_compute() { return opts.intel_quick != 0 && intel_compiler_row(); }   // (RX_VK_COMPUTE_QUICK_FIRST in it: menu_init)
+bool intel_quick_compute() { return opts.intel_quick != 0 && intel_compiler_row(); }
 #endif
 
 /// (#2434 f) Why intel_shader_compiles cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'

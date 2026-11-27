@@ -12467,7 +12467,7 @@ void predicted_check() {
 }
 
 /// (longshot) Intel's one-at-a-time compute builds (serial_builds_on): a dispatch's pipeline is made first without the optimizer
-/// (the Debug tab's Intel quick compute builds row, RX_VK_COMPUTE_QUICK_FIRST), then with it here, behind the builds queued
+/// (the Debug tab's Intel quick compute builds row), then with it here, behind the builds queued
 /// first. With the optimizer, Intel's compiler took 0.3 s to 6.5 min for each of 37 of the game's dispatches on a UHD Graphics
 /// (i3-1115G4), 22 minutes on its one thread, each pass over the scene (its light, its exposure) left out until its turn: the
 /// Deku Tree's dialogue drawn blown out. The dispatch binds this one once made; the first stays for the session, as a quick

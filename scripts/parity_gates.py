@@ -85,13 +85,13 @@ BASE_ENV = {
     "HOS_INPUT_EXCLUSIVE": "1",
     "HOS_INPUT_SCRIPT_BACKGROUND": "1",
     "HOS_NO_PACING": "1",
-    "HOS_REALTIME_STEP": "0",         # (Game speed: Per frame)
     # (the 60 cap: host/nn_vi.c realtime_step steps a frame a fixed 60th only there. At any other cap the game's rate follows
     # the frames' own: a frame under 60 fps stepped more than a 60th even with HOS_FPS_STEP=0, so the runs of one build on a
     # busy PC walked 0.3 m and 4.7 m on the same presses. host/input_movie.c: a replay is exact only at the 60 cap, Per frame)
     "HOS_FPS_MAX": "60",
     "HOS_FPS_STEP": "0",              # (no frame-time step: it is off at the 60 cap anyway, and kept off for --env HOS_FPS_MAX)
-    "HOS_OUTPUT_RES": "640x360",
+    # (the game's settings for the run: Game speed Per frame, the output 640x360)
+    "LONGSHOT_SET": "system/gameplay:game_speed=0,system/graphics:output_res=640x360",
     "HOS_RT_POOL_MB": "320",
     "HOS_GAME_TRACE_SAVES": "1",       # (save trace: a line each save request)
     "RX_VK_FRAMEGEN": "0",

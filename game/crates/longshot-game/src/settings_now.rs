@@ -534,7 +534,13 @@ pub fn open() -> Arc<DocOptions> {
         let schema = settings_file::Schema::native();
         let mut bad = Vec::new();
         let (files, cli, env) = (crate::modtool::run_settings().1, crate::run_set::cli(), crate::run_set::env());
-        let overrides = settings_file::overrides(&schema, &cli, &files, &env, &mut bad);
+        let mut overrides = settings_file::overrides(&schema, &cli, &files, &env, &mut bad);
+        // (the switches the renderer still reads itself, under the run's settings)
+        for (k, v) in engine_rules::env_overrides(host_sys::paths::switch) {
+            if !overrides.iter().any(|(l, _)| *l == k) {
+                overrides.push((k, v));
+            }
+        }
         for b in &bad {
             host_sys::log::warn(&format!("game: a setting for this run left out: {b}"));
         }

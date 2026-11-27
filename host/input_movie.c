@@ -50,7 +50,7 @@
    so it can be committed: views with the yaw and pitch alone, no menu mouse lines (a route uses the controller), and the
    save it starts from in its header (HOS_INPUT_SAVE).
 
-   A replay is exact only where the game is: the 60 cap with the Per frame game speed (HOS_REALTIME_STEP=0), the same clock
+   A replay is exact only where the game is: the 60 cap with the Per frame game speed (system/gameplay:game_speed=0), the same clock
    (HOS_FIXED_TIME), the same save and the same settings. The log says at the start when the step is the wall clock's: a
    cap above 60 or Real time, where the frames are the game clock's sixtieths of a second, several of the game's frames to
    one, and a replay follows the recording by its time (corrected at each update), not frame for frame. A run that records
@@ -440,7 +440,7 @@ static void movie_start(double clock) {
     S.clock0 = clock, S.by_clock = clock >= 0;
     if (realtime || timed)
         hos_log("input: the game's step follows the wall clock here (%s): a %s follows the recording by the game clock's time, "
-                "not frame for frame; the 60 cap and HOS_REALTIME_STEP=0 make it the game's own", timed ? "a cap above 60" :
+                "not frame for frame; the 60 cap and the Per frame game speed make it the game's own", timed ? "a cap above 60" :
                 "Game speed Real time", movie_mode == MOVIE_RECORD ? "replay of this recording" : "replay");
     const long long present = (long long)__atomic_load_n(&hos_present_count, __ATOMIC_RELAXED);
     if (!game_current_map(S.map, sizeof S.map)) S.map[0] = 0;

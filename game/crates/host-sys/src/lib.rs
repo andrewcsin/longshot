@@ -23,6 +23,7 @@ pub mod ctx;
 #[cfg(feature = "fake")]
 pub mod fake;
 pub mod ffi;
+pub mod output_preview;
 pub mod renderer_settings;
 pub mod settings_abi;
 pub mod settings_link;

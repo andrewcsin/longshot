@@ -629,6 +629,19 @@ export default {
     assert.deepEqual(game.menu.asked, ["close"], "Later: the menu closes");
   },
 
+  "the restart question opens on Restart Now: Enter restarts, as the renderer's question did": async (game: Game,
+    assert: Assert) => {
+    await started(game, [{ page: "graphics", kind: "choice", key: "gpu_device", label: "GPU", opens: "" }]);
+    game.menu.status({ question: "restart", restart: ["gpu_device"] });
+    await game.frames(1);
+    await reread(game);
+    assert.equal(input(game, "@yes").props.autoFocus, true, "Restart Now is chosen first");
+    assert.notEqual(input(game, "@no").props.autoFocus, true, "not Later");
+    game.ui.nav("confirm");
+    await game.frames(2);
+    assert.ok(!game.menu.asked.includes("close"), `Enter is Restart Now, not Later: ${JSON.stringify(game.menu.asked)}`);
+  },
+
   "Tune puts a slider's row alone in a strip over the live game": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },

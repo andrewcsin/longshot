@@ -10,10 +10,11 @@ import log from "longshot/log";
 const TITLE = "Mod inspector";
 /** Mods besides the inspector: the built-in ones and a player's few */
 const MODS = 36;
-/** The ceilings (ms), each frame's: the 8 ms a mod's frame may. scriptTime sums the frame's callbacks (the timer's
- *  reads and the UI flush, each under the 5 ms a callback may in the game), as the window opens, a tab or mod is
- *  switched to (a page built over a few frames: the reconciler renders 2 ms a frame at most) and it reads again */
-const SWITCH_MS = 8;
+/** The ceilings (ms), each frame's. scriptTime sums the frame's callbacks (the timer's reads and the UI flush), as the
+ *  window opens, a tab or mod is switched to and it reads again. A steady frame: the 8 ms a mod's frame may. A switch:
+ *  under the fake game a flush renders 24 components (the game's own renders 2 ms of the wall's), so the window's
+ *  opening and the Frame tab cost about 8.5 ms a frame on the dev PC quiet; 12 is well over it and under a 2x slowdown */
+const SWITCH_MS = 12;
 const STEADY_MS = 8;
 
 const ramp = <T,>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_v, i) => f(i));

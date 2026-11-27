@@ -456,7 +456,8 @@ export default {
     const tabs = TABS;
     const keysOf = (tab: Panel) => tab.key === "mods" ? [] : [...wantKeys(tab.key), ...(tab.key === "debug" ? ["@about"] : [])];
     const watch = async (what: string, before: string[], after: string[]) => {
-      for (let f = 1; f <= 8; f++) {
+      // (8 frames at least, then until nothing is left to render: a flush renders a slice of the page)
+      for (let f = 1; f <= 8 || (game.ui.pending && f <= 80); f++) {
         await game.frames(1);
         const drawn = drawnKeys(game);
         if (JSON.stringify(drawn) !== JSON.stringify(before))

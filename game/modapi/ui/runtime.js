@@ -1283,6 +1283,60 @@
     }
   }
 
+  /** `now` with each part equal by value to `was`'s taken from `was` (`was` itself when nothing changed): what did not
+   *  change keeps its objects, so a memo'd component given it is not drawn again. JSON-like values. */
+  function shareValue(was, now) {
+    if (was === now || typeof was !== "object" || typeof now !== "object" || was === null || now === null)
+      return now;
+    if (ArrayC.isArray(now) !== ArrayC.isArray(was))
+      return now;
+    if (ArrayC.isArray(now)) {
+      const out = now.map((v, i) => shareValue(was[i], v));
+      return out.length === was.length && out.every((v, i) => v === was[i]) ? was : out;
+    }
+    const out = {};
+    const keys = ObjectC.keys(now);
+    let same = keys.length === ObjectC.keys(was).length;
+    for (const k of keys) {
+      out[k] = shareValue(was[k], now[k]);
+      same = same && hasOwn.call(was, k) && out[k] === was[k];
+    }
+    return same ? was : out;
+  }
+
+  /** read()'s value, read again when one of `events` fires (an event of the API, or a list of them) and when `deps`
+   *  change; shared with the value before (shareValue), the component drawn again only when it changed */
+  function useHost(read, events, deps) {
+    const [hk, first] = hook("useHost", "useHost");
+    if (typeof read !== "function")
+      throw new TypeErrorC("useHost takes a function that reads the game, such as () => modsHost.tab()");
+    const list = ArrayC.isArray(events) ? events : [events];
+    for (const e of list)
+      if (e === null || typeof e !== "object" || typeof e.on !== "function")
+        throw new TypeErrorC("useHost takes after its function an event of the API (such as changed from \"longshot/settings-host\"), or a list of them");
+    hk.read = read;
+    if (first || depsChanged(hk.deps, deps)) {
+      hk.value = shareValue(hk.value, read());
+      hk.deps = deps;
+    }
+    if (first || list.length !== hk.events.length || list.some((e, i) => e !== hk.events[i])) {
+      hk.events = list;
+      hk.pending = () => {
+        const heard = () => {
+          const next = shareValue(hk.value, hk.read());
+          if (next !== hk.value) {
+            hk.value = next;
+            markDirty(hk.f);
+          }
+        };
+        const subs = list.map((e) => e.on(heard));
+        return () => subs.forEach((sub) => sub.off());
+      };
+      current.effects = true;
+    }
+    return hk.value;
+  }
+
   /** [value, set] of one of the mod's declared settings (its manifest's "settings", spec 11.5) */
   function useSetting(id) {
     const [hk, first] = hook("useSetting", "useSetting");
@@ -2280,7 +2334,7 @@
   // (UI's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
   const ui = {
     h, Fragment, mount, memo, styles, measure, settingSpec,
-    useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useFrame,
+    useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useHost, useFrame,
     Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
     Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,
     ButtonPrompt: E.ButtonPrompt, Window: E.Window, Tabs, World, Slot: NextSlot, ModPage: NextModPage, Compare: E.Compare,

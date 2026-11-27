@@ -382,6 +382,9 @@ owner's window's focus, its events the filler's own. `<ModPage of="some/mod" />`
 `useState`, `useReducer`, `useRef`, `memo`, `useMemo` and `useEffect` work as React's. `useGame(selector, isEqual?)`
 reads the game once a frame and renders again only when the value changed (shallow by default);
 `useSetting(id)` is a declared setting and its setter; `useEvent(event, fn)` subscribes for the component's life;
+`useHost(read, events, deps?)` is `read()`'s value, read again when one of `events` fires (a module's `changed`) or
+`deps` change, never polled: what did not change keeps its objects, so a `memo` line given it is not drawn again, and
+a read that changed nothing draws nothing;
 `useFrame(fn)` runs each frame (the one hook that costs every frame). Hooks only while a component renders, in the same
 order every time.
 

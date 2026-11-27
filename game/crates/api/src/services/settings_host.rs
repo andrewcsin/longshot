@@ -10,9 +10,12 @@
 //! settings locked here and why, an upscaler's reason. The renderer's buttons are pressed through its typed action; the
 //! Play recording page is the host's recordings (`super::recordings`), the Controls grid the host's bindings.
 //!
-//! A change settles its Promise at once; the engine hands it to the mod at the next acquire phase. `changed` fires when
-//! the declarations' generation moves on or the menu opens or closes.
+//! Every text the mod reads is in the menu's language, looked up in the mod's own strings (its i18n, `text_for`). A
+//! change settles its Promise at once; the engine hands it to the mod at the next acquire phase. Each frame the engine
+//! compares what each mod read (the generation, the menu's state, the status, the rows it read) with the game now, and
+//! fires `changed` to that mod only when something moved on: the mod never polls.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use game_sites::MainThread;
@@ -26,8 +29,8 @@ use serde_json::{Value as J, json};
 use crate::settings::{AREA_MODS, MenuRow, SettingKind, SettingValue};
 use host_sys::settings_link::LsCapabilities;
 
-use crate::bindings::{SettingsHostApi, SettingsHostChanged};
-use crate::call::{CallCx, Promise};
+use crate::bindings::{SettingsHostApi, SettingsHostChanged, SettingsHostRowsChanged};
+use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult};
 use crate::script::ScriptHost;
 use crate::value::{Json, ToValue, Value};
@@ -42,17 +45,59 @@ pub const KEYS_MAX: usize = 4096;
 /// A text row's text, at most.
 pub const TEXT_MAX: usize = 4096;
 
-/// What the service remembers between frames: what `changed` last said, the Play recording page's state and the
-/// menu's questions.
+/// Game seconds between two compares of the rows a mod read, while no change of the menu's settled.
+const REREAD_S: f64 = 0.25;
+
+/// What the service remembers between frames: what each mod read and was told, the Play recording page's state and
+/// the menu's questions.
 #[derive(Debug, Default)]
 pub(crate) struct SettingsHostService {
-    told: Option<(u64, bool)>,
+    /// Each mod's view, by mod.
+    watch: BTreeMap<ModId, Watch>,
+    /// A change the menu made since the last step: the rows read are compared again at once.
+    settled: bool,
+    /// Game seconds since the rows read were last compared.
+    since: f64,
     /// The page last told to the renderer ([`tell_page`]).
     page_told: Option<String>,
     /// The Play recording page's (the host's input recordings).
     recordings: super::recordings::Recordings,
     /// The menu's questions, the game's own: the Output resolution's preview and the restart asked at the close.
     flow: super::menu_flow::MenuFlow,
+}
+
+/// What a mod read and was last told: `changed` or `rowsChanged` fires when the game no longer matches it.
+#[derive(Debug, Default)]
+struct Watch {
+    /// The rows it read (`rows`), as the game gave them (before their words were looked up).
+    rows: BTreeMap<String, J>,
+    /// The generation, whether the menu is open and the status, as last told.
+    told: Option<J>,
+}
+
+impl Watch {
+    /// The game now (`told`, and the rows it read when they were read again, in their keys' order) taken in: whether
+    /// `told` differs from what the mod was told, and the keys of the rows that moved on. A new generation forgets the
+    /// rows read (the mod reads its page again).
+    fn update(&mut self, told: &J, rows: Option<Vec<J>>) -> (bool, Vec<String>) {
+        let changed = self.told.as_ref() != Some(told);
+        if self.told.as_ref().is_some_and(|t| t["generation"] != told["generation"]) {
+            self.rows.clear();
+        }
+        let mut moved = Vec::new();
+        if let Some(rows) = rows {
+            for ((k, j), now) in self.rows.iter_mut().zip(rows) {
+                if *j != now {
+                    *j = now;
+                    moved.push(k.clone());
+                }
+            }
+        }
+        if changed {
+            self.told = Some(told.clone());
+        }
+        (changed, moved)
+    }
 }
 
 /// The settings service's rows the menu shows: each with a place in the Insert menu (a mod's page of the Mods tab is
@@ -346,7 +391,7 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
         "flags": {
             "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
             "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": hints,
-            "game": !AREA_MODS.contains(&r.mod_id.as_str()), "live": false,
+            "game": !AREA_MODS.contains(&r.mod_id.as_str()),
         },
     })
 }
@@ -370,65 +415,21 @@ fn pickable(r: &MenuRow, v: i64) -> bool {
 }
 
 /// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
-/// is one of `keys` or whose page is one of `pages`, in that order, their fields at their defaults left out ([`sparse`]).
+/// is one of `keys` or whose page is one of `pages`, in that order, every field given.
 fn read_decls(rows: &[MenuRow], keys: &[String], pages: &[String]) -> J {
     let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
     let caps = link::capabilities();
     let mut list: Vec<J> = rows
         .iter()
         .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
-        .map(|r| sparse(service_decl_json(r, caps.as_ref())))
+        .map(|r| service_decl_json(r, caps.as_ref()))
         .collect();
     list.extend(
         super::recordings::decls()
             .into_iter()
-            .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or("")))
-            .map(sparse),
+            .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or(""))),
     );
     J::Array(list)
-}
-
-/// A declaration with each field at its default left out, as `SettingsHostDecl` says them (`section` `""`, `lo` 0,
-/// `hi` 0, `step` 1, `default` 0, `choices` and `notPickable` empty, `opens` `""`, `unit`, `displayScale`, `after`,
-/// `before` null, `order` 0, `help`, `verb`, `confirm` the empty text, each flag false); a text's `vars` when empty.
-#[must_use]
-pub fn sparse(mut d: J) -> J {
-    fn bare_text(t: &mut J) {
-        if let Some(o) = t.as_object_mut()
-            && o.get("vars").and_then(J::as_array).is_some_and(Vec::is_empty)
-        {
-            o.remove("vars");
-        }
-    }
-    let Some(o) = d.as_object_mut() else { return d };
-    let empty_text = |v: &J| {
-        v.get("key").and_then(J::as_str) == Some("")
-            && v.get("vars").is_none_or(|x| x.as_array().is_some_and(Vec::is_empty))
-    };
-    o.retain(|k, v| match k.as_str() {
-        "section" | "opens" => v.as_str() != Some(""),
-        "lo" | "hi" | "default" | "order" => v.as_f64() != Some(0.0),
-        "step" => v.as_f64() != Some(1.0),
-        "choices" | "notPickable" => v.as_array().is_none_or(|a| !a.is_empty()),
-        "unit" | "displayScale" | "after" | "before" => !v.is_null(),
-        "help" | "verb" | "confirm" => !empty_text(v),
-        _ => true,
-    });
-    if let Some(f) = o.get_mut("flags").and_then(J::as_object_mut) {
-        f.retain(|_, v| v.as_bool() != Some(false));
-    }
-    if o.get("flags").and_then(J::as_object).is_some_and(serde_json::Map::is_empty) {
-        o.remove("flags");
-    }
-    for k in ["label", "help", "verb", "confirm"] {
-        if let Some(t) = o.get_mut(k) {
-            bare_text(t);
-        }
-    }
-    if let Some(cs) = o.get_mut("choices").and_then(J::as_array_mut) {
-        cs.iter_mut().for_each(bare_text);
-    }
-    d
 }
 
 /// A list argument of strings, at most [`KEYS_MAX`].
@@ -1083,25 +1084,139 @@ impl Services {
         self.menu_rows().iter().find(|r| r.key == key && placed(r)).cloned()
     }
 
-    /// `settingsHost.changed`, when the generation moved on or the menu opened or closed (the acquire phase, after
-    /// the game's moments). Nothing is read while no mod holds `settings.host`.
-    pub(crate) fn settings_host_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+    /// `settingsHost.changed` to each mod holding `settings.host` that was told another generation, menu state or
+    /// status than the game's now, and `rowsChanged` for the rows it read that moved on (compared at once after a change
+    /// the menu made, else every [`REREAD_S`] of game time). The acquire phase, after the game's moments; nothing is read while no mod
+    /// holds `settings.host`.
+    pub(crate) fn settings_host_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost, dt: f64) {
         if !self.held_by_any("settings.host") {
             return;
         }
         self.menu_flow_step();
         self.dynamic_resolution_follow();
-        let now = (generation_of(&self.settings.borrow().menu().rows()), host_sys::settings_link::menu_open());
-        let sv = self.settings_host.get_mut();
-        let told = &mut sv.told;
-        if *told == Some(now) {
-            return;
+        let generation = generation_of(&self.settings.borrow().menu().rows());
+        let menu_open = host_sys::settings_link::menu_open();
+        let told = json!({ "generation": generation, "menuOpen": menu_open, "status": self.status_raw() });
+        let rows_due = {
+            let mut sv = self.settings_host.borrow_mut();
+            sv.since += if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+            let due = sv.settled || sv.since >= REREAD_S;
+            if due {
+                sv.settled = false;
+                sv.since = 0.0;
+            }
+            due
+        };
+        let holders: Vec<ModId> = {
+            let perms = self.perms.borrow();
+            self.running.borrow().keys().filter(|id| perms.has(id.as_str(), "settings.host")).cloned().collect()
+        };
+        let mut fire = Vec::new();
+        for id in holders {
+            let (was_told, keys) = {
+                let sv = self.settings_host.borrow();
+                let w = sv.watch.get(&id);
+                (
+                    w.and_then(|w| w.told.clone()),
+                    w.map(|w| w.rows.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+                )
+            };
+            let fresh = was_told.as_ref().is_some_and(|t| t["generation"] != told["generation"]);
+            let now = (rows_due && !fresh && !keys.is_empty()).then(|| self.rows_raw(&keys));
+            let (changed, moved) =
+                self.settings_host.borrow_mut().watch.entry(id.clone()).or_default().update(&told, now);
+            fire.push((id, changed, moved));
         }
-        *told = Some(now);
-        let payload = SettingsHostChanged { generation: i64::try_from(now.0).unwrap_or(i64::MAX), menu_open: now.1 };
-        if let Some(n) = super::event_number("settingsHost.changed") {
-            scripts.fire(main, self, n, &payload.to_value(), None);
+        let payload = SettingsHostChanged { generation: i64::try_from(generation).unwrap_or(i64::MAX), menu_open };
+        for (id, changed, keys) in fire {
+            if changed && let Some(n) = super::event_number("settingsHost.changed") {
+                scripts.fire(main, self, n, &payload.to_value(), Some(&id));
+            }
+            if !keys.is_empty()
+                && let Some(n) = super::event_number("settingsHost.rowsChanged")
+            {
+                scripts.fire(
+                    main,
+                    self,
+                    n,
+                    &SettingsHostRowsChanged { keys: Json::from_value(&json!(keys)).unwrap_or_else(|_| Json::null()) }
+                        .to_value(),
+                    Some(&id),
+                );
+            }
         }
+    }
+
+    /// The renderer's status as `status` gives it, before its words are looked up: `restart` the keys.
+    fn status_raw(&self) -> J {
+        let st = host_sys::settings_link::status();
+        let mut j = status_json(st.as_ref());
+        // (the questions are the game's: the preview's countdown, the restart once the player closed the menu)
+        let pending = self.restart_pending();
+        let close_asked = st.as_ref().is_some_and(|s| s.close_asked != 0);
+        let (question, seconds) = self.settings_host.borrow().flow.question(close_asked, &pending);
+        j["question"] = json!(question);
+        j["previewSeconds"] = json!(seconds);
+        j["restart"] = json!(if question == "restart" { pending } else { Vec::new() });
+        j
+    }
+
+    /// The rows of `keys` now, before their words are looked up (null for a key with none).
+    fn rows_raw<K: AsRef<str>>(&self, keys: &[K]) -> Vec<J> {
+        let rows = self.menu_rows();
+        let caps = link::capabilities();
+        let status = link::status();
+        let pending = self.restart_pending();
+        keys.iter()
+            .map(|k| {
+                let k = k.as_ref();
+                if super::recordings::owns(k) {
+                    return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
+                }
+                let Some(r) = rows.iter().find(|r| r.key == k && placed(r)) else { return J::Null };
+                let mut j = service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k));
+                self.game_state(k, &mut j, status.as_ref());
+                j
+            })
+            .collect()
+    }
+
+    /// A text of the game's (`{ key, vars }`) in mod `id`'s words (key `""`: nothing).
+    fn say(&self, id: &ModId, t: &J) -> String {
+        let key = t.get("key").and_then(J::as_str).unwrap_or("");
+        let vars = t.get("vars").filter(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+        self.text_for(id, key, vars)
+    }
+
+    /// Each text of `j` named in `fields` in mod `id`'s words (a list's each).
+    fn said(&self, id: &ModId, mut j: J, fields: &[&str]) -> J {
+        for f in fields {
+            let Some(v) = j.get_mut(*f) else { continue };
+            let said = match &*v {
+                J::Array(list) => J::Array(list.iter().map(|t| J::String(self.say(id, t))).collect()),
+                J::Null => J::Null,
+                t => J::String(self.say(id, t)),
+            };
+            *v = said;
+        }
+        j
+    }
+
+    /// A row's state in mod `id`'s words: a text row's text the player's as typed, a binding's each input's name.
+    fn said_row(&self, id: &ModId, typed: bool, mut j: J) -> J {
+        if j.is_null() {
+            return j;
+        }
+        let key = j["text"]["key"].as_str().unwrap_or("").to_owned();
+        let text = if typed {
+            key
+        } else if key.contains('\t') {
+            key.split('\t').map(|p| self.text_for(id, p, None)).collect::<Vec<_>>().join("\t")
+        } else {
+            self.say(id, &j["text"])
+        };
+        j["text"] = J::String(text);
+        self.said(id, j, &["hint", "locked"])
     }
 }
 
@@ -1130,20 +1245,20 @@ impl SettingsHostApi for Services {
         }))
     }
 
-    fn decls(&self, _cx: &mut CallCx<'_>, keys: &Json, pages: &Json, since: i64) -> ApiResult<Json> {
+    fn decls(&self, cx: &mut CallCx<'_>, keys: &Json, pages: &Json) -> ApiResult<Json> {
         let keys = strings_of(keys, "keys")?;
         let pages = strings_of(pages, "pages")?;
         let rows = self.menu_rows();
-        let generation = generation_of(&rows);
-        // (the caller's generation still the one: nothing read, nothing made)
-        if u64::try_from(since).is_ok_and(|s| s == generation) {
-            return Json::tree(json!({ "generation": generation, "decls": J::Null }));
-        }
         read_count(0, 1);
-        Json::tree(json!({ "generation": generation, "decls": read_decls(&rows, &keys, &pages) }))
+        let J::Array(list) = read_decls(&rows, &keys, &pages) else { return Err(ApiError::argument("decls")) };
+        let decls: Vec<J> = list
+            .into_iter()
+            .map(|d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices"]))
+            .collect();
+        Json::tree(json!({ "generation": generation_of(&rows), "decls": decls }))
     }
 
-    fn rows(&self, _cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {
+    fn rows(&self, cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {
         let keys = list_of(keys, "keys")?;
         let keys = keys
             .iter()
@@ -1154,39 +1269,39 @@ impl SettingsHostApi for Services {
         tell_page(&mut self.settings_host.borrow_mut().page_told, &rows, &keys, &|a| {
             let _ = link::action(a);
         });
-        let caps = link::capabilities();
-        let status = link::status();
-        let pending = self.restart_pending();
-        let out = keys
-            .iter()
-            .map(|k| {
-                if super::recordings::owns(k) {
-                    return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
-                }
-                let Some(r) = rows.iter().find(|r| r.key == *k && placed(r)) else { return J::Null };
-                let mut j = service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k));
-                self.game_state(k, &mut j, status.as_ref());
-                j
-            })
-            .collect();
+        let now = self.rows_raw(&keys);
+        // (what it read is what it is told about: `changed` when one of them moves on)
+        {
+            let mut sv = self.settings_host.borrow_mut();
+            let w = sv.watch.entry(cx.mod_id.clone()).or_default();
+            if w.rows.len() + keys.len() > KEYS_MAX {
+                w.rows.clear();
+            }
+            for (k, j) in keys.iter().zip(&now) {
+                w.rows.insert((*k).to_owned(), j.clone());
+            }
+        }
+        let typed = |k: &str| rows.iter().any(|r| r.key == k && kind_name_of(&r.kind) == "text");
+        let out = keys.iter().zip(now).map(|(k, j)| self.said_row(cx.mod_id, typed(k), j)).collect();
         Json::from_value(&J::Array(out))
     }
 
-    fn texts(&self, _cx: &mut CallCx<'_>, key: &str, values: &Json) -> ApiResult<Json> {
+    fn texts(&self, cx: &mut CallCx<'_>, key: &str, values: &Json) -> ApiResult<Json> {
         let values = list_of(values, "values")?;
         read_count(2, values.len());
         let mut out = Vec::with_capacity(values.len());
         for v in &values {
             let v = int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number"))?;
             let caps = link::capabilities();
-            out.push(
-                self.service_row(key).map_or_else(|| text_json(""), |r| service_text(&r, i64::from(v), caps.as_ref())),
-            );
+            let t =
+                self.service_row(key).map_or_else(|| text_json(""), |r| service_text(&r, i64::from(v), caps.as_ref()));
+            out.push(J::String(self.say(cx.mod_id, &t)));
         }
         Json::from_value(&J::Array(out))
     }
 
     fn set(&self, _cx: &mut CallCx<'_>, key: &str, value: i64, promise: Promise) -> ApiResult<()> {
+        self.settings_host.borrow_mut().settled = true;
         let Ok(v) = i32::try_from(value) else {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
             return Ok(());
@@ -1232,6 +1347,7 @@ impl SettingsHostApi for Services {
     }
 
     fn press(&self, _cx: &mut CallCx<'_>, key: &str, promise: Promise) -> ApiResult<()> {
+        self.settings_host.borrow_mut().settled = true;
         let lock = self.service_row(key).filter(|r| !r.locked.is_empty());
         if let Some(row) = lock {
             promise.reject(locked(&row));
@@ -1255,6 +1371,7 @@ impl SettingsHostApi for Services {
     }
 
     fn put_text(&self, _cx: &mut CallCx<'_>, key: &str, text: &str, promise: Promise) -> ApiResult<()> {
+        self.settings_host.borrow_mut().settled = true;
         if text.len() > TEXT_MAX {
             return Err(ApiError::argument(format!("text: {} bytes, at most {TEXT_MAX}", text.len())));
         }
@@ -1273,20 +1390,22 @@ impl SettingsHostApi for Services {
         Ok(())
     }
 
-    fn status(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        let st = host_sys::settings_link::status();
-        let mut j = status_json(st.as_ref());
-        // (the questions are the game's: the preview's countdown, the restart once the player closed the menu)
-        let pending = self.restart_pending();
-        let close_asked = st.as_ref().is_some_and(|s| s.close_asked != 0);
-        let (question, seconds) = self.settings_host.borrow().flow.question(close_asked, &pending);
-        j["question"] = json!(question);
-        j["previewSeconds"] = json!(seconds);
-        j["restart"] = json!(if question == "restart" { pending } else { Vec::new() });
+    fn status(&self, cx: &mut CallCx<'_>) -> ApiResult<Json> {
+        let mut j = self.status_raw();
+        // (a restart's settings by their labels: "the mods" for the mods')
+        let label = |k: &str| match self.service_row(k) {
+            _ if k == "mods" => self.text_for(cx.mod_id, "the mods", None),
+            Some(r) => self.text_for(cx.mod_id, &r.label, None),
+            None => k.to_owned(),
+        };
+        let restart: Vec<String> =
+            j["restart"].as_array().map_or_else(Vec::new, |ks| ks.iter().filter_map(J::as_str).map(label).collect());
+        j["restart"] = json!(restart);
         Json::from_value(&j)
     }
 
     fn answer(&self, _cx: &mut CallCx<'_>, yes: bool, promise: Promise) -> ApiResult<()> {
+        self.settings_host.borrow_mut().settled = true;
         let pending = self.restart_pending();
         let close_asked = host_sys::settings_link::status().is_some_and(|s| s.close_asked != 0);
         let effect = self.settings_host.borrow_mut().flow.answer(yes, close_asked, &pending);
@@ -1298,15 +1417,22 @@ impl SettingsHostApi for Services {
         Ok(())
     }
 
-    fn binding(&self, _cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
+    fn binding(&self, cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
         let Some(button) = hb::button_of(key) else { return Ok(Json::null()) };
-        Json::from_value(&binding_json(self.service_row(key).as_ref(), button, self.prompt_face()))
+        let mut b = binding_json(self.service_row(key).as_ref(), button, self.prompt_face());
+        b = self.said(cx.mod_id, b, &["pad", "keys", "toggle"]);
+        if let Some(inputs) = b["inputs"].as_array_mut() {
+            for i in inputs {
+                i["name"] = J::String(self.say(cx.mod_id, &i["name"]));
+            }
+        }
+        Json::from_value(&b)
     }
 
-    fn bind_question(&self, _cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<Json> {
+    fn bind_question(&self, cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<String> {
         let (slot, code) = input_code(slot, input)?;
-        let Some(button) = hb::button_of(key) else { return Json::from_value(&json!({ "key": "", "vars": [] })) };
-        Json::from_value(&binding_question(button, slot, code, self.prompt_face()))
+        let Some(button) = hb::button_of(key) else { return Ok(String::new()) };
+        Ok(self.say(cx.mod_id, &binding_question(button, slot, code, self.prompt_face())))
     }
 
     fn bind(
@@ -1319,6 +1445,7 @@ impl SettingsHostApi for Services {
         promise: Promise,
     ) -> ApiResult<()> {
         let (slot, code) = input_code(slot, input)?;
+        self.settings_host.borrow_mut().settled = true;
         if slot == bind::TOGGLE {
             // (a control's Toggle is its bind_* setting)
             if self.set_service(key, i64::from(code.unwrap_or(0) != 0)) {
@@ -1439,29 +1566,52 @@ mod tests {
 
     use super::*;
 
-    /// `decls` leaves each field at its default out, as SettingsHostDecl says (the menu fills them, host.ts `filled`).
+    /// `changed` is told only what moved on: the first look, a row read that changed, the status, a new generation
+    /// (which forgets the rows read).
     #[test]
-    fn a_declarations_fields_at_their_defaults_are_left_out() {
-        let full = json!({
-            "key": "vsync", "page": "graphics", "section": "", "kind": "toggle", "label": { "key": "VSync", "vars": [] },
-            "help": { "key": "", "vars": [] }, "lo": 0, "hi": 0, "step": 1, "default": 0, "choices": [], "opens": "",
-            "verb": { "key": "", "vars": [] }, "confirm": { "key": "", "vars": [] }, "unit": null, "displayScale": null,
-            "mod": "system/graphics", "after": null, "before": null, "order": 0, "notPickable": [],
-            "flags": { "restart": true, "presetExempt": false, "stopsAtEnds": false, "wraps": false,
-                "commitOnRelease": false, "hints": false, "game": true, "live": false },
-        });
-        assert_eq!(
-            sparse(full),
-            json!({ "key": "vsync", "page": "graphics", "kind": "toggle", "label": { "key": "VSync" },
-                "mod": "system/graphics", "flags": { "restart": true, "game": true } })
+    fn a_mod_is_told_only_what_moved_on() {
+        let told = |generation: u64, question: &str| {
+            json!({ "generation": generation, "menuOpen": true,
+            "status": { "question": question } })
+        };
+        let none: Vec<String> = Vec::new();
+        let mut w = Watch::default();
+        assert_eq!(w.update(&told(1, ""), None), (true, none.clone()), "the first look");
+        assert_eq!(w.update(&told(1, ""), None), (false, none.clone()), "nothing moved");
+        w.rows.insert("vsync".into(), json!({ "value": 0 }));
+        w.rows.insert("fov".into(), json!({ "value": 70 }));
+        let rows = |fov: i64, vsync: i64| Some(vec![json!({ "value": fov }), json!({ "value": vsync })]);
+        assert_eq!(w.update(&told(1, ""), rows(70, 0)), (false, none.clone()), "the rows as read");
+        assert_eq!(w.update(&told(1, ""), rows(70, 1)), (false, vec!["vsync".to_owned()]), "VSync on");
+        assert_eq!(w.rows["vsync"], json!({ "value": 1 }));
+        assert_eq!(w.update(&told(1, "restart"), rows(70, 1)), (true, none.clone()), "a question");
+        assert_eq!(w.update(&told(2, "restart"), None), (true, none), "a new generation");
+        assert!(w.rows.is_empty(), "its page read again");
+    }
+
+    /// The texts a mod reads are its words: each looked up (a key its strings lack is itself, filled), a binding's
+    /// inputs each, a text row's the player's as typed.
+    #[test]
+    fn the_texts_read_are_the_mods_words() {
+        host_sys::fake::reset();
+        let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        let id = ModId::new("system/menu");
+        let row =
+            |text: J| json!({ "value": 0, "text": text, "hint": text_json(""), "locked": text_json("Locked here") });
+        let r = s.said_row(&id, false, row(json!({ "key": "%ux%u", "vars": [1920, 1080] })));
+        assert_eq!(r["text"], "1920x1080");
+        assert_eq!(r["hint"], "");
+        assert_eq!(r["locked"], "Locked here");
+        assert_eq!(s.said_row(&id, false, row(text_json("A\tF7")))["text"], "A\tF7");
+        assert_eq!(s.said_row(&id, true, row(text_json("%d typed")))["text"], "%d typed");
+        assert_eq!(s.said_row(&id, false, J::Null), J::Null);
+        let d = s.said(
+            &id,
+            json!({ "label": text_json("VSync"), "choices": [text_json("Off"), name_json("HDMI-1")],
+            "verb": text_json("") }),
+            &["label", "choices", "verb"],
         );
-        let kept = json!({ "key": "k", "page": "p", "kind": "slider", "label": { "key": "%d", "vars": [3] }, "lo": 5,
-            "hi": 9, "step": 2, "unit": "%", "choices": [{ "key": "Off", "vars": [] }] });
-        assert_eq!(
-            sparse(kept),
-            json!({ "key": "k", "page": "p", "kind": "slider", "label": { "key": "%d", "vars": [3] }, "lo": 5, "hi": 9,
-                "step": 2, "unit": "%", "choices": [{ "key": "Off" }] })
-        );
+        assert_eq!(d, json!({ "label": "VSync", "choices": ["Off", "HDMI-1"], "verb": "" }));
     }
 
     #[test]

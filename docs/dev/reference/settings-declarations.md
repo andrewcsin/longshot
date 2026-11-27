@@ -123,12 +123,13 @@ English, `MKWVK_TEXT_SEP` (`0x1F`), then `{"key": "%d of %d", "vars": [3, 9]}` i
 it is (a device's or a monitor's name), or a text of its own (`{"key", "vars"}`: a control's name, a list of rows'
 names, a paragraph), translated in turn. `gpu/vk/menu_text.h` makes them (`mtext::make`, `put`, a `Key` and an `Of` as
 values); what reads a text as English (the control bridge, the bug report, a log) takes the part before the separator
-(`mtext::plain`). `longshot/settings-host` gives each as `SettingsHostText` `{ key, vars }`.
+(`mtext::plain`). `longshot/settings-host` gives each in the menu's language, looked up in the calling mod's own
+strings as its `t(key, vars)` would (`Services::text_for`).
 
 **Translations and tooltips.** The menu's language comes as a code:
 `renderer_setting_text("menu_language", MKWVK_TEXT_LANG_CODE)` (`"pt-BR"`; Auto worked out to the game's language). It
-moves the generation on when the language changes. The menu mod shows each text in that language through
-[`longshot/i18n`](../../modding/i18n.md)'s `t(text.key, text.vars)`, as any mod does: `game/mods/menu/strings/<lang>.json`,
+moves the generation on when the language changes. `longshot/settings-host` gives each text in that language from the
+menu mod's strings, as [`longshot/i18n`](../../modding/i18n.md)'s `t(key, vars)` would: `game/mods/menu/strings/<lang>.json`,
 keyed by the English text, formats included (`"%d of %d": "%d sur %d"`). `tests/test_menu_text_keys.py` checks every
 key the declarations can give has a translation in every file, or is on its list of texts with none (no words, the
 debug tools', not translated yet). What the engine draws itself (the start-up screen, the menu frame's prompts
@@ -147,13 +148,17 @@ settles at the next acquire phase, a refusal is a `SettingsHostError` or `ModsHo
 events reach only the permission's holders.
 
 - **`longshot/settings-host`** (`api::services::settings_host`, over the settings service and the renderer's
-  capabilities and status, `host_sys::settings_link`): `decls(keys, pages, since)`,
-  `rows(keys)`, `texts(key, values)`, `set`, `press`, `putText`, a binding's `binding(key)`, `bindQuestion` and
-  `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation, whether the menu is open and the vendor's upscaler that runs (`upscaler`: `dlss`, `fsr`, `xess` or null, the renderer's `HOS_OPT_UPSCALER`; the About page's trademark line goes by it, never by the Upscaler row's text);
-  `changed` fires when either moves. `decls(keys, pages, since)` is `{ generation, decls }`: the declarations of `keys`
-  and of the rows placed on `pages` (a page at a time), each field at its default left out (`SettingsHostDecl`), a
-  structured value the engine builds as it is (never JSON text parsed on the mod's thread); `decls` is null while
-  `since` is still the generation, so a read of an unchanged page is a compare.
+  capabilities and status, `host_sys::settings_link`): `decls(keys, pages)`, `rows(keys)`, `texts(key, values)`,
+  `status()`, `set`, `press`, `putText`, `answer`, a binding's `binding(key)`, `bindQuestion` and
+  `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation, whether the menu is open and the
+  vendor's upscaler that runs (`upscaler`: `dlss`, `fsr`, `xess` or null, the renderer's `HOS_OPT_UPSCALER`; the About
+  page's trademark line goes by it, never by the Upscaler row's text). `decls(keys, pages)` is `{ generation, decls }`:
+  the declarations of `keys` and of the rows placed on `pages` (a page at a time), every field given. Every text is in
+  the menu's language. The engine keeps what each holder read (the rows of its `rows` calls) and what it was told, and
+  at each acquire phase compares them with the game: the status every frame, the rows read at once after a change the
+  mod made and else every quarter second of game time; `changed` fires to that mod only when something differs (the
+  generation, the menu opened or closed, the status, a row it read). A mod reads with `useHost` (`longshot/ui`) and
+  never polls.
   Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `locked`.
 - **`longshot/mods-host`** (`api::services::mods_host`, over the host part `ModsTabHost` that `longshot-game`'s
   `mods_host` gives): `tab()` (every mod with its page, the list's lines, keybinds, commands, HUD roots, the cheats the
@@ -177,17 +182,9 @@ recordings' buttons) as they are; the renderer's tabs, pages, headings, links an
 A link may show only with a row (`shownWith`: DLSS 5 settings, while DLSS 5 is shown and On).
 Its own lines: the Microphone level meter (the status's `mic`, its texts the mod's, shown while the test runs) and the
 empty Play recording page's line. It reads the shown page's declarations (`view.ts` `panelKeys` and the page) when the page or the generation changes,
-laying them out the frame after the read, in a frame of their own, the renderer's
-status every frame (one cheap call: its question's countdown and the microphone move), and the shown page's rows in one
-`rows` call (one hold of
-the renderer's menu lock) only when something may have changed them: a change it made settled, the menu opened, the
-generation moved on (`changed`), or a quarter of a second of game time passed (a change it did not make: a key, an
-effect's GPU time). The shown page's `LIVE` rows are read every frame, alone in that frame's one call, and only their
-lines drawn again. An open menu nothing changes costs one status read a frame: no row read, no render, no UI op. A read that finds a row as
-it was keeps its object, so only a changed row's line is drawn again (memo); `longshot/i18n` keeps each text's lookup
-until the language changes.
-A tab or page switched to keeps the page before whole for a frame, then is drawn whole, never with rows missing. It
-draws one
+and its rows and the status with `useHost`, again when `changed` says they moved on: an open menu nothing changes
+costs nothing a frame. `useHost` keeps a row's object while it reads the same, so only a changed row's line is drawn
+again (memo); the runtime's render slicing spreads a big page's first drawing over frames. It draws one
 `SettingsPage`: `Tabs` and a `Tab` for each tab, a `Section` for each heading, and for each row shown a `Toggle`,
 `Choice`, `Slider`, `Button` (a link's too, which opens its page with a Back button), `TextInput` or `Text`, each input's
 `focusKey` the row's key. A slider whose value's text is its number and a unit is a `Slider` with that `unit` (and

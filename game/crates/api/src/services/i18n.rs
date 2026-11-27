@@ -535,25 +535,34 @@ impl Services {
     }
 }
 
+impl Services {
+    /// `key` filled from `vars` in mod `id`'s strings, in the menu's language: `t`'s lookup, for a service that gives a
+    /// mod finished words (`longshot/settings-host`). Kept by its key and values until the language changes.
+    pub(crate) fn text_for(&self, id: &ModId, key: &str, vars: Option<&serde_json::Value>) -> String {
+        if key.is_empty() || key.len() > KEY_MAX {
+            return key.to_owned();
+        }
+        let lang = self.lang_now();
+        let ask = match vars {
+            Some(v) => format!("{key}\0{v}"),
+            None => key.to_owned(),
+        };
+        if let Some(text) = self.i18n.borrow_mut().kept(&lang, id, &ask) {
+            return text;
+        }
+        let strings = self.strings(&self.i18n, id);
+        let text = self.look_up(id, &strings, &lang, key, vars, 0);
+        self.i18n.borrow_mut().keep(id, ask, &text);
+        text
+    }
+}
+
 impl I18nApi for Services {
     fn t(&self, cx: &mut CallCx<'_>, key: &str, vars: &[Value]) -> ApiResult<String> {
         if key.is_empty() || key.len() > KEY_MAX {
             return Err(ApiError::limit(format!("a text's key is 1 to {KEY_MAX} bytes")));
         }
-        let lang = self.lang_now();
-        let vars = vars_json(vars.first());
-        // (kept by its key and values: a mod asks again every time it draws)
-        let ask = match &vars {
-            Some(v) => format!("{key}\0{v}"),
-            None => key.to_owned(),
-        };
-        if let Some(text) = self.i18n.borrow_mut().kept(&lang, cx.mod_id, &ask) {
-            return Ok(text);
-        }
-        let strings = self.strings(&self.i18n, cx.mod_id);
-        let text = self.look_up(cx.mod_id, &strings, &lang, key, vars.as_ref(), 0);
-        self.i18n.borrow_mut().keep(cx.mod_id, ask, &text);
-        Ok(text)
+        Ok(self.text_for(cx.mod_id, key, vars_json(vars.first()).as_ref()))
     }
 
     fn lang(&self, _cx: &mut CallCx<'_>) -> ApiResult<String> {

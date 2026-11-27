@@ -34,7 +34,7 @@ def check_source():
     if '#include "texture_ahead.h"' not in tex:
         fail.append("vk_texture.cpp does not include texture_ahead.h")
     for needle in ("void texture_ahead_made(const nvn_tex* t);", "void texture_ahead_gone(const nvn_tex* t);",
-                   "void texture_ahead_frame(int64_t draws);", "void texture_ahead_run();"):
+                   "void texture_ahead_frame(int64_t draws, uint64_t gpu_total_ns);", "void texture_ahead_run();"):
         if needle not in header:
             fail.append("vk_texture.h does not declare: " + needle)
     # the host's announcements reach the queue, and a texture released leaves it
@@ -63,7 +63,9 @@ def check_source():
         if needle not in wanted:
             fail.append("ahead_wanted no longer has: " + needle)
     # (the list holds a texture where the game put it: what one area drew is not prepared in another)
-    if "texture_ahead::place(texture_ahead::signature(" not in block(tex, "uint64_t ahead_signature(const nvn_texdesc& d, const nvn_texlayout& L, uint64_t gpu)"):
+    content = block(tex, "uint64_t stream_content_at(")
+    placed = block(tex, "uint64_t ahead_signature(")
+    if "texture_ahead::signature(" not in content or "texture_ahead::place(stream_content_at(d,L,gpu),gpu)" not in placed:
         fail.append("ahead_signature no longer ties a texture's signature to where its storage starts (texture_ahead::place)")
     made = block(tex, "void texture_ahead_made(const nvn_tex* t)")
     for needle in ("ahead_on()", "ahead_wanted(t->d, t->gpu, t->L.size)", "ahead_queue.made("):
@@ -80,7 +82,7 @@ def check_source():
     for needle in ("ahead_on()", "texture_ahead::room(", "ahead_drawn.count(", "texture_get(&t, true)", "ahead_allow_ns"):
         if needle not in run:
             fail.append("texture_ahead_run no longer has: " + needle)
-    frame = block(tex, "void texture_ahead_frame(int64_t draws)")
+    frame = block(tex, "void texture_ahead_frame(int64_t draws, uint64_t gpu_total_ns)")
     for needle in ("texture_ahead::allowance_ns(draws, ", "ahead_queue.trim(", "texture_ahead::save_drawn("):
         if needle not in frame:
             fail.append("texture_ahead_frame no longer has: " + needle)

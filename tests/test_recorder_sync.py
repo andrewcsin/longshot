@@ -46,7 +46,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import implementation  # noqa: E402
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
@@ -183,7 +187,7 @@ def check_sources():
     for path in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):
         if path.name in ("vk_recorder.h", "vk_work.h", "vk_loader.h"):
             continue
-        text = code(path.read_text(encoding="utf-8", errors="replace"))
+        text = code(implementation(path))
         used = sorted(set(re.findall(r"\b(vkCmd\w+)\s*\(", text)))
         bused = sorted(set(BOUNDARY_NAME.findall(text)))
         if path.suffix == ".h":   # (a header's calls would be changed or not by the file including it: none make any)

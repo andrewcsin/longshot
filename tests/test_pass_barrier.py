@@ -42,7 +42,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import between, block   # noqa: E402
+from srccut import between, block, implementation   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
@@ -154,7 +154,7 @@ def check_sources():
     for path in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):
         if path.name in ("vk_work.h", "vk_loader.h"):
             continue
-        text = code(path.read_text(encoding="utf-8", errors="replace"))
+        text = code(implementation(path))
         includes_work = '#include "vk_work.h"' in text
         calls = C_COMMENT_OR_STRING.sub(lambda m: "" if m.group(0)[0] in "\"'" else m.group(0), text)   # (and no strings)
         if path.name in DRIVER_CALLS_OK:   # (its ::vkx:: calls are the driver's, behind vk_work.h's counts; any other is not)
@@ -180,7 +180,7 @@ def check_sources():
     for name in sorted(set(UNWRAPPED_OK) - set(unwrapped)):
         bad.append("%s no longer calls vkCmd* without vk_work.h: its entry in UNWRAPPED_OK can go" % name)
     for path in sorted(VK.glob("*.cpp")):
-        bad += library_problems(path.read_text(encoding="utf-8"), path.name, LIBRARY_FILES.get(path.name))
+        bad += library_problems(implementation(path), path.name, LIBRARY_FILES.get(path.name))
     # (controls: each way of losing a library's count is caught)
     dlss = (VK / "vk_dlss.cpp").read_text(encoding="utf-8")
     first = dlss.index("note_other_work();", NGX_RECORD_CALL.search(dlss).end())   # (the count after DLSS's own first call)

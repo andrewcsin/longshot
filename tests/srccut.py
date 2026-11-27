@@ -19,10 +19,17 @@ a check's own copy runs once to show the check cuts the same text as before.
 """
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
-__all__ = ["block", "between", "find", "CutError"]
+__all__ = ["block", "between", "find", "implementation", "CutError"]
+
+
+def implementation(path):
+    # Account for commands and headers in implementation fragments as part of the including translation unit.
+    return re.sub(r'^\s*#include "([^"\n]+\.inc)"', lambda m: (path.parent / m[1]).read_text(encoding="utf-8"),
+                  path.read_text(encoding="utf-8"), flags=re.M)
 
 
 class CutError(SystemExit):

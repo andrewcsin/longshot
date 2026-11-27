@@ -53,6 +53,7 @@ struct Texture {   // (the real one is larger; destroy_later reads these)
     struct BlockAttachment { VkImage image; VmaAllocation allocation; int format; uint32_t level; };
     std::vector<BlockAttachment> block_attachments;
 };
+static void stream_freed(Texture&) {}   // No speculative allocations in this fixture.
 static uint64_t destroy_gen = 1, total_bytes = 0, cap = 256ull << 20;
 static uint64_t pool_cap() { return cap; }
 static std::set<VkImage> freed, pooled;

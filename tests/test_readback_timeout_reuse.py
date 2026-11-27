@@ -141,6 +141,8 @@ static uint64_t rec_value = 10, frame_no = 1000;
 static void logf(const char*, ...) {}
 static void full_barrier(VkCommandBuffer, const char* = nullptr) {}
 static void destroy_buffer(VkBuffer, VmaAllocation) {}
+static bool stream_enabled() { return false; }
+static void stream_evicted(const Texture&) {}
 static void watch_tex(const Texture*, const char*) {}
 static bool remade_log_on() { return false; }
 static uint64_t evicted_key(uint64_t gpu, uint32_t, uint32_t, uint32_t) { return gpu; }

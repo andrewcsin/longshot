@@ -41,6 +41,7 @@ def definition(text, name):
 
 FIXTURE = r"""
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -94,6 +95,7 @@ static int setenv(const char* name, const char* value, int) { return _putenv_s(n
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 /* OPTIONS */
 Options opts;
+std::atomic<bool> predictive_streaming_at_start{false};
 std::mutex options_save_mu;
 /* TABS */
 /* ROW */
@@ -101,8 +103,10 @@ std::mutex options_save_mu;
 const char* tx(int) { return ""; }
 // (the FSR 4 model row is gpu/vk/menu/upscaler.cpp's: saved under its module's key)
 const menu::Setting fsr4_model_setting{.key = "fsr4_model", .label = "FSR 4 model", .value = &opts.fsr4_model};
+const menu::Setting streaming_setting{.key = "predictive_streaming", .label = "Predictive texture streaming", .value = &opts.predictive_streaming};
 Row rows[] = {
     {TAB_GRAPHICS, "Frame generation", &opts.framegen, 0, 8, 1, tx, ""},
+    {TAB_GRAPHICS, "Predictive texture streaming", &opts.predictive_streaming, 0, 1, 1, tx, "", nullptr, false, false, -1, false, &streaming_setting},
     {TAB_GRAPHICS, "Frame pacing", &opts.pace, 0, 1, 1, tx, ""},
     {TAB_GRAPHICS, "Output resolution", &opts.output_res, 0, 0, 1, tx, ""},   // (its end: the sizes offered, unused here)
     {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, 6, 1, tx, ""},
@@ -167,11 +171,13 @@ int main(int argc, char** argv) {
     setenv("RX_VK_FRAMEGEN_MULT", "4", 1);
     setenv("HOS_OUTPUT_RES", "2400x1350", 1);
     setenv("RX_VK_ASTC_RGBA8", "1", 1);
+    setenv("RX_VK_PREDICT_STREAM", "1", 1);
     opts.fsr4_model = 0;
     setenv("RX_VK_FSR4_MODEL", "lite", 1);
     env_part();
     CHECK(live_model == FSR4_MODEL_LITE);
     CHECK(opts.astc_rgba8 == 1);
+    CHECK(opts.predictive_streaming == 1 && predictive_streaming_at_start.load());
     // This run follows the environment
     CHECK(opts.pace == 1 && opts.realtime == 1 && opts.resolution == 0 && opts.upscale == 2 && opts.framegen == 4);
     CHECK(output_at(opts.output_res).w == 2400 && output_at(opts.output_res).h == 1344);
@@ -179,6 +185,7 @@ int main(int argc, char** argv) {
     opts.sharpness = 40;
     save();
     CHECK(has("sharpness=40\n"));
+    CHECK(has("predictive_streaming=0\n"));
     CHECK(has("fsr4_model=0\n"));
     CHECK(has("pad_a=1,17\n") && has("key_a=69,0\n") && has("toggle_a=1\n"));
     CHECK(has("frame_pacing=0\n"));

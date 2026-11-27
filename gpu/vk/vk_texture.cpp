@@ -2038,14 +2038,13 @@ thread_local uint64_t stream_confirmed_serial = 0;
 thread_local uint64_t stream_expected_gpu = 0, stream_expected_registration = 0;
 void stream_use(Texture&, uint64_t);
 // Gate repeated lookups here, before the observation/accounting function call.
-inline Texture* stream_sampled(Texture* tex) {
+inline void stream_sampled(Texture* tex) {
     if (!ahead_running) {
         const uint64_t generation = stream_pose_generation.load(std::memory_order_relaxed);
         if (tex->stream.pending.load(std::memory_order_acquire) ||
             (generation && tex->stream.observed.load(std::memory_order_relaxed) < generation &&
              tex->stream_signature.load(std::memory_order_relaxed))) stream_use(*tex, generation);
     }
-    return tex;
 }
 void stream_after_upload(Texture&,bool,bool,int64_t);
 void stream_freed(Texture&);
@@ -2729,8 +2728,7 @@ void gone_note(uint32_t id) {
 /// this one waited, to be destroyed unused 120 presents later (first seen in Hookshot-old's 7bba12ad). One the GPU may still
 /// read, a timed-out write-back's source, waits in the dead list as before)
 void destroy_later(Texture& tex, uint64_t completed) {
-    if (tex.stream.pending.load(std::memory_order_relaxed) || tex.stream.successful.load(std::memory_order_relaxed) ||
-        tex.stream_signature.load(std::memory_order_relaxed)) stream_freed(tex);
+    stream_freed(tex);
     gone_note(tex.id);
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
@@ -3834,6 +3832,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
     if (!for_sampling) return tex;
     if (upload_defer(*tex)) return nullptr;
+    // All remaining paths return this sampled texture. Observe it after any upload has finished.
+    struct SampleOnReturn {
+        Texture* texture;
+        ~SampleOnReturn() { stream_sampled(texture); }
+    } sampled{tex};
     // contents: from guest memory unless the GPU wrote the image (then it is the content, unless the texture was
     // finalized since and the CPU writes its memory again). What the CPU writes into it after the GPU's write is taken
     // all the same, those ranges alone, the rest staying the GPU's: Eden's texture cache takes a CPU write over the
@@ -3844,10 +3847,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         // (longshot) and a texture the GPU only cleared: the game's font cache, whose letters the CPU writes as text appears. Its menu text
         // went missing at random (Longshot issues 40 and 44), whenever the clear reached the image first
         static const bool take = env_on("RX_VK_CPU_OVER_GPU");
-        if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return stream_sampled(tex);
+        if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return tex;
         tex->checked_epoch = epoch;
         static thread_local Ranges cpu, inner;
-        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return stream_sampled(tex);
+        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;
         const uint64_t first = (0x1000 - (tex->gpu & 0xFFF)) & 0xFFF;
         const uint64_t last = ((tex->gpu + tex->guest_size) & ~0xFFFull) - tex->gpu;
         inner.clear();
@@ -3864,7 +3867,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                      tex->width, tex->height, tex->layers, tex->nvn_format, (unsigned long long)(bytes >> 10));
         }
         tex->upload_gen = gen;
-        return stream_sampled(tex);
+        return tex;
     }
     {   // (RX_VK_REUPLOAD_DIM=<w>x<h> (debugging): textures that size uploaded whole again every frame: is what a
         // sampled texture misses in guest memory, unseen by the write tracking, or not there at all?)
@@ -3880,15 +3883,15 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             last = frame_no;
             tex->checked_epoch = epoch;
             upload(*tex, nullptr);
-            return stream_sampled(tex);
+            return tex;
         }
     }
-    if (tex->uploaded && tex->checked_epoch == epoch) return stream_sampled(tex);
+    if (tex->uploaded && tex->checked_epoch == epoch) return tex;
     tex->checked_epoch = epoch;
     // (longshot) an image whose last upload failed waits before the next try, before anything is checked or taken as seen:
     // a BC3 image's upload stages the whole ASTC source (some 200 MB for a terrain array), not to be repeated every
     // submission while the memory it needs is not there
-    if (tex->retry_frame > frame_no) return stream_sampled(tex);
+    if (tex->retry_frame > frame_no) return tex;
     static thread_local Ranges dirty;
     // (a buffer the GPU wrote over its storage, done since: all of it again; the tiles of MKW's terrain are filled so
     // and stayed the flat placeholder they were made with)
@@ -3908,7 +3911,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
-    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return stream_sampled(tex);
+    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
@@ -3962,7 +3965,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                 remade.erase(r);
             }
         }
-        return stream_sampled(tex);
+        return tex;
     }
     if (partial && env_on("RX_VK_LOG_PARTIAL")) {
         static int logged;
@@ -4098,7 +4101,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                      (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format);
         }
     }
-    return stream_sampled(tex);
+    return tex;
 }
 
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,

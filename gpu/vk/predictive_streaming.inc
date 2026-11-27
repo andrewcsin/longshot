@@ -572,6 +572,9 @@ static bool stream_prepared_locked(Streaming &s, Texture &t, bool entry, uint64_
     return true;
 }
 static void stream_freed(Texture &t) {
+    if (!t.stream.pending.load(std::memory_order_relaxed) && !t.stream.successful.load(std::memory_order_relaxed) &&
+        !t.stream_signature.load(std::memory_order_relaxed))
+        return;
     auto &s = streaming();
     std::lock_guard lk(ahead_mu);
     s.uma_cold.freed(t.id, t.bytes + t.pad); // Cache residency retired; physical VMA release is not implied.

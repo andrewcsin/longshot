@@ -18,5 +18,6 @@ int heart_pieces_total(int max_life, int containers, int held);
 void hos_oot_heart_containers_load(void);
 
 /* (on the game's thread, game/oot_tools.c) how many of the containers Link has taken, -1 not known (not loaded, or a flag
-   that cannot be read) */
+   that cannot be read), and an 8-bit bitmask in HEART_DUNGEONS order */
 int hos_oot_heart_containers_taken(void);
+int hos_oot_heart_containers_mask(void);

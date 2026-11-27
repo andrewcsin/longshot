@@ -481,3 +481,10 @@ void hos_cheat_set(int i, int on) {
     hos_mods_cheat_set(g_cheats[i].key, on != 0);
     hos_log("cheats: %s/%s %s", g_cheats[i].mod, g_cheats[i].name, on ? "on" : "off");
 }
+
+int hos_cheats_any_active(void) {
+    if (!g_vm) return 0;
+    for (int i = 0; i < g_n; i++)
+        if (g_cheats[i].on && (g_cheats[i].kind == CHEAT_DATA || g_cheats[i].kind == CHEAT_MASTER)) return 1;
+    return 0;
+}

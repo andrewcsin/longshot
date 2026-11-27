@@ -40,5 +40,8 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
 /* (HOS_OPT_WIDE_MENUS, 102: Graphics' Ultrawide menus, game/hos_wide_ui.c reads it at each present by its number: 3 is Extended,
    the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
 enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
+/* (longshot) Achievements overlay settings (gpu/vk/menu/achievements.cpp): toast notifications On/Off (1 default),
+   corner (0 Top right, 1 Top left, 2 Bottom right, 3 Bottom left), and auto-screenshot on unlock (0 default) */
+enum { HOS_OPT_ACHIEVEMENTS_TOAST = 160, HOS_OPT_ACHIEVEMENTS_CORNER = 161, HOS_OPT_ACHIEVEMENTS_SCREENSHOT = 162 };
 
 #endif

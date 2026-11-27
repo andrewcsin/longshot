@@ -6,6 +6,7 @@
 #include "flags.h"   /* (the game's flags: Link's age, the map, the songs) */
 #include "oot_cheat_items.h"
 #include "oot_teleport_check.h"   /* (the teleport's follow-up: a dropped request sent again) */
+#include "oot_achievements.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -320,6 +321,8 @@ static int oot_item_count(Ctx *c, const char *name) {
     const int m = oot_pouch_count(c, alias);
     return n > m ? n : m;
 }
+int oot_tools_item_count(Ctx *c, const char *name) { return oot_item_count(c, name); }
+int oot_tools_pouch_count(Ctx *c, const char *name) { return oot_pouch_count(c, name); }
 
 static void oot_inventory_edit(Ctx *c, int action) {
     const unsigned item = (unsigned)(action - OOT_CHEAT_ITEM_ACTION) / 256, op = (unsigned)(action - OOT_CHEAT_ITEM_ACTION) % 256;
@@ -1007,6 +1010,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     }
     void hos_input_movie_action_taken(int a);
     hos_input_movie_action_taken(taken);   /* (recording: the action at its frame) */
+    if (taken) oot_achievements_mark_tainted();
     if (!flying && action != 2 && action != 3) return;
 
     // Follow OneShotPhysicsCctChangePosition to Link's controller.
@@ -1282,6 +1286,7 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     oot_update_player_cheats(c, actor, components);
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
+    oot_achievements_tick(c, actor);
     /* (longshot, issue 1113) an input recording's marks and anchors, and a replay held to them: Link's position (+0x31c, as
        the state tap reads it) after each update (host/input_movie.c); nothing read with nothing recorded or played */
     int hos_input_movie_active(void);

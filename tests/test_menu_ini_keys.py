@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (the keys of 2026-11-18, main c507b98c, as players' files hold them: odd ones included, "autosave:" and "amd_anti-lag_2")
 FROZEN = {   # (a key: the value its row saves, as players' files hold them)
+    "achievements_corner": "&opts.achievements_corner",
+    "achievements_screenshot": "&opts.achievements_screenshot",
+    "achievements_toast": "&opts.achievements_toast",
     "amd_anti-lag_2": "&opts.antilag",
     "anisotropic_filtering": "&opts.anisotropy",
     "astc_as_rgba8": "&opts.astc_rgba8",

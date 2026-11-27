@@ -107,8 +107,7 @@ uint8_t *hos_zs_read_romfs_named(const char *rel, size_t *n, size_t limit, const
 
 void hos_oot_heart_containers_load(void) {
     static int tried;
-    if (tried || !hos_romfs_ready()) return;
-    tried = 1;
+    if (!hos_romfs_ready() || __atomic_exchange_n(&tried, 1, __ATOMIC_ACQ_REL)) return;
     char path[1024];
     uint64_t ids[HEART_CONTAINERS];
     int got = 0;
@@ -128,15 +127,24 @@ void hos_oot_heart_containers_load(void) {
             got == HEART_CONTAINERS ? "" : " (no total of the pieces of heart)");
 }
 
-int hos_oot_heart_containers_taken(void) {
+int hos_oot_heart_containers_mask(void) {
     static int at[HEART_CONTAINERS] = {-1, -1, -1, -1, -1, -1, -1, -1};   /* (where each flag was: the game's thread only) */
     if (!__atomic_load_n(&heart_ready, __ATOMIC_ACQUIRE)) return -1;
-    int taken = 0;
+    int mask = 0;
     for (int i = 0; i < HEART_CONTAINERS; i++) {
         const int v = game_flag_bool64(game_flags_mgr(), heart_ids[i], &at[i]);
         if (v < 0) return -1;
-        taken += v;
+        if (v) mask |= 1 << i;
     }
+    return mask;
+}
+
+int hos_oot_heart_containers_taken(void) {
+    const int mask = hos_oot_heart_containers_mask();
+    if (mask < 0) return -1;
+    int taken = 0;
+    for (int i = 0; i < HEART_CONTAINERS; i++)
+        if (mask & (1 << i)) taken++;
     return taken;
 }
 #endif

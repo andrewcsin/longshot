@@ -523,6 +523,7 @@ static const MkwVkHost vk_host = {
 #endif
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
+    game_achievements_summary, game_achievements_info, game_achievements_poll_toast, game_achievements_reset,   /* (version 49: achievements) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -6,6 +6,8 @@
 void hos_options_choose(void);
 /* The file's path: "" before hos_options_choose or when none could be chosen (no file: every setting at its default) */
 const char *hos_options_file(void);
+/* The achievements file's path (longshot_achievements.json in the same folder as hos_options_file): "" when none */
+const char *hos_achievements_file(void);
 /* The file's path into the log ("options: the settings file is <path>"), and the game folder's longshot_options.ini, a build's
    from before, copied into the profile once: when the profile has none and it holds a setting (not only longshot-builder's
    compile_shaders=). Once the log is open */

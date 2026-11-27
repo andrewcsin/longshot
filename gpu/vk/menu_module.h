@@ -59,6 +59,8 @@ void menu_input_record(int start);   // (Record input: start 1, stop 0; the host
 void menu_input_play(int start);   // (the last recording played with Drift correction's choice, start 0 stops: input_play)
 void menu_input_play_file(int index);   // (the folder's index-th newest recording played, likewise)
 const char* menu_input_recording(int index);   // (the folder's index-th newest recording's path, nullptr past the last)
+const char* menu_achievements_summary_text();   // (Gameplay's Achievements page row: "X / Y unlocked")
+void menu_achievements_reset();                 // (Gameplay's Reset achievements action: clears unlocks & saves)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
 int lang_count();
 const char* lang_name(int index);

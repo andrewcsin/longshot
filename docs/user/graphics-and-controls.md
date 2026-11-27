@@ -156,6 +156,11 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
+| | Achievements | Opens the Achievements page showing unlocked achievements, progress and points | |
+| | Achievement notifications | Off, On (shows an on-screen notification when you unlock an achievement) | On |
+| | Achievement notification position | Top right, Top left, Bottom right, Bottom left | Top right |
+| | Achievement screenshots | Off, On (automatically saves a PNG screenshot in `screenshots` whenever an achievement unlocks) | Off |
+| | Reset achievements | Clears all unlocked achievements and progress in `longshot_achievements.json` (press twice to confirm) | |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |

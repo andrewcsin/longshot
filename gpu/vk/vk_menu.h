@@ -90,6 +90,9 @@ struct Options {
     int hud_minimap_x = 0, hud_minimap_y = 0, hud_minimap_scale = 100;
     int show_fps = 0;     // (longshot) the FPS counter: 0 Off, 1 FPS, 2 Frame time, 3 Graph, 4 Breakdown (fps_stats.h; saved as fps_counter=, an old On is 1)
     int fps_corner = 0;   // (longshot) its corner: 0 top right, 1 top left, 2 bottom right, 3 bottom left
+    int achievements_toast = 1;        // (longshot) Achievement unlock popups: 0 Off, 1 On
+    int achievements_corner = 0;       // (longshot) Achievement popup corner: 0 top right, 1 top left, 2 bottom right, 3 bottom left
+    int achievements_screenshot = 0;   // (longshot) Save a PNG screenshot when an achievement unlocks: 0 Off, 1 On
     int fps_size = 0;     // (longshot) its size: 0 Auto (the window's height and Menu size), 1 Small, 2 Medium, 3 Large (fixed)
     int fps_version_always = 0;   // (longshot) the version and the hardware lines at every level of the counter, not only at Dev
     // (longshot) which of the Dev level's lines show: fps_stats.h's DevLine order, then the CPU, GPU and driver lines; all by default

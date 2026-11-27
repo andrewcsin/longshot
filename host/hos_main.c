@@ -1129,6 +1129,7 @@ static int game_main(int argc, char **argv) {
     {   /* (longshot) the Discord status (discord_rpc.c), a game run only (a --prepare-shaders run returned above). Linux starts
            it in its own main, below; on Windows it was never started: no status and no "discord:" line in any log */
         hos_discord_start();
+        game_achievements_init();
     }
 #endif
     static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP], beside_user[HOS_PATH_CAP];
@@ -1462,6 +1463,7 @@ int main(int argc, char **argv) {
     }
     if (!prepare_shaders) {   /* (longshot) the Discord status (discord_rpc.c): only a game run */
         hos_discord_start();
+        game_achievements_init();
     }
     HANDLE t = CreateThread(NULL, 64u << 20, game_thread, NULL, 0, NULL);
     if (!t) {

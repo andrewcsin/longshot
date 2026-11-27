@@ -27,7 +27,9 @@
 void hos_log(const char *fmt, ...);   /* (hos.h; declared here so a test builds this file alone) */
 
 static const char options_name[] = "longshot_options.ini";
+static const char achievements_name[] = "longshot_achievements.json";
 static char file[HOS_PATH_CAP];
+static char achievements_file[HOS_PATH_CAP];
 static int chosen;
 
 static int is_sep(char c) { return c == '/' || c == '\\'; }
@@ -68,19 +70,33 @@ static void put(const char *base, const char *folder, const char *name) {
         file[0] = 0;
 }
 
+static void set_achievements_from_file(void) {
+    achievements_file[0] = 0;
+    if (!file[0]) return;
+    size_t n = strlen(file);
+    while (n && !is_sep(file[n - 1])) n--;
+    if (snprintf(achievements_file, sizeof achievements_file, "%.*s%s", (int)n, file, achievements_name) >=
+        (int)sizeof achievements_file)
+        achievements_file[0] = 0;
+}
+
 void hos_options_choose(void) {
     if (chosen) return;
     chosen = 1;
     file[0] = 0;
+    achievements_file[0] = 0;
     char settings[HOS_PATH_CAP], game[HOS_PATH_CAP];
     if (longshot_profile_settings(getenv(LONGSHOT_PROFILE), SEP, settings, sizeof settings)) {
         put("", settings, NULL);   /* (absolute: the builder gives it so) */
+        set_achievements_from_file();
         return;
     }
     if (game_folder(game, sizeof game)) put(game, options_name, NULL);   /* (beside the game, as before) */
+    set_achievements_from_file();
 }
 
 const char *hos_options_file(void) { return file; }
+const char *hos_achievements_file(void) { return achievements_file; }
 
 /* Whether the file at path has a setting of the player's: a key=value line other than compile_shaders= (longshot-builder writes
    that one into a new folder before the game has started) */

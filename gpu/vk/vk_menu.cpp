@@ -38,6 +38,7 @@
 #include "../../host/hos_atomic_file.h"
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
+#include "vk_achievements.h"   // (local achievements toast and menu page)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "../../game/game.h"   // (the game's: the Debug tab's inventory items, OOT_CHEAT_ITEMS; its menu rows, GameMenuRow)
@@ -127,7 +128,8 @@ enum MenuTab {
     TAB_RECORDINGS = TAB_FPS_DEV + 1,   // (longshot: nor this, the input recordings to play, from the Debug tab: menu/input_recording.cpp)
     TAB_SIM_TURF = TAB_RECORDINGS + 1,   // (the Simulated turf page, opened by the Graphics tab's row)
     TAB_DLSS5 = TAB_SIM_TURF + 1,   // (longshot: the DLSS 5 settings page, opened by the Graphics tab's row: menu/dlss5.cpp)
-    TAB_PAGE = TAB_DLSS5 + 1   // (longshot: the Controls page's rows, above its grid; no tab shows them)
+    TAB_ACHIEVEMENTS = TAB_DLSS5 + 1,   // (longshot: the Achievements page, opened from Gameplay: menu/achievements.cpp)
+    TAB_PAGE = TAB_ACHIEVEMENTS + 1   // (longshot: the Controls page's rows, above its grid; no tab shows them)
 };
 
 struct Row {
@@ -414,10 +416,10 @@ const char* (ini_key)(const Row& r);   // (spelled apart from its definition: th
 /// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
 const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
                                            "mods",     "debug",  "motion",      "controller_speaker", "fps_details",
-                                           "recordings", "sim_turf_settings", "dlss5_settings", "controls_page"};
+                                           "recordings", "sim_turf_settings", "dlss5_settings", "achievements", "controls_page"};
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
                                               "Mods",     "Debug", "Motion",   "Controller speaker",  "FPS counter details",
-                                              "Play recording", "Simulated turf", "DLSS 5 settings", "Controls"};
+                                              "Play recording", "Simulated turf", "DLSS 5 settings", "Achievements", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 // (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
 // when the last moved, so room to grow; tests/test_menu_module_slots.py keeps the menu within it)
@@ -801,7 +803,7 @@ void outputs_sync() {
 }
 
 int cur_tab = TAB_GRAPHICS;
-int tab_selected[TAB_DLSS5 + 1] = {};   // (and the pages a row opens: Motion, Controller speaker, FPS details, recordings, Simulated turf and DLSS 5)
+int tab_selected[TAB_ACHIEVEMENTS + 1] = {};   // (and the pages a row opens: Motion, Controller speaker, FPS details, recordings, Simulated turf, DLSS 5, Achievements)
 bool is_motion_row(const Row& r) {
     return row_opens(r) == TAB_MOTION || (r.tab == TAB_CONTROLS && !r.value && !r.setting && !strcmp(r.name, "Motion"));
 }
@@ -812,7 +814,8 @@ bool is_fps_dev_row(const Row& r) {
 bool is_recordings_row(const Row& r) { return row_opens(r) == TAB_RECORDINGS; }
 bool is_sim_turf_row(const Row& r) { return row_opens(r) == TAB_SIM_TURF; }
 bool is_dlss5_row(const Row& r) { return row_opens(r) == TAB_DLSS5; }
-/// (the page a page of the menu goes back to: Motion to Controls, FPS details to Gameplay, recordings to Debug, simulated
+bool is_achievements_row(const Row& r) { return row_opens(r) == TAB_ACHIEVEMENTS; }
+/// (the page a page of the menu goes back to: Motion to Controls, FPS details & Achievements to Gameplay, recordings to Debug, simulated
 /// turf settings and DLSS 5's to Graphics; -1 a tab of the strip)
 int page_parent(int tab) {
     return tab == TAB_MOTION       ? TAB_CONTROLS
@@ -821,6 +824,7 @@ int page_parent(int tab) {
          : tab == TAB_RECORDINGS   ? TAB_DEBUG
          : tab == TAB_SIM_TURF     ? TAB_GRAPHICS
          : tab == TAB_DLSS5        ? TAB_GRAPHICS
+         : tab == TAB_ACHIEVEMENTS ? TAB_GAMEPLAY
                                    : -1;
 }
 
@@ -1789,12 +1793,12 @@ double fps_target_ms() {
     return fps_stats::target_ms_for(cap, fifo, fifo ? (display_refresh_mhz() + 500) / 1000 : 0);
 }
 menu_hit::Map hits;      // (the menu's controls as last drawn: the mouse's, menu_tick)
-float scroll_at[TAB_DLSS5 + 2];   // (the first row shown, eased toward the selection: the tabs and subpages, then
-                                   // the Controls page: kControlsSlot)
-constexpr int kControlsSlot = TAB_DLSS5 + 1;
-int wheel_rows[TAB_DLSS5 + 2];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
-int scrolled_to[TAB_DLSS5 + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (selection last brought into view)
-float scroll_want[TAB_DLSS5 + 2];   // (where scroll_at is going: the wheel moves it, a new selection too)
+float scroll_at[TAB_ACHIEVEMENTS + 2];   // (the first row shown, eased toward the selection: the tabs and subpages, then
+                                          // the Controls page: kControlsSlot)
+constexpr int kControlsSlot = TAB_ACHIEVEMENTS + 1;
+int wheel_rows[TAB_ACHIEVEMENTS + 2];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
+int scrolled_to[TAB_ACHIEVEMENTS + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (selection last brought into view)
+float scroll_want[TAB_ACHIEVEMENTS + 2];   // (where scroll_at is going: the wheel moves it, a new selection too)
 float ease_step = 0;     // (this drawing's share of the way: the time since the last one)
 
 ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
@@ -2700,6 +2704,10 @@ void draw_options(ui::Ctx& c) {
         draw_mods(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
     }
+    if (cur_tab == TAB_ACHIEVEMENTS) {   // (the Achievements page: custom viewer from host callbacks)
+        achievements_draw_page(c, host, hits, cx0, cx1, hx0, hx1, narrow, hh, ease_step);
+        return;
+    }
     const int count = tab_row_count(cur_tab), sel = tab_selected[cur_tab];
     const Row& selr = rows[tab_row_to_global(cur_tab, sel)];
     row_sync(selr);
@@ -2795,8 +2803,7 @@ void draw_options(ui::Ctx& c) {
 /// The tuning bar: a compact TV-style picture settings bar docked at the bottom of the screen,
 /// leaving 90% of the game scene visible so visual settings can be judged live.
 void draw_tune_bar(ui::Ctx& c) {
-    if (cur_tab == TAB_MODS) {   // (the Mods tab has no rows of the bar's kind, its lines are the host's: its full page, the
-                                 // game behind dimmed as under the full menu, which draw_menu leaves out for the bar)
+    if (cur_tab == TAB_MODS || cur_tab == TAB_ACHIEVEMENTS) {   // (these pages have no rows of the bar's kind: draw full page)
         c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::kShade);
         draw_options(c);
         return;
@@ -2827,6 +2834,7 @@ void draw_tune_bar(ui::Ctx& c) {
     if (cur_tab == TAB_SPEAKER) cur_name = "Controller speaker";
     if (cur_tab == TAB_SIM_TURF) cur_name = "Simulated turf";
     if (cur_tab == TAB_DLSS5) cur_name = "DLSS 5 settings";
+    if (cur_tab == TAB_ACHIEVEMENTS) cur_name = "Achievements";
     const float header_y = by0 + 13 * s;
     ui::text_mid(c, c.f.heading, 14 * s, bx0 + 16 * s, header_y, ui::kGoldHi, cur_name);
 
@@ -4166,6 +4174,21 @@ const char* menu_input_recording(int index) {
     }
     return index >= 0 && index < (int)files.size() ? files[index].c_str() : nullptr;
 }
+const char* menu_achievements_summary_text() {
+    static char buf[96];
+    int unlocked = 0, total = 0, pts_earned = 0, pts_total = 0, paused = 0;
+    if (!host || !host->achievement_summary || !host->achievement_summary(&unlocked, &total, &pts_earned, &pts_total, &paused))
+        return "Achievements unavailable.";
+    if (paused != GAME_ACH_ACTIVE)
+        snprintf(buf, sizeof buf, "%d / %d unlocked (%d / %d pts) · Paused while cheats active", unlocked, total, pts_earned, pts_total);
+    else
+        snprintf(buf, sizeof buf, "%d / %d unlocked (%d / %d pts)", unlocked, total, pts_earned, pts_total);
+    return buf;
+}
+void menu_achievements_reset() {
+    if (host && host->achievement_reset) host->achievement_reset();
+    achievements_clear_toasts();
+}
 static void input_play(int start, int index) {
     if (!host || !host->input_play) return;
     static const int syncs[] = {0, 1, 60, 300};   // (Drift correction: Off, every update, every second, every 5 s)
@@ -4733,7 +4756,7 @@ void menu_option_set(int id, int value) {
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && (row_shown(i) || rows[i].value == &opts.resolution); }
 void bridge_fill(int i, MkwVkSetting* out) {
     static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "motion",
-                                       "audio", "gameplay", "debug", "graphics", "graphics", "controls"};
+                                       "audio", "gameplay", "debug", "graphics", "graphics", "gameplay", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     row_sync(r);
@@ -5591,13 +5614,15 @@ void menu_tick() {
             }
             changed = true;
         }
+        menu_hit::Hit ach_hit{};
         if (mouse) {   // (the mouse: see the top of this file)
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+            ach_hit = hit;
             const int ht = hit.part == menu_hit::kTab ? hit.index : hit.part == menu_hit::kTabPrev ? TAB_COUNT
                          : hit.part == menu_hit::kTabNext ? TAB_COUNT + 1 : -1;
             if (ht != hover_tab) hover_tab = ht, changed = true;
             int& sel = cur_tab == TAB_MODS ? mods_sel : tab_selected[cur_tab];   // (the Mods tab: its line, draw_mods)
-            const bool on_row = hit.part == menu_hit::kRow || hit.part == menu_hit::kSlider;
+            const bool on_row = cur_tab != TAB_ACHIEVEMENTS && (hit.part == menu_hit::kRow || hit.part == menu_hit::kSlider);
             if (drag_state.active()) {   // (a slider held: it follows the cursor's x until let go)
                 Row& d = rows[drag_state.row];
                 if (!(ptr.held & HOS_MOUSE_LEFT) || !d.value) {
@@ -5628,6 +5653,7 @@ void menu_tick() {
                 if (hit.part == menu_hit::kTabPrev) tab_left = true;
                 else if (hit.part == menu_hit::kTabNext) tab_right = true;
                 else if (hit.part == menu_hit::kTab && hit.index != cur_tab) cur_tab = hit.index, changed = true;
+                else if (cur_tab == TAB_ACHIEVEMENTS) {}
                 else if (hit.part == menu_hit::kRow && cur_tab == TAB_MODS) {
                     if (hit.side) press[hit.side < 0 ? 3 : 4] = true;   // (a switch's halves: Off and On)
                 } else if (hit.part == menu_hit::kSlider) {
@@ -5660,7 +5686,7 @@ void menu_tick() {
             if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;   // (as Esc)
             // (the wheel scrolls the rows, wherever the cursor is; it never changes a value, the selection or the tab: the
             // values change by a click on their arrows or halves, a slider's drag, Left and Right, A and Enter)
-            if (ptr.wheel && !drag_state.active()) wheel_rows[cur_tab] += ptr.wheel, changed = true;
+            if (ptr.wheel && !drag_state.active() && cur_tab != TAB_ACHIEVEMENTS) wheel_rows[cur_tab] += ptr.wheel, changed = true;
         }
         if (tune_down && (press[12] || tab_left || tab_right || press[1] || press[2] || press[3] || press[4] || press[5] || press[7] || ptr.pressed))
             tune_cancelled = true;
@@ -5677,6 +5703,7 @@ void menu_tick() {
         if (press[5] && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
+        if (press[5] && cur_tab == TAB_ACHIEVEMENTS) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_MODS && mods_grab >= 0) mods_grab = -1, press[5] = false, changed = true;   // (puts the mod down)
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
@@ -5685,6 +5712,7 @@ void menu_tick() {
         else if (press[5] && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
+        else if (press[5] && cur_tab == TAB_ACHIEVEMENTS) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
         else if (press[5] && restart_ask()) page = 5, ask_sel = 0, changed = true;   // (the restart question first)
         else if (press[5]) open_now = false, tune_mode = false, quick_debug = false;
         // (the tabs: LB and RB, Q and E, or Tab; from the Motion page, as from Controls)
@@ -5694,6 +5722,7 @@ void menu_tick() {
         if ((tab_left || tab_right) && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO;
         if ((tab_left || tab_right) && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS;
         if ((tab_left || tab_right) && cur_tab == TAB_DLSS5) cur_tab = TAB_GRAPHICS;
+        if ((tab_left || tab_right) && cur_tab == TAB_ACHIEVEMENTS) cur_tab = TAB_GAMEPLAY;
         if (tab_left || tab_right) {   // (the tabs shown: the Mods tab only with mods)
             if (drag_state.active()) {
                 if (!drag_state.deferred) save();
@@ -5708,6 +5737,11 @@ void menu_tick() {
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
             mods_tick(press, changed);
+        } else if (cur_tab == TAB_ACHIEVEMENTS) {
+            if (pending) pending = nullptr, changed = true;
+            if (achievements_page_input(host, press[1], press[2], press[3], press[4], mouse ? ptr.wheel : 0, ach_hit,
+                                        mouse && moved, mouse && (ptr.pressed & HOS_MOUSE_LEFT)))
+                changed = true;
         } else if (tab_row_count(cur_tab) == 0) {
             // (#1633: a tab with no row shown, every row's shown() false: nothing to select or press, and no count to step
             // by; tests/test_menu_empty_tab.py)
@@ -5755,6 +5789,8 @@ void menu_tick() {
             else if (press[7] && is_speaker_row(r)) cur_tab = TAB_SPEAKER, tab_selected[TAB_SPEAKER] = 0, press[7] = false, changed = true;
             else if (press[7] && is_sim_turf_row(r)) cur_tab = TAB_SIM_TURF, tab_selected[TAB_SIM_TURF] = 0, press[7] = false, changed = true;
             else if (press[7] && is_dlss5_row(r)) cur_tab = TAB_DLSS5, tab_selected[TAB_DLSS5] = 0, press[7] = false, changed = true;
+            else if (press[7] && is_achievements_row(r))
+                cur_tab = TAB_ACHIEVEMENTS, achievements_page_reset(), press[7] = false, changed = true;
             else if (press[7] && r.setting && r.setting->on_activate &&   // (#1633: a module's button, unless locked)
                      !(r.setting->locked && r.setting->locked()))
                 r.setting->on_activate(), press[7] = false, changed = true;
@@ -5818,6 +5854,7 @@ void menu_tick() {
         static int64_t texts_next = 0;   // (the lines past the number: four times a second, each over the last half second)
         if (now >= texts_next) texts_next = now + fps_stats::kSecond / 4, fps_texts(now);
     }
+    achievements_tick(host, prof_now());
 }
 
 /// (longshot) Once a present: the Vibration strength row changed with the menu open, and the new strength is felt at once,
@@ -5831,7 +5868,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool toast = achievements_toast_active() && !start;
+    if (!start && !fps && !open && !toast) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5856,6 +5894,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     if (start) draw_startup(c);   // (under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (toast) achievements_draw_toast(c, prof_now());
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }
@@ -5863,11 +5902,13 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    const bool toast = achievements_toast_active() && !startup_on.load(std::memory_order_acquire);
+    if (!open && !fps && !toast) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (toast) achievements_draw_toast(c, prof_now());
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

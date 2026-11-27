@@ -101,6 +101,50 @@ typedef struct GameMenuRow {
 /* The game's rows (game/menu/rows.c), *count of them */
 const GameMenuRow *game_menu_rows(int *count);
 
+/* ---- local achievements (game/achievements.c, game/oot_achievements.c) */
+#ifndef LONGSHOT_GAME_ACHIEVEMENT_TYPES
+#define LONGSHOT_GAME_ACHIEVEMENT_TYPES
+enum GameAchievementCategory {
+    GAME_ACH_STORY = 0,
+    GAME_ACH_DUNGEONS,
+    GAME_ACH_COLLECTIBLES,
+    GAME_ACH_EQUIPMENT,
+    GAME_ACH_MINIGAMES,
+    GAME_ACH_CHALLENGES,
+    GAME_ACH_CATEGORY_COUNT
+};
+enum GameAchievementPauseReason {
+    GAME_ACH_ACTIVE = 0,
+    GAME_ACH_PAUSED_CHEAT_ACTIVE = 1,
+    GAME_ACH_PAUSED_SESSION_TAINTED = 2
+};
+typedef struct GameAchievementInfo {
+    const char *id;
+    const char *title;
+    const char *description;
+    int category;
+    int points;
+    int hidden;
+    int unlocked;
+    int64_t unlocked_at;
+    int progress;
+    int target;
+} GameAchievementInfo;
+typedef struct GameAchievementToast {
+    char id[48];
+    char title[64];
+    char description[160];
+    int points;
+    int category;
+} GameAchievementToast;
+
+void game_achievements_init(void);
+int  game_achievements_summary(int *unlocked, int *total, int *points_earned, int *points_total, int *paused_reason);
+int  game_achievements_info(int index, GameAchievementInfo *out);
+int  game_achievements_poll_toast(GameAchievementToast *out);
+int  game_achievements_reset(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

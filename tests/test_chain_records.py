@@ -194,7 +194,7 @@ BROKEN = [
      '    if (!path || !*path) return;\n    const char *v = getenv("HOS_CHAIN_RECORDS");',
      '    const char *v = getenv("HOS_CHAIN_RECORDS");\n    if (!path || !*path) return;'),
     ("the write's count not checked", "if (failed || !closed || put != (size_t)n) {", "if (failed || !closed) {"),
-    ("the stream's error flag not checked", "const int failed = ferror(f);", "const int failed = 0;"),
+    ("the stream's error flag not checked", "const int failed = ferror(f);", "const int failed = 0 && ferror(f);"),
     ("the error flag of another stream checked", "const int failed = ferror(f);", "const int failed = ferror(stdout);"),
 ]
 

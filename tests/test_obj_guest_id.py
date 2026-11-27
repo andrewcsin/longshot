@@ -40,8 +40,8 @@ checkpoint, the checkpoint after the lookup, LockMutex or UnlockMutex through ob
 for the first MiB, the sets cache reading its mode before the switch at the first object, and unset read as off (run
 unset).
 
-python -I -B tests/test_obj_guest_id.py [--cc COMPILER]   (--cc, else $CC, else LONGSHOT_MINGW's clang, else cc, clang or
-gcc on PATH: test_obj_cache_size.compiler)
+python -I -B tests/test_obj_guest_id.py [--cc COMPILER]   (test_obj_cache_size.compiler: --cc, else $CC; then on Windows
+LONGSHOT_MINGW's clang before cc, clang or gcc on PATH, elsewhere those before it)
 """
 import argparse
 import os

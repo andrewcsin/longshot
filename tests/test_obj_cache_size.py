@@ -38,8 +38,9 @@ obj_lookup counted). Checks:
 the fixed cache (HOS_OBJ_CACHE=0), with 4096, 16384 and 65536 entries, and with HOS_OBJ_CACHE=sets; built without the
 reuse mode's watch on every atomic load (OBJ_BENCH), so the loads cost what they do in the game.
 
-python -I -B tests/test_obj_cache_size.py [--cc COMPILER] [--bench]   (--cc, else $CC, else LONGSHOT_MINGW's clang, else
-cc, clang or gcc on PATH)
+python -I -B tests/test_obj_cache_size.py [--cc COMPILER] [--bench]   (--cc, else $CC; then on Windows LONGSHOT_MINGW's
+clang, else cc, clang or gcc on PATH; elsewhere cc, clang or gcc on PATH, else LONGSHOT_MINGW's clang: the pinned llvm-mingw
+has no Linux sanitizer runtimes, which the fixtures link with -fsanitize=address,undefined)
 """
 import argparse
 import os
@@ -460,20 +461,56 @@ def source_pieces(src):
             drop]
 
 
-def compiler(given):
-    """--cc, then $CC, then the configured llvm-mingw's clang (LONGSHOT_MINGW), then a C compiler on PATH"""
-    for c in (given, os.environ.get("CC")):
+def compiler(given, environ=None, windows=None, which=shutil.which, isfile=os.path.isfile):
+    """--cc, then $CC; then on Windows the configured llvm-mingw's clang (LONGSHOT_MINGW), else a C compiler on PATH; on
+    any other OS a C compiler on PATH first (cc, clang, gcc), else LONGSHOT_MINGW's clang. The fixtures link with
+    -fsanitize=address,undefined off Windows, and the pinned llvm-mingw strips its Linux compiler runtimes, so a Linux
+    developer with LONGSHOT_MINGW set (dev.py env) got a link failure. environ, windows, which and isfile are for the
+    choice's own check (compiler_choice_check)"""
+    environ = os.environ if environ is None else environ
+    windows = os.name == "nt" if windows is None else windows
+    for c in (given, environ.get("CC")):
         if c:
-            return shutil.which(c) or (c if os.path.isfile(c) else None)
-    mingw = os.environ.get("LONGSHOT_MINGW")
-    if mingw:
-        c = os.path.join(mingw, "bin", "clang.exe" if os.name == "nt" else "clang")
-        if os.path.isfile(c):
-            return c
-    for n in ("cc", "clang", "gcc"):
-        if shutil.which(n):
-            return shutil.which(n)
-    return None
+            return which(c) or (c if isfile(c) else None)
+
+    def mingw():
+        m = environ.get("LONGSHOT_MINGW")
+        c = os.path.join(m, "bin", "clang.exe" if windows else "clang") if m else None
+        return c if c and isfile(c) else None
+
+    def on_path():
+        return next((which(n) for n in ("cc", "clang", "gcc") if which(n)), None)
+
+    return (mingw() or on_path()) if windows else (on_path() or mingw())
+
+
+def compiler_choice_check():
+    """compiler()'s order over a fake PATH and file system: --cc and CC first everywhere; llvm-mingw before PATH on Windows
+    only; a native compiler before llvm-mingw elsewhere, llvm-mingw when there is none. Each Linux case is also asked as
+    Windows (the broken variant: the old order, llvm-mingw first everywhere) and must then answer differently"""
+    files = {os.path.join("/mingw", "bin", "clang"), os.path.join("/mingw", "bin", "clang.exe")}
+    path = {"cc": "/usr/bin/cc", "gcc": "/usr/bin/gcc"}
+    isfile = files.__contains__
+    mingw_env = {"LONGSHOT_MINGW": "/mingw"}
+
+    def pick(given, env, windows, which=path.get):
+        return compiler(given, environ=env, windows=windows, which=which, isfile=isfile)
+
+    cases = [   # (what, given, env, windows, which, wanted)
+        ("--cc first", "gcc", dict(mingw_env, CC="cc"), False, path.get, "/usr/bin/gcc"),
+        ("CC before llvm-mingw", None, dict(mingw_env, CC="gcc"), True, path.get, "/usr/bin/gcc"),
+        ("Linux: a native compiler before llvm-mingw", None, mingw_env, False, path.get, "/usr/bin/cc"),
+        ("Linux: llvm-mingw when PATH has none", None, mingw_env, False, {}.get, os.path.join("/mingw", "bin", "clang")),
+        ("Windows: llvm-mingw first", None, mingw_env, True, path.get, os.path.join("/mingw", "bin", "clang.exe")),
+        ("Windows: PATH without llvm-mingw", None, {}, True, path.get, "/usr/bin/cc"),
+    ]
+    for what, given, env, windows, which, wanted in cases:
+        got = pick(given, env, windows, which)
+        if got != wanted:
+            raise SystemExit("FAIL: the fixture's compiler choice, %s: %r, not %r" % (what, got, wanted))
+    if pick(None, mingw_env, True) == pick(None, mingw_env, False):
+        raise SystemExit("FAIL: the compiler choice does not tell Windows (llvm-mingw first) from Linux (native first)")
+    print("ok: the fixture's compiler: --cc, CC, then llvm-mingw first on Windows only, a native one first elsewhere")
 
 
 def identity_read_once(body):
@@ -489,6 +526,7 @@ def main():
     ap.add_argument("--cc")
     ap.add_argument("--bench", action="store_true")
     a = ap.parse_args()
+    compiler_choice_check()
     cc = compiler(a.cc)
     if not cc:
         raise SystemExit("SKIP: no C compiler (--cc, CC, LONGSHOT_MINGW, or cc, clang or gcc on PATH)")

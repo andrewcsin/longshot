@@ -160,6 +160,17 @@ export default {
     assert.equal(game.ui.windows().length, 0, "Back with no window open opens nothing of the mod's");
   },
 
+  "a tap of its key between two frames opens it, and one closes it while it has the input": async (game, assert) => {
+    await game.frames(1);
+    game.input.tapKey("F8");
+    await game.frames(2);
+    await drawn(game);
+    assert.equal(game.ui.windows().length, 1, "a tap opened it (no frame saw the key held)");
+    game.input.tapKey("F8");
+    await game.frames(3);
+    assert.equal(game.ui.windows().length, 0, "a tap closed it through the focused window");
+  },
+
   "its key closes it while it has the input (closeOn), and opens it again after": async (game, assert) => {
     await open(game);
     assert.equal(game.ui.focused().window, game.ui.window(TITLE)?.root, "opened with the input");

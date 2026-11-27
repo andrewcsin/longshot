@@ -81,6 +81,8 @@ struct Host {
     taps: Vec<String>,
     pad: PadHost,
     keys: HashMap<String, bool>,
+    /// Keys pressed and let go between two reads (a tap): the host's press latch (`hos_key_take_press`).
+    key_taps: std::collections::HashSet<String>,
     input_taken: bool,
     ui_focus: bool,
     romfs: BTreeMap<String, Vec<u8>>,
@@ -835,8 +837,26 @@ pub fn set_key(name: &str, down: bool) {
     });
 }
 
+/// A key pressed and let go before the game's next read of it (the control bridge's key presses, a quick tap).
+pub fn tap_key(name: &str) {
+    with(|h| {
+        h.key_taps.insert(name.to_owned());
+    });
+}
+
+/// As the host's `hos_key_down`: every key reads up while the player's input is taken.
 pub(crate) fn key_down(name: &str) -> Option<bool> {
+    with(|h| h.keys.get(name).map(|d| *d && !(h.input_taken || h.ui_focus)))
+}
+
+/// As the host's `hos_key_held`: the key's own state, taken input or not.
+pub(crate) fn key_held(name: &str) -> Option<bool> {
     with(|h| h.keys.get(name).copied())
+}
+
+/// As the host's `hos_key_take_press`: a press since the last take (taken input or not).
+pub(crate) fn key_take_press(name: &str) -> bool {
+    with(|h| h.key_taps.remove(name))
 }
 
 /// Sets whether the player's input is taken from the game.

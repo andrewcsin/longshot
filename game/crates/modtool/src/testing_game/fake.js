@@ -673,6 +673,8 @@
       setPad(pad) { call("setPad", pad ?? {}); return self(); },
       holdKey(name) { call("holdKey", name); return self(); },
       releaseKey(name) { call("releaseKey", name); return self(); },
+      // (pressed and let go before the game's next frame reads it: the control bridge's key presses)
+      tapKey(name) { call("tapKey", name); return self(); },
       movePointer(dx, dy) { call("movePointer", { dx, dy }); return self(); },
       // (whether a mod's window has the input: the game then reads nothing of the pad)
       get gameReads() { return call("gameReads"); },

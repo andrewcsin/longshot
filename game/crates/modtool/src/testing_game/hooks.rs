@@ -1067,6 +1067,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             g.input.set_pad(a);
             Ok(J::Null)
         }
+        "tapKey" => {
+            let key = str_of(a, "tapKey(name): the key's name")?;
+            if host_sys::input::key_vk(key).is_none() {
+                return Err(format!("tapKey: \"{key}\" is no key's name"));
+            }
+            host_sys::fake::tap_key(key);
+            Ok(J::Null)
+        }
         "holdKey" | "releaseKey" => {
             let key = str_of(a, "holdKey(name): the key's name")?;
             if host_sys::input::key_vk(key).is_none() {

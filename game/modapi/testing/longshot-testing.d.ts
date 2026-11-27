@@ -241,6 +241,9 @@ declare module "longshot/testing" {
      *  close, presses no action until let go). */
     holdKey(name: string): FakeGame;
     releaseKey(name: string): FakeGame;
+    /** A key pressed and let go before the game's next frame reads it (the control bridge's presses, a quick tap): the
+     *  mod's action is pressed once all the same, and while a window of the mod's has the input it closes it. */
+    tapKey(name: string): FakeGame;
     /** The mouse moves before the next frame (a pointer capture's `moved`). */
     movePointer(dx: number, dy: number): FakeGame;
     /** What the game reads this frame: after the filters, the consumed buttons and the presses. */

@@ -487,6 +487,8 @@ fn the_hot_split_is_off_by_default_and_in_the_key_only_when_on() {
     let left = run(&o, &quiet()).unwrap();
     assert_ne!(left.key, on.key);
     assert_ne!(by_name(&left.units)[&hot].key, on_units[&hot].key);
+    // (and not the off key either: a left-out unit's text is not off's, the guard's weights are in it)
+    assert_ne!(by_name(&left.units)[&hot].key, off_units[&hot].key);
     assert_eq!(hot_split_of(&o.gen_dir), Some(Some(BTreeSet::from([F0]))));
     // (and off again: the first lift's key and units)
     o.hot_split = None;

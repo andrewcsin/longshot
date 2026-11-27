@@ -519,10 +519,11 @@ another clang made them stale, and they said only hot or not of a function.
   `build_compile::hotsplit`). A region of blocks that never ran becomes a `cold` function of its own
   (`f_<entry>.cold.<n>`) where LLVM can take it out (one way in, few live values); block placement puts the rest after
   the blocks that ran. A function that calls the host's setjmp is written `noinline`, which the splitting leaves whole.
-  The functions the edits change, those of `LONGSHOT_HOT_SPLIT_SKIP` and the first block of a split function's later
-  piece (`passes::split` makes it at the function's entry address) keep the weights they have without the switch; the
-  flags are the whole unit's, so LLVM can still move out a region of theirs behind such a weight or at a call of a
-  `cold` helper. The lift's key file says the switch (`hot_split skip ...`), and a `longshot-builder compile` on its
+  The functions the edits change and those of `LONGSHOT_HOT_SPLIT_SKIP` get no new zero weights; in every function
+  of a hot unit a side that was taken or goes to a block that ran is kept from a probability LLVM takes for cold, and
+  the first branch of a split function's later piece (`passes::split` makes that block at the function's entry
+  address, so the counts there are not its own) has no weights. The flags are the whole unit's, so LLVM can still move
+  out a region of a left-out function at a call of a `cold` helper. The lift's key file says the switch (`hot_split skip ...`), and a `longshot-builder compile` on its
   own refuses a lift made with it otherwise.
 - **Recorded**: [the build](build.md#record-the-guest-profile).
 

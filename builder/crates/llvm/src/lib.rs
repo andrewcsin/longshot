@@ -182,8 +182,9 @@ impl Module {
     /// branch whose block ran but that the profile never saw taken is weighted 0 to its block's count (else it has no
     /// weights), so that LLVM moves the region behind it, which never ran, out of the hot code; one into a block that ran
     /// through another edge (a join) is weighted 1, so that the join is not taken for cold. The functions at the entries
-    /// of `skip`, and the first block of a split function's later piece (made at the function's entry address, so the
-    /// counts there are not its own), keep the weights they have without it. A function that calls the host's setjmp
+    /// of `skip` get no new zero weights; in every function a side that ran is kept from a probability LLVM takes for
+    /// cold, and the first branch of a split function's later piece (that block is made at the function's entry address,
+    /// so the counts there are not its own) has no weights. A function that calls the host's setjmp
     /// (`Op::SetjmpCall`) is written noinline, which hot-cold splitting leaves whole: an outlined region must never
     /// hold the setjmp, whose frame would be gone when a longjmp comes back to it (LLVM never inlines such a function
     /// anyway: it calls a returns_twice function).

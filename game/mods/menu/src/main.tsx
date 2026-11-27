@@ -104,6 +104,13 @@ let stale = true;
 let since = 0;
 
 /** A row's value texts asked of the renderer (host.texts), by key and values: read again once the generation moves on. */
+/** A binding's Toggle cell's help, by its key (English, the strings' keys): Sprint's says what its toggle does. */
+export const TOGGLE_HELP: Readonly<Record<string, string>> = {
+  bind_sprint: "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link "
+    + "sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, "
+    + "talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.",
+};
+
 const texts = new Map<string, string[]>();
 function textsCached(key: string, values: readonly number[]): string[] {
   const k = `${key}\u0000${values.join(",")}`;
@@ -290,6 +297,7 @@ function BindingRow({ d, s, ask }: RowProps) {
       ))}
       {b.toggle !== null ? (
         <Toggle label={d.label} focusKey={`${d.key}:toggle`} disabled={disabled} value={b.toggle === onText}
+          help={TOGGLE_HELP[d.key] ? t(TOGGLE_HELP[d.key]) : undefined}
           onChange={(on) => bind(BIND.toggle, on ? 1 : 0)} />
       ) : null}
       <Button label={d.label} focusKey={`${d.key}:reset`} disabled={b.isDefault} onPress={() => press(d, ask)}>

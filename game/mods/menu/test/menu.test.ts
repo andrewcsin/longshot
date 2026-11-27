@@ -500,6 +500,21 @@ export default {
     assert.deepEqual(game.menu.asked, ["press reset", "press quit"]);
   },
 
+  "Sprint's Toggle cell says what its toggle does": async (game: Game, assert: Assert) => {
+    await started(game, [
+      { page: "controls", kind: "binding", key: "bind_sprint", label: "Sprint", opens: "" },
+      { page: "controls", kind: "binding", key: "bind_a", label: "A", opens: "" },
+    ]);
+    game.menu.setBinding("bind_sprint", { pad: [-1, -1], keys: [0, 0] });
+    game.menu.setBinding("bind_a", { pad: [0, 1], keys: [0x20, 0] });
+    await showTabOf(game, "controls");
+    await press(game, "controls_page");
+    await reread(game);
+    assert.ok(String(input(game, "bind_sprint:toggle").props.help ?? "").startsWith("Toggle for Sprint: On, a press"),
+      "its help, in English");
+    assert.equal(input(game, "bind_a:toggle").props.help, undefined, "another binding's toggle: none of its own");
+  },
+
   "a binding is a line of its inputs, and an input another control uses is asked first": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
@@ -516,7 +531,7 @@ export default {
       "bind_a:key2", "bind_a:key3", "bind_a:toggle", "bind_a:reset"], `the binding's inputs: ${JSON.stringify(drawnKeys(game))} ${JSON.stringify(texts(game))}`);
     assert.equal(input(game, "bind_a:pad1").props.options.length, 21, "every gamepad input");
     assert.equal(input(game, "bind_a:pad1").props.options[1], "Right button", "named by its place");
-    assert.equal(input(game, "bind_a:pad1").value, 1);
+    assert.equal(input(game, "bind_a:pad1").value, 1, `pad1: ${JSON.stringify(input(game, "bind_a:pad0").value)}, ${JSON.stringify(input(game, "bind_a:pad1").value)}`);
     assert.equal(input(game, "bind_a:key2").value, "Space");
     assert.equal(input(game, "bind_a:toggle").props.selected, undefined, "its toggle off");
     assert.equal(input(game, "bind_a:reset").props.disabled, true, "its defaults");
@@ -570,6 +585,7 @@ export default {
     await reread(game);
     assert.ok(shows(game, "Rétablissement dans 8 secondes."), `in the menu's language: ${JSON.stringify(texts(game))}`);
     game.menu.setLang("en");
+    await reread(game);   // (a language changed: the menu's texts made again, a frame of their own)
     await press(game, "@yes");
     await game.frames(2);
     assert.deepEqual(game.menu.asked, ["preview keep", "set output_res 1"], "Yes keeps it: the size set");

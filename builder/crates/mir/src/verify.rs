@@ -395,6 +395,9 @@ fn verify_helper(h: &Helper) -> Result<(), VerifyError> {
         return Err(fail(format!("the result {} is no value of the body", h.result)));
     }
     let Some(mid) = &h.mid else { return Ok(()) };
+    if mid.test.name == mid.value.name {
+        return Err(fail(format!("its middle path's test and value are both named {}", mid.test.name)));
+    }
     // (a middle path: its test of the parameters but FPCR and the fast value, its value of the parameters)
     let (fpcr_less, ret) = (&h.params[..h.params.len().saturating_sub(1)], h.ret());
     let test_params: Vec<Type> = fpcr_less.iter().copied().chain([ret]).collect();
@@ -699,6 +702,9 @@ mod tests {
         impure.body.terminate(impure.body.start, Term::Return);
         impure.result = p;
         assert!(with(test(), impure).unwrap_err().what.contains("whose ops are pure"));
+        // (the test and the value of one name: one helper in a module, so refused)
+        let same = helper_of("lifter.fp.mid.add.f32.f32.i64", &[f, f, f], i1, None);
+        assert!(with(same, value()).unwrap_err().what.contains("both named"));
         // (a lookup in a middle path: refused, the writer writes them inline and reading no memory)
         let mut reads = value();
         let fpcr = reads.body.push(reads.body.start, Op::Param { index: 2, ty: Type::I64 });

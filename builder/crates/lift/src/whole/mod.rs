@@ -392,8 +392,9 @@ pub struct Session {
     /// The whole lift's key.
     key: String,
     /// What [`sem::nan_mid`] did in the units made so far, in the functions given it (the hot units', but those left
-    /// out; the others have no middle path), and how many units were made (cached ones are not counted).
-    fp_nan_mid: Mutex<(sem::NanMidStats, usize)>,
+    /// out; the others have no middle path), and the units made (cached ones are not; one made again, for a retry of
+    /// its compile, counts once).
+    fp_nan_mid: Mutex<(sem::NanMidStats, BTreeSet<String>)>,
 }
 
 impl Session {
@@ -502,7 +503,10 @@ impl Session {
     /// left out, 0 of 0).
     fn fp_nan_mid_note(&self) -> Option<String> {
         let skip = self.o.fp_nan_mid.as_ref()?;
-        let (s, units) = *self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
+        let (s, units) = {
+            let sums = self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
+            (sums.0, sums.1.len())
+        };
         Some(format!(
             "lift: LONGSHOT_FP_NAN_MID, in the {} units made now (not those kept from before): {} of the {} float fast \
              paths of the functions given it (the hot units', but those of the {} entries on the skip list) with a middle \
@@ -583,8 +587,9 @@ impl Session {
         }
         if self.o.fp_nan_mid.is_some() {
             let mut sums = self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
-            sums.0 += nan_mid;
-            sums.1 += 1;
+            if sums.1.insert(unit.name.clone()) {
+                sums.0 += nan_mid;
+            }
         }
         let counted = m.counted().to_vec();
         let functions = m.len();

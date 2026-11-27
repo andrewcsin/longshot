@@ -285,7 +285,12 @@ impl DocOptions {
             return false;
         }
         let Some(path) = &self.path else { return false };
-        match write_whole(path, &self.file_text()) {
+        let text = self.file_text();
+        #[cfg(test)]
+        if let Some(f) = lock(&BEFORE_WRITE).as_ref() {
+            f(path);
+        }
+        match write_whole(path, &text) {
             Ok(()) => {
                 self.unwritten.store(false, Ordering::Release);
                 true
@@ -557,6 +562,12 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     }
     beside
 }
+
+/// A test's pause between a flush's text and its write.
+#[cfg(test)]
+type BeforeWrite = Box<dyn Fn(&Path) + Send>;
+#[cfg(test)]
+static BEFORE_WRITE: Mutex<Option<BeforeWrite>> = Mutex::new(None);
 
 /// The game's options file for the run, once [`open`] made it.
 static DOC: OnceLock<Arc<DocOptions>> = OnceLock::new();
@@ -1138,6 +1149,45 @@ mod tests {
         assert_eq!(held_at(45), 1, "an unchanged snapshot is held once");
         // SAFETY: the published snapshot is never freed in the run.
         assert_eq!(unsafe { game_settings().as_ref() }.map(|s| s.volume), Some(45));
+    }
+
+    #[test]
+    fn a_write_racing_another_never_moves_an_older_text_over_a_newer() {
+        // (the ls-options writer thread and game_shutdown's flush, or the menu's save now: the first has taken the
+        // file's text and is paused before its write; the second writes a newer one meanwhile)
+        let dir = scratch("race");
+        let file = dir.join("settings.toml");
+        let d = Arc::new(DocOptions::from_text("", Some(file.clone()), options_store::area_decls(), None, &[]));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(Some(wait));
+        let at = file.clone();
+        *lock(&BEFORE_WRITE) = Some(Box::new(move |p: &Path| {
+            if p == at
+                && let Some(w) = lock(&wait).take()
+            {
+                let _ = w.recv_timeout(Duration::from_millis(300)); // (paused until the newer write is done, or a while)
+            }
+        }));
+        d.set_line("volume", "5");
+        let first = {
+            let d = Arc::clone(&d);
+            std::thread::spawn(move || d.flush())
+        };
+        std::thread::sleep(Duration::from_millis(50)); // (the first has its text and waits)
+        d.set_line("volume", "10");
+        let second = {
+            let d = Arc::clone(&d);
+            std::thread::spawn(move || d.flush())
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = go.send(());
+        first.join().expect("the first writer");
+        second.join().expect("the second writer");
+        *lock(&BEFORE_WRITE) = None;
+        let text = std::fs::read_to_string(&file).expect("read");
+        assert_eq!(text, d.file_text(), "the file is the last change's, never an older text moved over it");
+        assert_eq!(names(&dir), ["settings.toml"], "no .part left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

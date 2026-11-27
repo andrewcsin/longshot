@@ -78,6 +78,7 @@ struct State {
     std::atomic<bool> closing{false};
     // the headset thread's
     bool running = false, over = false, said_eyes = false;   // (running: the session is begun; over: the thread ends)
+    bool in_flight = false;      // (a copy submitted that its fence has not been seen to finish)
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -324,11 +325,11 @@ bool submit_and_wait() {
         r = vkQueueSubmit2(dev.queue, 1, &si, s.fence);
     }
     if (!ok(r, "vkQueueSubmit2")) return false;
+    s.in_flight = true;
     do r = vkWaitForFences(dev.device, 1, &s.fence, VK_TRUE, 100000000);
     while (r == VK_TIMEOUT && !s.closing.load(std::memory_order_relaxed));
-    if (r == VK_SUCCESS) return true;
-    s.pool = VK_NULL_HANDLE;   // (the GPU may still be at it: not destroyed)
-    if (r == VK_TIMEOUT) return s.over = true, false;   // (the game closes)
+    if (r == VK_SUCCESS) return s.in_flight = false, true;
+    if (r == VK_TIMEOUT) return s.over = true, false;   // (the game closes, the GPU still at it: run() leaves its targets)
     return ok(r, "vkWaitForFences");
 }
 
@@ -506,11 +507,17 @@ void run() {
             else if (!frame()) break;
         }
     picture_wanted(false);
-    if (s.pool) {
-        vkDestroyFence(dev.device, s.fence, nullptr);
-        vkDestroyCommandPool(dev.device, s.pool, nullptr);
+    // (a copy the GPU may still be making into the screen's swapchain, a close's or a lost device's: the session, which owns
+    // the swapchain, and the copy's pool and fence are left for the process's exit, which follows)
+    if (s.in_flight && vkWaitForFences(dev.device, 1, &s.fence, VK_TRUE, 0) != VK_SUCCESS) {
+        wanted = false;
+    } else {
+        if (s.pool) {
+            vkDestroyFence(dev.device, s.fence, nullptr);
+            vkDestroyCommandPool(dev.device, s.pool, nullptr);
+        }
+        let_go();
     }
-    let_go();
     on_flag.store(false, std::memory_order_relaxed);
     s.ended.set_value();
 }

@@ -8,7 +8,7 @@
 // preview's countdown, from its status), the Microphone level line, the bindings and what goes back to the game.
 
 import rows from "./menu_rows.json" with { type: "json" };
-import { BIND, askingOf, bindValue, laidOut, swapOf } from "../src/view.ts";
+import { BIND, askingOf, laidOut, swapOf } from "../src/view.ts";
 import { PAGES, TABS } from "../src/layout.ts";
 import type { Entry, Panel } from "../src/layout.ts";
 import log from "longshot/log";
@@ -36,7 +36,10 @@ const menuKey = (k: string) => Object.entries(RENDERER_KEY).find(([, r]) => r ==
 /** The renderer's every row, each given a range its kind has. */
 function menuDecls(): Decl[] {
   return (rows as Decl[]).filter((d) => !MENU_OWN.has(d.kind) && !OWN_ROWS.has(d.key))
-    .map((d) => ({ ...d, lo: 0, hi: d.kind === "toggle" ? 1 : d.kind === "slider" ? 2 : 3, step: 1 }));
+    // (each by the menu's key: the settings service's, never the renderer's label-made one; the Play recording page's
+    // rows are the host's recordings)
+    .filter((d) => d.kind !== "line" && !/^(stop_playback|last_recording|recording_\d+)$/.test(d.key))
+    .map((d) => ({ ...d, key: menuKey(d.key), lo: 0, hi: d.kind === "toggle" ? 1 : d.kind === "slider" ? 2 : 3, step: 1 }));
 }
 
 /** A row's declaration by the menu's key. */
@@ -65,11 +68,18 @@ function inOrder(all: readonly string[], want: readonly string[]): boolean {
   return at === want.length;
 }
 
-/** The focus keys a row should have (no binding has gamepad inputs or a toggle in the fake). */
+/** The controls of the keys alone (the stick's and the camera's directions, Walk), and those with no Toggle column
+ *  (Plus, Minus and the rows past the Switch's buttons but Sprint): host_sys::bindings' has_pad and has_toggle. */
+const KEYS_ONLY = /^bind_(move_|cam_|walk$)/;
+const TOGGLE = /^bind_(a|b|x|y|ls|rs|l|r|zl|zr|left|up|right|down|sprint)$/;
+
+/** The focus keys a row should have (a binding's by the host's rules for its control). */
 function keysOfRow(d: Decl): string[] {
   const key = menuKey(d.key);
   if (d.kind === "binding")
-    return [`${key}:key${BIND.keys[0]}`, `${key}:key${BIND.keys[1]}`, `${key}:reset`];
+    return [...(KEYS_ONLY.test(key) ? [] : [`${key}:pad${BIND.pad[0]}`, `${key}:pad${BIND.pad[1]}`]),
+      `${key}:key${BIND.keys[0]}`, `${key}:key${BIND.keys[1]}`, ...(TOGGLE.test(key) ? [`${key}:toggle`] : []),
+      `${key}:reset`];
   if (d.kind === "slider")
     return [key, `@close:${key}`];   // (its Tune button)
   if (d.kind === "line")
@@ -379,21 +389,14 @@ export default {
     await watch(`Back from ${link.opens}`, ["@back", ...wantKeys(link.opens)], home);
   },
 
-  "a row's texts are the renderer's, in its language: labels, choices, values, help, hints and why it is locked": async (game: Game, assert: Assert) => {
-    // (the texts first: a value's text is read when its row is drawn, again when the row or the language changes)
-    game.menu.setText("output_res", 0, "Nativ").setText("output_res", 1, "1080p").setText("output_res", 2, "4K");
-    for (const v of [60, 70, 80, 90, 100, 110, 120])
-      game.menu.setText("fov", v, `${v}°`);
-    game.menu.setText("scale", 0, "Auto").setText("scale", 1, "50%").setText("scale", 2, "100%");
+  "a row's texts are its declaration's: labels, choices, values, help and why it is locked": async (game: Game, assert: Assert) => {
     await started(game, [
-      { page: "", kind: "tab", key: "graphics", label: "Grafik", opens: "" },
-      { page: "graphics", kind: "choice", key: "output_res", label: "Ausgabe", opens: "", lo: 0, hi: 2,
+      { page: "graphics", kind: "choice", key: "output_res", label: "Ausgabe", opens: "", choices: ["Nativ", "1080p", "4K"],
         help: "Die Größe." },
-      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "", choices: ["Aus", "An"] },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
       { page: "graphics", kind: "slider", key: "fov", label: "Sichtfeld", opens: "", lo: 60, hi: 120, step: 10, unit: "°" },
-      { page: "graphics", kind: "slider", key: "scale", label: "Skalierung", opens: "", lo: 0, hi: 2 },
     ]);
-    game.menu.setRow("output_res", { value: 1, hint: "Neustart nötig.", locked: "" });
+    game.menu.setRow("output_res", { value: 1, locked: "" });
     game.menu.setRow("vsync", { value: 1, locked: "Nicht auf diesem PC." });
     game.menu.setRow("fov", { value: 90 });
     await reread(game);
@@ -401,7 +404,7 @@ export default {
     const res = input(game, "output_res");
     assert.deepEqual(res.props.options, ["Nativ", "1080p", "4K"]);
     assert.equal(res.value, 1);
-    assert.equal(res.props.help, "Die Größe.\n\nNeustart nötig.");
+    assert.equal(res.props.help, "Die Größe.");
     const vsync = input(game, "vsync");
     assert.equal(vsync.props.selected, true);
     assert.equal(vsync.props.disabled, true, "locked: why in its help");
@@ -410,8 +413,6 @@ export default {
     assert.equal(fov.kind, "Slider", "its texts are its numbers and the unit its declaration gives");
     assert.equal(fov.props.unit, "°");
     assert.equal(fov.value, 90);
-    assert.equal(input(game, "scale").kind, "Slider", "texts of its own: a Slider showing them");
-    assert.deepEqual(input(game, "scale").props.options, ["Auto", "50%", "100%"]);
   },
 
   "the player's changes go back to the renderer by key": async (game: Game, assert: Assert) => {
@@ -419,61 +420,23 @@ export default {
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
       { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
       { page: "graphics", kind: "choice", key: "aa", label: "AA", opens: "", lo: 0, hi: 2, choices: ["Off", "FXAA", "TAA"] },
-      { page: "graphics", kind: "button", key: "@Apply", label: "Apply", opens: "" },
+      { page: "graphics", kind: "button", key: "apply", label: "Apply", opens: "" },
       { page: "graphics", kind: "text", key: "custom_res", label: "Custom size", opens: "" },
     ]);
     game.ui.activate(input(game, "vsync"));
     game.ui.change(input(game, "aa"), 2);
-    game.ui.activate(input(game, "@Apply"));
+    game.ui.activate(input(game, "apply"));
     game.ui.submit(input(game, "custom_res"), "1600x900");
     await game.frames(2);
-    assert.deepEqual(game.menu.asked, ["set vsync 1", "set aa 2", "press @Apply", "text custom_res 1600x900"]);
+    assert.deepEqual(game.menu.asked, ["set vsync 1", "set aa 2", "press apply", "set custom_res 1600x900"]);
   },
 
-  "the renderer's keys are shown in the menu's language, a made text as its key filled with its values": async (game: Game,
-    assert: Assert) => {
-    game.menu.setLang("fr").setText("page_of", 0, { key: "Key %d", vars: [3] }).setText("page_of", 1, "Unknown text")
-      .setText("page_of", 2, { key: "%s is used by %s.", vars: ["F7", { key: "Move forward", vars: [] }] });
+  "a declaration's texts are shown in the menu's language": async (game: Game, assert: Assert) => {
+    game.menu.setLang("fr");
     await started(game, [
-      { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
       { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
-      { page: "gameplay", kind: "choice", key: "page_of", label: "Restart Needed", opens: "", lo: 0, hi: 2 },
-      { page: "gameplay", kind: "line", key: "@restoring", label: { key: "Restoring in %d seconds.", vars: [5] }, opens: "" },
     ]);
     assert.ok(shows(game, "Quitter"), "a label by its key, its English text (strings/fr.json)");
-    const choice = input(game, "page_of");
-    assert.deepEqual(choice.props.options, ["Touche 3", "Unknown text", "F7 est utilisé par Avancer."],
-      "a made text: its key's translation, its values filled in (a text of its own translated too); a key no table has as it is");
-    assert.ok(shows(game, "Rétablissement dans 5 secondes."), "a label made from a format");
-    game.menu.setLang("en");
-    await reread(game);
-  },
-
-  "the Microphone level line is the menu's own: the test's levels, what it hears, and a bar at its level": async (
-    game: Game, assert: Assert) => {
-    await started(game, [{ page: "audio", kind: "button", key: "test_microphone", label: "Test microphone", opens: "" }]);
-    await showTab(game, TABS.findIndex((t) => t.key === "audio"));
-    assert.ok(!shows(game, /^Microphone level/), "no test running: no meter");
-    game.menu.status({ micState: 1 | 2 | 8 | 16, micLevels: [120, 240] });
-    await game.frames(1);
-    assert.ok(shows(game, "Microphone level: Testing: 12% -> 24%"), "its levels, in the menu's words");
-    assert.ok(shows(game, "Clipping"), "what it hears");
-    // (the kit's Progress: a track and its fill, the fill 24% of it)
-    const label = game.ui.find("Microphone level: Testing: 12% -> 24%");
-    const column = page(game).find((n) => n.id === label.parent);
-    const track = column.children[1];
-    const fill = track.children[0];
-    const t = game.ui.layout({ mod: label.mod, id: track.id });
-    const f = game.ui.layout({ mod: label.mod, id: fill.id });
-    assert.ok(t.width > 100, "the bar is drawn: " + JSON.stringify(t));
-    assert.ok(Math.abs(f.width / t.width - 0.24) < 0.02, `the level: ${f.width} of ${t.width}`);
-    game.menu.status({ micState: 1 | 4, micLevels: [0, 0] });
-    await game.frames(1);
-    assert.ok(shows(game, "Microphone unavailable (Default fallback)"), "no microphone: the default's fallback");
-    game.menu.setLang("fr");
-    await reread(game);
-    await game.frames(1);
-    assert.ok(page(game).some((n) => n.kind === "Text" && /^Microphone indisponible/.test(n.text)), "in French");
     game.menu.setLang("en");
     await reread(game);
   },
@@ -486,7 +449,7 @@ export default {
       { page: "graphics", kind: "choice", key: "dlss", label: "Upscaler", opens: "", lo: 0, hi: 8 },
     ]);
     // (the renderer's upscaler by its id: the Upscaler row's text, in any language or wording, says nothing)
-    game.menu.setRow("dlss", { value: 3, text: "NVIDIA DLSS? no: a row's text the mark must not be read from" });
+    game.menu.setRow("dlss", { value: 3 });
     game.menu.upscaler("fsr");
     await showTab(game, TABS.findIndex((t) => t.key === "debug"));
     await press(game, "@about");
@@ -529,7 +492,7 @@ export default {
   "a binding is a line of its inputs, and an input another control uses is asked first": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
-      { page: "controls", kind: "binding", key: "bind_a", label: "A", opens: "", verb: "Reset" },
+      { page: "controls", kind: "binding", key: "bind_a", label: "A", opens: "" },
     ]);
     // (the host's inputs: A on the bottom and right buttons, Space; Crouch... B on F7)
     game.menu.setBinding("bind_a", { pad: [0, 1], keys: [0x20, 0] });
@@ -553,8 +516,8 @@ export default {
     game.menu.setBinding("bind_a", { pad: [2, 1], keys: [0x20, 0x76], isDefault: false });
     await reread(game);
     await press(game, "bind_a:reset");
-    assert.deepEqual(game.menu.asked, [`set bind_a ${bindValue(BIND.pad[0], 2)}`,
-      `set bind_a ${bindValue(BIND.keys[1], 0x76) | (1 << 24)}`, "press bind_a"]);
+    // (the inputs bound through the host itself, never a set; Reset the renderer's button)
+    assert.deepEqual(game.menu.asked, ["press bind_a"]);
   },
 
   "a confirm has the menu's own words for its row, else the row's label and verb": async (game: Game, assert: Assert) => {
@@ -571,32 +534,32 @@ export default {
     assert.deepEqual([swap.title, swap.yes, swap.yesDefault], ["<Binding already in use>", "<Rebind>", true]);
   },
 
-  "the Output resolution's keep-changes countdown is the menu's own, over everything, its seconds counting down": async (
+  "the Output resolution's keep-changes countdown is the game's own, over everything, its seconds counting down": async (
     game: Game, assert: Assert) => {
-    await started(game, [{ page: "graphics", kind: "choice", key: "output_res", label: "Output resolution", opens: "" }]);
-    game.menu.setRow("@ask", { shown: true });   // (the renderer's question it answers, until #2434 step f)
-    game.menu.status({ question: "keep", previewSeconds: 9 });
-    await game.frames(1);
+    await started(game, [{ page: "graphics", kind: "choice", key: "output_res", label: "Output resolution", opens: "",
+      choices: ["Game's (2048x1152)"], choicesFrom: "outputSizes", codec: "size" }]);
+    // (a change to 1024x576 from the 1280x720 the game started at: previewed first)
+    game.menu.caps({ sizes: [[1024, 576]] }).preview({ take: true, seconds: -1, keep: true });
+    await reread(game);
+    game.ui.change(input(game, "output_res"), 1);
+    await game.frames(2);
+    game.menu.preview({ take: true, seconds: 9, keep: true });
+    await game.frames(2);
     assert.ok(shows(game, "Keep changes?"), "its title");
     assert.ok(shows(game, "Restoring in 9 seconds."), "the seconds left");
     assert.equal(input(game, "@no").props.autoFocus, true, "going back is chosen first");
     assert.equal(drawnKeys(game).includes("output_res"), false, "over the page");
-    game.menu.status({ question: "keep", previewSeconds: 8 });
-    await game.frames(1);
+    game.menu.preview({ take: true, seconds: 8, keep: true });
+    await game.frames(2);
     assert.ok(shows(game, "Restoring in 8 seconds."), "a second later");
-    await press(game, "@yes");
-    assert.deepEqual(game.menu.asked, ["answer 1"], "Yes keeps it");
-    game.menu.status({ question: "keep", previewSeconds: 3 });
-    await game.frames(1);
-    await press(game, "@no");
-    assert.deepEqual(game.menu.asked, ["answer 1", "answer 0"], "No goes back");
-    game.menu.status({ question: "", previewSeconds: 0 });
-    await game.frames(1);
-    assert.ok(drawnKeys(game).includes("output_res"), "answered: the page again");
-    game.menu.setLang("fr").status({ question: "keep", previewSeconds: 5 });
+    game.menu.setLang("fr");
     await reread(game);
-    assert.ok(shows(game, "Rétablissement dans 5 secondes."), "in the menu's language");
+    assert.ok(shows(game, "Rétablissement dans 8 secondes."), "in the menu's language");
     game.menu.setLang("en");
+    await press(game, "@yes");
+    await game.frames(2);
+    assert.deepEqual(game.menu.asked, ["preview keep", "set output_res 1"], "Yes keeps it: the size set");
+    assert.ok(drawnKeys(game).includes("output_res"), "answered: the page again");
   },
 
   "the restart question is the menu's own: the settings it applies, Later or Restart Now": async (game: Game,
@@ -612,7 +575,7 @@ export default {
     assert.equal(game.ui.text(input(game, "@no")), "Later");
     assert.equal(game.ui.text(input(game, "@yes")), "Restart Now");
     await press(game, "@no");
-    assert.deepEqual(game.menu.asked, ["answer 0"], "Later");
+    assert.deepEqual(game.menu.asked, ["close"], "Later: the menu closes");
   },
 
   "Tune puts a slider's row alone in a strip over the live game": async (game: Game, assert: Assert) => {
@@ -776,21 +739,4 @@ export default {
     assert.ok(seen.slice(first).every((k) => JSON.stringify(k) === JSON.stringify(after)), "and the page before never again");
   },
 
-  "the declarations never make the menu wait: Loading until the renderer has them, then the page": async (game: Game,
-    assert: Assert) => {
-    game.menu.hold(true).declare([
-      { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
-      { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
-    ]).open(true);
-    await game.frames(5);
-    assert.deepEqual(game.faults, []);
-    game.ui.host(MENU);
-    await game.frames(1);
-    assert.ok(shows(game, "Loading…"), "the page says Loading while the renderer reads them");
-    assert.equal(game.menu.reads.decls, 0, "nothing read while held");
-    game.menu.hold(false);
-    await game.frames(3);
-    assert.deepEqual(game.faults, []);
-    assert.equal(input(game, "vsync").props.selected, undefined, "the page drawn once they are read, its toggle off");
-  },
 };

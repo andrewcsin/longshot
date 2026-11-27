@@ -1,119 +1,147 @@
 //! The fake game's Insert menu, for the tests of the system mods that draw it (`game/mods/menu`, `game/mods/mods-tab`):
-//! the renderer's settings declarations a test gives (`host_sys::fake::settings`, under `longshot/settings-host`), and
-//! a Mods tab a test gives (the host part `ModsTabHost`, under `longshot/mods-host`), with what the mod asked of each.
+//! the settings a test declares (a native mod's of their own, [`TEST_MOD`], in the settings service that
+//! `longshot/settings-host` reads), and a Mods tab a test gives (the host part `ModsTabHost`, under
+//! `longshot/mods-host`), with what the mod asked of each.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use api::loader::{Edit, Page, PageStatus, TabRow, TabSnapshot};
 use api::perms::PermissionRow;
+use api::services::Services;
 use api::services::host::{CheatLine, ModsTabHost};
-use host_sys::renderer_settings::{Decl, Kind, State};
+use api::settings::SettingValue;
+use game_sites::MainThread;
 use serde_json::{Value as J, json};
 
-/// A kind by the name `SettingsHostDecl.kind` gives it.
-fn kind_of(name: &str) -> Option<Kind> {
-    Some(match name {
-        "tab" => Kind::Tab,
-        "page" => Kind::Page,
-        "heading" => Kind::Heading,
-        "toggle" => Kind::Toggle,
-        "choice" => Kind::Choice,
-        "slider" => Kind::Slider,
-        "button" => Kind::Button,
-        "link" => Kind::Link,
-        "text" => Kind::Text,
-        "line" => Kind::Line,
-        "binding" => Kind::Binding,
-        "question" => Kind::Question,
-        _ => return None,
-    })
-}
+/// The mod whose settings a test's declarations are.
+pub const TEST_MOD: &str = "system/menu-test";
 
 fn text(v: &J, k: &str) -> String {
     v.get(k).and_then(J::as_str).unwrap_or_default().to_owned()
 }
 
-/// A renderer's text a test gives: a string (a literal, its own key), or `{ key, vars }`, a text made from a format,
-/// written as the renderer writes one (its key for its English, then `TEXT_SEP` and the JSON: `gpu/vk/menu_text.h`).
-fn said_of(v: &J) -> String {
-    match v {
-        J::String(s) => s.clone(),
-        J::Object(o) => {
-            let key = o.get("key").and_then(J::as_str).unwrap_or_default();
-            let made = json!({ "key": key, "vars": o.get("vars").cloned().unwrap_or_else(|| json!([])) });
-            format!("{key}{}{made}", host_sys::renderer_settings::TEXT_SEP)
-        }
+/// A text a test gives: a string, or `{ key, vars }` (its key: the declarations' texts are literals).
+fn said(v: &J, k: &str) -> String {
+    match v.get(k) {
+        Some(J::String(s)) => s.clone(),
+        Some(J::Object(o)) => o.get("key").and_then(J::as_str).unwrap_or_default().to_owned(),
         _ => String::new(),
     }
-}
-
-fn said(v: &J, k: &str) -> String {
-    v.get(k).map(said_of).unwrap_or_default()
 }
 
 fn int(v: &J, k: &str, otherwise: i32) -> i32 {
     v.get(k).and_then(J::as_i64).and_then(|n| i32::try_from(n).ok()).unwrap_or(otherwise)
 }
 
-/// `game.menu.declare(decls)`: the renderer's declarations from now on (a toggle 0 to 1, a choice or slider 0 to 3
-/// unless given), every row with a value shown at its default.
-pub fn declare(a: &J) -> Result<J, String> {
+/// A test's declaration (`{ page, section?, kind, key, label, help?, lo?, hi?, step?, default?, choices?, verb?,
+/// confirm? }`) as a setting of `mod.json`'s: a toggle, a choice of its choices (else one a value from 0 to `hi`, 3
+/// unless given), a slider, a button, a text, a binding.
+fn setting_of(d: &J) -> Result<J, String> {
+    let key = text(d, "key");
+    let kind = text(d, "kind");
+    let mut x = json!({ "id": key, "label": said(d, "label"), "store": "run",
+        "place": { "tab": text(d, "page"), "section": text(d, "section") } });
+    if x["place"]["section"] == "" {
+        x["place"].as_object_mut().map(|o| o.remove("section"));
+    }
+    let help = said(d, "help");
+    if !help.is_empty() {
+        x["help"] = json!(help);
+    }
+    match kind.as_str() {
+        "toggle" => {
+            x["type"] = json!("toggle");
+            x["default"] = json!(int(d, "default", 0) != 0);
+        }
+        "choice" => {
+            let given: Vec<String> = d
+                .get("choices")
+                .and_then(J::as_array)
+                .map(|c| c.iter().map(|v| said(&json!({ "t": v }), "t")).collect())
+                .unwrap_or_default();
+            let options =
+                if given.is_empty() { (0..=int(d, "hi", 3).max(0)).map(|v| v.to_string()).collect() } else { given };
+            x["type"] = json!("choice");
+            x["options"] = json!(options);
+            x["default"] = json!(int(d, "default", 0));
+        }
+        "slider" => {
+            x["type"] = json!("slider");
+            x["min"] = json!(int(d, "lo", 0));
+            x["max"] = json!(int(d, "hi", 3));
+            x["step"] = json!(int(d, "step", 1).max(1));
+            x["default"] = json!(int(d, "default", 0));
+            if let Some(u) = d.get("unit").and_then(J::as_str) {
+                x["unit"] = json!(u);
+            }
+        }
+        "button" => x["type"] = json!("button"),
+        "text" => x["type"] = json!("text"),
+        "binding" => {
+            x["type"] = json!("binding");
+            x["pad"] = json!(true);
+            x["toggle"] = json!(true);
+            x["store"] = json!("options");
+        }
+        other => {
+            return Err(format!("declare: {key}: no kind {other:?} (toggle, choice, slider, button, text, binding)"));
+        }
+    }
+    for k in ["verb", "confirm"] {
+        let t = said(d, k);
+        if !t.is_empty() {
+            x[k] = json!(t);
+        }
+    }
+    // (a list this PC's capabilities continue its choices with, and how it is written: as the area mods' own)
+    for k in ["choicesFrom", "codec"] {
+        if let Some(v) = d.get(k).and_then(J::as_str) {
+            x[k] = json!(v);
+        }
+    }
+    Ok(x)
+}
+
+/// `game.menu.declare(decls)`: the test's settings from now on, each at its default (a native mod's, [`TEST_MOD`]).
+pub fn declare(services: &Services, a: &J) -> Result<J, String> {
     let list = a.as_array().ok_or("declare(decls): a list of declarations")?;
     let mut decls = Vec::with_capacity(list.len());
     for d in list {
-        let kind = kind_of(&text(d, "kind"));
-        let hi = match kind {
-            Some(Kind::Toggle) => 1,
-            Some(Kind::Choice | Kind::Slider) => 3,
-            _ => 0,
-        };
-        let choices =
-            d.get("choices").and_then(J::as_array).map(|c| c.iter().map(said_of).collect()).unwrap_or_default();
-        decls.push(Decl {
-            key: text(d, "key"),
-            page: text(d, "page"),
-            section: text(d, "section"),
-            kind,
-            label: said(d, "label"),
-            help: said(d, "help"),
-            lo: int(d, "lo", 0),
-            hi: int(d, "hi", hi),
-            step: int(d, "step", 1),
-            default_value: int(d, "default", 0),
-            choices,
-            opens: text(d, "opens"),
-            verb: said(d, "verb"),
-            confirm: said(d, "confirm"),
-            flags: int(d, "flags", 0),
-            unit: d.get("unit").and_then(J::as_str).map(str::to_owned),
-        });
+        // (the menu's own: its tabs, pages, headings, links, lines and questions are its layout's, never settings)
+        if matches!(text(d, "kind").as_str(), "tab" | "page" | "heading" | "link" | "line" | "question") {
+            continue;
+        }
+        let spec = api::manifest::setting::read(&setting_of(d)?, true).map_err(|e| format!("declare: {e}"))?;
+        decls.push(api::settings::decl::decl_of(&spec));
     }
-    host_sys::fake::settings::put(decls);
+    let mut settings = services.settings.borrow_mut();
+    settings.declare_native(TEST_MOD, api::manifest::Version::new(1, 0, 0), &decls);
+    settings.publish_menu(&services.storage.borrow());
     Ok(J::Null)
 }
 
-/// `game.menu.setRow(key, state)`.
-pub fn set_row(a: &J) -> Result<J, String> {
+/// `game.menu.setRow(key, { value?, locked? })`: a declared setting's value (a toggle's 0 or 1, a choice's index) and
+/// why its mod locks it (`""` not).
+pub fn set_row(services: &Services, main: &MainThread, a: &J) -> Result<J, String> {
     let key = text(a, "key");
     let s = a.get("state").ok_or("setRow(key, state)")?;
-    let b = |k: &str, d: bool| s.get(k).and_then(J::as_bool).unwrap_or(d);
-    host_sys::fake::settings::put_state(
-        &key,
-        State {
-            value: int(s, "value", 0),
-            shown: b("shown", true),
-            fixed: b("fixed", false),
-            text: said(s, "text"),
-            hint: said(s, "hint"),
-            locked: said(s, "locked"),
-        },
-    );
-    Ok(J::Null)
-}
-
-/// `game.menu.setText(key, value, text)`.
-pub fn set_text(a: &J) -> Result<J, String> {
-    host_sys::fake::settings::put_text_of(&text(a, "key"), int(a, "value", 0), &said(a, "text"));
+    let mut settings = services.settings.borrow_mut();
+    if let Some(v) = s.get("value").and_then(J::as_i64) {
+        let rows = settings.menu().rows();
+        let value = match rows.iter().find(|r| r.mod_id == TEST_MOD && r.key == key).map(|r| &r.kind) {
+            Some(api::settings::SettingKind::Toggle | api::settings::SettingKind::Binding { .. }) => {
+                SettingValue::Bool(v != 0)
+            }
+            Some(_) => SettingValue::Int(v),
+            None => return Err(format!("setRow({key:?}): no such declaration")),
+        };
+        settings.native_set(main, &mut services.storage.borrow_mut(), TEST_MOD, &key, &value).map_err(|e| e.message)?;
+    }
+    if let Some(why) = s.get("locked") {
+        let why = said(&json!({ "t": why }), "t");
+        settings.native_set_locked(TEST_MOD, &key, (!why.is_empty()).then_some(why.as_str())).map_err(|e| e.message)?;
+    }
+    settings.publish_menu(&services.storage.borrow());
     Ok(J::Null)
 }
 
@@ -166,6 +194,31 @@ pub fn set_binding(a: &J) -> Result<J, String> {
 /// The settings a restart applies, as a test gave them (`game.menu.status({ restart })`).
 static RESTART: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The Output resolution's live preview a test lets run (`game.menu.preview`): the game then starts at 1280x720, docked.
+static PREVIEW: Mutex<bool> = Mutex::new(false);
+
+/// `game.menu.preview({ take?, seconds?, keep? })`: what the renderer answers the Output resolution's preview (a request
+/// taken, the seconds left: -1 waiting, positive shown, -2 ended, 0 refused; a keep taken), the game started at the
+/// size it previews from.
+pub fn preview(a: &J) -> Result<J, String> {
+    let b = |k: &str| a.get(k).and_then(J::as_bool).unwrap_or(true);
+    host_sys::settings_link::fake_set_preview(b("take"), int(a, "seconds", -1), b("keep"));
+    *PREVIEW.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    Ok(J::Null)
+}
+
+/// `game.menu.caps({ sizes?: [[w, h], ...] })`: what this PC can run, as the renderer's capabilities say it.
+pub fn caps(a: &J) -> Result<J, String> {
+    let mut c = host_sys::settings_link::LsCapabilities::default();
+    for (i, z) in a.get("sizes").and_then(J::as_array).into_iter().flatten().enumerate().take(c.sizes.len()) {
+        let n = |k: usize| z.get(k).and_then(J::as_u64).and_then(|v| u16::try_from(v).ok()).unwrap_or(0);
+        c.sizes[i] = host_sys::settings_link::LsSize { w: n(0), h: n(1), ..Default::default() };
+        c.n_sizes = u16::try_from(i + 1).unwrap_or(u16::MAX);
+    }
+    host_sys::settings_link::fake_set(Some(c), host_sys::settings_link::status());
+    Ok(J::Null)
+}
+
 /// The fake game's settings at its start: none of its own, the restart's list the test's (`"mods"` the mods changed).
 pub struct FakeAtStart;
 
@@ -180,6 +233,15 @@ impl api::services::host::SettingsAtStart for FakeAtStart {
 
     fn mods_changed(&self) -> bool {
         RESTART.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|k| k == "mods")
+    }
+
+    fn output_sizes(&self) -> Option<((u32, u32), (u32, u32))> {
+        let on = *PREVIEW.lock().unwrap_or_else(PoisonError::into_inner);
+        on.then_some((api::services::menu_flow::PREVIEW_FROM, api::services::menu_flow::PREVIEW_FROM))
+    }
+
+    fn preview_held(&self) -> bool {
+        !*PREVIEW.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -206,15 +268,14 @@ pub fn status(a: &J) -> Result<J, String> {
         "keep" => 2,
         _ => 0,
     };
-    let st = host_sys::settings_link::LsRendererStatus {
-        question,
-        preview_seconds: int(a, "previewSeconds", 0),
-        mic_state: int(a, "micState", 0),
-        mic_levels: [level(0), level(1)],
-        ..Default::default()
-    };
-    let lang = LANG.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    host_sys::settings_link::fake_set(None, Some(with_lang(st, &lang)));
+    with_status(|st| {
+        st.question = question;
+        // (the player closed the menu with a restart waiting: the game's restart question)
+        st.close_asked = u8::from(question == 1);
+        st.preview_seconds = int(a, "previewSeconds", 0);
+        st.mic_state = int(a, "micState", 0);
+        st.mic_levels = [level(0), level(1)];
+    });
     Ok(J::Null)
 }
 
@@ -235,10 +296,16 @@ fn with_lang(
 /// `game.menu.setLang(code)`: the menu's language, as the renderer's status gives it (`longshot/i18n` reads it there).
 pub fn set_lang(a: &J) -> Result<J, String> {
     let code = a.as_str().ok_or("setLang(code): a language code")?.to_owned();
-    let st = host_sys::settings_link::status().unwrap_or_default();
-    host_sys::settings_link::fake_set(None, Some(with_lang(st, &code)));
+    with_status(|st| *st = with_lang(st.clone(), &code));
     *LANG.lock().unwrap_or_else(PoisonError::into_inner) = code;
     Ok(J::Null)
+}
+
+/// The renderer's status a test gives, changed by `f` (its other fields kept: the upscaler, the menu's language).
+pub fn with_status(f: impl FnOnce(&mut host_sys::settings_link::LsRendererStatus)) {
+    let mut st = host_sys::settings_link::status().unwrap_or_default();
+    f(&mut st);
+    host_sys::settings_link::fake_set(host_sys::settings_link::capabilities(), Some(st));
 }
 
 /// The renderer's question's answers the mod gave (`settingsHost.answer`), in order: `"answer 0"`, `"answer 1"`.
@@ -246,30 +313,62 @@ static ANSWERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// What the mod asked of the host's recordings, in order.
 static MOVIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// What the mod asked of the renderer, in order (`"set <key> <value>"`, `"press <key>"`, `"text <key> <text>"`), then
-/// its question's answers (`"answer <0|1>"`).
+/// What the mod changed of the test's settings, in order (`"set <key> <value>"`).
+static SETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// How often the mod read the settings: `{ decls, rows, texts }` (a row each, a value each).
 #[must_use]
-pub fn asked() -> J {
+pub fn reads() -> J {
+    let [decls, rows, texts] = api::services::settings_host::reads();
+    json!({ "decls": decls, "rows": rows, "texts": texts })
+}
+
+/// What the mod asked, in order: its changes of the test's settings (`"set <key> <value>"`, a toggle's 0 or 1, a
+/// choice's index), the renderer's buttons it pressed (`"press <key>"`), its question's answers (`"answer <0|1>"`), and
+/// what it asked of the host's recordings (`record 1`, `play <path> <sync>`, `stop`).
+#[must_use]
+pub fn asked(services: Option<&Services>) -> J {
+    let mut sets = SETS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(s) = services {
+        let settings = s.settings.borrow();
+        let rows = settings.menu().rows();
+        drop(settings);
+        for key in s.settings.borrow_mut().take_native_changes(&api::ModId::new(TEST_MOD)) {
+            let v = rows.iter().find(|r| r.mod_id == TEST_MOD && r.key == key).map(|r| match &r.value {
+                SettingValue::Bool(b) => i64::from(*b).to_string(),
+                SettingValue::Int(i) => i.to_string(),
+                SettingValue::Number(n) => n.to_string(),
+                SettingValue::Text(t) => t.clone(),
+                _ => String::new(),
+            });
+            sets.push(format!("set {key} {}", v.unwrap_or_default()));
+        }
+    }
     let mut answers = ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
     for a in host_sys::settings_link::fake_take_actions() {
         if let Some(v) = a.strip_prefix("Answer(").and_then(|v| v.strip_suffix(')')) {
             answers.push(format!("answer {v}"));
+        } else if let Some(k) = a.strip_prefix("Press(\"").and_then(|v| v.strip_suffix("\")")) {
+            sets.push(format!("press {k}"));
+        } else if a == "Close" {
+            sets.push("close".to_owned());
         }
     }
-    let mut out = host_sys::fake::settings::asked();
+    // (the Output resolution's preview kept or put back)
+    for op in host_sys::settings_link::fake_take_preview_ops() {
+        match op {
+            host_sys::settings_link::Preview::Keep => sets.push("preview keep".to_owned()),
+            host_sys::settings_link::Preview::Revert => sets.push("preview revert".to_owned()),
+            _ => {}
+        }
+    }
+    let mut out: Vec<String> = sets.clone();
     out.extend(answers.iter().cloned());
     // (what the Play recording page asked of the host's recordings: `record 1`, `play <path> <sync>`, `stop`)
     let mut movies = MOVIES.lock().unwrap_or_else(PoisonError::into_inner);
     movies.extend(host_sys::movies::fake::take_asked());
     out.extend(movies.iter().cloned());
     json!(out)
-}
-
-/// How often the mod read the renderer's settings: `{ decls, rows, texts }` (a row each, a value each).
-#[must_use]
-pub fn reads() -> J {
-    let [decls, rows, texts] = host_sys::fake::settings::reads();
-    json!({ "decls": decls, "rows": rows, "texts": texts })
 }
 
 // ---- the Mods tab ----
@@ -297,6 +396,9 @@ pub fn reset() {
     LANG.lock().unwrap_or_else(PoisonError::into_inner).clear();
     ANSWERS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     MOVIES.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    SETS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    *PREVIEW.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    let _ = host_sys::settings_link::fake_take_preview_ops();
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 

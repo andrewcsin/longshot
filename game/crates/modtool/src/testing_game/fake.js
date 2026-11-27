@@ -683,7 +683,6 @@
     const menu = Object.freeze({
       declare(decls) { call("menuDeclare", decls ?? []); return menu; },
       setRow(key, state) { call("menuSetRow", { key, state: state ?? {} }); return menu; },
-      setText(key, value, text) { call("menuSetText", { key, value, text }); return menu; },
       /** A control's inputs as the host holds them (bind_a, bind_sprint): { pad: [code, code] (-1 none), keys:
        *  [vk, vk] (0 none), isDefault } */
       setBinding(key, b) { call("menuSetBinding", { key, binding: b ?? {} }); return menu; },
@@ -696,13 +695,16 @@
       /** The menu's language as a code ("pt-BR"): what longshot/i18n looks texts up in (en until set) */
       setLang(code) { call("menuSetLang", String(code)); return menu; },
       open(on = true) { call("menuOpen", !!on); return menu; },
+      /** What the renderer answers the Output resolution's preview: { take, seconds (-1 waiting, positive shown, -2
+       *  ended, 0 refused), keep }; the game then starts at 1280x720, docked, so a change to 1024x576 previews */
+      preview(p) { call("menuPreview", p ?? {}); return menu; },
+      /** What this PC can run: { sizes: [[w, h], ...] } (the output sizes after the game's own) */
+      caps(c) { call("menuCaps", c ?? {}); return menu; },
       /** The vendor's upscaler the renderer runs: "dlss", "fsr", "xess" or null (none) */
       upscaler(id) { call("menuUpscaler", id ?? null); return menu; },
       get asked() { return call("menuAsked"); },
-      /** How often the mod read the renderer's settings: { decls, rows, texts } */
+      /** How often the mod read the settings: { decls, rows, texts } */
       get reads() { return call("menuReads"); },
-      /** The declarations' read held back (true), as a renderer still busy at its start, or let go */
-      hold(on = true) { call("menuHold", !!on); return menu; },
     });
     const modsTab = Object.freeze({
       put(tab) { call("modsTabPut", tab ?? {}); return modsTab; },

@@ -725,14 +725,16 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "paused" => Ok(json!(game_core::pause::held())),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
         // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
-        "menuDeclare" => super::menu::declare(a),
-        "menuSetRow" => super::menu::set_row(a),
-        "menuSetText" => super::menu::set_text(a),
-        "menuSetLang" => super::menu::set_lang(a),
+        "menuDeclare" => super::menu::declare(services.ok_or("menu.declare: no game")?, a),
+        "menuSetRow" => super::menu::set_row(
+            services.ok_or("menu.setRow: no game")?,
+            main.ok_or("menu.setRow: off the main thread")?,
+            a,
+        ),
         "menuSetBinding" => super::menu::set_binding(a),
         "menuSetRecordings" => super::menu::set_recordings(a),
         "menuStatus" => super::menu::status(a),
-        "menuAsked" => Ok(super::menu::asked()),
+        "menuAsked" => Ok(super::menu::asked(services)),
         "menuReads" => Ok(super::menu::reads()),
         "scriptTime" => {
             // (the tested mod's script CPU each frame, ms, oldest first; the most of them)
@@ -741,16 +743,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let max = ms.iter().copied().fold(0.0, f64::max);
             Ok(json!({ "frames": ms, "maxMs": max }))
         }
-        "menuHold" => {
-            host_sys::fake::settings::hold(a.as_bool().unwrap_or(false));
-            Ok(J::Null)
-        }
         "menuOpen" => {
             host_sys::fake::set_renderer_option(1, i32::from(a.as_bool().unwrap_or(true)));
             Ok(J::Null)
         }
         "menuUpscaler" => {
-            // (HOS_UPSCALER_*, as host_sys::renderer_settings::Upscaler reads them)
+            // (HOS_UPSCALER_*, as the renderer's status gives them)
             let n = match a.as_str() {
                 _ if a.is_null() => 0,
                 Some("dlss") => 1,
@@ -758,9 +756,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 Some("xess") => 3,
                 _ => return Err("menu.upscaler: \"dlss\", \"fsr\", \"xess\" or null".into()),
             };
-            host_sys::fake::set_renderer_option(host_sys::renderer_settings::UPSCALER_OPTION, n);
+            super::menu::with_status(|st| st.upscaler = n);
             Ok(J::Null)
         }
+        "menuSetLang" => super::menu::set_lang(a),
+        "menuPreview" => super::menu::preview(a),
+        "menuCaps" => super::menu::caps(a),
         "modsTabPut" => super::menu::put(a),
         "modsTabEdits" => Ok(super::menu::edits()),
         "allowPause" => {

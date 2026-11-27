@@ -94,6 +94,28 @@ fn kind_name_of(k: &SettingKind) -> &'static str {
     }
 }
 
+thread_local! {
+    /// How often the menu read the settings on this thread, `[decls, rows, texts]` (a row each, a value each): the
+    /// menu's cost tests'.
+    static READS: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+/// [`READS`] now.
+#[must_use]
+pub fn reads() -> [u64; 3] {
+    READS.with(std::cell::Cell::get)
+}
+
+fn read_count(which: usize, n: usize) {
+    READS.with(|r| {
+        let mut v = r.get();
+        if let Some(x) = v.get_mut(which) {
+            *x = x.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        }
+        r.set(v);
+    });
+}
+
 /// Dynamic resolution's key: a view of the Render resolution and the Upscaler, set through the options file.
 const DYNAMIC_RESOLUTION: &str = "dynamic_resolution";
 
@@ -741,6 +763,7 @@ impl SettingsHostApi for Services {
     }
 
     fn decls(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
+        read_count(0, 1);
         Json::from_value(&read_decls(&self.menu_rows()))
     }
 
@@ -750,6 +773,7 @@ impl SettingsHostApi for Services {
             .iter()
             .map(|k| k.as_str().ok_or_else(|| ApiError::argument("keys: each a row's key, a string")))
             .collect::<ApiResult<Vec<&str>>>()?;
+        read_count(1, keys.len());
         let rows = self.menu_rows();
         let caps = link::capabilities();
         let status = link::status();
@@ -771,6 +795,7 @@ impl SettingsHostApi for Services {
 
     fn texts(&self, _cx: &mut CallCx<'_>, key: &str, values: &Json) -> ApiResult<Json> {
         let values = list_of(values, "values")?;
+        read_count(2, values.len());
         let mut out = Vec::with_capacity(values.len());
         for v in &values {
             let v = int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number"))?;

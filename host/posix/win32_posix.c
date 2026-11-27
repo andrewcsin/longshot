@@ -21,9 +21,26 @@
 #include <ucontext.h>
 
 /* the guest window (builder/rt/a64.h A64_HOST_BASE, host/hos.h HOS_GUEST_SPACE): one mapping, all of it
-   readable and writable, which VirtualQuery reports as committed without asking the kernel */
-#define GUEST_LO 0x100000000000ULL
-#define GUEST_HI (GUEST_LO + (1ULL << 39))
+   readable and writable, which VirtualQuery reports as committed without asking the kernel. Where it is the lift chose
+   (0x70000000 on Linux, builder/crates/build-driver memory_base_for), and this file is built into longshot_vk.so too, which is
+   compiled without the lift's choices: so both copies ask the executable (host/hos_main.c hos_posix_guest_window) at the
+   first use. Without that answer (this file linked into a test alone) there is no window. */
+#include <stdatomic.h>
+static _Atomic uintptr_t guest_lo, guest_hi;
+static pthread_once_t guest_once = PTHREAD_ONCE_INIT;
+static void guest_window_find(void) {
+    typedef void (*WindowFn)(uintptr_t *, uintptr_t *);
+    const WindowFn fn = (WindowFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_window");
+    uintptr_t lo = 0, hi = 0;
+    if (fn) fn(&lo, &hi);
+    atomic_store(&guest_lo, lo), atomic_store(&guest_hi, hi);
+}
+/* [p, p + n) lies wholly in the guest window */
+static int in_guest_window(uintptr_t p, size_t n) {
+    pthread_once(&guest_once, guest_window_find);
+    const uintptr_t lo = atomic_load_explicit(&guest_lo, memory_order_relaxed), hi = atomic_load_explicit(&guest_hi, memory_order_relaxed);
+    return hi > lo && p >= lo && p <= hi && n <= hi - p;
+}
 
 /* ---- errors ---- */
 static __thread DWORD last_error;
@@ -715,7 +732,7 @@ static int discard_pages(void *p, size_t n) {
     static DiscardFn fn;
     static int looked;
     if (!looked) fn = (DiscardFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_discard"), looked = 1;
-    if (fn && (uintptr_t)p >= GUEST_LO && (uintptr_t)p + n <= GUEST_HI) return fn(p, n);
+    if (fn && in_guest_window((uintptr_t)p, n)) return fn(p, n);
     return madvise(p, n, MADV_DONTNEED);
 }
 void *VirtualAlloc(void *addr, SIZE_T size, DWORD type, DWORD protect) {
@@ -727,7 +744,7 @@ void *VirtualAlloc(void *addr, SIZE_T size, DWORD type, DWORD protect) {
     }
     if (addr && (type & MEM_COMMIT) && !(type & MEM_RESERVE)) {
         /* (inside a reservation: made accessible; the guest window is accessible already) */
-        if ((uintptr_t)addr >= GUEST_LO && (uintptr_t)addr + size <= GUEST_HI) return addr;
+        if (in_guest_window((uintptr_t)addr, size)) return addr;
         const uintptr_t lo = (uintptr_t)addr & ~(page - 1), hi = ((uintptr_t)addr + size + page - 1) & ~(page - 1);
         if (mprotect((void *)lo, hi - lo, prot_of(protect))) { fail_errno(); return NULL; }
         return addr;
@@ -775,9 +792,10 @@ SIZE_T VirtualQuery(const void *addr, MEMORY_BASIC_INFORMATION *mbi, SIZE_T size
     memset(mbi, 0, sizeof *mbi);
     const uintptr_t a = (uintptr_t)addr, page = a & ~(uintptr_t)4095;
     mbi->BaseAddress = (void *)page;
-    if (a >= GUEST_LO && a < GUEST_HI) {
-        mbi->AllocationBase = (void *)GUEST_LO;
-        mbi->RegionSize = GUEST_HI - page;
+    if (in_guest_window(a, 1)) {
+        const uintptr_t lo = atomic_load_explicit(&guest_lo, memory_order_relaxed);
+        mbi->AllocationBase = (void *)lo;
+        mbi->RegionSize = atomic_load_explicit(&guest_hi, memory_order_relaxed) - page;
         mbi->State = MEM_COMMIT, mbi->Protect = mbi->AllocationProtect = PAGE_READWRITE, mbi->Type = 0x20000;
         return sizeof *mbi;
     }

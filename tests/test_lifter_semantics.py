@@ -21,8 +21,14 @@ The float operations have a fast path (the host's IEEE operation) and a slow one
 builder/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
 unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send many runs down the slow path.
 
+The guest window's base (builder/crates/build-driver `memory_base_for`) is where the functions find guest memory,
+and with it the form of every access: at Linux's low base (`LOW_MEMORY_BASE`, under 2 GB) the base is part of the
+access's 32-bit displacement, at Windows' high one (`HIGH_MEMORY_BASE`, 16 TB) a constant in a register. The first of
+`--bases` (Linux's, which CI runs) is the whole run; each other one (Windows') lifts the words again at its base, and
+its memory words run once more each, so that both forms are compared.
+
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N]
-                                             [--sequences N] [--seed N]
+                                             [--sequences N] [--seed N] [--bases low,high]
 
 Not compared, because there the lifter follows the host model rather than the architecture (or Unicorn models what the
 Switch does not): pointer authentication and its hints (the identity here: PAC*, AUT*, XPAC*, LDRAA, LDRAB, HINT), the
@@ -50,6 +56,7 @@ import collections
 import ctypes
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -326,22 +333,41 @@ def sequences(rng, rows, count):
     return [[rng.choice(pool) for _ in range(rng.randint(2, SEQ_MAX))] for _ in range(count)]
 
 
-def build(a, tmp, word_list, seq_words):
+def memory_bases():
+    """The window's bases a build lifts with, by name (build-driver's `LOW_MEMORY_BASE`, `HIGH_MEMORY_BASE`)"""
+    with open(os.path.join(ROOT, "builder", "crates", "build-driver", "src", "stages.rs"), encoding="utf-8") as f:
+        text = f.read()
+    found = {}
+    for name in ("low", "high"):
+        m = re.search(r"^pub const %s_MEMORY_BASE: u64 = (0x[0-9a-fA-F_]+);$" % name.upper(), text, re.M)
+        if not m:
+            raise SystemExit("test_lifter_semantics: builder/crates/build-driver/src/stages.rs has no %s_MEMORY_BASE"
+                             % name.upper())
+        found[name] = int(m.group(1).replace("_", ""), 16)
+    return found
+
+
+def build(a, tmp, word_list, seq_words, base):
+    """The words (and sequences) lifted with the window at `base`, and the runtime that maps it there, as one library"""
     lifter = os.path.join(ROOT, "builder")
     subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-builder"], cwd=lifter, check=True)
     exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")), "release", "longshot-builder")
-    words_in, seq_in, ll, listing = (os.path.join(tmp, n) for n in ("words.txt", "seq.txt", "words.ll", "list.txt"))
+    words_in, seq_in, ll, listing = (os.path.join(tmp, n % base) for n in ("words-%x.txt", "seq-%x.txt", "words-%x.ll",
+                                                                          "list-%x.txt"))
     with open(words_in, "w") as f:
         f.write("".join("%08x\n" % w for w in word_list))
     with open(seq_in, "w") as f:
         f.write("".join("%x %s\n" % (SEQ_CODE + SEQ_STRIDE * k, " ".join("%08x" % w for w in ws))
                         for k, ws in enumerate(seq_words)))
     subprocess.run([exe, "dev", "words", "--in", words_in, "--pc", "%x" % CODE, "--out", ll, "--list", listing,
-                    "--seq", seq_in, "--count-checks"], check=True)
-    so = os.path.join(tmp, "words.so")
+                    "--seq", seq_in, "--count-checks", "--memory-base", "%#x" % base], check=True)
+    with open(ll, encoding="utf-8") as f:
+        if "inttoptr i64 %d to ptr" % base not in f.read():
+            raise SystemExit("test_lifter_semantics: the module is not lifted with the window at %#x" % base)
+    so = os.path.join(tmp, "words-%x.so" % base)
     rt = os.path.join(ROOT, "tests", "lifter_semantics_rt.c")
-    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", "-Wno-override-module", "-x", "ir", ll, "-x", "c", rt,
-                    "-o", so], check=True)
+    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", "-Wno-override-module", "-x", "ir", ll, "-x", "c",
+                    "-DHOST_BASE=%#xULL" % base, rt, "-o", so], check=True)
     return ctypes.CDLL(so)
 
 
@@ -501,7 +527,17 @@ def main():
     ap.add_argument("--trials", type=int, default=3, help="random states per word (3)")
     ap.add_argument("--sequences", type=int, default=4000, help="random sequences of words (4000)")
     ap.add_argument("--seed", type=int, default=20261122)
+    ap.add_argument("--bases", default="low,high",
+                    help="the window's bases, low, high or hex: the first for the whole run, the others for the memory "
+                         "words once more (low,high)")
     a = ap.parse_args()
+    named = memory_bases()
+    try:
+        bases = [named[b] if b in named else int(b, 16) for b in a.bases.split(",") if b]
+    except ValueError:
+        ap.error("--bases: low, high or addresses in hex")
+    if not bases:
+        ap.error("--bases: at least one")
     if "clang" not in os.path.basename(a.cxx):
         print("test_lifter_semantics: skipped, %s is no clang (the lifted code is LLVM IR)" % a.cxx)
         return 0
@@ -521,9 +557,9 @@ def main():
             len(not_lifted), " ".join("%08x" % w for w in not_lifted[:10])))
         return 1
     seqs = sequences(rng, [r for r in rows if r[0] < len(word_list) - len(edge_words)], a.sequences)
-    lib = build(a, tmp, word_list, [[r[1] for r in s] for s in seqs])
+    lib = build(a, tmp, word_list, [[r[1] for r in s] for s in seqs], bases[0])
     if lib.map_window(ctypes.c_uint64(PAGE), ctypes.c_uint64(PAGE_SIZE)) != 0:
-        print("test_lifter_semantics: could not map the window page at the host base")
+        print("test_lifter_semantics: could not map the window page at the host base %#x" % bases[0])
         return 1
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     uc.ctl_set_cpu_model(A.UC_CPU_ARM64_MAX)
@@ -632,6 +668,39 @@ def main():
                                                         "; ".join(diffs[:4])))
                 break
 
+    # The memory words once more at each other base: the form of their accesses is what the base changes.
+    if check.watch is not None:
+        check.uc.hook_del(check.watch)
+    at_base, eligible = collections.Counter(), collections.Counter()
+    for base in bases[1:]:
+        other = build(a, tmp, word_list, [], base)
+        if other.map_window(ctypes.c_uint64(PAGE), ctypes.c_uint64(PAGE_SIZE)) != 0:
+            print("test_lifter_semantics: could not map the window page at the host base %#x" % base)
+            return 1
+        check_at = Checker(other, uc, A)
+        for row in rows:
+            i, w, kind, rn, rm, size, text = row
+            mnemonic = text.split(" ")[0]
+            if kind != "mem" or i in edge_rows or left_out(mnemonic, text) or (rm is not None and rm == rn):
+                continue
+            eligible[base] += 1
+            st = random_state(rng)
+            place(rng, st, row)
+            theirs = check_at.theirs(st, CODE + 4 * i, 1)
+            if theirs is None:
+                continue
+            ours = check_at.ours(st, CODE + 4 * i)
+            fixed = signed_minmax(mnemonic, w, size or 0, st["x"], st["sp"], rn, st["page"])
+            if fixed is not None:
+                theirs["page"] = fixed
+            at_base[base] += 1
+            diffs = differences(st, ours, theirs, rn != 31)
+            if diffs:
+                failures["%s, the window at %#x" % (mnemonic, base)].append(
+                    "%08x %s (fpcr %#x): %s" % (w, text, st["fpcr"], "; ".join(diffs[:4])))
+
+    print("test_lifter_semantics: the window at %#x%s" % (bases[0], "".join(
+        "; at %#x: %d runs of the memory words compared" % (b, at_base[b]) for b in bases[1:])))
     print("test_lifter_semantics: %d runs compared over %d words, %d words left out, %d emulator faults" % (
         compared, len(rows) - skipped - len(edge_at), skipped, emulator_faults))
     print("test_lifter_semantics: %d fixed edge states compared over %d words" % (edge_compared, len(edge_at)))
@@ -655,6 +724,11 @@ def main():
             for c in cases[:3]:
                 print("    " + c)
         return 1
+    for base in bases[1:]:
+        if at_base[base] < max(1, eligible[base] // 2):
+            print("test_lifter_semantics: only %d of %d memory words compared with the window at %#x: too few" % (
+                at_base[base], eligible[base], base))
+            return 1
     if seqs and seq_compared < a.trials * len(seqs) // 2:
         print("test_lifter_semantics: only %d of %d sequence runs stayed in the page: too few compared" % (
             seq_compared, a.trials * len(seqs)))

@@ -60,6 +60,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>   /* (hand_over: the builder a regular file) */
+#include <sys/resource.h>   /* (reserve_guest: the address-space limit, when the window is refused) */
 #endif
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 /* (linux) the separator of the paths the executable's folder is joined with */
@@ -160,7 +161,68 @@ static void *reserve_large(SIZE_T size) {
 extern int hos_guest_memfd;   /* (below) */
 static int startup_stderr = -1;   /* (keep startup warnings visible if stderr becomes longshot_log.txt) */
 #endif
-/* The guest window lives at the constant A64_HOST_BASE (rt/a64.h), so lifted code never loads its base. */
+/* The guest window lives at the constant A64_HOST_BASE (rt/a64.h), so lifted code never loads its base. The lift
+   chooses it (builder/crates/build-driver memory_base_for): on Linux 0x70000000, under 2 GB, so a guest load takes it in its
+   32-bit displacement; on Windows 16 TB. The code is built for that one address, so there is nowhere else to put the
+   window: when it can't be had the game stops, saying why (guest_refused) */
+#if !defined(A64_MEM_ZERO)
+static char guest_refused[640];
+#endif
+#if !defined(_WIN32) && !defined(A64_MEM_ZERO)
+/* (linux) why the window could not be mapped (err: mmap's errno): what is in the way, and the limits that refuse it */
+static void guest_refused_why(int err) {
+    size_t n = (size_t)snprintf(guest_refused, sizeof guest_refused, "%s", strerror(err));
+    const uint64_t lo = A64_HOST_BASE, hi = A64_HOST_BASE + GUEST_SPACE;
+    FILE *f = fopen("/proc/self/maps", "r");
+    char line[512];
+    while (f && fgets(line, sizeof line, f)) {
+        unsigned long a, b;
+        int at = 0;
+        if (sscanf(line, "%lx-%lx %*s %*s %*s %*s %n", &a, &b, &at) < 2 || b <= lo || a >= hi) continue;
+        line[strcspn(line, "\n")] = 0;
+        if (n < sizeof guest_refused)
+            n += (size_t)snprintf(guest_refused + n, sizeof guest_refused - n, "; in the way: %#lx-%#lx %s", a, b,
+                                  at > 0 && line[at] ? line + at : "(anonymous)");
+        break;
+    }
+    if (f) fclose(f);
+    unsigned long min_addr = 0;
+    f = fopen("/proc/sys/vm/mmap_min_addr", "r");
+    if (f && fscanf(f, "%lu", &min_addr) == 1 && min_addr > lo && n < sizeof guest_refused)
+        n += (size_t)snprintf(guest_refused + n, sizeof guest_refused - n, "; vm.mmap_min_addr is %#lx, above it", min_addr);
+    if (f) fclose(f);
+    int overcommit = 0;
+    f = fopen("/proc/sys/vm/overcommit_memory", "r");
+    if (f && fscanf(f, "%d", &overcommit) == 1 && overcommit == 2 && n < sizeof guest_refused)
+        n += (size_t)snprintf(guest_refused + n, sizeof guest_refused - n, "; vm.overcommit_memory is 2 (strict)");
+    if (f) fclose(f);
+    struct rlimit as;
+    if (!getrlimit(RLIMIT_AS, &as) && as.rlim_cur != RLIM_INFINITY && n < sizeof guest_refused)
+        snprintf(guest_refused + n, sizeof guest_refused - n, "; the address-space limit (ulimit -v) is %llu MB",
+                 (unsigned long long)(as.rlim_cur >> 20));
+}
+#endif
+/* (a low base) a guard below the window, reserved and never accessible: a guest address a little under 0 (a negative
+   offset from a null pointer) faults there, as it did below 16 TB, instead of reaching what the host put under 1.75 GB.
+   Best effort: when something is there already the game goes on without it, and says so */
+#define GUARD_BELOW (1ULL << 20)
+#if !defined(A64_MEM_ZERO)
+static void guard_below_guest(void) {
+    if (A64_HOST_BASE >= 0x80000000ULL || A64_HOST_BASE < 2 * GUARD_BELOW) return;
+    const uint64_t at = A64_HOST_BASE - GUARD_BELOW;
+#ifdef _WIN32
+    const int ok = VirtualAlloc((void *)(uintptr_t)at, GUARD_BELOW, MEM_RESERVE, PAGE_NOACCESS) == (void *)(uintptr_t)at;
+#else
+    void *p = mmap((void *)(uintptr_t)at, GUARD_BELOW, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE,
+                   -1, 0);
+    const int ok = p == (void *)(uintptr_t)at;
+    if (!ok && p != MAP_FAILED) munmap(p, GUARD_BELOW);
+#endif
+    if (!ok)
+        hos_log("mem: no guard below the guest window (%#llx: in use): a guest access just under address 0 is not caught",
+                (unsigned long long)at);
+}
+#endif
 static int reserve_guest(void) {
 #if defined(A64_MEM_ZERO)
     hos_space_end = (uint64_t)(uintptr_t)&__global_base & ~0xFFFFULL;
@@ -176,7 +238,20 @@ static int reserve_guest(void) {
     /* mkw-recomp: 512 GB reserved, committed as the runtime hands memory out (hos_commit) or on first touch */
     void hos_commit_init(void);
     hos_commit_init();
-    return VirtualAlloc((void *)A64_HOST_BASE, GUEST_SPACE, MEM_RESERVE, PAGE_NOACCESS) == (void *)A64_HOST_BASE;
+    if (VirtualAlloc((void *)A64_HOST_BASE, GUEST_SPACE, MEM_RESERVE, PAGE_NOACCESS) == (void *)A64_HOST_BASE) return 1;
+    {
+        const DWORD err = GetLastError();
+        const size_t n = (size_t)snprintf(guest_refused, sizeof guest_refused, "error %lu", (unsigned long)err);
+        MEMORY_BASIC_INFORMATION m;
+        for (uint64_t p = A64_HOST_BASE; p < A64_HOST_BASE + GUEST_SPACE && VirtualQuery((void *)(uintptr_t)p, &m, sizeof m);
+             p = (uint64_t)(uintptr_t)m.BaseAddress + m.RegionSize)
+            if (m.State != MEM_FREE) {
+                snprintf(guest_refused + n, sizeof guest_refused - n, "; in the way: %#llx, %llu KB",
+                         (unsigned long long)(uintptr_t)m.AllocationBase, (unsigned long long)(m.RegionSize >> 10));
+                break;
+            }
+    }
+    return 0;
 #else
     /* (linux) the whole window readable and writable at once, its pages made as they are first touched (no commit
        step: MAP_NORESERVE). Decommitting is madvise (host/posix/win32_posix.c VirtualFree): the pages read as zero. */
@@ -241,9 +316,15 @@ static int reserve_guest(void) {
             hos_log("mem: no memfd for the guest window (errno %d): anonymous memory", errno);
         }
     }
-    if (mmap((void *)A64_HOST_BASE, GUEST_SPACE, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE, -1, 0) != (void *)A64_HOST_BASE)
+    void *p = mmap((void *)A64_HOST_BASE, GUEST_SPACE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE, -1, 0);
+    if (p != (void *)A64_HOST_BASE) {
+        /* (a kernel before 4.17 takes the address as a hint and maps elsewhere: refused all the same) */
+        const int err = p == MAP_FAILED ? errno : EEXIST;
+        if (p != MAP_FAILED) munmap(p, GUEST_SPACE);
+        guest_refused_why(err);
         return 0;
+    }
     /* no transparent huge pages in the guest window: the renderer imports its pools as userptr memory, and every
        collapse khugepaged makes in them changes their mappings, which the kernel answers by pinning the pages again at the
        next submission: ~250 ms a submit on RADV while the GPU sits idle. HOS_THP=1: allowed */
@@ -262,6 +343,12 @@ static int reserve_guest(void) {
    they read as zero again on either kind of mapping */
 int hos_guest_memfd = -1;
 int hos_posix_guest_memfd(void) { return hos_guest_memfd; }
+/* where the guest window is, for host/posix/win32_posix.c: the executable's and longshot_vk.so's copies of it (the
+   renderer's built without the lift's choices) ask here */
+void hos_posix_guest_window(uintptr_t *lo, uintptr_t *hi) {
+    *lo = (uintptr_t)A64_HOST_BASE;
+    *hi = (uintptr_t)A64_HOST_BASE + (uintptr_t)GUEST_SPACE;
+}
 int hos_posix_guest_discard(void *p, size_t n) {
     return madvise(p, n, hos_guest_memfd >= 0 ? MADV_REMOVE : MADV_DONTNEED);
 }
@@ -1194,9 +1281,24 @@ static int game_main(int argc, char **argv) {
     CreateDirectoryA(hos_user_dir, NULL);
     hos_options_carry();   /* (a game folder's settings from before into the profile, once: host/options_path.c) */
     if (!reserve_guest()) {
+#ifdef A64_MEM_ZERO
         fprintf(stderr, "cannot reserve the guest window\n");
         return 1;
+#else
+        /* (the lifted code is built for one address: no other place will do) */
+        hos_fatal(NULL, "guest_window_refused: the game's memory (%llu GB at %#llx) can't be reserved: %s.%s",
+                  (unsigned long long)(GUEST_SPACE >> 30), (unsigned long long)A64_HOST_BASE, guest_refused,
+                  A64_HOST_BASE < 0x80000000ULL ? " This build puts it low, under 2 GB; one built with LONGSHOT_MEMORY_BASE=high "
+                                                  "puts it at 16 TB" : "");
+#endif
     }
+#ifndef A64_MEM_ZERO
+    guard_below_guest();
+    /* (the window's address, which the lift chose: the low base says so, for a report or a test farm's start-up check) */
+    hos_log("mem: the guest window: %llu GB at %#llx%s", (unsigned long long)(GUEST_SPACE >> 30),
+            (unsigned long long)A64_HOST_BASE,
+            A64_HOST_BASE < 0x80000000ULL ? " (a low base: guest loads take it in their 32-bit displacement)" : "");
+#endif
     void hos_crash_test_arm(void);
     hos_crash_test_arm();   /* (HOS_CRASH_TEST: a crash on purpose, once the crash handlers are set up: host/hos_crash_test.c) */
 #ifdef A64_MEM_ZERO

@@ -673,6 +673,7 @@ test's override: the launcher sets none of them.
 | Switch | What it does |
 |---|---|
 | `LONGSHOT_IR_LEVEL=<level>` | The lifted units' level (`O1`) |
+| `LONGSHOT_MEMORY_BASE=low\|high\|<hex>` | Where the game's memory (its 512 GB window) is in the host, which the lifted code is built for. Default: `low` on Linux (0x70000000: under 2 GB, so a guest load takes it in its 32-bit displacement), `high` on Windows (16 TB). A change lifts and compiles every unit again. The game logs `mem: the guest window: 512 GB at <base>` at its start, and stops with `guest_window_refused` and the reason when it cannot have that address. Anything but `low`, `high` or an address that is a multiple of 64 KB from 1 MB to 127.5 TB: `bad_memory_base` |
 | `RX_HOT_OPT=<level>` | The guest profile's hot units' level (`O2`; `O1` for a fast build, never measured) |
 | `RX_COLD_OPT=<level>` | The level of the units of the functions the guest profile saw never run (`O0`; `O1` builds them as the rest) |
 | `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
@@ -941,7 +942,7 @@ the build log, `build.log` in the work folder.
 | `dlss_sdk_missing` | `--upscaler dlss` without NVIDIA's SDK (not downloaded, no `LONGSHOT_NGX_SDK`) | `--accept-licenses nvidia`, or build without DLSS |
 | `compile_failed`, `link_failed`, `renderer_link_failed` | A file did not compile, or a module did not link | Read `build.log`. The next build does not fail the same way at once: a lifted unit that failed is lifted again, a failed link's objects compiled again |
 | `image_missing`, `lift_missing` | `lift` or `compile` alone, before the stage before it | Run `image`, then `lift` |
-| `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders` | An option's value | The text names what it takes |
+| `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders`, `bad_memory_base` | An option's value | The text names what it takes |
 
 Warnings do not stop a build: `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or
 shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `romfs_copied` (an unpacked

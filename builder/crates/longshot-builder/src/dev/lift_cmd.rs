@@ -7,9 +7,11 @@
 //!   `main.npdm`, for the boot constants;
 //! - `--entries <file>` (more entries, hex a line), `--devirt <file>` (`<blr> <target>` a line);
 //! - the guest profile: `--profile-generate`, or `--profile <file>` [`--hot-share F`] [`--hot-max N`];
-//! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--mark-each`, `--no-simplify`; `--split-over
-//!   N` (a function of more mid IR instructions is split into pieces for the compiler; 0: none) and `--split-piece N`
-//!   (about how many a piece holds);
+//! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--mark-each`, `--no-simplify`,
+//!   `--memory-base low|high|<hex>` (the guest window's base, [`build_driver::stages::memory_base_for`]; without it the
+//!   lifter's default, Windows' high one, where a Linux build's lift takes the low one); `--split-over N` (a function
+//!   of more mid IR instructions is split into pieces for the compiler; 0: none) and `--split-piece N` (about how many a
+//!   piece holds);
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
 //!   units), `--jobs N`, `--store <dir>`, `--force`;
 //! - `--output json|text`: the events as JSON Lines, or text (the default).
@@ -58,6 +60,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--hot-max" => max = number(value("a number")?)? as usize,
             "--no-polls" => o.codegen.polls = false,
             "--no-mark-bitmap" => o.codegen.mark_bitmap = false,
+            "--memory-base" => {
+                o.codegen.memory_base = build_driver::stages::memory_base_for(true, Some(value("a base")?.as_str()))?
+            }
             "--sync-all-at-calls" => o.codegen.callee_saved = false,
             "--mark-each" => o.mark_each = true,
             "--no-simplify" => o.no_simplify = true,

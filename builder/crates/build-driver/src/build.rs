@@ -483,6 +483,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     r.progress(0.3);
     let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
     let windows = compile_opts.settings.windows;
+    let memory_base = stages::memory_base(windows)?;
+    r.log(format!("the guest window's base: {memory_base:#x} ({})", base_note(windows, memory_base)));
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
         // `<work>/longshot_game.res` beside Longshot's icon; none, and the exe is named Longshot)
@@ -575,6 +577,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 profiling: stages::profiling(&p.root, &o.guest_profile),
                 jobs: p.jobs,
                 store: Some(p.stores.lifts()),
+                memory_base,
             };
             let lifted = st.lift.lift(&ask, r)?;
             clock.done("lift");
@@ -912,11 +915,26 @@ pub fn lift_only(
     r: &Reporter,
 ) -> Result<stages::Lifted> {
     let _lock = build_core::lock::WorkLock::take(&work.dir)?;
-    st.lift.lift(&alone_ask(root, work, stores, jobs), r)
+    let windows = crate::tools::target_system(crate::env) == "windows-x64";
+    let memory_base = stages::memory_base(windows)?;
+    r.log(format!("the guest window's base: {memory_base:#x} ({})", base_note(windows, memory_base)));
+    st.lift.lift(&alone_ask(root, work, stores, jobs, memory_base), r)
 }
 
-/// The lift a stage run alone asks for (the tree's guest profile).
-fn alone_ask(root: &Path, work: &Work, stores: &Stores, jobs: usize) -> LiftAsk {
+/// What the build log says of the window's base `base` on `windows` (or Linux).
+fn base_note(windows: bool, base: u64) -> &'static str {
+    let default = stages::memory_base_for(windows, None).ok() == Some(base);
+    match (default, windows) {
+        (true, false) => {
+            "Linux's: under 2 GB, guest loads take it in their displacement; LONGSHOT_MEMORY_BASE=high for the old one"
+        }
+        (true, true) => "Windows'",
+        (false, _) => "LONGSHOT_MEMORY_BASE's",
+    }
+}
+
+/// The lift a stage run alone asks for (the tree's guest profile, the window at `memory_base`).
+fn alone_ask(root: &Path, work: &Work, stores: &Stores, jobs: usize, memory_base: u64) -> LiftAsk {
     LiftAsk {
         image: work.image.clone(),
         gen_dir: work.gen_dir.clone(),
@@ -925,6 +943,7 @@ fn alone_ask(root: &Path, work: &Work, stores: &Stores, jobs: usize) -> LiftAsk 
         profiling: stages::profiling(root, &crate::GuestProfile::Shipped),
         jobs,
         store: Some(stores.lifts()),
+        memory_base,
     }
 }
 
@@ -944,7 +963,8 @@ pub fn compile_only(
     c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
     c.mode = mode.unwrap_or(build_compile::Mode::Game);
     // (the units' texts the lift did not write, made again as the compile needs them)
-    let texts = stages::lift_texts(&alone_ask(&p.root, &p.work, &p.stores, p.jobs), None);
+    let memory_base = stages::memory_base(c.settings.windows)?;
+    let texts = stages::lift_texts(&alone_ask(&p.root, &p.work, &p.stores, p.jobs, memory_base), None);
     c.ir_text = texts.clone().map(|t| build_compile::IrSource(t as std::sync::Arc<dyn build_compile::IrText>));
     let outcome = st.compile.compile(&c, r);
     if let Some(t) = &texts {

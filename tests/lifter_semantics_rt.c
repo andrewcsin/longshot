@@ -1,12 +1,15 @@
 /* The runtime the new lifter's single-instruction functions link against in tests/test_lifter_semantics.py: the
    soft write watch's table, stand-ins for the host's calls (none of which the checked instructions reach), and a
-   window page mapped where lifted code finds guest memory (A64_HOST_BASE + guest address). */
+   window page mapped where lifted code finds guest memory (A64_HOST_BASE + guest address: the test compiles this file
+   with -DHOST_BASE, the base it lifted the words with). */
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
 
+#ifndef HOST_BASE
 #define HOST_BASE 0x100000000000ULL
+#endif
 
 uint8_t a64_dirty[1u << 27];   /* (llvm::Options::default's dirty_pages: untouched pages cost nothing) */
 int trapped;

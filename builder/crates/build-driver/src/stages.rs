@@ -185,6 +185,8 @@ pub struct LiftAsk {
     pub jobs: usize,
     /// The lifts' store.
     pub store: Option<PathBuf>,
+    /// Where guest address 0 is in the host ([`memory_base`]).
+    pub memory_base: u64,
 }
 
 /// What a lift did, as the driver needs it.
@@ -261,6 +263,51 @@ pub fn profiling(root: &Path, g: &crate::GuestProfile) -> lift::whole::Profiling
     }
 }
 
+/// The guest window at 16 TB: the lifter's own default (`llvm::Options::default`'s `memory_base`), and a Windows
+/// build's. A guest load is then `[base register + guest register + displacement]`, the base a 10-byte constant held in
+/// a register.
+pub const HIGH_MEMORY_BASE: u64 = 0x1000_0000_0000;
+
+/// The guest window at 1.75 GB, a Linux build's. Under 2 GB the base fits a load's signed 32-bit displacement with the
+/// guest's own: `[guest register + base + displacement]` for displacements under 256 MB, one cycle less than the
+/// three-part form on a load with a displacement, no constant, a register free. A constant guest address in the image
+/// (from 2 GB) is then under 4 GB in the host: a 5-byte move, not a 10-byte one. It is far above the kernel's lowest
+/// mapping (`vm.mmap_min_addr`, 64 KB) and an executable linked at a fixed address (2 MB on), and below where Linux puts
+/// a position-independent executable, its heap and the libraries; it leaves 768 MB of the 1-2 GB range `MAP_32BIT`
+/// maps in. The host reserves it with `MAP_FIXED_NOREPLACE` and stops, saying why, when it can't (host/hos_main.c
+/// `reserve_guest`).
+pub const LOW_MEMORY_BASE: u64 = 0x7000_0000;
+
+/// The window's base a build for `windows` (or Linux) lifts with: `value` (`LONGSHOT_MEMORY_BASE`) when set, `high`
+/// ([`HIGH_MEMORY_BASE`]), `low` ([`LOW_MEMORY_BASE`]) or an address in hex; else Linux's low base and Windows' high one.
+/// An address must be a multiple of 64 KB (Windows' allocation granularity), at least 1 MB, and leave the 512 GB window
+/// under 128 TB (the user half of x86-64's address space).
+pub fn memory_base_for(windows: bool, value: Option<&str>) -> std::result::Result<u64, String> {
+    let v = value.map(str::trim).unwrap_or_default();
+    let base = match v.to_ascii_lowercase().as_str() {
+        "" => return Ok(if windows { HIGH_MEMORY_BASE } else { LOW_MEMORY_BASE }),
+        "high" => HIGH_MEMORY_BASE,
+        "low" => LOW_MEMORY_BASE,
+        hex => u64::from_str_radix(hex.trim_start_matches("0x").replace('_', "").as_str(), 16)
+            .map_err(|_| format!("LONGSHOT_MEMORY_BASE={v}: low, high or an address in hex"))?,
+    };
+    let top = (1u64 << 47) - (1 << 39);
+    if base % 0x1_0000 != 0 || base < 0x10_0000 || base > top {
+        return Err(format!(
+            "LONGSHOT_MEMORY_BASE={v}: the window's base is a multiple of 64 KB from 1 MB to {top:#x}"
+        ));
+    }
+    Ok(base)
+}
+
+/// The guest window's base a build for `windows` lifts with ([`memory_base_for`] of `LONGSHOT_MEMORY_BASE`). It is in
+/// the lift's key (its options), so a change lifts and compiles every unit again; Windows' is the lifter's default, so
+/// a Windows build's key and IR are what they were.
+pub fn memory_base(windows: bool) -> Result<u64> {
+    memory_base_for(windows, crate::env("LONGSHOT_MEMORY_BASE").as_deref())
+        .map_err(|e| Error::player("bad_memory_base", e))
+}
+
 /// The lift's options for `ask`.
 pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
@@ -270,6 +317,7 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();
     o.profiling = ask.profiling.clone();
+    o.codegen.memory_base = ask.memory_base;
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
     o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
@@ -341,3 +389,7 @@ impl Stages<'static> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "stages_tests.rs"]
+mod tests;

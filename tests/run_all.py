@@ -118,9 +118,19 @@ def dav1d_prefix():
             roots.append(os.path.join(d, sorted(os.listdir(d))[-1]))
     roots += [os.path.join(ROOT, "tools", "ffmpeg"), "/usr"]
     for r in roots:
-        if r and os.path.exists(os.path.join(r, "include", "dav1d", "dav1d.h")):
+        if r and os.path.exists(os.path.join(r, "include", "dav1d", "dav1d.h")) and native_static(os.path.join(r, "lib", "libdav1d.a")):
             return r
     return None
+
+
+def native_static(path):
+    """Whether a static library, if there is one, is this OS's to link: on Linux and macOS not a Windows one (the CPM cache of
+    a checkout that installed the windows-x64 bundle holds llvm-mingw's COFF objects, which a native link cannot take)"""
+    if WINDOWS or not os.path.isfile(path):
+        return True
+    with open(path, "rb") as f:
+        head = f.read(1 << 20)
+    return (b"\x7fELF" in head) if sys.platform.startswith("linux") else (b"\xcf\xfa\xed\xfe" in head)
 
 
 def bundled_mingw():

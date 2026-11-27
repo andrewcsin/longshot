@@ -46,7 +46,8 @@ launcher's data folder. A fresh install uses these folders:
 
 The launcher has no macOS build. Some setups move the data folder, and the version's folder with it:
 
-- **A data folder you chose** in the launcher's settings (its folder settings) holds `versions/` instead.
+- **A data folder you chose** (the launcher's Settings, **Game**, **Files and folders**, **Longshot data**) holds
+  `versions/` instead.
 - **An upgraded launcher** that already had versions or profiles in its own folder keeps using that folder as its data
   folder: `%LOCALAPPDATA%\LongshotLauncher\versions\<version>\` on Windows,
   `~/.local/share/longshot/launcher/versions/<version>/` on Linux.

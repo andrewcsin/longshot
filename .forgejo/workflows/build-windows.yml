@@ -59,8 +59,8 @@ jobs:
         uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      # (the server's release runner only: scripts/ci_release_runner.sh; docs/dev/reference/ci.md, Runners)
-      - name: The server's release runner
+      # (the release runners only: scripts/ci_release_runner.sh; docs/dev/reference/ci.md, Runners)
+      - name: A release runner
         env:
           SEAL_BROKER_PIN: ${{ vars.SEAL_BROKER_PIN }}
         run: scripts/ci_release_runner.sh
@@ -169,7 +169,7 @@ jobs:
           --out "$RUNNER_TEMP/renhdrum/renhdrum.dll"
 
       # (the compiled Rust of the shipped builder's compile: cargo's target folder, kept for trusted runs only (a run of
-      # main or a v* tag, on the server's release runner), by platform, profile, target and the pinned Rust
+      # main or a v* tag, on a release runner), by platform, profile, target and the pinned Rust
       # (scripts/renhdrum.py), then Cargo.lock; another Cargo.lock restores the newest entry of the same toolchain.
       # Unlike the downloads above, what it holds is not checked again: docs/dev/reference/ci.md, The release's cache)
       - name: Restore the shipped builder's compiled Rust (main's and tags' runs only)

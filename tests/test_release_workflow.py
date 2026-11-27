@@ -1,7 +1,7 @@
 """Game-free checks of the release's workflows (.forgejo/workflows/release.yml, build-linux.yml, build-windows.yml;
 docs/dev/reference/releases.md) and of the Make tools workflow (tools.yml): the jobs on the deploy runner, which opens the
 sealed secrets, compile no Rust and run no program the checkout builds, and give each secret to the steps that use it
-only; the jobs that make the release's files run only on the server's release runner, restore only their own caches (downloads, and the builder's compiled Rust for trusted runs) and build
+only; the jobs that make the release's files run only on the release runners, restore only their own caches (downloads, and the builder's compiled Rust for trusted runs) and build
 nothing they don't ship (the back end's build check is ci.yml's); each build checks tools.lock before it uploads anything; a release uploads no tool and stops on a line whose archive is not in the store;
 tools.yml uploads only on main, what its make job made twice; and scripts/ci_tools_publish.py refuses an archive whose
 version tools.lock names with other bytes before it uploads anything. Reads the files, runs nothing over the network.
@@ -100,7 +100,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for name, artifact in (("build-linux.yml", "longshot-builder-linux"), ("build-windows.yml", "longshot-builder-windows")):
             workflow = text(name)
             with self.subTest(name):
-                # (the server's release runner only, checked before anything is built)
+                # (the release runners only, checked before anything is built)
                 guard = workflow.index("run: scripts/ci_release_runner.sh")
                 self.assertLess(guard, workflow.index("longshot_builder.py build"))
                 # (the release's own caches, main's and the tags' runs only: the downloads, each checked by its SHA-256

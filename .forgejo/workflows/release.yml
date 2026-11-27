@@ -22,7 +22,7 @@
 #    longshot-builder-<from>-to-<v>-<p>.zst-patch, its manifest, longshot-builder-<v>-<p>.json, and RecompLauncher's
 #    longshot-builder-<v>-<p>-recomplauncher.zip (the program as Longshot.exe or Longshot.x86_64, and recomplauncher.json)
 #    (`longshot-builder dev release files` and `recomplauncher`, run by the Linux job's longshot-builder before its pack
-#    is attached; windows runs after linux and takes that program as its tool), uploaded. They run only on the server's release runner (scripts/ci_release_runner.sh) and restore
+#    is attached; windows runs after linux and takes that program as its tool), uploaded. They run only on the release runners (scripts/ci_release_runner.sh) and restore
 #    only the release's own cache, of downloads each checked by its SHA-256 when used (docs/dev/reference/ci.md).
 # 3. publish: SHA256SUMS over the builds' files and tools.lock, SHA256SUMS.sig (the release key), the notes (git-cliff,
 #    cliff.toml), then a draft release with every file, published last: until then no launcher sees it. A nightly also

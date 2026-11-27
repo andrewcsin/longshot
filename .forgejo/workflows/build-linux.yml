@@ -87,8 +87,8 @@ jobs:
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # (the server's release runner only: scripts/ci_release_runner.sh; docs/dev/reference/ci.md, Runners)
-      - name: The server's release runner
+      # (the release runners only: scripts/ci_release_runner.sh; docs/dev/reference/ci.md, Runners)
+      - name: A release runner
         env:
           SEAL_BROKER_PIN: ${{ vars.SEAL_BROKER_PIN }}
         run: scripts/ci_release_runner.sh
@@ -115,7 +115,7 @@ jobs:
       # (the pinned Rust (scripts/renhdrum.py's RUST) and Cargo.lock's crates, each checked by its SHA-256, into
       # $RUNNER_TEMP/rust, which RenHDrum's build below takes too)
       # (the compiled Rust of the shipped builder's compile: cargo's target folder, kept for trusted runs only (a run of
-      # main or a v* tag, on the server's release runner), by platform, profile, target and the pinned Rust
+      # main or a v* tag, on a release runner), by platform, profile, target and the pinned Rust
       # (scripts/renhdrum.py), then Cargo.lock; another Cargo.lock restores the newest entry of the same toolchain.
       # Unlike the downloads above, what it holds is not checked again: docs/dev/reference/ci.md, The release's cache)
       # (what links it, before there is a builder to install tools with: tools.lock's linux-x64 llvm and sysroot from

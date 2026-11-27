@@ -33,7 +33,7 @@ started under Wine. The labels the workflows ask for, all on the image `docker:/
 |---|---|
 | `ubuntu-latest`, `ubuntu-24.04` | the checks. No secrets: a runner anyone in the team lends can carry these |
 | `quick` | jobs of a few minutes (`changes`, `lint`, `third-party`, the title and description, the website preview's wait), on a runner kept for them so they never wait behind a build |
-| `release` | the release's `longshot-builder` builds, the CI images' build, and the Make tools workflow's build of `main`'s tools (another branch's runs on `ubuntu-24.04`). **Only the server's release runner, `unraid-linux-1`**, which carries no other label, so CI never takes it; never anyone else's runner. Each such job starts with [scripts/ci_release_runner.sh](../../../scripts/ci_release_runner.sh), which fails unless the job reaches the seal broker with its pinned key, so a runner given the label anywhere else builds nothing. A pull request's own code never runs on it. It needs about 50 GB of disk |
+| `release` | the release's `longshot-builder` builds, the CI images' build, and the Make tools workflow's build of `main`'s tools (another branch's runs on `ubuntu-24.04`). **Only two runners: the server's, `unraid-linux-1`, and the owner's PC, `charles-linux`**, which carry no other label, so CI never takes them; never anyone else's runner. Each such job starts with [scripts/ci_release_runner.sh](../../../scripts/ci_release_runner.sh), which fails unless the job reaches the seal broker with its pinned key, so a runner given the label anywhere else builds nothing (the PC reaches the broker over the owner's LAN: MagicBeanDev/Infra's README, *The seal broker*). A pull request's own code never runs on it. It needs about 50 GB of disk |
 | `deploy` | the jobs that sign, publish or deploy: a release's version and publish, the Make tools workflow's upload, the website's deploy and preview upload, the CI images' push. Only the server's quick runner, on the seal broker's network ([below](#secrets-only-our-runners-can-open)). A pull request's own code never runs on it |
 
 The server's runners share 2 cores (MagicBeanDev/Infra, `runner-dind`): a release's jobs run there one at a time.
@@ -93,7 +93,7 @@ pinned rustup for Rust. gitleaks is mise.toml's prebuilt release, run by pre-com
   push to `main` of such a change does the same until the images are pushed.
 - **Only main pushes** (`ci-image.yml`, on a push to `main` that changes the inputs, or by hand on `main`). The
   runners give a job no Docker, so it is not `docker build`: `build` runs the image's parts in a job container of the
-  Dockerfile's base (the same digest) on the server's release runner and keeps each part's folders as a layer of its
+  Dockerfile's base (the same digest) on a release runner and keeps each part's folders as a layer of its
   own, made the same way every time (sorted, no times, no owners), so a part whose files didn't change is the same
   layer and a runner pulls only the ones that did; `push`, on `deploy`, stacks them on that base with crane
   (go-containerregistry, pinned by SHA-256), sets the images' environment (`ci_setup.sh env`), and pushes with
@@ -131,8 +131,8 @@ logs show it, expect roughly half that.
 **This is a weaker guarantee than the downloads', and it was chosen for the time.** What the target folder holds is
 not checked again: an entry someone else wrote would be linked into the program the release signs. What protects it:
 
-- Only a run of `main` or a `v*` tag restores or saves it (each step's `if:`), on the server's release runner, whose
-  cache server only that runner's jobs reach (forgejo-runner's cache is per runner and per repository).
+- Only a run of `main` or a `v*` tag restores or saves it (each step's `if:`), on a release runner, whose
+  cache server only that runner's jobs reach (forgejo-runner's cache is per runner and per repository: each of the two keeps its own).
 - The jobs that run on the `release` runner are `release.yml`'s builds (pushes to `main`, `v*` tags) and `tools.yml`'s
   build of `main`; another branch's `tools.yml` runs on `ubuntu-24.04`. A pull request's own code never runs there,
   and forgejo-runner keeps a pull request's cache writes to that pull request; no pull request's job uses a
@@ -212,7 +212,8 @@ The broker gives the key to `push` on main or a `v*` tag, `schedule` and `workfl
 rests on main and the `v*` tags being protected: whoever may push to main or push a `v*` tag may have the key.
 
 - A runner that takes such a job and can't reach the broker (anyone else's) gets text it can't open: the job fails, and
-  signs or deploys nothing.
+  signs or deploys nothing. The broker lets in the server's CI network and the owner's PC, so a job of main or a tag
+  that runs on that PC may be given the key: it is trusted as the server is.
 - A job of a branch, or of a pull request, gets no key, on any runner.
 
 | Secret (organization) | Sealed | Used by |

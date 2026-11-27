@@ -9,7 +9,7 @@
 # inputs' hash, and a tag there is left as it is).
 #
 # The runners give a job no Docker, so the images are not built with `docker build`:
-# 1. build (the server's release runner, scripts/ci_release_runner.sh) runs the image's ci_setup.sh parts in a job
+# 1. build (a release runner, scripts/ci_release_runner.sh) runs the image's ci_setup.sh parts in a job
 #    container of the Dockerfile's base and keeps each part's folders (ci_setup.sh paths) as a layer of its own, in the
 #    parts' order, each made the same way every time (sorted, no times, no owners), so a part whose files didn't
 #    change is the same layer and a runner that has it pulls only the others; the layers are an artifact;
@@ -68,7 +68,7 @@ jobs:
           git init -q .
           git fetch -q --depth=1 "$ORIGIN" "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
-      - name: The server's release runner
+      - name: A release runner
         env:
           SEAL_BROKER_PIN: ${{ vars.SEAL_BROKER_PIN }}
         run: scripts/ci_release_runner.sh

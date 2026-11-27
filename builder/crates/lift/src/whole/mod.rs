@@ -391,7 +391,8 @@ pub struct Session {
     planned: Vec<Unit>,
     /// The whole lift's key.
     key: String,
-    /// What [`sem::nan_mid`] did in the units made so far (the hot ones: the others have no middle path).
+    /// What [`sem::nan_mid`] did in the units made so far: in the functions given it (the hot units', but those left
+    /// out; the others have no middle path).
     fp_nan_mid: Mutex<sem::NanMidStats>,
 }
 
@@ -497,20 +498,19 @@ impl Session {
         matches!(self.o.profiling, Profiling::Generate)
     }
 
-    /// What [`sem::nan_mid`] did in the units made so far, as the log says it (None: it is off, or no unit was made).
+    /// What [`sem::nan_mid`] did in the units made so far, as the log says it (None: it is off; with every function
+    /// left out, 0 of 0).
     fn fp_nan_mid_note(&self) -> Option<String> {
         let skip = self.o.fp_nan_mid.as_ref()?;
         let s = *self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
-        (s.checks > 0).then(|| {
-            format!(
-                "lift: LONGSHOT_FP_NAN_MID: {} of the hot units' {} float fast paths with a middle path ({:.1} %); {} \
-                 functions left out",
-                s.mid,
-                s.checks,
-                100.0 * s.mid as f64 / s.checks as f64,
-                skip.len()
-            )
-        })
+        Some(format!(
+            "lift: LONGSHOT_FP_NAN_MID: {} of the {} float fast paths of the functions given it (the hot units', \
+             but {} functions left out) with a middle path ({:.1} %)",
+            s.mid,
+            s.checks,
+            skip.len(),
+            100.0 * s.mid as f64 / s.checks.max(1) as f64
+        ))
     }
 
     /// One unit's text.

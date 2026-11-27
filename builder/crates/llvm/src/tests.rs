@@ -388,6 +388,34 @@ fn mid_sample(entry: u64, ty: Type, mid: bool) -> Function {
 }
 
 #[test]
+fn a_fast_path_whose_helper_takes_no_arguments_is_written() {
+    // (the operands a middle path tests are taken only for one: a helper of no parameters is no float operation's,
+    // and the writer must not read past its arguments)
+    let helper = helper_of("lifter.test.k", &[], |f, b, _| {
+        let k = f.push(b, Op::Const { ty: Type::I32, value: 0x3f80_0000 });
+        f.push(b, Op::Bitcast(Type::F32, k))
+    });
+    let mut f = Function::new(0x8000_9000);
+    let h = f.add_helper(helper);
+    let b = f.start;
+    let x0 = f.push(b, Op::Get(Loc::X(0)));
+    let lo = f.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, x0));
+    let fast = f.push(b, Op::Bitcast(Type::F32, lo));
+    let slow = f.push(b, Op::FCmp(mir::FPred::Uno, fast, fast));
+    let r = f.push(b, Op::Checked { fast, slow, helper: h, args: vec![] });
+    let bits = f.push(b, Op::Bitcast(Type::I32, r));
+    let bits = f.push(b, Op::Cast(mir::Cast::Zext, Type::I64, bits));
+    f.push(b, Op::Set(Loc::X(1), bits));
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert!(text.contains("call float @lifter.test.k()"), "{text}");
+    compiles(&text);
+}
+
+#[test]
 fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
     for ty in [Type::F32, Type::Vec(2, mir::Elem::F32)] {
         let t = llvm_type(ty);

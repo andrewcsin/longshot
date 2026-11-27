@@ -837,7 +837,7 @@ pub fn compile_only(
     c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
     c.mode = mode.unwrap_or(build_compile::Mode::Game);
     // (the units' texts the lift did not write, made again as the compile needs them)
-    let texts = stages::lift_texts(&alone_ask(&p.root, &p.work, &p.stores, p.jobs), None);
+    let texts = stages::lift_texts(&alone_ask(&p.root, &p.work, &p.stores, p.jobs), None)?;
     c.ir_text = texts.clone().map(|t| build_compile::IrSource(t as std::sync::Arc<dyn build_compile::IrText>));
     let outcome = st.compile.compile(&c, r);
     if let Some(t) = &texts {

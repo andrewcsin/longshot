@@ -405,6 +405,8 @@ fn verify_helper(h: &Helper) -> Result<(), VerifyError> {
         if m.name == h.name || !m.name.starts_with("lifter.fp.mid.") {
             return Err(fail(format!("its middle path is named {} (a lifter.fp.mid. name of its own)", m.name)));
         }
+        // (its body first: its result's type is read below)
+        verify_helper(m)?;
         if &m.params != params || m.ret() != want {
             return Err(fail(format!(
                 "its middle path {} is ({:?}) -> {}, not ({params:?}) -> {want}",
@@ -413,7 +415,6 @@ fn verify_helper(h: &Helper) -> Result<(), VerifyError> {
                 m.ret()
             )));
         }
-        verify_helper(m)?;
     }
     Ok(())
 }
@@ -695,6 +696,10 @@ mod tests {
         impure.body.terminate(impure.body.start, Term::Return);
         impure.result = p;
         assert!(with(test(), impure).unwrap_err().what.contains("whose ops are pure"));
+        // (a body whose result is no value of it: an error, not a panic reading the result's type)
+        let mut lost = value();
+        lost.result = Value(99);
+        assert!(with(test(), lost).unwrap_err().what.contains("is no value of the body"));
     }
 
     #[test]

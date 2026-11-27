@@ -263,8 +263,14 @@ pub fn profiling(root: &Path, g: &crate::GuestProfile) -> lift::whole::Profiling
     }
 }
 
-/// The lift's options for `ask`.
-pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
+/// The lift's options for `ask`, from the environment's switches: the one place both the lift ([`lift`]) and a
+/// compile alone ([`lift_texts`], `longshot-builder compile`) take them from, so that both refuse what one refuses.
+pub fn lift_options(ask: &LiftAsk) -> Result<lift::whole::LiftOptions> {
+    lift_options_from(ask, &crate::env)
+}
+
+/// [`lift_options`] with the switches read from `env`.
+fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Result<lift::whole::LiftOptions> {
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
     o.host = Some(ask.root.join("host"));
     o.tables = Some(ask.root.join("game"));
@@ -274,12 +280,9 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     o.profiling = ask.profiling.clone();
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
-    o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
-    // (a list [`lift`] refused is never lifted: lifted without the option here)
-    o.fp_nan_mid =
-        fp_nan_mid(crate::env("LONGSHOT_FP_NAN_MID").as_deref(), crate::env("LONGSHOT_FP_NAN_MID_SKIP").as_deref())
-            .unwrap_or(None);
-    o
+    o.keep_text = env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
+    o.fp_nan_mid = fp_nan_mid(env("LONGSHOT_FP_NAN_MID").as_deref(), env("LONGSHOT_FP_NAN_MID_SKIP").as_deref())?;
+    Ok(o)
 }
 
 /// The float slow paths' middle path (`lift::whole::LiftOptions::fp_nan_mid`), from `LONGSHOT_FP_NAN_MID` (on when it
@@ -301,22 +304,21 @@ pub fn fp_nan_mid(on: Option<&str>, skip: Option<&str>) -> Result<Option<BTreeSe
 }
 
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
-pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Option<Arc<LiftTexts>> {
-    let o = lift_options(ask);
-    (!o.keeps_text()).then(|| Arc::new(LiftTexts(lift::whole::Texts::new(o, session))))
+pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Result<Option<Arc<LiftTexts>>> {
+    let o = lift_options(ask)?;
+    Ok((!o.keeps_text()).then(|| Arc::new(LiftTexts(lift::whole::Texts::new(o, session)))))
 }
 
 /// The lift (`lift::whole::run`): the one place the driver calls it.
 pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
-    fp_nan_mid(crate::env("LONGSHOT_FP_NAN_MID").as_deref(), crate::env("LONGSHOT_FP_NAN_MID_SKIP").as_deref())?;
-    let (out, session) = lift::whole::run_with(&lift_options(ask), r)?;
+    let (out, session) = lift::whole::run_with(&lift_options(ask)?, r)?;
     let reused = !matches!(out.how, lift::whole::How::Lifted);
     Ok(Lifted {
         units: (out.units.len(), out.units_lifted),
         key: out.key,
         reused,
         edited: out.edited,
-        texts: lift_texts(ask, session),
+        texts: lift_texts(ask, session)?,
     })
 }
 
@@ -369,7 +371,7 @@ impl Stages<'static> {
 
 #[cfg(test)]
 mod tests {
-    use super::fp_nan_mid;
+    use super::{LiftAsk, fp_nan_mid, lift_options_from};
     use std::collections::BTreeSet;
 
     #[test]
@@ -385,5 +387,33 @@ mod tests {
         );
         let e = fp_nan_mid(Some("1"), Some("f_81c7f880,f_zz")).unwrap_err().to_string();
         assert!(e.contains("\"f_zz\""), "{e}");
+    }
+
+    #[test]
+    fn the_lift_and_a_compile_alone_take_the_float_middle_path_from_one_place_which_refuses_a_bad_list() {
+        // (lift_options is what both the lift and lift_texts (a compile alone: `longshot-builder compile`) read; a bad
+        // list stops it, as the lift's own check did, instead of a compile with the option silently off)
+        let ask = LiftAsk {
+            image: "image".into(),
+            gen_dir: "gen".into(),
+            root: "root".into(),
+            npdm: "main.npdm".into(),
+            profiling: lift::whole::Profiling::Off,
+            jobs: 1,
+            store: None,
+        };
+        let with = |on: &'static str, skip: &'static str| {
+            move |name: &str| match name {
+                "LONGSHOT_FP_NAN_MID" => Some(on.to_string()),
+                "LONGSHOT_FP_NAN_MID_SKIP" => Some(skip.to_string()),
+                _ => None,
+            }
+        };
+        let e = lift_options_from(&ask, &with("1", "f_81c7f880,f_zz")).unwrap_err().to_string();
+        assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("\"f_zz\""), "{e}");
+        let o = lift_options_from(&ask, &with("1", "f_81c7f880")).unwrap();
+        assert_eq!(o.fp_nan_mid, Some(BTreeSet::from([0x81c7_f880])));
+        // (off: the list is not read)
+        assert_eq!(lift_options_from(&ask, &with("0", "f_zz")).unwrap().fp_nan_mid, None);
     }
 }

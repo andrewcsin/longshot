@@ -1177,12 +1177,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("br i1 {cond}, label %{call}, label %{join}, !prof {unlikely}"));
                 self.label(&call);
                 self.count_check("@lifter_slow_checks");
-                let operands = &args[..args.len() - 1];
-                let args: Vec<String> = args.iter().map(|&a| self.typed(a)).collect();
-                // (a middle path: its test of the operands and the fast value, then its value or the helper's)
+                let values = args;
+                let args: Vec<String> = values.iter().map(|&a| self.typed(a)).collect();
+                // (a middle path: its test of the operands (the arguments but the last, FPCR) and the fast value, then
+                // its value or the helper's)
                 let mid = h.mid.as_ref().map(|mid| {
                     let (test, m, full) = (self.temp(), self.temp(), self.temp());
                     let (mid_at, full_at) = (format!("m{}", &m[2..]), format!("x{}", &full[2..]));
+                    let operands = &values[..values.len().saturating_sub(1)];
                     let tested: Vec<String> = operands.iter().chain([&fast]).map(|&x| self.opaque(x)).collect();
                     self.line(format!("{test} = call i1 @{}({})", mid.test.name, tested.join(", ")));
                     self.line(format!("br i1 {test}, label %{full_at}, label %{mid_at}, !prof {unlikely}"));

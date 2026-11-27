@@ -1177,7 +1177,7 @@ static void guard_wired() {
 // of 100 ms; ran: the share of each the render thread spends on the CPU; the wait ends after `steps` of them. Returns at
 // which step the render thread was widened (0: never))
 static int starve_n;   // (the steps the last starve's wait took: it may end only once its predicate holds)
-static int starve(double ran, int steps, bool idle = false, int off_at = 0, int on_at = 0) {
+static int starve(double ran, int steps, bool idle = false, int off_at = 0, int on_at = 0, int64_t late_ns = 0) {
     using namespace mkwvk;
     queue_reset();
     if (idle) hand(JOB_SUBMIT);   // (handed over and not replayed: wait_queue_empty waits for it)
@@ -1190,6 +1190,7 @@ static int starve(double ran, int steps, bool idle = false, int off_at = 0, int 
         if (!at && fx::aff_calls > calls && fx::aff_handle == (HANDLE)5) at = n;
         if (n == off_at) rt_rescue = 0;   // (the guard gave up meanwhile)
         if (n == on_at) rt_rescue = 1;    // (armed meanwhile)
+        if (n == 2) fx::now_ns += late_ns;   // (a timeout that came late)
         if (n >= steps) {   // (the render thread caught up: the wait's own predicate ends it)
             if (idle) q_done = q_handed;
             else q_presents = 0;
@@ -1242,10 +1243,13 @@ static void rescue() {
           && fx::log.find("could not present (hold 1, rescue 1): a game's thread waited for it 300 ms") != std::string::npos,
           "the rescue counted at the next present as a hold of 2 s, and the widening made its own (%d calls):\n%s", fx::aff_calls,
           fx::log.c_str());
+    const int wide_calls = fx::aff_calls;
+    const uint64_t wide_n = rt_rescues.load();
     starve(0, 10);
     frame(11.5, 9.0, 2.2, 1.5, 0);
-    CHECK(rt_home.guard.holds == 1 && rt_home.guard.wide, "wide: a widening again counts no hold (%llu holds)",
-          (unsigned long long)rt_home.guard.holds);
+    CHECK(rt_home.guard.holds == 1 && rt_home.guard.wide && fx::aff_calls == wide_calls && rt_rescues.load() == wide_n,
+          "wide: a block is no hold, no rescue (%llu holds, %d calls; sol's fifth review)", (unsigned long long)rt_home.guard.holds,
+          fx::aff_calls - wide_calls);
     // (a rescue before every present while wide (a driver that blocks each present): the stay still ends)
     for (int i = 0; i < 300 && fx::aff_mask != 0xc000; i++) rt_rescues += 1ull << 32, frame(11.5, 9.0, 2.2, 1.5, 0);
     CHECK(fx::aff_mask == 0xc000, "rescues at every present while wide: home after the stay all the same (%#llx)",
@@ -1298,6 +1302,11 @@ static void rescue() {
     CHECK(fx::aff_mask == 0xffff, "a waiting thread in another group: the free placement as it was (%#llx)",
           (unsigned long long)fx::aff_mask);
     rt_home.group = 0, fx::g_proc = 0xffff;
+    frame(11.5, 9.0, 2.2, 1.5, 0);
+    until_home();
+    // (a window of 300.5 ms: 301 ms in the count, rounded up)
+    starve(0, 5, false, 0, 0, 500000);
+    CHECK((rt_rescues.load() & 0xffffffffull) == 301, "a 300.5 ms window: 301 ms (%llu)", (unsigned long long)(rt_rescues.load() & 0xffffffffull));
     frame(11.5, 9.0, 2.2, 1.5, 0);
     until_home();
     // (the guard gives up in a timed wait: the plain wait from then on, until done; armed during a plain wait: timed then)
@@ -1712,6 +1721,10 @@ def main():
             ("a rescue while wide ending each present before its tick (round 7)", None,
              ("if (g.rescued(now, seen) == rt_pin::Guard::Act::Widen) {", "if (g.rescued(now, seen) == rt_pin::Guard::Act::Widen || true) {"),
              None),
+            ("a rescue's window across a wide stay (round 8)", None,
+             ("    if (!rt_at_home.load(std::memory_order_acquire)) return void(r.primed = false);   // (wide: a block there is not a hold)\n", ""),
+             None),
+            ("a rescue's window rounded down (round 8)", None, ("(t - r.t0 + 999999) / 1000000", "(t - r.t0) / 1000000"), None),
             ("a rescue's window not in its count (round 7)", None, ("<< 32) | ms, std::memory_order_release);", "<< 32), std::memory_order_release);"),
              None),
             ("a rescue while disarmed", None,

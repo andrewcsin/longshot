@@ -7693,6 +7693,7 @@ constexpr bool rt_windows = false;
 #endif
 #ifdef RT_HOME_CLOCK
 HANDLE rt_rescue_thread = nullptr;   // (the render thread, for the waiting threads: OpenThread in rt_place, kept for the run)
+std::atomic<bool> rt_at_home{false};   // (the guard has it home, the render thread's to say: a rescue's window starts there)
 /// (the render thread) rt_rescue to v: armed (1) only with a handle on it for the waiting threads
 void rt_rescue_set(int v) {
     if (!v || rt_rescue_thread) rt_rescue.store(v, std::memory_order_release);
@@ -7719,6 +7720,7 @@ uint64_t rt_free_mask() {
 /// thread still held 250 ms later (its move home crossed the widening, or nothing could run it) is widened again
 void rt_rescue_look(RtRescue& r) {
     if (!rt_rescue.load(std::memory_order_acquire) || !rt_rescue_thread) return void(r.primed = false);
+    if (!rt_at_home.load(std::memory_order_acquire)) return void(r.primed = false);   // (wide: a block there is not a hold)
     ULONG64 c = 0;
     if (!QueryThreadCycleTime(rt_rescue_thread, &c)) return void(r.primed = false);
     const uint64_t tsc = __rdtsc();
@@ -7727,7 +7729,7 @@ void rt_rescue_look(RtRescue& r) {
     if (t - r.t0 < rt_pin::Guard::kWindowNs) return;
     const uint64_t to = (c - r.c0) * 4 < tsc - r.tsc0 ? rt_free_mask() : 0;
     if (to && SetThreadAffinityMask(rt_rescue_thread, (DWORD_PTR)to)) {
-        const uint64_t ms = (uint64_t)std::min<int64_t>((t - r.t0) / 1000000, 0xffffffffll);
+        const uint64_t ms = (uint64_t)std::min<int64_t>((t - r.t0 + 999999) / 1000000, 0xffffffffll);   // (rounded up)
         rt_rescues.store((((rt_rescues.load(std::memory_order_relaxed) >> 32) + 1) << 32) | ms, std::memory_order_release);
     }
     r.tsc0 = tsc, r.c0 = c, r.t0 = t;
@@ -7817,6 +7819,7 @@ void rt_place(uint64_t m) {
         GROUP_AFFINITY ga{};
         rt_home.group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
         rt_home.rescues_seen = rt_rescues.load(std::memory_order_acquire);   // (a rescue from here on is counted)
+        rt_at_home.store(true, std::memory_order_release);
         rt_rescue_thread = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId());
         if (rt_rescue_thread) {   // (under q_mu, and the waits woken: a game's thread already in its plain wait times it)
             {
@@ -7901,6 +7904,7 @@ void rt_home_off(const char* why) {
         logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as 0", why,
              (unsigned long long)to);
     } else {   // (it may be on the core still: the rescue stays armed, and it tries again itself)
+        rt_at_home.store(true, std::memory_order_release);
         logf("vk: RX_VK_RT_HOME: %s: the render thread could not be let free to move (%#llx, error %lu): it stays where it is, "
              "unguarded, and tries again every second", why, (unsigned long long)to, (unsigned long)GetLastError());
         rt_home.freeing = true, rt_home.free_at = fps_clock() + 1000000000;   // (rt_home_free_again)
@@ -7980,6 +7984,7 @@ void rt_home_frame() {
             return rt_home_off("SetThreadAffinityMask failed after a waiting thread's rescue");
         const int64_t seen = (int64_t)(n & 0xffffffffull) * 1000000;
         if (g.rescued(now, seen) == rt_pin::Guard::Act::Widen) {   // (wide already: its stay goes on, ticked below)
+            rt_at_home.store(false, std::memory_order_release);
             h.t_prev = now, h.primed = false;
             if (g.holds <= 8)
                 logf("vk: RX_VK_RT_HOME: held off its core so that it could not present (hold %llu, rescue %llu): a game's thread "
@@ -8071,6 +8076,7 @@ void rt_home_frame() {
         uint64_t tsc = 0;
         if (act == rt_pin::Guard::Act::Home && !rt_home_read(h, c, idle, tsc))
             return rt_home_off("the processors' idle counts could not be read");
+        rt_at_home.store(act == rt_pin::Guard::Act::Home, std::memory_order_release);   // (before the move: a hold meeting it is seen)
         if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to)) {   // (the process's affinity narrowed since the start)
             char why[96];
             std::snprintf(why, sizeof why, "SetThreadAffinityMask(%#llx) failed (%lu)", (unsigned long long)to,

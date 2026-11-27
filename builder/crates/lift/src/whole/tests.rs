@@ -514,13 +514,14 @@ fn the_float_middle_path_is_off_by_default_in_the_hot_units_and_their_keys_only(
     assert_ne!(skipped.key, on.key);
     assert_eq!(by_name(&skipped.units), on_units, "a skip entry moves its own unit's key alone");
     assert_eq!((skipped.how, skipped.units_lifted), (How::Lifted, 0));
-    // (the hot function on the list: its unit's key moves, the cold one's not; the units are the lift's without the
-    // option, text for text: the option touches nothing else. The line counts the entries as entries)
+    // (the hot function on the list: its unit's key moves back to the one without the option, as every function of it
+    // is left out; the cold one's not; the units are the lift's without the option, text for text: the option touches
+    // nothing else. The line counts the entries as entries)
     o.fp_nan_mid = Some(BTreeSet::from([F0, F1]));
     let (none, log) = logged(&o);
     let none_units = by_name(&none.units);
     assert_ne!(none_units[&hot].key, on_units[&hot].key);
-    assert_ne!(none_units[&hot].key, off_units[&hot].key, "on, the unit's key says what it left out");
+    assert_eq!(none_units[&hot].key, off_units[&hot].key, "every function left out: the key without the option");
     assert_eq!(none_units[&cold].key, off_units[&cold].key);
     assert_eq!(none.units_lifted, 1);
     assert_eq!(texts(&o, &none.units), off_texts);
@@ -529,6 +530,15 @@ fn the_float_middle_path_is_off_by_default_in_the_hot_units_and_their_keys_only(
             && log.contains("the 2 entries on the skip list"),
         "none given it: {log}"
     );
+    // (a lift on, in a fresh gen/: the cold unit's text made anew is the one without the option, the hot one's not)
+    let mut fresh = o.clone();
+    fresh.gen_dir = dir.join("gen-fresh");
+    fresh.fp_nan_mid = Some(BTreeSet::new());
+    let made = run(&fresh, &quiet()).unwrap();
+    assert_eq!(made.units_lifted, 2);
+    let made_texts = texts(&fresh, &made.units);
+    assert_eq!(made_texts[&cold], off_texts[&cold]);
+    assert!(made_texts[&hot].contains("lifter.fp.mid."), "{}", made_texts[&hot]);
     // (and off again: the first lift's key and units, the hot one lifted again)
     o.fp_nan_mid = None;
     let back = run(&o, &quiet()).unwrap();

@@ -551,8 +551,8 @@ from the fast path's own classifications, which stay merged (the slow path's cod
 callee-saved registers on Windows: 14 of the 1,470 hot functions at `-march=native` on a Zen 3); the middle path's code
 is the hot units' only (about the size of the fast path again in a float-heavy unit; their compile takes about a third
 longer). The log counts the fast paths given one, of the functions given it. The switch is in the hot units' keys
-alone (with the skip list's entries among each one's functions) and in the lift's whole key; the other units' keys do
-not move. The semantics check runs
+alone (with the skip list's entries among each one's functions; a hot unit with all of them on the list keeps its key
+without the option) and in the lift's whole key; the other units' keys do not move. The semantics check runs
 fixed NaN cases without it, with it and with a wrong test (the operands' lanes untested), which must fail under FZ, and
 counts the middle path's runs (`--fp-nan-mid` runs all of it so; `--march x86-64-v2` or `v3` compiles for the shipped
 targets).

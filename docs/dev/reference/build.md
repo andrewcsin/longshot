@@ -719,8 +719,9 @@ builder](builder.md#the-units-texts)). `LONGSHOT_KEEP_IR=1` writes them to gen/ 
 subnormal one ([floating point](builder.md#floating-point)), and the log counts them;
 `LONGSHOT_FP_NAN_MID_SKIP=<entries>` (hex, `f_81c7f880,f_820e2520`) leaves those functions out of it (a developer's
 switch, for finding a function by halves). On, the switch is in the lift's key and in each hot unit's key, with the
-entries of the list among that unit's functions: turning it on or off makes the hot units' texts again, and a change of
-the list only the texts of the hot units whose functions it adds or removes; no other unit's key moves.
+entries of the list among that unit's functions (a hot unit whose functions are all on the list keeps its key without
+the option): turning it on or off moves the hot units' keys, and a change of the list only those of the hot units whose
+functions it adds or removes; no other unit's key moves.
 A function of more than 60,000 mid IR instructions is split into pieces of
 about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).

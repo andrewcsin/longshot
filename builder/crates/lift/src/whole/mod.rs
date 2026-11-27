@@ -197,11 +197,11 @@ fn codegen_text(o: &LiftOptions) -> String {
 }
 
 /// What of [`LiftOptions::fp_nan_mid`] a hot unit of `functions` is made with: on, and which of its functions are
-/// left out (None: off, the unit's key as without the option).
+/// left out (None: off, or every one of them left out: the unit's text and key as without the option).
 fn fp_nan_mid_text(o: &LiftOptions, functions: &[u64]) -> Option<String> {
     let skip = o.fp_nan_mid.as_ref()?;
     let left_out: Vec<u64> = functions.iter().copied().filter(|e| skip.contains(e)).collect();
-    Some(format!("fp_nan_mid=1 left_out={left_out:x?}"))
+    (left_out.len() < functions.len()).then(|| format!("fp_nan_mid=1 left_out={left_out:x?}"))
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.

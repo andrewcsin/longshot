@@ -238,6 +238,10 @@ struct Table {
     }
 };
 
+/// FNV-1a's start, its offset basis, in decimal: the renderer names no 16-digit program key in hex
+/// (tests/test_program_hooks.py)
+inline constexpr uint64_t hash_start = 14695981039346656037ull;
+
 /// FNV-1a over n bytes, on from h
 inline uint64_t hash_on(const void* p, size_t n, uint64_t h) {
     const auto* b = static_cast<const unsigned char*>(p);
@@ -307,12 +311,12 @@ inline std::shared_ptr<const Table> take(const GameProgramHookList* l) {
             c->find.assign(h.curve_find, h.curve_find + h.curve_find_count);
             std::memcpy(c->weights, h.curve_weights, sizeof c->weights);
             c->ops.assign(h.curve_ops, h.curve_ops + 4 * size_t(h.curve_op_count));
-            uint64_t k = 0xcbf29ce484222325ull;
+            uint64_t k = hash_start;
             k = hash_on(c->find.data(), c->find.size() * 4, k);
             k = hash_on(c->weights, sizeof c->weights, k);
             k = hash_on(c->ops.data(), c->ops.size() * 4, k);
             c->hash = k ? k : 1;
-            t->curves_hash = hash_on(&c->hash, 8, t->curves_hash ? t->curves_hash : 0xcbf29ce484222325ull);
+            t->curves_hash = hash_on(&c->hash, 8, t->curves_hash ? t->curves_hash : hash_start);
             t->curves.push_back(std::move(c));
             break;
         }

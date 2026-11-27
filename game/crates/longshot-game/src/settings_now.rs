@@ -1055,6 +1055,36 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_not_utf8_is_kept_beside_itself_before_it_is_written_over() {
+        let dir = scratch("not-utf8");
+        let file = dir.join("settings.toml");
+        let bytes = b"[graphics]\nvsync = 1\n# \xff\xfe not UTF-8\n".to_vec();
+        std::fs::write(&file, &bytes).expect("written");
+        std::fs::write(dir.join("settings.ini"), "vsync=2\n").expect("an old file beside it");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        let kept = std::fs::read(dir.join("settings.toml.unreadable")).expect("the unreadable file kept beside itself");
+        assert_eq!(kept, bytes, "kept byte for byte");
+        assert_ne!(d.file_line("vsync").as_deref(), Some("2"), "the old file is not read over a file that is there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_never_written_this_run() {
+        let dir = scratch("unread");
+        let file = dir.join("settings.toml");
+        // (a folder where the file is: read fails with another error than "not there", even as root)
+        std::fs::create_dir(&file).expect("a folder in its place");
+        std::fs::write(dir.join("settings.ini"), "vsync=2\n").expect("an old file beside it");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        assert_ne!(d.file_line("vsync").as_deref(), Some("2"), "nothing read: the old file is not taken over it");
+        assert!(d.path.is_none(), "never written this run");
+        d.set_line("vsync", "1");
+        assert!(!d.flush(), "a change is not written");
+        assert!(file.is_dir(), "left as it was");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_snapshots_generation_moves_on() {
         let d = doc("", &[]);
         let a = d.snapshot().generation;

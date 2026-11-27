@@ -96,7 +96,7 @@ typedef struct LsRendererStatus {
     int32_t auto_steps;       /* auto_steps=<steps>,<went_down>: Auto (this PC)'s tuning steps so far, 0 none */
     uint8_t auto_went_down;
     uint8_t lines_known;      /* 1: the fields below and above are the renderer's (0 before its first save) */
-    uint8_t reserved3[10];
+    uint8_t reserved3[14];    /* (to auto_for's 8: no padding the mirror must guess) */
     uint64_t auto_for;        /* auto_for=%016llx: the hardware Auto (this PC) chose for, 0 none */
     uint64_t auto_tuned;      /* auto_tuned=%016llx: and measured in play for, 0 none */
     char gpu_device_id[LS_STATUS_TEXT_BYTES];            /* gpu_device_id=: the GPU device row's card, "" none */

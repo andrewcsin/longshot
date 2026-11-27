@@ -134,6 +134,13 @@ pub fn library(
         ));
     };
     let target_dir = work.join("rust-target");
+    let dropped = drop_stale_sys(&target_dir, target, cc);
+    if dropped > 0 {
+        r.log(format!(
+            "the game's Rust: the C compilers cargo is given changed: {dropped} -sys crates' builds dropped (their \
+             CMake caches name the old compiler)"
+        ));
+    }
     let t = std::time::Instant::now();
     let out = std::process::Command::new(&cargo)
         .args(["build", "--locked", "--profile", "game", "-p", "longshot-rs", "--target", target.triple()])
@@ -217,6 +224,44 @@ pub fn cc_env(
     env
 }
 
+/// The file beside the game's Rust's target folder that records the C compilers cargo was last given ([`cc_env`]).
+const CC_STAMP: &str = "cc-env.txt";
+
+/// `cc` as one text: what [`CC_STAMP`] holds.
+fn cc_text(cc: &[(String, OsString)]) -> String {
+    let mut lines: Vec<String> = cc.iter().map(|(k, v)| format!("{k}={}", v.to_string_lossy())).collect();
+    lines.sort();
+    lines.join("\n") + "\n"
+}
+
+/// When the C compilers cargo is given (`cc`) are not the ones of the last build in `target_dir`, every `-sys`
+/// crate's build-script output and fingerprint for `target` dropped, so cargo builds them again from nothing: a
+/// crate configured by CMake (shaderc-sys) keeps its compiler in its CMakeCache.txt and refuses another ("You have
+/// changed variables that require your cache to be deleted"). A target folder without the record (from before it)
+/// counts as changed when it holds any build. The record is then written. Returns how many folders went.
+fn drop_stale_sys(target_dir: &Path, target: Target, cc: &[(String, OsString)]) -> usize {
+    let stamp = target_dir.join(CC_STAMP);
+    let want = cc_text(cc);
+    if std::fs::read_to_string(&stamp).is_ok_and(|had| had == want) {
+        return 0;
+    }
+    let mut n = 0;
+    let profile = target_dir.join(target.triple()).join("game");
+    for sub in ["build", ".fingerprint"] {
+        let Ok(entries) = std::fs::read_dir(profile.join(sub)) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.contains("-sys-") && e.path().is_dir() && std::fs::remove_dir_all(e.path()).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    if std::fs::create_dir_all(target_dir).is_ok() {
+        let _ = std::fs::write(&stamp, want);
+    }
+    n
+}
+
 /// [`cc_env`]'s Linux half: the toolchain's clang and its C++ driver with its target flags (the sysroot among them)
 /// for the game's target, when the toolchain builds against a sysroot; nothing otherwise.
 fn linux_cc_env(tc: &crate::toolchain::Toolchain, s: &crate::options::Settings) -> Vec<(String, OsString)> {
@@ -259,6 +304,23 @@ mod tests {
             native_cpu: None,
             nm: None,
         }
+    }
+
+    /// A change of the C compilers drops the -sys crates' builds once (their CMake caches name the old compiler), and
+    /// the same compilers again drop nothing.
+    #[test]
+    fn changed_cc_drops_the_sys_builds_once() {
+        let d = crate::testdir("rust-cc-stamp");
+        let profile = d.join(Target::Linux.triple()).join("game");
+        for p in ["build/shaderc-sys-0a/out/build", ".fingerprint/shaderc-sys-0a", "build/serde-1b"] {
+            std::fs::create_dir_all(profile.join(p)).unwrap();
+        }
+        let cc = vec![("CC_x86_64_unknown_linux_gnu".to_string(), OsString::from("/pinned/clang"))];
+        assert_eq!(drop_stale_sys(&d, Target::Linux, &cc), 2);
+        assert!(!profile.join("build/shaderc-sys-0a").exists() && profile.join("build/serde-1b").is_dir());
+        std::fs::create_dir_all(profile.join("build/shaderc-sys-0a/out")).unwrap();
+        assert_eq!(drop_stale_sys(&d, Target::Linux, &cc), 0);
+        assert!(profile.join("build/shaderc-sys-0a").is_dir());
     }
 
     /// Linux with the pinned sysroot: the game's Rust's C is compiled by the toolchain's clang against that sysroot

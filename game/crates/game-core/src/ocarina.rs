@@ -34,8 +34,6 @@ use crate::video::{NoteWait, note_wait};
 pub const SONGS: u8 = 13;
 /// Songs kept for the next frame's `songPlayed`, at most (more in one frame are dropped).
 pub const SEEN_MAX: usize = 16;
-/// Flags bound to `"ocarina.sung"`, all mods together, at most.
-pub const BINDS_MAX: usize = 64;
 
 /// A song the ocarina recognised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +72,6 @@ pub(crate) fn try_started() {
 pub fn notes(held: u64, mic: bool) {
     let starts = STARTS.load(Ordering::Acquire);
     if SEEN_START.swap(starts, Ordering::AcqRel) != starts {
-        HELD.store(held, Ordering::Relaxed);
         BUTTONS_USED.store(false, Ordering::Release);
         MIC_SEEN.store(false, Ordering::Release);
     }
@@ -162,11 +159,11 @@ pub fn take() -> Vec<Song> {
 }
 
 /// The flags set at each recognised song (every running mod's content flags bound to `"ocarina.sung"`, by the game's
-/// hash of their names), in place of the last set; at most [`BINDS_MAX`]. Any thread.
+/// hash of their names), in place of the last set. Any thread.
 pub fn binds(hashes: &[u32]) {
     let mut b = BINDS.lock().unwrap_or_else(PoisonError::into_inner);
     b.clear();
-    b.extend(hashes.iter().copied().take(BINDS_MAX));
+    b.extend_from_slice(hashes);
 }
 
 /// The flags bound now (the tests', and the API's: it publishes them only when they change).
@@ -200,11 +197,20 @@ mod tests {
         recognised(3);
         assert_eq!(take(), [Song { song: 3, sung: false }], "told once, on the buttons");
         // a try heard: the microphone listened, no note went down (a button held from before is no note)
+        crate::video::force_note_wait_for_tests(NoteWait::Off);
+        notes(0b100, false);
         try_started();
+        crate::video::force_note_wait_for_tests(NoteWait::Buttons);
         notes(0b100, true);
         notes(0b100, false);
         recognised(11);
         assert_eq!(take(), [Song { song: 11, sung: true }]);
+        // a note pressed after the wait started but before its first read
+        notes(0, false);
+        try_started();
+        notes(0b1, true);
+        recognised(4);
+        assert_eq!(take(), [Song { song: 4, sung: false }]);
         // none recognised, or another number: nothing
         try_started();
         recognised(-1);
@@ -219,6 +225,11 @@ mod tests {
         assert!(told >= 3, "{told}");
         binds(&[1, 2, 3]);
         assert_eq!(bound(), [1, 2, 3]);
+        let many: Vec<u32> = (0..65).collect();
+        binds(&many[..64]);
+        assert_eq!(bound(), many[..64]);
+        binds(&many);
+        assert_eq!(bound(), many);
         binds(&[]);
         crate::video::force_note_wait_for_tests(NoteWait::Off);
     }

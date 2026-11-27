@@ -306,9 +306,11 @@ update.on(() => {
 fn songs_played_their_filter_and_a_flag_bound_to_how() {
     let s = a_mod(
         "songs",
-        r#"import { songPlayed } from "longshot/game";
+        r#"import { paused, songPlayed } from "longshot/game";
 import log from "longshot/log";
+paused.on((e) => log.info(`pause ${e.paused} ${e.frame}`));
 songPlayed.on((e) => log.info(`song ${e.song} ${e.source}`));
+songPlayed.on((e) => log.info(`frame song ${e.frame}`));
 songPlayed.on((e) => log.info(`suns sung ${e.frame > 0}`), { song: "sunsSong", source: "microphone" });"#,
         r#"// (the bound flag's game name: "M", the FNV-1a of the mod's id, "." and its id, as content.flag makes it)
 let h = 0x811c9dc5;
@@ -329,6 +331,14 @@ export default {
     await game.frames(1);
     assert.deepEqual(said().slice(2), ["song preludeOfLight buttons", "song sunsSong buttons"]);
     assert.throws(() => game.playSong("songOfNothing"), /no song by that name/);
+    game.setGamePaused(true);
+    game.playSong("sunsSong");
+    await game.frames(1);
+    const ordered = game.logs.map((l) => l.text).filter((t) => t.startsWith("pause ") || t.startsWith("frame song "));
+    const last = ordered.slice(-2);
+    assert.equal(last[0].split(" ")[0], "pause");
+    assert.equal(last[1].split(" ")[0], "frame");
+    assert.equal(last[0].split(" ")[2], last[1].split(" ")[2]);
   },
 };"#,
     );

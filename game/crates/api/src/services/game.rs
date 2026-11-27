@@ -279,15 +279,6 @@ impl Services {
                 }
             }
         }
-        if songs {
-            for s in game_core::ocarina::take() {
-                let Some(&song) = Song::ALL.get(usize::from(s.song)) else { continue };
-                // (SongSource's order: buttons, microphone)
-                let source = SongSource::ALL[usize::from(s.sung)];
-                let p = SongPlayed { frame, song, source };
-                scripts.fire(main, self, EventId::GameSongPlayed as u16, &p.to_value(), None);
-            }
-        }
         if pauses {
             let game = game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES != 0);
             let by_mod = self.pause_held();
@@ -302,6 +293,15 @@ impl Services {
         } else {
             // (no listener: nothing read; the next listener's first frame is a baseline)
             self.game_events.borrow_mut().paused_seen = None;
+        }
+        if songs {
+            for s in game_core::ocarina::take() {
+                let Some(&song) = Song::ALL.get(usize::from(s.song)) else { continue };
+                // (SongSource's order: buttons, microphone)
+                let source = SongSource::ALL[usize::from(s.sung)];
+                let p = SongPlayed { frame, song, source };
+                scripts.fire(main, self, EventId::GameSongPlayed as u16, &p.to_value(), None);
+            }
         }
     }
 

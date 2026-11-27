@@ -88,6 +88,7 @@ struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h 
     uint64_t last_written = 0, first_written = 0, bytes = 0;
     uint32_t id = 0;
     uint64_t first_seen = 0, pool_key = 0, last_value = 0;
+    bool pending_clear = false;   // (RX_VK_TARGET_HANDOVER's deferred clear: never set here)
 };
 struct nvn_tex { uint64_t gpu = 0; bool output_preview = false; struct { uint64_t size = 0; } L; };
 struct TextureKey {
@@ -100,6 +101,14 @@ std::unordered_multimap<uint64_t, Texture*> by_gpu;
 uint64_t frame_no = 1, rec_value = 0, completed_value = 0;
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> gpu_owned;
 std::vector<Texture*> rendered_targets;
+uint64_t rendered_longest = 0;
+// (the render-target hand-over, gpu/vk/target_handover.h: off here, checked by tests/test_target_handover.cpp)
+bool handover_on() { return false; }
+void clear_pending(Texture&) {}
+namespace target_handover {
+template <class T> void touched(T&, bool, uint64_t) {}
+template <class T, class V> void drawn(T&, V&, uint64_t&) {}
+}  // namespace target_handover
 Texture* present_source = nullptr;
 uint64_t vk_retirement_value() { return rec_value; }
 void destroy_later(Texture&, uint64_t) {}

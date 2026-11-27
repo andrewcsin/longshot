@@ -60,6 +60,7 @@ void vkCmdClearColorImage(VkCommandBuffer, VkImage i, VkImageLayout l, const VkC
 void run(VkFormat format, bool depth) {
     commands = clears = dependencies = 0;
     struct {VkImage image;VkFormat format;VkImageAspectFlags aspect;} x{image,format,VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)};
+    const bool handed_over = false;   // (a new image: not one taken over, gpu/vk/target_handover.h)
 ''' + fragment + r'''
     const bool compressed = is_bc(format) || is_astc(format);
     CHECK(clears == !compressed && dependencies == !compressed);

@@ -189,11 +189,20 @@ struct Camera {
     uint32_t width = 0, height = 0;
     Texture* depth = nullptr;
     uint64_t depth_gen = 0;   // (texture_destroy_generation when taken: a depth texture destroyed since is not used)
+    uint32_t depth_id = 0;    // (the depth texture's id when taken: depth_gone)
     uint64_t frame = 0;       // (texture_frame_no when taken)
     VkFormat scene_format = VK_FORMAT_UNDEFINED;
     const Texture* color = nullptr;   // (longshot: the scene's colour target, for DLAA before the bloom: temporal_pre_bloom)
     bool valid = false;
 };
+// (longshot) whether the scene depth taken with the camera may be gone: a texture was destroyed since it was taken, and not
+// this one (the destroy log, by its id: texture_still_resolved). A render target that gave its image away in the middle of a
+// frame (RX_VK_TARGET_HANDOVER) moves the generation, and the upscaler left its place before the bloom for that frame: the
+// whole picture flickered
+static inline bool depth_gone(const Camera& k) {
+    const uint64_t now = texture_destroy_generation();
+    return k.depth_gen != now && !texture_still_resolved(k.depth_id, k.depth_gen, now);
+}
 
 struct SceneDepth {
     Texture* texture = nullptr;
@@ -994,6 +1003,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.near_z = plain ? n : 0.0f, k.far_z = plain ? (std::isfinite(f) ? f : 1e9f) : 0.0f;
     k.fov_y = plain ? 2.0f * std::atan(1.0f / p11) : 0.0f;
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
+    k.depth_id = depth ? depth->id : 0;
     k.scene_format = color0->format;
     k.color = color0;
     k.valid = true;
@@ -1431,7 +1441,7 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
     } skins_done{s};
     const uint64_t now = texture_frame_no();
     if (!cam.valid || now - cam.frame > 1 || in->width != cam.width || in->height != cam.height) return;
-    if (cam.depth_gen != texture_destroy_generation() || !temporal_scene_format(cam.scene_format)) return;
+    if (depth_gone(cam) || !temporal_scene_format(cam.scene_format)) return;
     const uint32_t rw = in->width, rh = in->height;
     if (cam.depth->width != rw || cam.depth->height != rh || !(cam.depth->usage & VK_IMAGE_USAGE_SAMPLED_BIT) ||
         cam.depth->samples != VK_SAMPLE_COUNT_1_BIT || !(cam.depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
@@ -1556,7 +1566,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     // (before the bloom the scene is linear light whatever the tone mapper: PsychoV35's route is the network's)
     const bool psycho = !pre && scene_tonemap_on() && ur::takes_psychov35(mode) &&
                         temporal_scene_format(VK_FORMAT_R16G16B16A16_SFLOAT);
-    if (cam.depth_gen != texture_destroy_generation()) return no("the scene depth may be gone");
+    if (depth_gone(cam)) return no("the scene depth may be gone");
     const uint32_t rw = in->width, rh = in->height;
     const uint32_t ow = std::max(1u, out->width >> out_level), oh = std::max(1u, out->height >> out_level);
     if (rw != cam.width || rh != cam.height) return no("the input is not the scene's size");

@@ -107,12 +107,19 @@ def wiring():
          "the sweep walks rendered_targets")
     need("kv : textures" not in sweep, "the sweep walks the whole texture table again")
     rendered = block(tex, "void texture_rendered(Texture* tex)")
-    need("if (!tex->first_render_frame) tex->first_render_frame = frame_no, rendered_targets.push_back(tex);" in rendered,
+    # (in address order, for the render-target hand-over's closest donor: gpu/vk/target_handover.h sorted_place)
+    need("if (!tex->first_render_frame) {\n        tex->first_render_frame = frame_no;\n"
+         "        rendered_targets.insert(target_handover::sorted_place(rendered_targets, tex), tex);" in rendered,
          "a texture joins rendered_targets when it is first rendered into, once")
-    need(tex.count("rendered_targets.push_back(") == 1, "rendered_targets is added to in one place")
+    need(tex.count("rendered_targets.push_back(") + tex.count("rendered_targets.insert(") == 1,
+         "rendered_targets is added to in one place")
     erases = tex.count("textures.erase(")
     guarded = tex.count("    rendered_forget(gone);\n    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {\n"
                         "        if (gone.erase(it->second.get())) it = textures.erase(it);")
+    # (the hand-over's donor, give_image: its image taken, the texture leaves the list, then the table)
+    guarded += tex.count("    std::unordered_set<Texture*> gone{old};\n    rendered_forget(gone);\n"
+                         "    for (auto it = textures.begin(); it != textures.end(); ++it)\n"
+                         "        if (it->second.get() == old) {\n            textures.erase(it);")
     release = block(tex, "void texture_released(const nvn_tex* t)")
     if "if (t->output_preview)" in release:
         branch = block(release, "if (t->output_preview)")

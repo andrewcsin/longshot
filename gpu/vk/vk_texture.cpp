@@ -74,6 +74,7 @@
 #include "wrote_regions.h"
 #include "keep_rendered.h"
 #include "guest_holes.h"
+#include "target_handover.h"
 #include "target_overlap.h"
 #include "target_pool.h"
 #include "page_marks.h"   // (vw_ever: invalidate_quick)
@@ -249,7 +250,10 @@ std::unordered_multimap<uint64_t, Texture*> by_gpu;
 // dead targets' sweep at every present: a few hundred of the table's thousands (5,000 textures in Castle Town's market, which
 // the sweep walked twice a present, 0.33 ms of the render thread, to find the render targets among them). Every erase from
 // `textures` takes its textures out first (rendered_forget): a pointer here is always one the table owns
+// (longshot) Kept sorted by address (texture_rendered inserts each in its place, the erases keep the order): a GPU write marks
+// the targets under it drawn over by a search, not a walk (target_handover::drawn). rendered_longest: the largest storage of one
 std::vector<Texture*> rendered_targets;
+uint64_t rendered_longest = 0;
 template <class Set> void rendered_forget(const Set& gone) {   // (before the textures in `gone` leave the table)
     if (!gone.empty()) std::erase_if(rendered_targets, [&](Texture* t) { return gone.count(t) != 0; });
 }
@@ -2733,6 +2737,74 @@ void forget_gpu(Texture* tex) {
         }
 }
 
+// ---- (longshot, RX_VK_TARGET_HANDOVER) the render-target hand-over (target_handover.h: the rules and why). A render target
+// made new takes the image of a target of its pool key whose content is dead; the donor leaves the table without its image.
+// One queue: the image's first use after the hand-over (its deferred clear, or the first pass's barrier from GENERAL) is
+// ordered after the frames still drawing the donor ----
+bool handover_on() {
+    static const bool on = env_on_or("RX_VK_TARGET_HANDOVER", 1);
+    return on;
+}
+uint64_t st_handover;
+/// A handed-over image's deferred clear, at its first use, a write or a read: cleared as create clears a new image, in the
+/// upload command buffer (it runs before the recording's work)
+void clear_pending(Texture& t) {
+    t.pending_clear = false;
+    VkCommandBuffer cmd = upload_cmd();
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = t.image;
+    b.subresourceRange = {t.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+    if (t.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+        const VkClearDepthStencilValue z{0.0f, 0};
+        vkCmdClearDepthStencilImage(cmd, t.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
+    } else {
+        const VkClearColorValue z{};
+        vkCmdClearColorImage(cmd, t.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
+    }
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier2(cmd, &di);
+}
+/// `old` gives its image, allocation and views away and leaves the table, as dead_targets_sweep lets one go, without them
+static void give_image(Texture* old, VkImage& image, VmaAllocation& allocation, std::unordered_map<uint64_t, VkImageView>& views) {
+    image = old->image, allocation = old->allocation, views = std::move(old->views);
+    old->image = VK_NULL_HANDLE, old->allocation = nullptr, old->views.clear();
+    gone_note(old->id);   // (what was resolved to it is stale: the draws' handle cache holds its pointer, freed below)
+    watch_tex(old, "its image handed over");
+    total_bytes -= std::min(total_bytes, old->bytes + old->pad);
+    forget_gpu(old);
+    std::unordered_set<Texture*> gone{old};
+    rendered_forget(gone);
+    for (auto it = textures.begin(); it != textures.end(); ++it)
+        if (it->second.get() == old) {
+            textures.erase(it);
+            break;
+        }
+}
+/// A render target of pool key `key` made new at [gpu, gpu + size): the closest target of that key whose content is dead
+/// gives its image (target_handover::donor, better_donor)
+static bool handover_take(uint64_t key, uint64_t gpu, uint64_t size, VkImage& image, VmaAllocation& allocation,
+                          std::unordered_map<uint64_t, VkImageView>& views) {
+    if (!handover_on() || !key || !size) return false;
+    Texture* old = nullptr;
+    for (Texture* o : rendered_targets) {
+        if (o->pool_key != key || o->gpu == gpu) continue;
+        const bool has_image = o->image && o->allocation && o->sparse_chunks.empty() && o->block_attachments.empty() && o->guest_size;
+        if (target_handover::donor(*o, frame_no, has_image, gpu, gpu + size) != target_handover::Verdict::donor) continue;
+        if (target_handover::better_donor(*o, old, gpu)) old = o;
+    }
+    if (!old) return false;
+    st_handover++;
+    give_image(old, image, allocation, views);
+    return true;
+}
 /// (as_target: texture_get's for a render target or a copy's destination, not for sampling: its image goes to the render targets'
 /// blocks, and to the target pool when its texture goes)
 /// (longshot) a size and sample count Vulkan can make on this GPU: they come from the game's texture (its width a u32 it
@@ -3040,6 +3112,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                                   : 0;
     x.pool_key = pool_key;
     const uint64_t reused_before = st_pool_reused, resized_before = st_pool_resized;
+    bool handed_over = false;   // (RX_VK_TARGET_HANDOVER: its image a donor's, cleared at its first use)
     x.create_flags = ci.flags;
     ImageNeed need{&ci};   // (a render target's requirements, asked once: the take by size and the size class read them)
     // (longshot, RX_VK_COMPACT) an image that is not a render target's: from the textures' own pool, the one compacted
@@ -3101,6 +3174,9 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
              x.sparse_req.formatProperties.flags & VK_SPARSE_IMAGE_FORMAT_SINGLE_MIPTAIL_BIT ? ", one for all layers" : " a layer");
     } else if (in_textures && create_image(ci, x.image, x.allocation, false, false, true)) {
         // (made in the textures' pool; one refused there is made as any other, below)
+    } else if (pool_key && handover_take(pool_key, t->gpu, x.guest_size, x.image, x.allocation, x.views)) {
+        handed_over = true;
+        st_pool_reused++;   // (an image taken, not made: the frame trace's pool columns)
     } else if (!(pool_key && (pool_take(pool_key, x.image, x.allocation, x.views) || pool_take_memory(need, x.image, x.allocation))) &&
                // (longshot, RX_VK_TARGET_REUSE_MEMORY) one of the pooled kind on an allocation of its size class, so the next of
                // a slightly different size takes it: not while the pool is pressed (halved or given back), where its room costs most)
@@ -3135,44 +3211,48 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     // MB held, and a budget of 4035 MB took 4300)
     if (!x.sparse) x.pad = std::max(x.bytes, allocation_size(x.allocation)) - x.bytes;
     total_bytes += x.bytes + x.pad;
-    // into GENERAL, and cleared (a target the game renders into before writing it all reads zeros, not garbage)
-    VkCommandBuffer cmd = upload_cmd();
-    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = x.image;
-    b.subresourceRange = {x.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.imageMemoryBarrierCount = 1;
-    di.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd, &di);
-    if (depth) {
-        const VkClearDepthStencilValue z{0.0f, 0};
-        vkCmdClearDepthStencilImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
-    } else if (!is_bc(x.format) && !is_astc(x.format)) {
-        const VkClearColorValue z{};
-        vkCmdClearColorImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
-    }
-    if (!is_bc(x.format) && !is_astc(x.format)) {
-        // (the clear finished before anything after it in this command buffer writes the image: the upload of its contents
-        // comes right after, a copy into the same image. Two transfer writes with no barrier between them may run in either
-        // order; NVIDIA's ran in order, AMD's (a fast clear) landed last, so a texture uploaded in the recording that made it
-        // read zeros there. The menus' text is that case: the CPU writes each string's letters into a new R8 texture, which is
-        // drawn once into the string's label, so every menu and title text was blank on AMD cards)
-        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-        b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    // into GENERAL, and cleared (a target the game renders into before writing it all reads zeros, not garbage). A handed-over
+    // image is in GENERAL already, its clear waits for its first use (texture_touch, texture_written)
+    if (!handed_over) {
+        VkCommandBuffer cmd = upload_cmd();
+        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = x.image;
+        b.subresourceRange = {x.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.imageMemoryBarrierCount = 1;
+        di.pImageMemoryBarriers = &b;
         vkCmdPipelineBarrier2(cmd, &di);
+        if (depth) {
+            const VkClearDepthStencilValue z{0.0f, 0};
+            vkCmdClearDepthStencilImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
+        } else if (!is_bc(x.format) && !is_astc(x.format)) {
+            const VkClearColorValue z{};
+            vkCmdClearColorImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
+        }
+        if (!is_bc(x.format) && !is_astc(x.format)) {
+            // (the clear finished before anything after it in this command buffer writes the image: the upload of its contents
+            // comes right after, a copy into the same image. Two transfer writes with no barrier between them may run in either
+            // order; NVIDIA's ran in order, AMD's (a fast clear) landed last, so a texture uploaded in the recording that made it
+            // read zeros there. The menus' text is that case: the CPU writes each string's letters into a new R8 texture, which is
+            // drawn once into the string's label, so every menu and title text was blank on AMD cards)
+            b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            vkCmdPipelineBarrier2(cmd, &di);
+        }
     }
     Texture* p = tex.get();
     static uint32_t ids;
     p->id = ++ids;
     p->first_seen = frame_no;
+    if (handed_over) p->pending_clear = true;
     st_made++;
     {
         const int k = depth ? 1 : (is_bc(x.format) || is_astc(x.format) || astc) ? 2 : (x.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ? 0 : 3;
@@ -3735,6 +3815,9 @@ void rewrites_frame() {   // (once a texture frame)
 }  // namespace
 
 Texture* texture_touch(Texture* tex, bool for_sampling) {
+    // (RX_VK_TARGET_HANDOVER: a handed-over image read before its first write: cleared, then read as any new texture, below)
+    if (for_sampling && tex->pending_clear) clear_pending(*tex);
+    target_handover::touched(*tex, for_sampling, frame_no);
     tex->last_frame = frame_no;
     tex->last_value = rec_value;
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
@@ -4865,6 +4948,9 @@ static void note_drawn_storage(Texture* tex) {
 }
 void texture_written(Texture* tex, const char* why) {
     if (!tex) return;
+    if (tex->pending_clear) clear_pending(*tex);   // (RX_VK_TARGET_HANDOVER: a handed-over image's first write: cleared first, as a new one is)
+    // (its drawing: the targets under it are drawn over, their content dead; this one's is new)
+    if (handover_on()) target_handover::touched(*tex, false, frame_no), target_handover::drawn(*tex, rendered_targets, rendered_longest);
     vw_note(*tex);
     tex->only_cleared = false;
     if (tex->sparse && !tex->gpu_written) {
@@ -4896,6 +4982,7 @@ bool texture_touch_quick(Texture* tex, bool for_sampling) {
     if (tex->freed_listed || tex->reuse_retire) return false;   // (texture_touch takes it out of the reuse list)
     tex->last_frame = frame_no;   // (the same values whichever thread stores them)
     tex->last_value = rec_value;
+    target_handover::touched(*tex, for_sampling, frame_no);   // (a read before its drawing in this present: it carries content)
     if (!for_sampling) return true;
     if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
     return tex->uploaded && tex->checked_epoch == epoch;
@@ -5142,7 +5229,11 @@ bool texture_resident(Texture* tex, uint32_t first, uint32_t count) {
 void texture_rendered(Texture* tex) {
     if (!tex) return;
     if (tex->sparse && !tex->first_render_frame) texture_resident(tex, 0, tex->layers);   // (rendered into: all of it)
-    if (!tex->first_render_frame) tex->first_render_frame = frame_no, rendered_targets.push_back(tex);
+    if (!tex->first_render_frame) {
+        tex->first_render_frame = frame_no;
+        rendered_targets.insert(target_handover::sorted_place(rendered_targets, tex), tex);
+        rendered_longest = std::max(rendered_longest, tex->guest_size);
+    }
     // (its storage's range as the GPU's, once a frame: render targets only. Copies and storage writes registered it
     // too, and a texture made later over such storage (MKW's terrain tiles reuse the slots of a pool) was not uploaded
     // and kept the placeholder it was made with)

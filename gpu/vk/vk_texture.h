@@ -81,6 +81,14 @@ struct Texture {
     bool reuse_retire = false;     // (its image served one: it goes at the next texture_frame unless used again first)
     uint32_t checked_epoch = 0;
     uint64_t last_frame = 0;  // the present it was last used in (the cache's age)
+    // (longshot) the render-target hand-over's notes (target_handover.h): the present it was last written in, whether it was
+    // read in a present before being written in it (it carries content from frame to frame), whether something was drawn
+    // over its storage since its own last drawing (its content is dead), and a handed-over image's clear waiting for its first
+    // use
+    uint64_t touch_w_frame = 0;
+    bool carries = false;
+    bool drawn_over = false;
+    bool pending_clear = false;
     uint64_t first_render_frame = 0;   // the present it was first rendered into in (0: never)
     uint64_t last_value = 0;  // the timeline value of the last submission that used it
     uint64_t bytes = 0;       // device memory it holds (the texels', or a sparse image's chunks)

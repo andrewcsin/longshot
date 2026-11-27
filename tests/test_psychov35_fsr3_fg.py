@@ -101,7 +101,7 @@ void color_cases(){
 namespace upscaler_rows = mkwvk::upscaler_rows;
 using VkFormat=int;
 constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32=122,VK_FORMAT_R16G16B16A16_SFLOAT=97;
-struct Texture{int format=122;};
+struct Texture{int format=122;uint32_t id=1;};
 bool tone=false,enabled=false;unsigned fg=0;uint64_t frame=10;
 struct {int framegen=2;} opts;
 bool scene_tonemap_on(){return tone;}

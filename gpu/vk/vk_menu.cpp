@@ -2631,7 +2631,7 @@ MENU_SETTINGS(output_size, "output_res") {
 }
 MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "anisotropic_filtering",
               "quality_preset", "autosave:", "button_prompts") {
-    opts.hdr = std::clamp(now.hdr, 0, 2);
+    take_setting(opts.hdr, now.hdr, 0, 2);   // (held while an Output resolution preview is under way: held_now)
     opts.hdr_white = std::clamp(now.hdr_paper_white, 80, 400);
     opts.hdr_peak = std::clamp(now.hdr_peak_brightness, 400, 4000);
     opts.hdr_contrast = std::clamp(now.hdr_contrast, 50, 200);

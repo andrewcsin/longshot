@@ -128,7 +128,7 @@ static SbxwInput layout(void) {
     memset(&in, 0, sizeof in);
     in.game_dir = "C:\\Games\\Longshot";
     in.user_dir = "C:\\Users\\p\\AppData\\Roaming\\Longshot";
-    in.options_file = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_options.ini";
+    in.settings_dir = "C:\\Games\\Longshot\\settings";   /* (no profile: the game folder's settings\\, host/options_path.c) */
     in.mods_list = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\profile.json";
     in.mods_trust = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\trust.json";
     in.mods_dir = "C:\\Games\\Longshot\\mods";
@@ -167,7 +167,8 @@ static void plan(void) {
     }
     CHECK("plan: the user folder's folders written", all);
     CHECK("plan: no launcher folder", !find(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\launcher"));
-    CHECK("plan: the settings written in place", has(&p, in.options_file, SBXW_FILE_RW));
+    CHECK("plan: the settings' folder written (the file written beside itself, then moved over), never the file in place",
+          has(&p, in.settings_dir, SBXW_WRITE) && !find(&p, "C:\\Games\\Longshot\\settings\\settings.toml"));
     CHECK("plan: the profile's profile.json written in place", has(&p, in.mods_list, SBXW_FILE_RW));
     CHECK("plan: the profile's trust.json read alone (the broker writes it)", has(&p, in.mods_trust, SBXW_FILE_READ));
     CHECK("plan: the items' journal in the user folder written in place",
@@ -242,12 +243,12 @@ static void plan(void) {
 
     in = layout();
     in.user_dir = "C:\\Games\\Longshot\\user";
-    in.options_file = "C:\\Games\\Longshot\\user\\longshot_options.ini";
+    in.settings_dir = "C:\\Games\\Longshot\\user\\settings";
     in.mods_list = "C:\\Games\\Longshot\\user\\mods.json";
     sbxw_plan(&in, &p);
     CHECK("plan: a user folder in the game folder: not listed apart", !find(&p, "C:\\Games\\Longshot\\user") ||
                                                                     has(&p, "C:\\Games\\Longshot\\user", SBXW_WRITE));
-    CHECK("plan: files under a written folder: no grant of their own", !find(&p, in.options_file) && !find(&p, in.mods_list));
+    CHECK("plan: files under a written folder: no grant of their own", !find(&p, in.settings_dir) && !find(&p, in.mods_list));
     CHECK("plan: a folder under a written one: none of its own", !find(&p, "C:\\Games\\Longshot\\user\\save"));
 
     in = layout();

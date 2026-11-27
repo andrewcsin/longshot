@@ -479,6 +479,7 @@ int main(int argc, char **argv) {
 
 FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 FS_MAKE_REG, FS_MAKE_DIR, FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV, FS_RESOLVE_UNIX = 1 << 8, 1 << 7, 1 << 13, 1 << 14, 1 << 15, 1 << 16
+FS_REMOVE_FILE = 1 << 5
 X86_64, AARCH64, I386 = 0xC000003E, 0xC00000B7, 0x40000003
 SOCKET = {X86_64: 41, AARCH64: 198}
 # (the kernel's numbers: arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h)
@@ -1077,6 +1078,15 @@ def test_apply(cc, tmp_root):
     check(allowed(rules, str(user / "save/x")) & (W | FS_MAKE_REG) == W | FS_MAKE_REG and
           allowed(rules, str(user / "longshot_mod_items.txt")) & W and not allowed(rules, str(user / "new.txt")) & FS_MAKE_REG,
           "without --user: the user folder main() chose, its folders written, itself not")
+    # no profile: the settings in the game folder's settings/ (host/options_path.c), that folder written, so the game's
+    # settings.toml.part is made beside the file and moved over it (settings_now.rs write_whole); nothing else in the game folder
+    case = fresh()
+    (case / "game/settings").mkdir(parents=True, exist_ok=True)
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"T_OPTIONS": str(case / "game/settings/settings.toml")})
+    part = str(game / "settings/settings.toml.part")
+    check(allowed(rules, str(game / "settings")) & FS_MAKE_REG and allowed(rules, part) & (W | FS_REMOVE_FILE) == W | FS_REMOVE_FILE
+          and allowed(rules, str(game / "settings/settings.toml")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG,
+          "no profile: the game folder's settings/ written (the file written beside itself, then moved over), the game folder not")
     # (main() chose none: the game folder's user/, among the game's own folders)
     case = fresh()
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/longshot_options.ini")})

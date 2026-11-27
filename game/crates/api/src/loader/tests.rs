@@ -451,30 +451,141 @@ fn menu_rows_of(services: &Services, id: &str) -> usize {
     settings.menu().rows().iter().filter(|r| r.mod_id == id).count()
 }
 
+/// The menu's `glow` row of `id`, its value, when it has one.
+fn glow_of(services: &Services, id: &str) -> Option<crate::settings::SettingValue> {
+    let settings = services.settings.borrow();
+    settings.publish_menu(&services.storage.borrow());
+    settings.menu().rows().iter().find(|r| r.mod_id == id && r.key == "glow").map(|r| r.value.clone())
+}
+
+/// A script mod's `mod.json` with one toggle `glow` (on by default) the menu shows, kept in the options file.
+fn glow_mod(id: &str) -> String {
+    format!(
+        "{{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"1.0.0\",\"api\":\"0.3\",\"runtime\":\"js\",\"entry\":\"main.js\",\
+         \"settings\":[{{\"id\":\"glow\",\"type\":\"toggle\",\"label\":\"Glow\",\"default\":true,\"store\":\"options\",\
+         \"place\":{{\"tab\":\"graphics\"}}}}]}}"
+    )
+}
+
+/// Mod `id` (switched off in `profile.json`, or failing its start while `s.fail` names it): no menu row, and never
+/// running, from the first frame. Switched on it starts and its row shows; the player's value set then is kept while
+/// it is off again (or fails its start), and is the row's once it runs again.
+fn rows_follow_the_switch(disk: &Arc<MemDisk>, cfg: LoaderConfig, id: &str, fails: bool) {
+    use crate::settings::SettingValue;
+    disk.put("/p/profile.json", format!("{{\"v\":1,\"mods\":[{{\"id\":\"{id}\",\"on\":{}}}]}}", fails));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    let mut s = Scripts { fail: fails.then(|| id.to_owned()), ..Scripts::default() };
+    l.start(&main, &mut services);
+    assert_eq!(glow_of(&services, id), None, "{id}: no row before the first frame");
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    let i = l.row(id).expect("its row");
+    assert_ne!(l.rows()[i].state, State::Running);
+    assert_eq!(glow_of(&services, id), None, "{id}: an off (or failed) mod's rows are not the menu's");
+    let switch = |l: &mut Loader, services: &mut Services, s: &mut Scripts, on: bool| {
+        l.tab().edit(Edit::Switch { id: id.into(), on });
+        l.frame(&main, services, s);
+        l.frame(&main, services, s);
+    };
+    if fails {
+        switch(&mut l, &mut services, &mut s, false);
+        s.fail = None;
+    }
+    switch(&mut l, &mut services, &mut s, true);
+    assert_eq!(l.rows()[i].state, State::Running, "{id}: {}", l.rows()[i].why);
+    assert_eq!(glow_of(&services, id), Some(SettingValue::Bool(true)));
+    // (the player sets it, then it goes off: its row goes, its value stays)
+    services.settings.borrow().menu().set(id, "glow", SettingValue::Bool(false));
+    services.settings.get_mut().fire(&main, services.storage.get_mut(), &[]);
+    assert_eq!(glow_of(&services, id), Some(SettingValue::Bool(false)));
+    switch(&mut l, &mut services, &mut s, false);
+    assert_eq!(glow_of(&services, id), None, "{id}: switched off");
+    if fails {
+        // (on again, its start failing: still no row)
+        s.fail = Some(id.to_owned());
+        switch(&mut l, &mut services, &mut s, true);
+        assert_ne!(l.rows()[i].state, State::Running);
+        assert_eq!(glow_of(&services, id), None, "{id}: a failed start shows no row");
+        switch(&mut l, &mut services, &mut s, false);
+        s.fail = None;
+    }
+    switch(&mut l, &mut services, &mut s, true);
+    assert_eq!(l.rows()[i].state, State::Running, "{id}: {}", l.rows()[i].why);
+    assert_eq!(glow_of(&services, id), Some(SettingValue::Bool(false)), "{id}: the value kept while it was off");
+}
+
 #[test]
-fn an_optional_built_in_mod_switched_off_does_not_start_and_its_rows_hide() {
+fn a_native_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"system/lamp","on":false}]}"#);
+    rows_follow_the_switch(&disk, config(&disk, &LAMP), "system/lamp", false);
+}
+
+/// A built-in script mod `system/<name>` with [`glow_mod`]'s setting, installed as the build's table trusts it.
+fn system_glow(disk: &Arc<MemDisk>, name: &str) -> LoaderConfig {
+    let dir = format!("/g/system_mods/{name}");
+    disk.put(format!("{dir}/mod.json"), glow_mod(&format!("system/{name}")));
+    disk.put(format!("{dir}/main.js"), "");
+    disk.make_dirs(Path::new("/p"));
+    let (sha, _) = crate::system::tree_hash(disk.as_ref(), Path::new(&dir), false).unwrap();
+    let mut cfg = config(disk, &[]);
+    cfg.system_table = SystemTable {
+        mods: vec![crate::system::SystemEntry {
+            name: name.to_owned().into(),
+            sha256: sha.into(),
+            on: true,
+            always: true,
+            required: false,
+        }]
+        .into(),
+        ipc: Vec::new().into(),
+    };
+    cfg
+}
+
+#[test]
+fn a_script_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
+    let disk = Arc::new(MemDisk::new());
+    let cfg = system_glow(&disk, "glow");
+    rows_follow_the_switch(&disk, cfg, "system/glow", false);
+}
+
+#[test]
+fn a_players_mod_switched_off_hides_its_rows_and_keeps_their_values() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/glow/mod.json", glow_mod("a/glow"));
+    disk.put("/p/mods/a/glow/main.js", "");
+    rows_follow_the_switch(&disk, config(&disk, &[]), "a/glow", false);
+}
+
+#[test]
+fn a_players_mod_whose_start_fails_hides_its_rows_and_keeps_their_values() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/glow/mod.json", glow_mod("a/glow"));
+    disk.put("/p/mods/a/glow/main.js", "");
+    rows_follow_the_switch(&disk, config(&disk, &[]), "a/glow", true);
+}
+
+#[test]
+fn a_reload_that_does_not_compile_keeps_the_old_instances_rows() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/glow/mod.json", glow_mod("a/glow"));
+    disk.put("/p/mods/a/glow/main.js", "");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, &LAMP));
+    let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
-    assert!(!l.rows()[0].enabled, "profile.json switches a built-in mod off");
-    assert_ne!(l.rows()[0].state, State::Running);
-    assert_eq!(menu_rows_of(&services, "system/lamp"), 0, "an off mod's rows are not the menu's");
-    // (switched on in the Mods tab: it starts and its rows come back; off again: they go)
-    l.tab().edit(Edit::Switch { id: "system/lamp".into(), on: true });
+    assert!(glow_of(&services, "a/glow").is_some());
+    s.check_fails = Some("src/main.ts:3:7: Expected `;`".into());
+    l.watch().request("a/glow").unwrap();
     l.frame(&main, &mut services, &mut s);
     l.frame(&main, &mut services, &mut s);
-    assert_eq!(l.rows()[0].state, State::Running, "{}", l.rows()[0].why);
-    assert_eq!(menu_rows_of(&services, "system/lamp"), 1);
-    l.tab().edit(Edit::Switch { id: "system/lamp".into(), on: false });
-    l.frame(&main, &mut services, &mut s);
-    l.frame(&main, &mut services, &mut s);
-    assert_eq!(l.rows()[0].state, State::Off);
-    assert_eq!(menu_rows_of(&services, "system/lamp"), 0);
+    assert_eq!(l.rows()[l.row("a/glow").unwrap()].state, State::Running, "the old instance runs on");
+    assert!(glow_of(&services, "a/glow").is_some(), "and its rows stay");
 }
 
 #[test]

@@ -1,4 +1,14 @@
-"""The headset's thread at the game's close (gpu/vk/vk_headset.cpp): what it destroys, and when. Its last copy into the
+"""The headset's thread at the game's close (gpu/vk/vk_headset.cpp): whether it starts, what it destroys, and when.
+
+start and close, cut from the source, run against a stand-in thread: the game's close may come while the start makes the
+session (the window closed early), before it, after it, or twice at once. Once close is asked no thread is started, and
+the session made meanwhile is let go:
+- closed while the session is made: no thread, the session let go once;
+- closed before the start: no thread;
+- started, then closed: one thread, ended and joined;
+- two closes at once: one thread, ended, no fault.
+
+Its last copy into the
 screen's swapchain may still be on the GPU when the close ends its fence wait (submit_and_wait gives up at the close);
 the session, which owns that swapchain, and the copy's command pool are then left for the process's exit, never
 destroyed under the GPU. let_go, submit_and_wait and run are cut from the source and run against stand-ins for Vulkan,
@@ -125,9 +135,90 @@ int main() {
 '''
 
 
+START_CLOSE = r'''#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <future>
+#include <mutex>
+#include <thread>
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %s, line %d: %s\n", scenario, __LINE__, #x); std::exit(1); } } while (0)
+const char* scenario = "";
+
+struct State {
+    std::thread thread;
+    std::promise<void> ended;
+    std::atomic<bool> closing{false};
+};
+State* now;
+State& st() { return *now; }
+std::atomic<bool> on_flag{false}, wanted{false};
+inline bool on() { return on_flag.load(std::memory_order_relaxed); }
+std::mutex life;
+bool close_asked = false;
+std::thread worker;
+constexpr auto kCloseWait = std::chrono::seconds(2);
+enum { log_warn = 1 };
+void logf_at(int, const char*) {}
+
+// (the stand-in thread: runs until the close asks it to end, 1 s at most, as the headset's)
+std::atomic<int> runs{0}, ends{0}, let_gos{0};
+bool close_in_start = false;
+void run() {
+    ++runs;
+    State& s = st();
+    for (int i = 0; i < 200 && !s.closing.load(std::memory_order_acquire); i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    on_flag.store(false, std::memory_order_relaxed);
+    ++ends;
+    s.ended.set_value();
+}
+void let_go() { ++let_gos; wanted = false; }
+void close();
+bool make_session() { if (close_in_start) close(); return true; }   // (the window closed while the session was made)
+
+// CUT
+
+void fresh(const char* name, bool in_start) {
+    scenario = name;
+    now = new State;
+    on_flag = false, wanted = true, close_asked = false, close_in_start = in_start;
+    runs = ends = let_gos = 0;
+}
+void settled() { std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
+
+int main() {
+    fresh("closed while the session is made", true);
+    start();
+    settled();
+    CHECK(runs == 0);   // (no thread started after the close)
+    CHECK(let_gos == 1 && !on());
+    fresh("closed before the start", false);
+    close();
+    start();
+    settled();
+    CHECK(runs == 0);
+    fresh("started, then closed", false);
+    start();
+    close();
+    CHECK(runs == 1 && ends == 1 && !on());   // (ended before close returned: joined)
+    fresh("two closes at once", false);
+    start();
+    std::thread a([] { close(); }), b([] { close(); });
+    a.join(), b.join();
+    CHECK(runs == 1 && ends == 1 && !on());
+    std::printf("the headset's start and close: 4 cases, no thread after a close\n");
+    return 0;
+}
+'''
+
+
 def program(text):
     cut = "\n\n".join(block(text, marker) for marker in ("void let_go() {", "bool submit_and_wait() {", "void run() {"))
     return CLOSE_GPU.replace("// CUT", cut)
+
+
+def start_close(text):
+    return START_CLOSE.replace("// CUT", "\n\n".join(block(text, marker) for marker in ("void start() {", "void close() {")))
 
 
 def build_and_run(cxx, source, tmp, name):
@@ -144,10 +235,11 @@ def main():
     args = parser.parse_args()
     text = SOURCE.read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="headset-lifetime-") as tmp:
-        out = build_and_run(args.cxx, program(text), Path(tmp), "close-gpu")
-        print(out.stdout + out.stderr, end="")
-        if out.returncode:
-            raise SystemExit(1)
+        for name, source in (("close-gpu", program(text)), ("start-close", start_close(text))):
+            out = build_and_run(args.cxx, source, Path(tmp), name)
+            print(out.stdout + out.stderr, end="")
+            if out.returncode:
+                raise SystemExit(1)
 
 
 if __name__ == "__main__":

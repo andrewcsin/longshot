@@ -509,7 +509,13 @@ mod tests {
     fn the_renderers_own_lines_come_back_byte_for_byte() {
         use host_sys::settings_link::{LsRendererStatus, STATUS_TEXT_BYTES};
         let put = |to: &mut [u8; STATUS_TEXT_BYTES], t: &str| to[..t.len()].copy_from_slice(t.as_bytes());
-        let mut st = LsRendererStatus { lines_known: 1, memory_budget: 3, auto_steps: 2, auto_went_down: 1, ..Default::default() };
+        let mut st = LsRendererStatus {
+            lines_known: 1,
+            memory_budget: 3,
+            auto_steps: 2,
+            auto_went_down: 1,
+            ..Default::default()
+        };
         st.auto_for = 0x10de_2204_0000_00a1;
         st.auto_tuned = 0x0000_0000_0000_00ff;
         put(&mut st.gpu_device_id, "10de:2204:0");
@@ -702,8 +708,7 @@ mod tests {
             let (a, b) = (format!("\"id\": \"{k}\""), format!("\"id\":\"{k}\""));
             manifests.iter().any(|m| m.contains(&a) || m.contains(&b))
         };
-        let unknown: Vec<&String> =
-            frozen.iter().filter(|k| !declared(k) && k.as_str() != "discord_status").collect();
+        let unknown: Vec<&String> = frozen.iter().filter(|k| !declared(k) && k.as_str() != "discord_status").collect();
         assert!(unknown.is_empty(), "FROZEN keys no built-in mod declares: {unknown:?}");
         text.push_str(
             "audio_output_device_id={0.0.1.00000000}.{abc}\naudio_output_device_name=Speakers\nfullscreen_monitor_id=DISPLAY2\n\

@@ -256,7 +256,7 @@ struct OwnLines {
 };
 std::mutex own_lines_mu;
 OwnLines own_lines;
-uint32_t auto_asked = 0;   // (LsRendererStatus.auto_asked: each ask for Auto (this PC)'s settings, the game's to make)
+std::atomic<uint32_t> auto_asked{0};   // (LsRendererStatus.auto_asked: each ask for Auto (this PC)'s settings, the game's to make; the card's thread asks, the status reads it on the game's)
 void save() {
     // (one writer at a time: the present's thread and the game's, menu_option_set)
     std::lock_guard lk(options_save_mu);
@@ -1818,7 +1818,7 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
     }
     auto_chosen();   // (the hardware changed: the renderer's part here, the rows the game's)
     opts.preset = kAutoPreset;
-    auto_asked++;   // (#2434 f: the game sets the Quality preset Auto and its rows at the save below, engine_rules preset_lines)
+    auto_asked.fetch_add(1, std::memory_order_acq_rel);   // (#2434 f: the game sets the Quality preset Auto and its rows at the save below, engine_rules preset_lines)
     save();   // (for the next start: host/nn_applet.c read handheld_profile and output_res once, at boot in host/hos_main.c, before this)
     logf("vk: Auto (this PC): %s: %s (%s)", first ? "first start" : "the hardware changed", auto_choice.why, hw_line);
 }
@@ -2786,7 +2786,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     {   // (the options file's lines that are the renderer's own: the game writes them)
         std::lock_guard ol(own_lines_mu);
         out->lines_known = own_lines.known ? 1 : 0;
-        out->auto_asked = auto_asked;
+        out->auto_asked = auto_asked.load(std::memory_order_acquire);
         out->memory_budget = own_lines.memory_budget;
         out->auto_steps = own_lines.auto_steps, out->auto_went_down = own_lines.auto_went_down ? 1 : 0;
         out->auto_for = own_lines.auto_for, out->auto_tuned = own_lines.auto_tuned;

@@ -1196,7 +1196,7 @@ static int setting_find(const char *name, HosControlSetting *out) {
         if (name_match(name, out)) return 1;
     return 0;
 }
-/* any setting at all: a renderer row, or one of the game side's */
+/* any setting at all: the game's settings service lists one */
 static int settings_there(void) {
     HosControlSetting s;
     return G.game->game_setting && G.game->game_setting(0, &s);
@@ -1205,7 +1205,7 @@ static void cmd_option_get(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
     const char *name = str_arg(d, req, "name");
     HosControlSetting s;
-    if (!settings_there()) return reply_error(c, id, "unavailable", "no Insert menu (the Vulkan renderer has not started)");
+    if (!settings_there()) return reply_error(c, id, "unavailable", "no settings yet (the game's settings service has not started)");
     Buf b = {0};
     if (name) {
         if (!setting_find(name, &s)) return reply_error(c, id, "not_found", "no setting %.100s", name);
@@ -1232,14 +1232,12 @@ static void cmd_option_set(int ci, const JDoc *d, int req, const char *id) {
         return reply_error(c, id, "bad_request", "option_set: name, and value (a number, or true or false)");
     if (v->type == J_NUM && (v->num < -1e9 || v->num > 1e9)) return reply_error(c, id, "bad_request", "value: out of range");
     HosControlSetting s, now;
-    if (!settings_there()) return reply_error(c, id, "unavailable", "no Insert menu (the Vulkan renderer has not started)");
+    if (!settings_there()) return reply_error(c, id, "unavailable", "no settings yet (the game's settings service has not started)");
     if (!setting_find(name, &s)) return reply_error(c, id, "not_found", "no setting %.100s", name);
     const int value = v->type == J_NUM ? (int)lround(v->num) : v->type == J_TRUE;
     memset(&now, 0, sizeof now);
     /* (through the game's settings service, as the player sets it) */
     const int r = G.game->game_setting_set ? G.game->game_setting_set(s.key, value, &now) : 0;
-    if (r == -2) return reply_error(c, id, "failed", "%s: no step reaches %d on this PC (left as it was)", s.key, value);
-    if (r < 0) return reply_error(c, id, "failed", "%s: nothing to choose on this PC (the menu shows it greyed)", s.key);
     if (r == 0) return reply_error(c, id, "not_found", "no setting %.100s (gone meanwhile)", name);
     ctl_log("control: setting %s %d -> %d", now.key, s.value, now.value);
     Buf b = {0};

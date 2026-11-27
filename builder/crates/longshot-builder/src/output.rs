@@ -50,7 +50,63 @@ pub fn chosen() -> Output {
     CHOSEN.get().copied().unwrap_or(Output::Text)
 }
 
-/// `--output <value>` (or `--output=<value>`) taken out of `args` (before a `--`): the output asked, or the error's
+/// Whether the command requested JSON, including when another argument could not be parsed.
+pub fn json_requested(args: &[String]) -> bool {
+    let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+    args[..end].iter().any(|arg| arg == "--output=json")
+        || args[..end].windows(2).any(|pair| pair[0] == "--output" && pair[1] == "json")
+}
+
+/// A builder diagnostic, formatted consistently with the selected output.
+pub fn log(text: impl Into<String>) {
+    let text = text.into();
+    if chosen() == Output::Json {
+        build_core::report::Reporter::stdout(build_core::report::Format::Json).log(text);
+    } else {
+        eprintln!("longshot: {text}");
+    }
+}
+
+pub fn stdout(text: std::fmt::Arguments<'_>) {
+    if chosen() == Output::Json {
+        log(text.to_string());
+    } else {
+        println!("{text}");
+    }
+}
+
+pub fn stderr(text: std::fmt::Arguments<'_>) {
+    if chosen() == Output::Json {
+        log(text.to_string());
+    } else {
+        eprintln!("{text}");
+    }
+}
+
+pub fn tool_output(output: &std::process::Output) {
+    use std::io::Write;
+    if chosen() == Output::Json {
+        for line in [&output.stdout, &output.stderr].into_iter().flat_map(|bytes| bytes.split(|b| *b == b'\n')) {
+            if !line.is_empty() {
+                log(String::from_utf8_lossy(line).trim_end_matches('\r'));
+            }
+        }
+    } else {
+        let _ = std::io::stdout().write_all(&output.stdout);
+        let _ = std::io::stderr().write_all(&output.stderr);
+    }
+}
+
+pub fn tool_status(command: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    if chosen() != Output::Json {
+        return build_core::child::status(command);
+    }
+    let output = build_core::child::output(command)?;
+    tool_output(&output);
+    Ok(output.status)
+}
+
+/// `--output <value>` (or `--output=<value>`) taken out of `args` before a `--`: the output asked, or the error's
 /// text. The others left as they were.
 pub fn take(args: &mut Vec<String>) -> Result<Option<Output>, String> {
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
@@ -131,6 +187,11 @@ mod tests {
         let mut a = w("--output=user -w");
         assert_eq!(take(&mut a), Ok(Some(Output::User)));
         assert_eq!(a, w("-w"));
+        let mut a = w("build --output=json -- --output json");
+        assert!(json_requested(&a));
+        assert_eq!(take(&mut a), Ok(Some(Output::Json)));
+        assert_eq!(a, w("build -- --output json"));
+        assert!(!json_requested(&a));
         let mut a = w("-- --output json");
         assert_eq!(take(&mut a), Ok(None), "the game's");
         assert!(take(&mut w("--output")).is_err());

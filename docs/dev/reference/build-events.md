@@ -63,13 +63,13 @@ builds use their usual startup.
 | `build_progress` | `fraction` (0 to 1), `seconds` (estimated seconds left) | The estimate across the whole plan. It starts at zero, updates when the builder learns the work or sees its progress, and includes the estimated shader wait. A standalone build reports 1 before `done`. A play-triggered build still has a handoff after `done`. |
 | `play_plan` | `rebuild` (reason, or `null`) | The fast check found whether Play or a game-requested reload needs a build. A rebuild is followed by `build_plan` if build setup succeeds. |
 | `game_starting` | — | The builder negotiated launcher-managed startup and is about to spawn the game. |
-| `startup_progress` | `stage` (`shaders` or `pipelines`), `permille` (0 to 1000), optional `seconds` | The game reports renderer startup on the inherited builder stdout. The percentage and estimate cover the remaining game startup work reported by the renderer. |
+| `startup_progress` | `stage` (`shaders` or `pipelines`), `permille` (0 to 1000), optional `seconds` | The builder forwards renderer startup progress from the game. The percentage and estimate cover the remaining game startup work reported by the renderer. |
 | `game_ready` | — | The game window thread has revealed the window as the first game frame is handed to the renderer. |
 | `game_started` | — | The builder successfully spawned the game. Managed launches complete the handoff at `game_ready`. |
 | `compile_plan` | `changed`, `total` | Once the compile knows how many units it compiles of all of them (the others come from the store). |
 | `unit` | `name`, `seconds`, `result`: `compiled`, `cached`, `retried` (compiled again alone after failing among others) or `failed` | A unit of the compile done. |
 | `eta` | `seconds` | The compile's time left, from what earlier builds took on this PC. |
-| `log` | `text` | A line of the build's log ("details"). |
+| `log` | `text`, optional `source` (`game`) and `stream` (`stdout` or `stderr`) | A diagnostic from the builder or its game process. Game output is wrapped as log events while startup progress is forwarded directly. |
 | `warning` | `code`, `text` | Something the player may want to know or fix, that does not stop the build. |
 | `check` | `ok`, `build` (main's build id, short), `text` | `longshot-builder check`'s answer. |
 | `stamps` | `stamps`: `{"compiler": ..., "translator": ...}` (the SHA-256 of tools.lock's compiler, sysroot and `cpm` lines; the shader translator's stamp, the renderer's `LONGSHOT_SHADER_STAMP`) | `longshot-builder stamps`'s answer: what a launcher keys a game folder's shader caches by (two builders with the same two keep each other's). A build writes both into `longshot_version.txt` (`compiler_stamp=`, `translator_stamp=`). |

@@ -31,8 +31,8 @@ impl Tee {
         Tee { out, files: vec![file], line: Vec::new(), who: Who::here() }
     }
 
-    /// stdout and `files` (each made again; one that cannot be opened is left out, said on stderr).
-    pub fn new(out: Box<dyn Write + Send>, files: &[&Path]) -> Tee {
+    /// stdout and `files` (each made again; one that cannot be opened is reported and left out).
+    pub fn new(out: Box<dyn Write + Send>, files: &[&Path], mut report: impl FnMut(String)) -> Tee {
         let mut opened = Vec::new();
         for f in files {
             if let Some(dir) = f.parent() {
@@ -40,7 +40,7 @@ impl Tee {
             }
             match std::fs::File::create(f) {
                 Ok(h) => opened.push(h),
-                Err(e) => eprintln!("the build log {} was not opened: {e}", f.display()),
+                Err(e) => report(format!("the build log {} was not opened: {e}", f.display())),
             }
         }
         Tee { out, files: opened, line: Vec::new(), who: Who::here() }
@@ -95,7 +95,7 @@ mod tests {
     fn whole_lines_without_the_home_folder() {
         let d = crate::scratch("log");
         let f = d.join("build.log");
-        let mut t = Tee::new(Box::new(std::io::sink()), &[&f]);
+        let mut t = Tee::new(Box::new(std::io::sink()), &[&f], |error| panic!("{error}"));
         t.who = Who { home: "/home/player".into(), user: "player".into(), folder: String::new(), windows: false };
         write!(t, "reading /home/player/Games/x.nup").unwrap();
         writeln!(t, " now, from /media/player/usb").unwrap();

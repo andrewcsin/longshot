@@ -284,7 +284,8 @@ fn checked_sample(entry: u64) -> Function {
     let nan = body.push(hb, Op::FCmp(FPred::Uno, sum, sum));
     let r = body.push(hb, Op::Select(nan, p1, sum));
     body.terminate(hb, Term::Return);
-    let helper = Helper { name: "lifter.test.add".into(), params: vec![Type::F32, Type::F32], body, result: r };
+    let helper =
+        Helper { name: "lifter.test.add".into(), params: vec![Type::F32, Type::F32], body, result: r, mid: None };
 
     let mut f = Function::new(entry);
     let h = f.add_helper(helper);
@@ -310,6 +311,128 @@ fn checked_sample(entry: u64) -> Function {
     f.terminate(b, Term::Return);
     f.verify().unwrap();
     f
+}
+
+/// A helper of `params`, its body `f(params' values)` (one block).
+fn helper_of(
+    name: &str,
+    params: &[Type],
+    body_of: impl FnOnce(&mut Function, mir::BlockId, &[mir::Value]) -> mir::Value,
+) -> mir::Helper {
+    let mut body = Function::new(0);
+    let b = body.start;
+    let ps: Vec<mir::Value> =
+        params.iter().enumerate().map(|(i, &ty)| body.push(b, Op::Param { index: i as u8, ty })).collect();
+    let result = body_of(&mut body, b, &ps);
+    body.terminate(b, Term::Return);
+    mir::Helper { name: name.into(), params: params.to_vec(), body, result, mid: None }
+}
+
+/// A function of one float add of `ty` (a single, or a vector of two: V0's and V1's low bits) with its slow path, the
+/// helper's (`lifter.fp.add.*`: its second operand where the sum is a NaN), and with `mid` a middle path (its test: any
+/// subnormal; its value: the sum's first operand where it is a NaN). What they compute does not matter here: how the
+/// writer calls them does.
+fn mid_sample(entry: u64, ty: Type, mid: bool) -> Function {
+    use mir::{FBinOp, FClass, FPred};
+    let spell = if ty == Type::F32 { "f32" } else { "v2f32" };
+    let params = [ty, ty, Type::I64];
+    let nan_or = |which: usize| {
+        move |f: &mut Function, b: mir::BlockId, p: &[mir::Value]| {
+            let sum = f.push(b, Op::FBin(FBinOp::Add, p[0], p[1]));
+            let nan = f.push(b, Op::FCmp(FPred::Uno, sum, sum));
+            f.push(b, Op::Select(nan, p[which], sum))
+        }
+    };
+    let mut helper = helper_of(&format!("lifter.fp.add.{spell}.{spell}.i64"), &params, nan_or(1));
+    if mid {
+        let test = helper_of(&format!("lifter.fp.mid.subnormal.{spell}.{spell}.{spell}"), &[ty, ty, ty], |f, b, p| {
+            let mut any = None;
+            for &x in p {
+                let t = f.push(b, Op::FClass(FClass::Subnormal, x));
+                let t = if ty.is_vector() { f.push(b, Op::Reduce(mir::Reduce::Or, t)) } else { t };
+                any = Some(any.map_or(t, |a| f.push(b, Op::Bin(BinOp::Or, a, t))));
+            }
+            any.unwrap()
+        });
+        let value = helper_of(&format!("lifter.fp.mid.add.{spell}.{spell}.i64"), &params, nan_or(0));
+        helper.mid = Some(Box::new(mir::Mid { test, value }));
+    }
+    let mut f = Function::new(entry);
+    let h = f.add_helper(helper);
+    let b = f.start;
+    let mut operand = |n: u8| {
+        let v = f.push(b, Op::Get(Loc::V(n)));
+        let lo = f.push(b, Op::Extract(v, 0));
+        if ty == Type::F32 {
+            let lo = f.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, lo));
+            f.push(b, Op::Bitcast(Type::F32, lo))
+        } else {
+            f.push(b, Op::Bitcast(ty, lo))
+        }
+    };
+    let (x, y) = (operand(0), operand(1));
+    let fpcr = f.push(b, Op::Get(Loc::Fpcr));
+    let fast = f.push(b, Op::FBin(FBinOp::Add, x, y));
+    let tiny = f.push(b, Op::FClass(FClass::NanOrSubnormal, fast));
+    let slow = if ty.is_vector() { f.push(b, Op::Reduce(mir::Reduce::Or, tiny)) } else { tiny };
+    let r = f.push(b, Op::Checked { fast, slow, helper: h, args: vec![x, y, fpcr] });
+    let bits = f.push(b, Op::Bitcast(if ty == Type::F32 { Type::I32 } else { Type::I64 }, r));
+    let bits = if ty == Type::F32 { f.push(b, Op::Cast(mir::Cast::Zext, Type::I64, bits)) } else { bits };
+    let zero = f.push(b, Op::Const { ty: Type::I128, value: 0 });
+    let zero = f.push(b, Op::Bitcast(mir::V128, zero));
+    let v = f.push(b, Op::Insert(zero, 0, bits));
+    f.push(b, Op::Set(Loc::V(2), v));
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    f
+}
+
+#[test]
+fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
+    for ty in [Type::F32, Type::Vec(2, mir::Elem::F32)] {
+        let t = llvm_type(ty);
+        let spell = if ty == Type::F32 { "f32" } else { "v2f32" };
+        // (two functions with the middle path, one without it, in one module: each helper written once)
+        let mut m = Module::new(Options::default());
+        m.add(&mid_sample(0x8000_5000, ty, true), Runs::default());
+        m.add(&mid_sample(0x8000_6000, ty, true), Runs::default());
+        m.add(&mid_sample(0x8000_7000, ty, false), Runs::default());
+        let text = m.finish();
+        let test = format!("@lifter.fp.mid.subnormal.{spell}.{spell}.{spell}");
+        let value = format!("@lifter.fp.mid.add.{spell}.{spell}.i64");
+        let full = format!("@lifter.fp.add.{spell}.{spell}.i64");
+        assert_eq!(text.matches(&format!("define internal i1 {test}({t} %p0, {t} %p1, {t} %p2) #5 {{")).count(), 1);
+        assert_eq!(text.matches(&format!("define internal {t} {value}({t} %p0, {t} %p1, i64 %p2) #5 {{")).count(), 1);
+        assert_eq!(text.matches(&format!("define internal {t} {full}({t} %p0, {t} %p1, i64 %p2) #2 {{")).count(), 1);
+        assert_eq!(text.matches(&format!("= call i1 {test}(")).count(), 2, "{text}");
+        assert_eq!(text.matches(&format!("= call {t} {value}(")).count(), 2, "{text}");
+        assert_eq!(text.matches(&format!("= call {t} {full}(")).count(), 3, "{text}");
+        assert!(text.contains("attributes #5 = { nounwind willreturn alwaysinline memory(none) }"), "{text}");
+        assert!(text.contains("attributes #6 = { nounwind willreturn memory(none) }"), "{text}");
+        // (the test reads the operands and the fast value through an empty asm, in a vector register: a single as it
+        // is, a vector of two singles as a double)
+        let carrier = if ty == Type::F32 { "float" } else { "double" };
+        assert_eq!(text.matches(&format!("= call {carrier} asm \"\", \"=x,0\"({carrier} ")).count(), 6, "{text}");
+        // (three ways into the join with the middle path, two without)
+        let phis: Vec<&str> = text.lines().filter(|l| l.contains(&format!("= phi {t} "))).collect();
+        assert_eq!(phis.len(), 3, "{text}");
+        assert_eq!(phis.iter().filter(|l| l.matches("], [").count() == 2).count(), 2, "{phis:?}");
+        compiles(&text);
+        // (a module without a middle path has none of its text)
+        let mut plain = Module::new(Options { count_checks: true, ..Options::default() });
+        plain.add(&mid_sample(0x8000_7000, ty, false), Runs::default());
+        let plain = plain.finish();
+        for absent in ["lifter.fp.mid", "#5", "#6", "asm", "lifter_mid_checks"] {
+            assert!(!plain.contains(absent), "{absent}: {plain}");
+        }
+        // (counted: the middle path's runs too)
+        let mut counted = Module::new(Options { count_checks: true, ..Options::default() });
+        counted.add(&mid_sample(0x8000_5000, ty, true), Runs::default());
+        let text = counted.finish();
+        assert!(text.contains("@lifter_mid_checks = external global i64"), "{text}");
+        assert_eq!(text.matches("load i64, ptr @lifter_mid_checks").count(), 1, "{text}");
+        compiles(&text);
+    }
 }
 
 #[test]

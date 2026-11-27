@@ -9,7 +9,9 @@
 //! - the guest profile: `--profile-generate`, or `--profile <file>` [`--hot-share F`] [`--hot-max N`];
 //! - the IR: `--no-polls`, `--no-mark-bitmap`, `--sync-all-at-calls`, `--mark-each`, `--no-simplify`; `--split-over
 //!   N` (a function of more mid IR instructions is split into pieces for the compiler; 0: none) and `--split-piece N`
-//!   (about how many a piece holds);
+//!   (about how many a piece holds); `--fp-nan-mid`: the float slow paths with their middle path, as a build with
+//!   `LONGSHOT_FP_NAN_MID=1` (the log counts them), and `--fp-nan-mid-skip <entries>`, the functions left out
+//!   (`LONGSHOT_FP_NAN_MID_SKIP`'s list);
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
 //!   units), `--jobs N`, `--store <dir>`, `--force`;
 //! - `--output json|text`: the events as JSON Lines, or text (the default).
@@ -61,6 +63,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--sync-all-at-calls" => o.codegen.callee_saved = false,
             "--mark-each" => o.mark_each = true,
             "--no-simplify" => o.no_simplify = true,
+            "--fp-nan-mid" => {
+                o.fp_nan_mid.get_or_insert_with(Default::default);
+            }
+            "--fp-nan-mid-skip" => {
+                let list = value("a list of entries")?;
+                let skip = build_driver::stages::fp_nan_mid(Some("1"), Some(&list)).map_err(|e| e.to_string())?;
+                o.fp_nan_mid.get_or_insert_with(Default::default).extend(skip.unwrap_or_default());
+            }
             "--split-over" => o.split.over = number(value("a number")?)? as usize,
             "--split-piece" => o.split.piece = number(value("a number")?)?.max(1) as usize,
             "--unit-cost" => o.sizing.budget = number(value("a number")?)?.max(1),

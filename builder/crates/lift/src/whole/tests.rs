@@ -426,3 +426,81 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
     assert!(Command::new(&exe).status().unwrap().success(), "both pages marked, and only those");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// [`image_dir`] with a float add in each function (f0: `bl f1; fadd s0, s0, s1; ret`, f1: `fadd s2, s2, s3; bl HOOK;
+/// ret`), and a guest profile in which f0 ran and f1 did not: f0 in a hot unit, f1 in a cold one.
+fn float_image(dir: &Path) -> (PathBuf, PathBuf) {
+    let image = image_dir(dir);
+    let bin = image.join("image.bin");
+    let mut mem = std::fs::read(&bin).unwrap();
+    let (fadd0, fadd1) = (0x1e21_2800u32, 0x1e23_2842u32);
+    put(&mut mem, F0 + 4, &fadd0.to_le_bytes());
+    put(&mut mem, F1, &fadd1.to_le_bytes());
+    std::fs::write(&bin, &mem).unwrap();
+    let hash = profile::code_hash([0x9400_0004, fadd0, 0xd65f_03c0]);
+    let p = dir.join("guest.profile");
+    std::fs::write(&p, format!("longshot-guest-profile 1 build {BUILD}\nf {F0:x} {hash:016x} 1000\nb {F0:x} 1000\n"))
+        .unwrap();
+    (image, p)
+}
+
+#[test]
+fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_hot_units_only() {
+    let dir = scratch("fp-nan-mid");
+    let mut o = options(&dir);
+    let (image, profile) = float_image(&dir);
+    o.image = image;
+    o.profiling = Profiling::Use { path: profile, share: 0.95, max: 10 };
+    assert_eq!(o.fp_nan_mid, None, "off by default");
+    // (off, the options' text is a lift's without the option, so no unit's key moves)
+    assert_eq!(
+        codegen_text(&o),
+        format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
+    );
+    let text = |o: &LiftOptions, u: &Listed| std::fs::read_to_string(o.gen_dir.join(format!("{}.ll", u.name))).unwrap();
+    let texts = |o: &LiftOptions, units: &[Listed]| -> BTreeMap<String, String> {
+        units.iter().map(|u| (u.name.clone(), text(o, u))).collect()
+    };
+    // (by name: the outcome lists the units in the order the workers finished them)
+    let by_name =
+        |units: &[Listed]| -> BTreeMap<String, Listed> { units.iter().map(|u| (u.name.clone(), u.clone())).collect() };
+    let (hot, cold) = (format!("lifted_hot_{F0:08x}"), format!("lifted_cold_{F1:08x}"));
+    let off = run(&o, &quiet()).unwrap();
+    let off_texts = texts(&o, &off.units);
+    assert_eq!(off_texts.keys().cloned().collect::<Vec<_>>(), [cold.clone(), hot.clone()], "{off_texts:?}");
+    assert!(off_texts.values().all(|t| t.contains("@lifter.fp.add.f32.f32.i64(") && !t.contains("lifter.fp.mid")));
+    // (on: every unit lifted again under keys of their own; the hot unit's float slow path has its middle path, inline,
+    // the cold unit's not)
+    o.fp_nan_mid = Some(BTreeSet::new());
+    let on = run(&o, &quiet()).unwrap();
+    assert_eq!((on.how, on.units_lifted), (How::Lifted, 2));
+    assert_ne!(on.key, off.key);
+    let off_units = by_name(&off.units);
+    for u in &on.units {
+        assert_ne!(u.key, off_units[&u.name].key, "{}", u.name);
+    }
+    let on_texts = texts(&o, &on.units);
+    let h = &on_texts[&hot];
+    assert!(h.contains("call i1 @lifter.fp.mid.subnormal.f32.f32.f32(float "), "{h}");
+    assert!(h.contains("call float @lifter.fp.mid.add.f32.f32.i64(float "), "{h}");
+    assert!(h.contains("call float @lifter.fp.add.f32.f32.i64(float "), "{h}");
+    assert!(h.contains("attributes #5 = { nounwind willreturn alwaysinline memory(none) }"), "{h}");
+    assert_eq!(on_texts[&cold], off_texts[&cold], "the cold unit's text as without the option");
+    if let Some(cc) = clang() {
+        compiles(&cc, &o.gen_dir.join(format!("{hot}.ll")), &o.gen_dir.join("rt"));
+    }
+    o.fp_nan_mid = Some(BTreeSet::from([F1]));
+    let skipped = run(&o, &quiet()).unwrap();
+    assert_ne!(skipped.key, on.key);
+    // (with the hot function left out, the units are the lift's without it, text for text: the option touches nothing
+    // else)
+    o.fp_nan_mid = Some(BTreeSet::from([F0]));
+    let none = run(&o, &quiet()).unwrap();
+    assert_eq!(texts(&o, &none.units), off_texts);
+    // (and off again: the first lift's key and units)
+    o.fp_nan_mid = None;
+    let back = run(&o, &quiet()).unwrap();
+    assert_eq!(back.key, off.key);
+    assert_eq!(by_name(&back.units), off_units);
+    let _ = std::fs::remove_dir_all(&dir);
+}

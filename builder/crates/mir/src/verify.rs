@@ -394,6 +394,27 @@ fn verify_helper(h: &Helper) -> Result<(), VerifyError> {
     if !f.block(f.start).insts.contains(&h.result) || f.ty(h.result).is_none() {
         return Err(fail(format!("the result {} is no value of the body", h.result)));
     }
+    let Some(mid) = &h.mid else { return Ok(()) };
+    // (a middle path: its test of the parameters but FPCR and the fast value, its value of the parameters)
+    let (fpcr_less, ret) = (&h.params[..h.params.len().saturating_sub(1)], h.ret());
+    let test_params: Vec<Type> = fpcr_less.iter().copied().chain([ret]).collect();
+    for (m, params, want) in [(&mid.test, &test_params, Type::I1), (&mid.value, &h.params, ret)] {
+        if m.mid.is_some() {
+            return Err(fail(format!("its middle path {} has a middle path", m.name)));
+        }
+        if m.name == h.name || !m.name.starts_with("lifter.fp.mid.") {
+            return Err(fail(format!("its middle path is named {} (a lifter.fp.mid. name of its own)", m.name)));
+        }
+        if &m.params != params || m.ret() != want {
+            return Err(fail(format!(
+                "its middle path {} is ({:?}) -> {}, not ({params:?}) -> {want}",
+                m.name,
+                m.params,
+                m.ret()
+            )));
+        }
+        verify_helper(m)?;
+    }
     Ok(())
 }
 
@@ -618,7 +639,62 @@ mod tests {
             body.push(body.start, op);
         }
         body.terminate(body.start, Term::Return);
-        Helper { name: "h".into(), params: vec![ty], body, result: p }
+        Helper { name: "h".into(), params: vec![ty], body, result: p, mid: None }
+    }
+
+    /// A helper of `params` whose body returns a constant of `ret` (or its parameter `ret_param`), named `name`.
+    fn helper_of(name: &str, params: &[Type], ret: Type, ret_param: Option<u8>) -> Helper {
+        let mut body = Function::new(0);
+        let ps: Vec<Value> =
+            params.iter().enumerate().map(|(i, &ty)| body.push(body.start, Op::Param { index: i as u8, ty })).collect();
+        let result = match ret_param {
+            Some(i) => ps[usize::from(i)],
+            None => body.push(body.start, Op::Const { ty: ret, value: 0 }),
+        };
+        body.terminate(body.start, Term::Return);
+        Helper { name: name.into(), params: params.to_vec(), body, result, mid: None }
+    }
+
+    #[test]
+    fn checks_middle_paths() {
+        // (a float helper of (f32, f32, i64) -> f32; its test of (f32, f32, the fast f32) -> i1, its value of its own
+        // parameters)
+        let (f, i64t, i1) = (Type::F32, Type::I64, Type::I1);
+        let with = |test: Helper, value: Helper| {
+            let mut h = helper_of("lifter.fp.add.f32.f32.i64", &[f, f, i64t], f, Some(0));
+            h.mid = Some(Box::new(Mid { test, value }));
+            let mut g = Function::new(0x1000);
+            let id = g.add_helper(h);
+            let b = g.start;
+            let v = g.push(b, Op::Get(Loc::V(0)));
+            let x = g.push(b, Op::Bitcast(Type::I128, v));
+            let x = g.push(b, Op::Cast(Cast::Trunc, Type::I32, x));
+            let x = g.push(b, Op::Bitcast(f, x));
+            let fpcr = g.push(b, Op::Get(Loc::Fpcr));
+            let nan = g.push(b, Op::FCmp(FPred::Uno, x, x));
+            g.push(b, Op::Checked { fast: x, slow: nan, helper: id, args: vec![x, x, fpcr] });
+            g.terminate(b, Term::Return);
+            g.verify()
+        };
+        let test = || helper_of("lifter.fp.mid.sub.f32.f32.f32", &[f, f, f], i1, None);
+        let value = || helper_of("lifter.fp.mid.add.f32.f32.i64", &[f, f, i64t], f, Some(1));
+        with(test(), value()).unwrap();
+        let e = with(helper_of("lifter.fp.mid.sub.f32.f32.f32", &[f, f, i64t], i1, None), value()).unwrap_err();
+        assert!(e.what.contains("is ([F32, F32, I64]) -> i1, not ([F32, F32, F32]) -> i1"), "{e}");
+        let e = with(test(), helper_of("lifter.fp.mid.add.f32.f32.i64", &[f, f, i64t], i1, None)).unwrap_err();
+        assert!(e.what.contains("-> i1, not"), "{e}");
+        let e = with(test(), helper_of("lifter.fp.add.f32.f32.i64", &[f, f, i64t], f, Some(0))).unwrap_err();
+        assert!(e.what.contains("a lifter.fp.mid. name of its own"), "{e}");
+        let mut nested = value();
+        nested.mid = Some(Box::new(Mid { test: test(), value: value() }));
+        assert!(with(test(), nested).unwrap_err().what.contains("has a middle path"));
+        let mut impure = value();
+        impure.body = Function::new(0);
+        let p = impure.body.push(impure.body.start, Op::Param { index: 1, ty: f });
+        impure.body.push(impure.body.start, Op::Get(Loc::X(0)));
+        impure.body.terminate(impure.body.start, Term::Return);
+        impure.result = p;
+        assert!(with(test(), impure).unwrap_err().what.contains("whose ops are pure"));
     }
 
     #[test]

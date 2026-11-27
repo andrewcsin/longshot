@@ -210,9 +210,11 @@ impl Lifted {
 
     /// The units whose texts were made noted in gen/'s `units.txt` (after the compile, whatever came of it).
     pub fn note_texts(&self, r: &Reporter) {
-        if let Some(t) = &self.texts
-            && let Err(e) = t.0.finish()
-        {
+        let Some(t) = &self.texts else { return };
+        if let Some(note) = t.0.fp_nan_mid_note() {
+            r.log(note);
+        }
+        if let Err(e) = t.0.finish() {
             r.log(format!("lift: the units' list not updated ({e}): the next build makes those units' texts again"));
         }
     }
@@ -273,7 +275,29 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
     o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
+    // (a list [`lift`] refused is never lifted: lifted without the option here)
+    o.fp_nan_mid =
+        fp_nan_mid(crate::env("LONGSHOT_FP_NAN_MID").as_deref(), crate::env("LONGSHOT_FP_NAN_MID_SKIP").as_deref())
+            .unwrap_or(None);
     o
+}
+
+/// The float slow paths' middle path (`lift::whole::LiftOptions::fp_nan_mid`), from `LONGSHOT_FP_NAN_MID` (on when it
+/// is `1`; off, or unset: the IR and every key as without it) and `LONGSHOT_FP_NAN_MID_SKIP`, the functions left out
+/// (their entries in hex, `0x` or `f_` before each or not, split by commas or spaces).
+pub fn fp_nan_mid(on: Option<&str>, skip: Option<&str>) -> Result<Option<BTreeSet<u64>>> {
+    if on != Some("1") {
+        return Ok(None);
+    }
+    let mut entries = BTreeSet::new();
+    for word in skip.unwrap_or("").split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()) {
+        let hex = word.trim_start_matches("f_").trim_start_matches("0x");
+        let entry = u64::from_str_radix(hex, 16).map_err(|_| {
+            Error::format("LONGSHOT_FP_NAN_MID_SKIP", format!("{word:?} is no function's entry (hex, as f_8000a000)"))
+        })?;
+        entries.insert(entry);
+    }
+    Ok(Some(entries))
 }
 
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
@@ -284,6 +308,7 @@ pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> 
 
 /// The lift (`lift::whole::run`): the one place the driver calls it.
 pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
+    fp_nan_mid(crate::env("LONGSHOT_FP_NAN_MID").as_deref(), crate::env("LONGSHOT_FP_NAN_MID_SKIP").as_deref())?;
     let (out, session) = lift::whole::run_with(&lift_options(ask), r)?;
     let reused = !matches!(out.how, lift::whole::How::Lifted);
     Ok(Lifted {
@@ -339,5 +364,26 @@ impl Stages<'static> {
             compile: &CompileStage,
             assets: &crate::assets::FinishAssets,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fp_nan_mid;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn the_float_middle_path_is_read_by_value_with_its_list_of_functions_left_out() {
+        // (off unless it is 1: unset, 0, anything else; the list is read only when on)
+        for off in [None, Some("0"), Some(""), Some("yes"), Some("true")] {
+            assert_eq!(fp_nan_mid(off, Some("not hex")).unwrap(), None, "{off:?}");
+        }
+        assert_eq!(fp_nan_mid(Some("1"), None).unwrap(), Some(BTreeSet::new()));
+        assert_eq!(
+            fp_nan_mid(Some("1"), Some("f_81c7f880, 0x820e2520 8173b340,,")).unwrap(),
+            Some(BTreeSet::from([0x81c7_f880, 0x820e_2520, 0x8173_b340]))
+        );
+        let e = fp_nan_mid(Some("1"), Some("f_81c7f880,f_zz")).unwrap_err().to_string();
+        assert!(e.contains("\"f_zz\""), "{e}");
     }
 }

@@ -82,6 +82,12 @@ pub struct LiftOptions {
     pub mark_each: bool,
     /// The guest state's reads and writes left as the semantics made them.
     pub no_simplify: bool,
+    /// The float operations' slow paths with a middle path where a NaN lane and no subnormal lane is why they were
+    /// taken ([`sem::nan_mid`]; `LONGSHOT_FP_NAN_MID=1`), in the hot units' functions (where the profile says the time
+    /// goes; inline, it is code of every slow path that has it), except those of these entries
+    /// (`LONGSHOT_FP_NAN_MID_SKIP`, to find a function it changes by halves). None (the default): off, the IR and every
+    /// key as without it.
+    pub fp_nan_mid: Option<BTreeSet<u64>>,
     /// Which functions are split into pieces for the compiler, and how ([`passes::split`]).
     pub split: passes::SplitOptions,
     /// How big units are.
@@ -113,6 +119,7 @@ impl LiftOptions {
             codegen: llvm::Options::default(),
             mark_each: false,
             no_simplify: false,
+            fp_nan_mid: None,
             split: passes::SplitOptions::default(),
             sizing: Sizing::default(),
             jobs: build_core::jobs::default_jobs(),
@@ -183,9 +190,14 @@ fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The options that change every function's IR.
+/// The options that change every function's IR (an option that is off adds nothing: the text of a lift without it).
 fn codegen_text(o: &LiftOptions) -> String {
-    format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
+    let mut text =
+        format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split);
+    if let Some(skip) = &o.fp_nan_mid {
+        text.push_str(&format!(" fp_nan_mid=1 skip={skip:?}"));
+    }
+    text
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.
@@ -379,6 +391,8 @@ pub struct Session {
     planned: Vec<Unit>,
     /// The whole lift's key.
     key: String,
+    /// What [`sem::nan_mid`] did in the units made so far (the hot ones: the others have no middle path).
+    fp_nan_mid: Mutex<sem::NanMidStats>,
 }
 
 impl Session {
@@ -423,7 +437,18 @@ impl Session {
             }
             _ => (None, BTreeSet::new()),
         };
-        let mut s = Session { o: o.clone(), image, plan, edits, build, profile, hashes, planned: Vec::new(), key };
+        let mut s = Session {
+            o: o.clone(),
+            image,
+            plan,
+            edits,
+            build,
+            profile,
+            hashes,
+            planned: Vec::new(),
+            key,
+            fp_nan_mid: Mutex::new(Default::default()),
+        };
         let program = s.program();
         let key_of = |entry: u64| -> String {
             let r = s.runs(entry);
@@ -472,6 +497,22 @@ impl Session {
         matches!(self.o.profiling, Profiling::Generate)
     }
 
+    /// What [`sem::nan_mid`] did in the units made so far, as the log says it (None: it is off, or no unit was made).
+    fn fp_nan_mid_note(&self) -> Option<String> {
+        let skip = self.o.fp_nan_mid.as_ref()?;
+        let s = *self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
+        (s.checks > 0).then(|| {
+            format!(
+                "lift: LONGSHOT_FP_NAN_MID: {} of the hot units' {} float fast paths with a middle path ({:.1} %); {} \
+                 functions left out",
+                s.mid,
+                s.checks,
+                100.0 * s.mid as f64 / s.checks as f64,
+                skip.len()
+            )
+        })
+    }
+
     /// One unit's text.
     fn make(&self, unit: &Unit) -> Result<Made> {
         let program = self.program();
@@ -486,7 +527,10 @@ impl Session {
         let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
         let (mut split, mut pieces) = (0usize, 0usize);
         let mut unsupported: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let mut nan_mid = sem::NanMidStats::default();
+        let hot = unit.name.starts_with("lifted_hot_");
         for &entry in &unit.functions {
+            let mid = hot && self.o.fp_nan_mid.as_ref().is_some_and(|skip| !skip.contains(&entry));
             let mut lifted = match program.lift(entry) {
                 Ok(l) => l,
                 Err(Skip::NoFunction) => unreachable!("a discovered function"),
@@ -506,6 +550,9 @@ impl Session {
                 }
                 if !self.o.no_simplify {
                     simplified += passes::simplify(f);
+                }
+                if mid {
+                    nan_mid += sem::nan_mid(f);
                 }
                 f.verify().map_err(|e| Error::format(format!("the IR of {}", f.name()), e.to_string()))?;
             }
@@ -531,6 +578,9 @@ impl Session {
                 m.add(w, llvm::Runs { hash: runs.hash, ..llvm::Runs::default() });
             }
             sizes.push((m.size() - before) as u64);
+        }
+        if self.o.fp_nan_mid.is_some() {
+            *self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner()) += nan_mid;
         }
         let counted = m.counted().to_vec();
         let functions = m.len();
@@ -602,6 +652,12 @@ impl Texts {
         let (text, listed) = s.unit_text(name)?;
         self.made.lock().unwrap_or_else(|p| p.into_inner()).insert(listed.name.clone(), listed);
         Ok(text)
+    }
+
+    /// What [`sem::nan_mid`] did in the units whose texts were made, for the build's log (None: it is off, or no unit
+    /// was made).
+    pub fn fp_nan_mid_note(&self) -> Option<String> {
+        self.session.get()?.as_ref().ok()?.fp_nan_mid_note()
     }
 
     /// `units.txt` with the units made since noted: their content keys, sizes and costs (nothing when none were made).
@@ -875,6 +931,11 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
             simplified.dead_writes,
             simplified.dead_values
         ));
+    }
+    if units_lifted > 0
+        && let Some(note) = s.fp_nan_mid_note()
+    {
+        r.log(note);
     }
     let edited = s.edits.functions.len();
     let functions = s.plan.functions.len();

@@ -7647,22 +7647,29 @@ struct RtHome {
 };
 RtHome rt_home;   // (the render thread's alone: rt_place, rt_home_frame)
 thread_local bool rt_home_on = false;   // (on the render thread with RX_VK_RT_HOME=1 and the guard's clock)
+#ifdef _WIN32
+constexpr bool rt_windows = true;   // (RX_VK_RT_HOME unset reads as 1 here, as 0 elsewhere: rt_pin::unset_mode)
+#else
+constexpr bool rt_windows = false;
+#endif
 
-/// (longshot) The render thread's processors, from the reserved core's mask m (hos_reserved_cpus). Windows, RX_VK_RT_HOME unset
-/// or 0: its ideal processor there, and free to go to the other cores of the fastest kind when another program's thread takes
-/// it: the game's threads are kept off the core, other programs' are not. Kept to the core alone, a thread at priority 15
-/// (Intel's PresentMon service, which the Intel Graphics Software overlay runs) took its one usable logical processor for
-/// 30-40 ms at a time (Windows had parked the other) and the replay waited, ready to run, until it was done: 14-37 frames over
-/// 40 ms in each 40 s run in Castle Town's market on an i5-13600K with an Arc B580, none with the thread free to move (#838).
-/// RX_VK_RT_HOME=1: kept to the core, free to move for a while each time something holds it off (rt_home_frame); strict: kept
-/// there with no guard (rt_pin.h). Only this thread changes its own affinity. Elsewhere than on Windows: the core alone
+/// (longshot) The render thread's processors, from the reserved core's mask m (hos_reserved_cpus). Windows, RX_VK_RT_HOME=0
+/// (the kill switch): its ideal processor there, and free to go to the other cores of the fastest kind when another program's
+/// thread takes it: the game's threads are kept off the core, other programs' are not. Kept to the core alone, a thread at
+/// priority 15 (Intel's PresentMon service, which the Intel Graphics Software overlay runs) took its one usable logical
+/// processor for 30-40 ms at a time (Windows had parked the other) and the replay waited, ready to run, until it was done:
+/// 14-37 frames over 40 ms in each 40 s run in Castle Town's market on an i5-13600K with an Arc B580, none with the thread free
+/// to move (#838). Unset or RX_VK_RT_HOME=1 (Windows' default since 11-27): kept to the core, free to move for a while each
+/// time something holds it off (rt_home_frame); strict: kept there with no guard (rt_pin.h). Only this thread changes its own
+/// affinity. Elsewhere than on Windows: the core alone
 void rt_place(uint64_t m) {
     uint64_t fastest = 0, proc = 0;
 #ifdef _WIN32
     constexpr bool windows = true;
     bool known = true, ms_known = true;
-    const char* v = getenv("RX_VK_RT_HOME");
-    rt_pin::Mode mode = rt_pin::mode(v, &known);
+    const char* env = getenv("RX_VK_RT_HOME");
+    const char* v = env ? env : "1 (unset: the default)";   // (what the lines say it is)
+    rt_pin::Mode mode = rt_pin::mode(env, windows, &known);
     {
         DWORD_PTR p = 0, sys = 0;
         if (!GetProcessAffinityMask(GetCurrentProcess(), &p, &sys)) p = 0;
@@ -7670,7 +7677,7 @@ void rt_place(uint64_t m) {
         fastest = fastest_kind_cpus();
     }
 #ifndef RT_HOME_CLOCK
-    const bool no_clock = mode == rt_pin::Mode::Home;   // (no guard here: as unset)
+    const bool no_clock = mode == rt_pin::Mode::Home;   // (no guard here: as 0)
     if (no_clock) mode = rt_pin::Mode::Free;
 #else
     constexpr bool no_clock = false;
@@ -7696,9 +7703,8 @@ void rt_place(uint64_t m) {
         if (pl.mask != m) logf("vk: the replay thread may run on logical processors %#llx", (unsigned long long)pl.mask);
     }
 #ifdef _WIN32
-    if (!v) return;   // (unset: as before, nothing more said)
     if (!set) {   // (the base's line said where it runs: nothing kept, no guard)
-        logf("vk: RX_VK_RT_HOME=%s: the placement was refused (above): as unset", v);
+        logf("vk: RX_VK_RT_HOME=%s: the placement was refused (above): no guard", v);
         return;
     }
     const int held = rt_pin::held_ms(getenv("RX_VK_RT_HOME_MS"), &ms_known);
@@ -7706,15 +7712,15 @@ void rt_place(uint64_t m) {
         logf("vk: RX_VK_RT_HOME=%s%s, RX_VK_RT_HOME_MS=%s%s", v, known ? "" : " (not understood: 0)",
              getenv("RX_VK_RT_HOME_MS") ? getenv("RX_VK_RT_HOME_MS") : "unset", ms_known ? "" : " (not understood: 4)");
     if (pl.refused == rt_pin::kOutsideProcess)
-        logf("vk: RX_VK_RT_HOME=%s: the reserved core %#llx is not all inside the process's affinity %#llx: free to move, as unset",
+        logf("vk: RX_VK_RT_HOME=%s: the reserved core %#llx is not all inside the process's affinity %#llx: free to move, as 0",
              v, (unsigned long long)m, (unsigned long long)proc);
     else if (pl.refused == rt_pin::kNotFastest)
-        logf("vk: RX_VK_RT_HOME=%s: the reserved core %#llx is not all of the fastest kind %#llx: free to move, as unset", v,
+        logf("vk: RX_VK_RT_HOME=%s: the reserved core %#llx is not all of the fastest kind %#llx: free to move, as 0", v,
              (unsigned long long)m, (unsigned long long)fastest);
     else if (no_clock)
-        logf("vk: RX_VK_RT_HOME=%s: no clock for the guard on this CPU: free to move, as unset", v);
+        logf("vk: RX_VK_RT_HOME=%s: no clock for the guard on this CPU: free to move, as 0", v);
     else if (mode == rt_pin::Mode::Free)
-        logf("vk: RX_VK_RT_HOME=%s: free to move, as unset", v);
+        logf("vk: RX_VK_RT_HOME=%s: free to move (the placement before the default was 1)", v);
     else if (mode == rt_pin::Mode::Strict || pl.wide == pl.mask)   // (strict; or no wider placement to go to: no guard)
         logf("vk: RX_VK_RT_HOME=%s: the render thread is kept to logical processors %#llx, no guard%s (ideal processor %d)", v,
              (unsigned long long)pl.mask, mode == rt_pin::Mode::Strict ? "" : ", none wider to go to", pl.ideal);
@@ -7740,7 +7746,7 @@ void rt_place(uint64_t m) {
 #endif
 }
 #ifdef RT_HOME_CLOCK
-/// (longshot, RX_VK_RT_HOME=1) The guard gives up: the render thread free to move for the rest of the run, as unset
+/// (longshot, RX_VK_RT_HOME=1) The guard gives up: the render thread free to move for the rest of the run, as 0
 void rt_home_off(const char* why) {
     rt_home_on = false;
     DWORD_PTR proc = 0, sys = 0;   // (the wide mask within the process's affinity now, which a launcher may have narrowed)
@@ -7749,7 +7755,7 @@ void rt_home_off(const char* why) {
     if (!(to & ~rt_home.home)) to = (uint64_t)proc;   // (none of the wide mask left beside the core: where the process may run)
     if (!to) to = rt_home.wide;   // (the process's affinity unreadable, threads in several groups: the wide mask as it was)
     if (to && SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to))
-        logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as unset", why,
+        logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as 0", why,
              (unsigned long long)to);
     else
         logf("vk: RX_VK_RT_HOME: %s: the render thread could not be let free to move (%#llx, error %lu): it stays where it is, "
@@ -7928,12 +7934,13 @@ void replay_thread_main() {
     fps_render_thread();   // (the FPS counter's render lane is this thread's)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // (on the core the host keeps free of the game's threads, hos_reserved_cpus: its last physical one)
-    // (none kept, a cache core choice or too few cores: the thread is not placed, and RX_VK_RT_HOME set says so, as it does
-    // nothing then)
+    // (none kept, a cache core choice or too few cores: the thread is not placed, and RX_VK_RT_HOME on (Windows' default) says
+    // so, as it does nothing then)
     const uint64_t m = host->reserved_cpus ? host->reserved_cpus() : 0;
     if (m) rt_place(m);
-    else if (const char* v = getenv("RX_VK_RT_HOME"); rt_pin::mode(v) != rt_pin::Mode::Free)
-        logf("vk: RX_VK_RT_HOME=%s: the host keeps no core free for the render thread on this PC, so it moves freely, as unset", v);
+    else if (const char* v = getenv("RX_VK_RT_HOME"); rt_pin::mode(v, rt_windows) != rt_pin::Mode::Free)
+        logf("vk: RX_VK_RT_HOME=%s: the host keeps no core free for the render thread on this PC, so it moves freely, as 0",
+             v ? v : "1 (unset: the default)");
     // (longshot, the render thread) A present that comes while a queue is stopped at a wait for an event the CPU signals is
     // held until that signal's job, RX_VK_HOLD_MS at most. OoT submits its presentation queue's work before the frame's data
     // is all written, behind such a wait, and signals when it is; its presenting thread then polls the frame's event, which

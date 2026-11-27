@@ -1,6 +1,7 @@
 // (longshot) Where the render thread (vk_replay.cpp replay_thread_main, through rt_place) may run on Windows, RX_VK_RT_HOME:
-// free to move (unset or 0, as since #838), kept to its core with a guard (1), or kept there with none (strict). Kept apart
-// so the choice and the guard's rule are checked without the renderer (tests/test_rt_pin.py).
+// kept to its core with a guard (unset or 1, the default on Windows since 11-27), free to move (0, the kill switch: as since
+// #838), or kept there with none (strict). Kept apart so the choice and the guard's rule are checked without the renderer
+// (tests/test_rt_pin.py).
 //
 // The host keeps one core free of the game's threads for the render thread (hos_reserved_cpus). Since #838 the thread on
 // Windows only prefers it: its ideal processor is there, and it may run on every core of the fastest kind, because kept to
@@ -38,7 +39,12 @@
 // A hold widens it for a stay (kStayNs, 2 s), then it goes home; a hold within kQuietNs (a minute) at home doubles the
 // next stay, up to kStayMaxNs (30 s); a minute at home with none takes it back to 2 s. Nothing latches: a PC with #838's
 // stalls is wide nearly always, a false hold costs its stay. Widening and going home are each one affinity call.
-// Elsewhere than on Windows the thread is kept to the core whatever the switch says, as before.
+// Elsewhere than on Windows the thread is kept to the core whatever the switch says, as before: unset there reads as 0, and
+// the guard is neither built for nor measured on Linux.
+//
+// The default (11-27): on Windows unset is 1, chosen from the standard test (Market, child, uncapped: +5.8 % frames kept
+// home with the guard on a Ryzen 7 5700X3D) and the Test Farm's runs, both in #2240. RX_VK_RT_HOME=0 (off, false, no, empty)
+// is the kill switch: the placement before it, exactly.
 #pragma once
 
 #include <cstdint>
@@ -59,11 +65,15 @@ constexpr bool is(const char* a, const char* b, const char* word) {
 }
 }   // namespace detail
 
-/// RX_VK_RT_HOME's mode from its value (null: unset). Unset, empty, 0, off, false, no: Free (env_on's off values); 1, on,
-/// true, yes: Home; strict: Strict; any case. *known: false for a value it does not understand, which then counts as Free
-constexpr Mode mode(const char* v, bool* known = nullptr) {
+/// What RX_VK_RT_HOME unset gives: Home on Windows, Free elsewhere (where place keeps the thread to the core whatever it is)
+constexpr Mode unset_mode(bool windows) { return windows ? Mode::Home : Mode::Free; }
+
+/// RX_VK_RT_HOME's mode from its value (null: unset, unset_mode). Empty, 0, off, false, no: Free (env_on_or's off values: the
+/// kill switch); 1, on, true, yes: Home; strict: Strict; any case. *known: false for a value it does not understand, which
+/// then counts as Free (off, never the default: a mistyped off stays off)
+constexpr Mode mode(const char* v, bool windows, bool* known = nullptr) {
     if (known) *known = true;
-    if (!v) return Mode::Free;
+    if (!v) return unset_mode(windows);
     const char* a = v;
     while (detail::space(*a)) a++;
     const char* b = a;

@@ -1,20 +1,22 @@
 """Where the render thread may run on Windows (gpu/vk/rt_pin.h, gpu/vk/vk_replay.cpp rt_place, rt_home_frame): RX_VK_RT_HOME.
 
 Since #838 the render thread on Windows prefers the core the host keeps free of the game's threads (its ideal processor) and
-may run on every core of the fastest kind. RX_VK_RT_HOME=1 keeps it to that core with a guard: when, between two presents at
+may run on every core of the fastest kind. RX_VK_RT_HOME=1 (unset on Windows since 11-27: the default) keeps it to that
+core with a guard: when, between two presents at
 least 20 ms apart, it lost RX_VK_RT_HOME_MS off the CPU outside its own waits AND every processor of its core it could run
 on (the ones not parked) was taken by other threads together for at least as long as that (a lower bound from their idle
 counts), it was held off, and it may move as before for 2 s, doubled for each hold within a minute at home, 30 s at most.
 Blocked in the driver, on a lock or on the recorder thread on its core's other processor: no hold. strict keeps it there
-with no guard. Unset or 0 must give exactly what the base gave, on every CPU, and elsewhere than on Windows nothing changes
-whatever the switch says.
+with no guard. 0 (the kill switch) must give exactly what the base gave, on every CPU; unset must give 1 on Windows and,
+elsewhere than on Windows, exactly what the base gave: there nothing changes whatever the switch says.
 
 The placement: the real rt_pin.h and the real rt_place cut from vk_replay.cpp, with the Windows calls it makes stubbed,
 built three ways (as on Windows, as on Windows on a CPU without the guard's clock, and as elsewhere), over made-up CPUs: one
 kind with SMT (8 cores, 16 logical processors), SMT off, a hybrid one (6 performance cores with SMT, 8 efficiency cores),
 6 and 4 cores, a single core; each with the process on every processor, kept off the first core, and kept off the reserved
 core (a launcher's affinity mask: #1776's case), and a hybrid one whose reserved core is an efficiency core (1 and strict
-refuse it). Unset: the base's mask, ideal processor and log lines, exactly, also when Windows refuses the mask.
+refuse it). 0, and unset elsewhere than on Windows: the base's mask, ideal processor and log lines, exactly (0 adds its one
+line), also when Windows refuses the mask. Unset on Windows: 1's placement and guard, its lines naming the default.
 
 The guard: rt_pin::Guard with a fake clock (lost 35 ms with its core taken by others 35 ms: a hold; lost 180 ms with the core
 idle, a load's blocking: none; lost 25 ms with one processor taken (the recorder): none; lost 3 ms: none; the core taken
@@ -47,7 +49,9 @@ own busy time stand in for the core taken together (sol's review of round 2); th
 
 Broken variants that must fail: fact 2 left out (11-20's rule); the stay latched after three holds; the stay not doubled;
 no 30 s cap; no reset after a quiet minute; a window over 250 ms not judged (v3: 300 ms holds missed), judged by
-RX_VK_RT_HOME_MS alone (its small losses add up), needing all of itself, or each fact's half-window bar left out; unset made 1; the placement pinning outside the
+RX_VK_RT_HOME_MS alone (its small losses add up), needing all of itself, or each fact's half-window bar left out; unset made 0
+on Windows (the default lost), unset made 1 elsewhere, 0 or a value not understood taken as the default, rt_place reading
+unset as 0, the default's lines not naming it; the placement pinning outside the
 process's affinity; an efficiency core kept; rt_home_frame setting the affinity at every present; others taken from the
 time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); fact 2 not taking its waits out; a
 processor parked when read taken as parked the whole window; parked processors not taken out; the waits not taken out; a
@@ -509,13 +513,19 @@ static void guard_rule() {
         CHECK(g.sample(101 * s, 23 * ms, 11 * ms, 20 * ms) == Act::Widen, "11 ms lost with 10 ms: held");
     }
     bool known = true;
-    CHECK(mode(nullptr) == Mode::Free && mode("") == Mode::Free && mode(" ") == Mode::Free, "unset and empty: free");
-    CHECK(mode("0") == Mode::Free && mode("off") == Mode::Free && mode("No") == Mode::Free, "0, off, no: free");
-    CHECK(mode("1") == Mode::Home && mode("on") == Mode::Home && mode(" TRUE\t") == Mode::Home, "1, on, true: home");
-    CHECK(mode("strict") == Mode::Strict && mode(" Strict ") == Mode::Strict, "strict");
-    CHECK(mode("2", &known) == Mode::Free && !known, "2: not understood, free");
-    CHECK(mode("auto", &known) == Mode::Free && !known, "auto (the 11-19 branch's): not understood, free");
-    CHECK(mode("1", &known) == Mode::Home && known, "known");
+    CHECK(mode(nullptr, true) == Mode::Home, "unset on Windows: home with the guard (the default since 11-27)");
+    CHECK(mode(nullptr, false) == Mode::Free, "unset elsewhere than on Windows: as 0 (the switch does nothing there)");
+    CHECK(mode(nullptr, true, &known) == Mode::Home && known, "unset on Windows: known");
+    for (const bool w : {true, false}) {
+        CHECK(mode("", w) == Mode::Free && mode(" ", w) == Mode::Free, "empty: free, not the default (env_on_or's off)");
+        CHECK(mode("0", w) == Mode::Free && mode("off", w) == Mode::Free && mode("No", w) == Mode::Free && mode("false", w) == Mode::Free,
+              "0, off, no, false: free (the kill switch)");
+        CHECK(mode("1", w) == Mode::Home && mode("on", w) == Mode::Home && mode(" TRUE\t", w) == Mode::Home, "1, on, true: home");
+        CHECK(mode("strict", w) == Mode::Strict && mode(" Strict ", w) == Mode::Strict, "strict");
+        CHECK(mode("2", w, &known) == Mode::Free && !known, "2: not understood, free (never the default)");
+        CHECK(mode("auto", w, &known) == Mode::Free && !known, "auto (the 11-19 branch's): not understood, free");
+        CHECK(mode("1", w, &known) == Mode::Home && known, "known");
+    }
     CHECK(held_ms(nullptr) == 4 && held_ms("") == 4 && held_ms("10") == 10 && held_ms(" 7 ") == 7, "RX_VK_RT_HOME_MS");
     CHECK(held_ms("1", &known) == 1 && known && held_ms("1000", &known) == 1000 && known && held_ms("250", &known) == 250 && known,
           "RX_VK_RT_HOME_MS at its range's ends");
@@ -547,12 +557,12 @@ static void placement() {
                 mkwvk::rt_home_on = false;
                 mkwvk::rt_place(m);
                 runs++;
-                const Mode md = mode(e);
 #ifdef RT_FIXTURE_WIN32
                 const bool windows = true;
 #else
                 const bool windows = false;
 #endif
+                const Mode md = mode(e, windows);
                 const Placement was = base_place(m, windows, fastest, proc);
                 const bool inside = proc && !(m & ~proc);
 #ifdef RT_FIXTURE_NO_CLOCK
@@ -582,25 +592,35 @@ static void placement() {
                 if (guard) CHECK(mkwvk::rt_home.home == m && mkwvk::rt_home.wide == was.wide, "%s: the guard's masks", c.name);
 #endif
                 const std::string lines = base_log(m, want.mask);
-                if (!e) CHECK(fx::log == base_log(m, was.mask), "%s, unset: the base's lines exactly, got:\n%s", c.name, fx::log.c_str());
+                if (!e && !windows)
+                    CHECK(fx::log == base_log(m, was.mask), "%s, unset elsewhere: the base's lines exactly, got:\n%s", c.name, fx::log.c_str());
+                else if (windows && e && !strcmp(e, "0"))   // (the kill switch: the base's placement and lines, and its one line)
+                    CHECK(fx::log == base_log(m, was.mask) + "vk: RX_VK_RT_HOME=0: free to move (the placement before the default was 1)\n",
+                          "%s, process %#llx, RX_VK_RT_HOME=0: the base's lines exactly and the switch's, got:\n%s", c.name,
+                          (unsigned long long)proc, fx::log.c_str());
                 else {
                     CHECK(fx::log.compare(0, lines.size(), lines) == 0, "%s, RX_VK_RT_HOME=%s: the two lines first", c.name, en);
                     if (windows) CHECK(fx::log.find("vk: RX_VK_RT_HOME=") != std::string::npos, "%s, %s: the switch logged", c.name, en);
                     else CHECK(fx::log.find("does nothing elsewhere") != std::string::npos, "%s, %s: elsewhere logged", c.name, en);
+                    if (windows && !e)
+                        CHECK(fx::log.find("vk: RX_VK_RT_HOME=1 (unset: the default): ") != std::string::npos
+                              && fx::log.find("RX_VK_RT_HOME=(null)") == std::string::npos, "%s, unset: the default said as 1:\n%s",
+                              c.name, fx::log.c_str());
                     if (windows && home_ok && !inside)
                         CHECK(fx::log.find("not all inside the process's affinity") != std::string::npos, "%s: #1776's case said", c.name);
-                    if (windows && !strcmp(e, "bogus")) CHECK(fx::log.find("not understood") != std::string::npos, "bogus said");
+                    if (windows && e && !strcmp(e, "bogus")) CHECK(fx::log.find("not understood") != std::string::npos, "bogus said");
                 }
-                // (Windows refuses the mask: unset says what the base said, and 1 arms nothing)
+                // (Windows refuses the mask: 0, and unset elsewhere, say what the base said, and 1 or unset arms nothing)
                 fx::reset(), fx::aff_ok = false;
                 mkwvk::rt_home_on = false;
                 mkwvk::rt_place(m);
-                if (!e) CHECK(fx::log == base_log(m, was.mask, false), "%s, unset, refused: the base's line exactly, got:\n%s", c.name,
-                              fx::log.c_str());
+                if (!e && !windows)
+                    CHECK(fx::log == base_log(m, was.mask, false), "%s, unset elsewhere, refused: the base's line exactly, got:\n%s",
+                          c.name, fx::log.c_str());
                 CHECK(!mkwvk::rt_home_on && fx::ideal_calls == 0, "%s, %s, refused: no guard, no ideal processor", c.name, en);
 #ifdef RT_FIXTURE_WIN32
-                if (e) CHECK(fx::log.find("placement was refused") != std::string::npos && fx::log.find("is kept to") == std::string::npos,
-                             "%s, RX_VK_RT_HOME=%s, refused: said, no placement claimed:\n%s", c.name, en, fx::log.c_str());
+                CHECK(fx::log.find("placement was refused") != std::string::npos && fx::log.find("is kept to") == std::string::npos,
+                      "%s, RX_VK_RT_HOME=%s, refused: said, no placement claimed:\n%s", c.name, en, fx::log.c_str());
 #endif
             }
     }
@@ -620,10 +640,13 @@ static void placement() {
 #endif
         CHECK(fx::aff_mask == was.mask && !mkwvk::rt_home_on, "an efficiency core reserved, RX_VK_RT_HOME=%s: the mask %#llx, "
               "expected %#llx", e ? e : "(unset)", (unsigned long long)fx::aff_mask, (unsigned long long)was.mask);
-        if (!e) CHECK(fx::log == base_log(m, was.mask), "an efficiency core reserved, unset: the base's lines exactly");
+#ifndef RT_FIXTURE_WIN32
+        if (!e) CHECK(fx::log == base_log(m, was.mask), "an efficiency core reserved, unset elsewhere: the base's lines exactly");
+#endif
 #if defined(RT_FIXTURE_WIN32) && !defined(RT_FIXTURE_NO_CLOCK)
-        if (mode(e) != Mode::Free)
-            CHECK(fx::log.find("not all of the fastest kind") != std::string::npos, "an efficiency core reserved: said");
+        if (mode(e, true) != Mode::Free)
+            CHECK(fx::log.find("not all of the fastest kind") != std::string::npos, "an efficiency core reserved, RX_VK_RT_HOME=%s: said",
+                  e ? e : "(unset)");
 #endif
         runs++;
     }
@@ -634,6 +657,13 @@ static void placement() {
     fx::g_proc = 0xffff, fx::g_fastest = 0xffff;
     fx::reset(), mkwvk::rt_place(0xc000);
     CHECK(mkwvk::rt_home_on && mkwvk::rt_home.guard.held_ns == 12000000, "RX_VK_RT_HOME_MS=12 reaches the guard");
+    // (the default: RX_VK_RT_HOME unset is 1, the guard and RX_VK_RT_HOME_MS with it)
+    set_env("RX_VK_RT_HOME", nullptr);
+    fx::reset(), mkwvk::rt_home = mkwvk::RtHome{}, mkwvk::rt_home_on = false, mkwvk::rt_place(0xc000);
+    CHECK(mkwvk::rt_home_on && fx::aff_mask == 0xc000 && fx::ideal == 15 && mkwvk::rt_home.guard.held_ns == 12000000
+          && mkwvk::rt_home.wide == 0xffff && fx::log.find("vk: RX_VK_RT_HOME=1 (unset: the default): the render thread is kept to "
+          "logical processors 0xc000 (ideal processor 15); when it lost 12 ms") != std::string::npos,
+          "unset on Windows: kept home with the guard, RX_VK_RT_HOME_MS=12 reaching it:\n%s", fx::log.c_str());
     set_env("RX_VK_RT_HOME_MS", nullptr), set_env("RX_VK_RT_HOME", nullptr);
 #endif
     std::printf("placement: %zu CPUs, 3 process masks, %zu values, %d runs\n", cpus.size(), sizeof envs / sizeof envs[0], runs);
@@ -1072,7 +1102,11 @@ ANCHOR_QUIET = "if (now - home_since >= kQuietNs) stay = kStayNs;"
 ANCHOR_NEED = "const int64_t at_least = need(gone);"
 ANCHOR_NEED_RULE = "return gone > kWindowNs && gone / 2 > held_ns ? gone / 2 : held_ns;"
 ANCHOR_FACT1 = "if (lost < at_least) return Act::None;"
-ANCHOR_UNSET = "if (!v) return Mode::Free;"
+ANCHOR_UNSET = "constexpr Mode unset_mode(bool windows) { return windows ? Mode::Home : Mode::Free; }"
+ANCHOR_OFF = 'if (a == b || is(a, b, "0") || is(a, b, "off") || is(a, b, "false") || is(a, b, "no")) return Mode::Free;'
+ANCHOR_UNKNOWN = "if (known) *known = false;\n    return Mode::Free;"
+ANCHOR_PLACE_MODE = "rt_pin::Mode mode = rt_pin::mode(env, windows, &known);"
+ANCHOR_SAY = 'const char* v = env ? env : "1 (unset: the default)";'
 ANCHOR_INSIDE = "if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};"
 ANCHOR_FASTEST = "if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};"
 ANCHOR_ACT = "if (act != rt_pin::Guard::Act::None) {"
@@ -1235,10 +1269,13 @@ def check_source():
     main = block(replay, "void replay_thread_main() {")
     head = main[:main.index("for (;;)")]
     need("rt_place(m)" in head and "host->reserved_cpus()" in head, "replay_thread_main must give the reserved core's mask to rt_place")
-    # (round 3, sol: with no core kept free, RX_VK_RT_HOME set does nothing, and the start says so)
-    need("    if (m) rt_place(m);\n    else if (const char* v = getenv(\"RX_VK_RT_HOME\"); rt_pin::mode(v) != rt_pin::Mode::Free)\n"
-         "        logf(\"vk: RX_VK_RT_HOME=%s: the host keeps no core free for the render thread on this PC" in head,
-         "replay_thread_main does not say that RX_VK_RT_HOME does nothing when the host keeps no core free")
+    # (round 3, sol: with no core kept free, RX_VK_RT_HOME on does nothing, and the start says so; unset on Windows is on)
+    need("    if (m) rt_place(m);\n    else if (const char* v = getenv(\"RX_VK_RT_HOME\"); rt_pin::mode(v, rt_windows) != rt_pin::Mode::Free)\n"
+         "        logf(\"vk: RX_VK_RT_HOME=%s: the host keeps no core free for the render thread on this PC, so it moves freely, as 0\",\n"
+         "             v ? v : \"1 (unset: the default)\");" in head,
+         "replay_thread_main does not say that RX_VK_RT_HOME (on by default on Windows) does nothing when the host keeps no core free")
+    need("#ifdef _WIN32\nconstexpr bool rt_windows = true;" in replay and replay.count("constexpr bool rt_windows =") == 2,
+         "rt_windows is not true on Windows alone (RX_VK_RT_HOME's default follows it)")
     need("SetThreadAffinityMask" not in main and "SetThreadIdealProcessor" not in main,
          "replay_thread_main sets the render thread's processors itself again: rt_place and rt_home_frame are what this check covers")
     # (the render thread's affinity is changed by the render thread alone: rt_place from replay_thread_main, rt_home_frame from
@@ -1308,9 +1345,14 @@ def check_source():
                        r"VK_TRUE, timeout_ns\);", imf),
          "image_free's fence wait is not inside its own FpsRtWait(-1) scope, the statement right before it")
     docs = (ROOT / "docs/dev/reference/threads.md").read_text(encoding="utf-8")
-    need("`RX_VK_RT_HOME=1`" in docs, "docs/dev/reference/threads.md does not say RX_VK_RT_HOME=1")
+    need("`RX_VK_RT_HOME` unset or `1`, the default" in docs and "`RX_VK_RT_HOME=0` (the kill switch)" in docs,
+         "docs/dev/reference/threads.md does not say RX_VK_RT_HOME's default (on Windows, unset is 1) and its kill switch (0)")
     sw = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
-    need("SW(RX_VK_RT_HOME, attempt," in sw and "SW(RX_VK_RT_HOME_MS, tune," in sw, "switches.def's RX_VK_RT_HOME rows")
+    need('SW(RX_VK_RT_HOME, hw, enum, "Windows: 1,' in sw and "0 (off, false, no, empty) is the kill switch" in sw
+         and "SW(RX_VK_RT_HOME_MS, tune," in sw, "switches.def's RX_VK_RT_HOME rows (hw: unset is 1 on Windows; 0 the kill switch)")
+    ref = (ROOT / "docs/dev/reference/switches.md").read_text(encoding="utf-8")
+    need("| `RX_VK_RT_HOME=0/1/strict`" in ref and "`0` is the kill switch" in ref,
+         "docs/dev/reference/switches.md has no row of RX_VK_RT_HOME (on by default on Windows, 0 the kill switch)")
     bh_cut = replay[replay.index(BH_START):]
     bh_cut = bh_cut[:bh_cut.index(bh) + len(bh)]
     fix = lambda t: t.replace("_WIN32", "RT_FIXTURE_WIN32").replace("__rdtsc()", "fx_rdtsc()")
@@ -1347,7 +1389,17 @@ def main():
              None, None),
             ("fact 1 without the half-window bar", (ANCHOR_FACT1, "if (lost < held_ns) return Act::None;"), None, None),
             ("fact 2 without the half-window bar", ("if (others < at_least) {", "if (others < held_ns) {"), None, None),
-            ("unset made 1", (ANCHOR_UNSET, "if (!v) return Mode::Home;"), None, None),
+            ("unset made 0 on Windows (the default lost)",
+             (ANCHOR_UNSET, "constexpr Mode unset_mode(bool windows) { return (void)windows, Mode::Free; }"), None, None),
+            ("unset made 1 elsewhere than on Windows",
+             (ANCHOR_UNSET, "constexpr Mode unset_mode(bool windows) { return (void)windows, Mode::Home; }"), None, None),
+            ("0 (the kill switch) taken as the default", (ANCHOR_OFF, ANCHOR_OFF.replace("return Mode::Free;", "return unset_mode(windows);")),
+             None, None),
+            ("a value not understood taken as the default (a mistyped off turns it on)",
+             (ANCHOR_UNKNOWN, "if (known) *known = false;\n    return unset_mode(windows);"), None, None),
+            ("rt_place reading unset as 0", None, (ANCHOR_PLACE_MODE, "rt_pin::Mode mode = rt_pin::mode(env ? env : \"0\", windows, &known);"),
+             None),
+            ("the default's lines not naming it", None, (ANCHOR_SAY, 'const char* v = env ? env : "1";'), None),
             ("the placement pinning outside the process's affinity", (ANCHOR_INSIDE, ""), None, None),
             ("an efficiency core kept", (ANCHOR_FASTEST, ""), None, None),
             ("rt_home_frame setting the affinity at every present", None, (ANCHOR_ACT, "{"), None),

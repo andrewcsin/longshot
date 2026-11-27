@@ -123,6 +123,9 @@ DWORD_PTR SetThreadAffinityMask(HANDLE, DWORD_PTR mask) {
 DWORD SetThreadIdealProcessor(HANDLE, DWORD) { return 0; }
 static const char* fake_getenv(const char* name) {
     if (!std::strcmp(name, "HOS_RESERVE_CORE")) return M.reserve;
+    // (the cases below check #838's placement of the render thread, which RX_VK_RT_HOME=0 gives on Windows since its default
+    // became 1; the default's placement is tests/test_rt_pin.py's)
+    if (!std::strcmp(name, "RX_VK_RT_HOME")) return "0";
     return nullptr;
 }
 static int env_on(const char* n) { const char* e = fake_getenv(n); return e && std::atoi(e) != 0; }
@@ -359,7 +362,8 @@ def fixture(hos, replay, rt_pin_h):
     place = between(replay, "    // (on the core the host keeps free of the game's threads, hos_reserved_cpus: its last physical one)",
                     '    // (longshot, the render thread) A present that comes')
     pin = block(replay, 'struct ReplayPin {')
-    # (the placement itself: rt_place and what it needs, RX_VK_RT_HOME unset here: fake_getenv knows only HOS_RESERVE_CORE)
+    # (the placement itself: rt_place and what it needs, RX_VK_RT_HOME=0 here (#838's placement): fake_getenv knows only it and
+    # HOS_RESERVE_CORE)
     rt_place = between(replay, "/// (longshot) RX_VK_RT_HOME=1's guard (rt_pin::Guard)", 'void replay_thread_main() {')
     rt_pin = rt_pin_h.replace('#pragma once\n', '')
     return (FIXTURE.replace('@HOS@', region).replace('@PLACE@', place).replace('@PIN@', pin).replace('@RTPIN@', rt_pin)

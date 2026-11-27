@@ -1,6 +1,8 @@
 use super::{Event, Stage};
 use std::time::Instant;
 
+const ETA_WARMUP: f64 = 10.0;
+
 struct Work {
     stage: Stage,
     seconds: f64,
@@ -13,32 +15,28 @@ pub(super) struct Forecast {
     fraction: f64,
     // A sample taken after progress begins. This also handles shader progress buffered while compiling.
     sample: Option<(Instant, f64)>,
+    measured_rate: bool,
     compiler_eta: Option<(Instant, u64)>,
     parallel_shaders: Option<super::ShaderProgress>,
     shaders_cached: bool,
-    last: Option<(u64, u64)>,
+    last: (u64, Option<u64>),
 }
 
 impl Forecast {
     pub(super) fn new(estimates: Vec<(Stage, f64)>, now: Instant, shaders_cached: bool) -> (Self, Event) {
-        let seconds = estimates
-            .iter()
-            .filter(|(stage, _)| !shaders_cached || *stage != Stage::Shaders)
-            .map(|(_, seconds)| *seconds)
-            .sum::<f64>()
-            .ceil() as u64;
         let forecast = Self {
             plan: estimates.into_iter().map(|(stage, seconds)| Work { stage, seconds }).collect(),
             active: None,
             began: now,
             fraction: 0.0,
             sample: None,
+            measured_rate: false,
             compiler_eta: None,
             parallel_shaders: None,
             shaders_cached,
-            last: Some((0, seconds)),
+            last: (0, None),
         };
-        (forecast, Event::BuildProgress { fraction: 0.0, seconds })
+        (forecast, Event::BuildProgress { fraction: 0.0, seconds: None })
     }
 
     fn enter(&mut self, stage: Stage) {
@@ -53,6 +51,7 @@ impl Forecast {
             0.0
         };
         self.sample = None;
+        self.measured_rate = false;
         self.compiler_eta = None;
     }
 
@@ -68,6 +67,7 @@ impl Forecast {
             // The early worker can finish but fail to publish its output. The fallback starts from zero.
             self.fraction = 0.0;
             self.sample = None;
+            self.measured_rate = false;
         }
     }
 
@@ -84,11 +84,13 @@ impl Forecast {
                     let change = fraction - previous;
                     if fraction < previous {
                         self.sample = Some((now, fraction));
+                        self.measured_rate = false;
                     } else if elapsed >= 5.0 && change >= 0.05 && fraction < 1.0 && stage != Stage::Compile {
                         let seconds = &mut self.plan[i].seconds;
                         // Blend with the existing estimate so one uneven part doesn't set the pace for all of it.
                         *seconds = (*seconds + (elapsed / change).clamp(*seconds / 4.0, *seconds * 4.0)) / 2.0;
                         self.sample = Some((now, fraction));
+                        self.measured_rate = true;
                     }
                 } else {
                     self.sample = Some((now, fraction));
@@ -114,7 +116,7 @@ impl Forecast {
                 if self.plan.last().is_some_and(|work| work.stage == Stage::Start) {
                     self.enter(Stage::Start);
                 } else {
-                    return Some(Event::BuildProgress { fraction: 1.0, seconds: 0 });
+                    return Some(Event::BuildProgress { fraction: 1.0, seconds: Some(0) });
                 }
             }
             _ => return None,
@@ -157,12 +159,18 @@ impl Forecast {
         // Cached stages can take a fraction of their initial budget. Use real elapsed time so the percentage and ETA
         // describe the same operation, and time spent on overlapping work counts once.
         let fraction = (elapsed / (elapsed + left)).min(0.99);
-        let seconds = left.ceil() as u64;
+        let known = match self.plan[i].stage {
+            Stage::Compile => self.compiler_eta.is_some(),
+            Stage::Finish | Stage::Start => true,
+            Stage::Shaders if self.shaders_cached => true,
+            _ => self.measured_rate,
+        };
+        let seconds = (elapsed >= ETA_WARMUP && known).then(|| left.ceil() as u64);
         let key = ((fraction * 1000.0).round() as u64, seconds);
-        if self.last == Some(key) {
+        if self.last == key {
             return None;
         }
-        self.last = Some(key);
+        self.last = key;
         Some(Event::BuildProgress { fraction, seconds })
     }
 }
@@ -184,7 +192,7 @@ mod tests {
         Event::Done { folder: String::new(), seconds: 0.0, compile_seconds: 0.0, previous_seconds: None }
     }
 
-    fn total(event: Option<Event>) -> (f64, u64) {
+    fn total(event: Option<Event>) -> (f64, Option<u64>) {
         match event {
             Some(Event::BuildProgress { fraction, seconds }) => (fraction, seconds),
             _ => panic!("expected overall build progress"),
@@ -198,12 +206,13 @@ mod tests {
         forecast.observe(&stage(Stage::Read), start + Duration::from_secs(1));
         let shaders = start + Duration::from_secs(2);
         let (fraction, seconds) = total(forecast.observe(&stage(Stage::Shaders), shaders));
-        assert_eq!(seconds, 100);
+        assert_eq!(seconds, None);
         assert!((fraction - 2.0 / 102.0).abs() < 1e-9);
 
+        forecast.observe(&progress(Stage::Shaders, 0.0), shaders);
         let (fraction, seconds) =
             total(forecast.observe(&progress(Stage::Shaders, 0.1), start + Duration::from_secs(12)));
-        assert_eq!(seconds, 90);
+        assert_eq!(seconds, Some(90));
         assert!((fraction - 12.0 / 102.0).abs() < 1e-9);
     }
 
@@ -212,39 +221,40 @@ mod tests {
         let now = Instant::now();
         let (mut f, announced) =
             Forecast::new(vec![(Stage::Compile, 100.0), (Stage::Shaders, 80.0), (Stage::Start, 2.0)], now, false);
-        assert_eq!(total(Some(announced)), (0.0, 182));
+        assert_eq!(total(Some(announced)), (0.0, None));
         f.observe(&stage(Stage::Compile), now);
-        assert_eq!(total(f.observe(&Event::CompilePlan { changed: 25, total: 100 }, now)), (0.0, 107));
+        assert!(f.observe(&Event::CompilePlan { changed: 25, total: 100 }, now).is_none());
         let (compiled, seconds) = total(f.observe(&progress(Stage::Compile, 0.5), now + Duration::from_secs(12)));
         assert!(compiled < 0.25);
-        assert_eq!(seconds, 95);
-        assert_eq!(total(f.observe(&Event::Eta { seconds: 6 }, now + Duration::from_secs(12))).1, 98);
+        assert_eq!(seconds, None);
+        assert_eq!(total(f.observe(&Event::Eta { seconds: 6 }, now + Duration::from_secs(12))).1, Some(98));
 
         let (shader_start, seconds) = total(f.observe(&stage(Stage::Shaders), now + Duration::from_secs(21)));
         assert!(shader_start < 0.5);
-        assert_eq!(seconds, 82);
-        let (shader_half, seconds) = total(f.observe(&progress(Stage::Shaders, 0.5), now + Duration::from_secs(62)));
+        assert_eq!(seconds, None);
+        f.observe(&progress(Stage::Shaders, 0.0), now + Duration::from_secs(21));
+        let (shader_half, seconds) = total(f.observe(&progress(Stage::Shaders, 0.5), now + Duration::from_secs(61)));
         assert!(shader_start < shader_half && shader_half < 0.99);
-        assert_eq!(seconds, 42);
+        assert_eq!(seconds, Some(42));
         let (handoff, seconds) = total(f.observe(&done(), now + Duration::from_secs(103)));
         assert!(shader_half < handoff && handoff < 1.0);
-        assert_eq!(seconds, 2);
+        assert_eq!(seconds, Some(2));
     }
 
     #[test]
     fn forecast_counts_shader_work_running_alongside_the_compile() {
         let now = Instant::now();
         let (mut f, announced) = Forecast::new(vec![(Stage::Compile, 100.0), (Stage::Shaders, 80.0)], now, false);
-        assert_eq!(total(Some(announced)), (0.0, 180));
+        assert_eq!(total(Some(announced)), (0.0, None));
         f.observe(&stage(Stage::Compile), now);
         let progress_at = now + Duration::from_secs(10);
-        let (serial, seconds) = total(f.observe(&progress(Stage::Compile, 0.5), progress_at));
-        assert_eq!(seconds, 130);
+        let (serial, seconds) = total(f.observe(&Event::Eta { seconds: 50 }, progress_at));
+        assert_eq!(seconds, Some(140));
         f.parallel_shaders(Box::new(|| Some(0.5)));
         let (parallel, seconds) = total(f.observe(&progress(Stage::Compile, 0.5), progress_at));
         assert!(parallel > serial);
-        assert_eq!(seconds, 50);
-        assert_eq!(total(f.observe(&done(), progress_at)), (1.0, 0));
+        assert_eq!(seconds, Some(60));
+        assert_eq!(total(f.observe(&done(), progress_at)), (1.0, Some(0)));
     }
 
     #[test]
@@ -253,12 +263,15 @@ mod tests {
         for cached_after_build in [true, false] {
             let (mut f, announced) =
                 Forecast::new(vec![(Stage::Compile, 30.0), (Stage::Shaders, 311.0), (Stage::Start, 15.0)], now, true);
-            assert_eq!(total(Some(announced)), (0.0, 45));
+            assert_eq!(total(Some(announced)), (0.0, None));
             f.observe(&stage(Stage::Compile), now);
-            assert_eq!(total(f.observe(&Event::Eta { seconds: 4 }, now + Duration::from_secs(5))).1, 29);
+            assert_eq!(total(f.observe(&Event::Eta { seconds: 4 }, now + Duration::from_secs(5))).1, None);
+            assert_eq!(total(f.observe(&Event::Eta { seconds: 4 }, now + Duration::from_secs(10))).1, Some(29));
             f.shaders_cached(cached_after_build);
-            let (_, seconds) = total(f.observe(&stage(Stage::Shaders), now + Duration::from_secs(9)));
-            assert_eq!(seconds, if cached_after_build { 15 } else { 326 });
+            let (fraction, seconds) = total(f.observe(&stage(Stage::Shaders), now + Duration::from_secs(11)));
+            let budget = if cached_after_build { 15.0 } else { 326.0 };
+            assert!((fraction - 11.0 / (11.0 + budget)).abs() < 1e-9);
+            assert_eq!(seconds, cached_after_build.then_some(15));
         }
     }
 }

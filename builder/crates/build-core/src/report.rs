@@ -33,6 +33,10 @@ use std::time::Instant;
 
 mod forecast;
 
+fn serialize_build_eta<S: serde::Serializer>(seconds: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u64(seconds.unwrap_or_default())
+}
+
 /// The events' format version: the `"v"` of every JSON line. A change that a reader of an older version would
 /// misread raises it.
 pub const VERSION: u32 = 1;
@@ -133,13 +137,18 @@ pub enum Event {
     BuildPlan {
         /// The stages the builder expects to perform.
         stages: Vec<Stage>,
+        /// The builder suppresses the ETA while it is still collecting evidence.
+        eta_deferred: bool,
+        /// The existing shader preparation looks reusable, pending a check of the new build.
+        shaders_cached: bool,
     },
     /// The builder's estimate across the current operation, including work still to come.
     BuildProgress {
         /// Estimated fraction done, from 0 to 1.
         fraction: f64,
-        /// Estimated seconds until completion.
-        seconds: u64,
+        /// Estimated seconds until completion. Zero on the wire until an estimate is available.
+        #[serde(serialize_with = "serialize_build_eta")]
+        seconds: Option<u64>,
     },
     /// The result of checking whether a play or reload requires a rebuild.
     PlayPlan {
@@ -529,7 +538,11 @@ impl Reporter {
 
     /// Announce the stages and their initial time estimates, then use their live progress to refine them.
     pub fn plan(&self, estimates: Vec<(Stage, f64)>, shaders_cached: bool) {
-        let plan = Event::BuildPlan { stages: estimates.iter().map(|&(stage, _)| stage).collect() };
+        let plan = Event::BuildPlan {
+            stages: estimates.iter().map(|&(stage, _)| stage).collect(),
+            eta_deferred: true,
+            shaders_cached,
+        };
         let (forecast, progress) = forecast::Forecast::new(estimates, Instant::now(), shaders_cached);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if self.format == Format::Json {
@@ -850,10 +863,11 @@ mod tests {
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-        assert_eq!(output[0], serde_json::json!({"v":1,"type":"build_plan","stages":["read","shaders"]}));
-        assert_eq!(output[1], serde_json::json!({"v":1,"type":"build_progress","fraction":0.0,"seconds":100}));
-        assert!((0.0..1.0).contains(&output[output.len() - 3]["fraction"].as_f64().unwrap()));
-        assert_eq!(output[output.len() - 3]["seconds"], 45);
+        assert_eq!(
+            output[0],
+            serde_json::json!({"v":1,"type":"build_plan","stages":["read","shaders"],"eta_deferred":true,"shaders_cached":false})
+        );
+        assert_eq!(output[1], serde_json::json!({"v":1,"type":"build_progress","fraction":0.0,"seconds":0}));
         assert_eq!(
             output[output.len() - 2],
             serde_json::json!({"v":1,"type":"build_progress","fraction":1.0,"seconds":0})

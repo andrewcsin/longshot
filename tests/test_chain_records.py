@@ -93,6 +93,7 @@ static FILE *test_fopen(const char *name, const char *how) {
     if (strchr(how, 'w')) chain_stream = f;
     return f;
 }
+__attribute__((unused))   /* (main's writer never calls ferror: its code must still compile here, and fail) */
 static int test_ferror(FILE *f) { return (ferror_set && f && f == chain_stream) || ferror(f); }
 static void Sleep(DWORD ms);
 static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *arg, DWORD flags, DWORD *id);

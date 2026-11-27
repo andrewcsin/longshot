@@ -76,10 +76,13 @@ export interface SettingsHostDecl {
 export interface SettingsHostStatus {
   /** The question the renderer waits on while the menu is open: `"restart"` (settings that apply at the next start
    *  changed: restart now or later), `"keep"` (the Output resolution preview: keep it or go back), `""` none. Answered by
-   *  `set("@ask", 1)` (restart, keep) or `set("@ask", 0)` (later, go back). */
+   *  `answer(true)` (restart, keep) or `answer(false)` (later, go back). */
   readonly question: "" | "restart" | "keep";
   /** The Output resolution preview's seconds left before it goes back by itself (0: none). */
   readonly previewSeconds: number;
+  /** While the question is `"restart"`: the keys of the settings a restart applies, in the menu's order (`"mods"`: the
+   *  mods' order or switches); else empty. */
+  readonly restart: readonly string[];
   /** The microphone test: its state's bits (1 testing, 2 the microphone open, 4 the default as a fallback, 8 samples
    *  heard, 16 clipping) and its incoming and adjusted levels, 0 to 1000. */
   readonly mic: { readonly state: number; readonly levels: readonly [number, number] };
@@ -211,7 +214,7 @@ contexts = ["mod"]
 doc = """What the renderer does now: the question it waits on (Restart Needed, or the Output resolution preview's Keep \
 changes and its seconds left), the microphone test's state and levels, the upscaler that runs, whether the menu is \
 open. One call, cheap: read each frame the menu is open."""
-returns = { type = "value", doc = "`{ question, previewSeconds, mic: { state, levels }, upscaler, menuOpen }`." }
+returns = { type = "value", doc = "`{ question, previewSeconds, restart, mic: { state, levels }, upscaler, menuOpen }`: `restart` the keys of the settings a restart applies (`\"mods\"` the mods), while the question is Restart Needed." }
 ts = "status(): SettingsHostStatus"
 
 [[function]]

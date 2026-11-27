@@ -32,7 +32,7 @@ import * as host from "./host.ts";   // (longshot/settings-host, its texts in th
 import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, START, askingOf, bindValue, helpOf, laidOut, micTexts,
+import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, START, askingOf, bindValue, helpOf, laidOut, listOf, micTexts,
   pageKeys, pageLines, questionOf, swapOf, tabsOf, valuesOf } from "./view.ts";
 import type { SettingsHostStatus } from "longshot/settings-host";
 import type { Asking, View } from "./view.ts";
@@ -75,21 +75,22 @@ interface Data {
 }
 
 const NO_STATUS: SettingsHostStatus = { question: "", previewSeconds: 0, mic: { state: 0, levels: [0, 0] }, upscaler: null,
-  menuOpen: false };
+  menuOpen: false, restart: [] };
 const EMPTY: Data = { generation: -1, ready: false, decls: [], page: null, rows: new Map(), view: START,
   status: NO_STATUS, restartNames: "" };
 
 /** Whether two statuses read the same (the fields the menu draws by). */
 function sameStatus(a: SettingsHostStatus, b: SettingsHostStatus): boolean {
   return a.question === b.question && a.previewSeconds === b.previewSeconds && a.mic.state === b.mic.state
-    && a.mic.levels[0] === b.mic.levels[0] && a.mic.levels[1] === b.mic.levels[1];
+    && a.mic.levels[0] === b.mic.levels[0] && a.mic.levels[1] === b.mic.levels[1]
+    && a.restart.length === b.restart.length && a.restart.every((k, i) => k === b.restart[i]);
 }
 
-/** The settings a restart applies, as the renderer's question lists them, in the menu's language. */
-function restartNames(): string {
-  const s = host.raw.rows(["@ask"])[0];
-  const list = s?.text.vars[0];
-  return typeof list === "object" ? host.say(list) : typeof list === "string" ? list : "";
+/** The settings a restart applies (the game's list, `status.restart`), in the menu's language: each its row's label
+ *  ("the mods" for theirs), "A, B and C". */
+function restartNames(keys: readonly string[]): string {
+  const label = (k: string) => (k === "mods" ? t("the mods") : declsRead?.decls.find((d) => d.key === k)?.label ?? k);
+  return listOf(keys.map(label), (k, v) => t(k, v));
 }
 
 /** Game seconds between reads of the shown page's rows while nothing asks for one sooner. */
@@ -187,7 +188,7 @@ function read(before: Data, view: View, dt: number): Data {
   // (the renderer's status every frame: its question's countdown and the microphone's levels move)
   const read = host.status();
   const status = sameStatus(read, before.status) ? before.status : read;
-  const restart = status.question === "restart" && (whole || status !== before.status) ? restartNames()
+  const restart = status.question === "restart" && (whole || status !== before.status) ? restartNames(status.restart)
     : status.question === "restart" ? before.restartNames : "";
   if (!whole && !keys.length) {
     if (status === before.status && restart === before.restartNames)

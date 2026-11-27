@@ -816,6 +816,19 @@ pub struct Hosts {
     /// The screen effects' compiler: a mod's `.glsl` to SPIR-V when the mod asks for the effect (none: a mod's effects
     /// are refused, the system mods' prebuilt ones aside).
     pub shaders: Option<Arc<dyn ShaderCompiler>>,
+    /// The settings as this run started with them (none: the start's are taken to be today's).
+    pub at_start: Option<Arc<dyn SettingsAtStart>>,
+}
+
+/// The game's settings as this run started with them, beside today's (`longshot-game`'s snapshots): what a setting
+/// that applies at the next start runs with, and which of them changed since. Any thread.
+pub trait SettingsAtStart: Send + Sync {
+    /// A native setting's whole-number value at the start (the snapshot's field), `None` for one it has none of.
+    fn int_at_start(&self, key: &str) -> Option<i64>;
+    /// Which of `keys` hold another value now than at the start (an output size by its width and height).
+    fn changed_since_start(&self, keys: &[&str]) -> Vec<String>;
+    /// Whether the mods' order or switches changed since the start.
+    fn mods_changed(&self) -> bool;
 }
 
 /// A mod's screen effect compiled from its GLSL (the `effect-compiler` crate): a fragment shader for Vulkan 1.0 that

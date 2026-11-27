@@ -595,13 +595,12 @@ export default {
   "the restart question is the menu's own: the settings it applies, Later or Restart Now": async (game: Game,
     assert: Assert) => {
     await started(game, [{ page: "graphics", kind: "choice", key: "gpu_device", label: "GPU", opens: "" }]);
-    game.menu.setRow("@ask", { shown: true, text: { key: "Restart to apply %s?", vars: [{ key: "%s and %s",
-      vars: [{ key: "GPU", vars: [] }, { key: "Output resolution", vars: [] }] }] } });
-    game.menu.status({ question: "restart" });
+    // (the game's list: each its row's label, the mods theirs)
+    game.menu.status({ question: "restart", restart: ["gpu_device", "mods"] });
     await game.frames(1);
     await reread(game);
     assert.ok(shows(game, "Restart Needed"), "its title");
-    assert.ok(shows(game, "Restart to apply GPU and Output resolution?"), "the settings it applies");
+    assert.ok(shows(game, "Restart to apply GPU and the mods?"), "the settings it applies");
     assert.ok(shows(game, "Progress since your last save is lost."));
     assert.equal(game.ui.text(input(game, "@no")), "Later");
     assert.equal(game.ui.text(input(game, "@yes")), "Restart Now");

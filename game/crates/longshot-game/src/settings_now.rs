@@ -440,6 +440,32 @@ static NOW: AtomicPtr<LsSettings> = AtomicPtr::new(core::ptr::null_mut());
 static RING: Mutex<VecDeque<Box<LsSettings>>> = Mutex::new(VecDeque::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
 
+/// The start's snapshot beside today's, for the settings service (`api::services::host::SettingsAtStart`).
+pub struct AtStart;
+
+impl api::services::host::SettingsAtStart for AtStart {
+    fn int_at_start(&self, key: &str) -> Option<i64> {
+        AT_START.get()?.int(key).map(i64::from)
+    }
+
+    fn changed_since_start(&self, keys: &[&str]) -> Vec<String> {
+        let Some(start) = AT_START.get() else { return Vec::new() };
+        // SAFETY: game_settings's snapshot stays valid for KEPT more changes: read here at once, never kept.
+        let Some(now) = (unsafe { game_settings().as_ref() }) else { return Vec::new() };
+        keys.iter()
+            .filter(|k| match **k {
+                "output_res" => (now.output_res_w, now.output_res_h) != (start.output_res_w, start.output_res_h),
+                k => now.int(k).is_some_and(|v| start.int(k) != Some(v)),
+            })
+            .map(|k| (*k).to_owned())
+            .collect()
+    }
+
+    fn mods_changed(&self) -> bool {
+        crate::mods_host::latest(false).changed != 0
+    }
+}
+
 /// The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. The snapshot stays valid
 /// until [`KEPT`] more changes: read a field per use, never keep the pointer. Any thread.
 #[unsafe(no_mangle)]

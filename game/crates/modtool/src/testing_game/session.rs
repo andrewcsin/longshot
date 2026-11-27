@@ -279,6 +279,8 @@ impl Session {
             reader: Some(Arc::clone(&reader) as Arc<dyn api::services::host::ContentReader>),
             // (the menu's Mods tab, for longshot/mods-host: a test gives it, game.modsTab)
             mods_tab: Some(Arc::new(super::menu::FakeModsTab) as Arc<dyn api::services::host::ModsTabHost>),
+            // (the settings a restart applies, as a test gives them: game.menu.status({ restart }))
+            at_start: Some(Arc::new(super::menu::FakeAtStart) as Arc<dyn api::services::host::SettingsAtStart>),
             // (a mod's screen effects compiled from its .glsl, as the game compiles them)
             shaders: Some(Arc::new(effect_compiler::Plain) as Arc<dyn api::services::host::ShaderCompiler>),
             // (the Mods tab draws the permission prompts: a test is the player who answers them, `game.answer`)

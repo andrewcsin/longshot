@@ -688,7 +688,7 @@
        *  [vk, vk] (0 none), isDefault } */
       setBinding(key, b) { call("menuSetBinding", { key, binding: b ?? {} }); return menu; },
       /** What the renderer does now (settingsHost.status): { question: "restart" | "keep" | "", previewSeconds,
-       *  micState, micLevels: [in, out] }; null: none */
+       *  restart: [keys] (the settings a restart applies; "mods" the mods), micState, micLevels: [in, out] }; null: none */
       status(st) { call("menuStatus", st ?? null); return menu; },
       /** The menu's language as a code ("pt-BR"): what longshot/i18n looks texts up in (en until set) */
       setLang(code) { call("menuSetText", { key: "menu_language", value: 0x7FFF0010, text: String(code) }); return menu; },

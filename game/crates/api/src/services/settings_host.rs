@@ -542,11 +542,32 @@ impl Services {
 
     /// The controller the gamepad's inputs are named on: the Button prompts setting's, Auto the host's face.
     fn prompt_face(&self) -> i32 {
-        let prompts = self.service_row("button_prompts").map_or(0, |r| match r.value {
-            SettingValue::Int(i) => i,
-            _ => 0,
+        // (Button prompts applies at the next start: the face this run shows is the start's choice)
+        let at_start = self.hosts().at_start.and_then(|a| a.int_at_start("button_prompts"));
+        let prompts = at_start.unwrap_or_else(|| {
+            self.service_row("button_prompts").map_or(0, |r| match r.value {
+                SettingValue::Int(i) => i,
+                _ => 0,
+            })
         });
         hb::prompt_face(prompts)
+    }
+
+    /// The settings a restart applies (`status().restart`): the keys of the placed native settings that take a restart
+    /// and hold another value than at the start, in the menu's order, then `"mods"` when the mods changed.
+    fn restart_pending(&self) -> Vec<String> {
+        let Some(at) = self.hosts().at_start else { return Vec::new() };
+        let rows = self.menu_rows();
+        let keys: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.restart && placed(r) && !r.native.abi.is_empty())
+            .map(|r| r.key.as_str())
+            .collect();
+        let mut out = at.changed_since_start(&keys);
+        if at.mods_changed() {
+            out.push("mods".to_owned());
+        }
+        out
     }
 
     /// The settings service's placed row of `key`.
@@ -743,7 +764,9 @@ impl SettingsHostApi for Services {
     }
 
     fn status(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        Json::from_value(&status_json(host_sys::settings_link::status().as_ref()))
+        let mut j = status_json(host_sys::settings_link::status().as_ref());
+        j["restart"] = json!(if j["question"] == "restart" { self.restart_pending() } else { Vec::new() });
+        Json::from_value(&j)
     }
 
     fn answer(&self, _cx: &mut CallCx<'_>, yes: bool, promise: Promise) -> ApiResult<()> {

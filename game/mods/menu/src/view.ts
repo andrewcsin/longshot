@@ -120,6 +120,20 @@ export function micTexts(state: number, levels: readonly [number, number]): {
   return { label: { key: "Testing: %d%% -> %d%%", vars: [pc(levels[0]), pc(levels[1])] }, status };
 }
 
+/** Names in a sentence, already in the menu's language: "A", "A and B", "A, B and C" (the old question's "%s, %s"
+ *  then "%s and %s", each looked up through `tr`). */
+export function listOf(names: readonly string[], tr: (key: string, vars: string[]) => string = defaultJoin): string {
+  let out = names[0] ?? "";
+  for (let i = 1; i < names.length; i++)
+    out = tr(i + 1 === names.length ? "%s and %s" : "%s, %s", [out, names[i] ?? ""]);
+  return out;
+}
+
+/** "%s, %s" and "%s and %s" in English. */
+function defaultJoin(key: string, vars: string[]): string {
+  return key === "%s and %s" ? `${vars[0]} and ${vars[1]}` : `${vars[0]}, ${vars[1]}`;
+}
+
 /** The renderer's question as the menu asks it (status().question): its title, its sentence (a key and its values),
  *  the line under it, and its two buttons' words (no first, then yes); null for none. `seconds`: the preview's left;
  *  `names`: the settings a restart applies, already in the menu's language. */

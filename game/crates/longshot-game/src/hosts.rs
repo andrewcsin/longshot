@@ -167,6 +167,7 @@ pub fn hosts() -> Hosts {
         drawn: drawn(),
         mods_tab: Some(Arc::new(crate::mods_host::Game)),
         shaders: Some(Arc::new(effect_compiler::Cached::new(mod_effects_cache()))),
+        at_start: Some(Arc::new(crate::settings_now::AtStart)),
     }
 }
 

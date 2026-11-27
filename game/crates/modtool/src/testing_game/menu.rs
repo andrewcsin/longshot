@@ -134,9 +134,35 @@ pub fn set_binding(a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
-/// `game.menu.status({ question?, previewSeconds?, micState?, micLevels?: [in, out] })`: what the renderer does now
-/// (`settingsHost.status`), from now on; null: none (a renderer that gives no status).
+/// The settings a restart applies, as a test gave them (`game.menu.status({ restart })`).
+static RESTART: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The fake game's settings at its start: none of its own, the restart's list the test's (`"mods"` the mods changed).
+pub struct FakeAtStart;
+
+impl api::services::host::SettingsAtStart for FakeAtStart {
+    fn int_at_start(&self, _key: &str) -> Option<i64> {
+        None
+    }
+
+    fn changed_since_start(&self, _keys: &[&str]) -> Vec<String> {
+        RESTART.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|k| *k != "mods").cloned().collect()
+    }
+
+    fn mods_changed(&self) -> bool {
+        RESTART.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|k| k == "mods")
+    }
+}
+
+/// `game.menu.status({ question?, previewSeconds?, restart?: [keys], micState?, micLevels?: [in, out] })`: what the
+/// renderer does now (`settingsHost.status`), and the settings a restart applies, from now on; null: none (a renderer
+/// that gives no status).
 pub fn status(a: &J) -> Result<J, String> {
+    *RESTART.lock().unwrap_or_else(PoisonError::into_inner) = a
+        .get("restart")
+        .and_then(J::as_array)
+        .map(|l| l.iter().filter_map(J::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
     if a.is_null() {
         host_sys::settings_link::fake_set(None, None);
         return Ok(J::Null);
@@ -206,6 +232,7 @@ fn with<R>(f: impl FnOnce(&mut Tab) -> R) -> R {
 pub fn reset() {
     host_sys::settings_link::fake_set(None, None);
     let _ = host_sys::settings_link::fake_take_actions();
+    RESTART.lock().unwrap_or_else(PoisonError::into_inner).clear();
     ANSWERS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }

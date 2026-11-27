@@ -353,6 +353,8 @@ pub enum Action<'a> {
     HoldClose(bool),
     /// The menu closed, as the player closes it.
     Close,
+    /// The pipeline cache saved now, whole.
+    SaveCache,
 }
 
 /// `LsRendererAction` (`game/settings_caps.h`).
@@ -408,6 +410,7 @@ pub fn action(a: Action<'_>) -> i32 {
         Action::Debug(k) => (4, k, 0, false),
         Action::HoldClose(on) => (5, "", i32::from(on), false),
         Action::Close => (6, "", 0, false),
+        Action::SaveCache => (7, "", 0, false),
     };
     let Ok(key) = std::ffi::CString::new(key) else { return -2 };
     let raw = LsRendererAction {

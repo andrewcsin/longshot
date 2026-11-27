@@ -501,6 +501,10 @@ impl api::services::host::SettingsAtStart for AtStart {
         Some((size(start), size(now)))
     }
 
+    fn save_now(&self) {
+        flush();
+    }
+
     fn preview_held(&self) -> bool {
         let handheld = AT_START.get().is_some_and(|s| s.handheld_profile != 0);
         let env = opened().is_some_and(|d| lock(&d.overrides).contains_key("output_res"));

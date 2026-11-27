@@ -838,6 +838,8 @@ pub trait SettingsAtStart: Send + Sync {
     fn preview_held(&self) -> bool {
         true
     }
+    /// The options file written now, if a write is owed (Restart now: before the game closes).
+    fn save_now(&self) {}
 }
 
 /// A mod's screen effect compiled from its GLSL (the `effect-compiler` crate): a fragment shader for Vulkan 1.0 that

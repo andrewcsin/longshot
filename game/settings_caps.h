@@ -118,7 +118,8 @@ enum {
     LS_ACTION_EFFECT = 3,   /* a mod's screen effect's player switch: key the mod's id, value the effect's index, on */
     LS_ACTION_DEBUG = 4,    /* a mod's debug page opened in play: key the mod's id; the menu closes */
     LS_ACTION_HOLD_CLOSE = 5,   /* value 1: closing the menu asks the game first (close_asked), 0: it closes (#2434 f) */
-    LS_ACTION_CLOSE = 6     /* the menu closed, as the player closes it (its question answered) */
+    LS_ACTION_CLOSE = 6,    /* the menu closed, as the player closes it (its question answered) */
+    LS_ACTION_SAVE_CACHE = 7   /* the pipeline cache saved now, whole (Restart now: before the window closes) */
 };
 /* (MkwVkRenderer.output_preview's op, version 76) the Output resolution's live preview, which the game drives */
 enum {

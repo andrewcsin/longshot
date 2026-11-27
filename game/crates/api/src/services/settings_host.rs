@@ -631,7 +631,10 @@ impl Services {
             }
             Effect::Restart => {
                 host_sys::log::info(&format!("menu: restart now, to apply {}", self.restart_pending().join(", ")));
-                let _ = link::action(link::Action::Press("restart"));
+                let at = self.hosts().at_start;
+                restart_now(&|| at.as_ref().map_or((), |a| a.save_now()), &|a| {
+                    let _ = link::action(a);
+                });
             }
             Effect::Later => {
                 self.settings_host.borrow_mut().flow.held = false;
@@ -942,8 +945,24 @@ fn set_takes(binding: bool, v: i32) -> bool {
     !(binding && v & (bind::ASK | bind::SWAP) != 0)
 }
 
+/// Restart now, in the old order: nothing lost. The options file written and the pipeline cache saved whole, then the
+/// renderer's Restart pressed (the window closes, the game starts again).
+fn restart_now(save_options: &dyn Fn(), act: &dyn Fn(link::Action<'_>)) {
+    save_options();
+    act(link::Action::SaveCache);
+    act(link::Action::Press("restart"));
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restart_now_saves_before_it_restarts() {
+        use std::cell::RefCell;
+        let log = RefCell::new(Vec::new());
+        restart_now(&|| log.borrow_mut().push("options".to_owned()), &|a| log.borrow_mut().push(format!("{a:?}")));
+        assert_eq!(*log.borrow(), ["options", "SaveCache", "Press(\"restart\")"], "the saves first, then the restart");
+    }
+
     #[test]
     fn a_negative_value_is_a_rows_and_a_slots_bits_only_a_bindings() {
         assert!(set_takes(false, -1), "the Frame rate cap's Uncapped, -1: a choice's value, not a binding's slot");

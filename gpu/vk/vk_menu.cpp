@@ -3964,6 +3964,9 @@ int menu_renderer_action(const LsRendererAction* a) {
         close_held.store(a->value != 0, std::memory_order_release);
         if (!a->value) close_asked.store(false, std::memory_order_release);
         return 1;
+    case LS_ACTION_SAVE_CACHE:
+        pipeline_cache_save(true);
+        return 1;
     case LS_ACTION_CLOSE:
         close_asked.store(false, std::memory_order_release);
         close_wanted.store(true, std::memory_order_release);

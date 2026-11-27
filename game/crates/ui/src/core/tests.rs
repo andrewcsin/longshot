@@ -798,3 +798,18 @@ fn a_trees_going_makes_a_frame_without_it() {
     assert!(f.list.batches.is_empty(), "nothing of it drawn");
     assert!(u.tick(&idle).is_none(), "then idle");
 }
+
+#[test]
+fn an_autofocus_list_drawn_after_the_window_opened_takes_the_focus() {
+    // (the mod inspector: its window's first controls drawn in one flush, its table, a List with autoFocus, in the next
+    // (a render slice cut short); the table takes the focus from the first control, as it would have had it come first)
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)), "the first control, none asking");
+    u.commit(json!([["style", 2, {"size": {"height": 200}}],
+        ["create", 9, "List", {"count": 3, "itemSize": 40, "style": 2, "onChange": true, "autoFocus": true}],
+        ["insert", 1, 9, 3]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 9)), "the autoFocus List");
+}

@@ -553,3 +553,59 @@ fn the_float_middle_path_is_off_by_default_in_the_hot_units_and_their_keys_only(
     assert_eq!(back.units_lifted, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_hot_unit_s_key_holds_which_of_its_functions_the_middle_path_leaves_out() {
+    // (one hot unit of two functions, each with a float add: f0 and f1 both in the profile, every function hot, the hot
+    // units' budget big enough for both)
+    let dir = scratch("fp-nan-mid-two");
+    let mut o = options(&dir);
+    let (image, _) = float_image(&dir);
+    o.image = image;
+    let (fadd0, fadd1) = (0x1e21_2800u32, 0x1e23_2842u32);
+    let (h0, h1) =
+        (profile::code_hash([0x9400_0004, fadd0, 0xd65f_03c0]), profile::code_hash([fadd1, 0x9400_0003, 0xd65f_03c0]));
+    let p = dir.join("two.profile");
+    std::fs::write(
+        &p,
+        format!(
+            "longshot-guest-profile 1 build {BUILD}\nf {F0:x} {h0:016x} 1000\nb {F0:x} 1000\nf {F1:x} {h1:016x} 1000\nb {F1:x} 1000\n"
+        ),
+    )
+    .unwrap();
+    o.profiling = Profiling::Use { path: p, share: 1.0, max: 10 };
+    o.sizing.hot_budget = 1 << 40;
+    let hot = format!("lifted_hot_{F0:08x}");
+    let unit = |o: &LiftOptions, out: &LiftOutcome| -> (Listed, String) {
+        let u = out.units.iter().find(|u| u.name == hot).unwrap_or_else(|| panic!("{hot} in {:?}", out.units)).clone();
+        let text = std::fs::read_to_string(o.gen_dir.join(format!("{hot}.ll"))).unwrap();
+        (u, text)
+    };
+    let mids = |text: &str| text.matches("call float @lifter.fp.mid.add.f32.f32.i64(").count();
+    let off = run(&o, &quiet()).unwrap();
+    let (off_unit, off_text) = unit(&o, &off);
+    assert_eq!(off.units.len(), 1, "{:?}", off.units);
+    assert_eq!(mids(&off_text), 0);
+    // (on: both functions given the middle path)
+    o.fp_nan_mid = Some(BTreeSet::new());
+    let on = run(&o, &quiet()).unwrap();
+    let (on_unit, on_text) = unit(&o, &on);
+    assert_ne!(on_unit.key, off_unit.key);
+    assert_eq!(mids(&on_text), 2, "{on_text}");
+    // (one of them left out: the unit's key moves again, the unit is lifted again, one middle path)
+    o.fp_nan_mid = Some(BTreeSet::from([F1]));
+    let one = run(&o, &quiet()).unwrap();
+    let (one_unit, one_text) = unit(&o, &one);
+    assert_ne!(one_unit.key, on_unit.key, "the key holds which of the unit's functions are left out");
+    assert_ne!(one_unit.key, off_unit.key);
+    assert_eq!(one.units_lifted, 1);
+    assert_eq!(mids(&one_text), 1, "{one_text}");
+    // (both left out: the unit's key and text without the option; the lift's key still not the one without it)
+    o.fp_nan_mid = Some(BTreeSet::from([F0, F1]));
+    let both = run(&o, &quiet()).unwrap();
+    let (both_unit, both_text) = unit(&o, &both);
+    assert_eq!(both_unit.key, off_unit.key);
+    assert_eq!(both_text, off_text);
+    assert_ne!(both.key, off.key);
+    let _ = std::fs::remove_dir_all(&dir);
+}

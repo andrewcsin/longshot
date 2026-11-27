@@ -1107,6 +1107,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The published snapshots the run holds with `volume` at `v`.
+    fn held_at(v: i32) -> usize {
+        lock(&RING).iter().filter(|b| b.volume == v).count()
+    }
+
+    #[test]
+    fn a_snapshot_a_reader_took_stays_valid_whatever_changes_follow() {
+        let d = doc("", &[]);
+        let values = (1..20).map(|i| i * 5); // (Volume's stops but its default, 100, which other tests' snapshots hold)
+        for v in values.clone() {
+            d.set_line("volume", &v.to_string());
+        }
+        // (a C reader may still hold any pointer game_settings handed out: none is freed in the run; the allocator
+        // reuses a freed one's address, so the held boxes are counted, not the pointers compared)
+        for v in values {
+            assert!(held_at(v) >= 1, "the snapshot of volume={v} freed while a reader may hold it");
+        }
+        // (the same values again publish no new one: a run holds one snapshot per distinct set of values)
+        d.set_line("volume", "45");
+        assert_eq!(held_at(45), 1, "an unchanged snapshot is held once");
+        // SAFETY: the published snapshot is never freed in the run.
+        assert_eq!(unsafe { game_settings().as_ref() }.map(|s| s.volume), Some(45));
+    }
+
     #[test]
     fn the_snapshots_generation_moves_on() {
         let d = doc("", &[]);

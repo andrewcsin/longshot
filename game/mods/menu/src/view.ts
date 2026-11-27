@@ -32,7 +32,7 @@ function placed(d: SettingsHostDecl, page: string, section: string): SettingsHos
 /** The lines of one tab or page: the layout's in order, each row its declaration's (a key with none is left out), then
  *  each declaration the layout does not name whose place is this page, where its place says: after or before a row of
  *  it, else at its section's end, else at the page's end; several at one anchor by their order (lower first). */
-function panelLines(panel: Panel, decls: readonly SettingsHostDecl[], byKey: ReadonlyMap<string, SettingsHostDecl>,
+function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], byKey: ReadonlyMap<string, SettingsHostDecl>,
   tr: (english: string) => string): SettingsHostDecl[] {
   const out: SettingsHostDecl[] = [];
   let section = "";
@@ -51,7 +51,7 @@ function panelLines(panel: Panel, decls: readonly SettingsHostDecl[], byKey: Rea
       out.push(own("line", e.own, panel.key, section, tr(o.label), "", o.help ? tr(o.help) : ""));
     }
   }
-  const strays = decls.filter((d) => d.page === panel.key && !LAID_OUT.has(d.key) && d.mod !== MENU_OWN)
+  const strays = onPage.filter((d) => !LAID_OUT.has(d.key) && d.mod !== MENU_OWN)
     .map((d, i) => ({ d, i })).sort((a, b) => (a.d.order ?? 0) - (b.d.order ?? 0) || a.i - b.i).map((x) => x.d);
   // (each anchor's strays in their order: the next one goes after the ones placed there before it)
   const placedAt = new Map<string, number>();
@@ -97,10 +97,19 @@ function panelLines(panel: Panel, decls: readonly SettingsHostDecl[], byKey: Rea
  *  English in the menu's language. */
 export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string) => string): SettingsHostDecl[] {
   const byKey = new Map(decls.map((d) => [d.key, d]));
+  // (each page's declarations gathered once: every panel scanning every declaration was the first open's cost)
+  const byPage = new Map<string, SettingsHostDecl[]>();
+  for (const d of decls) {
+    const list = byPage.get(d.page);
+    if (list)
+      list.push(d);
+    else
+      byPage.set(d.page, [d]);
+  }
   return [
     ...TABS.map((p) => own("tab", p.key, "", "", tr(p.label))),
     ...PAGES.map((p) => own("page", p.key, "", "", tr(p.label))),
-    ...[...TABS, ...PAGES].flatMap((p) => panelLines(p, decls, byKey, tr)),
+    ...[...TABS, ...PAGES].flatMap((p) => panelLines(p, byPage.get(p.key) ?? [], byKey, tr)),
   ];
 }
 

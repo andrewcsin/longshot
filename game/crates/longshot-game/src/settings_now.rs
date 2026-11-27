@@ -216,7 +216,16 @@ impl DocOptions {
     /// renderer made the rows' effects.
     pub fn from_renderer(&self, key: &str, text: &str) {
         let text = text.trim_end_matches(['\r', '\n']);
-        if key.is_empty() || !self.put(key, text) {
+        let mut changed = !key.is_empty() && self.put(key, text);
+        // (the renderer's own lines, typed in its status: made before its lines, whose options_version says so)
+        if key == "options_version"
+            && let Some(st) = host_sys::settings_link::status().filter(|s| s.lines_known != 0)
+        {
+            for (k, v) in renderer_lines(&st) {
+                changed |= self.put(k, &v);
+            }
+        }
+        if !changed {
             return;
         }
         self.dirty.store(true, Ordering::Release);
@@ -455,8 +464,80 @@ pub fn listed_key(doc: &DocOptions, i: usize) -> *const core::ffi::c_char {
     listed.get(i).map_or(core::ptr::null(), |k| k.as_ptr())
 }
 
+/// The options file's lines that are the renderer's own and no setting declares (its status, `LsRendererStatus`), as
+/// the renderer wrote them before the game owned the file, in that order: the devices' ids and names, `memory_budget`,
+/// the GPU device's card, Auto (this PC)'s hardware and tuning. A line whose value is none is not written (an old one
+/// is kept, as the renderer's hand-over kept it).
+#[must_use]
+pub fn renderer_lines(s: &host_sys::settings_link::LsRendererStatus) -> Vec<(&'static str, String)> {
+    use host_sys::settings_link::c_text;
+    let mut out = Vec::new();
+    let mic = c_text(&s.microphone_device);
+    if !mic.is_empty() {
+        out.push(("microphone_device", mic));
+    }
+    let output = c_text(&s.audio_output_device_id);
+    if !output.is_empty() {
+        out.push(("audio_output_device_id", output));
+        out.push(("audio_output_device_name", c_text(&s.audio_output_device_name)));
+    }
+    let monitor = c_text(&s.fullscreen_monitor_id);
+    if !monitor.is_empty() {
+        out.push(("fullscreen_monitor_id", monitor));
+        out.push(("fullscreen_monitor_name", c_text(&s.fullscreen_monitor_name)));
+    }
+    out.push(("memory_budget", s.memory_budget.to_string()));
+    let card = c_text(&s.gpu_device_id);
+    if !card.is_empty() {
+        out.push(("gpu_device_id", card));
+    }
+    if s.auto_for != 0 {
+        out.push(("auto_for", format!("{:016x}", s.auto_for)));
+    }
+    if s.auto_tuned != 0 {
+        out.push(("auto_tuned", format!("{:016x}", s.auto_tuned)));
+    }
+    if s.auto_for != 0 && s.auto_steps != 0 {
+        out.push(("auto_steps", format!("{},{}", s.auto_steps, u8::from(s.auto_went_down != 0))));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_renderers_own_lines_come_back_byte_for_byte() {
+        use host_sys::settings_link::{LsRendererStatus, STATUS_TEXT_BYTES};
+        let put = |to: &mut [u8; STATUS_TEXT_BYTES], t: &str| to[..t.len()].copy_from_slice(t.as_bytes());
+        let mut st = LsRendererStatus { lines_known: 1, memory_budget: 3, auto_steps: 2, auto_went_down: 1, ..Default::default() };
+        st.auto_for = 0x10de_2204_0000_00a1;
+        st.auto_tuned = 0x0000_0000_0000_00ff;
+        put(&mut st.gpu_device_id, "10de:2204:0");
+        put(&mut st.microphone_device, "USB Microphone");
+        put(&mut st.audio_output_device_id, "{0.0.0.00000000}.{9f1c}");
+        put(&mut st.audio_output_device_name, "Speakers (Realtek)");
+        put(&mut st.fullscreen_monitor_id, "DISPLAY1");
+        put(&mut st.fullscreen_monitor_name, "LG ULTRAGEAR");
+        let lines = renderer_lines(&st);
+        let text: String = lines.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        // (what save() wrote, the same lines in the same order and format)
+        let before = "microphone_device=USB Microphone\naudio_output_device_id={0.0.0.00000000}.{9f1c}\n\
+                      audio_output_device_name=Speakers (Realtek)\nfullscreen_monitor_id=DISPLAY1\n\
+                      fullscreen_monitor_name=LG ULTRAGEAR\nmemory_budget=3\ngpu_device_id=10de:2204:0\n\
+                      auto_for=10de2204000000a1\nauto_tuned=00000000000000ff\nauto_steps=2,1\n";
+        assert_eq!(text, before);
+        // (a file saved before: its lines set again at the same values leave it as it was, byte for byte)
+        let file = format!("vsync=1\n{before}options_version=8\npad_a=0\n");
+        let mut doc = OptionsDoc::parse(&file);
+        for (k, v) in &lines {
+            doc.set(k, v);
+        }
+        assert_eq!(doc.render(), file);
+        // (none yet: no device lines, no card, no Auto lines; memory_budget always)
+        let none = renderer_lines(&LsRendererStatus { lines_known: 1, ..Default::default() });
+        assert_eq!(none, [("memory_budget", "0".to_owned())]);
+    }
+
     use super::*;
 
     fn doc(text: &str, overrides: &[(&str, String)]) -> DocOptions {

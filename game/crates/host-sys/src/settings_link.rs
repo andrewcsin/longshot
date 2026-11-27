@@ -9,13 +9,15 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 5;
+pub const CAPS_LAYOUT: u32 = 6;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
 pub const CAPS_NAMES: usize = 8;
 /// `LS_CAPS_NAME_BYTES`: a name's bytes, its NUL included.
 pub const CAPS_NAME_BYTES: usize = 128;
+/// `LS_STATUS_TEXT_BYTES`: a status line's text (a device's id or name), its NUL included.
+pub const STATUS_TEXT_BYTES: usize = 256;
 /// `LS_FX_WHY_BYTES`: an effect's reason's bytes, its NUL included.
 pub const FX_WHY_BYTES: usize = 128;
 
@@ -169,14 +171,33 @@ pub struct LsRendererStatus {
     pub mic_state: i32,
     pub mic_levels: [i32; 2],
     pub menu_lang: [u8; 16],
+    pub memory_budget: i32,
+    pub auto_steps: i32,
+    pub auto_went_down: u8,
+    pub lines_known: u8,
+    pub reserved3: [u8; 10],
+    pub auto_for: u64,
+    pub auto_tuned: u64,
+    pub gpu_device_id: [u8; STATUS_TEXT_BYTES],
+    pub microphone_device: [u8; STATUS_TEXT_BYTES],
+    pub audio_output_device_id: [u8; STATUS_TEXT_BYTES],
+    pub audio_output_device_name: [u8; STATUS_TEXT_BYTES],
+    pub fullscreen_monitor_id: [u8; STATUS_TEXT_BYTES],
+    pub fullscreen_monitor_name: [u8; STATUS_TEXT_BYTES],
+}
+
+/// A NUL-ended field's text.
+#[must_use]
+pub fn c_text(field: &[u8]) -> String {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
 }
 
 impl LsRendererStatus {
     /// The menu's language now, its BCP-47 code; `""` none.
     #[must_use]
     pub fn menu_lang(&self) -> String {
-        let end = self.menu_lang.iter().position(|&b| b == 0).unwrap_or(self.menu_lang.len());
-        String::from_utf8_lossy(&self.menu_lang[..end]).into_owned()
+        c_text(&self.menu_lang)
     }
 }
 
@@ -203,6 +224,19 @@ impl Default for LsRendererStatus {
             mic_state: 0,
             mic_levels: [0; 2],
             menu_lang: [0; 16],
+            memory_budget: 0,
+            auto_steps: 0,
+            auto_went_down: 0,
+            lines_known: 0,
+            reserved3: [0; 10],
+            auto_for: 0,
+            auto_tuned: 0,
+            gpu_device_id: [0; STATUS_TEXT_BYTES],
+            microphone_device: [0; STATUS_TEXT_BYTES],
+            audio_output_device_id: [0; STATUS_TEXT_BYTES],
+            audio_output_device_name: [0; STATUS_TEXT_BYTES],
+            fullscreen_monitor_id: [0; STATUS_TEXT_BYTES],
+            fullscreen_monitor_name: [0; STATUS_TEXT_BYTES],
         }
     }
 }
@@ -523,7 +557,20 @@ mod tests {
                 "question",
                 "mic_state",
                 "mic_levels",
-                "menu_lang"
+                "menu_lang",
+                "memory_budget",
+                "auto_steps",
+                "auto_went_down",
+                "lines_known",
+                "reserved3",
+                "auto_for",
+                "auto_tuned",
+                "gpu_device_id",
+                "microphone_device",
+                "audio_output_device_id",
+                "audio_output_device_name",
+                "fullscreen_monitor_id",
+                "fullscreen_monitor_name"
             ]
         );
         assert_eq!(std::mem::size_of::<LsSize>(), 8);
@@ -532,7 +579,8 @@ mod tests {
             44 + 8 * CAPS_SIZES + 2 * CAPS_NAMES * CAPS_NAME_BYTES + 4,
             "C's padding to 8"
         );
-        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 76);
+        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 6 * STATUS_TEXT_BYTES);
+        assert!(CAPS_H.contains(&format!("#define LS_STATUS_TEXT_BYTES {STATUS_TEXT_BYTES} ")));
         assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
         assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);
         assert_eq!(std::mem::size_of::<LsEffectStatus>(), 8 + FX_WHY_BYTES);

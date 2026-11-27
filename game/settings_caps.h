@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 5u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 6u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -37,6 +37,7 @@ enum {
 #define LS_CAPS_SIZES 64     /* output sizes, at most */
 #define LS_CAPS_NAMES 8      /* monitors, GPUs, at most */
 #define LS_CAPS_NAME_BYTES 128
+#define LS_STATUS_TEXT_BYTES 256   /* a status line's text (a device's id or name), its NUL included */
 
 typedef struct LsSize {
     uint16_t w, h;
@@ -89,6 +90,21 @@ typedef struct LsRendererStatus {
     int32_t mic_state;        /* the microphone test: 0 off, then the host's states */
     int32_t mic_levels[2];    /* its incoming and adjusted levels, 0 to 1000 */
     char menu_lang[16];       /* the menu's language now, its BCP-47 code (Auto worked out to the game's), NUL-ended */
+    /* (#2434 f) the options file's lines that are the renderer's own and no setting declares, which the game writes in
+       their old format (longshot-game settings_now.rs renderer_lines): known once the renderer has made them */
+    int32_t memory_budget;    /* memory_budget=: the preset Custom came from, whose mip trimming it keeps */
+    int32_t auto_steps;       /* auto_steps=<steps>,<went_down>: Auto (this PC)'s tuning steps so far, 0 none */
+    uint8_t auto_went_down;
+    uint8_t lines_known;      /* 1: the fields below and above are the renderer's (0 before its first save) */
+    uint8_t reserved3[10];
+    uint64_t auto_for;        /* auto_for=%016llx: the hardware Auto (this PC) chose for, 0 none */
+    uint64_t auto_tuned;      /* auto_tuned=%016llx: and measured in play for, 0 none */
+    char gpu_device_id[LS_STATUS_TEXT_BYTES];            /* gpu_device_id=: the GPU device row's card, "" none */
+    char microphone_device[LS_STATUS_TEXT_BYTES];        /* microphone_device=: the chosen microphone's name, cut */
+    char audio_output_device_id[LS_STATUS_TEXT_BYTES];   /* audio_output_device_id= and _name=: the output device */
+    char audio_output_device_name[LS_STATUS_TEXT_BYTES];
+    char fullscreen_monitor_id[LS_STATUS_TEXT_BYTES];    /* fullscreen_monitor_id= and _name=: Fullscreen's monitor */
+    char fullscreen_monitor_name[LS_STATUS_TEXT_BYTES];
 } LsRendererStatus;
 
 /* (LsRendererAction.kind) what the game asks the renderer to do (#2434 f): typed, never a key with a prefix */

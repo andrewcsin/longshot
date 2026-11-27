@@ -820,6 +820,18 @@ bool toggle_on(int button);   // (the Controls page's Toggle column: below, with
 // (longshot) the game side's lines of the options file (game/game.h game_options_*; game/crates/longshot-game/src/options.rs):
 // every line is handed over as it is read, and the lines the game side read or set are written back from it, not kept
 // from the file
+/// (#2434 f) The options file's lines that are the renderer's own, as save() last made them: the game writes them from
+/// the renderer's status (menu_renderer_status), in their old format. Their own lock: the status is read from any thread,
+/// and save() runs under the menu's
+struct OwnLines {
+    bool known = false;
+    int memory_budget = 0, auto_steps = 0;
+    bool auto_went_down = false;
+    uint64_t auto_for = 0, auto_tuned = 0;
+    std::string gpu_device_id, microphone_device, output_id, output_name, monitor_id, monitor_name;
+};
+std::mutex own_lines_mu;
+OwnLines own_lines;
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
     std::lock_guard lk(options_save_mu);
@@ -881,26 +893,29 @@ void save() {
                 appendf(o, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
-        if (!mic_want.empty()) appendf(o, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
-        if (!output_want.empty()) {
-            appendf(o, "audio_output_device_id=%s\n", output_want.c_str());
-            appendf(o, "audio_output_device_name=%s\n", output_saved_name.c_str());
+        // (the renderer's own lines: written here into its own file; the game writes them from the status when it owns it)
+        if (!owned) {
+            if (!mic_want.empty()) appendf(o, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
+            if (!output_want.empty()) {
+                appendf(o, "audio_output_device_id=%s\n", output_want.c_str());
+                appendf(o, "audio_output_device_name=%s\n", output_saved_name.c_str());
+            }
+            if (!monitor_want.empty()) {
+                appendf(o, "fullscreen_monitor_id=%s\n", monitor_want.c_str());
+                appendf(o, "fullscreen_monitor_name=%s\n", monitor_saved_name.c_str());
+            }
+            // (not a row: the preset Custom came from, whose mip trimming it keeps: opts.budget)
+            appendf(o, "memory_budget=%d\n", opts.budget);
+            // (the GPU device row's card itself, not only its place in the list: gpu_choice.h. A saved card not here this run, the
+            // row still at the Auto it started on, stays saved for when it is back)
+            const std::string card = opts.gpu_device > 0 ? gpu_choice::card_id(gpu_device_cards, opts.gpu_device - 1)
+                                     : opts.gpu_device == 0 && gpu_card_missing ? gpu_saved_card : std::string();
+            if (!card.empty()) appendf(o, "gpu_device_id=%s\n", card.c_str());
+            if (auto_for) appendf(o, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
+            if (auto_tuned) appendf(o, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
+            // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
+            if (auto_for && auto_tuning.steps) appendf(o, "auto_steps=%d,%d\n", auto_tuning.steps, auto_tuning.went_down ? 1 : 0);
         }
-        if (!monitor_want.empty()) {
-            appendf(o, "fullscreen_monitor_id=%s\n", monitor_want.c_str());
-            appendf(o, "fullscreen_monitor_name=%s\n", monitor_saved_name.c_str());
-        }
-        // (not a row: the preset Custom came from, whose mip trimming it keeps: opts.budget)
-        appendf(o, "memory_budget=%d\n", opts.budget);
-        // (the GPU device row's card itself, not only its place in the list: gpu_choice.h. A saved card not here this run, the
-        // row still at the Auto it started on, stays saved for when it is back)
-        const std::string card = opts.gpu_device > 0 ? gpu_choice::card_id(gpu_device_cards, opts.gpu_device - 1)
-                                 : opts.gpu_device == 0 && gpu_card_missing ? gpu_saved_card : std::string();
-        if (!card.empty()) appendf(o, "gpu_device_id=%s\n", card.c_str());
-        if (auto_for) appendf(o, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
-        if (auto_tuned) appendf(o, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
-        // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
-        if (auto_for && auto_tuning.steps) appendf(o, "auto_steps=%d,%d\n", auto_tuning.steps, auto_tuning.went_down ? 1 : 0);
         // (2: game_speed below 2 was only ever the old default, see menu_init; 3: the mouse's buttons are bindings, see
         // host/nn_hid.c binds_load; 4: Descriptor reuse on by default, see menu_init and vk_draw.cpp desc_slotgen_on; 5: the
         // Menu shortcut "Insert, F1 or Esc" by default, see menu_init; 6: the Aspect ratio's 16:9 from before moves on a
@@ -930,6 +945,19 @@ void save() {
     // (#2434 d: the game owns the file. Each line is handed to it as made here, and the game writes the file: its own lines
     // and a mod's are the game's, the environment's values are its layer and never a line)
     if (owned) {
+        {   // (the renderer's own lines, for the status the game writes them from: before the lines, whose options_version
+            // tells the game they are made)
+            std::lock_guard ol(own_lines_mu);
+            own_lines.known = true;
+            own_lines.memory_budget = opts.budget;
+            own_lines.auto_for = auto_for, own_lines.auto_tuned = auto_tuned;
+            own_lines.auto_steps = auto_for ? auto_tuning.steps : 0, own_lines.auto_went_down = auto_tuning.went_down;
+            own_lines.gpu_device_id = opts.gpu_device > 0 ? gpu_choice::card_id(gpu_device_cards, opts.gpu_device - 1)
+                                      : opts.gpu_device == 0 && gpu_card_missing ? gpu_saved_card : std::string();
+            own_lines.microphone_device = mic_want;
+            own_lines.output_id = output_want, own_lines.output_name = output_want.empty() ? "" : output_saved_name;
+            own_lines.monitor_id = monitor_want, own_lines.monitor_name = monitor_want.empty() ? "" : monitor_saved_name;
+        }
         std::string o;
         write_lines(o);
         for (size_t at = 0; at < o.size();) {
@@ -4786,6 +4814,20 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
     out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
+    {   // (the options file's lines that are the renderer's own: the game writes them)
+        std::lock_guard ol(own_lines_mu);
+        out->lines_known = own_lines.known ? 1 : 0;
+        out->memory_budget = own_lines.memory_budget;
+        out->auto_steps = own_lines.auto_steps, out->auto_went_down = own_lines.auto_went_down ? 1 : 0;
+        out->auto_for = own_lines.auto_for, out->auto_tuned = own_lines.auto_tuned;
+        const auto put = [](char* to, size_t cap, const std::string& t) { snprintf(to, cap, "%s", t.c_str()); };
+        put(out->gpu_device_id, sizeof out->gpu_device_id, own_lines.gpu_device_id);
+        put(out->microphone_device, sizeof out->microphone_device, own_lines.microphone_device);
+        put(out->audio_output_device_id, sizeof out->audio_output_device_id, own_lines.output_id);
+        put(out->audio_output_device_name, sizeof out->audio_output_device_name, own_lines.output_name);
+        put(out->fullscreen_monitor_id, sizeof out->fullscreen_monitor_id, own_lines.monitor_id);
+        put(out->fullscreen_monitor_name, sizeof out->fullscreen_monitor_name, own_lines.monitor_name);
+    }
     return 1;
 }
 

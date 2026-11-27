@@ -241,6 +241,8 @@ const char *hos_game_language(void);             /* the game's language as the p
    thread (the acquire phase) unless a line says otherwise. The game's reads (host/nn_hid.c npad_states, on whichever
    thread reads) take what is set here through the host's own hook (host/pad_mods.h) */
 typedef struct HosPad { int32_t connected; uint32_t buttons; int32_t stick[4]; } HosPad;   /* left x, y, right x, y */
+/* Reserving (1) or releasing (0) the native item triggers while a custom item is selected */
+void hos_pad_item_use(int selected);
 /* Recording (1) or not (0) the player's read at each read of the game's, before any mod */
 void hos_pad_watch(int on);
 /* That read: 1 with *out, 0 none since watching began, -1 every copy torn (keep the last) */

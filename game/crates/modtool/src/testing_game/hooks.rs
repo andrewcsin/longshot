@@ -976,6 +976,23 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "netPush" => super::net::Net::push(a).map(|()| J::Null),
+        "selectUsable" | "usableDisplay" => {
+            if op == "selectUsable" && a.is_null() {
+                game_core::equipment::select_for_test(&g.id, None);
+                return Ok(J::Null);
+            }
+            let reference = str_of(a, "expected a mod's item reference")?;
+            let name = services.and_then(|s| s.content_resolve(&api::ModId::new(g.id.as_str()), reference));
+            if op == "usableDisplay" {
+                return Ok(name
+                    .and_then(|n| game_core::equipment::display_for_test(&g.id, &n))
+                    .map_or(J::Null, |(count, selected)| json!({ "count": count, "selected": selected })));
+            }
+            if !name.is_some_and(|n| game_core::equipment::select_for_test(&g.id, Some(&n))) {
+                return Err("selectUsable: item was not registered".into());
+            }
+            Ok(J::Null)
+        }
         "grants" => {
             let grants = services.map(|s| s.grants_of(g.id.as_str())).unwrap_or_default();
             let state = |c| match c {

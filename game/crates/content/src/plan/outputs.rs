@@ -1254,7 +1254,8 @@ impl Content {
         let mut any = 0;
         for e in self.decls.iter().filter(|e| e.kind == Kind::Item) {
             let Some(slot) = e.json.get("slot") else { continue };
-            let with = str_field(slot, "with").unwrap_or_default();
+            let independent = str_field(slot, "id");
+            let with = str_field(slot, "with").or_else(|| str_field(&e.json, "from")).unwrap_or_default();
             if table.is_none() {
                 let bytes = g.pouch_table.zip(g.files).and_then(|(t, f)| f.file(t));
                 let root =
@@ -1276,6 +1277,9 @@ impl Content {
                 .ok_or_else(|| OutputError::NoSlot { item: e.name.clone(), with: with.to_owned() })?;
             // (the table's lists in their keys' order, each slot, each alternative)
             let found = root.iter().find_map(|(list, arr)| {
+                if independent.is_some() && list != b"ItemArray" {
+                    return None;
+                }
                 arr.as_array()?.iter().enumerate().find_map(|(s, sl)| {
                     let alts = sl.get("Actor")?.as_array()?;
                     alts.iter()
@@ -1296,6 +1300,20 @@ impl Content {
                     b'/' => out.s("~1"),
                     c => out.0.push(c),
                 }
+            }
+            if let Some(id) = independent {
+                // Keep the native row indices and upgrade alternatives intact.
+                // The shortcut can list the item before its pause pane exists.
+                out.s("/-\", \"value\": {\"BtnName\": ");
+                out.js(&format!("Pa_{}_{id}", self.word));
+                out.s(", \"Actor\": [{\"ActorShort\": ");
+                out.js(&e.name);
+                if let Some(model) = alt.get("PouchActorShort").and_then(Node::as_bytes) {
+                    out.s(", \"PouchActorShort\": ");
+                    out.jstr(model);
+                }
+                out.s(", \"IsUsableAdult\": true, \"IsUsableChild\": true}]}}");
+                continue;
             }
             out.s(&format!("/{at}/Actor/-\", \"value\": {{"));
             let mut f = 0;
@@ -1976,5 +1994,53 @@ mod tests {
         let e = c.outputs(&Game::default()).unwrap_err();
         assert_eq!(e.code(), "plan.no_pouch_table");
         assert!(e.to_string().contains("UI/Pouch/PouchTable"), "{e}");
+    }
+
+    #[test]
+    fn independent_slots_leave_the_donors_button_and_upgrades_in_place() {
+        use crate::byml::Dict;
+        struct Pouch(Vec<u8>);
+        impl GameFiles for Pouch {
+            fn model_of(&self, _: &str) -> Result<GameModel, String> {
+                unreachable!()
+            }
+            fn file(&self, _: &str) -> Option<Vec<u8>> {
+                Some(self.0.clone())
+            }
+            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+                unreachable!()
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
+        }
+        let mut alt = Dict::new();
+        alt.insert("ActorShort", Node::String(b"Item_Tool".to_vec()));
+        alt.insert("PouchActorShort", Node::String(b"Pouch_Tool".to_vec()));
+        let mut row = Dict::new();
+        row.insert("BtnName", Node::String(b"Pa_Original".to_vec()));
+        row.insert("Actor", Node::Array(vec![Node::Dict(alt)]));
+        let mut table = Dict::new();
+        table.insert("ItemArray", Node::Array(vec![Node::Dict(row)]));
+        let rom = Pouch(Document { big_endian: false, version: 7, root: Some(Node::Dict(table)) }.write().unwrap());
+        let mut c = Content::new("test/tools", "");
+        let actor = c.declare("item", br#"{"id":"Tool","from":"Item_Tool","slot":{"id":"Primary"}}"#).unwrap();
+        assert!(c.declare("item", br#"{"id":"Other","from":"Item_Tool","slot":{"id":"Primary"}}"#).is_err());
+        assert!(
+            c.declare("item", br#"{"id":"Other","from":"Item_Tool","slot":{"with":"Item_Tool","id":"X"}}"#).is_err()
+        );
+        c.declare("item", br#"{"id":"Upgrade","from":"Item_Tool","slot":{"with":"Item_Tool"}}"#).unwrap();
+        let game = Game { files: Some(&rom), pouch_table: Some("table"), ..Game::default() };
+        let patch = c.pouch_patch(&game).unwrap().unwrap();
+        let json = crate::json::parse(&patch.0).unwrap();
+        let ops = json.get("ops").unwrap().as_array().unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(str_field(&ops[0], "path"), Some("ItemArray/-"));
+        let row = ops[0].get("value").unwrap();
+        assert_eq!(str_field(row, "BtnName").unwrap(), format!("Pa_{}_Primary", c.word));
+        let alt = &row.get("Actor").unwrap().as_array().unwrap()[0];
+        assert_eq!(str_field(alt, "ActorShort"), Some(actor.as_str()));
+        assert_eq!(str_field(alt, "PouchActorShort"), Some("Pouch_Tool"));
+        assert_eq!(str_field(&ops[1], "path"), Some("ItemArray/0/Actor/-"));
     }
 }

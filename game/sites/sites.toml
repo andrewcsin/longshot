@@ -2198,6 +2198,328 @@ fn = "f_828a9d40"
 offset = 0x200
 args = ["x21:ptr:node", "x22:ptr:shop", "x23:u64:at", "w0:u32:price"]
 
+[[site]]
+name = "items.shortcutConfirm"
+engine = "game_equipment_confirm"
+doc = "Custom confirmation skips native equip and continues through the selected tile's normal animation"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:model"]
+signature_offset = 0x1b4
+signature = "52800023 52800024 2a1903e2 aa1503e1 94000000/fc000000 f9403668"
+guards = [{ offset = 0x24, signature = "aa0003f3" }]
+builds.e0f3ccfa = { fn = "f_833e98f0", offset = 0x1c4, to = 0x1c8 }
+
+[[site]]
+name = "items.nativeSelected"
+doc = "Native equipment selection resumes the game's item use"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:pouch", "w1:u32:age", "w2:i32:item", "w3:u32:reason", "w4:u32:flag"]
+signature_offset = 0x20
+signature = "d14007ff d12c43ff b001d376 2a0403f7"
+builds.e0f3ccfa = { fn = "f_81231c00" }
+
+[[site]]
+name = "items.usableVisual"
+doc = "Custom shortcut icons use generic item geometry while keeping their own actor name"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "x1:ptr:name", "w2:i32:kind"]
+signature_offset = 0x10
+signature = "a9035ff8 a90457f6 a9054ff4 910003fd f9404408 b9809009 aa0103f7 2a0603f5"
+builds.e0f3ccfa = { fn = "f_80a95ef0" }
+
+[[site]]
+name = "items.usableCount"
+doc = "A registered custom item's displayed ammo or charges, independent of native inventory"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:i32:count", "w2:i32:maximum", "w3:u32:atMaximum"]
+signature_offset = 0x20
+signature = "2a0103f4 aa0003f3 9103c000 2a0303f5 1a81c102 d00198e1 9128b421 97de13c9"
+builds.e0f3ccfa = { fn = "f_80a95df0" }
+
+[[site]]
+name = "items.usableStock"
+doc = "Whether a registered custom item's count is visible in its selector tile"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:u32:visible"]
+signature = "f9401800 36000041 173c504a 173c5081"
+builds.e0f3ccfa = { fn = "f_833dcdd0" }
+
+[[site]]
+name = "items.usableSelected"
+doc = "The native selector's equipped border follows custom confirmation"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:widget", "w1:u32:state"]
+signature_offset = 0x10
+signature = "f9401c08 aa0003f3 aa0103f4 f9401100 973c573c 1e204001 1e220280 1e202020"
+builds.e0f3ccfa = { fn = "f_833dce60" }
+
+[[site]]
+name = "items.inventoryCurrent"
+doc = "The Items page has no native equipped item while a custom item is selected"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["w0:i32:nativeItem"]
+signature_offset = 0x5c
+signature = "f9400380 f90013e1 94000000/fc000000 f9400388 b90033e0"
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x68 }
+
+[[site]]
+name = "items.inventorySelected"
+doc = "The inventory slot's actor name identifies the equipped custom item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x25:ptr:actorName", "w26:u32:selected"]
+signature_offset = 0x2f8
+signature = "3100053f 7a4912a0 f9404369 f947d210 1a9f17fa 7100591f"
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x30c }
+
+[[site]]
+name = "items.inventorySelectedFrame"
+engine = "game_equipment_inventory_selected_frame"
+doc = "Choose the Items page's equipped animation frame by actor name on its slot refresh"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x25:ptr:actorName", "s10:f32:normal", "s11:f32:equipped", "s0:f32:frame"]
+signature_offset = 0x45c
+signature = "6b0902bf 3a410924 f9403e69 1e2b0d40 8b080d28 f9400108 f9402500"
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x468, to = 0x46c }
+
+[[site]]
+name = "items.customFocusCurrent"
+doc = "A custom selection can search the reopened shortcut list even without a native item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["w0:i32:nativeItem"]
+signature_offset = 0xb0
+signature = "f9400348 39570101 94000000/fc000000 3100041f 54000001/ff00001f"
+builds.e0f3ccfa = { fn = "f_833e8c40", offset = 0xbc }
+
+[[site]]
+name = "items.customFocusMatch"
+engine = "game_equipment_focus_match"
+doc = "Reopening the shortcut matches the confirmed custom actor name instead of the stale native selection"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:candidate", "x9:ptr:selected"]
+signature_offset = 0x1f4
+signature = "aa1803e0 94000000/fc000000 f9400008 f94007e9 eb09011f 54000000/ff00001f"
+guards = [{ offset = 0x2b4, signature = "f9403660 52800024 2a1603e1 2a1f03e2" }]
+builds.e0f3ccfa = { fn = "f_833e8c40", offset = 0x204, to = 0x2b4 }
+
+[[site]]
+name = "items.customHudTick"
+doc = "Custom selection and displayed count changes invalidate the normal assigned-item HUD"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:hud"]
+signature_offset = 0x24
+signature = "f0024d78 aa0003f3 f9406b18 b9437a61 f9400300 94000000/fc000000"
+guards = [{ offset = 0x198, signature = "394e2268 7100051f 54000000/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_802ef010" }
+
+[[site]]
+name = "items.customHudCurrent"
+doc = "Keep the assigned-item display active when only a custom item is equipped"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:hud", "w0:i32:nativeItem"]
+signature_offset = 0xc0
+signature = "b9435661 94000000/fc000000 f0024d75 f940c2b5 3100041f 54000000/ff00001f"
+builds.e0f3ccfa = { fn = "f_802ef010", offset = 0xd0 }
+
+[[site]]
+name = "items.customHudName"
+doc = "The normal assigned-item HUD displays the confirmed custom actor, without dispatching a native item"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:hud", "x29:ptr:frame", "w20:i32:iconKind", "w21:u32:hideCount"]
+signature_offset = 0xd4
+signature = "d10183a0 910183e1 94000000/fc000000 2a1f03f5 f85a03a8"
+guards = [{ offset = 0x98, signature = "f90033f8 f81a03a8 52800808 b81a83a8" }]
+builds.e0f3ccfa = { fn = "f_80a95770", offset = 0xe4 }
+
+[[site]]
+name = "items.inventoryBind"
+engine = "game_equipment_inventoryBind"
+doc = "Bind an independent item row only when its named pause-menu pane exists"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:page", "x22:u64:index", "x24:ptr:row"]
+signature_offset = 0x29c
+signature = "f8767918 90000008/9f00001f f947f908"
+guards = [{ offset = 0x5c8, signature = "f9400be8 910006d6" }]
+builds.e0f3ccfa = { fn = "f_80f985b0", offset = 0x2a0, to = 0x5c8 }
+
+[[site]]
+name = "items.inventoryRefreshRow"
+engine = "game_equipment_inventoryRefreshRow"
+doc = "Refresh only inventory rows that have a layout widget"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:page", "x23:u64:index"]
+signature_offset = 0xc8
+signature = "b90013e8 f9400380 12800008"
+guards = [{ offset = 0x5dc, signature = "910006f7 aa1903e0" }]
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0xcc, to = 0x5dc }
+
+[[site]]
+name = "items.inventoryUpdateWidget"
+engine = "game_equipment_inventoryUpdateWidget"
+doc = "Skip unbound widgets in the Items page update"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x21:ptr:widget"]
+signature_offset = 0x20
+signature = "f9406af7 f94002e8 f9400508 f940a900 94000000/fc000000 aa0003f4 94000000/fc000000 7100041f"
+guards = [{ offset = 0x58, signature = "f8687935 f94012b6 3940eac8" }, { offset = 0xa4, signature = "91000718 aa1403e0" }]
+builds.e0f3ccfa = { fn = "f_80a8c630", offset = 0x5c, to = 0xa4 }
+
+[[site]]
+name = "items.inventoryFocusWidget"
+engine = "game_equipment_inventoryFocusWidget"
+doc = "Skip an unbound widget during the equipped-item focus search"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x12:ptr:widget"]
+signature_offset = 0x1138
+signature = "f868796c b940e18d b94033ee"
+guards = [{ offset = 0x114c, signature = "91000508 eb08013f" }]
+builds.e0f3ccfa = { fn = "f_80a913b0", offset = 0x113c, to = 0x114c }
+
+[[site]]
+name = "items.inventoryButtonWidget"
+engine = "game_equipment_inventoryButtonWidget"
+doc = "Skip unbound widgets while finding the activated inventory button"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x70
+signature = "f9400348 f9407509 eb13013f"
+guards = [{ offset = 0x80, signature = "9100235a eb16035f" }]
+builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0x74, to = 0x80 }
+
+[[site]]
+name = "items.inventoryIconWidget"
+engine = "game_equipment_inventoryIconWidget"
+doc = "Skip an unbound Items page button when updating its icon and shadow"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x20
+signature = "f9403c13 d37df114 52800035 f9400268 f9404516 f9401ad7 f94012e0"
+guards = [{ offset = 0x84, signature = "91002273 f1002294 54000001/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_80792f80", offset = 0x30, to = 0x84 }
+
+[[site]]
+name = "items.inventoryEquipWidget"
+engine = "game_equipment_inventoryEquipWidget"
+doc = "Skip unbound widgets while matching the equipped inventory button"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:widget"]
+signature_offset = 0xe4
+signature = "f8686ab8 f940770a eb13015f"
+guards = [{ offset = 0xf4, signature = "91002108 eb08013f" }]
+builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0xe8, to = 0xf4 }
+
+[[site]]
+name = "items.inventoryEquipRefresh"
+engine = "game_equipment_inventoryEquipRefresh"
+doc = "Refresh only bound widgets after equipping an inventory item"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:widget"]
+signature_offset = 0x110
+signature = "f94002b8 f9407708 eb13011f"
+guards = [{ offset = 0x154, signature = "910022b5 eb1b02bf" }]
+builds.e0f3ccfa = { fn = "f_833dd5a0", offset = 0x114, to = 0x154 }
+
+[[site]]
+name = "items.shortcutOrder"
+doc = "Order independent tiles in the completed Quick Select Items list before it is unlocked"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:shortcut", "x21:ptr:table"]
+signature_offset = 0x16c
+signature = "910006d6 aa1503e0 94000000/fc000000 eb20c2df 5400000b/ff00001f 8b180260 94000000/fc000000"
+guards = [{ offset = 0xcf0, signature = "52877218 14000000/fc000000" }]
+builds.e0f3ccfa = { fn = "f_80a8e0d0", offset = 0x180 }
+
+[[site]]
+name = "items.inventoryOpenWidget"
+engine = "game_equipment_inventoryOpenWidget"
+doc = "Skip an unbound button in the Items page opening animation"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x78
+signature = "f9418409 b9807128 34000008/ff00001f f9403d34 d37df115 f8408688 f9403d13 f9401260"
+guards = [{ offset = 0xac, signature = "f10022b5 54000001/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_802edc90", offset = 0x90, to = 0xac }
+
+[[site]]
+name = "items.inventoryCloseWidget"
+engine = "game_equipment_inventoryCloseWidget"
+doc = "Skip an unbound button in the reverse Items page transition"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x818
+signature = "f9418689 b9807128 34000008/ff00001f f9403d36 d37df117 f84086c8 f9404115 f94012a0"
+guards = [{ offset = 0x84c, signature = "f10022f7 54000001/ff00001f" }]
+builds.e0f3ccfa = { fn = "f_83417190", offset = 0x830, to = 0x84c }
+
+[[site]]
+name = "items.inventoryFrameWidget"
+engine = "game_equipment_inventoryFrameWidget"
+doc = "Skip an unbound button when reading the active Items page animation frame"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:widget"]
+signature_offset = 0x18
+signature = "f9403c13 d37df114 f9400268 f9403108 f9401100"
+guards = [{ offset = 0x90, signature = "91002273 f1002294" }]
+builds.e0f3ccfa = { fn = "f_802f3350", offset = 0x24, to = 0x90 }
+
+[[site]]
+name = "items.inventoryCursorWidget"
+engine = "game_equipment_inventoryCursorWidget"
+doc = "Skip an unbound button when updating the Items page cursor"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x22:ptr:widget"]
+signature_offset = 0x1e4
+signature = "f9403e97 d37df138 2a1f03f3 f94002f6 f94076c8 eb15011f"
+guards = [{ offset = 0x208, signature = "910022f7 f1002318" }]
+builds.e0f3ccfa = { fn = "f_802ebd20", offset = 0x1f4, to = 0x208 }
+
 # ---- The named locations: a function or a datum of the game's that the game side's Rust reads by its name
 # (game/crates/game-core/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
 # locations").

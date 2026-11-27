@@ -50,4 +50,5 @@ pub mod video;
 pub mod watch;
 
 pub mod engine;
+pub mod equipment;
 pub mod fixes;

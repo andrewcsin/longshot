@@ -48,6 +48,13 @@ pub enum Handler {
 }
 
 impl Handler {
+    /// Run a callback against a stand-in guest register file.
+    #[cfg(feature = "fake")]
+    pub fn run_for_test(&self, site: SiteId, raw: &mut Ctx) -> i32 {
+        let guest = GuestCtx::new(raw);
+        self.call(&mut SiteCx { guest, site: site.0, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: 0 })
+    }
+
     fn call(&self, cx: &mut SiteCx<'_, '_>) -> i32 {
         match self {
             Handler::Fn(f) => f(cx),

@@ -399,9 +399,16 @@ fn icon_ok(v: Option<&Json>) -> R {
     Ok(())
 }
 
-/// An item's slot in the pause menu: `{ with: <an actor of a slot the game has> }`.
+/// An item can share a native slot or name an independent slot within its mod.
 fn slot_ok(v: Option<&Json>) -> R {
     let Some(v) = v else { return Ok(()) };
+    if let Some(id) = v.get("id") {
+        only(v, &["id"], "an item's slot")?;
+        if !id.as_str().is_some_and(super::id_ok) {
+            bail!("a slot id starts with a letter and contains up to 24 letters and digits");
+        }
+        return Ok(());
+    }
     if v.as_object().is_some() && (v.get("page").is_some() || v.get("index").is_some()) {
         bail!(
             "an item's \"slot\": a new slot of the pause menu is not yet (its layout's panes are the game's): \
@@ -497,6 +504,13 @@ fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
         }
         icon_ok(d.get("icon"))?;
         slot_ok(d.get("slot"))?;
+        if let Some(id) = d.get("slot").and_then(|s| str_field(s, "id"))
+            && c.decls
+                .iter()
+                .any(|e| e.kind == Kind::Item && e.json.get("slot").and_then(|s| str_field(s, "id")) == Some(id))
+        {
+            bail!("the item slot {id} is already assigned in this mod");
+        }
     }
     Ok(name)
 }

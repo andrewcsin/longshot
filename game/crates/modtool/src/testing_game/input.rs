@@ -117,6 +117,8 @@ impl Input {
             }
             self.press_until[api] = until;
         }
+        // A neutral frame releases the reservation even when a test does not inspect gameReads.
+        let _ = self.effective_pad();
         let all = host_sys::fake::rumbles();
         for &(strength, ms) in all.iter().skip(self.rumbles_seen) {
             if ms > 0 {
@@ -128,7 +130,7 @@ impl Input {
 
     /// What the game reads now: the player's pad, or a mod's replacement; less the buttons the mods consume; with the
     /// buttons the mods press held.
-    pub fn game_reads(&self) -> J {
+    fn effective_pad(&self) -> HosPad {
         let player = HosPad {
             connected: self.pad.connected,
             buttons: hid_from_api(self.pad.buttons),
@@ -146,6 +148,13 @@ impl Input {
                 pad.buttons |= 1 << bit;
             }
         }
+        pad.buttons = host_sys::fake::filter_item_use(player.buttons, pad.buttons);
+        pad
+    }
+
+    /// The pad state after applying the mods and a UI window's capture.
+    pub fn game_reads(&self) -> J {
+        let mut pad = self.effective_pad();
         // (a UI window with the focus takes the player's input: the game gets no button and the sticks at rest, as
         // with the menu open)
         if host_sys::input::input_taken() {

@@ -313,3 +313,85 @@ The API's errors are classes of `longshot`, each extending `LongshotError`, so a
 a map the build's list does not have), `ClaimError`, `StaleHandleError`, `LimitError`, `QuotaError` and the others in
 [the error table](scripting.md#errors). A refusal that only means "not now" is not an error: `player.set()` outside play
 returns `false`. `HostError` is a bug in Longshot, not in your mod: report it.
+
+## A usable item in Quick Select Items
+
+To try the selector on a build with `items.registerUsable`, create a folder mod with
+`Longshot.exe mod init signal-stone`. In its `mod.json`, keep the generated script entry, add
+`"content": "src/content.ts"`, set `"multiplayer": "all"` and include `content.add`, `state.read`,
+`items.grant`, `items.read` and `input.write` in `permissions`. See [Getting started](getting-started.md).
+
+In `src/content.ts`, give the item its own actor. Clearing the donor's assignable action lets the real
+Hookshot keep its native behavior. Require `content.item.independentSlot` in the manifest to use a dedicated slot.
+
+```ts
+import { item } from "longshot/content";
+import log from "longshot/log";
+
+const pouch = {
+  AssignableItem: "None", MaxNumGameData: "DekuNut", PouchGetType: "Small",
+  PouchStockable: true, IsAutoSaveAfterGet: false,
+};
+const actor = item({
+  id: "SignalStone", from: "Item_Hookshot", name: { en: "Signal Stone" }, slot: { id: "SignalStone" },
+  pouch, params: { PouchContent: pouch },
+});
+log.info(actor);
+```
+
+The slot declaration adds the Quick Select Items row. Prepare independent ownership and icon textures for your game build
+using the actor name returned above. For mod ID `local/signal-stone` it is `Item_M9f6ca3e9_SignalStone`.
+Use that generated name in game data and `:SignalStone` in script calls. [How game names are formed](content.md#names-ids-and-game-names).
+
+1. In your build's `GameData/GameDataList.Product.<version>.byml.zs`, find the `Data/Struct` records whose
+   `DefaultValue` contains the donor actor's key (MurmurHash3 x86 32-bit of the actor name, seed zero).
+   For each match, add a member keyed by the generated actor's hash. Give it its own copy of the record
+   referenced by the donor member's `Value`. Recursively copy any values referenced by that record's struct
+   members, keeping their field keys. Append the copies to their original type tables with unique,
+   mod-namespaced hashes and point the new references at those copies. Preserve unsigned BYML types for
+   hashes and references. For this session-only test use `ResetTypeValue = 0` and `SaveFileIndex = -1` on
+   the copies. Generate these patch operations against your own dump so both ownership and quantity resolve.
+2. Supply your own icon textures at `romfs/UI/Tex/Icon/<actor>.bntx.zs` and
+   `romfs/UI/Tex/IconSh/<actor>_Sh.bntx.zs`. A distinct silhouette makes a stale donor icon easy to spot.
+
+In `src/main.ts`, register the item, give Link one when his inventory is available, and display seven charges.
+Inventory ownership controls whether the row appears. The displayed charge count is chosen by the script.
+
+```ts
+import { state, update } from "longshot/game";
+import { grant, held, isSelected, registerUsable, setUsableCount } from "longshot/items";
+import log from "longshot/log";
+
+const ref = ":SignalStone";
+registerUsable(ref);
+setUsableCount(ref, 7);
+let checkedInventory = false;
+let selected = false;
+update.on(() => {
+  if (state().mode !== "play") return;
+  if (!checkedInventory) {
+    const owned = held(ref);
+    if (owned === null) return;
+    if (owned === 0) grant(ref);
+    checkedInventory = true;
+  }
+  const equipped = isSelected(ref);
+  if (equipped !== selected) {
+    selected = equipped;
+    log.info(selected ? "Signal Stone equipped" : "Signal Stone put away");
+  }
+});
+```
+
+Run `Longshot.exe mod check` from the mod's folder, then `Longshot.exe mod run`. Enable the mod in **F1 → Mods**,
+allow its requested permissions, and restart with the mod enabled so the content and patches load. On an adult
+save with the Hookshot, open **Quick Select Items** with **L** or **R** (the default controls) and sort by type. Select Signal Stone with A.
+Its icon and **7** should appear on the equipped HUD. Reopen Quick Select Items and press A without moving the stick.
+The same item should stay equipped.
+Preview the Hookshot and press B to keep the stone. Confirm the Hookshot with A, release the triggers and use
+it normally. If the new row is missing, check the patch log and verify `held(":SignalStone")` becomes positive
+in play before diagnosing the selector.
+
+To implement a tool's action, check `isSelected(ref)` in play before handling ZL or ZR. The game reserves both
+while the custom tool is equipped. Selection is session-local. Counts from 0 to 99 display on the tile and HUD;
+pass -1 to hide the number for a reusable tool.

@@ -18,7 +18,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use game_sites::MainThread;
-use host_sys::renderer_settings::{self as rs, Binding, Decl, Kind, State, bind};
+use host_sys::bindings as hb;
+use host_sys::renderer_settings::{self as rs, Decl, Kind, State, bind};
 use serde_json::{Value as J, json};
 
 use crate::settings::{AREA_MODS, MenuRow, SettingKind, SettingValue};
@@ -402,22 +403,60 @@ fn input_code(slot: i64, input: &Json) -> ApiResult<(u16, Option<u16>)> {
     Ok((slot, code))
 }
 
-/// A binding's state as the mod reads it, with the gamepad's inputs it takes.
-fn binding_json(d: &Decl, s: &State) -> J {
-    let b = Binding::parse(&s.text);
-    let inputs: Vec<J> = if b.pad.is_some() {
-        (d.lo..=d.hi)
-            .take(64)
-            .filter_map(|c| u16::try_from(c).ok().map(|code| (c, code)))
-            .map(|(c, code)| {
-                json!({ "code": c, "name": text_json(&rs::text(&d.key, bind::value(bind::PAD[0], Some(code)))) })
-            })
-            .collect()
+/// A key's name as a text: its own (`"F7"`), `Key %d` for one with none, `None` for no key.
+fn key_text(vk: i32) -> J {
+    if vk <= 0 {
+        return json!({ "key": "None", "vars": [] });
+    }
+    hb::key_name(vk).map_or_else(|| json!({ "key": "Key %d", "vars": [vk] }), |n| json!({ "key": n, "vars": [] }))
+}
+
+/// A binding's state as the mod reads it, from the host's inputs (`host_sys::bindings`) and its setting's row (its
+/// Toggle's value and default; none: off, Sprint's on), with the gamepad's inputs it takes, named on `face`'s controller.
+fn binding_json(r: Option<&MenuRow>, button: i32, face: i32) -> J {
+    let (pad, toggle) = (hb::has_pad(button), hb::has_toggle(button));
+    let lit = |t: &str| json!({ "key": t, "vars": [] });
+    let pads = pad.then(|| [0, 1].map(|slot| lit(hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face))));
+    let keys = [0, 1].map(|slot| key_text(hb::binding(hb::Set::Key, button, slot)));
+    let on = r.map_or(button == hb::SPRINT, |r| r.value == SettingValue::Bool(true));
+    let default = r.map_or(button == hb::SPRINT, |r| r.default == SettingValue::Bool(true));
+    let inputs: Vec<J> = if pad {
+        (0..hb::PAD_N).map(|c| json!({ "code": c, "name": lit(hb::pad_name(c, face)) })).collect()
     } else {
         Vec::new()
     };
-    json!({ "pad": b.pad.map(|p| p.map(|t| text_json(&t))), "keys": b.keys.map(|t| text_json(&t)),
-        "toggle": b.toggle.map(|t| text_json(&t)), "isDefault": s.value != 0, "inputs": inputs })
+    json!({ "pad": pads, "keys": keys, "toggle": toggle.then(|| lit(if on { "On" } else { "Off" })),
+        "isDefault": hb::is_default(button) && (!toggle || on == default), "inputs": inputs })
+}
+
+/// A binding's question before `code` goes to its slot (`"F7 is used by Jump."`: the input, then the controls that use
+/// it, each its name: [`hb::LABELS`]), `""` when no other control uses it.
+fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32) -> J {
+    let none = json!({ "key": "", "vars": [] });
+    let Some(code) = code.map(i32::from) else { return none };
+    let set = if bind::PAD.contains(&slot) {
+        hb::Set::Pad
+    } else if bind::KEY.contains(&slot) {
+        hb::Set::Key
+    } else {
+        return none;
+    };
+    let conflicts = hb::conflicts(set, button, i32::from(slot & 1), code);
+    let mut names: Option<J> = None;
+    for b in (0..64).filter(|b| conflicts >> b & 1 != 0) {
+        let Some(name) = usize::try_from(b).ok().and_then(|i| hb::LABELS.get(i)) else { continue };
+        let one = json!({ "key": name, "vars": [] });
+        names = Some(match names {
+            None => json!({ "key": "%s", "vars": [one] }),
+            Some(before) => json!({ "key": "%s, %s", "vars": [before, one] }),
+        });
+    }
+    let Some(names) = names else { return none };
+    let input = match set {
+        hb::Set::Pad => json!({ "key": hb::pad_name(code, face), "vars": [] }),
+        hb::Set::Key => key_text(code),
+    };
+    json!({ "key": "%s is used by %s.", "vars": [input, names] })
 }
 
 /// A settings service's row's state as the mod reads it: its value as the renderer's row holds it (a choice's `first`
@@ -499,6 +538,15 @@ impl Services {
     /// The settings service's rows now.
     fn menu_rows(&self) -> Arc<Vec<MenuRow>> {
         self.settings.borrow().menu().rows()
+    }
+
+    /// The controller the gamepad's inputs are named on: the Button prompts setting's, Auto the host's face.
+    fn prompt_face(&self) -> i32 {
+        let prompts = self.service_row("button_prompts").map_or(0, |r| match r.value {
+            SettingValue::Int(i) => i,
+            _ => 0,
+        });
+        hb::prompt_face(prompts)
     }
 
     /// The settings service's placed row of `key`.
@@ -710,17 +758,14 @@ impl SettingsHostApi for Services {
     }
 
     fn binding(&self, _cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {
-        let (_, decls) = rs::list();
-        let Some(d) = decls.iter().find(|d| d.key == key && d.kind == Some(Kind::Binding)) else {
-            return Ok(Json::null());
-        };
-        let Some(s) = rs::state(key) else { return Ok(Json::null()) };
-        Json::from_value(&binding_json(d, &s))
+        let Some(button) = hb::button_of(key) else { return Ok(Json::null()) };
+        Json::from_value(&binding_json(self.service_row(key).as_ref(), button, self.prompt_face()))
     }
 
     fn bind_question(&self, _cx: &mut CallCx<'_>, key: &str, slot: i64, input: &Json) -> ApiResult<Json> {
         let (slot, code) = input_code(slot, input)?;
-        Json::from_value(&text_json(&rs::text(key, bind::value(slot, code) | bind::ASK)))
+        let Some(button) = hb::button_of(key) else { return Json::from_value(&json!({ "key": "", "vars": [] })) };
+        Json::from_value(&binding_question(button, slot, code, self.prompt_face()))
     }
 
     fn bind(
@@ -849,10 +894,59 @@ mod tests {
         assert_eq!(j["text"], json!({ "key": "%d%%", "vars": [75] }));
         assert_eq!(j["hint"], json!({ "key": "Off", "vars": [] }));
         assert_eq!(j["locked"], json!({ "key": "", "vars": [] }));
-        let d = Decl { key: "bind_jump".into(), kind: Some(Kind::Binding), lo: 0, hi: -1, ..Decl::default() };
-        let b = binding_json(&d, &State { text: "A\t\tF7\t\tOn".into(), value: 1, ..State::default() });
-        assert_eq!(b["pad"][0], json!({ "key": "A", "vars": [] }));
-        assert_eq!(b["keys"][0], json!({ "key": "F7", "vars": [] }));
-        assert_eq!(b["toggle"], json!({ "key": "On", "vars": [] }));
+    }
+
+    #[test]
+    fn a_bindings_inputs_and_question_are_the_hosts() {
+        use host_sys::bindings::fake;
+        host_sys::fake::reset();
+        let a = hb::button_of("bind_a").expect("a control");
+        let b = hb::button_of("bind_b").expect("a control");
+        fake::bind(hb::Set::Pad, a, 0, 1);
+        fake::bind(hb::Set::Key, a, 0, 0x76);
+        fake::bind(hb::Set::Key, b, 0, 0x20);
+        let r = MenuRow {
+            mod_id: "system/controls".into(),
+            key: "bind_a".into(),
+            label: "A".into(),
+            help: String::new(),
+            kind: SettingKind::Binding { pad: true, toggle: true },
+            section: crate::settings::Section {
+                tab: "controls_page".into(),
+                heading: "bindings".into(),
+                order: 10,
+                after: None,
+                before: None,
+            },
+            restart: false,
+            preset_exempt: true,
+            value: SettingValue::Bool(true),
+            text: "On".into(),
+            format: crate::settings::Format::PLAIN,
+            default: SettingValue::Bool(false),
+            shown: true,
+            locked: String::new(),
+            native: crate::settings::NativeUse::default(),
+        };
+        let j = binding_json(Some(&r), a, 0);
+        assert_eq!(j["pad"][0], json!({ "key": "A", "vars": [] }), "the Switch's names");
+        assert_eq!(j["pad"][1], json!({ "key": "None", "vars": [] }));
+        assert_eq!(j["keys"][0], json!({ "key": "F7", "vars": [] }));
+        assert_eq!(j["keys"][1], json!({ "key": "None", "vars": [] }));
+        assert_eq!(j["toggle"], json!({ "key": "On", "vars": [] }));
+        assert_eq!(j["isDefault"], false, "its toggle is not its default");
+        assert_eq!(j["inputs"].as_array().map(Vec::len), Some(21));
+        let q = binding_question(a, bind::KEY[1], Some(0x20), 0);
+        assert_eq!(
+            q,
+            json!({ "key": "%s is used by %s.", "vars": [{ "key": "Space", "vars": [] },
+            { "key": "%s", "vars": [{ "key": "B", "vars": [] }] }] })
+        );
+        assert_eq!(binding_question(a, bind::KEY[1], Some(0x41), 0)["key"], "", "no other control uses it");
+        assert_eq!(
+            binding_json(None, hb::SPRINT, 0)["toggle"],
+            json!({ "key": "On", "vars": [] }),
+            "Sprint's, by default"
+        );
     }
 }

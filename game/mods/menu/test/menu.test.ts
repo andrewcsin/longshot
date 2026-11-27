@@ -18,7 +18,6 @@ type Game = any;
 type Assert = any;
 type Node = any;
 
-const ASK = 1 << 25;
 const MENU = "system/menu";
 
 // (each row's input kind as the menu draws it, when every row has the fake renderer's state: a slider is a Slider, with
@@ -523,32 +522,32 @@ export default {
   "a binding is a line of its inputs, and an input another control uses is asked first": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
-      { page: "controls", kind: "binding", key: "bind_jump", label: "Jump", opens: "", lo: 0, hi: 2, verb: "Reset" },
+      { page: "controls", kind: "binding", key: "bind_a", label: "A", opens: "", verb: "Reset" },
     ]);
-    game.menu.setRow("bind_jump", { value: 0, text: "A\tB\tSpace\t\tOff" });
-    for (const [code, name] of ["A", "B", "X"].entries())
-      game.menu.setText("bind_jump", bindValue(BIND.pad[0], code), name);
-    game.menu.setText("bind_jump", bindValue(BIND.toggle, 1), "On");
-    game.menu.setText("bind_jump", bindValue(BIND.keys[1], 0x76) | ASK, "F7 is used by Crouch.");
+    // (the host's inputs: A on the bottom and right buttons, Space; Crouch... B on F7)
+    game.menu.setBinding("bind_a", { pad: [0, 1], keys: [0x20, 0] });
+    game.menu.setBinding("bind_b", { pad: [-1, -1], keys: [0x76, 0] });
     await reread(game);
-    assert.deepEqual(drawnKeys(game).filter((k) => k.startsWith("bind_jump")), ["bind_jump:pad0", "bind_jump:pad1",
-      "bind_jump:key2", "bind_jump:key3", "bind_jump:toggle", "bind_jump:reset"]);
-    assert.deepEqual(input(game, "bind_jump:pad1").props.options, ["A", "B", "X"]);
-    assert.equal(input(game, "bind_jump:pad1").value, 1);
-    assert.equal(input(game, "bind_jump:key2").value, "Space");
-    assert.equal(input(game, "bind_jump:toggle").props.selected, undefined, "its toggle off");
-    game.ui.change(input(game, "bind_jump:pad0"), 2);
+    assert.deepEqual(drawnKeys(game).filter((k) => k.startsWith("bind_a")), ["bind_a:pad0", "bind_a:pad1",
+      "bind_a:key2", "bind_a:key3", "bind_a:toggle", "bind_a:reset"]);
+    assert.equal(input(game, "bind_a:pad1").props.options.length, 21, "every gamepad input");
+    assert.equal(input(game, "bind_a:pad1").props.options[1], "Right button", "named by its place");
+    assert.equal(input(game, "bind_a:pad1").value, 1);
+    assert.equal(input(game, "bind_a:key2").value, "Space");
+    assert.equal(input(game, "bind_a:toggle").props.selected, undefined, "its toggle off");
+    assert.equal(input(game, "bind_a:reset").props.disabled, true, "its defaults");
+    game.ui.change(input(game, "bind_a:pad0"), 2);
     await game.frames(2);
-    game.ui.change(input(game, "bind_jump:key3"), "F7");
+    game.ui.change(input(game, "bind_a:key3"), "F7");
     await game.frames(2);
-    assert.ok(shows(game, "F7 is used by Crouch."));
-    assert.equal(input(game, "@yes").props.autoFocus, true, "Swap is chosen first");
+    assert.ok(shows(game, "F7 is used by B."));
+    assert.equal(input(game, "@yes").props.autoFocus, true, "Rebind is chosen first");
     await press(game, "@yes");
-    game.menu.setRow("bind_jump", { value: 0, text: "C\tB\tSpace\tF7\tOff" });   // (no longer its defaults)
+    game.menu.setBinding("bind_a", { pad: [2, 1], keys: [0x20, 0x76], isDefault: false });
     await reread(game);
-    await press(game, "bind_jump:reset");
-    assert.deepEqual(game.menu.asked, [`set bind_jump ${bindValue(BIND.pad[0], 2)}`,
-      `set bind_jump ${bindValue(BIND.keys[1], 0x76) | (1 << 24)}`, "press bind_jump"]);
+    await press(game, "bind_a:reset");
+    assert.deepEqual(game.menu.asked, [`set bind_a ${bindValue(BIND.pad[0], 2)}`,
+      `set bind_a ${bindValue(BIND.keys[1], 0x76) | (1 << 24)}`, "press bind_a"]);
   },
 
   "a confirm has the menu's own words for its row, else the row's label and verb": async (game: Game, assert: Assert) => {

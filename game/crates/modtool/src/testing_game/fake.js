@@ -684,6 +684,9 @@
       declare(decls) { call("menuDeclare", decls ?? []); return menu; },
       setRow(key, state) { call("menuSetRow", { key, state: state ?? {} }); return menu; },
       setText(key, value, text) { call("menuSetText", { key, value, text }); return menu; },
+      /** A control's inputs as the host holds them (bind_a, bind_sprint): { pad: [code, code] (-1 none), keys:
+       *  [vk, vk] (0 none), isDefault } */
+      setBinding(key, b) { call("menuSetBinding", { key, binding: b ?? {} }); return menu; },
       /** What the renderer does now (settingsHost.status): { question: "restart" | "keep" | "", previewSeconds,
        *  micState, micLevels: [in, out] }; null: none */
       status(st) { call("menuStatus", st ?? null); return menu; },

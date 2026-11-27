@@ -93,7 +93,11 @@ binds one input (slot 0 and 1 the gamepad's, a code `lo ..= hi`; 2 and 3 the key
 0 or 1; code -1 clears). An input another control uses is never taken silently: `renderer_setting_text(key, value |
 MKWVK_BIND_ASK)` is the question to ask first (`F7 is used by Jump.`, `""` when no other control uses it), a set of such
 an input returns -3 and changes nothing, and `value | MKWVK_BIND_SWAP` is the player's Swap: each control that used the
-input gets the slot's old input in its place (or loses it, when the slot had none).
+input gets the slot's old input in its place (or loses it, when the slot had none). `longshot/settings-host`'s
+`binding` and `bindQuestion` read the host's inputs themselves (`host_sys::bindings`: `hos_binding`,
+`hos_rebind_control`'s probe, `hos_binding_is_default`, `hos_prompts_face`), named as the old page named them, the
+Toggle from the control's `bind_*` setting; a bind still goes through the renderer's row (it writes the `pad_`/`key_`
+lines) until the game's options file does.
 `renderer_setting_text(key, MKWVK_BIND(slot, code))` names any input; `renderer_setting_press(key)` puts the control's
 defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::parse`, `bind::ASK` and `bind::SWAP`.
 

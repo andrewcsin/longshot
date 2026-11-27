@@ -117,6 +117,23 @@ pub fn set_text(a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
+/// `game.menu.setBinding(key, { pad?: [code, code], keys?: [vk, vk], isDefault? })`: a control's inputs as the host
+/// holds them (`host_sys::bindings`).
+pub fn set_binding(a: &J) -> Result<J, String> {
+    use host_sys::bindings::{self as hb, Set, fake};
+    let key = text(a, "key");
+    let button = hb::button_of(&key).ok_or_else(|| format!("setBinding({key:?}): no control of that key"))?;
+    let b = a.get("binding").ok_or("setBinding(key, binding)")?;
+    for (set, field, none) in [(Set::Pad, "pad", -1), (Set::Key, "keys", 0)] {
+        for slot in 0..2 {
+            let code = b.get(field).and_then(|l| l.get(slot)).and_then(J::as_i64).and_then(|n| i32::try_from(n).ok());
+            fake::bind(set, button, i32::try_from(slot).unwrap_or(0), code.unwrap_or(none));
+        }
+    }
+    fake::set_default(button, b.get("isDefault").and_then(J::as_bool).unwrap_or(true));
+    Ok(J::Null)
+}
+
 /// `game.menu.status({ question?, previewSeconds?, micState?, micLevels?: [in, out] })`: what the renderer does now
 /// (`settingsHost.status`), from now on; null: none (a renderer that gives no status).
 pub fn status(a: &J) -> Result<J, String> {

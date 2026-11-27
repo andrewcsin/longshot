@@ -112,6 +112,7 @@ pub fn reset() {
     net::reset();
     run::reset();
     settings::reset();
+    crate::bindings::fake::reset();
 }
 
 /// Maps `len` bytes of guest memory at `addr`, zeroed.

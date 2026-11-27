@@ -18,6 +18,7 @@
 /// longshot-rs`) and the builder in separate cargo invocations, never together.
 pub const FAKE: bool = cfg!(feature = "fake");
 
+pub mod bindings;
 pub mod ctx;
 #[cfg(feature = "fake")]
 pub mod fake;

@@ -1,6 +1,15 @@
 //! A second installation can reuse completed preparation only while its inputs and shader cache match.
-use build_driver::{CompileShaders, GameSource, folder, shaders};
-use std::{fs, path::Path, process::Command};
+use build_core::report::{Event, Format, Reporter};
+use build_driver::{BuildOptions, CompileShaders, GameSource, build, folder, layout::Work, shaders};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 fn instance(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
@@ -98,9 +107,28 @@ fn a_second_instance_reuses_only_matching_successful_shader_preparation() {
         "a fresh folder with identical inputs and completed shared caches should skip preparation"
     );
     assert!(shaders::would_prepare(&second, cfg!(windows), CompileShaders::All, get));
+    let planned_seconds = || {
+        let seconds = Arc::new(AtomicU64::new(0));
+        let observed = seconds.clone();
+        let report = Reporter::to(Format::Text, Box::new(std::io::sink())).observed(Some(Arc::new(move |event| {
+            if let Event::BuildProgress { seconds, .. } = event {
+                observed.store(*seconds, Ordering::Relaxed);
+            }
+        })));
+        let mut options = BuildOptions::new(GameSource::Nup(root.join("example.nup")), &second);
+        options.root = Some(root.clone());
+        build::report_plan(&options, &Work::at(root.join("work")), 24, true, &report);
+        seconds.load(Ordering::Relaxed)
+    };
+    let kept_seconds = planned_seconds();
     let renderer = second.join(shaders::key_files(cfg!(windows))[0]);
     fs::write(&renderer, b"a different renderer").unwrap();
     assert!(stale(&second));
+    let cold_seconds = planned_seconds();
+    assert!(
+        cold_seconds >= kept_seconds + 300,
+        "cached shader preparation was budgeted: warm {kept_seconds}s, cold {cold_seconds}s"
+    );
     fs::copy(first.join(shaders::key_files(cfg!(windows))[0]), &renderer).unwrap();
     assert!(!stale(&second), "restoring a previously prepared renderer reuses its receipt");
     fs::write(root.join("store/spirv.idx"), b"incomplete index").unwrap();

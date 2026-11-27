@@ -632,6 +632,9 @@ static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
 /* (longshot) its mkwvk_texture_decode (hos_texture_decode), set once the module is loaded: before its start, which can take
    minutes (the shaders prepared) */
 static void *texture_decoder;
+/* (#2434) the renderer from just before its start, for rx_startup_view: the start-up screen is presented from inside the
+   start, while vk is still NULL */
+static void *startup_renderer;
 
 /* The game registers its first textures and samplers before the window's thread starts the renderer (NVN is up
    first): those calls are kept here and given to the renderer rx_start chose, in order. Without that the Vulkan back
@@ -746,6 +749,7 @@ int rx_start(void *hwnd) {
     /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there
        is a crash of this renderer too) */
     if (r) hos_log("report: renderer Vulkan");
+    (void)InterlockedExchangePointer((PVOID *)&startup_renderer, (void *)r);
     if (r && r->start(hwnd)) {
         vk = r;
         hos_log("rx: renderer: Vulkan (%s)", dll);
@@ -855,7 +859,8 @@ int rx_output_preview(int op, uint32_t width, uint32_t height) {
     return vk && vk->version >= 76 && vk->output_preview ? vk->output_preview(op, width, height) : 0;
 }
 int rx_startup_view(LsStartupView *out) {
-    return vk && vk->version >= 78 && vk->startup_view ? vk->startup_view(out) : 0;
+    const MkwVkRenderer *const r = (const MkwVkRenderer *)InterlockedCompareExchangePointer(&startup_renderer, NULL, NULL);
+    return r && r->version >= 78 && r->startup_view ? r->startup_view(out) : 0;
 }
 int rx_frame_stats(LsFrameStats *out, int detail) {
     return vk && vk->version >= 79 && vk->frame_stats ? vk->frame_stats(out, detail) : 0;

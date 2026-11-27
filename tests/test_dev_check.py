@@ -1,0 +1,198 @@
+"""`dev.py check` (scripts/devtools/checks.py), its parts that need no game, build or queue: what a change since the last
+build asks for (nothing, TypeScript system mods only, a pack, a whole build), a mod.json's change judged by its parsed
+keys (abi, api, hooks, sites, permissions: a build; a label or a setting's text: none), --only-failed's choice of groups,
+the groups merged into launches, the checks file's refusals, and what a driver's progress lines say became of each group
+of a launch (done, crashed, left for the launch's next start).
+
+    python -I -B tests/test_dev_check.py
+"""
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from devtools import checks  # noqa: E402
+
+MOD = {"id": "system/fov", "name": "Field of view", "api": "0.1", "runtime": "js", "entry": "src/main.ts",
+       "permissions": ["state.read"], "settings": [{"id": "fov", "label": "Field of view"}]}
+
+
+def texts(old, new):
+    """old_text, new_text for classify from two {path: text} maps"""
+    return (lambda p: old.get(p)), (lambda p: new.get(p))
+
+
+def mod_json(**change):
+    m = dict(MOD)
+    m.update(change)
+    return json.dumps(m, indent=2)
+
+
+class Classify(unittest.TestCase):
+    def kind(self, changed, old=None, new=None):
+        return checks.classify(set(changed), *texts(old or {}, new or {}))[0]
+
+    def test_nothing_built(self):
+        self.assertEqual(self.kind(["docs/dev/developing.md", "tests/test_dev_check.py", "scripts/dev.py"]), "none")
+        self.assertEqual(self.kind([]), "none")
+
+    def test_typescript_only(self):
+        self.assertEqual(self.kind(["game/mods/fov/src/main.ts", "game/mods/menu/src/rows/graphics.tsx",
+                                    "docs/modding/system-mods.md"]), "ts")
+
+    def test_mod_json_label_is_typescript_only(self):
+        p = "game/mods/fov/mod.json"
+        old = {p: mod_json()}
+        new = {p: mod_json(name="Field of view (wide)", settings=[{"id": "fov", "label": "FOV"}])}
+        self.assertEqual(self.kind([p, "game/mods/fov/src/main.ts"], old, new), "ts")
+
+    def test_mod_json_spacing_and_order_do_not_count(self):
+        p = "game/mods/fov/mod.json"
+        new = {p: json.dumps(dict(reversed(list(MOD.items()))))}
+        self.assertEqual(self.kind([p], {p: mod_json()}, new), "ts")
+
+    def test_mod_json_build_keys(self):
+        p = "game/mods/fov/mod.json"
+        for key, value in (("abi", 2), ("api", "0.2"), ("hooks", ["frame"]), ("sites", ["a"]),
+                           ("permissions", ["state.read", "hooks.unsafe"]), ("id", "system/fov2"), ("runtime", "wasm"),
+                           ("system", {"enabled": "always"})):
+            with self.subTest(key=key):
+                self.assertEqual(self.kind([p], {p: mod_json()}, {p: mod_json(**{key: value})}), "pack")
+
+    def test_mod_json_added_removed_or_broken(self):
+        p = "game/mods/new-one/mod.json"
+        self.assertEqual(self.kind([p], {}, {p: mod_json()}), "pack")
+        self.assertEqual(self.kind([p], {p: mod_json()}, {}), "pack")
+        self.assertEqual(self.kind([p], {p: mod_json()}, {p: "{not json"}), "pack")
+
+    def test_rust_system_mod_is_a_pack(self):
+        self.assertEqual(self.kind(["game/mods/audio/src/lib.rs"], {}, {"game/mods/audio/Cargo.toml": "[package]"}), "pack")
+        self.assertEqual(self.kind(["game/mods/audio/src/x.ts"], {"game/mods/audio/Cargo.toml": "[package]"}, {}), "pack")
+
+    def test_a_typescript_mod_outside_src_is_a_pack(self):
+        self.assertEqual(self.kind(["game/mods/menu/strings/fr.json"]), "pack")
+        self.assertEqual(self.kind(["game/mods/fov/src/main.ts", "host/control.c"]), "pack")
+
+    def test_pack(self):
+        for p in ("host/control.c", "gpu/vk/vk_draw.cpp", "game/crates/api/src/system.rs", "game/crates/ui/src/lib.rs"):
+            with self.subTest(p=p):
+                self.assertEqual(self.kind([p]), "pack")
+
+    def test_full(self):
+        for p in ("builder/crates/lift/src/lib.rs", "builder/crates/sites/src/x.rs", "builder/crates/build-driver/src/b.rs",
+                  "game/sites/sites.toml", "game/mods/skip-title/sites.toml", "game/crates/site-table/src/lib.rs",
+                  "game/crates/game-sites/src/lib.rs", "Cargo.lock", "builder/Cargo.lock"):
+            with self.subTest(p=p):
+                self.assertEqual(self.kind([p, "game/mods/fov/src/main.ts"]), "full")
+
+    def test_why(self):
+        kind, why = checks.classify({"game/mods/fov/mod.json"}, *texts({"game/mods/fov/mod.json": mod_json()},
+                                                                        {"game/mods/fov/mod.json": mod_json(api="0.2")}))
+        self.assertEqual(kind, "pack")
+        self.assertIn("api", why)
+
+
+SPEC = {"name": "t", "driver": ["drv"], "groups": {
+    "boot": {"launch": "menu", "steps": ["gen", "boot"]},
+    "settings": {"launch": "play", "steps": ["gen", "settings"]},
+    "buttons": {"launch": "menu", "steps": ["gen", "buttons"]},
+    "keys": {"run": ["keys.sh"]},
+    "alone": {"steps": ["gen", "alone"]}}}
+
+
+class Groups(unittest.TestCase):
+    def test_all_in_order(self):
+        self.assertEqual(checks.select(SPEC, {}), ["boot", "settings", "buttons", "keys", "alone"])
+
+    def test_only_failed(self):
+        state = {"groups": {"boot": {"ok": True}, "settings": {"ok": False}, "buttons": {"ok": True}, "keys": {"ok": False}}}
+        self.assertEqual(checks.select(SPEC, state, only_failed=True), ["settings", "keys", "alone"])
+        self.assertEqual(checks.select(SPEC, {"groups": {g: {"ok": True} for g in SPEC["groups"]}}, only_failed=True), [])
+
+    def test_named(self):
+        self.assertEqual(checks.select(SPEC, {}, ["buttons", "boot"]), ["boot", "buttons"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            checks.select(SPEC, {}, ["nope"])
+
+    def test_merge(self):
+        m = checks.merge(SPEC, checks.select(SPEC, {}))
+        self.assertEqual(m, {"menu": ["boot", "buttons"], "play": ["settings"], "keys": ["keys"], "alone": ["alone"]})
+        self.assertEqual(list(m), ["menu", "play", "keys", "alone"])
+        self.assertEqual(checks.merge(SPEC, ["buttons"]), {"menu": ["buttons"]})
+
+    def test_fill(self):
+        self.assertEqual(checks.fill(["{checks}/gen.py", "{group}", "{steps}", "{unknown}", 3],
+                                     {"checks": "/c", "group": "boot", "steps": "/o/s.jsonl"}),
+                         ["/c/gen.py", "boot", "/o/s.jsonl", "{unknown}", 3])
+
+    def test_verdict(self):
+        self.assertTrue(checks.verdict(0, "PASS a\nINFO b\n"))
+        self.assertFalse(checks.verdict(0, "PASS a\nFAIL b\n"))
+        self.assertFalse(checks.verdict(0, "INFO only\n"))
+        self.assertFalse(checks.verdict(1, "PASS a\n"))
+        self.assertFalse(checks.verdict(0, "PASS a\n", crashed="the game stopped"))
+
+
+class Spec(unittest.TestCase):
+    def load(self, spec):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "checks.json"), "w", encoding="utf-8") as f:
+                json.dump(spec, f)
+            with redirect_stderr(io.StringIO()):
+                return checks.load_spec(d)
+
+    def test_name_from_folder(self):
+        folder, spec = self.load({"driver": ["d"], "groups": {"a": {"steps": ["s"]}}})
+        self.assertEqual(spec["name"], os.path.basename(folder))
+
+    def test_refused(self):
+        for bad in ({"groups": {}}, {"groups": {"a": {"steps": ["s"]}}},
+                    {"driver": ["d"], "groups": {"a": {"steps": ["s"], "run": ["r"]}}},
+                    {"driver": ["d"], "groups": {"a": {}}},
+                    {"groups": {"a": {"run": ["r"], "launch": "shared"}}}):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.load(bad)
+
+
+class Progress(unittest.TestCase):
+    def progress(self, lines):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "progress.jsonl")
+            with open(p, "w", encoding="utf-8") as f:
+                for x in lines:
+                    f.write((x if isinstance(x, str) else json.dumps(x)) + "\n")
+            return checks.read_progress(p)
+
+    def test_all_done(self):
+        pr = self.progress([{"check": "a", "state": "start"}, {"check": "a", "state": "done"},
+                            {"check": "b", "state": "start"}, {"check": "b", "state": "done"}])
+        self.assertEqual(checks.after_driver(["a", "b"], pr, 0), (["a", "b"], {}, []))
+
+    def test_crash_recorded_and_the_rest_left(self):
+        pr = self.progress([{"check": "a", "state": "start"}, {"check": "a", "state": "done"},
+                            {"check": "b", "state": "start"}, {"check": "b", "state": "crashed", "why": "SIGSEGV"},
+                            {"check": "c", "state": "start"}, {"check": "c", "state": "done"}])
+        self.assertEqual(checks.after_driver(["a", "b", "c", "d"], pr, 0), (["a", "c"], {"b": "SIGSEGV"}, []))
+
+    def test_driver_died(self):
+        pr = self.progress([{"check": "a", "state": "start"}, {"check": "a", "state": "done"},
+                            {"check": "b", "state": "start"}, "not json"])
+        done, crashed, left = checks.after_driver(["a", "b", "c"], pr, -11)
+        self.assertEqual((done, sorted(crashed), left), (["a"], ["b"], ["c"]))
+
+    def test_driver_ended_early(self):
+        pr = self.progress([{"check": "a", "state": "start"}, {"check": "a", "state": "done"}])
+        done, crashed, left = checks.after_driver(["a", "b"], pr, 0)
+        self.assertEqual((done, sorted(crashed), left), (["a"], ["b"], []))
+
+    def test_no_progress_file(self):
+        self.assertEqual(checks.after_driver(["a"], checks.read_progress("/nonexistent/progress.jsonl"), 1), ([], {}, ["a"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

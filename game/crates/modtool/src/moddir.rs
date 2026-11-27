@@ -16,7 +16,8 @@ pub(crate) fn find(dir: &Path) -> Result<Option<Format>> {
     file::find(dir).map_err(|e| Error::Failed(e.to_string()))
 }
 
-/// The name of `dir`'s manifest file for a message: the one it has, else `mod.toml`.
+/// The name of `dir`'s manifest file: the one it has, else `mod.toml` (the tests' copy of a built-in mod).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn manifest_name(dir: &Path) -> &'static str {
     find(dir).ok().flatten().map_or(NEW_MANIFEST, Format::name)

@@ -1257,7 +1257,9 @@ mod tests {
         assert_eq!(under("a/hud/main.js", "a/hud"), Some("main.js"));
         assert_eq!(under("a/hud", "a/hud"), Some(""));
         assert_eq!(under("a/hudx/main.js", "a/hud"), None);
-        assert!(start_part("mod.json") && start_part("mod.toml") && start_part("exefs/main.npdm") && !start_part("romfs/x"));
+        assert!(
+            start_part("mod.json") && start_part("mod.toml") && start_part("exefs/main.npdm") && !start_part("romfs/x")
+        );
         assert!(first_is("romfs/a", "romfs") && !first_is("romfsx", "romfs"));
         assert_eq!(Mode::from_switch(Some("0")), Mode::Off);
         assert_eq!(Mode::from_switch(Some("poll")), Mode::Poll);

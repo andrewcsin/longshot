@@ -39,8 +39,7 @@ fn render_native(folders: &[system_mods::Folder]) -> Result<String, SchemaError>
         folders.len()
     );
     for f in folders {
-        let _ =
-            writeln!(o, "    ({}, include_str!({:?})),", lit(&f.name), f.manifest_file()?.2.display().to_string());
+        let _ = writeln!(o, "    ({}, include_str!({:?})),", lit(&f.name), f.manifest_file()?.2.display().to_string());
     }
     let _ = writeln!(o, "];\n");
     let _ = writeln!(

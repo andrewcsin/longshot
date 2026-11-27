@@ -57,8 +57,7 @@ fn read(folder: &Path, name: String, at: &str, json: PathBuf) -> Found {
         toml.lines().any(|l| l.trim() == format!("name = \"{package}\"")),
         "game/mods/{name}: a built-in Rust mod's crate is named {package} (its Cargo.toml's [package] name)"
     );
-    let text = std::fs::read_to_string(&json)
-        .unwrap_or_else(|e| panic!("{at}: {e}"));
+    let text = std::fs::read_to_string(&json).unwrap_or_else(|e| panic!("{at}: {e}"));
     match api::manifest::native::parse(&text) {
         Ok(n) if n.manifest.id == format!("system/{name}") => {}
         Ok(n) => panic!("{at}: its id is {}, not system/{name}", n.manifest.id),

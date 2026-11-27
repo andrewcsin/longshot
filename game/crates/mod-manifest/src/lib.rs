@@ -143,8 +143,11 @@ pub fn to_json(format: Format, text: &[u8]) -> Result<Cow<'_, [u8]>, SyntaxError
         Format::Json => Ok(Cow::Borrowed(text)),
         Format::Toml => {
             let mut out = String::new();
-            write_json(&toml::Value::Table(toml_table(text)?), &mut out)
-                .map_err(|message| SyntaxError { format, line: None, message })?;
+            write_json(&toml::Value::Table(toml_table(text)?), &mut out).map_err(|message| SyntaxError {
+                format,
+                line: None,
+                message,
+            })?;
             Ok(Cow::Owned(out.into_bytes()))
         }
     }
@@ -166,7 +169,11 @@ pub fn to_value(format: Format, text: &[u8]) -> Result<serde_json::Value, Syntax
 }
 
 fn toml_value(text: &[u8]) -> Result<serde_json::Value, SyntaxError> {
-    json_of(toml::Value::Table(toml_table(text)?)).map_err(|m| SyntaxError { format: Format::Toml, line: None, message: m })
+    json_of(toml::Value::Table(toml_table(text)?)).map_err(|m| SyntaxError {
+        format: Format::Toml,
+        line: None,
+        message: m,
+    })
 }
 
 /// TOML's value as JSON's text, each table's keys in the order written (what a reader that keeps a `mod.json`'s

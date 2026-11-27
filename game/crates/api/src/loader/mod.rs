@@ -232,10 +232,7 @@ fn patch_name(name: &str) -> bool {
 
 /// The manifest file of the folder `dir` on `disk`, `mod.toml` or `mod.json` ([`manifest::file`]): `None` none, an
 /// error naming both when both are there.
-fn manifest_file(
-    disk: &dyn Disk,
-    dir: &Path,
-) -> Result<Option<manifest::file::Format>, manifest::file::FindError> {
+fn manifest_file(disk: &dyn Disk, dir: &Path) -> Result<Option<manifest::file::Format>, manifest::file::FindError> {
     manifest::file::choose(dir, |n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
 }
 
@@ -2669,7 +2666,8 @@ impl Loader {
             return Err(format!("the cache folder {} cannot be made", dir.display()));
         }
         let p = self.cfg.packages.open(&f.path).map_err(|why| format!("the package cannot be read: {why}"))?;
-        let changed = || "the package changed while the game started (its manifest is not the one read before)".to_owned();
+        let changed =
+            || "the package changed while the game started (its manifest is not the one read before)".to_owned();
         let format = p.manifest()?.ok_or_else(changed)?;
         let text = p.read(format.name(), MANIFEST_MAX).map_err(|why| format!("its {format} cannot be read: {why}"))?;
         if text != f.text {

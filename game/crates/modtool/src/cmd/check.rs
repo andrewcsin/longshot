@@ -261,7 +261,8 @@ fn declarations(m: &ModDir, report: &mut Report) {
 /// mods' reader and every rule of [`check`]; a Rust one (a folder with a `Cargo.toml`) by
 /// `api::manifest::native`, and its own `sites.toml` as the game's table of sites (the core's format, not a player's).
 pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
-    let format = moddir::find(dir)?.ok_or_else(|| Error::Failed(format!("{}: no mod.toml or mod.json", dir.display())))?;
+    let format =
+        moddir::find(dir)?.ok_or_else(|| Error::Failed(format!("{}: no mod.toml or mod.json", dir.display())))?;
     let file = dir.join(format.name());
     let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
     // (each built-in mod says what it does, its settings, permissions and sites, and how to test it)

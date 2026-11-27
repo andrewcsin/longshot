@@ -526,7 +526,12 @@ fn a_file_and_emulator_mods_go_into_the_profiles_own_folder() {
     );
     assert_eq!(w.pin("local/speed"), Some(Pin::Manual { path: "mods/local~speed".into() }));
     let made = w.b.profile_dir.as_ref().unwrap().join("mods/local~speed/mod.toml");
-    let m = api::manifest::parse(&std::fs::read(made).unwrap(), api::manifest::Reader::Player).unwrap();
+    let m = api::manifest::parse_as(
+        api::manifest::file::Format::Toml,
+        &std::fs::read(made).unwrap(),
+        api::manifest::Reader::Player,
+    )
+    .unwrap();
     assert_eq!(m.permissions, ["exefs"]);
 }
 
@@ -809,7 +814,7 @@ fn a_zip_is_added_or_imported_through_the_archive_readers_rules() {
     let r = w.cli(Op::AddFile(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));
     assert_eq!(r["sha256"], hash(&files), "the same mod as its folder");
     assert_eq!(w.pin("me/zipped"), Some(Pin::Manual { path: "mods/me~zipped".into() }));
-    assert!(dir.join("mods/me~zipped/mod.toml").is_file());
+    assert!(dir.join("mods/me~zipped/mod.json").is_file());
     // (an emulator mod's zip: named by the zip)
     let z = src.write("Green Grass.zip", lsmod(&[("romfs/a.bin", &b"a"[..])]));
     let r = w.cli(Op::Import(PathArgs { path: z.to_string_lossy().into_owned(), ..PathArgs::default() }));
@@ -831,7 +836,12 @@ fn import_names_one_mod_as_asked() {
     let r = w.cli(Op::Import(PathArgs { path: one, name: Some("Better Grass".into()), ..PathArgs::default() }));
     assert_eq!(r[0]["id"], "local/better-grass");
     let made = w.b.profile_dir.as_ref().unwrap().join("mods/local~better-grass/mod.toml");
-    let m = api::manifest::parse(&std::fs::read(made).unwrap(), api::manifest::Reader::Player).unwrap();
+    let m = api::manifest::parse_as(
+        api::manifest::file::Format::Toml,
+        &std::fs::read(made).unwrap(),
+        api::manifest::Reader::Player,
+    )
+    .unwrap();
     assert_eq!(m.name, "Better Grass");
     src.write("x2/romfs/b.bin", "b");
     let both = src.path().to_string_lossy().into_owned();

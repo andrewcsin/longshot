@@ -300,7 +300,7 @@ def main():
         if failed:
             raise SystemExit("test_options_path: %d checks failed" % len(failed))
     print("PASS: the settings in the profile's settings.toml (nothing else names a file: not --user, not HOS_OPTIONS_FILE; "
-          "without a profile beside the game, as before), chosen once; a build's from before copied there once, whole or not at "
+          "without a profile the game folder's settings/, a settings.toml beside the game moved in once), chosen once; a build's from before copied there once, whole or not at "
           "all at any kill step (not compile_shaders= alone, not over a file), the log saying where it is; a killed write's "
           ".hosnew removed at the start")
 

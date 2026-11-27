@@ -645,10 +645,11 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         *why = "the profile's saves folder is on a network share, which the AppContainer cannot reach (it has no network)";
         goto done;
     }
-    {   /* (a profile's settings: its settings/ folder, written whole beside the file; the game folder's file alone, in place) */
-        const char *settings_dir = profile_part(LONGSHOT_PROFILE_SETTINGS_DIR);
-        if (options && settings_dir && is_dir(settings_dir)) in.settings_dir = settings_dir;
-        else in.options_file = if_there(options);
+    {   /* (the settings' own folder, a profile's settings\ or the game folder's without one: written whole beside the file, never
+           the file alone in place) */
+        static char settings_dir[SBXW_PATH_MAX];
+        if (longshot_settings_folder_of(options, settings_dir, sizeof settings_dir) && is_dir(settings_dir))
+            in.settings_dir = settings_dir;
     }
     in.mods_list = if_there(mods_list), in.mods_trust = trust[0] ? if_there(trust) : NULL;
     in.mods_dir = is_dir(profile_part("mods")) ? profile_part("mods") : NULL;

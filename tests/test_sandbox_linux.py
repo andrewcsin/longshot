@@ -824,7 +824,8 @@ def layout(tmp, trust=False, nup=False):
     user = home / ".local/share/longshot"
     (user / "launcher/work").mkdir(parents=True, exist_ok=True)
     (user / "launcher/settings.json").write_text("{}", encoding="utf-8")
-    (user / "longshot_options.ini").write_text("fps_cap=60\n", encoding="utf-8")
+    (profile_of(home) / "settings").mkdir(parents=True, exist_ok=True)   # (the settings' own folder: host/options_path.c)
+    (profile_of(home) / "settings/settings.toml").write_text("fps_cap = 60\n", encoding="utf-8")
     (home / ".cache").mkdir(parents=True, exist_ok=True)
     (home / ".ssh").mkdir(exist_ok=True)
     (home / ".ssh/id_ed25519").write_text("k", encoding="utf-8")
@@ -863,7 +864,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, no_profile=F
                                                                        "__GL_", "Steam", "STEAM_", "WAYLAND", "PULSE", "PIPEWIRE",
                                                                        "DBUS_", "T_"))}
     env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), WAYLAND_DISPLAY="wayland-0", T_EXE=str(game / "bin/longshot"),
-               T_GAME=str(game), T_OPTIONS=str(user / "longshot_options.ini"), T_ABI=str(abi))
+               T_GAME=str(game), T_OPTIONS=str(profile_of(home) / "settings/settings.toml"), T_ABI=str(abi))
     if not no_profile:
         env["LONGSHOT_PROFILE"] = str(profile_of(home))
     if sandbox is not None:
@@ -930,7 +931,9 @@ def test_apply(cc, tmp_root):
               str(home / ".cache/longshot/shaders/spirv.pack")]
     for path in writes:
         check(allowed(rules, path) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game writes %s" % path)
-    for path in (U + "/longshot_options.ini", P + "/profile.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
+    check(allowed(rules, P + "/settings/settings.toml.part") & (W | FS_MAKE_REG | FS_REMOVE_FILE) == W | FS_MAKE_REG | FS_REMOVE_FILE,
+          "the profile's settings/ written: the file beside itself, then moved over")
+    for path in (P + "/profile.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
         check(allowed(rules, path) & W and not allowed(rules, path) & FS_MAKE_REG, "the game writes %s in place" % path)
     check((game / "language.txt").exists(), "language.txt made before its rule")
     # (the list is the profile's profile.json (the loader's), made before its rule an empty list when the profile has none;
@@ -1071,10 +1074,11 @@ def test_apply(cc, tmp_root):
     # no --user (started by itself, image.bin beside it): the user folder main() chose (hos_main.c user_dir_early, here
     # T_USER_DIR) is the one written in; the settings in the game folder, written in place; the folder itself not written
     case = fresh()
+    (case / "game/settings").mkdir(parents=True, exist_ok=True)
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={
-        "T_OPTIONS": str(case / "game/longshot_options.ini"), "T_USER_DIR": str(case / "home/.local/share/longshot")})
-    check(allowed(rules, str(game / "longshot_options.ini")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG and
-          not allowed(rules, str(game / "longshot_env.txt")) & W, "without --user: the settings file alone in the game folder")
+        "T_OPTIONS": str(case / "game/settings/settings.toml"), "T_USER_DIR": str(case / "home/.local/share/longshot")})
+    check(allowed(rules, str(game / "settings/settings.toml")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG and
+          not allowed(rules, str(game / "longshot_env.txt")) & W, "without --user: the settings' folder alone in the game folder")
     check(allowed(rules, str(user / "save/x")) & (W | FS_MAKE_REG) == W | FS_MAKE_REG and
           allowed(rules, str(user / "longshot_mod_items.txt")) & W and not allowed(rules, str(user / "new.txt")) & FS_MAKE_REG,
           "without --user: the user folder main() chose, its folders written, itself not")
@@ -1089,7 +1093,7 @@ def test_apply(cc, tmp_root):
           "no profile: the game folder's settings/ written (the file written beside itself, then moved over), the game folder not")
     # (main() chose none: the game folder's user/, among the game's own folders)
     case = fresh()
-    rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/longshot_options.ini")})
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/settings/settings.toml")})
     check(allowed(rules, str(game / "user/save/x")) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "no folder chosen: the game folder's user/")
     # A launcher profile's saves/ (host/save_dir.h): its save/ and save-work/ written as the user folder's,
     # the folder itself listed and not written, nothing beside it; the user folder's own rules kept

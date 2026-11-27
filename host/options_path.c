@@ -4,8 +4,10 @@
      every build the profile plays reads, so an update, a new build or another channel keeps the Insert menu's choices
      and the controls. The profile is the one place: no switch and no command line names another file (a developer's or a
      test's run plays a throwaway profile of its own, scripts/longshot_bridge.py);
-   - without a profile (a developer's game folder, a test), beside the game (its longshot_options.ini from before read once by
-     the game).
+   - without a profile (a developer's game folder, a test), the game folder's settings/settings.toml: a folder of its own, as a
+     profile's, which the sandbox grants so the file is written beside itself and moved over (never in place). A settings.toml
+     or settings.ini beside the game, from before the folder, is moved in once; the game folder's longshot_options.ini is copied
+     into it once as into a profile (hos_options_carry: it stays for compile_shaders=).
    Chosen with no side effect, before anything reads it. The build's own choice stays in the game folder's file: compile_shaders=,
    which longshot-builder writes there (gpu/vk/vk_draw.cpp compile_all). A game folder's file from before is copied once into the
    profile's settings/settings.ini when that has no settings (hos_options_carry), whole or not at all (host/hos_atomic_file.h): a
@@ -29,7 +31,8 @@
 void hos_log(const char *fmt, ...);   /* (hos.h; declared here so a test builds this file alone) */
 
 static const char options_name[] = "longshot_options.ini";   /* (the game folder's, from before; compile_shaders= there) */
-static const char settings_name[] = "settings.toml";          /* (beside the game without a profile) */
+static const char settings_name[] = "settings.toml";          /* (in the game folder's settings/ without a profile) */
+static const char settings_folder[] = "settings";              /* (the game folder's, without a profile: host/longshot_profile.h's name) */
 static char old_file[HOS_PATH_CAP];   /* (the profile's settings/settings.ini: where hos_options_carry copies an old file) */
 static char file[HOS_PATH_CAP];
 static int chosen;
@@ -72,6 +75,29 @@ static void put(const char *base, const char *folder, const char *name) {
         file[0] = 0;
 }
 
+/* Without a profile: the game folder's settings/settings.toml into file, the folder made, and old_file its longshot_options.ini
+   (hos_options_carry copies the game folder's there). move: a settings.toml or settings.ini beside the game, from before the
+   folder, moved in when the folder has none */
+static void game_settings(const char *game, int move) {
+    char dir[HOS_PATH_CAP];
+    file[0] = old_file[0] = 0;
+    if (snprintf(dir, sizeof dir, "%s%s", game, settings_folder) >= (int)sizeof dir) return;
+    CreateDirectoryA(dir, NULL);
+    static const char *const before[] = {settings_name, "settings.ini"};
+    for (size_t i = 0; move && i < sizeof before / sizeof *before; i++) {
+        char from[HOS_PATH_CAP], to[HOS_PATH_CAP];
+        if (snprintf(from, sizeof from, "%s%s", game, before[i]) >= (int)sizeof from ||
+            snprintf(to, sizeof to, "%s%c%s", dir, SEP, before[i]) >= (int)sizeof to)
+            continue;
+        if (GetFileAttributesA(to) == INVALID_FILE_ATTRIBUTES && GetFileAttributesA(from) != INVALID_FILE_ATTRIBUTES)
+            (void)MoveFileExA(from, to, 0);
+    }
+    if (snprintf(old_file, sizeof old_file, "%s%c%s", dir, SEP, options_name) >= (int)sizeof old_file) old_file[0] = 0;
+    char name[64];
+    snprintf(name, sizeof name, "%s%c%s", settings_folder, SEP, settings_name);
+    put(game, name, NULL);
+}
+
 void hos_options_choose(void) {
     if (chosen) return;
     chosen = 1;
@@ -92,7 +118,7 @@ void hos_options_choose(void) {
         put("", settings, NULL);   /* (absolute: the builder gives it so) */
         return;
     }
-    if (game_folder(game, sizeof game)) put(game, settings_name, NULL);   /* (beside the game, its longshot_options.ini read once) */
+    if (game_folder(game, sizeof game)) game_settings(game, 1);   /* (the game folder's settings/, its longshot_options.ini copied in once) */
 }
 
 const char *hos_options_file(void) { return file; }
@@ -123,10 +149,15 @@ static int no_settings(const char *path) {
     return c == EOF;
 }
 
-/* (a profile that cannot be written: this run's settings beside the game, its longshot_options.ini read by the game) */
-static void keep_game_folder(void) {
+/* (a profile that cannot be written: this run's settings in the game folder's settings/, its longshot_options.ini copied in when
+   that has none, as without a profile) */
+static void keep_game_folder(const char *from) {
     char game[HOS_PATH_CAP];
-    if (game_folder(game, sizeof game)) put(game, settings_name, NULL);
+    if (!game_folder(game, sizeof game)) return;
+    game_settings(game, 0);
+    if (file[0] && old_file[0] && no_settings(file) && GetFileAttributesA(old_file) == INVALID_FILE_ATTRIBUTES &&
+        hos_atomic_copy_file(from, old_file))
+        hos_log("options: the settings in %s were copied to %s, which the game reads into %s", from, old_file, file);
 }
 
 void hos_options_carry(void) {
@@ -156,7 +187,7 @@ void hos_options_carry(void) {
             /* (a profile that takes no new folder: said by its own error, as a failed copy's) */
             hos_log("options: %s could not be copied to %s (error %lu): this run keeps the game folder's", from, old_file,
                     (unsigned long)GetLastError());
-            keep_game_folder();
+            keep_game_folder(from);
             return;
         }
     }
@@ -168,5 +199,5 @@ void hos_options_carry(void) {
     /* (a profile that cannot be written: this run reads and saves the game folder's, as before, and the next one tries again) */
     hos_log("options: %s could not be copied to %s (error %lu): this run keeps the game folder's", from, old_file,
             (unsigned long)GetLastError());
-    keep_game_folder();
+    keep_game_folder(from);
 }

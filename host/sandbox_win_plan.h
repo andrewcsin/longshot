@@ -123,8 +123,8 @@ typedef struct {
     const char *game_dir;        /* the game folder (bin\'s parent when the exe is in bin\: hos_game_path_w's) */
     const char *user_dir;        /* the user folder: --user, else the game folder's user\ */
     const char *save_dir;        /* the profile's saves folder (host/save_dir.h): its save\ and save-work\ written; NULL none */
-    const char *options_file;    /* the settings file (host/options_path.c), written in place */
-    const char *settings_dir;    /* a profile's settings\ folder (host/longshot_profile.h): written whole, beside the file */
+    const char *settings_dir;    /* the settings' own folder, a profile's settings\ or the game folder's (host/options_path.c):
+                                    written whole, beside the file */
     const char *mods_list;       /* the list of mods: the profile's profile.json (LONGSHOT_PROFILE; the game side's loader,
                                     game/crates/api/src/loader) */
     const char *mods_trust;      /* the profile's trust.json (game/crates/api/src/loader/trust.rs): read, never written (the
@@ -266,8 +266,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     } else if (in->save_dir && *in->save_dir) {
         sbxw_drop(p, in->save_dir, "the save folder is not a drive's whole path");
     }
-    sbxw_add(p, in, in->options_file, SBXW_FILE_RW, 0, "the settings file, written in place");
-    sbxw_add(p, in, in->settings_dir, SBXW_WRITE, 0, "the profile's settings folder, its file written whole");
+    sbxw_add(p, in, in->settings_dir, SBXW_WRITE, 0, "the settings' folder, its file written whole");
     sbxw_add(p, in, in->mods_list, SBXW_FILE_RW, 0, "the profile's profile.json, written in place");
     sbxw_add(p, in, in->mods_trust, SBXW_FILE_READ, 0, "the profile's trust.json, read (the broker writes it)");
     char items[SBXW_PATH_MAX];

@@ -841,11 +841,14 @@ int hos_sandbox_start(int argc, char **argv) {
     /* (settings.toml made empty: the game reads an empty one as none, and an older Longshot's file beside it into it, settings_file.rs
        OLD_FILES; never copied over, the old file's lines are not TOML) */
     prepare_file(options, NULL, has_settings, "");
-    /* (a profile's settings: its settings/ folder, its own (host/longshot_profile.h), written whole: the file beside itself
-       then moved over, which takes the folder. Without a profile, the game folder's file alone, in place) */
-    const char *settings_dir = profile_part(LONGSHOT_PROFILE_SETTINGS_DIR);
-    if (options && settings_dir && is_dir(settings_dir)) add_to(in.writable, SBX_LIST_MAX, settings_dir);
-    else writable_file(&in, options);
+    /* (the settings' own folder, a profile's settings/ or the game folder's without one (host/longshot_profile.h,
+       host/options_path.c), written whole: the file beside itself then moved over, which takes the folder. Never the file
+       alone: a write in place could leave it cut short) */
+    static char settings_dir[4096];
+    if (longshot_settings_folder_of(options, settings_dir, sizeof settings_dir) && is_dir(settings_dir))
+        add_to(in.writable, SBX_LIST_MAX, settings_dir);
+    else if (options)
+        say("sandbox: the settings file %s has no folder of its own: nothing saved this run", options);
     const char *mods_list = profile_part("profile.json");
     const char *items = in.user_dirs[0] ? keep("%s/longshot_mod_items.txt", in.user_dirs[0]) : NULL;
     prepare_file(mods_list, NULL, NULL, "{\n  \"mods\": []\n}\n");

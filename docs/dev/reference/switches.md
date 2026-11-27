@@ -93,7 +93,9 @@ the translator doesn't read belongs elsewhere.
 (`host/options_path.c`):
 
 1. the profile's `settings/settings.toml` (`LONGSHOT_PROFILE`, [profiles](profiles.md));
-2. without a profile (a developer's game folder), `settings.toml` beside the game.
+2. without a profile (a developer's game folder), the game folder's `settings/settings.toml`: a folder of its own, as a
+   profile's, so the file is written beside itself and moved over (a `settings.toml` beside the game from before is moved
+   in once).
 
 An older Longshot's file (the profile's `settings.ini`, a game folder's `longshot_options.ini`) is read once into it. No
 switch and no command line names another file: a scripted or test run plays a profile of its own, with the settings it

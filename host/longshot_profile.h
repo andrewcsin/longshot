@@ -224,3 +224,20 @@ static inline int longshot_profile_start_slot(const char *text, size_t n, int *s
     if ((*at >= '0' && *at <= '9') && lp_slot_digits(at, (size_t)(at_end - at), slot)) return 1;
     return *why = "it is no slot (slot_00 to slot_99)", -1;
 }
+/* The settings file's own folder (a profile's settings/, or the game folder's without one: host/options_path.c), the folder the
+   sandbox grants so the file is written beside itself and moved over: file's parent into out when that is named
+   LONGSHOT_PROFILE_SETTINGS_DIR, else 0 (no folder of its own: nothing granted, the file never written in place) */
+static inline int longshot_settings_folder_of(const char *file, char *out, size_t cap) {
+    if (!file || !*file) return 0;
+    size_t n = strlen(file);
+    while (n && file[n - 1] != '/' && file[n - 1] != '\\') n--;
+    if (n < 2 || n > cap) return 0;
+    n--;   /* (the separator) */
+    size_t s = n;
+    while (s && file[s - 1] != '/' && file[s - 1] != '\\') s--;
+    const size_t k = sizeof LONGSHOT_PROFILE_SETTINGS_DIR - 1;
+    if (n - s != k || memcmp(file + s, LONGSHOT_PROFILE_SETTINGS_DIR, k)) return 0;
+    memcpy(out, file, n);
+    out[n] = 0;
+    return 1;
+}

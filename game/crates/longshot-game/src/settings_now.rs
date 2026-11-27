@@ -1004,9 +1004,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_folder_that_takes_no_new_file_keeps_the_old_file_whole() {
+        // (never the sandbox's case: it grants the settings' own folder, a profile's settings/ or the game folder's
+        // without one, host/options_path.c; a folder the player made read-only, or a full disk)
         use std::os::unix::fs::PermissionsExt;
         let dir = scratch("folder");
-        let file = dir.join("longshot_options.ini");
+        let file = dir.join("settings.toml");
         std::fs::write(&file, "vsync=0\nfps_counter=2\n").expect("written");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("a read-only folder");
         // (as root a read-only folder still takes a file: nothing to check then)
@@ -1024,7 +1026,7 @@ mod tests {
         }
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("writable again");
         if held {
-            assert_eq!(names(&dir), ["longshot_options.ini"], "nothing beside it");
+            assert_eq!(names(&dir), ["settings.toml"], "nothing beside it");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

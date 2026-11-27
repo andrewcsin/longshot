@@ -93,7 +93,7 @@ plays. A developer's or a test's run plays a throwaway profile of its own, made 
 `start_session`: `settings/settings.toml` from the run's options (a `longshot_options.ini`'s lines as `settings/settings.ini`, which the game reads into it), `saves/` from the save given, a `profile.json`; [developing](../developing.md)).
 `--user <folder>` moves only the user folder (the recordings, the mouse's sensitivity, the game's cache storage),
 never the profile's saves or settings. A game started with no profile at all (a developer's game folder) keeps its
-saves in the user folder and its settings beside the game, as before. The start's log says what it took: `fs: the
+saves in the user folder and its settings in the game folder's `settings/` (a folder of its own, as a profile's). The start's log says what it took: `fs: the
 saves are kept in <folder> (LONGSHOT_PROFILE)` and a `profile:` line for the start slot. The Mod API's Skip title mod
 presses through the title to the slot.
 

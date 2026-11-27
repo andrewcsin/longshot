@@ -303,7 +303,7 @@ fn resolution_of(services: &Services) -> Option<((Vec<String>, Vec<i32>, i32), O
     let mut texts: Vec<String> = choices.iter().map(|c| (*c).to_owned()).collect();
     let mut native = None;
     if let Some(caps) = host_sys::settings_link::capabilities() {
-        native = caps.sizes().iter().position(|z| z.monitors == 1).map(|i| i + texts.len());
+        native = caps.sizes().iter().position(|z| z.native == 1).map(|i| i + texts.len());
         texts.extend(caps.sizes().iter().map(size_text));
     }
     texts.truncate(CHOICES);
@@ -318,7 +318,9 @@ fn resolution_of(services: &Services) -> Option<((Vec<String>, Vec<i32>, i32), O
 /// An output size as the page names it, `WxH`. (The Aspect ratio's widening of a 16:9 size to the monitor's shape,
 /// the renderer's `picture_for`, is not in the capabilities: shown as the size itself.)
 fn size_text(z: &host_sys::settings_link::LsSize) -> String {
-    format!("{}x{}", z.w, z.h)
+    // (the picture it makes, widened to the monitor's shape, as the renderer's row named it)
+    let (w, h) = if z.picture_w > 0 && z.picture_h > 0 { (z.picture_w, z.picture_h) } else { (z.w, z.h) };
+    if z.reduced == 1 { format!("{w}x{h} (reduced)") } else { format!("{w}x{h}") }
 }
 
 /// The monitor's own size `WxH` as `%ux%u (native)` says it, in the language `tr` looks up.
@@ -435,9 +437,20 @@ pub fn frame(main: &MainThread, services: &Services, down: Down) {
 mod tests {
     #[test]
     fn an_output_size_is_its_width_and_height_never_a_made_text() {
-        let z = |w, h, monitors| host_sys::settings_link::LsSize { w, h, monitors, reserved: [0; 3] };
+        let z = |w, h, native| host_sys::settings_link::LsSize { w, h, native, ..Default::default() };
         assert_eq!(size_text(&z(5120, 1440, 0)), "5120x1440");
         assert_eq!(size_text(&z(3840, 2160, 1)), "3840x2160", "the monitor's own: marked by the page");
+        // (the picture the size makes, widened to the monitor's shape, and the game's own reduced size, as the row said)
+        let wide = host_sys::settings_link::LsSize {
+            w: 2560,
+            h: 1440,
+            picture_w: 3440,
+            picture_h: 1440,
+            ..Default::default()
+        };
+        assert_eq!(size_text(&wide), "3440x1440");
+        let reduced = host_sys::settings_link::LsSize { w: 2048, h: 1152, reduced: 1, ..Default::default() };
+        assert_eq!(size_text(&reduced), "2048x1152 (reduced)");
         let f = Facts {
             resolution: Some((vec!["Game's (2048x1152)".into(), "3840x2160".into()], vec![0, 1], 1)),
             native: Some(1),

@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 7u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 8u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -40,9 +40,11 @@ enum {
 #define LS_STATUS_TEXT_BYTES 256   /* a status line's text (a device's id or name), its NUL included */
 
 typedef struct LsSize {
-    uint16_t w, h;
-    uint8_t monitors;   /* 1: the monitor's own size */
-    uint8_t reserved[3];
+    uint16_t w, h;                  /* the output size */
+    uint16_t picture_w, picture_h;  /* the picture it makes: the Aspect ratio's widening to the monitor's shape */
+    uint8_t native;                 /* 1: the monitor's own size, "(native)" */
+    uint8_t reduced;                /* 1: the game's own reduced size, "(reduced)" */
+    uint8_t reserved[2];
 } LsSize;
 
 typedef struct LsCapabilities {

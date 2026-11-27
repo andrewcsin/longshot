@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 7;
+pub const CAPS_LAYOUT: u32 = 8;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -53,10 +53,16 @@ pub struct LsSize {
     pub w: u16,
     /// Its height.
     pub h: u16,
-    /// 1: the monitor's own size.
-    pub monitors: u8,
+    /// The picture it makes: the Aspect ratio's widening to the monitor's shape.
+    pub picture_w: u16,
+    /// Its height.
+    pub picture_h: u16,
+    /// 1: the monitor's own size, "(native)".
+    pub native: u8,
+    /// 1: the game's own reduced size, "(reduced)".
+    pub reduced: u8,
     /// (0)
-    pub reserved: [u8; 3],
+    pub reserved: [u8; 2],
 }
 
 /// `LsCapabilities` (`game/settings_caps.h`): what this PC can run.
@@ -648,10 +654,10 @@ mod tests {
                 "fullscreen_monitor_name"
             ]
         );
-        assert_eq!(std::mem::size_of::<LsSize>(), 8);
+        assert_eq!(std::mem::size_of::<LsSize>(), 12);
         assert_eq!(
             std::mem::size_of::<LsCapabilities>(),
-            44 + 8 * CAPS_SIZES + 2 * CAPS_NAMES * CAPS_NAME_BYTES + 4,
+            44 + 12 * CAPS_SIZES + 2 * CAPS_NAMES * CAPS_NAME_BYTES + 4,
             "C's padding to 8"
         );
         assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 6 * STATUS_TEXT_BYTES);

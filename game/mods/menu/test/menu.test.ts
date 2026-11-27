@@ -381,6 +381,20 @@ export default {
     assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, "Back pressed the page's @back");
   },
 
+  "Back from a link's page gives the focus to that link: Enter opens it again": async (game: Game, assert: Assert) => {
+    await started(game, [{ page: "motion", kind: "choice", key: "motion_controls", label: "Motion controls", opens: "" }]);
+    await showTab(game, TABS.findIndex((t) => t.key === "controls"));
+    await press(game, "motion");
+    game.ui.nav("back");
+    await drawn(game);
+    assert.equal(input(game, "motion").props.autoFocus, true, "the link come back from is chosen");
+    game.ui.nav("confirm");
+    await drawn(game);
+    assert.ok(game.ui.findAll({ kind: "Tabs" }).length === 0 || shows(game, "Motion controls"),
+      "Enter opened its page again (the focus was on the link, not lost)");
+    assert.ok(shows(game, "Motion controls"), "its page");
+  },
+
   "a tab or page switched to is drawn from its top: never the old page's rows, nor only its buttons": async (game: Game, assert: Assert) => {
     // (each frame after the switch shows the page before, until the menu draws again, or the new page from its top: a
     //  frame of the new page drawn with the old page's rows showed only its buttons and lines, a flash on every switch;

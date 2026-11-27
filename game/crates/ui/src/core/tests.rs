@@ -716,3 +716,47 @@ fn translate_and_scale_move_a_node_and_its_children_as_painted() {
     assert_eq!(f.list.quads[0].rect, [0.0, -50.0, 20.0, -30.0]);
     assert_eq!(u.core.layout_of(1, 2).unwrap()[..2], [0.0, 0.0], "its place in the layout kept");
 }
+
+#[test]
+fn a_click_on_a_rows_name_focuses_its_control() {
+    // (a Field: its label, then its control on the same line. The label is no control: a click on it focuses the
+    // control beside it, as an HTML label's does; the Insert menu's rows are Fields)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"flexDirection": "row", "size": {"width": 600, "height": 40}}], ["style", 2, {"size": {"width": 200}}],
+        ["create", 2, "Box", {"style": 1}], ["create", 3, "Text", {"style": 2}], ["text", 3, "Sharpness"],
+        ["create", 4, "Slider", {"min": 0, "max": 10, "step": 1, "value": 5, "onChange": true, "style": 2}],
+        ["create", 5, "Pressable", {"onPress": true, "autoFocus": true}],
+        ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 1, 2, 0], ["insert", 1, 5, 0],
+        ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let field = u.core.hit((1, 4)).unwrap().rect;
+    assert_eq!(u.core.focused().1, Some((1, 5)), "its autoFocus control first");
+    let p = [field[0] - 100.0, (field[1] + field[3]) * 0.5]; // (on the name, left of the slider)
+    u.tick(&Input {
+        pointer: p,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    u.tick(&Input { pointer: p, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 4)), "the name's control focused");
+    assert!(!u.core.take_events().iter().any(|e| e.node == 4 && e.kind == Ev::Change), "focused only, not changed");
+}
+
+#[test]
+fn a_control_gone_from_an_open_window_gives_the_focus_to_its_autofocus_one() {
+    // (the Insert menu's restart question: the page's rows swapped for its two buttons in the same hosted page)
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)));
+    u.commit(json!([["remove", 2], ["remove", 3], ["remove", 4],
+        ["create", 6, "Pressable", {"onPress": true}], ["create", 7, "Pressable", {"onPress": true, "autoFocus": true}],
+        ["insert", 1, 6, 0], ["insert", 1, 7, 0]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 7)), "the autoFocus control");
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    assert!(u.core.take_events().iter().any(|e| e.node == 7 && e.kind == Ev::Press), "Enter presses it");
+}

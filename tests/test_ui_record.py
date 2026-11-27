@@ -45,7 +45,7 @@ using ImU32 = uint32_t;
 #define IM_COL32_B_SHIFT 16
 #define IM_COL32_A_MASK 0xFF000000
 struct ImDrawVert { float pos[2], uv[2]; ImU32 col; };
-struct ImDrawList { std::vector<ImDrawVert> VtxBuffer; };
+struct ImDrawList { std::vector<ImDrawVert> VtxBuffer; struct { int Size = 0; } CmdBuffer; };
 struct ImTextureData { int Status; };
 struct ImDrawData { std::vector<ImTextureData*>* Textures; std::vector<ImDrawList*> CmdLists; };
 std::string calls;
@@ -74,6 +74,9 @@ void vkCmdBeginRendering(VkCommandBuffer, const VkRenderingInfo* ri) {
     calls += "[";
 }
 void vkCmdEndRendering(VkCommandBuffer) { calls += "]"; }
+''' + src[src.index("struct Offscreen {"):src.index("void draw_offscreen(")] + r'''
+// (the frame's offscreen list: none asked for here)
+void draw_offscreen(VkCommandBuffer, const Offscreen&) { calls += "O"; }
 ''' + block(src, "void layout(VkCommandBuffer cmd,") + "\n" + block(src, "void record_to(VkCommandBuffer cmd,") + "\n" + block(src, "void record(VkCommandBuffer cmd,") + r'''
 int main() {
     VkCommandBuffer cmd = (VkCommandBuffer)0x10;

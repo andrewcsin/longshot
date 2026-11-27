@@ -23,7 +23,15 @@ so new engines are added at the end.
 No vendor library ships with Longshot. Each engine reports why it cannot run (`dlss_why`, `fsr4_why`, `xess_why`), and
 the menu offers only the engines that can.
 
-AMD FSR 4's layers are unrolled and built into a pipeline cache of their own, `cache/longshot_fsr4_pipelines.bin`
+Eligible AMD FSR 4 passes with constant weight tables are unrolled subject to headroom and size limits. On FSR 4.1.2, the
+shader set it was checked against, the expanded unroller folds the network's layers and the postpass; another FSR 4 version
+keeps the previous unroller, for the layers only. On AMD's older Windows shader compiler (RDNA 1 and 2), constant weight
+arrays are copied into a storage-buffer tail (`fsr4_arrays_to_buffer`) and the postpass stays at 32 lanes; on AMD's Windows
+LLPC compiler (RDNA 3, 3.5 and 4), the buffer tail is skipped (direct unrolling folds the constant tables away without a tail
+buffer), the postpass runs at 64 lanes (`fsr4_postpass_wave64`), and INT8 Lite's rolled `pass2` stays at 32 lanes. A compact
+folded build (`<= 60k` words) wants 256 MiB of memory to spare on AMD's Windows compilers (`fsr4_compact_builds`), where its
+compile memory (`< 60 MB`) was measured, and 8 GiB everywhere else. A tail-rewritten layer whose plain twin could not be made
+is left rolled on every configuration. They are built into a pipeline cache of their own, `cache/longshot_fsr4_pipelines.bin`
 (`own_cache` in `vk_fsr4.cpp`), apart from the translator's, whose files a new translator drops: an update keeps it.
 `RX_VK_PCACHE_LOAD=0` neither reads nor saves it.
 
@@ -124,9 +132,9 @@ and the switch does nothing.
 
 Where AMD's library lists no FSR 4 for the GPU (its own `IsSupported` says no for every model: an NVIDIA or Intel GPU, a
 Radeon AMD names for none) and the Lite provider is hooked, `load` asks the list again with Lite answering and, when
-FSR 4 is listed then, runs every context on it (`g_standin`): FSR 4 is offered, the model row is not shown, AMD's own
-shaders run (the tuned passes are measured on AMD's pick), and the log says `INT8 Lite stands in`.
-`RX_VK_FSR4_STANDIN=0` leaves FSR 4 off there, as it was.
+FSR 4 is listed then, runs every context on it (`g_standin`): FSR 4 is offered, the model row is not shown, AMD GPUs tune
+it (selective Wave64 and direct unrolling; `RX_VK_FSR4_TUNE=0` disables tuning), non-AMD GPUs run AMD's own shaders, and the
+log says `INT8 Lite stands in`. `RX_VK_FSR4_STANDIN=0` leaves FSR 4 off there, as it was.
 
 ### DLSS's log and memory
 

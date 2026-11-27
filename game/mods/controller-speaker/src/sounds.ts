@@ -6,6 +6,8 @@
 // before it, so the asset patterns start with "*". Where two routes match a sound, the one made first has it: the list
 // is in that order (Z-targeting before Navi's other sounds, the pick-ups of the interface's archive before the menu's).
 
+import type { SettingId } from "longshot";
+
 /** Where the rows' values play: 0 Off, 1 Controller only, 2 Controller + TV. */
 export type Mode = "tv" | "pad" | "both";
 
@@ -16,7 +18,7 @@ export function modeOf(value: unknown): Mode {
 
 /** One route: the row (its setting) whose value says where its sounds play, and the sounds. */
 export interface Route {
-  readonly setting: string;
+  readonly setting: SettingId;
   readonly archive: string;
   readonly asset: string;
   /** The pad's vibration while one of its sounds plays there, in percent (the ocarina's notes shake the speaker). */

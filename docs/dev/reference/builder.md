@@ -549,8 +549,11 @@ subtract, multiply, divide, FMULX or fused multiply-add in a hot unit has a midd
 flush of the exact semantics is the identity, so their value is the NaN choice applied to the host's operation, inline;
 only a subnormal lane takes the helper. A vector with a NaN in one lane (the cloth keeps one in its fourth) so takes a
 few instructions instead of the call. The test reads its values through an empty `asm` so that LLVM keeps it apart
-from the fast path's own classifications, which stay merged; the middle path's code is the hot units' only (about the
-size of the fast path again in a float-heavy unit). The log counts the fast paths given one. The semantics check runs
+from the fast path's own classifications, which stay merged (the slow path's code can still make a function save more
+callee-saved registers on Windows: 14 of the 1,470 hot functions at `-march=native` on a Zen 3); the middle path's code
+is the hot units' only (about the size of the fast path again in a float-heavy unit; their compile takes about a third
+longer). The log counts the fast paths given one, of the functions given it. A change of `LONGSHOT_FP_NAN_MID_SKIP`
+moves every unit's key. The semantics check runs
 fixed NaN cases without it, with it and with a wrong test (the operands' lanes untested), which must fail under FZ, and
 counts the middle path's runs (`--fp-nan-mid` runs all of it so; `--march x86-64-v2` or `v3` compiles for the shipped
 targets).

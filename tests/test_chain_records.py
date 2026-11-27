@@ -170,6 +170,8 @@ static void Sleep(DWORD ms) {
         printf("STOPPED: %lld\n", stopped);
 #if @WRITERS@   /* (main's recorder has no count of notes under way) */
         if (stuck) __atomic_add_fetch(&chain_writers, 1, __ATOMIC_SEQ_CST);   /* (a note that never finishes) */
+#else
+        (void)stuck;
 #endif
         if (hos_chain_on) remove(go);   /* (the window ends before the buffer is full) */
         return;

@@ -405,6 +405,8 @@ pub fn reset() {
     *PREVIEW.lock().unwrap_or_else(PoisonError::into_inner) = false;
     let _ = host_sys::settings_link::fake_take_preview_ops();
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    // (the reads are counted on the thread: a test's count is its own game's, never the tests' before it)
+    api::services::settings_host::reset_reads();
 }
 
 /// The fake game's Mods tab.

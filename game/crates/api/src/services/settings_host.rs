@@ -106,6 +106,11 @@ pub fn reads() -> [u64; 3] {
     READS.with(std::cell::Cell::get)
 }
 
+/// [`READS`] back to none: a new game of the fake game's (each test counts its own reads).
+pub fn reset_reads() {
+    READS.with(|r| r.set([0; 3]));
+}
+
 fn read_count(which: usize, n: usize) {
     READS.with(|r| {
         let mut v = r.get();

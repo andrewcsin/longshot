@@ -149,6 +149,9 @@ const REREAD_S = 0.25;
 /** Frames enough for the menu to read its rows again by itself (a change it did not make: the renderer's own). */
 const reread = (game: Game) => game.frames(2, { dt: REREAD_S });
 
+/** The layout's tab `key` shown (the menu opens on its first, Graphics). */
+const showTabOf = (game: Game, key: string) => showTab(game, TABS.findIndex((t) => t.key === key));
+
 async function showTab(game: Game, index: number) {
   game.ui.change(game.ui.find({ kind: "Tabs" }), index);
   await game.frames(2);
@@ -442,6 +445,7 @@ export default {
     await started(game, [
       { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
     ]);
+    await showTabOf(game, "gameplay");
     assert.ok(shows(game, "Quitter"), `a label by its key, its English text (strings/fr.json): ${JSON.stringify(texts(game))}`);
     game.menu.setLang("en");
     await reread(game);
@@ -482,6 +486,7 @@ export default {
       { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
       { page: "gameplay", kind: "button", key: "reset", label: "Reset", opens: "", confirm: "Reset them?" },
     ]);
+    await showTabOf(game, "gameplay");
     await press(game, "quit");
     assert.ok(shows(game, "Quit"), "its title");
     assert.ok(shows(game, "Quit the game?"));
@@ -500,6 +505,7 @@ export default {
       { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
       { page: "controls", kind: "binding", key: "bind_a", label: "A", opens: "" },
     ]);
+    await showTabOf(game, "controls");
     // (the host's inputs: A on the bottom and right buttons, Space; Crouch... B on F7)
     game.menu.setBinding("bind_a", { pad: [0, 1], keys: [0x20, 0] });
     game.menu.setBinding("bind_b", { pad: [-1, -1], keys: [0x76, 0] });
@@ -560,7 +566,7 @@ export default {
     assert.ok(shows(game, "Restoring in 8 seconds."), "a second later");
     game.menu.setLang("fr");
     await reread(game);
-    assert.ok(shows(game, "Rétablissement dans 8 secondes."), "in the menu's language");
+    assert.ok(shows(game, "Rétablissement dans 8 secondes."), `in the menu's language: ${JSON.stringify(texts(game))}`);
     game.menu.setLang("en");
     await press(game, "@yes");
     await game.frames(2);

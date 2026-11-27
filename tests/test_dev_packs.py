@@ -809,7 +809,7 @@ def test_builder_lock_not_held_across_the_queue(d):
     holds it"""
     from devtools import jobqueue
     saved_env = {k: os.environ.get(k) for k in ("LONGSHOT_DEV_HOME", "LONGSHOT_CARGO", "LONGSHOT_BUILD")}
-    saved = packs.why_direct, jobqueue.run
+    saved = packs.why_direct, jobqueue.run, packs.gen_shaders
     os.environ["LONGSHOT_DEV_HOME"] = str(d / "home")
     os.environ.pop("LONGSHOT_BUILD", None)
     (d / "home" / "cargo").mkdir(parents=True)
@@ -842,7 +842,8 @@ def test_builder_lock_not_held_across_the_queue(d):
     cargo_sh.chmod(0o755)
     os.environ["LONGSHOT_CARGO"] = str(cargo_sh)
     try:
-        packs.why_direct, jobqueue.run = (lambda environ: None), fake_run
+        # (the tree here has no scripts/shaders.py: its generated shaders are not what this checks)
+        packs.why_direct, jobqueue.run, packs.gen_shaders = (lambda environ: None), fake_run, (lambda tree: None)
         check("queued: the program's place", packs.builder(str(tree), str(keep)) == str(keep))
         check("queued: one job (%s)" % asked, len(asked) == 1 and asked[0][1] == "build")
         check("the lock is not held while the job waits for its slot", not asked[0][3])
@@ -859,7 +860,7 @@ def test_builder_lock_not_held_across_the_queue(d):
             with common.Lock(lock, wait=False):
                 pass
     finally:
-        packs.why_direct, jobqueue.run = saved
+        packs.why_direct, jobqueue.run, packs.gen_shaders = saved
         for k, v in saved_env.items():
             if v is None:
                 os.environ.pop(k, None)

@@ -2582,11 +2582,6 @@ static void apply_first_snapshot() {
     start_pass = true;
     for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(first_now, first_at_start);
     start_pass = false;
-    if (first_at_start.output_res_w > 0 && first_at_start.output_res_h > 0) {
-        char size[32];
-        snprintf(size, sizeof size, "%dx%d", first_at_start.output_res_w, first_at_start.output_res_h);
-        opts.output_res = parse_output(size);
-    }
 }
 void menu_init() {
     static bool done;
@@ -3657,6 +3652,25 @@ bool menu_value_held(const int* value) { return held_now(value); }
 // which has no row of the renderer's), and the rows whose effects are the core's own: the samplers made again for the
 // filtering and the preset, the transition autosave told to the host, the Button prompts' restart value when the host
 // takes them live (a restart row: the start's)
+// (#2434 f: the controls' Toggle column from the game's binding settings, each its toggle_<name> line)
+MENU_SETTINGS(toggles, "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r", "bind_zl", "bind_zr", "bind_ls", "bind_rs",
+              "bind_up", "bind_down", "bind_left", "bind_right", "bind_sprint") {
+    const std::pair<int, int> on[] = {
+        {HOS_SW_A, now.bind_a},       {HOS_SW_B, now.bind_b},         {HOS_SW_X, now.bind_x},       {HOS_SW_Y, now.bind_y},
+        {HOS_SW_L, now.bind_l},       {HOS_SW_R, now.bind_r},         {HOS_SW_ZL, now.bind_zl},     {HOS_SW_ZR, now.bind_zr},
+        {HOS_SW_LS, now.bind_ls},     {HOS_SW_RS, now.bind_rs},       {HOS_SW_UP, now.bind_up},     {HOS_SW_DOWN, now.bind_down},
+        {HOS_SW_LEFT, now.bind_left}, {HOS_SW_RIGHT, now.bind_right}, {HOS_KEY_SPRINT, now.bind_sprint}};
+    for (const auto& [button, v] : on)
+        if (toggle_on(button) != (v != 0)) toggle_set(button, v != 0);
+}
+// (#2434 f: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
+// play it changes through the game's preview, LS_PREVIEW_*)
+MENU_SETTINGS(output_size, "output_res") {
+    if (!menu::starting() || at_start.output_res_w <= 0 || at_start.output_res_h <= 0) return;
+    char size[32];
+    snprintf(size, sizeof size, "%dx%d", at_start.output_res_w, at_start.output_res_h);
+    opts.output_res = parse_output(size);
+}
 MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "anisotropic_filtering",
               "quality_preset", "autosave:", "button_prompts") {
     opts.hdr = std::clamp(now.hdr, 0, 2);

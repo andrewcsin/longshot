@@ -38,7 +38,7 @@ then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
 the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_PIPE`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`,
-which the game sets for a restart and the confined game; `HOS_ENV_FILE`'s file cannot either) or the
+`LONGSHOT_SANDBOX_PROBE`, which the game sets for a restart and the confined game; `HOS_ENV_FILE`'s file cannot either) or the
 control bridge's (`HOS_CONTROL*`).
 
 **When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
@@ -373,6 +373,25 @@ What Linux has and Windows does not need: the session bus's filter. `hos_broker_
 folder whose permissions your account may not change, a game folder on a network share. `HOS_SANDBOX=strict` refuses
 to start instead.
 
+**When Windows cannot load the confined game** (it ends with `0xc0000142`, `0xc0000135`, `0xc0000139`, `0xc0000022`,
+`0xc000007b` or `0xc0000428` and never reached the broker), nothing of the game has run: a DLL it starts with did not
+load, often one another program puts into every process. The game is **not** started unconfined. The first process
+(`host/sandbox_windows.c` `recover`, its decisions `host/sandbox_win_diag.h`):
+
+1. starts it once more as a **probe**, confined as before, watched as its debugger (`host/sandbox_diag_windows.c`); a
+   probe ends at `main()`'s first line (`LONGSHOT_SANDBOX_PROBE`). The watching records every module mapped, each DLL's
+   initialisation and what it returned (a breakpoint at its entry point and one where that returns to), the exceptions
+   and Windows' own loader lines (*loader snaps*, set in the probe's PEB: no registry value, no administrator);
+2. when that probe does not load either, probes once with Windows' **legacy extension points** off
+   (`AppInit_DLLs`, window hooks, Winsock providers, old input methods);
+3. when a probe loaded, starts the game that way, still confined, and says so in the log;
+4. else ends with the loader's status.
+
+Either way `logs\longshot_sandbox.txt` in the game folder holds the report: its first line after each probe's heading
+names the DLL that failed and whose it is (Windows', the game folder's or another program's), then the exceptions, the
+loader's lines and the modules; and whether the game was started as administrator, UAC and the desktop's name. When the
+game does not start and no program reads its error output, a message box names the file.
+
 ### What needs checking on Windows
 
 The confined gameplay run used one 8BitDo Ultimate 2 over Bluetooth; movement and L-menu input worked. PS4, Switch Pro,
@@ -385,6 +404,7 @@ network (by design), other processes' named objects. To be checked by a run, eac
 
 | What | Why it may fail | What to look at |
 |---|---|---|
+| **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060) | the cause is not known: the diagnosis was run under Wine, which has no AppContainer and no loader snaps | `logs\longshot_sandbox.txt`: the DLL its probes name |
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
 | **XInput pads** | `xinput1_4` talks to the XUSB driver through a device interface | an Xbox pad moves Link |
@@ -406,6 +426,8 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
 - `host/sandbox_win_plan.h`: Windows' decisions, plain C (the relaunch, the grants and their record, the pipe's name and
   permissions, the confined game's environment); `host/sandbox_windows.c` applies them; `host/broker_windows.c` is the
   broker there and the client's side; `tests/test_sandbox_windows.py` builds the plan on any host and reads the sources.
+  A confined game Windows could not load: `host/sandbox_win_diag.h` (the decisions and the report, plain C) and
+  `host/sandbox_diag_windows.c` (the debug loop, run under Wine by `tests/test_sandbox_diag_wine.py`).
 - `host/sandbox_linux.c`: finds the folders and files, makes the ones the rules name, applies the plan, keeps the log
   lines. `host/sandbox_private.h`: the private folders below ABI 9 (the namespace, made by a helper process and joined);
   their decisions (the folders hidden, the paths bound back, the session bus's address, the gate, the held reason) are

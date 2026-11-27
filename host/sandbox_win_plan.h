@@ -419,7 +419,8 @@ static inline int sbxw_pipe_sddl(char *out, size_t cap, const char *user_sid, co
    The outer process's, with LONGSHOT_BROKER_PIPE (the pipe), LONGSHOT_SANDBOX_NOTE (what the outer process did, for the
    confined game's log: lines joined by '\n'), LONGSHOT_SANDBOX_USER (the saves' folder the game chose and the outer process
    granted, when no --user names one) and TMP and TEMP (the user folder's temp\, which is granted: the player's own
-   %TEMP% is not) set, and any of them the outer process had taken out first. entries: "NAME=value" strings (Windows's own
+   %TEMP% is not) set, and any of them the outer process had taken out first, as is LONGSHOT_SANDBOX_PROBE, which only a
+   probe is given (host/sandbox_win_diag.h). entries: "NAME=value" strings (Windows's own
    "=C:=C:\..." lines kept as they are), NULL-ended; out gets pointers into entries and into sets (NULL-ended), at most cap.
    The count, -1 when it does not fit */
 static inline int sbxw_env_name_is(const char *entry, const char *name) {
@@ -429,7 +430,8 @@ static inline int sbxw_env_name_is(const char *entry, const char *name) {
     return entry[k] == '=';
 }
 static inline int sbxw_env_build(const char *const *entries, const char *const *sets, const char **out, int cap) {
-    static const char *const ours[] = {"LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "TMP", "TEMP"};
+    static const char *const ours[] = {"LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER",
+                                       "LONGSHOT_SANDBOX_PROBE", "TMP", "TEMP"};
     int n = 0;
     for (int i = 0; entries && entries[i]; i++) {
         int drop = 0;

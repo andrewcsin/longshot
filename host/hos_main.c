@@ -672,7 +672,8 @@ static void recover_writes(void) {
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
     return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER");
+           !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
+           !strcmp(name, "LONGSHOT_SANDBOX_PROBE");
 }
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};
@@ -1022,6 +1023,7 @@ int main(int argc, char **argv) {
 static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
+    hos_sandbox_probe();   /* (a probe of the confined game ends here, its DLLs loaded: host/sandbox_win_diag.h) */
     {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
            game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
         const int tool = game_mod_tool(argc, argv);

@@ -61,4 +61,6 @@ int hos_broker_trust_set(const char *id, const char *key, const char *value);
    client in it is served); game_dir: the game folder (its logs\ and bug-reports\, its longshot_version.txt) */
 int hos_broker_win_listen(const char *name, const char *user_sid, const char *container_sid, void **pipe);
 int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, const void *container_sid, const char *game_dir);
+/* whether a client of the job's own ever reached the broker */
+int hos_broker_win_reached(void);
 #endif

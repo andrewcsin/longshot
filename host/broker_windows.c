@@ -386,7 +386,7 @@ typedef struct {
 } Client;
 
 static Client clients[CHANNELS_MAX];
-static volatile LONG live_clients, live_net, perf_sending, perf_sends;
+static volatile LONG live_clients, live_net, perf_sending, perf_sends, reached;
 static SECURITY_ATTRIBUTES pipe_sa;
 static wchar_t *pipe_wname;
 static HANDLE the_job, game_process;
@@ -865,6 +865,7 @@ static DWORD WINAPI listen_thread(void *arg) {
             continue;
         }
         clients[slot].pipe = next, clients[slot].process = process;
+        InterlockedExchange(&reached, 1);
         InterlockedIncrement(&live_clients);
         HANDLE t = CreateThread(NULL, 0, client_thread, &clients[slot], 0, NULL);
         if (t) CloseHandle(t);
@@ -910,6 +911,8 @@ static void read_policy(const char *game_dir) {
     }
 }
 
+int hos_broker_win_reached(void) { return InterlockedCompareExchange(&reached, 0, 0) != 0; }
+
 int hos_broker_win_listen(const char *name, const char *user_sid, const char *container_sid, void **pipe) {
     char sddl[512];
     *pipe = INVALID_HANDLE_VALUE;
@@ -931,10 +934,13 @@ int hos_broker_win_listen(const char *name, const char *user_sid, const char *co
 int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, const void *container_sid, const char *game_dir) {
     (void)name;
     the_job = (HANDLE)job, game_process = (HANDLE)game, the_sid = (PSID)container_sid;
-    read_policy(game_dir);
-    bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
-    HANDLE t = CreateThread(NULL, 0, listen_thread, pipe, 0, NULL);
-    if (t) CloseHandle(t);
+    static int listening;   /* (a second serving, of a game started again on the same pipe and job, has its listener) */
+    if (!listening) {
+        read_policy(game_dir);
+        bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
+        HANDLE t = CreateThread(NULL, 0, listen_thread, pipe, 0, NULL);
+        if (t) CloseHandle(t), listening = 1;
+    }
     /* (until every process of the job has gone (the game and a restart of it) and every client with them) */
     for (;;) {
         WaitForSingleObject((HANDLE)game, 250);
@@ -947,7 +953,7 @@ int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, co
     DWORD code = 1;
     GetExitCodeProcess((HANDLE)game, &code);
 #if BROKER_HAS_NET
-    bnet_shutdown();   /* (a net channel still serving: its connections stopped, at most 2 s) */
+    if (hos_broker_win_reached()) bnet_shutdown();   /* (a net channel still serving: its connections stopped, at most 2 s) */
 #endif
     return (int)code;
 }

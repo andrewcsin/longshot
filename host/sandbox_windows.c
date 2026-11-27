@@ -23,6 +23,9 @@
    - A failure at any step (no userenv.dll, a folder on a drive with no ACLs such as exFAT, a folder this user may not change
      the ACL of, the pipe, the job, the process) leaves the game unconfined, as it would have been, with a line in its log
      saying which; HOS_SANDBOX=strict ends the start instead.
+   - A confined game that was made and that Windows then could not load (0xc0000142 and its kin, no client at the broker:
+     host/sandbox_win_diag.h) is never started unconfined: it is probed under a debugger, started again confined if a probe
+     loaded, and else the start ends, the failing DLL written to logs\longshot_sandbox.txt.
 
    Inside the container (the token says TokenIsAppContainer), hos_sandbox_start only connects to the broker, tells mods'
    network to use it (bnet_use_broker, once host/broker_net.c is in the tree), and logs what the outer process did. A process already in an AppContainer that is
@@ -62,10 +65,18 @@
 #include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's list, trust file and mods) */
 #include "save_dir.h"
 #include "sandbox_win_plan.h"
+#include "sandbox_diag_windows.h"   /* (a confined game Windows could not load) */
+#include "log_redact.h"
 
 #ifndef PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES   /* (winbase.h has it from _WIN32_WINNT 0x0602; the game runs on 10 and 11) */
 #define PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES 0x00020009u   /* (ProcThreadAttributeValue(9, FALSE, TRUE, FALSE)) */
 #endif
+#ifndef PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY
+#define PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY 0x00020007u
+#endif
+#define EXTENSION_POINT_DISABLE (1ull << 32)   /* (PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON) */
+#define REPORT_NAME "longshot_sandbox.txt"
+#define PROBE_MS 120000   /* (a probe's longest: a virus scanner may read the whole program first) */
 #define CONTAINER_NAME L"Longshot.Game"
 #define RECORD_NAME "sandbox_grants.txt"
 
@@ -236,6 +247,11 @@ static int in_app_container(void) {
     return ok && v;
 }
 int hos_sandbox_in_container(void) { return in_app_container(); }
+void hos_sandbox_probe(void) {
+    wchar_t v[4];
+    if (GetEnvironmentVariableW(L"LONGSHOT_SANDBOX_PROBE", v, 4) && in_app_container())
+        TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);   /* (nothing of the game has started) */
+}
 /* how many capabilities the token holds: 0 is no network (internetClient and the private network's are capabilities); -1 not known */
 static int token_capabilities(void) {
     HANDLE t = NULL;
@@ -507,7 +523,7 @@ static wchar_t *child_env(const char *const *sets) {
     int count = 0;
     for (const wchar_t *p = block; *p; p += wcslen(p) + 1) count++;
     char **entries = (char **)calloc((size_t)count + 1, sizeof *entries);
-    const char **merged = (const char **)calloc((size_t)count + 8, sizeof *merged);
+    const char **merged = (const char **)calloc((size_t)count + 10, sizeof *merged);
     int k = 0;
     for (const wchar_t *p = block; entries && *p; p += wcslen(p) + 1) {
         const int n = WideCharToMultiByte(CP_UTF8, 0, p, -1, NULL, 0, NULL, NULL);
@@ -516,7 +532,7 @@ static wchar_t *child_env(const char *const *sets) {
     }
     FreeEnvironmentStringsW(block);
     wchar_t *out = NULL;
-    const int m = entries && merged ? sbxw_env_build((const char *const *)entries, sets, merged, count + 8) : -1;
+    const int m = entries && merged ? sbxw_env_build((const char *const *)entries, sets, merged, count + 10) : -1;
     if (m >= 0) {
         size_t total = 1;
         for (int i = 0; i < m; i++) total += (size_t)MultiByteToWideChar(CP_UTF8, 0, merged[i], -1, NULL, 0);
@@ -530,23 +546,29 @@ static wchar_t *child_env(const char *const *sets) {
     return out;
 }
 
-/* the game in the AppContainer, started: its process (and *job), NULL with why */
-static HANDLE start_confined(PSID sid, const char *temp, const char *user, const char *pipe_name, HANDLE *job, const char **why) {
+/* how a confined start is made, as bits */
+enum {
+    START_PROBE = 1,           /* watched by this thread as its debugger, ending at main's first line */
+    START_NO_EXTENSIONS = 2,   /* with Windows' legacy extension points off */
+};
+/* the game in the AppContainer, started: its process (its id in *pid; *job made unless there is one), NULL with why */
+static HANDLE start_confined(PSID sid, const char *temp, const char *user, const char *pipe_name, HANDLE *job,
+                             int how, DWORD *pid, const char **why) {
     static char reason[160];
-    *job = CreateJobObjectW(NULL, NULL);
+    const int made_job = !*job;
+    if (made_job) *job = CreateJobObjectW(NULL, NULL);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
     memset(&lim, 0, sizeof lim);
     lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!*job || !SetInformationJobObject(*job, JobObjectExtendedLimitInformation, &lim, sizeof lim)) {
-        if (*job) CloseHandle(*job);
-        *job = NULL;
+        if (*job && made_job) CloseHandle(*job), *job = NULL;
         return *why = "the job object could not be made", NULL;
     }
     static char set_pipe[SBXW_PIPE_MAX + 32], set_note[SBXW_NOTE_MAX + 32], set_tmp[SBXW_PATH_MAX + 8], set_temp[SBXW_PATH_MAX + 8];
     static char set_user[SBXW_PATH_MAX + 32];
     snprintf(set_pipe, sizeof set_pipe, "LONGSHOT_BROKER_PIPE=%s", pipe_name);
     snprintf(set_note, sizeof set_note, "LONGSHOT_SANDBOX_NOTE=%.*s", (int)(said_n < SBXW_NOTE_MAX ? said_n : SBXW_NOTE_MAX), said);
-    const char *sets[6] = {set_pipe, set_note, NULL, NULL, NULL, NULL};
+    const char *sets[8] = {set_pipe, set_note};
     int nset = 2;
     if (temp && is_dir(temp)) {
         snprintf(set_tmp, sizeof set_tmp, "TMP=%s", temp), snprintf(set_temp, sizeof set_temp, "TEMP=%s", temp);
@@ -554,6 +576,8 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
     }
     /* (the user folder the game chose and this process granted: the confined game keeps it, hos_main.c user_dir_early) */
     if (user && snprintf(set_user, sizeof set_user, "LONGSHOT_SANDBOX_USER=%s", user) < (int)sizeof set_user) sets[nset++] = set_user;
+    /* (a probe: main ends at once, and its heap is a run's, not a debugged process's) */
+    if (how & START_PROBE) sets[nset++] = "LONGSHOT_SANDBOX_PROBE=1", sets[nset++] = "_NO_DEBUG_HEAP=1";
     wchar_t *envblock = child_env(sets);
     wchar_t exe[MAX_PATH * 4];
     const DWORD exe_n = GetModuleFileNameW(NULL, exe, MAX_PATH * 4);   /* (the real one: bin\longshot.exe, not hos_game_path_w's) */
@@ -566,7 +590,7 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
     memset(&caps, 0, sizeof caps);
     caps.AppContainerSid = sid, caps.Capabilities = NULL, caps.CapabilityCount = 0;   /* (none: no internetClient, no network) */
     SIZE_T bytes = 0;
-    InitializeProcThreadAttributeList(NULL, 2, 0, &bytes);
+    InitializeProcThreadAttributeList(NULL, 3, 0, &bytes);
     LPPROC_THREAD_ATTRIBUTE_LIST list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(bytes);
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof si);
@@ -577,14 +601,18 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
     }
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof pi);
-    const int listed = list && InitializeProcThreadAttributeList(list, 2, 0, &bytes);
+    const int listed = list && InitializeProcThreadAttributeList(list, 3, 0, &bytes);
+    DWORD64 mitigations = EXTENSION_POINT_DISABLE;   /* (other programs' DLLs put into every process kept out: tighter, never looser) */
     const int ready = envblock && cmd && exe_n && exe_n < MAX_PATH * 4 && listed &&
                       UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof caps, NULL, NULL) &&
                       (!npass || UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, pass, sizeof(HANDLE) * (size_t)npass,
-                                                           NULL, NULL));
+                                                           NULL, NULL)) &&
+                      (!(how & START_NO_EXTENSIONS) || UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                                                                                 &mitigations, sizeof mitigations, NULL, NULL));
     si.lpAttributeList = list;
     const int started = ready && CreateProcessW(exe, cmd, NULL, NULL, npass ? TRUE : FALSE,
-                                                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, envblock,
+                                                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
+                                                    ((how & START_PROBE) ? DEBUG_ONLY_THIS_PROCESS : 0), envblock,
                                                 NULL, &si.StartupInfo, &pi);
     DWORD err = started ? 0 : GetLastError();
     if (listed) DeleteProcThreadAttributeList(list);
@@ -599,11 +627,128 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
     }
     if (!started || !pi.hProcess) {
         snprintf(reason, sizeof reason, "the game could not be started in the AppContainer (error %lu)", (unsigned long)err);
-        CloseHandle(*job);
-        *job = NULL;
+        if (made_job) CloseHandle(*job), *job = NULL;
         return *why = reason, NULL;
     }
+    if (pid) *pid = pi.dwProcessId;
     return pi.hProcess;
+}
+
+/* ---- a confined game Windows could not load (host/sandbox_win_diag.h) ---- */
+typedef struct { PSID sid; const char *temp, *user, *pipe_name, *game; } Launch;
+static char report[3 * SBXW_DIAG_REPORT];
+static size_t report_n;
+/* the report written to the game folder's logs\longshot_sandbox.txt, the player's user name out: its path, NULL not
+   written. The confined game may write that folder, so the file is made fresh and never through a link of its own */
+static const char *write_report(const char *game) {
+    const char *dir = keep("%s\\logs", game);
+    if (!dir) return NULL;
+    make_dirs(dir);
+    const DWORD a = attrs(dir);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return NULL;
+    const char *path = keep("%s\\" REPORT_NAME, dir);
+    wchar_t *w = path ? wide_of(path) : NULL;
+    if (!w) return NULL;
+    DeleteFileW(w);
+    HANDLE f = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(w);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    for (const char *line = report; *line;) {
+        const size_t len = strcspn(line, "\n");
+        char raw[SBXW_PATH_MAX + 256], clean[SBXW_PATH_MAX + 256];
+        snprintf(raw, sizeof raw, "%.*s", (int)(len < sizeof raw - 1 ? len : sizeof raw - 1), line);
+        hos_log_redact(clean, sizeof clean - 2, raw);
+        strcat(clean, "\r\n");
+        DWORD done = 0;
+        WriteFile(f, clean, (DWORD)strlen(clean), &done, NULL);
+        line += len + (line[len] == '\n');
+    }
+    CloseHandle(f);
+    return path;
+}
+/* what of this PC and this start a report's reader needs beside the probes */
+static void facts(void) {
+    HANDLE t = NULL;
+    TOKEN_ELEVATION up = {0};
+    DWORD len = 0, uac = 1, size = sizeof uac;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) {
+        GetTokenInformation(t, TokenElevation, &up, sizeof up, &len);
+        CloseHandle(t);
+    }
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", L"EnableLUA",
+                 RRF_RT_REG_DWORD, NULL, &uac, &size);
+    wchar_t desk[128] = L"?";
+    char name[256] = "?";
+    GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desk, sizeof desk, &len);
+    utf8_into(desk, name, sizeof name);
+    sbxw_append(report, sizeof report, &report_n, "started %s, UAC %s, desktop %s\n",
+                up.TokenIsElevated ? "as administrator" : "without administrator rights", uac ? "on" : "off", name);
+}
+/* a probe of one way to start the game, confined, watched: 1 it reached main */
+static int probe(const Launch *l, int how, const char *what) {
+    static SbxwDiag d;
+    HANDLE job = NULL;
+    DWORD pid = 0;
+    const char *why = "";
+    sbxw_append(report, sizeof report, &report_n, "\n== a probe %s ==\n", what);
+    HANDLE p = start_confined(l->sid, l->temp, l->user, l->pipe_name, &job, how | START_PROBE, &pid, &why);
+    if (!p) return sbxw_append(report, sizeof report, &report_n, "%s\n", why), 0;
+    hos_sbx_diag_watch(p, pid, PROBE_MS, &d);
+    CloseHandle(p), CloseHandle(job);
+    wchar_t wwin[MAX_PATH];
+    char win[MAX_PATH * 3] = "";
+    if (GetWindowsDirectoryW(wwin, MAX_PATH)) utf8_into(wwin, win, sizeof win);
+    sbxw_diag_report(&d, win, l->game, report + report_n, sizeof report - report_n);
+    report_n += strlen(report + report_n);
+    return sbxw_diag_reached(&d);
+}
+/* The confined game ended with first before it ran: probed, and started again confined if a probe of it loaded (its
+   broker served, exit_code its run's). It is never started unconfined: when nothing loads, the start ends with the
+   loader's status, the report written and the player told where */
+static void recover(const Launch *l, void *pipe, HANDLE job, uint32_t first) {
+    const UINT mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);   /* (no box of Windows' for a probe) */
+    report_n = 0;
+    sbxw_append(report, sizeof report, &report_n,
+                "longshot's sandbox: Windows ended the confined game with 0x%08lx (%s) before it ran\n%s",
+                (unsigned long)first, sbxw_loader_status(first), said);
+    facts();
+    const int as_was = probe(l, 0, "as the game was started");
+    const int without = as_was ? 0 : probe(l, START_NO_EXTENSIONS, "with Windows' legacy extension points off");
+    const int retry = sbxw_retry(as_was, without);
+    const char *path = write_report(l->game);
+    SetErrorMode(mode | SEM_FAILCRITICALERRORS);
+    if (retry != SBXW_RETRY_NONE) {
+        say("sandbox: the confined game could not be loaded (0x%08lx); starting it again, still confined%s (%s)",
+            (unsigned long)first,
+            retry == SBXW_RETRY_NO_EXTENSIONS ? ", without Windows' legacy extension points: other programs' hooks stay out" : "",
+            path ? path : "the report could not be written");
+        const char *why = "";
+        HANDLE p = start_confined(l->sid, l->temp, l->user, l->pipe_name, &job,
+                                  retry == SBXW_RETRY_NO_EXTENSIONS ? START_NO_EXTENSIONS : 0, NULL, &why);
+        if (p) exit_code = hos_broker_win_serve(pipe, l->pipe_name, job, p, l->sid, l->game);
+        else sbxw_append(report, sizeof report, &report_n, "\n%s\n", why);
+        if (p && !sbxw_never_ran((uint32_t)exit_code, hos_broker_win_reached())) {
+            SetErrorMode(mode);
+            return;
+        }
+        sbxw_append(report, sizeof report, &report_n, "\nstarted again, it could not be loaded either (0x%08lx)\n",
+                    (unsigned long)(uint32_t)exit_code);
+        path = write_report(l->game);
+    }
+    SetErrorMode(mode);
+    fprintf(stderr, "%s\nsandbox: the confined game could not be loaded: the game does not start (%s)\n", report,
+            path ? path : "the report could not be written");
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    if (!err || err == INVALID_HANDLE_VALUE || GetFileType(err) == FILE_TYPE_UNKNOWN) {   /* (a player's start: no one reads stderr) */
+        static char text[SBXW_PATH_MAX + 512];
+        snprintf(text, sizeof text,
+                 "Longshot could not start in its sandbox: Windows ended the game with 0x%08lx before it ran.\n\n%s%s\n\n"
+                 "Please attach that file to a bug report. HOS_SANDBOX=0 starts the game without the sandbox.",
+                 (unsigned long)first, path ? "What failed is written in:\n" : "The report could not be written.", path ? path : "");
+        wchar_t *w = wide_of(text);
+        if (w) MessageBoxW(NULL, w, L"Longshot", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+        free(w);
+    }
 }
 
 /* 1 this process served the confined game as its broker and the run is over (exit_code set); 0 a step failed (*why) */
@@ -724,7 +869,8 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     say("sandbox: confined (an AppContainer with no capabilities: no network; the game folder read, its own folders written; "
         "HOS_SANDBOX=0 turns it off, for debugging; docs/dev/reference/sandbox.md)");
     HANDLE job = NULL;
-    HANDLE game_process = start_confined(sid, f.user ? keep("%s\\temp", f.user) : NULL, f.user_chosen ? f.user : NULL, name, &job, why);
+    const Launch launch = {sid, f.user ? keep("%s\\temp", f.user) : NULL, f.user_chosen ? f.user : NULL, name, game};
+    HANDLE game_process = start_confined(sid, launch.temp, launch.user, name, &job, 0, NULL, why);
     if (!game_process) {
         said_n = before, said[said_n] = 0;   /* (not confined after all) */
         CloseHandle((HANDLE)pipe);
@@ -732,6 +878,7 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     }
     exit_code = hos_broker_win_serve(pipe, name, job, game_process, sid, game);
     served = 1;   /* (the job, the game's handle and the SID stay until the process ends: the broker's threads may still hold them) */
+    if (sbxw_never_ran((uint32_t)exit_code, hos_broker_win_reached())) recover(&launch, pipe, job, (uint32_t)exit_code);
 done:
     if (sid_text) LocalFree(sid_text);
     if (user_sid) LocalFree(user_sid);

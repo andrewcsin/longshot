@@ -711,8 +711,9 @@ builder](builder.md#the-units-texts)). `LONGSHOT_KEEP_IR=1` writes them to gen/ 
 `LONGSHOT_FP_NAN_MID=1` (off by default; part of the lift's key when on) gives the hot units' float slow paths a middle
 path for a NaN lane with no subnormal one ([floating point](builder.md#floating-point)), and the log counts them;
 `LONGSHOT_FP_NAN_MID_SKIP=<entries>` (hex, `f_81c7f880,f_820e2520`) leaves those functions out of it. The list is part
-of the options every unit's key holds: changing it lifts and compiles every unit again, not only those of the functions
-named (a developer's switch, for finding a function by halves).
+of the options every unit's key holds: changing it makes every unit's text again, not only those of the functions named
+(their objects are found by the text's content, so a unit whose IR did not change compiles nothing). A developer's
+switch, for finding a function by halves.
 A function of more than 60,000 mid IR instructions is split into pieces of
 about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).

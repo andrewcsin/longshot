@@ -305,7 +305,16 @@ pub fn fp_nan_mid(on: Option<&str>, skip: Option<&str>) -> Result<Option<BTreeSe
 
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
 pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Result<Option<Arc<LiftTexts>>> {
-    let o = lift_options(ask)?;
+    lift_texts_from(ask, session, &crate::env)
+}
+
+/// [`lift_texts`] with the switches read from `env`.
+fn lift_texts_from(
+    ask: &LiftAsk,
+    session: Option<Arc<lift::whole::Session>>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Arc<LiftTexts>>> {
+    let o = lift_options_from(ask, env)?;
     Ok((!o.keeps_text()).then(|| Arc::new(LiftTexts(lift::whole::Texts::new(o, session)))))
 }
 
@@ -371,7 +380,7 @@ impl Stages<'static> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LiftAsk, fp_nan_mid, lift_options_from};
+    use super::{LiftAsk, fp_nan_mid, lift_options_from, lift_texts_from};
     use std::collections::BTreeSet;
 
     #[test]
@@ -411,6 +420,10 @@ mod tests {
         };
         let e = lift_options_from(&ask, &with("1", "f_81c7f880,f_zz")).unwrap_err().to_string();
         assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("\"f_zz\""), "{e}");
+        // (the texts a compile alone makes: refused the same, not made with the option off)
+        let e = lift_texts_from(&ask, None, &with("1", "f_zz")).err().expect("a bad list refused").to_string();
+        assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP"), "{e}");
+        assert!(lift_texts_from(&ask, None, &with("1", "f_81c7f880")).unwrap().is_some());
         let o = lift_options_from(&ask, &with("1", "f_81c7f880")).unwrap();
         assert_eq!(o.fp_nan_mid, Some(BTreeSet::from([0x81c7_f880])));
         // (off: the list is not read)

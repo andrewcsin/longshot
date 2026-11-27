@@ -504,8 +504,8 @@ impl Session {
         let skip = self.o.fp_nan_mid.as_ref()?;
         let s = *self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
         Some(format!(
-            "lift: LONGSHOT_FP_NAN_MID: {} of the {} float fast paths of the functions given it (the hot units', \
-             but {} functions left out) with a middle path ({:.1} %)",
+            "lift: LONGSHOT_FP_NAN_MID: {} of the {} float fast paths of the functions given it (the hot units', but \
+             those of the {} entries on the skip list) with a middle path ({:.1} %)",
             s.mid,
             s.checks,
             skip.len(),

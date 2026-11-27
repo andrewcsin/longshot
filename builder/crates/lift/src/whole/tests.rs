@@ -427,6 +427,25 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A lift of `o`, and what its log said (text).
+fn logged(o: &LiftOptions) -> (LiftOutcome, String) {
+    #[derive(Clone)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf(Arc::new(Mutex::new(Vec::new())));
+    let out = run(o, &Reporter::to(Format::Text, Box::new(buf.clone()))).unwrap();
+    let text = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+    (out, text)
+}
+
 /// [`image_dir`] with a float add in each function (f0: `bl f1; fadd s0, s0, s1; ret`, f1: `fadd s2, s2, s3; bl HOOK;
 /// ret`), and a guest profile in which f0 ran and f1 did not: f0 in a hot unit, f1 in a cold one.
 fn float_image(dir: &Path) -> (PathBuf, PathBuf) {
@@ -472,7 +491,8 @@ fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_ho
     // (on: every unit lifted again under keys of their own; the hot unit's float slow path has its middle path, inline,
     // the cold unit's not)
     o.fp_nan_mid = Some(BTreeSet::new());
-    let on = run(&o, &quiet()).unwrap();
+    let (on, log) = logged(&o);
+    assert!(log.contains("LONGSHOT_FP_NAN_MID: 1 of the 1 float fast paths of the functions given it"), "{log}");
     assert_eq!((on.how, on.units_lifted), (How::Lifted, 2));
     assert_ne!(on.key, off.key);
     let off_units = by_name(&off.units);
@@ -489,14 +509,17 @@ fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_ho
     if let Some(cc) = clang() {
         compiles(&cc, &o.gen_dir.join(format!("{hot}.ll")), &o.gen_dir.join("rt"));
     }
+    // (a cold function on the list: the hot one still given it; the list's entries counted as entries)
     o.fp_nan_mid = Some(BTreeSet::from([F1]));
-    let skipped = run(&o, &quiet()).unwrap();
+    let (skipped, log) = logged(&o);
     assert_ne!(skipped.key, on.key);
+    assert!(log.contains("1 of the 1 float fast paths") && log.contains("the 1 entries on the skip list"), "{log}");
     // (with the hot function left out, the units are the lift's without it, text for text: the option touches nothing
     // else)
     o.fp_nan_mid = Some(BTreeSet::from([F0]));
-    let none = run(&o, &quiet()).unwrap();
+    let (none, log) = logged(&o);
     assert_eq!(texts(&o, &none.units), off_texts);
+    assert!(log.contains("LONGSHOT_FP_NAN_MID: 0 of the 0 float fast paths"), "the line with none given it: {log}");
     // (and off again: the first lift's key and units)
     o.fp_nan_mid = None;
     let back = run(&o, &quiet()).unwrap();

@@ -1461,7 +1461,10 @@ void presses_tick() {
     std::vector<std::string> asked;
     asked.swap(presses_asked);
     for (const std::string& k : asked)
-        if (const menu::Press* p = menu::find_press(k.c_str())) p->press();
+        if (const menu::Press* p = menu::find_press(k.c_str())) {
+            logf("menu: the button %s pressed", k.c_str());   // (a press is rare: a test's proof that this key's acted)
+            p->press();
+        }
 }
 } // namespace
 

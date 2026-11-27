@@ -63,6 +63,9 @@ pub struct DocOptions {
     last_fixed: std::sync::atomic::AtomicI64,
     /// The renderer's last ask for Auto (this PC)'s settings taken (`LsRendererStatus.auto_asked`).
     auto_seen: std::sync::atomic::AtomicU32,
+    /// A snapshot owed to the renderer at the game's next frame ([`frame`]): settings the game set while the renderer
+    /// handed it its lines (Auto (this PC)'s rows), which the renderer has not made yet.
+    owed: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -112,6 +115,7 @@ impl DocOptions {
             listed: Mutex::new(Vec::new()),
             last_fixed: std::sync::atomic::AtomicI64::new(engine_rules::QUALITY),
             auto_seen: std::sync::atomic::AtomicU32::new(0),
+            owed: AtomicBool::new(false),
         }
     }
 
@@ -235,6 +239,8 @@ impl DocOptions {
                 self.put("quality_preset", &engine_rules::AUTO_PRESET.to_string());
                 self.rules_after("quality_preset");
                 changed = true;
+                // (the renderer makes these rows from the snapshot: sent at the next frame, never from inside its save)
+                self.owed.store(true, Ordering::Release);
             }
         }
         // (#2434 f: the controls' lines and the Layout preset the game's, from the host's bindings, at the renderer's
@@ -466,6 +472,15 @@ pub fn flush() {
 }
 
 static WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+
+/// The game's frame (the acquire phase): a snapshot owed to the renderer sent ([`DocOptions::from_renderer`]'s).
+pub fn frame() {
+    if let Some(doc) = opened()
+        && doc.owed.swap(false, Ordering::AcqRel)
+    {
+        doc.changed();
+    }
+}
 
 /// Starts the writer (once) and tells it a write is owed: it waits [`WRITE_AFTER`] from the last change, then writes.
 fn writer_wake() {
@@ -709,6 +724,22 @@ mod tests {
 
     fn doc(text: &str, overrides: &[(&str, String)]) -> DocOptions {
         DocOptions::from_text(text, None, options_store::area_decls(), None, overrides)
+    }
+
+    #[test]
+    fn auto_asked_by_the_renderer_sets_its_rows_and_owes_the_renderer_a_snapshot() {
+        use host_sys::settings_link::{LsCapabilities, LsRendererStatus, fake_applied, fake_set};
+        let caps = LsCapabilities { auto_tier: 3, auto_upscaler: 0, ..Default::default() };
+        fake_set(Some(caps), Some(LsRendererStatus { lines_known: 1, auto_asked: 1, ..Default::default() }));
+        let d = doc("quality_preset=0\nresolution=4\n", &[]);
+        d.from_renderer("options_version", "9");
+        assert!(has_line(&d, "quality_preset=6"), "Auto (this PC)");
+        assert!(d.owed.load(Ordering::Acquire), "a snapshot owed at the next frame, not sent from inside the save");
+        d.from_renderer("options_version", "9");
+        assert!(d.owed.swap(false, Ordering::AcqRel), "the same ask is not taken twice, the first still owed");
+        d.changed();
+        assert_eq!(fake_applied().map(|s| s.quality_preset), Some(6), "the renderer given Auto's rows");
+        fake_set(None, None);
     }
 
     fn has_line(d: &DocOptions, line: &str) -> bool {

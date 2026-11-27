@@ -435,6 +435,7 @@ fn resolved(loader: &Loader, services: &Services) {
 /// frames), the services' frame (every event in its order, the together step with the workers' messages), and the
 /// control bridge's jobs.
 pub fn frame(main: &MainThread, frame: u64) {
+    crate::settings_now::frame(); // (a snapshot the game owes the renderer: before the mods' frame)
     with(main, |main, rt| {
         let now = host_sys::time::now_ns();
         // (the frame's seconds as the game counts them, else the wall clock's, at most a tenth of a second)

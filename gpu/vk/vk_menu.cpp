@@ -1920,12 +1920,17 @@ MENU_SETTINGS(toggles, "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r
     }
 }
 // (#2434 f: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
-// play it changes through the game's preview, LS_PREVIEW_*)
+// play it changes through the game's preview, LS_PREVIEW_*. Taken once: in menu_init's start pass, or at the first snapshot
+// when the game's came after menu_init, which has no start pass; else a size of the player's own (custom_output) is never
+// listed and the game reads the size running as the game's own)
 MENU_SETTINGS(output_size, "output_res") {
-    if (!menu::starting() || at_start.output_res_w <= 0 || at_start.output_res_h <= 0) return;
+    static bool taken = false;
+    if ((taken && !menu::starting()) || at_start.output_res_w <= 0 || at_start.output_res_h <= 0) return;
+    taken = true;
     char size[32];
     snprintf(size, sizeof size, "%dx%d", at_start.output_res_w, at_start.output_res_h);
     opts.output_res = parse_output(size);
+    if (!menu::starting()) outputs_sync();   // (after menu_init: the size the run started with and its shape, as menu_init's)
 }
 MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "anisotropic_filtering",
               "quality_preset", "autosave:", "button_prompts") {

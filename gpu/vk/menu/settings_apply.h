@@ -25,6 +25,8 @@ int add_settings_applier(const char* name, std::initializer_list<const char*> ke
 const std::vector<SettingsApplier>& settings_appliers();
 /// A key one applier takes
 bool settings_applier_owns(const char* key);
+/// The snapshot handed over before menu_init, the values this run started from; nullptr when there was none
+const LsSettings* first_snapshot();
 
 } // namespace mkwvk::menu
 

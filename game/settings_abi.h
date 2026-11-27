@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x399fcc338bcf31c6ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x774c92f7b6e13b6full   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -129,6 +129,7 @@ typedef struct LsSettings {
     int32_t hdr_paper_white;                 /* hdr_paper_white (hdr: renderer) */
     int32_t hdr_peak_brightness;             /* hdr_peak_brightness (hdr: renderer) */
     int32_t hdr_contrast;                    /* hdr_contrast (hdr: renderer) */
+    int32_t sprint;                          /* sprint (sprint-walk: renderer) */
 } LsSettings;
 
 /* Every setting held as its whole number, as X(name, key) */
@@ -222,6 +223,7 @@ typedef struct LsSettings {
     X(hdr_paper_white, "hdr_paper_white") \
     X(hdr_peak_brightness, "hdr_peak_brightness") \
     X(hdr_contrast, "hdr_contrast") \
+    X(sprint, "sprint") \
     /* (end) */
 
 /* Every size, its fields <name>_w and <name>_h, as X(name, key) */

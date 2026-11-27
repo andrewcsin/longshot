@@ -19,7 +19,6 @@
 #include <string>
 #include <vector>
 
-#include "menu/sprint.h"   // (apply_sprint_layout: Sprint's controls follow the Sprint setting)
 #include "vk_internal.h"   // (host, logf)
 #endif
 
@@ -44,11 +43,6 @@ const GameSettingRow* row_now(const char* key) {
     return nullptr;
 }
 
-/// What the renderer does when a game setting changes in the menu (not the setting itself: the game side's): Sprint's
-/// controls laid out for it (gpu/vk/menu/sprint.cpp)
-void renderer_follows(const char* key, int v) {
-    if (!strcmp(key, "sprint")) apply_sprint_layout(v != 0);
-}
 
 /// One row's own copies of the game's texts (the menu keeps pointers to them for the run), and its value as the menu holds it
 struct Kept {
@@ -168,8 +162,7 @@ MENU_MODULE(game) {
                 return side ? side->game_setting_get(key) : 0;
             };
             s.on_change = [key](int v) {
-                menu_game_set(key, v);
-                renderer_follows(key, v);
+                menu_game_set(key, v);   // (what the renderer does with it follows the snapshot: MENU_SETTINGS)
             };
         }
         if (r->kind == GAME_SETTING_SLIDER || (r->kind == GAME_SETTING_CHOICE && k.choices.empty())) {

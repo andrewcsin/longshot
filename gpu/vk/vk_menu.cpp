@@ -4626,6 +4626,7 @@ int add_settings_applier(const char* name, std::initializer_list<const char*> ke
     return static_cast<int>(appliers().size());
 }
 const std::vector<SettingsApplier>& settings_appliers() { return appliers(); }
+const LsSettings* first_snapshot() { return have_first ? &first_now : nullptr; }
 bool settings_applier_owns(const char* key) {
     for (const SettingsApplier& a : appliers())
         for (const char* k : a.keys)

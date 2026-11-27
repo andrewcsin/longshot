@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x399fcc338bcf31c6;
+pub const LAYOUT: u64 = 0x774c92f7b6e13b6f;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 128;
 
@@ -133,10 +133,11 @@ pub struct LsSettings {
     pub hdr_paper_white: i32,
     pub hdr_peak_brightness: i32,
     pub hdr_contrast: i32,
+    pub sprint: i32,
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 110] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 111] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -247,6 +248,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 110] = [
     ("hdr_paper_white", "int", &["renderer"], false),
     ("hdr_peak_brightness", "int", &["renderer"], false),
     ("hdr_contrast", "int", &["renderer"], false),
+    ("sprint", "int", &["renderer"], false),
 ];
 
 impl LsSettings {
@@ -373,6 +375,7 @@ impl LsSettings {
             hdr_paper_white: 0,
             hdr_peak_brightness: 0,
             hdr_contrast: 0,
+            sprint: 0,
         }
     }
 
@@ -489,6 +492,7 @@ impl LsSettings {
             "hdr_paper_white" => self.hdr_paper_white = v,
             "hdr_peak_brightness" => self.hdr_peak_brightness = v,
             "hdr_contrast" => self.hdr_contrast = v,
+            "sprint" => self.sprint = v,
             _ => return false,
         }
         true
@@ -607,6 +611,7 @@ impl LsSettings {
             "hdr_paper_white" => self.hdr_paper_white,
             "hdr_peak_brightness" => self.hdr_peak_brightness,
             "hdr_contrast" => self.hdr_contrast,
+            "sprint" => self.sprint,
             _ => return None,
         })
     }

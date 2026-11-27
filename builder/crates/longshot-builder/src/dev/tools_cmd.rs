@@ -122,7 +122,7 @@ fn check(tools: &[Tool], require: Option<&[String]>) -> bool {
         ));
     }
     if !missing.is_empty() {
-        crate::output::stderr(format_args!(
+        crate::output::error(format_args!(
             "error: tools.lock is missing: {} (a builder needs them); docs/dev/reference/releases.md, Bumping a tool",
             missing.join(", ")
         ));
@@ -143,7 +143,7 @@ fn check(tools: &[Tool], require: Option<&[String]>) -> bool {
         })
         .collect();
     if !gone.is_empty() {
-        crate::output::stderr(format_args!(
+        crate::output::error(format_args!(
             "error: not in Longshot's store as tools.lock names them: {}; the Make tools workflow (.forgejo/workflows/\
              tools.yml) uploads them, docs/dev/reference/releases.md, Bumping a tool",
             gone.join("; ")
@@ -212,7 +212,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev tools: {e}\n{USAGE}"));
+            crate::output::error(format_args!("longshot-builder dev tools: {e}\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
@@ -220,7 +220,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev tools: {e}"));
+            crate::output::error(format_args!("longshot-builder dev tools: {e}"));
             ExitCode::FAILURE
         }
     }

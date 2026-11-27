@@ -29,14 +29,14 @@ pub fn run(args: &[String]) -> ExitCode {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev discover: {e}"));
+            crate::output::error(format_args!("longshot-builder dev discover: {e}"));
             return ExitCode::from(2);
         }
     };
     match discover(&a) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev discover: {e}"));
+            crate::output::error(format_args!("longshot-builder dev discover: {e}"));
             ExitCode::from(2)
         }
     }

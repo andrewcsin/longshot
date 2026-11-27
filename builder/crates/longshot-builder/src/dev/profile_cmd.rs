@@ -11,7 +11,7 @@ pub fn run(args: &[String]) -> ExitCode {
     match profile(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev profile: {e}"));
+            crate::output::error(format_args!("longshot-builder dev profile: {e}"));
             ExitCode::FAILURE
         }
     }

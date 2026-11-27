@@ -35,21 +35,21 @@ pub fn run(args: &[String]) -> ExitCode {
     let args = match parse(args) {
         Ok(a) => a,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev sites: {e}\n{USAGE}"));
+            crate::output::error(format_args!("longshot-builder dev sites: {e}\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     let image = match Image::load(&args.image) {
         Ok(i) => i,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev sites: {}: {e}", args.image.display()));
+            crate::output::error(format_args!("longshot-builder dev sites: {}: {e}", args.image.display()));
             return ExitCode::FAILURE;
         }
     };
     let inputs = match cfg::entries::inputs(&image) {
         Ok(i) => i,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev sites: the image's modules: {e}"));
+            crate::output::error(format_args!("longshot-builder dev sites: the image's modules: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -69,7 +69,7 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            crate::output::stderr(format_args!("{e}"));
+            crate::output::error(format_args!("{e}"));
             ExitCode::FAILURE
         }
     }

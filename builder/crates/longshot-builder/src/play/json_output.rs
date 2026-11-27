@@ -1,5 +1,5 @@
 //! Keep the game's output on the builder's JSON Lines stream.
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -34,27 +34,24 @@ impl Output {
     }
 }
 
-fn event(line: &[u8], stream: &str) -> Value {
-    if stream == "stdout"
-        && let Ok(event) = serde_json::from_slice::<Value>(line)
-        && event["v"] == build_core::report::VERSION
-        && matches!(event["type"].as_str(), Some("startup_progress" | "game_ready"))
-    {
-        return event;
+fn startup_event(line: &[u8], stream: &str) -> Option<Value> {
+    if stream != "stdout" {
+        return None;
     }
-    json!({"v": build_core::report::VERSION, "type": "log", "source": "game", "stream": stream,
-           "text": String::from_utf8_lossy(line).trim_end_matches('\r')})
+    let event = serde_json::from_slice::<Value>(line).ok()?;
+    (event["v"] == build_core::report::VERSION
+        && matches!(event["type"].as_str(), Some("startup_progress" | "game_ready")))
+    .then_some(event)
 }
 
-fn relay(reader: io::PipeReader, stream: &str) {
-    let mut connected = true;
+fn relay(reader: io::PipeReader, stream: &'static str) {
     for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
-        // Keep draining so a disconnected log reader cannot stop the game with SIGPIPE.
-        if !connected {
-            continue;
+        if let Some(event) = startup_event(&line, stream) {
+            let _ = writeln!(io::stdout().lock(), "{event}");
+        } else {
+            crate::output::child_line("game", stream, &line);
         }
-        let mut out = io::stdout().lock();
-        connected = writeln!(out, "{}", event(&line, stream)).and_then(|()| out.flush()).is_ok();
+        // Keep draining even if the launcher disconnected, so the game can keep writing.
     }
 }
 
@@ -65,12 +62,9 @@ mod tests {
     #[test]
     fn forwards_startup_events_and_wraps_other_game_output() {
         let ready = br#"{"v":1,"type":"startup_progress","stage":"pipelines","permille":50}"#;
-        assert_eq!(event(ready, "stdout")["permille"], 50);
-        assert_eq!(event(ready, "stderr")["type"], "log");
-        let diagnostic = event(b"a driver's \"message\"\r", "stderr");
-        assert_eq!(diagnostic["v"], 1);
-        assert_eq!(diagnostic["stream"], "stderr");
-        assert_eq!(diagnostic["text"], "a driver's \"message\"");
-        assert_eq!(event(br#"{"v":1,"type":"done"}"#, "stdout")["type"], "log");
+        assert_eq!(startup_event(ready, "stdout").unwrap()["permille"], 50);
+        assert!(startup_event(ready, "stderr").is_none());
+        assert!(startup_event(b"a driver's message", "stdout").is_none());
+        assert!(startup_event(br#"{"v":1,"type":"done"}"#, "stdout").is_none());
     }
 }

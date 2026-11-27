@@ -300,12 +300,12 @@ pub fn run(args: &[String]) -> ExitCode {
             s => spec(s).map(|s| specs.push(s)),
         };
         if let Err(e) = r {
-            crate::output::stderr(format_args!("longshot-builder dev site-hooks: {e}\n{USAGE}"));
+            crate::output::error(format_args!("longshot-builder dev site-hooks: {e}\n{USAGE}"));
             return ExitCode::from(2);
         }
     }
     let (Some(tables), Some(build), Some(out)) = (tables, build, out) else {
-        crate::output::stderr(format_args!(
+        crate::output::error(format_args!(
             "longshot-builder dev site-hooks: --tables, --build and --out are each needed\n{USAGE}"
         ));
         return ExitCode::from(2);
@@ -314,12 +314,12 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(text) => match std::fs::write(&out, text) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                crate::output::stderr(format_args!("longshot-builder dev site-hooks: {}: {e}", out.display()));
+                crate::output::error(format_args!("longshot-builder dev site-hooks: {}: {e}", out.display()));
                 ExitCode::FAILURE
             }
         },
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev site-hooks: {e}"));
+            crate::output::error(format_args!("longshot-builder dev site-hooks: {e}"));
             ExitCode::FAILURE
         }
     }

@@ -48,6 +48,7 @@ fn json_output_captures_developer_results_and_diagnostics() {
         assert_eq!(event["v"], 1);
         assert_eq!(event["type"], "log");
         assert!(event["text"].as_str().unwrap().contains(word));
+        assert_eq!(event["level"], if success { "INFO" } else { "ERROR" });
     }
 }
 

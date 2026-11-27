@@ -70,7 +70,13 @@ impl Drop for Tee {
 
 impl Write for Tee {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.out.write_all(b)?;
+        if let Err(error) = self.out.write_all(b) {
+            if error.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(error);
+            }
+            // The launcher closed its pipe. Finish writing the local build logs.
+            self.out = Box::new(std::io::sink());
+        }
         self.line.extend_from_slice(b);
         while let Some(i) = self.line.iter().position(|&c| c == b'\n') {
             let line: Vec<u8> = self.line.drain(..=i).collect();
@@ -90,6 +96,27 @@ impl Write for Tee {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disconnected_launcher_does_not_interrupt_the_saved_build_log() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = crate::scratch("log-pipe");
+        let file = dir.join("build.log");
+        let mut tee = Tee::new(Box::new(Closed), &[&file], |error| panic!("{error}"));
+        writeln!(tee, "first").unwrap();
+        writeln!(tee, "second").unwrap();
+        drop(tee);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "first\nsecond\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn whole_lines_without_the_home_folder() {

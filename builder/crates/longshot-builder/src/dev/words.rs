@@ -75,7 +75,7 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev words: {e}"));
+            crate::output::error(format_args!("longshot-builder dev words: {e}"));
             ExitCode::FAILURE
         }
     }

@@ -48,7 +48,7 @@ fn decode(words: &[String]) -> ExitCode {
     let mut ok = true;
     for a in words {
         let Ok(w) = u32::from_str_radix(a.trim_start_matches("0x"), 16) else {
-            crate::output::stderr(format_args!("longshot-builder dev decode: not a hex word: {a}"));
+            crate::output::error(format_args!("longshot-builder dev decode: not a hex word: {a}"));
             ok = false;
             continue;
         };
@@ -66,7 +66,7 @@ fn rust_key(args: &[String]) -> ExitCode {
         [] => std::path::PathBuf::from("."),
         [flag, dir] if flag == "--root" => std::path::PathBuf::from(dir),
         _ => {
-            crate::output::stderr(format_args!("{USAGE}"));
+            crate::output::error(format_args!("{USAGE}"));
             return ExitCode::from(2);
         }
     };
@@ -76,7 +76,7 @@ fn rust_key(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev rust-key: {e}"));
+            crate::output::error(format_args!("longshot-builder dev rust-key: {e}"));
             ExitCode::FAILURE
         }
     }
@@ -109,7 +109,7 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            crate::output::stderr(format_args!("{USAGE}"));
+            crate::output::error(format_args!("{USAGE}"));
             ExitCode::from(2)
         }
     }

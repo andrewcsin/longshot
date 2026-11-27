@@ -280,7 +280,9 @@ pub fn shown_build(
     use std::sync::{Arc, Mutex};
     let windows = crate::output::chosen().windows();
     let ui = Arc::new(Mutex::new(crate::progress::open()));
-    if let Some(t) = text {
+    if format != Format::Json
+        && let Some(t) = text
+    {
         ui.lock().unwrap_or_else(|p| p.into_inner()).step(t, 0.0);
     }
     let seen = Mutex::new((String::new(), 0.0));

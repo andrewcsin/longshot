@@ -615,14 +615,14 @@ pub fn run(args: &[String]) -> ExitCode {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev release: {e}\n{USAGE}"));
+            crate::output::error(format_args!("longshot-builder dev release: {e}\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     match run_parsed(&a) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            crate::output::stderr(format_args!("longshot-builder dev release: {e}"));
+            crate::output::error(format_args!("longshot-builder dev release: {e}"));
             ExitCode::FAILURE
         }
     }

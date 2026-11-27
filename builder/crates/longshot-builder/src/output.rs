@@ -71,12 +71,19 @@ pub fn stdout(text: std::fmt::Arguments<'_>) {
     }
 }
 
-pub fn stderr(text: std::fmt::Arguments<'_>) {
+pub fn error(text: std::fmt::Arguments<'_>) {
     if chosen() == Output::Json {
-        log(text.to_string());
+        tracing::error!(code = "command_error", "{text}");
     } else {
         eprintln!("{text}");
     }
+}
+
+/// Child diagnostics share the launcher's line format, including the originating stream.
+pub fn child_line(source: &'static str, stream: &'static str, bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    let code = if source == "game" { "game_output" } else { "tool_output" };
+    tracing::info!(code, source, stream, "{}", text.trim_end_matches('\r'));
 }
 
 pub fn tool_output(output: &std::process::Output) {
@@ -84,13 +91,7 @@ pub fn tool_output(output: &std::process::Output) {
     if chosen() == Output::Json {
         for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
             for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
-                tracing::info!(
-                    code = "tool_output",
-                    source = "tool",
-                    stream,
-                    "{}",
-                    String::from_utf8_lossy(line).trim_end_matches('\r')
-                );
+                child_line("tool", stream, line);
             }
         }
     } else {
@@ -103,9 +104,27 @@ pub fn tool_status(command: &mut std::process::Command) -> std::io::Result<std::
     if chosen() != Output::Json {
         return build_core::child::status(command);
     }
-    let output = build_core::child::output(command)?;
-    tool_output(&output);
-    Ok(output.status)
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let mut child =
+        build_core::child::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    fn drain(reader: impl std::io::Read, stream: &'static str) -> std::io::Result<()> {
+        for line in BufReader::new(reader).split(b'\n') {
+            child_line("tool", stream, &line?);
+        }
+        Ok(())
+    }
+    let stdout = child.stdout.take().expect("piped");
+    let stderr = child.stderr.take().expect("piped");
+    std::thread::scope(|scope| {
+        let err = scope.spawn(|| drain(stderr, "stderr"));
+        let out = drain(stdout, "stdout");
+        let status = child.wait();
+        err.join().expect("stderr reader")?;
+        out?;
+        status
+    })
 }
 
 /// `--output <value>` (or `--output=<value>`) taken out of `args` before a `--`: the output asked, or the error's

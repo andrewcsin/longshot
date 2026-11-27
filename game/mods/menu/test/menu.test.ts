@@ -139,7 +139,8 @@ async function started(game: Game, decls: readonly Record<string, unknown>[]) {
   game.ui.host(MENU);
   // (the declarations are read in a frame of their own, the page's rows the frame after: drawn by the third at most)
   await game.frames(2);
-  for (let f = 0; f < 2 && shows(game, /^(Loading…|Chargement…)$/); f++)
+  // (the declarations read in a frame of their own: the page's rows and its drawing at the frames after)
+  for (let f = 0; f < 30 && (shows(game, /^(Loading…|Chargement…)$/) || !game.ui.findAll({ kind: "Tabs" }).length); f++)
     await game.frames(1);
   await drawn(game);
 }
@@ -160,14 +161,15 @@ async function showTab(game: Game, index: number) {
 }
 
 /** Two frames, then more until the page is drawn whole: a big page takes a few frames (the reconciler renders 2 ms of
- *  a frame at most), done once a frame commits nothing */
+ *  a frame at most), done once two frames in a row commit nothing */
 async function drawn(game: Game) {
   await game.frames(2);
-  for (let i = 0; i < 30; i++) {
+  // (two frames in a row with no commit: a page switched to reads its declarations in a frame of its own first)
+  let quiet = 0;
+  for (let i = 0; i < 30 && quiet < 2; i++) {
     const c = game.ui.commits;
     await game.frames(1);
-    if (game.ui.commits === c)
-      return;
+    quiet = game.ui.commits === c ? quiet + 1 : 0;
   }
 }
 
@@ -318,7 +320,7 @@ export default {
       switches.push(`${link.opens} ${ms.toFixed(2)}`);
       switchMost = Math.max(switchMost, ms);
       game.ui.activate(game.ui.find({ focusKey: "@back" }));
-      await game.frames(2);
+      await drawn(game);
     }
     // (in the test's log, for the job's: the numbers whatever the outcome)
     log.info(`menu cost: start ${boot.toFixed(2)} ms at most (ceiling ${START_MS}); steady ${steady.toFixed(2)} ms at most (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
@@ -375,7 +377,7 @@ export default {
     await showTab(game, TABS.findIndex((t) => t.key === "controls"));
     await press(game, "motion");
     game.ui.nav("back");
-    await game.frames(2);
+    await drawn(game);
     assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, "Back pressed the page's @back");
   },
 
@@ -762,7 +764,7 @@ export default {
     assert.equal(input(game, "mute_in_background").props.selected, undefined, "the other row as it was read before");
   },
 
-  "a tab switched to keeps the page before whole for a frame, then is drawn whole": async (game: Game, assert: Assert) => {
+  "a tab switched to keeps the page before whole for two frames, then is drawn whole": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
       { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
@@ -776,7 +778,7 @@ export default {
     const after = ["volume", "@close:volume", "mute_in_background", "controller_speaker"];
     game.ui.change(game.ui.find({ kind: "Tabs" }), 1);
     const seen: string[][] = [];
-    for (let f = 0; f < 3; f++) {
+    for (let f = 0; f < 4; f++) {
       await game.frames(1, { dt: 0 });
       seen.push(drawnKeys(game));
     }
@@ -784,7 +786,8 @@ export default {
       assert.ok(JSON.stringify(keys) === JSON.stringify(before) || JSON.stringify(keys) === JSON.stringify(after),
         `frame ${f + 1}: one page whole, the one before or the new one: ${JSON.stringify(keys)}`);
     const first = seen.findIndex((k) => JSON.stringify(k) === JSON.stringify(after));
-    assert.ok(first >= 0 && first <= 1, `the new page whole by the second frame (frames: ${JSON.stringify(seen)})`);
+    // (its declarations read in a frame of their own, its rows read and drawn at the next)
+    assert.ok(first >= 0 && first <= 2, `the new page whole by the third frame (frames: ${JSON.stringify(seen)})`);
     assert.ok(seen.slice(first).every((k) => JSON.stringify(k) === JSON.stringify(after)), "and the page before never again");
   },
 

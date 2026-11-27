@@ -25,8 +25,8 @@ function look(key: string, vars?: SettingsHostText["vars"]): string {
 const said = new Map<string, string>();
 let saidLang: string | null = null;
 
-/** The language read again (once a read of the renderer's, never once a text): another clears the literals kept. */
-function langNow(): void {
+/** The language read again (once a frame of the open menu, never once a text): another clears the texts kept. */
+export function langNow(): void {
   const l = lang();
   if (l !== saidLang) {
     saidLang = l;
@@ -38,12 +38,18 @@ function langNow(): void {
 export function say(text: SettingsHostText): string {
   if (text.key === "")
     return "";
-  if (text.vars !== undefined && text.vars.length !== 0)
-    return look(text.key, text.vars);
-  let out = said.get(text.key);
+  return tr(text.key, text.vars !== undefined && text.vars.length !== 0 ? text.vars : undefined);
+}
+
+/** A key (and its values) in the menu's language, kept until the language changes: the same text is a call to the game
+ *  once, not once a draw (a page of rows looked up its texts in a hundred calls or more each time it was drawn) */
+export function tr(key: string, vars?: Parameters<typeof t>[1]): string {
+  const k = vars === undefined ? key : `${key}\u0000${JSON.stringify(vars)}`;
+  let out = said.get(k);
   if (out === undefined) {
-    out = look(text.key);
-    said.set(text.key, out);
+    out = look(key, vars as SettingsHostText["vars"]);
+    if (said.size < 4096)
+      said.set(k, out);
   }
   return out;
 }
@@ -131,7 +137,7 @@ function row(key: string, s: SettingsHostRow | null): Row | null {
     return null;
   // (a binding's inputs, tab-separated: each a key of its own)
   const text = typed.has(key) ? s.text.key
-    : s.text.key.includes("\t") ? s.text.key.split("\t").map((p) => (p ? look(p) : p)).join("\t") : say(s.text);
+    : s.text.key.includes("\t") ? s.text.key.split("\t").map((p) => (p ? tr(p) : p)).join("\t") : say(s.text);
   return { ...s, text, hint: say(s.hint), locked: say(s.locked) };
 }
 

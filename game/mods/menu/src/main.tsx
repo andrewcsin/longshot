@@ -29,8 +29,9 @@ import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Wind
 import type { Mounted, StyleRef, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "./host.ts";   // (longshot/settings-host, its texts in the menu's language)
+import { tr as t } from "./host.ts";   // (longshot/i18n's t, each text kept until the language changes)
 import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
-import { lang, t } from "longshot/i18n";
+import { lang } from "longshot/i18n";
 import log from "longshot/log";
 import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, START, askingOf, bindValue, helpOf, laidOut, listOf, micTexts,
   pageKeys, pageLines, panelKeys, questionOf, swapOf, tabsOf, valuesOf } from "./view.ts";
@@ -200,6 +201,7 @@ function pageRead(decls: readonly SettingsHostDecl[], page: string | null): { al
  *  generation moved on (alone that frame), else the shown page's rows and the questions in one call. `before` itself
  *  when nothing changed, so an idle frame renders nothing. */
 function read(before: Data, view: View, dt: number): Data {
+  host.langNow();   // (the texts kept are of one language: another, and they are looked up again)
   since += Number.isFinite(dt) && dt > 0 ? dt : 0;
   const same = (): Data => view === before.view ? before : { ...before, view };
   const due = stale || since >= REREAD_S || !before.ready;
@@ -229,7 +231,10 @@ function read(before: Data, view: View, dt: number): Data {
         labels.set(x.key, x.label);
       declsRead = { generation: got.generation, page, decls: laidOut(made, (english) => t(english), page) };
       texts.clear();
-      stale = true;   // (its rows read whole below)
+      stale = true;   // (its rows read whole at the next frame)
+      // (the declarations alone in this frame, their read and their layout; the rows and the drawing at the next: the
+      //  two together were past the 2 ms frame warning on the menu's first open)
+      return before;
     }
   }
   if (declsRead === null || declsRead.page !== page)

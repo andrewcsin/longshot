@@ -46,7 +46,7 @@ pub(crate) fn cache_root_for<S: Into<std::ffi::OsString>>(windows: bool, get: im
         (!v.is_empty()).then(|| PathBuf::from(v))
     };
     if let Some(p) = set("LONGSHOT_CACHE") {
-        return p;
+        return if windows { plain(p) } else { p };
     }
     if windows {
         let base = set("LOCALAPPDATA")
@@ -70,6 +70,23 @@ pub(crate) fn cache_root_for<S: Into<std::ffi::OsString>>(windows: bool, get: im
         )
     } else {
         previous
+    }
+}
+
+/// A Windows path without the verbatim prefix `fs::canonicalize` gives it: `X:\...` for `\\?\X:\...`,
+/// `\\server\share\...` for `\\?\UNC\server\share\...`; any other path as it is. clang finds no header beside a source
+/// nor in an include folder spelt `\\?\...`, so a cache given so (a launcher's chosen folder, canonicalized) failed every
+/// compile of the sources unpacked in it.
+fn plain(p: PathBuf) -> PathBuf {
+    let Some(s) = p.to_str() else { return p };
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && rest.get(1..3) == Some(r":\") => {
+            PathBuf::from(rest)
+        }
+        _ => p,
     }
 }
 

@@ -588,7 +588,8 @@ export default {
     await reread(game);   // (a language changed: the menu's texts made again, a frame of their own)
     await press(game, "@yes");
     await game.frames(2);
-    assert.deepEqual(game.menu.asked, ["preview keep", "set output_res 1"], "Yes keeps it: the size set");
+    // (the size set when it was chosen, its preview the game's; Yes keeps it)
+    assert.deepEqual(game.menu.asked, ["set output_res 1", "preview keep"], "Yes keeps it: the size set first");
     assert.ok(drawnKeys(game).includes("output_res"), "answered: the page again");
   },
 

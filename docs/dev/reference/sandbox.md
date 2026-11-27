@@ -148,10 +148,10 @@ not, and nothing more:
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
   [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
   broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is
-  checked there, as it is in-process, and each grant the game sends is held to what its mod's own `mod.json` requires (an
+  checked there, as it is in-process, and each grant the game sends is held to what its mod's own manifest (`mod.toml` or `mod.json`) requires (an
   optional permission is never in the bound: its yes is `profile.json`'s, which the game writes). The broker reads those
   manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers
-  (`game/game.h` `game_manifest_net`, `game_package_manifest`): a grant the game made up grants nothing. A local endpoint
+  (`game/game.h` `game_manifest_net`, `game_folder_manifest`, `game_package_manifest`): a grant the game made up grants nothing. A local endpoint
   (the Discord status's socket, for system/discord) is opened by the broker only when it is one a mod this build ships
   declares ([ipc.md](../../modding/ipc.md)). libcurl is loaded only when a mod first uses the network. A
   confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.

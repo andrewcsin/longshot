@@ -1,8 +1,9 @@
 //! What the sandbox's broker asks of the game side (`host/broker.c`, `host/broker_windows.c`, `host/broker_grants.c`;
 //! `docs/dev/reference/sandbox.md#the-broker`): the mod's id rule, what a manifest declares of mods' network, a
-//! package's `mod.json`, and a confined game's change of the trust file. The broker is the game's own executable
-//! started again (`longshot --broker`), so these run in a process where `game_init` never ran: none touches the host's
-//! state, the guest or the mod runtime, and each is safe from any thread.
+//! mod folder's or a package's manifest (`mod.toml` or `mod.json`, as JSON text), and a confined game's change of the
+//! trust file. The broker is the game's own executable started again (`longshot --broker`), so these run in a process
+//! where `game_init` never ran: none touches the host's state, the guest or the mod runtime, and each is safe from any
+//! thread.
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use std::ffi::CString;
@@ -17,7 +18,7 @@ pub const GAME_NET_PERMISSION: c_int = 0;
 /// A `game_manifest_net` call back's kind: a system mod's `"ipc"` pattern.
 pub const GAME_NET_IPC: c_int = 1;
 
-/// `mod.json`'s bytes at most, as the loader reads it.
+/// A manifest's bytes at most, as the loader reads it.
 const MANIFEST_MAX: usize = 1 << 20;
 
 /// Whether a permission is one of mods' network: `net:*`, `net.lan`, `net:<origin>` or `ipc`.
@@ -25,10 +26,10 @@ fn is_net(p: &str) -> bool {
     p == "net.lan" || p == "ipc" || p.starts_with("net:")
 }
 
-/// What `text` (a `mod.json`) declares of mods' network when it is `id`'s manifest: its required permissions that
-/// are network ones (an optional one is the player's to grant when the mod asks, so it is never in the bound), and,
-/// for a system mod (`system`, read as the loader reads `system_mods/`) that requires `ipc`, its `"ipc"` patterns.
-/// `None` when it does not parse or names another id.
+/// What `text` (a manifest as JSON text: [`folder_manifest`], [`package_manifest`]) declares of mods' network when it
+/// is `id`'s manifest: its required permissions that are network ones (an optional one is the player's to grant when
+/// the mod asks, so it is never in the bound), and, for a system mod (`system`, read as the loader reads
+/// `system_mods/`) that requires `ipc`, its `"ipc"` patterns. `None` when it does not parse or names another id.
 #[must_use]
 pub fn manifest_net(text: &[u8], id: &str, system: bool) -> Option<(Vec<String>, Vec<String>)> {
     let m = manifest::parse(text, if system { Reader::System } else { Reader::Player }).ok()?;
@@ -40,14 +41,25 @@ pub fn manifest_net(text: &[u8], id: &str, system: bool) -> Option<(Vec<String>,
     Some((permissions, ipc))
 }
 
-/// A package's (`.lsmod`, or a `.zip` with `mod.json` at its root) `mod.json`, when it has one that can be read.
+/// A package's (`.lsmod`, or a `.zip` with `mod.toml` or `mod.json` at its root) manifest as JSON text, when it has
+/// one that can be read.
 #[must_use]
 pub fn package_manifest(path: &Path) -> Option<Vec<u8>> {
     let a = Archive::open(path, None).ok()?;
-    if !a.has_manifest() {
+    let format = a.manifest().ok()??;
+    let text = a.read(a.find(format.name())?, MANIFEST_MAX).ok()?;
+    Some(manifest::file::to_json(format, &text).ok()?.into_owned())
+}
+
+/// A mod folder's manifest (`mod.toml` or `mod.json`, as the loader finds it) as JSON text: `None` when the folder
+/// has no manifest, `Some(None)` when it has one that cannot be read (both files, too large, not TOML or JSON).
+#[must_use]
+pub fn folder_manifest(dir: &Path) -> Option<Option<Vec<u8>>> {
+    if !manifest::file::has(dir) {
         return None;
     }
-    a.read(a.find("mod.json")?, MANIFEST_MAX).ok()
+    let file = manifest::file::read(dir, MANIFEST_MAX).ok().flatten();
+    Some(file.and_then(|f| f.json().ok().map(std::borrow::Cow::into_owned)))
 }
 
 /// A confined game's request to change the trust file at `path` (`trust::request`'s form), kept when it narrows what
@@ -139,8 +151,8 @@ pub unsafe extern "C" fn game_manifest_net(
     1
 }
 
-/// A package's `mod.json` ([`package_manifest`]): its text, freed with `game_free`; null when it has none, it cannot
-/// be read, or it holds a 0 byte.
+/// A package's manifest as JSON text ([`package_manifest`]): its text, freed with `game_free`; null when it has none,
+/// it cannot be read, or it holds a 0 byte.
 ///
 /// # Safety
 ///
@@ -152,6 +164,24 @@ pub unsafe extern "C" fn game_package_manifest(path: *const c_char) -> *mut c_ch
     package_manifest(Path::new(path))
         .and_then(|b| CString::new(b).ok())
         .map_or(core::ptr::null_mut(), CString::into_raw)
+}
+
+/// A mod folder's manifest as JSON text ([`folder_manifest`]): its text, freed with `game_free`; null when it has none,
+/// it cannot be read, or it holds a 0 byte. `*found` (when not null) is 1 when the folder has a manifest file at all
+/// (it is a mod's folder, read or not), else 0.
+///
+/// # Safety
+///
+/// `dir` is null or a NUL-terminated UTF-8 path; `found` is null or points at a writable `c_int`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_folder_manifest(dir: *const c_char, found: *mut c_int) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let got = unsafe { utf8(dir) }.and_then(|d| folder_manifest(Path::new(d)));
+    if !found.is_null() {
+        // SAFETY: the caller's contract: found points at a writable c_int.
+        unsafe { *found = c_int::from(got.is_some()) };
+    }
+    got.flatten().and_then(|b| CString::new(b).ok()).map_or(core::ptr::null_mut(), CString::into_raw)
 }
 
 /// The broker's `BROKER_TRUST`: a confined game's request (`payload`, `n` bytes) to change the trust file at `path`,
@@ -203,6 +233,27 @@ mod tests {
         assert!(ipc.is_empty());
         assert!(manifest_net(text, "mooki/other", false).is_none(), "another id's");
         assert!(manifest_net(b"not json", "mooki/chat", false).is_none());
+    }
+
+    #[test]
+    fn a_folders_manifest_is_its_mod_toml_or_its_mod_json_as_json() {
+        let dir = std::env::temp_dir().join(format!("longshot-broker-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(folder_manifest(&dir), None, "no manifest: not a mod's folder");
+        let toml = "id = \"mooki/chat\"\nname = \"Chat\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\n\
+                    entry = \"main.js\"\npermissions = [\"net.lan\"]\n";
+        std::fs::write(dir.join("mod.toml"), toml).unwrap();
+        let json = folder_manifest(&dir).expect("a mod's folder").expect("read");
+        let (perms, _) = manifest_net(&json, "mooki/chat", false).expect("its manifest, as JSON");
+        assert_eq!(perms, vec!["net.lan".to_owned()]);
+        std::fs::write(dir.join("mod.json"), "{}").unwrap();
+        assert_eq!(folder_manifest(&dir), Some(None), "both files: a mod's folder that does not read");
+        std::fs::remove_file(dir.join("mod.toml")).unwrap();
+        assert_eq!(folder_manifest(&dir), Some(Some(b"{}".to_vec())), "a mod.json as it is");
+        std::fs::write(dir.join("mod.json"), "{").unwrap();
+        assert_eq!(folder_manifest(&dir), Some(None), "not JSON");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

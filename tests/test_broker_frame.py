@@ -98,6 +98,7 @@ int game_manifest_net(const char *text, size_t len, const char *id, int system, 
     return 0;
 }
 char *game_package_manifest(const char *path) { (void)path; return NULL; }
+char *game_folder_manifest(const char *dir, int *found) { (void)dir; if (found) *found = 0; return NULL; }
 void game_free(void *p) { free(p); }
 /* (host/broker_net.c's: the build's system mods' ipc patterns; none here) */
 int game_system_ipc(int i, const char **pattern) { (void)i, (void)pattern; return 0; }
@@ -491,7 +492,7 @@ def main():
         tmp = Path(tmp)
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
-        # (the broker's network grants are held to the mods' own mod.json, and the trust file's change is checked, by the
+        # (the broker's network grants are held to the mods' own manifests, and the trust file's change is checked, by the
         # game side's readers: game/game.h's, stand-ins in the driver. Mods' network engine, host/broker_net.c, when it is
         # in the tree: host/broker.c serves its channel then)
         net = (ROOT / "host/broker_net.h").exists()

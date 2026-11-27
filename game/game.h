@@ -552,9 +552,13 @@ int game_mod_id_valid(const char *id);
 enum { GAME_NET_PERMISSION = 0, GAME_NET_IPC = 1 };
 int game_manifest_net(const char *text, size_t len, const char *id, int system,
                       void (*each)(void *ctx, int kind, const char *text), void *ctx);
-/* A package's (a .lsmod, or a .zip with mod.json at its root; path UTF-8) mod.json of at most 1 MiB: its text, freed with
-   game_free; NULL when it has none or it cannot be read */
+/* A package's (a .lsmod, or a .zip with mod.toml or mod.json at its root; path UTF-8) manifest of at most 1 MiB, as JSON
+   text: freed with game_free; NULL when it has none or it cannot be read */
 char *game_package_manifest(const char *path);
+/* A mod folder's (dir UTF-8) manifest, mod.toml or mod.json of at most 1 MiB, as JSON text: freed with game_free; NULL
+   when it has none or it cannot be read (both files, not TOML or JSON). *found (when not NULL): 1 when the folder has
+   a manifest file at all, read or not, else 0 */
+char *game_folder_manifest(const char *dir, int *found);
 /* (BROKER_TRUST) a confined game's request ("<id>\0<key>\0<value>\0", n bytes) to change the trust file at path (UTF-8,
    named before the game was confined), kept, written in place, when it narrows what the file holds (a grant taken back;
    code accepted and an unsafe grant added are refused: the game may have been taken over): 0 kept, 1 refused, 2 the file

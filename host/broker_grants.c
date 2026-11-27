@@ -1,6 +1,6 @@
-/* (longshot) What a mod may be granted of mods' network, from its own mod.json, read by the broker: host/broker_grants.h.
-   The manifests and the packages are read by the game side's readers (game/game.h game_manifest_net,
-   game_package_manifest: the loader's own), the folders walked here. */
+/* (longshot) What a mod may be granted of mods' network, from its own manifest (mod.toml or mod.json), read by the
+   broker: host/broker_grants.h. The manifests and the packages are read by the game side's readers (game/game.h
+   game_manifest_net, game_folder_manifest, game_package_manifest: the loader's own), the folders walked here. */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -13,7 +13,7 @@
 
 #include "broker_grants.h"
 #include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's mods/ and the development mods) */
-#include "../game/game.h"   /* (game_mod_id_valid, game_manifest_net, game_package_manifest: the loader's readers) */
+#include "../game/game.h"   /* (game_mod_id_valid, game_manifest_net, game_folder_manifest, game_package_manifest) */
 /* (bnet_origin_of: an origin as the grant holds it; host/broker_net.c comes with mods' network, and without it there is no
    grant to bound and no origin is taken) */
 #if defined(__has_include)
@@ -31,7 +31,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MANIFEST_MAX ((size_t)1 << 20)   /* mod.json's bytes, as the loader reads it (game/crates/api, the loader) */
 #define DEPTH 4                           /* a mod sits one to four folders below the root (the loader's walk) */
 #define PATH_CAP 4096
 
@@ -106,26 +105,7 @@ static void take(const char *text, size_t len, const char *id, int system, BgrBo
     if (game_manifest_net(text, len, id, system, take_one, b)) b->copies++;
 }
 
-/* a file's bytes, at most cap: malloc'd and NUL-ended, NULL when it cannot be read or is larger */
-static char *read_file(const char *path, size_t cap, size_t *len) {
-#ifdef _WIN32
-    wchar_t w[PATH_CAP];
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, PATH_CAP)) return NULL;
-    FILE *f = _wfopen(w, L"rb");
-#else
-    FILE *f = fopen(path, "rb");
-#endif
-    if (!f) return NULL;
-    char *t = (char *)malloc(cap + 1);
-    const size_t n = t ? fread(t, 1, cap + 1, f) : 0;
-    fclose(f);
-    if (!t || n > cap) return free(t), NULL;
-    t[n] = 0;
-    *len = n;
-    return t;
-}
-
-/* a package's mod.json, for id */
+/* a package's manifest, for id */
 static void take_package(const char *path, const char *id, BgrBound *b) {
     char *text = game_package_manifest(path);
     if (text) take(text, strlen(text), id, 0, b);
@@ -147,7 +127,7 @@ static int package_name(const char *name) {
     return 0;
 }
 
-/* a folder at rel (under the mods folder) with mod.json may hold id: directly in the mods folder, any; in an owner's
+/* a folder at rel (under the mods folder) with a manifest may hold id: directly in the mods folder, any; in an owner's
    folder, at <owner>/<name> of it (game/crates/api/src/loader folder_matches) */
 static int folder_matches(const char *rel, const char *id) {
     if (!strchr(rel, '/')) return 1;
@@ -214,13 +194,11 @@ static void list_close(Lister *l) {
 
 /* the mods under dir (rel: its path under the mods folder, "" the root), as the loader finds them */
 static void walk(const char *dir, const char *rel, int depth, const char *id, BgrBound *b) {
-    char manifest[PATH_CAP];
-    if (snprintf(manifest, sizeof manifest, "%s/mod.json", dir) >= (int)sizeof manifest) return;
-    size_t len = 0;
-    char *text = read_file(manifest, MANIFEST_MAX, &len);
-    if (text) {   /* (a mod: nothing below it is one) */
-        if (*rel && folder_matches(rel, id)) take(text, len, id, 0, b);
-        free(text);
+    int is_mod = 0;
+    char *text = game_folder_manifest(dir, &is_mod);   /* (mod.toml or mod.json, as JSON: the loader's reader) */
+    if (is_mod) {   /* (a mod: nothing below it is one) */
+        if (text && *rel && folder_matches(rel, id)) take(text, strlen(text), id, 0, b);
+        game_free(text);
         return;
     }
     if (depth >= DEPTH) return;
@@ -245,11 +223,10 @@ int bgr_bound_of(const char *id, BgrBound *b) {
     if (!id || !game_mod_id_valid(id)) return 0;
     if (!strncmp(id, "system/", 7)) {   /* (a system mod: the game folder's system_mods/<name>/ only, as the loader reads it) */
         char path[PATH_CAP];
-        size_t len = 0;
-        char *text = system_root[0] && snprintf(path, sizeof path, "%s/%s/mod.json", system_root, id + 7) < (int)sizeof path
-                         ? read_file(path, MANIFEST_MAX, &len) : NULL;
-        if (text) take(text, len, id, 1, b);
-        free(text);
+        char *text = system_root[0] && snprintf(path, sizeof path, "%s/%s", system_root, id + 7) < (int)sizeof path
+                         ? game_folder_manifest(path, NULL) : NULL;
+        if (text) take(text, strlen(text), id, 1, b);
+        game_free(text);
     } else if (strncmp(id, "local/", 6)) {
         if (mods_root[0]) walk(mods_root, "", 0, id, b);
 #ifdef _WIN32
@@ -289,13 +266,13 @@ static int refuse(char *why, size_t cap, const char *fmt, ...) {
 int bgr_within(const BgrBound *b, int any, int lan, const char *const *origins, int n, const char *const *ipc, int nipc,
                char *why, size_t cap) {
     if (why && cap) why[0] = 0;
-    if (any && !b->any) return refuse(why, cap, "net:* is not among its mod.json's required permissions");
-    if (lan && !b->lan) return refuse(why, cap, "net.lan is not among its mod.json's required permissions");
+    if (any && !b->any) return refuse(why, cap, "net:* is not among its manifest's required permissions");
+    if (lan && !b->lan) return refuse(why, cap, "net.lan is not among its manifest's required permissions");
     for (int i = 0; i < n && !b->any; i++)
         if (!has(b->origins, b->n, origins[i]))
-            return refuse(why, cap, "net:%.200s is not among its mod.json's required permissions", origins[i]);
+            return refuse(why, cap, "net:%.200s is not among its manifest's required permissions", origins[i]);
     for (int i = 0; i < nipc; i++)
         if (!has(b->ipc, b->nipc, ipc[i]))
-            return refuse(why, cap, "the local endpoint %.200s is not in its mod.json's \"ipc\"", ipc[i]);
+            return refuse(why, cap, "the local endpoint %.200s is not in its manifest's \"ipc\"", ipc[i]);
     return 1;
 }

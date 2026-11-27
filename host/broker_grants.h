@@ -1,7 +1,7 @@
 /* (longshot) What a mod may be granted of mods' network, as its own files say: read by the broker itself (host/broker_net.c's
    engine, when it runs in the broker), never taken from the confined game (docs/dev/reference/broker-net.md#grants).
 
-   The game names a mod's grant by the mod's id (BNET_M_GRANT). The broker reads that id's mod.json from the profile's
+   The game names a mod's grant by the mod's id (BNET_M_GRANT). The broker reads that id's manifest (mod.toml or mod.json) from the profile's
    mods/, the development mods' folders (LONGSHOT_DEV_MODS) and the game folder's system_mods/, which the confined game can
    read but never
    write (Landlock; the AppContainer's permissions), each time the game sends a grant: a mod added or changed while the game
@@ -13,8 +13,8 @@
    nothing. An optional permission is outside the bound (audit N6): the player is asked it only when the mod asks, so a
    game taken over could claim a yes to one no player ever saw.
 
-   The copies of an id that count are the ones the loader can load (game/crates/api/src/loader): a folder with mod.json
-   at mods/<name>/, or in an owner's folder at <owner>/<name> of its id; a package (.lsmod, or .zip with mod.json at its root)
+   The copies of an id that count are the ones the loader can load (game/crates/api/src/loader): a folder with a manifest
+   at mods/<name>/, or in an owner's folder at <owner>/<name> of its id; a package (.lsmod, or .zip with a manifest at its root)
    anywhere; folders and packages whose names start with '.', '-' or '_' are skipped, at most 4 deep, as the loader finds
    them. Several copies of one id: what any of them declares (the loader loads one of them, or none). Plain C, no state but
    the roots; safe from any thread once the roots are set. */
@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    int copies;            /* mod.json files of the id that were read and parsed */
+    int copies;            /* manifests of the id that were read and parsed */
     int any, lan;          /* net:* and net.lan declared */
     char **origins;        /* its net:<origin>s' origins, normalized (bnet_origin_of) */
     int n;
@@ -51,7 +51,7 @@ int bgr_have_roots(void);
 int bgr_bound_of(const char *id, BgrBound *b);
 void bgr_bound_free(BgrBound *b);
 /* Whether a grant (as BNET_M_GRANT holds it: origins normalized, ipc patterns as the manifest writes them) is within b: 1,
-   or 0 with why ("net.lan is not in mod.json") */
+   or 0 with why ("net.lan is not among its manifest's required permissions") */
 int bgr_within(const BgrBound *b, int any, int lan, const char *const *origins, int n, const char *const *ipc, int nipc,
                char *why, size_t cap);
 

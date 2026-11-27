@@ -1,8 +1,10 @@
 //! The engine's screens drawn on the CPU (game-ui's reference renderer) into PNGs, to look at without a game:
-//! `cargo run -p longshot-game --example screens_png -- <dir>` writes startup.png, startup_end.png, menu_frame.png and
-//! menu_frame_typing.png at 1920x1080.
+//! `cargo run -p longshot-game --example screens_png -- <dir>` writes startup.png, startup_nobar.png, startup_end.png,
+//! menu_frame.png, menu_frame_typing.png and menu_frame_starting.png at 1920x1080.
 
 #![allow(clippy::cast_precision_loss, reason = "a window's size")]
+
+use std::time::{Duration, Instant};
 
 use game_ui::core::{Core, Msg};
 use game_ui::input::Input;
@@ -48,10 +50,17 @@ fn main() {
     put(&mut v.left, "12,345 / 38,809 shaders");
     put(&mut v.right, "about 40 s left");
     put(&mut v.hint, "This happens once after an update.");
-    for (name, fade) in [("startup.png", 0.0), ("startup_end.png", 0.6)] {
+    // (as the renderer shows it before the bar is known, and at its end's fade)
+    let mut waiting = LsStartupView { fraction: -1.0, pct: [0; 16], left: [0; 128], right: [0; 128], ..v };
+    put(&mut waiting.left, "Reading the game's shaders");
+    let ending = LsStartupView { fade: 0.6, ..v };
+    for (name, view) in [("startup.png", v), ("startup_nobar.png", waiting), ("startup_end.png", ending)] {
         let mut msgs = Vec::new();
-        v.fade = fade;
-        Startup::default().tick(Some(&v), &mut |m| msgs.push(m));
+        let (mut screen, t0) = (Startup::default(), Instant::now());
+        // (twice, a second apart: past its fade in)
+        for t in [t0, t0 + Duration::from_secs(1)] {
+            screen.tick_at(Some(&view), t, &mut |m| msgs.push(m));
+        }
         shoot(msgs, &dir.join(name));
     }
     for (name, typing, hosted) in [

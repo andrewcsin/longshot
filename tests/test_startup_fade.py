@@ -35,8 +35,8 @@ def main():
     view = menu[menu.index("int menu_startup_view(LsStartupView* out) {"):menu.index("void startup_screen(const StartupView* view)")]
     need(view, r"out->fade = std::clamp\(startup_fade\.load", "the fade is not handed to the game side")
     screen = (ROOT / "game/crates/longshot-game/src/screens/startup.rs").read_text(encoding="utf-8")
-    need(screen, r'if s\.fade > 0 \{.*?\\"inset\\":\{\{\\"left\\":0,\\"right\\":0,\\"top\\":0,\\"bottom\\":0\}\}.*?#000000',
-         "the fade is not drawn over the whole screen")
+    need(screen, r'FADE,\s*format!\(\s*r##"\{\{"position":"absolute","inset":\{\{"left":0,"right":0,"top":0,"bottom":0\}\},'
+         r'"background":"#000000\{:02x\}"\}\}"##,\s*s\.fade', "the fade is not drawn over the whole screen")
     need(menu, r"startup_on\.store\(false, std::memory_order_release\);\s*startup_fade\.store\(0", "the fade is not reset when the screen goes")
     print("PASS: the start-up screen fades to black at its end, and only after a screen worth fading")
 

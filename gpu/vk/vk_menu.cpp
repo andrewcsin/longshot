@@ -763,35 +763,16 @@ struct OwnLines {
 };
 std::mutex own_lines_mu;
 OwnLines own_lines;
+/// (#2434 f) A setting the renderer changed itself (Auto (this PC)'s steps, Set up for a weak laptop, a first start's
+/// Output resolution), handed to the game as its options file's line, which the game takes as the player's change
+void hand_line(const char* key, const char* text) {
+    if (host && host->game_options_load) host->game_options_load(key, text);
+}
+void hand_line(const char* key, int value) { hand_line(key, std::to_string(value).c_str()); }
+uint32_t auto_asked = 0;   // (LsRendererStatus.auto_asked: each ask for Auto (this PC)'s settings, the game's to make)
 void save() {
     // (one writer at a time: the present's thread and the game's, menu_option_set)
     std::lock_guard lk(options_save_mu);
-    const auto write_lines = [&](std::string& o) {
-        for (const Row& r : rows) {
-            if (r.setting && r.setting->unsaved) continue;
-            if (r.value == &opts.output_res) {   // (the size itself: host/nn_applet.c reads it)
-                const Out sz = output_at(*r.value);
-                appendf(o, "%s=%ux%u\n", ini_key(r), sz.w, sz.h);
-            } else if (r.value == &opts.framegen) {   // (#2434 f: Off, Auto or Fixed, and the Fixed multiplier its own line)
-                appendf(o, "%s=%d\n", ini_key(r), std::min(*r.value, 2));
-                if (*r.value >= 2) appendf(o, "frame_generation_multiplier=%d\n", *r.value);
-            } else if (r.value == &opts.ultrawide) {   // (the Aspect ratio: 1 the monitor's own shape, else 0; output_res holds the rest)
-                appendf(o, "%s=%d\n", ini_key(r), aspect_follows_host(*r.value) ? 1 : 0);
-            } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick &&
-                       r.value != &opts.pad_layout) {   // (the devices by their ids; the Layout preset the game reads back)
-                appendf(o, "%s=%d\n", ini_key(r), *r.value);
-            }
-        }
-        // (2: game_speed below 2 was only ever the old default, see menu_init; 3: the mouse's buttons are bindings, see
-        // host/nn_hid.c binds_load; 4: Descriptor reuse on by default, see menu_init and vk_draw.cpp desc_slotgen_on; 5: the
-        // Menu shortcut "Insert, F1 or Esc" by default, see menu_init; 6: the Aspect ratio's 16:9 from before moves on a
-        // screen narrower than 16:9, see menu_init and host/hos_wide_size.h; 7: Sprint's Toggle on by default, see
-        // menu_init; 8: Plus is Tab alone, Enter no longer its second key, see host/nn_hid.c binds_load; 9: Frame
-        // generation Off, Auto or Fixed, its multiplier its own line: the game's, options_store.rs migrate)
-        appendf(o, "options_version=9\n");
-        // (#2434 f: the controls' lines, pad_, key_, toggle_ and sprint_auto_bind, and the Layout preset are the game's, from
-        // the host's bindings when this line reaches it: settings_now.rs from_renderer)
-    };
     // (#2434 d: the game owns the file. Each line is handed to it as made here, and the game writes the file: its own lines
     // and a mod's are the game's, the environment's values are its layer and never a line)
     {
@@ -808,27 +789,9 @@ void save() {
             own_lines.output_id = output_want, own_lines.output_name = output_want.empty() ? "" : output_saved_name;
             own_lines.monitor_id = monitor_want, own_lines.monitor_name = monitor_want.empty() ? "" : monitor_saved_name;
         }
-        std::string o;
-        write_lines(o);
-        for (size_t at = 0; at < o.size();) {
-            size_t end = o.find('\n', at);
-            if (end == std::string::npos) end = o.size();
-            const std::string line = o.substr(at, end - at);
-            const size_t eq = line.find('=');
-            at = end + 1;
-            if (eq == std::string::npos || eq == 0 || !host || !host->game_options_load) continue;
-            const std::string key = line.substr(0, eq);
-            // (#2434 f: only what the renderer changed itself goes to the game, set through it: Auto (this PC)'s steps,
-            // the first start's preset for the card, Set up for a weak laptop, a preset's rows, a value held here. A
-            // line the game has as it is was the game's own. options_version always, last: the game then takes the
-            // renderer's own lines (own_lines, the status) and the controls' from the host)
-            if (key != "options_version" && host->game_options_value) {
-                char had[4096] = {};
-                host->game_options_value(key.c_str(), had, sizeof had);
-                if (line.compare(eq + 1, std::string::npos, had) == 0) continue;
-            }
-            host->game_options_load(key.c_str(), line.c_str() + eq + 1);
-        }
+        // (#2434 f: the settings are the game's: what the renderer changes itself goes through hand_line. This line is the
+        // game's cue to take the renderer's own lines from the status, and the controls' from the host)
+        if (host && host->game_options_load) host->game_options_load("options_version", "9");
     }
 }
 
@@ -851,7 +814,9 @@ void prompts_at_once(const Row& r) {
 } // namespace   // (#1633: asked by the modules too, menu_module.h's "what modules ask the renderer")
 bool laptop_applied = false;
 void weak_laptop_apply() {
-    apply_preset(1);   // (Minimum: its scaling rows, the handheld profile, its mip trimming on a small or shared GPU)
+    // (Minimum's rows, the handheld profile, its mip trimming on a small or shared GPU; then lighter still)
+    opts.pace = 1, opts.realtime = 1, opts.handheld = 1, opts.budget = 1;
+    menu_game_set("shadow_resolution", 0);
     opts.dlss = 0;   // (the game's own upscaler: no DLSS or FSR on these GPUs, and the lightest)
     opts.resolution = ur::snap_render(upscaler(), 6);   // (33%: auto_settings.h RES_ULTRA_PERFORMANCE)
     opts.upscale = 0, opts.sharpness = 0;   // (the plain window scale: as Auto's lightest tier, RX_VK_LOW_SPEC)
@@ -859,6 +824,13 @@ void weak_laptop_apply() {
     opts.intel_compiles = 2, opts.intel_quick = 1;   // (2: one at a time, whatever the row's Auto is on this GPU)
     opts.preset = 0;   // (Custom, Minimum's mip trimming kept: opts.budget)
     samplers_changed();   // (the upscalers' texture LOD bias follows the 3D's share)
+    // (#2434 f: the game's settings, as the player would set them)
+    const std::pair<const char*, int> lines[] = {
+        {"frame_pacing", opts.pace},           {"game_speed", opts.realtime},          {"handheld_profile", opts.handheld},
+        {"dlss", opts.dlss},                   {"resolution", opts.resolution},        {"upscaling", opts.upscale},
+        {"sharpness", opts.sharpness},         {"frame_generation", opts.framegen},    {"intel_shader_compiles", opts.intel_compiles},
+        {"intel_quick_compute_builds", opts.intel_quick}, {"quality_preset", opts.preset}};
+    for (const auto& [k, v] : lines) hand_line(k, v);
     laptop_applied = true;
     menu_refresh = true;
     {   // (the handheld profile and Intel's shader compiles take a restart: asked at the next close, as for a row set by hand)
@@ -2604,12 +2576,6 @@ void menu_init() {
     }
     if (has_file) {
         char line[4096];
-        bool has_resolution = false;
-        bool has_vibration = false;   // (longshot: an options file from before the Vibration row has no vibration= line)
-        bool v2 = false;
-        int version = 0;
-        int old_dynres = -1;   // (the row before Resolution: 0, the full scale, is its 100%; 1 is Auto)
-        bool menu_auto = false;   // (menu_size=0, the Menu size Auto there was before: Medium, not the Small the row's clamp gives)
         for (const std::string& l : file_lines) {
             snprintf(line, sizeof line, "%s", l.c_str());
             char* eq = strchr(line, '=');
@@ -2618,26 +2584,8 @@ void menu_init() {
             // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-builder writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;
-            for (Row& r : rows) {
-                if (!r.value || r.value == &opts.game_lang || (r.setting && r.setting->unsaved) || strcmp(line, ini_key(r))) continue;
-                const int v = atoi(eq + 1);
-                *r.value = r.value == &opts.output_res ? parse_output(eq + 1) : std::min(std::max(v, r.lo), r.hi);
-            }
-            if (!strncmp(line, "toggle_", 7))
-                for (int i = 0; i < HOS_KEY_N; i++)
-                    if (has_toggle(i) && !strcmp(line + 7, bind_names[i])) {
-                        char* end;
-                        const long value = strtol(eq + 1, &end, 10);
-                        while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
-                        toggle_set(i, end != eq + 1 && !*end && value == 1);
-                    }
-            has_resolution |= !strcmp(line, "resolution");
-            has_vibration |= !strcmp(line, "vibration");   // (longshot)
+            // (#2434 f: the settings' lines are the game's, its snapshot's in the start pass: only the renderer's own here)
             has_output |= !strcmp(line, "output_res");
-            v2 |= !strcmp(line, "options_version");
-            if (!strcmp(line, "options_version")) version = atoi(eq + 1);
-            if (!strcmp(line, "dynamic_resolution")) old_dynres = atoi(eq + 1);
-            if (!strcmp(line, "menu_size") && atoi(eq + 1) == 0) menu_auto = true;
             if (!strcmp(line, "auto_for")) auto_for = strtoull(eq + 1, nullptr, 16);
             if (!strcmp(line, "gpu_device_id")) gpu_saved_card.assign(eq + 1, strcspn(eq + 1, " \t\r\n"));   // (menu_set_gpu_count)
             if (!strcmp(line, "auto_tuned")) auto_tuned = strtoull(eq + 1, nullptr, 16);
@@ -2666,37 +2614,7 @@ void menu_init() {
             if (opts.mic >= 2) opts.mic = 1;
             mic_tell_host();
         }
-        if (!has_resolution && old_dynres >= 0) opts.resolution = old_dynres ? 0 : 1;
-        if (menu_auto) opts.menu_size = 2;
-        // (longshot) Rumble strength's Off, from before the Vibration row: Vibration Off, at the strength it had by default
-        if (!has_vibration && opts.rumble <= 0) opts.vibration = 2, opts.rumble = 100;
-        opts.vibration = std::min(std::max(opts.vibration, 0), 2);
-        opts.rumble = rumble_step(opts.rumble);   // (a hand-edited 60: 50, on the arrows' steps)
-        // (Game speed is Real time by default now: Per frame played at half speed at 30 fps, the "slow motion" players
-        // reported. An options file from before kept the old default whether chosen or not: Real time for it too)
-        if (!v2) opts.realtime = 1;
-        // (Descriptor reuse is on by default from options_version 4: an older file wrote its 0 whether chosen or not, as
-        // the off default it then was; on, it gives fewer stutters and a better 1% low)
-        if (version < 4) opts.descriptor_reuse = 1;
-        // (Esc opens the menu by default from options_version 5, as a PC game's pause menu: a file from before wrote its
-        // Menu shortcut 0, Insert or F1, whether chosen or not, and moves to Insert, F1 or Esc, where Insert and F1 still
-        // work. F1 only was chosen: kept)
-        if (version < 5 && opts.menu_shortcut == 0) opts.menu_shortcut = 2;
-        // (the Aspect ratio from options_version 6: a file from before wrote ultrawide=0, the 16:9 default then, whether
-        // chosen or not. On a screen narrower than 16:9 host/hos_main.c starts the game at the monitor's shape for it
-        // (host/hos_wide_size.h hos_aspect_on), and the row follows what the host started with: a picture narrower than
-        // 16:9 there. On Linux too, where the menu has no screen size of its own. Not with HOS_ASPECT, a debugging switch
-        // the host takes instead of the file: the shape it started with is then the switch's, not a move, and the next save
-        // would keep a choice the player never made)
-        if (version < 6 && opts.ultrawide == 0 && !getenv("HOS_ASPECT") && host && host->aspect_ratio) {
-            const float started = host->aspect_ratio();
-            if (started > 1.0f && started < 16.0f / 9.0f * 0.99f) opts.ultrawide = 1;
-        }
-        // (Sprint's Toggle is on by default from options_version 7: a file from before wrote toggle_sprint=0, the held
-        // default then, whether chosen or not)
-        if (version < 7) opts.sprint_toggle = 1;
     }
-    toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as loaded: the default with no line)
     first_start = !has_options;
     sync_transition_autosave();
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
@@ -2708,14 +2626,17 @@ void menu_init() {
         host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
         hos_output_default(sw, sh, &w, &h);
         opts.output_res = output_choice_of(w, h);
+        char size[32];
+        snprintf(size, sizeof size, "%ux%u", w, h);
+        hand_line("output_res", size);   // (#2434 f: the game's line from now on)
         logf("vk: the Output resolution: none chosen, %ux%u (the game's 2560x1440, or the screen's where smaller)", w, h);
     }
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first.
-    if (!has_options && env_on("RX_VK_LOW_SPEC")) {
-        apply_preset(1);
-        opts.upscale = 0;
-        opts.sharpness = 0;
+    if (!has_options && env_on("RX_VK_LOW_SPEC")) {   // (#2434 f: Minimum, the game's rows, then the plain scale)
+        menu_game_set("quality_preset", 1);
+        opts.upscale = 0, opts.sharpness = 0;
+        hand_line("upscaling", 0), hand_line("sharpness", 0);
     }
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
@@ -2725,6 +2646,7 @@ void menu_init() {
     // (the environment over the saved rows, for this run only: env_override, save. #2434 d: the game's layer, in its
     // snapshot, over the lines read above: the rows take the snapshot's values, and the renderer keeps no layer of its own)
     if (have_first) apply_first_snapshot();
+    toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as the snapshot has it)
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
@@ -2763,7 +2685,9 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
         logf("vk: Auto (this PC): the settings chosen for this PC before (%s)", hw_line);
         return;
     }
-    apply_auto();   // (the hardware changed)
+    auto_chosen();   // (the hardware changed: the renderer's part here, the rows the game's)
+    opts.preset = kAutoPreset;
+    auto_asked++;   // (#2434 f: the game sets the Quality preset Auto and its rows at the save below, engine_rules preset_lines)
     // (a row that takes a restart Auto sets, the Profile (docked), applies at the next start, a first start's too: host/hos_main.c
     // read it at boot, before the device, and this run keeps what menu_init recorded. It is Auto's, not the player's: closing the
     // menu does not ask to restart for it, as after Later. The row still says After restart, and a change of the player's own to
@@ -3036,6 +2960,7 @@ void menu_auto_tune(double gpu_ms, double draws, double fps) {
         const int to = ::auto_settings::resolution_for(c, ur::engine(u), v, c.resolution ? ur::snap_render(c.upscaler, c.resolution) : 0);
         if (to && ur::snap_render(u, to) != v) {
             opts.resolution = ur::snap_render(u, to);
+            hand_line("resolution", opts.resolution);   // (#2434 f: the game's setting)
             samplers_changed();
             menu_refresh = true;
             tuning.n = 0;   // (the windows gathered were at the other share)
@@ -3065,6 +2990,7 @@ void menu_auto_tune(double gpu_ms, double draws, double fps) {
     if (verdict == ::auto_settings::WAIT) return;
     if (verdict == ::auto_settings::LIGHTER || verdict == ::auto_settings::HEAVIER) {
         opts.resolution = verdict == ::auto_settings::LIGHTER ? lighter : heavier;
+        hand_line("resolution", opts.resolution);   // (#2434 f: the game's setting)
         samplers_changed();   // (the upscalers' texture LOD bias follows the 3D's share, as when the row is set)
         menu_refresh = true;
         logf("vk: Auto (this PC), measured in play: %.0f fps of %.0f, the GPU at %.1f ms a frame of %.1f: Render resolution %d%% -> "
@@ -3679,6 +3605,9 @@ MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contra
     opts.hdr_contrast = std::clamp(now.hdr_contrast, 50, 200);
     const bool aniso = take_setting(opts.anisotropy, now.anisotropic_filtering, 0, 4);
     const bool preset = take_setting(opts.preset, now.quality_preset, 0, 6);
+    // (the preset's renderer part: its mip trimming, Auto's own state; its rows are the game's, engine_rules preset_lines)
+    if (preset && opts.preset >= 1 && opts.preset <= 5) opts.budget = opts.preset;
+    if (preset && opts.preset == kAutoPreset) auto_chosen();
     if (aniso || preset) samplers_changed();
     if (take_setting(opts.transition_autosave, now.autosave, 0, 1)) sync_transition_autosave();
     if (take_setting(opts.prompts, at_start.button_prompts, 0, 6))
@@ -3859,6 +3788,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     {   // (the options file's lines that are the renderer's own: the game writes them)
         std::lock_guard ol(own_lines_mu);
         out->lines_known = own_lines.known ? 1 : 0;
+        out->auto_asked = auto_asked;
         out->memory_budget = own_lines.memory_budget;
         out->auto_steps = own_lines.auto_steps, out->auto_went_down = own_lines.auto_went_down ? 1 : 0;
         out->auto_for = own_lines.auto_for, out->auto_tuned = own_lines.auto_tuned;

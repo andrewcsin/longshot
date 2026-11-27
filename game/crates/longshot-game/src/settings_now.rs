@@ -61,6 +61,8 @@ pub struct DocOptions {
     listed: Mutex<Vec<CString>>,
     /// Dynamic resolution's last fixed Render resolution, for its Off (the renderer's row kept it: #2434 f).
     last_fixed: std::sync::atomic::AtomicI64,
+    /// The renderer's last ask for Auto (this PC)'s settings taken (`LsRendererStatus.auto_asked`).
+    auto_seen: std::sync::atomic::AtomicU32,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -109,6 +111,7 @@ impl DocOptions {
             generation: AtomicU64::new(0),
             listed: Mutex::new(Vec::new()),
             last_fixed: std::sync::atomic::AtomicI64::new(engine_rules::QUALITY),
+            auto_seen: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -226,6 +229,12 @@ impl DocOptions {
         {
             for (k, v) in renderer_lines(&st) {
                 changed |= self.put(k, &v);
+            }
+            // (#2434 f: Auto (this PC) asked for, a first start or the hardware changed: its preset and rows the game's)
+            if self.auto_seen.swap(st.auto_asked, Ordering::AcqRel) != st.auto_asked {
+                self.put("quality_preset", &engine_rules::AUTO_PRESET.to_string());
+                self.rules_after("quality_preset");
+                changed = true;
             }
         }
         // (#2434 f: the controls' lines and the Layout preset the game's, from the host's bindings, at the renderer's

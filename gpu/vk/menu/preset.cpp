@@ -64,6 +64,14 @@ void apply_preset(int p) {
     if (p > 0) opts.resolution = ur::snap_render(upscaler(), opts.resolution);   // (a slider stop kept)
     opts.budget = p;   // (Custom chosen on this row: none, as before)
 }
+/// (#2434 f) Auto (this PC) chosen (on the row, a first start, the hardware changed): the renderer's part, its tier's mip
+/// trimming and its tuning begun again. The rows are the game's (engine_rules preset_lines)
+void auto_chosen() {
+    if (auto_choice.tier >= 1) opts.budget = auto_choice.tier;
+    auto_tuned = 0;   // (chosen again: measured again in play)
+    auto_tuning = {};
+    auto_for = auto_fp;   // (chosen for this PC, whether at a start or on the menu's row)
+}
 /// The Output resolution Auto never sets (auto_settings.h Choice: the game's own or the player's, read at boot), nor
 /// Mesh shaders (RX_VK_MESH_SHADERS), and the fingerprint has the card's mesh shaders, not this run's mode
 void apply_auto() {

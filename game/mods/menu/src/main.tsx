@@ -628,8 +628,13 @@ function Menu() {
             <Text>{t(q.text.key, [...q.text.vars])}</Text>
             {q.hint ? <Text style={st.muted}>{t(q.hint)}</Text> : null}
             <Row>
-              <Button focusKey="@no" autoFocus onPress={() => settle("@ask", host.answer(false))}>{t(q.no)}</Button>
-              <Button focusKey="@yes" onPress={() => settle("@ask", host.answer(true))}>{t(q.yes)}</Button>
+              {/* (the restart's default is Restart Now, as the renderer's question was; the preview's is No) */}
+              <Button focusKey="@no" autoFocus={!q.yesDefault} onPress={() => settle("@ask", host.answer(false))}>
+                {t(q.no)}
+              </Button>
+              <Button focusKey="@yes" autoFocus={q.yesDefault} onPress={() => settle("@ask", host.answer(true))}>
+                {t(q.yes)}
+              </Button>
             </Row>
           </Section>
         </Body>

@@ -1598,6 +1598,24 @@ impl Core {
             r.dirty = false;
             r.repaint = false;
         }
+        // (the focused control gone from a root that stays (a page swapped for a question in the same hosted page): the
+        //  root's autoFocus control takes the focus, as it would have as the window opened)
+        let lost = match self.focus {
+            Some(f) => f.0 == k.0 && self.hit(f).is_none(),
+            None => self.window_focus == Some(k),
+        };
+        if lost && !self.want_focus.iter().any(|w| w.0 == k) {
+            let auto = self.roots.get(&k).and_then(|r| {
+                r.painted
+                    .hits
+                    .iter()
+                    .find(|h| h.props.auto_focus && !h.props.disabled && h.kind.focusable())
+                    .map(|h| h.id)
+            });
+            if let Some(id) = auto {
+                self.set_focus(Some((k.0, id)));
+            }
+        }
         // (a window that asked for the focus as it opened takes it now it has controls; painted with none yet, as the
         //  menu's "Loading…" is, it takes the window's focus and keeps its ask for the first control that shows, unless
         //  the focus went elsewhere meanwhile)

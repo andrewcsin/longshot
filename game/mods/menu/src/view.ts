@@ -153,18 +153,19 @@ function defaultJoin(key: string, vars: string[]): string {
 }
 
 /** The renderer's question as the menu asks it (status().question): its title, its sentence (a key and its values),
- *  the line under it, and its two buttons' words (no first, then yes); null for none. `seconds`: the preview's left;
+ *  the line under it, its two buttons' words (no first, then yes) and which is chosen first; null for none. `seconds`: the preview's left;
  *  `names`: the settings a restart applies, already in the menu's language. */
 export function questionOf(question: string, seconds: number, names: string): {
   readonly title: string; readonly text: { key: string; vars: (number | string)[] }; readonly hint: string;
-  readonly no: string; readonly yes: string;
+  readonly no: string; readonly yes: string; readonly yesDefault: boolean;
 } | null {
   if (question === "keep")
     return { title: "Keep changes?", text: { key: "Restoring in %d seconds.", vars: [seconds] }, hint: "", no: "No",
-      yes: "Yes" };
+      yes: "Yes", yesDefault: false };
   if (question === "restart")
     return { title: "Restart Needed", text: { key: "Restart to apply %s?", vars: [names] },
-      hint: "Progress since your last save is lost.", no: "Later", yes: "Restart Now" };
+      hint: "Progress since your last save is lost.", no: "Later", yes: "Restart Now",
+      yesDefault: true };
   return null;
 }
 

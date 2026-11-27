@@ -25,6 +25,7 @@ void hos_log(const char *fmt, ...);   /* (hos.h; declared here so a test builds 
 #ifdef __linux__
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -46,6 +47,9 @@ static int64_t imu_same_ns;       /* since when the reading has not changed */
 static int64_t imu_set_ns;        /* the last time the sensors were turned on */
 static int64_t imu_scan_ns;       /* the last look at /sys/class/hidraw */
 static int64_t imu_probe_ns;      /* the next candidate may be tried at this point (one every 100 ms) */
+static int imu_probe_fd = -1;      /* candidate held open while its first report arrives */
+static int imu_probe_writable;
+static int64_t imu_probe_until_ns;
 static char imu_cand[8][32];      /* (the Valve nodes the last look found: bounded, the mouse and keyboard interfaces included) */
 static int imu_candidates, imu_probe_next;
 static float imu_prev_a[3], imu_prev_g[3];
@@ -109,31 +113,40 @@ static void deck_imu_scan(int64_t now_ns) {
     closedir(d);
 }
 
-/* Tries one candidate without waiting on it: open, one non-blocking read, and the node is kept only when that read was
-   the Deck's state report. A node that is not the controller streams something else, so it is closed and the next
-   candidate is tried on a later poll. Nothing here blocks the pad poll's thread: the controller sends about 250 reports a
-   second, so a candidate that is the controller answers within a poll or two rather than inside one. */
+/* Hold a candidate for up to 100 ms, reading once per poll without waiting. A newly opened hidraw queue can be empty
+   until the next report arrives; other interfaces may send unrelated reports or none at all. */
 static void deck_imu_probe(int64_t now_ns) {
-    if (!imu_candidates) return;
-    if (imu_probe_next >= imu_candidates) imu_probe_next = 0;
-    const char *node = imu_cand[imu_probe_next++];
-    int writable = 1;
-    int fd = open(node, O_RDWR | O_NONBLOCK);
-    if (fd < 0) {
-        fd = open(node, O_RDONLY | O_NONBLOCK);
-        writable = 0;
+    if (imu_probe_fd < 0) {
+        if (now_ns < imu_probe_ns) return;
+        deck_imu_scan(now_ns);
+        if (!imu_candidates) return;
+        if (imu_probe_next >= imu_candidates) imu_probe_next = 0;
+        const char *node = imu_cand[imu_probe_next++];
+        imu_probe_writable = 1;
+        imu_probe_fd = open(node, O_RDWR | O_NONBLOCK);
+        if (imu_probe_fd < 0) {
+            imu_probe_fd = open(node, O_RDONLY | O_NONBLOCK);
+            imu_probe_writable = 0;
+        }
+        imu_probe_ns = now_ns + 100000000LL;
+        if (imu_probe_fd < 0) return;
+        imu_probe_until_ns = imu_probe_ns;
     }
-    if (fd < 0) return;
     uint8_t pkt[DECK_IMU_REPORT_BYTES];
     float a[3], g[3];
-    const ssize_t n = read(fd, pkt, sizeof pkt);
+    const ssize_t n = read(imu_probe_fd, pkt, sizeof pkt);
     if (n != (ssize_t)sizeof pkt || !deck_imu_parse(pkt, (int)n, a, g)) {
-        close(fd);
+        if (now_ns >= imu_probe_until_ns || n == 0 ||
+            (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            close(imu_probe_fd);
+            imu_probe_fd = -1;
+        }
         return;
     }
-    imu_fd = fd;
-    imu_writable = writable;
-    imu_saved = writable ? deck_imu_read_setting(fd) : -1;   /* (-1: not read, so never written back) */
+    imu_fd = imu_probe_fd;
+    imu_probe_fd = -1;
+    imu_writable = imu_probe_writable;
+    imu_saved = imu_writable ? deck_imu_read_setting(imu_fd) : -1;   /* (-1: not read, so never written back) */
     imu_set = -1;
     imu_have_prev = 0;
     imu_last_ns = now_ns;
@@ -170,6 +183,10 @@ static int deck_imu_read_setting(int fd) {
 }
 
 static void deck_imu_close(void) {
+    if (imu_probe_fd >= 0) {
+        close(imu_probe_fd);
+        imu_probe_fd = -1;
+    }
     if (imu_fd < 0) return;
     /* The setting is put back only where this reader still owns it: the value read now has to be the one this reader
        wrote (Steam changes the same setting when its layout turns the gyro on or off, and a later owner's value is left
@@ -197,11 +214,7 @@ int deck_imu_poll(float accel[3], float gyro[3], int64_t now_ns) {
         return 0;
     }
     if (imu_fd < 0) {
-        /* (one candidate every 100 ms, each a single non-blocking read: the pad poll's thread never waits on the
-           device, and a machine with no Valve controller costs one directory look every 2 s) */
-        if (now_ns < imu_probe_ns) return 0;
-        imu_probe_ns = now_ns + 100000000LL;
-        deck_imu_scan(now_ns);
+        /* One non-blocking read per poll, and a directory look at most every 2 s. */
         deck_imu_probe(now_ns);
         if (imu_fd < 0) return 0;
     }

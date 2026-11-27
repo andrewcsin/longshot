@@ -500,7 +500,7 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
 const SettingLine = memo(SettingLineOf);
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. */
-function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a: Asking) => void;
+function PageRowsOf({ data, page, ask, open }: { data: Data; page: string; ask: (a: Asking) => void;
   open: (id: string, label: string) => void }) {
   const out: UiNode[] = [];
   let section: UiNode[] | null = null;
@@ -532,6 +532,13 @@ function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a
   flush();
   return <>{out}</>;
 }
+
+/** A page's rows drawn again only when what they show changed: its declarations, its rows' states, the microphone's
+ *  meter (the status, while the test runs), the page or the callbacks; a view's change alone (a question asked, the
+ *  page before kept a frame) or a status that moves nothing shown draws none of it again. */
+const PageRows = memo(PageRowsOf, (a, b) => a.page === b.page && a.ask === b.ask && a.open === b.open
+  && a.data.decls === b.data.decls && a.data.rows === b.data.rows
+  && (a.data.status === b.data.status || ((a.data.status.mic.state & 1) === 0 && (b.data.status.mic.state & 1) === 0)));
 
 /** The About page's id, a page of the menu mod's own (the Debug tab's last line opens it). */
 const ABOUT = "@about";

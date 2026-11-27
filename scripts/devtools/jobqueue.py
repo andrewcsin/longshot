@@ -294,8 +294,9 @@ def _signal(found, sig):
 
 
 def scope_unit(t):
-    """The systemd scope a job's command runs in (run(), Linux), by its ticket"""
-    return "longshot-job-%s-%d" % (safe(t.get("name") or ""), t["pid"])
+    """The systemd scope a job's command runs in (run(), Linux), by its ticket: its name, its process and when it was
+    queued (two jobs of one process, one name: the first's scope can outlive it, an sccache server it started in it)"""
+    return "longshot-job-%s-%d-%d" % (safe(t.get("name") or ""), t["pid"], int((t.get("t") or 0) * 1000) % 10**9)
 
 
 def _scope(t, sig):

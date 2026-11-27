@@ -48,9 +48,9 @@ pub fn collect(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<Found
             choices.broken.clone()
         } else if !m.holds(tier) {
             if tier == HOOKS_UNSAFE {
-                "its mod.json does not ask for hooks.unsafe, which a mod's own sites need".to_string()
+                "its manifest does not ask for hooks.unsafe, which a mod's own sites need".to_string()
             } else {
-                format!("its mod.json asks for no hooks permission ({tier} at least), which its sites.toml needs")
+                format!("its manifest asks for no hooks permission ({tier} at least), which its sites.toml needs")
             }
         } else if hash.is_empty() {
             format!("its code cannot be read, or its {SITES} is over {} KB", code_mods::SITES_MAX >> 10)

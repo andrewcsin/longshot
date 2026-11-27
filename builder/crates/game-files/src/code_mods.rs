@@ -90,13 +90,11 @@ pub fn id_valid(id: &str) -> bool {
     matches!(id.split_once('/'), Some((o, n)) if part(o) && part(n))
 }
 
-/// (id, permissions) of the `mod.json` in `dir`, or `None` when it is not one the game reads.
+/// (id, permissions) of the manifest in `dir` (`mod.toml` or `mod.json`, exactly one), or `None` when it is not one
+/// the game reads.
 pub fn manifest(dir: &Path) -> Option<(String, Vec<String>)> {
-    let path = dir.join("mod.json");
-    if std::fs::metadata(&path).ok()?.len() >= MANIFEST_MAX {
-        return None;
-    }
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let max = usize::try_from(MANIFEST_MAX).ok()?.checked_sub(1)?;
+    let doc = mod_manifest::read(dir, max).ok()??.value().ok()?;
     let id = doc.get("id")?.as_str().filter(|i| id_valid(i))?.to_string();
     let permissions = doc
         .get("permissions")
@@ -118,12 +116,12 @@ pub fn folder_matches(rel: &str, id: &str) -> bool {
 }
 
 /// The manifest mods' folders under `root`, up to four deep (`.`, `-`, `_` left out), as the game walks them: a
-/// folder with `mod.json` is a mod (nothing below it is looked at), and so is one of the emulators' layout (`romfs`,
-/// `exefs`, `cheats`), which is not a manifest mod. A folder whose `mod.json` cannot be read, or that sits where its
+/// folder with a manifest (`mod.toml` or `mod.json`) is a mod (nothing below it is looked at), and so is one of the
+/// emulators' layout (`romfs`, `exefs`, `cheats`), which is not a manifest mod. A folder whose manifest cannot be read, or that sits where its
 /// id does not say, is left out, as the game leaves it.
 pub fn find(root: &Path) -> Vec<ManifestMod> {
     fn walk(d: &Path, rel: &str, depth: usize, out: &mut Vec<ManifestMod>) {
-        if depth > 0 && d.join("mod.json").is_file() {
+        if depth > 0 && mod_manifest::has(d) {
             if let Some((id, permissions)) = manifest(d).filter(|(id, _)| folder_matches(rel, id)) {
                 out.push(ManifestMod { rel: rel.into(), path: d.into(), id, permissions });
             }
@@ -409,6 +407,20 @@ mod tests {
             "the list's first, then by id; a misplaced folder and an emulator mod are none"
         );
         assert!(ordered(None, &Choices::read(None)).is_empty(), "no profile: no mods");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_mod_toml_is_a_manifest_and_both_files_are_none() {
+        let d = crate::nup::tests::scratch("code-mods-toml");
+        std::fs::create_dir_all(d.join("t")).unwrap();
+        std::fs::write(d.join("t/mod.toml"), b"id = \"a/t\"\npermissions = [\"exefs\"]\n").unwrap();
+        assert_eq!(manifest(&d.join("t")), Some(("a/t".to_owned(), vec![EXEFS.to_owned()])));
+        assert_eq!(find(&d).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a/t"]);
+        // (both: the game refuses the folder, so the build takes nothing of it)
+        std::fs::write(d.join("t/mod.json"), br#"{"id":"a/t"}"#).unwrap();
+        assert_eq!(manifest(&d.join("t")), None);
+        assert!(find(&d).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

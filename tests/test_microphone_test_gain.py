@@ -14,7 +14,8 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block, between
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ['--cc', 'clang', '--cxx', '{cxx}']
@@ -31,31 +32,32 @@ def main():
     api = (ROOT/'gpu/vk/vk_api.h').read_text(encoding='utf-8')
     backend = (ROOT/'host/rx_backend.c').read_text(encoding='utf-8')
     # (vk_menu.cpp and its modules, their rows as table lines, #1633: the Audio tab's are gpu/vk/menu/audio.cpp's)
-    menu = menu_text(ROOT)
+    menu = menu_sources(ROOT)
     header = (ROOT/'gpu/vk/vk_menu.h').read_text(encoding='utf-8')
     assert int(re.search(r'#define MKWVK_API_VERSION (\d+)', api).group(1)) >= 25   # (25: the microphone test; later versions append)
     assert api.index('int (*take_text)') < api.index('int (*audio_output_state)') < api.index('int (*mic_test)')
     initializer = block(backend, 'static const MkwVkHost vk_host =')
     assert initializer.index('host_take_text,') < initializer.index('hos_audio_output_state,') < initializer.index('hos_mic_test,')
     assert 'int microphone_gain = 100;' in header
-    for row in ('Microphone gain', 'Test microphone'):
-        assert '{TAB_AUDIO, "'+row+'"' in menu
-    # (the live meter: a line of its own, a level from 0 to 1000 and the meter's text, shown only while the test runs,
-    # which the menu system mod draws as a bar; no value, so nothing saved and nothing to adjust)
-    assert '{TAB_AUDIO, "Microphone level", nullptr,' in menu and '.lo = 0, .hi = 1000,' in menu
-    assert '.slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); })' in menu
-    assert '.shown = MENU_HOOK([] { return mic_testing; })' in menu
-    assert 'r.setting->kind == menu::Kind::Line && r.setting->slider_current' in block(menu, 'int decl_state_locked(')
+    # (#2434 f: the rows are system/audio's declarations; the live meter is the renderer's status, mic_state and
+    # mic_levels, which settings-host hands the menu mod (status_json's "mic") to draw as a bar: nothing saved)
+    gain, test = setting('microphone_gain'), setting('test_microphone')
+    assert gain and test and gain['place']['tab'] == test['place']['tab'] == 'audio'
+    assert (gain['type'], gain['min'], gain['max'], gain['step'], gain['store']) == ('slider', 0, 400, 10, 'options')
+    assert test['type'] == 'button' and 'store' not in test
+    status = block(menu, 'int menu_renderer_status(LsRendererStatus* out) {')
+    assert 'out->mic_state = mic_test_state;' in status and 'out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);' in status
+    host = (ROOT/'game/crates/api/src/services/settings_host.rs').read_text(encoding='utf-8')
+    assert '"state": s.map_or(0, |s| s.mic_state),' in host and 's.mic_levels[1].clamp(0, 1000)' in host
     # the test runs only with the focus (the player's window in front), and a scripted run (RX_VK_MENU_SCRIPT,
     # headless or unfocused) counts as focused, so its Enter on Test microphone starts the test as a player's does
     assert 'static const bool menu_scripted = getenv("RX_VK_MENU_SCRIPT") != nullptr;' in menu
     assert '~MicTick() { mic_test_tick(focused); }' in menu and 'mic_tick{mine || menu_scripted}' in menu
     assert 'mic_testing = !mic_testing;' in menu
+    # (the test is session-only: the renderer saves nothing of it, and its gain is the game's setting, taken from the
+    # snapshot by the audio module)
     assert 'mic_testing' not in block(menu, 'void save()')
-    assert 'mic_testing' not in block(menu, 'void menu_init()')
-    # Gain uses the ordinary persisted row path; the test itself is session-only.
-    assert '&opts.microphone_gain, 0, 400, 10, tx_percent' in menu
-    assert 'saved_value(r.value)' in block(menu, 'void save()')
+    assert 'take_setting(opts.microphone_gain, now.microphone_gain, 0, 400);' in menu
 
     with tempfile.TemporaryDirectory(prefix='mic-test-gain-') as folder:
         work = Path(folder)
@@ -157,7 +159,7 @@ int main() {
     opts.mic = 1; mic_test_tick(true); assert(!mic_testing); // restoring a device does not restart a test
     host = nullptr; mic_testing = true; mic_test_tick(true); assert(!mic_testing && !mic_test_state);
 }
-'''.replace('@HELPER@', block(menu, 'void mic_test_tick(bool focused)')).replace('@ON_TAB@', block(menu, 'bool menu_on_tab(const char* tab) {'))
+'''.replace('@HELPER@', block(menu, 'void mic_test_tick(bool focused) {')).replace('@ON_TAB@', block(menu, 'bool menu_on_tab(const char* tab) {'))
         (work/'menu.cpp').write_text(cpp, encoding='utf-8')
         exe = work/('menu.exe' if os.name == 'nt' else 'menu')
         subprocess.run([args.cxx, '-std=c++17', '-Wall', '-Wextra', '-Werror', str(work/'menu.cpp'), '-o', str(exe)], check=True)

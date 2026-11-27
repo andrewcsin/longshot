@@ -13,7 +13,6 @@ import tempfile
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
 from area_settings import HOS_SETTING_C, setting  # noqa: E402
 
 
@@ -81,11 +80,10 @@ int main(void) {
     assert layout and layout.get("options") == ["Auto", "Stereo", "5.1", "Mono"] and layout.get("default", 0) == 0, layout
     assert "host" in layout.get("abi", []) and layout.get("presetExempt") is True, layout
     assert loop.index("audio_apply_gain(pcm") < mix < loop.index("output_frame(pcm)")
-    assert "if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;" in read("gpu/vk/vk_replay.cpp")
+    assert "t.option = " not in read("gpu/vk/vk_replay.cpp")   # (#2434 f: the host reads the game's snapshot, not the renderer)
     assert re.search(r"int audio_output\s*=\s*0;", read("gpu/vk/vk_menu.h"))
-    assert re.search(
-        r'\{TAB_AUDIO, "Speaker layout", &opts.audio_output, 0, 3, 1, tx_audio_output,\s*'
-        r'"[^"]+", hn_audio_output, true, true\}', menu_text(ROOT))   # (the menu's rows, the modules' too: #1633)
+    # (the Speaker layout row: system/audio's, on the Audio tab, its channel layout taking a restart)
+    assert layout.get("label") == "Speaker layout" and layout.get("restart") is True and layout["place"]["tab"] == "audio", layout
     assert "mono_audio" not in read("gpu/vk/vk_menu.h")
     assert '"Mono audio"' not in read("gpu/vk/vk_menu.cpp")
     assert "HOS_OPT_MONO_AUDIO" not in read("gpu/vk/vk_api.h")

@@ -81,9 +81,11 @@ static void chain_write(const char *path) {
     fprintf(f, "records %lld\n", (long long)n);
     /* (records still being filled in by a thread that took its index just before the stop: at worst one odd record) */
     const size_t put = fwrite(recs, sizeof *recs, (size_t)n, f);
-    /* (a short write, a full disk say, leaves a file the reader refuses: logged as such, not as written) */
+    /* (a short write, a full disk say, leaves a file the reader refuses: logged as such, not as written. ferror also
+       catches a failed flush of the header, which fwrite's count for the records doesn't show) */
+    const int failed = ferror(f);
     const int closed = fclose(f) == 0;
-    if (!closed || put != (size_t)n) {
+    if (failed || !closed || put != (size_t)n) {
         hos_log("chain: writing %s failed after %llu of %lld records", path, (unsigned long long)put, (long long)n);
         return;
     }

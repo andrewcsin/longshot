@@ -29,6 +29,7 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -36,6 +37,8 @@ from urllib.parse import parse_qs, urlsplit
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from area_settings import setting  # noqa: E402
 VERSION = "v2.1.0-rc.3-39-gbdfe09c (source 763271ad)"
 
 DRIVER = r'''#include "vk_bug_report.h"
@@ -81,18 +84,8 @@ int main(int argc, char** argv) {
               "HOS_RELAY=192.168.1.5", "HOS_RELAY_HOST=relay.example.org:47732", "RX_VK_LONG=1234567890123"};
     if (mode == "many")   // (a long longshot_env.txt: more switches than a link takes)
         for (int i = 0; i < 80; i++) in.env.push_back("RX_TEST_SWITCH_" + std::to_string(i) + "=" + std::string(20, 'v'));
-    if (mode == "context" || mode == "context-count") {
-        in.options.clear();
-        in.pc_options = "Aspect ratio: Monitor's shape (default depends on this PC)\n"
-                        "Upscaler: NVIDIA DLSS (default depends on this PC)\n";
-        if (mode == "context-count")
-            for (int i = 0; i < 80; ++i) in.options += "Authored fixed row " + std::to_string(i) + ": On (default: Off)\n";
-    }
-    if (mode == "context-long") {   // (the changes fit in a link, the rows that depend on this PC do not: only how many)
-        in.options = "Field of view: 110 (default: 100)\n";
-        in.pc_options.clear();
-        for (int i = 0; i < 80; ++i) in.pc_options += "Authored PC row " + std::to_string(i) + ": On (default depends on this PC)\n";
-    }
+    if (mode == "context-count")   // (more changes than a link takes: how many, the rows in report.txt)
+        for (int i = 0; i < 80; ++i) in.options += "Authored fixed row " + std::to_string(i) + ": On (default: Off)\n";
     in.game_dir = argv[2];
     in.current_log = argv[3];
     in.home = argv[4];
@@ -192,21 +185,22 @@ def no_private(files, home, user, game):
 
 def wiring():
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-    # (the row: its module's, gpu/vk/menu/bug_report.cpp, #1633; Restart and Quit after it, session.cpp's)
-    module = (ROOT / "gpu" / "vk" / "menu" / "bug_report.cpp").read_text(encoding="utf-8")
-    row = module[module.index('.label = "Bug report"'):module.index("menu::last()")]
+    # (#2434 f: the row is system/gameplay's declaration, Restart and Quit after it; its press is bug_report.cpp's)
+    row = setting("bug_report")
+    check(row is not None and row.get("type") == "button" and row.get("verb") == "Save", "no Bug report button that says Save")
     for word in ("report.txt", "logs", "picture", "user name", "No saves", "nothing is sent"):
-        check(word in row, "the row's help does not say " + word)
-    session = (ROOT / "gpu" / "vk" / "menu" / "session.cpp").read_text(encoding="utf-8")
-    check('.key = "bug_report"' in module and session.count('menu::after("bug_report")') == 2 and
-          session.index('"restart"') < session.index('"quit"'), "the row is not the one before Restart")
-    check(".on_activate = MENU_HOOK(bug_report_save)" in row and "st->on_activate();" in menu[menu.index("void settings_decl_tick() {"):],
-          "a press of the row (the menu system mod's, by key) does not save the report")
-    check('.verb = "Save"' in row and "if (st && st->verb) d.verb = " in menu,
-          "the row's declaration (the menu system mod's prompt) does not say Save")
+        check(word in row.get("help", ""), "the row's help does not say " + word)
+    after = [setting(k) for k in ("restart", "quit")]
+    check(all(d and d["place"].get("after") == "bug_report" for d in after) and
+          after[0]["place"]["order"] < after[1]["place"]["order"], "the row is not the one before Restart")
+    module = (ROOT / "gpu" / "vk" / "menu" / "bug_report.cpp").read_text(encoding="utf-8")
+    check('MENU_PRESS(bug_report, "bug_report", false) { bug_report_save(); }' in module,
+          "a press of the row (the game's typed press, by key) does not save the report")
     save = menu[menu.index("void bug_report_save() {"):]
     save = save[:save.index("\n}\n")]
-    for call in ("fill_here(in)", "device_report_text()", "changed_rows_text(in.pc_options)", "bug_report::start("):
+    # (the changed settings are the game's, every mod's: longshot-game menu.rs changed_text, whose test
+    # the_bug_report_lists_the_changed_settings_and_no_device_names runs it)
+    for call in ("fill_here(in)", "device_report_text()", "host->game_settings_changed(changed, sizeof changed);", "bug_report::start("):
         check(call in save, "bug_report_save does not call " + call)
     # (the report's folder and the logs are the game folder's: the settings file is in the user folder, vk_paths.h options_path)
     check("in.game_dir = game_folder_path();" in save and "ini_path()" not in save,
@@ -418,44 +412,18 @@ def main():
         said = next((ln for ln in out if "menu: bug report not written:" in ln), "")
         check(folders == [""] and ("(Windows error " if windows else "(Not a directory)") in said, "no folder: %s" % out)
 
-        # PC-dependent values are not fixed-default changes, but they reach the issue: in the same answer, the form's
-        # "Changes from the defaults" (the form has no field of their own), under their own line after the changes, in the
-        # link too, as far as it takes them: their rows, else how many, before the changes go short
-        marker = "Depends on this PC (the values now, not counted as changes):"
-        for mode in ("context", "context-count", "context-long"):
-            folders, _ = run(exe, mode, game, str(now_log), home, user, windows)
-            report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
-            check("### Depends on this PC" not in report, "a heading the issue form has no field for")
-            changes = section(report, "Changes from the defaults")
-            check(marker in changes and "Switches set" in changes and
-                  changes.index(marker) < changes.index("Switches set"), "the PC rows are not under their line: " + changes)
-            fixed = changes[:changes.index(marker)] if marker in changes else changes
-            context = changes[changes.index(marker):changes.index("Switches set")] if marker in changes else ""
-            check("Aspect ratio:" not in fixed and "Upscaler:" not in fixed and "Authored PC row" not in fixed,
-                  "PC values counted as changes")
-            if mode == "context-long":
-                check("Field of view: 110 (default: 100)" in fixed and
-                      all("Authored PC row %d: On (default depends on this PC)" % i in context.splitlines() for i in range(80)),
-                      "report.txt does not list every PC row: " + changes)
-            else:
-                check("Monitor's shape (default depends on this PC)" in context and
-                      "NVIDIA DLSS (default depends on this PC)" in context, "PC values/default uncertainty lost")
-            link = next(line for line in report.splitlines() if line.startswith("https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?"))
-            check(len(link) <= 2000, "the link: %d characters" % len(link))
-            settings = parse_qs(urlsplit(link).query)["field:settings"][0]
-            if mode == "context":
-                check("with a fixed default" in changes and "with a fixed default" in settings, "claims every option has a known default")
-                check(marker in settings and "Monitor's shape (default depends on this PC)" in settings and
-                      "NVIDIA DLSS (default depends on this PC)" in settings and
-                      settings.index("with a fixed default") < settings.index(marker), "the link drops the PC rows: " + settings)
-            elif mode == "context-count":
-                check("80 Insert menu options with fixed defaults changed, 2 whose defaults depend on this PC and " in settings,
-                      "link counted PC-dependent rows as changes, or left them out: " + settings)
-            else:
-                check(settings.startswith("Field of view: 110 (default: 100)\n") and
-                      "Depends on this PC: 80, listed in the attached report.txt." in settings and
-                      "Authored PC row" not in settings and "in short" in report,
-                      "the short link does not keep the changes first and count the PC rows: " + settings)
+        # more changes than a link takes: all of them in report.txt, the link within its length and counting them (the
+        # "depends on this PC" list is gone with the renderer's rows, #2434 f: the game lists every changed setting)
+        folders, _ = run(exe, "context-count", game, str(now_log), home, user, windows)
+        report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
+        changes = section(report, "Changes from the defaults")
+        check(all("Authored fixed row %d: On (default: Off)" % i in changes.splitlines() for i in range(80)),
+              "report.txt does not list every change")
+        link = next(line for line in report.splitlines() if line.startswith("https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?"))
+        check(len(link) <= 2000, "the link: %d characters" % len(link))
+        settings = parse_qs(urlsplit(link).query)["field:settings"][0]
+        check("Insert menu options changed" in settings and "listed in the attached report.txt." in settings,
+              "the short link does not count the changes: " + settings)
     print("bug report: ok (report.txt as the issue form, both logs redacted, the picture, the long log, the terminal start, "
           "switch values, NUL bytes, the folder's reason)")
 

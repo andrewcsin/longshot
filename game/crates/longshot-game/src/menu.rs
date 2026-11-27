@@ -553,6 +553,43 @@ mod tests {
         assert_eq!(text_of(&scaled, 45), "4.5x", "times its displayScale, with its decimals");
     }
 
+    /// The bug report's "Changes from the defaults" (tests/test_bug_report_defaults.py's cases, the renderer's
+    /// formatter gone with its rows): a setting at its default is not listed, a changed one is, by its label, its
+    /// value's text and its default's; a device chosen by its name is said as one, never by the name; a toggle and a
+    /// key binding at their defaults stay out.
+    #[test]
+    fn the_bug_report_lists_the_changed_settings_and_no_device_names() {
+        let choices: &'static [&'static str] = &["Off", "Low", "High"];
+        let choice = |key: &str, v: i64, d: i64| MenuRow {
+            default: SettingValue::Int(d),
+            ..row(
+                key,
+                SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() },
+                SettingValue::Int(v),
+            )
+        };
+        let mic = MenuRow {
+            native: api::settings::NativeUse { codec: api::settings::Codec::Mic, ..Default::default() },
+            ..choice("microphone", 2, 1)
+        };
+        let on = MenuRow {
+            default: SettingValue::Bool(true),
+            ..row("sprint", SettingKind::Toggle, SettingValue::Bool(true))
+        };
+        let fov = MenuRow {
+            label: "Field of view".into(),
+            format: api::settings::Format::percent_with_default("100% (original)"),
+            default: SettingValue::Int(100),
+            ..row("field_of_view", SettingKind::Slider { lo: 50, hi: 150, step: 5 }, SettingValue::Int(110))
+        };
+        let text = changed_text(&[choice("shadows", 2, 1), choice("unchanged", 1, 1), mic, on, fov]);
+        assert_eq!(
+            text,
+            "shadows: High (default: Low)\nmicrophone: a device of this PC by its name (default: Low)\n\
+             Field of view: 110% (default: 100% (original))\n"
+        );
+    }
+
     #[test]
     fn the_list_points_into_itself() {
         let choices: &'static [&'static str] = &["A", "B"];

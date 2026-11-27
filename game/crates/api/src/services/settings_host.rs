@@ -94,6 +94,46 @@ fn kind_name_of(k: &SettingKind) -> &'static str {
     }
 }
 
+/// Dynamic resolution's key: a view of the Render resolution and the Upscaler, set through the options file.
+const DYNAMIC_RESOLUTION: &str = "dynamic_resolution";
+
+/// Test vibration's cell by the renderer's vibration status (`LsRendererStatus.vibration`, `host/vibration.h`).
+const VIBRATION_CELLS: [&str; 13] = [
+    "No controller",
+    "Off",
+    "Motors",
+    "HD rumble",
+    "Fine haptics (cable)",
+    "Fine haptics (Bluetooth)",
+    "Four motors",
+    "HD rumble (RenHDrum)",
+    "Motors: no sound card",
+    "Motors: no RenHDrum",
+    "Motors (Bluetooth)",
+    "Grips (RenHDrum)",
+    "Motors: sandbox",
+];
+
+/// Its line, the same in words.
+const VIBRATION_WHY: [&str; 13] = [
+    "No controller is connected.",
+    "Vibration is Off.",
+    "Its two motors play the game's vibration.",
+    "Its own HD rumble plays the game's vibration as it is.",
+    "Its voice coils play the game's fine vibration, through its USB cable.",
+    "Its voice coils play the game's fine vibration over Bluetooth.",
+    "All four of its motors play, the triggers' too.",
+    "RenHDrum makes its HD rumble.",
+    "Its fine haptics play through the sound card it has on a USB cable, which was not found: its motors play \
+     meanwhile.",
+    "Its fine haptics need RenHDrum beside the game (renhdrum.dll, or renhdrum.so on Linux), which is not there: its \
+     motors play.",
+    "Its Bluetooth connection can't be written to here, so its motors play; on a USB cable, its voice coils play the \
+     game's fine vibration.",
+    "Its grips play the game's fine vibration. Experimental: made from one person's measurements of the controller.",
+    "The Windows sandbox supports ordinary motor vibration only.",
+];
+
 /// A literal text (`{ key, vars }` with no values): its own key, translated by the menu mod.
 #[must_use]
 pub fn text_json(text: &str) -> J {
@@ -589,6 +629,43 @@ impl Services {
         }
     }
 
+    /// Dynamic resolution's run value kept as the options file shows it (the Render resolution's `shownIf` reads it):
+    /// set when it is not, after the Render resolution or the Upscaler changed.
+    fn dynamic_resolution_follow(&self) {
+        let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) else { return };
+        let Some(row) = self.service_row(DYNAMIC_RESOLUTION) else { return };
+        if row.value != SettingValue::Bool(on) {
+            self.settings.borrow().menu().set(&row.mod_id, &row.key, SettingValue::Bool(on));
+        }
+    }
+
+    /// What the game makes of a row's state beyond its setting's: Dynamic resolution's value (a view of the Render
+    /// resolution), Test vibration's cell and line (the renderer's vibration status), Save my pipeline list's cell.
+    fn game_state(&self, key: &str, j: &mut J, status: Option<&link::LsRendererStatus>) {
+        match key {
+            DYNAMIC_RESOLUTION => {
+                if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
+                    j["value"] = json!(i64::from(on));
+                    j["text"] = text_json(if on { "On" } else { "Off" });
+                }
+            }
+            "test_vibration" => {
+                let s = status.map_or(0, |s| usize::from(s.vibration % 16));
+                j["text"] = text_json(VIBRATION_CELLS.get(s).copied().unwrap_or(VIBRATION_CELLS[2]));
+                j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
+            }
+            "save_pipeline_list" => {
+                let said = match status.map_or(0, |s| s.pipeline_list) {
+                    2 => "Saved",
+                    3 => "Not saved",
+                    _ => "Save",
+                };
+                j["text"] = text_json(said);
+            }
+            _ => {}
+        }
+    }
+
     /// Whether `key` is a binding (the Controls grid's).
     fn is_binding(&self, key: &str) -> bool {
         self.service_row(key).is_some_and(|r| matches!(r.kind, SettingKind::Binding { .. }))
@@ -623,6 +700,7 @@ impl Services {
             return;
         }
         self.menu_flow_step();
+        self.dynamic_resolution_follow();
         let now = (generation_of(&self.settings.borrow().menu().rows()), host_sys::settings_link::menu_open());
         let sv = self.settings_host.get_mut();
         let told = &mut sv.told;
@@ -674,6 +752,7 @@ impl SettingsHostApi for Services {
             .collect::<ApiResult<Vec<&str>>>()?;
         let rows = self.menu_rows();
         let caps = link::capabilities();
+        let status = link::status();
         let pending = self.restart_pending();
         let out = keys
             .iter()
@@ -681,9 +760,10 @@ impl SettingsHostApi for Services {
                 if super::recordings::owns(k) {
                     return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
-                rows.iter()
-                    .find(|r| r.key == *k && placed(r))
-                    .map_or(J::Null, |r| service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k)))
+                let Some(r) = rows.iter().find(|r| r.key == *k && placed(r)) else { return J::Null };
+                let mut j = service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k));
+                self.game_state(k, &mut j, status.as_ref());
+                j
             })
             .collect();
         Json::from_value(&J::Array(out))
@@ -729,7 +809,15 @@ impl SettingsHostApi for Services {
             promise.resolve(Value::Bool(true));
             return Ok(());
         }
-        if self.set_service(key, i64::from(v)) {
+        if key == DYNAMIC_RESOLUTION
+            && let Some(at) = self.hosts().at_start
+            && at.set_dynamic_resolution(v != 0)
+        {
+            // (a change of a scaling row of the preset's: the Quality preset is Custom from now on)
+            let _ = self.set_service("quality_preset", 0);
+            self.dynamic_resolution_follow();
+            promise.resolve(Value::Bool(true));
+        } else if self.set_service(key, i64::from(v)) {
             promise.resolve(Value::Bool(true));
         } else if self.service_row(key).is_some() {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
@@ -766,7 +854,12 @@ impl SettingsHostApi for Services {
         if text.len() > TEXT_MAX {
             return Err(ApiError::argument(format!("text: {} bytes, at most {TEXT_MAX}", text.len())));
         }
-        if (key == "custom_output_size" && self.preview_asked(Target::Field(text.to_owned()), text))
+        if key == "custom_output_size"
+            && let Err(why) = crate::settings::output_text_line(text)
+        {
+            // (a size the field does not take: why, as its line said it)
+            promise.reject(ApiError::settings_host("off_step", why));
+        } else if (key == "custom_output_size" && self.preview_asked(Target::Field(text.to_owned()), text))
             || self.put_service(key, text)
         {
             promise.resolve(Value::Bool(true));
@@ -937,6 +1030,17 @@ mod tests {
         assert_eq!(service_value(&r, 3), None, "past the list");
         let none = service_decl_json(&r, None);
         assert_eq!(none["hi"], 0, "no capabilities yet: its own choice alone");
+    }
+
+    #[test]
+    fn a_custom_output_size_is_checked_as_its_field_did() {
+        use crate::settings::output_text_line as line;
+        assert_eq!(line(""), Ok("0x0".to_owned()), "emptied: the game's own");
+        assert_eq!(line(" 3443x1441 "), Ok("3440x1440".to_owned()), "each rounded down to a multiple of 8");
+        assert!(line("3440").is_err(), "no height");
+        assert!(line("600x400").is_err(), "too small");
+        assert!(line("1000x1000").is_err(), "squarer than 5:4");
+        assert!(line("7680x1080").is_ok() && line("7688x1080").is_err(), "48:9 at most");
     }
 
     #[test]

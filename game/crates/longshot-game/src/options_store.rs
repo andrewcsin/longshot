@@ -226,7 +226,7 @@ pub fn parse_size(text: &str) -> (u32, u32) {
 pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, Saved> {
     let mut out = BTreeMap::new();
     for d in decls {
-        if d.store != Store::Options || matches!(d.native.codec, Codec::View | Codec::Language) {
+        if d.store != Store::Options || matches!(d.native.codec, Codec::View | Codec::Language | Codec::OutputText) {
             continue;
         }
         let line = line_key(d);

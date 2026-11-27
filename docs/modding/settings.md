@@ -94,7 +94,7 @@ lines players' files hold (`tests/test_menu_ini_keys.py`'s FROZEN, `tests/test_s
 | `needs` | a capability of this PC (what the renderer reports, `game/settings_caps.h`) its row needs to be shown: `"dlss"`, `"reflex"`, `"intel"`... |
 | `choiceNeeds` | (choice) a capability per option, `""` always offered: an option this PC cannot run is greyed |
 | `choicesFrom` | (choice) the list its choices go on with after its `options`: `"outputSizes"`, `"monitors"`, `"gpus"`, `"audioOutputs"`... |
-| `codec` | how its line is written when not as its number: `"size"` (`output_res=3840x2160`), `"device"`, `"monitor"`, `"mic"`, `"gpu"` (by the device's id line), `"aspect"`, `"view"` (no line: a view of another setting), `"language"` (`language.txt`'s) |
+| `codec` | how its line is written when not as its number: `"size"` (`output_res=3840x2160`), `"device"`, `"monitor"`, `"mic"`, `"gpu"` (by the device's id line), `"aspect"`, `"view"` (no line: a view of another setting), `"language"` (`language.txt`'s), `"outputText"` (a text view of `output_res`: the size typed, checked, written as `output_res=WxH`) |
 | `first` | (choice) the first option's value in the file and the snapshot (Menu size's `1`, Frame rate cap's `-1`) |
 | `shownIn` | `shownIf`'s values that show the row, when not every one but `0` (the HDR tone mapper's `[2]`) |
 | `verb`, `confirm` | (button) its prompt's word, and the question asked before it acts |

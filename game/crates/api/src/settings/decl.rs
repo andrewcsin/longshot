@@ -149,6 +149,9 @@ pub enum Codec {
     View,
     /// Not in the options file: the game's language is `language.txt`'s.
     Language,
+    /// A text view of `output_res`'s line (Custom output size): the size typed, `WxH`, checked as the game can draw
+    /// it and written as `output_res=WxH` (`""`: `0x0`, the game's own).
+    OutputText,
     /// A control of the Controls page (`bind_<name>`): its Toggle column's `toggle_<name>=0|1` line. Its inputs'
     /// lines, `pad_<name>=` and `key_<name>=`, are the host's (`host/nn_hid.c` `binds_load`), kept as they are.
     Binding,
@@ -168,6 +171,7 @@ impl Codec {
             Codec::Aspect => "aspect",
             Codec::View => "view",
             Codec::Language => "language",
+            Codec::OutputText => "outputText",
             Codec::Binding => "binding",
         }
     }
@@ -185,6 +189,7 @@ impl Codec {
             Codec::Aspect,
             Codec::View,
             Codec::Language,
+            Codec::OutputText,
             Codec::Binding,
         ]
         .into_iter()
@@ -195,7 +200,10 @@ impl Codec {
     /// View and Language none).
     #[must_use]
     pub fn has_line(self) -> bool {
-        !matches!(self, Codec::Device | Codec::Monitor | Codec::View | Codec::Language | Codec::Binding)
+        !matches!(
+            self,
+            Codec::Device | Codec::Monitor | Codec::View | Codec::Language | Codec::OutputText | Codec::Binding
+        )
     }
 
     /// The options file's line a binding's value is kept in (`bind_a`: `toggle_a`), `None` for another codec's.

@@ -538,6 +538,14 @@ impl api::services::host::SettingsAtStart for AtStart {
         Some((size(start), size(now)))
     }
 
+    fn dynamic_resolution(&self) -> Option<bool> {
+        opened().map(|d| d.dynamic_resolution())
+    }
+
+    fn set_dynamic_resolution(&self, on: bool) -> bool {
+        opened().map(|d| d.set_dynamic_resolution(on)).is_some()
+    }
+
     fn save_now(&self) {
         flush();
     }
@@ -820,7 +828,10 @@ mod tests {
         let mut held = 0;
         for d in &decls {
             // (a view's and the language's lines are not values read_values keeps: their own code writes them)
-            let kept = !matches!(d.native.codec, api::settings::Codec::View | api::settings::Codec::Language);
+            let kept = !matches!(
+                d.native.codec,
+                api::settings::Codec::View | api::settings::Codec::Language | api::settings::Codec::OutputText
+            );
             if d.store != Store::Options || !kept || !frozen.iter().any(|k| *k == d.key) {
                 continue;
             }

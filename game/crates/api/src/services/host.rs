@@ -840,6 +840,16 @@ pub trait SettingsAtStart: Send + Sync {
     }
     /// The options file written now, if a write is owed (Restart now: before the game closes).
     fn save_now(&self) {}
+    /// Dynamic resolution as its row shows it (a view of the Render resolution and the Upscaler); `None`: no options
+    /// file (the fake game's: the row's own run value).
+    fn dynamic_resolution(&self) -> Option<bool> {
+        None
+    }
+    /// Dynamic resolution turned on or off: the Render resolution's and the Upscaler's lines set. False: no options
+    /// file.
+    fn set_dynamic_resolution(&self, _on: bool) -> bool {
+        false
+    }
 }
 
 /// A mod's screen effect compiled from its GLSL (the `effect-compiler` crate): a fragment shader for Vulkan 1.0 that

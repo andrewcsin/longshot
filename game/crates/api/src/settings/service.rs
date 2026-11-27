@@ -368,11 +368,41 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
             J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
         }
+        // (Custom output size: output_res's line as the size typed, "" the game's own)
+        Codec::OutputText => {
+            let (w, h) = size_of_text(&options.line("output_res")?);
+            J::String(if (w, h) == (0, 0) { String::new() } else { format!("{w}x{h}") })
+        }
         // (a binding's Toggle: its toggle_<name> line, 1 on and anything else off, as the renderer read it)
         Codec::Binding => J::Bool(leading_int(&options.line(&n.codec.binding_line(&s.id)?)?)? == 1),
         _ => return line_value(s, &options.line(&s.id)?),
     };
     setting::value_ok(s, &v).ok().map(|()| v)
+}
+
+/// Custom output size's text as `output_res`'s line, as its field took it: empty the game's own (`0x0`); else the
+/// width, an x and the height, each rounded down to a multiple of 8, a size the game can draw (at least 640x360, at
+/// most 5120x2880's pixels, from 5:4 to 48:9 in shape: `host/hos_wide_size.h` `hos_output_size_valid`).
+pub fn output_text_line(text: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok("0x0".to_owned());
+    }
+    let parsed = t
+        .split_once(['x', 'X'])
+        .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)));
+    let Some((w, h)) = parsed else { return Err("Type the width, an x, then the height: 3440x1440.".into()) };
+    let (w, h) = (w & !7, h & !7);
+    let pixels = u64::from(w) * u64::from(h);
+    // (5:4 <= w/h <= 48:9, in whole numbers: 4w >= 5h... w*4 >= h*5 and w*9 <= h*48)
+    let shaped = u64::from(w) * 4 >= u64::from(h) * 5 && u64::from(w) * 9 <= u64::from(h) * 48;
+    if w < 640 || h < 360 || pixels > 5120 * 2880 || !shaped {
+        return Err(
+            "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape."
+                .into(),
+        );
+    }
+    Ok(format!("{w}x{h}"))
 }
 
 /// The lines a value is written as (key, text), by its declaration's codec as [`options_value`] reads them; `Err` for a
@@ -413,6 +443,7 @@ fn options_lines(s: &SettingSpec, v: &J) -> Result<Vec<(String, String)>, String
             }
             out
         }
+        Codec::OutputText => vec![("output_res".to_owned(), output_text_line(v.as_str().unwrap_or(""))?)],
         Codec::Binding => {
             let line = n.codec.binding_line(&s.id).ok_or("no toggle line")?;
             vec![(line, options_text(s, v))]

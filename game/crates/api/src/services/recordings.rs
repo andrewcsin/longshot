@@ -196,8 +196,10 @@ impl Recordings {
                     return true; // (a row of a file gone since: nothing to play)
                 }
                 let r = movies::play(true, sync, path.flatten().as_deref());
-                // TODO(l6f2-close): on 1 the menu closes so the game is in view while it plays, as the renderer's page
-                // did: `settings_link::action(Action::Close)` (LS_ACTION_CLOSE, MKWVK 76) once it exists.
+                // (on 1 the menu closes so the game is in view while it plays, as the renderer's page did)
+                if r == 1 {
+                    let _ = host_sys::settings_link::action(host_sys::settings_link::Action::Close);
+                }
                 self.refused = match r {
                     1 => None,
                     -1 => Some("That recording could not be played (made from the game's start, or not a recording)."),

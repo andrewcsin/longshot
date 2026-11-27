@@ -303,12 +303,14 @@ def cases(exe, folder):
            "no memory for the records: the recording did not give up", out)
     # a short write (a full disk): logged as failed, never as written
     out, path = run(exe, folder, "fill", 1000, "2500000", fwrite_max=10)
-    expect("LOG: chain: writing %s failed after 10 of 1000 records\n" % path in out and " written to " not in out,
+    expect("LOG: chain: writing %s failed after 10 of 1000 records\n" % path in out
+           and "LOG: chain: 1000 records of 1 threads written to" not in out,
            "a short write is not logged as failed", out)
     path.unlink()
     # every record written but the stream's error flag set (the header's flush failed): logged as failed too
     out, path = run(exe, folder, "fill", 1000, "2500000", ferror=True)
-    expect("LOG: chain: writing %s failed after 1000 of 1000 records\n" % path in out and " written to " not in out,
+    expect("LOG: chain: writing %s failed after 1000 of 1000 records\n" % path in out
+           and "LOG: chain: 1000 records of 1 threads written to" not in out,
            "a write with the stream's error set is not logged as failed", out)
     path.unlink()
     # HOS_CHAIN unset: no thread and HOS_CHAIN_RECORDS not read

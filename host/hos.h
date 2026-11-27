@@ -83,6 +83,19 @@ A64Fn hos_game_lookup(uint64_t addr);                /* the module's a64_lookup:
 extern uint64_t hos_image_base, hos_image_end;       /* (the image's span) */
 extern uint64_t hos_program_id;                      /* (main.npdm's) */
 extern char hos_main_build_id[HOS_BUILD_ID_MAX];     /* (main's NSO build id, hex) */
+
+/* One pause of a spin-wait loop: x86's PAUSE; on AArch64 ISB, not YIELD, which most cores (Apple's among them) run as
+   a NOP, so a loop of them would spin no longer than an empty one. HOS_CPU_RELAX is defined where there is one */
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__EMSCRIPTEN__)
+#include <emmintrin.h>
+#define HOS_CPU_RELAX 1
+static inline void hos_cpu_relax(void) { _mm_pause(); }
+#elif defined(__aarch64__) && !defined(__EMSCRIPTEN__)
+#define HOS_CPU_RELAX 1
+static inline void hos_cpu_relax(void) { __asm__ __volatile__("isb sy" ::: "memory"); }
+#else
+static inline void hos_cpu_relax(void) {}
+#endif
 /* (oot-recomp) MKW's own hooks at fixed guest addresses (its frame pacer in nvn_native.c / nn_vi.c, its idle loop in
    hos_thread.c) run only when the lifted main is Mario Kart World's: any other game has other code there */
 int hos_game_is_mkw(void);

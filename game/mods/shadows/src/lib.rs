@@ -564,7 +564,9 @@ mod tests {
         assert_eq!(s[0].key, RESOLUTION);
         assert_eq!(s[0].legacy_id, None, "56 was a resolved size, not the row's choice");
         assert_eq!(s[1].key, STEADY);
-        assert!(s.iter().all(|d| d.store == Store::Options));
+        // (the two rows the player keeps in the options file; the bias and smoothing knobs are the run's, never saved)
+        assert!(s[..2].iter().all(|d| d.store == Store::Options));
+        assert!(s[2..].iter().all(|d| d.store == Store::Run), "the tuning knobs are kept for the run alone");
         for site in SITES {
             let id = SiteId::by_name(site).expect("in the site tables");
             assert!(!id.is_outcome(), "{site}: a mod may handle it");

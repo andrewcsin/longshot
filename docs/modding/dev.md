@@ -1,6 +1,6 @@
 # Hot reload and dev mode
 
-A script mod that is a **folder** in the profile's `mods` folder (or a development mod of `longshot mod run`) reloads by itself when its files change, for every player
+A script mod that is a **folder** in the profile's `mods` folder (or a development mod of `Longshot.exe mod run`) reloads by itself when its files change, for every player
 and with no setting: edit, save, and the game compiles and runs the new code a moment later (no build step), without a
 restart and without leaving the place you were testing. The same watch picks up what the launcher does while the game
 runs (a mod added, updated or removed, a switch changed in the profile's `profile.json`). The example is
@@ -32,7 +32,7 @@ yet ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
 The game watches the profile's `mods` folder and its `profile.json` with the system's change notices (inotify on
 Linux, ReadDirectoryChangesW on Windows; where the system gives none, a walk every 2 s), so it does nothing while
-nothing changes. The development mods `longshot mod run` gives it (`LONGSHOT_DEV_MODS`) are outside that folder: they
+nothing changes. The development mods `Longshot.exe mod run` gives it (`LONGSHOT_DEV_MODS`) are outside that folder: they
 are walked every 2 s. Mods the launcher installed from the portal (source mods, kept in the builder's cache) never
 change in place and are not watched: an install or an update reaches the game through `profile.json`. A change to a folder
 mod's files, once the folder has been still for 0.3 s (an editor or a copy still writing changes them each walk), is

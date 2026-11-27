@@ -816,9 +816,9 @@ of time) cannot be caught at all.
 
 ## Running it in the game
 
-Put the mod's folder in the profile's `mods` folder, as it is (`longshot mod run` loads each folder of the game
+Put the mod's folder in the profile's `mods` folder, as it is (`Longshot.exe mod run` loads each folder of the game
 folder's `mods` folder instead, as a development mod): there is no build first, since the game compiles `src/` as
-it loads it. It goes in directly as `mods/<name>/` (a manual mod), or as `mods/<owner>/<name>/` of its id ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `longshot mod pack` (a
+it loads it. It goes in directly as `mods/<name>/` (a manual mod), or as `mods/<owner>/<name>/` of its id ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `Longshot.exe mod pack` (a
 `mods/<name>/` ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `Longshot.exe mod pack` (a
 `.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
 Insert menu's Mods tab under its id. Then:

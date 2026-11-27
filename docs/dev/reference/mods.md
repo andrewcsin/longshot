@@ -61,7 +61,7 @@ type, and no host code runs from a mod.
 - **Root.** The profile's `mods/` (`LONGSHOT_PROFILE`: [profiles](profiles.md)), the folder that holds its manual
   mods. A run without a profile has no player's mods: the system mods alone, and nothing is written (the log says
   `mods: no profile (LONGSHOT_PROFILE): ...`). `LONGSHOT_DEV_MODS` (mod folders joined by the OS's path separator; set
-  by `longshot-builder mod run`, `longshot mod run` and the game's test mode) adds development mods: loaded beside the
+  by `longshot-builder mod run` (`Longshot.exe mod run` in a version folder) and the game's test mode) adds development mods: loaded beside the
   profile's, on, never written into its list. The game folder's `mods/` is not read by the loader.
 - **Depth.** A mod sits one to four levels below the root, e.g. `mods/<name>/romfs` or
   `mods/contents/<title id>/<name>/romfs`. The search does not go below a folder it took as a mod.

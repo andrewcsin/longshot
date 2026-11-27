@@ -300,7 +300,7 @@ Every call of the fake game is in [testing](testing.md).
 
 The same tests also run in the real game, in its test mode: the game starts with the mod's folder, loads your newest
 save, runs each test as Link plays, writes the results and quits. Start it yourself, with the game's own exe (in the
-game folder, `bin/longshot` on Linux, `bin\longshot.exe` on Windows):
+game folder, `longshot` on Linux, `longshot.exe` on Windows):
 
 ```sh
 ./longshot --mod-tests ~/mods/first-mod

@@ -129,7 +129,7 @@ profile in it and prints the results the way `mod test` does; `Longshot.exe mod 
 ./longshot --mod-tests ~/mods/my-mod          # or HOS_MOD_TESTS=~/mods/my-mod ./longshot
 ```
 
-(`longshot` is the game folder's `bin/longshot`, `bin\longshot.exe` on Windows.) Nothing is built first: the game
+(`longshot` is the game in the game folder, `longshot.exe` on Windows.) Nothing is built first: the game
 compiles your `src/` and your tests as it loads them. `HOS_HEADLESS=1` runs it with no window. In a Longshot checkout,
 `python -I scripts/dev.py game-tests <mod folder> [--save NAME] [--window]` does it for you, from a copy of a repository
 save, as one job of the PC's queue, and prints the results the way `mod test` does ([run the game for a

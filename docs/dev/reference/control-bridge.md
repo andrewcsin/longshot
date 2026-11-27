@@ -484,7 +484,7 @@ $CTL quit
 
 `launch GAME_DIR` starts the game with the bridge on, waits for it, and prints the socket path. It runs
 `bin/longshot` (`bin/longshot.exe` on Windows), and refuses a folder whose `bin/` lacks the game rather than run the
-top-level launcher; a folder with no `bin/` at all (a source build) runs its top-level `longshot`. Each launch also creates a run folder (see [Runs](#runs)).
+top-level launcher; a folder with no `bin/` at all runs its top-level `longshot`: every folder today's builder makes, which puts the game at the top (an older builder's `bin/` is swept once a new build replaces it). Each launch also creates a run folder (see [Runs](#runs)).
 
 | Option | Effect |
 |---|---|

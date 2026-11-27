@@ -297,7 +297,7 @@ then `sudo apparmor_parser -r /etc/apparmor.d/longshot`:
 abi <abi/4.0>,
 include <tunables/global>
 
-profile longshot /home/you/Games/Longshot/bin/longshot flags=(unconfined) {
+profile longshot /home/you/Games/Longshot/longshot flags=(unconfined) {
   userns,
 }
 ```

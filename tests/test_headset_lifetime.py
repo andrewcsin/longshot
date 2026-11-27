@@ -6,7 +6,10 @@ the session made meanwhile is let go:
 - closed while the session is made: no thread, the session let go once;
 - closed before the start: no thread;
 - started, then closed: one thread, ended and joined;
-- two closes at once: one thread, ended, no fault.
+- two closes at once: one thread, ended, no fault;
+- an exit that skips the close (an end of the process the game's close never saw), the thread still running: the
+  process ends with its code, never in std::terminate (Windows runs the renderer's static destructors when it unloads it).
+start and close are run with the file's own lock, flag and thread, cut from the source too.
 
 Its last copy into the
 screen's swapchain may still be on the GPU when the close ends its fence wait (submit_and_wait gives up at the close);
@@ -27,7 +30,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import block  # noqa: E402
+from srccut import between, block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -154,15 +157,13 @@ State* now;
 State& st() { return *now; }
 std::atomic<bool> on_flag{false}, wanted{false};
 inline bool on() { return on_flag.load(std::memory_order_relaxed); }
-std::mutex life;
-bool close_asked = false;
-std::thread worker;
+// LIFE
 constexpr auto kCloseWait = std::chrono::seconds(2);
 enum { log_warn = 1 };
 void logf_at(int, const char*) {}
 
 // (the stand-in thread: runs until the close asks it to end, 1 s at most, as the headset's)
-std::atomic<int> runs{0}, ends{0}, let_gos{0};
+std::atomic<int> runs{0}, ends{0}, let_gos{0}, sessions{0};
 bool close_in_start = false;
 void run() {
     ++runs;
@@ -174,7 +175,7 @@ void run() {
 }
 void let_go() { ++let_gos; wanted = false; }
 void close();
-bool make_session() { if (close_in_start) close(); return true; }   // (the window closed while the session was made)
+bool make_session() { ++sessions; if (close_in_start) close(); return true; }   // (the window closed while the session was made)
 
 // CUT
 
@@ -182,11 +183,17 @@ void fresh(const char* name, bool in_start) {
     scenario = name;
     now = new State;
     on_flag = false, wanted = true, close_asked = false, close_in_start = in_start;
-    runs = ends = let_gos = 0;
+    runs = ends = let_gos = sessions = 0;
 }
 void settled() { std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) {   // (an exit that skips the close, the thread running: the process must end with its code)
+        fresh("an exit that skips the close", false);
+        start();
+        CHECK(runs.load() <= 1);
+        std::exit(7);
+    }
     fresh("closed while the session is made", true);
     start();
     settled();
@@ -196,7 +203,7 @@ int main() {
     close();
     start();
     settled();
-    CHECK(runs == 0);
+    CHECK(runs == 0 && sessions == 0);   // (no session made for a game already closing)
     fresh("started, then closed", false);
     start();
     close();
@@ -218,7 +225,9 @@ def program(text):
 
 
 def start_close(text):
-    return START_CLOSE.replace("// CUT", "\n\n".join(block(text, marker) for marker in ("void start() {", "void close() {")))
+    life = between(text, "std::mutex life;", "#define XR_CALLS")
+    cut = "\n\n".join(block(text, marker) for marker in ("void start() {", "void close() {"))
+    return START_CLOSE.replace("// LIFE", life).replace("// CUT", cut)
 
 
 def build_and_run(cxx, source, tmp, name):
@@ -240,6 +249,11 @@ def main():
             print(out.stdout + out.stderr, end="")
             if out.returncode:
                 raise SystemExit(1)
+        out = subprocess.run([str(Path(tmp) / "start-close"), "exit"], capture_output=True, text=True, timeout=60)
+        if out.returncode != 7:
+            raise SystemExit("FAIL an exit that skips the close: the process ended with %d, not its code 7 (%s)"
+                             % (out.returncode, (out.stdout + out.stderr).strip() or "no line"))
+        print("the headset's thread at an exit that skips the close: the process ends with its code")
 
 
 if __name__ == "__main__":

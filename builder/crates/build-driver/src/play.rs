@@ -326,6 +326,11 @@ pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> std::io::Result<Option<P
                 copy_tree(&e.path(), &to.join(e.file_name()))?;
             } else if kind.is_file() {
                 std::fs::copy(e.path(), to.join(e.file_name()))?;
+            } else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Save entry is not a regular file or directory: {}", e.path().display()),
+                ));
             }
         }
         Ok(())
@@ -955,6 +960,25 @@ mod tests {
         assert!(!before.is_empty());
         std::fs::write(file, b"updated").unwrap();
         assert_ne!(before, game_stamp(&dump));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_save_is_reported_without_publishing_a_partial_copy() {
+        let root = scratch("linked-save-import");
+        let old = root.join("old");
+        let profile = root.join("profile");
+        std::fs::create_dir_all(old.join("save")).unwrap();
+        let link = old.join("save/progress.sav");
+        std::os::unix::fs::symlink("missing", &link).unwrap();
+        let error = carry_saves(&profile, std::slice::from_ref(&old)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!saves(&profile).exists());
+        assert!(link.is_symlink());
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, b"progress").unwrap();
+        assert_eq!(carry_saves(&profile, std::slice::from_ref(&old)).unwrap(), Some(old));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -182,6 +182,21 @@ mod tests {
     }
 
     #[test]
+    fn faster_cached_stages_do_not_earn_unspent_time() {
+        let start = Instant::now();
+        let (mut forecast, _) = Forecast::new(vec![(Stage::Read, 200.0), (Stage::Shaders, 100.0)]);
+        forecast.observe(&stage(Stage::Read), start);
+        let shaders = start + Duration::from_secs(2);
+        let (fraction, seconds) = total(forecast.observe(&stage(Stage::Shaders), shaders));
+        assert_eq!(seconds, 100);
+        assert!((fraction - 2.0 / 102.0).abs() < 1e-9);
+
+        let (fraction, seconds) = total(forecast.observe(&progress(Stage::Shaders, 0.1), start + Duration::from_secs(12)));
+        assert_eq!(seconds, 90);
+        assert!((fraction - 12.0 / 102.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn forecast_includes_shaders_and_game_start_in_the_whole_eta() {
         let now = Instant::now();
         let (mut f, announced) =

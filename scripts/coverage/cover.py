@@ -149,7 +149,8 @@ if os.name == "nt":
 def start_game(exe, folder, env, dll, args=""):
     block = "".join("%s=%s\0" % kv for kv in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0"
     eb = ctypes.create_unicode_buffer(block, len(block))
-    si = SI(); si.cb = ctypes.sizeof(SI)
+    si = SI()
+    si.cb = ctypes.sizeof(SI)
     pi = PI()
     cmd = ctypes.create_unicode_buffer('"%s"%s' % (exe, (" " + args) if args else ""))
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT = 0x4, 0x400

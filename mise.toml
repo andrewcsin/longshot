@@ -156,9 +156,9 @@ actionlint -color -config-file .forgejo/actionlint.yaml .forgejo/workflows/*.yml
 """
 
 [tasks.test-changed]
-description = "Only the checks that read a file this branch changed against main (run_all.py --changed [BASE]): a quick look before you push"
+description = "Only the tests a change reaches, as one build job of the PC's queue: cargo test -p of the changed crates and their dependents, and the Python checks run_all.py --changed picks (dev.py test-changed [--base REV] [--dry-run])"
 shell = "bash -c"
-run = 'python3 -I -B tests/run_all.py --strict --changed "$@"'
+run = 'python3 -I scripts/dev.py test-changed "$@"'
 
 [tasks.test]
 description = "Every game-free check, --strict (arguments: run_all.py's, such as a path filter)"

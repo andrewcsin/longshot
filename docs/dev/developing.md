@@ -236,7 +236,7 @@ The game-free checks need no dump:
 ```sh
 mise run test                                   # every check, --strict (a missing tool fails instead of skipping)
 python -I -B tests/run_all.py ub_               # only the checks whose path contains "ub_"
-mise run test-changed                           # only the checks that read a file your branch changed (before you push)
+mise run test-changed                           # only the crates and checks your change reaches, one queue job (dev.py test-changed)
 mise run lint                                   # pre-commit and ruff on what the branch changed, and actionlint
 mise run test --container                       # Linux: the same in a container with CI's tools (Podman or Docker)
 mise run ci                                     # what CI checks: the pinned test tools, every check and the website
@@ -250,8 +250,11 @@ where you invoked the command. Other destinations are rejected before the image 
 
 `tests/run_all.py` runs every `tests/test_*.py` in its own process, the C++ unit tests under
 `gpu/vk/tests` and a byte-compile of every tracked Python file. It keeps going after a failure and ends with a table and
-every failure's output. `mise run test-changed` is `run_all.py --strict --changed`: a quick check while you work, never
-the whole suite's stand-in. Ruff (`ruff.toml`: pyflakes and a few error rules, 120 columns, no formatting) runs from
+every failure's output. `mise run test-changed` (`dev.py test-changed [--base REV] [--dry-run]`) runs, as one build job
+of the queue, `cargo test -p` of every crate a file changed since `REV` (default: where the checkout left `main`, the
+working copy included) lies in and of every workspace crate that depends on one of those, and the Python checks
+`run_all.py --changed` picks for those files. A change to the workspace's `Cargo.toml` or `Cargo.lock` tests every
+crate. It is a quick check while you work, never the whole suite's stand-in. Ruff (`ruff.toml`: pyflakes and a few error rules, 120 columns, no formatting) runs from
 `mise run lint` on the Python files a branch changes. Its docstring has every option: `--exact`, `--changed [BASE]` (default: the Longshot remote's
 `main`, else `origin/main`), `--strict`, `--no-skip` (also the checks a test skips on this OS), `--list`. **A skip is not a pass**: read the table. C++ checks
 compile with `-Werror`; when you change C++ that a check compiles, run them with both compilers (`CXX=g++ ...`, then

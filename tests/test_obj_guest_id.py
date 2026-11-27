@@ -4,16 +4,17 @@ obj_by_word), finds the object the shared table has, and changes no guest byte b
 
 The real object table, per-thread caches, lookup and mutex_guest_id are compiled as tests/test_obj_cache_size.py cuts them
 (its harness: the SRW locks and the clock stubbed, obj_lookup counted), with obj_mutex and obj_by_word cut from the source,
-over a 16 MB guest window of random bytes. HOS_MUTEX_GUEST_ID unset (the default, off), 0, off, 1, 2, values that are
-neither (3, 12, on) and unset again, each in a fresh process with the child's environment set explicitly, run with the
+over a 16 MB guest window of random bytes. HOS_MUTEX_GUEST_ID unset (the default, 2), 0, off, no, false, 1, 2, values
+that are neither (3, 12, on) and unset again, each in a fresh process with the child's environment set explicitly, run with the
 sized cache (unset), the fixed one (HOS_OBJ_CACHE=0), the sets (HOS_OBJ_CACHE=sets) and none (HOS_NO_OBJ_CACHE=1).
 Checked:
-- the value read: off unset and for env_on's off values (0, off), 1 for exactly 1, 2 for 2 and everything else; read
+- the value read: 2 unset (on by default), off for env_on's off values (0, off, no, false), 1 for exactly 1, 2 for 2
+  and everything else; read
   once: the variable flipped (off to 2, on to 0) after the first lookups changes nothing that follows;
 - every lookup answers the table's object for that address and kind: 64 mutexes over and over, then 100,000 random
   operations on 300 addresses with objects finalized (as FinalizeMutex buries them), made again and re-made as another
   kind in between;
-- off (unset, 0, off): guest memory is never written (nor marked), and without the sets cache objects are not
+- off (0, off, no, false): guest memory is never written (nor marked), and without the sets cache objects are not
   numbered, as before;
 - on: the first lookup of a mutex writes its number at MUTEX_GUEST_WORD (and marks it), with every cache (objects are
   numbered); later ones go to the table never again; with 2 they do not reach the per-thread cache either (its lookups
@@ -36,7 +37,8 @@ Checked:
 Broken variants that must fail (each built and run with HOS_MUTEX_GUEST_ID=2 and the sized cache, the last with =0 and the
 sets cache): the word's object taken without obj_is's check, obj_mutex ignoring the switch, obj_mutex without its core
 checkpoint, the checkpoint after the lookup, LockMutex or UnlockMutex through obj(), the mark before the store, no guard
-for the first MiB, and the sets cache reading its mode before the switch at the first object.
+for the first MiB, the sets cache reading its mode before the switch at the first object, and unset read as off (run
+unset).
 
 python -I -B tests/test_obj_guest_id.py [--cc COMPILER]   (--cc, else $CC, else LONGSHOT_MINGW's clang, else cc, clang or
 gcc on PATH: test_obj_cache_size.compiler)
@@ -136,7 +138,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     const int g = mutex_guest_id();
-    require(g == atoi(argv[1]), "HOS_MUTEX_GUEST_ID read as expected (unset, 0 or off: off; exactly 1: 1; else 2)");
+    require(g == atoi(argv[1]), "HOS_MUTEX_GUEST_ID read as expected (unset: 2; 0, off, no, false: off; exactly 1: 1; "
+            "else 2)");
     const int no_cache = env_on("HOS_NO_OBJ_CACHE");
     const int sets = obj_cache_mode_read() == OBJ_CACHE_SETS;
     win = (uint8_t *)malloc(WINDOW);
@@ -247,9 +250,10 @@ LOOKUP_LINES = ("    hos_vcore_checkpoint();   /* (as obj: before the lookup) */
                 "    const int g = mutex_guest_id();\n"
                 "    Obj *o = g ? obj_by_word(key, kind, g) : obj_nockpt(key, kind);\n")
 
-# (HOS_MUTEX_GUEST_ID's value in the child's environment, None: unset; and the mode it must be read as. Unset is off, the
+# (HOS_MUTEX_GUEST_ID's value in the child's environment, None: unset; and the mode it must be read as. Unset is 2, the
 # default, and comes again last: a later fresh process reads it the same)
-VALUES = ((None, 0), ("0", 0), ("off", 0), ("1", 1), ("2", 2), ("3", 2), ("12", 2), ("on", 2), (None, 0))
+VALUES = ((None, 2), ("0", 0), ("off", 0), ("no", 0), ("false", 0), ("1", 1), ("2", 2), ("3", 2), ("12", 2), ("on", 2),
+          (None, 2))
 CACHES = (None, "0", "sets", "none")
 
 
@@ -324,6 +328,7 @@ def main():
         ("const int numbered = mutex_guest_id() || obj_cache_mode_read() == OBJ_CACHE_SETS;",
          "const int numbered = obj_cache_mode_read() == OBJ_CACHE_SETS || mutex_guest_id();",
          "the sets cache's mode read before the switch at the first object", ("0", 0, "sets", True)),
+        ("m = !v ? 2 : ", "m = !v ? 0 : ", "unset read as off", (None, 2, None)),
     )
     failed = []   # (every run, then the failures together)
     with tempfile.TemporaryDirectory(prefix="obj-guest-id-") as tmp:

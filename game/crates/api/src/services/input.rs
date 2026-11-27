@@ -808,6 +808,88 @@ mod tests {
         assert!(i.rumble.is_none());
     }
 
+    /// The engine's side of an action's frame: the handles' events fired, in order.
+    #[derive(Default)]
+    struct Fired(Vec<(u16, Handle)>);
+
+    impl ScriptHost for Fired {
+        fn start(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &crate::script::ScriptMod,
+        ) -> Result<(), crate::script::StartError> {
+            Ok(())
+        }
+        fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+        fn fire(&mut self, _: &MainThread, _: &mut Services, _: u16, _: &crate::value::Value, _: Option<&ModId>) {}
+        fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+        fn frame_end(&mut self, _: &MainThread) {}
+        fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+        fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
+            Vec::new()
+        }
+        fn fire_handle(&mut self, _: &MainThread, _: &mut Services, event: u16, handle: Handle, _: &crate::value::Value) {
+            self.0.push((event, handle));
+        }
+    }
+
+    #[test]
+    fn a_key_pressed_after_the_input_was_taken_with_the_key_up_fires_its_action() {
+        // (a scripted run's window has no focus: the input reads taken at every frame the control bridge holds no key,
+        // so the action's key, up all that while, must not wait for a let-go when the bridge presses it)
+        use host_sys::fake;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        let h = s
+            .input
+            .get_mut()
+            .actions
+            .insert(
+                &ModId::new("system/mod-inspector"),
+                Action {
+                    key: "F8".into(),
+                    chord: 0,
+                    consume: false,
+                    held: false,
+                    by_pad: false,
+                    wait_up: false,
+                    pressed_once: false,
+                    down: false,
+                    setting: "open".into(),
+                    live: LiveKey::default(),
+                },
+            )
+            .expect("an action");
+        let mut e = Fired::default();
+        fake::set_key("F8", false);
+        fake::set_input_taken(true);
+        s.input_step(&main, &mut e);
+        s.input_step(&main, &mut e);
+        assert!(e.0.is_empty());
+        // (the bridge presses F8: held, a tap latched, the input the game's while it is held)
+        fake::set_input_taken(false);
+        fake::set_key("F8", true);
+        fake::tap_key("F8");
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0, [(EventId::ActionPressed as u16, h)], "pressed");
+        fake::set_key("F8", false);
+        fake::set_input_taken(true);
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0.len(), 2, "let go");
+        // (a key held while the input was taken still waits for its let-go)
+        fake::set_key("F8", true);
+        s.input_step(&main, &mut e);
+        fake::set_input_taken(false);
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0.len(), 2, "held from while taken: no press");
+        fake::set_key("F8", false);
+        s.input_step(&main, &mut e);
+        fake::set_key("F8", true);
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0.len(), 3, "pressed again after its let-go");
+    }
+
     #[test]
     fn another_mods_rumble_is_not_ended() {
         use host_sys::fake;

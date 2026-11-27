@@ -13,7 +13,7 @@
 namespace dlss_math = mkwvk::dlss_math;
 struct State {
     uint64_t last_frame = 99;
-    int last_format = 122; bool last_psycho = false;
+    int last_format = 122; bool last_rgba = false;
     float last_vp[16]{}, last_jitter[2]{};
     struct { unsigned width = 1920, height = 1080; } frame;
 };
@@ -39,7 +39,7 @@ Decision dlss(State& s, const Camera& cam, uint64_t now = 100) { return temporal
 Decision fsr4(State& s, const Camera& cam, uint64_t now = 100) { return temporal(s, cam, now, FSR4); }
 Decision xess(State& s, const Camera& cam, uint64_t now = 100) { return temporal(s, cam, now, XESS); }
 
-Decision fsr_format(State& s, const Camera& cam, uint64_t now = 100, int format = 122, bool psycho = false) {
+Decision fsr_format(State& s, const Camera& cam, uint64_t now = 100, int format = 122, bool rgba_scene = false) {
     struct { int format; } input{format}; auto* in = &input;
     const unsigned rw = 1920, rh = 1080;
     /* FSR_POLICY */
@@ -125,11 +125,11 @@ int main() {
         }
     }
     identity(s.last_vp); identity(camera.current);
-    s.last_frame=99;s.last_format=122;s.last_psycho=false;
-    check(fsr_format(s,camera,100,97,true).reset,"FSR kept history across Psycho/format change");
-    s.last_format=97;s.last_psycho=true;
-    check(!fsr_format(s,camera,100,97,true).reset,"FSR reset stable Psycho input");
-    check(fsr_format(s,camera,100,97,false).reset,"FSR kept history across tone-only change");
+    s.last_frame=99;s.last_format=122;s.last_rgba=false;
+    check(fsr_format(s,camera,100,97,true).reset,"FSR kept history across a scene format change (RGBA16F)");
+    s.last_format=97;s.last_rgba=true;
+    check(!fsr_format(s,camera,100,97,true).reset,"FSR reset a stable RGBA16F scene");
+    check(fsr_format(s,camera,100,97,false).reset,"FSR kept history when the scene left RGBA16F");
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

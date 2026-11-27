@@ -505,7 +505,9 @@ export default {
       { page: "", kind: "tab", key: "controls", label: "Controls", opens: "" },
       { page: "controls", kind: "binding", key: "bind_a", label: "A", opens: "" },
     ]);
+    // (the bindings are on the Controls page, its link on the Controls tab)
     await showTabOf(game, "controls");
+    await press(game, "controls_page");
     // (the host's inputs: A on the bottom and right buttons, Space; Crouch... B on F7)
     game.menu.setBinding("bind_a", { pad: [0, 1], keys: [0x20, 0] });
     game.menu.setBinding("bind_b", { pad: [-1, -1], keys: [0x76, 0] });

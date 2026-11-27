@@ -58,9 +58,9 @@ fn placed(r: &MenuRow) -> bool {
     r.section.tab != "mods"
 }
 
-/// The declarations' generation: the settings service's declarations' (a mod that started or stopped, a language),
-/// moved on by the renderer's capabilities' (a list that grew, a card chosen), so the mod reads them again when either
-/// changes.
+/// The declarations' generation: the settings service's declarations' (a mod that started or stopped), moved on by the
+/// renderer's capabilities' (a list that grew, a card chosen) and by the menu's language (the menu's texts made again
+/// in it), so the mod reads them again when any changes.
 fn generation_of(rows: &[MenuRow]) -> u64 {
     use std::hash::{Hash, Hasher};
     // (the rows' list is swapped whole when one changes: its hash kept by its address and length, worked out again only
@@ -78,8 +78,14 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     let h = kept.2;
     drop(kept);
     let caps = link::capabilities().map_or(0, |c| c.generation.wrapping_add(1));
+    // (none said, or no status yet: 0, so a status that comes or goes with no language moves nothing)
+    let lang = link::status().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        l.hash(&mut h);
+        h.finish()
+    });
     // (a whole number JavaScript holds exactly: below 2^53)
-    (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h) & ((1 << 53) - 1) | 1
+    (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h ^ lang.rotate_left(17)) & ((1 << 53) - 1) | 1
 }
 
 /// A service row's kind as `SettingsHostDecl.kind` says it.
@@ -1094,6 +1100,26 @@ mod tests {
         assert_eq!(service_value(&r, 3), None, "past the list");
         let none = service_decl_json(&r, None);
         assert_eq!(none["hi"], 0, "no capabilities yet: its own choice alone");
+    }
+
+    #[test]
+    fn the_menus_language_moves_the_generation_on() {
+        use host_sys::settings_link::{LsRendererStatus, fake_set};
+        let lang = |code: &str| {
+            let mut st = LsRendererStatus::default();
+            st.menu_lang[..code.len()].copy_from_slice(code.as_bytes());
+            fake_set(None, Some(st));
+        };
+        lang("en");
+        let en = generation_of(&[]);
+        assert_eq!(generation_of(&[]), en, "the same while nothing changed");
+        lang("fr");
+        let fr = generation_of(&[]);
+        assert_ne!(fr, en, "another language: the menu's texts made again");
+        assert!(fr < 1 << 53, "a number JavaScript holds exactly");
+        lang("en");
+        assert_eq!(generation_of(&[]), en, "back to English");
+        fake_set(None, None);
     }
 
     #[test]

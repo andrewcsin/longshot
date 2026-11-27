@@ -6,9 +6,10 @@
 //!
 //! - to the renderer, `settings_link::apply(now, at_start)`, the start's snapshot kept for what applies at the next
 //!   start (the host hands the renderer the first one when it loads it, `host/rx_backend.c`);
-//! - to the host, [`game_settings`]: the latest snapshot behind an atomic pointer, the ones before it kept alive for
-//!   [`KEPT`] more changes, so a reader on another thread that read the pointer just before a change still reads a
-//!   whole snapshot.
+//! - to the host, [`game_settings`]: the latest snapshot behind an atomic pointer. A snapshot once published is never
+//!   freed in the run, so a C reader on another thread that read the pointer before any number of changes still reads a
+//!   whole snapshot. The run holds one per distinct set of values (a change back to values held before publishes that
+//!   one again): a few hundred bytes each, bounded by the player's changes.
 //!
 //! Two kinds of change come in:
 //!
@@ -27,7 +28,7 @@
 //! keeps the player's, and the rows are locked ([`api::settings::SET_BY_RUN`]). A change to another value (the player's, a
 //! preset's) takes the layer off that setting for the rest of the run, as the renderer's `env_release` did.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -41,8 +42,6 @@ use crate::engine_rules::{self, AutoChoice};
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
 use crate::settings_file;
 
-/// How many snapshots before the latest stay allocated.
-const KEPT: usize = 2;
 /// How long after a change the file is written: a slider dragged writes once.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
 
@@ -466,15 +465,22 @@ impl DocOptions {
         self.publish_host();
     }
 
-    /// The latest snapshot made the host's ([`game_settings`]).
+    /// The latest snapshot made the host's ([`game_settings`]): one held before with the same values (but for its
+    /// generation) published again, else a new one held for the rest of the run. Never freed: a C reader may hold any
+    /// pointer handed out.
     fn publish_host(&self) {
-        let mut ring = lock(&RING);
-        let held = Box::new(self.snapshot());
-        NOW.store(core::ptr::from_ref::<LsSettings>(&held).cast_mut(), Ordering::Release);
-        ring.push_back(held);
-        while ring.len() > KEPT + 1 {
-            ring.pop_front();
-        }
+        let mut held = lock(&RING);
+        let now = self.snapshot();
+        let same = |b: &LsSettings| LsSettings { generation: now.generation, ..b.clone() } == now;
+        let at = if let Some(b) = held.iter().find(|b| same(b)) {
+            core::ptr::from_ref::<LsSettings>(b)
+        } else {
+            let b = Box::new(now);
+            let at = core::ptr::from_ref::<LsSettings>(&b);
+            held.push(b);
+            at
+        };
+        NOW.store(at.cast_mut(), Ordering::Release);
     }
 }
 
@@ -658,7 +664,10 @@ fn writer_wake() {
 }
 
 static NOW: AtomicPtr<LsSettings> = AtomicPtr::new(core::ptr::null_mut());
-static RING: Mutex<VecDeque<Box<LsSettings>>> = Mutex::new(VecDeque::new());
+/// Every snapshot published this run ([`DocOptions::publish_host`]), never freed: boxed, so each stays where
+/// [`game_settings`] handed it out.
+#[allow(clippy::vec_box, reason = "each snapshot boxed: its address handed out stays put as the list grows")]
+static RING: Mutex<Vec<Box<LsSettings>>> = Mutex::new(Vec::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
 /// Auto (this PC)'s sets this run ([`api::services::host::SettingsAtStart::auto_count`]).
 static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -713,7 +722,7 @@ impl api::services::host::SettingsAtStart for AtStart {
 
     fn changed_since_start(&self, keys: &[&str]) -> Vec<String> {
         let Some(start) = AT_START.get() else { return Vec::new() };
-        // SAFETY: game_settings's snapshot stays valid for KEPT more changes: read here at once, never kept.
+        // SAFETY: game_settings's snapshot is never freed in the run.
         let Some(now) = (unsafe { game_settings().as_ref() }) else { return Vec::new() };
         let doc = opened();
         let lines = LINES_AT_START.get();
@@ -767,8 +776,8 @@ impl api::services::host::SettingsAtStart for AtStart {
     }
 }
 
-/// The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. The snapshot stays valid
-/// until [`KEPT`] more changes: read a field per use, never keep the pointer. Any thread.
+/// The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. A snapshot handed out stays
+/// valid for the run (never freed); read the pointer again for the values now. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_settings() -> *const LsSettings {
     NOW.load(Ordering::Acquire).cast_const()

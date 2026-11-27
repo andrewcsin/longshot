@@ -254,7 +254,8 @@ void game_setting_set(const char *key, int value);
 void game_setting_text(const char *key, int value, char *out, size_t cap);
 void game_setting_hint(const char *key, int value, char *out, size_t cap);
 /* (#2434 step d) The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL before
-   game_init. Valid until two more changes: read a field per use (host/game_settings.h). Any thread */
+   game_init. Each snapshot handed out stays valid for the run (never freed); read the pointer again for the values now
+   (host/game_settings.h). Any thread */
 struct LsSettings;
 const struct LsSettings *game_settings(void);
 /* The settings as this run started with them (what applies at the next start is read from it), NULL before game_init:

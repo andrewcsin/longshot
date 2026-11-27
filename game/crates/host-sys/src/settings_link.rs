@@ -483,8 +483,7 @@ pub fn menu_open() -> bool {
 pub fn now() -> Option<LsSettings> {
     #[cfg(not(feature = "fake"))]
     {
-        // SAFETY: the snapshot behind the pointer stays alive two changes past the next (settings_now.rs), long enough
-        // for this copy.
+        // SAFETY: a published snapshot is never freed in the run (settings_now.rs publish_host).
         let p = unsafe { crate::ffi::game_settings() };
         // SAFETY: non-null, a whole LsSettings.
         (!p.is_null()).then(|| unsafe { (*p).clone() })

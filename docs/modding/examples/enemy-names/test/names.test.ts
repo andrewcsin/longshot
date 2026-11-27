@@ -102,7 +102,8 @@ export default {
     for (let i = 0; i < 300; i++)
       game.setActor("o" + i, { type: i % 2 ? "Npc_Mido" : "Obj_Pot", life: null, maxLife: null,
         position: { x: (i % 20) - 10, y: 0, z: -(i / 20) } });
-    await game.frames(3);
+    // (32 labels made at once take a frame or two more: the UI renders 2 ms a frame at most)
+    await game.frames(6);
     const worlds = game.ui.worlds();
     assert.equal(worlds.length, 32);
     assert.ok(worlds.every((w) => game.ui.text(w.root) === "Keese"), "enemies only");

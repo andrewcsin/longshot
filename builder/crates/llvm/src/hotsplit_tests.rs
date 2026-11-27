@@ -65,10 +65,14 @@ fn split_a_branch_never_taken_is_weighted_zero_and_nothing_else_changes() {
     assert!(
         written(&branchy(), &joined, Some([0x8000_1000].into())).contains("!{!\"branch_weights\", i32 1000, i32 1}")
     );
-    // (taken once in 2^31 - 2: unscaled 1 to 2147483645, which LLVM rounds to its cutoff; kept to 1 to 2^30)
+    // (taken once in 2^31 - 2: unscaled 1 to 2147483645, which LLVM rounds to its cutoff; kept to 1 to 2^30. And the
+    // other way round: not taken once, kept to 2^30 to 1)
     let once = counts(&[(0x8000_1000, (1 << 31) - 2), (0x8000_1010, 1)], &[(0x8000_1000, 1)]);
     let on = written(&branchy(), &once, Some(BTreeSet::new()));
     assert!(on.contains(&format!("!{{!\"branch_weights\", i32 1, i32 {}}}", 1u64 << 30)), "{on}");
+    let not_once = counts(&[(0x8000_1000, (1 << 31) - 2), (0x8000_1020, 1)], &[(0x8000_1000, (1 << 31) - 3)]);
+    let on = written(&branchy(), &not_once, Some(BTreeSet::new()));
+    assert!(on.contains(&format!("!{{!\"branch_weights\", i32 {}, i32 1}}", 1u64 << 30)), "{on}");
     // (a branch taken keeps its weights; a block that never ran has none, on or off)
     let taken = counts(&[(0x8000_1000, 1000)], &[(0x8000_1000, 10)]);
     assert_eq!(written(&branchy(), &taken, Some(BTreeSet::new())), written(&branchy(), &taken, None));
@@ -102,6 +106,10 @@ fn split_a_later_piece_s_first_block_is_written_as_off_and_a_rare_branch_keeps_a
         let branch = on.lines().find(|l| l.contains("br i1")).expect("the branch");
         assert!(!branch.contains("!prof"), "no weights: {branch}\n{on}");
     }
+    // (the function left out too: its piece's first branch has no weights either)
+    let on = written(&piece, &taken, Some([0x8000_1000].into()));
+    let branch = on.lines().find(|l| l.contains("br i1")).expect("the branch");
+    assert!(!branch.contains("!prof"), "left out, no weights: {branch}\n{on}");
     assert!(written(&piece, &c, None).lines().all(|l| !l.contains("i32 0, i32 1000")), "off as before");
     assert!(written(&piece, &taken, None).contains("i32 1000, i32 0"), "off as before: the entry's counts");
     // (a branch into a piece's first block: its counts are not its own, so it is taken to have run: weighted 1)

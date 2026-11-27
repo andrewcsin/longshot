@@ -477,6 +477,32 @@ bool ui_captures_input() {
 bool ui_window_focused() { return ui_captures_input(); }
 bool ui_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_TEXT) != 0; }
 
+/// The keys pressed since the last present, taken from the window's queue (so neither the menu nor the game sees them;
+/// but F1 and Insert, the menu's own, and the modifiers), into keys and as in's moves. A headless run's too: the control
+/// bridge's menu_key presses come through the same queue (l8: its headless walks never left their first tab)
+static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting) {
+    for (int vk = 0x08; vk <= 0xFE; vk++) {
+        if (vk == 0x70 || vk == 0x2D || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)) continue;
+        if (!host->take_key_press(vk)) continue;
+        keys.push_back((uint16_t)vk);
+        pad_last = false;
+        switch (vk) {
+        case VK_UP: in.nav |= MKW_UI_NAV_UP; break;
+        case VK_DOWN: in.nav |= MKW_UI_NAV_DOWN; break;
+        case VK_LEFT: in.nav |= MKW_UI_NAV_LEFT; break;
+        case VK_RIGHT: in.nav |= MKW_UI_NAV_RIGHT; break;
+        case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
+        case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
+        case VK_PRIOR: in.nav |= MKW_UI_NAV_TAB_PREV; break;
+        case VK_NEXT: in.nav |= MKW_UI_NAV_TAB_NEXT; break;
+        case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
+        case 'Q': if (hosting) in.nav |= MKW_UI_NAV_TAB_PREV; break;   // (the menu's tab keys)
+        case 'E': if (hosting) in.nav |= MKW_UI_NAV_TAB_NEXT; break;
+        default: break;
+        }
+    }
+}
+
 void ui_tick() {
     if (!usable()) return;
     tell_fonts();
@@ -531,7 +557,8 @@ void ui_tick() {
     if (dev.offscreen) {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by menu_record_image)
         if (menu_is_open()) in.flags = MKW_UI_IN_MENU_OPEN | (hosting ? MKW_UI_IN_HOSTED : 0u);
-        if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's: a headless run's only input)
+        if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's)
+        if (hosting && host->take_key_press) take_keys(in, keys, hosting);   // (and the control bridge's menu_key presses)
         else if (const uint32_t lost = host_nav.exchange(0))
             logf("vk: UI: the menu script's keys 0x%x not handed over: no hosted page (asked %d)", lost, asked_host ? 1 : 0);
     } else if (menu_is_open() && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
@@ -608,26 +635,7 @@ void ui_tick() {
             } else if (host->take_key_press) {
                 // the keys: taken from the window's queue, so neither the menu nor the game sees them (but F1 and Insert,
                 // the menu's own, and the modifiers, read above)
-                for (int vk = 0x08; vk <= 0xFE; vk++) {
-                    if (vk == 0x70 || vk == 0x2D || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)) continue;
-                    if (!host->take_key_press(vk)) continue;
-                    keys.push_back((uint16_t)vk);
-                    pad_last = false;
-                    switch (vk) {
-                    case VK_UP: in.nav |= MKW_UI_NAV_UP; break;
-                    case VK_DOWN: in.nav |= MKW_UI_NAV_DOWN; break;
-                    case VK_LEFT: in.nav |= MKW_UI_NAV_LEFT; break;
-                    case VK_RIGHT: in.nav |= MKW_UI_NAV_RIGHT; break;
-                    case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
-                    case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
-                    case VK_PRIOR: in.nav |= MKW_UI_NAV_TAB_PREV; break;
-                    case VK_NEXT: in.nav |= MKW_UI_NAV_TAB_NEXT; break;
-                    case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
-                    case 'Q': if (hosting) in.nav |= MKW_UI_NAV_TAB_PREV; break;   // (the menu's tab keys)
-                    case 'E': if (hosting) in.nav |= MKW_UI_NAV_TAB_NEXT; break;
-                    default: break;
-                    }
-                }
+                take_keys(in, keys, hosting);
             }
         }
         if (text_on && !(ours && (last & MKW_UI_OUT_TEXT)) && host->take_text) {   // (the field ended: no input method open)

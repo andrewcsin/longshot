@@ -560,7 +560,9 @@ impl Services {
         let rows = self.menu_rows();
         let keys: Vec<&str> = rows
             .iter()
-            .filter(|r| r.restart && placed(r) && !r.native.abi.is_empty())
+            // (every placed setting that takes a restart, a mod's too (Skip title screen), as the renderer's question
+            // asked for each of its rows that did)
+            .filter(|r| r.restart && placed(r))
             .map(|r| r.key.as_str())
             .collect();
         let mut out = at.changed_since_start(&keys);

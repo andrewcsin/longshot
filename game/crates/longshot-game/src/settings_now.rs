@@ -364,6 +364,8 @@ pub fn open() -> Arc<DocOptions> {
             &overrides,
         );
         let _ = AT_START.set(doc.snapshot());
+        let _ =
+            LINES_AT_START.set(doc.keys().into_iter().filter_map(|k| Some((k.clone(), doc.file_line(&k)?))).collect());
         doc.publish_host();
         api::settings::on_native_switched(switched);
         if doc.dirty.load(Ordering::Acquire) {
@@ -439,6 +441,25 @@ fn writer_wake() {
 static NOW: AtomicPtr<LsSettings> = AtomicPtr::new(core::ptr::null_mut());
 static RING: Mutex<VecDeque<Box<LsSettings>>> = Mutex::new(VecDeque::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
+/// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
+/// screen's), for the restart question.
+static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+
+/// A setting's value as a restart compares it: two that run the same are one (the renderer's speaker_restart_value:
+/// Speaker layout's Mono, 3, changes live from Stereo, 1, so it is Stereo's).
+#[must_use]
+pub fn restart_value(key: &str, v: i32) -> i32 {
+    if key == "audio_output" && v == 3 { 1 } else { v }
+}
+
+/// Whether `key` holds another value than at the start, as a restart sees it: a field of the snapshot by its value
+/// ([`restart_value`]), else its options-file line.
+fn changed_from_start(key: &str, ints: (Option<i32>, Option<i32>), lines: (Option<&str>, Option<&str>)) -> bool {
+    match ints {
+        (Some(now), start) => start.map(|s| restart_value(key, s)) != Some(restart_value(key, now)),
+        (None, _) => lines.0 != lines.1,
+    }
+}
 
 /// The start's snapshot beside today's, for the settings service (`api::services::host::SettingsAtStart`).
 pub struct AtStart;
@@ -452,10 +473,16 @@ impl api::services::host::SettingsAtStart for AtStart {
         let Some(start) = AT_START.get() else { return Vec::new() };
         // SAFETY: game_settings's snapshot stays valid for KEPT more changes: read here at once, never kept.
         let Some(now) = (unsafe { game_settings().as_ref() }) else { return Vec::new() };
+        let doc = opened();
+        let lines = LINES_AT_START.get();
         keys.iter()
             .filter(|k| match **k {
                 "output_res" => (now.output_res_w, now.output_res_h) != (start.output_res_w, start.output_res_h),
-                k => now.int(k).is_some_and(|v| start.int(k) != Some(v)),
+                k => {
+                    let line_now = doc.as_ref().and_then(|d| d.file_line(k));
+                    let line_then = lines.and_then(|l| l.get(k)).map(String::as_str);
+                    changed_from_start(k, (now.int(k), start.int(k)), (line_now.as_deref(), line_then))
+                }
             })
             .map(|k| (*k).to_owned())
             .collect()
@@ -531,6 +558,19 @@ pub fn renderer_lines(s: &host_sys::settings_link::LsRendererStatus) -> Vec<(&'s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_restart_is_asked_for_what_the_renderer_asked_it_for() {
+        // (Speaker layout: Mono and Stereo change live, 5.1 takes a restart)
+        assert!(!changed_from_start("audio_output", (Some(3), Some(1)), (None, None)), "Mono from Stereo");
+        assert!(!changed_from_start("audio_output", (Some(1), Some(3)), (None, None)), "Stereo from Mono");
+        assert!(changed_from_start("audio_output", (Some(2), Some(1)), (None, None)), "5.1 from Stereo");
+        assert!(!changed_from_start("gpu_device", (Some(1), Some(1)), (None, None)));
+        // (a mod's setting the snapshot has no field of, Skip title screen: by its line)
+        assert!(changed_from_start("skip_title_screen", (None, None), (Some("true"), None)));
+        assert!(changed_from_start("skip_title_screen", (None, None), (Some("false"), Some("true"))));
+        assert!(!changed_from_start("skip_title_screen", (None, None), (Some("true"), Some("true"))));
+    }
+
     #[test]
     fn the_renderers_own_lines_come_back_byte_for_byte() {
         use host_sys::settings_link::{LsRendererStatus, STATUS_TEXT_BYTES};

@@ -764,7 +764,7 @@ export default {
     assert.equal(input(game, "mute_in_background").props.selected, undefined, "the other row as it was read before");
   },
 
-  "a tab switched to keeps the page before whole for two frames, then is drawn whole": async (game: Game, assert: Assert) => {
+  "a tab switched to keeps the page before whole for three frames, then is drawn whole": async (game: Game, assert: Assert) => {
     await started(game, [
       { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
       { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" },
@@ -778,7 +778,7 @@ export default {
     const after = ["volume", "@close:volume", "mute_in_background", "controller_speaker"];
     game.ui.change(game.ui.find({ kind: "Tabs" }), 1);
     const seen: string[][] = [];
-    for (let f = 0; f < 4; f++) {
+    for (let f = 0; f < 5; f++) {
       await game.frames(1, { dt: 0 });
       seen.push(drawnKeys(game));
     }
@@ -786,8 +786,8 @@ export default {
       assert.ok(JSON.stringify(keys) === JSON.stringify(before) || JSON.stringify(keys) === JSON.stringify(after),
         `frame ${f + 1}: one page whole, the one before or the new one: ${JSON.stringify(keys)}`);
     const first = seen.findIndex((k) => JSON.stringify(k) === JSON.stringify(after));
-    // (its declarations read in a frame of their own, its rows read and drawn at the next)
-    assert.ok(first >= 0 && first <= 2, `the new page whole by the third frame (frames: ${JSON.stringify(seen)})`);
+    // (its declarations read in a frame of their own, its rows at the next, and drawn at the one after)
+    assert.ok(first >= 0 && first <= 3, `the new page whole by the fourth frame (frames: ${JSON.stringify(seen)})`);
     assert.ok(seen.slice(first).every((k) => JSON.stringify(k) === JSON.stringify(after)), "and the page before never again");
   },
 

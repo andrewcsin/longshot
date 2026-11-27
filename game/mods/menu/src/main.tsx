@@ -25,7 +25,7 @@
 // TSX, compiled by the game as it loads it.
 
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useEvent,
-  useFrame, useMemo, useState } from "longshot/ui";
+  useFrame, useMemo, useRef, useState } from "longshot/ui";
 import type { Mounted, StyleRef, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "./host.ts";   // (longshot/settings-host, its texts in the menu's language)
@@ -591,11 +591,24 @@ function Menu() {
   // (a tab or page just switched to is drawn once read() has read it whole, its next frame, the page before till then:
   //  drawn with the rows of the page before, it would show a frame of only its buttons and lines)
   const data = held;
+  // (a page switched to (or the first): its rows read in one frame, drawn at the next; the read and the drawing
+  //  together were past the 2 ms frame warning on the menu's first open)
+  const readAhead = useRef<Data | null>(null);
   useFrame((f) => {
     if (!menuOpen)
       return;
+    const ahead = readAhead.current;
+    if (ahead) {
+      readAhead.current = null;
+      setData(ahead);
+      return;
+    }
     const next = read(data, view, f.dt);
-    if (next !== held)
+    if (next === held)
+      return;
+    if (!held.ready || next.page !== held.page || next.generation !== held.generation)
+      readAhead.current = next;
+    else
       setData(next);
   });
   // (the same functions every render: a line whose row did not change is not drawn again)

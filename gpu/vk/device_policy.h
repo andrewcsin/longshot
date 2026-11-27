@@ -860,7 +860,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("native_float_add", p.native_float_add, false,
                f.nvidia() ? nullptr : f.amd() ? "AMD 0x8001a0" : "Intel 101.8991 to 101.9175 by family");
         l.flag("warp64", p.warp64);
-        l.flag("mesh_shared_warp", p.mesh_shared_warp);
+        l.flag("mesh_shared_warp_default", p.mesh_shared_warp);
         l.flag("batch_submits", p.batch_submits, p.set(Sw::batch_submits));
         l.flag("mma_unroll_try", p.mma_unroll_try);
         l.flag("global_table_loop", p.global_table_loop);

@@ -114,7 +114,7 @@ int main() {
         if (!c.env) {
             std::string all;
             device_policy_log(dev.policy, f, [&](const char* line) { all += line, all += "\n"; });
-            const std::string named = std::string(" mesh_shared_warp=") + (c.want ? "1" : "0");
+            const std::string named = std::string(" mesh_shared_warp_default=") + (c.want ? "1" : "0");
             if (all.find(named) == std::string::npos) {
                 std::printf("FAIL: %s: the policy block does not say%s\n", c.name, named.c_str());
                 failed++;

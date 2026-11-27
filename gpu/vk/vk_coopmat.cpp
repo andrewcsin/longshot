@@ -718,6 +718,8 @@ void coopmat_init() {
     if (Shader::Backend::SPIRV::mesh_fallback_global_attributes)
         logf("vk: the mesh fallback's attribute regions in a pool of the records buffer (RX_VK_MESH_GLOBAL_ATTRS=0: in workgroup memory)");
     Shader::Backend::SPIRV::mesh_fallback_shared_warp = shared_warp_wanted(dev.policy.mesh_shared_warp, std::getenv("RX_VK_MESH_SHARED_WARP"));
+    logf("vk: mesh_shared_warp=%d (effective, RX_VK_MESH_SHARED_WARP over the policy default)",
+         Shader::Backend::SPIRV::mesh_fallback_shared_warp ? 1 : 0);
     Shader::Backend::SPIRV::mesh_fallback_shared_warp_check =
         Shader::Backend::SPIRV::mesh_fallback_shared_warp && env_on("RX_VK_MESH_SHARED_WARP_CHECK");
     if (Shader::Backend::SPIRV::mesh_fallback_shared_warp)

@@ -51,6 +51,10 @@ def switch(cxx):
         if needed not in args:
             raise SystemExit(f"shared_warp_wanted is not given {needed} for mesh_fallback_shared_warp")
     check = re.search(r"mesh_fallback_shared_warp_check =\s*([^;]+);", init)
+    need(init, '"vk: mesh_shared_warp=%d (effective, RX_VK_MESH_SHARED_WARP over the policy default)"',
+         "the effective shared warp setting is not logged")
+    need(init, "Shader::Backend::SPIRV::mesh_fallback_shared_warp ? 1 : 0);",
+         "the log does not use the effective shared warp setting")
     if not check or "mesh_fallback_shared_warp &&" not in " ".join(check.group(1).split()) or \
             '"RX_VK_MESH_SHARED_WARP_CHECK"' not in check.group(1):
         raise SystemExit("the check is not RX_VK_MESH_SHARED_WARP_CHECK over the switch")
@@ -130,6 +134,11 @@ def planner():
                         ("Const(WARP_WAIT)", "bounded"), ("OpAtomicLoad(U32[1], pointer", "an atomic read of the word"),
                         ("MeshFallbackWarpCounter(WARP_COUNTER_WAITS)", "counted when it gives up")):
         need(define, needed, f"the wait is not {why}")
+    need(define, "spv::MemorySemanticsMask::Acquire | spv::MemorySemanticsMask::WorkgroupMemory",
+         "the wait does not acquire workgroup data")
+    need(define, "const Id seen{OpAtomicLoad(U32[1], pointer, Const(static_cast<u32>(spv::Scope::Workgroup)),\n"
+                 "                               Const(static_cast<u32>(semantics)))};",
+         "the wait does not use the workgroup acquire semantics")
     mesh = block(ctx, "void EmitContext::DefineMesh(")
     need(mesh, "DefineSharedWarp();", "DefineMesh does not make the shared warp")
     # (with it, no subgroup capability or input: the stage can run at any lane count; its check keeps them)
@@ -145,6 +154,19 @@ def planner():
 
 def emission():
     warp = (SPIRV / "emit_spirv_warp.cpp").read_text(encoding="utf-8")
+    arrival = block(warp, "void WarpOr(")
+    need(arrival, "spv::MemorySemanticsMask::AcquireRelease | spv::MemorySemanticsMask::WorkgroupMemory",
+         "the arrival RMW does not publish and carry workgroup data")
+    need(arrival, "ctx.OpAtomicOr(ctx.U32[1], WarpWord(ctx, word), WarpScope(ctx), ctx.Const(static_cast<u32>(semantics)), bits);",
+         "the arrival RMW does not use the ordering semantics")
+    need(block(warp, "Id WarpScope("), "spv::Scope::Workgroup", "the arrival RMW does not use workgroup scope")
+    for fn, arrival_word in (("Id SharedBallot(", "word + 1"), ("Id SharedShuffle(", "word + 32"),
+                             ("Id SharedBroadcast(", "word + 1"), ("void WarpOpenRegion(", "word + 1")):
+        body = block(warp, fn)
+        signal = body.index(f"WarpOr(ctx, {arrival_word}, ctx.warp_bit);")
+        wait = body.index(f"WarpWait(ctx, {arrival_word},")
+        if signal >= wait or "WarpOr(ctx, word," not in body[:signal] and "ctx.OpAtomicExchange(" not in body[:signal]:
+            raise SystemExit(f"{fn} does not publish data before signaling and waiting")
     for fn, shared in (("Id EmitLaneId(", "ctx.warp_lane"), ("Id EmitVoteAll(", "SharedBallot(ctx, pred)"),
                        ("Id EmitVoteAny(", "SharedBallot(ctx, pred)"), ("Id EmitVoteEqual(", "SharedBallot(ctx, pred)"),
                        ("Id EmitSubgroupBallot(", "SharedBallot(ctx, pred)"), ("Id EmitSubgroupEqMask(", "ctx.warp_bit"),

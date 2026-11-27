@@ -492,7 +492,7 @@ fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_ho
     // the cold unit's not)
     o.fp_nan_mid = Some(BTreeSet::new());
     let (on, log) = logged(&o);
-    assert!(log.contains("LONGSHOT_FP_NAN_MID: 1 of the 1 float fast paths of the functions given it"), "{log}");
+    assert!(log.contains("LONGSHOT_FP_NAN_MID, in the 2 units made now (not those kept from before): 1 of the 1 float fast paths of the functions given it"), "{log}");
     assert_eq!((on.how, on.units_lifted), (How::Lifted, 2));
     assert_ne!(on.key, off.key);
     let off_units = by_name(&off.units);
@@ -519,7 +519,10 @@ fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_ho
     o.fp_nan_mid = Some(BTreeSet::from([F0]));
     let (none, log) = logged(&o);
     assert_eq!(texts(&o, &none.units), off_texts);
-    assert!(log.contains("LONGSHOT_FP_NAN_MID: 0 of the 0 float fast paths"), "the line with none given it: {log}");
+    assert!(
+        log.contains("2 units made now (not those kept from before): 0 of the 0 float fast paths"),
+        "none given it: {log}"
+    );
     // (and off again: the first lift's key and units)
     o.fp_nan_mid = None;
     let back = run(&o, &quiet()).unwrap();

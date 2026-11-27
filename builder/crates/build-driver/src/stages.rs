@@ -210,18 +210,27 @@ impl Lifted {
 
     /// The units whose texts were made noted in gen/'s `units.txt` (after the compile, whatever came of it).
     pub fn note_texts(&self, r: &Reporter) {
-        let Some(t) = &self.texts else { return };
-        if let Some(note) = t.0.fp_nan_mid_note() {
-            r.log(note);
-        }
-        if let Err(e) = t.0.finish() {
-            r.log(format!("lift: the units' list not updated ({e}): the next build makes those units' texts again"));
+        if let Some(t) = &self.texts {
+            t.note(r);
         }
     }
 }
 
 /// The lift's units' texts, made for the compile ([`lift::whole::Texts`]).
 pub struct LiftTexts(pub lift::whole::Texts);
+
+impl LiftTexts {
+    /// After the compile, whatever came of it (the build's and a compile alone's): what the lift's options did in the
+    /// texts made (the log's line), and those units noted in gen/'s `units.txt`.
+    pub fn note(&self, r: &Reporter) {
+        if let Some(note) = self.0.fp_nan_mid_note() {
+            r.log(note);
+        }
+        if let Err(e) = self.0.finish() {
+            r.log(format!("lift: the units' list not updated ({e}): the next build makes those units' texts again"));
+        }
+    }
+}
 
 impl std::fmt::Debug for LiftTexts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -421,7 +430,7 @@ mod tests {
         let e = lift_options_from(&ask, &with("1", "f_81c7f880,f_zz")).unwrap_err().to_string();
         assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("\"f_zz\""), "{e}");
         // (the texts a compile alone makes: refused the same, not made with the option off)
-        let e = lift_texts_from(&ask, None, &with("1", "f_zz")).err().expect("a bad list refused").to_string();
+        let e = lift_texts_from(&ask, None, &with("1", "f_zz")).expect_err("a bad list refused").to_string();
         assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP"), "{e}");
         assert!(lift_texts_from(&ask, None, &with("1", "f_81c7f880")).unwrap().is_some());
         let o = lift_options_from(&ask, &with("1", "f_81c7f880")).unwrap();

@@ -23,6 +23,8 @@ hold up. Timed runs of one group (the name's first word) go one at a time. Insid
 marker set, or a running job's process above it, whatever environment reached it) `run` runs CMD directly, with the job's
 markers: a job never queues again.
 
+A build job's cargo gets the checkout's own warm target folder in the development folder's target-shared/ and the
+PC's sccache, unless its environment sets CARGO_TARGET_DIR or RUSTC_WRAPPER (cargoenv.py: why not one folder for all).
 A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an GAME_, RX_ or A64_ variable (those are the
 build's and the game's switches: a variable naming the job would change what every job builds or runs); TMPDIR moved off a RAM file
 system; for the GPU modes its own NVIDIA shader cache folder (LONGSHOT_QUEUE_NV_CACHE); on Linux its own systemd scope (the
@@ -51,7 +53,7 @@ import sys
 import threading
 import time
 
-from . import common, procs
+from . import cargoenv, common, procs
 
 PRIO = {"high": 0, "normal": 1, "low": 2}
 AGING = 1800   # (seconds of waiting that move a ticket up one level)
@@ -780,6 +782,8 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
     environ = dict(os.environ if environ is None else environ)
     s = settings(environ) if s is None else s
     cwd = cwd or os.getcwd()
+    if mode == "build":   # (a build's cargo: the checkout's warm target folder and the PC's compiler cache, cargoenv.py)
+        environ.update(cargoenv.defaults(cargoenv.checkout(cwd), environ))
     found = job_here(environ, s)
     if found:
         inside, marks = found

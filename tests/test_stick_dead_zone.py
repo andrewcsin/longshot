@@ -64,9 +64,7 @@ def main():
           "hos_filter_stick(hos_sdl_pad_axis(gc, AX_LX), hos_sdl_pad_axis(gc, AX_LY), z, v)" in poll and
           "hos_filter_stick(hos_sdl_pad_axis(gc, AX_RX), hos_sdl_pad_axis(gc, AX_RY), z, v + 2)" in poll,
           "SDL must filter both sticks with the menu's dead zone")
-    option = replay[replay.index("t.option = "):]
-    option = option[:option.index("};") + 2]
-    check("if (id == 11) return opts.stick_dead_zone;" in option, "the host cannot see the menu's row (option 11)")
+    check("t.option = " not in replay, "vk_replay.cpp: the renderer still answers settings by number (t.option, #2434 f)")
     check("int stick_dead_zone = 0;" in header, "the option's default is not 0 (Default)")
     row = re.search(r'\{TAB_CONTROLS, "Stick dead zone", &opts\.stick_dead_zone, 0, 5, 1, tx_stick_dead_zone,\s*"[^}]*\},',
                     menu)

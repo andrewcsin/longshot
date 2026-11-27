@@ -110,9 +110,12 @@ int hos_vcore_away(void) { aways++; return 1; }
 void hos_vcore_back(void) { backs++; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 #include "hos_zstd.c"
-int rx_option(int id, int otherwise) {   /* (the renderer: ZS_RENDERER_ZSTD's value for HOS_OPT_NATIVE_ZSTD, unset: no renderer) */
+const LsRendererStatus *rx_status(void) {   /* (the renderer's status: ZS_RENDERER_ZSTD its native_zstd, unset: no renderer) */
+    static LsRendererStatus st;
     const char *e = getenv("ZS_RENDERER_ZSTD");
-    return id == HOS_OPT_NATIVE_ZSTD && e ? atoi(e) : otherwise;
+    if (!e) return NULL;
+    st.native_zstd = (uint8_t)atoi(e);
+    return &st;
 }
 static FILE *in;
 static void rd(void *p, size_t n) {
@@ -230,9 +233,12 @@ static int cold_env_on(const char *name) {
 }
 #define env_on cold_env_on
 #include "hos_zstd.c"
-int rx_option(int id, int otherwise) {   /* (the renderer: ZS_RENDERER_ZSTD's value for HOS_OPT_NATIVE_ZSTD, unset: no renderer) */
+const LsRendererStatus *rx_status(void) {   /* (the renderer's status: ZS_RENDERER_ZSTD its native_zstd, unset: no renderer) */
+    static LsRendererStatus st;
     const char *e = getenv("ZS_RENDERER_ZSTD");
-    return id == HOS_OPT_NATIVE_ZSTD && e ? atoi(e) : otherwise;
+    if (!e) return NULL;
+    st.native_zstd = (uint8_t)atoi(e);
+    return &st;
 }
 #undef env_on
 THR_FN(call) {
@@ -692,7 +698,8 @@ def build(cxx, tmp, broken=False, conc=False):
             subprocess.run([cc, "-c", str(ZSTD / f), "-o", str(o), "-w"] + flags, check=True)
         objs.append(str(o))
     exe = d / "fixture.exe"
-    subprocess.run([cc, "-std=gnu11", "-include", str(ENV_ON_H), "-include", str(VK_API_H), "-Wall", "-Wextra", "-I", str(d), str(d / "fixture.c"),
+    subprocess.run([cc, "-std=gnu11", "-include", str(ENV_ON_H), "-include", str(VK_API_H), "-Wall", "-Wextra", "-I", str(d),
+                    "-I", str(ROOT / "host"), str(d / "fixture.c"),
                     "-o", str(exe)] + flags + objs + (["-pthread"] if conc and os.name != "nt" else []), check=True)
     return exe
 

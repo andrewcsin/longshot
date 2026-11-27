@@ -1228,14 +1228,13 @@ int nvn_present_nowait(const char *env, int option) {
    does. Kept once the renderer has answered; HOS_PRESENT_NOWAIT=0 with the render thread (a test): polled. Otherwise
    the call is made as the game made it. */
 int hos_site_present_event_poll(Ctx *A64_NOESC c) {
-    int rx_option(int id, int otherwise);   /* (rx_backend.c: the renderer's answer, `otherwise` with none) */
     static int nowait = -1;
     int now = nowait;
     if (now < 0) {
         const char *e = getenv("HOS_PRESENT_NOWAIT");
         const LsRendererStatus *rx_status(void);   /* (rx_backend.c: the renderer's status, NULL with none) */
         const LsRendererStatus *st = e ? NULL : rx_status();
-        now = nvn_present_nowait(e, e ? 0 : st ? (st->render_thread & 1) : rx_option(HOS_OPT_RENDER_THREAD, -1));
+        now = nvn_present_nowait(e, e ? 0 : st ? (st->render_thread & 1) : -1);
         if (now >= 0) nowait = now;
     }
     if (now > 0) {

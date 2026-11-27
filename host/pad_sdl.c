@@ -240,7 +240,6 @@ static int hd_poll(int i, const uint8_t side[3][4], long long now) {
 /* (motion) the sensors on while Motion controls is on (HOS_OPT_GYRO, on without the menu), off otherwise; the pad with
    them that was used last read into the filter. count: the pads open */
 static void motion_poll(int64_t now, int count) {
-    int rx_option(int id, int otherwise);
     static int debug = -1;   /* (HOS_MOTION_DEBUG, read once) */
     if (debug < 0) debug = env_on("HOS_MOTION_DEBUG");
     const int want = HOS_SETTING(motion_controls, HOS_OPT_GYRO, 1) != 0;
@@ -371,7 +370,6 @@ static void motion_poll(int64_t now, int count) {
 /* (longshot) a motion-only pad's own presses (host/steam_pads.h): they are not the game's input, but they still mark it
    the pad used last, which motion_poll reads motion from */
 static void motion_only_used(int i, int64_t now) {
-    int rx_option(int id, int otherwise);
     const int z = HOS_SETTING(stick_dead_zone, 11, 0);   /* (the menu's Stick dead zone) */
     uint64_t sig = 0;
     for (int k = BTN_A; k <= BTN_RIGHT; k++)
@@ -675,7 +673,6 @@ static void pads_poll(void) {
         uint64_t b = 0;
         int32_t s[4] = {0};
         int count = 0;
-        int rx_option(int id, int otherwise);
         /* (longshot) the Controls page's Vibration (Auto, Basic, Off) and Vibration strength (percent of the game's, every
            backend's: host/vibration.h). An options file's Rumble strength of 0 is Off */
         int strength = HOS_SETTING(rumble_strength, 9, 100);

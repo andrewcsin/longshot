@@ -312,16 +312,9 @@ impl PostSink for Sink {
     }
 
     fn renderer(&self) -> RendererFacts {
-        // (the renderer's status; its options where it gives none)
-        host_sys::settings_link::status().map_or_else(
-            || {
-                facts(
-                    host_sys::options::renderer(RENDER_STATE_OPTION, 0),
-                    host_sys::options::renderer(MEMORY_TIER_OPTION, 0),
-                )
-            },
-            |s| facts(i32::from(s.render_state), i32::from(s.memory_tier)),
-        )
+        // (the renderer's status; nothing known with none)
+        host_sys::settings_link::status()
+            .map_or_else(|| facts(0, 0), |s| facts(i32::from(s.render_state), i32::from(s.memory_tier)))
     }
 
     fn reshade_split(&self, split: Option<f32>) {
@@ -336,11 +329,6 @@ const RESHADE_SPLIT_OPTION: i32 = 3996;
 fn reshade_split_value(split: Option<f32>) -> i32 {
     split.map_or(-1, |s| (s.clamp(0.0, 1.0) * 10000.0).round() as i32)
 }
-
-/// `HOS_OPT_RENDER_STATE` (gpu/vk/vk_api.h): the renderer's state's bits, `HOS_RENDER_*`.
-const RENDER_STATE_OPTION: i32 = 3997;
-/// `HOS_OPT_MEMORY_TIER`: the tier the Quality preset or Auto picked, 1 to 5 (0 not known yet).
-const MEMORY_TIER_OPTION: i32 = 3998;
 
 /// The renderer's state from its answers: `HOS_RENDER_HDR` 1, `HOS_RENDER_NATIVE_HDR` 2, `HOS_RENDER_MENU_OPEN` 4; a
 /// tier of 1 to 5.

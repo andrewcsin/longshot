@@ -2,8 +2,8 @@
    recording is, and the format) to the switches, the menu and bridge controls, the file and the log. The places that call
    here are the ones where input reaches the game: host/nn_hid.c (each read of controller No.1, and of the motion sensors),
    host/mouse_native.c (the native mouse camera, in the player camera's update), game-core's menus.rs (the mouse in the game's
-   menus), host/hos_main.c (Link's update: the marks, the anchors and the Debug tools' actions) and host/rx_backend.c
-   (rx_option: the Debug tools' rows a replay answers).
+   menus), host/hos_main.c (Link's update: the marks, the anchors and the Debug tools' actions) and the game side
+   (game_movie_setting: the Debug tools' rows a replay answers).
 
    A recording starts from the switches at the game's start (HOS_INPUT_RECORD, HOS_INPUT_PLAY), or at run time from the
    Insert menu's Debug tab or the control bridge (hos_input_record_start, hos_input_play_start); it ends at its stop, the
@@ -26,7 +26,7 @@
    The Debug tools' actions (teleports, the age, items, Mark and Return, the hour) are recorded where the game takes them,
    and the Debug tools' rows that change what the game does (heart protection, flight, the free camera, Link's speed,
    damage taken) at the start and at each change: a replay takes no live action (the menu's, HOS_INPUT_LIVE's or the
-   bridge's), gives the recorded ones at their frame, and answers rx_option for those rows with the recording's values,
+   bridge's), gives the recorded ones at their frame, and answers the game side's settings for those rows with the recording's values,
    so the player's own menu does not change the replay, nor the replay the player's menu.
    HOS_INPUT_PLAY=<file>: gives the game the recording from the same point (the header's "from"), and nothing of the player's
    devices, the script or the bridge until it ends; then the game's input is the player's again. Each of Link's updates is
@@ -73,7 +73,6 @@
 extern volatile LONG64 hos_present_count;          /* (host/nvn_native.c: the game's presents) */
 extern volatile uint32_t hos_frame_seconds_bits;   /* (host/nn_vi.c: 0 while the step is the game's own) */
 extern volatile uint64_t hos_step_probe;           /* (host/nn_vi.c: the game's step object, its +0xd58 the game clock) */
-int rx_option(int id, int otherwise);              /* (host/rx_backend.c: 0, the Game speed row: 1 Real time) */
 const char *hos_version(void);                     /* (host/hos_main.c) */
 extern const char *hos_user_dir;                   /* (host/nn_fs.c: the player's folder) */
 

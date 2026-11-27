@@ -240,18 +240,36 @@ pub fn capabilities() -> Option<LsCapabilities> {
     }
 }
 
-/// Whether the Insert menu is open or the mods' UI holds the game's input (`input_held`, as the renderer's option 1
-/// said it), from [`status`]; that option where the renderer gives no status (the fake game's).
+/// Whether the Insert menu is open or the mods' UI holds the game's input (`input_held`), from [`status`]; the fake
+/// renderer's option 1 in the fake game.
 #[must_use]
 pub fn menu_open() -> bool {
     #[cfg(not(feature = "fake"))]
     {
-        status().map_or_else(|| crate::options::renderer(1, 0) != 0, |s| s.input_held != 0)
+        status().is_some_and(|s| s.input_held != 0)
     }
     #[cfg(feature = "fake")]
     {
         // (the fake game's menu opens by its option, whatever status a test gives)
-        crate::options::renderer(1, 0) != 0
+        crate::fake::renderer_option(1).unwrap_or(0) != 0
+    }
+}
+
+/// The game's settings as the host reads them now (the latest snapshot, `game_settings()`); `None` before the game's
+/// first. The fake game's: the last one [`apply`] handed over.
+#[must_use]
+pub fn now() -> Option<LsSettings> {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: the snapshot behind the pointer stays alive two changes past the next (settings_now.rs), long enough
+        // for this copy.
+        let p = unsafe { crate::ffi::game_settings() };
+        // SAFETY: non-null, a whole LsSettings.
+        (!p.is_null()).then(|| unsafe { (*p).clone() })
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::lock(&fake::APPLIED).clone()
     }
 }
 

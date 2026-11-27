@@ -47,7 +47,7 @@ mkw-recomp so its fixes still apply as a patch, which is why game-specific code 
 about the game is in `game/` ([its README](../../../game/README.md)). The line between them is two headers:
 
 - [`host/game_host.h`](../../../host/game_host.h): what the host gives the game. Guest memory and `Ctx`, calling the
-  game's functions (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the
+  game's functions (`game_call`), the RomFS and the file readers, logging, the settings (the game's snapshot, `game_settings()`, and the renderer's status, `rx_status`), input, the
   frame's clock, the input recordings and the button prompts. `game/` includes it and nothing else of `host/` or
   `gpu/` (bar the lift's runtime, `a64.h`).
 - [`game/game.h`](../../../game/game.h): what the game gives the host and the renderer. Its start (`game_init`), the
@@ -728,8 +728,8 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    `fx_copy.frag` in the same rendering: a live before/after for `longshot/ui`'s `Compare`, at no extra pass. An effect's nits are RGBA16F, or RGBA32F (`GamePass.hdr`
    2, version 62: `hdr_encode.comp`'s `HDR_NITS32`, the stage's images) while one that asks for them runs on a GPU that is
    not small (`device_policy.h` `small_vram_textures`, or integrated: half floats there, logged once; each output effect's "made" line names the format it got).
-8. **The renderer's state is one option.** `gfx.renderer()` reads `rx_option(HOS_OPT_RENDER_STATE)` (an HDR10 swapchain,
-   `present_native_pq`, `menu_is_open()`, as bits) and `HOS_OPT_MEMORY_TIER` through `longshot-game::post`'s sink, when a
+8. **The renderer's state is its status.** `gfx.renderer()` reads `LsRendererStatus.render_state` (an HDR10 swapchain,
+   `present_native_pq`, `menu_is_open()`, as bits) and `.memory_tier` through `longshot-game::post`'s sink, when a
    mod calls it: nothing is pushed to the game side.
 
 ## Program hooks

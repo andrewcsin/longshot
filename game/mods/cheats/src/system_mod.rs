@@ -58,9 +58,6 @@ const AUTOSAVE_ROW: &str = "autosave:";
 /// The mod that declares it.
 const AUTOSAVE_MOD: &str = "system/developer";
 
-/// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
-const INSERT_MENU_OPTION: i32 = 1;
-
 // ---- the rows on the game's Debug knobs ----
 
 /// What the rows say, read once.
@@ -237,7 +234,7 @@ impl SwitchStore for StoredSwitches<'_> {
 
 /// Whether the Insert menu is open now.
 fn insert_menu_open() -> bool {
-    host_sys::options::renderer(INSERT_MENU_OPTION, 0) != 0
+    host_sys::settings_link::menu_open()
 }
 
 // ---- the mod ----

@@ -9,7 +9,7 @@
    - guest memory and Ctx, the guest window, logging, the clock, the host's allocations and its chains (hos.h);
    - calling the game's own functions (game_call.h: game_call, game_call_more);
    - the RomFS and its file readers (romfs.h), the resource size tables (restbl.h);
-   - the settings file's path (options_path.h) and the options' values (rx_option, below: the game's ids in
+   - the settings file's path (options_path.h) and the options' old ids (the game's in
      game/options.h, the others in gpu/vk/vk_api.h with HOS_MOUSE_*);
    - the switches' one rule (env_on: gpu/vk/compat/longshot_env.h);
    - the widescreen picture's size (hos_wide_size.h);
@@ -47,7 +47,6 @@
 extern "C" {
 #endif
 /* ---- the options (host/rx_backend.c) */
-int rx_option(int id, int otherwise);   /* an option's value as the Insert menu has it, else otherwise */
 void rx_option_set(int id, int value);  /* the game's change of one, which the menu shows */
 /* (version 57) the Insert menu's settings as declarations (vk_api.h MkwVkRenderer renderer_setting_*): the renderer's, 0,
    NULL or "" without one (docs/dev/reference/settings-declarations.md) */

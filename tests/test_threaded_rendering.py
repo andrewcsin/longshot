@@ -579,11 +579,11 @@ def check_sources(s):
     # (the host: the present poll asks the renderer, which answers async_on(), the render thread's half)
     if "enum { HOS_OPT_RENDER_THREAD = 58 };" not in s["api"]:
         bad.append("vk_api.h: HOS_OPT_RENDER_THREAD is not option 58")
-    if "if (id == HOS_OPT_RENDER_THREAD) return async_on();" not in block(s["replay"], "t.option = [](int id) -> int {"):
-        bad.append("vk_replay.cpp: the option callback no longer answers HOS_OPT_RENDER_THREAD with async_on()")
+    if "menu_render_thread() ? 1 : 0" not in block(s["menu"], "int menu_renderer_status(LsRendererStatus* out) {"):
+        bad.append("vk_menu.cpp: the renderer's status no longer says whether the render thread runs (render_thread bit 0)")
     poll = block(s["native"], "int hos_site_present_event_poll(")
-    if "nvn_present_nowait(e, e ? 0 : rx_option(HOS_OPT_RENDER_THREAD, -1));" not in poll or 'getenv("HOS_PRESENT_NOWAIT")' not in poll:
-        bad.append("nvn_native.c: the present poll is not HOS_PRESENT_NOWAIT when set, else the renderer's HOS_OPT_RENDER_THREAD")
+    if "nvn_present_nowait(e, e ? 0 : st ? (st->render_thread & 1) : -1);" not in poll or 'getenv("HOS_PRESENT_NOWAIT")' not in poll:
+        bad.append("nvn_native.c: the present poll is not HOS_PRESENT_NOWAIT when set, else the renderer status's render_thread")
 
     # (the count: usable_cores beside usable_cpus, by the cores' masks, declared; the facts and the policy count cores too)
     marker = "unsigned usable_cores() {"

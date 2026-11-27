@@ -34,8 +34,9 @@ def abi_field(key):
 
 
 # HOS_SETTING(field, id, otherwise) as a check's cut of host code reads it: the field must be one of the game's snapshot
-# (LsSettings: a misspelt or missing field does not compile) and the value is the check's rx_option stub's for the
-# row's number, so a check that sets a row by number keeps doing so (the header's own fallback until #2434 step f).
+# (LsSettings: a misspelt or missing field does not compile) and the value is the check's own stand-in's for the old
+# row number, named rx_option after the renderer's call that once answered it (gone, #2434 f: the host reads the
+# snapshot), so a check that sets a setting by its number keeps doing so.
 HOS_SETTING_C = (
     '#include "%s"\n' % (ROOT / "game" / "settings_abi.h").as_posix()
     + "#define HOS_SETTING(field, id, otherwise) \\\n"

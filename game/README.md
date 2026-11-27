@@ -11,7 +11,7 @@ The line is two headers, one each way. `tests/test_game_boundary.py` checks it.
 
 | Header | What it is | Who includes it |
 |---|---|---|
-| [`host/game_host.h`](../host/game_host.h) | What the host gives the game: guest memory and `Ctx`, calling guest code (`game_call`), the RomFS and the file readers, logging, the options (`rx_option`), input, the frame's clock, the input recordings, the button prompts, the mods' network engine (`hos_net_*`), the run's switches and quit | `game/` only (with the lift's runtime, `a64.h`) |
+| [`host/game_host.h`](../host/game_host.h) | What the host gives the game: guest memory and `Ctx`, calling guest code (`game_call`), the RomFS and the file readers, logging, the settings (`game_settings()`, `rx_status`), input, the frame's clock, the input recordings, the button prompts, the mods' network engine (`hos_net_*`), the run's switches and quit | `game/` only (with the lift's runtime, `a64.h`) |
 | [`game/game.h`](game.h) | What the game gives the host and the renderer: its start (`game_init`), the frame's hooks, input hooks, the control bridge's game commands, the Mods and Cheats pages, the performance summary, the files mods replace, the game's rows of the Insert menu, the system mods' IPC endpoints the network engine opens (`game_system_ipc`) | `host/` and `gpu/` (with [`game/options.h`](options.h), the game's option ids) |
 
 A file of `host/` or `gpu/` names no `game_` or `hos_game_` symbol: the game's hooks go by `game.h`'s generic names.

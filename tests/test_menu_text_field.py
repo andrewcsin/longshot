@@ -835,7 +835,7 @@ def main():
     need(menu, r'\{TAB_GRAPHICS, "Custom output size", nullptr,', "vk_menu.cpp: no Custom output size row")
     need(menu, r'const FieldRow field_rows\[\] = \{\{"Custom output size", &output_field, output_field_apply\}\};',
          "vk_menu.cpp: Custom output size is not a text field")
-    need(hid, r"static int key\(int vk\) \{ return !rx_option\(1, 0\) &&",
+    need(hid, r"static int key\(int vk\) \{ return !hos_input_held\(\) &&",
          "nn_hid.c: the game's keys are not held back while the menu (and so a field) has the keyboard")
     print("PASS: the text field's wiring: the interface's take_text, WM_CHAR, SDL's text input, the menu's focus and TYPE")
 

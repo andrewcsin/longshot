@@ -220,14 +220,8 @@ def option_ids():
             name, _, given = n.partition("=")   # (a later name's own value: game/options.h's HOS_OPT_SKIP_TITLE = 44)
             at = int(given) if given.strip() else at + 1
             value[name.strip()] = at
-    table = block(replay, replay.index("t.option = [](int id) -> int {"))
-    ids = []
-    for name in re.findall(r"\bid == (\w+)", table):
-        ids.append(int(name) if name.isdigit() else value[name])
-    if len(ids) != len(set(ids)):
-        raise SystemExit("vk_replay.cpp: an option id is read twice: %s" % sorted(ids))
-    if not re.search(r"\bid == 9 \? opts\.rumble\b", table):
-        raise SystemExit("vk_replay.cpp: option 9 is not the menu's Vibration strength")
+    if "t.option = " in replay:   # (#2434 f, MKWVK 75: the host reads it from the game's snapshot, not by number)
+        raise SystemExit("vk_replay.cpp: the renderer still answers settings by number (t.option)")
     users = []
     for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):

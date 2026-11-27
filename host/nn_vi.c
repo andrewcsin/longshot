@@ -102,11 +102,11 @@ HLE(_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE) {
 /* (longshot) the Insert menu's HDR set to Native on an HDR10 swapchain: an HDR10 display (format 1, which makes the game present PQ
    codes in 10 bits) of the menu's peak; otherwise SDR, as a desktop window is */
 HLE(_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE) {
-    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; its options with none) */
-    const int native = st ? st->hdr_native : rx_option(HOS_OPT_HDR_NATIVE, 0);
+    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; SDR with none) */
+    const int native = st ? st->hdr_native : 0;
     *(uint8_t *)GP(ARG(0)) = (uint8_t)native;
     if (ARG(1)) G32(ARG(1)) = native ? 1 : 0;
-    if (ARG(2)) *(uint16_t *)GP(ARG(2)) = native ? (uint16_t)hos_setting_clamp(rx_option(HOS_OPT_HDR_PEAK, 1000), 400, 10000) : 0;
+    if (ARG(2)) *(uint16_t *)GP(ARG(2)) = native ? (uint16_t)hos_setting_clamp(HOS_SETTING(hdr_peak_brightness, HOS_OPT_HDR_PEAK, 1000), 400, 4000) : 0;
     static int logged = -1;
     if (logged != native) logged = native, hos_log("vi: QueryDisplayHdrStatus -> %s", native ? "HDR10 (the game's native HDR)" : "SDR");
     RET(0);
@@ -114,7 +114,7 @@ HLE(_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE)
 /* nn::vi::QueryDisplayHdrPaperWhite(unsigned short*, Display const*) -> Result */
 HLE(_ZN2nn2vi25QueryDisplayHdrPaperWhiteEPtPKNS0_7DisplayE) {
     const LsRendererStatus *st = rx_status();
-    *(uint16_t *)GP(ARG(0)) = (st ? st->hdr_native : rx_option(HOS_OPT_HDR_NATIVE, 0)) ? (uint16_t)hos_setting_clamp(rx_option(HOS_OPT_HDR_WHITE, 203), 80, 500) : 203;
+    *(uint16_t *)GP(ARG(0)) = (st && st->hdr_native) ? (uint16_t)hos_setting_clamp(HOS_SETTING(hdr_paper_white, HOS_OPT_HDR_WHITE, 203), 80, 400) : 203;
     RET(0);
 }
 /* nn::vi::QueryDisplayVrrSupported(bool*, Display const*) -> Result */
@@ -150,7 +150,6 @@ static volatile int present_interval = 1;
    own limiter and step when the cap comes down. HOS_FPS_MAX=30 or <61-1000> goes over the row for a run, with any number (a 75 or
    100 Hz screen) where the row has steps. Unset or 60: 60, as on the console */
 int hos_ini_option(const char *key, int otherwise);   /* (nn_applet.c) */
-int rx_option(int id, int otherwise);
 enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while a movie plays, issue #73, below) */
 /* (longshot, issue #73: the wall time of the movie player's last update, ns, 0 before the first: the game side stamps it
    at each update of a movie player (the site movie.frameCount, f_83b7c710; game/game.h game_movie_seen_ns) and
@@ -221,7 +220,6 @@ int hos_vi_native_interval(Ctx *c, int requested) {
        paced to the game's interval, as before */
     static int game_interval = -1;
     if (game_interval < 0) game_interval = env_on("HOS_GAME_INTERVAL");
-    int rx_option(int id, int otherwise);
     const int clamped = requested < 1 ? 1 : requested > 4 ? 4 : requested;
     /* (longshot) 30 has its own display period; interval 2 would pace it to 15.
        It also keeps real time even when the saved Game speed is Per frame. */
@@ -338,12 +336,12 @@ static void realtime_step(int64_t now) {
     fps_refresh();   /* (the menu's Game frame rate cap, in play: this present and the pacing after it run at it) */
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
        unset and the 3D came out black. The dynamic path runs a few frames first, as when the menu turns it on in game) */
-    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; its options with none) */
-    hos_fixed_resolution = !(st ? st->dynres : rx_option(2, 1)) && hos_dynres_runs >= 30;
-    hos_scene_rgba16f = hos_scene_rgba16f_wanted && (st ? st->hdr_native : rx_option(HOS_OPT_HDR_NATIVE, 0)) != 0;
+    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; with none, dynamic and SDR) */
+    hos_fixed_resolution = !(st ? st->dynres : 1) && hos_dynres_runs >= 30;
+    hos_scene_rgba16f = hos_scene_rgba16f_wanted && st && st->hdr_native;
     {   /* (the Insert menu's Resolution: the fixed path's scale in 1/10000, live; HOS_RES_SCALE
            below stays over it) */
-        const int scale = st ? st->dynres_scale : rx_option(3, 0);
+        const int scale = st ? st->dynres_scale : 0;
         if (scale > 0 && !getenv("HOS_RES_SCALE")) {
             const float v = scale / 10000.0f;
             memcpy((void *)&hos_fixed_scale_bits, &v, 4);

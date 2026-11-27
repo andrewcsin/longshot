@@ -152,13 +152,11 @@ def source_checks():
             name, _, given = n.partition("=")   # (a later name's own value: game/options.h's HOS_OPT_SKIP_TITLE = 44)
             at = int(given) if given.strip() else at + 1
             value[name.strip()] = at
-    table = block(replay, replay.index("t.option = [](int id) -> int {"))
-    ids = [int(n) if n.isdigit() else value[n] for n in re.findall(r"\bid == (\w+)", table)]
-    if len(ids) != len(set(ids)):
-        raise SystemExit("vk_replay.cpp: an option id is read twice: %s" % sorted(ids))
-    for name, field in (("HOS_OPT_VOLUME", "volume"), ("HOS_OPT_MUTE_BACKGROUND", "mute_background")):
-        if not re.search(r"\bid == %s(\) return | \? )opts\.%s\b" % (name, field), table):
-            raise SystemExit("vk_replay.cpp: %s is not the menu's opts.%s" % (name, field))
+    if "t.option = " in replay:   # (#2434 f, MKWVK 75: the host reads them from the game's snapshot, not by number)
+        raise SystemExit("vk_replay.cpp: the renderer still answers settings by number (t.option)")
+    for name in ("HOS_OPT_VOLUME", "HOS_OPT_MUTE_BACKGROUND"):
+        if name not in value:
+            raise SystemExit("vk_api.h: %s, the input movies' and the old files' number, is gone" % name)
     header, menu = read("gpu", "vk", "vk_menu.h"), read("gpu", "vk", "vk_menu.cpp")
     for default in ("int volume = 100;", "int mute_background = 0;"):
         if default not in header:

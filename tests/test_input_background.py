@@ -66,10 +66,8 @@ def main():
         raise SystemExit("behind another window the pads are never read")
     if "key(" in behind or "mouse" in behind:
         raise SystemExit("behind another window the keyboard or mouse would reach the game")
-    option = replay[replay.index("t.option = "):]
-    option = option[:option.index("};") + 2]
-    if "id == 4 ? opts.pad_background" not in option:
-        raise SystemExit("the host cannot see the menu's row (option 4)")
+    if "t.option = " in replay:   # (#2434 f, MKWVK 75: the host reads the game's snapshot, below)
+        raise SystemExit("vk_replay.cpp: the renderer still answers settings by number (t.option)")
     if '"Controller in background", &opts.pad_background' not in menu:
         raise SystemExit("the Insert menu has no row for it")
     if "HOS_SETTING(controller_in_background, 4, 0)" not in read:

@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 74   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 75   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -52,7 +52,8 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   with GameProgramHook's history_* fields after the CONSTANT ones, and wide_sides in
                                   wide_menus' place, the menu sides and worldDrawn told by the game side; 74: the game's
                                   actions typed, renderer_action, and a mod's screen effects listed, renderer_effects, last:
-                                  game/settings_caps.h's LsRendererAction and LsEffectStatus) */
+                                  game/settings_caps.h's LsRendererAction and LsEffectStatus; 75: no option: the host
+                                  reads its settings from the game's snapshot and the renderer's state from its status) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -152,18 +153,17 @@ enum { HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME = 155 };
    change does, when the game side changed one of its own lines in it without the menu (a mod set a setting kept there:
    host/game_host.c hos_options_save). Far past the rows' numbers */
 enum { HOS_OPT_OPTIONS_SAVE = 3999 };
-/* (longshot) not a row: rx_option(HOS_OPT_MEMORY_TIER, 0) answers the memory tier the Quality preset and Auto picked
+/* (longshot) not a row: LsRendererStatus.memory_tier (HOS_OPT_MEMORY_TIER the old id) is the memory tier the Quality preset and Auto picked
    (1 Minimum ... 5 Ultra; 0 not known yet), for the game side's choices made by it (Shadow resolution's Auto) */
 enum { HOS_OPT_MEMORY_TIER = 3998 };
-/* (longshot) not a row: rx_option(HOS_OPT_RENDER_STATE, 0) answers the renderer's state now, for longshot/gfx's
+/* (longshot) not a row: LsRendererStatus.render_state (HOS_OPT_RENDER_STATE the old id) is the renderer's state now, for longshot/gfx's
    gfx.renderer(): bit 0 an HDR10 swapchain (the Insert menu's HDR presenting), bit 1 the game's own HDR10 picture presented
    (Native HDR: present_native_pq), bit 2 the Insert menu open. Its tier is HOS_OPT_MEMORY_TIER's */
 enum { HOS_OPT_RENDER_STATE = 3997 };
 enum { HOS_RENDER_HDR = 1, HOS_RENDER_NATIVE_HDR = 2, HOS_RENDER_MENU_OPEN = 4 };
-/* (longshot) not a row: rx_option(HOS_OPT_UPSCALER, 0) answers the vendor's upscaler that runs now, one of HOS_UPSCALER_*
+/* (longshot) not a row: LsRendererStatus.upscaler (HOS_OPT_UPSCALER the old id) is the vendor's upscaler that runs now, one of HOS_UPSCALER_*
    (DLAA is DLSS's, FSR 3.1 and FSR 4 are FSR; the game's own network and Off are NONE), for longshot/settings-host's
-   state().upscaler: the About page's trademark line. A renderer older than it answers 0, NONE. The existing option
-   callback: no new member */
+   state().upscaler: the About page's trademark line */
 enum { HOS_OPT_UPSCALER = 3995 };
 enum { HOS_UPSCALER_NONE = 0, HOS_UPSCALER_DLSS = 1, HOS_UPSCALER_FSR = 2, HOS_UPSCALER_XESS = 3 };
 /* (longshot) not a row: rx_option_set(HOS_OPT_RESHADE_SPLIT, v) sets the ReShade preset's before/after line, v ten-thousandths
@@ -659,12 +659,6 @@ typedef struct MkwVkRenderer {
     void (*nvn_texture_created)(const nvn_tex *t);
     /* the CPU set an event's value: in order with the submits (the GPU's waits on it) */
     void (*nvn_event_signal)(uint64_t gpu, uint32_t value);
-    int (*option)(int id);   /* (longshot, the Insert menu) 0: game time follows the clock, 1: the menu is open, 2: dynamic resolution, 3: its fixed scale in percent, 4: the controllers count behind other windows, 5: none (it was Text speed, a setting of the text mod's now), 6: Mouse camera (host/mouse_native.c; 1 native mouse look, 2 off: the mouse is never captured),
-                                7: the mouse's sensitivity in percent, 8: its up and down swapped (host/nn_hid.c),
-                                18 to 23: the Motion page (HOS_OPT_GYRO*: motion controls from a pad's gyroscope, host/pad_sdl.c;
-                                the horizontal and vertical sensitivity in percent, each turned around, the deadzone),
-                                27: the volume in percent, 28: no sound while another window has the focus (host/nn_audio.c),
-                                48: the camera's turn speed in percent of the game's (host/nn_vi.c) */
     /* a submit with its queue */
     void (*nvn_submit_q)(const uint64_t *handles, int n, uint64_t queue);
     /* (longshot) a fence of one queue: the value its own last submission signals (nvnQueueFenceSync) */

@@ -152,7 +152,7 @@ the switches, the controls and the file). It holds:
 
 While a recording plays, the game gets it all in place of the player's devices, the script, the bridge, the mouse and the
 Debug tools' own actions and rows until it ends; then the input is the player's again. The player's menu changes nothing
-in the replay (`rx_option` answers those rows with the recording's), nor the replay the player's menu.
+in the replay (the game side answers those rows with the recording's), nor the replay the player's menu.
 
 ### Starting and stopping
 

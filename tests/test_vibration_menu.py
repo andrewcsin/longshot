@@ -227,12 +227,11 @@ def option_ids():
     check(value.get("HOS_OPT_VIBRATION") == 63 and value.get("HOS_OPT_VIBRATION_STATUS") == 64,
           "gpu/vk/vk_api.h: the Vibration options are not 63 and 64")
     check(not any(n.startswith("HOS_OPT_HAPTIC") for n in value), "gpu/vk/vk_api.h still has the haptics options")
-    table = block(replay, "t.option = [](int id) -> int {")
-    ids = [int(n) if n.isdigit() else value[n] for n in re.findall(r"\bid == (\w+)", table)]
-    check(len(ids) == len(set(ids)), "vk_replay.cpp: an option id is read twice: %s" % sorted(ids))
-    check("if (id == HOS_OPT_VIBRATION) return opts.vibration;" in table, "vk_replay.cpp: t.option does not read Vibration")
-    check("if (id == HOS_OPT_VIBRATION_STATUS) return menu_vibration_status_option();" in table,
-          "vk_replay.cpp: t.option does not give back what the host reported")
+    check("t.option = " not in replay, "vk_replay.cpp: the renderer still answers settings by number (t.option, #2434 f)")
+    menu_cpp = read("gpu", "vk", "vk_menu.cpp")
+    check("out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);" in
+          block(menu_cpp, "int menu_renderer_status(LsRendererStatus* out) {"),
+          "vk_menu.cpp: the renderer's status does not give back what the host reported")
     users = []
     for folder in ("host", "gpu", "game"):
         for path in (ROOT / folder).rglob("*.c*"):

@@ -52,6 +52,7 @@ int rx_option(int id, int fallback) {
     if (id == 0) return !per_frame;
     return fallback;
 }
+const LsRendererStatus* rx_status() { return nullptr; }   // (no renderer status: dynamic resolution, SDR)
 
 // (guest memory: the VRR query writes its answer there; the resolution log reads it)
 alignas(8) unsigned char guest[0x4000];

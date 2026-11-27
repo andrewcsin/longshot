@@ -44,7 +44,6 @@
 int hos_mouse_take(int32_t *dx, int32_t *dy);                                   /* display.c */
 int hos_script_mouse_take(int32_t *dx, int32_t *dy);                            /* nn_hid.c: the script's MX=, MY= */
 void hos_mouse_give_back(int32_t dx, int32_t dy);                               /* display.c */
-int rx_option(int id, int otherwise);
 int hos_pointer_held(void);   /* (pad_mods.h: a mod's pointer capture has the mouse) */
 
 #define LIVE_NS 150000000LL   /* (the camera ran this recently: it takes the mouse) */

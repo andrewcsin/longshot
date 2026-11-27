@@ -345,8 +345,6 @@ unsafe extern "C" {
 
     // ---- options (host/rx_backend.c, host/game_host.c) ----
 
-    /// The host's or the renderer's option of that id: the renderer's own rows, which stay numbered.
-    pub fn rx_option(id: c_int, otherwise: c_int) -> c_int;
     /// The game side's change of an option the menu shows (`rx_option_set`: the Debug tab's inventory counts and age).
     pub fn rx_option_set(id: c_int, value: c_int);
     /// `longshot_options.ini` written again by the Insert menu's writer, the game side's lines with it.
@@ -387,6 +385,8 @@ unsafe extern "C" {
     ) -> c_int;
     /// What this PC can run, as the renderer knows it: 1 filled, 0 not yet.
     pub fn rx_capabilities(out: *mut crate::settings_link::LsCapabilities) -> c_int;
+    /// The game's latest settings snapshot (longshot-game settings_now.rs), null before its first.
+    pub fn game_settings() -> *const crate::settings_abi::LsSettings;
     /// What the renderer does now: 1 filled.
     pub fn rx_renderer_status(out: *mut crate::settings_link::LsRendererStatus) -> c_int;
     /// The game's action, typed (version 74): 1 done, 0 none, -2 refused.

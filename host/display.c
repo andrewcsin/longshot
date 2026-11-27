@@ -273,7 +273,6 @@ static void gm_mouse_moved(HWND w) {
 }
 
 static void mouse_capture(HWND w, int on) {
-    int rx_option(int id, int otherwise);
     if (on && HOS_SETTING(mouse_camera, 6, 0) == 2) return;   /* (Mouse camera Off: the mouse plays no part) */
     if (on == (int)mouse_captured) return;
     mouse_captured = on;

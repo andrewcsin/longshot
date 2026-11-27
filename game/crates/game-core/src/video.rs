@@ -200,9 +200,6 @@ pub fn step_object() -> Option<u64> {
 
 // ---- the camera's turn speed (the sites camera.*Speed*) ----
 
-/// The Insert menu's Camera speed row (`HOS_OPT_CAMERA_SPEED`): percent of the game's own turn speed.
-pub const CAMERA_SPEED_OPTION: i32 = 48;
-
 /// The right stick's camera turn speeds' scale (`f_80643f10` and three more), a float's bits: 1.0 as shipped.
 static CAMERA_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
@@ -260,9 +257,6 @@ pub(crate) fn on_camera_pitch_speed_level2(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 // ---- Game speed's Real time ----
-
-/// Game speed's row (option 0): 1 Real time, 0 Per frame.
-pub const REAL_TIME_OPTION: i32 = 0;
 
 /// Game speed is Real time (the default), not Per frame: read from the renderer's row at each present.
 static REAL_TIME: AtomicBool = AtomicBool::new(true);
@@ -1299,12 +1293,13 @@ static REALTIME: Mutex<Realtime> = Mutex::new(Realtime::new());
 /// The game presented a frame (`realtime_step`'s game part, from `hos_vi_native_presented`), at `now_ns` on the host
 /// clock, the host pacing at `cap` (its `fps_refresh` ran first).
 ///
-/// Reads the renderer's Camera speed and Game speed rows into their knobs, then, once the graphics module is known,
+/// Reads the game's Camera speed and Game speed settings (its snapshot) into their knobs, then, once the graphics module is known,
 /// makes the frame's step: the limiter, the engine's nominal rate and the frame's seconds.
 pub fn presented(now_ns: i64, cap: u32) {
     set_frame_cap(cap);
-    REAL_TIME.store(host_sys::options::renderer(REAL_TIME_OPTION, 1) != 0, Ordering::Relaxed);
-    set_camera_speed(host_sys::options::renderer(CAMERA_SPEED_OPTION, 100));
+    let now = host_sys::settings_link::now();
+    REAL_TIME.store(now.as_ref().is_none_or(|s| s.game_speed != 0), Ordering::Relaxed);
+    set_camera_speed(now.as_ref().map_or(100, |s| s.camera_speed));
     let Some(module) = graphics_module() else { return };
     let present = Present { now_ns, cap, module, per_frame: !real_time(), step_object: step_object() };
     let stepped = lock(&REALTIME).step(&present, switches());

@@ -679,8 +679,8 @@ def wiring():
     check(0 <= asked < debug.find("self.travel.teleport(g, actor, i)") < taken,
           "the Debug tools' action does not go through the recording before it is taken, or is not recorded after")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
-    check("hos_input_movie_option" not in block(backend, "int rx_option(int id, int otherwise) {"),
-          "rx_option still answers a playback's rows (a replay sets the game's settings now)")
+    check("hos_input_movie_option" not in backend and "int rx_option(" not in backend,
+          "the renderer still answers a playback's rows by number (a replay sets the game's settings now)")
     play = block(movie_c, "static void movie_options_play(uint32_t fr) {")
     check("game_movie_setting_value(ids[i], &now) && now != v[i]) game_movie_setting(ids[i], v[i]);" in play,
           "a replay does not set the recording's settings where the game's differ")
@@ -731,7 +731,7 @@ def glue(cc, tmp):
     check(body.count("extern volatile LONG64 hos_present_count;") == 1, "the glue's present count changed its declaration")
     for decl in ("extern volatile LONG64 hos_present_count;", "extern volatile uint32_t hos_frame_seconds_bits;",
                  "extern volatile uint64_t hos_step_probe;",
-                 "int rx_option(int id, int otherwise);", "const char *hos_version(void);",
+                 "const char *hos_version(void);",
                  "int game_current_map(char *out, size_t cap);", "extern const char *hos_user_dir;",
                  "int game_state(int *event, int *loading, int *child);",
                  "int game_destination(int index, const char **child, const char **adult);",

@@ -99,9 +99,12 @@ impl Upscaler {
 /// The vendor's upscaler that runs now; `None` for none, no renderer, or one older than [`UPSCALER_OPTION`].
 #[must_use]
 pub fn upscaler() -> Option<Upscaler> {
-    // (the renderer's status, LS_RUNNING_* the same numbers; its option where it gives none)
+    // (the renderer's status, LS_RUNNING_* the same numbers; the fake renderer's option in the fake game)
+    #[cfg(not(feature = "fake"))]
+    let running = crate::settings_link::status().map_or(0, |s| i32::from(s.upscaler));
+    #[cfg(feature = "fake")]
     let running = crate::settings_link::status()
-        .map_or_else(|| crate::options::renderer(UPSCALER_OPTION, 0), |s| i32::from(s.upscaler));
+        .map_or_else(|| crate::fake::renderer_option(UPSCALER_OPTION).unwrap_or(0), |s| i32::from(s.upscaler));
     Upscaler::from_c(running)
 }
 

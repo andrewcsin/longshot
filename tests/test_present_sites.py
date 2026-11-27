@@ -104,12 +104,18 @@ FIXTURE = r'''#include <stdint.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 #define A64_NOESC
 #define RET(v) (c->x[0] = (uint64_t)(v))
-enum { HOS_OPT_RENDER_THREAD = 58 };
+typedef struct { uint8_t render_thread; } LsRendererStatus;   /* (game/settings_caps.h's, the field the poll reads) */
 typedef struct { uint64_t x[32]; } Ctx;
 typedef struct HosThread HosThread;
 static int option = -1, asked, called;
 static uint64_t called_at;
-int rx_option(int id, int otherwise) { asked++; return id == HOS_OPT_RENDER_THREAD && option >= 0 ? option : otherwise; }
+static LsRendererStatus status_now;
+/* (the renderer's status: option its render_thread, -1 no renderer yet) */
+const LsRendererStatus *rx_status(void) {
+    asked++;
+    status_now.render_thread = (uint8_t)(option > 0 ? option : 0);
+    return option >= 0 ? &status_now : NULL;
+}
 void hos_game_icall(Ctx *c, uint64_t target) { called++, called_at = target; c->x[0] = 7; }
 static const char *name = "Presentation Thread";
 static HosThread *hos_self(void) { return (HosThread *)&name; }

@@ -64,7 +64,6 @@ typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XINPUT_STATE *);
 static XInputGetStateFn xinput_get;
 static int64_t sampling;
 
-int rx_option(int id, int otherwise);
 /* (the Insert menu takes the keyboard while it is open) */
 static int key(int vk) { return !hos_input_held() && (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
@@ -1072,7 +1071,6 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         if (xs.Gamepad.bRightTrigger > 64) raw |= 1ULL << HOS_PAD_RTRIGGER;
         const int16_t thumb[4] = {xs.Gamepad.sThumbLX, xs.Gamepad.sThumbLY, xs.Gamepad.sThumbRX, xs.Gamepad.sThumbRY};
         int32_t v[4];
-        int rx_option(int id, int otherwise);
         const int zone = HOS_SETTING(stick_dead_zone, 11, 0);   /* (the menu's Stick dead zone) */
         hos_filter_stick(thumb[0], thumb[1], zone, v);
         hos_filter_stick(thumb[2], thumb[3], zone, v + 2);

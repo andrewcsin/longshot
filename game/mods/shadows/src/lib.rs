@@ -125,15 +125,13 @@ pub fn fit_mode(choice: i64) -> FitMode {
     }
 }
 
-/// `HOS_OPT_MEMORY_TIER` (gpu/vk/vk_api.h): the renderer's answer of the memory tier its Quality preset or Auto
-/// picked.
-const MEMORY_TIER_OPTION: i32 = 3998;
-
 /// The memory tier for Auto: the one the renderer's Quality preset or Auto picked (`menu_shadow_res` read the same),
 /// `None` before it knows one.
 #[must_use]
 pub fn memory_tier() -> Option<Tier> {
-    Tier::try_from(host_sys::options::renderer(MEMORY_TIER_OPTION, 0)).ok().filter(|&t| t > 0)
+    // (the renderer's status: LsRendererStatus.memory_tier, 0 not known yet)
+    let tier = host_sys::settings_link::status().map_or(0, |s| i32::from(s.memory_tier));
+    Tier::try_from(tier).ok().filter(|&t| t > 0)
 }
 
 fn res_code(r: ShadowRes) -> u8 {

@@ -1231,20 +1231,6 @@ pub mod sched {
 
 /// The renderer's and the host's own options, still numbered (the game's settings are the game side's, by key).
 pub mod options {
-    /// The option of that id (`rx_option`), `otherwise` when it is not set.
-    #[must_use]
-    pub fn renderer(id: i32, otherwise: i32) -> i32 {
-        #[cfg(not(feature = "fake"))]
-        {
-            // SAFETY: reads the renderer's option table.
-            unsafe { crate::ffi::rx_option(id, otherwise) }
-        }
-        #[cfg(feature = "fake")]
-        {
-            crate::fake::renderer_option(id).unwrap_or(otherwise)
-        }
-    }
-
     /// The game side's value of an option the menu shows but the game side knows (`rx_option_set`: the Debug tab's
     /// inventory counts and Link's age).
     pub fn set_renderer(id: i32, value: i32) {

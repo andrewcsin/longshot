@@ -886,8 +886,8 @@ void rx_nvn_present_trial(const nvn_tex *t, const int crop[4], uint64_t generati
 }
 /* (longshot, the hook sites jitter.view*) the temporal upscaler's camera jitter (NVIDIA DLSS, AMD FSR 4: gpu/vk/vk_temporal.cpp): this frame's sub-pixel offset of the scene's projection, in clip
    space (what P[0][2] and P[1][2] get), into out, for the projection matrix at guest address projection (row major, as the
-   game fills its views' uniform buffers from it); 0 when there is none: DLSS and FSR off (or a renderer without them: rx_option
-   HOS_OPT_DLSS_JITTER_W and _H, the scene's size in pixels, are 0), or a projection that is not one of the picture's
+   game fills its views' uniform buffers from it); 0 when there is none: DLSS and FSR off (or a renderer without them: its status's
+   jitter, the scene's size in pixels, is 0), or a projection that is not one of the picture's
    (gpu/vk/dlss_math.h dlss_jitter_clip: a shadow map's, the HUD's). The renderer reads the offset back from
    the camera's uniform buffer (gpu/vk/vk_temporal.cpp), so this only has to pick sub-pixel offsets that cover a pixel evenly:
    the Halton (2, 3) sequence, over as many frames as the upscaler's scale wants (HOS_OPT_DLSS_JITTER_PHASES: gpu/vk/dlss_math.h
@@ -1051,9 +1051,6 @@ int rx_guest_imported(uint64_t lo, uint64_t hi) {
 }
 /* (nvn_native.c: the CPU set an event's value) in order with the submits, for the GPU's waits on it */
 /* (an input recording's playback sets the game's settings it holds through the game side: host/input_movie.c) */
-int rx_option(int id, int otherwise) {
-    return vk && vk->option ? vk->option(id) : otherwise;
-}
 void rx_option_set(int id, int value) { if (vk && vk->option_set) vk->option_set(id, value); }
 /* (version 57) the Insert menu's settings as declarations, for the menu system mod (game/mods/menu, through longshot/settings-host) */
 uint64_t rx_settings_generation(void) { return vk && vk->renderer_settings_generation ? vk->renderer_settings_generation() : 0; }

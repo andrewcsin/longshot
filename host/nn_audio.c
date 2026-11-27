@@ -1580,7 +1580,6 @@ static float audio_volume_curve(int percent) {
 /* The gain the menu asks for: Volume and Mute in background. With no menu (no renderer) the game plays at full
    volume. */
 static float audio_player_gain(void) {
-    int rx_option(int id, int otherwise);
     int volume = HOS_SETTING(volume, HOS_OPT_VOLUME, 100);
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
@@ -1629,7 +1628,6 @@ static DWORD WINAPI renderer_main(void *p) {
             audio_apply_gain_mono(speaker_frame, FRAME, gain_from, gain_want);
             hos_pad_speaker_write(speaker_frame, FRAME);
         }
-        int rx_option(int id, int otherwise);
         audio_mono(pcm, FRAME, out_channels, HOS_SETTING(audio_output, HOS_OPT_AUDIO_OUTPUT, 0) == 3);
         if (hos_pad_speaker_headphones_all()) {   /* (headphones in the pad's jack take all the sound, as on the console: the TV is silent) */
             hos_pad_speaker_write_stereo(pcm, FRAME, out_channels);

@@ -285,6 +285,12 @@ pub fn build_in(lang: &str, facts: &Facts, asking: bool, turned_off: bool) -> Bu
 }
 
 /// The facts now: why the menu is down (as given), the renderer's resolution row and the loader's mods.
+/// A renderer's text as the page shows it: its English, never the key and values a made text carries after it
+/// (`"5120x1440\u{1f}{\"key\":\"%ux%u\",...}"` is `5120x1440`).
+fn shown(text: &str) -> String {
+    rs::text_parts(text).0.to_owned()
+}
+
 fn facts(down: Down) -> Facts {
     let (_, decls) = rs::list();
     let resolution = decls.iter().find(|d| d.key == RESOLUTION).and_then(|d| {
@@ -294,7 +300,7 @@ fn facts(down: Down) -> Facts {
         let texts = values
             .iter()
             .enumerate()
-            .map(|(i, &v)| d.choices.get(i).cloned().unwrap_or_else(|| rs::text(&d.key, v)))
+            .map(|(i, &v)| shown(&d.choices.get(i).cloned().unwrap_or_else(|| rs::text(&d.key, v))))
             .collect();
         rs::state(&d.key).map(|s| (texts, values, s.value))
     });
@@ -398,6 +404,13 @@ pub fn frame(main: &MainThread, services: &Services, down: Down) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_made_text_shows_its_english_alone() {
+        let made = "5120x1440\u{1f}{\"key\":\"%ux%u\",\"vars\":[5120,1440]}";
+        assert_eq!(shown(made), "5120x1440", "never the separator and the key's JSON");
+        assert_eq!(shown("Native"), "Native");
+    }
+
     use super::*;
 
     fn kinds(b: &Built) -> Vec<Action> {

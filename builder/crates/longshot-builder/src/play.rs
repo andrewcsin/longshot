@@ -4,7 +4,7 @@
 //! start, which builds the game when it must and then runs it (RecompLauncher's DEVELOPERS.md, "Recomp Standards").
 //! RecompLauncher's release zip carries it so.
 //!
-//! - The profile (`--profile <dir>`, else `profile/` beside this program): its profile.json names the copy and the
+//! - The profile (`--profile <dir>`, else the launcher's shared default or an existing version-local profile): its profile.json names the copy and the
 //!   upscalers; the game's saves are its `saves/`.
 //! - The fast check (build_driver::play::check): up to date, the game at once; else an update first, quietly when it is
 //!   short, with a box while it goes on when it is not (a new build, the shaders).
@@ -27,7 +27,7 @@ use build_driver::BuildOptions;
 use build_driver::Upscaler;
 use build_driver::folder::Record;
 use build_driver::modhook::{self, PlayRequest};
-use build_driver::play::{self, Host, Played, Profile, Stale};
+use build_driver::play::{self, Host, Played, Profile, RebuildReason};
 use std::path::{Path, PathBuf};
 
 /// The names this program plays by with any arguments (RecompLauncher's zip, release_cmd.rs; recomplauncher.json's
@@ -44,12 +44,13 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 29] = [
+pub const COMMANDS: [&str; 30] = [
     "build",
     "update",
     "check",
     "image",
     "index",
+    "extract-romfs",
     "lift",
     "compile",
     "prepare",
@@ -99,7 +100,7 @@ struct PlayArgs {
     game: Option<PathBuf>,
     /// `--upscaler <list>`: the profile's upscalers, written.
     upscalers: Option<String>,
-    /// `--profile <dir>`: that profile, not `profile/` beside this program.
+    /// `--profile <dir>` overrides the default player profile.
     profile: Option<PathBuf>,
     /// `--cache <dir>`: the builder's cache (a launcher's), as every command takes it.
     cache: Option<PathBuf>,
@@ -137,7 +138,7 @@ fn split_args(args: &[String]) -> PlayArgs {
 }
 
 /// The version folder of the program at `exe` (its own folder) and the profile it plays: `--profile`'s (absolute),
-/// else `profile/` beside it.
+/// else the default selected by the version layout.
 pub(crate) fn places(exe: &Path, asked: Option<&Path>) -> (PathBuf, PathBuf) {
     let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let profile = match asked {
@@ -254,12 +255,18 @@ pub fn profile_for(
 
 /// main.rs's build or update with options `o`, said in a format on stdout and in the logs, every event told to an
 /// observer when one is given: the error's text when it stopped.
-pub type RunBuild = fn(&BuildOptions, Format, Option<build_core::report::Observer>) -> Result<(), String>;
+pub type RunBuild = fn(&BuildOptions, Format, Option<build_core::report::Observer>, bool) -> Result<(), String>;
 
 /// [`RunBuild`] with options `o` in `format`, shown to a person (progress.rs's [`crate::progress::UserUi`]) when this
 /// run's output is `user`: `text` first (a long build's sentence, when it is one), then each step and how far. The
 /// error's text when it stopped (said by the caller).
-pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: Option<&str>) -> Result<(), String> {
+pub fn shown_build(
+    o: &BuildOptions,
+    run_build: RunBuild,
+    format: Format,
+    text: Option<&str>,
+    launching: bool,
+) -> Result<(), String> {
     use std::sync::{Arc, Mutex};
     let windows = crate::output::chosen().windows();
     let ui = Arc::new(Mutex::new(crate::progress::open()));
@@ -276,7 +283,7 @@ pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: 
             shown.lock().unwrap_or_else(|p| p.into_inner()).step(step, *fraction);
         }
     });
-    let done = run_build(o, format, Some(observer));
+    let done = run_build(o, format, Some(observer), launching);
     if done.is_ok() {
         ui.lock().unwrap_or_else(|p| p.into_inner()).done();
     }
@@ -295,14 +302,14 @@ struct Player<'a> {
 }
 
 impl Host for Player<'_> {
-    fn update(&mut self, o: &BuildOptions, why: Stale) -> Result<(), String> {
+    fn update(&mut self, o: &BuildOptions, why: RebuildReason) -> Result<(), String> {
         let mut o = o.clone();
         o.log = Some(o.out.join(LOG));
         // (a build that takes long: said, while it goes on. An update by the release that built the folder is quick)
         let built_by = Record::read(&o.out).ok().map(|r| r.builder);
         let new_release = matches!((built_by.as_deref(), self.release), (Some(by), Some(this)) if by != this);
         let text = match why {
-            Stale::NotBuilt | Stale::Game | Stale::Profile => Some(
+            RebuildReason::NotBuilt | RebuildReason::Game | RebuildReason::Profile => Some(
                 "Longshot is building the game (10 to 20 minutes the first time, less after). It starts by itself \
                  when it's done.",
             ),
@@ -310,25 +317,25 @@ impl Host for Player<'_> {
                 "Longshot is building the game for this release (10 to 20 minutes the first time, less after). It \
                  starts by itself when it's done.",
             ),
-            Stale::Asked | Stale::Mods => Some(
+            RebuildReason::GameRequested | RebuildReason::Mods => Some(
                 "Longshot is building the game again for your changes (a few minutes). It starts by itself when it's \
                  done.",
             ),
             // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
-            Stale::Shaders => Some(
+            RebuildReason::Shaders => Some(
                 "Longshot is preparing the shaders for your graphics driver (a few minutes). The game starts by \
                  itself when it's done.",
             ),
-            Stale::NoStamp | Stale::Builder => None,
+            RebuildReason::NoStamp | RebuildReason::Builder => None,
         };
         eprintln!("longshot: updating the game folder: {}", why.why());
         let kind = match why {
-            Stale::NotBuilt => crash::build_report::FIRST_BUILD,
-            Stale::Builder | Stale::Shaders | Stale::NoStamp => crash::build_report::UPDATE,
+            RebuildReason::NotBuilt => crash::build_report::FIRST_BUILD,
+            RebuildReason::Builder | RebuildReason::Shaders | RebuildReason::NoStamp => crash::build_report::UPDATE,
             _ => crash::build_report::REBUILD,
         };
         crate::after::build_began(&o, kind);
-        let done = shown_build(&o, self.run_build, crate::output::chosen().format(), text);
+        let done = shown_build(&o, self.run_build, crate::output::chosen().format(), text, true);
         crate::after::build_ended(&done, self.release, self.builder);
         done
     }
@@ -340,10 +347,28 @@ impl Host for Player<'_> {
 
     fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<play::Started> {
         let mut c = std::process::Command::new(program);
+        let format = crate::output::chosen().format();
+        let indexed = program.parent().and_then(|folder| {
+            Record::read(folder).ok().or_else(|| {
+                (folder.file_name().is_some_and(|name| name == "bin"))
+                    .then(|| folder.parent().and_then(|parent| Record::read(parent).ok()))
+                    .flatten()
+            })
+        });
+        let managed = format == Format::Json
+            && build_driver::env("LONGSHOT_LAUNCHER_STARTUP").as_deref() == Some("1")
+            && !build_driver::env("HOS_HEADLESS").is_some_and(|value| !value.is_empty() && value != "0")
+            && indexed.is_some_and(|record| record.features.iter().any(|name| name == "launcher_startup"));
+        build_driver::shaders::configure_store(&mut c);
         c.args(args)
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::PROFILE_VAR, profile)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
+        if managed {
+            c.env("LONGSHOT_LAUNCHER_STARTUP", "1");
+        } else {
+            c.env_remove("LONGSHOT_LAUNCHER_STARTUP");
+        }
         // (the shader caches in the builder's cache, shared by every build of this translator on this driver)
         if let Some(dir) =
             build_driver::shaders::shared_dir(program.parent().unwrap_or(Path::new(".")), build_driver::env)
@@ -359,12 +384,18 @@ impl Host for Player<'_> {
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
+        let reporter = build_core::report::Reporter::stdout(format);
+        if managed {
+            // A child can report immediately, so establish the startup phase before spawn.
+            reporter.send(build_core::report::Event::GameStarting);
+        }
         let status = build_core::run_game_with(&mut c, &mut |pid| {
             // (started: the builder's copies of the game's ends close first, before the watch starts anything, so the
             // game's closing is the end of the stream)
             if let Some(ch) = &mut channel {
                 ch.child = None;
             }
+            reporter.send(build_core::report::Event::GameStarted);
             run = Some((pid, crate::after::watch(pid)));
         });
         let status = match status {
@@ -558,6 +589,15 @@ pub fn run_with(
     if crate::after::take_flag_before_dashes(&mut args, "--safe-start") {
         env.push((play::SAFE_START_VAR.into(), "1".into()));
     }
+    // A directly launched portable version reads the same NFC tags as its launcher.
+    if let Some((data, _)) = exe.parent().and_then(build_driver::layout::portable_launcher_folders)
+        && !env.iter().any(|(k, _)| k == "LONGSHOT_NFC_DIR")
+        && build_driver::env_os("LONGSHOT_NFC_DIR").is_none_or(|v| v.is_empty())
+    {
+        let old = data.join(".local/share/longshot/nfc");
+        let tags = if cfg!(unix) && old.is_dir() { old } else { data.join("nfc") };
+        env.push(("LONGSHOT_NFC_DIR".into(), tags.into_os_string()));
+    }
     let env = env.as_slice();
     // (a portable copy's daily update check, in the background; none with --no-self-update: a launcher's version)
     crate::self_update::in_background(exe, release, &mut args);
@@ -595,11 +635,13 @@ pub fn run_with(
     }
     let mut host = Player { run_build, release, builder, env, version: &version };
     let mut first = true;
-    let mut checked = |stale: Option<Stale>, took: std::time::Duration| {
+    let mut checked = |stale: Option<RebuildReason>, took: std::time::Duration| {
         // (the first check's time from this program's start: longshot.json read and checked)
         let since = if std::mem::take(&mut first) { t.elapsed() } else { took };
         let said = stale.map_or("up to date", |s| s.why());
         eprintln!("longshot: fast check: {said} ({:.1} ms)", since.as_secs_f64() * 1000.0);
+        build_core::report::Reporter::stdout(crate::output::chosen().format())
+            .send(build_core::report::Event::PlayPlan { rebuild: stale.map(RebuildReason::why) });
     };
     let status = match play::play(&version, &profile, &p, builder, &rest, &build_driver::env, &mut host, &mut checked) {
         Played::Exited(status) => status,
@@ -694,7 +736,7 @@ mod tests {
             play(None, None, None, "--fullscreen --game x --profile y --")
         );
         let exe = Path::new("/v/Longshot.exe");
-        assert_eq!(places(exe, None), (PathBuf::from("/v"), PathBuf::from("/v/profile")));
+        assert_eq!(places(exe, None), (PathBuf::from("/v"), play::default_profile(Path::new("/v"))));
         assert!(places(exe, Some(Path::new("rel"))).1.is_absolute());
     }
 

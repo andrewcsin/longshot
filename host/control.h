@@ -138,6 +138,10 @@ typedef struct HosControlGame {
        action 0 move to x, y (the window's pixels), 1 press button there (1 left, 2 right, 4 middle), 2 let it go, 3 the
        real mouse's again. 0 with no window (headless). NULL: none here (Windows) */
     int (*pointer)(int action, int x, int y, uint32_t button);
+    /* (longshot, tests) a press of the Insert menu's key vk (a Windows virtual key: control_menu_key.h) as the bridge's,
+       straight to the renderer's key presses (host/rx_backend.c hos_vk_note_bridge_key_press): no window needed, so a
+       headless run's menu is driven as RX_VK_MENU_SCRIPT drives it, but now. NULL: none here */
+    void (*menu_key)(unsigned vk);
 } HosControlGame;
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */

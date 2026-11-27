@@ -24,6 +24,7 @@
 
    tests/control_test.c builds this file with a fake game (HOS_CONTROL_NO_GAME) and drives it over a real socket. */
 #include "control.h"
+#include "control_menu_key.h"
 #include "../game/game.h"   /* (the game's hooks this file calls) */
 
 #include <ctype.h>
@@ -1627,6 +1628,23 @@ static void cmd_key(int ci, const JDoc *d, int req, const char *id) {
     reply_end(c, &b);
 }
 
+/* (longshot, tests) the Insert menu's key, now and headless too: {"cmd":"menu_key","key":"down"} (control_menu_key.h's
+   names). One press a request: the menu takes each key once a frame, so a test waits a frame or two between keys */
+static void cmd_menu_key(int ci, const JDoc *d, int req, const char *id) {
+    Conn *c = &G.conns[ci];
+    if (!G.game->menu_key) return reply_error(c, id, "unavailable", "no Insert menu keys here");
+    const char *name = str_arg(d, req, "key");
+    const int vk = hos_menu_key_vk(name);
+    if (!vk) return reply_error(c, id, "bad_request", "menu_key: key insert, up, down, left, right, confirm, back, tab_prev, "
+                                "tab_next, page_up, page_down, home, end, delete, backspace, f1, f10 (or the menu script's names)");
+    G.game->menu_key((unsigned)vk);
+    Buf b = {0};
+    reply_start(&b, id, 1);
+    buf_puts(&b, ",\"key\":");
+    buf_str(&b, name);
+    reply_end(c, &b);
+}
+
 /* the free mouse, a test's: {"cmd":"pointer","action":"move"|"down"|"up"|"leave","x":..,"y":..,"button":"left"|"right"|"middle"} */
 static void cmd_pointer(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
@@ -2097,6 +2115,7 @@ static void request(int ci, const char *line, size_t len) {
     } else if (!strcmp(cmd, "quit")) cmd_quit(ci, id);
     else if (!strcmp(cmd, "relaunch")) cmd_relaunch(ci, id);
     else if (!strcmp(cmd, "key")) cmd_key(ci, &d, req, id);
+    else if (!strcmp(cmd, "menu_key")) cmd_menu_key(ci, &d, req, id);
     else if (!strcmp(cmd, "pointer")) cmd_pointer(ci, &d, req, id);
     else if (!strcmp(cmd, "record")) cmd_record(ci, &d, req, id);
     else if (!strcmp(cmd, "play")) cmd_play(ci, &d, req, id);
@@ -2719,6 +2738,7 @@ static const char *game_renderer(void) { return rx_describe(); }
 int hos_display_push_key(int scancode);   /* (posix/display_sdl.c: the bridge's key command) */
 int hos_display_pointer(int action, int x, int y, uint32_t button);   /* (posix/display_sdl.c: the bridge's pointer command) */
 #endif
+void hos_vk_note_bridge_key_press(unsigned key);   /* (rx_backend.c: a bridge press for the renderer: the menu_key command) */
 /* (longshot, issue 1113) input recordings: host/input_movie.c's start, stop and status */
 #include "input_movie.h"
 int hos_input_record_start(const char *path, int route);
@@ -2750,6 +2770,7 @@ static HosControlGame game = {
 #ifndef _WIN32
     .key = hos_display_push_key, .pointer = hos_display_pointer,
 #endif
+    .menu_key = hos_vk_note_bridge_key_press,
 };
 
 void hos_control_start(const char *version) {

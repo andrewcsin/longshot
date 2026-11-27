@@ -160,6 +160,7 @@ listed.
 | `quit` | none | `quitting` |
 | `relaunch` | none | `relaunching` |
 | `key` | `scancode`, or `scancodes` (a list of up to 16, in order): SDL's scancodes (USB HID usages: 4 is A, 40 Enter, 41 Esc, 73 Insert, 79 to 82 the arrows) | `keys`; `unavailable` on Windows and without a window. See [key](#key) |
+| `menu_key` | `key`: an Insert menu key's name (`down`, `confirm`, `back`, `insert`, `tab_next`, ...) | `key`; works headless. See [menu_key](#menu_key) |
 | `pointer` | `action` (`move`, the default; `down`; `up`; `leave`), `x` and `y` (the window's pixels, as the swapchain's; not for `leave`), `button` (`left`, the default; `right`; `middle`) | `x`, `y`; `unavailable` on Windows and without a window. See [pointer](#pointer) |
 | `record` | `action` (`start` default, or `stop`); `path` (default: the player's `recordings/` folder), `route` (`false`: a [route](input.md#routes) holds no guest words) | `path`; with `stop`, `written` (`false`: it had not started yet, or the file could not be written) |
 | `play` | `action` (`start` default, or `stop`); `path` (default: the last recording made), `sync` (1: updates between corrections, 0 none), `sync_max` (1 m) | none; errors `busy`, `not_found`, `wrong_map` (it starts on a map no teleport goes to). Link is taken to the recording's age and map first, so a start can take a load: wait on `status`'s `recorder` |
@@ -379,6 +380,17 @@ passes the request on from its own thread and replies with the game's answer's f
 `mod_eval` runs only with dev mode (`--mod-dev`), `HOS_CONTROL_EVAL=1` in the game's environment, a folder mod of the
 mods folder, no system mod, and nothing of the unsafe tier granted; `mod_test` only in dev mode. Each refusal names the
 gate. Nothing here answers a mod's question, grants a permission or accepts code: those are the player's, in the game.
+
+### menu_key
+
+For tests: one press of an Insert menu key, now, headless or not, focused or not: `{"cmd":"menu_key","key":"down"}`.
+It goes straight to the renderer's key presses as a bridge press (`host/rx_backend.c` `hos_vk_note_bridge_key_press`,
+read by `MkwVkHost.take_key_press`), as `RX_VK_MENU_SCRIPT` drives the menu, but when the test asks rather than at a
+time from the first present. Keys (`host/control_menu_key.h`): `insert`, `f1`, `up`, `down`, `left`, `right`,
+`confirm` (`enter`), `back` (`esc`), `tab_prev`, `tab_next` (Q and E), `tab`, `page_up`, `page_down`, `home`, `end`,
+`delete`, `backspace`, `f10`, and the menu script's `INS UP DOWN LEFT RIGHT ESC ENTER TABL TABR`. The menu takes each key
+once a frame: wait a frame or two between two presses of one key. Only the menu's keys: the game and the mods never see
+them (use `key` or `press` for those).
 
 ### key
 

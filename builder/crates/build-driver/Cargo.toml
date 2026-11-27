@@ -24,8 +24,9 @@ sha1_smol.workspace = true
 sites.workspace = true
 
 [dev-dependencies]
-# (the window's base: a guest access lifted and compiled at each, stages_tests.rs)
+# (the window's base: guest accesses written and compiled at each, stages_tests.rs)
 llvm.workspace = true
+mir.workspace = true
 # (the synthetic .nup builder, for tests/driver.rs's index of a moved .nup)
 game-files = { workspace = true, features = ["testkit"] }
 

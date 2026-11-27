@@ -483,6 +483,7 @@ dependencies = [
  "lift",
  "llvm",
  "memmap2",
+ "mir",
  "ruzstd",
  "serde",
  "serde_json",

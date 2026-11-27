@@ -20,7 +20,6 @@ The broken variant must fail: the file with the window at main's fixed 16 TB (`G
     python -I -B tests/test_posix_guest_window.py [--cc gcc]
 """
 import argparse
-import os
 from pathlib import Path
 import subprocess
 import sys

@@ -226,7 +226,8 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
 
     // ---- the lift's output
     let base = [tc.target.clone(), tc.cpu.clone()].concat();
-    let ir_fl = ir_unit_flags(&base, st.ir_level);
+    let mut ir_fl = ir_unit_flags(&base, st.ir_level);
+    ir_fl.extend(window_flags(lift_base(&l.rt)));
     let ir_hot_fl = relevel(&ir_fl, st.ir_level, st.hot_level);
     let ir_cold_fl = relevel(&ir_fl, st.ir_level, st.cold_level);
     // (the lift's C: against gen/rt alone, the lift's choices in its a64_config.h, none on the command line)
@@ -885,9 +886,52 @@ pub(crate) fn ir_unit_flags(base: &[String], level: Level) -> Vec<String> {
     f
 }
 
+/// The guest window's base the lift wrote its IR for: `A64_HOST_BASE` in `rt`'s `a64_config.h` (None: no such file or
+/// line, a compile of the renderer alone).
+pub fn lift_base(rt: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(rt.join("a64_config.h")).ok()?;
+    let line = text.lines().find_map(|l| l.trim().strip_prefix("#define A64_HOST_BASE "))?;
+    let hex = line.split_whitespace().next()?.trim_end_matches("ULL").trim_start_matches("0x");
+    u64::from_str_radix(hex, 16).ok()
+}
+
+/// The lifted units' flags for the window at `base`. Under 2 GB (a Linux build's, build-driver's `LOW_MEMORY_BASE`) the
+/// base is meant to go into each guest access's 32-bit displacement, but LLVM's constant hoisting takes the constant base
+/// of every GEP into a register once per block (x86's cost model always hoists a GEP's constant base): the access is then
+/// `[base register + guest register + displacement]` as at 16 TB, only with a 5-byte move instead of a 10-byte one. With
+/// hoisting off, each access takes the base in its displacement (two hot units of the game: 1,126 and 5 moves of the
+/// base gone, 1,903 and 26 three-part accesses down to 148 and none, 3 % fewer instructions). At 16 TB the base cannot be
+/// a displacement and hoisting saves a 10-byte move a use, so nothing changes there.
+pub fn window_flags(base: Option<u64>) -> Vec<String> {
+    match base {
+        Some(b) if b < 0x8000_0000 => s(&["-mllvm", "-disable-constant-hoisting"]),
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_low_window_turns_constant_hoisting_off_in_the_lifted_units_alone() {
+        let d = crate::testdir("window-flags");
+        assert_eq!(lift_base(&d), None, "no a64_config.h");
+        assert!(window_flags(lift_base(&d)).is_empty());
+        for (line, base) in [("0x70000000ULL", Some(0x7000_0000)), ("0x100000000000ULL", Some(0x1000_0000_0000))] {
+            std::fs::write(
+                d.join("a64_config.h"),
+                format!(
+                    "#ifndef A64_CONFIG_H\n#define A64_HOST_BASE {line}   /* where guest address 0 is */\n#endif\n"
+                ),
+            )
+            .unwrap();
+            assert_eq!(lift_base(&d), base);
+        }
+        assert_eq!(window_flags(Some(0x7000_0000)), s(&["-mllvm", "-disable-constant-hoisting"]));
+        assert!(window_flags(Some(0x1000_0000_0000)).is_empty(), "the high base: as before");
+        assert!(window_flags(Some(0x8000_0000)).is_empty(), "2 GB is no displacement");
+    }
 
     #[test]
     fn the_ir_units_cap_llvm_s_time_on_giant_functions() {

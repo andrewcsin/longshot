@@ -47,19 +47,51 @@ fn clang() -> Option<&'static str> {
     found
 }
 
-/// `ldr x0, [x1, #16]` then `stur x0, [x2, #-8]`, lifted as the build lifts (lift::straight) with the window at `base`
-/// and compiled for x86-64 Linux, as a Linux build's code, to assembly: the function's body (None: no clang).
-fn guest_accesses_at(base: u64) -> Option<String> {
+/// A function of three blocks with guest accesses in each, as lifted code reads and writes guest memory: a load of
+/// `[x1 + 16]` and a branch on Z; one side loads `[x1 + 24]` and stores at `[x2 - 8]`, the other stores at `[x2 + 32]` and
+/// loads `[x1 + 40]`. Written with the window at `base` and compiled for x86-64 Linux at the hot units' level, with the
+/// compile's lifted-unit flags for that base (build_compile's `window_flags`; `flags` false: none), to assembly: the
+/// function's body (None: no clang).
+fn guest_accesses_at(base: u64, flags: bool) -> Option<String> {
+    use mir::{BinOp, Dest, Edge, Flag, Function, Loc, Op, Space, Term, Type};
     let clang = clang()?;
-    let f = lift::straight(&[0xf940_0820, 0xf81f_8040], 0x8000_1000).expect("the two words lift");
+    let mut f = Function::new(0x8000_1000);
+    let (b0, b1, b2) = (f.start, f.add_block(0x8000_1010), f.add_block(0x8000_1020));
+    let at = |f: &mut Function, b, reg, d: i64| {
+        let r = f.push(b, Op::Get(Loc::X(reg)));
+        let k = f.push(b, Op::Const { ty: Type::I64, value: u128::from(d.unsigned_abs()) });
+        f.push(b, Op::Bin(if d < 0 { BinOp::Sub } else { BinOp::Add }, r, k))
+    };
+    let a0 = at(&mut f, b0, 1, 16);
+    let v0 = f.push(b0, Op::Load { ty: Type::I64, addr: a0, order: None });
+    f.push(b0, Op::Set(Loc::X(0), v0));
+    let z = f.push(b0, Op::Get(Loc::Flag(Flag::Z)));
+    let then = Edge::new(Dest::Block(b1), false);
+    f.terminate(b0, Term::Branch { cond: z, then, otherwise: Edge::new(Dest::Block(b2), false) });
+    let a1 = at(&mut f, b1, 1, 24);
+    let v1 = f.push(b1, Op::Load { ty: Type::I64, addr: a1, order: None });
+    let s1 = at(&mut f, b1, 2, -8);
+    f.push(b1, Op::Store { addr: s1, value: v1, space: Space::Guest, order: None });
+    f.terminate(b1, Term::Return);
+    let s2 = at(&mut f, b2, 2, 32);
+    let x0 = f.push(b2, Op::Get(Loc::X(0)));
+    f.push(b2, Op::Store { addr: s2, value: x0, space: Space::Guest, order: None });
+    let a2 = at(&mut f, b2, 1, 40);
+    let v2 = f.push(b2, Op::Load { ty: Type::I64, addr: a2, order: None });
+    f.push(b2, Op::Set(Loc::X(3), v2));
+    f.terminate(b2, Term::Return);
+    f.verify().expect("a well-formed function");
     let mut m =
         llvm::Module::new(llvm::Options { polls: false, mark_bitmap: false, memory_base: base, ..Default::default() });
     m.add(&f, llvm::Runs::default());
-    let dir = crate::scratch(&format!("window-base-{base:x}"));
+    let dir = crate::scratch(&format!("window-base-{base:x}-{flags}"));
     let ll = dir.join("t.ll");
     std::fs::write(&ll, m.finish()).unwrap();
+    let extra = if flags { build_compile::plan::window_flags(Some(base)) } else { Vec::new() };
     let out = std::process::Command::new(clang)
-        .args(["-S", "-O2", "-Wno-override-module", "-mcx16", "-fPIE", "--target=x86_64-unknown-linux-gnu", "-x", "ir"])
+        .args(["-S", "-O2", "-Wno-override-module", "-mcx16", "-fPIE", "--target=x86_64-unknown-linux-gnu"])
+        .args(&extra)
+        .args(["-x", "ir"])
         .arg(&ll)
         .arg("-o")
         .arg(dir.join("t.s"))
@@ -74,12 +106,22 @@ fn guest_accesses_at(base: u64) -> Option<String> {
 
 #[test]
 fn at_the_low_base_a_guest_access_takes_the_base_in_its_displacement() {
-    let Some(low) = guest_accesses_at(LOW_MEMORY_BASE) else { return };
+    let Some(low) = guest_accesses_at(LOW_MEMORY_BASE, true) else { return };
     assert!(!low.contains("movabs"), "no 64-bit constant at the low base:\n{low}");
-    assert!(low.contains(&format!("{}(%", LOW_MEMORY_BASE + 16)), "the load as [x1 + base + 16]:\n{low}");
-    assert!(low.contains(&format!("{}(%", LOW_MEMORY_BASE - 8)), "the store as [x2 + base - 8]:\n{low}");
-    // (the control: at the high base the base is a 10-byte constant in a register)
-    let high = guest_accesses_at(HIGH_MEMORY_BASE).unwrap();
+    assert!(!low.contains(&format!("${LOW_MEMORY_BASE}")), "no move of the base into a register:\n{low}");
+    for (d, what) in [
+        (16i64, "the first load, [x1 + 16]"),
+        (24, "the second load, [x1 + 24]"),
+        (-8, "the stur, [x2 - 8]"),
+        (32, "the str, [x2 + 32]"),
+    ] {
+        assert!(low.contains(&format!("{}(%", LOW_MEMORY_BASE as i64 + d)), "{what} with the base in it:\n{low}");
+    }
+    // (the controls: without the compile's flag LLVM hoists the base into a register, a three-part access as before;
+    // at the high base the base is a 10-byte constant in a register, and the flag is none)
+    let hoisted = guest_accesses_at(LOW_MEMORY_BASE, false).unwrap();
+    assert!(hoisted.contains(&format!("${LOW_MEMORY_BASE}")), "constant hoisting takes the base out:\n{hoisted}");
+    let high = guest_accesses_at(HIGH_MEMORY_BASE, true).unwrap();
     assert!(high.contains(&format!("movabsq\t${HIGH_MEMORY_BASE}")), "the high base is a constant:\n{high}");
     assert!(!high.contains(&format!("{}(%", LOW_MEMORY_BASE + 16)), "{high}");
 }

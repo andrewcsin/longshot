@@ -356,6 +356,9 @@ def main():
             r = run(build(tmp, "broken%d" % n, code.replace(anchor, repl)), *(how[0] if how else ("2", 2, None)))
             if r.returncode == 0:
                 failed.append("the broken variant (%s) passes" % what)
+            elif "FAIL: " not in r.stderr:   # (a crash or a sanitizer's start-up abort is not the check catching it)
+                failed.append("the broken variant (%s) fails without a check's FAIL line: %s"
+                              % (what, (r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1]))
             else:
                 print("ok: the broken variant (%s) fails: %s" % (what, (r.stderr.strip().splitlines() or ["?"])[-1]))
     if failed:

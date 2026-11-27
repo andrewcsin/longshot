@@ -316,7 +316,7 @@ static inline int obj_cache_mode_read(void) {
 }
 /* HOS_MUTEX_GUEST_ID (obj_by_word; on by default, mode 2), read once through an atomic word, as obj_cache_mode: -1 not
    read yet, then 0 off, 1 or 2. Unset: 2; set to an off value of env_on's ("0", empty, false, off, no): 0, the off switch
-   for bisecting; exactly "1": 1; anything else: 2. Two first lookups at once may both read it; both store the same value */
+   for bisecting (empty only where the variable reaches the game empty: Windows' _putenv and cmd's set remove it, unset); exactly "1": 1; anything else: 2. Two first lookups at once may both read it; both store the same value */
 static int mutex_guest_id(void) {
     static int mode = -1;
     int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
@@ -361,8 +361,9 @@ static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with i
    where a per-thread cache misses (obj_miss: obj_word names it while obj_mutex looks up), with =2 before the cache,
    while that is still the address's mutex (obj_is: its key and kind, one word), as a cache checks an entry; anything
    else there (the game's bytes, 0, a number out of range or not given yet, another object's) is never taken: the lookup
-   as before, after which the word is written. In both modes every lookup then reads the word once more, a cache hit's
-   too, and writes the object's number where it differs. The word is read and written with relaxed atomics: a word
+   as before, after which the word is written. That lookup (=1: every lookup, a cache hit's too; =2: one the word did not
+   answer) then reads the word once more and writes the object's number where it differs; an object with no number
+   leaves the word unread. The word is read and written with relaxed atomics: a word
    another guest thread changes meanwhile names either object, and each is checked. A mutex in the window's first MiB
    (a null or near-null pointer: never committed, mkw_glue.c commit_on_touch) is looked up as before and its bytes are
    never touched. =0 (or another off value): the guest struct is left alone, as before */

@@ -1,28 +1,25 @@
 """The settings page's table (docs/user/graphics-and-controls.md, which the website publishes) has a line for every row of
 the Insert menu's Graphics, Audio, Gameplay, Controls and NFC tabs, in the menu's order.
 
-The rows are the menu as built (gpu/vk/vk_menu.cpp's own and the modules', gpu/vk/menu/, in the order the model works
-out: tests/menu_model_fixture.py built_menu compiles and runs it, with no game) and the lines are the page's
+The rows are the menu system mod's layout (game/mods/menu/src/layout.ts TABS, #2434 f: the area mods' settings by
+their labels, its links and its own lines, in its order) and the lines are the page's
 "| Tab | Option | Choices | Default |" table. Restart and Quit are actions with no choice to list; the
 Controls page's two rows have lines of their own among the Controls tab's; the Motion page's rows are on the Motion
 line, the Graphics tab's section titles have none, and the Debug tab's lines at the table's end are left out. The system
 mods' settings (GAME_ROWS: the CRT filter, the HUD, Colour vision, Shadow resolution, Steady sun shadows, Field of view,
-Text, Skip title, Walk, Sprint, Area name banner) are drawn from the game side (gpu/vk/menu/game_rows.cpp), which the menu built
-here has not: their lines are checked to be the system mods' (their labels in game/mods), and left out of the order check.
+Text, Skip title, Walk, Sprint, Area name banner) are placed by their own declarations, not the layout: their lines are
+checked to be the system mods' (their labels in game/mods), and left out of the order check.
 
-    python -I -B tests/test_settings_table.py [--cxx g++]
+    python -I -B tests/test_settings_table.py
 """
 import os
-import argparse
 from functools import lru_cache
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import built_menu  # noqa: E402
-
-RUN_ALL_ARGS = ["--cxx", "g++"]
+import re  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
@@ -39,24 +36,47 @@ GAME_ROWS = {"CRT filter", "CRT lines", "Ultrawide menus", "HUD layout", "Hearts
 
 PAGES = {"GRAPHICS": "graphics", "AUDIO": "audio", "GAMEPLAY": "gameplay", "CONTROLS": "controls", "PAGE": "controls_page",
          "NFC": "nfc", "DEBUG": "debug"}
-CXX = "g++"
+# (a line of the menu mod's own, no setting: its label)
+OWN = {"microphone_level": "Microphone level"}
 
 
 @lru_cache(maxsize=None)
 def built():
-    pages, diags = built_menu(CXX)
-    if diags:
-        raise SystemExit("the menu as built has diagnostics: %s" % diags)
-    return pages
+    """{page: [(heading, label)]}: the menu system mod's layout (game/mods/menu/src/layout.ts TABS), each setting by its
+    declaration's label (GAME_ROWS, the system mods' settings placed by their own declarations, left out)"""
+    decls = {}
+    for folder in sorted((ROOT / "game" / "mods").iterdir()):
+        if (folder / "mod.toml").exists() or (folder / "mod.json").exists():
+            for s in mod_manifest.read(folder).get("settings", []):
+                # (the Controls page's grid of bindings has its own lines; GAME_ROWS are checked apart)
+                if s.get("type") != "binding" and s.get("label") not in GAME_ROWS:
+                    decls[s["id"]] = s
+    text = (ROOT / "game" / "mods" / "menu" / "src" / "layout.ts").read_text(encoding="utf-8")
+    text = text[text.index("export const TABS"):]
+    out = {}
+    for m in re.finditer(r'\{ key: "(\w+)", label: "[^"]*", entries: \[(.*?)\] \}', text, re.S):
+        items = []
+        for e in re.finditer(r'\{ heading: "\w+", label: "([^"]+)" \}|\{ link: "\w+", opens: "\w+", label: "([^"]+)" \}'
+                             r'|\{ own: "(\w+)" \}|"([\w:-]+)"', m.group(2)):
+            if e.group(1):
+                items.append((True, e.group(1)))
+            elif e.group(2):
+                items.append((False, e.group(2)))
+            elif e.group(3):
+                items.append((False, OWN.get(e.group(3), e.group(3))))
+            elif e.group(4) in decls:
+                items.append((False, decls[e.group(4)]["label"]))
+        out[m.group(1)] = items
+    return out
 
 
 def headings():
-    return [it.label for items in built().values() for it in items if it.heading]
+    return [label for items in built().values() for heading, label in items if heading]
 
 
 def menu_rows(tabs="GRAPHICS|AUDIO|GAMEPLAY|CONTROLS|PAGE|NFC"):
     """(tab, label) of the tabs' rows, each tab's in the menu's order, the tabs as named"""
-    return [(tab, it.label) for tab in tabs.split("|") for it in built().get(PAGES[tab], []) if not it.heading]
+    return [(tab, label) for tab in tabs.split("|") for heading, label in built().get(PAGES[tab], []) if not heading]
 
 
 def table_lines(include_debug=False, game=False):
@@ -127,8 +147,4 @@ class SettingsTableTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--cxx", default="g++")
-    known, rest = parser.parse_known_args()
-    CXX = known.cxx
-    unittest.main(argv=[sys.argv[0]] + rest)
+    unittest.main()

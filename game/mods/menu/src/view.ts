@@ -217,13 +217,14 @@ export function helpOf(d: SettingsHostDecl, s: SettingsHostRow): string {
 }
 
 /** A row's values from lo to hi in its steps, at most `most` (null past that). */
-export function valuesOf(d: SettingsHostDecl, most: number): number[] | null {
+export function valuesOf(d: SettingsHostDecl, most: number, now?: number): number[] | null {
   const step = Math.max(d.step, 1);
   const out: number[] = [];
   for (let v = d.lo; v <= d.hi; v += step) {
     if (out.length === most)
       return null;
-    out.push(v);
+    if (v === now || !d.notPickable?.includes(v))   // (a value shown only: while it is the value)
+      out.push(v);
   }
   return out;
 }

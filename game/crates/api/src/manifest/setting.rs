@@ -886,7 +886,7 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
 
 /// The fields of [`NativeUse`] (Longshot's own system mods only: a player's mod refused any of them).
 fn native_of(obj: &serde_json::Map<String, J>, system: bool, spec: &SettingSpec) -> Result<NativeUse, String> {
-    const FIELDS: [&str; 12] = [
+    const FIELDS: [&str; 14] = [
         "abi",
         "needs",
         "choiceNeeds",
@@ -899,6 +899,8 @@ fn native_of(obj: &serde_json::Map<String, J>, system: bool, spec: &SettingSpec)
         "stopsAtEnds",
         "wraps",
         "commitOnRelease",
+        "notPickable",
+        "choiceTop",
     ];
     let mut n = NativeUse::default();
     if !system {
@@ -1006,6 +1008,24 @@ fn native_of(obj: &serde_json::Map<String, J>, system: bool, spec: &SettingSpec)
     n.commit_on_release = flag("commitOnRelease")?;
     if n.wraps && n.stops_at_ends {
         return Err("\"wraps\" or \"stopsAtEnds\": one, not both".into());
+    }
+    if let Some(l) = obj.get("notPickable") {
+        let SettingType::Choice { options } = &spec.kind else { return Err("\"notPickable\" is for a choice".into()) };
+        let list = l.as_array().filter(|l| (1..options.len()).contains(&l.len()));
+        let Some(list) = list else { return Err("\"notPickable\" is a list of some of its options' indexes".into()) };
+        for v in list {
+            let i = v.as_i64().filter(|i| usize::try_from(*i).is_ok_and(|i| i < options.len()));
+            n.not_pickable.push(i.ok_or("\"notPickable\" is a list of its options' indexes")?);
+        }
+    }
+    n.choice_top = text("choiceTop", 32)?;
+    if let Some(c) = &n.choice_top {
+        if !matches!(spec.kind, SettingType::Choice { .. } | SettingType::Slider { .. }) {
+            return Err("\"choiceTop\" is for a choice or a slider".into());
+        }
+        if !crate::settings::decl::CHOICE_TOPS.contains(&c.as_str()) {
+            return Err(format!("\"choiceTop\" is one of {}", crate::settings::decl::CHOICE_TOPS.join(", ")));
+        }
     }
     Ok(n)
 }

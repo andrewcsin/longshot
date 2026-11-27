@@ -51,6 +51,8 @@ export interface SettingsHostDecl {
   readonly step: number;
   /** A fresh options file's value. */
   readonly default: number;
+  /** A choice's values shown but never picked (Layout preset's Custom): the arrows pass them, a set is refused. */
+  readonly notPickable?: readonly number[];
   /** The texts of `lo` onwards when they never change (a toggle's Off and On); else empty, and `texts` gives each. */
   readonly choices: readonly SettingsHostText[];
   /** The page a link opens. */

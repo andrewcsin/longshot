@@ -171,6 +171,7 @@ fn numbers_of(r: &MenuRow, theirs: Option<&Decl>) -> (i64, i64, i64, i64) {
 pub fn service_decl_json(r: &MenuRow, theirs: Option<&Decl>) -> J {
     use rs::flag;
     let (lo, hi, step, default) = numbers_of(r, theirs);
+    let hi = top_of(r).map_or(hi, |t| hi.min(t).max(lo));
     let choices: Vec<J> = match &r.kind {
         SettingKind::Choice { choices, .. } => choices.iter().map(|c| text_json(c)).collect(),
         _ => Vec::new(),
@@ -191,12 +192,25 @@ pub fn service_decl_json(r: &MenuRow, theirs: Option<&Decl>) -> J {
         // (a game row's own scale, also while the renderer mirrors the row: its texts are the game's)
         "displayScale": if theirs.is_some_and(|d| !d.has(flag::GAME)) { None } else { r.format.scale },
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
+        "notPickable": r.native.not_pickable,
         "flags": {
             "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
             "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": has(flag::HINTS),
             "game": !AREA_MODS.contains(&r.mod_id.as_str()), "live": has(flag::LIVE),
         },
     })
+}
+
+/// The top a row's values stop at on this PC (`"choiceTop"`), `None` for none.
+fn top_of(r: &MenuRow) -> Option<i64> {
+    let name = r.native.choice_top.as_deref()?;
+    let most = link::capabilities().map_or(0, |c| i64::from(c.dlss_fg_most));
+    crate::settings::decl::choice_top(name, most)
+}
+
+/// Whether a row takes `v` from a set: not one of its values shown only (`"notPickable"`), nor past its top.
+fn pickable(r: &MenuRow, v: i64) -> bool {
+    !r.native.not_pickable.contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
 /// The declarations read now, as `decls` answers them: the settings service's placed rows, then the renderer's rows it
@@ -810,6 +824,11 @@ impl SettingsHostApi for Services {
         // value may be negative, as the Frame rate cap's -1)
         if !set_takes(self.is_binding(key), v) {
             return Err(ApiError::argument(format!("value {value}: a binding's inputs are bound with bind()")));
+        }
+        // (a value shown only, or past the row's top here: no step of it reaches it)
+        if self.service_row(key).is_some_and(|r| !pickable(&r, i64::from(v))) {
+            promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
+            return Ok(());
         }
         // (a game row its mod locked takes no change, also through the renderer's mirror of it)
         if let Some(row) = self.service_row(key).filter(|r| !r.locked.is_empty()) {

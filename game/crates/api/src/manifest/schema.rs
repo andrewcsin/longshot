@@ -333,6 +333,16 @@ fn setting() -> J {
             "commitOnRelease",
             json!({"type": "boolean", "description": "(Longshot's own area mods only) a heavy slider, set when its drag ends"}),
         ),
+        (
+            "notPickable",
+            json!({"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0}, "description":
+                "(Longshot's own area mods only; choice) options shown but never picked: the arrows pass them"}),
+        ),
+        (
+            "choiceTop",
+            json!({"enum": crate::settings::decl::CHOICE_TOPS, "description":
+                "(Longshot's own area mods only; choice or slider) the capability whose number its values stop at"}),
+        ),
     ]);
     json!({"type": "object", "required": ["id", "type", "label"], "properties": properties, "allOf": all})
 }

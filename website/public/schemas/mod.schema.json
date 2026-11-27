@@ -1684,10 +1684,17 @@
                 "gyro",
                 "nfc",
                 "microphone",
-                "laptop"
+                "laptop",
+                "fsr4Lite"
               ]
             },
             "type": "array"
+          },
+          "choiceTop": {
+            "description": "(Longshot's own area mods only; choice or slider) the capability whose number its values stop at",
+            "enum": [
+              "dlssFgMost"
+            ]
           },
           "choicesFrom": {
             "description": "(Longshot's own area mods only; choice) the list its choices continue with after its options",
@@ -1828,8 +1835,18 @@
               "gyro",
               "nfc",
               "microphone",
-              "laptop"
+              "laptop",
+              "fsr4Lite"
             ]
+          },
+          "notPickable": {
+            "description": "(Longshot's own area mods only; choice) options shown but never picked: the arrows pass them",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "options": {
             "description": "(choice) 1 to 64 labels, none twice; the value is an option's index",

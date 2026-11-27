@@ -231,6 +231,20 @@ pub const CAPABILITIES: &[&str] = &[
     "fsr4Lite",
 ];
 
+/// The capabilities' numbers a declaration's values may stop at (`"choiceTop"`): `dlssFgMost`, the most frames DLSS
+/// Frame Generation makes here (`LsCapabilities.dlss_fg_most`), its multiplier's top one more (0: no cap).
+pub const CHOICE_TOPS: &[&str] = &["dlssFgMost"];
+
+/// The top `"choiceTop"`'s capability `name` puts on a setting's values, from the capabilities' `dlss_fg_most`;
+/// `None` for no cap.
+#[must_use]
+pub fn choice_top(name: &str, dlss_fg_most: i64) -> Option<i64> {
+    match name {
+        "dlssFgMost" if dlss_fg_most > 0 => Some((dlss_fg_most + 1).clamp(2, 8)),
+        _ => None,
+    }
+}
+
 /// The lists a declaration may take its choices from (`"choicesFrom"`), after its own fixed `options`.
 pub const CHOICE_LISTS: &[&str] = &[
     "outputSizes",
@@ -275,6 +289,11 @@ pub struct NativeUse {
     pub wraps: bool,
     /// A heavy slider, set when its drag ends (`"commitOnRelease"`).
     pub commit_on_release: bool,
+    /// A choice's values shown but never picked (`"notPickable"`: Layout preset's Custom, which the inputs make): the
+    /// arrows pass them and a set is refused.
+    pub not_pickable: Vec<i64>,
+    /// The capability whose number its values stop at (`"choiceTop"`: [`CHOICE_TOPS`], [`choice_top`]).
+    pub choice_top: Option<String>,
 }
 
 impl NativeUse {

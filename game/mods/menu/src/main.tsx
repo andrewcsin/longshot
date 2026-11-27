@@ -240,7 +240,7 @@ function press(d: SettingsHostDecl, ask: (a: Asking) => void) {
 }
 
 function ChoiceRow({ d, s, style }: RowProps) {
-  const values = valuesOf(d, CHOICES);
+  const values = valuesOf(d, CHOICES, s.value);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
   if (!values) {

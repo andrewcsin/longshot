@@ -927,7 +927,32 @@ void stamp_page(uint64_t p, uint64_t g) {
     store_gen(c[p % kChunkPages], g);
     region_gen[p / kRegionPages] = g;
 }
+// (longshot, RX_VK_TARGET_NO_LOAD) The CPU's own page marks: the same shape and the same numbers as the table above, written
+// where the game's writes are collected or captured and by a stamp that is not made for a GPU write, never by
+// memory_stamp_gpu. The table above carries two meanings, "the CPU changed this memory" and "the GPU writes here", and a
+// texture deciding whether memory holds something of its own needs only the first (memory_cpu_written_runs)
+std::vector<std::unique_ptr<uint64_t[]>> cpu_gen_chunks(kPages / kChunkPages);
+std::vector<uint64_t> cpu_region_gen(kPages / kRegionPages);
+std::vector<uint64_t> cpu_region_full(kPages / kRegionPages);
+inline uint64_t page_gen_cpu(uint64_t p) {
+    const auto& c = cpu_gen_chunks[p / kChunkPages];
+    return std::max(c ? load_gen(c[p % kChunkPages]) : uint64_t{0}, load_gen(cpu_region_full[p / kRegionPages]));
+}
+void stamp_page_cpu(uint64_t p, uint64_t g) {
+    if (p >= kPages || !memory_cpu_marks_on()) return;
+    auto& c = cpu_gen_chunks[p / kChunkPages];
+    if (!c) {
+        c.reset(new uint64_t[kChunkPages]);
+        std::fill(c.get(), c.get() + kChunkPages, uint64_t{0});
+    }
+    store_gen(c[p % kChunkPages], g);
+    cpu_region_gen[p / kRegionPages] = g;
+}
 } // namespace
+bool memory_cpu_marks_on() {
+    static const bool on = env_on_or("RX_VK_TARGET_NO_LOAD", 1);
+    return on;
+}
 
 namespace {
 /// (longshot) Whether addresses asked in ascending order fall in sorted, disjoint [lo, hi) ranges: a cursor that only
@@ -975,6 +1000,7 @@ void memory_collect_written() {
                     continue;
                 }
                 stamp_page(pages[i], g);
+                stamp_page_cpu(pages[i], g);
             }
         }
     }
@@ -1081,6 +1107,21 @@ void memory_written_runs(uint64_t guest, uint64_t size, uint64_t gen, std::vecto
         }
     }
 }
+void memory_cpu_written_runs(uint64_t guest, uint64_t size, uint64_t gen, std::vector<std::pair<uint64_t, uint64_t>>& out) {
+    if (!size || !memory_cpu_marks_on()) return;
+    const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
+    for (uint64_t r = p0 / kRegionPages; r <= p1 / kRegionPages; r++) {
+        if (cpu_region_gen[r] <= gen) continue;
+        const uint64_t a = std::max(p0, r * kRegionPages), b = std::min(p1, r * kRegionPages + kRegionPages - 1);
+        for (uint64_t p = a; p <= b; p++) {
+            if (page_gen_cpu(p) <= gen) continue;
+            const uint64_t lo = std::max(p << kPageShift, guest) - guest;
+            const uint64_t hi = std::min((p + 1) << kPageShift, guest + size) - guest;
+            if (!out.empty() && out.back().second == lo) out.back().second = hi;
+            else out.push_back({lo, hi});
+        }
+    }
+}
 void memory_drop_shadow(uint64_t guest, uint64_t size);
 // (a GPU write: RX_VK_GPU_PAGES=1 notes the pages, and the mirror syncs that copy the CPU's version of one over the
 // mirror are counted (the GPU's bytes in that page replaced by what guest memory or a capture held: a page the CPU
@@ -1151,10 +1192,11 @@ int memory_gpu_written(uint64_t guest, uint64_t size) {
     return got;
 }
 bool memory_gpu_writes_any() { return !gpu_writes.empty(); }
+static void stamp_range(uint64_t guest, uint64_t size, bool cpu, void* from);
 void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
     memory_gpu_writes_note(guest, size);
-    memory_stamp(guest, size);
+    stamp_range(guest, size, false, __builtin_return_address(0));   // (a GPU write: not one of the CPU's own marks)
     if (mem_check_on()) mem_check_gpu_wrote(guest, size);   // (RX_VK_MEM_CHECK: the page's newest GPU write)
     if (!gpu_pages_on()) return;
     std::lock_guard lk(gpu_pages_mu);
@@ -1197,6 +1239,10 @@ void memory_protect_gpu(uint64_t guest, uint64_t size) {
 }
 
 void memory_stamp(uint64_t guest, uint64_t size) {
+    stamp_range(guest, size, true, __builtin_return_address(0));
+}
+/// `cpu`: the write is the CPU's or the host's own (it marks the CPU's page marks too); `from`: the caller, for the log
+static void stamp_range(uint64_t guest, uint64_t size, bool cpu, void* from) {
     if (!size) return;
     {   // (RX_VK_LOG_STAMP=<lo>:<hi> (hex guest addresses): the stamps there, 300 lines, with their callers)
         static const std::pair<uint64_t, uint64_t> range = [] {
@@ -1207,7 +1253,7 @@ void memory_stamp(uint64_t guest, uint64_t size) {
         static int logged;
         if (range.second && guest < range.second && guest + size > range.first && logged++ < 300)
             logf("vk: stamp %#llx +%#llx (gen %llu) from %p", (unsigned long long)guest, (unsigned long long)size, (unsigned long long)(gen_now + 1),
-                 __builtin_return_address(0));
+                 from);
     }
     memory_drop_shadow(guest, size);   // (a write the capture did not take: guest memory is newer than its copy)
     const uint64_t g = ++gen_now;
@@ -1216,9 +1262,11 @@ void memory_stamp(uint64_t guest, uint64_t size) {
         if (p % kRegionPages == 0 && p + kRegionPages - 1 <= p1) {   // (a whole region)
             store_gen(region_full[p / kRegionPages], g);
             region_gen[p / kRegionPages] = g;
+            if (cpu && memory_cpu_marks_on()) store_gen(cpu_region_full[p / kRegionPages], g), cpu_region_gen[p / kRegionPages] = g;
             p += kRegionPages;
             continue;
         }
+        if (cpu) stamp_page_cpu(p, g);
         stamp_page(p++, g);
     }
     cap_view_bump();   // (a replay read's cached page is this generation's answer, not the one from before the write)
@@ -3612,6 +3660,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     if (!c->pages.empty()) {
         g = ++gen_now;
         for (uint32_t p : c->pages) stamp_page(p, g);
+        for (uint32_t p : c->pages) stamp_page_cpu(p, g);
         pages_collected += c->pages.size();
     }
     static thread_local std::vector<uint8_t> late_index;   // (by index in pages: a late page the GPU fixes)

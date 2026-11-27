@@ -2595,11 +2595,13 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
 
 /// What the CPU wrote of a texture's storage since gen, as byte ranges from its start. A texture in a virtual
 /// (sparse) pool is looked at page by page through its mapping, and is all dirty when its mapping changed.
-bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out) {
+/// (longshot) cpu_only: asked of the CPU's own page marks (memory_cpu_written_runs: the game's collected and captured
+/// writes and stamps not made for a GPU write), not of the marks every stamp shares
+bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out, bool cpu_only = false) {
     out.clear();
     constexpr uint64_t kVirtual = 1ull << 40, kVPage = 1ull << 16;
     if (tex.gpu < kVirtual) {
-        memory_written_runs(tex.guest, tex.guest_size, gen, out);
+        (cpu_only ? memory_cpu_written_runs : memory_written_runs)(tex.guest, tex.guest_size, gen, out);
         return !out.empty();
     }
     // (the page walk only when the GPU mappings changed: the terrain's sparse arrays span over 1 GB, 64 KB pages,
@@ -2667,7 +2669,7 @@ bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out) {
     const size_t remaps = out.size();
     for (const Texture::Run& r : tex.runs) {
         in_run.clear();
-        memory_written_runs(r.guest, r.n, gen, in_run);
+        (cpu_only ? memory_cpu_written_runs : memory_written_runs)(r.guest, r.n, gen, in_run);
         for (const auto& [lo, hi] : in_run) {
             if (out.size() > remaps && out.back().second == r.off + lo) out.back().second = r.off + hi;
             else out.push_back({r.off + lo, r.off + hi});
@@ -3934,7 +3936,19 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
     }
     watch_tex(tex, owned ? "sampled, over rendered storage" : "sampled, uploaded");
-    if (owned && !texture_dirty(*tex, owned, dirty)) {
+    // (longshot, RX_VK_TARGET_NO_LOAD) "which the CPU has not written since" is asked of the CPU's own page marks, and of a
+    // texture whose page map is noted. The marks every stamp shares hold the renderer's stamps for GPU writes too: a storage
+    // buffer a program writes each frame (0x3f4800 bytes at 4K) lies, in one of the game's two layouts of its render targets,
+    // where a 3840x2160 R32F target lies in the other, and that target, read before it is drawn, was loaded from memory, 32 MB,
+    // at every change of layout for bytes the CPU never wrote. And a texture in a virtual pool asked for the first time
+    // answered "all of it" (texture_dirty: its page map is new, not changed), so the rule below never held for a texture
+    // made new there: the map is noted first, as texture_written notes it for a texture the GPU writes first
+    const bool cpu_marks = owned && memory_cpu_marks_on();
+    if (cpu_marks && tex->gpu >= (1ull << 40) && tex->page_map.empty()) {
+        static thread_local Ranges mapped;
+        texture_dirty(*tex, 0, mapped);
+    }
+    if (owned && !texture_dirty(*tex, owned, dirty, cpu_marks)) {
         tex->uploaded = true;
         tex->upload_gen = gen;
         watch_tex(tex, "NOT uploaded (over storage the GPU rendered)");

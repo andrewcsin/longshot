@@ -163,6 +163,9 @@ void cpu_write(uint64_t guest, uint64_t n) {
     gen_now++;
     for (uint64_t p = guest >> 12; p <= (guest + n - 1) >> 12; p++) page_gen[p] = gen_now;
 }
+void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& out);
+// (RX_VK_TARGET_NO_LOAD's CPU-only page marks: texture_dirty asks them when told to; here every write is the CPU's)
+void memory_cpu_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& out) { memory_written_runs(guest, size, gen, out); }
 void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& out) {
     calls++;
     if (!size) return;
@@ -484,7 +487,7 @@ def main():
     touch = cut(src, "Texture* texture_touch(Texture* tex, bool for_sampling) {", "texture_touch")
     code = FIXTURE
     for name, part in (("CUT_MIX", cut(src, "uint64_t mix(uint64_t h, uint64_t v) {", "mix")),
-                       ("CUT_DIRTY", cut(src, "bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out) {", "texture_dirty")),
+                       ("CUT_DIRTY", cut(src, "bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out, bool cpu_only = false) {", "texture_dirty")),
                        ("CUT_DECLARATION", declaration),
                        ("CUT_WRITTEN", cut(src, "void texture_written(Texture* tex, const char* why) {", "texture_written")),
                        ("CUT_RELEASED", cut(src, "void texture_released(const nvn_tex* t) {", "texture_released")),

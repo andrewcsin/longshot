@@ -481,6 +481,10 @@ bool memory_written_since(uint64_t guest, uint64_t size, uint64_t gen);
 void memory_stamp(uint64_t guest, uint64_t size);   // a write the watch does not see (GPU writes, host writes)
 /// The page runs of [guest, guest + size) written after gen, as byte ranges from guest (appended to out)
 void memory_written_runs(uint64_t guest, uint64_t size, uint64_t gen, std::vector<std::pair<uint64_t, uint64_t>>& out);
+/// (longshot, RX_VK_TARGET_NO_LOAD) The same of the CPU's own page marks: the game's collected and captured writes and the
+/// stamps not made for a GPU write (memory_stamp), never memory_stamp_gpu's. Nothing with the switch off
+void memory_cpu_written_runs(uint64_t guest, uint64_t size, uint64_t gen, std::vector<std::pair<uint64_t, uint64_t>>& out);
+bool memory_cpu_marks_on();
 uint64_t memory_pages_collected();                  // (statistics)
 
 /// An NVN format as Vulkan stores it (vk_formats.cpp): ASTC is decoded to RGBA8, block_w x block_h

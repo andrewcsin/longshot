@@ -46,7 +46,9 @@ def main():
     slot = block(source, "inline SubmittedPage& submitted_page_for(")
     pages = source[source.index("thread_local SubmittedPage submitted_pages["):]
     pages = pages[:pages.index(";") + 1]
-    for name in ("void memory_stamp(", "void memory_collect_written(", "bool take_capture("):
+    # (memory_stamp's work is in stamp_range, which memory_stamp_gpu calls too: RX_VK_TARGET_NO_LOAD's CPU-only page marks)
+    for name in ("static void stamp_range(uint64_t guest, uint64_t size, bool cpu, void* from) {", "void memory_collect_written(",
+                 "bool take_capture("):
         body = block(source, name)
         if "cap_view_bump()" not in body:
             raise SystemExit(f"{name} changes page state without dropping the cached read")

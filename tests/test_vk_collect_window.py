@@ -127,6 +127,11 @@ uint32_t stamped[kTestPages];
 void stamp_page(uint64_t p, uint32_t g) {
     if (p < kTestPages) stamped[p] = g;
 }
+// (RX_VK_TARGET_NO_LOAD's CPU-only page marks: a collected page is the CPU's, and is marked there too)
+uint32_t stamped_cpu[kTestPages];
+void stamp_page_cpu(uint64_t p, uint32_t g) {
+    if (p < kTestPages) stamped_cpu[p] = g;
+}
 const std::vector<std::pair<uint64_t, uint64_t>> captured{{8 << kPageShift, 16 << kPageShift}};   // (pages 8-15)
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() { return captured; }
 void cap_view_bump() {}

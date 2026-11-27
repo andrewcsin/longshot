@@ -125,6 +125,7 @@ fn features() -> Vec<EngineCallback> {
         rust("ocarina.waitOwner", video::on_ocarina_wait_owner),
         rust("ocarina.waitDone", video::on_ocarina_wait_done),
         rust("ocarina.waitReset", video::on_ocarina_wait_reset),
+        rust("ocarina.melody", crate::ocarina::on_ocarina_melody),
         rust("anim.loopStep", video::on_anim_loop_step),
         rust("anim.loopStepOther", video::on_anim_loop_step_other),
         rust("anim.loopPose", video::on_anim_loop_pose),

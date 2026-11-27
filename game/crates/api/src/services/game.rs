@@ -1,7 +1,8 @@
 //! The services that read the game (services_game.c): `game.state`, `game.flags.get`/`has`/`placement`, `player.state`
 //! and the numbers mods give it (`player.provideStat`); and the
 //! game's moments (game_events.c, text_shown.c): `game.mapLoading`, `mapLoaded`, `saveWriting`, `flagChanged`,
-//! `paused` and the filter `game.textShown`, polled once a frame while a mod listens.
+//! `paused`, `songPlayed` and the filter `game.textShown`, polled once a frame while a mod listens; and the content
+//! flags bound to the songs (`content.flag`'s `bind: "ocarina.sung"`), handed to the game side as they change.
 //!
 //! Every read is bounded (game-core's), made on the main thread at the acquire phase, and carries the frame it was made in.
 //! With no listener every watch is off and nothing of the game is read.
@@ -13,7 +14,7 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
-    PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, TextShown, Vec3,
+    PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -36,6 +37,8 @@ pub(crate) struct GameEvents {
     paused_seen: Option<(bool, bool)>,
     /// The texts' sites are on.
     texts_on: bool,
+    /// The flags bound to `"ocarina.sung"` as last handed to the game side.
+    song_binds: Vec<u32>,
 }
 
 /// Placements' flags `game.flags.placement` keeps where it found, at most (a read after the first is one entry).
@@ -188,6 +191,17 @@ impl Services {
         let maps = maps && self.feature_by_name("game.mapLoading");
         let saves = !listens(self, EventId::GameSaveWriting).is_empty() && self.feature_by_name("game.saveWriting");
         let pauses = !listens(self, EventId::GamePaused).is_empty();
+        let songs = !listens(self, EventId::GameSongPlayed).is_empty() && self.feature_by_name("game.songPlayed");
+        if songs != game_core::ocarina::watch_on() {
+            game_core::ocarina::watch(songs);
+        }
+        // (the running mods' flags bound to the songs: set by the game side as each is recognised, before its flow goes
+        // on; handed over when they change)
+        let binds = self.content_binds("ocarina.sung");
+        if binds != self.game_events.borrow().song_binds {
+            game_core::ocarina::binds(&binds);
+            self.game_events.borrow_mut().song_binds = binds;
+        }
         let mut names: Vec<(String, u32)> = Vec::new();
         let mut full = false;
         for (_, f) in listens(self, EventId::GameFlagChanged) {
@@ -263,6 +277,15 @@ impl Services {
                     let p = FlagChange { frame, flag: name.clone(), value: c.value, previous: c.previous };
                     scripts.fire(main, self, EventId::GameFlagChanged as u16, &p.to_value(), None);
                 }
+            }
+        }
+        if songs {
+            for s in game_core::ocarina::take() {
+                let Some(&song) = Song::ALL.get(usize::from(s.song)) else { continue };
+                // (SongSource's order: buttons, microphone)
+                let source = SongSource::ALL[usize::from(s.sung)];
+                let p = SongPlayed { frame, song, source };
+                scripts.fire(main, self, EventId::GameSongPlayed as u16, &p.to_value(), None);
             }
         }
         if pauses {

@@ -127,6 +127,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "camera.override.near" | "camera.setFovScale" => &["camera.lens"],
         "camera.override.drivePlayerFacing" => &["camera.update"],
         "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
+        "game.songPlayed" => &["ocarina.melody"],
         _ => &[],
     }
 }
@@ -162,7 +163,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.flags.has"
         | "game.flags.placement"
         | "game.flagChanged"
-        | "game.paused" => true,
+        | "game.paused"
+        | "game.songPlayed" => true,
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
         "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),

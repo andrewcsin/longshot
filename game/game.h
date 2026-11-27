@@ -110,6 +110,10 @@ void game_walk_stick(int x, int y, int walking, int32_t out[2]);
 int game_note_wait(void);
 int game_note_wait_poll(void);
 int game_note_kind(void);
+/* The ocarina's songs, how each is played: one controller read's five note buttons as the game reads them (held: the
+   word's own bits) and whether the game listens on the microphone now (game-core's ocarina: a note pressed in a try
+   makes its song the buttons', none and the microphone heard it sung). The input thread */
+void game_ocarina_notes(uint64_t held, int mic);
 
 /* ---- the control bridge's game commands (host/control.c) and the input recordings' (host/input_movie.c). Any thread:
    asks are taken at Link's next update, samples made there.

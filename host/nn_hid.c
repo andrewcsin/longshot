@@ -1364,6 +1364,15 @@ static void oc_notes(void) {
     hos_oc_note_bits = bits;
 }
 
+/* (longshot) How the ocarina's songs are played (game/game.h game_ocarina_notes): the five note buttons of the word the game
+   reads, and during a wait for the note buttons whether the game listens on the microphone (host/nn_audio_in.c). The
+   controller's, the keyboard's, Longshot's note controls and a mod's presses all reach the game as these five */
+int hos_mic_listening(void);   /* (host/nn_audio_in.c) */
+static void oc_track(uint64_t word) {
+    static const uint64_t notes = 1ULL << HOS_SW_L | 1ULL << HOS_SW_R | 1ULL << HOS_SW_A | 1ULL << HOS_SW_Y | 1ULL << HOS_SW_X;
+    game_ocarina_notes(word & notes, game_note_wait() == 1 && hos_mic_listening());
+}
+
 /* (npad_states writes the game's one merged word: during a button wait its five note buttons are the note controls) */
 static uint64_t oc_pad_word(uint64_t buttons) {
     if (game_note_wait() != 1) return buttons;
@@ -1687,6 +1696,7 @@ static void npad_states(Ctx *c) {
         const MoviePad pad = {word, {stick[0], stick[1], stick[2], stick[3]}, flight, axes, height};
         hos_input_movie_end(&pad);   /* (recording: the frame's pad) */
     }
+    if (connected) oc_track(word);   /* (the note buttons of the try, for the songs: game-core's ocarina) */
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {
         uint64_t e = out + (uint64_t)i * STATE_SIZE;

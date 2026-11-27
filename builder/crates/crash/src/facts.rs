@@ -212,7 +212,8 @@ impl LogFacts {
         {
             self.files = true;
         }
-        if line.starts_with("cannot reserve the guest window") {
+        // (the game's memory refused: the line on stderr, and since the window's base moved, the log's reason)
+        if line.starts_with("cannot reserve the guest window") || has("] fatal: guest_window_refused: ") {
             self.reserve = true;
         }
         if has("] rx: RX_BACKEND=vulkan, but ")

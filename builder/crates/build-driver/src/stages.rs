@@ -281,7 +281,8 @@ pub const LOW_MEMORY_BASE: u64 = 0x7000_0000;
 /// The window's base a build for `windows` (or Linux) lifts with: `value` (`LONGSHOT_MEMORY_BASE`) when set, `high`
 /// ([`HIGH_MEMORY_BASE`]), `low` ([`LOW_MEMORY_BASE`]) or an address in hex; else Linux's low base and Windows' high one.
 /// An address must be a multiple of 64 KB (Windows' allocation granularity), at least 1 MB, and leave the 512 GB window
-/// under 128 TB (the user half of x86-64's address space).
+/// below 0x7fff_ffff_0000: the user half of x86-64's address space, less its last pages (Linux's TASK_SIZE on four-level
+/// paging ends a page under 128 TB, Windows' user space 64 KB under it).
 pub fn memory_base_for(windows: bool, value: Option<&str>) -> std::result::Result<u64, String> {
     let v = value.map(str::trim).unwrap_or_default();
     let base = match v.to_ascii_lowercase().as_str() {
@@ -291,7 +292,7 @@ pub fn memory_base_for(windows: bool, value: Option<&str>) -> std::result::Resul
         hex => u64::from_str_radix(hex.trim_start_matches("0x").replace('_', "").as_str(), 16)
             .map_err(|_| format!("LONGSHOT_MEMORY_BASE={v}: low, high or an address in hex"))?,
     };
-    let top = (1u64 << 47) - (1 << 39);
+    let top = 0x7fff_ffff_0000 - (1u64 << 39);
     if base % 0x1_0000 != 0 || base < 0x10_0000 || base > top {
         return Err(format!(
             "LONGSHOT_MEMORY_BASE={v}: the window's base is a multiple of 64 KB from 1 MB to {top:#x}"

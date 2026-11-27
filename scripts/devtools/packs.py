@@ -659,8 +659,9 @@ def cmd_pack(a):
         sys.exit("%s is not built on the base %s: rebase it on the base, or make a new base" % (tree, b["commit"][:8]))
     changed = changed_files(tree, b["commit"])
     # (a build switch set for this pack builds it even when no file changed: RX_VK_PGO, a renderer that counts or another
-    # profile; LONGSHOT_TRACY, Tracy's client in the game)
-    switched = os.environ.get("RX_VK_PGO") or os.environ.get("LONGSHOT_TRACY", "0") not in ("", "0")
+    # profile; LONGSHOT_TRACY, Tracy's client in the game; LONGSHOT_MEMORY_BASE, the guest window elsewhere: every unit)
+    switched = os.environ.get("RX_VK_PGO") or os.environ.get("LONGSHOT_TRACY", "0") not in ("", "0") \
+        or os.environ.get("LONGSHOT_MEMORY_BASE", "").strip() != ""
     how = route(changed) or ("game" if switched else None)
     pack = os.path.join(d, "packs", a.name)
     if os.path.isdir(pack):   # (what an earlier build of this pack brought goes: this one says again what differs)

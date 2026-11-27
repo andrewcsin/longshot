@@ -11,7 +11,9 @@ fn the_window_base_is_low_on_linux_and_high_on_windows_unless_asked() {
     assert_eq!(memory_base_for(true, Some("LOW")), Ok(LOW_MEMORY_BASE));
     assert_eq!(memory_base_for(true, Some("0x7000_0000")), Ok(0x7000_0000));
     assert_eq!(memory_base_for(false, Some("100000000000")), Ok(HIGH_MEMORY_BASE));
-    for bad in ["0", "0x7000_1000", "0xf0000", "0x7f8000010000", "lower", "-1", "0x"] {
+    assert_eq!(memory_base_for(false, Some("0x7f7fffff0000")), Ok(0x7f7f_ffff_0000), "the highest: its end 64 KB under 128 TB");
+    // (0x7f8000000000: the window would end at 128 TB itself, past Linux's TASK_SIZE)
+    for bad in ["0", "0x7000_1000", "0xf0000", "0x7f8000000000", "0x7f8000010000", "lower", "-1", "0x"] {
         assert!(memory_base_for(false, Some(bad)).is_err(), "{bad} refused");
     }
 }

@@ -219,8 +219,14 @@ static void guard_below_guest(void) {
     if (!ok && p != MAP_FAILED) munmap(p, GUARD_BELOW);
 #endif
     if (!ok)
-        hos_log("mem: no guard below the guest window (%#llx: in use): a guest access just under address 0 is not caught",
-                (unsigned long long)at);
+        hos_log("mem: no guard below the guest window at %#llx (%s): a guest access just under address 0 is not caught",
+                (unsigned long long)at,
+#ifdef _WIN32
+                "in use"
+#else
+                p == MAP_FAILED ? strerror(errno) : "another address given"
+#endif
+        );
 }
 #endif
 /* (Windows) the system's own page in every process, KUSER_SHARED_DATA, and whether a low window runs across it */
@@ -1307,12 +1313,18 @@ static int game_main(int argc, char **argv) {
         fprintf(stderr, "cannot reserve the guest window\n");
         return 1;
 #else
-        /* (the lifted code is built for one address: no other place will do) */
-        hos_fatal(NULL, "guest_window_refused: the game's memory (%llu GB at %#llx) can't be reserved: %s.%s",
-                  (unsigned long long)(GUEST_SPACE >> 30), (unsigned long long)A64_HOST_BASE, guest_refused,
-                  A64_HOST_BASE < 0x80000000ULL ? " This build puts it low, under 2 GB; one built with LONGSHOT_MEMORY_BASE=high "
-                                                  "puts it at 16 TB (on Windows, often a program that put itself into the game "
-                                                  "at its start: an overlay or a security tool)" : "");
+        /* (the lifted code is built for one address: no other place will do. A start that failed, as the save folder's
+           below: the reason in the log, then the line the crash window reads as a start that could not have its memory,
+           builder/crates/crash facts.rs) */
+        hos_log("fatal: guest_window_refused: the game's memory (%llu GB at %#llx) can't be reserved: %s.%s",
+                (unsigned long long)(GUEST_SPACE >> 30), (unsigned long long)A64_HOST_BASE, guest_refused,
+                A64_HOST_BASE < 0x80000000ULL ? " This build puts it low, under 2 GB; one built with LONGSHOT_MEMORY_BASE=high "
+                                                "puts it at 16 TB (on Windows, often a program that put itself into the game "
+                                                "at its start: an overlay or a security tool)" : "");
+        fprintf(stderr, "cannot reserve the guest window (%llu GB at %#llx): %s\n", (unsigned long long)(GUEST_SPACE >> 30),
+                (unsigned long long)A64_HOST_BASE, guest_refused);
+        hos_log_flush();
+        return 1;
 #endif
     }
 #ifndef A64_MEM_ZERO

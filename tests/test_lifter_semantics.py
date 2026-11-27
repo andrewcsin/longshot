@@ -347,6 +347,20 @@ def memory_bases():
     return found
 
 
+def window_flags(base):
+    """The lifted units' flags a build adds for the window at `base` (builder/crates/build-compile plan.rs
+    `window_flags`: constant hoisting off under 2 GB), so the low base's code is compiled as it ships"""
+    with open(os.path.join(ROOT, "builder", "crates", "build-compile", "src", "plan.rs"), encoding="utf-8") as f:
+        plan = f.read()
+    m = re.search(r"Some\(b\) if b < (0x[0-9a-fA-F_]+) => s\(&\[([^\]]*)\]\)", plan)
+    if not m:
+        raise SystemExit("test_lifter_semantics: plan.rs's window_flags (its `Some(b) if b < ... => s(&[...])` arm) "
+                         "is not where the test reads it")
+    if base >= int(m.group(1).replace("_", ""), 16):
+        return []
+    return [w.strip().strip('"') for w in m.group(2).split(",") if w.strip()]
+
+
 def build(a, tmp, word_list, seq_words, base):
     """The words (and sequences) lifted with the window at `base`, and the runtime that maps it there, as one library"""
     lifter = os.path.join(ROOT, "builder")
@@ -366,8 +380,8 @@ def build(a, tmp, word_list, seq_words, base):
             raise SystemExit("test_lifter_semantics: the module is not lifted with the window at %#x" % base)
     so = os.path.join(tmp, "words-%x.so" % base)
     rt = os.path.join(ROOT, "tests", "lifter_semantics_rt.c")
-    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", "-Wno-override-module", "-x", "ir", ll, "-x", "c",
-                    "-DHOST_BASE=%#xULL" % base, rt, "-o", so], check=True)
+    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", "-Wno-override-module"] + window_flags(base)
+                   + ["-x", "ir", ll, "-x", "c", "-DHOST_BASE=%#xULL" % base, rt, "-o", so], check=True)
     return ctypes.CDLL(so)
 
 

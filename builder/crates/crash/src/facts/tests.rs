@@ -323,7 +323,14 @@ fn the_log_says_the_stage_the_failures_and_the_gpu() {
                 "[hos host] display: CreateWindowExW failed (error 5)",
             ],
         ),
-        ("reserve", &["cannot reserve the guest window"]),
+        (
+            "reserve",
+            &[
+                "cannot reserve the guest window",
+                "cannot reserve the guest window (512 GB at 0x70000000): File exists; in the way: 0x6ff00000-0x70100000",
+                "[hos host] fatal: guest_window_refused: the game's memory (512 GB at 0x70000000) can't be reserved: error 487",
+            ],
+        ),
     ];
     for (kind, lines) in starts {
         for line in lines {
@@ -419,6 +426,12 @@ fn crash_unclean_quit_clean_and_failed_starts() {
     assert!(Cause::Files.text().contains("Build the game again"));
     assert_eq!(v(&none, &facts(&["[hos host] display: no SDL: no window"]), None), (Verdict::Start, Cause::Window));
     assert_eq!(v(&none, &facts(&["cannot reserve the guest window"]), None), (Verdict::Start, Cause::Memory));
+    let refused = facts(&[
+        "[hos host] fatal: guest_window_refused: the game's memory (512 GB at 0x70000000) can't be reserved: File exists",
+        "cannot reserve the guest window (512 GB at 0x70000000): File exists",
+    ]);
+    assert_eq!(v(&none, &refused, None), (Verdict::Start, Cause::Memory), "the low window refused: a start, its memory");
+    assert!(!facts(&["[hos host] mem: the guest window: 512 GB at 0x70000000 (a low base)"]).reserve, "the start's own line");
     assert_eq!(v(&crash, &no_vulkan, None), (Verdict::Crash, Cause::Vulkan));
     assert_eq!(
         v(&crash, &facts(&["[hos host] mem: Windows is out of memory (RAM and page file)"]), None).1,

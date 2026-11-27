@@ -963,7 +963,12 @@ pub fn compile_only(
     c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
     c.mode = mode.unwrap_or(build_compile::Mode::Game);
     // (the units' texts the lift did not write, made again as the compile needs them)
-    let memory_base = stages::memory_base(c.settings.windows)?;
+    // (the base the lift in gen/ was made with, which its key holds: a unit's text made again must be that lift's. The
+    // environment's only when gen/ says none)
+    let memory_base = match build_compile::plan::lift_base(&p.work.gen_dir.join("rt")) {
+        Some(b) => b,
+        None => stages::memory_base(c.settings.windows)?,
+    };
     let texts = stages::lift_texts(&alone_ask(&p.root, &p.work, &p.stores, p.jobs, memory_base), None);
     c.ir_text = texts.clone().map(|t| build_compile::IrSource(t as std::sync::Arc<dyn build_compile::IrText>));
     let outcome = st.compile.compile(&c, r);

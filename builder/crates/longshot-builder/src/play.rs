@@ -44,12 +44,13 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 29] = [
+pub const COMMANDS: [&str; 30] = [
     "build",
     "update",
     "check",
     "image",
     "index",
+    "extract-romfs",
     "lift",
     "compile",
     "prepare",
@@ -254,12 +255,18 @@ pub fn profile_for(
 
 /// main.rs's build or update with options `o`, said in a format on stdout and in the logs, every event told to an
 /// observer when one is given: the error's text when it stopped.
-pub type RunBuild = fn(&BuildOptions, Format, Option<build_core::report::Observer>) -> Result<(), String>;
+pub type RunBuild = fn(&BuildOptions, Format, Option<build_core::report::Observer>, bool) -> Result<(), String>;
 
 /// [`RunBuild`] with options `o` in `format`, shown to a person (progress.rs's [`crate::progress::UserUi`]) when this
 /// run's output is `user`: `text` first (a long build's sentence, when it is one), then each step and how far. The
 /// error's text when it stopped (said by the caller).
-pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: Option<&str>) -> Result<(), String> {
+pub fn shown_build(
+    o: &BuildOptions,
+    run_build: RunBuild,
+    format: Format,
+    text: Option<&str>,
+    launching: bool,
+) -> Result<(), String> {
     use std::sync::{Arc, Mutex};
     let windows = crate::output::chosen().windows();
     let ui = Arc::new(Mutex::new(crate::progress::open()));
@@ -276,7 +283,7 @@ pub fn shown_build(o: &BuildOptions, run_build: RunBuild, format: Format, text: 
             shown.lock().unwrap_or_else(|p| p.into_inner()).step(step, *fraction);
         }
     });
-    let done = run_build(o, format, Some(observer));
+    let done = run_build(o, format, Some(observer), launching);
     if done.is_ok() {
         ui.lock().unwrap_or_else(|p| p.into_inner()).done();
     }
@@ -328,7 +335,7 @@ impl Host for Player<'_> {
             _ => crash::build_report::REBUILD,
         };
         crate::after::build_began(&o, kind);
-        let done = shown_build(&o, self.run_build, crate::output::chosen().format(), text);
+        let done = shown_build(&o, self.run_build, crate::output::chosen().format(), text, true);
         crate::after::build_ended(&done, self.release, self.builder);
         done
     }
@@ -340,11 +347,28 @@ impl Host for Player<'_> {
 
     fn start(&mut self, program: &Path, args: &[String], profile: &Path) -> std::io::Result<play::Started> {
         let mut c = std::process::Command::new(program);
+        let format = crate::output::chosen().format();
+        let indexed = program.parent().and_then(|folder| {
+            Record::read(folder).ok().or_else(|| {
+                (folder.file_name().is_some_and(|name| name == "bin"))
+                    .then(|| folder.parent().and_then(|parent| Record::read(parent).ok()))
+                    .flatten()
+            })
+        });
+        let managed = format == Format::Json
+            && build_driver::env("LONGSHOT_LAUNCHER_STARTUP").as_deref() == Some("1")
+            && !build_driver::env("HOS_HEADLESS").is_some_and(|value| !value.is_empty() && value != "0")
+            && indexed.is_some_and(|record| record.features.iter().any(|name| name == "launcher_startup"));
         build_driver::shaders::configure_store(&mut c);
         c.args(args)
             .current_dir(program.parent().unwrap_or(Path::new(".")))
             .env(play::PROFILE_VAR, profile)
             .envs(self.env.iter().map(|(k, v)| (k, v)));
+        if managed {
+            c.env("LONGSHOT_LAUNCHER_STARTUP", "1");
+        } else {
+            c.env_remove("LONGSHOT_LAUNCHER_STARTUP");
+        }
         // (the shader caches in the builder's cache, shared by every build of this translator on this driver)
         if let Some(dir) =
             build_driver::shaders::shared_dir(program.parent().unwrap_or(Path::new(".")), build_driver::env)
@@ -360,12 +384,18 @@ impl Host for Player<'_> {
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
+        let reporter = build_core::report::Reporter::stdout(format);
+        if managed {
+            // A child can report immediately, so establish the startup phase before spawn.
+            reporter.send(build_core::report::Event::GameStarting);
+        }
         let status = build_core::run_game_with(&mut c, &mut |pid| {
             // (started: the builder's copies of the game's ends close first, before the watch starts anything, so the
             // game's closing is the end of the stream)
             if let Some(ch) = &mut channel {
                 ch.child = None;
             }
+            reporter.send(build_core::report::Event::GameStarted);
             run = Some((pid, crate::after::watch(pid)));
         });
         let status = match status {
@@ -610,6 +640,8 @@ pub fn run_with(
         let since = if std::mem::take(&mut first) { t.elapsed() } else { took };
         let said = stale.map_or("up to date", |s| s.why());
         eprintln!("longshot: fast check: {said} ({:.1} ms)", since.as_secs_f64() * 1000.0);
+        build_core::report::Reporter::stdout(crate::output::chosen().format())
+            .send(build_core::report::Event::PlayPlan { rebuild: stale.map(RebuildReason::why) });
     };
     let status = match play::play(&version, &profile, &p, builder, &rest, &build_driver::env, &mut host, &mut checked) {
         Played::Exited(status) => status,

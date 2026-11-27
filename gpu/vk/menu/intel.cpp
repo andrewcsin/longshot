@@ -6,6 +6,7 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
 #include "intel_compiles.h"   // (intel_side_by_side_chosen)
 #include "vk_internal.h"   // (dev: the device's vendor, model and driver)
 #endif
@@ -82,5 +83,13 @@ MENU_MODULE(intel) {
               .preset_exempt = true,
               .shown = MENU_HOOK(intel_compiler_row)}, menu::after("save_pipeline_list").order(90));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(intel_rows, "intel_shader_compiles", "intel_quick_compute_builds") {
+    take_setting(opts.intel_compiles, at_start.intel_shader_compiles, 0, 2);
+    take_setting(opts.intel_quick, now.intel_quick_compute_builds, 0, 1);
+}
+#endif
 
 } // namespace mkwvk

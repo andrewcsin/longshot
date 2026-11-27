@@ -12,6 +12,10 @@
 #include <functional>
 #include <string>
 
+#ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#endif
+
 namespace mkwvk {
 
 namespace {
@@ -202,5 +206,12 @@ MENU_MODULE(input_recording) {
                   .on_activate = MENU_HOOK([i] { play_or_stop(i); }),
                   .verb = "Play"}, menu::order(20 + i));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(input_recording_rows, "drift_correction") {
+    take_setting(opts.input_replay_sync, now.drift_correction, 0, 3);
+}
+#endif
 
 } // namespace mkwvk

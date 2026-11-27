@@ -4,6 +4,10 @@
 
 #include <string>
 
+#ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#endif
+
 namespace mkwvk {
 
 namespace {
@@ -78,5 +82,18 @@ MENU_MODULE(camera) {
               .preset_exempt = true,
               .text = menu_text::percent, .unit = "%"}, menu::before("@Controls").order(180));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(camera_rows, "mouse_camera", "mouse_sensitivity", "invert_mouse_vertical", "invert_mouse_horizontal", "invert_camera_x", "invert_camera_y", "camera_speed") {
+    take_setting(opts.mouse_native, now.mouse_camera, 0, 2);
+    take_setting(opts.mouse_sens, now.mouse_sensitivity, 10, 500);
+    take_setting(opts.mouse_invert, now.invert_mouse_vertical, 0, 1);
+    take_setting(opts.mouse_invert_x, now.invert_mouse_horizontal, 0, 1);
+    take_setting(opts.invert_cam_x, now.invert_camera_x, 0, 1);
+    take_setting(opts.invert_cam_y, now.invert_camera_y, 0, 1);
+    take_setting(opts.camera_speed, now.camera_speed, 50, 400);
+}
+#endif
 
 } // namespace mkwvk

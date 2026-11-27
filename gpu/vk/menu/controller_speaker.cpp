@@ -7,6 +7,10 @@
 
 #include <string>
 
+#ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#endif
+
 namespace mkwvk {
 
 namespace {
@@ -64,5 +68,15 @@ MENU_MODULE(controller_speaker) {
               .stops_at_ends = true,
               .text = menu_text::percent, .unit = "%"}, menu::order(40));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(controller_speaker_rows, "pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume") {
+    take_setting(opts.pad_speaker_volume, now.pad_speaker_volume, 0, 200);
+    take_setting(opts.pad_speaker_sync, now.pad_speaker_sync, -100, 150);
+    take_setting(opts.pad_speaker_headphones, now.pad_speaker_headphones, 0, 2);
+    take_setting(opts.pad_speaker_headphone_volume, now.pad_speaker_headphone_volume, 0, 100);
+}
+#endif
 
 } // namespace mkwvk

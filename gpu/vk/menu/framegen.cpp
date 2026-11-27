@@ -310,4 +310,15 @@ MENU_SETTINGS(framegen, "frame_generation") {
 }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(framegen_rows, "frame_generation_by", "frame_rate_cap", "nvidia_reflex", "amd_anti-lag_2", "frame_pacing") {
+    take_setting(opts.framegen_by, now.frame_generation_by, 0, 2);
+    take_setting(opts.fps_cap, now.frame_rate_cap, -1, 6);
+    take_setting(opts.reflex, now.nvidia_reflex, 0, 2);
+    take_setting(opts.antilag, now.amd_anti_lag_2, 0, 1);
+    take_setting(opts.pace, now.frame_pacing, 0, 1);
+}
+#endif
+
 } // namespace mkwvk

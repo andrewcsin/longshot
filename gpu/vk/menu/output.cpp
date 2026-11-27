@@ -9,6 +9,7 @@
 #include "menu/output.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "vk_internal.h"   // (host: its screen)
 #ifdef _WIN32
@@ -420,5 +421,13 @@ MENU_MODULE(output) {
               .text = [](int v) { return std::string(tx_profile(v)); },
               .hint = hn_handheld}, menu::after("@Custom output size"));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(output_rows, "ultrawide", "handheld_profile") {
+    take_setting(opts.ultrawide, at_start.ultrawide, 0, 1);
+    take_setting(opts.handheld, at_start.handheld_profile, 0, 1);
+}
+#endif
 
 } // namespace mkwvk

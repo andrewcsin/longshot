@@ -6,6 +6,10 @@
 #include <atomic>
 #include <string>
 
+#ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#endif
+
 namespace mkwvk {
 
 // (longshot) Vibration (host/vibration.h): what plays each controller, and how strongly. Auto plays the best a controller
@@ -116,5 +120,16 @@ MENU_MODULE(controller) {
               .lo = 0, .hi = 1,
               .preset_exempt = true}, menu::before("@Controls").order(203));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(controller_rows, "controller_in_background", "stick_dead_zone", "vibration", "rumble_strength", "dualsense_hd_haptics") {
+    take_setting(opts.pad_background, now.controller_in_background, 0, 1);
+    take_setting(opts.stick_dead_zone, now.stick_dead_zone, 0, 5);
+    take_setting(opts.vibration, now.vibration, 0, 2);
+    take_setting(opts.rumble, now.rumble_strength, 25, 200);
+    take_setting(opts.ds_hd_haptics, now.dualsense_hd_haptics, 0, 1);
+}
+#endif
 
 } // namespace mkwvk

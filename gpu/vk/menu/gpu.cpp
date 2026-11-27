@@ -7,6 +7,7 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
 #include "vk_internal.h"   // (gpu_device_names: vk_main.cpp pick_device)
 #endif
 
@@ -77,5 +78,14 @@ MENU_MODULE(gpu) {
                   },
               .hint = hn_astc_rgba8}, menu::after("save_pipeline_list").order(70));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)
+MENU_SETTINGS(gpu_rows, "gpu_device", "robust_buffers", "astc_as_rgba8") {
+    take_setting(opts.gpu_device, at_start.gpu_device, 0, 8);
+    take_setting(opts.robust, at_start.robust_buffers, 0, 2);
+    take_setting(opts.astc_rgba8, at_start.astc_as_rgba8, 0, 1);
+}
+#endif
 
 } // namespace mkwvk

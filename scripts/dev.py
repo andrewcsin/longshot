@@ -19,6 +19,11 @@ A mod's own tests in the real game, through the queue (scripts/devtools/gametest
                                             run as it is (nothing built: the game compiles its TypeScript) in the
                                             game's test mode from a repository save, headless unless --window, the
                                             results printed and kept (a mod's tests in the real game)
+Your own in-game check groups, built only as far as the change needs (scripts/devtools/checks.py):
+    dev.py check --checks DIR|FILE [GROUP...] [--only-failed] [--build auto|none|ts|pack|full] [--dry-run | --status]
+                                            what changed since the last good build decides: nothing, TypeScript system
+                                            mods only (no build: HOS_SYSTEM_MODS_DIR), a pack on the shared base or a
+                                            whole build; the groups merged into launches, each a shared-mode job
 Routes, input recordings for tests and dev.py ab (scripts/devtools/routes.py):
     dev.py route record --save NAME --name ROUTE    play it once from a repository save: to assets/routes/
     dev.py route check | list               a route holds only what a route may; the routes
@@ -47,13 +52,13 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
-from devtools import ab, build, gametests, home, jobqueue, packs, routes, update  # noqa: E402
+from devtools import ab, build, checks, gametests, home, jobqueue, packs, routes, update  # noqa: E402
 
 
 def parser():
     p = argparse.ArgumentParser(prog="dev.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="group", required=True, metavar="COMMAND")
-    for m in (build, ab, gametests, routes, jobqueue, packs, home, update):
+    for m in (build, ab, gametests, checks, routes, jobqueue, packs, home, update):
         m.add_commands(sub)
     return p
 

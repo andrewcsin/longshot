@@ -1,5 +1,5 @@
-//! The performance summary's game part (`game.h`'s `hos_perf_info` and `hos_perf_tracking`, #2411's names, which were
-//! `game/game_tools.c`'s): the map line and Link's pose (`game_core::travel`'s), with the host's version and movie totals.
+//! The performance summary's game part (`game.h`'s `hos_perf_info` and
+//! `hos_perf_tracking`): the map line and Link's pose (`game_core::travel`'s), with the host's version and movie totals.
 //! The renderer's thread (`gpu/vk/perf_report.cpp`, through `MkwVkHost`).
 
 use core::ffi::{c_char, c_int};

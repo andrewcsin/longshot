@@ -1,7 +1,7 @@
 //! The layout of the frame's video side: the graphics module's frame-rate fields, the game clock, the keys of the
 //! whole-frame counters and the fields of an animation's loop.
 //!
-//! These are the fields host/nn_vi.c and host/game_sites.c read and wrote by number; [`crate::video`] reads them by
+//! These are the fields host/nn_vi.c and the C callbacks read and wrote by number; [`crate::video`] reads them by
 //! these names.
 
 use crate::mem::Field;

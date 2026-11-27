@@ -7,7 +7,7 @@
    These three come from the profile alone: no switch and no command line names another place (a developer's or a
    test's run plays a profile of its own, scripts/longshot_bridge.py). Everything else of the game's stays where it is
    without a profile: the user folder (the recordings, the mouse's sensitivity, the game's cache storage; --user names
-   another), the game folder's logs/ and cache/ (host/game_layout.c).
+   another), the game folder's logs/ and cache/ (longshot-game's layout.rs).
    Plain C, no system call: tests/test_longshot_exit.py builds it alone. The Mod API's sandbox takes the same paths from
    here. */
 #pragma once

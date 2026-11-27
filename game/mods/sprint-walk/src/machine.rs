@@ -1,4 +1,4 @@
-//! The sprint's rules (`host/game_sprint.c`'s `hos_sprint_input` and `hos_sprint_step`): when Link sprints, from
+//! The sprint's rules: when Link sprints, from
 //! Sprint's presses and Link's state.
 //!
 //! Two threads share it. The controllers' reads ([`Sprint::input`], the thread that reads them for the game) note the

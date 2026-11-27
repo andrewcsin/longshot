@@ -1574,7 +1574,7 @@ void hos_thread_background(void) {
 }
 
 /* (the game side's sync: a wait on a 32-bit word until another thread changes it and wakes it, at most ms; what
-   host/game_barrier.c bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
+   game-core's fixes/barrier.rs bound for itself) Windows: WaitOnAddress from kernelbase.dll, without linking Synchronization.lib, as
    gpu/vk/vk_replay.cpp's recorder waits; none there on an old system (hos_wait_bound 0: every wait returns at once).
    Elsewhere: host/posix's, a futex. Two kinds of word: one in host memory (hos_wait_on, hos_wake_all: the job barriers'
    own slots, game/crates/game-core's fixes::barrier) and one in the guest window (hos_guest_wait32, hos_guest_wake32: the

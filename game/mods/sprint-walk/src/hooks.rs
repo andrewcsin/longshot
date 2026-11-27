@@ -1,5 +1,5 @@
-//! Sprint: Link sprints while his input flags hold the dash input (host/game_sprint.c, the hook sites `sprint.link` and
-//! `sprint.stance` of host/game_sites.c).
+//! Sprint: Link sprints while his input flags hold the dash input (the hook sites `sprint.link` and
+//! `sprint.stance`).
 //!
 //! The dash input is the flag the game sets itself for the run that follows a roll. Two places load Link's input
 //! flags, and right after each load the sites OR the bit in while the sprint is on, so the game's own sprint runs: its

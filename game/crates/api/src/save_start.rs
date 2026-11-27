@@ -3,7 +3,7 @@
 //! **The newest save.** The remake has one save the player chooses (its `slot_NN` folders are the game's own autosave
 //! slots); the title screen's file list opens on the most recent `progress.sav`, which is looked up here (the Skip
 //! title screen mod presses on to it, and leaves a first launch on the title screen, where a new game can start).
-//! It is the C's `hos_game_newest_save` (`host/game_autoload.c`), moved here from the native mod.
+//! It moved here from the native mod.
 //!
 //! **The launcher's save slot.** `HOS_START_SLOT=<n>` starts this run on the save in `slot_<nn>` instead of the newest.
 //!

@@ -1,9 +1,6 @@
 //! A play session's plumbing: the save trace and the Transition autosave, whether a map loads, and when Link's update
 //! last ran; and the opening sites, where the mods' skipped events answer.
 //!
-//! (The C's `host/hos_main.c`: `hos_game_trace_save`, `hos_game_loading`, `hos_game_player_seen`,
-//! `hos_game_player_seen_ns`, `hos_game_is_player`; and their engine callbacks of `host/game_sites.c`.)
-//!
 //! # The new-game opening (build e0f3ccfa)
 //!
 //! `Sequence/Opening.module.ainb` asks for the events `Opening_Introduction` and `Opening_LoadingKokiriForest`

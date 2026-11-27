@@ -1,7 +1,7 @@
 /* (longshot) The button prompts of the controller in use: the game's button-icon font (Font2/Scalable/External.*.bfotf, every
    icon in a text: dialogue, the control hints, menus) made from prompts/External.bfotf in the game folder, which
    builder/crates/build-assets/src/prompts draws with every controller face's icons at build time, and served from the game folder's cache/prompts/
-   (made again whenever the face or the controls change, so a cache: game/game_layout.c), with each Switch button's icon pointed
+   (made again whenever the face or the controls change, so a cache: longshot-game's layout.rs), with each Switch button's icon pointed
    at the face's icon of the pad input bound to it (host/nn_hid.c's controls, the menu's Layout preset and Controls page). So the
    icons say which button to press on this pad, custom controls too.
 
@@ -97,7 +97,7 @@ static int made_dir(char *out, size_t cap) {
     char game[MAX_PATH];
     if (!game_dir(game, sizeof game)) return 0;
     if (snprintf(out, cap, "%scache", game) >= (int)cap) return 0;
-    CreateDirectoryA(out, NULL);   /* (made at the start, game/game_layout.c; again here if it was deleted since) */
+    CreateDirectoryA(out, NULL);   /* (made at the start, longshot-game's layout.rs; again here if it was deleted since) */
     if (snprintf(out, cap, "%scache/prompts", game) >= (int)cap) return 0;
     CreateDirectoryA(out, NULL);
     const DWORD a = GetFileAttributesA(out);

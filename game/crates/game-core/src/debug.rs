@@ -2,13 +2,6 @@
 //! edits, the pouch edits, the hour, Mark and Return), the flight, the free camera and Movement speed; and Link's
 //! update itself, where they all run.
 //!
-//! (The C's `host/hos_main.c`: `hos_game_lift_player`, `game_update_player_cheats`, `game_player_controller`,
-//! `game_player_speed`, `hos_game_cct_speed`, `game_flight_moved_away`, `hos_game_flight_rotation`,
-//! `hos_game_flight_pose`, `game_put_link`, `game_gameplay_view`, `game_camera_angles`, `game_build_free_view`,
-//! `game_mod_view`, `game_record_matrix`, `hos_game_free_view`, `game_inventory_edit`, `game_edit_pouch`,
-//! `game_set_time`, `hos_game_hearts_enabled`, `hos_game_flight_shortcut_ready`; and their engine callbacks of
-//! `host/game_sites.c`.)
-//!
 //! The Debug tab's ImGui, the window and the input devices stay the host's: the menu sets the knobs below, and the
 //! host's input reaches here through `host_sys::input`.
 //!

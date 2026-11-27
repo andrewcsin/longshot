@@ -34,4 +34,4 @@ Longshot.exe mod check game/mods/sprint-walk
 
 ## Why it is built in
 
-It replaces `host/game_sprint.c` and `host/nn_hid.c`'s walk, keeping their keys; the host's keyboard input reaches it directly.
+It replaces `host/nn_hid.c`'s walk and the C sprint, keeping their keys; the host's keyboard input reaches it directly.

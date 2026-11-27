@@ -1,7 +1,7 @@
 """Press edges latch once; menu/focus/pause reset requires release before rearming.
 
 The pause menu's focus hook that drops the latch where the menus have no mouse (Linux) is the game side's
-(game/crates/game-core's menus.rs focus, which was game/game_menu.c's hos_game_menu_focus): read from its source here."""
+(game/crates/game-core's menus.rs focus): read from its source here."""
 import argparse
 from pathlib import Path
 import subprocess

@@ -164,7 +164,7 @@ int main(int argc, char **argv) {
     char *from_index[4];
     for (int i = 0; i < 4; i++) from_index[i] = listing(folders[i]);
     /* a read of the .nup that fails (its handle made a folder's, whose reads fail): a head of a file stored as it is
-       says -1, unreadable, not a file of 0 bytes (game_damaged_files.c leaves such a file to the open) */
+       says -1, unreadable, not a file of 0 bytes (game-core's fixes/damaged_files.rs leaves such a file to the open) */
     struct stat nup_st, st;
     if (stat(hos_romfs_index_nup(hos_romfs_index), &nup_st)) failed("stat the .nup", hos_romfs_index_nup(hos_romfs_index));
     int nup_fd = -1;

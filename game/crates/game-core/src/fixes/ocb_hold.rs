@@ -1,5 +1,4 @@
-//! The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers. (This was
-//! host/game_ocb_hold.c and .h, and the preload.choice callback of host/game_sites.c.)
+//! The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers.
 //!
 //! OptimizeChangeBancMgr (vtable 0x84bc1a28) preloads one neighbouring map at a time: its layouts, then every actor
 //! pack and model in them, set up on its own thread (f_8002f7a0). Its per-frame update (f_832b9880) picks that map among

@@ -5,8 +5,8 @@ the tree (the harness is C of the old engine's, not the game side's, so it stays
 assets/modding/system/discord/test/make-golden/harness.c, at mod-api 8da9fe53):
 
     jj file show -r 8da9fe53 assets/modding/system/discord/test/make-golden/harness.c > harness.c
-    jj file show -r f155c262 host/discord_activity.c > discord_activity.c   (and .h, game_area_names.c and .h)
-    cc -std=c11 -I. harness.c discord_activity.c game_area_names.c -o harness
+    jj file show -r f155c262 host/discord_activity.c > discord_activity.c   (and .h, and the area names' .c and .h beside it, saved as area_names.c and .h)
+    cc -std=c11 -I. harness.c discord_activity.c area_names.c -o harness
     python3 -I golden.py ./harness ../golden.json
 
 The maps below are made up (the table was made over the game's own maps once; their names are in no file now): the old
@@ -154,7 +154,7 @@ def main():
         lines.append([l["template"], fields.index(key), l["first"], l["second"]])
     compact = {
         "about": "What the engine's Discord status said before it became system/discord (host/discord_activity.c, "
-                 "game_area_names.c and discord_rpc.c activity_now, at mods/final f155c262), for a table of states: made "
+                 "the area names' C and discord_rpc.c activity_now, at mods/final f155c262), for a table of states: made "
                  "once from that code, before it was deleted, and never by hand. areas: [map, place]; hearts: [quarter "
                  "hearts, text]; versions: [raw, version, build, commit, release]; fields: the templates' fields; lines: "
                  "[template, fields index, first line, second line]; states: a whole state and the activity sent "

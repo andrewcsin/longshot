@@ -1,5 +1,5 @@
 //! The game's job barriers: a wait that ends when the work it waits for is done, in place of the game's 20 us sleep
-//! (`HOS_GAME_BARRIER_WAIT`). (This was host/game_barrier.c and .h, and the barrier.* callbacks of host/game_sites.c.)
+//! (`HOS_GAME_BARRIER_WAIT`).
 //!
 //! Three of the game's parallel-for jobs (f_800998a0, f_800738e0, f_8007e200) run on several threads at once over one
 //! job block P: each pass over the job's items takes an item and marks its progress with an atomic OR into a bitmask

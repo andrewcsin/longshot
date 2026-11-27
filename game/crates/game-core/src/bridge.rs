@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `game_state` (`hos_game_state`, host/hos_main.c) | [`state`] |
 //! | `map` (`hos_game_current_map`, host/hos_main.c) | [`map`] |
-//! | `game_sample_ask` (`hos_game_sample_ask`, host/game_state_tap.c) | [`sample_ask`] |
+//! | `game_sample_ask` (`hos_game_sample_ask`) | [`sample_ask`] |
 //! | `game_sample_cancel` (`hos_game_sample_cancel`) | [`sample_cancel`] |
 //! | `game_sample` (`hos_game_sample`) | [`sample`] |
 //! | `game_watch` (`hos_game_watch`), with control.c's `game_watch_args` checks | [`watch`], [`Watch::new`] |

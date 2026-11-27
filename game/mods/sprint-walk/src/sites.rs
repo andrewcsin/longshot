@@ -1,4 +1,4 @@
-//! The sprint at its two hook sites (`host/game_sprint.c`'s `hos_sprint_link` and `hos_sprint_stance`, over
+//! The sprint at its two hook sites (over
 //! `crate::hooks`), and the sprint and the Walk key as the host's controller reads reach them.
 //!
 //! Two places load Link's input flags: his movement update (`sprint.link`, for the sprint's start and keep tests) and

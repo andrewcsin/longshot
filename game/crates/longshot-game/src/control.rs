@@ -1,8 +1,7 @@
 //! The game's access the host's C calls: the control bridge's game commands (`host/control.c`'s `HosControlGame`), the
 //! input movie's teleports and ages (`host/input_movie.c`), and the mod commands.
 //!
-//! Each export has `game/game.h`'s name and answer (#2411's, which were `host/hos_main.c`'s and
-//! `host/game_state_tap.c`'s `hos_game_*`), so `control.c` and `input_movie.c` call it as they are. Everything here is any
+//! Each export has `game/game.h`'s name and answer, so `control.c` and `input_movie.c` call it as they are. Everything here is any
 //! thread: travel's asks are taken at Link's next update, the state tap's samples are made there, and nothing here
 //! reads guest memory.
 
@@ -59,7 +58,7 @@ pub fn ticket_result(t: i32) -> (i32, String, String) {
     (if st == 2 { 1 } else { st }, why, map)
 }
 
-// ---- travel (#2411's game/game_tools.c bridge) ----
+// ---- travel (game_core::travel) ----
 
 /// The destination `index`'s maps for the child and the adult (NULL when it has none): 1, or 0 past the last.
 ///
@@ -159,7 +158,7 @@ pub unsafe extern "C" fn game_current_map(out: *mut c_char, cap: usize) -> c_int
     1
 }
 
-// ---- the state tap (game/game_state_tap.c) ----
+// ---- the state tap (game_core::state_tap) ----
 
 /// The next sample asked for: its ticket.
 #[unsafe(no_mangle)]

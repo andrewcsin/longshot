@@ -519,7 +519,7 @@ unsafe extern "C" {
     pub fn hos_prompts_font_entry(entry: u32) -> u32;
 }
 
-// The mouse in the game's own menus (host/display.c): Windows only, as the game's menus' mouse is (game/game_menu.c
+// The mouse in the game's own menus (host/display.c): Windows only, as the game's menus' mouse is (game-core's menus.rs
 // has it under `_WIN32`; host/posix's display has none of it).
 #[cfg(windows)]
 unsafe extern "C" {

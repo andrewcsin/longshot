@@ -29,6 +29,7 @@ ALLOWED_FILES = {
                                               "drops the colon the game shows)",
     "game/mods/cheats/mod.json": "the cheats' item and song names, as the game shows them to the player",
     "game/mods/cheats/debug.json": "the Debug tools' item and song names, as the game shows them to the player",
+    "docs/user/images/guide/manifest.json": "the guide shots' sources: each file's path and hash at a past revision",
 }
 
 # Spans allowed anywhere: names that are not ours to change.

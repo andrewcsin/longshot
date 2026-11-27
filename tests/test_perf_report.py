@@ -86,7 +86,7 @@ def wiring():
     summarize = cpp[cpp.index("void summarize("):]
     check("if (now) finish_sample();" in summarize[:summarize.index("\n}\n")],
           "a summary mid-second keeps the second being sampled: the frames after it are sampled too")
-    # (the pose and the place are the game side's: game/crates/game-core's travel.rs, which was game/game_tools.c's)
+    # (the pose and the place are the game side's: game/crates/game-core's travel.rs)
     travel = (ROOT / "game" / "crates" / "game-core" / "src" / "travel.rs").read_text(encoding="utf-8")
     pose_fn = travel[travel.index("    pub fn perf_pose(&mut self, actor: u64) {"):]
     pose_fn = pose_fn[:pose_fn.index("\n    }\n")]

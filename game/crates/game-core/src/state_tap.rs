@@ -1,5 +1,5 @@
 //! The state tap: the game's read-only samples for the control bridge (docs/dev/reference/control-bridge.md), and its
-//! flags' changes. (This was host/game_state_tap.c.)
+//! flags' changes.
 //!
 //! `status.game` holds the last snapshot ([`ask`], [`sample`]); `subscribe events:["game-core"]` samples every n presents,
 //! with an optional watch list and changed flags ([`watch`], [`poll`]). There is no file channel. With the bridge off

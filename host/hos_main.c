@@ -1033,7 +1033,7 @@ static int game_main(int argc, char **argv) {
     if (!narrow_paths_ok(argc, argv)) return 1;
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
-    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: game/game_layout.c) */
+    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
         hos_relaunch_keep_env();
@@ -1074,7 +1074,7 @@ static int game_main(int argc, char **argv) {
 #endif
     void hos_crash_record_prepare(const char *log_path);
     int hos_log_redact_file(const char *path, const char *run_id);   /* (host/log_redact.h) */
-    {   // (started from its icon the game has nowhere to log to: longshot_log.txt in the game folder's logs/ (game/game_layout.c), for players to send in)
+    {   // (started from its icon the game has nowhere to log to: longshot_log.txt in the game folder's logs/ (longshot-game's layout.rs), for players to send in)
 #ifdef _WIN32
         {   /* (started again by the Insert menu's Restart now (host/hos_relaunch.c): the run before still has its log open until
                it exits, so wait for it (up to 10 s) before the log moves to .1, or the move fails and its log is overwritten) */
@@ -1522,7 +1522,7 @@ int main(int argc, char **argv) {
 #endif
     int hos_display_init(void);
     void hos_display_loop(void);
-    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: game/game_layout.c) */
+    hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: longshot-game's layout.rs) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: whether the game was given a stderr, for a restart) */
         hos_relaunch_keep_env();

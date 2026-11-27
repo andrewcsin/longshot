@@ -1,5 +1,5 @@
 //! Widescreen and ultrawide: the hook sites `wide.*` and `ui.*`, each after one of the game's instructions
-//! (host/game_wide_sites.c), and the HUD's layouts (host/hos_wide_ui.c).
+//! and the HUD's layouts (host/hos_wide_ui.c).
 //!
 //! The build e0f3ccfa (the game's 1.1.1) addresses and fields this mod reads and writes, its own (they were
 //! `game_core::layout`'s: the core names no mod).

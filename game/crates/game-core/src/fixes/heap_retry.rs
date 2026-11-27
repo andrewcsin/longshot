@@ -1,6 +1,5 @@
 //! The heap retry: allocations of the game's "OptimizeChangeBank" thread tried again when their heap has no room,
-//! instead of the game going on with a null pointer and crashing a few frames later. (This was host/game_heap_retry.c
-//! and the heap.* callbacks of host/game_sites.c.)
+//! instead of the game going on with a null pointer and crashing a few frames later.
 //!
 //! The OptimizeChangeBank thread rebuilds a model's material block (f_804566e0, "gsys::ModelResource(MatBlock)") and
 //! takes memory for it from heaps its caller names (its second argument's +8 for the CPU's parts, +16 for the GPU's):

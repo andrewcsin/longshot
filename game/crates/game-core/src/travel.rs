@@ -2,12 +2,6 @@
 //! map changes, where Link is (the map lock's map, state and numbers), the performance summary's place, and the
 //! Inventory page's pouch counts.
 //!
-//! (The C's `host/hos_main.c`: `game_teleport`, `game_toggle_age`, `game_teleport_followup`, `game_destinations`,
-//! `hos_game_destination`, `hos_game_teleport_ask`, `hos_game_age_ask`, `hos_game_teleport_result`,
-//! `hos_game_teleport_cancel`, `game_map_refresh`, `hos_game_current_map`, `hos_game_state`, `hos_game_stats`,
-//! `game_inventory_refresh`, `game_item_count`, `hos_perf_info`'s game part, `hos_perf_tracking`, `game_perf_pose`; and
-//! `host/game_teleport_check.h`.)
-//!
 //! # How a teleport goes
 //!
 //! A map change in this game only runs through an event: an entrance actor asks for the `Dm_SY_BancChangeGo` event
@@ -389,7 +383,7 @@ pub struct Sent {
     pub accepted: bool,
 }
 
-/// Whether the teleport's follow-up sends a request again (`game_teleport_dropped`, host/game_teleport_check.h).
+/// Whether the teleport's follow-up sends a request again.
 ///
 /// A request is sometimes answered 0 and then dropped by the game: nothing is reserved (`Sequence_ReservedNextBanc`
 /// ""), no event plays and Link is still where he was, so the map never changes and the control bridge's

@@ -1659,32 +1659,32 @@ hooks generic names (`hos_game_state` is `game_state`). The Rust exports those n
 | `game/phases.c`, `phases.h` | `game_sites::phase` |
 | `game/sites.c`, `sites.h`, `sites.def` (`game/sites/` the tables) | `game-sites` (the site tables are the list; `sites.def` is gone, its facts in the rows); `hos_site_callee`, the thread-local the lifted code writes, is the game module's (`builder/rt/a64_rt.c`) |
 | the mod API's `host/game/{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}.c` (never in #2411: Phase 5's tip) | `game_core::{actors,attach,camera,items,locations,pad,pause,player,queries,rays,rewards,rules,skips,songs,spawn,state,texts,watch}` |
-| `game/game_sites.c` | each callback beside its feature; the registrations in `game_core::engine`. The renderer's six (the scene format, dynamic resolution, the fixed scale) are `game_core::render`'s, over the host's state through `host_sys::render` (they were `host/render_sites.c`) |
-| `game/game_heap_retry.c` | `game_core::fixes::heap_retry` (core) |
-| `game/game_barrier.c/h` | `game_core::fixes::barrier` (core) |
-| `game/game_high_fps.c/h` | `game_core::fixes::high_fps` (core) |
-| `game/game_damaged_files.c` | `game_core::fixes::damaged_files` (core), exported as `hos_stand_in_damaged` |
-| `game/game_tex_compact.c/h` | `game_core::fixes::tex_compact` (core) |
-| `game/game_ocb_hold.c/h` | `game_core::fixes::ocb_hold` (core; its switch is a setting) |
-| `game/game_state_tap.c` | `game_core::state_tap` (core), exported as `game_sample_*`, `game_watch`, `game_poll` |
-| `game/game_tools.c` (hos_main.c's game half: the Debug tab's tools, the bridge's game commands, the opening's skip (now `mods/skip-title`'s two `rules.skips`, over `game_core::skips`), the save trace, Link's pose), `game/game_teleport_check.h`, `game/game_cheat_items.h` | `game_core::{travel,session,debug,player}`, `longshot-game::{control,input,cheats}`, `mods/cheats` |
-| `game/game_menu.c` | `game_core::menus` (the menus' mouse; core) |
-| `game/game_wide_sites.c`, `game/hos_wide_ui.c` (`host/hos_wide_size.h` stays the host's) | `mods/widescreen` |
-| `game/game_text_step.c`, `game_text_size.c` | `mods/text` |
-| #2411's `game_core::fov` (`game/crates/game-core/src/fov.rs`, which replaced `game_fov.c`), `game_core::options` | `mods/fov`, TypeScript over `camera.setFovScale`, and the core's lens `game_core::camera::lens` (the export `hos_game_fov` went with `game_sites.c`: game-core exports nothing) |
-| `game/game_damage.c` | `mods/damage`, TypeScript over `rules.damageTaken`'s last rule; heart protection the core's (`game_core::engine`) |
-| `game/game_sprint.c`, the walk rows | `mods/sprint-walk` |
-| `game/game_autoload.c` | `mods/skip-title`, TypeScript over a capture rule and `input.press`; the newest save and the launcher's slot `api::save_start` (`storage.saves.start`) |
+| the C hook sites' callbacks | each callback beside its feature; the registrations in `game_core::engine`. The renderer's six (the scene format, dynamic resolution, the fixed scale) are `game_core::render`'s, over the host's state through `host_sys::render` (they were `host/render_sites.c`) |
+| the C heap retry | `game_core::fixes::heap_retry` (core) |
+| the C job barriers | `game_core::fixes::barrier` (core) |
+| the C high-frame-rate fixes | `game_core::fixes::high_fps` (core) |
+| the C damaged-file stand-ins | `game_core::fixes::damaged_files` (core), exported as `hos_stand_in_damaged` |
+| the C texture heap compaction | `game_core::fixes::tex_compact` (core) |
+| the C OptimizeChangeBank hold | `game_core::fixes::ocb_hold` (core; its switch is a setting) |
+| the C state tap | `game_core::state_tap` (core), exported as `game_sample_*`, `game_watch`, `game_poll` |
+| the C debug tools (hos_main.c's game half: the Debug tab's tools, the bridge's game commands, the opening's skip (now `mods/skip-title`'s two `rules.skips`, over `game_core::skips`), the save trace, Link's pose), the teleport check and the cheats' item table | `game_core::{travel,session,debug,player}`, `longshot-game::{control,input,cheats}`, `mods/cheats` |
+| the C menu mouse | `game_core::menus` (the menus' mouse; core) |
+| the C widescreen sites, `game/hos_wide_ui.c` (`host/hos_wide_size.h` stays the host's) | `mods/widescreen` |
+| the C text step and text size | `mods/text` |
+| #2411's `game_core::fov` (`game/crates/game-core/src/fov.rs`), `game_core::options` | `mods/fov`, TypeScript over `camera.setFovScale`, and the core's lens `game_core::camera::lens` (game-core exports nothing) |
+| the C damage scale | `mods/damage`, TypeScript over `rules.damageTaken`'s last rule; heart protection the core's (`game_core::engine`) |
+| the C sprint, the walk rows | `mods/sprint-walk` |
+| the C autoload | `mods/skip-title`, TypeScript over a capture rule and `input.press`; the newest save and the launcher's slot `api::save_start` (`storage.saves.start`) |
 | `game/cheats.c`, the cheat rows | `mods/cheats` (its list through `hos_cheat_info`/`hos_cheat_set`'s successors) |
-| `game/game_heart_containers.c/h` | `mods/heart-containers`, TypeScript over `romfs.load`, `game.flags.placement` and `player.provideStat`; the pieces' sum the core's (`game_core::travel`) |
-| `game/game_shadow.c`, `game_shadow_fit.c` | `mods/shadows` |
-| `game/game_voice.c` | `mods/voice-language` |
+| the C heart containers | `mods/heart-containers`, TypeScript over `romfs.load`, `game.flags.placement` and `player.provideStat`; the pieces' sum the core's (`game_core::travel`) |
+| the C shadow resolution and fit | `mods/shadows` |
+| the C voice language | `mods/voice-language` |
 | `game_core::engine`'s `camera.followYaw` over `host/mouse_native.c`'s option 45 | `mods/camera-centering` (the host keeps the mouse camera's input) |
 | `host/audio_source.h`'s sound classes, the renderer's Controller speaker rows for them | `mods/controller-speaker`, TypeScript over `audio.routeToPad` (`audio.pad`); the host keeps the archives' reading and the speaker (`host/audio_source.c`, `host/pad_speaker.c`) |
-| `game/game_area_names.c/h` | `mods/area-names` (and its banner, new: the place's name at the top of the screen on entering an area, through `longshot/ui`) |
+| the C area names | `mods/area-names` (and its banner, new: the place's name at the top of the screen on entering an area, through `longshot/ui`) |
 | `game/discord_activity.c/h`, `discord_rpc.c` | the `discord` script system mod (`game/mods/discord`), which already did this over `longshot/ipc` |
 | `game/texts.c` | `content::texts` (the console's wording made the PC's) |
-| `game/game_layout.c/h` | `longshot-game::layout` |
+| the C folder layout | `longshot-game::layout` |
 | `game/mods.c`'s RomFS index, size table and cheats' part | `api::loader` (`Loader::publish_layers`: each layer's files, member files and patch files, the merged files of `content::merge`), `content::layers` (the size table's fit: `content::restbl`, `Builder::fit_sizes`, called by `publish_layers`) through `longshot-game::romfs` (`hos_mods_romfs`, `hos_mods_file`, `hos_mods_dir_extras`); the cheat files and their switches `mods/cheats` |
 | `game/mods.c`'s Mods page (`hos_mods_init`, `hos_mod_info`, `hos_mod_edit`, `hos_mods_changed`: the list, its order and switches, the ExeFS patches' state, `modcache/mods_json.txt`, `mods.json` carried into the user folder), `game/mods_list.c/h` | `api::loader` (`Loader::scan`, `list`, `tab`), run by `game_init`; `longshot-game::mods_page` (`game_mods_snapshot`, `game_mod_edit`, `game_mod_setting_set`, `game_mod_permission_set`, `game_mod_prompt_answer`), which `MkwVkHost` version 50 hands the renderer (Still to port, 9) |
 | `game/menu/rows.c` (the game's static rows) | each system mod's settings through `MenuHandle`, each placed by its declaration |

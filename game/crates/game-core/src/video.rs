@@ -2,7 +2,7 @@
 //! counters, the loops of one pose, the ocarina's note wait and the real-time step.
 //!
 //! These are the parts of host/nn_vi.c and host/nn_hid.c that read or write the game (its registers at a hook site,
-//! its memory) and the rules and state they keep, with their engine callbacks from host/game_sites.c beside them. The
+//! its memory) and the rules and state they keep, with their engine callbacks beside them. The
 //! host keeps what is the host's: the vsync ticker, the display pacing and the frame rate cap it paces to
 //! (`fps_refresh`), the HDR and VRR answers, the dynamic resolution and the scene format (the renderer's), the HID
 //! devices and the note controls' bindings. What the host called before is a function here that `longshot-game` calls

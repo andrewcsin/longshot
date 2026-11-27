@@ -1,5 +1,5 @@
 //! The engine's own callbacks at the game's hook sites, installed at start: every site of the tables whose row
-//! names an engine callback (`engine`) and that belongs to the core (this was `host/game_sites.c`).
+//! names an engine callback (`engine`) and that belongs to the core.
 //!
 //! Each callback lives beside its feature (the high-fps fixes in [`crate::fixes::high_fps`], the barriers in
 //! [`crate::fixes::barrier`], the opening skip in [`crate::session`] ...); this module only lists them, and holds the

@@ -1,4 +1,4 @@
-//! The mod at its hook sites (`host/game_wide_sites.c`): each after one of the game's instructions, over
+//! The mod at its hook sites: each after one of the game's instructions, over
 //! [`crate::wide`]'s register logic, with the values the picture and the planner publish. Every value is
 //! 0 for a 16:9 picture, so the game runs as shipped then.
 //!

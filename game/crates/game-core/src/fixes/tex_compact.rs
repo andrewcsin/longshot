@@ -1,5 +1,4 @@
-//! The texture data heap's compaction, asked for once in a while and not at every frame. (This was
-//! host/game_tex_compact.c and .h, and the texture.compactAsk callback of host/game_sites.c.)
+//! The texture data heap's compaction, asked for once in a while and not at every frame.
 //!
 //! The game keeps its textures' storage in one heap (2,400 MB; in Castle Town's market it stays at its line of 5 %
 //! free). Its manager's per-frame step (f_80797240) asks the heap's Compaction thread for a round whenever none is

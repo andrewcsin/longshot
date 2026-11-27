@@ -1,7 +1,7 @@
 //! The high-fps correctness fixes: the game's per-frame steps kept right under a Frame rate cap above 60, where the
 //! frame step is the frame's own time (`frame.seconds`, host/nn_vi.c: 0.5 at 120 fps), and the cloth's time below 60.
 //! At a cap of 60 (no frame time given: `frame.seconds` is 0, "not timed") every rule returns what the game computed,
-//! so nothing changes. (This was host/game_high_fps.c and .h, and the sites' callbacks of host/game_sites.c.)
+//! so nothing changes.
 //!
 //! - **The sound manager's job** (f_80435300, its phase in w2): phase 0 hands the game step to the sound engine, whose
 //!   fade and delay timers and parameter ramps count updates of at least one whole step. Fed less, some sounds are not
@@ -989,7 +989,7 @@ pub fn cloth_solve(step_bits: u32) -> bool {
     solve
 }
 
-// ---- the sites' callbacks (host/game_sites.c) ----
+// ---- the sites' callbacks ----
 
 fn low32(g: &GuestCtx<'_>, v: usize) -> u32 {
     g.vreg(v)[0] as u32

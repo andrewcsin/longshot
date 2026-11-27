@@ -1,6 +1,5 @@
 //! The mouse in the game's own menus: the title and its lists, the pause menu, the panel of Key Items, Threads of Time
-//! and the Map, the options, the save files' dialogs. (This was host/game_menu.c, and the menu.* callbacks of
-//! host/game_sites.c.)
+//! and the Map, the options, the save files' dialogs.
 //!
 //! The mouse frees itself over them (the host's window), points at their buttons (the focus as the pad moves it),
 //! clicks them (A), backs out (the right button: B) and scrolls their lists. Two of the game's functions call here

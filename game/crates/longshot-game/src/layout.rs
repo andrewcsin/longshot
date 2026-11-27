@@ -1,4 +1,4 @@
-//! The game folder's `cache/` and `logs/` (ported from `host/game_layout.c`).
+//! The game folder's `cache/` and `logs/`.
 //!
 //! - `cache/`: the shader and pipeline caches and the button prompts made from the player's controls
 //!   (`cache/prompts`). Made for this build and this GPU, several GB: its name says it can be deleted, and the next

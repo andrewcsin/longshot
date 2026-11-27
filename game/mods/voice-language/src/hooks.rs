@@ -1,4 +1,4 @@
-//! Voice language: the game's Voice Language option kept after a restart (host/game_voice.c).
+//! Voice language: the game's Voice Language option kept after a restart.
 //!
 //! The game's voice resource (its update, f_80a9ca30) picks the voice files' language in two places only:
 //!

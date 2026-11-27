@@ -42,4 +42,4 @@ Longshot.exe mod check game/mods/widescreen
 
 ## Why it is built in
 
-It replaces `host/game_wide_sites.c`, `host/hos_wide_ui.c`, the widescreen part of `host/hos_main.c` and the renderer's menu sides, and the host calls into it each present.
+It replaces `host/hos_wide_ui.c`, the C widescreen sites, the widescreen part of `host/hos_main.c` and the renderer's menu sides, and the host calls into it each present.

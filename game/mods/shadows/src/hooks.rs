@@ -1,5 +1,5 @@
-//! Shadow resolution and steady sun shadows near Link (host/game_shadow.c, host/game_shadow_fit.c; the hook sites
-//! `shadow.cascadeSize`, `shadow.fitBasis` and `shadow.fitBox` of host/game_sites.c).
+//! Shadow resolution and steady sun shadows near Link (the hook sites
+//! `shadow.cascadeSize`, `shadow.fitBasis` and `shadow.fitBox`).
 //!
 //! **Shadow resolution**: the sun's cascades at the game's own larger sizes. At the quality level the game runs at,
 //! its table holds 1600 (the size it uses) and 2200 (the largest of that level's entries); 3072 is its highest

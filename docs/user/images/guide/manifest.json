@@ -972,7 +972,7 @@
           "assets/longshot.png": "9186c5ea9c3c5d4b22725d3dbffd4eb81a8965f66cebbcfa1c492423b9defb2b",
           "game/game.h": "f8c17f88f983c01c47e0ae3e411c6b85b72fca563f958414187c2b46dd13829b",
           "game/menu/rows.c": "6ebab7778842897c598543fa6196ec6f3fa14c2044b2d271bf46c7e77813318d",
-          "game/game_cheat_items.h": "fffdd3b5d865d956929637b1a491fa9d90f795e9d9bc9d45aa7c047729a759a9",
+          "game/oot_cheat_items.h": "fffdd3b5d865d956929637b1a491fa9d90f795e9d9bc9d45aa7c047729a759a9",
           "game/options.h": "8782bb0e5f408b98ce805b2ad1107300e11422544a6e1658f894fdb4e633037f",
           "game/phases.h": "cbe98426065d65e033a8f13e6dda30031bd323c8e6750b2a7614d333cebaf18e",
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",

@@ -1202,7 +1202,7 @@ mod tests {
     /// to 25 hearts, alone and after another mod's rules.
     #[test]
     fn the_last_rule_gives_the_native_damage_taken() {
-        // (the native mod's scale, kept here as the reference: host/game_damage.c's hos_game_damage, unprotected)
+        // (the native mod's scale, kept here as the reference, unprotected)
         #[derive(Debug, Clone, Copy)]
         enum DamageScale {
             Half,

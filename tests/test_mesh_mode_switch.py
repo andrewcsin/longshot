@@ -121,16 +121,12 @@ def check_source():
         raise SystemExit("FAIL: Automatic picks Compute for an unmeasured configuration")
 
     menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")
-    table = menu[menu.index("Row rows[] = {"):]
-    table = table[:table.index("\n};")]
-    if re.search(r'\{TAB_\w+,\s*"Mesh shaders"', table) or "opts.mesh_mode" in menu:
-        raise SystemExit("FAIL: the menu still has a Mesh shaders row")
-    if '"mesh_shaders"' in block(menu, "const char* ini_key("):
-        raise SystemExit("FAIL: ini_key still names mesh_shaders: the game would write it")
-    save = block(menu, "void save() {")
-    kept = save[:save.index('const auto write_lines = [&](std::string& o) {')]
-    if 'mine |= key == "mesh_shaders";' not in kept:
-        raise SystemExit("FAIL: save() keeps an old mesh_shaders= line among the lines it does not write")
+    if "opts.mesh_mode" in menu or "mesh_shaders" in menu:
+        raise SystemExit("FAIL: the menu still has a Mesh shaders row or reads its line")
+    # (an old mesh_shaders= line is one of Longshot's own: no mod's setting takes it, nothing reads it)
+    service = (ROOT / "game/crates/api/src/settings/service.rs").read_text(encoding="utf-8")
+    if '"mesh_shaders",' not in service[service.index("pub const OWN_LINES"):]:
+        raise SystemExit("FAIL: api settings/service.rs: an old mesh_shaders= line is not one of Longshot's own")
     # (#2434: the game owns the settings: no area mod declares a Mesh shaders row, so nothing reads or writes the line;
     # an old one is kept as any line the game does not know)
     for mod in mod_manifest.folders(ROOT / "game" / "mods"):

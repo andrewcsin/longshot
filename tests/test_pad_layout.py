@@ -171,11 +171,11 @@ def sources(root):
 
 class PadLayoutTests(unittest.TestCase):
     def test_the_row_takes_what_the_preset_gave(self):
-        # (the row's own on_change, gpu/vk/menu/bindings.cpp: the preset bound, then the row read back from the bindings)
+        # (#2434 f: the game's Layout preset taken by gpu/vk/menu/bindings.cpp's applier: the preset bound, then read back)
         module = (ROOT / "gpu" / "vk" / "menu" / "bindings.cpp").read_text(encoding="utf-8")
         chosen = block(module, module.index("void pad_layout_chosen(int v)"))
         self.assertLess(chosen.index("apply_pad_layout(v);"), chosen.index("opts.pad_layout = detect_pad_layout();"))
-        self.assertIn(".on_change = MENU_HOOK(pad_layout_chosen)", module,
+        self.assertIn("if (take_setting(opts.pad_layout, now.layout_preset, 0, 4)) pad_layout_chosen(opts.pad_layout);", module,
                       "the Layout preset row no longer takes its value from detect_pad_layout after the preset")
 
     def test_presets(self):

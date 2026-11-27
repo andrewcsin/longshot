@@ -29,7 +29,6 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_sources  # noqa: E402
 from test_sprint import compiler_command  # noqa: E402
 from area_settings import HOS_SETTING_C  # noqa: E402
 
@@ -393,13 +392,17 @@ class WalkKeyTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, mode + ": " + run.stdout + run.stderr)
 
     def test_wiring(self):
-        api, hid, menu = read("gpu", "vk", "vk_api.h"), read("host", "nn_hid.c"), menu_sources(ROOT)
+        api, hid = read("gpu", "vk", "vk_api.h"), read("host", "nn_hid.c")
         rows = read("game", "mods", "sprint-walk", "src", "settings.rs")
         self.assertRegex(api, r"HOS_KEY_OC_NOTE_X, HOS_KEY_WALK, HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N \};")
-        # (the host's two copies of the names: the ini's key_walk)
-        self.assertEqual(names(hid), names(menu))
+        # (the host's names and the Controls page's bindings, system/controls' bind_<name> (#2434 f), the same names (the
+        # page has its own order): the ini's key_walk)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from devtools import mod_manifest
+        binds = [s for s in mod_manifest.read(ROOT / "game" / "mods" / "controls").get("settings", []) if s.get("type") == "binding"]
+        self.assertEqual(sorted(names(hid)), sorted(s["id"][5:] for s in binds))
         self.assertEqual(names(hid)[-3:], ["walk", "toggle_hud", "sprint"])
-        self.assertIn('{HOS_KEY_WALK, "Walk"}', menu, "the Controls page has no Walk row")
+        self.assertTrue(any(s["id"] == "bind_walk" and s["label"] == "Walk" for s in binds), "the Controls page has no Walk row")
         # (the rows are the sprint-walk mod's settings, by their keys and old numbers; the host hands the key over)
         for text in ('pub const WALK_MODE: &str = "walk_mode";', 'pub const WALK_SPEED: &str = "walk_speed";',
                      "pub const WALK_MODE: u16 = 49;", "pub const WALK_SPEED: u16 = 50;"):

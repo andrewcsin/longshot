@@ -502,6 +502,28 @@ static int switch_poll(int i, int64_t now, int strength) {
     return 1;
 }
 
+/* A joystick SDL lists but has no gamepad mapping for is never offered by SDL_GetGamepads, so it never opens: the log
+   would only say that no controller was found. Say what SDL sees, once for each, and what to do (docs/common-issues.md,
+   "A controller is not detected"). */
+static void note_unmapped_joysticks(void) {
+    enum { MOST = 64 };   /* (far more than a PC has at once) */
+    static int32_t seen[MOST];   /* those of the last scan: one that goes away is forgotten, so there is always room */
+    static int seen_n;
+    int32_t ids[MOST];
+    char desc[MOST][HOS_SDL_JOY_DESC];
+    const int n = hos_sdl_unmapped_list(ids, desc, MOST);
+    for (int j = 0; j < n; j++) {
+        int known = 0;
+        for (int i = 0; i < seen_n && !known; i++) known = seen[i] == ids[j];
+        if (known) continue;
+        hos_log("hid: SDL lists a joystick it has no gamepad mapping for, so the game does not use it: %s; if it is your "
+                "controller, give SDL a mapping line in longshot_env.txt (SDL_GAMECONTROLLERCONFIG=..., "
+                "docs/user/common-issues.md, \"A controller is not detected\")", desc[j]);
+    }
+    for (int j = 0; j < n; j++) seen[j] = ids[j];
+    seen_n = n;
+}
+
 /* (longshot) Pad i's trigger t (0 left, 1 right) at its reading a (SDL's 0 to 32767): what it gives the game, a, or 0
    until it counts. It counts once it has read let go (8000 or below) for a second without a break since the pad was
    opened, as a stick steers once seen at rest. A device whose trigger reads held for good held ZL and ZR from every pad
@@ -629,6 +651,7 @@ static void pads_poll(void) {
                 }
                 hos_pad_speaker_pad(dualsense, wired);
             }
+            note_unmapped_joysticks();
         }
         uint64_t b = 0;
         int32_t s[4] = {0};

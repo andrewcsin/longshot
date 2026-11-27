@@ -280,6 +280,48 @@ touchpad.
 
 [Search menu reports](https://longshot.magicbean.dev/progress/#problem-search?q=menu)
 
+### A controller is not detected
+
+The Controls page never sees the controller, and `longshot_log.txt` has no `hid: controller "..." connected (SDL)` line
+for it (at the start it says `prompts: auto: controller "(none)"`).
+
+1. **Look in the log for the controller's name.** A line starting `hid: SDL lists a joystick it has no gamepad mapping
+   for` means Windows and SDL both see the device, but SDL has no gamepad layout for it, so the game does not open it.
+   The line gives its name, `vid` and `pid` (vendor and product) and `guid`. Many third-party pads in a DirectInput mode
+   do this.
+2. **Try another mode on the controller first.** Pads with an Xbox or Switch mode (see the controller's manual for the
+   button combination) are known to SDL in those modes. Pair or plug it in again after switching.
+3. **Otherwise give SDL a mapping.** A mapping line is `<guid>,<name>,a:b0,b:b1,...,platform:Windows,`, with the `guid`
+   from the log. It ends with your system: `platform:Windows,` on Windows, `platform:Linux,` on Linux (a Steam Deck too).
+   SDL ignores a line made for another system. The community
+   [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB) may already have a line for your pad (take the
+   one for your system); if not, SDL's `controllermap` test program makes one. Add it to `longshot_env.txt` in the game
+   folder as one line:
+
+   ```
+   SDL_GAMECONTROLLERCONFIG=<the mapping line>
+   ```
+
+   and restart the game. The log then shows the `connected (SDL)` line, and the Controls page takes the controller. You
+   can rebind its buttons there as usual.
+
+   **If the game leaves that line out or the controller is still not found:** from this file the game takes lines of at
+   most 510 characters, and no value with a `/` or a `\` in it. The `<name>` in a mapping line is only a label, so shorten
+   it or take those characters out of it. A line that is still too long, you can set as the environment variable
+   `SDL_GAMECONTROLLERCONFIG` instead (in Windows, "Edit environment variables for your account"; on Linux, in the shell or
+   launcher that starts the game): SDL reads it with neither limit.
+4. **It works at first, but not after the controller sleeps or reconnects.** Some pads give another name when they come
+   back (a GameSir Nova Pro over Bluetooth has come back as `axis 16 button gamepad with hat switch`). The log then shows
+   the `no gamepad mapping for` line again, with a `guid` that differs from your mapping's in characters 5 to 8 alone: those
+   are a checksum of the name. Write `0000` there in your mapping line, and it matches the pad whatever its name:
+   `03006c2e3735...` becomes `030000003735...`.
+5. **Close anything else that holds the controller:** Steam's controller support, DS4Windows, a bridge program. They can
+   hide it from SDL.
+
+Attach `longshot_log.txt` to a report: it holds no game data.
+
+[Search controller reports](https://longshot.magicbean.dev/progress/#problem-search?q=controller)
+
 ### A and B are swapped, or a button does the wrong thing
 
 1. **Check the layout.** In the menu, open **Controls → Controls** and check **Layout preset**: the default layout has A on the

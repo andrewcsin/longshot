@@ -89,6 +89,9 @@ void hos_sdl_mic_close(void *mic);
 
 /* ---- controllers (the button and axis numbers are both's: SDL3's SOUTH, EAST, WEST, NORTH are SDL2's A, B, X, Y) ---- */
 int hos_sdl_pads_list(int32_t *ids, int *opens, int max);   /* the ids of those SDL knows, and what opens each */
+enum { HOS_SDL_JOY_DESC = 200 };
+/* the joysticks SDL lists but has no gamepad mapping for (so hos_sdl_pads_list leaves them out): their ids and a log line each */
+int hos_sdl_unmapped_list(int32_t *ids, char (*desc)[HOS_SDL_JOY_DESC], int max);
 void *hos_sdl_pad_open(int what);
 void hos_sdl_pad_close(void *pad);
 int hos_sdl_pad_connected(void *pad);

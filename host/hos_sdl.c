@@ -44,6 +44,7 @@ static struct {
     /* (optional, host/pad_sdl.c's vibration: an Xbox pad's trigger motors; a pad's HID device, written beside SDL for a
        DualSense's Bluetooth haptics. Without them those pads keep their two motors) */
     void *PadTriggers, *HidOpenPath, *HidWrite, *HidClose, *HidReadTimeout;
+    void *JoyList, *JoyIsPad, *JoyName, *JoyVendor, *JoyProduct, *JoyGuid;   /* (optional: joysticks with no gamepad mapping, hos_sdl_unmapped_list) */
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick also SDL3's diagnostics) */
 } f;
@@ -109,6 +110,14 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.SetHintPriority = GetProcAddress(m, "SDL_SetHintWithPriority");
     *(FARPROC *)&f.JoystickGUID = GetProcAddress(m, three ? "SDL_GetJoystickGUID" : "SDL_JoystickGetGUID");
     *(FARPROC *)&f.PadMapping = GetProcAddress(m, three ? "SDL_GetGamepadMapping" : "SDL_GameControllerMapping");
+    /* (a joystick SDL has no gamepad mapping for is never offered by SDL_GetGamepads; these name it in the log. SDL3 asks by
+       instance id, SDL2 by device index) */
+    *(FARPROC *)&f.JoyList = three ? GetProcAddress(m, "SDL_GetJoysticks") : NULL;
+    *(FARPROC *)&f.JoyIsPad = GetProcAddress(m, three ? "SDL_IsGamepad" : "SDL_IsGameController");
+    *(FARPROC *)&f.JoyName = GetProcAddress(m, three ? "SDL_GetJoystickNameForID" : "SDL_JoystickNameForIndex");
+    *(FARPROC *)&f.JoyVendor = GetProcAddress(m, three ? "SDL_GetJoystickVendorForID" : "SDL_JoystickGetDeviceVendor");
+    *(FARPROC *)&f.JoyProduct = GetProcAddress(m, three ? "SDL_GetJoystickProductForID" : "SDL_JoystickGetDeviceProduct");
+    *(FARPROC *)&f.JoyGuid = GetProcAddress(m, three ? "SDL_GetJoystickGUIDForID" : "SDL_JoystickGetDeviceGUID");
     /* (longshot: the Insert menu's text fields; without them a field takes nothing from the keyboard here) */
     *(FARPROC *)&f.StartTextInput = GetProcAddress(m, "SDL_StartTextInput");
     *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
@@ -1148,6 +1157,50 @@ void hos_sdl_pad_log_connection(void *pad, int motion, int steam) {
                 n, mapping + at, at + n == mapping_len && mapping[mapping_len] ? " (truncated)" : "");
     }
     if (mapping) CALL(void (*)(void *), Free)(mapping);
+}
+/* One joystick as the log shows it: name, vendor and product, GUID. `arg` is SDL3's instance id or SDL2's device index. */
+static void joystick_describe(uint32_t arg, char *out, size_t cap) {
+    const int three = version == 3;
+    const char *name = three ? CALL(const char *(*)(uint32_t), JoyName)(arg) : CALL(const char *(*)(int), JoyName)((int)arg);
+    unsigned vendor = 0, product = 0;
+    if (f.JoyVendor) vendor = three ? CALL(uint16_t (*)(uint32_t), JoyVendor)(arg) : CALL(uint16_t (*)(int), JoyVendor)((int)arg);
+    if (f.JoyProduct) product = three ? CALL(uint16_t (*)(uint32_t), JoyProduct)(arg) : CALL(uint16_t (*)(int), JoyProduct)((int)arg);
+    char guid[33] = "unavailable";
+    if (f.JoyGuid) {
+        const HosSdlGuid id = three ? CALL(HosSdlGuid (*)(uint32_t), JoyGuid)(arg) : CALL(HosSdlGuid (*)(int), JoyGuid)((int)arg);
+        static const char hex[] = "0123456789abcdef";
+        for (int i = 0; i < 16; i++) guid[2 * i] = hex[id.data[i] >> 4], guid[2 * i + 1] = hex[id.data[i] & 15];
+        guid[32] = 0;
+    }
+    snprintf(out, cap, "\"%.100s\" vid=%04x pid=%04x guid=%s", name ? name : "?", vendor, product, guid);
+}
+/* The joysticks SDL lists that it has no gamepad mapping for: SDL_GetGamepads (hos_sdl_pads_list) leaves them out, so
+   the game never opens one and the Controls page never sees it. Up to `max` of their instance ids, and a line each for the
+   log. 0 when this SDL lacks the calls, or none. */
+int hos_sdl_unmapped_list(int32_t *ids, char (*desc)[HOS_SDL_JOY_DESC], int max) {
+    if (!f.JoyIsPad || !f.JoyName) return 0;
+    int n = 0;
+    if (version == 3) {
+        int count = 0;
+        if (!f.JoyList || !f.Free) return 0;
+        uint32_t *got = CALL(uint32_t *(*)(int *), JoyList)(&count);
+        for (int i = 0; got && i < count && n < max; i++) {
+            if (CALL(_Bool (*)(uint32_t), JoyIsPad)(got[i])) continue;
+            ids[n] = (int32_t)got[i];
+            joystick_describe(got[i], desc[n], HOS_SDL_JOY_DESC);
+            n++;
+        }
+        if (got) CALL(void (*)(void *), Free)(got);
+        return n;
+    }
+    const int nj = CALL(int (*)(void), NumJoysticks)();
+    for (int j = 0; j < nj && n < max; j++) {
+        if (CALL(int (*)(int), JoyIsPad)(j)) continue;
+        ids[n] = CALL(int32_t (*)(int), DeviceInstanceID)(j);
+        joystick_describe((uint32_t)j, desc[n], HOS_SDL_JOY_DESC);
+        n++;
+    }
+    return n;
 }
 int32_t hos_sdl_pad_id(void *pad) {
     return version == 3 ? (int32_t)CALL(uint32_t (*)(void *), GetGamepadID)(pad)

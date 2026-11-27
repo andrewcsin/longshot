@@ -32,6 +32,7 @@ enum {
     LS_CAP_NFC = 1u << 17,
     LS_CAP_MICROPHONE = 1u << 18,
     LS_CAP_LAPTOP = 1u << 19,
+    LS_CAP_FSR4_LITE = 1u << 20,   // (FSR 4's Lite network runs here: the FSR 4 model setting has a choice)
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */

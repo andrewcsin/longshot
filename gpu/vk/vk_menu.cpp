@@ -4346,6 +4346,7 @@ int menu_capabilities(LsCapabilities* out) {
     if (antilag_available()) bits |= LS_CAP_ANTI_LAG;
     if (intel_compiler_row()) bits |= LS_CAP_INTEL;
     if (dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) bits |= LS_CAP_LAPTOP;   // (Set up for a weak laptop: menu/laptop.cpp laptop_row)
+    if (fsr4_why() == FSR_OK && fsr4_lite_available()) bits |= LS_CAP_FSR4_LITE;   // (the FSR 4 model: ur::fsr4_model_shown)
     out->has = bits;
     out->vendor = dev.props.vendorID;
     out->framegen_most = 8;   // (Frame generation's 8x: DLSS FG's own most is the row's line, framegen_capped)

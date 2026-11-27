@@ -228,6 +228,7 @@ pub const CAPABILITIES: &[&str] = &[
     "nfc",
     "microphone",
     "laptop",
+    "fsr4Lite",
 ];
 
 /// The lists a declaration may take its choices from (`"choicesFrom"`), after its own fixed `options`.

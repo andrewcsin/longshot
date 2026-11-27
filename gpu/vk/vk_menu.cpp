@@ -521,9 +521,13 @@ void mods_debug_keys() {
     if ((was_open && !open) || first) {
         // (every mod's key set: UI hosts that mod's debug page, if it mounted one)
         keys.clear(), first = false;
+        for (std::atomic<bool>& b : ui_debug_vk) b.store(false, std::memory_order_relaxed);
         for (const std::vector<std::string>& l : mod_key_lines())
             if (l.size() >= 2)
-                if (const int vk = mod_key_code(l[1].c_str())) keys.push_back({l[0], vk});
+                if (const int vk = mod_key_code(l[1].c_str())) {
+                    keys.push_back({l[0], vk});
+                    if (vk > 0 && vk < 256) ui_debug_vk[vk].store(true, std::memory_order_relaxed);
+                }
     }
     was_open = open;
     if (open || keys.empty() || !host->take_key_press || ui_owns_text()) return;

@@ -5,6 +5,7 @@
 // (gpu/vk/ui_draw.h; docs/dev/reference/ui-draw-list.md). With the switch off nothing here runs past one load of a flag a
 // present.
 #pragma once
+#include <atomic>
 
 #include <cstdint>
 #include <string>
@@ -44,6 +45,9 @@ void ui_draw_hosted(paint::List* dl);
 /// A mod's debug page in play, the menu closed (its key): opened, or closed when it is the one open. UI hosts it in the
 /// middle of the picture with the input; Back or its "@close" control closes it
 void ui_debug_toggle(const char* mod);
+/// The virtual keys of the mods' debug pages (vk_menu.cpp mods_debug_keys): with the menu closed the UI leaves them in the
+/// window's queue, so a debug page's key closes the page it opened (else the hosted page took it as its own key). Any thread
+extern std::atomic<bool> ui_debug_vk[256];
 /// Likewise, opened (the Mods tab's Open debug page line, as the menu closes)
 void ui_debug_open(const char* mod);
 /// The page's top Tabs' titles drawn into dl, in the banner ui_host gave (after the page, unclipped); false: none

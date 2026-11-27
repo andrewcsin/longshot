@@ -483,6 +483,7 @@ bool ui_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI_OUT
 static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting) {
     for (int vk = 0x08; vk <= 0xFE; vk++) {
         if (vk == 0x70 || vk == 0x2D || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)) continue;
+        if (!menu_is_open() && ui_debug_vk[vk].load(std::memory_order_relaxed)) continue;   // (mods_debug_keys': it toggles the page)
         if (!host->take_key_press(vk)) continue;
         keys.push_back((uint16_t)vk);
         pad_last = false;
@@ -960,6 +961,8 @@ void ui_draw_hosted(paint::List* dl) {
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
         if (f->roots[i].kind == MKW_UI_ROOT_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
 }
+
+std::atomic<bool> ui_debug_vk[256];
 
 void ui_debug_toggle(const char* mod) {
     if (!mod) return;

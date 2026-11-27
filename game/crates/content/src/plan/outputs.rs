@@ -695,12 +695,18 @@ impl Content {
             };
             if let Some(original) = original {
                 // Changes apply after placements, in declaration order; parameter-only changes leave the actor alone.
-                let is = self.decls.iter().rev().find_map(|e| {
-                    (e.kind == Kind::Change && str_field(&e.json, "file") == Some(r.file.as_str())
-                        && e.name == r.decl.name)
-                        .then(|| str_field(&e.json, "actor"))
-                        .flatten()
-                }).unwrap_or(original);
+                let is = self
+                    .decls
+                    .iter()
+                    .rev()
+                    .find_map(|e| {
+                        (e.kind == Kind::Change
+                            && str_field(&e.json, "file") == Some(r.file.as_str())
+                            && e.name == r.decl.name)
+                            .then(|| str_field(&e.json, "actor"))
+                            .flatten()
+                    })
+                    .unwrap_or(original);
                 if is != r.actor {
                     let how = if own.is_some() {
                         format!(": place {} with place(), or change this placement's actor to it", r.actor)
@@ -1566,7 +1572,7 @@ mod tests {
         let rail = path_hash("a/b", file, "Loop");
 
         // the rail and the placement, onto the map as the game has it, in their files' order
-        let mut order = vec!["patches/walk-0.json", "patches/rails-0.json", "patches/place-0.json"];
+        let mut order = ["patches/walk-0.json", "patches/rails-0.json", "patches/place-0.json"];
         order.sort_unstable();
         assert_eq!(order.last(), Some(&"patches/walk-0.json"), "the follower's patch applies after the rail's");
         let mut map = village_map();
@@ -1772,7 +1778,8 @@ mod tests {
         assert!(e.to_string().contains(&format!("the placement is Npc_Other, not {actor}")), "{e}");
         let restore = format!(r#"{{"file": "{VILLAGE_MAP}", "placement": "0x00A1B2C3D4E5F607", "actor": "{actor}"}}"#);
         c.declare("change", restore.as_bytes()).unwrap();
-        let unrelated = format!(r#"{{"file": "{VILLAGE_MAP}", "placement": "00a1b2c3d4e5f608", "actor": "Npc_Other"}}"#);
+        let unrelated =
+            format!(r#"{{"file": "{VILLAGE_MAP}", "placement": "00a1b2c3d4e5f608", "actor": "Npc_Other"}}"#);
         c.declare("change", unrelated.as_bytes()).unwrap();
         assert!(c.outputs(&g).is_ok());
 
@@ -1834,7 +1841,7 @@ mod tests {
         let anchor = |n| anchor_hash("a/b", file, 0x00a1_b2c3_d4e5_f607, n);
 
         // the places, then the walker's rail and links, in their files' order
-        let mut order = vec!["patches/walk-0.json", "patches/rails-0.json", "patches/anchors-0.json"];
+        let mut order = ["patches/walk-0.json", "patches/rails-0.json", "patches/anchors-0.json"];
         order.sort_unstable();
         assert_eq!(order.last(), Some(&"patches/walk-0.json"));
         let mut map = village_map();
@@ -1948,7 +1955,7 @@ mod tests {
         assert_eq!(actions[0].get("ActionType"), Some(&Node::UInt(1_644_798_398)));
         assert_eq!(actions[0].get("Setting").unwrap().get("MovingAS"), Some(&Node::string("Run")));
         // the mod's placement, then its rail's reference: the walk's patch applies after the placement's
-        let mut order = vec!["patches/walk-0.json", "patches/place-0.json"];
+        let mut order = ["patches/walk-0.json", "patches/place-0.json"];
         order.sort_unstable();
         assert_eq!(order.last(), Some(&"patches/walk-0.json"));
         let mut map = village_map();

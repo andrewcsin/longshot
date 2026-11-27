@@ -14,10 +14,13 @@ use std::collections::BTreeSet;
 
 const ENTRY: u64 = 0x8000_1000;
 
-/// The clang the test compiles with (that of the PATH; `LONGSHOT_NO_CLANG=1` passes over the test without one).
-fn clang() -> Option<&'static str> {
-    let found = ["clang", "clang-23"]
+/// The clang the test compiles with: `CC` when it names one that runs, else that of the PATH (`LONGSHOT_NO_CLANG=1`
+/// passes over the test without one).
+fn clang() -> Option<String> {
+    let found = std::env::var("CC")
+        .ok()
         .into_iter()
+        .chain(["clang".to_string(), "clang-23".to_string()])
         .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()));
     if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
         panic!("no clang to compile the lifted IR with (LONGSHOT_NO_CLANG=1 passes over these checks)");
@@ -120,7 +123,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 fn compiled(target: &str, split: bool, skip: &[u64], flags: bool) -> Option<String> {
     let clang = clang()?;
     let dir = tmp(&format!("hot-split-{target}-{split}-{}-{flags}", skip.len()));
-    let s = compile(clang, &ir(&function(), &profile(), split, skip), Some(target), flags, &dir, "s");
+    let s = compile(&clang, &ir(&function(), &profile(), split, skip), Some(target), flags, &dir, "s");
     Some(std::fs::read_to_string(s).unwrap())
 }
 
@@ -244,11 +247,11 @@ fn run(clang: &str, text: &str, flags: bool, name: &str) -> String {
 fn run_through_the_region_moved_out_it_gives_what_the_program_without_the_switch_gives() {
     let Some(clang) = clang() else { return };
     let (f, p) = (function(), profile());
-    let off = run(clang, &ir(&f, &p, false, &[]), false, "off");
+    let off = run(&clang, &ir(&f, &p, false, &[]), false, "off");
     let on = ir(&f, &p, true, &[]);
-    let asm = std::fs::read_to_string(compile(clang, &on, None, true, &tmp("hot-split-run-asm"), "s")).unwrap();
+    let asm = std::fs::read_to_string(compile(&clang, &on, None, true, &tmp("hot-split-run-asm"), "s")).unwrap();
     assert!(asm.contains("f_80001000.cold.1"), "the region moved out in this PC's build too:\n{asm}");
-    let on = run(clang, &on, true, "on");
+    let on = run(&clang, &on, true, "on");
     let lines: Vec<&str> = on.lines().collect();
     assert_eq!(lines.len(), 2, "{on}");
     // (Z clear: the side that ran, no call; Z set: the region moved out, its guest call made once)
@@ -300,7 +303,7 @@ fn a_branch_never_taken_into_a_join_is_weighted_one_and_nothing_moves_out() {
     assert!(!text.contains("i32 0, i32 1000"), "{text}");
     let Some(clang) = clang() else { return };
     for target in ["x86_64-w64-mingw32", "x86_64-unknown-linux-gnu"] {
-        let s = compile(clang, &text, Some(target), true, &tmp(&format!("hot-split-join-{target}")), "s");
+        let s = compile(&clang, &text, Some(target), true, &tmp(&format!("hot-split-join-{target}")), "s");
         let asm = std::fs::read_to_string(s).unwrap();
         assert!(!asm.contains(".cold"), "{target}: the join stays in the hot code:\n{asm}");
     }

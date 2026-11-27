@@ -218,10 +218,11 @@ void hos_options_save(void);
 int hos_input_taken(void);
 int hos_key_down(int vk);
 /* (host/game_host.c, host/rx_backend.c) The key's own state, the input the game's or not (an action's key closing its
-   mod's focused window, closeOn); and a press of it since the last take, held or let go since (a tap shorter than a game
-   frame, the control bridge's presses), 1 once a press */
+   mod's focused window, closeOn); and every key's presses since the last take, all taken at once (out's bit vk: a press of
+   it, held or let go since: a tap shorter than a game frame, the control bridge's presses). The game side takes them once
+   a frame, every frame, so a press is never kept for a later reader */
 int hos_key_held(int vk);
-int hos_key_take_press(int vk);
+void hos_key_take_presses(uint8_t out[32]);
 /* (host/rx_backend.c) Level 0 of a texture of the game's BNTX files (format the BRTI's, width x height pixels, the Switch 2's
    block-linear layout with 2^block_height_log2 GOBs a block, size bytes at data) made RGBA8 into rgba (width * height * 4
    bytes, the values as stored) by the renderer's CPU decoder, for an upscale recipe's job: 1 done, 0 a format it does not

@@ -309,6 +309,8 @@ impl Services {
     /// The input's frame, after `update`: actions' pressed and released, the pointer's moves, then the filters on a
     /// draft of the controller.
     pub(crate) fn input_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        // (the host's key presses taken every frame, actions or none: a press is never kept for an action made later)
+        let presses = host_sys::input::key_take_presses();
         let filters = scripts.filter_subscribed(FilterId::InputPadIntercept as u16);
         self.input_settle(filters);
         self.hud_step(main);
@@ -339,7 +341,7 @@ impl Services {
             // it is (key_held: key_down reads every key up while the input is taken), and a press latched by the host
             // (a tap between two frames, the control bridge's) counts as one)
             let f8_shifted = a.key == "F8" && shift;
-            let tapped = !a.key.is_empty() && host_sys::input::key_take_press(&a.key) && !f8_shifted;
+            let tapped = !a.key.is_empty() && presses.has(&a.key) && !f8_shifted;
             let held_key = !a.key.is_empty() && host_sys::input::key_held(&a.key) == Some(true) && !f8_shifted;
             let down = held_key || (a.chord != 0 && buttons & a.chord == a.chord);
             if (tapped || held_key) && !a.down {

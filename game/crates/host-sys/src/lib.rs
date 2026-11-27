@@ -1597,19 +1597,35 @@ pub mod input {
         }
     }
 
-    /// A press of the key since the last take, once (held or let go since: a tap shorter than a game frame, the control
-    /// bridge's presses, are not lost); false for a name that is no key's.
+    /// Every key's presses since the last take, all taken at once (held or let go since: a tap shorter than a game frame,
+    /// the control bridge's presses, are not lost). Taken once a frame, every frame: a press is never kept for a later
+    /// reader, and every reader of a key sees its press.
     #[must_use]
-    pub fn key_take_press(name: &str) -> bool {
+    pub fn key_take_presses() -> KeyPresses {
+        let mut out = [0u8; 32];
         #[cfg(not(feature = "fake"))]
-        {
-            let Some(vk) = key_vk(name) else { return false };
-            // SAFETY: a value call; the host's latch.
-            unsafe { crate::ffi::hos_key_take_press(vk as i32) != 0 }
+        // SAFETY: out is the 32 bytes the host writes.
+        unsafe {
+            crate::ffi::hos_key_take_presses(out.as_mut_ptr());
         }
         #[cfg(feature = "fake")]
-        {
-            crate::fake::key_take_press(name)
+        for name in crate::fake::key_take_presses() {
+            if let Some(vk) = key_vk(&name).filter(|v| *v < 256) {
+                out[(vk >> 3) as usize] |= 1 << (vk & 7);
+            }
+        }
+        KeyPresses(out)
+    }
+
+    /// The keys pressed since the last take ([`key_take_presses`]), by Windows virtual key.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct KeyPresses(pub [u8; 32]);
+
+    impl KeyPresses {
+        /// Whether the key of this name was pressed; false for a name that is no key's.
+        #[must_use]
+        pub fn has(&self, name: &str) -> bool {
+            key_vk(name).filter(|v| *v < 256).is_some_and(|vk| self.0[(vk >> 3) as usize] & (1 << (vk & 7)) != 0)
         }
     }
 

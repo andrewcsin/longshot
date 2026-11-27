@@ -17,7 +17,7 @@ pub const ID: &str = "engine:menu-frame";
 /// Its UI serial (past any mod's, beside the start-up screen's).
 pub const SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff01;
 /// The logo's image id.
-const LOGO_ID: u32 = 0xffff_ff01;
+const LOGO_ID: u32 = 0x7fff_ff01; // (below MKW_UI_PAGE_BIT)
 const LOGO_SRC: &str = "longshot.png";
 
 /// What the frame is drawn from.

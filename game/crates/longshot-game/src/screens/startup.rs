@@ -19,7 +19,7 @@ pub const ID: &str = "engine:startup";
 /// Its UI serial: the mods' have `SERIAL_BIT` and count up from 1; this is far past any of theirs.
 pub const SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff00;
 /// The logo's image id (an image's id is never used again in a run: the mods' count up from 1).
-const LOGO_ID: u32 = 0xffff_ff00;
+const LOGO_ID: u32 = 0x7fff_ff00; // (below MKW_UI_PAGE_BIT: an id with it names a glyph page)
 /// The logo's `src`.
 const LOGO_SRC: &str = "longshot.png";
 /// The logo's PNG (`assets/longshot.png`).

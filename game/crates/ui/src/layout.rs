@@ -308,7 +308,15 @@ impl Build<'_, '_, '_, '_> {
                 let h = if p.multiline { 3.0 * ROW } else { ROW };
                 measure = Some(Measure::Fixed(INPUT_W, h));
             }
-            Kind::ButtonPrompt => measure = Some(Measure::Fixed(mine.font_size * 1.6, mine.font_size * 1.5)),
+            Kind::ButtonPrompt => {
+                // (as wide as its cap's text at the keyboard's, the longest: "PgUp PgDn"; a glyph's cap at least
+                // square-ish. Bold caps at 0.8 em, about 0.55 em a character)
+                let t = crate::paint::prompt_text(p.action, p.key_name.as_deref(), 0);
+                #[allow(clippy::cast_precision_loss, reason = "a few characters")]
+                let chars = t.chars().count() as f32;
+                let w = (0.8 + 0.5 * chars).max(1.6);
+                measure = Some(Measure::Fixed(mine.font_size * w, mine.font_size * 1.5));
+            }
             Kind::Canvas => measure = Some(Measure::Fixed(0.0, 0.0)),
             Kind::Slot => {
                 // (as tall as its fillers are, as wide as its parent gives it: they are laid out in its width)

@@ -22,15 +22,16 @@ fn shoot(msgs: Vec<Msg>, path: &std::path::Path) {
     for m in msgs {
         core.apply(m);
     }
+    // (every frame's texture changes taken, as a renderer does: an image goes up in the frame that first names it)
+    let mut tex = game_ui::reference::Textures::default();
     let mut frame = None;
     for _ in 0..4 {
         if let Some(f) = core.tick(&Input { dt: 1.0 / 60.0, ..Input::default() }, W, H) {
+            tex.take(&f);
             frame = Some(f);
         }
     }
     let f = frame.expect("a frame");
-    let mut tex = game_ui::reference::Textures::default();
-    tex.take(&f);
     let pic = game_ui::reference::render(&f, &tex);
     std::fs::write(path, pic.png()).expect("the PNG written");
     println!("{}", path.display());

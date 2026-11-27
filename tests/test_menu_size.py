@@ -45,19 +45,15 @@ def main():
     check('doc.value_text("menu_size").is_some_and(|t| atoi(t) == 0)' in store and 'set(values, "menu_size", 2);' in store,
           "an options file's menu_size=0 (Auto) does not load as Medium (options_store.rs)")
 
-    banner = menu[menu.index("which build, at the banner"):]
-    banner = banner[:banner.index("\n    }\n")]
-    check("ui::fit_px(px, opts.menu_size == 3 ? px : kVersionMinPt * s, 0.5f * s, room, width)" in banner and "if (fit > 0)" in banner,
-          "the banner's version is not shrunk to fit at Small and Medium (and kept at its size at Large)")
-    check("const std::string ver = version_text(LONGSHOT_VERSION);" in banner and "(source" not in banner.split("ui::fit_px(")[0].split("version_text")[1],
-          "the banner's version is not shown as players see it (version_text: no source fingerprint)")
-    check("ui::text_mid_right(c, c.f.body, fit, right," in banner and "right = c.w - c.safe" in banner,
-          "the banner's version is not at its right")
-    check('getenv("LONGSHOT_BUILD_NAME")' in banner, "the banner does not show a development run's LONGSHOT_BUILD_NAME")
-    title = menu[menu.index("the banner's left: the Longshot logo"):menu.index("which build, at the banner")]
-    check("ui::logo(&aspect)" in title and '"Longshot"' in title and "px = 24 * s" in title,
-          "the banner's left is not the Longshot logo and name")
-    check("constexpr float kVersionMinPt = 10;" in menu, "the version's smallest size is not 10 points")
+    # (the banner is the game side's now: the menu's frame, longshot-game screens/menu_frame.rs, at the menu's unit)
+    frame = (ROOT / "game/crates/longshot-game/src/screens/menu_frame.rs").read_text(encoding="utf-8")
+    view = menu[menu.index("int menu_startup_view(LsStartupView* out) {"):]
+    check("version_text(LONGSHOT_VERSION)" in view and 'getenv("LONGSHOT_BUILD_NAME")' in view,
+          "the banner's version (as players see it, version_text) and a run's LONGSHOT_BUILD_NAME are not handed over")
+    check('"Longshot"' in frame and "LOGO_SRC" in frame and "&f.version" in frame and "&f.run_name" in frame,
+          "the banner is not the Longshot logo and name at its left, the version and the run's name at its right")
+    check("menu_unit_now(th, &in.menu_unit, &in.menu_safe)" in (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8"),
+          "the menu's frame is not laid out at the Menu size's unit")
 
     src = "#include <cmath>\n#include <cstdio>\n#include <cstring>\n" + block(ui, "inline float unit(") + "\n" + \
           "template <class Width>\n" + block(ui, "float fit_px(") + r'''

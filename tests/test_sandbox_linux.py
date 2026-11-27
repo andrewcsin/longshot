@@ -378,19 +378,36 @@ static const char *at(const char *rel) {
     snprintf(p[k], sizeof p[k], "%s/%s", root, rel);
     return p[k];
 }
+/* A socket's address by its folder's descriptor (/proc/self/fd/<n>/<name>), the folder opened anew in the view the call is
+   made in: a test folder's path can pass sun_path's 108 bytes (a long TMPDIR), which cut it to another file. The folder's
+   descriptor, to close after the call; -1 when it does not open */
+static int sock_at(const char *path, struct sockaddr_un *a) {
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return -1;
+    *slash = 0;
+    const int fd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    memset(a, 0, sizeof *a);
+    a->sun_family = AF_UNIX;
+    if (fd >= 0) snprintf(a->sun_path, sizeof a->sun_path, "/proc/self/fd/%d/%s", fd, slash + 1);
+    return fd;
+}
 static int listener(const char *path) {
     const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    struct sockaddr_un a;
+    const int dir = sock_at(path, &a);
     unlink(path);
-    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) return -1;
-    return s;
+    const int bad = s < 0 || dir < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4);
+    if (dir >= 0) close(dir);
+    return bad ? -1 : s;
 }
 static int reach(const char *path) {
     const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
-    const int ok = s >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    struct sockaddr_un a;
+    const int dir = sock_at(path, &a);
+    const int ok = s >= 0 && dir >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    if (dir >= 0) close(dir);
     if (s >= 0) close(s);
     return ok;
 }

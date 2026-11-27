@@ -7338,14 +7338,15 @@ bool job_wait(std::unique_lock<std::mutex>& lk, Job& j, bool present_held, bool 
 /// judged by the guard, which judges at presents. So a game's thread that waits for the render thread (enqueue's wait for
 /// room, wait_queue_empty) looks every 100 ms of such a wait (rt_held_wait): when for 250 ms or more of it the render thread
 /// ran under a quarter of the time, it widens the render thread to the free placement (rt_rescue_look, below), and the
-/// guard counts a hold at the render thread's next present (rt_home_frame, Guard::rescued). rt_rescue: 0 off (the plain
-/// wait, as before), 1 home (a waiting thread may widen it), 2 wide or the guard's own move under way, 3 widened by a
-/// waiting thread and not counted yet; only 1 -> 3 is a waiting thread's, by compare-and-swap, the rest the render thread's
-/// (rt_rescue_set: never 1, 2 or 3 without a handle on it). Going home publishes 1 before the move, so a hold that meets the
-/// move is a rescue's to see (sol's second review)
+/// guard counts a hold at the render thread's next present (rt_home_frame, Guard::rescued), where the render thread also
+/// widens itself, so that a move home of its own that crossed the rescue is undone. Nothing is handed back and forth: the
+/// render thread alone arms and disarms (rt_rescue, 1 or 0, never 1 without a handle on it), from before its first pin to
+/// when it is free for the run; a waiting thread only widens it, and counts each widening in rt_rescues, which the render
+/// thread compares with what it counted (sol's third review: no state for the two to overwrite)
 std::atomic<int> rt_rescue{0};
+std::atomic<uint64_t> rt_rescues{0};
 struct RtRescue {   // (one wait's readings, the waiting thread's own)
-    bool primed = false;
+    bool primed = false, freed = false;   // (freed: widened once in this wait, which is all a rescue can do)
     uint64_t tsc0 = 0, c0 = 0;
     int64_t t0 = 0;
 };
@@ -7354,18 +7355,16 @@ void rt_rescue_look(RtRescue& r);   // (below, with the guard)
 #else
 void rt_rescue_look(RtRescue&) {}   // (no guard here: rt_rescue stays 0)
 #endif
-/// (a game's thread, q_mu held through lk) cv.wait(lk, done); while the guard is armed in steps of 100 ms, looking between
-/// them whether the render thread is held off (rt_rescue_look). Not armed: the plain wait, which the arming (rt_place, under
-/// q_mu) wakes; armed no more (the guard gave up): the plain wait again
+/// (a game's thread, q_mu held through lk) cv.wait(lk, done): it returns only once done. While the rescue is armed the wait
+/// goes in steps of 100 ms, looking between them whether the render thread is held off (rt_rescue_look); while it is not,
+/// the plain wait, which the arming (rt_place, under q_mu) wakes
 template <class Cv, class P> void rt_held_wait(std::unique_lock<std::mutex>& lk, Cv& cv, P done) {
-    if (!rt_rescue.load(std::memory_order_acquire)) {
-        cv.wait(lk, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });
-        if (!rt_rescue.load(std::memory_order_acquire)) return;   // (done)
-    }
     RtRescue r;
-    while (!cv.wait_for(lk, std::chrono::milliseconds(100), done)) {
-        if (!rt_rescue.load(std::memory_order_acquire)) return cv.wait(lk, done);
-        rt_rescue_look(r);
+    while (!done()) {
+        if (!rt_rescue.load(std::memory_order_acquire))
+            cv.wait(lk, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });
+        else if (!cv.wait_for(lk, std::chrono::milliseconds(100), done))
+            rt_rescue_look(r);
     }
 }
 // (the render thread's log, every 600 presents: what its jobs took, and what the game's threads waited for it)
@@ -7680,6 +7679,7 @@ struct RtHome {
     int64_t home_log = 0, wide_log = 0;
     uint64_t holds_log = 0;
     bool freeing = false;   // (rt_home_off's widening refused: tried again (rt_home_free_again) until it is made)
+    uint64_t rescues_seen = 0;   // (rt_rescues as the guard last counted them)
     int64_t free_at = 0;
 };
 RtHome rt_home;   // (the render thread's alone: rt_place, rt_home_frame)
@@ -7691,17 +7691,21 @@ constexpr bool rt_windows = false;
 #endif
 #ifdef RT_HOME_CLOCK
 HANDLE rt_rescue_thread = nullptr;   // (the render thread, for the waiting threads: OpenThread in rt_place, kept for the run)
-std::atomic<int64_t> rt_rescue_seen{0};   // (the rescuing wait's window, ns: for the guard's count and the log)
-/// (the render thread) rt_rescue to v; 1, 2 and 3 only with a handle on it for the waiting threads
+std::atomic<int64_t> rt_rescue_seen{0};   // (the last rescuing wait's window, ns: for the guard's count and the log)
+/// (the render thread) rt_rescue to v: armed (1) only with a handle on it for the waiting threads
 void rt_rescue_set(int v) {
     if (!v || rt_rescue_thread) rt_rescue.store(v, std::memory_order_release);
 }
 /// (longshot) Where the render thread goes when it is let free: the free placement's mask within the process's affinity now
 /// (a launcher may have narrowed it since the start), the process's affinity when none of it is left beside the core, the
-/// mask as it was when the affinity cannot be read. rt_home's masks are set before rt_rescue is first 1: any thread
+/// mask as it was when the affinity cannot be read or the caller's processor group is not the render thread's (Windows 11
+/// gives the caller's own group's mask). rt_home's masks and group are set before rt_rescue is first 1: any thread
 uint64_t rt_free_mask() {
     DWORD_PTR proc = 0, sys = 0;
-    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) proc = 0;
+    GROUP_AFFINITY ga{};
+    if ((GetThreadGroupAffinity(GetCurrentThread(), &ga) && ga.Group != rt_home.group) ||
+        !GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys))
+        proc = 0;
     uint64_t to = rt_home.wide & (uint64_t)proc;
     if (!(to & ~rt_home.home)) to = (uint64_t)proc;   // (none of the wide mask left beside the core: where the process may run)
     if (!to) to = rt_home.wide;   // (the process's affinity unreadable, threads in several groups: the wide mask as it was)
@@ -7709,10 +7713,10 @@ uint64_t rt_free_mask() {
 }
 /// (longshot, RX_VK_RT_HOME on; a game's thread waiting for the render thread, q_mu held) Between 100 ms steps of the wait:
 /// when for 250 ms (Guard::kWindowNs) or more of it the render thread's cycle count grew by under a quarter of the TSC's, it
-/// was held off (or blocked that long: a false rescue costs one stay, the free placement 0 gives); while it is home
-/// (rt_rescue 1) it is widened (rt_free_mask), then marked 3 for the guard. Its readings start again after each window
+/// was held off (or blocked that long: a false rescue costs one stay, the free placement 0 gives): it is widened
+/// (rt_free_mask) and the widening counted in rt_rescues for the guard. Its readings start again after each window
 void rt_rescue_look(RtRescue& r) {
-    if (rt_rescue.load(std::memory_order_acquire) != 1 || !rt_rescue_thread) return void(r.primed = false);
+    if (!rt_rescue.load(std::memory_order_acquire) || !rt_rescue_thread || r.freed) return void(r.primed = false);
     ULONG64 c = 0;
     if (!QueryThreadCycleTime(rt_rescue_thread, &c)) return void(r.primed = false);
     const uint64_t tsc = __rdtsc();
@@ -7722,8 +7726,7 @@ void rt_rescue_look(RtRescue& r) {
     const uint64_t to = (c - r.c0) * 4 < tsc - r.tsc0 ? rt_free_mask() : 0;
     if (to && SetThreadAffinityMask(rt_rescue_thread, (DWORD_PTR)to)) {
         rt_rescue_seen.store(t - r.t0, std::memory_order_relaxed);
-        int home = 1;   // (the render thread widened itself meanwhile, or the guard gave up: wide either way, nothing to count)
-        rt_rescue.compare_exchange_strong(home, 3, std::memory_order_acq_rel);
+        rt_rescues.fetch_add(1, std::memory_order_release), r.freed = true;
     }
     r.tsc0 = tsc, r.c0 = c, r.t0 = t;
 }
@@ -7803,6 +7806,25 @@ void rt_place(uint64_t m) {
     constexpr uint64_t sets = ~0ull;
 #endif
     const rt_pin::Placement pl = rt_pin::place(mode, windows, m, fastest, proc, sets);
+#ifdef RT_HOME_CLOCK
+    // (the rescue armed before the pin: held off as the pin takes it to the core, the thread is a waiting thread's to free;
+    // sol's third review)
+    const bool guarded = mode == rt_pin::Mode::Home && pl.refused == rt_pin::kKept && pl.wide != pl.mask;
+    if (guarded) {
+        rt_home.home = pl.mask, rt_home.wide = pl.wide;
+        GROUP_AFFINITY ga{};
+        rt_home.group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
+        rt_home.rescues_seen = rt_rescues.load(std::memory_order_acquire);   // (a rescue from here on is counted)
+        rt_rescue_thread = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId());
+        if (rt_rescue_thread) {   // (under q_mu, and the waits woken: a game's thread already in its plain wait times it)
+            {
+                std::lock_guard lk(q_mu);
+                rt_rescue_set(1);
+            }
+            q_space.notify_all(), q_idle.notify_all();
+        }
+    }
+#endif
     // (longshot) Windows refuses a mask with a processor outside the process's, and the thread stays where it was: the log
     // says so, not the placement it did not get (hos_reserved_cpus keeps to the process's cores; a HOS_RESERVE_CORE_MASK
     // outside them still gets here)
@@ -7820,6 +7842,9 @@ void rt_place(uint64_t m) {
     }
 #ifdef _WIN32
     if (!set) {   // (the base's line said where it runs: nothing kept, no guard)
+#ifdef RT_HOME_CLOCK
+        rt_rescue_set(0);
+#endif
         logf("vk: RX_VK_RT_HOME=%s: the placement was refused (above): no guard", v);
         return;
     }
@@ -7846,21 +7871,10 @@ void rt_place(uint64_t m) {
     else if (set) {
 #ifdef RT_HOME_CLOCK
         rt_home.guard.held_ns = (int64_t)held * 1000000;
-        rt_home.home = pl.mask, rt_home.wide = pl.wide;
-        GROUP_AFFINITY ga{};
-        rt_home.group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
         rt_home.t_cal = fps_clock(), rt_home.tsc_cal = __rdtsc();
         fps_rt_wait_sum();   // (its own waits, FpsRtWait: not counted as lost)
         rt_home_on = true;
-        // (the rescue: the waiting game threads' handle on it, then armed)
-        rt_rescue_thread = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId());
-        if (rt_rescue_thread) {   // (under q_mu, and the waits woken: a game's thread already in its plain wait times it)
-            {
-                std::lock_guard lk(q_mu);
-                rt_rescue_set(1);
-            }
-            q_space.notify_all(), q_idle.notify_all();
-        } else
+        if (!rt_rescue_thread)   // (the rescue was armed before the pin, above)
             logf("vk: RX_VK_RT_HOME: no handle on the render thread for the waiting threads (error %lu): a hold that keeps it "
                  "from presenting is seen at its next present only", (unsigned long)GetLastError());
 #endif
@@ -7884,10 +7898,9 @@ void rt_home_off(const char* why) {
         rt_rescue_set(0);   // (the waiting threads' plain wait again)
         logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as 0", why,
              (unsigned long long)to);
-    } else {   // (it may be on the core still: a waiting thread may still free it, and it tries again itself)
+    } else {   // (it may be on the core still: the rescue stays armed, and it tries again itself)
         logf("vk: RX_VK_RT_HOME: %s: the render thread could not be let free to move (%#llx, error %lu): it stays where it is, "
              "unguarded, and tries again every second", why, (unsigned long long)to, (unsigned long)GetLastError());
-        rt_rescue_set(1);
         rt_home.freeing = true, rt_home.free_at = fps_clock() + 1000000000;   // (rt_home_free_again)
     }
 }
@@ -7897,7 +7910,7 @@ void rt_home_off(const char* why) {
 void rt_home_free_again() {
     RtHome& h = rt_home;
     const int64_t now = fps_clock();
-    const bool freed = rt_rescue.load(std::memory_order_acquire) == 3;
+    const bool freed = rt_rescues.load(std::memory_order_acquire) != h.rescues_seen;
     if (!freed && now - h.free_at < 0) return;
     const uint64_t to = freed ? 0 : rt_free_mask();
     if (freed || (to && SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to))) {
@@ -7959,12 +7972,14 @@ void rt_home_frame() {
     RtHome& h = rt_home;
     rt_pin::Guard& g = h.guard;
     const int64_t now = fps_clock();
-    if (rt_rescue.load(std::memory_order_acquire) == 3) {   // (widened by a waiting game thread: that hold counted now)
+    if (const uint64_t n = rt_rescues.load(std::memory_order_acquire); n != h.rescues_seen) {   // (widened by a waiting thread)
+        h.rescues_seen = n;   // (that hold counted now, and the widening made its own: a move home may have crossed it)
+        if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)rt_free_mask()))
+            return rt_home_off("SetThreadAffinityMask failed after a waiting thread's rescue");
         const int64_t seen = rt_rescue_seen.load(std::memory_order_relaxed);
-        g.rescued(now, seen);
-        rt_rescue_set(2);
+        const bool counted = g.rescued(now, seen) == rt_pin::Guard::Act::Widen;
         h.t_prev = now, h.primed = false;
-        if (g.holds <= 8)
+        if (counted && g.holds <= 8)
             logf("vk: RX_VK_RT_HOME: held off its core so that it could not present (hold %llu, rescue %llu): a game's thread waited "
                  "for it %.0f ms while it ran under a quarter of that: free to move to %#llx for %.0f s", (unsigned long long)g.holds,
                  (unsigned long long)g.rescues, seen / 1e6, (unsigned long long)h.wide, g.hold_stay / 1e9);
@@ -8052,7 +8067,6 @@ void rt_home_frame() {
         uint64_t tsc = 0;
         if (act == rt_pin::Guard::Act::Home && !rt_home_read(h, c, idle, tsc))
             return rt_home_off("the processors' idle counts could not be read");
-        if (act == rt_pin::Guard::Act::Home) rt_rescue_set(1);   // (before the move: a hold that meets it is a rescue's to see)
         if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to)) {   // (the process's affinity narrowed since the start)
             char why[96];
             std::snprintf(why, sizeof why, "SetThreadAffinityMask(%#llx) failed (%lu)", (unsigned long long)to,
@@ -8061,9 +8075,6 @@ void rt_home_frame() {
             return rt_home_off(why);
         }
         if (act == rt_pin::Guard::Act::Home) rt_home_keep(h, now, c, idle, tsc);
-        if (act == rt_pin::Guard::Act::Home && rt_rescue.load(std::memory_order_acquire) == 3)   // (rescued before the move went
-            SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)rt_free_mask());   // through: wide again, counted at the next present)
-        if (act == rt_pin::Guard::Act::Widen) rt_rescue_set(2);   // (a rescue meanwhile: the same move, this hold counts it)
         if (act == rt_pin::Guard::Act::Widen && g.holds <= 8)
             logf("vk: RX_VK_RT_HOME: held off its core (hold %llu): in %.1f ms it lost %.1f ms off the CPU outside its waits, and "
                  "every processor of its core was taken by others %.1f ms at least: free to move to %#llx for %.0f s",

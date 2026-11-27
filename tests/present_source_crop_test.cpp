@@ -16,6 +16,7 @@
 #define VK_USE_64_BIT_PTR_DEFINES 0
 #include <vulkan/vulkan.h>
 #include "vk_present_rect.h"
+#include "mod_gfx.h"
 using namespace mkwvk;
 using VmaAllocation = void*;
 constexpr int kMaxMult = 8;
@@ -24,7 +25,18 @@ constexpr int kMaxMult = 8;
 struct { int framegen = 2, hdr_white = 200, hdr_peak = 1000, hdr_contrast = 100; } opts;
 struct { bool push_descriptor = true; std::mutex present_mu; } dev;
 constexpr bool vkCmdPushDescriptorSetKHR = true;
-constexpr uint32_t HDR_ENCODE_COMP_SPV[] = {0};
+constexpr uint32_t HDR_ENCODE_COMP_SPV[] = {0}, HDR_NITS_COMP_SPV[] = {0}, HDR_NITS32_COMP_SPV[] = {0},
+                   HDR_PQ_COMP_SPV[] = {0};
+// (vk_effects.h's output effects: none here, so framegen_hdr takes its one pass)
+struct FxOutputFrame { int stage = 0, present = 0; float paper_white = 80, peak = 80; bool world = true; };
+struct FxOutputImage { VkImage image = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+bool fx_output_any(int, int) { return false; }
+VkFormat fx_output_nits_format(int) { std::abort(); }
+bool fx_output_run(VkCommandBuffer, const FxOutputFrame&, VkImageView, uint32_t, uint32_t, uint32_t, uint32_t, FxOutputImage*) {
+    std::abort();
+}
+int fx_present(bool pq) { return pq ? MKWVK_FX_PRESENT_NATIVE : MKWVK_FX_PRESENT_SDR; }
+FxOutputFrame fx_frame(int stage, bool pq) { FxOutputFrame f; f.stage = stage, f.present = fx_present(pq); return f; }
 // (gpu/vk/vk_builtin_spv.h's lookup as with RX_VK_SHADER_DIR unset: the compiled-in words themselves)
 #define BUILTIN_SPV_ARGS(words) words, sizeof words
 bool init_scale() { std::abort(); }

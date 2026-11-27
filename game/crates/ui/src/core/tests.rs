@@ -783,3 +783,18 @@ fn a_tab_switched_from_a_row_focuses_the_new_pages_first_row() {
     u.tick(&Input::default());
     assert_eq!(u.core.focused().1, Some((1, 2)), "on the strip: it stays there");
 }
+
+#[test]
+fn a_trees_going_makes_a_frame_without_it() {
+    // (the start-up screen and the menu's frame end with `Msg::Gone`; with nothing else changing, the renderer was
+    // given the last frame, theirs still in it, again)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Text", null], ["insert", 1, 2, 0],
+        ["text", 2, "Hello"], ["mount", 1, "hud", {"region": "top-left"}]]));
+    let idle = Input::default();
+    assert!(!u.tick(&idle).expect("the first frame").list.batches.is_empty());
+    u.core.apply(Msg::Gone(1));
+    let f = u.tick(&idle).expect("a frame for the tree gone");
+    assert!(f.list.batches.is_empty(), "nothing of it drawn");
+    assert!(u.tick(&idle).is_none(), "then idle");
+}

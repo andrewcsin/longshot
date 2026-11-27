@@ -476,4 +476,20 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_verbatim_cache_is_taken_in_its_plain_spelling() {
+        // (a launcher saved its build files folder as fs::canonicalize gives it on Windows, \\?\X:\...: clang finds no
+        // header from a source or an include folder spelt so, and every compile of the unpacked sources failed,
+        // https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/issues/297)
+        let cache =
+            |windows: bool, v: &str| cache_root_for(windows, |k| (k == "LONGSHOT_CACHE").then(|| v.to_string()));
+        assert_eq!(cache(true, r"\\?\X:\Games\Build\longshot-builder"), Path::new(r"X:\Games\Build\longshot-builder"));
+        assert_eq!(cache(true, r"\\?\UNC\server\share\cache"), Path::new(r"\\server\share\cache"));
+        assert_eq!(cache(true, r"X:\Games\Build"), Path::new(r"X:\Games\Build"));
+        // (a verbatim name that is no drive's or share's, a device's, is left as it is)
+        assert_eq!(cache(true, r"\\?\Volume{0}\cache"), Path::new(r"\\?\Volume{0}\cache"));
+        // (elsewhere the same text is a name like any other)
+        assert_eq!(cache(false, r"\\?\X:\a"), Path::new(r"\\?\X:\a"));
+    }
 }

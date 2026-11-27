@@ -462,10 +462,12 @@ mod tests {
             .flat_map(|(_, b)| b.insts.clone())
             .find(|&v| matches!(body.inst(v).op, Op::Param { index: 3, .. }))
             .expect("FPCR, the fourth parameter");
-        let bits_read: Vec<u128> = body
+        // (every use of FPCR is that shift, by 25: no other read of it, a mask or a compare, can carry FZ)
+        let uses: Vec<Option<u128>> = body
             .blocks()
             .flat_map(|(_, b)| b.insts.clone())
-            .filter_map(|v| match body.inst(v).op {
+            .filter(|&v| body.inst(v).op.operands().contains(&fpcr))
+            .map(|v| match body.inst(v).op {
                 Op::Bin(BinOp::LShr, x, k) if x == fpcr => match body.inst(k).op {
                     Op::Const { value, .. } => Some(value),
                     _ => None,
@@ -473,7 +475,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(bits_read, [25], "DN (bit 25) read, FZ (bit 24) not");
+        assert_eq!(uses, [Some(25)], "FPCR read for DN (bit 25) alone, not FZ (bit 24)");
         // (again: nothing more)
         let again = f.clone();
         assert_eq!(nan_mid(&mut f), NanMidStats { checks: 11, mid: 7 });

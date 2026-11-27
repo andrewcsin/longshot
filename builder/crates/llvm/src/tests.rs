@@ -503,7 +503,18 @@ fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
             assert!(full_block.iter().any(|l| l.contains(&format!("call {t} {full}("))), "{full_block:?}");
             assert_eq!(full_block.last().unwrap(), &format!("  br label %{join}"), "{full_block:?}");
             let phi = block(join).into_iter().find(|l| l.contains("= phi ")).unwrap();
-            assert!(phi.contains(&format!(", %{mid_label} ]")) && phi.contains(&format!(", %{full_label} ]")), "{phi}");
+            // (and the values: the branch on the test's result, the phi taking the middle value from the middle block
+            // and the helper's from the full one)
+            let result_of = |lines: &[&str], callee: &str| -> String {
+                let l = lines.iter().find(|l| l.contains(&format!(" {callee}("))).unwrap();
+                l.trim().split(" = ").next().unwrap().to_string()
+            };
+            let test_line = body.lines().find(|l| l.contains(&format!("call i1 {test}("))).unwrap();
+            let test_result = test_line.trim().split(" = ").next().unwrap();
+            assert!(rest.starts_with(&format!("{test_result}, label %")), "{rest}");
+            let (m, r) = (result_of(&mid_block, &value), result_of(&full_block, &full));
+            assert!(phi.contains(&format!("[ {m}, %{mid_label} ]")), "{phi}");
+            assert!(phi.contains(&format!("[ {r}, %{full_label} ]")), "{phi}");
         }
         let phis: Vec<&str> = text.lines().filter(|l| l.contains(&format!("= phi {t} "))).collect();
         assert_eq!(phis.len(), 3, "{text}");

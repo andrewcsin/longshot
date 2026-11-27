@@ -65,7 +65,9 @@ int main() {
     check(0x77, 0, .85f, {1});      // (no colour target)
     check(0x78, 1, .85f, {1});      // (another program)
     now.reset();
+    events.clear();
     production_draw(0x77, 1);       // (no table at all)
+    assert(events == std::vector<int>{1});
 }
 '''
 with tempfile.TemporaryDirectory() as t:

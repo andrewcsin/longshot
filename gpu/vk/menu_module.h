@@ -31,6 +31,10 @@ struct MenuInputStatus {
 const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here, for DLSS's DlssWhy: the Upscaler's and DLSS FG's lines)
 int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Upscaler row shows)
 unsigned upscalers_available();   // (one bit per upscaler that runs here: upscaler_rows.h bit)
+/// (#2434 f) A setting the renderer changed itself, handed to the game as its options file's line: the game keeps it as
+/// it is, the renderer has made its effect already (vk_menu.cpp)
+void hand_line(const char* key, const char* text);
+void hand_line(const char* key, int value);
 void weak_laptop_apply();   // (Set up for a weak laptop: Minimum's rows and lighter still, the restart asked, saved)
 extern bool laptop_applied;   // (it was, this run)
 void bug_report_save();   // (the Bug report: gathered from the whole menu, written on a thread: vk_bug_report.h)

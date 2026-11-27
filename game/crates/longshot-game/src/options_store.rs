@@ -226,7 +226,7 @@ pub fn parse_size(text: &str) -> (u32, u32) {
 pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, Saved> {
     let mut out = BTreeMap::new();
     for d in decls {
-        if d.store != Store::Options || matches!(d.native.codec, Codec::View | Codec::Language | Codec::OutputText) {
+        if d.store != Store::Options || matches!(d.native.codec, Codec::View | Codec::OutputText) {
             continue;
         }
         let line = line_key(d);
@@ -465,7 +465,12 @@ mod tests {
         assert_eq!(v["frame_rate_cap"], Saved::Int(-1), "30, its first");
         assert_eq!(v["vsync"], Saved::Int(0), "no line: its default");
         assert_eq!(v["menu_shortcut"], Saved::Int(2), "its default, Insert, F1 or Esc");
-        assert!(!v.contains_key("dynamic_resolution") && !v.contains_key("game_language"), "views and language.txt");
+        assert!(!v.contains_key("dynamic_resolution"), "views");
+        assert_eq!(
+            v["game_language"],
+            Saved::Int(0),
+            "no line: Auto, the snapshot's (the renderer writes language.txt)"
+        );
         let held = read_values(&OptionsDoc::parse("menu_size=9\nvsync=-4\nsharpness=1000\n"), &area_decls());
         assert_eq!(
             (&held["menu_size"], &held["vsync"], &held["sharpness"]),

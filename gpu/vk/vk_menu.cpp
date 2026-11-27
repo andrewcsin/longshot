@@ -256,12 +256,6 @@ struct OwnLines {
 };
 std::mutex own_lines_mu;
 OwnLines own_lines;
-/// (#2434 f) A setting the renderer changed itself (Auto (this PC)'s steps, Set up for a weak laptop, a first start's
-/// Output resolution), handed to the game as its options file's line, which the game takes as the player's change
-void hand_line(const char* key, const char* text) {
-    if (host && host->game_options_load) host->game_options_load(key, text);
-}
-void hand_line(const char* key, int value) { hand_line(key, std::to_string(value).c_str()); }
 uint32_t auto_asked = 0;   // (LsRendererStatus.auto_asked: each ask for Auto (this PC)'s settings, the game's to make)
 void save() {
     // (one writer at a time: the present's thread and the game's, menu_option_set)
@@ -298,6 +292,12 @@ void save() {
 // lighter still. An i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB shared) ran Kokiri Forest and the Deku Tree at 3-6 fps
 // with 120-200 ms of GPU time a frame on the game's own dynamic resolution, docked at 2048 x 1152
 } // namespace   // (#1633: asked by the modules too, menu_module.h's "what modules ask the renderer")
+/// (#2434 f) A setting the renderer changed itself (Auto (this PC)'s steps, Set up for a weak laptop, a first start's
+/// Output resolution), handed to the game as its options file's line, which the game takes as the player's change
+void hand_line(const char* key, const char* text) {
+    if (host && host->game_options_load) host->game_options_load(key, text);
+}
+void hand_line(const char* key, int value) { hand_line(key, std::to_string(value).c_str()); }
 bool laptop_applied = false;
 void weak_laptop_apply() {
     // (Minimum's rows, the handheld profile, its mip trimming on a small or shared GPU; then lighter still)

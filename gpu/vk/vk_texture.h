@@ -27,6 +27,8 @@ struct Texture {
     VkImageType type = VK_IMAGE_TYPE_2D;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
+    uint64_t layout_cmd_rec = 0;   // (recording id when r.cmd first transitioned layout; guards r.upload ordering)
+    VkImageLayout layout_before_cmd = VK_IMAGE_LAYOUT_GENERAL;
     VkImageUsageFlags usage = 0;
     VkImageCreateFlags create_flags = 0;   // (longshot: as its image was made, for the compaction's copy of it)
     uint32_t width = 1, height = 1, depth = 1, levels = 1, layers = 1;   // the image's (after skip)

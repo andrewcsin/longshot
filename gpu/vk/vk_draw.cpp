@@ -9478,6 +9478,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     texture_watch_prog(p.key);
     if (!same_desc) gfx_sampled() = draw_sampled();
     if (!same_desc) {
+        cb.desc.valid = false;
         gfx_depth_sampled().clear();
         for (const auto& ds : dw().depth_samples) gfx_depth_sampled().push_back(ds.tex);
     }
@@ -9508,14 +9509,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
     }
+    if (depth_fb || prev_depth_fb) descriptors_disturbed();
     for (Texture* t : gfx_depth_sampled()) {
         if (!is_depth_texture(t)) continue;
         const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
                                                                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        if (t->layout != want) {
-            end_pass(cmd);
-            texture_transition_layout(cmd, t, want);
-        }
+        if (t->layout != want) end_pass(cmd);
+        texture_transition_layout(cmd, t, want);
     }
     BufferRef mesh_args{};
     uint32_t mesh_args_at = 0;
@@ -9621,7 +9621,6 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (!same_desc || pre_recorded) {   // (longshot: after DLAA's commands, its pushes are gone: temporal_pre_bloom)
         FINE_SCOPE(FT_BINDDESC);
-        if (depth_fb || prev_depth_fb) descriptors_disturbed();
         if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen;

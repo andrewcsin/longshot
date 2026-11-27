@@ -156,10 +156,11 @@ int main() {
 '''
 
 
-def make_transition_fixture(fn_src: str) -> str:
+def make_transition_fixture(emit_src: str, guard_src: str, fn_src: str) -> str:
     return r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -171,10 +172,15 @@ struct Texture {
     VkImage image = VK_NULL_HANDLE;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
+    uint64_t layout_cmd_rec = 0;
+    VkImageLayout layout_before_cmd = VK_IMAGE_LAYOUT_GENERAL;
 };
 static inline bool is_depth_texture(const Texture* t) {
     return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
 }
+
+static VkCommandBuffer up_cmd = reinterpret_cast<VkCommandBuffer>(0x99);
+static uint64_t up_rec_id = 1;
 
 static std::vector<VkImageMemoryBarrier2> barriers;
 static void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* di) {
@@ -183,7 +189,7 @@ static void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* di) {
 }
 void texture_transition_layout(VkCommandBuffer cmd, Texture* tex, VkImageLayout target, bool discard = false);
 
-''' + fn_src + r'''
+''' + emit_src + "\n" + guard_src + ";\n" + fn_src + r'''
 
 int main() {
     const VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(0x10);
@@ -256,8 +262,81 @@ int main() {
                "GENERAL -> ATTACHMENT barrier");
     }
 
+    // r.upload vs r.cmd ordering (Blocking #1):
+    up_rec_id = 7;
+    depth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depth.layout_cmd_rec = 0;
+    barriers.clear();
+    texture_transition_layout(cmd, &depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    EXPECT(depth.layout_cmd_rec == 7 && depth.layout_before_cmd == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+           "r.cmd snapshots layout_before_cmd on first transition in recording");
+    barriers.clear();
+    {
+        UploadLayoutGuard lg;
+        lg.begin(up_cmd, &depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        lg.begin(up_cmd, &depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        EXPECT(barriers.size() == 1 && barriers[0].oldLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                   barriers[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               "r.upload partial upload uses layout_before_cmd and dedupes multi-arena begin()");
+    }
+    EXPECT(barriers.size() == 2 && barriers[1].oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL &&
+               barriers[1].newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+               depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+           "r.upload restores layout_before_cmd and preserves r.cmd tail layout");
+
+    barriers.clear();
+    {
+        UploadLayoutGuard lg(up_cmd, &depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
+        EXPECT(barriers.size() == 1 && barriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
+                   barriers[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               "r.upload discard uses UNDEFINED -> TRANSFER_DST");
+    }
+    EXPECT(barriers.size() == 2 && barriers[1].oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL &&
+               barriers[1].newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+               depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+           "r.upload discard restores layout_before_cmd and preserves r.cmd tail layout");
+
+    up_rec_id = 8;
+    barriers.clear();
+    {
+        UploadLayoutGuard lg(up_cmd, &depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
+    }
+    EXPECT(barriers.size() == 1 && barriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
+               barriers[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL &&
+               depth.layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+           "r.upload on untouched texture updates layout directly without restore barrier");
+
+    // Same-layout r.cmd use must still stamp layout_cmd_rec so a later r.upload restores it.
+    up_rec_id = 9;
+    depth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    depth.layout_cmd_rec = 0;
+    barriers.clear();
+    texture_transition_layout(cmd, &depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    EXPECT(barriers.empty() && depth.layout_cmd_rec == 9 &&
+               depth.layout_before_cmd == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+           "same-layout r.cmd call emits no barrier yet stamps layout_cmd_rec/layout_before_cmd");
+    {
+        UploadLayoutGuard lg(up_cmd, &depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        EXPECT(barriers.size() == 1 && barriers[0].oldLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL &&
+                   barriers[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               "r.upload after same-layout r.cmd transitions from READ_ONLY -> TRANSFER_DST");
+    }
+    EXPECT(barriers.size() == 2 && barriers[1].oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL &&
+               barriers[1].newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL &&
+               depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+           "r.upload after same-layout r.cmd restores READ_ONLY and preserves depth.layout");
+
+    // Same-layout transition with discard == true must still emit UNDEFINED -> ATTACHMENT HTILE discard.
+    depth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    barriers.clear();
+    texture_transition_layout(cmd, &depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, true);
+    EXPECT(barriers.size() == 1 && barriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
+               barriers[0].newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+               barriers[0].srcAccessMask == 0,
+           "same-layout discard emits UNDEFINED -> ATTACHMENT with 0 srcAccess");
+
     if (fails) return 1;
-    std::puts("PASS: texture_transition_layout state machine");
+    std::puts("PASS: texture_transition_layout + UploadLayoutGuard state machine");
     return 0;
 }
 '''
@@ -364,7 +443,7 @@ static bool depth_aspect(VkFormat f) { return f == VK_FORMAT_D32_SFLOAT || f == 
 static bool has_stencil(VkFormat f) { return f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_S8_UINT; }
 
 static void texture_transition_layout(VkCommandBuffer, Texture* tex, VkImageLayout target, bool discard = false) {
-    if (!is_depth_texture(tex) || !tex->image || tex->layout == target) return;
+    if (!is_depth_texture(tex) || !tex->image || (tex->layout == target && !discard)) return;
     transitions.push_back({tex, tex->layout, target, discard});
     tex->layout = target;
 }
@@ -750,25 +829,32 @@ def check_auxiliary_depth_sites() -> list[str]:
     draw_fn = block(draw_src, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d)")
     if "gfx_depth_sampled" not in draw_fn:
         bad.append("vk_draw.cpp draw() does not keep sampled depth textures across descriptor reuse")
-    if "texture_transition_layout" not in draw_fn:
-        bad.append("vk_draw.cpp draw() does not transition sampled depth textures")
+    if "if (t->layout != want) end_pass(cmd);\n        texture_transition_layout(cmd, t, want);" not in draw_fn:
+        bad.append("vk_draw.cpp draw() must call texture_transition_layout(cmd, t, want) unconditionally so same-layout r.cmd uses stamp layout_cmd_rec")
+    if "cb.desc.valid = false;" not in draw_fn:
+        bad.append("vk_draw.cpp draw() does not invalidate cb.desc before SKIP_HERE() when !same_desc")
+    fb_dist = draw_fn.find("if (depth_fb || prev_depth_fb) descriptors_disturbed();")
+    fb_rec = draw_fn.find("fallback_record(cmd, p, d)")
+    if fb_dist < 0 or fb_rec < 0 or fb_dist > fb_rec:
+        bad.append("vk_draw.cpp draw() must call descriptors_disturbed() on depth_fb toggle before fallback_record()")
 
     disp_fn = block(draw_src, "void dispatch(VkCommandBuffer cmd, NvnState& s,")
     if "depth_samples" not in disp_fn or "texture_transition_layout" not in disp_fn:
         bad.append("vk_draw.cpp dispatch() does not transition sampled depth textures to DEPTH_STENCIL_READ_ONLY_OPTIMAL")
 
-    # vk_texture.cpp: upload_all_zero, upload_inner, compact_step must transition depth textures and avoid GENERAL.
+    # vk_texture.cpp: upload_all_zero, upload_inner, compact_step must transition depth textures and guard r.upload ordering.
     for fn_sig in ("bool upload_all_zero(", "bool upload_inner(Texture& tex, const Ranges* dirty) {"):
         fn = block(tex_src, fn_sig)
         if "vkCmdClearDepthStencilImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL" in fn:
             bad.append(f"vk_texture.cpp {fn_sig} still clears depth image in VK_IMAGE_LAYOUT_GENERAL")
     up_inner = block(tex_src, "bool upload_inner(Texture& tex, const Ranges* dirty) {")
-    if "VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL" not in up_inner:
-        bad.append("vk_texture.cpp upload_inner does not transition depth uploads to TRANSFER_DST_OPTIMAL")
-    compact_at = tex_src.index("vkCmdCopyImage(cmd, t->image,")
-    compact_ctx = tex_src[compact_at - 2200:compact_at + 400]
+    if "VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL" not in up_inner or "UploadLayoutGuard" not in up_inner:
+        bad.append("vk_texture.cpp upload_inner does not guard depth uploads with UploadLayoutGuard")
+    compact_ctx = block(tex_src, "void compact_step(")
     if "is_depth_texture(t)" not in compact_ctx or "VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL" not in compact_ctx:
         bad.append("vk_texture.cpp compaction copy does not handle depth texture optimal layouts")
+    if "t->layout_cmd_rec != up_rec_id" not in compact_ctx:
+        bad.append("vk_texture.cpp compact_step does not skip textures already transitioned in r.cmd")
 
     # vk_fsr3_inputs.cpp: prepare() must transition cam.depth to DEPTH_STENCIL_READ_ONLY_OPTIMAL.
     fsr_prep = block(fsr3_src, "bool prepare(")
@@ -815,16 +901,18 @@ def main():
         if rc:
             failures.append("create() depth init:\n" + err.strip())
 
-        # 2. texture_transition_layout (if present)
-        if "void texture_transition_layout(" in tex_src:
+        # 2. texture_transition_layout + UploadLayoutGuard (if present)
+        if "void texture_transition_layout(" in tex_src and "struct UploadLayoutGuard {" in tex_src:
+            emit_fn = block(tex_src, "void emit_layout_barrier(")
+            guard_st = block(tex_src, "struct UploadLayoutGuard {")
             fn = block(tex_src, "void texture_transition_layout(")
-            rc, out, err = build_and_run(a.cxx, a.headers, "depth_trans", make_transition_fixture(fn), tmp)
+            rc, out, err = build_and_run(a.cxx, a.headers, "depth_trans", make_transition_fixture(emit_fn, guard_st, fn), tmp)
             if out:
                 print(out, end="")
             if rc:
                 failures.append("texture_transition_layout:\n" + err.strip())
         else:
-            failures.append("texture_transition_layout not defined in gpu/vk/vk_texture.cpp")
+            failures.append("texture_transition_layout / UploadLayoutGuard not defined in gpu/vk/vk_texture.cpp")
 
         # 3. begin_pass + clear_depth_stencil + depth_attachment_layout
         begin_src = block(draw_src, "void begin_pass(")

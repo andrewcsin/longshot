@@ -6730,7 +6730,7 @@ bool texels_fit(const nvn_tex* t, const NVNcopyRegion* r, uint64_t row, uint64_t
 /// A write also stamps the pages, so the image is uploaded again; a texture the GPU wrote is read from guest memory
 /// as it is (its newest texels are in the image: not yet read back).
 void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* data,
-                         uint64_t row, uint64_t img, bool write) {
+                         uint64_t row, uint64_t img, bool write, bool bookkeeping) {
     if (!t || !t->gpu || !r) return;
     {   // (RX_VK_WATCH_RANGE: ReadTexels / WriteTexels of textures overlapping it, 400 lines)
         static const std::pair<uint64_t, uint64_t> range = [] {
@@ -6791,13 +6791,14 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
             }
         }
     }
-    if (write) {
-        guest_cpu_wrote(t->gpu, t->L.size);   // (the write-back diff's shadows: one report for the 16-byte runs above)
-        const uint64_t guest = host->gpu_guest(t->gpu);
-        if (guest) memory_stamp(guest, t->L.size);
-        auto [a, b] = by_gpu.equal_range(t->gpu);
-        for (auto it = a; it != b; ++it) it->second->gpu_written = false, it->second->checked_epoch = 0;
-    }
+    if (write && bookkeeping) texture_texels_written(t);
+}
+void texture_texels_written(const nvn_tex* t) {
+    guest_cpu_wrote(t->gpu, t->L.size);   // (the write-back diff's shadows: one report for the 16-byte runs above)
+    const uint64_t guest = host->gpu_guest(t->gpu);
+    if (guest) memory_stamp(guest, t->L.size);
+    auto [a, b] = by_gpu.equal_range(t->gpu);
+    for (auto it = a; it != b; ++it) it->second->gpu_written = false, it->second->checked_epoch = 0;
 }
 
 } // namespace mkwvk

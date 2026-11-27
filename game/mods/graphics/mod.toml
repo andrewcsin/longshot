@@ -159,6 +159,17 @@ abi = ["renderer"]
 place = { tab = "graphics", section = "gpu" }
 
 [[settings]]
+id = "headset"
+type = "toggle"
+label = "Headset"
+help = "The game in an OpenXR headset. Applies after a restart."
+store = "options"
+restart = true
+presetExempt = true
+abi = ["renderer"]
+place = { tab = "graphics", section = "gpu", after = "gpu_device" }
+
+[[settings]]
 id = "ultrawide"
 type = "choice"
 options = ["Game's 16:9", "Monitor's shape"]

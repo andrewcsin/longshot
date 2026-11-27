@@ -453,18 +453,27 @@ mod tests {
         let half = mid("lifter.fp.add.f16.f16.i64").test;
         assert_eq!(classes(&half), 0);
         assert!(matches!(half.body.inst(half.result).op, Op::Const { ty: Type::I1, value: 0 }));
-        // (the value reads FPCR's DN and not its FZ: the same computation of the same operands with FZ clear)
+        // (the value reads FPCR's DN and not its FZ: the same computation of the same operands with FZ clear; FPCR is
+        // its last parameter, a bit of it read as a shift right by the bit's number)
         let value = &m.value;
-        let consts: Vec<u128> = value
-            .body
+        let body = &value.body;
+        let fpcr = body
             .blocks()
             .flat_map(|(_, b)| b.insts.clone())
-            .filter_map(|v| match value.body.inst(v).op {
-                Op::Const { ty: Type::I1, value } => Some(value),
+            .find(|&v| matches!(body.inst(v).op, Op::Param { index: 3, .. }))
+            .expect("FPCR, the fourth parameter");
+        let bits_read: Vec<u128> = body
+            .blocks()
+            .flat_map(|(_, b)| b.insts.clone())
+            .filter_map(|v| match body.inst(v).op {
+                Op::Bin(BinOp::LShr, x, k) if x == fpcr => match body.inst(k).op {
+                    Op::Const { value, .. } => Some(value),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect();
-        assert!(consts.contains(&0), "FZ read as clear");
+        assert_eq!(bits_read, [25], "DN (bit 25) read, FZ (bit 24) not");
         // (again: nothing more)
         let again = f.clone();
         assert_eq!(nan_mid(&mut f), NanMidStats { checks: 11, mid: 7 });

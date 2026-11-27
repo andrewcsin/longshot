@@ -101,8 +101,9 @@ pub struct Module {
     counters: u32,
     /// Metadata nodes after `!0` (branch weights, entry counts), `!1` on.
     meta: Vec<String>,
-    /// The helpers written so far, by name.
-    helpers: BTreeSet<String>,
+    /// The helpers written so far, by name; in a debug build with what each computes (its parameters, body and result:
+    /// a name is written once, so two helpers of one name, from two functions, must compute the same).
+    helpers: BTreeMap<String, Option<Box<mir::Helper>>>,
     /// Whether a middle path's helpers were written (their attributes, their counter).
     mid: bool,
     /// The node of an unlikely branch's weights (`!{1, 2000}`), once one is needed.
@@ -169,7 +170,7 @@ impl Module {
             counted: Vec::new(),
             counters: 0,
             meta: Vec::new(),
-            helpers: BTreeSet::new(),
+            helpers: BTreeMap::new(),
             mid: false,
             unlikely: None,
             symbols: BTreeSet::new(),
@@ -206,10 +207,20 @@ impl Module {
             // (a middle path's helpers are inline; the helper itself is the same text with one or without: a function
             // left without it, in the same module, calls the helper alone)
             for (m, inline) in h.mid.iter().flat_map(|m| [(&m.test, true), (&m.value, true)]).chain([(h, false)]) {
-                if self.helpers.insert(m.name.clone()) {
-                    self.mid |= inline;
-                    let text = FnWriter::new(self, &m.body, Runs::default()).write_helper(m, inline);
-                    self.body.push_str(&text);
+                match self.helpers.get(&m.name) {
+                    Some(Some(seen)) => assert!(
+                        seen.params == m.params && seen.body == m.body && seen.result == m.result,
+                        "two helpers named {} compute differently",
+                        m.name
+                    ),
+                    Some(None) => {}
+                    None => {
+                        let kept = cfg!(debug_assertions).then(|| Box::new(mir::Helper { mid: None, ..m.clone() }));
+                        self.helpers.insert(m.name.clone(), kept);
+                        self.mid |= inline;
+                        let text = FnWriter::new(self, &m.body, Runs::default()).write_helper(m, inline);
+                        self.body.push_str(&text);
+                    }
                 }
             }
         }

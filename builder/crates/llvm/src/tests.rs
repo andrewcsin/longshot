@@ -388,6 +388,37 @@ fn mid_sample(entry: u64, ty: Type, mid: bool) -> Function {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "two helpers named lifter.test.k compute differently")]
+fn two_helpers_of_one_name_computing_differently_stop_the_writer() {
+    // (a name is written once: a second function's helper of that name and another body would be written as the first)
+    let with = |entry: u64, value: u128| {
+        let helper = helper_of("lifter.test.k", &[], |f, b, _| {
+            let k = f.push(b, Op::Const { ty: Type::I32, value });
+            f.push(b, Op::Bitcast(Type::F32, k))
+        });
+        let mut f = Function::new(entry);
+        let h = f.add_helper(helper);
+        let b = f.start;
+        let x0 = f.push(b, Op::Get(Loc::X(0)));
+        let lo = f.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, x0));
+        let fast = f.push(b, Op::Bitcast(Type::F32, lo));
+        let slow = f.push(b, Op::FCmp(mir::FPred::Uno, fast, fast));
+        let r = f.push(b, Op::Checked { fast, slow, helper: h, args: vec![] });
+        let bits = f.push(b, Op::Bitcast(Type::I32, r));
+        let bits = f.push(b, Op::Cast(mir::Cast::Zext, Type::I64, bits));
+        f.push(b, Op::Set(Loc::X(1), bits));
+        f.terminate(b, Term::Return);
+        f.verify().unwrap();
+        f
+    };
+    let mut m = Module::new(Options::default());
+    m.add(&with(0x8000_9000, 0x3f80_0000), Runs::default());
+    m.add(&with(0x8000_a000, 0x3f80_0000), Runs::default());
+    m.add(&with(0x8000_b000, 0x4000_0000), Runs::default());
+}
+
+#[test]
 fn a_fast_path_whose_helper_takes_no_arguments_is_written() {
     // (the operands a middle path tests are taken only for one: a helper of no parameters is no float operation's,
     // and the writer must not read past its arguments)
@@ -453,13 +484,26 @@ fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
             let mid_block = &body[test_at..full_at];
             let (branch, rest) = mid_block.split_once("\n  br i1 ").unwrap();
             assert!(!branch.contains(&full) && !rest.contains(&full), "{body}");
-            let mid_label = rest.split(", label %").nth(1).unwrap().split(',').next().unwrap();
-            let mid_code = rest.split(&format!("\n{mid_label}:\n")).nth(1).unwrap();
-            let mid_code = mid_code.split("\n  br label %").next().unwrap();
-            assert!(mid_code.contains(&format!("call {t} {value}(")) && !mid_code.contains(&full), "{mid_code}");
-            let full_label = rest.split("label %").nth(1).unwrap().split(',').next().unwrap();
-            let full_code = body.split(&format!("\n{full_label}:\n")).nth(1).unwrap();
-            assert!(full_code.split("\n  br label %").next().unwrap().contains(&format!("call {t} {full}(")), "{body}");
+            // (`br i1 %test, label %<full>, label %<middle>`: the test true takes the helper)
+            let labels: Vec<&str> =
+                rest.lines().next().unwrap().split("label %").skip(1).map(|l| l.split(',').next().unwrap()).collect();
+            let [full_label, mid_label] = labels[..] else { panic!("{body}") };
+            // (a block: its label's line to the next label's; it ends in its branch)
+            let block = |label: &str| -> Vec<&str> {
+                let from = body.split(&format!("\n{label}:\n")).nth(1).unwrap_or_else(|| panic!("{label}:\n{body}"));
+                from.lines().take_while(|l| !l.ends_with(':')).collect()
+            };
+            let (mid_block, full_block) = (block(mid_label), block(full_label));
+            // (the middle path: its value, no helper's call, and straight to the join, where the phi takes it)
+            assert!(mid_block.iter().any(|l| l.contains(&format!("call {t} {value}("))), "{mid_block:?}");
+            assert!(!mid_block.iter().any(|l| l.contains(&full)), "{mid_block:?}");
+            let join =
+                mid_block.last().unwrap().strip_prefix("  br label %").unwrap_or_else(|| panic!("{mid_block:?}"));
+            assert!(!join.contains(' '), "{mid_block:?}");
+            assert!(full_block.iter().any(|l| l.contains(&format!("call {t} {full}("))), "{full_block:?}");
+            assert_eq!(full_block.last().unwrap(), &format!("  br label %{join}"), "{full_block:?}");
+            let phi = block(join).into_iter().find(|l| l.contains("= phi ")).unwrap();
+            assert!(phi.contains(&format!(", %{mid_label} ]")) && phi.contains(&format!(", %{full_label} ]")), "{phi}");
         }
         let phis: Vec<&str> = text.lines().filter(|l| l.contains(&format!("= phi {t} "))).collect();
         assert_eq!(phis.len(), 3, "{text}");

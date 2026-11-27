@@ -29,7 +29,7 @@ sites port` writes a mod's): the definitions, the host's callbacks and their con
 
 Every owner's sites are in one format (`format = 1`), read by one reader (`game/crates/site-table`): the core's in
 `game/sites/sites.toml`, each built-in mod's (`game/mods/<name>/`) in its own `game/mods/<name>/sites.toml`, and a
-player's unsafe mod's in its `sites.toml` beside its `mod.json` ([below](#a-mods-own-sites-the-unsafe-tier)). A row a
+player's unsafe mod's in its `sites.toml` beside its `mod.toml` ([below](#a-mods-own-sites-the-unsafe-tier)). A row a
 site: its **definition**, what the site is and what its callback may expect, the same in every build; what finds it in
 any build (a `signature`, its `signature_offset` and `guards`); and **where it is in each supported build**, a
 `builds.<id>` entry: the function there (`fn`) and what of the rest differs there (an `offset`, other registers for its
@@ -65,7 +65,7 @@ point = { call = "f_80733620", shift = 1 }
 
 A site's sites file is its owner's, and each site has one owner: the core or one mod
 (`builder/crates/sites/tests/repository.rs` and its `site_owners.txt`). A mod uses only the core's sites and its own
-(the same test reads each built-in mod's `mod.json` and sources). A built-in mod's site is the game's own all the same
+(the same test reads each built-in mod's `mod.toml` and sources). A built-in mod's site is the game's own all the same
 (a flag, a slot and its entries: one that is not a rule has its slot made from its row by `game-sites`' `build.rs` and
 `Tables::host`, as a core site has, and its mod puts its handler on it by name at start). The order of the
 rows (the core's, then the built-in mods' by folder name) is the order of several hooks at one instruction.
@@ -518,7 +518,7 @@ State crosses threads one way each: the mod's script publishes a whole snapshot 
 and sites send what they capture back through bounded buffers. No mutable state is shared between a hit and the
 script.
 
-- **The snapshot** (`game_sites::snapshot`): the values and small tables the mod's `mod.json` declares
+- **The snapshot** (`game_sites::snapshot`): the values and small tables the mod's `mod.toml` declares
   (`"snapshot": { "speed": "f32", "heights": "f32[8]" }`; the layout is site-table's `snapshot::Layout`, one 64-bit
   word an element, at most 256). The mod's start claims one of 128 cells (zeros); `longshot/hooks`' `publish` sets
   the fields it names over what it published before and swaps the whole snapshot in with one pointer store. A hit
@@ -537,7 +537,7 @@ script.
 
 A mod's rules are a fixed, minimal list of templates run natively at each hit: no arithmetic between arguments, no
 variables, no jumps, so a rule's cost is bounded when it is read. They live in a `rules.toml` beside the mod's
-`mod.json` (put in place before its entry runs; a fault there stops its start), or are set from its script with
+`mod.toml` (put in place before its entry runs; a fault there stops its start), or are set from its script with
 `longshot/hooks`' `setRules(text)`, in the same format. site-table's `rules` reads the text; `game_sites::program`
 checks each rule against its site's arguments (its row's `args`) and the mod's snapshot, and runs them:
 
@@ -637,7 +637,7 @@ use) with `hits`, `timeUs` and `overBudget`, and the mod inspector's page of a m
 
 ## A mod's own sites (the unsafe tier)
 
-A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.json`, in the
+A manifest mod that holds `hooks.unsafe` may declare sites of its own in a `sites.toml` beside its `mod.toml`, in the
 format above, read by the same reader, with the mods' rules ([unsafe.md](../../modding/unsafe.md#your-own-hook-sites-sitestoml-and-longshothooks)):
 no `value`, `kind`, `module`, `point`, `within`, `fingerprint` or `require`, an entry holding only `fn`, `offset`,
 `signature`, `signature_offset`, `guards` and `args`, the forms a mod may use, a worker site an event or a data rule. The build takes

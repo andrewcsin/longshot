@@ -781,8 +781,11 @@ fn add_mod(g: &mut Game, a: &J, before: bool) -> Result<J, String> {
     }
     let root = g.root.join(dir);
     let root = std::fs::canonicalize(&root).map_err(|e| format!("addMod(\"{dir}\"): {}: {e}", root.display()))?;
-    let path = root.join("mod.json");
-    let text = std::fs::read(&path).map_err(|e| format!("addMod(\"{dir}\"): {}: {e}", path.display()))?;
+    let file = api::manifest::file::read(&root, usize::MAX)
+        .map_err(|e| format!("addMod(\"{dir}\"): {e}"))?
+        .ok_or_else(|| format!("addMod(\"{dir}\"): {}: no mod.toml or mod.json", root.display()))?;
+    let path = file.path.clone();
+    let text = file.json().map_err(|e| format!("addMod(\"{dir}\"): {e}"))?.into_owned();
     let m = api::manifest::parse(&text, api::manifest::Reader::Player)
         .map_err(|e| format!("addMod(\"{dir}\"): {}: {e}", path.display()))?;
     if is_mod(g, &m.id) {

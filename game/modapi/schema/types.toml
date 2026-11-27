@@ -302,14 +302,14 @@ name = "SettingChanged"
 since = "0.1"
 doc = "What `settings.changed` carries: which of the mod's settings changed, and who changed it. `settings.get` reads the value."
 fields = [
-  { name = "id", type = "string", doc = "The setting's id, as mod.json declares it." },
+  { name = "id", type = "string", doc = "The setting's id, as mod.toml declares it." },
   { name = "by", type = "SettingSource", doc = "Who changed it." },
 ]
 
 [[record]]
 name = "SettingReadChanged"
 since = "0.1"
-doc = "What `settings.readChanged` carries: which setting of another mod, one mod.json's `reads` lists, changed, and its value now."
+doc = "What `settings.readChanged` carries: which setting of another mod, one mod.toml's `reads` lists, changed, and its value now."
 fields = [
   { name = "mod", type = "string", doc = "The mod whose setting it is (`\"mooki/text\"`)." },
   { name = "id", type = "string", doc = "The setting's id, as that mod declares it (`get(\"<mod>:<id>\")` reads it)." },

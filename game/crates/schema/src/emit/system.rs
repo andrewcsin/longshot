@@ -34,7 +34,7 @@ fn render_native(folders: &[system_mods::Folder]) -> Result<String, SchemaError>
     let mut o = String::new();
     let _ = writeln!(
         o,
-        "/// Every built-in Rust mod (game/mods/<name>/ with a Cargo.toml): its folder's name and its mod.json.\n\
+        "/// Every built-in Rust mod (game/mods/<name>/ with a Cargo.toml): its folder's name and its mod.toml.\n\
          pub static NATIVE_JSON: [(&str, &str); {}] = [",
         folders.len()
     );
@@ -44,7 +44,7 @@ fn render_native(folders: &[system_mods::Folder]) -> Result<String, SchemaError>
     let _ = writeln!(o, "];\n");
     let _ = writeln!(
         o,
-        "/// Each of [`NATIVE_JSON`]'s mod.json parsed once (`crate::system::native_manifest`).\n\
+        "/// Each of [`NATIVE_JSON`]'s mod.toml parsed once (`crate::system::native_manifest`).\n\
          pub static NATIVE_MANIFESTS: [std::sync::LazyLock<crate::mods::Manifest>; {}] = [",
         folders.len()
     );

@@ -33,8 +33,8 @@ exception to the folder-per-built-in-mod rule below: the Insert menu's fallback,
 is no mod at all but engine code, with a UI tree of the engine's own, `engine:menu-fallback`, shown only while
 `system/menu` or `system/mods-tab` fails to load or start; a player never sees it listed and cannot switch or remove
 it.) Each is one self-contained folder, laid out
-as a player's mod: its `mod.json` in the player's format (a native one is the folder with a `Cargo.toml`; its
-`mod.json` names no code, and is checked by `api::manifest::native` when the game is built), and the hook sites it
+as a player's mod: its `mod.toml` in the player's format (a native one is the folder with a `Cargo.toml`; its
+`mod.toml` names no code, and is checked by `api::manifest::native` when the game is built), and the hook sites it
 alone handles in its own `sites.toml`: each site's row and where it is in each supported game build (`builds.<id>`), in
 the one format of every owner's sites (the core's `game/sites/sites.toml`, a player's mod's), read by one reader
 (`game/crates/site-table`) for the lifter and for `game-sites`' `build.rs`. Each site has one owner, and a mod uses only
@@ -205,18 +205,18 @@ bindings do: the bindings call the same typed methods. Script system mods are fo
 
 **The native mods' registry.** Native system mods are registered at compile time, by a generated list:
 `longshot-game`'s `build.rs` walks `game/mods/*/`, and each folder with a `Cargo.toml` is a built-in Rust mod (crate
-`sysmod-<name>`). For each it reads `mod.json` with the game's own reader (`api::manifest::native::parse`, a
+`sysmod-<name>`). For each it reads `mod.toml` with the game's own reader (`api::manifest::native::parse`, a
 build-dependency on `api` without its `runtime` feature: the manifest's code alone), so a bad file fails the build with
 the mod's name and the reader's error, and it writes `registry::NATIVE_MODS: [api::mods::NativeMod; N]`: the folder's
-name, the `mod.json` embedded (`include_str!`), that text parsed once at its first use into a `&'static Manifest`, and
+name, the `mod.toml` embedded (`include_str!`), that text parsed once at its first use into a `&'static Manifest`, and
 the constructor. The loader, the menu's start-up rows and the input movies' old option numbers read the parsed
 manifest; the constructor runs only when the loader starts the mod, which gets its manifest from `cx.manifest()`.
 Each crate's `lib.rs` has one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>])`:
-it is `pub fn new() -> impl Mod`, checks at compile time that each key is one its `mod.json` declares
+it is `pub fn new() -> impl Mod`, checks at compile time that each key is one its `mod.toml` declares
 (`api::manifest::native::declares`), and gives the crate's tests `manifest()`. The game reaches a mod's crate only
 through the registry, but for a few named bridges to the host (`longshot-game/tests/registry.rs`).
 
-Adding a built-in Rust mod: its folder `game/mods/<name>/` (`mod.json` with `"id": "system/<name>"`, `Cargo.toml` with
+Adding a built-in Rust mod: its folder `game/mods/<name>/` (`mod.toml` with `id = "system/<name>"`, `Cargo.toml` with
 `name = "sysmod-<name>"`, `src/lib.rs` with its `api::native_mod!` line), and its crate in three lists cargo needs and
 a build script cannot write: the workspace's `members`, its `[workspace.dependencies]` and `longshot-game`'s
 `[dependencies]` (`tests/registry.rs` holds the three to the folders).
@@ -283,7 +283,7 @@ clears. Hot reload is a stop and a start through the same path, so it is uniform
 
 ## Settings
 
-Every setting, the game's own included, is declared in a mod's `mod.json` (`settings`), read by one reader
+Every setting, the game's own included, is declared in a mod's `mod.toml` (`settings`), read by one reader
 (`api::manifest::setting::read`, the fields of `docs/modding/settings.md`) and made a `SettingDecl`
 (`api::settings::decl::decl_of`): a script mod's at its start, a built-in Rust mod's at its registration. There is no
 built-in-only path: `store`, `place`, `presetExempt`, `shownIf`, `hints` and `defaultText` are any mod's, so a TypeScript
@@ -292,7 +292,7 @@ settings by key `legacyId`, are a system mod's alone):
 
 ```rust
 pub struct SettingDecl {
-    pub key: &'static str,          // the line in longshot_options.ini, or the id in mod.json
+    pub key: &'static str,          // the line in longshot_options.ini, or the id in mod.toml
     pub kind: SettingKind,          // Toggle, Choice{choices}, Slider{lo, hi, step}, Number, Text{max}, Color, Keybind
     pub default: SettingValue,
     pub label: &'static str,
@@ -329,7 +329,7 @@ pub struct SettingDecl {
   (`game/mods/<area>`, [settings.md](../docs/modding/settings.md#the-engines-settings)) with their FROZEN keys; the game
   reads and writes `longshot_options.ini` (`longshot-game` `options_store`: lines kept in place, values by codec, the
   old files' moves); the renderer reads a typed snapshot, `LsSettings` (`game/settings_abi.h`, generated by `schema-gen`
-  from the built-in native mods' `mod.json`: every setting with an `"abi"`, the area mods' and an optional mod's such as
+  from the built-in native mods' `mod.toml`: every setting with an `"abi"`, the area mods' and an optional mod's such as
   `system/hdr`'s, which read their declared defaults while that mod is off), through one call (`MkwVkRenderer.settings_apply`, version 71), and reports what it
   alone knows (`capabilities`, `renderer_status`: `game/settings_caps.h`). Steps a to c are in; the switch of the file's
   owner and the menu's reading (d to f) follow, then input movies by key and texts as fields (g, h): until then
@@ -658,7 +658,7 @@ its connections (1001, "the mod stopped") and withdraws its grant (`hos_net_gran
 **The host's side.** `host/broker_net.c`, `broker_net.h`, `broker_net_frame.h` and `ipc_endpoint.h` come from the mod
 API branch unchanged but for one line: `bnet_ipc_allowed` reads the build's system mods' endpoints from
 `game_system_ipc` (below) instead of `modapi/system_mods.h`. `broker_grants.c/h`, the bound of a grant by the mod's own
-`mod.json`, came with the process sandbox (`docs/dev/reference/sandbox.md`): it reads the manifests and packages through
+`mod.toml`, came with the process sandbox (`docs/dev/reference/sandbox.md`): it reads the manifests and packages through
 the game side's readers (`game.h`'s `game_manifest_net`, `game_package_manifest`, `game_mod_id_valid`), and calls
 `bnet_origin_of` once `broker_net.h` is in the tree. `host/broker.c` and `broker_windows.c` serve the net channel only
 then (`BROKER_HAS_NET`, from `__has_include`: drop it once the engine lands). The engine reads the game's
@@ -693,7 +693,7 @@ typedef struct HosNetEvent {
 int hos_net_available(int kind);
 /* What mod (the game's number, never 0) may reach: its id ("owner/name"), any origin, net.lan, its granted origins
    ("wss://host[:port]", lower case) and its IPC endpoints' patterns; n 0 and any 0 withdraws it. The broker holds it to
-   the mod's own mod.json (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
+   the mod's own mod.toml (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
 int hos_net_grant(uint32_t mod, const char *id, int any, int lan, const char *const *origins, int norigins,
                   const char *const *ipc, int nipc);
 /* A connection: kind, url (an endpoint for IPC), a fetch's method, headers and body, a WebSocket's protocols ("a, b"),
@@ -717,13 +717,13 @@ for the engine's threads (at most 2 s, `bnet_shutdown`): the game side has no sh
 
 **The sandbox's rule.** A manifest holding raw game data (`memory.read`, `romfs.read`) with a way off the PC (`net:`,
 `net.lan`, `ipc`, `discord.status`) is refused by the manifest reader (as now); values never cross from a
-raw mod to a net mod (§1); the broker's engine, reading each mod's `mod.json` itself, grants such a manifest nothing.
+raw mod to a net mod (§1); the broker's engine, reading each mod's `mod.toml` itself, grants such a manifest nothing.
 A confined game reaches the network only through the broker.
 
 `game.h` gains, for the engine (the broker too: it is the same binary, and reads the table, not the game's memory):
 
 ```c
-/* The build's system mods' IPC endpoints' patterns (their mod.json's "ipc"), the only endpoints the network engine
+/* The build's system mods' IPC endpoints' patterns (their mod.toml's "ipc"), the only endpoints the network engine
    opens: pattern i (static), 0 past the last. Any thread, any process */
 int game_system_ipc(int i, const char **pattern);
 ```
@@ -792,7 +792,7 @@ update reaching the game through `profile.json`). It places each notice by its p
 `Mutex` (256 folders): a script folder mod's files (`dev.md`'s rule: not dot files, `node_modules`, nor `src/` or
 `test/` at the top unless the entry is there; due once quiet 0.3 s and its files' hash (name, size, time; 4096 files)
 changed); a served folder's `romfs/` or `patches/`, or any file of one with a content module (the layers rebuilt);
-anything else (a folder made, moved or deleted, a package, `mod.json`, `exefs/`, `native/`, `sites.toml`, `cheats/`:
+anything else (a folder made, moved or deleted, a package, `mod.toml`, `exefs/`, `native/`, `sites.toml`, `cheats/`:
 the mods looked at again: their code checked against the build's, `code_status`, so a changed code mod asks for
 acceptance again or waits for a build, and the Mods tab offers Restart to apply); `profile.json` (read again: the
 switches it changed applied while the game runs, mods it adds or removes at the next start). The builder channel's
@@ -830,7 +830,7 @@ writes asked by the `dev.reloading` listener dropped (`writes_drop(id)`); then a
 files in a new runtime (`script runtime: <id>: reloading (its files changed)`), its manifest not read again, with the
 grants of now. `dev.keep` hands the values to the new instance (`Dev::kept`). A failed or stopped watched mod starts
 again at its next change. A package replaced is unpacked again and reloaded when its switch is live and its
-`mod.json` the same; otherwise its row says to restart. The layers' rebuild is `content::layers`' (a copy
+`mod.toml` the same; otherwise its row says to restart. The layers' rebuild is `content::layers`' (a copy
 published), and offers the map's reload: `api::services::reload` (from `reload.c`: the map entered again through its
 destination and Link put back; dev mode does it at once).
 
@@ -897,7 +897,7 @@ content reader). What the design said and the build does otherwise:
   does not draw the map reload's offer. The watch still places and debounces them, so each joins at `Due`.
 - **The host's part.** `host/mod_watch.c` and `.h` are the branch's but for the header's comment; `game_host.h`
   includes it. The thread is a Rust thread (`std::thread`, 256 KiB), so `mod_watch_thread` has no binding. Where no
-  notices can be had the mods folder's shape is each mod's start parts (`mod.json`, `sites.toml`, `exefs/`, `native/`,
+  notices can be had the mods folder's shape is each mod's start parts (`mod.toml`, `sites.toml`, `exefs/`, `native/`,
   `cheats/`) and every other file's name, size and time, four folders deep, as the loader finds mods; *changed from the
   C:* a run with no list file does not wake every 2 s to walk it.
 - **Parts.** `Settlements::part`, `pending_bytes` and `set_hooks` as designed, `Promise::part`, and for the engine
@@ -1025,7 +1025,7 @@ time: a live `mod_test` in the test mode is refused, "the game runs its test mod
   `game_mod_tool` returned -1, before the options file, the sandbox and the mods are looked at. It reads `--mod-tests
   <folder>` (else `HOS_MOD_TESTS`) and `--mod-dev`, and sets, through a new host function, the switches the rest of
   the start follows, as `modrt_tests_args` did: `HOS_MOD_TESTS` (the folder made whole), `LONGSHOT_DEV_MODS` (the
-  mods tested as development mods: the folder itself when it holds `mod.json`, else each folder in it; 2026-11-24, in
+  mods tested as development mods: the folder itself when it holds `mod.toml`, else each folder in it; 2026-11-24, in
   place of `HOS_MODS`, `HOS_MODS_LIST`, `HOS_MOD_TESTS_ONLY` and `HOS_MOD_TESTS_PLAYER_LIST`), and the results' folder (`HOS_MOD_TESTS_OUT`, else
   `<game>/logs/mod-tests`), made and emptied of `results.json` and `junit.xml`. It returns -1 to go on, or 2 for a
   path too long (said on stderr; the host exits with it before starting anything).
@@ -1506,7 +1506,7 @@ Native source mods are gone, with no replacement: no C mods and no wasm. A mod t
 data rules or its own hook sites, and Longshot's own native code is the system mods, in Rust, in the repository.
 Removed: `host/modapi/native/longshot_native.h`, `host/modapi/native.c`, `native_core.c/h`, `nx2/native_mods.py`, the
 `longshot/native` module and the `native` permission from the schema (`native.toml`, `api.toml`'s entries), the
-launcher-facing `native_mods.txt`, and their docs (`docs/modding/native.md`). A mod.json that asks for `native`
+launcher-facing `native_mods.txt`, and their docs (`docs/modding/native.md`). A mod.toml that asks for `native`
 is refused with a message that says so. `longshot.d.ts` otherwise only grows.
 
 ## Fixed on the way

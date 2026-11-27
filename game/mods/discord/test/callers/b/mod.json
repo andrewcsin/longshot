@@ -1,2 +1,0 @@
-{ "id": "test/caller-b", "name": "Caller b", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js",
-  "permissions": ["discord.status"], "dependencies": ["system/discord"] }

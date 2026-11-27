@@ -4,7 +4,7 @@
 // quarter-heart hit still hurts; healing is never changed; heart protection (the Cheats mod's) comes after it. Its
 // parity with the native mod it replaced, on written hits, was game_core::rules' test in the commit before its crate went.
 //
-// It works while the Debug tools are on (the Cheats mod's debug_tools, read through mod.json's "reads"): Normal
+// It works while the Debug tools are on (the Cheats mod's debug_tools, read through mod.toml's "reads"): Normal
 // otherwise, or while the Cheats mod is off. Its setting keeps the Insert menu's key, damage_taken ("store": "options")
 // and its row's place. Turning the mod off takes its rule away.
 
@@ -18,7 +18,7 @@ const TOOLS = "system/cheats:debug_tools";
 let rule: { remove(): boolean } | null = null;
 
 function update() {
-  // (another mod's setting: mod.json's "reads" lists it; the types know the mod's own ids only)
+  // (another mod's setting: mod.toml's "reads" lists it; the types know the mod's own ids only)
   const tools = settings.get(TOOLS as never) === true;
   const scale = damageScale(Number(settings.get("damage_taken")), tools);
   rule?.remove();

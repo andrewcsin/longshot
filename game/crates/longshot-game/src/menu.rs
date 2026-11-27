@@ -480,11 +480,15 @@ mod tests {
                 assert_eq!(id, owner, "{key}'s owner");
                 assert_eq!(d.section, want, "{key}'s place");
             } else {
-                // (a script system mod's row: its mod.json's setting with that place, read as the game reads it)
+                // (a script system mod's row: its manifest's setting with that place, read as the game reads it)
                 let name = owner.strip_prefix("system/").expect("a system mod");
-                let manifest = root.join("../../mods").join(name).join("mod.json");
-                let text = std::fs::read(&manifest).unwrap_or_else(|_| panic!("{key}: no mod declares it"));
-                let m = api::manifest::parse(&text, api::manifest::Reader::System).expect("its mod.json");
+                let folder = root.join("../../mods").join(name);
+                let file = api::manifest::file::read(&folder, usize::MAX)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| panic!("{key}: no mod declares it"));
+                let text = file.json().expect("its manifest's syntax");
+                let m = api::manifest::parse(&text, api::manifest::Reader::System).expect("its manifest");
                 let (_, s) = m.setting(key).unwrap_or_else(|| panic!("{key}: no mod declares it"));
                 assert_eq!(s.place.as_ref(), Some(&want), "{key}'s place");
             }

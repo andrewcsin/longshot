@@ -14,7 +14,7 @@ const modules = await Promise.all((await readdir(moduleDir)).filter(name => name
 const menu = await readFile(new URL('../../gpu/vk/vk_menu.cpp', import.meta.url), 'utf8') + MODULES_MARKER + modules.join('\n') +
   GAME_ROWS_MARKER + gameRowsSource(await Promise.all((await readdir(new URL('../../game/mods/', import.meta.url), { withFileTypes: true }))
     .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
-    .map(name => readFile(new URL(`../../game/mods/${name}/mod.json`, import.meta.url), 'utf8'))));
+    .map(name => readFile(new URL(`../../game/mods/${name}/mod.toml`, import.meta.url), 'utf8'))));
 const processor = await createMarkdownProcessor();
 
 test('game rows supply the published menu help, section and restart flag', () => {

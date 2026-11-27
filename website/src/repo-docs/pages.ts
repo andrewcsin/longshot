@@ -1,6 +1,6 @@
 // Turns the repository's own documents (content-pages.ts) into site pages: their links rewritten for the site, then
 // the page's own presentation (install cards, issue cards, graphics settings).
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createMarkdownProcessor } from '@astrojs/markdown-remark';
@@ -22,9 +22,9 @@ const publicAssets = repositoryAssets;
 // (the Insert menu: vk_menu.cpp and its feature modules, gpu/vk/menu/*.cpp)
 const menuModules = readdirSync(repoFile('gpu/vk/menu')).filter(name => name.endsWith('.cpp')).sort()
   .map(name => `gpu/vk/menu/${name}`);
-// (the game's rows: the system mods' settings with a place in the menu, game/mods/*/mod.json)
+// (the game's rows: the system mods' settings with a place in the menu, game/mods/*/mod.toml)
 const gameMenu = readdirSync(repoFile('game/mods'), { withFileTypes: true }).filter(entry => entry.isDirectory())
-  .map(entry => `game/mods/${entry.name}/mod.json`).sort();
+  .map(entry => `game/mods/${entry.name}/mod.toml`).filter(file => existsSync(repoFile(file))).sort();
 export const sourceFiles = [...new Set([...Object.values(contentPages), 'gpu/vk/vk_menu.cpp', ...menuModules, ...gameMenu])].map(repoFile);
 export function isSourceFile(file: string): boolean {
   return sourceFiles.includes(path.resolve(file));

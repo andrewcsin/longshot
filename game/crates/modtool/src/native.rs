@@ -33,7 +33,9 @@ pub(crate) fn registry() -> &'static [NativeMod] {
 /// holds its id, name, version and permissions alone).
 pub(crate) fn full_manifest(id: &str) -> Option<api::manifest::ModManifest> {
     let n = registry().iter().find(|n| n.manifest().id == id)?;
-    api::manifest::parse(n.json.as_bytes(), api::manifest::Reader::System).ok()
+    let format = api::manifest::native::format_of(n.json);
+    let text = api::manifest::file::to_json(format, n.json.as_bytes()).ok()?;
+    api::manifest::parse(&text, api::manifest::Reader::System).ok()
 }
 
 #[cfg(test)]

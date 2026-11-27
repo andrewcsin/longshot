@@ -1,4 +1,4 @@
-//! Graphics, a system mod: the declarations of the engine's graphics settings, its `mod.json`'s `settings` (#2434, l6s).
+//! Graphics, a system mod: the declarations of the engine's graphics settings, its `mod.toml`'s `settings` (#2434, l6s).
 //!
 //! The game owns every setting, the renderer's and the host's too (game/DESIGN.md, "Settings"): declared here with
 //! their keys in `longshot_options.ini` exactly as players' files hold them (`tests/test_menu_ini_keys.py`'s FROZEN),

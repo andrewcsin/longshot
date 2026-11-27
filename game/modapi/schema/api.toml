@@ -242,7 +242,7 @@ mod's own files."""
 
 [[context]]
 name = "content"
-doc = """The mod's content module (mod.json's `content`), run once while the game starts, before it reads its first \
+doc = """The mod's content module (mod.toml's `content`), run once while the game starts, before it reads its first \
 file: it declares what the mod adds (`longshot/content`), and has no game, no frames and no events. It imports only \
 `longshot`, `longshot/log`, `longshot/content` and its mod's own files."""
 
@@ -425,7 +425,7 @@ name = "settings.read"
 risk = "low"
 told = "Can see the settings of other mods it names"
 since = "0.1"
-# (read only: settings.readChanged, and settings.get("<mod>:<id>") for the ids mod.json's "reads" lists; the
+# (read only: settings.readChanged, and settings.get("<mod>:<id>") for the ids mod.toml's "reads" lists; the
 # prompt and the Mods tab name each one)
 
 [[permission]]
@@ -740,7 +740,7 @@ host = "system/discord's setActivity and clearActivity, each a guard() of longsh
 # never held with raw game data (api::manifest), and a mod with raw game data never calls one that holds it
 # (api::services::together's has_net). Its pictures are an art asset's key only, never a link Discord fetches.
 
-# (longshot) The six that the manifest reader took in mod.json before they were here, so a mod asked for them and the player
+# (longshot) The six that the manifest reader took in mod.toml before they were here, so a mod asked for them and the player
 # was never told: now each is prompted with its words and risk as any other, and the reader takes this list and no other
 # (api::bindings::PERMISSION_NAMES, read by api::manifest). After discord.status, so no permission's number moved. Their tiers
 # are docs/modding/manifest.md's rows.

@@ -4,7 +4,7 @@ A system mod.
 
 How fast the letters of dialogue, Navi and signs appear, and how large they are drawn. `rules.toml` scales each
 letter step's time and keeps the pane's text scale, natively, on whichever game thread steps a text pane; the script
-only publishes the two settings' numbers (the snapshot of `mod.json`). Turning it off gives each pane its game's scale
+only publishes the two settings' numbers (the snapshot of `mod.toml`). Turning it off gives each pane its game's scale
 back.
 
 ## Settings and keys

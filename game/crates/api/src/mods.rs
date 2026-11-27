@@ -150,12 +150,12 @@ impl NativeMod {
 /// that each setting key the code reads (`keys: [..]`) is one its manifest declares. The crate's tests also get
 /// `manifest()`, its manifest parsed.
 ///
-/// The manifest is the crate's `mod.json`; a mod whose manifest is its `mod.toml` says so with `manifest: "mod.toml"`
+/// The manifest is the crate's `mod.toml`; a mod whose manifest is its `mod.json` says so with `manifest: "mod.json"`
 /// (the file is embedded at compile time, so the macro is told which one).
 ///
 /// ```ignore
 /// api::native_mod!(FovMod, keys: [settings::FIELD_OF_VIEW]);
-/// api::native_mod!(FovMod, manifest: "mod.toml", keys: [settings::FIELD_OF_VIEW]);
+/// api::native_mod!(FovMod, manifest: "mod.json", keys: [settings::FIELD_OF_VIEW]);
 /// ```
 #[cfg(feature = "runtime")]
 #[macro_export]
@@ -190,6 +190,6 @@ macro_rules! native_mod {
         $crate::native_mod!(@with $make, $file $(, keys: [$($key),*])?);
     };
     ($make:expr $(, keys: [$($key:expr),* $(,)?])? $(,)?) => {
-        $crate::native_mod!(@with $make, "mod.json" $(, keys: [$($key),*])?);
+        $crate::native_mod!(@with $make, "mod.toml" $(, keys: [$($key),*])?);
     };
 }

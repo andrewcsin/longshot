@@ -236,7 +236,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
     o += &doc(
         &[
             "The features the mod names in its manifest's `requires`: a mod's `longshot-env.d.ts` (written by",
-            "`Longshot.exe mod types` from mod.json) adds them, and {@link Opt} then drops their `null`. Empty here.",
+            "`Longshot.exe mod types` from mod.toml) adds them, and {@link Opt} then drops their `null`. Empty here.",
         ],
         ind,
     );
@@ -281,7 +281,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
         o += &doc(
             &[
                 "The mod's declared settings by id, each with its value's type: empty here. A mod's `longshot-env.d.ts`",
-                "(written by `Longshot.exe mod types` from mod.json's `settings`) adds them, and `settings.get`, `settings.set`",
+                "(written by `Longshot.exe mod types` from mod.toml's `settings`) adds them, and `settings.get`, `settings.set`",
                 "and `useSetting` are typed from it.",
             ],
             ind,

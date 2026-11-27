@@ -20,7 +20,7 @@ ts_types = """
 /** A mod's status, as its page shows it. */
 export type ModsHostStatus = "off" | "starting" | "running" | "waiting" | "stopped" | "failed" | "notLoaded" | "cannot"
   | "files";
-/** A setting of a mod's page: its declaration as mod.json has it, and its value now. */
+/** A setting of a mod's page: its declaration as mod.toml has it, and its value now. */
 export interface ModsHostSetting {
   readonly id: string;
   readonly label: string;

@@ -1,12 +1,12 @@
 //! The Debug tab's tools that act: Mark position, Return to mark, Set time, Change quantity, Teleport, Switch age and the
-//! inventory's items. Each is one of the mod's settings (`mod.json`), drawn by the menu as any mod's rows: a button
+//! inventory's items. Each is one of the mod's settings (`mod.toml`), drawn by the menu as any mod's rows: a button
 //! acts when pressed ([`action_of`]), the choices beside it say on what (the hour, the pouch item and its change, the
 //! place), and the inventory's Amount shows the chosen item's count, and sets it.
 //!
 //! **Its data** is the mod's own `debug.json`: the inventory's items in the menu's order, by section, each its label,
 //! its pouch name (the game's: `game_core::travel::INVENTORY_ITEMS` holds them in the same order, as an edit names an item by
 //! its place) and its kind (`have`: Link has it or not; `amount`: a count), and the teleport list's sections over
-//! `game_core::travel::DESTINATIONS`. The rows' choices in `mod.json` are its labels (the tests check the three agree).
+//! `game_core::travel::DESTINATIONS`. The rows' choices in `mod.toml` are its labels (the tests check the three agree).
 
 use std::sync::OnceLock;
 

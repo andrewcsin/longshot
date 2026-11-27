@@ -80,7 +80,7 @@ int hos_sdl_pad_effect(void *pad, const void *data, int size) {
 #include "pad_speaker.c"
 
 /* The game's settings snapshot (game.h game_settings, #2434): the game owns the page's rows and always holds a value,
-   its declaration's default (game/mods/audio/mod.json) until the player picks one; the fixture's rows above, where set,
+   its declaration's default (game/mods/audio/mod.toml) until the player picks one; the fixture's rows above, where set,
    are what the player picked. A row left at -1 here is the default, as the host's own table has it. */
 const LsSettings *game_settings(void) {
     static LsSettings now;

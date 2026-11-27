@@ -54,7 +54,7 @@ try {
 } catch (error) {
   errors.push(`Progress feed is not publishable: ${error.message} Check the collection log and rebuild before deploying.`);
 }
-// (mod.json's schema, from public/schemas/: game/crates/api makes it and its test keeps the copy current)
+// (the mod manifest's schema, from public/schemas/: game/crates/api makes it and its test keeps the copy current)
 try {
   const schema = JSON.parse(await readFile(path.join(dist, 'schemas', 'mod.schema.json'), 'utf8'));
   if (schema.$id !== new URL('/schemas/mod.schema.json', siteUrl).href) errors.push(`schemas/mod.schema.json: its $id is ${schema.$id}, not where it is served`);

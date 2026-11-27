@@ -1,6 +1,6 @@
 // The Insert menu's layout, the menu mod's own (#2434 step e): its tabs, the pages their links open, and on each its
 // headings, links and rows in order, each row by its setting's key (longshot_options.ini's line: the area mods'
-// declarations, game/mods/<area>/mod.json, and any mod's). What a row is (its kind, its values, its texts) is its
+// declarations, game/mods/<area>/mod.toml, and any mod's). What a row is (its kind, its values, its texts) is its
 // declaration's; where it goes is here. A setting this layout does not name goes where its declaration's place says
 // (view.ts laidOut: after or before a row, else at its section's end, else at its page's end). Two lines are the menu's
 // own: the Microphone level meter (the renderer's status) and the empty Play recording page's line.

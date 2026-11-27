@@ -38,7 +38,7 @@ declare module "longshot/testing" {
 
   export type FlagKind = "bool" | "int" | "enum" | "uint" | "float" | "text";
 
-  /** mod.json as the fake game read it (spec 5.2; docs/modding/manifest.md has every field). */
+  /** mod.toml as the fake game read it (spec 5.2; docs/modding/manifest.md has every field). */
   export interface Manifest {
     readonly id: string;
     readonly version?: string;
@@ -852,7 +852,7 @@ declare module "longshot/testing" {
     setFlag(name: string | number, value: number, options?: { kind?: FlagKind }): this;
     /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
     flag(name: string | number): number | undefined;
-    /** One of the mod's declared settings (mod.json "settings") changed as by the player in the Mods tab (null: its
+    /** One of the mod's declared settings (mod.toml "settings") changed as by the player in the Mods tab (null: its
      *  default): settings.changed (by "player") and useSetting see it at the next frame. Not one of its values: throws. */
     setSetting(id: string, value: Value): this;
     /** A declared setting's value now: what settings.get gives the mod. */

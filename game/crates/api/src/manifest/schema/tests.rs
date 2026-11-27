@@ -156,31 +156,31 @@ fn more_refusals_the_schema_says() {
     assert!(check.is_valid(&line), "fails the schema: {line}");
 }
 
-/// The mod.json files of Longshot's built-in mods, its examples and `mod init`'s template: each passes the schema and
-/// names it.
+/// The manifests (mod.toml or mod.json) of Longshot's built-in mods and its examples: each passes the schema and names
+/// it (a mod.toml on its first line, a mod.json in its `"$schema"`).
 #[test]
 fn every_built_in_and_example_manifest_passes() {
     let check = validator();
     let mut files = Vec::new();
     for dir in ["game/mods", "docs/modding/examples"] {
         for e in std::fs::read_dir(root().join(dir)).expect("a folder") {
-            let path = e.expect("an entry").path().join("mod.json");
-            if path.is_file() {
-                files.push(path);
+            let folder = e.expect("an entry").path();
+            if let Some(format) = crate::manifest::file::find(&folder).expect("one manifest at most") {
+                files.push((folder.join(format.name()), format));
             }
         }
     }
     assert!(files.len() > 40, "{} files", files.len());
     let mut failures = Vec::new();
-    for path in &files {
-        let text = std::fs::read_to_string(path).expect("text");
-        let text = text
-            .replace("{{id}}", "local/new-mod")
-            .replace("{{title}}", "New Mod")
-            .replace("{{api}}", crate::bindings::API_VERSION);
-        let doc: J = serde_json::from_str(&text).expect("JSON");
-        if doc["$schema"] != URL {
-            failures.push(format!("{}: no \"$schema\": \"{URL}\"", path.display()));
+    for (path, format) in &files {
+        let text = std::fs::read(path).expect("text");
+        let doc = crate::manifest::file::to_value(*format, &text).expect("its syntax");
+        let names_schema = match format {
+            crate::manifest::file::Format::Toml => text.starts_with(crate::manifest::file::SCHEMA_LINE.as_bytes()),
+            crate::manifest::file::Format::Json => doc["$schema"] == URL,
+        };
+        if !names_schema {
+            failures.push(format!("{}: does not name the schema {URL}", path.display()));
         }
         let errors = why(&check, &doc);
         if !errors.is_empty() {

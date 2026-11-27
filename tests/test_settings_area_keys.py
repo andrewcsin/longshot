@@ -1,5 +1,5 @@
 """The area mods' settings keep the renderer's keys (#2434): every key tests/test_menu_ini_keys.py's FROZEN gives to a
-renderer row (a value "&...") is declared by exactly one of Longshot's own area mods (game/mods/<area>/mod.json,
+renderer row (a value "&...") is declared by exactly one of Longshot's own area mods (game/mods/<area>/mod.toml,
 api::settings::AREA_MODS), so the game, which owns every setting, reads and writes the same line of
 longshot_options.ini; no area mod declares a saved key FROZEN does not hold (a new one goes in FROZEN on purpose); a key
 FROZEN names as a system mod's (MOVED, "game:...") or RETIRED is no area mod's; and the label-built keys the menu had

@@ -5,7 +5,7 @@
 // byte, but for the place (the C kept a table of the game's place names: the place is now the player's game's own
 // name, which main.ts reads), and test/golden.json holds what that C said for a table of states.
 //
-// The texts are the player's, the mod's settings (mod.json):
+// The texts are the player's, the mod's settings (mod.toml):
 //   text       the two lines, a template (DEFAULT_TEXT): in a map "Some Place - Adult" over
 //              "❤️ 2.75/3 · 🕷️ 12 · 💗 2"; with no location (the title screen) the version, "v3.0.0 RC7"
 //   image      the large picture: an art asset's key of the Discord application (a link is not taken: "longshot")

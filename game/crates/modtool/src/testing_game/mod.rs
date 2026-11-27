@@ -147,8 +147,12 @@ static ONE_GAME: Mutex<()> = Mutex::new(());
 /// Runs the tests of the mod at `dir` (the tests whose name holds `filter`), a game for each; `echo` prints the mod's
 /// log as it is written, `print` each test's result as it ends.
 pub fn run(dir: &Path, filter: Option<&str>, echo: bool, print: &mut dyn FnMut(&str)) -> Result<Run> {
-    let manifest_path = dir.join("mod.json");
-    let text = std::fs::read(&manifest_path).map_err(|e| Error::io(&manifest_path, e))?;
+    // (mod.toml or mod.json, as the game finds it, as JSON text)
+    let file = api::manifest::file::read(dir, usize::MAX)
+        .map_err(|e| Error::Failed(e.to_string()))?
+        .ok_or_else(|| Error::Failed(format!("{}: no mod.toml or mod.json", dir.display())))?;
+    let manifest_path = file.path.clone();
+    let text = file.json().map_err(|e| Error::Failed(e.to_string()))?.into_owned();
     // (a system mod's folder, Longshot's own (`system/...`), is read as the game reads its system mods: their
     // permissions are theirs alone. Only the tests run so: the game's loader still refuses such a mod of a player's)
     let system = serde_json::from_slice::<serde_json::Value>(&text)

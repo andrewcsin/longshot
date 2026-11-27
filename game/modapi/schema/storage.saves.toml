@@ -7,7 +7,7 @@
 name = "storage.saves"
 since = "0.1"
 doc = """The saves the game plays with: the player's own saves, byte for byte what the unmodded game and the emulators \
-read, or a mod's own save folder. A mod that declares `"saves": "separate"` in mod.json (one that changes \
+read, or a mod's own save folder. A mod that declares `"saves": "separate"` in mod.toml (one that changes \
 progression: a randomizer, a new quest), or that holds `save.flags`, plays in a save folder of its own, so the \
 player's own saves are never opened; `profile(name)` gives it one per seed or room. The folder is chosen when the game \
 starts, before it reads a save, so a change applies at the next start. (The names `profile` and `SaveProfile` are the \

@@ -9,7 +9,7 @@
 // looks every 2 s and at each map loaded (status.ts says what; the place's name is the player's game's own, read once a
 // map with content.read.mapName in the game's language, the map's own name until it is known or when it has none), and
 // sends a change at once, but never sooner than 15 s after the last send (then when those 15 s are up), and the last
-// one again every 60 s (the keep-alive). Its texts are its settings (mod.json). Its switch is its switch in the Mods
+// one again every 60 s (the keep-alive). Its texts are its settings (mod.toml). Its switch is its switch in the Mods
 // tab, the one every mod has (profile.json); the engine's old discord_*= lines of longshot_options.ini are not read.
 //
 // Other mods set the status through its exports, setActivity and clearActivity (mods.ts: a slot each, the highest

@@ -55,7 +55,7 @@ name = "publish"
 since = "0.1"
 permission = "hooks.observe"
 contexts = ["mod"]
-doc = """Publishes the mod's snapshot: the values its `mod.json` declares (`"snapshot": { "speed": "f32" }`), which its \
+doc = """Publishes the mod's snapshot: the values its `mod.toml` declares (`"snapshot": { "speed": "f32" }`), which its \
 rules and handlers read at each hit, on any thread. The fields given are set (a table's from its first element); the \
 others keep what was published before (zeros at the start). The whole snapshot is swapped in at once, so a hit never \
 sees half of it; hits already running on the game's job threads may still read the one before, this frame."""

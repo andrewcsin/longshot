@@ -154,7 +154,8 @@ mod tests {
 
     #[test]
     fn the_manifests_defaults_are_the_draw_settings_defaults() {
-        let m: Value = serde_json::from_str(include_str!("../mod.json")).unwrap();
+        use api::manifest::file::{Format, to_value};
+        let m = to_value(Format::Toml, include_bytes!("../mod.toml")).unwrap();
         let default = |id: &str| {
             m["settings"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap_or_else(|| panic!("{id}"))["default"]
                 .clone()

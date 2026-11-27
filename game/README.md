@@ -93,7 +93,7 @@ where things are.
 | `crates/profile-mods` | A launcher profile's mods over the builder's `launcher-profile`: `profile.json`'s `"mods"`, its trust file and `mods/`, `LONGSHOT_PROFILE`'s mods' switches, its mods' stamp |
 | `crates/schema`, `tools/schema-gen` | The schema read, and everything made from it |
 | `crates/longshot-game` | `game.h`'s functions; wires the crates and lists the native system mods |
-| `mods/<name>` | The system mods, one folder each laid out as a mod (`mod.json`; a Rust one's `sites.toml` and `src/hooks.rs`): a Rust crate each, or TypeScript (`discord`, `mod-inspector`) |
+| `mods/<name>` | The system mods, one folder each laid out as a mod (`mod.toml`; a Rust one's `sites.toml` and `src/hooks.rs`): a Rust crate each, or TypeScript (`discord`, `mod-inspector`) |
 
 ## What belongs here, and what doesn't
 
@@ -216,7 +216,7 @@ What stands in for something not in this tree yet, or binds what will move:
   needing a larger size-table entry held to the next start), offering the map's reload when the map loaded a changed
   path (`api::services::reload`, made at once in dev mode). The offer is in `RELOAD.offer()`/`now()`; the Mods tab's
   Reload the map line asks for it (both drawings). A changed `profile.json` is read
-  again and the switches it changed are applied (`Loader::files_changed`); a change of a mod's `mod.json`, `exefs/`,
+  again and the switches it changed are applied (`Loader::files_changed`); a change of a mod's `mod.toml`, `exefs/`,
   `sites.toml`, `native/` or `cheats/` checks the mods' code against the build again (`code_status`), and the Mods tab
   offers Restart to apply. Not ported: a mod added or removed (on disk or in `profile.json`) and a package replaced
   are logged and apply at the next start, and the Mods tab's "Changed while the game runs" note. A rebuild
@@ -224,7 +224,7 @@ What stands in for something not in this tree yet, or binds what will move:
   when only a live script mod was switched). The map's reload is Preview: Link's move back is an actor write of his
   position and facing, not tried in a game run.
 - `NATIVE_MODS` (`longshot-game/src/registry.rs`, made by its `build.rs`) lists every native system mod, from each
-  `game/mods/<name>/` with a `Cargo.toml`: its `mod.json`, checked at the build and parsed once, and its `new`.
+  `game/mods/<name>/` with a `Cargo.toml`: its `mod.toml`, checked at the build and parsed once, and its `new`.
   The Insert menu's fallback (`longshot-game/src/menu_fallback.rs`) is engine code, no mod (its tree's id
   `engine:menu-fallback`), shown only while the menu's system mods do not run. The menu and the Mods tab on the mods' UI are TypeScript system mods (`game/mods/menu`,
   `game/mods/mods-tab`) over the system-only modules `longshot/settings-host` and `longshot/mods-host`

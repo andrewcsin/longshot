@@ -361,7 +361,7 @@ fn every_example_passes_its_tests() {
         .expect("the examples")
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.join("mod.json").is_file() && p.join("test").is_dir())
+        .filter(|p| api::manifest::file::has(p) && p.join("test").is_dir())
         .collect();
     dirs.sort();
     assert!(dirs.len() >= 30, "the examples: {dirs:?}");

@@ -16,7 +16,7 @@ No keys.
 ## API and permissions
 
 - `longshot/rules`'s `damageTaken`, under **`state.write`**: the rule changes what a hit takes from Link's life.
-- `longshot/settings`, reading `system/cheats:debug_tools` (mod.json's `reads`), under **`settings.read`**: the Debug
+- `longshot/settings`, reading `system/cheats:debug_tools` (mod.toml's `reads`), under **`settings.read`**: the Debug
   tools switch it follows.
 
 ## Sites and hooks

@@ -1,3 +1,4 @@
+import { parse as parseToml } from 'smol-toml';
 import { publicGameText } from '../lib/public-copy.ts';
 
 const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -123,7 +124,7 @@ function readModuleRows(text) {
   return rows;
 }
 
-/// The game's rows: the settings of the system mods (game/mods/*/mod.json) that have a place in the Insert menu, the
+/// The game's rows: the settings of the system mods (game/mods/*/mod.toml) that have a place in the Insert menu, the
 /// text after GAME_ROWS_MARKER a JSON list of those manifests (`gameRowsSource`). Each row has the keys and placement
 /// anchors the renderer modules use.
 function readGameRows(text) {
@@ -146,10 +147,10 @@ function readGameRows(text) {
   return rows;
 }
 
-/// The text after GAME_ROWS_MARKER: the system mods' manifests (each mod.json's text, read as JSON), in their folders'
+/// The text after GAME_ROWS_MARKER: the system mods' manifests (each mod.toml's text, read as TOML), in their folders'
 /// order.
 export function gameRowsSource(manifestTexts) {
-  return JSON.stringify(manifestTexts.map(text => JSON.parse(text)));
+  return JSON.stringify(manifestTexts.map(text => parseToml(text)));
 }
 
 /// The menu's rows: vk_menu.cpp's own table (`Row rows[]`: the core's section headings and its custom rows), then the

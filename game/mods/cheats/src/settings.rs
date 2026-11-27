@@ -1,4 +1,4 @@
-//! The Debug tab's rows as settings, declared in the mod's `mod.json`: the Debug tools switch and the cheat rows under
+//! The Debug tab's rows as settings, declared in the mod's `mod.toml`: the Debug tools switch and the cheat rows under
 //! it, Heart protection, No-clip flight, Free camera and Movement speed, shown while Debug tools is on (the tools that
 //! act, Mark position to the inventory, are [`crate::debug_tab`]'s). Their labels and help are the old menu's.
 //!

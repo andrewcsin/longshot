@@ -265,9 +265,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "frame" => Ok(json!(g.world.frame)),
         "time" => Ok(json!(g.world.ns as f64 / 1e9)),
         "info" => {
-            let manifest = std::fs::read(g.root.join("mod.json"))
+            let manifest = api::manifest::file::read(&g.root, usize::MAX)
                 .ok()
-                .and_then(|b| serde_json::from_slice::<J>(&b).ok())
+                .flatten()
+                .and_then(|f| f.value().ok())
                 .unwrap_or(J::Null);
             Ok(json!({ "id": g.id, "modDir": g.root.to_string_lossy(), "manifest": manifest }))
         }

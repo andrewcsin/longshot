@@ -1,8 +1,9 @@
-# `mod.json`: the manifest, versions and dependencies
+# `mod.toml`: the manifest, versions and dependencies
 
-Every Longshot mod that is more than an emulator mod has a `mod.json` at its root. It says who the mod is, which version
-it is, what it needs and what it asks for. Longshot and the launcher read it **before anything of the mod runs**, and
-decide from it alone whether the mod can load and in which order. Nothing in it is executed.
+Every Longshot mod that is more than an emulator mod has a manifest at its root: `mod.toml`, or `mod.json` if you prefer
+JSON. It says who the mod is, which version it is, what it needs and what it asks for. Longshot and the launcher read it
+**before anything of the mod runs**, and decide from it alone whether the mod can load and in which order. Nothing in it
+is executed.
 
 This page is for mod authors. It covers every field, the version and dependency rules, and how Longshot decides what
 loads, with worked examples. How to pack a mod into a `.lsmod` file, and every reason an archive can be refused, is in
@@ -12,6 +13,7 @@ loads, with worked examples. How to pack a mod into a `.lsmod` file, and every r
 > them at every start and whenever the mod list changes. The
 > launcher applies the same rules with its own resolver ([below](#for-the-launcher-one-set-of-rules-two-implementations)).
 
+- [mod.toml or mod.json](#modtoml-or-modjson)
 - [Three examples](#three-examples)
 - [Every field](#every-field)
 - [Ids](#ids)
@@ -24,9 +26,44 @@ loads, with worked examples. How to pack a mod into a `.lsmod` file, and every r
 - [Why a mod is off: the reason codes](#why-a-mod-is-off-the-reason-codes)
 - [For the launcher: one set of rules, two implementations](#for-the-launcher-one-set-of-rules-two-implementations)
 
+## mod.toml or mod.json
+
+A mod's folder (or its `.lsmod`) holds **exactly one** manifest: `mod.toml`, the one `Longshot.exe mod init` writes,
+or `mod.json`. Both files at once is an error that names both paths, and the mod does not load until you remove one.
+Nothing else in a mod changes with the choice: `profile.json`, translation strings, `tsconfig.json` and a repository's
+`longshot-repo.json` stay JSON.
+
+The two are the same manifest written two ways. Longshot reads a `mod.toml` into the very value its `mod.json` twin
+would give, then checks that value with the same rules and limits, so every field on this page is the same key in
+either file: a JSON object is a TOML table (`[game]`, or inline, `game = { builds = ["*"] }`), a list of objects is an
+array of tables (`[[settings]]`). TOML has no `null`, and needs none: a field left out means the same as
+`null` (a keybind's default `{ key = "F7" }` is `{"key": "F7", "pad": null}`). A TOML date or time is read as its text,
+which no field takes either. A syntax error names the file and its line: `mod.toml:7: expected ...`.
+
+**For your editor**, the first line of a `mod.toml` names the manifest's JSON Schema:
+
+```toml
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+```
+
+That is the directive [taplo](https://taplo.tamasfe.dev/) reads, and so does Even Better TOML in VS Code, which uses
+taplo: it completes the fields and marks what the game would refuse. `mod init` writes the line, and `mod types` adds it
+to a `mod.toml` whose first line names no schema. A `mod.json` names the schema in its `"$schema"` field instead
+([below](#every-field)).
+
 ## Three examples
 
 **A file-only mod** (replacement textures, no code). Three fields are all it needs:
+
+```toml
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "mooki/hd-grass"
+name = "HD Grass"
+version = "1.0.0"
+license = "CC-BY-4.0"
+```
+
+The same manifest as a `mod.json`:
 
 ```json
 {
@@ -39,55 +76,57 @@ loads, with worked examples. How to pack a mod into a `.lsmod` file, and every r
 
 **A script mod** that draws on the HUD and keeps a little data:
 
-```json
-{
-  "id": "mooki/heart-tracker",
-  "name": "Heart Tracker",
-  "version": "1.2.0",
-  "license": "MIT",
-  "api": "0.1",
-  "runtime": "js",
-  "entry": "main.js",
-  "permissions": ["state.read", "ui.hud", "ui.settings", "storage"],
-  "optionalPermissions": ["net:wss://tracker.example.org"],
-  "requires": ["player.state.life"],
-  "defaultLanguage": "USen"
-}
+```toml
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "mooki/heart-tracker"
+name = "Heart Tracker"
+version = "1.2.0"
+license = "MIT"
+api = "0.1"
+runtime = "js"
+entry = "main.js"
+permissions = ["state.read", "ui.hud", "ui.settings", "storage"]
+optionalPermissions = ["net:wss://tracker.example.org"]
+requires = ["player.state.life"]
+defaultLanguage = "USen"
 ```
 
 **A mod with dependencies**: it needs a library, works better with a minimap when there is one, cannot run beside an
 old HUD mod, and needs Longshot 0.9 or newer:
 
-```json
-{
-  "id": "ana/item-randomizer",
-  "name": "Item Randomizer",
-  "version": "0.4.1",
-  "license": "GPL-3.0-or-later",
-  "api": "0.1",
-  "runtime": "js",
-  "entry": "src/main.ts",
-  "permissions": ["state.read", "items.read", "items.grant", "ui.hud"],
-  "dependencies": [
-    "longshot >= 0.9.0",
-    "mooki/item-names >= 2.0.0",
-    "? ana/minimap >= 1.1.0",
-    "! old/heart-hud"
-  ],
-  "claims": ["items.rewards"],
-  "multiplayer": "all",
-  "saves": "separate"
-}
+```toml
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "ana/item-randomizer"
+name = "Item Randomizer"
+version = "0.4.1"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read", "items.read", "items.grant", "ui.hud"]
+dependencies = [
+  "longshot >= 0.9.0",
+  "mooki/item-names >= 2.0.0",
+  "? ana/minimap >= 1.1.0",
+  "! old/heart-hud",
+]
+claims = ["items.rewards"]
+multiplayer = "all"
+saves = "separate"
 ```
+
+The rest of this page writes fields as JSON keys (`"id"`) and examples in either form; each is the same key in a
+`mod.toml`.
 
 ## Every field
 
-`mod.json` is one JSON object in UTF-8 (a byte order mark before it is fine). **Fields Longshot does not know are
-ignored**, so a tool can keep its own data in the file. Everything else is checked as below.
+A manifest is one TOML document or one JSON object, in UTF-8 (a byte order mark before it is fine). **Fields Longshot
+does not know are ignored**, so a tool can keep its own data in the file. Everything else is checked as below.
 
-**For your editor:** `"$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json"` as the first field names the manifest's JSON Schema (draft 2020-12), so an
-editor completes the fields and marks what the game would refuse. `Longshot.exe mod init` writes it, `mod types` adds
-it to a `mod.json` without one, and both put a copy beside the types, `types/mod.schema.json`, for an editor with no
+**For your editor:** a `mod.toml`'s first line, `#:schema https://longshot.magicbean.dev/schemas/mod.schema.json`
+([above](#modtoml-or-modjson)), or a `mod.json`'s `"$schema"` with that URL as its first field, names the manifest's
+JSON Schema (draft 2020-12), so an editor completes the fields and marks what the game would refuse. `Longshot.exe mod
+init` writes the line, `mod types` adds the line or the field to a manifest without one, and both put a copy beside the types, `types/mod.schema.json`, for an editor with no
 network; `Longshot.exe mod schema` prints it ([the tools](tools.md#schema)). The schema is made from the game's own
 reader, so it says what this Longshot takes, but a few rules are the reader's alone: a value twice across two lists,
 a mod naming itself, a default outside its own setting's bounds, and the reserved owners. `mod check` says those.
@@ -121,7 +160,7 @@ a mod naming itself, a default outside its own setting's bounds, and the reserve
 | `saveFlags` | array of objects | no | `[]` | The mod's own save flags, at most 256: each an `id` (1 to 64 of letters, digits, `.`, `_`, `-`), a `kind` (`switch` or `counter`), and for a counter `min` and `max` (whole numbers of 32 bits; 0 and 2147483647 when not given); `default` within them. Needs `storage`. Kept with the save slot in `storage.save` and read with `save.flags` ([storage.md](storage.md#save-flags)). One that breaks a rule refuses the manifest (field `saveFlags`) |
 | `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
 | `snapshot` | object | no | none | The values the mod's rules and handlers read at a hit, by name and type: `"speed": "f32"`, one of `f32`, `i32`, `u32`, `bool`, or a table of 1 to 64 of one (`"heights": "f32[8]"`); at most 64 names and 256 values in all. Names are a lower-case letter then letters and digits. The script publishes them whole with `longshot/hooks`' `publish` ([hooks.md](../dev/reference/hooks.md#the-published-snapshot)) |
-| `sites` | array | no | none | Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its `sites.toml` beside `mod.json`, with the permission `hooks.unsafe` ([Unsafe mods](unsafe.md)) |
+| `sites` | array | no | none | Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its `sites.toml` beside the manifest, with the permission `hooks.unsafe` ([Unsafe mods](unsafe.md)) |
 | `replaces` | string or array of strings | no | none | Ids this mod used to have (after a rename or a transfer), so settings and saves carry over. Not its own id |
 
 Every list (`permissions`, `optionalPermissions`, `requires`, `claims`, `replaces`, `game.builds`) is refused if it holds
@@ -154,11 +193,11 @@ A mod you never publish can use any owner, by convention `local/`.
 profile's list (`profile.json`) names it by its id, version and hash (`{"id", "version", "hash", "on"}`); the game reads
 its files through the mod store, and no folder of it is in the profile. A mod you add by hand (a manual mod) is a
 folder or package in the profile's `mods/`, one name deep (`mods/heart-tracker/`), and the list names it by its path
-(`"path": "mods/heart-tracker"`). The scan of a profile's `mods/` still accepts the id's own path: a folder with
-`mod.json` inside another folder of it must sit at `<owner>/<name>` of its id (`mods/mooki/heart-tracker/` for `mooki/heart-tracker`; deeper is fine as long as
+(`"path": "mods/heart-tracker"`). The scan of a profile's `mods/` still accepts the id's own path: a folder with a
+manifest inside another folder of it must sit at `<owner>/<name>` of its id (`mods/mooki/heart-tracker/` for `mooki/heart-tracker`; deeper is fine as long as
 it ends so); one that does not is refused, with the reason in the log and its Mods tab row (`its folder mods/... is
 not where its id ... goes`), and nothing of it is served. A folder directly in `mods/` (`mods/heart-tracker/`) may hold
-any id: that is how a mod you are making, or one you unpacked by hand, sits. A folder or file **without** `mod.json`
+any id: that is how a mod you are making, or one you unpacked by hand, sits. A folder or file **without** a manifest
 (an emulator mod) has no owner and is named `local/` and its path under the profile's `mods/`.
 
 ## Versions
@@ -240,16 +279,16 @@ off the PC (`net`'s origins, `net:...`, `net.lan`, `session`, `ipc`, `discord.st
 origins together (`net` and the `net:` permissions of both lists) are at most 64.
 
 `gfx.textures` with a `textures/` folder makes the mod a texture pack: [textures.md](textures.md) says how its images are
-named and used. With a `recipe.json` beside `mod.json` it sizes some of the game's render targets
+named and used. With a `recipe.json` beside the manifest it sizes some of the game's render targets
 ([recipes](textures.md#recipes)), with or without a `textures/` folder. `gfx.shader` is a script mod's screen effects
 ([gfx.md](gfx.md)).
 
-**A folder with `mod.json` brings no code by the emulator path.** Its `cheats/` are not run, and its `exefs/` patches are
-its own code, the unsafe tier's: the build applies them only when its `mod.json` asks for `exefs` and the player
+**A folder with a manifest brings no code by the emulator path.** Its `cheats/` are not run, and its `exefs/` patches are
+its own code, the unsafe tier's: the build applies them only when its manifest asks for `exefs` and the player
 accepted its warning for its code as it is now ([Unsafe mods](unsafe.md#exefs-patches-and-code-modules)), as it builds
 in its own hook sites (`sites.toml` and `hooks.unsafe`). Without `exefs` its `exefs/` is not read. Its `romfs/` is served
-as an emulator mod's when the mod loads. A folder whose `mod.json` cannot be read is not loaded, but if it has a
-`romfs/` folder that folder is still served, as an emulator mod's would be. An emulator mod that should keep its patches must not carry a `mod.json`.
+as an emulator mod's when the mod loads. A folder whose manifest cannot be read is not loaded, but if it has a
+`romfs/` folder that folder is still served, as an emulator mod's would be. An emulator mod that should keep its patches must not carry a manifest.
 
 ## When a manifest is refused
 

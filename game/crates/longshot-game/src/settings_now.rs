@@ -128,13 +128,7 @@ impl DocOptions {
                 (r.doc, r.owners)
             }
             Err(e) => {
-                let kept = path.as_ref().map(|p| p.with_extension("toml.unreadable"));
-                let copied = kept.as_ref().is_some_and(|k| std::fs::write(k, text).is_ok());
-                host_sys::log::warn(&format!(
-                    "game: the settings file is not TOML ({}): every setting at its default{}",
-                    e.trim(),
-                    kept.filter(|_| copied).map(|k| format!(", the file kept as {}", k.display())).unwrap_or_default()
-                ));
+                keep_unreadable(path.as_deref(), text.as_bytes(), &format!("not TOML ({})", e.trim()));
                 (OptionsDoc::default(), BTreeMap::new())
             }
         };
@@ -180,7 +174,9 @@ impl DocOptions {
 
     /// `settings.toml` at `path` read ([`Self::from_file`]); when there is none, an older Longshot's file beside it
     /// ([`settings_file::OLD_FILES`]) read as before ([`Self::from_text`]) and written as `settings.toml` at once, the
-    /// old one left as it is; neither: every setting at its default (a first start).
+    /// old one left as it is; neither: every setting at its default (a first start). Only a file that is not there is
+    /// none: one not UTF-8 is kept beside itself as an unreadable one is ([`Self::from_file`]), and one that cannot be
+    /// read at all (refused, a folder, an I/O error) starts every setting at its default and is never written this run.
     #[must_use]
     pub fn open(
         path: Option<PathBuf>,
@@ -189,9 +185,25 @@ impl DocOptions {
         overrides: &[(String, String)],
     ) -> Self {
         // (an empty one, which the sandbox makes before the game starts, is none: the old file beside it is still read)
-        if let Some(text) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| !t.trim().is_empty())
-        {
-            return Self::from_file(&text, path, decls, overrides);
+        match path.as_ref().map(std::fs::read) {
+            None => {}
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Some(Err(e)) => {
+                host_sys::log::warn(&format!(
+                    "game: the settings file {} could not be read ({e}): every setting at its default, and nothing saved \
+                     this run (the file kept as it is)",
+                    path.as_deref().map_or_else(String::new, |p| p.display().to_string())
+                ));
+                return Self::from_text("", None, decls, aspect, overrides);
+            }
+            Some(Ok(bytes)) => match String::from_utf8(bytes) {
+                Ok(text) if !text.trim().is_empty() => return Self::from_file(&text, path, decls, overrides),
+                Ok(_) => {}
+                Err(e) => {
+                    keep_unreadable(path.as_deref(), e.as_bytes(), "not UTF-8");
+                    return Self::from_file("", path, decls, overrides);
+                }
+            },
         }
         let old = path.as_ref().and_then(|p| {
             let dir = p.parent()?;
@@ -490,6 +502,17 @@ impl OptionsFile for DocOptions {
             self.changed();
         }
     }
+}
+
+/// A settings file the game cannot read (`why`) copied beside itself as `settings.toml.unreadable` (its `bytes`), and the
+/// log told: every setting starts at its default, and the next write replaces the file.
+fn keep_unreadable(path: Option<&Path>, bytes: &[u8], why: &str) {
+    let kept = path.map(|p| p.with_extension("toml.unreadable"));
+    let copied = kept.as_ref().is_some_and(|k| std::fs::write(k, bytes).is_ok());
+    host_sys::log::warn(&format!(
+        "game: the settings file is {why}: every setting at its default{}",
+        kept.filter(|_| copied).map(|k| format!(", the file kept as {}", k.display())).unwrap_or_default()
+    ));
 }
 
 /// A switch's text as the file would hold the setting's value (held to its range as a line read is), `None` for one

@@ -70,7 +70,8 @@ fn setting_of(d: &J) -> Result<J, String> {
             x["min"] = json!(int(d, "lo", 0));
             x["max"] = json!(int(d, "hi", 3));
             x["step"] = json!(int(d, "step", 1).max(1));
-            x["default"] = json!(int(d, "default", 0));
+            // (a slider's default is one of its values: its lowest when the test names none)
+            x["default"] = json!(int(d, "default", int(d, "lo", 0)));
             if let Some(u) = d.get("unit").and_then(J::as_str) {
                 x["unit"] = json!(u);
             }
@@ -98,6 +99,10 @@ fn setting_of(d: &J) -> Result<J, String> {
         if let Some(v) = d.get(k).and_then(J::as_str) {
             x[k] = json!(v);
         }
+    }
+    // (a codec is how a line of the options file is written: such a setting is kept there, as the area mods' are)
+    if x.get("codec").is_some() {
+        x["store"] = json!("options");
     }
     Ok(x)
 }

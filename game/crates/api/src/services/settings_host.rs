@@ -1094,7 +1094,7 @@ mod tests {
         assert!(line("3440").is_err(), "no height");
         assert!(line("600x400").is_err(), "too small");
         assert!(line("1000x1000").is_err(), "squarer than 5:4");
-        assert!(line("7680x1080").is_ok() && line("7688x1080").is_err(), "48:9 at most");
+        assert!(line("5760x1080").is_ok() && line("5768x1080").is_err(), "48:9 at most");
     }
 
     #[test]

@@ -26,7 +26,7 @@ export default {
       assert.deepEqual(
         mine.map((c) => [c.program, c.word, c.reciprocal]).sort(),
         [...WORDS].sort(),
-        `${factor}x: the radius and both programs' fades`,
+        `${factor}x: the radius and both programs' fades: ${JSON.stringify(game.gfx.constants)} ${JSON.stringify(game.faults)}`,
       );
       assert.ok(mine.every((c) => c.buffer === 3 && c.factor === factor), `${factor}x: each word's factor`);
     }
@@ -59,7 +59,8 @@ export default {
     // (the fake game has no area's turf: the area's rows and Reset are locked, with why)
     for (const key of ["sim_turf_fade_start", "sim_turf_density", "sim_turf_minimum_blades", "sim_turf_far_power",
       "sim_turf_reset_area"])
-      assert.equal(game.menuRow(key)?.locked, "Visit an area with simulated turf to tune it.", `${key}: locked`);
+      assert.equal(game.menuRow(key)?.locked, "Visit an area with simulated turf to tune it.",
+        `${key}: locked: ${JSON.stringify(game.menuRow(key))}`);
     game.setSetting("sim_turf_global_multipliers", true);
     game.setSetting("sim_turf_density_multiplier", 20);
     await game.frames(1);

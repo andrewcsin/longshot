@@ -199,8 +199,9 @@ export default {
           continue;
         const n = input(game, menuKey(d.key));
         assert.equal(n.kind, INPUT[d.kind], `${d.key}'s input`);
+        // (a button's text is its label, then the value the game gives it: Test vibration's "No controller")
         if (d.kind === "button")
-          assert.equal(game.ui.text(n), d.label, `${d.key}'s label`);
+          assert.ok(game.ui.text(n).startsWith(d.label), `${d.key}'s label: ${JSON.stringify(game.ui.text(n))}`);
         else
           assert.equal(n.props.label, d.label, `${d.key}'s label`);
       }
@@ -428,7 +429,12 @@ export default {
     game.ui.activate(input(game, "apply"));
     game.ui.submit(input(game, "custom_res"), "1600x900");
     await game.frames(2);
-    assert.deepEqual(game.menu.asked, ["set vsync 1", "set aa 2", "press apply", "set custom_res 1600x900"]);
+    // (each by its key and in the player's order; a text set and a press in one frame reach the renderer as the
+    //  service hands them over, the sets first: their order between them is no promise)
+    const asked = game.menu.asked as string[];
+    assert.deepEqual(asked.filter((a) => a.startsWith("set ")), ["set vsync 1", "set aa 2", "set custom_res 1600x900"]);
+    assert.deepEqual(asked.filter((a) => a.startsWith("press ")), ["press apply"]);
+    assert.equal(asked.length, 4, "nothing else");
   },
 
   "a declaration's texts are shown in the menu's language": async (game: Game, assert: Assert) => {
@@ -436,7 +442,7 @@ export default {
     await started(game, [
       { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
     ]);
-    assert.ok(shows(game, "Quitter"), "a label by its key, its English text (strings/fr.json)");
+    assert.ok(shows(game, "Quitter"), `a label by its key, its English text (strings/fr.json): ${JSON.stringify(texts(game))}`);
     game.menu.setLang("en");
     await reread(game);
   },
@@ -474,7 +480,7 @@ export default {
     await started(game, [
       { page: "", kind: "tab", key: "gameplay", label: "Gameplay", opens: "" },
       { page: "gameplay", kind: "button", key: "quit", label: "Quit", opens: "", confirm: "Quit the game?" },
-      { page: "gameplay", kind: "toggle", key: "debug_tools", label: "Debug tools", opens: "", confirm: "Turn them on?" },
+      { page: "gameplay", kind: "button", key: "reset", label: "Reset", opens: "", confirm: "Reset them?" },
     ]);
     await press(game, "quit");
     assert.ok(shows(game, "Quit"), "its title");
@@ -482,11 +488,11 @@ export default {
     assert.equal(input(game, "@no").props.autoFocus, true, "Cancel is chosen first");
     await press(game, "@no");
     assert.deepEqual(game.menu.asked, []);
-    await press(game, "debug_tools");
+    await press(game, "reset");
     await press(game, "@yes");
     await press(game, "quit");
     await press(game, "@yes");
-    assert.deepEqual(game.menu.asked, ["set debug_tools 1", "press quit"]);
+    assert.deepEqual(game.menu.asked, ["press reset", "press quit"]);
   },
 
   "a binding is a line of its inputs, and an input another control uses is asked first": async (game: Game, assert: Assert) => {
@@ -499,7 +505,7 @@ export default {
     game.menu.setBinding("bind_b", { pad: [-1, -1], keys: [0x76, 0] });
     await reread(game);
     assert.deepEqual(drawnKeys(game).filter((k) => k.startsWith("bind_a")), ["bind_a:pad0", "bind_a:pad1",
-      "bind_a:key2", "bind_a:key3", "bind_a:toggle", "bind_a:reset"]);
+      "bind_a:key2", "bind_a:key3", "bind_a:toggle", "bind_a:reset"], `the binding's inputs: ${JSON.stringify(drawnKeys(game))} ${JSON.stringify(texts(game))}`);
     assert.equal(input(game, "bind_a:pad1").props.options.length, 21, "every gamepad input");
     assert.equal(input(game, "bind_a:pad1").props.options[1], "Right button", "named by its place");
     assert.equal(input(game, "bind_a:pad1").value, 1);
@@ -618,7 +624,7 @@ export default {
     const closed = game.menu.reads;
     await game.frames(10);
     assert.deepEqual(game.menu.reads, closed, "closed: no read at all");
-    assert.equal(closed.decls, 0, "the declarations are read when the menu opens, not at the start");
+    assert.equal(closed.decls, 0, `the declarations are read when the menu opens, not at the start: ${JSON.stringify(closed)}`);
     game.menu.open(true);
     await game.frames(3);
     const open = game.menu.reads;

@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -386,7 +387,8 @@ class WindowsCargo(unittest.TestCase):
         self.assertEqual(packs.release_dir("T", {}), os.path.join("T", "release"))
 
     def test_only_on_windows(self):
-        with mock.patch.dict(os.environ), mock.patch.object(packs, "install_tools", lambda tree: "R"):
+        with mock.patch.dict(os.environ), mock.patch.object(packs, "install_tools", lambda tree: "R"), \
+                mock.patch.object(packs, "ARM64", False):
             for name in ("LONGSHOT_GLSLANG", "SHADERC_LIB_DIR"):
                 os.environ.pop(name, None)
             for windows in (False, True):
@@ -400,6 +402,30 @@ class WindowsCargo(unittest.TestCase):
                         self.assertEqual((env["LONGSHOT_GLSLANG"], env["SHADERC_LIB_DIR"]), ("g", "s"))
                         self.assertEqual("CARGO_BUILD_TARGET" in env, windows)
                         self.assertEqual("RUSTFLAGS" in packs.cargo_env("tree"), not windows)
+
+    def test_an_arm_pc_takes_its_own_glslang_and_shaderc(self):
+        """tools.lock has nothing for linux-arm64: the PATH's glslangValidator and the system's libshaderc_shared.so,
+        nothing installed; a variable set still wins, and without the two the message says what to install"""
+        tmp = tempfile.mkdtemp(prefix="dev_packs_arm_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "libshaderc_shared.so"), "w"):
+            pass
+        with mock.patch.dict(os.environ), mock.patch.object(packs, "ARM64", True), \
+                mock.patch.object(packs.common, "WINDOWS", False), \
+                mock.patch.object(packs, "install_tools", side_effect=AssertionError("nothing to install")), \
+                mock.patch.object(packs, "SHADERC_DIRS", ("/nowhere", tmp)), \
+                mock.patch.object(packs.shutil, "which", lambda n: "/usr/bin/" + n):
+            for name in ("LONGSHOT_GLSLANG", "SHADERC_LIB_DIR"):
+                os.environ.pop(name, None)
+            self.assertEqual(packs.toolchain_env("tree"),
+                             {"LONGSHOT_GLSLANG": "/usr/bin/glslangValidator", "SHADERC_LIB_DIR": tmp})
+            with mock.patch.dict(os.environ, SHADERC_LIB_DIR="s"), mock.patch.object(packs, "SHADERC_DIRS", ()):
+                self.assertEqual(packs.toolchain_env("tree"),
+                                 {"LONGSHOT_GLSLANG": "/usr/bin/glslangValidator", "SHADERC_LIB_DIR": "s"})
+            with mock.patch.object(packs, "SHADERC_DIRS", ("/nowhere",)), self.assertRaises(SystemExit) as e:
+                packs.toolchain_env("tree")
+            self.assertIn("libshaderc_shared.so", str(e.exception))
+            self.assertNotIn("install glslang", str(e.exception))
 
 
 @unittest.skipIf(os.name == "nt", "the fake longshot-builder is a shell script")

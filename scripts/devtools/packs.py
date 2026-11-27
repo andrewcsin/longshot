@@ -45,6 +45,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -90,9 +91,15 @@ def cargo():
     return c
 
 
+# (an Arm PC: Linux on AArch64, whose game is built for its own processor (build-compile's toolchain.rs Arch))
+ARM64 = platform.machine().lower() in ("aarch64", "arm64")
+
+
 def system():
-    """tools.lock's name for this system"""
-    return "windows-x64" if common.WINDOWS else "linux-x64"
+    """tools.lock's name for this system: linux-arm64 on an Arm PC, which tools.lock has no tools for (yet)"""
+    if common.WINDOWS:
+        return "windows-x64"
+    return "linux-arm64" if ARM64 else "linux-x64"
 
 
 def tools_lock_key(tree):
@@ -156,6 +163,8 @@ def toolchain_env(tree):
     named = {k: os.environ.get(k) for k in ("LONGSHOT_GLSLANG", "SHADERC_LIB_DIR")}
     if all(named.values()) and not common.WINDOWS:
         return named
+    if ARM64 and not common.WINDOWS:
+        return own_toolchain_env(named)
     root = install_tools(tree)
     chain = os.path.join(root, "toolchain")
     env = {"LONGSHOT_GLSLANG": os.path.join(chain, "glslang", "bin", "glslangValidator" + EXE),
@@ -163,6 +172,26 @@ def toolchain_env(tree):
     if common.WINDOWS:
         env.update(windows_cargo_env(root))
     return {k: os.environ.get(k) or v for k, v in env.items()}
+
+
+# (where a Linux system keeps libshaderc_shared.so: Fedora's, Debian's and Arch's)
+SHADERC_DIRS = ("/usr/lib64", "/usr/lib/aarch64-linux-gnu", "/usr/lib")
+
+
+def own_toolchain_env(named):
+    """An Arm PC's (tools.lock has nothing for linux-arm64): the PATH's glslangValidator and the system's shaderc, whose
+    libshaderc_shared.so (its development package's: libshaderc-devel, libshaderc-dev, shaderc) the shaderc crate links;
+    each only where named (the variables set already) has none"""
+    glslang = named.get("LONGSHOT_GLSLANG") or shutil.which("glslangValidator")
+    lib = named.get("SHADERC_LIB_DIR") or next(
+        (d for d in SHADERC_DIRS if os.path.isfile(os.path.join(d, "libshaderc_shared.so"))), None)
+    if not glslang or not lib:
+        sys.exit("an Arm PC builds longshot-builder with its own glslang and shaderc (tools.lock has none for linux-arm64): "
+                 "%s; or set LONGSHOT_GLSLANG and SHADERC_LIB_DIR"
+                 % " and ".join(w for w, ok in (("install glslang", glslang),
+                                               ("install shaderc's development package (libshaderc-devel, libshaderc-dev "
+                                                "or shaderc: its libshaderc_shared.so)", lib)) if not ok))
+    return {"LONGSHOT_GLSLANG": glslang, "SHADERC_LIB_DIR": lib}
 
 
 def release_dir(target, env):

@@ -146,12 +146,18 @@ def tool_dirs(tree=ROOT):
     """{tool: its folder}: this system's tools of a game build at their dest under the tools-store's folder, tools/<name>
     (every line's, a rule build-tools' lock.rs keeps)"""
     b = packs.tools_dir(tree)
-    return {name: os.path.join(b, "tools", name) for name in TOOL_ENV[system()]}
+    return {name: os.path.join(b, "tools", name) for name in TOOL_ENV.get(system(), {})}
 
 
 def toolchain(tree=ROOT):
     """tree's tools.lock's tools for this system (this checkout's, or the tree `dev.py builder --tree` builds with),
-    installed once (packs.install_tools), as {variable: path}"""
+    installed once (packs.install_tools), as {variable: path}. A system tools.lock has no tools for (linux-arm64) builds
+    with the PC's own: clang and lld on the PATH, the Vulkan, SPIR-V and VMA headers in /usr, FFmpeg by pkg-config and
+    the system's SDL2 (docs/dev/setup.md, Linux)"""
+    if system() not in TOOL_ENV:
+        common.say(WHO, "build tools: tools.lock has none for %s: this PC's own (clang on the PATH, /usr's headers, "
+                   "pkg-config's FFmpeg)" % system(), err=True)
+        return {"LONGSHOT_OWN_TOOLS": "1"}
     b = packs.install_tools(tree)
     dirs, env = tool_dirs(tree), {"LONGSHOT_OWN_TOOLS": "1", "LONGSHOT_SHADERC": os.path.join(b, "toolchain", "shaderc"),
                                   "LONGSHOT_GLSLANG": packs.toolchain_env(tree)["LONGSHOT_GLSLANG"]}

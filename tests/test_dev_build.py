@@ -59,13 +59,14 @@ def lock_key(system):
 
 class OnSystem(unittest.TestCase):
     windows = False
+    arm64 = False   # (an x86-64 PC unless a class says otherwise, whatever this PC's processor)
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="dev_build_test_")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        p = mock.patch.object(common, "WINDOWS", self.windows)
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (mock.patch.object(common, "WINDOWS", self.windows), mock.patch.object(packs, "ARM64", self.arm64)):
+            p.start()
+            self.addCleanup(p.stop)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_", "XDG_"))}
         env.update(XDG_CACHE_HOME=os.path.join(self.tmp, "xdg"), XDG_CONFIG_HOME=os.path.join(self.tmp, "config"),
                    XDG_DATA_HOME=os.path.join(self.tmp, "data"), LOCALAPPDATA=os.path.join(self.tmp, "local"),
@@ -302,6 +303,22 @@ class Linux(OnSystem):
         self.assertTrue(os.path.basename(common.work_dir(a)).startswith("Longshot-"))
         self.assertEqual(os.path.dirname(common.work_dir(a, windows=True)), os.path.join(common.dev_home(), "work-windows"))
 
+
+
+class LinuxArm64(OnSystem):
+    """An Arm PC: tools.lock has no tools for it, so dev.py builds with the PC's own and installs nothing"""
+    arm64 = True
+
+    def test_no_tools_lock_tools_the_pc_s_own(self):
+        self.assertEqual(db.system(), "linux-arm64")
+        self.assertEqual(db.tool_dirs(), {})
+        ran = []
+        with mock.patch.object(packs, "install_tools", side_effect=AssertionError("nothing to install")), \
+                mock.patch.object(db.subprocess, "run", lambda *a, **k: ran.append(a)):
+            self.assertEqual(db.toolchain(), {"LONGSHOT_OWN_TOOLS": "1"})
+        self.assertEqual(ran, [], "nothing installed")
+        with open(TOOLS_RS, encoding="utf-8") as f:
+            self.assertNotIn('"linux-arm64"', f.read(), "the builder carries no Arm tools: this test changes with it")
 
 class Windows(OnSystem):
     windows = True

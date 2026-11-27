@@ -392,7 +392,7 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     let store = store::Store::open(&o.store_dir());
     let set_dir = match &o.mode {
         // (the release's set: compiled, but for the objects a set named outright (LONGSHOT_THIRD_PARTY_OBJECTS: the last
-        // release's, `dev release last-objects`) holds by their keys, taken as they are; never the set written now)
+        // release's, `longshot-packager release last-objects`) holds by their keys, taken as they are; never the set written now)
         Mode::ThirdPartySet(out) => match &o.settings.third_party_objects {
             Some(Some(seed)) if seed != out => Some(seed.clone()),
             _ => None,
@@ -470,7 +470,7 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
         };
         r.log(format!("dry run: {} files to compile besides the lift's, {} missing", units.len(), missing.len()));
         // (a release's check: the game's Rust it carries is the prebuilt library of its own sources, so a player's
-        // build compiles no Rust; `longshot-builder dev release dry-run` looks for the line)
+        // build compiles no Rust; `longshot-packager release dry-run` looks for the line)
         if rust::has_rust(&o.root) {
             let target = rust::Target::of(&tc);
             let held = rust::prebuilt(&o.root, target, &rust::source_key(&o.root)?).is_some();
@@ -761,12 +761,12 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
                 Made::Stored(k) => key[i] = Some(k),
                 Made::Unstored => compiled += 1,
                 Made::Failed { text, killed, made } => {
-                    r.log(format!(
-                        "not compiled: {} ({secs:.0}s){}:\n{}",
-                        units[i].name,
-                        if killed || !cfg!(unix) || made.is_some() { ", tried again alone at the end" } else { "" },
-                        compile::short(&text, 1500)
-                    ));
+                    let retry = killed || !cfg!(unix) || made.is_some();
+                    r.trace(|| {
+                        tracing::warn!(code = "compile_attempt_failed", unit = %units[i].name, retry, seconds = secs,
+                        "not compiled: {} ({secs:.0}s){}:\n{}", units[i].name,
+                        if retry { ", tried again alone at the end" } else { "" }, compile::short(&text, 1500))
+                    });
                     failed.push((i, text, killed, made));
                     return true;
                 }
@@ -797,7 +797,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
         // now (players' builds stopped on one-character typos in the lift's output: main's #2305))
         if !killed && cfg!(unix) && first.is_none() {
             r.send(Event::Unit { name: units[i].name.clone(), seconds: 0.0, result: UnitResult::Failed });
-            r.log(format!("FAILED {}:\n{text}", units[i].name));
+            r.trace(|| tracing::error!(code = "compile_failed", unit = %units[i].name, retried = false, "FAILED {}:\n{text}", units[i].name));
             still.push(FailedUnit {
                 name: units[i].name.clone(),
                 from_lift: units[i].kind.from_lift(),
@@ -827,7 +827,7 @@ pub fn compile_all(units: &[Unit], keys: &Keys, s: &Session) -> Result<Compiled>
             Made::Stored(k) => key[i] = Some(k),
             Made::Unstored => retried += 1,
             Made::Failed { text, .. } => {
-                r.log(format!("FAILED {} ({secs:.0}s, alone too):\n{text}", units[i].name));
+                r.trace(|| tracing::error!(code = "compile_failed", unit = %units[i].name, retried = true, seconds = secs, "FAILED {} ({secs:.0}s, alone too):\n{text}", units[i].name));
                 still.push(FailedUnit {
                     name: units[i].name.clone(),
                     from_lift: units[i].kind.from_lift(),
@@ -1042,7 +1042,7 @@ fn links(
         let res = link::run(&cmd, &exe, cc_id, &log)?;
         if !res.ok {
             let undefined = res.undefined();
-            r.log(format!("link FAILED ({:.0}s), {} undefined symbols", compile::since(t), undefined.len()));
+            r.trace(|| tracing::error!(code = "link_failed", output = %exe.display(), undefined = undefined.len(), seconds = compile::since(t), "link FAILED: {} undefined symbols", undefined.len()));
             let text = if undefined.is_empty() {
                 compile::short(&res.said, 3000)
             } else {
@@ -1159,7 +1159,7 @@ fn link_renderer(
     let name = vdll.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if !res.ok {
         let undefined = res.undefined();
-        r.log(format!("{name} link FAILED, {} undefined symbols", undefined.len()));
+        r.trace(|| tracing::error!(code = "link_failed", output = %name, undefined = undefined.len(), "{name} link FAILED, {} undefined symbols", undefined.len()));
         let text = if undefined.is_empty() {
             compile::short(&res.said, 3000)
         } else {
@@ -1221,7 +1221,7 @@ fn link_forwarder(
     let res = link::run(&cmd, &dst, cc_id, &|t: &str| r.log(t))?;
     if !res.ok {
         let text = compile::short(&res.said, 3000);
-        r.log(format!("{NR_FORWARDER} link FAILED"));
+        r.trace(|| tracing::error!(code = "link_failed", output = NR_FORWARDER, "{NR_FORWARDER} link FAILED"));
         r.log(text.as_str());
         return Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }));
     }

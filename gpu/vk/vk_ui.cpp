@@ -532,6 +532,8 @@ void ui_tick() {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by menu_record_image)
         if (menu_is_open()) in.flags = MKW_UI_IN_MENU_OPEN | (hosting ? MKW_UI_IN_HOSTED : 0u);
         if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's: a headless run's only input)
+        else if (const uint32_t lost = host_nav.exchange(0))
+            logf("vk: UI: the menu script's keys 0x%x not handed over: no hosted page (asked %d)", lost, asked_host ? 1 : 0);
     } else if (menu_is_open() && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
         in.flags = MKW_UI_IN_MENU_OPEN;
         if (text_on && host->take_text) {

@@ -1668,6 +1668,9 @@ void menu_tick() {
         if (next && start && sscanf(next, "%lf:%7[A-Z]%n", &at, key, &n) == 2 && (prof_now() - start) / 1e9 >= at) {
             static const char* names[] = {"INS", "UP", "DOWN", "LEFT", "RIGHT", "ESC", "", "ENTER", "", "", "TABL", "TABR"};
             for (int i = 0; i < 12; i++) press[i] |= *names[i] && !strcmp(key, names[i]);
+            // (each scripted key in the log, and where it went: a test's walk read back against its shots)
+            logf("vk: menu script: %s at %.1f s (%s)", key, (prof_now() - start) / 1e9,
+                 ui_hosted() ? "to the hosted page" : open_now.load() ? "the menu open, no hosted page yet" : "the menu closed");
             if (ui_hosted()) {   // ((longshot) UI's hosted page takes its input itself: the script's keys handed to it)
                 static const struct { const char* name; uint32_t nav; } navs[] = {
                     {"UP", MKW_UI_NAV_UP}, {"DOWN", MKW_UI_NAV_DOWN}, {"LEFT", MKW_UI_NAV_LEFT}, {"RIGHT", MKW_UI_NAV_RIGHT},

@@ -111,7 +111,8 @@ pub struct Game {
     pub plays: Vec<serde_json::Value>,
     pub voices_seen: BTreeSet<u64>,
     /// The tested mod's script time in each frame since it started, ns (`game.scriptTime`): the runtime's own count of
-    /// its callbacks', its UI flushes' and its collector's time, on the real clock (the fake host's clocks are the test's).
+    /// its callbacks', its UI flushes' and its collector's CPU time, on the OS's thread CPU clock (the fake host's clocks are
+    /// the test's).
     pub script_ns: Vec<i64>,
     /// The game's disk (the mods' stores in memory).
     pub disk: Arc<TestDisk>,
@@ -876,11 +877,12 @@ impl Session {
         }
         self.audio_frame(n);
         {
-            // (the tested mod's time this frame on the real clock, as its runtime counted it: the fake host's CPU
-            // clocks are the test's, so its budgets' count would say nothing of what the mod costs)
+            // (the tested mod's time this frame on the OS's thread CPU clock, as its runtime counted it: the fake host's
+            // CPU clocks are the test's, so its budgets' count would say nothing of what the mod costs; CPU, not the
+            // wall's, so a busy PC (a CI runner, a build beside) does not fail a cost check)
             let id = ModId::new(self.game.borrow().id.as_str());
             if let Some(st) = self.scripts.stats(&id) {
-                self.game.borrow_mut().script_ns.push(st.frame_real_ns);
+                self.game.borrow_mut().script_ns.push(st.frame_os_cpu_ns);
             }
         }
         self.reap();

@@ -96,8 +96,8 @@ controller, and wait for the game to answer.
 
 The fake game alone also gives `game.scriptTime`: your mod's script time in each frame since it started, `{ frames: [ms,
 ...], maxMs }`, as the runtime counts it for the [budgets](scripting.md) (its callbacks', its UI flushes' and its
-collector's), on the real clock (the fake game's own clocks are the test's, and never run out a budget). It is this
-PC's time, so a ceiling on it is a cost check with room to spare, not an exact budget: system/menu's test holds a frame
+collector's), on the OS's CPU clock for the script's thread (the fake game's own clocks are the test's, and never run
+out a budget): CPU time, not the wall's, so a busy PC's wait for a core is not in it. It is this PC's time, so a ceiling on it is a cost check with room to spare, not an exact budget: system/menu's test holds a frame
 of its open page under 1 ms and a tab or page switched to under 3 ms. `mod test --echo` prints what a test file logs
 too, as `[test info]` lines: a cost test's numbers.
 

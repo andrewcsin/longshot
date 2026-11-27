@@ -145,6 +145,7 @@ impl Tables {
             .filter_map(|r| r.get("builds").and_then(toml::Value::as_table))
             .flat_map(|b| b.keys().cloned())
             .collect();
+        keys.sort();
         keys.sort_by_key(String::len);
         let mut out: Vec<String> = Vec::new();
         for k in keys {

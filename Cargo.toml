@@ -39,6 +39,7 @@ members = [
     "game/crates/api",
     "game/crates/script",
     "game/crates/mod-format",
+    "game/crates/mod-manifest",
     "game/crates/mods-stamp",
     "game/crates/profile-mods",
     "game/crates/mod-store",
@@ -108,6 +109,7 @@ api = { path = "game/crates/api" }
 script = { path = "game/crates/script" }
 longshot-game = { path = "game/crates/longshot-game" }
 mod-format = { path = "game/crates/mod-format" }
+mod-manifest = { path = "game/crates/mod-manifest" }
 mods-stamp = { path = "game/crates/mods-stamp" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }
@@ -140,7 +142,9 @@ shaderc = { version = "=0.10.1", features = ["build-from-source"] }
 thiserror = "2.0"
 sha1_smol = "1.0"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
-toml = "1.1"
+# (preserve_order: a mod.toml's tables read in the order written, as the schema crate keeps a mod.json's; the few
+# readers whose result hung on sorted keys sort them themselves)
+toml = { version = "1.1", features = ["preserve_order"] }
 ruzstd = "=0.8.3"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 sha2 = "=0.10.9"

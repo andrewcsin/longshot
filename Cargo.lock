@@ -121,6 +121,7 @@ dependencies = [
  "host-sys",
  "jsonschema",
  "lewton",
+ "mod-manifest",
  "mod-store",
  "mods-stamp",
  "profile-mods",
@@ -855,6 +856,7 @@ version = "0.1.0"
 dependencies = [
  "host-sys",
  "miniz_oxide 0.8.9",
+ "mod-manifest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1803,6 +1805,7 @@ dependencies = [
  "build-core",
  "libc",
  "lz4_flex",
+ "mod-manifest",
  "mods-stamp",
  "profile-mods",
  "ruzstd",
@@ -3225,6 +3228,15 @@ dependencies = [
  "oxc_span",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mod-manifest"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -5215,6 +5227,7 @@ dependencies = [
 name = "schema"
 version = "0.1.0"
 dependencies = [
+ "mod-manifest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

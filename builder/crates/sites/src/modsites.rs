@@ -240,11 +240,13 @@ pub fn check_mod_site(raw: &Value) -> Result<ModSite, String> {
     if let Some((k, why)) = not_mods.iter().find(|(k, _)| raw.contains_key(*k)) {
         return Err(format!("{k}: {why}"));
     }
-    let builds: Vec<(String, Table)> = raw
+    // (by build key: the first site below is the lowest build's, whatever order the file has them in)
+    let mut builds: Vec<(String, Table)> = raw
         .get("builds")
         .and_then(Value::as_table)
         .map(|b| b.iter().filter_map(|(k, v)| Some((k.clone(), v.as_table()?.clone()))).collect())
         .unwrap_or_default();
+    builds.sort_by(|a, b| a.0.cmp(&b.0));
     for (k, e) in &builds {
         if let Some(bad) = e.keys().find(|key| !MOD_ENTRY_KEYS.contains(&key.as_str())) {
             return Err(format!("builds.{k}: {bad}: a mod's entry for a build holds {}", MOD_ENTRY_KEYS.join(", ")));

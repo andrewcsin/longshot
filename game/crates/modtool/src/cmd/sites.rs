@@ -223,7 +223,9 @@ fn toml_value(key: &str, v: &toml::Value) -> String {
 /// but its `fn`, `signature` replaced by `signature` when given.
 fn entry_text(entry: u64, from: Option<&Table>, signature: Option<&str>) -> String {
     let mut parts = vec![format!("fn = \"{}\"", function(entry))];
-    for (k, v) in from.into_iter().flatten() {
+    let mut from: Vec<(&String, &toml::Value)> = from.into_iter().flatten().collect();
+    from.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in from {
         if k == "fn" || (k == "signature" && signature.is_some()) {
             continue;
         }
@@ -257,6 +259,7 @@ fn port(rows: &[Table], new: (&Space<'_>, &str), old: Option<(&Space<'_>, &str)>
         }
         let mut keys: Vec<String> =
             row.get("builds").and_then(toml::Value::as_table).map(|b| b.keys().cloned().collect()).unwrap_or_default();
+        keys.sort();
         if let Some((_, id)) = old {
             keys.sort_by_key(|k| !id.starts_with(k.as_str()));
         }

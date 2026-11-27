@@ -359,9 +359,11 @@ impl Services {
             a.down = down;
             let by_key = !taken && held_key;
             let by_pad = !taken && a.chord != 0 && buttons & a.chord == a.chord;
-            if taken {
+            // (only a key or chord held while taken waits for its let-go: a scripted run's unfocused window reads
+            // taken at every frame no bridge key is held, and an action whose key was up all that while fires at once)
+            if taken && down {
                 a.wait_up = true;
-            } else if a.wait_up && !by_key && !by_pad {
+            } else if !taken && a.wait_up && !by_key && !by_pad {
                 a.wait_up = false;
             }
             a.by_pad = by_pad && !a.wait_up;

@@ -46,7 +46,7 @@
 
 use build_core::report::{Event, Format, Reporter, Stage};
 use build_core::{Error, Result};
-use build_driver::layout::{self, Stores, Work};
+use build_driver::layout;
 use build_driver::{BuildOptions, CompileShaders, GameSource, GuestProfile, Places, Stages, Upscaler, build, env};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -60,6 +60,7 @@ mod info;
 mod output;
 mod play;
 mod progress;
+mod romfs;
 mod self_update;
 mod single;
 mod steam_cmd;
@@ -80,6 +81,7 @@ const USAGE: &str =
        longshot-builder check --game <file.nup | dump folder>
        longshot-builder image --game <...> --work <dir> [--out <folder>] [--root <tools>]
        longshot-builder index --game <file.nup | dump folder> --out <folder>
+       longshot-builder extract-romfs --game <file.nup | dump folder> --out <folder>
        longshot-builder lift --work <dir> [--root <tools>] [--store <dir>] [--jobs N]
        longshot-builder compile --work <dir> [--root <tools>] [--store <dir>] [--jobs N] [--upscaler ..]
                               [--only renderer|game | --dry-run | --third-party-objects <dir>]
@@ -207,6 +209,9 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                     .map_err(|_| Usage("--jobs: 1 or more, or 0 for automatic".into()))?
             }
             "--output" => a.output = Some(output::Output::parse(&value()?).map_err(Usage)?),
+            flag if flag.starts_with("--output=") => {
+                a.output = Some(output::Output::parse(&flag["--output=".len()..]).map_err(Usage)?);
+            }
             flag if FLAG_VARS.iter().any(|(f, _)| *f == flag) => {
                 let var = FLAG_VARS.iter().find(|(f, _)| *f == flag).map(|(_, v)| *v).unwrap_or_default();
                 a.flags.push((var, value()?));
@@ -310,7 +315,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "perf-report" => need(&a.folder, "a game folder"),
         "check" => need(&a.game, "--game"),
         "image" => need(&a.game, "--game").or_else(|| need(&a.work, "--work")),
-        "index" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
+        "index" | "extract-romfs" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
         "verify" => need(&a.out, "--out"),
         "lift" | "compile" => need(&a.work, "--work"),
         "sources" => None,
@@ -438,7 +443,7 @@ fn build_cmd(a: &Args, release: Option<&str>, builder: &str, version: &Path) -> 
             let kind =
                 if a.command == "build" { crash::build_report::FIRST_BUILD } else { crash::build_report::UPDATE };
             after::build_began(&o, kind);
-            let done = play::shown_build(&o, run_build, format(a), Some("Longshot is building the game"));
+            let done = play::shown_build(&o, run_build, format(a), Some("Longshot is building the game"), false);
             after::build_ended(&done, release, builder);
             after::wait_sent();
             done
@@ -471,16 +476,29 @@ fn run_build(
     o: &BuildOptions,
     format: Format,
     observer: Option<build_core::report::Observer>,
+    launching: bool,
 ) -> std::result::Result<(), String> {
-    let p = Places::of(o).map_err(|e| say_error(&Reporter::stdout(format), e, None))?;
+    let mut r = Reporter::stdout(format).observed(observer);
+    let p = Places::resolve(o, |work, jobs| {
+        if build::report_plan(o, work, jobs, launching, &r) {
+            r.stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
+        }
+    })
+    .map_err(|e| say_error(&r, e, None))?;
     let log = p.work.log();
     on_panic(format, [Some(log.clone()), o.log.clone()].into_iter().flatten().collect());
     let mut files: Vec<&Path> = vec![&log];
     if let Some(l) = &o.log {
         files.push(l);
     }
-    let r = Reporter::to(format, Box::new(build_driver::log::Tee::new(Box::new(std::io::stdout()), &files)))
-        .observed(observer);
+    let tee = build_driver::log::Tee::new(Box::new(std::io::stdout()), &files, |error| {
+        if format == Format::Json {
+            r.warn("log_unavailable", error);
+        } else {
+            eprintln!("{error}");
+        }
+    });
+    r.set_output(Box::new(tee));
     build::build(o, &p, &Stages::real(), &r).map(|_| ()).map_err(|e| say_error(&r, e, Some(&log)))
 }
 
@@ -520,7 +538,7 @@ fn verify_cmd(a: &Args) -> ExitCode {
                     }
                 }
                 o.prepare_shaders = !a.no_prepare;
-                run_build(&o, format(a), None)?;
+                run_build(&o, format(a), None, false)?;
                 let after = verify::verify(&out, jobs).map_err(fail)?;
                 let damaged = |rel: &String| after.missing.contains(rel) || after.changed.contains(rel);
                 repaired.extend(left.damaged().into_iter().filter(|rel| !damaged(rel)));
@@ -631,7 +649,7 @@ fn mod_cmd(
 ) -> ExitCode {
     let m = match split_mod_args(args) {
         Ok(m) => m,
-        Err(why) => return usage_error(why, args.windows(2).any(|w| w[0] == "--output" && w[1] == "json")),
+        Err(why) => return usage_error(why, output::json_requested(args)),
     };
     let out = output::set(m.output);
     if let Some(c) = &m.cache {
@@ -647,8 +665,9 @@ fn mod_cmd(
                 return failed;
             }
         };
-        let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
-        let builder = builder_stamp(exe, carried::SOURCES);
+        let carried = build_driver::sources::embedded();
+        let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
+        let builder = builder_stamp(exe, carried);
         let status = play::run_with(exe, &play_args, run_build, release.as_deref(), &builder, &extra);
         u8::try_from(status).map_or(failed, ExitCode::from)
     };
@@ -671,7 +690,8 @@ fn doctor_cmd(a: &Args, exe: &Path) -> ExitCode {
         None => build_driver::play::default_profile(&version),
     };
     let cache = layout::cache_root(build_driver::env_os);
-    let unpack = !carried::SOURCES.is_empty() && build_driver::sources::unpacks_now(carried::SOURCES, &cache);
+    let carried = build_driver::sources::embedded();
+    let unpack = !carried.is_empty() && build_driver::sources::unpacks_now(carried, &cache);
     let places = doctor::Places { version, cache, profile };
     if doctor::run(&places, exe, unpack, &Reporter::stdout(format(a))) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
@@ -699,13 +719,7 @@ fn from_source_cmd(a: &Args) -> ExitCode {
 
 /// The places of a developer's one-stage command in `--work`.
 fn dev_places(a: &Args) -> Result<Places> {
-    let root = layout::tree_root(a.root.as_deref(), env)?;
-    let cache = layout::cache_root(build_driver::env_os);
-    let work = a.work.clone().unwrap_or_default();
-    let work = Work::at(std::path::absolute(&work).unwrap_or(work));
-    let stores = Stores { root: layout::store_root(a.store.as_deref(), &cache, env) };
-    let jobs = build_core::jobs::chosen(a.jobs, env("LONGSHOT_JOBS").as_deref())?;
-    Ok(Places { root, out: a.out.clone().unwrap_or_else(|| work.dir.join("folder")), work, stores, jobs })
+    build::stage_places(a.root.as_deref(), a.work.as_deref(), a.out.as_deref(), a.store.as_deref(), a.jobs)
 }
 
 /// A command other than a build: whether its answer is yes (`check`).
@@ -716,6 +730,7 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
     match a.command.as_str() {
         "check" => return build::check(&game()?, &st, r),
         "index" => build::index_only(&game()?, a.out.as_deref().unwrap_or(Path::new(".")), &st, r)?,
+        "extract-romfs" => romfs::run(&game()?, a.out.as_deref().unwrap_or(Path::new(".")), r)?,
         "image" => {
             let p = dev_places(a)?;
             build::read_only(&game()?, &p.root, &p.work, &p.out, None, &st, r)?;
@@ -765,10 +780,13 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
                 r.log(format!("tool {name}: {}", dir.display()));
             }
             // (the game's Rust it links a build of that tree with: a release's check looks for the line)
-            let (rust, triple) = build_driver::sources::embedded_rust();
-            r.log(match build_compile::rust::Target::from_triple(triple).filter(|_| !rust.is_empty()) {
+            r.log(match build_driver::sources::carried_rust(&u.dir) {
                 None => "the game's Rust: none carried".to_string(),
-                Some(t) => format!("the game's Rust: carried for {} ({} KB)", t.platform(), rust.len() >> 10),
+                Some(c) => format!(
+                    "the game's Rust: carried for {} ({} KB)",
+                    c.target.platform(),
+                    std::fs::metadata(&c.library).map_or(0, |m| m.len() >> 10)
+                ),
             });
         }
         "prepare" => {
@@ -923,17 +941,12 @@ fn unicode_args(args: impl Iterator<Item = std::ffi::OsString>) -> std::result::
 /// A command line it does not take: said on stderr with the usage, and as an `error` event (`usage`) with `--output json`,
 /// so a launcher reading the events sees why; exit status 2.
 fn usage_error(why: String, json: bool) -> ExitCode {
-    eprintln!("longshot-builder: {why}\n{USAGE}");
     if json {
         Reporter::stdout(Format::Json).send(Event::Error { code: "usage", text: format!("longshot-builder: {why}") });
+    } else {
+        eprintln!("longshot-builder: {why}\n{USAGE}");
     }
     ExitCode::from(2)
-}
-
-/// The sources this program carries and the game's Rust built from them (build.rs: `LONGSHOT_SOURCES`,
-/// `LONGSHOT_GAME_RUST`).
-mod carried {
-    include!(concat!(env!("OUT_DIR"), "/sources.rs"));
 }
 
 /// The stamp of this builder that play's fast check compares (build_driver::play): the release it carries
@@ -955,12 +968,8 @@ fn builder_stamp(exe: &Path, pack: &[u8]) -> String {
     }
 }
 
-/// The cache of a release's program run with no cache named (no `--cache`, no `LONGSHOT_CACHE`): `cache/` beside the
-/// program, its version folder's own, so a version folder is whole by itself (portable: the unpacked tools and
-/// sources, the work folders, the stores, the runtimes; the licences' note stays this PC's, build_driver::layout's
-/// data folder). None for a developer's build (`carries`: a pack inside; without one the per-user cache, shared with
-/// every other developer's build), for `dev`, `--version` and the usage, and when that folder can't be made there (a
-/// program in a folder the player can't write: the per-user cache). `get`: the environment.
+/// Use a marked launcher's cache for its versions. Standalone releases keep older populated
+/// sibling caches; fresh Windows and Linux releases use the installed launcher's cache.
 fn portable_cache(
     exe: &Path,
     args: &[String],
@@ -973,7 +982,14 @@ fn portable_cache(
     if !carries || named || own {
         return None;
     }
-    let dir = exe.parent()?.join("cache");
+    let version = exe.parent()?;
+    if let Some((_, cache)) = build_driver::layout::portable_launcher_folders(version) {
+        return Some(cache);
+    }
+    let dir = version.join("cache");
+    if cfg!(any(target_os = "linux", windows)) {
+        return build_driver::layout::populated(&dir).then_some(dir);
+    }
     (dir.is_dir() || std::fs::create_dir(&dir).is_ok()).then_some(dir)
 }
 
@@ -986,20 +1002,37 @@ fn version_line(pack: &[u8]) -> String {
 }
 
 fn main() -> ExitCode {
-    // (Windows: the version folder's Longshot.exe is a windowed program, release_cmd.rs: what it starts opens no window;
-    // started from a terminal, it says what it does there)
+    build_core::report::console::init("longshot", "longshot_builder");
+    // (Windows: the version folder's Longshot.exe is a windowed program, release::swap::windowed: what it starts opens
+    // no window; started from a terminal, it says what it does there)
     build_core::hidden_console();
     // (Windows: the builder in its own job, so all it starts is from its creation and ends with it; the game breaks
     // away, play.rs)
     build_core::join_job();
-    build_driver::sources::set_embedded(carried::SOURCES);
-    build_driver::sources::set_embedded_rust(carried::GAME_RUST, carried::GAME_RUST_TARGET);
+    // (the pack this program carries, at the end of its own file: build_driver::sources)
+    let damaged = build_driver::sources::load_carried().err();
     let args: Vec<String> = match unicode_args(std::env::args_os().skip(1)) {
         Ok(a) => a,
-        Err(why) => return usage_error(why, false),
+        Err(why) => {
+            let args = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+            return usage_error(why, output::json_requested(&args));
+        }
     };
+    let json = output::json_requested(&args);
+    if json {
+        on_panic(Format::Json, Vec::new());
+    }
+    // (a program cut short or damaged does nothing but say so, as an `error` event with `--output json`, so a launcher
+    // downloads it again; `dev`, `self-update` and the usage still run)
+    if let Some(e) = damaged
+        && !matches!(args.first().map(String::as_str), Some("dev" | "self-update" | "--help" | "-h" | "help"))
+    {
+        say_error(&Reporter::stdout(if json { Format::Json } else { Format::Text }), e, None);
+        return ExitCode::FAILURE;
+    }
+    let carried = build_driver::sources::embedded();
     let exe = std::env::current_exe().unwrap_or_default();
-    if let Some(cache) = portable_cache(&exe, &args, !carried::SOURCES.is_empty(), |k| std::env::var_os(k)) {
+    if let Some(cache) = portable_cache(&exe, &args, !carried.is_empty(), |k| std::env::var_os(k)) {
         // (a folder whose name is not Unicode: said, not changed into another folder's name)
         match cache.to_str() {
             Some(c) => build_driver::set_flag("LONGSHOT_CACHE", c),
@@ -1009,22 +1042,26 @@ fn main() -> ExitCode {
                         "the folder {} is not named in Unicode: move Longshot to a folder that is",
                         cache.display()
                     ),
-                    false,
+                    json,
                 );
             }
         }
     }
     // (what the last self-update left: the program before it deleted, or put back after an update cut short)
     if let Some(done) = release::swap::tidy(&exe) {
-        eprintln!("longshot-builder: {done}");
+        if json {
+            Reporter::stdout(Format::Json).log(done);
+        } else {
+            eprintln!("longshot-builder: {done}");
+        }
     }
     // (the builder's flags before `mod` too, as docs/modding/tools.md writes the line: the mod tools, never a play)
     if let Some(line) = mod_line(&args) {
         return mod_cmd(&exe, &line, &build_driver::modhook::run);
     }
     if let Some(game_args) = play::wanted(&exe, &args) {
-        let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
-        let builder = builder_stamp(&exe, carried::SOURCES);
+        let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
+        let builder = builder_stamp(&exe, carried);
         // (the game's status as it is: on Windows a 32-bit one)
         std::process::exit(play::run(&exe, &game_args, run_build, release.as_deref(), &builder));
     }
@@ -1033,12 +1070,12 @@ fn main() -> ExitCode {
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("fetch") => return fetch_cmd::run(&args[1..]),
         Some("self-update") => {
-            let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
+            let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
             return self_update::run(&args[1..], release.as_deref());
         }
         Some("info") => {
-            let carries = build_driver::sources::carried_release(carried::SOURCES);
-            let stamp = builder_stamp(&exe, carried::SOURCES);
+            let carries = build_driver::sources::carried_release(carried);
+            let stamp = builder_stamp(&exe, carried);
             let me = info::Me {
                 exe: &exe,
                 release: carries.as_ref().map(|(r, _)| r.as_str()),
@@ -1048,11 +1085,11 @@ fn main() -> ExitCode {
             return info::run(&args[1..], &me);
         }
         Some("--version") => {
-            println!("{}", version_line(carried::SOURCES));
+            Reporter::stdout(if json { Format::Json } else { Format::Text }).log(version_line(carried));
             return ExitCode::SUCCESS;
         }
         Some("--help" | "-h" | "help") => {
-            println!("{USAGE}");
+            Reporter::stdout(if json { Format::Json } else { Format::Text }).log(USAGE);
             return ExitCode::SUCCESS;
         }
         _ => {}
@@ -1064,22 +1101,23 @@ fn main() -> ExitCode {
     }
     let a = match parse(&args) {
         Ok(a) => a,
-        Err(Usage(why)) => return usage_error(why, args.windows(2).any(|w| w[0] == "--output" && w[1] == "json")),
+        Err(Usage(why)) => return usage_error(why, json),
     };
     output::set(a.output);
     for (var, value) in &a.flags {
         build_driver::set_flag(var, value);
     }
     // (the first run of a release unpacks what it carries before anything: said, so a launcher shows it)
-    if unpacks_carried(&a, env)
-        && build_driver::sources::unpacks_now(carried::SOURCES, &layout::cache_root(build_driver::env_os))
-        && !carried::SOURCES.is_empty()
+    if !matches!(a.command.as_str(), "build" | "update")
+        && unpacks_carried(&a, env)
+        && build_driver::sources::unpacks_now(carried, &layout::cache_root(build_driver::env_os))
+        && !carried.is_empty()
     {
         Reporter::stdout(format(&a)).stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
     }
     if matches!(a.command.as_str(), "build" | "update") {
-        let release = build_driver::sources::carried_release(carried::SOURCES).map(|(release, _)| release);
-        let builder = builder_stamp(&exe, carried::SOURCES);
+        let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
+        let builder = builder_stamp(&exe, carried);
         return build_cmd(&a, release.as_deref(), &builder, exe.parent().unwrap_or(Path::new(".")));
     }
     if a.command == "verify" {
@@ -1162,9 +1200,8 @@ mod tests {
             (Some(4), Some(output::Output::Json), Some(CompileShaders::All))
         );
         assert_eq!(format(&a), Format::Json);
-        for gone in ["--json", "--progress-lines"] {
-            assert!(args(&format!("build --game g --out o {gone}")).is_err(), "{gone}: --output's now");
-        }
+        assert!(args("build --game g --out o --json").is_err());
+        assert!(args("build --game g --out o --progress-lines").is_err());
         assert!(args("build --game g --out o --output lines").is_err());
         assert_eq!(a.upscalers, Some(vec![Upscaler::Fsr4]));
         assert_eq!(args("update /games/L").ok().unwrap().folder, Some(PathBuf::from("/games/L")));
@@ -1345,7 +1382,13 @@ mod tests {
         let exe = d.join("Longshot.x86_64");
         let none = |_: &str| None;
         let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        assert_eq!(portable_cache(&exe, &[], true, none), Some(d.join("cache")), "play: beside it");
+        if cfg!(any(target_os = "linux", windows)) {
+            assert!(portable_cache(&exe, &[], true, none).is_none(), "a first release uses the shared launcher cache");
+            std::fs::create_dir(d.join("cache")).unwrap();
+            assert!(portable_cache(&exe, &[], true, none).is_none(), "an empty folder carries no cache");
+            std::fs::write(d.join("cache/existing"), b"keep").unwrap();
+        }
+        assert_eq!(portable_cache(&exe, &[], true, none), Some(d.join("cache")), "existing portable cache");
         assert!(d.join("cache").is_dir());
         assert_eq!(portable_cache(&exe, &w("build --game g --profile p"), true, none), Some(d.join("cache")));
         assert_eq!(portable_cache(&exe, &w("-- --cache x"), true, none), Some(d.join("cache")), "the game's argument");
@@ -1354,7 +1397,14 @@ mod tests {
         assert_eq!(portable_cache(&exe, &w("--cache=/c"), true, none), None);
         let set = |k: &str| (k == "LONGSHOT_CACHE").then(|| "/dev-cache".into());
         assert_eq!(portable_cache(&exe, &[], true, set), None, "dev.py's LONGSHOT_CACHE");
-        for own in ["dev release sources", "--version", "help"] {
+        let portable = d.join("Longshot");
+        let version = portable.join("data/versions/nightly");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(portable.join(".portable"), "").unwrap();
+        let carried = version.join("Longshot");
+        assert_eq!(portable_cache(&carried, &[], true, none), Some(portable.join("cache/longshot-builder")));
+        assert_eq!(portable_cache(&carried, &w("--cache /explicit"), true, none), None);
+        for own in ["dev tools check", "--version", "help"] {
             assert_eq!(portable_cache(&exe, &w(own), true, none), None, "{own}");
         }
         assert_eq!(portable_cache(&d.join("missing/Longshot.x86_64"), &[], true, none), None, "can't be made there");

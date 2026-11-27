@@ -14,7 +14,6 @@ build-core.workspace = true
 build-driver.workspace = true
 cfg.workspace = true
 crash.workspace = true
-crc32fast.workspace = true
 edits.workspace = true
 flate2.workspace = true
 game-files.workspace = true
@@ -31,10 +30,13 @@ serde_json.workspace = true
 sha2.workspace = true
 sites.workspace = true
 steam.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 ui.workspace = true
 
-[build-dependencies]
-# (build.rs compresses the game's Rust a release carries)
+[dev-dependencies]
+game-files = { workspace = true, features = ["testkit"] }
+release = { workspace = true, features = ["testkit"] }
 ruzstd.workspace = true
 
 [lints]

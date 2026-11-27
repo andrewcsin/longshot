@@ -1,4 +1,4 @@
-//! A release's files beside its full file (`longshot-builder dev release fetch-bases`, `deltas`, `files`): the earlier
+//! A release's files beside its full file (`longshot-packager release fetch-bases`, `deltas`, `files`): the earlier
 //! releases' full files of its channel (a nightly's: and the latest stable's), a delta from each, and the manifest a
 //! launcher reads (docs/dev/reference/releases.md).
 //!
@@ -19,6 +19,7 @@
 //! --long=LONG --patch-from=<its file> <delta>` (any zstd 1.4.5 or later, with a window of 2^LONG), and checks the
 //! result against "full"'s SHA-256; else it downloads the full file.
 
+use build_core::report::console;
 use build_driver::tools::{archive, store};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -128,7 +129,7 @@ fn curl_file(url: &str, to: &Path, sha256: &str, size: u64) -> Result<(), String
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
-    let got = build_core::child::status(
+    let got = console::tool_status(
         plain_curl()
             .args(["--speed-limit", "1024", "--speed-time", "60", "--max-filesize", &size.to_string(), "-o"])
             .arg(&part)
@@ -392,7 +393,7 @@ pub fn manifest_text(v: Value) -> String {
 
 fn zstd(args: &[&std::ffi::OsStr]) -> Result<bool, String> {
     let z = archive::zstd()?;
-    build_core::child::status(build_core::child::command(&z).args(args))
+    console::tool_status(build_core::child::command(&z).args(args))
         .map(|s| s.success())
         .map_err(|e| format!("zstd did not start: {e}"))
 }
@@ -420,14 +421,18 @@ pub fn deltas(d: &Deltas<'_>, say: &mut dyn FnMut(String)) -> Result<PathBuf, St
         None => Vec::new(),
     };
     names.sort();
-    let mut list = Vec::new();
     let long = format!("--long={LONG}");
-    for base in names {
-        let Some(from) = base.strip_prefix("longshot-builder-").and_then(|r| r.strip_suffix(&suffix)) else { continue };
-        if from.is_empty() || from == d.version {
-            continue;
-        }
-        let path = d.bases.unwrap_or(Path::new("")).join(&base);
+    let bases: Vec<(String, String)> = names
+        .into_iter()
+        .filter_map(|base| {
+            let from = base.strip_prefix("longshot-builder-").and_then(|r| r.strip_suffix(&suffix))?.to_string();
+            (!from.is_empty() && from != d.version).then_some((base, from))
+        })
+        .collect();
+    // (each base's delta made and checked at once beside the others: zstd at -19 with --long is one core's work, and the
+    // release runner has two; the manifest lists them in their `from`'s order whatever order they end in)
+    let one = |base: &str, from: &str| -> Result<(Value, u64), String> {
+        let path = d.bases.unwrap_or(Path::new("")).join(base);
         let delta = d.out.join(delta_name(from, d.version, d.platform));
         let patch_from = format!("--patch-from={}", path.display());
         let os = |s: &str| std::ffi::OsString::from(s);
@@ -462,15 +467,27 @@ pub fn deltas(d: &Deltas<'_>, say: &mut dyn FnMut(String)) -> Result<PathBuf, St
         }
         let _ = std::fs::remove_file(&back);
         let (delta_sha, delta_size) = sha(&delta)?;
-        list.push(json!({
-            "from": from,
-            "from_sha256": sha(&path)?.0,
-            "name": delta.file_name().map(|n| n.to_string_lossy().into_owned()),
-            "size": delta_size,
-            "sha256": delta_sha,
-            "long": LONG,
-        }));
-        say(format!("delta from {from}: {} KB", delta_size >> 10));
+        Ok((
+            json!({
+                "from": from,
+                "from_sha256": sha(&path)?.0,
+                "name": delta.file_name().map(|n| n.to_string_lossy().into_owned()),
+                "size": delta_size,
+                "sha256": delta_sha,
+                "long": LONG,
+            }),
+            delta_size,
+        ))
+    };
+    let made: Vec<Result<(Value, u64), String>> = std::thread::scope(|scope| {
+        let running: Vec<_> = bases.iter().map(|(base, from)| scope.spawn(|| one(base, from))).collect();
+        running.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("a delta's thread panicked".into()))).collect()
+    });
+    let mut list = Vec::new();
+    for ((_, from), result) in bases.iter().zip(made) {
+        let (entry, size) = result?;
+        say(format!("delta from {from}: {} KB", size >> 10));
+        list.push(entry);
     }
     list.sort_by(|a, b| a["from"].as_str().cmp(&b["from"].as_str()));
     let stamps = match d.stamps {
@@ -550,11 +567,15 @@ pub fn files(f: &Files<'_>, net: &Net<'_>, say: &mut dyn FnMut(String)) -> Resul
         }
         None => build_core::child::command(&full),
     };
-    let ran = build_core::child::status(
-        cmd.args(["stamps", "--output", "json", "--cache"]).arg(work.join("stamps-cache")).stdout(file),
-    )
-    .map_err(|e| format!("{} did not start: {e}", full.display()))?;
-    if !ran.success() {
+    cmd.args(["stamps", "--output", "json", "--cache"])
+        .arg(work.join("stamps-cache"))
+        .stdout(file)
+        .stderr(std::process::Stdio::piped());
+    let ran = build_core::child::spawn(&mut cmd)
+        .and_then(|child| child.wait_with_output())
+        .map_err(|e| format!("{} did not start: {e}", full.display()))?;
+    console::tool_output(&ran);
+    if !ran.status.success() {
         return Err("longshot-builder stamps failed".into());
     }
     let d = Deltas {

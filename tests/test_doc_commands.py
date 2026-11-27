@@ -19,12 +19,12 @@ COMMANDS = {
     f"{BUILDER}/main.rs": [
         "build", "update", "check", "image", "index", "lift", "compile", "prepare", "share", "sources", "perf-report",
         "stamps", "storage", "verify", "steam-shortcut", "doctor", "from-source", "panic-test", "dev", "diagnostics",
-        "fetch", "self-update", "info", "mod", "help",
+        "fetch", "self-update", "info", "mod", "help", "extract-romfs",
     ],
     f"{BUILDER}/play.rs": ["play"],
 }
 DEV_COMMANDS = {
-    f"{BUILDER}/dev/mod.rs": ["discover", "sites", "site-hooks", "lift", "words", "profile", "decode", "tools", "release"],
+    f"{BUILDER}/dev/mod.rs": ["discover", "sites", "site-hooks", "lift", "words", "profile", "decode", "tools"],
 }
 MOD_COMMANDS = {
     "game/crates/modtool/src/lib.rs": [

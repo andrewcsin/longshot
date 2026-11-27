@@ -1,7 +1,7 @@
 //! The Rust the game links: `liblongshot_rs.a`, the workspace's one staticlib (longshot-rs/, over game/crates/).
 //!
 //! A player's build compiles no Rust: a release's longshot-builder carries the library for its own platform, built from
-//! the tree it carries (longshot-builder's build.rs, `LONGSHOT_GAME_RUST`, beside the pack `LONGSHOT_SOURCES` names),
+//! the tree it carries, in that tree (`longshot-rs/prebuilt/<platform>/`, build-driver's `sources::carried_rust_path`),
 //! and a build of that tree for that platform links it ([`Carried`], which build-driver gives only for the carried
 //! tree). Any other build (a checkout's: a developer's tree, whatever its Rust; another platform's; a program that
 //! carries none) builds it with cargo: `cargo build -p longshot-rs --profile game --target <the game's>`, into the work

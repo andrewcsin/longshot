@@ -41,13 +41,19 @@ pub struct Places {
 impl Places {
     /// The places of a build of `o`.
     pub fn of(o: &BuildOptions) -> Result<Places> {
-        let root = layout::tree_root(o.root.as_deref(), env)?;
+        Self::resolve(o, |_, _| {})
+    }
+
+    /// Determine the work folder and worker count before unpacking the tools.
+    pub fn resolve(o: &BuildOptions, before_tools: impl FnOnce(&Work, usize)) -> Result<Places> {
         let out = layout::game_folder(&o.out);
         let cache = layout::cache_root(crate::env_os);
         let work = o.work.clone().unwrap_or_else(|| layout::default_work(&cache, &out));
         let work = Work::at(std::path::absolute(&work).unwrap_or(work));
         let stores = Stores { root: layout::store_root(o.store.as_deref(), &cache, env) };
         let jobs = build_core::jobs::chosen(o.jobs, env("LONGSHOT_JOBS").as_deref())?;
+        before_tools(&work, jobs);
+        let root = layout::tree_root(o.root.as_deref(), env)?;
         Ok(Places { root, out, work, stores, jobs })
     }
 }
@@ -128,7 +134,7 @@ pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -
     c.jobs = Some(p.jobs);
     c.store = Some(p.stores.compile());
     // (the game's Rust the program carries, when the tree is the one it carries: no cargo in a player's build)
-    c.carried_rust = crate::sources::carried_rust(&p.root, &p.work.dir)?;
+    c.carried_rust = crate::sources::carried_rust(&p.root);
     // (a player's build: no console window, the shaders prepared before the title)
     c.settings.release = true;
     c.settings.fsr = upscalers.contains(&Upscaler::Fsr4);
@@ -145,6 +151,25 @@ pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -
         c.settings.ngx_sdk = None;
     }
     Ok(c)
+}
+
+/// The places of a one-stage command (`longshot-builder image | lift | compile`, `longshot-packager compile`): the tree
+/// (`root`, else `LONGSHOT_ROOT`, else the carried one), the work folder `work` with its output (`out`, else its
+/// `folder`), the stores and the jobs.
+pub fn stage_places(
+    root: Option<&Path>,
+    work: Option<&Path>,
+    out: Option<&Path>,
+    store: Option<&Path>,
+    jobs: Option<usize>,
+) -> Result<Places> {
+    let root = layout::tree_root(root, env)?;
+    let cache = layout::cache_root(crate::env_os);
+    let work = work.map(Path::to_path_buf).unwrap_or_default();
+    let work = Work::at(std::path::absolute(&work).unwrap_or(work));
+    let stores = Stores { root: layout::store_root(store, &cache, env) };
+    let jobs = build_core::jobs::chosen(jobs, env("LONGSHOT_JOBS").as_deref())?;
+    Ok(Places { root, out: out.map_or_else(|| work.dir.join("folder"), Path::to_path_buf), work, stores, jobs })
 }
 
 /// What a link's failure says when its objects are what failed: a symbol no object has, or one two objects have (an
@@ -258,9 +283,13 @@ fn finished_files(
     if let Some(vk) = &built.renderer {
         files.push((vk.clone(), game_dir.join(vk.file_name().unwrap_or_default())));
     }
-    // (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe, else no controller works)
-    let beside: &[&str] =
-        if windows { &["SDL2.dll", "SDL3.dll", "renhdrum.dll"] } else { &["libSDL2-2.0.so.0", "renhdrum.so"] };
+    // (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe, else no controller works. DLSS 5's forwarder
+    // beside the renderer, which loads it from its own folder: a Windows build with NVIDIA's NGX SDK makes it)
+    let beside: &[&str] = if windows {
+        &["SDL2.dll", "SDL3.dll", "renhdrum.dll", build_compile::NR_FORWARDER]
+    } else {
+        &["libSDL2-2.0.so.0", "renhdrum.so"]
+    };
     let mut names: Vec<String> = beside.iter().map(|s| s.to_string()).collect();
     if windows {
         // (a shared FFmpeg's DLLs, which the compile put beside the game)
@@ -343,6 +372,65 @@ impl Clock {
     }
 }
 
+/// Announce the work before the first stage. The compiler refines its share after it checks
+/// the object cache, and the shader stage refines its estimate once the GPU reports progress.
+pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, r: &Reporter) -> bool {
+    let carried = crate::sources::embedded();
+    let unpack = o.root.is_none()
+        && env("LONGSHOT_ROOT").is_none_or(|root| root.trim().is_empty())
+        && !carried.is_empty()
+        && crate::sources::unpacks_now(carried, &layout::cache_root(crate::env_os));
+    let windows = cfg!(windows) || env("RX_TARGET").is_some_and(|target| target.eq_ignore_ascii_case("windows"));
+    let shaders = shaders::skipped(o.prepare_shaders, windows, env).is_none();
+    let out = layout::game_folder(&o.out);
+    let program = crate::play::game_program(&out);
+    let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&out)).unwrap_or(CompileShaders::Most);
+    let shaders_cached = shaders && !shaders::would_prepare(program.parent().unwrap_or(&out), windows, level, env);
+    let cpu = (24.0 / jobs.max(1) as f64).powf(0.85);
+    let prior = times::last(&work.times(), if o.update { "update" } else { "build" });
+    let time = |stage, default| {
+        prior
+            .as_ref()
+            .and_then(|build| build.stages.get(stage))
+            .copied()
+            .filter(|time| time.is_finite() && *time > 0.0)
+            .unwrap_or(default)
+    };
+    let compile = prior
+        .as_ref()
+        .and_then(|build| {
+            let (changed, total) = build.compiled;
+            (total > 0 && changed > 0 && build.compile_seconds.is_finite()).then(|| {
+                let uncached = (changed as f64 / total as f64).max(0.03);
+                (build.compile_seconds / uncached).clamp(20.0 * cpu, 1800.0 * cpu)
+            })
+        })
+        .unwrap_or(305.0 * cpu);
+    let mut plan = Vec::new();
+    if unpack {
+        plan.push((Stage::Tools, 12.0));
+    }
+    plan.extend([
+        (Stage::Read, time("read", 76.0)),
+        (Stage::Lift, time("lift", 57.0 * cpu)),
+        // Use a full compile baseline until the compiler knows how many objects it needs.
+        (Stage::Compile, compile),
+        (Stage::Finish, time("finish", if program.is_file() { 5.0 } else { 66.0 })),
+    ]);
+    if shaders {
+        // The saved shader time can be only the tail of work done during compile, or a cached read.
+        // Use the cold baseline until this run can measure its own preparation rate.
+        plan.push((Stage::Shaders, 311.0));
+    }
+    if launching {
+        // A managed launch also loads cached pipelines before presenting its first frame.
+        let start = if env("LONGSHOT_LAUNCHER_STARTUP").as_deref() == Some("1") { 15.0 } else { 2.0 };
+        plan.push((Stage::Start, start));
+    }
+    r.plan(plan, shaders_cached);
+    unpack
+}
+
 /// The build `o` asks for, in `p`, by `st`'s stages, said through `r`.
 pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<Built> {
     let mut clock = Clock::new();
@@ -354,7 +442,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     folder::check_places(
         &p.out,
         &p.work.dir,
-        &[("work folder", &p.work.dir), ("store", &p.stores.root), ("tools folder", &p.root)],
+        &[("work folder", &p.work.dir), ("store", &p.stores.root), (folder::TOOLS, &p.root)],
         &o.game,
     )?;
     std::fs::create_dir_all(&p.work.dir).at(&p.work.dir)?;
@@ -448,10 +536,10 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         .as_ref()
         .filter(|_| windows == cfg!(windows))
         .and_then(|_| crate::tools::stamps(&p.root).ok())
-        .zip(shaders::driver_id(env))
-        .and_then(|((_, translator), driver)| {
-            shaders::cache_dir(&layout::cache_root(crate::env_os), &translator, &driver)
-        });
+        .and_then(|(_, translator)| shaders::cache_for(&layout::cache_root(crate::env_os), &translator, env));
+    if shared.as_deref().is_some_and(|cache| !shaders::has_prepared_outputs(cache)) {
+        r.shaders_cached(false);
+    }
     let early = shaders::Early::new(
         o.prepare_shaders,
         windows,
@@ -467,6 +555,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &gate,
     );
     let _stop_early = StopEarly(early.clone());
+    if let Some(early) = early.clone() {
+        r.parallel_shaders(move || early.progress());
+    }
     compile_opts.early = early.as_ref().map(shaders::renderer_hook);
     let (lifted, compiled, romfs, made) = std::thread::scope(|s| -> Result<_> {
         // (the romfs's index, then the finish's assets from it (texts, prompts, shader list, pipeline lists, icon):
@@ -706,21 +797,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (the mods whose code is in this build, as the game will compare them at its start)
     record.mods = Some(game_files::code_mods::stamp(o.profile.as_deref(), &patches.switches));
     record.write(&p.out)?;
-    r.progress(1.0);
     clock.done("finish");
     let total = clock.t0.elapsed().as_secs_f64();
     let compile_seconds = clock.stages.get("compile").copied().unwrap_or(0.0);
-    let previous = times::record(
-        &p.work.times(),
-        BuildTime {
-            when: times::now(),
-            kind: if o.update { "update" } else { "build" }.into(),
-            compiled: (compiled.compiled, compiled.units),
-            compile_seconds,
-            total_seconds: total,
-            stages: clock.stages.clone(),
-        },
-    );
     // (the rest of the per-user folders' clean-up: what this build's own folders do not need, nothing it reads)
     let cache = layout::cache_root(crate::env_os);
     // (only in the builder's own cache: a launcher's own folder (LONGSHOT_CACHE, --cache) may hold anything)
@@ -738,6 +817,30 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (the cache's one budget: the least recently used of every kind let go while it is over, crate::storage)
     crate::storage::prune_here(Some(&p.stores.root), r);
     let stages_text: Vec<String> = clock.stages.iter().map(|(k, v)| format!("{k} {}", times::clock(*v))).collect();
+    r.progress(1.0);
+
+    // ---- the shaders (after the times: they stay comparable, without a GPU's minutes that can be switched off)
+    let shader_start = Instant::now();
+    let prepared = match shaders::skipped(o.prepare_shaders, windows, env) {
+        Some(why) => shaders::not_prepared(r, why),
+        None => early.as_ref().and_then(|e| e.finish(r)).unwrap_or_else(|| {
+            shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), windows, level, p.jobs, env, r)
+        }),
+    };
+    if prepared && shader_start.elapsed().as_secs_f64() >= 1.0 {
+        clock.stages.insert("shaders".into(), shader_start.elapsed().as_secs_f64());
+    }
+    let previous = times::record(
+        &p.work.times(),
+        BuildTime {
+            when: times::now(),
+            kind: if o.update { "update" } else { "build" }.into(),
+            compiled: (compiled.compiled, compiled.units),
+            compile_seconds,
+            total_seconds: total,
+            stages: clock.stages.clone(),
+        },
+    );
     r.log(format!(
         "the build took {} ({}){}",
         times::clock(total),
@@ -745,19 +848,6 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         previous.map_or(String::new(), |p| format!(", the last one {}", times::clock(p)))
     ));
 
-    // ---- the shaders (after the times: they stay comparable, without a GPU's minutes that can be switched off)
-    match shaders::skipped(o.prepare_shaders, windows, env) {
-        Some(why) => {
-            shaders::not_prepared(r, why);
-        }
-        None => match early.as_ref().and_then(|e| e.finish(r)) {
-            Some(true) => shaders::remember(&p.out, windows, level, env),
-            Some(false) => {}
-            None => {
-                shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), windows, level, p.jobs, env, r);
-            }
-        },
-    }
     r.send(Event::Done {
         folder: p.out.display().to_string(),
         seconds: total,

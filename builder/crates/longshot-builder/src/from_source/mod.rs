@@ -9,12 +9,12 @@
 //! 4. **The build tools** ([`tools`]): the source's tools.lock's for this system, the running builder's own when they
 //!    are the same, else downloaded and checked, kept by their SHA-256.
 //! 5. **What the builder carries**: RenHDrum's library compiled from the source (or the running builder's when this
-//!    PC has no archiver for its C), the third-party objects compiled by this builder from the source's tree, the
-//!    pack (build_driver::sources' writer: the files the source's own `TREE` names), and the game's Rust for this
-//!    system (`liblongshot_rs.a`, for a source that has it).
-//! 6. **The builder**: `cargo build --profile dist -p longshot-builder` with the pack and the game's Rust inside
-//!    (`LONGSHOT_SOURCES`, `LONGSHOT_GAME_RUST`),
-//!    the release's flags, at a low priority and with as many jobs as the memory holds; checked to read its pack; then
+//!    PC has no archiver for its C), the third-party objects compiled by this builder from the source's tree, and the
+//!    pack (build_driver::sources' writer: the files the source's own `TREE` names), and in it the game's Rust for this
+//!    system (`liblongshot_rs.a` at build_driver::sources::carried_rust_path, for a source that has it).
+//! 6. **The builder**: `cargo build --profile dist -p longshot-builder` with the release's flags, at a low priority
+//!    and with as many jobs as the memory holds, the pack appended to it (build_driver::sources::attach; a source from
+//!    before the pack was appended embeds it as it compiles, `LONGSHOT_SOURCES`); checked to read its pack; then
 //!    `<out>/Longshot.x86_64` (`Longshot.exe`) and `<out>/source.json`, which says the commit and that it is unsigned.
 //!
 //! Every step says itself as build events (`stage`, `progress`, `log`), the last two `from_source` and `done`, or an
@@ -193,7 +193,7 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
     let target = fs.join("target");
     let game_rust = build_game_rust(&src, &tc, &target, cargo_jobs, r)?;
     let pack = fs.join("sources.pack");
-    let w = make_pack(&src, &version, &objects, renhdrum.as_deref(), &pack)?;
+    let w = make_pack(&src, &version, &objects, renhdrum.as_deref(), game_rust.as_deref(), &pack)?;
     took("time: the pack");
     r.log(format!(
         "pack: {} members, {} files, {} MB, {} MB compressed",
@@ -214,7 +214,8 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
         &src,
         &["--profile", "dist", "-p", "longshot-builder", "--bin", "longshot-builder"],
         &cargo::release_flags(&src, &tc.home),
-        &carried_env(&pack, game_rust.as_deref()),
+        // (a source from before the pack was appended after the link embeds it as it compiles; a newer one ignores it)
+        &[("LONGSHOT_SOURCES".into(), pack.display().to_string())],
         cargo_jobs,
         &target,
         &artifact,
@@ -224,8 +225,16 @@ pub fn run(asked: &Asked, r: &Reporter) -> Result<()> {
         &|f| r.progress(f * 0.95),
     )?;
     took("time: the builder's compile");
-    check_reads_its_pack(&built.file, &version)?;
-    let program_sha256 = install(&built.file, &program)?;
+    let file = if check_reads_its_pack(&built.file, &version).is_ok() {
+        // (an older source's, its pack embedded)
+        built.file.clone()
+    } else {
+        let with = fs.join(if cfg!(windows) { "longshot-builder-with-pack.exe" } else { "longshot-builder-with-pack" });
+        attach(&built.file, &pack, &with)?;
+        check_reads_its_pack(&with, &version)?;
+        with
+    };
+    let program_sha256 = install(&file, &program)?;
     let note = serde_json::json!({
         "v": 1,
         "commit": commit,
@@ -488,7 +497,7 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
         s.spawn(|| {
             use std::io::BufRead;
             for line in std::io::BufReader::new(stderr.expect("piped")).lines().map_while(std::result::Result::ok) {
-                r.log(line);
+                r.trace(|| tracing::info!(source = "tool", tool = "builder", stream = "stderr", "{line}"));
             }
         });
         use std::io::BufRead;
@@ -496,7 +505,25 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
             let Ok(e) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
             match e["type"].as_str() {
                 Some("progress") => r.progress(0.2 + 0.7 * e["fraction"].as_f64().unwrap_or(0.0)),
-                Some("log") | Some("warning") => r.log(e["text"].as_str().unwrap_or_default().to_string()),
+                Some("log" | "warning") => {
+                    // The nested builder already encoded the diagnostic. Preserve its severity and fields.
+                    let level = match (e["type"].as_str(), e["level"].as_str()) {
+                        (Some("warning"), _) | (_, Some("WARN")) => "WARN",
+                        (_, Some("ERROR")) => "ERROR",
+                        (_, Some("DEBUG")) => "DEBUG",
+                        (_, Some("TRACE")) => "TRACE",
+                        _ => "INFO",
+                    };
+                    r.send(build_core::report::Event::Log {
+                        text: e["text"].as_str().unwrap_or_default().into(),
+                        level,
+                        target: e["target"].as_str().unwrap_or("longshot_builder").into(),
+                        source: e["source"].as_str().unwrap_or("builder").into(),
+                        code: e["code"].as_str().map(str::to_owned),
+                        stream: e["stream"].as_str().map(str::to_owned),
+                        fields: e["fields"].as_object().cloned().unwrap_or_default(),
+                    });
+                }
                 Some("error") => why = e["text"].as_str().unwrap_or_default().to_string(),
                 _ => {}
             }
@@ -512,18 +539,8 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
     Ok(set)
 }
 
-/// What the new builder's build.rs embeds: the pack (`LONGSHOT_SOURCES`) and the game's Rust built from its tree
-/// (`LONGSHOT_GAME_RUST`, for a source that has it).
-fn carried_env(pack: &Path, game_rust: Option<&Path>) -> Vec<(String, String)> {
-    let mut env = vec![("LONGSHOT_SOURCES".to_string(), pack.display().to_string())];
-    if let Some(lib) = game_rust {
-        env.push(("LONGSHOT_GAME_RUST".to_string(), lib.display().to_string()));
-    }
-    env
-}
-
-/// The game's Rust compiled from the source, for this system: the new builder carries it, and links a build of the
-/// tree it carries with it (build-compile's `rust`).
+/// The game's Rust compiled from the source, for this system: the new builder's pack carries it in its tree, and a
+/// build of that tree links it (build_driver::sources::carried_rust).
 fn build_game_rust(
     src: &Path,
     tc: &cargo::Toolchain,
@@ -579,14 +596,21 @@ fn gen_shaders(src: &Path) -> Result<()> {
     }
 }
 
+/// The `--add` that puts `lib`, the game's Rust built for this system, where the carried tree holds it.
+fn game_rust_add(lib: &Path) -> String {
+    let at = build_driver::sources::carried_rust_path(build_compile::rust::Target::this_system());
+    format!("{}={}", at.to_string_lossy().replace('\\', "/"), lib.display())
+}
+
 /// The pack the new builder carries, written to `pack`: the source's tree as its own build-driver's `TREE` and
 /// `LEFT_OUT` name it (this builder's when they can't be read), `VERSION`, the third-party objects and RenHDrum's
-/// library, plus the source's tools. Each member is compressed quickly (a pack for this PC: build_driver::sources::compress_fast).
+/// library, the game's Rust built from it for this system, plus the source's tools. Each member is compressed quickly (a pack for this PC: build_driver::sources::compress_fast).
 fn make_pack(
     src: &Path,
     version: &str,
     objects: &Path,
     renhdrum: Option<&Path>,
+    game_rust: Option<&Path>,
     pack: &Path,
 ) -> Result<build_driver::sources::Written> {
     use build_driver::sources;
@@ -603,6 +627,9 @@ fn make_pack(
     if let Some(f) = renhdrum {
         add.push(format!("third_party/renhdrum/{name}={}", f.display()));
     }
+    if let Some(f) = game_rust {
+        add.push(game_rust_add(f));
+    }
     let entries = sources::tree_entries_leaving(src, &listed, version, Some(objects), &add, &left).map_err(fail)?;
     let mut tools: Vec<(String, PathBuf)> = std::fs::read_dir(src.join("tools"))
         .map_err(|e| Error::io(src.join("tools"), e))?
@@ -614,7 +641,7 @@ fn make_pack(
     sources::write(pack, &entries, &tools, &sources::compress_fast).map_err(fail)
 }
 
-/// The new builder asked its version (`--version`): it must read the pack inside it as the release `version`, so a
+/// The new builder asked its version (`--version`): it must read the pack it carries as the release `version`, so a
 /// source whose pack has another format than this builder writes is said, not installed.
 fn check_reads_its_pack(program: &Path, version: &str) -> Result<()> {
     let out = build_core::child::output(build_core::child::command(program).arg("--version"))
@@ -632,12 +659,27 @@ fn check_reads_its_pack(program: &Path, version: &str) -> Result<()> {
     ))
 }
 
+/// The compiled builder `built` with the pack at `pack` appended (build_driver::sources::attach), written to `to`
+/// (executable).
+fn attach(built: &Path, pack: &Path, to: &Path) -> Result<()> {
+    let program = std::fs::read(built).map_err(|e| Error::io(built, e))?;
+    let pack = std::fs::read(pack).map_err(|e| Error::io(pack, e))?;
+    let bytes = build_driver::sources::attach(&program, &pack).map_err(|e| Error::player("pack_failed", e))?;
+    std::fs::write(to, bytes).map_err(|e| Error::io(to, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).map_err(|e| Error::io(to, e))?;
+    }
+    Ok(())
+}
+
 /// The compiled builder put at `program` (Windows: made a windowed program, as a release's version folder has it),
 /// through `<program>.new`: its SHA-256.
 fn install(built: &Path, program: &Path) -> Result<String> {
     let bytes = std::fs::read(built).map_err(|e| Error::io(built, e))?;
     let bytes = if cfg!(windows) {
-        crate::dev::release_cmd::windowed(bytes).map_err(|e| Error::player("pack_failed", e))?
+        release::swap::windowed(bytes).map_err(|e| Error::player("pack_failed", e))?
     } else {
         bytes
     };
@@ -692,18 +734,10 @@ mod tests {
     }
 
     #[test]
-    fn the_new_builder_carries_its_game_rust_beside_its_pack() {
-        let pack = Path::new("sources.pack");
-        let lib = Path::new("liblongshot_rs.a");
-        let env = carried_env(pack, Some(lib));
-        assert_eq!(
-            env,
-            [
-                ("LONGSHOT_SOURCES".to_string(), pack.display().to_string()),
-                ("LONGSHOT_GAME_RUST".to_string(), lib.display().to_string())
-            ]
-        );
-        assert_eq!(carried_env(pack, None).len(), 1, "a source with no game Rust");
+    fn the_new_builder_carries_its_game_rust_in_its_pack() {
+        let add = game_rust_add(Path::new("liblongshot_rs.a"));
+        let platform = build_compile::rust::Target::this_system().platform();
+        assert_eq!(add, format!("longshot-rs/prebuilt/{platform}/liblongshot_rs.a=liblongshot_rs.a"));
     }
 
     #[test]

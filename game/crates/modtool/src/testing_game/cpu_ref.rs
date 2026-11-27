@@ -35,7 +35,7 @@ fn work(table: &mut [u64]) -> u64 {
 #[must_use]
 pub fn reference_ns() -> i64 {
     let mut t = table();
-    work(&mut t);   // (a warm-up)
+    work(&mut t); // (a warm-up)
     let mut least = i64::MAX;
     for _ in 0..RUNS {
         let t0 = host_sys::time::os_thread_cpu_ns();

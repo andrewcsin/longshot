@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+tracing.workspace = true
 build-assets.workspace = true
 build-compile.workspace = true
 build-core.workspace = true
@@ -27,6 +28,7 @@ sha2.workspace = true
 ruzstd.workspace = true
 # (the script system mods' shipped files: the rule the game's table of them is hashed by)
 schema.workspace = true
+memmap2.workspace = true
 sha1_smol.workspace = true
 sites.workspace = true
 

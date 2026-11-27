@@ -103,7 +103,14 @@ in the profile, a vendor's new pin) is left out of the update with an `upscaler_
 updated. A record an earlier builder wrote, with its `accepted` list and `id`, still reads: both are ignored, and the
 first play asks for the license again.
 
-### Output
+### Extract RomFS
+
+Run `longshot-builder extract-romfs --game <file.nup | dump folder> --out <existing folder>` to export the
+original RomFS to a new `romfs/` subfolder. The command refuses an existing destination and leaves the original
+copy intact. With `--output json`, the read stage's `progress` events count the bytes copied and a `done` event
+names the exported folder.
+
+## Output
 
 `--output` says how a command that builds or plays speaks:
 
@@ -141,8 +148,8 @@ For developers, to run and time a stage alone. Each takes `--output json`.
 | `... compile --third-party-objects <dir>` | The release's prebuilt third-party set, written to `<dir>`; no game needed |
 
 The developers' own commands are `longshot-builder dev`: the lifter's parts alone (`lift`, `discover`, `sites`,
-`profile`, `site-hooks`, `words`, `decode`; [the builder](builder.md#the-whole-lift)), `tools` (`tools.lock`) and
-`release` (a release's packaging; [releases](releases.md)).
+`profile`, `site-hooks`, `words`, `decode`; [the builder](builder.md#the-whole-lift)) and `tools` (`tools.lock`). A
+release's packaging is a program of its own, `longshot-packager` ([releases](releases.md#tools)).
 
 ## Play: the version folder and the profile
 
@@ -154,7 +161,7 @@ later their mods: [profiles](profiles.md)).
 <version>/Longshot.exe | Longshot.x86_64   the builder (a release's longshot-builder): the program players start
 <version>/builds/default/                  the game folder it builds (its record, longshot_build.json, inside)
 <version>/builds/<stamp>/                  (the Mod API) the game folder of a profile's code mods, by their stamp
-<version>/profile/                         the default profile (--profile <dir> names another, anywhere)
+<version>/profile/                         the existing portable profile, or the default on Windows
 <profile>/profile.json                     the profile (below)
 <profile>/settings/settings.ini            the game's settings (longshot_options.ini's lines)
 <profile>/saves/                           the saves alone: save/, save-work/
@@ -186,7 +193,7 @@ Started with no arguments in a version folder (a `builds/` or `profile/` beside 
 `longshot-builder play`, with `--profile <dir>` first, or as `Longshot.exe` or `Longshot.x86_64` with no builder
 command first, the builder plays:
 
-1. The profile's `profile.json` is read (`--profile <dir>`, else `profile/` beside the program).
+1. The builder reads `profile.json` from `--profile <dir>` when supplied. On fresh Linux installations the default is `$XDG_DATA_HOME/longshot/profiles/default` (usually `~/.local/share/longshot/profiles/default`). Fresh Windows versions use `%LOCALAPPDATA%\Longshot\data\profiles\default`. A portable launcher's versions share the profile under its data directory. Previously populated per-version profiles stay in place when starting the standalone builder.
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
    time; the key of the profile's copy and upscalers; the copy's size, time and, on Linux, device and inode; the code
@@ -307,7 +314,7 @@ be allowed to read the version folder.
 ### Doctor
 
 `longshot-builder doctor [--profile <dir>] [--output text|json|user]` checks what on this PC could stop Longshot
-building or running, for the version folder it is in and the profile (`--profile`, else `profile/` beside it), and
+building or running, for the version folder it is in and the profile (`--profile`, else the default profile above), and
 says a plain fix for each (`longshot-builder/src/doctor.rs`). It changes no setting; the folders' check makes one empty
 file in each folder and removes it. With `--output json` it is one `doctor` event ([events](build-events.md#the-events));
 with `text` or `user` its lines (`user`: the same text; doctor has no window). Exit status 0 when no check
@@ -410,7 +417,7 @@ The builder reads its own flags first, before the subcommand: `--profile <dir>`,
 (`mod --output json check ./x`). From the first other word on, everything is the hook's, untouched.
 
 `BuilderCx` holds what the builder already knows, resolved as play resolves it: the `profile` folder (`--profile`, else
-`profile/` beside the program), the `game` input its profile.json names (none when it names none or does not read), the
+the default profile above), the `game` input its profile.json names (none when it names none or does not read), the
 `version` folder, the `cache` folder, the output (`format`, `windows`), and `play`, a function that plays a profile with
 extras: `PlayRequest { profile, extra_mod_dirs, game_args, env }`. It is the normal play path (the fast check, the update
 when it says so, the game, the crash and restart handling; one copy per profile), for `mod run`'s "play this profile
@@ -507,7 +514,7 @@ longshot-builder from-source --archive <file.tar.gz> [--commit <40 hex>] --out <
 | `--name <version>` | The version's name the program carries (`--version`, the game's version line, the fast check's stamp): 1 to 64 of `[A-Za-z0-9._-]`. Default `source-<commit's first 8>`; the launcher passes its own (`pr-<number>-<commit's first 8>`) |
 | `--jobs N`, `--cache`, `--output` | As for a build. `--cache` holds everything it keeps ([below](#what-it-keeps)) |
 
-It goes as the release's workflows do (`.forgejo/workflows/build-linux.yml`, `build-windows.yml`,
+It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
 `scripts/longshot_builder.py`, `scripts/renhdrum.py`), with what the source pins (`builder/crates/longshot-builder/src/from_source/`):
 
 1. **The source** (`stage` `source`): the archive downloaded (at most 128 MB, curl), or the file given, then read by
@@ -538,10 +545,9 @@ It goes as the release's workflows do (`.forgejo/workflows/build-linux.yml`, `bu
    fastest). Sources with Rust game code also get a `liblongshot_rs.a` for this system, built with the pinned
    toolchain (`--profile game`), which the builder carries beside the pack.
 6. **The builder** (`builder`): `cargo build --profile dist -p longshot-builder --target <triple> --locked --offline`
-   with the pack and the game's Rust inside (`LONGSHOT_SOURCES`, `LONGSHOT_GAME_RUST`) and the release's flags (no
-   path of this PC in it; Linux: linked by the tools' clang against their sysroot, glibc 2.35, with lld; Windows: by
-   their llvm-mingw, the C runtime linked in).
-   Its `--version` must name the pack (`pack_failed` otherwise: a source whose pack format changed needs a newer
+   with the release's flags (no path of this PC in it; Linux: linked by the tools' clang against their sysroot, glibc 2.35, with lld; Windows: by their llvm-mingw, the C runtime linked in).
+   Then the pack, the game's Rust built from the source in its tree, is appended to it (`sources::attach`, as a release's; a source from before the pack was appended
+   embeds it as it compiles, `LONGSHOT_SOURCES`, and is taken as it is). Its `--version` must name the pack (`pack_failed` otherwise: a source whose pack format changed needs a newer
    builder). Then `<out>/Longshot.x86_64` (`Longshot.exe`) through a `.new` file, and `source.json`.
 
 Cargo and every compiler run at a low priority (nice 10; Windows' below-normal class), with as many cargo jobs as the
@@ -592,7 +598,7 @@ developer's (it carries no tools, so all five Linux tools are downloaded; a nigh
 |---|---|---|---|
 | main before the Rust builder | 1 s | 23 MB | the archive, then `no_builder_in_source` |
 | first, empty cache | 218 s | 325 MB (archive 25, Rust 120, tools 106, crates 55, RenHDrum's crates) | source 1 s, Rust 14 s, tools 4 s, crates 5 s, RenHDrum 11 s, third-party objects 27 s, pack 3 s, the builder's compile 154 s |
-| a new commit, Rust, crates and tools kept | 109 s | 0 (the archive given) | the builder's compile 106 s (the workspace's crates and the fat LTO link; the dependencies kept), the rest 3 s |
+| a new commit, Rust, crates and tools kept | 109 s | 0 (the archive given) | the builder's compile 106 s (the workspace's crates and the LTO link, fat when this was measured (thin since: about 2.5 times faster); the dependencies kept), the rest 3 s |
 
 The cache then holds about 4 GB: Rust 0.6 GB, the cargo home 0.5 GB, the tools 0.5 GB (none with a nightly that
 carries them), cargo's target folder 2 GB, the tree 0.6 GB. The program is about 190 MB (its pack: 560 MB of files,
@@ -662,7 +668,7 @@ test's override: the launcher sets none of them.
 | Switch | What it does |
 |---|---|
 | `LONGSHOT_CACHE_MB=<n>` | The [cache's budget](#the-caches-budget), in MB (12288; `0`: only what is held, used in the last hour or the newest of its kind). The least recently used of the whole cache goes first while it is over |
-| `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` (else `~/.cache/longshot-builder`) elsewhere |
+| `--cache <dir>` (`LONGSHOT_CACHE`, for one release) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\cache\longshot-builder` on fresh Windows installations, `$XDG_CACHE_HOME/longshot/longshot-builder` (else `~/.cache/longshot/longshot-builder`) on fresh Linux installations |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`--root` wins) |
 | `LONGSHOT_JOBS=<n>` | Workers (`--jobs` wins); `0` or empty: one per CPU thread but one. Not a whole number: `bad_jobs` |
@@ -684,7 +690,7 @@ test's override: the launcher sets none of them.
 | `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is. A CPU below x86-64-v3 is refused before the build (`cpu_too_old`), unless this chooses |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build` and `update` always are; `compile` only with it |
-| `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them |
+| `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them. With `compile --third-party-objects` (the release's set) only a folder named here is read: the objects it holds by their keys are taken into the new set as they are (the release's: the last release's set, `longshot-packager release last-objects`) |
 | `LONGSHOT_CARGO=<file>` | The cargo that compiles the game's Rust when the builder carries none for the tree ([what builds again](#what-builds-again)). Default: the PATH's |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
 | `--ngx-sdk <dir>` (`LONGSHOT_NGX_SDK`, for one release) | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
@@ -762,11 +768,17 @@ instead, so the CPUs stay busy while a big one waits for room.
 ## Where things are
 
 The work folders, the stores, the runtimes and the unpacked sources and tools are in the builder's cache, apart from the
-game folder. `<cache>` is, in order: `--cache`, `LONGSHOT_CACHE`, then for a release's program (one carrying its pack)
-`cache/` beside the program, so a version folder is whole by itself (portable: copy or delete the folder and its cache
-goes with it); for a developer's build, or a release's program in a folder it can't write, the per-user cache
-(`%LOCALAPPDATA%\Longshot\Builder` on Windows, `$XDG_CACHE_HOME/longshot-builder` or `~/.cache/longshot-builder`
-elsewhere). `dev.py` sets `LONGSHOT_CACHE` (its `builder-cache`), so developers' builds are unchanged.
+game folder. An explicit `--cache` or `LONGSHOT_CACHE` selects the builder cache. On Linux a fresh installation uses
+`$XDG_CACHE_HOME/longshot/longshot-builder` (usually `~/.cache/longshot/longshot-builder`). Fresh Windows installs use
+`%LOCALAPPDATA%\Longshot\cache\longshot-builder`. A standalone release with an existing populated `cache/` beside its
+program keeps using it. Older per-user caches with files are reused. A version under a marked portable launcher's
+`Longshot/data/versions` uses the sibling `Longshot/cache/longshot-builder`. Developer builds use the per-user cache
+unless overridden by `dev.py`.
+
+Preparation and play use `shader-store/` inside the builder cache. An existing per-user shader pack in
+`$XDG_CACHE_HOME/longshot/shaders` or `%LOCALAPPDATA%\Longshot\shaders` remains available to standalone builders
+using system defaults. Selecting a cache explicitly also selects its shader store. `LONGSHOT_SHADER_STORE` overrides
+either choice, including `0` to disable the store.
 
 ```
 <cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, finish/, prepare/, build_times.json, build.log, longshot-builder.lock

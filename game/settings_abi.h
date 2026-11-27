@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x2c2d4cb8e0fd9a08ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xf9318f5bc90e525aull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -101,6 +101,19 @@ typedef struct LsSettings {
     int32_t dlss_pre_bloom;                  /* dlss_pre_bloom (graphics: renderer) */
     int32_t resolution;                      /* resolution (graphics: renderer) */
     int32_t sharpness;                       /* sharpness (graphics: renderer) */
+    int32_t dlss5;                           /* dlss5 (graphics: renderer) */
+    int32_t dlss5_resolution;                /* dlss5_resolution (graphics: renderer) */
+    int32_t dlss5_detail;                    /* dlss5_detail (graphics: renderer) */
+    int32_t dlss5_colour;                    /* dlss5_colour (graphics: renderer) */
+    int32_t dlss5_style;                     /* dlss5_style (graphics: renderer) */
+    int32_t dlss5_strengths;                 /* dlss5_strengths (graphics: renderer) */
+    int32_t dlss5_intensity;                 /* dlss5_intensity (graphics: renderer) */
+    int32_t dlss5_local_structure;           /* dlss5_local_structure (graphics: renderer) */
+    int32_t dlss5_local_tone;                /* dlss5_local_tone (graphics: renderer) */
+    int32_t dlss5_skin;                      /* dlss5_skin (graphics: renderer) */
+    int32_t dlss5_auto_mask;                 /* dlss5_auto_mask (graphics: renderer) */
+    int32_t dlss5_highlight;                 /* dlss5_highlight (graphics: renderer) */
+    int32_t dlss5_model;                     /* dlss5_model (graphics: renderer, at the next start) */
     int32_t game_language;                   /* game_language (interface: renderer, host, at the next start) */
     int32_t menu_language;                   /* menu_language (interface: renderer) */
     int32_t menu_size;                       /* menu_size (interface: renderer) */
@@ -180,6 +193,19 @@ typedef struct LsSettings {
     X(dlss_pre_bloom, "dlss_pre_bloom") \
     X(resolution, "resolution") \
     X(sharpness, "sharpness") \
+    X(dlss5, "dlss5") \
+    X(dlss5_resolution, "dlss5_resolution") \
+    X(dlss5_detail, "dlss5_detail") \
+    X(dlss5_colour, "dlss5_colour") \
+    X(dlss5_style, "dlss5_style") \
+    X(dlss5_strengths, "dlss5_strengths") \
+    X(dlss5_intensity, "dlss5_intensity") \
+    X(dlss5_local_structure, "dlss5_local_structure") \
+    X(dlss5_local_tone, "dlss5_local_tone") \
+    X(dlss5_skin, "dlss5_skin") \
+    X(dlss5_auto_mask, "dlss5_auto_mask") \
+    X(dlss5_highlight, "dlss5_highlight") \
+    X(dlss5_model, "dlss5_model") \
     X(menu_language, "menu_language") \
     X(menu_size, "menu_size") \
     X(menu_theme, "menu_theme") \

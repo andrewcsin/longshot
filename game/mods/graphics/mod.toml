@@ -424,3 +424,213 @@ codec = "outputText"
 restart = true
 presetExempt = true
 place = { tab = "graphics", section = "resolution", after = "output_res", order = 25 }
+
+# ---- DLSS 5 (#2503, #2513, #2582): NVIDIA's neural rendering model over the upscaler's picture, before the HUD
+# (gpu/vk/vk_dlss.cpp dlss_nr_chain, gpu/vk/menu/dlss5.cpp). Offered only where it can run ("dlss5": NVIDIA's
+# nvngx_dlssnr.dll in a folder NGX searches, or on Windows its community FP16 conversion, an NVIDIA GPU, a build with
+# DLSS); it runs behind a temporal Upscaler (DLSS, DLAA or FSR). The defaults are the Default preset's (menu/dlss5.h).
+
+[[settings]]
+id = "dlss5"
+type = "toggle"
+label = "DLSS 5"
+help = "[EXPERIMENTAL] NVIDIA's neural rendering model over the upscaled picture, before the HUD. Needs NVIDIA's nvngx_dlssnr.dll in the game's ngx folder (Longshot neither ships nor downloads it) and a temporal Upscaler (DLSS, DLAA or FSR). Changes at once."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 55 }
+
+[[settings]]
+id = "dlss5_resolution"
+type = "slider"
+min = 25
+max = 100
+step = 5
+default = 65
+unit = "%"
+label = "DLSS 5 resolution"
+help = "The model's working size, as a share of the picture. Lower is faster and softer."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 56 }
+
+[[settings]]
+id = "dlss5_detail"
+type = "slider"
+min = 0
+max = 200
+step = 2
+default = 164
+displayScale = 0.01
+label = "DLSS 5 detail"
+help = "How far the picture moves toward the model's."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 57 }
+
+[[settings]]
+id = "dlss5_colour"
+type = "slider"
+min = 0
+max = 200
+step = 2
+default = 126
+displayScale = 0.01
+label = "DLSS 5 colour"
+help = "How much of the model's colour comes with it."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 58 }
+
+[[settings]]
+id = "dlss5_style"
+type = "choice"
+options = ["Standard", "Natural", "Cinematic"]
+default = 2
+label = "DLSS 5 style"
+help = "The model's look."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 59 }
+
+[[settings]]
+id = "dlss5_strengths"
+type = "choice"
+options = ["As in OptiScaler", "Model defaults", "Applied"]
+default = 2
+label = "DLSS 5 model strengths"
+help = "Applied sends the four strengths below to the model; the others leave them to it."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 60 }
+
+[[settings]]
+id = "dlss5_intensity"
+type = "slider"
+min = 0
+max = 200
+step = 2
+default = 162
+displayScale = 0.01
+label = "DLSS 5 intensity"
+help = "The model's own strength (sent with Model strengths at Applied)."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 61 }
+
+[[settings]]
+id = "dlss5_local_structure"
+type = "slider"
+min = 0
+max = 200
+step = 2
+default = 122
+displayScale = 0.01
+label = "DLSS 5 local structure"
+help = "Sent with Model strengths at Applied."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 62 }
+
+[[settings]]
+id = "dlss5_local_tone"
+type = "slider"
+min = 0
+max = 200
+step = 2
+default = 114
+displayScale = 0.01
+label = "DLSS 5 local tone"
+help = "Sent with Model strengths at Applied."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 63 }
+
+[[settings]]
+id = "dlss5_skin"
+type = "slider"
+min = 0
+max = 200
+step = 2
+default = 74
+displayScale = 0.01
+label = "DLSS 5 skin"
+help = "How strongly the model treats skin (sent with Model strengths at Applied)."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 64 }
+
+[[settings]]
+id = "dlss5_auto_mask"
+type = "choice"
+options = ["Off", "On"]
+default = 1
+label = "DLSS 5 automatic skin mask"
+help = "The model's own skin mask."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 65 }
+
+[[settings]]
+id = "dlss5_highlight"
+type = "slider"
+min = 10
+max = 80
+step = 1
+default = 17
+unit = "x"
+displayScale = 0.1
+label = "DLSS 5 highlight guard"
+help = "The most the model may brighten or darken a pixel."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 66 }
+
+[[settings]]
+id = "dlss5_model"
+type = "choice"
+options = ["Auto", "NVIDIA", "FP16"]
+default = 0
+label = "DLSS 5 model"
+help = "[EXPERIMENTAL] Which DLSS 5 file runs: NVIDIA's own (FP8, made for RTX 50 cards) or the community FP16 conversion of it. Auto is NVIDIA's. Shown on an RTX 50 card with both files. Applies after a restart."
+store = "options"
+presetExempt = true
+needs = "dlss5Model"
+shownIf = "dlss5"
+restart = true
+abi = ["renderer"]
+place = { tab = "graphics", after = "sharpness", order = 67 }

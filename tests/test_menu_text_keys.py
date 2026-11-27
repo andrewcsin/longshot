@@ -28,6 +28,19 @@ AREAS = ["audio", "controls", "developer", "gameplay", "graphics", "interface"]
 
 # (keys no strings file has, and why: each looked at when it is added)
 UNTRANSLATED = {   # (rebuilt for #2434 f: the renderer's formats gone, the game's texts in)
+    'DLSS 5': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 resolution': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 detail': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 colour': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 style': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 model strengths': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 intensity': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 local structure': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 local tone': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 skin': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 automatic skin mask': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 highlight guard': 'DLSS 5 (experimental, #2503): English until it is translated',
+    'DLSS 5 model': 'DLSS 5 (experimental, #2503): English until it is translated',
     '%s': 'a name as it is',
     '%s\n\n%s': 'two paragraphs',
     '%s, %s': 'a list',

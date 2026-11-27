@@ -237,6 +237,8 @@ pub const CAPABILITIES: &[&str] = &[
     "microphone",
     "laptop",
     "fsr4Lite",
+    "dlss5",
+    "dlss5Model",
 ];
 
 /// The capabilities' numbers a declaration's values may stop at (`"choiceTop"`): `dlssFgMost`, the most frames DLSS

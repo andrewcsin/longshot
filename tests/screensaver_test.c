@@ -161,6 +161,10 @@ static void clipboard_write(HWND w) { (void)w; unexpected(); }
 static int ime_composition(HWND w, LPARAM lp) { (void)w; (void)lp; unexpected(); return 0; }
 static void hos_text_compose(const char *utf8, int caret_chars) { (void)utf8; (void)caret_chars; unexpected(); }
 
+/* (the launcher's startup handshake (host/display.c, host/launcher_startup.h): never asked in these cases) */
+static void show_game_window(HWND w) { (void)w; unexpected(); }
+static int hos_monitor_start_fullscreen(void) { unexpected(); return 0; }
+static void launcher_game_ready(void) { unexpected(); }
 /* ACTUAL_WNDPROC */
 
 static void reset(void) {

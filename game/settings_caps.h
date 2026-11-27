@@ -34,6 +34,10 @@ enum {
     LS_CAP_LAPTOP = 1u << 19,
     /* (FSR 4's Lite network runs here: the FSR 4 model setting has a choice) */
     LS_CAP_FSR4_LITE = 1u << 20,
+    /* (DLSS 5 runs here: NVIDIA's nvngx_dlssnr.dll found, an NVIDIA GPU, a build with DLSS: gpu/vk/menu/dlss5.cpp) */
+    LS_CAP_DLSS5 = 1u << 21,
+    /* (the DLSS 5 model has a choice: an RTX 50 with both files, NVIDIA's and the FP16 one) */
+    LS_CAP_DLSS5_MODEL = 1u << 22,
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */

@@ -833,7 +833,14 @@ mod tests {
         fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
             Vec::new()
         }
-        fn fire_handle(&mut self, _: &MainThread, _: &mut Services, event: u16, handle: Handle, _: &crate::value::Value) {
+        fn fire_handle(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            event: u16,
+            handle: Handle,
+            _: &crate::value::Value,
+        ) {
             self.0.push((event, handle));
         }
     }

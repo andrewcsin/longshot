@@ -58,6 +58,7 @@ static void expect(unsigned texture_w, unsigned texture_h, unsigned picture_w, u
     CHECK(size.width == picture_w && size.height == picture_h);
 }
 
+void hos_display_first_frame(void) {}   /* (host/display.c: the first frame shown, the launcher told) */
 int main(void) {
     HosControlPicture size;
     const nvn_tex old = {{2560, 1440}}, next = {{1920, 1080}}, invalid = {{65536, 1080}};

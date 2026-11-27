@@ -524,6 +524,9 @@ typedef struct MkwVkHost {
        hos_scene_rgba16f, the hook site render.sceneFormat): a mod asks for it, and the host takes it with Native HDR
        alone (HOS_OPT_HDR_NATIVE). The upscalers take that scene then. Any thread */
     int (*scene_rgba16f)(void);
+    /* (version 77, #2434 f) the game's settings not at their defaults, a line each, into out (cap bytes, NUL-ended): the bug
+       report's "Changes from the defaults" (game/game.h game_settings_changed) */
+    void (*game_settings_changed)(char *out, size_t cap);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

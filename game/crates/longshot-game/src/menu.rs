@@ -391,6 +391,44 @@ pub unsafe extern "C" fn game_setting_text(key: *const c_char, value: c_int, out
     unsafe { put_text(&text, out, cap) };
 }
 
+/// The settings not at their defaults, as a bug report says them (#2434 f: the game's, every mod's): a line each,
+/// `<label>: <value> (default: <value>)`.
+#[must_use]
+pub fn changed_text(rows: &[MenuRow]) -> String {
+    use api::settings::Codec;
+    let mut out = String::new();
+    for r in rows {
+        let numeric = matches!(
+            r.kind,
+            SettingKind::Toggle | SettingKind::Choice { .. } | SettingKind::Slider { .. } | SettingKind::Number { .. }
+        );
+        if !numeric || r.value == r.default {
+            continue;
+        }
+        // (a device chosen by its name, not the name: a device's name can be a person's)
+        let now = if matches!(r.native.codec, Codec::Device | Codec::Monitor | Codec::Mic | Codec::Gpu) {
+            "a device of this PC by its name".to_owned()
+        } else {
+            text_of(r, int_of(&r.value))
+        };
+        out += &format!("{}: {now} (default: {})\n", r.label, text_of(r, int_of(&r.default)));
+    }
+    out
+}
+
+/// The settings not at their defaults ([`changed_text`]), into `out` of `cap` bytes, NUL-ended: the bug report's
+/// "Changes from the defaults".
+///
+/// # Safety
+///
+/// `out` writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_settings_changed(out: *mut c_char, cap: usize) {
+    let text = changed_text(&snapshot());
+    // SAFETY: the caller's contract.
+    unsafe { put_text(&text, out, cap) };
+}
+
 /// A row's hint for `value` (a choice's line of help under the row), into `out` (`""` for none).
 ///
 /// # Safety

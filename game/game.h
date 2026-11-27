@@ -267,6 +267,8 @@ const struct LsSettings *game_settings_at_start(void);
 void game_options_load(const char *key, const char *value);
 const char *game_options_key(int i);
 void game_options_value(const char *key, char *out, size_t cap);
+/* (#2434 f) the settings not at their defaults, a line each "<label>: <value> (default: <value>)", NUL-ended: the bug report's */
+void game_settings_changed(char *out, size_t cap);
 int game_options_has(const char *key);
 
 /* ---- post-process passes: the mods' screen effects and output effects; the renderer draws them, the game decides which

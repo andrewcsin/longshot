@@ -76,7 +76,6 @@ void list_user_presets() {
     user_names = reshade::user_presets();
     const auto current = std::ranges::find(user_names, reshade::user_selection());
     user_pick = current == user_names.end() ? 0 : static_cast<int>(current - user_names.begin()) + 1;
-    menu_row_top(&user_pick, static_cast<int>(user_names.size()));
     user_listed = true;
 }
 
@@ -92,19 +91,7 @@ void user_picked(int choice) {
     }
 }
 
-std::string filename(int choice) {
-    // (the row's first showing: the list read and the row put on the file in use, not "Choose a preset" until a Rescan.
-    // This call's choice is the value from before; the row draws the one now from the next frame)
-    if (!user_listed) list_user_presets();
-    return choice > 0 && static_cast<size_t>(choice) <= user_names.size() ? user_names[choice - 1] : "Choose a preset";
-}
 
-const char* preset_hint(int v, int variant) {
-    static thread_local std::string hint;
-    if (!v || variant >= 0) return nullptr;
-    hint = reshade::status();
-    return hint.empty() ? nullptr : hint.c_str();
-}
 #endif
 
 }  // namespace
@@ -218,26 +205,6 @@ void draw_comparison(ui::Ctx& c, menu_hit::Map& hits) {
 }  // namespace reshade_menu
 #endif
 
-MENU_MODULE(reshade) {
-    menu::tab("graphics")
-        .heading("post_processing", "Post-processing", menu::before("detail"))
-        .row({.key = "reshade_preset", .label = "ReShade preset",
-              .help = "Native HDR supports built-in and LinearHDR presets. Use Expanded HDR for imported SDR presets.",
-              .value = &opts.reshade, .lo = 0, .hi = reshade::last_builtin_preset, .choices = preset_choices(),
-              .preset_exempt = true, .hint = MENU_HOOK(preset_hint), .on_change = MENU_HOOK(reshade::select)})
-        .row({.key = "reshade_compare", .label = "Compare ReShade Preset",
-              .help = "Preview presets. Back restores your saved selection.",
-              .kind = menu::Kind::Action,
-              .on_activate = MENU_HOOK(start_comparison)})
-        .row({.key = "reshade_user_pick", .label = "User preset file",
-              .help = "Copy INI files to reshade/presets and FX and FXH files to reshade/shaders, then rescan.",
-              .value = &user_pick, .lo = 0, .hi = 0, .preset_exempt = true, .shown = [] { return opts.reshade == reshade::user_preset; },
-              .text = MENU_HOOK(filename), .on_change = MENU_HOOK(user_picked)})
-        .row({.key = "reshade_rescan", .label = "Rescan ReShade presets",
-              .help = "Refreshes the user preset list and reloads the selected file.",
-              .kind = menu::Kind::Action,
-              .shown = [] { return opts.reshade == reshade::user_preset; }, .on_activate = MENU_HOOK(scan_presets)});
-}
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434 f: the preset, then the user's file, from the game's snapshot, in that order as the rows had them)

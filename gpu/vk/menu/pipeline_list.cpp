@@ -11,9 +11,9 @@
 
 #ifndef MENU_LAYOUT_ONLY
 #include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
-#include "menu/framegen.h"   // (tx_framegen: the template's frame generation)
 #include "menu/output.h"     // (the template's output)
-#include "menu/upscaler.h"   // (the template's upscaler and the 3D's size)
+#include "menu/upscaler.h"
+#include "upscaler_rows.h"   // (the template's upscaler and the 3D's size)
 #include "pipeline_share.h"
 #include "vk_draw.h"         // (state_list_snapshot: the pipelines built)
 #include "vk_internal.h"
@@ -52,9 +52,6 @@ HWND app_window();   // (vk_main.cpp: the game's window)
 namespace ps = pipeline_share;
 std::string share_said;    // (the help box's line after a save: where the zip went and what to do, or why there is none)
 std::string share_value;   // (the row's value after a save: Saved, or Not saved)
-constexpr const char* kShareSaidLongest = "Saved longshot-pipelines-2026-12-31.zip (123456 pipelines) in Downloads. The report "
-    "is in the zip. Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach the zip to a comment, then paste the report and say "
-    "where you played.";   // (measure_help: the help box's room)
 std::string share_saved;   // (the first sentence: the zip's name, its pipelines and its folder)
 std::atomic<bool> share_busy{false};   // (the worker is copying and opening: presses wait for it)
 std::atomic<int> share_result{-1};     // (the worker's answer: 1 copied, 2 the issue opened; -1 none waiting)
@@ -63,26 +60,26 @@ std::atomic<int> share_result{-1};     // (the worker's answer: 1 copied, 2 the 
 /// alone (no user name on screen). (The help box's lines are put together from pieces, each looked up as it goes in: ui::para
 /// looks the whole line up, which no table has)
 std::string share_folder_name(std::string dir, const std::string& where) {
-    if (!where.empty()) return mtext::make("%s", mtext::Key{where.c_str()});   // (share_downloads' words: a text of their own)
+    if (!where.empty()) return fmt_text("%s", where.c_str());   // (share_downloads' words: a text of their own)
     while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
-    return mtext::make("%s", dir.substr(dir.find_last_of("\\/") + 1));   // (a folder's name: as it is)
+    return dir.substr(dir.find_last_of("\\/") + 1);   // (a folder's name: as it is)
 }
 /// The help box's first sentence after a save: the zip's name, its pipelines and its folder (share_folder_name)
 std::string share_saved_line(const std::string& name, long long n, const std::string& folder) {
-    return mtext::make("Saved %s (%lld pipelines) in %s. ", name, n, mtext::Of{folder});
+    return fmt_text("Saved %s (%lld pipelines) in %s. ", name.c_str(), n, (folder).c_str());
 }
 /// The rest of it, once the worker has answered (share_result: 1 copied, 2 the issue opened)
 std::string share_done_line(int r) {
-    return mtext::make("%s%s%s", mtext::Key{(r & 1) ? "The report is copied. " : "The report is in the zip. "},
-                       mtext::Key{(r & 2) ? "Issue 14 is open in your browser: attach" : "Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach"},
-                       mtext::Key{" the zip to a comment, then paste the report and say where you played."});
+    return fmt_text("%s%s%s", (r & 1) ? "The report is copied. " : "The report is in the zip. ",
+                       (r & 2) ? "Issue 14 is open in your browser: attach" : "Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach",
+                       " the zip to a comment, then paste the report and say where you played.");
 }
 /// The help box's line when the zip could not be written in that folder (share_folder_name)
-std::string share_not_written_line(const std::string& folder) { return mtext::make("The zip could not be written in %s.", mtext::Of{folder}); }
+std::string share_not_written_line(const std::string& folder) { return fmt_text("The zip could not be written in %s.", (folder).c_str()); }
 void share_finish() {
     const int r = share_result.exchange(-1);
     if (r < 0) return;
-    share_said = mtext::make("%s%s", mtext::Of{share_saved}, mtext::Of{share_done_line(r)});
+    share_said = fmt_text("%s%s", (share_saved).c_str(), (share_done_line(r)).c_str());
     share_busy.store(false);
     menu_redraw();
 }
@@ -336,6 +333,30 @@ bool share_write(const std::string& path, const std::string& data) {
     }
     return ok;
 }
+/// (the template's words for the upscaler, the 3D's size, frame generation and HDR, in English as the report has them)
+const char* share_upscaler() {
+    static const char* t[upscaler_rows::kUpscalers] = {"Game's own", "NVIDIA DLSS", "NVIDIA DLAA", "AMD FSR 3.1", "AMD FSR 4",
+                                                       "AMD FSR 4 Native AA", "Off (no upscaling)", "Intel XeSS", "Intel XeSS Native AA"};
+    return t[std::clamp(upscaler_rows::engine(upscaler()), 0, upscaler_rows::kUpscalers - 1)];
+}
+std::string share_resolution(int v) {
+    namespace ur = upscaler_rows;
+    const int up = upscaler();
+    if (up == ur::DLAA || up == ur::FSR4_AA || up == ur::XESS_AA) {
+        uint32_t w, h;
+        game_size(1.0f, w, h);
+        return fmt_text("Native (%s, %ux%u)", up == ur::DLAA ? "DLAA" : up == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
+    }
+    v = ur::snap_render(up, v);
+    if (!ur::percent(v)) return "Auto (dynamic)";
+    uint32_t w, h;
+    game_size(ur::percent(v) / 100.0f, w, h);
+    if (const char* mode = up == ur::XESS ? ur::xess_mode_name(v) : ur::scales_by_mode(up) ? ur::dlss_mode_name(v) : nullptr)
+        return fmt_text("%s %d%% (%ux%u)", mode, ur::percent(v), w, h);
+    return fmt_text("%d%% (%ux%u)", ur::percent(v), w, h);
+}
+const char* share_framegen(int v) { return v <= 0 ? "Off" : v == 1 ? "Auto" : "Fixed"; }
+const char* share_hdr(int v) { return v == 1 ? "Expanded" : v == 2 ? "Native (the game's)" : "Off"; }
 /// The template's values from this run: the version, the OS, the GPU and its driver, the output, the upscaler and the 3D's size,
 /// frame generation and HDR as the menu has them now, and the mods
 std::vector<std::string> share_values(long long pipelines, bool v2, long long computes) {
@@ -344,8 +365,8 @@ std::vector<std::string> share_values(long long pipelines, bool v2, long long co
     v[1] = share_os() + "; " + dev.props.deviceName + ", driver " + driver_text();
     const Out o = shown_output();
     v[2] = ps::output_text(o.w, o.h, opts.handheld != 0, output_choice(opts.output_res) == 0, aspect_follows_host(opts.ultrawide));
-    v[3] = std::string(tx_upscaler(opts.dlss)) + ", " + mtext::plain(tx_resolution(opts.resolution));   // (the report's English)
-    v[4] = std::string(tx_framegen(std::clamp(opts.framegen, 0, 8))) + " / " + tx_hdr(opts.hdr);
+    v[3] = std::string(share_upscaler()) + ", " + share_resolution(opts.resolution);   // (the report's English)
+    v[4] = std::string(share_framegen(opts.framegen)) + " / " + share_hdr(opts.hdr);
     std::vector<std::string> mods;
     const char* profile = getenv("LONGSHOT_PROFILE");
     if (profile && *profile) share_find_mods(std::string(profile) + "/mods", "", 0, mods);
@@ -418,7 +439,7 @@ void share_pipeline_list() {
     // (the clipboard, the folder and the browser on a worker of their own: ShellExecuteW and xdg-open can take hundreds of ms, and
     // this is the present thread. Presses are ignored until it is done: share_busy)
     share_busy.store(true);
-    share_said = mtext::make("%s%s", mtext::Of{share_saved}, mtext::Key{"Opening the issue..."});
+    share_said = fmt_text("%s%s", (share_saved).c_str(), "Opening the issue...");
     try {
         std::thread([lines, path, dir, brokered] {
 #ifdef _WIN32
@@ -455,29 +476,9 @@ void share_pipeline_list() {
 
 namespace {
 #ifndef MENU_LAYOUT_ONLY
-/// (its line: what the last save did (-1); every one it can say: the longest a save says (0), and the one now (1), when longer)
-const char* hn_share(int, int variant) {
-    if (variant < 0 || variant == 1) return share_said.empty() ? nullptr : share_said.c_str();
-    return variant == 0 ? kShareSaidLongest : nullptr;
-}
 #endif
 } // namespace
 
-MENU_MODULE(pipeline_share) {
-    menu::tab("debug")
-        .section("developer")   // (the core's Developer heading: this row its first)
-        .row({.key = "save_pipeline_list",
-              .label = "Save my pipeline list",
-              .help = "Helps remove first-load stutter for everyone: saves the pipelines your play built (shader hashes and draw state, no "
-                      "game data) with a filled-in report as a zip in Downloads, copies the report and opens the \"Submit your "
-                      "pipelines\" issue. Attach the zip there and paste the report. Nothing is uploaded for you.",
-              .kind = menu::Kind::Action,
-              .choices = {"Save", "Saved", "Not saved"},   // (its cell's texts: the Debug tab's cell as wide as the widest)
-              .text = MENU_HOOK([](int) { return share_value.empty() ? std::string("Save") : share_value; }),
-              .hint = MENU_HOOK(hn_share),
-              .on_activate = MENU_HOOK(share_pipeline_list),
-              .verb = "Save"}, menu::first());
-}
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)

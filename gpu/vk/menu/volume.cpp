@@ -17,25 +17,6 @@ namespace mkwvk {
 #define VOLUME_HELP "How loud the game plays. The game's own sound settings and the system's volume still apply."
 #endif
 
-MENU_MODULE(volume) {
-    menu::tab("audio")
-        .row({.key = "volume",
-              .label = "Volume",
-              .help = VOLUME_HELP,
-              .kind = menu::Kind::Slider,
-              .value = &opts.volume,
-              .lo = 0, .hi = 100,
-              .step = 5,
-              .preset_exempt = true,
-              .text = menu_text::percent, .unit = "%"}, menu::before("output_device"))
-        .row({.key = "mute_in_background",
-              .label = "Mute in background",
-              .help = "Silences the game while another window has the focus. The sound comes back when you switch to the game.",
-              .kind = menu::Kind::Toggle,
-              .value = &opts.mute_background,
-              .lo = 0, .hi = 1,
-              .preset_exempt = true}, menu::before("output_device"));
-}
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)

@@ -131,14 +131,11 @@ struct Options {
     int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 Warm, 2 Cool, 3 User (its file in reshade/selected.txt), 4.. the others (reshade/fx_builtin.h)
 };
 extern Options opts;
-// ---- the game side (game/game.h, reached through MkwVkHost's version 49 table: gpu/vk/menu/game_rows.cpp) ----
+// ---- the game side (game/game.h, reached through MkwVkHost's version 49 table: vk_menu.cpp) ----
 // (the game's settings, every system mod's, kept by the game side: the menu draws them in place by key and sets them as the
 // player does, made at the game's next frame)
 bool menu_game_setting(const char* key, int* out);   // (its value now as an int; false: no such setting, or no game side)
 void menu_game_set(const char* key, int value);
-// (a row of the game's settings by its value's pointer, as the menu's table holds it: its value now and its default, the game
-// side's; false: no such row, or no game side. A bug report's "Changes from the defaults")
-bool menu_game_row_values(const int* value, int* now, int* fallback);
 // (the options file's game lines: each line read handed over; the game's keys and their text written back from it)
 constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)
 

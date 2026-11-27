@@ -38,69 +38,11 @@ const char* dlss_preset_env() {
     static const char* const e = getenv("RX_VK_DLSS_PRESET");
     return ur::preset_env(e) ? e : nullptr;
 }
-const char* tx_upscaler(int) {
-    static const char* t[ur::kUpscalers] = {"Game's own", "NVIDIA DLSS", "NVIDIA DLAA", "AMD FSR 3.1", "AMD FSR 4",
-                                            "AMD FSR 4 Native AA", "Off (no upscaling)", "Intel XeSS", "Intel XeSS Native AA"};
-    // (by engine: DLAA and FSR 4's and XeSS's native AA are the Render resolution row's Native, upscaler_rows.h engine)
-    return t[std::clamp(ur::engine(upscaler()), 0, ur::kUpscalers - 1)];
-}
-const char* tx_resolution(int v) {
-    static char b[192];
-    const int up = upscaler();
-    // (each stop with the 3D's real size, the render input: a twelfth of the picture (game_size), Native
-    // the picture itself)
-    if (up == ur::DLAA || up == ur::FSR4_AA || up == ur::XESS_AA) {
-        uint32_t w, h;
-        game_size(1.0f, w, h);   // (the whole picture, the output shown: twelve twelfths of it)
-        return mtext::put(b, sizeof b, "Native (%s, %ux%u)", up == ur::DLAA ? "DLAA" : up == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
-    }
-    v = ur::snap_render(up, v);   // (show the active engine's size without overwriting the player's saved scale)
-    if (!ur::percent(v)) return "Auto (dynamic)";
-    uint32_t w, h;
-    game_size(ur::percent(v) / 100.0f, w, h);
-    // (XeSS: the preset whose range holds the share, upscaler_rows.h xess_mode_name)
-    if (const char* mode = up == ur::XESS ? ur::xess_mode_name(v) : ur::scales_by_mode(up) ? ur::dlss_mode_name(v) : nullptr) {
-        return mtext::put(b, sizeof b, "%s %d%% (%ux%u)", mtext::Key{mode}, ur::percent(v), w, h);
-    }
-    return mtext::put(b, sizeof b, "%d%% (%ux%u)", ur::percent(v), w, h);
-}
 #endif
 
 namespace {
-int dyn_res_ui = 1;            // (UI-only mirror of dynamic_resolution_on; unsaved, synced from opts.resolution)
-MODULE_HINTS(hn_dynamic_resolution, 0,
-             "Fixed render resolution: choose a steady scale on the Render resolution slider below.",
-             "Automatic: the game adjusts the 3D resolution dynamically to maintain frame rate.")
 #ifndef MENU_LAYOUT_ONLY
 int last_fixed_resolution = 3; // (remembered fixed resolution ID across Dynamic resolution On/Off; default 67% Quality)
-/// Format a fixed Render resolution stop ID (for the stepped slider and drag preview, independent of full_scale(upscaler())).
-std::string tx_resolution_stop(int stop_v) {
-    const int up = upscaler(), e = ur::engine(up);
-    if (stop_v == ur::kNativeStop) {
-        const int nat = ur::native_of(e);
-        uint32_t w, h;
-        game_size(1.0f, w, h);
-        return mtext::make("Native (%s, %ux%u)", nat == ur::DLAA ? "DLAA" : nat == ur::FSR4_AA ? "FSR 4" : "XeSS", w, h);
-    }
-    const int v = ur::snap_render(e, stop_v);
-    if (!ur::percent(v)) return "Auto (dynamic)";
-    uint32_t w, h;
-    game_size(ur::percent(v) / 100.0f, w, h);
-    if (const char* mode = e == ur::XESS ? ur::xess_mode_name(v) : ur::scales_by_mode(e) ? ur::dlss_mode_name(v) : nullptr) {
-        return mtext::make("%s %d%% (%ux%u)", mtext::Key{mode}, ur::percent(v), w, h);
-    }
-    return mtext::make("%d%% (%ux%u)", ur::percent(v), w, h);
-}
-int resolution_slider_permille(int stop_v) {
-    int n = 0;
-    const int* stops = ur::fixed_steps(upscaler(), n);
-    return menu_hit::slider_stop_permille(menu_hit::slider_find_stop(stop_v, stops, n), n);
-}
-int resolution_slider_value(int permille) {
-    int n = 0;
-    const int* stops = ur::fixed_steps(upscaler(), n);
-    return menu_hit::slider_stop_value(permille, stops, n);
-}
 /// Why AMD FSR 4 and Intel XeSS do not run here, by their FsrWhy and XessWhy (nullptr: they run)
 const char* const fsr_no[FSR_WHY_COUNT] = {
     nullptr,
@@ -159,21 +101,10 @@ const char* hn_upscaler(int v, int variant) {
     // (the game's own line, then each engine's reason: a paragraph's sentences, each a text of its own)
     static std::string b[DLSS_WHY_COUNT][FSR_WHY_COUNT][XESS_WHY_COUNT];
     std::string& out = b[d][f][x];
-    out = mtext::make("%s", mtext::Key{t[0]});
+    out = fmt_text("%s", t[0]);
     for (const char* reason : {dn, fn, xn})
-        if (reason) out = mtext::make("%s %s", mtext::Of{out}, mtext::Key{reason});
+        if (reason) out = fmt_text("%s %s", (out).c_str(), reason);
     return out.c_str();
-}
-const char* tx_dlss_model(int v) {
-    static const char* const t[] = {"Transformer (K)", "Transformer 2 (M)", "Transformer 2 (L)", "NVIDIA default", "CNN (E)", "CNN (F)"};
-    if (const char* e = dlss_preset_env()) {
-        static char b[128];
-        const unsigned p = ur::dlss_preset(v, e);
-        if (p) return mtext::put(b, sizeof b, "Preset %c (RX_VK_DLSS_PRESET)", (char)ur::preset_letter(p));
-        return "NVIDIA default (RX_VK_DLSS_PRESET)";
-    }
-    if (ur::cnn_for_vram(v, device_vram_bytes())) return "CNN (E)";
-    return t[std::clamp(v, 0, ur::kModels - 1)];
 }
 /// The DLSS model: the value chosen (the K row's on a card under 7 GB: why it is E); variant 1: the game's own upscales (the
 /// row waits for DLSS or DLAA); variant 2: set for this run by RX_VK_DLSS_PRESET
@@ -195,10 +126,6 @@ const char* hn_dlss_model(int v, int variant) {
     if (variant == 2) return env;
     if (variant == 0 && ur::cnn_for_vram(v, device_vram_bytes())) return cnn;
     return variant == 0 ? t[std::clamp(v, 0, ur::kModels - 1)] : nullptr;
-}
-/// The FSR 4 model row (opts.fsr4_model): AMD's own pick for this GPU, or the smaller INT8 Lite network
-const char* tx_fsr4_model(int v) {
-    return v ? "Lite (INT8)" : "Auto (AMD's)";
 }
 /// The FSR 4 model: the value chosen; variant 1: the Upscaler is not FSR 4 (the row waits); variant 2: set for this run
 /// by RX_VK_FSR4_MODEL
@@ -291,13 +218,6 @@ const char* hn_resolution(int v, int variant) {
     if (p == 100) return "The 3D at the output's full size: the sharpest, and the slowest.";
     return "A steady size: lower is faster, and softer.";
 }
-/// Sharpness: with DLSS or DLAA, the amount that suits them
-const char* hn_sharpness(int v, int variant) {
-    static const char* const dlss = "DLSS and DLAA look softer than the game's own upscaler: around 80% suits them.";
-    const bool with_dlss = variant < 0 ? upscaler() == ur::DLSS || upscaler() == ur::DLAA : variant == 1;
-    if (variant > 1) return nullptr;
-    return with_dlss ? dlss : v == 0 ? "Off: the picture as it is." : nullptr;
-}
 /// (a row with nothing to choose here: its line now says why)
 const char* fixed_by_line(bool fixed, const char* line) { return fixed ? (line ? line : "") : nullptr; }
 #endif
@@ -334,95 +254,6 @@ static const char* lock_dlss_pre_bloom() {
 static const char* lock_resolution() { return fixed_by_line(ur::render_fixed(upscaler()), hn_resolution(opts.resolution, -1)); }
 #endif
 
-MENU_MODULE(upscaler) {
-    menu::tab("graphics")
-        .row({.key = "dlss",
-              .label = "Upscaler",
-              .help = "What scales the 3D up to the Output resolution.",
-              .value = &opts.dlss,
-              .lo = 0, .hi = ur::kUpscalers - 1,
-              .shown = MENU_HOOK([] { return ur::upscaler_shown(upscalers_available()); }),
-              .locked = MENU_HOOK(lock_dlss),
-              .text = MENU_HOOK([](int v) { return std::string(tx_upscaler(v)); }),
-              .hint = MENU_HOOK(hn_upscaler)}, menu::after("handheld_profile").order(10))
-        .row({.key = "dlss_model",
-              .label = "DLSS model",
-              .help = "Which of NVIDIA's DLSS networks draws the picture.",
-              .value = &opts.dlss_model,
-              .lo = 0, .hi = ur::kModels - 1,
-              .preset_exempt = true,
-              .shown = MENU_HOOK([] { return ur::model_shown(dlss_why() == DLSS_OK, upscaler()); }),
-              .locked = MENU_HOOK(lock_dlss_model),
-              .text = MENU_HOOK([](int v) { return std::string(tx_dlss_model(v)); }),
-              .hint = MENU_HOOK(hn_dlss_model)}, menu::after("handheld_profile").order(20))
-        .row({.key = "fsr4_model",
-              .label = "FSR 4 model",
-              .help = "The FSR 4 network: Auto lets AMD pick for this GPU, Lite is the faster INT8 network.",
-              .value = &opts.fsr4_model,
-              .lo = 0, .hi = ur::kFsr4Models - 1,
-              .preset_exempt = true,
-              .shown = MENU_HOOK([] { return ur::fsr4_model_shown(fsr4_why() == FSR_OK, fsr4_lite_available()); }),
-              .locked = MENU_HOOK(lock_fsr4_model),
-              .text = MENU_HOOK([](int v) { return std::string(tx_fsr4_model(v)); }),
-              .hint = MENU_HOOK(hn_fsr4_model),
-              .on_change = MENU_HOOK([](int v) { fsr4_set_model(v ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO); })},
-             menu::after("dlss_model").order(25))
-        .row({.key = "dlss_pre_bloom",
-              .label = "DLAA before the bloom",
-              .help = "Where NVIDIA DLAA smooths the picture: after the game's bloom and tone map, or before them. Changes at "
-                      "once.",
-              .kind = menu::Kind::Toggle,
-              .value = &opts.dlss_pre_bloom,
-              .lo = 0, .hi = 1,
-              .preset_exempt = true,
-              .shown = MENU_HOOK([] { return ur::pre_bloom_shown(dlss_why() == DLSS_OK, upscaler()); }),
-              .locked = MENU_HOOK(lock_dlss_pre_bloom),
-              .hint = MENU_HOOK(hn_dlss_pre_bloom)}, menu::after("handheld_profile").order(30))
-        .row({.key = "dynamic_resolution",
-              .label = "Dynamic resolution",
-              .help = "Lets the game lower the 3D resolution automatically when the GPU is busy.",
-              .kind = menu::Kind::Toggle,
-              .value = &dyn_res_ui,
-              .lo = 0, .hi = 1,
-              .shown = MENU_HOOK([] { return !ur::render_fixed(upscaler()); }),
-              .hint = hn_dynamic_resolution,
-              .on_change = MENU_HOOK([](int v) {
-                  int next_up = upscaler();
-                  opts.resolution = ur::toggle_dynamic_resolution(upscaler(), opts.resolution, v != 0, &last_fixed_resolution, &next_up);
-                  if (next_up != upscaler()) opts.dlss = next_up;
-              }),
-              .unsaved = true,
-              .sync = MENU_HOOK([] { return ur::dynamic_resolution_on(upscaler(), opts.resolution) ? 1 : 0; })},
-             menu::after("handheld_profile").order(35))
-        .row({.key = "resolution",
-              .label = "Render resolution",
-              .help = "The share of the output the 3D is drawn at; the Upscaler fills in the rest.",
-              .kind = menu::Kind::Slider,
-              .value = &opts.resolution,
-              .lo = 0, .hi = ur::kValues - 1,
-              .shown = MENU_HOOK([] { return !ur::dynamic_resolution_on(upscaler(), opts.resolution); }),
-              .locked = MENU_HOOK(lock_resolution),
-              .text = MENU_HOOK([](int v) { return std::string(tx_resolution(v)); }),
-              .hint = MENU_HOOK(hn_resolution),
-              .on_change = MENU_HOOK([](int v) {
-                  if (ur::percent(v)) last_fixed_resolution = v;
-              }),
-              .commit_on_release = true,
-              .slider_current = MENU_HOOK([] { return ur::active_fixed_stop(upscaler(), opts.resolution); }),
-              .slider_permille = MENU_HOOK(resolution_slider_permille),
-              .slider_value = MENU_HOOK(resolution_slider_value),
-              .slider_text = MENU_HOOK(tx_resolution_stop)}, menu::after("handheld_profile").order(40))
-        .row({.key = "sharpness",
-              .label = "Sharpness",
-              .help = "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.",
-              .kind = menu::Kind::Slider,
-              .value = &opts.sharpness,
-              .lo = 0, .hi = 100, .step = 10,
-              .wraps = true,   // (100% goes round to 0%, as it always has: tests/test_menu_slider_ends.py)
-              .text = menu_text::percent,
-              .hint = MENU_HOOK(hn_sharpness),
-              .unit = "%"}, menu::after("handheld_profile").order(50));
-}
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434 f: from the game's snapshot. The FSR 4 network chosen again; a Render resolution kept as the last fixed one, the

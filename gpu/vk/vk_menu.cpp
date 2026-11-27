@@ -7,12 +7,11 @@
 // box, the prompts) and gives the hosted tree its keys, the gamepad's (vk_menu_keys.h: the buttons the Switch's A and B are
 // bound to confirm and go back) and the mouse's (UI's: vk_ui.cpp ui_tick; the window lets the mouse go while it is open: WM_APP + 8,
 // host/display.c and host/posix/display_sdl.c). When the menu mod does not run, the engine's fallback page is hosted
-// (longshot-game menu_fallback.rs). The renderer's own rows are its modules' (gpu/vk/menu/*.cpp), declared to the menu
-// mod with their state, sets and presses (docs/dev/reference/settings-declarations.md).
-// (longshot) The rows that take a restart (Row::restart): closing the menu asks whether to restart now while one is not the
-// value the game started with (menu_restart.h, the menu mod's "@ask"): Later keeps the saved settings for the next start and
-// is not asked again until they change; Restart now saves and closes the window as the player would, and the game starts
-// again (WM_APP + 9: host/hos_relaunch.c).
+// (longshot-game menu_fallback.rs).
+// (#2434 f) The settings are the game's (game/mods/*/mod.json, its settings service and options file): the renderer takes
+// their values from the game's snapshot, each module its own (gpu/vk/menu/*.cpp: MENU_SETTINGS, menu/settings_apply.h),
+// says what this PC has (menu_capabilities) and what it does now (menu_renderer_status), and acts on the game's typed
+// actions (menu_renderer_action: MENU_PRESS). What it changes itself goes back to the game as its line (hand_line).
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -78,7 +77,6 @@
 #include "menu/reshade.h"
 #include "reshade/fx_runtime.h"   // (reshade::set_split: HOS_OPT_RESHADE_SPLIT)
 #include "auto_settings.h"
-#include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
@@ -120,75 +118,12 @@ extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented p
 Options opts;
 
 namespace {
-enum MenuTab {
-    TAB_GRAPHICS = 0,
-    TAB_AUDIO = 1,
-    TAB_GAMEPLAY = 2,
-    TAB_CONTROLS = 3,
-    TAB_NFC = 4,     // (longshot: the player's NFC tags, held to the game's reader: host/nn_nfp.c)
-    TAB_MODS = 5,    // (the Mods tab: the mods-tab system mod's, in the menu mod's mods slot)
-    TAB_DEBUG = 6,   // (the game's debug tools, a tab of their own)
-    TAB_COUNT = 7,
-    TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
-                              // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
-    TAB_SPEAKER = TAB_MOTION + 1,   // (longshot: not a tab either, the Controller speaker page, from the Audio tab)
-    TAB_FPS_DEV = TAB_SPEAKER + 1,   // (longshot: not a tab either, the FPS counter's Dev lines page, from the Gameplay tab)
-    TAB_RECORDINGS = TAB_FPS_DEV + 1,   // (longshot: nor this, the input recordings to play, from the Debug tab: menu/input_recording.cpp)
-    TAB_SIM_TURF = TAB_RECORDINGS + 1,   // (the Simulated turf page, opened by the Graphics tab's row)
-    TAB_PAGE = TAB_SIM_TURF + 1   // (longshot: the Controls page's rows, above its grid; no tab shows them)
-};
-
-struct Row {
-    MenuTab tab;
-    const char* name;
-    int* value;
-    int lo, hi, step;
-    const char* (*text)(int v);
-    const char* help;   // (shown under the list while the row is selected: what the row is, the same whatever its value)
-    // (a line about the value chosen, under the help, or nullptr: hint(v, -1) is the one to show now for v, hint(v, 0),
-    // hint(v, 1), ... every one v can have (those that depend on the other rows or on the GPU), until nullptr, so the
-    // menu keeps the height of the tallest: measure_help)
-    const char* (*hint)(int v, int variant) = nullptr;
-    bool restart = false;   // (read once, at the start: a change applies after a restart)
-    bool preset_exempt = false;   // (a change here leaves the Quality preset alone: every row apply_preset does not set,
-                                  // tests/test_preset_exempt.py)
-    bool heading = false;     // (a section's title on its tab, not a row: the selection steps over it)
-    const menu::Setting* setting = nullptr;   // (#1633: a row a module describes (menu_model.h): its hooks; nullptr for this
-                                              // file's own rows)
-};
-/// HDR: on, when the swapchain stayed SDR, why (dev.hdr_sdr_why, vk_main.cpp create_swapchain). Variants: each reason
-const char* hn_hdr(int v, int variant) {
-    static const char* const t[] = {
-        "The picture stays SDR: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).",
-        "The picture stays SDR: HDR is off for this display in Windows' display settings.",
-        ("The picture stays SDR: Windows has HDR on, but the graphics driver offers the game no HDR output. Reinstall the "
-         "driver with a clean install, then restart the PC (longshot.magicbean.dev/help)."),
-        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?"};
-    const int reasons = hdr_sdr_count - 1;   // (every HdrSdrWhy but hdr_sdr_none)
-    static_assert(sizeof t / sizeof *t == hdr_sdr_count - 1, "hn_hdr: a line for each HdrSdrWhy but hdr_sdr_none");
-    if (variant >= 0) return variant < reasons ? t[variant] : nullptr;
-    return v && dev.hdr_sdr_why != hdr_sdr_none ? t[std::clamp((int)dev.hdr_sdr_why, 1, reasons) - 1] : nullptr;
-}
-// (longshot) Motion controls: the choice, and whether a connected controller has a gyroscope (host/pad_sdl.c). Either can be
-// chosen whatever is connected: a pad plugged in later is read when it comes
-const char* tx_gyro(int v) {
-    const int status = host && host->gyro_status ? host->gyro_status() : -1;
-    if (status == 2) return v ? "On (gyro found)" : "Off (gyro found)";
-    if (status == 1) return v ? "On (no gyro on this pad)" : "Off (no gyro on this pad)";
-    if (status == 0) return v ? "On (no controller)" : "Off (no controller)";
-    return v ? "On" : "Off";
-}
 // (the game's picture and the window it is shown in, as the last present had them: menu_note_present_sizes)
 std::atomic<uint64_t> present_sizes{0};
 bool filter_needed() {
     const uint64_t v = present_sizes.load(std::memory_order_relaxed);
     return upscaler_rows::filter_needed((unsigned)(v >> 48), (unsigned)(v >> 32) & 0xffff, (unsigned)(v >> 16) & 0xffff,
                                         (unsigned)v & 0xffff);
-}
-const char* tx_upscale(int v) {
-    static const char* t[] = {"Off", "Catmull-Rom", "Lanczos"};
-    if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];   // (a setting past the row: the label, not the next bytes)
-    return t[v];
 }
 // The Upscaler (opts.dlss): what scales the 3D up to the output. DLSS and DLAA only where dlss_why() lets them run, FSR 3.1
 // only where vk_fsr3.cpp says it does, FSR 4 and its native AA only where fsr4_why() does, Intel XeSS and its Native AA only
@@ -228,9 +163,6 @@ namespace dm = display_modes;
 /// output_preview) and has not answered or seen it end. The rows that change the output's shape or the preview's path
 /// wait for it (row_fixed)
 bool preview_busy() { return output_preview_seconds() != 0; }
-/// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
-bool module_locked(const int* value);   // (#1633: a module's row with this value, locked by its own locked(): below)
-bool preview_locked(const int* value);
 /// (#2434 f) A value the renderer holds now apart from any row's lock: the output's shape and the preview's path while a
 /// preview is under way, the window filter where nothing is scaled, Frame generation by with nothing to choose. The
 /// appliers ask it (menu_value_held), each with its module's own lock besides (take_setting)
@@ -240,11 +172,6 @@ bool held_now(const int* value) {
                            value == &opts.reflex || value == &opts.dlss)) return true;
     return (value == &opts.upscale && !filter_needed()) ||
            (value == &opts.framegen_by && framegen_by_fixed());   // (its line says why)
-}
-bool row_fixed(const int* value) {
-    // Output and the settings that can change its shape or invalidate the preview path wait for the trial.
-    if (held_now(value) || (preview_busy() && preview_locked(value))) return true;
-    return module_locked(value);
 }
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
 // (longshot) Menu size: how large the overlays are drawn (vk_ui_theme.h unit), Medium unless the player chooses Small or Large. It
@@ -269,327 +196,7 @@ const char* framegen_maker_name() {
     default: return nullptr;
     }
 }
-/// (the environment's switch for this run, over the row: menu_vsync)
-const char* vsync_env() {
-    if (env_on("RX_VK_FIFO")) return "RX_VK_FIFO";
-    if (env_on("RX_VK_IMMEDIATE")) return "RX_VK_IMMEDIATE";
-    return nullptr;
-}
 
-// ---- (longshot) text fields: rows whose value is typed (MkwVkHost.take_text: WM_CHAR on Windows, SDL's text input on Linux;
-// RX_VK_MENU_SCRIPT's TYPE). A field holds printable ASCII alone, as the menu's glyphs are baked for it (vk_imgui.cpp
-// bake_some): full-width digits and x are folded to ASCII, other characters are left out, and allow() can take fewer.
-// While editing (menu_tick), keys type into the field only: Left, Right, Home and End move the caret, Backspace and
-// Delete remove a character, Ctrl+V and Shift+Insert paste the clipboard's first line (the host does: take_text), Enter sets
-// the text (the field's apply, which can refuse it and say why), Esc puts the text back as it was. A controller's confirm and
-// back are Enter and Esc, its D-pad moves the caret and cycles characters, its shoulders add and remove a character,
-// its paste button (menu_keys::paste) pastes; a click elsewhere is Enter, a right click Esc; closing the menu is Esc too ----
-struct TextField {
-    char text[64];                     // (NUL-terminated)
-    int len = 0, caret = 0;            // (in bytes, a character each: ASCII)
-    int max = 63;                      // (the most it holds, below sizeof text)
-    bool (*allow)(char c) = nullptr;   // (of the printable ASCII, what it takes; nullptr all of it)
-    const char* (*pad_chars)(const TextField&) = nullptr;   // (characters offered at the caret, in cycling order)
-};
-enum { kTextGoOn, kTextDone, kTextCancel };
-/// One input to a field: a character typed (a Unicode code point) or HOS_TEXT_KEY | an editing key (vk_api.h). The text and its
-/// caret changed; kTextDone for Enter, kTextCancel for Esc, else kTextGoOn
-int text_edit(TextField& f, uint32_t in) {
-    f.len = std::clamp(f.len, 0, (int)sizeof f.text - 1), f.caret = std::clamp(f.caret, 0, f.len);
-    if (in & HOS_TEXT_KEY) {
-        switch (in & ~(uint32_t)HOS_TEXT_KEY) {
-        case VK_RETURN: return kTextDone;
-        case VK_ESCAPE: return kTextCancel;
-        case VK_LEFT: f.caret = std::max(f.caret - 1, 0); break;
-        case VK_RIGHT: f.caret = std::min(f.caret + 1, f.len); break;
-        case VK_HOME: f.caret = 0; break;
-        case VK_END: f.caret = f.len; break;
-        case VK_BACK:
-            if (f.caret > 0) memmove(f.text + f.caret - 1, f.text + f.caret, (size_t)(f.len - f.caret + 1)), f.caret--, f.len--;
-            break;
-        case VK_DELETE:
-            if (f.caret < f.len) memmove(f.text + f.caret, f.text + f.caret + 1, (size_t)(f.len - f.caret)), f.len--;
-            break;
-        case VK_UP:
-        case VK_DOWN:
-        case VK_INSERT: {
-            if (!f.pad_chars) break;
-            const char* chars = f.pad_chars(f);
-            const int n = (int)strlen(chars), key = (int)(in & ~(uint32_t)HOS_TEXT_KEY);
-            if (!n) break;
-            const char c = f.caret < f.len ? f.text[f.caret] : 0;
-            const char* at = c ? strchr(chars, c == 'X' ? 'x' : c) : nullptr;
-            const int next = key == VK_INSERT ? 0 : at ? ((int)(at - chars) + (key == VK_UP ? 1 : n - 1)) % n
-                                                                      : key == VK_UP ? 0 : n - 1;
-            if (key == VK_INSERT || f.caret == f.len) {
-                const int caret = f.caret;
-                text_edit(f, (uint32_t)chars[next]);
-                f.caret = caret;   // (the new character is the one to cycle)
-            } else if (!f.allow || f.allow(chars[next])) f.text[f.caret] = chars[next];
-            break;
-        }
-        }
-        return kTextGoOn;
-    }
-    if (in >= 0xff10 && in <= 0xff19) in = '0' + in - 0xff10;
-    else if (in == 0xff58) in = 'x';
-    if (in < 0x20 || in > 0x7e || f.len >= std::min(f.max, (int)sizeof f.text - 1) || (f.allow && !f.allow((char)in)))
-        return kTextGoOn;   // (not printable ASCII, not this field's, or no room: left out)
-    memmove(f.text + f.caret + 1, f.text + f.caret, (size_t)(f.len - f.caret + 1));
-    f.text[f.caret++] = (char)in;
-    f.len++;
-    return kTextGoOn;
-}
-/// A field's text set whole, cut to what it holds, the caret at its end
-void text_set(TextField& f, const char* t) {
-    snprintf(f.text, sizeof f.text, "%.*s", std::clamp(f.max, 0, (int)sizeof f.text - 1), t ? t : "");
-    f.len = f.caret = (int)strlen(f.text);
-}
-
-// (#1633) This file's own rows: the core module's (MENU_MODULE(core) below). The menu draws `rows`, these and the rows
-// modules describe, in the order the model works out
-namespace core {
-// (#1633: every other row is a module's, gpu/vk/menu/. What is left here is the core's section headings and the ImGui menu's
-// custom section: the rows it draws and presses with its own code until the panels' rework (bespoke_row: the model has them
-// as Custom, their label a fallback for another presenter): Custom output size's text field, the Controls row's bindings
-// grid, and the Debug tools' panel)
-Row rows[] = {
-    // Graphics, in sections: a heading row is a section's title (draw_options draws it, the selection steps over it). The
-    // Quality preset first, as it sets rows in every section. (Reflex, Anti-Lag 2, the Upscaler and the DLSS model only where
-    // they run here; HDR's paper white and peak brightness only with HDR on: row_shown)
-    // (the picture's way, top to bottom: the output's size, what fills it from the 3D, the 3D's size, its sharpening; then
-    // the frames, and the window it is shown in)
-    {TAB_GRAPHICS, "Resolution and upscaling", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, true},
-    {TAB_GRAPHICS, "Custom output size", nullptr, 0, 0, 0, nullptr,   // (longshot: a text field, field_rows)
-     "An Output resolution of your own, typed as width x height: your monitor's size, such as 3440x1440, 2560x1080 or "
-     "2560x1600. Each side is rounded down to a multiple of 8; a size the Output resolution offers is chosen there. Empty: "
-     "none. Docked only. Applies after a restart."},
-    // (the output's rows: gpu/vk/menu/output.cpp's, Aspect ratio and Output resolution before Custom output size, Profile after)
-    {TAB_GRAPHICS, "Screen", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, true},
-    // (its rows: gpu/vk/menu/display.cpp, crt.cpp and widescreen.cpp)
-    // (the HDR section: gpu/vk/menu/hdr.cpp, after Screen)
-    // (the GPU and memory section: gpu/vk/menu/gpu.cpp, last. No Mesh shaders row: changing it translated every shader
-    // again at the next start, for nothing a player gains. A launch switch now, RX_VK_MESH_SHADERS: gpu/vk/mesh_mode.h)
-
-    // Audio
-
-    // Gameplay
-
-    // Controls (17 rows; Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows)
-    // (with Mouse camera on Native the game's own camera inversion, which turns the right stick around, never reaches
-    // the mouse: this row is how its left and right are swapped, in both modes. No line about which way the camera
-    // then turns: As the stick turns it as the game turns it for the right stick, which need not be Native's way)
-    // (the Controls page's own rows, above its grid: gpu/vk/menu/bindings.cpp's, Layout preset and Button prompts)
-    {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
-     "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's "
-     "buttons."},
-    {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, true},
-    // (its rows: gpu/vk/menu/pipeline_list.cpp's Save my pipeline list first, then the features' (framegen.cpp's Frame pacing,
-    // threads.cpp, replay_cache.cpp, gpu.cpp's Robust buffers and ASTC as RGBA8, intel.cpp), laptop.cpp's last)
-    // (the Gameplay tab's last rows: Bug report, gpu/vk/menu/bug_report.cpp; Restart and Quit, session.cpp)
-};
-} // namespace core
-constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
-
-// ---- (#1633) the rows as drawn: this file's and the modules', through the model (menu_model.h) ----
-// rows[i] is core::rows[i] for i < kCoreRows (the same index, so the table's indices stay what they were), then the rows
-// modules describe. Each tab's order is the model's (row_order); nothing else changes for this file's rows. Built the first
-// time anything asks, never while the DLL starts: a module in another file registers then, in an order nothing promises.
-// tests/test_menu_rows_model.py checks it.
-const char* (ini_key)(const Row& r);   // (spelled apart from its definition: the checks cut that by its text)
-/// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
-const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
-                                           "mods",     "debug",  "motion",      "controller_speaker", "fps_details",
-                                           "recordings", "sim_turf_settings", "controls_page"};
-const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
-                                              "Mods",     "Debug", "Motion",   "Controller speaker",  "FPS counter details",
-                                              "Play recording", "Simulated turf", "Controls"};
-int page_tab(const char* id);   // (a page's MenuTab by its id: below)
-// (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
-// when the last moved, so room to grow; tests/test_menu_module_slots.py keeps the menu within it)
-constexpr int kModuleRowsMax = 256;
-constexpr int kMaxRows = kCoreRows + kModuleRowsMax;
-std::unordered_map<std::string, int>& core_headings() {   // (a heading row's section id: its index)
-    static std::unordered_map<std::string, int> m;
-    return m;
-}
-/// The core's sections, by their heading: ids modules place theirs by, as by a module's (menu_module.h names them)
-const char* const kCoreSections[][2] = {{"Resolution and upscaling", "resolution"}, {"Screen", "screen"}, {"Developer", "developer"}};
-/// A core row's key in the model: its ini key for a row with a value, a heading's section id, "@" and its name for the rest
-const char* core_key(const Row& r) {
-    if (r.heading)
-        for (const auto& s : kCoreSections)
-            if (!strcmp(r.name, s[0])) return s[1];
-    static std::deque<std::string> keys;   // (a deque: the keys handed out stay where they are)
-    keys.push_back(r.value ? std::string(ini_key(r)) : "@" + std::string(r.name));
-    return keys.back().c_str();
-}
-/// (rows the declarations give kinds of their own: Custom output size's text field (field_rows), the Controls row's
-/// bindings grid (its page's BINDINGs). Custom to the model)
-bool bespoke_row(const Row& r) {
-    return !r.value && (!strcmp(r.name, "Custom output size") || (r.tab == TAB_CONTROLS && !strcmp(r.name, "Controls")));
-}
-MENU_MODULE(core) {
-    core_headings().clear();
-    for (int t = 0; t <= TAB_PAGE; t++) {
-        menu::PageBuilder b = t < TAB_COUNT ? menu::tab(kTabIds[t], kTabLabels[t], menu::order((t + 1) * 100))
-                                            : menu::page(kTabIds[t], kTabLabels[t]);
-        for (int i = 0; i < kCoreRows; i++) {
-            const Row& r = core::rows[i];
-            if (r.tab != t) continue;
-            if (r.heading) {
-                const char* id = core_key(r);
-                core_headings()[id] = i;
-                b.heading(id, r.name);
-                continue;
-            }
-            menu::Setting st;
-            st.key = core_key(r);
-            st.label = r.name;
-            st.help = r.help;
-            st.kind = r.value ? menu::Kind::Choice : bespoke_row(r) ? menu::Kind::Custom : menu::Kind::Action;
-            st.value = r.value;
-            st.lo = r.lo, st.hi = r.hi, st.step = r.step;
-            st.restart = r.restart;
-            st.preset_exempt = r.preset_exempt;
-            st.tag = &r;
-            b.row(std::move(st));
-        }
-    }
-}
-// (a module's row: its text and hint as this file's rows have them, function pointers, one pair a slot)
-const menu::Setting* module_settings[kModuleRowsMax];
-const char* module_text(int slot, int v) {
-    const menu::Setting& s = *module_settings[slot];
-    // (a few at once: a caller may hold the lo and the hi ends' texts. Each thread its own: the menu's drawing and the
-    // control bridge's thread, bridge_fill, both ask)
-    static thread_local std::string said[kModuleRowsMax][4];
-    static thread_local int next[kModuleRowsMax];
-    if (!s.text && !s.choices.empty()) return s.choices[std::clamp(v - s.lo, 0, (int)s.choices.size() - 1)];
-    if (!s.text && s.kind == menu::Kind::Toggle) return v ? "On" : "Off";
-    std::string& out = said[slot][next[slot]++ & 3];
-    out = s.text ? s.text(v) : std::to_string(v);
-    return out.c_str();
-}
-const char* module_hint(int slot, int v, int variant) {
-    const menu::Setting& s = *module_settings[slot];
-    return s.hint ? s.hint(v, variant) : nullptr;
-}
-template <int I> const char* module_text_at(int v) { return module_text(I, v); }
-template <int I> const char* module_hint_at(int v, int variant) { return module_hint(I, v, variant); }
-template <int... I> constexpr auto module_texts(std::integer_sequence<int, I...>) {
-    return std::array<const char* (*)(int), sizeof...(I)>{module_text_at<I>...};
-}
-template <int... I> constexpr auto module_hints(std::integer_sequence<int, I...>) {
-    return std::array<const char* (*)(int, int), sizeof...(I)>{module_hint_at<I>...};
-}
-std::vector<int>* tab_orders() {
-    static std::vector<int> order[TAB_PAGE + 1];
-    return order;
-}
-std::vector<Row>& row_table() {
-    static std::vector<Row> table;
-    static std::once_flag once;
-    std::call_once(once, [] {
-        static constexpr auto texts = module_texts(std::make_integer_sequence<int, kModuleRowsMax>{});
-        static constexpr auto hints = module_hints(std::make_integer_sequence<int, kModuleRowsMax>{});
-        menu::set_log([](const char* line) { logf("menu: %s", line); });
-        menu::build();
-        table.reserve(kMaxRows);
-        table.assign(std::begin(core::rows), std::end(core::rows));
-        int slots = 0;
-        for (int t = 0; t <= TAB_PAGE; t++) {
-            std::vector<int>& order = tab_orders()[t];
-            for (const menu::LayoutItem& it : menu::layout(kTabIds[t])) {
-                const Row* own = it.setting ? (const Row*)it.setting->tag : nullptr;
-                if (own >= core::rows && own < core::rows + kCoreRows) {
-                    order.push_back((int)(own - core::rows));
-                    continue;
-                }
-                if (it.heading) {
-                    const auto found = core_headings().find(it.key);
-                    if (found != core_headings().end()) {
-                        order.push_back(found->second);
-                        continue;
-                    }
-                }
-                if (it.heading && !it.label) continue;   // (a section with no title)
-                const menu::Setting* st = it.setting;
-                // (a line is declared as a LINE: the menu mod draws its text, and a meter (lo < hi) as a bar)
-                if (st && st->kind != menu::Kind::Choice && st->kind != menu::Kind::Toggle && st->kind != menu::Kind::Slider &&
-                    st->kind != menu::Kind::Action && st->kind != menu::Kind::Line &&
-                    !(st->kind == menu::Kind::Page && page_tab(st->opens) > TAB_COUNT - 1)) {
-                    logf("menu: %s: a %s row, which the Insert menu doesn't draw yet: left out", it.key ? it.key : "(no key)",
-                         st->kind == menu::Kind::Page ? "page (one the menu has no tab for)" : "custom");
-                    continue;
-                }
-                if (slots == kModuleRowsMax || (int)table.size() == kMaxRows) {   // (a heading takes a row, not a slot)
-                    logf("menu: %s: more than %d rows from modules: left out", it.key ? it.key : "(no key)", kModuleRowsMax);
-                    continue;
-                }
-                Row r{(MenuTab)t, it.label, nullptr, 0, 0, 0, nullptr, nullptr};
-                if (it.heading) {
-                    r.heading = true;
-                } else {
-                    module_settings[slots] = st;
-                    r.value = st->value;
-                    r.lo = st->lo, r.hi = st->hi, r.step = st->step;
-                    r.text = texts[slots];
-                    r.help = st->help;
-                    r.hint = st->hint ? hints[slots] : nullptr;
-                    r.restart = st->restart;
-                    r.preset_exempt = st->preset_exempt;
-                    r.setting = st;
-                    slots++;
-                }
-                order.push_back((int)table.size());
-                table.push_back(r);
-            }
-            // (this file's rows keep their own order: only a place() could move them, and none does)
-            int last = -1;
-            for (int i : order)
-                if (i < kCoreRows) {
-                    if (i < last) logf("menu: %s: this file's rows out of their order (%s after %s)", kTabIds[t],
-                                       core::rows[i].name, core::rows[last].name);
-                    last = i;
-                }
-        }
-    });
-    return table;
-}
-/// The MenuTab of a page by its id (kTabIds), -1 none
-int page_tab(const char* id) {
-    for (int t = 0; id && t <= TAB_PAGE; t++)
-        if (!strcmp(kTabIds[t], id)) return t;
-    return -1;
-}
-/// A module's row with this value, locked now by its own locked() (row_fixed asks: its cases are by value)
-bool module_locked(const int* value) {
-    if (!value) return false;
-    for (const Row& r : row_table())
-        if (r.setting && r.value == value && r.setting->locked && r.setting->locked()) return true;
-    return false;
-}
-bool preview_locked(const int* value) {
-    if (!value) return false;
-    for (const Row& r : row_table())
-        if (r.setting && r.value == value && r.setting->key && !strcmp(r.setting->key, "frame_generation_multiplier")) return true;
-    return false;
-}
-/// The rows of a tab (or a page a row opens), in order: their indices in rows
-const std::vector<int>& row_order(int t) {
-    row_table();
-    return tab_orders()[t];
-}
-/// rows: this file's rows and the modules', as an array (rows[i], for (const Row& r : rows), std::size(rows))
-struct RowTable {
-    Row& operator[](int i) const { return row_table()[(size_t)i]; }
-    Row* begin() const { return row_table().data(); }
-    Row* end() const { return row_table().data() + row_table().size(); }
-    size_t size() const { return row_table().size(); }
-};
-RowTable rows;
-// ---- end of the rows as drawn ----
 std::atomic<bool> transition_autosave_enabled{true};
 void sync_transition_autosave() {
     transition_autosave_enabled.store(opts.transition_autosave != 0, std::memory_order_relaxed);
@@ -600,10 +207,6 @@ int ultrawide_read = 1;   // (ultrawide= as read: the Aspect ratio the Output re
 /// a 16:9 one is the monitor's shape or 16:9, as ultrawide= says (menu_init, before restart_init: what the run starts with)
 void outputs_sync() {
     const std::vector<dm::Shape> shapes = output_shapes();
-    for (Row& r : rows) {
-        if (r.value == &opts.output_res) r.hi = last_choice();
-        if (r.value == &opts.ultrawide) r.hi = aspect_last();
-    }
     ultrawide_read = std::clamp(opts.ultrawide, 0, 1);
     opts.ultrawide = aspect_started = aspect_of_choice(opts.output_res, ultrawide_read);
     output_started = opts.output_res;
@@ -616,52 +219,6 @@ void outputs_sync() {
 
 
 // ---- the rows that take a restart: their values at the start (menu_init, the GPU's at menu_set_gpu_count) ----
-namespace mr = menu_restart;
-mr::State restart_state;
-int mods_slot = -1;   // (hookshot: the Mods tab's slot in restart_state: its order and switches)
-int restart_slot[kMaxRows];          // (a row's slot in restart_state, -1 none)
-const char* restart_names[mr::kMax];
-/// (longshot) A row's value as a restart compares it: the Output resolution's size itself, so another size of the player's own
-/// (Custom output size), on the same choice, is a change too. Mono and Stereo share a channel layout and change live.
-int row_restart_value(const Row& r) {
-    if (r.setting && r.setting->restart_value) return r.setting->restart_value(*r.value);   // (#1633: a module's row's own)
-    if (r.value != &opts.output_res) return *r.value;
-    const Out o = output_at(*r.value);
-    return (int)(o.w << 16 | o.h);
-}
-void restart_init() {
-    static bool done = false;
-    if (done) return;
-    done = true;
-    opts.game_lang = i18n::game_lang_index();   // (language.txt's, the language the game started in)
-    for (int i = 0; i < (int)std::size(rows); i++) {
-        restart_slot[i] = rows[i].restart && rows[i].value ? restart_state.add(row_restart_value(rows[i])) : -1;
-        if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
-    }
-    mods_slot = restart_state.add(0);   // (hookshot: the Mods tab's order and switches, 0 as the game started)
-    if (mods_slot >= 0) restart_names[mods_slot] = "the mods";
-}
-int restart_slot_of(const Row& r) { return restart_slot[&r - &rows[0]]; }
-/// A row that takes a restart, changed from what the game started with (a row past menu_restart.h's kMax has no slot: never)
-bool restart_changed(const Row& r) {
-    const int slot = restart_slot_of(r);
-    return r.value && r.restart && slot >= 0 && row_restart_value(r) != restart_state.start[slot];
-}
-void restart_values(int* now) {
-    for (int i = 0; i < (int)std::size(rows); i++)
-        if (restart_slot[i] >= 0) now[restart_slot[i]] = row_restart_value(rows[i]);
-    if (mods_slot >= 0) {   // (the mods' order and switches: 0 while they are the start's, else a number for them)
-        uint64_t k = 0;
-        if (host && host->mods_state) host->mods_state(nullptr, &k);
-        now[mods_slot] = (int)(k ^ k >> 32) | (k ? 1 : 0);
-    }
-}
-/// The rows whose value is not the one the game runs with (a bit a slot)
-unsigned restart_pending() {
-    int now[mr::kMax];
-    restart_values(now);
-    return restart_state.pending(now);
-}
 std::mutex options_save_mu;
 
 /// A row on its tab: the debug tools only with them on; a row for what this PC cannot run not at all (Reflex and Anti-Lag 2
@@ -669,13 +226,6 @@ std::mutex options_save_mu;
 /// runs); HDR's paper white, peak brightness and contrast only with HDR on. A row that comes or goes moves those after it: the
 /// selection is a place on its tab (tab_selected), so a row hidden after the selected one leaves the selection where it is,
 /// and menu_tick brings back one past the end
-bool row_shown(int i) {
-    const int* v = rows[i].value;
-    return            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
-           (v != &opts.framegen_by || opts.framegen != 0) &&
-           // (#1633) a module's row: its own shown()
-           (!rows[i].setting || !rows[i].setting->shown || rows[i].setting->shown());
-}
 
 
 std::atomic<bool> open_now{false};
@@ -684,69 +234,12 @@ bool menu_refresh = false;
 // each end; the other rows end it with "...". The drawing (fit) says how far it can slide, menu_tick moves it)
 int marquee_pos = 0, marquee_max = 0;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-void row_sync(const Row& r) {
-    if (r.setting && r.setting->sync && r.value) *r.value = r.setting->sync();
-}
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
 // (a Slider unless it wraps, as Sharpness; a Choice that says so: tests/test_menu_slider_ends.py. One line: checks read it so)
-bool stops_at_ends(const Row& r) { return r.setting && ((r.setting->kind == menu::Kind::Slider && !r.setting->wraps) || r.setting->stops_at_ends); }
-/// (the ini's Vibration strength, rumble_strength=, on the menu's steps: 25 to 200, the nearest 25. 0 was Off before the
-/// Vibration row, which menu_init turns into Vibration Off)
-int rumble_step(int v) { return (std::min(std::max(v, 25), 200) + 12) / 25 * 25; }
 std::atomic<bool> menu_inited{false};   // (menu_init ran: a snapshot is applied to the rows from then on)
 LsSettings first_now{}, first_at_start{};   // (the snapshot handed over before menu_init: its values over the file's lines)
 bool have_first = false;
-/// printf into a string, at its end
-void appendf(std::string& o, const char* fmt, ...) {
-    char buf[1024];
-    va_list ap;
-    va_start(ap, fmt);
-    const int n = vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    if (n < 0) return;
-    if ((size_t)n < sizeof buf) {
-        o.append(buf, (size_t)n);
-        return;
-    }
-    std::string big((size_t)n + 1, '\0');
-    va_start(ap, fmt);
-    vsnprintf(big.data(), big.size(), fmt, ap);
-    va_end(ap);
-    o.append(big.data(), (size_t)n);
-}
 /// A row's line in longshot_options.ini (and its key over the control bridge, option_get and option_set). (longshot, #1633)
-/// Every saved row is a module's, its key its own (Setting.key), as players' files hold it: tests/test_menu_ini_keys.py
-/// keeps them as they are, so renaming a row never moves its setting. A row with none (a check's own rows) gets the key
-/// made from its label, as before.
-const char* ini_key(const Row& r) {
-    if (r.setting && r.setting->key) return r.setting->key;   // (#1633: a module's row: its own key)
-    if (r.value == &monitor_pick) return "fullscreen_monitor";
-    if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
-    if (r.value == &opts.vsync) return "vsync";
-    // (rows renamed since their values were first saved keep their keys: an options file from before still loads)
-    if (r.value == &opts.audio_output) return "audio_output";
-    if (r.value == &opts.resolution) return "resolution";
-    if (r.value == &opts.fps_cap) return "frame_rate_cap";   // (host/nn_vi.c reads it at the start, then HOS_OPT_FPS_CAP)
-    if (r.value == &opts.upscale) return "upscaling";
-    if (r.value == &opts.dlss) return "dlss";   // (as opts.dlss and RX_VK_DLSS)
-    if (r.value == &opts.dlss_pre_bloom) return "dlss_pre_bloom";   // (as RX_VK_DLSS_PRE_BLOOM)
-    if (r.value == &opts.handheld) return "handheld_profile";   // (the Profile row; host/nn_applet.c reads it at the start)
-    if (r.value == &opts.ultrawide) return "ultrawide";   // (the Aspect ratio row; host/hos_main.c reads it at the start)
-    // (longshot) Vibration (host/vibration.h), and its strength under the key it had as Rumble strength
-    if (r.value == &opts.vibration) return "vibration";
-    if (r.value == &opts.rumble) return "rumble_strength";
-    static char k[48];
-    size_t n = 0;
-    for (const char* p = r.name; *p && n + 1 < sizeof k; p++) k[n++] = *p == ' ' ? '_' : (char)tolower(*p);
-    k[n] = 0;
-    return k;
-}
-// (longshot) the controls, kept by the host (host/nn_hid.c reads them back from here): pad_<button>, key_<button>
-const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus", "minus",
-                                           "left", "up", "right", "down", "move_up", "move_down", "move_left",
-                                           "move_right", "cam_up", "cam_down", "cam_left", "cam_right",
-                                           "note_l", "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud",
-                                           "sprint"};
 bool toggle_on(int button);   // (the Controls page's Toggle column: below, with the page)
 // (longshot) the game side's lines of the options file (game/game.h game_options_*; game/crates/longshot-game/src/options.rs):
 // every line is handed over as it is read, and the lines the game side read or set are written back from it, not kept
@@ -795,13 +288,6 @@ void save() {
     }
 }
 
-/// (longshot) The Button prompts row: a new face shows at once where the game has every part of the prompts from
-/// host/prompts.c, nothing to restart for then; else, as the other restart rows, at the next start
-void prompts_at_once(const Row& r) {
-    if (r.value == &opts.prompts && host && host->prompts_live &&
-        (host->prompts_live() & HOS_PROMPTS_LIVE_ALL) == HOS_PROMPTS_LIVE_ALL)
-        restart_state.restart_value(restart_slot_of(r), *r.value);
-}
 
 
 // ---- (longshot) Save my pipeline list (the Debug tab, under Developer): longshot_pipeline_states.bin and the "Submit your pipelines" issue's
@@ -833,228 +319,19 @@ void weak_laptop_apply() {
     for (const auto& [k, v] : lines) hand_line(k, v);
     laptop_applied = true;
     menu_refresh = true;
-    {   // (the handheld profile and Intel's shader compiles take a restart: asked at the next close, as for a row set by hand)
-        int now[mr::kMax];
-        restart_values(now);
-        restart_state.note(now);
-    }
     save();
     logf("menu: Set up for a weak laptop: Render resolution %d%%, the game's own upscaler, plain scale, handheld profile (after a "
          "restart), Minimum's mip trimming", ur::percent(opts.resolution));
 }
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 
-void set_row(Row& r, int v, int dir, bool keep = true) {
-    if (r.value == &output_pick && output_forced()) return;
-    // (nothing else to choose: no change, no save. A saved choice that cannot run here is kept)
-    if (row_fixed(r.value)) return;
-    if (r.setting && r.setting->sync && r.value) *r.value = r.setting->sync();
-    const int prev_res = opts.resolution, prev_dlss = opts.dlss;
-    // (#1633) a module's row: stepped by its own step_fn
-    // (an arrow's step alone, the value one step from the row's: a value set as it is, or a jump, is kept as asked)
-    if (r.setting && r.setting->step_fn && dir && v == *r.value + dir * r.step) v = r.setting->step_fn(*r.value, dir);
-    // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own ascending fixed stops)
-    // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
-    if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
-    if (r.value == &opts.resolution) {
-        int up = upscaler(), res = *r.value;
-        if (dir) {
-            ur::step_fixed_render(upscaler(), *r.value, dir, &up, &res);
-        } else if (v == 0) {
-            up = ur::engine(upscaler());
-            res = 0;
-        } else {
-            ur::apply_fixed_stop(upscaler(), *r.value, v, &up, &res);
-        }
-        if (up != upscaler()) opts.dlss = up;   // (Native in or out: DLAA / DLSS, FSR 4's native AA / FSR 4, XeSS's / XeSS)
-        v = res;   // (Native changes the mode, not the saved numeric scale)
-    }
-    if (r.value == &opts.output_res) {   // (smallest to largest: step_output_choice)
-        v = step_output_choice(*r.value, dir);
-        if (v == *r.value) return;   // (#2434 f: a preview of it is the game's, settings-host asks it before a set)
-    }
-    // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
-    if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
-    if (stops_at_ends(r)) v = std::min(std::max(v, r.lo), r.hi);   // (a scale: it stops at its ends)
-    if (r.value == &opts.preset) {
-        *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;
-        apply_preset(*r.value);
-    } else {
-        *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;   // (Game language: written when the row is left, game_lang_tick)
-        // (another shape: the Output resolution moves to one of its sizes, the screen's own when it has that shape)
-        if (r.value == &opts.ultrawide) {
-            const int out = output_for_aspect(*r.value);
-            if (out != opts.output_res) opts.output_res = out;
-        }
-        if (!r.preset_exempt) {   // (rows no preset sets: the controls, the window, the counter...)
-            // (Custom, still the preset it came from in opts.budget: Minimum's mip trimming on a small card stays with it)
-            opts.preset = 0; // Custom
-        }
-    }
-    if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
-    if (r.value == &opts.transition_autosave) sync_transition_autosave();
-    // (longshot: the samplers made again, at once: their anisotropy, and the upscalers' LOD bias, vk_draw.cpp upscale_lod_bias)
-    if (r.value == &opts.anisotropy || r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.preset ||
-        opts.dlss != prev_dlss || opts.resolution != prev_res)
-        samplers_changed();
-    if (r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.dlss_model ||
-        (r.value != &opts.preset && (opts.dlss != prev_dlss || opts.resolution != prev_res)))
-        temporal_reset_failure();
-    prompts_at_once(r);   // (longshot)
-    {   // (a row that takes a restart, or a preset that sets one: asked again at the next close)
-        int now[mr::kMax];
-        restart_values(now);
-        restart_state.note(now);
-    }
-    if (keep) save();
-}
 
-
-// ---- (longshot) the rows that are text fields (text_edit): their fields, what Enter on each sets, the one being edited ----
-/// Custom output size: the Output resolution's size of the player's own (custom_output), typed, as output_res= in
-/// longshot_options.ini sets it (parse_output: the same rules)
-bool output_size_char(char c) { return (c >= '0' && c <= '9') || c == 'x' || c == 'X'; }
-const char* output_pad_chars(const TextField& f) {
-    // (one separator, after 1 to 5 width digits; partial text is fine until Done)
-    if (f.caret < 1 || f.caret > 5 || f.len - f.caret - (f.caret < f.len) > 5) return "0123456789";
-    for (int i = 0; i < f.len; i++)
-        if (i != f.caret && (f.text[i] == 'x' || f.text[i] == 'X')) return "0123456789";
-    return "0123456789x";
-}
-TextField output_field{{}, 0, 0, 11, output_size_char, output_pad_chars};
-/// The field as the setting is: the size of the player's own, or empty
-void output_field_show() {
-    char t[24] = "";
-    if (custom_output.w) snprintf(t, sizeof t, "%ux%u", custom_output.w, custom_output.h);
-    text_set(output_field, t);
-}
-/// "<width>x<height>", each side 1 to 5 digits, nothing else: into *w, *h
-bool size_text(const char* t, unsigned* w, unsigned* h) {
-    unsigned* side[2] = {w, h};
-    for (int k = 0; k < 2; k++) {
-        int digits = 0;
-        for (*side[k] = 0; *t >= '0' && *t <= '9'; t++, digits++) *side[k] = *side[k] * 10 + (unsigned)(*t - '0');
-        const bool end = k ? *t == 0 : *t == 'x' || *t == 'X';   // (the width ends at the x, the height at the text's end)
-        if (digits < 1 || digits > 5 || !end) return false;
-        t += !k;
-    }
-    return true;
-}
-static void apply_custom_output(unsigned w, unsigned h, bool has_size) {
-    // (changing the custom size can reorder the shape list: keep the startup and Later choices by shape, not index)
-    int aspect_slot = -1;
-    for (const Row& r : rows)
-        if (r.value == &opts.ultrawide) aspect_slot = restart_slot_of(r);
-    const bool follow_host = aspect_follows_host(opts.ultrawide), started_monitor = aspect_started == aspect_monitor_value();
-    const std::string started_shape = aspect_shape(aspect_started);
-    const bool later = aspect_slot >= 0 && restart_state.later;
-    const int declined = later ? restart_state.declined[aspect_slot] : 0;
-    const bool declined_monitor = later && declined == aspect_monitor_value();
-    const std::string declined_shape = later ? aspect_shape(declined) : std::string();
-    const bool start_custom = output_started == custom_index() && custom_output.w;
-    const Out started = output_at(output_started);
-    if (has_size) opts.output_res = output_choice_of(w, h);
-    // (an offered size, including one found on a new screen, or an empty field: no separate custom choice)
-    if (opts.output_res != custom_index() || !has_size)
-        custom_output = {0, 0}, opts.output_res = output_choice(opts.output_res);
-    // (the run's original custom size must still be reachable when returning to its starting shape)
-    if (start_custom && (custom_output.w != started.w || custom_output.h != started.h)) {
-        output_extras.push_back(started);
-        output_started = last_choice();
-    }
-    aspect_started = started_monitor ? aspect_monitor_value() : aspect_index(started_shape);
-    opts.ultrawide = aspect_of_choice(opts.output_res, follow_host);
-    for (Row& r : rows) {
-        if (r.value == &opts.output_res) r.hi = last_choice();
-        if (r.value == &opts.ultrawide) r.hi = aspect_last();
-    }
-    if (aspect_slot >= 0) restart_state.restart_value(aspect_slot, aspect_started);
-    if (later) restart_state.declined[aspect_slot] = declined_monitor ? aspect_monitor_value() : aspect_index(declined_shape);
-    menu_refresh = true;
-    output_field_show();   // (as taken: each side a multiple of 8)
-    int now[mr::kMax];
-    restart_values(now);
-    restart_state.note(now);
-    save();
-}
-
-/// Enter on Custom output size: the Output resolution row on the size typed (one it offers, or the player's own), or, emptied,
-/// none of the player's own; saved. nullptr when taken, else why not
-const char* output_field_apply() {
-    if (preview_busy()) {
-        output_field_show();
-        return nullptr;
-    }
-    unsigned w = 0, h = 0;
-    if (output_field.len) {
-        if (!size_text(output_field.text, &w, &h)) return "Type the width, an x, then the height: 3440x1440.";
-        w &= ~7u, h &= ~7u;
-        if (!hos_output_size_valid(w, h))
-            return "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.";
-    }
-    apply_custom_output(w, h, output_field.len != 0);   // (#2434 f: its preview is the game's, asked before the text)
-    return nullptr;
-}
-struct FieldRow {
-    const char* name;
-    TextField* field;
-    const char* (*apply)();
-};
-const FieldRow field_rows[] = {{"Custom output size", &output_field, output_field_apply}};
-/// A row that is a text field (a row with no value, by its name, as is_motion_row): its field and apply; nullptr any other
-const FieldRow* field_row(const Row& r) {
-    for (const FieldRow& f : field_rows)
-        if (!r.value && !strcmp(r.name, f.name)) return &f;
-    return nullptr;
-}
-TextField* editing = nullptr;            // (the field that has the keyboard, menu_tick; nullptr none)
-const char* (*edit_apply)() = nullptr;   // (what its Enter sets)
-char edit_kept[sizeof TextField::text];  // (its text before: Esc puts it back)
-const char* edit_why = nullptr;          // (why Enter did not take its text: the help's line, until the next key)
-bool edit_enter_held = false;            // (the Enter that started it is still down: its repeats are not the field's Enter)
-void edit_start(TextField& f, const char* (*apply)()) {
-    editing = &f, edit_apply = apply, edit_why = nullptr, edit_enter_held = true;
-    memcpy(edit_kept, f.text, sizeof edit_kept);
-    f.caret = f.len;
-}
-/// The field lets the keyboard go: done (Enter: its apply takes the text, or says why not and it keeps the keyboard) or not (its
-/// text back as it was)
-void edit_end(bool done) {
-    if (!editing || (done && edit_apply && (edit_why = edit_apply()))) return;
-    if (!done) text_set(*editing, edit_kept), edit_why = nullptr;
-    editing = nullptr, edit_apply = nullptr;
-}
 
 // ---- (longshot) the Controls page: what presses each of the Switch's buttons, a gamepad input and up to two keys ----
-struct Control {
-    int button;   // HOS_SW_*, or HOS_KEY_* (the stick's and camera's: keys only)
-    const char* name;
-};
-const Control controls[] = {{HOS_SW_A, "A"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {HOS_SW_Y, "Y"}, {HOS_SW_L, "L"},
-                            {HOS_SW_R, "R"}, {HOS_SW_ZL, "ZL"}, {HOS_SW_ZR, "ZR"}, {HOS_SW_PLUS, "Plus"},
-                            {HOS_SW_MINUS, "Minus"}, {HOS_SW_LS, "Left stick press"}, {HOS_SW_RS, "Right stick press"},
-                            {HOS_SW_UP, "D-pad up"}, {HOS_SW_DOWN, "D-pad down"}, {HOS_SW_LEFT, "D-pad left"},
-                            {HOS_SW_RIGHT, "D-pad right"}, {HOS_KEY_MOVE_UP, "Move forward"},
-                            {HOS_KEY_MOVE_DOWN, "Move back"}, {HOS_KEY_MOVE_LEFT, "Move left"},
-                            {HOS_KEY_MOVE_RIGHT, "Move right"}, {HOS_KEY_CAM_UP, "Camera up"},
-                            {HOS_KEY_CAM_DOWN, "Camera down"}, {HOS_KEY_CAM_LEFT, "Camera left"},
-                            {HOS_KEY_CAM_RIGHT, "Camera right"}, {HOS_KEY_WALK, "Walk"}, {HOS_KEY_SPRINT, "Sprint"},
-                            {HOS_KEY_OC_NOTE_L, "Ocarina note (L)"},
-                            {HOS_KEY_OC_NOTE_R, "Ocarina note (R)"}, {HOS_KEY_OC_NOTE_A, "Ocarina note (A)"},
-                            {HOS_KEY_OC_NOTE_Y, "Ocarina note (Y)"}, {HOS_KEY_OC_NOTE_X, "Ocarina note (X)"},
-                            {HOS_KEY_TOGGLE_HUD, "Toggle HUD"}};
-constexpr int kControls = sizeof controls / sizeof controls[0];   // (then "Reset to defaults")
 // (the stick's and camera's directions and Walk: keys only; the ocarina's note rows and Sprint take a gamepad input too,
 // host/nn_hid.c)
-bool keys_only(int i) {
-    return i < kControls && ((controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT) ||
-                             controls[i].button == HOS_KEY_WALK);
-}
 // (the controls with a Toggle column: the Switch's buttons but Plus and Minus (opts.hold_toggle, a bit each), and Sprint
 // (opts.sprint_toggle keeps Sprint out of the Switch-button mask and avoids its sign bit))
-bool has_toggle(int button) {
-    return (button < HOS_SW_N && button != HOS_SW_PLUS && button != HOS_SW_MINUS) || button == HOS_KEY_SPRINT;
-}
 bool toggle_on(int button) { return button == HOS_KEY_SPRINT ? opts.sprint_toggle != 0 : ((opts.hold_toggle >> button) & 1) != 0; }
 // (a control's Toggle as Reset puts it: on for Sprint, off for the buttons)
 bool toggle_default(int button) { return button == HOS_KEY_SPRINT; }
@@ -1067,72 +344,6 @@ void toggle_set(int button, bool on) {
 }
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
 // else by its place
-const char* pad_name(int p) {
-    if (p < 0 || p >= HOS_PAD_N) return "None";
-    static const char* paddles[] = {"R4", "L4", "R5", "L5"};
-    if (p >= HOS_PAD_RPADDLE1) return paddles[p - HOS_PAD_RPADDLE1];
-    static const char* t[HOS_PROMPT_KEYBOARD + 1][HOS_PAD_RPADDLE1] = {   // (by place, then HOS_PROMPT_*; the keyboard's: by place)
-        {"Bottom button", "Right button", "Left button", "Top button", "Select / Back", "Home", "Start", "L3", "R3",
-         "L1 / LB", "R1 / RB", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "L2 / LT", "R2 / RT"},
-        {"B", "A", "Y", "X", "Minus", "Home", "Plus", "L3", "R3", "L", "R", "D-pad up",
-         "D-pad down", "D-pad left", "D-pad right", "ZL", "ZR"},
-        {"A", "B", "X", "Y", "View", "Xbox", "Menu", "L3", "R3", "LB", "RB", "D-pad up",
-         "D-pad down", "D-pad left", "D-pad right", "LT", "RT"},
-        {"Cross", "Circle", "Square", "Triangle", "Share", "PS", "Options", "L3", "R3", "L1", "R1", "D-pad up", "D-pad down",
-         "D-pad left", "D-pad right", "L2", "R2"},
-        {"Cross", "Circle", "Square", "Triangle", "Create", "PS", "Options", "L3", "R3", "L1", "R1", "D-pad up", "D-pad down",
-         "D-pad left", "D-pad right", "L2", "R2"},
-        {"A", "B", "X", "Y", "View", "Steam", "Menu", "L3", "R3", "L1", "R1", "D-pad up", "D-pad down", "D-pad left",
-         "D-pad right", "L2", "R2"}};
-    const int face = opts.prompts ? opts.prompts - 1 : host && host->prompt_face ? host->prompt_face() : -1;
-    return t[face >= 0 && face < HOS_PROMPT_KEYBOARD ? face + 1 : 0][p];
-}
-const char* key_name(int vk) {
-    static char b[64];
-    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return b[0] = (char)vk, b[1] = 0, b;
-    if (vk >= VK_F1 && vk <= VK_F12) return snprintf(b, sizeof b, "F%d", vk - VK_F1 + 1), b;
-    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) return snprintf(b, sizeof b, "Num %d", vk - VK_NUMPAD0), b;
-    switch (vk) {
-    case VK_SPACE: return "Space";
-    case VK_SHIFT: return "Shift";
-    case VK_CONTROL: return "Ctrl";
-    case VK_MENU: return "Alt";
-    case VK_TAB: return "Tab";
-    case VK_RETURN: return "Enter";
-    case VK_BACK: return "Backspace";
-    case VK_CAPITAL: return "Caps Lock";
-    case VK_UP: return "Up";
-    case VK_DOWN: return "Down";
-    case VK_LEFT: return "Left";
-    case VK_RIGHT: return "Right";
-    case VK_HOME: return "Home";
-    case VK_END: return "End";
-    case VK_PRIOR: return "Page Up";
-    case VK_NEXT: return "Page Down";
-    case VK_ADD: return "Num +";
-    case VK_SUBTRACT: return "Num -";
-    case VK_MULTIPLY: return "Num *";
-    case VK_DIVIDE: return "Num /";
-    case VK_DECIMAL: return "Num .";
-    case VK_OEM_1: return ";";
-    case VK_OEM_PLUS: return "=";
-    case VK_OEM_COMMA: return ",";
-    case VK_OEM_MINUS: return "-";
-    case VK_OEM_PERIOD: return ".";
-    case VK_OEM_2: return "/";
-    case VK_OEM_3: return "`";
-    case VK_OEM_4: return "[";
-    case VK_OEM_5: return "\\";
-    case VK_OEM_6: return "]";
-    case VK_OEM_7: return "'";
-    case VK_LBUTTON: return "Left click";
-    case VK_RBUTTON: return "Right click";
-    case VK_MBUTTON: return "Middle click";
-    case 0x05: return "Mouse 4";   // (VK_XBUTTON1)
-    case 0x06: return "Mouse 5";
-    }
-    return mtext::put(b, sizeof b, "Key %d", vk);   // (a key and its number: the translations' "Key %d")
-}
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question, 6 the
 
 
@@ -1379,70 +590,6 @@ void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b) {
 }
 
 // A report cannot format Options{} as a live list index, or format a hypothetical
-// default through a callback that reads the current engine/display (the Output
-// resolution, Upscaler, Render resolution, Window scaling filter). The Quality
-// preset's is Auto (this PC) at a first start. The other rows a preset sets have
-// the built-in defaults only for a Custom player Auto never chose for (auto_for 0);
-// else Auto's for this PC, which only apply_auto knows, and running it here would
-// change the live options the renderer reads. Keep their current values, but do
-// not call them changes or invent a default. GPU 0 and microphone 1 stay stable;
-// report_default has the Aspect ratio's, the Game language's and Frame generation by's.
-// The DLSS model's depends on RX_VK_DLSS_PRESET, and on the card's memory (CNN (E) under 7 GB).
-bool report_default_depends_on_pc(const Row& r) {
-    if (r.value == &opts.sharpness || r.value == &opts.pace || r.value == &opts.realtime ||
-        r.value == &opts.handheld)
-        return opts.preset != 0 || auto_for != 0;
-    return r.value == &opts.output_res || r.value == &opts.resolution || r.value == &opts.dlss ||
-           r.value == &opts.preset || r.value == &opts.upscale ||
-           (r.value == &opts.dlss_model && (dlss_preset_env() || ur::cnn_for_vram(ur::MODEL_K, device_vram_bytes())));
-}
-// The report's default for row r: the default options' value (fixed), or the one the
-// menu knows better. The Aspect ratio's is the monitor's shape, as outputs_sync makes
-// it from the default Output resolution and ultrawide=1; the Game language's is
-// language.txt's, else the first (the settings table). Frame generation by with nothing to
-// choose (framegen_by_fixed) is the run's, whatever is saved: no change of the player's.
-int report_default(const Row& r, int fixed) {
-    static const Options defaults{};
-    if (r.value == &opts.ultrawide) return aspect_of_choice(defaults.output_res, defaults.ultrawide);
-    if (r.value == &opts.game_lang) return i18n::game_lang_index();
-    if (r.value == &opts.framegen_by && framegen_by_fixed()) return *r.value;
-    return fixed;
-}
-// (longshot) the Gameplay tab's Bug report: the rows not at their defaults, as the menu shows them, for its "Changes from the
-// defaults"
-std::string changed_rows_text(std::string& pc_options) {
-    static const Options defaults{};
-    std::string out;
-    pc_options.clear();
-    for (const Row& r : rows) {
-        const char* at = (const char*)r.value;
-        if (!r.value || !r.text || r.heading) continue;
-        // (a row of the game's settings, a system mod's: its value kept outside opts by the game side, its default the
-        // game side's)
-        int game_now = 0, game_default = 0;
-        const bool game = menu_game_row_values(r.value, &game_now, &game_default);
-        if (!game && (at < (const char*)&opts || at >= (const char*)(&opts + 1))) continue;
-        const int now = game ? game_now : *r.value;
-        const int was = game ? game_default : report_default(r, *(const int*)((const char*)&defaults + (at - (const char*)&opts)));
-        const bool depends = !game && report_default_depends_on_pc(r);
-        if (!depends && now == was) continue;
-        std::string& to = depends ? pc_options : out;
-        to += r.name;
-        to += ": ";
-        // (a microphone chosen by its name, not the name: a device's name can be a person's)
-        to += r.value == &opts.mic && *r.value >= 2 ? "a microphone by its name" : mtext::plain(r.text(now));
-        if (r.value == &opts.framegen && *r.value >= 2) {
-            char mult[16];
-            snprintf(mult, sizeof mult, " (%dx)", *r.value);
-            to += mult;
-        }
-        to += depends ? " (default depends on this PC" : " (default: ";
-        if (!depends) to += mtext::plain(r.text(was));
-        if (restart_changed(r)) to += "; takes effect after a restart";
-        to += ")\n";
-    }
-    return out;
-}
 /// (the report's picture: the control bridge's kind of shot, of the next present, vk_replay.cpp shot_ask_next: an image and a
 /// buffer of its own, 1280x720, copied from the game's frame, which the menu is never drawn into, read back once the GPU is past it)
 bool bug_report_picture(const char* path, uint64_t ticket) {
@@ -1458,7 +605,11 @@ void bug_report_save() {
     bug_report::fill_here(in);
     in.version = LONGSHOT_VERSION;
     in.gpu = device_report_text();
-    in.options = changed_rows_text(in.pc_options);
+    if (host && host->game_settings_changed) {   // (#2434 f: the game's settings, every mod's: the game says which changed)
+        static char changed[16384];
+        host->game_settings_changed(changed, sizeof changed);
+        in.options = changed;
+    }
     in.game_dir = game_folder_path();   // (its logs/ and bug-reports/: vk_paths.h)
     in.log = [](const char* line) { logf("%s", line); };
     in.ask_picture = bug_report_picture;
@@ -2388,15 +1539,7 @@ void draw_startup(ui::Ctx& c) {
 // knows; the Motion controls row's text, which asks the host about the controller; the display rows' (menu/display.cpp)
 // V-Sync switch for the run, whether the window needs scaling and a filter's name; whether the game presents Native HDR
 // (menu/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives)
-const char* hdr_sdr_hint(int v, int variant) { return hn_hdr(v, variant); }
-const char* display_vsync_env() { return vsync_env(); }
-bool display_filter_needed() { return filter_needed(); }
-const char* display_upscale_text(int v) { return tx_upscale(v); }
 const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
-void menu_row_top(const int* value, int hi) {
-    for (Row& r : rows)
-        if (r.value == value) r.hi = hi;
-}
 void menu_save_options() {
     save();
 }
@@ -2417,7 +1560,6 @@ bool menu_on_tab(const char* tab) {
     std::lock_guard lk(page_read_mu);
     return page_read == tab;
 }
-const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->rumble_test) host->rumble_test();
 }
@@ -2535,22 +1677,6 @@ static bool start_pass = false;   // (menu::starting: apply_first_snapshot's pas
 /// take their fields and run no effect (menu_init's own steps follow); the rows no applier takes as a line read sets them.
 /// A field that takes a restart: the start's value
 static void apply_first_snapshot() {
-    struct Field {
-        const char* key;
-        int now, start;
-    };
-    const Field fields[] = {
-#define LS_FIELD(name, key) {key, first_now.name, first_at_start.name},
-        LS_SETTINGS_INTS(LS_FIELD)
-#undef LS_FIELD
-    };
-    for (const Field& f : fields)
-        for (Row& r : rows) {
-            if (!r.value || r.heading || r.value == &opts.game_lang || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key) ||
-                menu::settings_applier_owns(f.key))
-                continue;
-            *r.value = std::min(std::max(r.restart ? f.start : f.now, r.lo), r.hi);
-        }
     start_pass = true;
     for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(first_now, first_at_start);
     start_pass = false;
@@ -2615,6 +1741,9 @@ void menu_init() {
             mic_tell_host();
         }
     }
+    // (#2434 d, f: the game's settings, its snapshot's, every option's value: the start pass over the appliers. The first
+    // start's defaults below go on them)
+    if (have_first) apply_first_snapshot();
     first_start = !has_options;
     sync_transition_autosave();
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
@@ -2642,14 +1771,10 @@ void menu_init() {
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
-    output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
-    // (the environment over the saved rows, for this run only: env_override, save. #2434 d: the game's layer, in its
-    // snapshot, over the lines read above: the rows take the snapshot's values, and the renderer keeps no layer of its own)
-    if (have_first) apply_first_snapshot();
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as the snapshot has it)
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
-    restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
+    opts.game_lang = i18n::game_lang_index();   // (language.txt's, the language the game started in)
     menu_inited.store(true, std::memory_order_release);
 }
 
@@ -2688,15 +1813,6 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
     auto_chosen();   // (the hardware changed: the renderer's part here, the rows the game's)
     opts.preset = kAutoPreset;
     auto_asked++;   // (#2434 f: the game sets the Quality preset Auto and its rows at the save below, engine_rules preset_lines)
-    // (a row that takes a restart Auto sets, the Profile (docked), applies at the next start, a first start's too: host/hos_main.c
-    // read it at boot, before the device, and this run keeps what menu_init recorded. It is Auto's, not the player's: closing the
-    // menu does not ask to restart for it, as after Later. The row still says After restart, and a change of the player's own to
-    // any restart row asks again, about all of them)
-    {
-        int now[mr::kMax];
-        restart_values(now);
-        if (restart_state.pending(now)) restart_state.choose_later(now);
-    }
     save();   // (for the next start: host/nn_applet.c read handheld_profile and output_res once, at boot in host/hos_main.c, before this)
     logf("vk: Auto (this PC): %s: %s (%s)", first ? "first start" : "the hardware changed", auto_choice.why, hw_line);
 }
@@ -2758,15 +1874,7 @@ void menu_set_gpu_count(int count) {
         else if (!at) logf("vk: GPU device: the saved card (%s) is not here: Auto for this run, kept for when it is back", gpu_saved_card.c_str());
         opts.gpu_device = at;
     }
-    for (Row& r : rows) {
-        if (r.value == &opts.gpu_device) {
-            r.hi = count;
-            if (opts.gpu_device > count) opts.gpu_device = 0;
-        }
-    }
-    restart_init();
-    for (int i = 0; i < (int)std::size(rows); i++)   // (the row's value the game started with, the cards counted)
-        if (rows[i].value == &opts.gpu_device) restart_state.restart_value(restart_slot[i], opts.gpu_device);
+    if (opts.gpu_device > count) opts.gpu_device = 0;
 }
 
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
@@ -2907,15 +2015,6 @@ static void menu_output_rebuilt(uint32_t width, uint32_t height) {
         output_extras.push_back({width, height});
         custom_output = saved_custom;
         output_started = last_choice();
-    }
-    for (Row& r : rows) {
-        if (r.value != &opts.output_res) continue;
-        r.hi = last_choice();
-        const int slot = restart_slot_of(r);
-        const int running = (int)(width << 16 | height);
-        restart_state.restart_value(slot, running);
-        if (restart_changed(r)) restart_state.later = false;
-        break;
     }
     menu_refresh = true;
 }
@@ -3089,23 +2188,6 @@ int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap) {
 }
 
 
-/// (longshot) The Game language row's choice written to language.txt once the player leaves the row (another row, page or
-/// tab, or the menu closed), not at each step on the way to it. When it cannot be written (a read-only folder) the row goes
-/// back to what language.txt says, so it never shows a language that was not saved
-void game_lang_tick() {
-    static const int row = [] {
-        for (int i = 0; i < (int)std::size(rows); i++)
-            if (rows[i].value == &opts.game_lang) return i;
-        return -1;
-    }();
-    if (row < 0 || opts.game_lang == i18n::game_lang_index()) return;
-    if (open_now.load()) return;   // (written as the menu closes: the player may still be choosing)
-    if (!i18n::set_game_language(opts.game_lang)) {
-        logf("menu: language.txt could not be written: the game language stays %s", i18n::game_lang_code(i18n::game_lang_index()));
-        opts.game_lang = i18n::game_lang_index();
-        menu_refresh = true;
-    }
-}
 
 /// (longshot) The screen the window is on, followed while the game runs (every 30 presents): moved to another monitor, or its
 /// desktop size changed, the sizes it has that are not offered yet (its modes, its own size, the common sizes of their shapes)
@@ -3126,15 +2208,9 @@ void outputs_follow_screen() {
     if (!screen_size(&sw, &sh) || (sw == outputs_screen.w && sh == outputs_screen.h && previous_monitor == current_monitor)) return;
     outputs_screen = {sw, sh};
     followed_monitor = current_monitor;
-    const int slot = [] {
-        for (const Row& r : rows)
-            if (r.value == &opts.ultrawide) return restart_slot_of(r);
-        return -1;
-    }();
     // (the shapes the row's values name now: the same shapes after the list grows)
     const bool at_monitor = opts.ultrawide == aspect_monitor_value();
-    const std::string now = aspect_shape(opts.ultrawide), started = aspect_shape(aspect_started),
-                      restart_from = slot >= 0 ? aspect_shape(restart_state.start[slot]) : std::string();
+    const std::string now = aspect_shape(opts.ultrawide), started = aspect_shape(aspect_started);
     std::vector<dm::Size> modes = screen_modes();
     add_screen_size(modes, sw, sh);
     int added = 0;
@@ -3148,13 +2224,8 @@ void outputs_follow_screen() {
         (void)before;
     }
     if (added) {
-        for (Row& r : rows) {
-            if (r.value == &opts.output_res) r.hi = last_choice();
-            if (r.value == &opts.ultrawide) r.hi = aspect_last();
-        }
         opts.ultrawide = at_monitor && !monitor_shape().empty() ? aspect_index(monitor_shape()) : aspect_index(now);
         aspect_started = aspect_index(started);
-        if (slot >= 0) restart_state.restart_value(slot, aspect_index(restart_from));
         menu_refresh = true;
     }
     logf("vk: the window's screen is %ux%u (%s): %d sizes added to the Output resolution's", sw, sh,
@@ -3167,7 +2238,6 @@ void menu_tick() {
     presses_tick();
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
-    game_lang_tick();
     outputs_follow_screen();
     if (const uint64_t size = output_preview_take_rebuilt_size())
         menu_output_rebuilt((uint32_t)(size >> 32), (uint32_t)size);
@@ -3244,7 +2314,6 @@ void menu_tick() {
     }
     bool unscripted[K_N];   // (longshot: the presses before RX_VK_MENU_SCRIPT's: the permission prompt takes only these)
     for (int i = 0; i < K_N; i++) unscripted[i] = press[i];
-    std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
     {   // RX_VK_MENU_SCRIPT (test runs, which never have the focus): timed menu keys, "<seconds>:<INS|UP|DOWN|LEFT|RIGHT|ESC|ENTER|TABL|TABR>,...";
         // and the gamepad's face buttons by position, PADS PADE PADW PADN (bottom, right, left, top), as a controller's press.
         // (longshot) TYPE:<text> types the text up to the next comma, as the keyboard would; while a text field has the
@@ -3261,16 +2330,6 @@ void menu_tick() {
         int n = 0;
         if (next && start && sscanf(next, "%lf:%7[A-Z]%n", &at, key, &n) == 2 && (prof_now() - start) / 1e9 >= at) {
             static const char* names[] = {"INS", "UP", "DOWN", "LEFT", "RIGHT", "ESC", "", "ENTER", "", "", "TABL", "TABR"};
-            static const struct { const char* name; int vk; } edit_keys[] = {
-                {"ENTER", VK_RETURN}, {"ESC", VK_ESCAPE}, {"LEFT", VK_LEFT}, {"RIGHT", VK_RIGHT}, {"HOME", VK_HOME},
-                {"END", VK_END}, {"BACK", VK_BACK}, {"DEL", VK_DELETE}};
-            if (!strcmp(key, "TYPE") && next[n] == ':') {
-                const size_t len = strcspn(next + n + 1, ",");
-                for (size_t i = 0; i < len; i++) scripted.push_back((unsigned char)next[n + 1 + i]);
-                n += (int)len + 1;
-            }
-            for (const auto& k : edit_keys)
-                if (editing && !strcmp(key, k.name)) scripted.push_back(HOS_TEXT_KEY | (uint32_t)k.vk);
             for (int i = 0; i < 12; i++) press[i] |= *names[i] && !strcmp(key, names[i]);
             if (ui_hosted()) {   // ((longshot) UI's hosted page takes its input itself: the script's keys handed to it)
                 static const struct { const char* name; uint32_t nav; } navs[] = {
@@ -3284,28 +2343,16 @@ void menu_tick() {
             for (int p = 0; p < 4; p++)
                 if (!strcmp(key, pads[p]) && open_now.load()) {
                     press[5] |= p == pad_back, press[7] |= p == pad_confirm;
-                    if (editing && (p == pad_back || p == pad_confirm))
-                        scripted.push_back(HOS_TEXT_KEY | (uint32_t)(p == pad_confirm ? VK_RETURN : VK_ESCAPE));
                     pad_last = true;
                 }
             next = next[n] == ',' ? next + n + 1 : nullptr;
         }
     }
-    // (longshot) the text field that has the keyboard (editing): what was typed since the last frame, in order, and a paste asked
-    // with the controller's paste button; the host is told whether one has it, so that the window takes text only then
-    uint32_t typed[64];
-    int typed_n = 0;
-    const bool pasting = editing && open_now.load() && pad(pad_paste);
-    if (host && host->take_text && (editing || !ui_owns_text()))   // (a mod window's field has the keyboard: its own)
-        typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
-    if (editing && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
-    if (editing && (press[0] || press[6])) edit_end(false);   // (F1 or Home: the menu closes, the text as it was)
-    // (the keyboard's Enter or Esc that ended an edit, as the menu's own press too: its queued press or its key state can come a
-    // frame after the text's, and would open the field again or close the menu. Not taken until both keys are up, 50 ms on)
-    static int64_t edit_keys_until = 0;
-    if (edit_keys_until && (prof_now() < edit_keys_until || ((GetAsyncKeyState(VK_RETURN) | GetAsyncKeyState(VK_ESCAPE)) & 0x8000)))
-        press[5] = press[7] = false;
-    else edit_keys_until = 0;
+    // (the window takes text only for a mod window's field: none of the menu's own)
+    if (host && host->take_text && !ui_owns_text()) {
+        uint32_t typed[64];
+        host->take_text(HOS_TEXT_OFF, typed, 64);
+    }
     bool tab_left = press[10] || pad(HOS_PAD_LSHOULDER) || pad(HOS_PAD_LTRIGGER);
     bool tab_right = press[11] || press[12] || pad(HOS_PAD_RSHOULDER) || pad(HOS_PAD_RTRIGGER);
     if (press[12] && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) tab_left = true, tab_right = false;
@@ -3336,7 +2383,6 @@ void menu_tick() {
         if (host && host->mods_state) host->mods_state(&serial, nullptr);
         const bool asking = serial != 0;
         if (asking && !open_now.load()) {
-            if (editing) edit_end(false);
             prompt_opened_menu = true, open_now = true, page = 0, changed = true;
         } else if (!asking && prompt_opened_menu) {
             prompt_opened_menu = false;
@@ -3378,30 +2424,6 @@ void menu_tick() {
         const int vertical = int(press[2] || tab_right) - int(press[1] || tab_left);
         const bool cancel = press[5] || (mouse && (ptr.pressed & HOS_MOUSE_RIGHT));
         changed |= reshade_menu::update_comparison(horizontal, vertical, press[7], cancel, click);
-    } else if (open_now.load() && editing) {   // (longshot) a text field has the keyboard: the keys type into it (text_edit), nothing else
-        int done = kTextGoOn;
-        auto feed = [&](uint32_t in) {
-            if (done == kTextGoOn) done = text_edit(*editing, in), edit_why = nullptr, changed = true;
-        };
-        if (!(GetAsyncKeyState(VK_RETURN) & 0x8000)) edit_enter_held = false;
-        for (int i = 0; i < typed_n; i++)
-            if (!edit_enter_held || typed[i] != (HOS_TEXT_KEY | VK_RETURN)) feed(typed[i]);
-        if (done != kTextGoOn) edit_keys_until = prof_now() + 50000000LL;   // (the keyboard's Enter or Esc: above)
-        for (const uint32_t in : scripted) feed(in);
-        // (the controller edits without a keyboard; the D-pad's repeats use the existing repeat clock)
-        const int pads[] = {HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
-        const int keys[] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
-        for (int i = 0; i < 4; i++)
-            if (pad(pads[i]) || (press[i + 1] && (raw >> pads[i] & 1))) feed(HOS_TEXT_KEY | (uint32_t)keys[i]);
-        if (pad(HOS_PAD_RSHOULDER)) feed(HOS_TEXT_KEY | VK_INSERT);
-        if (pad(HOS_PAD_LSHOULDER)) feed(HOS_TEXT_KEY | (editing->caret < editing->len ? VK_DELETE : VK_BACK));
-        if (pad(pad_confirm)) feed(HOS_TEXT_KEY | VK_RETURN);
-        if (pad(pad_back)) feed(HOS_TEXT_KEY | VK_ESCAPE);
-        if (mouse && done == kTextGoOn) {   // (a left click sets the text, a right click puts it back; no wheel scrolling)
-            if (ptr.pressed & HOS_MOUSE_LEFT) done = kTextDone;
-            if (ptr.pressed & HOS_MOUSE_RIGHT) done = kTextCancel;
-        }
-        if (done != kTextGoOn) edit_end(done == kTextDone), changed = true;
     } else if (open_now.load()) {
         // (the body drawn by the mods' UI: its keys are the page's; the restart question is its "@ask", whose
         // answer is the game's, #2434 f)
@@ -3432,7 +2454,6 @@ void menu_tick() {
         const bool free_mouse = now_open || ui_window_focused();   // (not let go and taken back as the menu closes over one)
         if (!now_open) {
             mouse_read = false;
-            edit_end(false);   // (longshot: a text field being edited, its text as it was)
         }
         if (free_mouse != told && app_window()) {
             told = free_mouse;
@@ -3610,28 +2631,13 @@ MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contra
     if (preset && opts.preset == kAutoPreset) auto_chosen();
     if (aniso || preset) samplers_changed();
     if (take_setting(opts.transition_autosave, now.autosave, 0, 1)) sync_transition_autosave();
-    if (take_setting(opts.prompts, at_start.button_prompts, 0, 6))
-        for (const Row& r : rows)
-            if (r.value == &opts.prompts) prompts_at_once(r);
+    // (Button prompts take a restart, unless the host has every part of the prompts live: host/prompts.c)
+    const bool prompts_live = host && host->prompts_live && (host->prompts_live() & HOS_PROMPTS_LIVE_ALL) == HOS_PROMPTS_LIVE_ALL;
+    take_setting(opts.prompts, prompts_live ? now.button_prompts : at_start.button_prompts, 0, 6);
 }
 namespace {
-/// A row's value set from the game's snapshot: the effects of a change, as set_row makes them, without its save, its
-/// preset or its restart note
-void apply_from_game(Row& r, int v) {
-    const int prev_res = opts.resolution, prev_dlss = opts.dlss;
-    *r.value = std::min(std::max(v, r.lo), r.hi);
-    if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);
-    if (r.value == &opts.transition_autosave) sync_transition_autosave();
-    if (r.value == &opts.anisotropy || r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.preset ||
-        opts.dlss != prev_dlss || opts.resolution != prev_res)
-        samplers_changed();
-    if (r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.dlss_model ||
-        opts.dlss != prev_dlss || opts.resolution != prev_res)
-        temporal_reset_failure();
-    prompts_at_once(r);
-}
-/// The rows' lines handed to the game, which owns the options file (#2434 d): save() hands them over, never writing the
-/// file itself once the game owns it
+/// The renderer's own lines handed to the game, which owns the options file (#2434 d, f): save() fills them, and cues the
+/// game to take them and the host's controls
 void hand_back_lines() { save(); }
 /// A snapshot of this layout: the one game/settings_abi.h was made with
 bool snapshot_ok(const LsSettings* s) {
@@ -3655,27 +2661,8 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
         first_now = *now, first_at_start = *at_start, have_first = true;
         return 1;
     }
-    struct Field {
-        const char* key;
-        int now, start;
-    };
-    const Field fields[] = {
-#define LS_FIELD(name, key) {key, now->name, at_start->name},
-        LS_SETTINGS_INTS(LS_FIELD)
-#undef LS_FIELD
-    };
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
-    // (each field's row by its key: a row that takes a restart from the start's snapshot, every other from now's. The sizes
-    // and the devices' choices go by their own lists and ids: the game's settings service applies them from step d on)
-    for (const Field& f : fields)
-        for (Row& r : rows) {
-            if (!r.value || r.heading || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key) ||
-                menu::settings_applier_owns(f.key))
-                continue;
-            const int v = r.restart ? f.start : f.now;
-            if (*r.value != v && !row_fixed(r.value)) apply_from_game(r, v);
-        }
     // (#2434 f: the modules' own appliers, which read their fields from the snapshot and run their effects themselves)
     for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(*now, *at_start);
     menu_refresh = true;
@@ -3805,5 +2792,36 @@ int menu_renderer_status(LsRendererStatus* out) {
 
 // (#2434 f: the Controls page's Reset to defaults, by its key apart from the rows)
 MENU_PRESS(bindings_reset, "bindings_reset", false) { bindings_reset_all(); }
+
+// ---- (longshot) the game side, through MkwVkHost (vk_api.h, version 49): its settings by key, the colour vision mode the
+// menu's palette follows (vk_menu.h's "the game side") ----
+namespace {
+/// The game side's table, or nullptr while there is none
+const MkwVkHost* game_side() { return host && host->game_setting_count && host->game_setting_row ? host : nullptr; }
+/// The game's setting of this key now, nullptr for none
+const GameSettingRow* game_row_now(const char* key) {
+    const MkwVkHost* g = game_side();
+    if (!g || !key) return nullptr;
+    const int n = g->game_setting_count();
+    for (int i = 0; i < n; i++)
+        if (const GameSettingRow* r = g->game_setting_row(i); r && r->key && !strcmp(r->key, key)) return r;
+    return nullptr;
+}
+} // namespace
+bool menu_game_setting(const char* key, int* out) {
+    const MkwVkHost* g = game_side();
+    if (!g || !game_row_now(key)) return false;
+    *out = g->game_setting_get(key);
+    return true;
+}
+void menu_game_set(const char* key, int value) {
+    if (const MkwVkHost* g = game_side(); g && g->game_setting_set) g->game_setting_set(key, value);
+}
+int menu_colour_vision_mode() {
+    // (the Colour vision mod's setting: its output effect corrects the picture, and the Insert menu, drawn after every
+    // output effect, corrects its own palette by the same mode. No setting: the mod is off)
+    int mode = 0;
+    return menu_game_setting("colour_vision", &mode) && mode >= 1 && mode <= 3 ? mode : 0;
+}
 
 } // namespace mkwvk

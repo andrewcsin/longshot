@@ -10,21 +10,6 @@
 
 namespace mkwvk {
 
-MENU_MODULE(session) {
-    menu::tab("gameplay")
-        .row({.key = "restart",
-              .label = "Restart",
-              .help = "Starts the game again. Save your progress first. Press Enter or A twice to restart. Esc or B cancels.",
-              .kind = menu::Kind::Action,
-              .on_activate = MENU_HOOK(menu_restart_game),
-              .confirm = "Restart the game now? Unsaved progress is lost."}, menu::after("bug_report").order(10))
-        .row({.key = "quit",
-              .label = "Quit",
-              .help = "Save your progress first. Press Enter or A twice to quit. Esc or B cancels.",
-              .kind = menu::Kind::Action,
-              .on_activate = MENU_HOOK(menu_quit_game),
-              .confirm = "Quit the game now? Unsaved progress is lost."}, menu::after("bug_report").order(20));
-}
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)

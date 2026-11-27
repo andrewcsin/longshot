@@ -5,15 +5,5 @@
 
 namespace mkwvk {
 
-MENU_MODULE(autosave) {
-    menu::tab("debug")
-        .row({.key = "autosave:",
-              .label = "Autosave",
-              .help = "Works with Debug tools off. Turning it off skips supported autosaves. You can still save manually.",
-              .kind = menu::Kind::Toggle,
-              .value = &opts.transition_autosave,
-              .lo = 0, .hi = 1,
-              .preset_exempt = true}, menu::first());
-}
 
 } // namespace mkwvk

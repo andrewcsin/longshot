@@ -90,31 +90,7 @@ void apply_auto() {
 #endif
 
 namespace {
-const char* tx_preset(int v) {
-    static const char* t[] = {"Custom", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB)", "Ultra (16GB+)",
-                              "Auto (this PC)"};
-    return t[std::min(std::max(v, 0), 6)];
-}
-MODULE_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself comes back to Custom.",
-             "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
-             "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
-             "Resolution 100% (with DLSS its nearest mode), Catmull-Rom, Sharpness 30%.",
-             "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 40%.",
-             "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
-             "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's "
-             "\"Auto (this PC)\" line says why.")
 } // namespace
 
-MENU_MODULE(preset) {
-    menu::tab("graphics")
-        .row({.key = "quality_preset",
-              .label = "Quality preset",
-              .help = "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame "
-                      "generation stay yours.",
-              .value = &opts.preset,
-              .lo = 0, .hi = 6,
-              .text = [](int v) { return std::string(tx_preset(v)); },
-              .hint = hn_preset});
-}
 
 } // namespace mkwvk

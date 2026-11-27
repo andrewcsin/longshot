@@ -616,6 +616,7 @@ static const MkwVkHost vk_host = {
     host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI's input method and clipboard) */
     game_program_hooks, game_programs_seen,   /* (version 72, longshot: the mods' program hooks, game/game.h) */
     host_scene_rgba16f,                       /* (version 73, longshot: the scene buffer RGBA16F, host/nn_vi.c) */
+    game_settings_changed,                    /* (version 77, #2434 f: the bug report's changed settings, game/game.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

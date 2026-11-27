@@ -27,7 +27,6 @@ bool intel_compiler_row() {
 }
 #endif
 namespace {
-const char* tx_intel_compiles(int v) { return v == 1 ? "Side by side" : v == 2 ? "One at a time" : "Auto"; }
 /// (the Intel shader compiles row's line: RX_VK_NO_INTEL_SERIAL holds it, as RX_VK_ASTC_RGBA8 the ASTC row)
 const char* hn_intel_compiles(int v, int variant) {
     if (variant <= 0 && getenv("RX_VK_NO_INTEL_SERIAL"))
@@ -40,7 +39,7 @@ const char* hn_intel_compiles(int v, int variant) {
                                     "while it builds them.",
                                     "The safe choice, and the best on a CPU with 4 cores or fewer: a shader Intel's compiler "
                                     "faults on is left out instead of closing the game."};
-    return menu_text::hint_in(t, 3, 0, v, variant);
+    return variant <= 0 && v >= 0 && v < 3 ? t[v] : nullptr;
 }
 } // namespace
 
@@ -63,29 +62,6 @@ static const char* lock_intel_shader_compiles() {   // (why: its line while the 
     return getenv("RX_VK_NO_INTEL_SERIAL") ? hn_intel_compiles(0, -1) : nullptr;
 }
 
-MENU_MODULE(intel) {
-    menu::tab("debug")
-        .row({.key = "intel_shader_compiles",
-              .label = "Intel shader compiles",
-              .help = "Intel graphics: how many shaders Intel's compiler is given at once. Applies after a restart.",
-              .value = &opts.intel_compiles,
-              .lo = 0, .hi = 2,
-              .restart = true,
-              .preset_exempt = true,
-              .shown = MENU_HOOK(intel_compiler_row),
-              .locked = lock_intel_shader_compiles,
-              .text = [](int v) { return std::string(tx_intel_compiles(v)); },
-              .hint = hn_intel_compiles}, menu::after("save_pipeline_list").order(80))
-        .row({.key = "intel_quick_compute_builds",
-              .label = "Intel quick compute builds",
-              .help = "Intel graphics, shaders one at a time: a pass over the scene (its light, its exposure) is built first without the "
-                      "compiler's optimizer, in seconds instead of minutes, and drawn with until the optimized one is ready. Changes at once.",
-              .kind = menu::Kind::Toggle,
-              .value = &opts.intel_quick,
-              .lo = 0, .hi = 1,
-              .preset_exempt = true,
-              .shown = MENU_HOOK(intel_compiler_row)}, menu::after("save_pipeline_list").order(90));
-}
 
 #ifndef MENU_LAYOUT_ONLY
 // (#2434 f: these rows' values from the game's snapshot, a restart row's from the start's; they have no effect of their own, the renderer reads them where it uses them)

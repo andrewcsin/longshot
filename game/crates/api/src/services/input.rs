@@ -342,6 +342,13 @@ impl Services {
             let tapped = !a.key.is_empty() && host_sys::input::key_take_press(&a.key) && !f8_shifted;
             let held_key = !a.key.is_empty() && host_sys::input::key_held(&a.key) == Some(true) && !f8_shifted;
             let down = held_key || (a.chord != 0 && buttons & a.chord == a.chord);
+            if (tapped || held_key) && !a.down {
+                host_sys::log::info(&format!(
+                    "mods: {owner}: action {}'s key {} seen (a tap {tapped}, held {held_key}, the input taken {taken}; \
+                     the action held {}, waiting for a let-go {})",
+                    a.setting, a.key, a.held, a.wait_up
+                ));
+            }
             if taken && ((down && !a.down) || (tapped && !a.down)) {
                 host_sys::log::info(&format!(
                     "mods: {owner}: action {} pressed while the input is taken: its window's closeOn asked",

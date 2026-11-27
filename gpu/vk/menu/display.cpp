@@ -11,6 +11,7 @@
 #include "menu/audio.h"     // (output_name_key: a monitor's name on one line, as a device's)
 #include "vk_internal.h"    // (host: the host's monitors)
 #include "vk_menu_i18n.h"   // (i18n::tr: the unplugged monitor's line)
+#include "menu/settings_apply.h"
 #endif
 
 #include <algorithm>
@@ -149,5 +150,22 @@ MENU_MODULE(display) {
               .text = [](int v) { return std::string(tx_filter(v)); },
               .hint = hn_filter}, menu::after("fullscreen_monitor").order(20));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the Fullscreen monitor from the game's snapshot, by its id, as menu_init chose it from the lines: the row's
+// place follows the id (refresh_monitors), never the other way round. Fullscreen and the window's rows as they are)
+MENU_SETTINGS(display, "fullscreen", "fullscreen_monitor", "vsync", "upscaling") {
+    take_setting(opts.fullscreen, now.fullscreen, 0, 1);
+    take_setting(opts.vsync, now.vsync, 0, 2);
+    take_setting(opts.upscale, now.upscaling, 0, 2);
+    const std::string id = monitor_choice::id_key(now.fullscreen_monitor_id);
+    if (id != monitor_want && can_monitors()) {
+        monitor_want = id;
+        if (id.empty()) monitor_saved_name.clear();
+        host->monitor_select(monitor_want.c_str());
+        refresh_monitors();
+    }
+}
+#endif
 
 } // namespace mkwvk

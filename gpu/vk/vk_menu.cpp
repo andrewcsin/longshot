@@ -4585,6 +4585,24 @@ bool settings_applier_owns(const char* key) {
 }
 } // namespace menu
 bool menu_value_held(const int* value) { return row_fixed(value); }
+// (#2434 f) The core's settings from the game's snapshot: the HDR values the renderer presents with (the hdr system mod's,
+// which has no row of the renderer's), and the rows whose effects are the core's own: the samplers made again for the
+// filtering and the preset, the transition autosave told to the host, the Button prompts' restart value when the host
+// takes them live (a restart row: the start's)
+MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "anisotropic_filtering",
+              "quality_preset", "autosave:", "button_prompts") {
+    opts.hdr = std::clamp(now.hdr, 0, 2);
+    opts.hdr_white = std::clamp(now.hdr_paper_white, 80, 400);
+    opts.hdr_peak = std::clamp(now.hdr_peak_brightness, 400, 4000);
+    opts.hdr_contrast = std::clamp(now.hdr_contrast, 50, 200);
+    const bool aniso = take_setting(opts.anisotropy, now.anisotropic_filtering, 0, 4);
+    const bool preset = take_setting(opts.preset, now.quality_preset, 0, 6);
+    if (aniso || preset) samplers_changed();
+    if (take_setting(opts.transition_autosave, now.autosave, 0, 1)) sync_transition_autosave();
+    if (take_setting(opts.prompts, at_start.button_prompts, 0, 6))
+        for (const Row& r : rows)
+            if (r.value == &opts.prompts) prompts_at_once(r);
+}
 namespace {
 /// A row's value set from the game's snapshot: the effects of a change, as set_row makes them, without its save, its
 /// preset or its restart note
@@ -4650,43 +4668,6 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
         }
     // (#2434 f: the modules' own appliers, which read their fields from the snapshot and run their effects themselves)
     for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(*now, *at_start);
-    // (the HDR values the renderer presents with: the hdr system mod's settings, which have no row of the renderer's)
-    opts.hdr = std::clamp(now->hdr, 0, 2);
-    opts.hdr_white = std::clamp(now->hdr_paper_white, 80, 400);
-    opts.hdr_peak = std::clamp(now->hdr_peak_brightness, 400, 4000);
-    opts.hdr_contrast = std::clamp(now->hdr_contrast, 50, 200);
-    // (the devices by their ids, as menu_init chose them from the lines: the monitor, the audio output and the microphone
-    // apply at once; the GPU device and the Output resolution take a restart, at_start's, which is what this run has)
-    {
-        const std::string id = monitor_choice::id_key(now->fullscreen_monitor_id);
-        if (id != monitor_want && can_monitors()) {
-            monitor_want = id;
-            if (id.empty()) monitor_saved_name.clear();
-            host->monitor_select(monitor_want.c_str());
-            refresh_monitors();
-        }
-    }
-    {
-        const std::string id = output_id_key(now->output_device_id);
-        if (id != output_want && can_outputs() && !output_forced()) {
-            output_want = id;
-            if (id.empty()) output_saved_name.clear();
-            host->audio_output_select(output_want.c_str());
-            refresh_outputs();
-        }
-    }
-    {
-        const std::string id = mic_key(now->microphone_id);
-        if (id != mic_want || (id.empty() && opts.mic != now->microphone)) {
-            mic_want = id;
-            opts.mic = now->microphone;
-            if (!mic_want.empty()) refresh_mics();
-            else {
-                if (opts.mic >= 2) opts.mic = 1;
-                mic_tell_host();
-            }
-        }
-    }
     menu_refresh = true;
     // (what the rows made of it goes back to the game: a value held to what runs here, a layout preset's bindings and
     // prompts, the host's controls; the game takes only what differs, and writes the file itself)

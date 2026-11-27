@@ -11,6 +11,7 @@
 #include "../../../host/audio_output_devices.h"
 #include "vk_internal.h"    // (host: the host's devices and microphones)
 #include "vk_menu_i18n.h"   // (i18n::tr: the unplugged device's line)
+#include "menu/settings_apply.h"
 #endif
 
 #include <algorithm>
@@ -309,5 +310,33 @@ MENU_MODULE(audio) {
               .slider_current = MENU_HOOK([] { return std::clamp(mic_levels[1], 0, 1000); }),
               .live = true});
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the devices from the game's snapshot by their ids, as menu_init chose them from the lines, the rows' places
+// following them (refresh_outputs, refresh_mics). The Speaker layout takes a restart: the start's value)
+MENU_SETTINGS(audio, "output_device", "audio_output", "microphone", "microphone_gain") {
+    take_setting(opts.audio_output, at_start.audio_output, 0, 3);
+    take_setting(opts.microphone_gain, now.microphone_gain, 0, 400);
+    {
+        const std::string id = output_id_key(now.output_device_id);
+        if (id != output_want && can_outputs() && !output_forced()) {
+            output_want = id;
+            if (id.empty()) output_saved_name.clear();
+            host->audio_output_select(output_want.c_str());
+            refresh_outputs();
+        }
+    }
+    const std::string id = mic_key(now.microphone_id);
+    if (id != mic_want || (id.empty() && opts.mic != now.microphone)) {
+        mic_want = id;
+        opts.mic = now.microphone;
+        if (!mic_want.empty()) refresh_mics();
+        else {
+            if (opts.mic >= 2) opts.mic = 1;
+            mic_tell_host();
+        }
+    }
+}
+#endif
 
 } // namespace mkwvk

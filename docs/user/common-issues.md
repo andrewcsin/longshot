@@ -46,9 +46,10 @@ The game reads its files from the `.nup` you built it from, where it was then. M
 A false alarm on unsigned programs: Longshot isn't code-signed yet.
 
 1. **Get the files back.** Restore them from Windows Security's **Protection history**, and add the launcher's folders
-   to its exclusions: `%LOCALAPPDATA%\LongshotLauncher` (its data: each version's builder, in
-   `toolchains`, and the build files, where the builder unpacks its build tools) and `%LOCALAPPDATA%\Programs\LongshotLauncher` (the launcher itself). The portable
-   launcher keeps its data in `LongshotLauncher-data` beside `LongshotLauncher.exe` instead.
+   to its exclusions: `%LOCALAPPDATA%\Longshot` (its data, with each version's builder in `data\versions`, and its
+   cache, where the builder unpacks its build tools), `%LOCALAPPDATA%\LongshotLauncher` (its settings) and
+   `%LOCALAPPDATA%\Programs\LongshotLauncher` (the launcher itself). The portable launcher keeps its data and cache in
+   the `Longshot` folder beside `LongshotLauncher.exe` instead (an older portable copy: `LongshotLauncher-data`).
 2. **Build again.** If a file is still missing, delete that version's folder in
    `%LOCALAPPDATA%\LongshotLauncher\toolchains` (it is named after the version, such as `v3.0.0`): the next build
    downloads it again and checks it. If the build then says a build tool is missing, remove the build files (the launcher's

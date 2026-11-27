@@ -101,7 +101,7 @@ The emulator's save is backed up before it's replaced. The launcher doesn't expo
 | Installation | Your saves | The launcher's backups |
 |---|---|---|
 | Windows, pictured nightly Launcher, installed | `%APPDATA%\Longshot\save\` (normally `%USERPROFILE%\AppData\Roaming\Longshot\save\`) | `%LOCALAPPDATA%\Longshot\oot-save-backups` |
-| Windows, pictured nightly Launcher, portable | `LongshotLauncher-data\user\save\` beside the launcher | `LongshotLauncher-data\save-backups\` beside the launcher |
+| Windows, pictured nightly Launcher, portable | `Longshot\data\profiles\<profile>\saves\` beside the launcher (an older portable copy: `LongshotLauncher-data\user\save\`) | `Longshot\data\save-backups\` beside the launcher (an older portable copy: `LongshotLauncher-data\save-backups\`) |
 | Windows, Launcher v1.0.0-rc.3 | `<game folder>\user\save\` (the game folder is `%USERPROFILE%\Games\Longshot` unless you chose another) | `%LOCALAPPDATA%\Longshot\oot-save-backups`; a portable launcher's backups are in `LongshotLauncher-data\save-backups\` beside it |
 | Linux and Steam Deck | `~/.local/share/longshot/save/` | `~/.local/share/longshot/save-backup/`, also `scripts/longshot_saves.py`'s (older backups, from a launcher before [LongshotLauncher#80](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/pulls/80) or the script before [LongshotLauncher#188](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/issues/188), stay in `~/.local/share/oot-save-backups`) |
 

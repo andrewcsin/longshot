@@ -17,7 +17,7 @@ build ([system requirements](requirements.md)).
 
 **Windows:** run the setup. It asks once: **Install** (for you, no administrator rights, with a Start menu shortcut) or
 **Run portable**. The portable zip needs no setup: unzip it and run `LongshotLauncher.exe`; it keeps its data in
-`LongshotLauncher-data` beside it, so it can live on an external SSD. Windows may flag the launcher, which isn't
+a `Longshot` folder beside it, so it can live on an external SSD. Windows may flag the launcher, which isn't
 code-signed yet: see [antivirus warnings](https://longshot.magicbean.dev/help/antivirus/).
 
 **Linux and SteamOS:** before opening the `.AppImage`, open its **Properties** in your file manager and enable

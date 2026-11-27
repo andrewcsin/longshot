@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_sources  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 
 def block(text, marker, start_at=0):
@@ -59,21 +60,21 @@ def main():
     side = block(menu, "bool intel_compiles_side_by_side() {")
     need("return intel_side_by_side_chosen(opts.intel_compiles, dev.props.deviceID, dev.props.driverVersion);" in side,
          "the lock does not read the Intel shader compiles row (its Auto with the GPU and the driver: intel_compiles.h)")
-    need('if (const char* e = getenv("RX_VK_NO_INTEL_SERIAL")) env_override(&opts.intel_compiles, env_value_off(e) ? 2 : 1);'
-         in block(menu, "void menu_init() {"), "RX_VK_NO_INTEL_SERIAL does not turn the lock off")
-    need('{TAB_DEBUG, "Intel shader compiles", &opts.intel_compiles, 0, 2, 1, tx_intel_compiles,' in menu,
-         "no Intel shader compiles row")
+    # (#2434 f: RX_VK_NO_INTEL_SERIAL over the row is the game's switch layer, =0 one at a time, else side by side)
+    rules = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
+    need('put("intel_shader_compiles", if env_off(&e) { "2" } else { "1" }.to_owned());' in rules,
+         "RX_VK_NO_INTEL_SERIAL does not turn the lock off")
+    # (the row: system/graphics' declaration on the Debug tab, shown on Intel graphics on Windows (needs "intel": the
+    # capabilities' LS_CAP_INTEL from intel_compiler_row), held while the switch holds it)
+    decl = setting("intel_shader_compiles")
+    need(decl is not None and decl.get("options") == ["Auto", "Side by side", "One at a time"] and decl.get("needs") == "intel"
+         and decl["place"]["tab"] == "debug", "no Intel shader compiles row")
     shown = block(menu, "bool intel_compiler_row() {")
-    need("#ifdef _WIN32" in shown and "dev.props.vendorID == 0x8086" in shown, "the row shows where the lock never holds")
-    # (the row's own visibility and lock, gpu/vk/menu/intel.cpp: row_shown and row_fixed ask a module's row its shown and
-    # locked)
+    need("#ifdef _WIN32" in shown and "dev.props.vendorID == 0x8086" in shown and
+         "if (intel_compiler_row()) bits |= LS_CAP_INTEL;" in menu, "the row shows where the lock never holds")
     intel = (ROOT / "gpu/vk/menu/intel.cpp").read_text(encoding="utf-8")
-    row = intel[intel.index('.key = "intel_shader_compiles"'):intel.index('.key = "intel_quick_compute_builds"')]
-    need(".shown = MENU_HOOK(intel_compiler_row)" in row and "rows[i].setting->shown()" in block(menu, "bool row_shown(int i) {"),
-         "the row is not limited to Intel graphics on Windows")
-    need('getenv("RX_VK_NO_INTEL_SERIAL")' in row[row.index(".locked"):row.index(".text")] and
-         "module_locked(value)" in block(menu, "bool row_fixed(const int* value) {"),
-         "the row can be changed while RX_VK_NO_INTEL_SERIAL holds it")
+    need('return getenv("RX_VK_NO_INTEL_SERIAL") ? hn_intel_compiles(0, -1) : nullptr;' in intel and
+         "lock_intel_shader_compiles);" in intel, "the row can be changed while RX_VK_NO_INTEL_SERIAL holds it")
     need("std::unique_lock<std::mutex>(mu)" in gate, "the compiler is not entered by one thread")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     win = block(draw, "__declspec(noinline) VkResult guarded_shader_module(")

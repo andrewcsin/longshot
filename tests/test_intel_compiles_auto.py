@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_sources  # noqa: E402
+from area_settings import setting  # noqa: E402
 VK = ROOT / "gpu" / "vk"
 
 MEASURED = 101 << 14 | 9154   # (Intel's Windows driverVersion: 32.0.101.9154)
@@ -81,16 +82,17 @@ def main():
         if r.returncode:
             raise SystemExit(r.stdout.strip() or "FAIL: the fixture ended with %d" % r.returncode)
 
-    # (vk_menu.cpp and its modules, their rows as table lines: menu_text, #1633)
+    # (#2434 f: the row is system/graphics' declaration: Auto (0, the default, what every saved file has), Side by side
+    # (1), One at a time (2), one help for them; RX_VK_NO_INTEL_SERIAL over it the game's switch layer, both ways)
     menu = menu_sources(ROOT)
-    need('{TAB_DEBUG, "Intel shader compiles", &opts.intel_compiles, 0, 2, 1, tx_intel_compiles,' in menu,
+    row = setting("intel_shader_compiles")
+    need(row is not None and row.get("options") == ["Auto", "Side by side", "One at a time"] and not row.get("default"),
          "the row no longer has three values with Auto, 0, the default")
-    need('const char* tx_intel_compiles(int v) { return v == 1 ? "Side by side" : v == 2 ? "One at a time" : "Auto"; }' in menu,
-         "the row's texts moved: a saved 1 must stay Side by side, and 0, what every saved file has, is Auto")
-    need("return menu_text::hint_in(t, 3, 0, v, variant);" in block(menu, "const char* hn_intel_compiles(int v, int variant) {"),
-         "the row's hints are not one a value")
+    need("take_setting(opts.intel_compiles, at_start.intel_shader_compiles, 0, 2, lock_intel_shader_compiles);" in menu,
+         "the renderer does not take the row as 0 to 2 at the start")
     need("int intel_compiles = 0;" in (VK / "vk_menu.h").read_text(encoding="utf-8"), "the row's default is not Auto")
-    need("env_override(&opts.intel_compiles, env_value_off(e) ? 2 : 1);" in block(menu, "void menu_init() {"),
+    rules = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
+    need('put("intel_shader_compiles", if env_off(&e) { "2" } else { "1" }.to_owned());' in rules,
          "RX_VK_NO_INTEL_SERIAL no longer chooses both ways (1 side by side, 0 one at a time)")
     need("intel_side_by_side_chosen(opts.intel_compiles, dev.props.deviceID, dev.props.driverVersion)"
          in block(menu, "bool intel_compiles_side_by_side() {"), "the gate is not asked with the row, the GPU and its driver")

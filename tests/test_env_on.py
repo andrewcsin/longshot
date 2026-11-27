@@ -114,7 +114,10 @@ def main():
              re.compile(name + r"\s*(?:\?|&&|\|\|)"),
              re.compile(r"(?:(?<![A-Za-z0-9_])\(|(?<=\bif)\(|(?<=while)\(|&&|\|\|)\s*" + name + r"\s*(?:\)|&&|\|\||$)")]
     # (asked only whether it is set, on purpose, where the value is read by the rule elsewhere)
-    set_at_all = {"HOS_FULLSCREEN": "gpu/vk/vk_menu.cpp: a run that names it at all keeps the menu's Fullscreen row out of it"}
+    set_at_all = {"HOS_FULLSCREEN": "gpu/vk/vk_menu.cpp: a run that names it at all keeps the menu's Fullscreen row out of it",
+                  # (#2434 f: set to anything it holds the row, =0 at one at a time, else side by side: the game's switch
+                  # layer, engine_rules.rs env_overrides; the renderer's module only says the row is held)
+                  "RX_VK_NO_INTEL_SERIAL": "gpu/vk/menu/intel.cpp: set at all, the Intel shader compiles row is the switch's"}
     reads, presence = {}, {}
     for path in sorted(p for d in ("host", "gpu", "game") for p in (ROOT / d).rglob("*") if p.suffix in (".c", ".cpp", ".h")):
         rel = path.relative_to(ROOT).as_posix()

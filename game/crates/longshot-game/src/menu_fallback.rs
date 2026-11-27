@@ -22,6 +22,7 @@ use api::services::Services;
 use game_sites::MainThread;
 use game_ui::events::{Kind, Payload};
 use host_sys::renderer_settings as rs;
+use host_sys::settings_link;
 
 /// The engine tree's id.
 pub const ID: &str = "engine:menu-fallback";
@@ -335,7 +336,7 @@ impl Fallback {
             (Action::No, Kind::Press) => self.asking = false,
             (Action::Quit, Kind::Press) => {
                 self.asking = false;
-                rs::press("quit");
+                let _ = settings_link::action(settings_link::Action::Press("quit"));
             }
             (Action::ModsOff, Kind::Press) => {
                 for id in facts(Down::default()).mods_on {
@@ -344,7 +345,7 @@ impl Fallback {
                 self.turned_off = true;
             }
             (Action::Restart, Kind::Press) => {
-                rs::press("restart");
+                let _ = settings_link::action(settings_link::Action::Press("restart"));
             }
             (Action::RestartMenu(id), Kind::Press) => {
                 crate::mods_host::queue(Edit::Restart { id });

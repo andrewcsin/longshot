@@ -5,6 +5,8 @@
 //! emulator. `--seq`: a line per sequence, `<pc> <word> <word> ...` (hex), each as one function more (`f_<pc>`: the
 //! words at `pc`, `pc + 4`, ..., then a return), so that the check also runs them one after another, each the next
 //! one's input; every word of a sequence must lift (the check takes them from the listing). `--count-checks`: the fast paths count their runs and their slow ones ([`llvm::Options::count_checks`]).
+//! `--hot-split`: the module made as `LONGSHOT_HOT_SPLIT=1` makes a hot unit ([`llvm::Module::split_cold`]), for a
+//! compile with LLVM's hot-cold splitting (tests/test_lifter_semantics.py `--hot-split`).
 //!
 //! `--list` gets a line per word written: `<index> <word> <kind> <base> <index register> <bytes> <text>`, where kind is
 //! `alu`, `mem` (it reads or writes memory: the check points its base register at a page of its own, and its index
@@ -83,7 +85,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
 fn words(args: &[String]) -> Result<usize, String> {
     let (mut input, mut out, mut list, mut pc, mut seq) = (None, None, None, None, None);
-    let mut count_checks = false;
+    let (mut count_checks, mut hot_split) = (false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -93,6 +95,7 @@ fn words(args: &[String]) -> Result<usize, String> {
             "--list" => list = Some(PathBuf::from(value()?)),
             "--seq" => seq = Some(PathBuf::from(value()?)),
             "--count-checks" => count_checks = true,
+            "--hot-split" => hot_split = true,
             "--pc" => pc = Some(u64::from_str_radix(value()?.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -141,6 +144,9 @@ fn words(args: &[String]) -> Result<usize, String> {
             f.verify().map_err(|e| format!("sequence at {at:x}: {e}"))?;
             module.add(&f, llvm::Runs::default());
         }
+    }
+    if hot_split {
+        module.split_cold(std::collections::BTreeSet::new());
     }
     let n = module.len();
     std::fs::write(&out, module.finish()).map_err(|e| format!("{}: {e}", out.display()))?;

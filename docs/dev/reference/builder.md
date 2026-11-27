@@ -512,6 +512,14 @@ another clang made them stale, and they said only hot or not of a function.
   `cold` (laid out apart from the code that runs); the hottest, those that hold 95 % of the counted runs (at most
   4,000), in `lifted_hot_*.ll` units built at `RX_HOT_OPT`; the functions it saw never run in `lifted_cold_*.ll` units
   built at `RX_COLD_OPT` (`-O0`). The profile is in the lift's key: a new profile lifts again.
+- **Hot-cold splitting** (`LONGSHOT_HOT_SPLIT=1`, off by default; `longshot-builder dev lift --hot-split`): in the
+  hot units a branch whose block ran but that the profile never saw taken is weighted 0 (else it has no weights), and
+  the hot units are compiled with `-hot-cold-split` for blocks behind such a branch alone
+  (`-hotcoldsplit-cold-probability-denom`, `build_compile::hotsplit`). A region of blocks that never ran becomes a
+  `cold` function of its own (`f_<entry>.cold.<n>`) where LLVM can take it out (one way in, few live values); block
+  placement puts the rest after the blocks that ran. A function that calls the host's setjmp is written `noinline`,
+  which the splitting leaves whole; the functions the edits change and those of `LONGSHOT_HOT_SPLIT_SKIP` keep the
+  weights they have without the switch.
 - **Recorded**: [the build](build.md#record-the-guest-profile).
 
 ## What it decodes

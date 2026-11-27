@@ -273,7 +273,29 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
     o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
+    // (a bad skip list stops the lift first: lift())
+    o.hot_split =
+        hot_split(crate::env("LONGSHOT_HOT_SPLIT").as_deref(), crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref())
+            .ok()
+            .flatten();
     o
+}
+
+/// The hot units made for LLVM's hot-cold splitting (lift::whole::LiftOptions::hot_split) as `LONGSHOT_HOT_SPLIT` (`on`)
+/// and `LONGSHOT_HOT_SPLIT_SKIP` (`skip`) say: on only when `1` (unset, `0` or anything else is off); the skip list, the
+/// entries of functions left out (hex, `f_` or `0x` allowed, separated by commas or spaces). Err: the word of the list
+/// that is no entry. The compile's half, `-hot-cold-split` for the hot units, reads the same switch
+/// (build_compile::Settings::hot_split).
+pub fn hot_split(on: Option<&str>, skip: Option<&str>) -> std::result::Result<Option<BTreeSet<u64>>, String> {
+    if on != Some("1") {
+        return Ok(None);
+    }
+    let mut out = BTreeSet::new();
+    for word in skip.unwrap_or("").split([',', ' ']).map(str::trim).filter(|w| !w.is_empty()) {
+        let hex = word.strip_prefix("f_").or_else(|| word.strip_prefix("0x")).unwrap_or(word);
+        out.insert(u64::from_str_radix(hex, 16).map_err(|_| word.to_string())?);
+    }
+    Ok(Some(out))
 }
 
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
@@ -284,6 +306,17 @@ pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> 
 
 /// The lift (`lift::whole::run`): the one place the driver calls it.
 pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
+    match hot_split(crate::env("LONGSHOT_HOT_SPLIT").as_deref(), crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref()) {
+        Err(word) => {
+            return Err(Error::format("LONGSHOT_HOT_SPLIT_SKIP", format!("{word:?} is not a function's entry (hex)")));
+        }
+        Ok(Some(skip)) => r.log(format!(
+            "LONGSHOT_HOT_SPLIT: the hot units are made for LLVM's hot-cold splitting ({} functions left out by \
+             LONGSHOT_HOT_SPLIT_SKIP, and those the edits change)",
+            skip.len()
+        )),
+        Ok(None) => {}
+    }
     let (out, session) = lift::whole::run_with(&lift_options(ask), r)?;
     let reused = !matches!(out.how, lift::whole::How::Lifted);
     Ok(Lifted {

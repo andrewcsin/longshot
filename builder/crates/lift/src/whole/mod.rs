@@ -96,6 +96,9 @@ pub struct LiftOptions {
     /// developer reading or diffing them, an instrumented lift (its profile map is made as they are written). Off, the
     /// lift lists each unit with its key and the compile has its text made as it needs it ([`Texts`]).
     pub keep_text: bool,
+    /// The hot units made for LLVM's hot-cold splitting (`LONGSHOT_HOT_SPLIT=1`; [`llvm::Module::split_cold`]): None,
+    /// off; Some(skip), on, except for the functions at these entries (and the edited ones), whose blocks stay put.
+    pub hot_split: Option<BTreeSet<u64>>,
 }
 
 impl LiftOptions {
@@ -119,6 +122,7 @@ impl LiftOptions {
             store: None,
             force: false,
             keep_text: true,
+            hot_split: None,
         }
     }
 
@@ -185,7 +189,12 @@ fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
 
 /// The options that change every function's IR.
 fn codegen_text(o: &LiftOptions) -> String {
-    format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
+    let mut t = format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split);
+    // (only when on: off, the text and every key are what they were)
+    if let Some(skip) = &o.hot_split {
+        t.push_str(&format!(" hot_split=1 skip={skip:x?}"));
+    }
+    t
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.
@@ -482,6 +491,12 @@ impl Session {
         };
         // (its file's name inside: an object's file symbol is the same whether clang read the file or the text)
         m.set_source_filename(&format!("{}.ll", unit.name));
+        if let Some(skip) = self.o.hot_split.as_ref().filter(|_| unit.name.starts_with("lifted_hot_")) {
+            // (left out: the skip list's functions and those the edits change: hook sites, patches, entry hooks)
+            let left =
+                unit.functions.iter().copied().filter(|e| skip.contains(e) || self.edits.functions.contains_key(e));
+            m.split_cold(left.collect());
+        }
         let mut sizes = Vec::new();
         let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
         let (mut split, mut pieces) = (0usize, 0usize);

@@ -426,3 +426,52 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
     assert!(Command::new(&exe).status().unwrap().success(), "both pages marked, and only those");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn the_hot_split_is_off_by_default_and_in_the_key_only_when_on() {
+    let dir = scratch("hot-split");
+    let mut o = options(&dir);
+    assert_eq!(o.hot_split, None, "off by default");
+    // (off, the options' text is a lift's without the option, so no unit's key moves)
+    assert_eq!(
+        codegen_text(&o),
+        format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
+    );
+    // (a profile of the made-up build: f0 ran most and is hot, f1 ran once; their words as image_dir has them)
+    let hash = profile::code_hash([0x9400_0004, 0x9100_0400, 0xd65f_03c0]);
+    let f1_hash = profile::code_hash([0x9100_0400, 0x9400_0003, 0xd65f_03c0]);
+    let profile = dir.join("guest.profile");
+    let text = format!(
+        "{} 1 build {BUILD}\nf {F0:x} {hash:016x} 1000\nb {F0:x} 1000\nf {F1:x} {f1_hash:016x} 1\nb {F1:x} 1\n",
+        profile::MAGIC
+    );
+    std::fs::write(&profile, text).unwrap();
+    o.profiling = Profiling::Use { path: profile, share: 0.5, max: 4000 };
+    let text = |o: &LiftOptions, name: &str| std::fs::read_to_string(o.gen_dir.join(format!("{name}.ll"))).unwrap();
+    let by_name =
+        |units: &[Listed]| -> BTreeMap<String, Listed> { units.iter().map(|u| (u.name.clone(), u.clone())).collect() };
+    let hot = format!("lifted_hot_{F0:08x}");
+    let off = run(&o, &quiet()).unwrap();
+    let off_units = by_name(&off.units);
+    assert!(off_units.contains_key(&hot), "f0 in a hot unit: {:?}", off_units.keys());
+    let off_texts: BTreeMap<String, String> = off_units.keys().map(|n| (n.clone(), text(&o, n))).collect();
+    // (on: every unit's key moves; these functions have no branch, so every text is the same: the switch adds
+    // weights to branches never taken alone, llvm's hotsplit_tests)
+    o.hot_split = Some(BTreeSet::new());
+    let on = run(&o, &quiet()).unwrap();
+    assert_ne!(on.key, off.key);
+    for u in &on.units {
+        assert_ne!(u.key, off_units[&u.name].key, "{}", u.name);
+        assert_eq!(text(&o, &u.name), off_texts[&u.name], "{}", u.name);
+    }
+    // (f0 left out: another key)
+    o.hot_split = Some(BTreeSet::from([F0]));
+    let left = run(&o, &quiet()).unwrap();
+    assert_ne!(left.key, on.key);
+    // (and off again: the first lift's key and units)
+    o.hot_split = None;
+    let back = run(&o, &quiet()).unwrap();
+    assert_eq!(back.key, off.key);
+    assert_eq!(by_name(&back.units), off_units);
+    let _ = std::fs::remove_dir_all(&dir);
+}

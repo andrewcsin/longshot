@@ -20,6 +20,8 @@ use mir::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+#[cfg(test)]
+mod hotsplit_tests;
 mod sync;
 
 /// The context's layout (builder/rt/a64.h's `GuestContext`, which asserts it): byte offsets of its fields.
@@ -110,6 +112,8 @@ pub struct Module {
     host_globals: BTreeMap<String, String>,
     /// The module's `source_filename`, when given.
     source_filename: Option<String>,
+    /// A hot unit made for hot-cold splitting, and the functions it leaves out ([`Module::split_cold`]).
+    split: Option<BTreeSet<u64>>,
 }
 
 /// What the writer knows of a function's runs: its code's hash (the profile's key), its counts from a profile, and
@@ -170,7 +174,19 @@ impl Module {
             host_functions: BTreeMap::new(),
             host_globals: BTreeMap::new(),
             source_filename: None,
+            split: None,
         }
+    }
+
+    /// The module made for LLVM's hot-cold splitting (`LONGSHOT_HOT_SPLIT=1`; the compile's `-hot-cold-split`): a
+    /// branch whose block ran but that the profile never saw taken is weighted 0 to its block's count (else it has no
+    /// weights), so that LLVM moves the region behind it, which never ran, out of the hot code. The functions at the
+    /// entries of `skip` keep the weights they have without it. A function that calls the host's setjmp
+    /// (`Op::SetjmpCall`) is written noinline, which hot-cold splitting leaves whole: an outlined region must never
+    /// hold the setjmp, whose frame would be gone when a longjmp comes back to it (LLVM never inlines such a function
+    /// anyway: it calls a returns_twice function).
+    pub fn split_cold(&mut self, skip: BTreeSet<u64>) {
+        self.split = Some(skip);
     }
 
     /// The module's `source_filename` (the object's file symbol): its file's name, so the object is the same whether
@@ -572,7 +588,18 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     fn write(mut self) -> String {
         let name = self.f.name();
-        let attrs = if self.runs.cold { "#1" } else { "#0" };
+        // (made for hot-cold splitting, a setjmp owner noinline: split_cold)
+        let setjmp = self.m.split.is_some()
+            && self
+                .f
+                .blocks()
+                .any(|(_, b)| b.insts.iter().any(|&v| matches!(self.f.inst(v).op, Op::SetjmpCall { .. })));
+        let attrs = match (self.runs.cold, setjmp) {
+            (true, false) => "#1",
+            (true, true) => "#1 #4",
+            (false, false) => "#0",
+            (false, true) => "#0 #4",
+        };
         let prof = match self.runs.counts {
             Some(c) => format!(" !prof {}", self.m.node(format!("!{{!\"function_entry_count\", i64 {}}}", c.entries))),
             None => String::new(),
@@ -721,7 +748,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     /// A conditional branch's weights from the profile (its block's entries, its taken count), as `, !prof !N`.
     fn weights(&mut self, pc: u64) -> String {
         let Some(c) = self.runs.counts else { return String::new() };
-        let (Some(&n), Some(&t)) = (c.blocks.get(&pc), c.taken.get(&pc)) else { return String::new() };
+        let Some(&n) = c.blocks.get(&pc) else { return String::new() };
+        // (a branch never taken has no taken count in a profile; made for hot-cold splitting it is weighted 0 to n)
+        let never = |skip: &BTreeSet<u64>| n > 0 && !skip.contains(&self.f.entry);
+        let t = match c.taken.get(&pc) {
+            Some(&t) => t,
+            None if self.m.split.as_ref().is_some_and(never) => 0,
+            None => return String::new(),
+        };
         // (taken at most the block's entries, as a profile read says, profile::Function::clamp_taken: a profile made in
         // code may not be)
         let t = t.min(n);

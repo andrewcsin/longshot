@@ -224,6 +224,9 @@ static Obj *obj(uint64_t key, int kind) {
     CHECK(o->kind == kind);
     return o;
 }
+/* (LockMutex's and UnlockMutex's lookup: with HOS_MUTEX_GUEST_ID unset, the default, obj's own; the guest word is
+   test_obj_guest_id.py's) */
+static Obj *obj_mutex(uint64_t key, int kind) { return obj(key, kind); }
 static void spin_until_free(Obj *o) { (void)o; }
 @TOMB@
 static void poke_multiwait(Obj *o) { (void)o; }

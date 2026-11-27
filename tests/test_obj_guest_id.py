@@ -1,9 +1,9 @@
-"""LockMutex/UnlockMutex's lookup (host/nn_os_sync.c obj_at) with HOS_MUTEX_GUEST_ID: the mutex's object number kept in
+"""LockMutex/UnlockMutex's lookup (host/nn_os_sync.c obj_mutex) with HOS_MUTEX_GUEST_ID: the mutex's object number kept in
 its guest MutexType (MUTEX_GUEST_WORD), read where the per-thread cache misses (=1, obj_miss) or before it (=2,
 obj_by_word), finds the object the shared table has, and changes no guest byte but those words.
 
 The real object table, per-thread caches, lookup and mutex_guest_id are compiled as tests/test_obj_cache_size.py cuts them
-(its harness: the SRW locks and the clock stubbed, obj_lookup counted), with obj_at and obj_by_word cut from the source,
+(its harness: the SRW locks and the clock stubbed, obj_lookup counted), with obj_mutex and obj_by_word cut from the source,
 over a 16 MB guest window of random bytes. HOS_MUTEX_GUEST_ID unset (the default, off), 0, off, 1, 2, values that are
 neither (3, 12, on) and unset again, each in a fresh process with the child's environment set explicitly, run with the
 sized cache (unset), the fixed one (HOS_OBJ_CACHE=0), the sets (HOS_OBJ_CACHE=sets) and none (HOS_NO_OBJ_CACHE=1).
@@ -25,6 +25,8 @@ Checked:
   window, whose address plus the word's offset wraps past 2^64 (into the window's first bytes), or whose word is off a
   4-byte boundary, is found all the same and its bytes are left alone;
 - only the mutexes' words ever change.
+Broken variants that must fail (each built and run with HOS_MUTEX_GUEST_ID=2 and the sized cache): the word's object taken
+without obj_is's check, obj_mutex ignoring the switch, and obj_mutex without its core checkpoint.
 
 python -I -B tests/test_obj_guest_id.py [--cc COMPILER]   (--cc, else $CC, else LONGSHOT_MINGW's clang, else cc, clang or
 gcc on PATH: test_obj_cache_size.compiler)
@@ -43,8 +45,8 @@ import test_obj_cache_size as cache_test  # noqa: E402  (its cut of the table an
 ROOT = Path(__file__).resolve().parents[1]
 
 PRELUDE = r'''
-typedef struct { uint64_t x[31]; void *thread; } Ctx;
-static void hos_vcore_checkpoint_at(const Ctx *c) { (void)c; }
+static long ckpts;   /* (obj_mutex's checkpoint, before its lookup: counted) */
+static void hos_vcore_checkpoint(void) { ckpts++; }
 #define WINDOW (1u << 24)
 static uint8_t *win;
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? win + a : NULL; }
@@ -62,7 +64,6 @@ static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
 static long lookups_made;
 static Obj *counted_lookup(uint64_t key, int kind) { lookups_made++; return obj_lookup_real(key, kind); }
 static uint8_t shadow[WINDOW];
-static Ctx ctx;
 static Obj *table_of(uint64_t key) {
     AcquireSRWLockExclusive(&table_lock);
     Obj *t = find_locked(key);
@@ -70,7 +71,9 @@ static Obj *table_of(uint64_t key) {
     return t;
 }
 static Obj *lock(uint64_t key) {   /* (LockMutex's lookup) the table's object of that address, a mutex */
-    Obj *o = obj_at(&ctx, key, K_MUTEX);
+    const long ck = ckpts;
+    Obj *o = obj_mutex(key, K_MUTEX);
+    require(ckpts == ck + 1, "each LockMutex lookup runs the core checkpoint once");
     require(o && o->key == key && o->kind == K_MUTEX && o == table_of(key), "the lookup answers the table's mutex");
     return o;
 }
@@ -189,14 +192,15 @@ def main():
     if not any("static int mutex_guest_id(void) {" in p for p in pieces):
         raise SystemExit("FAIL: mutex_guest_id is not in test_obj_cache_size's cut (update the check with the source)")
     word = ["static Obj *obj_by_word(uint64_t key, int kind, int mode);",
-            block(src, "static Obj *obj_at(const Ctx *c, uint64_t key, int kind) {"),
+            block(src, "static Obj *obj_mutex(uint64_t key, int kind) {"),
             block(src, "static __attribute__((noinline)) Obj *obj_by_word(uint64_t key, int kind, int mode) {")]
-    code = (cache_test.ENV_ON_H.read_text(encoding="utf-8") + cache_test.HARNESS + PRELUDE + "\n".join(pieces) + "\n" +
-            "\n".join(word) + MAIN)
-    failed = []   # (every run, then the failures together)
-    with tempfile.TemporaryDirectory(prefix="obj-guest-id-") as tmp:
-        c = os.path.join(tmp, "obj_guest_id.c")
-        exe = os.path.join(tmp, "obj_guest_id.exe" if os.name == "nt" else "obj_guest_id")
+    def fixture(word_parts):
+        return (cache_test.ENV_ON_H.read_text(encoding="utf-8") + cache_test.HARNESS + PRELUDE + "\n".join(pieces) + "\n" +
+                "\n".join(word_parts) + MAIN)
+
+    def build(tmp, name, code):
+        c = os.path.join(tmp, name + ".c")
+        exe = os.path.join(tmp, name + (".exe" if os.name == "nt" else ""))
         Path(c).write_text(code, encoding="utf-8")
         flags = ["-O2", "-std=gnu11", "-w"]
         if os.name != "nt":
@@ -204,25 +208,51 @@ def main():
         r = subprocess.run([cc, *flags, c, "-o", exe], capture_output=True, text=True)
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
-            raise SystemExit("FAIL: the fixture does not build")
+            raise SystemExit("FAIL: the fixture %s does not build" % name)
+        return exe
+
+    def run(exe, value, mode, cache):
+        env = dict(os.environ)
+        for name in ("HOS_MUTEX_GUEST_ID", "HOS_OBJ_CACHE", "HOS_NO_OBJ_CACHE", "HOS_KEEP_DEAD_OBJECTS",
+                     "HOS_SYNC_TABLE_LOCK"):
+            env.pop(name, None)   # (each read by the cut code: a developer's own value would change what runs)
+        if value is not None:
+            env["HOS_MUTEX_GUEST_ID"] = value
+        if cache == "none":
+            env["HOS_NO_OBJ_CACHE"] = "1"
+        elif cache:
+            env["HOS_OBJ_CACHE"] = cache
+        return subprocess.run([exe, str(mode)], capture_output=True, text=True, env=env, timeout=600)
+
+    # (broken variants: the anchor in the fixture's cut source, what replaces it, and what the variant breaks)
+    broken = (
+        ("return o && obj_is(o, key, kind) ? o : NULL;", "return o;", "the word's object taken without obj_is"),
+        ("Obj *o = g ? obj_by_word(key, kind, g) : obj_nockpt(key, kind);", "Obj *o = obj_nockpt(key, kind);",
+         "obj_mutex ignoring HOS_MUTEX_GUEST_ID"),
+        ("    hos_vcore_checkpoint();   /* (as obj: before the lookup) */", "",
+         "obj_mutex without its core checkpoint"),
+    )
+    failed = []   # (every run, then the failures together)
+    with tempfile.TemporaryDirectory(prefix="obj-guest-id-") as tmp:
+        exe = build(tmp, "obj_guest_id", fixture(word))
         for value, mode in VALUES:
             for cache in CACHES:
-                env = dict(os.environ)
-                for name in ("HOS_MUTEX_GUEST_ID", "HOS_OBJ_CACHE", "HOS_NO_OBJ_CACHE", "HOS_KEEP_DEAD_OBJECTS",
-                             "HOS_SYNC_TABLE_LOCK"):
-                    env.pop(name, None)   # (each read by the cut code: a developer's own value would change what runs)
-                if value is not None:
-                    env["HOS_MUTEX_GUEST_ID"] = value
-                if cache == "none":
-                    env["HOS_NO_OBJ_CACHE"] = "1"
-                elif cache:
-                    env["HOS_OBJ_CACHE"] = cache
-                r = subprocess.run([exe, str(mode)], capture_output=True, text=True, env=env, timeout=600)
+                r = run(exe, value, mode, cache)
                 sys.stdout.write(r.stdout)
                 if r.returncode:
                     sys.stdout.write(r.stderr)
                     failed.append("HOS_MUTEX_GUEST_ID %s with the cache %s" % ("unset" if value is None else "=" + value,
                                                                                cache or "unset"))
+        code = fixture(word)
+        for n, (anchor, repl, what) in enumerate(broken):
+            if code.count(anchor) != 1:
+                raise SystemExit("FAIL: the broken variant's anchor %r is not once in the cut (update the check with the "
+                                 "source)" % anchor)
+            r = run(build(tmp, "broken%d" % n, code.replace(anchor, repl)), "2", 2, None)
+            if r.returncode == 0:
+                failed.append("the broken variant (%s) passes" % what)
+            else:
+                print("ok: the broken variant (%s) fails: %s" % (what, (r.stderr.strip().splitlines() or ["?"])[-1]))
     if failed:
         raise SystemExit("FAIL: " + "; ".join(failed))
     print("PASS: the mutex lookup answers the table's object with and without the guest word; only the words change")

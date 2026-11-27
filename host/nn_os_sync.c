@@ -256,6 +256,17 @@ static Obj *obj(uint64_t key, int kind) {
     if (__atomic_load_n(&obj_cache_due, __ATOMIC_RELAXED)) obj_cache_flush();   /* (HOS_OBJ_CACHE only: below) */
     return o;
 }
+/* (longshot) obj for the hottest calls, LockMutex and UnlockMutex: with HOS_MUTEX_GUEST_ID the mutex's number in its
+   guest struct (obj_by_word, below); unset or =0, obj's own lookup */
+static Obj *obj_by_word(uint64_t key, int kind, int mode);
+static int mutex_guest_id(void);   /* (HOS_MUTEX_GUEST_ID: 0 off, 1 or 2; below, with the caches' switches) */
+static Obj *obj_mutex(uint64_t key, int kind) {
+    hos_vcore_checkpoint();   /* (as obj: before the lookup) */
+    const int g = mutex_guest_id();
+    Obj *o = g ? obj_by_word(key, kind, g) : obj_nockpt(key, kind);
+    if (__atomic_load_n(&obj_cache_due, __ATOMIC_RELAXED)) obj_cache_flush();
+    return o;
+}
 /* obj without the checkpoint, for lookups under a host lock: a checkpoint there can give the core up and wait for one
    while the lock is held, and a thread that holds a core can then block on that lock (wait_any's scan under mw_lock vs
    poke_multiwait: a stall until the 250 ms vcore escape) */
@@ -346,8 +357,8 @@ static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with i
 /* (longshot, HOS_MUTEX_GUEST_ID: off unless set; 1 or 2) A mutex's host object found through the guest's own MutexType: its
    number kept in the struct's internal critical-section word (MUTEX_GUEST_WORD; nn::os's own mutex code is its only user,
    and the HLE functions stand in for all of it: Atmosphere's os::MutexType has state, is_recursive, lock_level,
-   nest_count and owner_thread before it). obj_at's lookup (obj_by_word) reads it, with =1 where a per-thread cache
-   misses (obj_miss: obj_word names it while obj_at looks up), with =2 before the cache, and takes the object it names
+   nest_count and owner_thread before it). obj_mutex's lookup (obj_by_word) reads it, with =1 where a per-thread cache
+   misses (obj_miss: obj_word names it while obj_mutex looks up), with =2 before the cache, and takes the object it names
    while that is still the address's mutex (obj_is: its key and kind, one word), as a cache checks an entry; anything else
    there (the game's bytes, 0, a number out of range or not given yet, another object's) is never taken: the lookup as
    before, after which the word is written. The word is read and written with relaxed atomics: a word another guest
@@ -575,7 +586,7 @@ static Obj *obj_lookup(uint64_t key, int kind) {
     ReleaseSRWLockExclusive(&table_lock);
     return o;
 }
-/* (HOS_MUTEX_GUEST_ID, obj_at) the lookup with the mutex's guest word: mode 2, the object the word names before the
+/* (HOS_MUTEX_GUEST_ID, obj_mutex) the lookup with the mutex's guest word: mode 2, the object the word names before the
    per-thread cache; mode 1, the word where the cache misses (obj_miss). The word is then the object's number, written only
    when it was not (an object past the numbered ones has none and leaves it). The struct is checked from its address to
    the end of the word, as one guest range, so an address near 2^64 never wraps round to the window's first bytes. A word
@@ -970,13 +981,13 @@ HLE(_ZN2nn2os13FinalizeMutexEPNS0_9MutexTypeE) {
     drop(ARG(0));
 }
 HLE(_ZN2nn2os9LockMutexEPNS0_9MutexTypeE) {
-    Obj *m = obj(ARG(0), K_MUTEX);
+    Obj *m = obj_mutex(ARG(0), K_MUTEX);
     if (watched(ARG(0))) watch_log("lock", ARG(0), 0, c, m);
     mutex_lock(m, ARG(0), c);
     if (watched(ARG(0))) watch_log("locked", ARG(0), 0, c, m);
 }
 HLE(_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE) {
-    Obj *m = obj(ARG(0), K_MUTEX);
+    Obj *m = obj_mutex(ARG(0), K_MUTEX);
     if (watched(ARG(0))) watch_log("unlock", ARG(0), 0, c, m);
     mutex_unlock(m);
 }

@@ -134,11 +134,10 @@ since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
 doc = """Every declaration, in the menu's order: each tab and page first, then every page's headings and rows \
-(docs/dev/reference/settings-declarations.md, A declaration). Read again when `state().generation` moves on. It never \
-waits on the renderer: they are read off the script's thread, and until they are it answers `ready: false` with no \
-declaration, and `changed` fires once they are."""
-returns = { type = "value", doc = "`{ generation, decls, ready }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, unit, displayScale, flags }`, its texts keys and values." }
-ts = "decls(): { generation: number; decls: SettingsHostDecl[]; ready: boolean }"
+(docs/dev/reference/settings-declarations.md, A declaration), the settings service's, read now. Read again when \
+`state().generation` moves on."""
+returns = { type = "value", doc = "`{ generation, decls }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, unit, displayScale, flags }`, its texts keys and values." }
+ts = "decls(): { generation: number; decls: SettingsHostDecl[] }"
 
 [[function]]
 name = "rows"
@@ -285,6 +284,5 @@ permission = "settings.host"
 phase = "acquire"
 order = 25
 payload = "SettingsHostChanged"
-doc = """The declarations' generation moved on (built, the menu's language changed), the declarations `decls` answered \
-not ready for are ready, or the Insert menu opened or closed: read `decls` again when the generation is new or it was \
-not ready. Delivered at the acquire phase, only to mods holding `settings.host`."""
+doc = """The declarations' generation moved on (a mod started or stopped, the menu's language changed, this PC's \
+lists changed), or the Insert menu opened or closed: read `decls` again when the generation is new. Delivered at the acquire phase, only to mods holding `settings.host`."""

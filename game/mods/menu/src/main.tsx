@@ -59,7 +59,7 @@ const st = styles({
 /** What the page is drawn from: the declarations of a generation, and the shown page's rows. */
 interface Data {
   readonly generation: number;
-  /** The declarations and the page's rows read: false until both are (the page says Loading). */
+  /** The declarations and the page's rows read: false until both are, its first frame (the page says Loading). */
   readonly ready: boolean;
   readonly decls: readonly SettingsHostDecl[];
   /** The page whose rows these are (its id, null for none): a tab or page switched to has none read yet. */
@@ -169,9 +169,7 @@ function read(before: Data, view: View, dt: number): Data {
   const due = stale || since >= REREAD_S || !before.ready;
   if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
     // (the renderer moves the generation on when the menu's language changes: the texts are made again)
-    const d = host.decls();   // (never waits: not ready yet, the page says Loading and asks again)
-    if (!d.ready)
-      return before;
+    const d = host.decls();
     declsRead = { generation: d.generation, decls: laidOut(d.decls, (english) => t(english)) };
     texts.clear();
     stale = true;   // (the rows next frame: the declarations' read is a frame's work of its own)
@@ -534,7 +532,7 @@ function Menu() {
   const open = useMemo(() => (id: string, label: string) =>
     setView((v) => ({ ...v, page: { id, label }, asking: null })), []);
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
-  if (!data.ready)   // (the renderer still reading its declarations: a frame or two at most)
+  if (!data.ready)   // (the declarations read, the page's rows not yet: one frame)
     return <Page><Body><Text style={st.muted}>{t("Loading…")}</Text></Body></Page>;
   // (the renderer's question waiting (Restart Needed, Keep changes?): over everything, answered by settingsHost.answer)
   const q = questionOf(data.status.question, data.status.previewSeconds, data.restartNames);

@@ -112,12 +112,11 @@ function row(key: string, s: SettingsHostRow | null): Row | null {
   return { ...s, text, hint: say(s.hint), locked: say(s.locked) };
 }
 
-/** The declarations, translated (the read itself as the module's: ready or not, and its generation). */
-export function decls(): { generation: number; decls: Decl[]; ready: boolean } {
+/** The declarations, translated (the read itself as the module's, and its generation). */
+export function decls(): { generation: number; decls: Decl[] } {
   langNow();
   const d = raw.decls();
-  if (d.ready)
-    typed = new Set(d.decls.filter((x) => x.kind === "text").map((x) => x.key));
+  typed = new Set(d.decls.filter((x) => x.kind === "text").map((x) => x.key));
   return { ...d, decls: d.decls.map(decl) };
 }
 

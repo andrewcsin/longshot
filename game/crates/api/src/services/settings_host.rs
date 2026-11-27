@@ -41,24 +41,16 @@ pub const KEYS_MAX: usize = 4096;
 /// A text row's text, at most.
 pub const TEXT_MAX: usize = 4096;
 
-/// What the service remembers between frames: what `changed` last said, and the declarations read off the script's
-/// thread (`decls` never waits on the renderer: its lock and the menu's first build can take milliseconds).
+/// What the service remembers between frames: what `changed` last said, the Play recording page's state and the
+/// menu's questions.
 #[derive(Debug, Default)]
 pub(crate) struct SettingsHostService {
-    told: Option<(u64, bool, u64)>,
-    /// The declarations' answer as the mod reads it, by its generation: written as JSON where it was read (off the
-    /// script's thread), so `decls` hands the script the text alone.
-    ready: Option<(u64, Answer)>,
-    /// The settings service's rows the read under way reads (the fake game's, read at its next step).
-    rows: Arc<Vec<MenuRow>>,
+    told: Option<(u64, bool)>,
     /// The Play recording page's (the host's input recordings).
     recordings: super::recordings::Recordings,
     /// The menu's questions, the game's own: the Output resolution's preview and the restart asked at the close.
     flow: super::menu_flow::MenuFlow,
 }
-
-/// `decls`'s answer, written; or why it could not be.
-type Answer = Result<Json, ApiError>;
 
 /// The settings service's rows the menu shows: each with a place in the Insert menu (a mod's page of the Mods tab is
 /// the Mods tab's).
@@ -227,25 +219,11 @@ fn pickable(r: &MenuRow, v: i64) -> bool {
 
 /// The declarations read now, as `decls` answers them: the settings service's placed rows, then the Play recording
 /// page's.
-fn read_decls(rows: &[MenuRow]) -> (u64, Answer) {
-    let generation = generation_of(rows);
+fn read_decls(rows: &[MenuRow]) -> J {
     let caps = link::capabilities();
     let mut list: Vec<J> = rows.iter().filter(|r| placed(r)).map(|r| service_decl_json(r, caps.as_ref())).collect();
     list.extend(super::recordings::decls());
-    (generation, Json::from_value(&json!({ "generation": generation, "decls": list, "ready": true })))
-}
-
-impl SettingsHostService {
-    /// A read of the declarations, made now (nothing waits on the renderer any more).
-    fn start(&mut self, rows: Arc<Vec<MenuRow>>) {
-        self.rows = rows;
-        self.ready = Some(read_decls(&self.rows));
-    }
-
-    /// (kept for `decls`' shape: a read is always taken at once)
-    fn take(&mut self) -> bool {
-        self.ready.is_some()
-    }
+    json!({ "generation": generation_of(rows), "decls": list })
 }
 
 /// A change of a row its mod locked, refused: why, as its row says.
@@ -645,10 +623,8 @@ impl Services {
             return;
         }
         self.menu_flow_step();
+        let now = (generation_of(&self.settings.borrow().menu().rows()), host_sys::settings_link::menu_open());
         let sv = self.settings_host.get_mut();
-        sv.take();
-        let ready = sv.ready.as_ref().map_or(0, |r| r.0);
-        let now = (generation_of(&self.settings.borrow().menu().rows()), host_sys::settings_link::menu_open(), ready);
         let told = &mut sv.told;
         if *told == Some(now) {
             return;
@@ -687,24 +663,7 @@ impl SettingsHostApi for Services {
     }
 
     fn decls(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        // (never waits: the answer read off the script's thread, else "not ready" and `changed` once it is)
-        let rows = self.menu_rows();
-        let generation = generation_of(&rows);
-        let mut sv = self.settings_host.borrow_mut();
-        sv.take();
-        if let Some((g, answer)) = &sv.ready
-            && *g == generation
-        {
-            return answer.clone();
-        }
-        sv.start(rows);
-        if sv.take()   // (the fake renderer's: read here at once unless held)
-            && let Some((g, answer)) = &sv.ready
-            && *g == generation
-        {
-            return answer.clone();
-        }
-        Json::from_value(&json!({ "generation": generation, "decls": [], "ready": false }))
+        Json::from_value(&read_decls(&self.menu_rows()))
     }
 
     fn rows(&self, _cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {

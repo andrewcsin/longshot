@@ -146,12 +146,12 @@ sentence to show), each change is asynchronous and its Promise carries its `call
 settles at the next acquire phase, a refusal is a `SettingsHostError` or `ModsHostError` `{ code, text }`, and their
 events reach only the permission's holders.
 
-- **`longshot/settings-host`** (`api::services::settings_host`, over `host_sys::renderer_settings`): `decls()`,
+- **`longshot/settings-host`** (`api::services::settings_host`, over the settings service and the renderer's
+  capabilities and status, `host_sys::settings_link`): `decls()`,
   `rows(keys)`, `texts(key, values)`, `set`, `press`, `putText`, a binding's `binding(key)`, `bindQuestion` and
   `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation, whether the menu is open and the vendor's upscaler that runs (`upscaler`: `dlss`, `fsr`, `xess` or null, the renderer's `HOS_OPT_UPSCALER`; the About page's trademark line goes by it, never by the Upscaler row's text);
-  `changed` fires when either moves. `decls()` never waits on the renderer (its lock, the list's first build): the
-  list is read on a thread of its own, `{ ready: false }` with no declaration until it is, and `changed` fires once
-  it is (the menu says Loading meanwhile). Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `closed`.
+  `changed` fires when either moves. `decls()` is `{ generation, decls }`, read at once from the settings service.
+  Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `locked`.
 - **`longshot/mods-host`** (`api::services::mods_host`, over the host part `ModsTabHost` that `longshot-game`'s
   `mods_host` gives): `tab()` (every mod with its page, the list's lines, keybinds, commands, HUD roots, the cheats the
   folders bring, the permission prompt), `setMods([{ id, on }])`, `edit(op, args)` (`move`, `accept`, `restart`,

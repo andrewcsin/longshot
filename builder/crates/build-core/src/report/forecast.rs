@@ -4,13 +4,12 @@ use std::time::Instant;
 struct Work {
     stage: Stage,
     seconds: f64,
-    credited: Option<f64>,
 }
 
 pub(super) struct Forecast {
     plan: Vec<Work>,
     active: Option<usize>,
-    started: Option<Instant>,
+    began: Instant,
     fraction: f64,
     // A sample taken after progress begins. This also handles shader progress buffered while compiling.
     sample: Option<(Instant, f64)>,
@@ -20,12 +19,12 @@ pub(super) struct Forecast {
 }
 
 impl Forecast {
-    pub(super) fn new(estimates: Vec<(Stage, f64)>) -> (Self, Event) {
+    pub(super) fn new(estimates: Vec<(Stage, f64)>, now: Instant) -> (Self, Event) {
         let seconds = estimates.iter().map(|(_, seconds)| *seconds).sum::<f64>().ceil() as u64;
         let forecast = Self {
-            plan: estimates.into_iter().map(|(stage, seconds)| Work { stage, seconds, credited: None }).collect(),
+            plan: estimates.into_iter().map(|(stage, seconds)| Work { stage, seconds }).collect(),
             active: None,
-            started: None,
+            began: now,
             fraction: 0.0,
             sample: None,
             compiler_eta: None,
@@ -35,17 +34,12 @@ impl Forecast {
         (forecast, Event::BuildProgress { fraction: 0.0, seconds })
     }
 
-    fn enter(&mut self, stage: Stage, now: Instant) {
+    fn enter(&mut self, stage: Stage) {
         let next = self.plan.iter().position(|work| work.stage == stage);
         if self.active == next || next.is_none() {
             return;
         }
-        if let Some(active) = self.active {
-            // Preserve the weight earned by the previous stage across the boundary.
-            self.plan[active].credited = self.estimate_active(now).map(|(weight, _)| weight);
-        }
         self.active = next;
-        self.started = Some(now);
         self.fraction = if stage == Stage::Shaders {
             self.parallel_shaders.as_ref().and_then(|progress| progress()).unwrap_or(0.0)
         } else {
@@ -61,7 +55,7 @@ impl Forecast {
 
     pub(super) fn observe(&mut self, event: &Event, now: Instant) -> Option<Event> {
         match *event {
-            Event::Stage { stage, .. } => self.enter(stage, now),
+            Event::Stage { stage, .. } => self.enter(stage),
             Event::Progress { stage, fraction, .. } => {
                 let i = self.active?;
                 if self.plan[i].stage != stage {
@@ -100,7 +94,7 @@ impl Forecast {
             Event::Done { .. } => {
                 // The play command still has to spawn the game. The launcher receives GameStarted then.
                 if self.plan.last().is_some_and(|work| work.stage == Stage::Start) {
-                    self.enter(Stage::Start, now);
+                    self.enter(Stage::Start);
                 } else {
                     return Some(Event::BuildProgress { fraction: 1.0, seconds: 0 });
                 }
@@ -110,43 +104,37 @@ impl Forecast {
         self.snapshot(now)
     }
 
-    fn estimate_active(&self, now: Instant) -> Option<(f64, f64)> {
+    fn remaining_active(&self, now: Instant) -> Option<f64> {
         let i = self.active?;
-        let elapsed = now.duration_since(self.started?).as_secs_f64();
         let weight = self.plan[i].seconds;
         if let Some((at, seconds)) = self.compiler_eta {
             let link = weight.clamp(2.0, 10.0);
-            let left = (seconds as f64 - now.duration_since(at).as_secs_f64()).max(0.0) + link;
-            Some((elapsed + left, left))
+            Some((seconds as f64 - now.duration_since(at).as_secs_f64()).max(0.0) + link)
         } else {
-            Some((weight, weight * (1.0 - self.fraction)))
+            Some(weight * (1.0 - self.fraction))
         }
     }
 
     fn snapshot(&mut self, now: Instant) -> Option<Event> {
         let i = self.active?;
-        let completed = self.plan[..i].iter().filter_map(|work| work.credited).sum::<f64>();
-        let (weight, remaining) = self.estimate_active(now)?;
-        let mut before_shaders = remaining;
+        let elapsed = now.duration_since(self.began).as_secs_f64();
+        let mut before_shaders = self.remaining_active(now)?;
         let mut start = 0.0;
         let mut shaders = 0.0;
-        let mut overlap = 0.0;
         for work in &self.plan[i + 1..] {
             match work.stage {
                 Stage::Start => start = work.seconds,
                 Stage::Shaders => match self.parallel_shaders.as_ref().and_then(|progress| progress()) {
-                    Some(fraction) => {
-                        overlap = work.seconds * fraction;
-                        shaders = work.seconds * (1.0 - fraction);
-                    }
+                    Some(fraction) => shaders = work.seconds * (1.0 - fraction),
                     None => before_shaders += work.seconds,
                 },
                 _ => before_shaders += work.seconds,
             }
         }
-        let done = completed + weight * self.fraction + overlap;
         let left = (before_shaders.max(shaders) + start).max(1.0);
-        let fraction = (done / (done + left)).min(0.99);
+        // Cached stages can take a fraction of their initial budget. Use real elapsed time so the percentage and ETA
+        // describe the same operation, and time spent on overlapping work counts once.
+        let fraction = (elapsed / (elapsed + left)).min(0.99);
         let seconds = left.ceil() as u64;
         let key = ((fraction * 1000.0).round() as u64, seconds);
         if self.last == Some(key) {
@@ -184,14 +172,15 @@ mod tests {
     #[test]
     fn faster_cached_stages_do_not_earn_unspent_time() {
         let start = Instant::now();
-        let (mut forecast, _) = Forecast::new(vec![(Stage::Read, 200.0), (Stage::Shaders, 100.0)]);
-        forecast.observe(&stage(Stage::Read), start);
+        let (mut forecast, _) = Forecast::new(vec![(Stage::Read, 200.0), (Stage::Shaders, 100.0)], start);
+        forecast.observe(&stage(Stage::Read), start + Duration::from_secs(1));
         let shaders = start + Duration::from_secs(2);
         let (fraction, seconds) = total(forecast.observe(&stage(Stage::Shaders), shaders));
         assert_eq!(seconds, 100);
         assert!((fraction - 2.0 / 102.0).abs() < 1e-9);
 
-        let (fraction, seconds) = total(forecast.observe(&progress(Stage::Shaders, 0.1), start + Duration::from_secs(12)));
+        let (fraction, seconds) =
+            total(forecast.observe(&progress(Stage::Shaders, 0.1), start + Duration::from_secs(12)));
         assert_eq!(seconds, 90);
         assert!((fraction - 12.0 / 102.0).abs() < 1e-9);
     }
@@ -200,7 +189,7 @@ mod tests {
     fn forecast_includes_shaders_and_game_start_in_the_whole_eta() {
         let now = Instant::now();
         let (mut f, announced) =
-            Forecast::new(vec![(Stage::Compile, 100.0), (Stage::Shaders, 80.0), (Stage::Start, 2.0)]);
+            Forecast::new(vec![(Stage::Compile, 100.0), (Stage::Shaders, 80.0), (Stage::Start, 2.0)], now);
         assert_eq!(total(Some(announced)), (0.0, 182));
         f.observe(&stage(Stage::Compile), now);
         assert_eq!(total(f.observe(&Event::CompilePlan { changed: 25, total: 100 }, now)), (0.0, 107));
@@ -223,15 +212,16 @@ mod tests {
     #[test]
     fn forecast_counts_shader_work_running_alongside_the_compile() {
         let now = Instant::now();
-        let (mut f, announced) = Forecast::new(vec![(Stage::Compile, 100.0), (Stage::Shaders, 80.0)]);
+        let (mut f, announced) = Forecast::new(vec![(Stage::Compile, 100.0), (Stage::Shaders, 80.0)], now);
         assert_eq!(total(Some(announced)), (0.0, 180));
         f.observe(&stage(Stage::Compile), now);
-        let (serial, seconds) = total(f.observe(&progress(Stage::Compile, 0.5), now));
+        let progress_at = now + Duration::from_secs(10);
+        let (serial, seconds) = total(f.observe(&progress(Stage::Compile, 0.5), progress_at));
         assert_eq!(seconds, 130);
         f.parallel_shaders(Box::new(|| Some(0.5)));
-        let (parallel, seconds) = total(f.observe(&progress(Stage::Compile, 0.5), now));
+        let (parallel, seconds) = total(f.observe(&progress(Stage::Compile, 0.5), progress_at));
         assert!(parallel > serial);
         assert_eq!(seconds, 50);
-        assert_eq!(total(f.observe(&done(), now)), (1.0, 0));
+        assert_eq!(total(f.observe(&done(), progress_at)), (1.0, 0));
     }
 }

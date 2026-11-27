@@ -530,7 +530,7 @@ impl Reporter {
     /// Announce the stages and their initial time estimates, then use their live progress to refine them.
     pub fn plan(&self, estimates: Vec<(Stage, f64)>) {
         let plan = Event::BuildPlan { stages: estimates.iter().map(|&(stage, _)| stage).collect() };
-        let (forecast, progress) = forecast::Forecast::new(estimates);
+        let (forecast, progress) = forecast::Forecast::new(estimates, Instant::now());
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if self.format == Format::Json {
             json_line(&mut st.out, &plan);
@@ -844,7 +844,7 @@ mod tests {
         .collect();
         assert_eq!(output[0], serde_json::json!({"v":1,"type":"build_plan","stages":["read","shaders"]}));
         assert_eq!(output[1], serde_json::json!({"v":1,"type":"build_progress","fraction":0.0,"seconds":100}));
-        assert_eq!(output[output.len() - 3]["fraction"], 0.55);
+        assert!((0.0..1.0).contains(&output[output.len() - 3]["fraction"].as_f64().unwrap()));
         assert_eq!(output[output.len() - 3]["seconds"], 45);
         assert_eq!(
             output[output.len() - 2],

@@ -491,16 +491,17 @@ export interface LogRow {
 }
 
 /** Every mod's last lines in one list, oldest first, the newest LOG_LINES. modId "": every mod's; minLevel: LEVEL_RANK's */
-export function mergeLogs(snap: ModsSnapshot, modId: string, minLevel: number): LogRow[] {
+export function mergeLogs(snap: ModsSnapshot, modId: string, minLevel: number,
+  logsOf: (id: string) => readonly ModLogLine[] = logs): LogRow[] {
   const shown = shownNames(snap.mods);
   // (each mod's lines of the level, oldest first; a row made only for the LOG_LINES kept, the newest taken from the
   // lists' ends: the same lines, in the order a stable sort by frame gives, without a row and a sort for each line)
-  const lists: { m: InspectedMod; lines: ModLogLine[] }[] = [];
+  const lists: { m: InspectedMod; lines: readonly ModLogLine[] }[] = [];
   let ordered = true;
   for (const m of snap.mods) {
     if (modId && m.id !== modId)
       continue;
-    const lines = logs(m.id).filter((l) => LEVEL_RANK[l.level] >= minLevel);
+    const lines = logsOf(m.id).filter((l) => LEVEL_RANK[l.level] >= minLevel);
     for (let k = 1; k < lines.length && ordered; k++)
       ordered = (lines[k - 1] as ModLogLine).frame <= (lines[k] as ModLogLine).frame;
     lists.push({ m, lines });
@@ -519,13 +520,13 @@ export function mergeLogs(snap: ModsSnapshot, modId: string, minLevel: number): 
     let best = -1;
     for (let i = 0; i < lists.length; i++) {
       const k = at[i] as number;
-      if (k > 0 && (best < 0 || ((lists[i] as { lines: ModLogLine[] }).lines[k - 1] as ModLogLine).frame
-        >= ((lists[best] as { lines: ModLogLine[] }).lines[(at[best] as number) - 1] as ModLogLine).frame))
+      if (k > 0 && (best < 0 || ((lists[i] as { lines: readonly ModLogLine[] }).lines[k - 1] as ModLogLine).frame
+        >= ((lists[best] as { lines: readonly ModLogLine[] }).lines[(at[best] as number) - 1] as ModLogLine).frame))
         best = i;
     }
     if (best < 0)
       break;
-    const x = lists[best] as { m: InspectedMod; lines: ModLogLine[] };
+    const x = lists[best] as { m: InspectedMod; lines: readonly ModLogLine[] };
     const k = (at[best] as number) - 1;
     at[best] = k;
     out.push(row(x.m, x.lines[k] as ModLogLine));
@@ -620,6 +621,54 @@ function useTick(seconds: number, paused: boolean): number {
     return () => sub.off();
   }, []);
   return tick;
+}
+
+/** A mod's log lines: the ones the last read took, else read now */
+type LogsOf = (id: string) => readonly ModLogLine[];
+
+/** The mod shown beside the table: the one kept, else the first that is not the inspector itself */
+function chosenOf(snap: ModsSnapshot, view: View): InspectedMod | undefined {
+  return snap.mods.find((m) => m.id === view.mod) ?? snap.mods.find((m) => m.id !== self) ?? snap.mods[0];
+}
+
+interface Reads {
+  tick: number;
+  snap: ModsSnapshot;
+  logs: Map<string, readonly ModLogLine[]>;
+}
+
+/** The snapshot, and the logs the page shown needs (the Log tab's mods, the Mods tab's chosen one), read now */
+function readAll(tick: number, view: View): Reads {
+  const snap = inspect();
+  const ids = view.page === 1 ? (view.logMod ? [view.logMod] : snap.mods.map((m) => m.id))
+    : view.page === 0 ? [chosenOf(snap, view)?.id ?? ""] : [];
+  const read = new Map<string, readonly ModLogLine[]>();
+  for (const id of ids)
+    if (id && snap.mods.some((m) => m.id === id))
+      read.set(id, logs(id));
+  return { tick, snap, logs: read };
+}
+
+/** What the window shows, read every WINDOW_EVERY s while not paused: in the timer's callback, not while the page
+ *  renders, so the UI flush draws and reads nothing (a snapshot and 36 mods' logs are about 2 ms of their own) */
+function useReads(view: View, paused: boolean): { tick: number; snap: ModsSnapshot; logsOf: LogsOf } {
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const tickRef = useRef(0);
+  const [reads, setReads] = useState<Reads>(() => readAll(0, view));
+  useEffect(() => {
+    const sub = every(WINDOW_EVERY, () => {
+      if (pausedRef.current)
+        return;
+      tickRef.current += 1;
+      setReads(readAll(tickRef.current, viewRef.current));
+    });
+    return () => sub.off();
+  }, []);
+  const logsOf = useMemo(() => (id: string) => reads.logs.get(id) ?? logs(id), [reads]);
+  return { tick: reads.tick, snap: reads.snap, logsOf };
 }
 
 // ---- the header bar: its name, Pause and the summary ----
@@ -836,9 +885,9 @@ function FrameGraph({ mod, budget }: { mod: InspectedMod; budget: Budget }): UiN
   );
 }
 
-function Detail({ mod, budget, view, set, tick }:
-  { mod: InspectedMod; budget: Budget; view: View; set: SetView; tick: number }): UiNode {
-  const lines = useMemo(() => logs(mod.id).filter((l) => LEVEL_RANK[l.level] >= view.level)
+function Detail({ mod, budget, view, set, tick, logsOf }:
+  { mod: InspectedMod; budget: Budget; view: View; set: SetView; tick: number; logsOf: LogsOf }): UiNode {
+  const lines = useMemo(() => logsOf(mod.id).filter((l) => LEVEL_RANK[l.level] >= view.level)
     .map((l): LogRow => ({ mod: mod.id, name: mod.name, frame: l.frame, level: l.level, text: l.text })),
   [tick, mod.id, view.level]);
   const actions = actionsOf(mod);
@@ -913,15 +962,15 @@ function Detail({ mod, budget, view, set, tick }:
   );
 }
 
-function ModsPage({ snap, view, set, tick }: { snap: ModsSnapshot; view: View; set: SetView; tick: number }): UiNode {
-  // (the mod kept, else the first that is not the inspector itself)
-  const mod = snap.mods.find((m) => m.id === view.mod) ?? snap.mods.find((m) => m.id !== self) ?? snap.mods[0];
+function ModsPage({ snap, view, set, tick, logsOf }:
+  { snap: ModsSnapshot; view: View; set: SetView; tick: number; logsOf: LogsOf }): UiNode {
+  const mod = chosenOf(snap, view);
   return (
     <Box style={s.across}>
       <Table snap={snap} view={view} set={set} chosen={mod?.id ?? ""} />
       {/* (its right padding holds its scroll bar, clear of its outline and of what scrolls) */}
       <Scroll style={[s.fill, s.pane, s.detail]}>
-        {mod ? <Detail key={mod.id} mod={mod} budget={snap.budget} view={view} set={set} tick={tick} />
+        {mod ? <Detail key={mod.id} mod={mod} budget={snap.budget} view={view} set={set} tick={tick} logsOf={logsOf} />
           : <Line style={s.muted}>No mods.</Line>}
       </Scroll>
     </Box>
@@ -930,12 +979,13 @@ function ModsPage({ snap, view, set, tick }: { snap: ModsSnapshot; view: View; s
 
 // ---- Log ----
 
-function LogPage({ snap, view, set, tick }: { snap: ModsSnapshot; view: View; set: SetView; tick: number }): UiNode {
+function LogPage({ snap, view, set, tick, logsOf }:
+  { snap: ModsSnapshot; view: View; set: SetView; tick: number; logsOf: LogsOf }): UiNode {
   const mods = snap.mods.slice(0, CHOICES);
   const shown = useMemo(() => shownNames(snap.mods), [snap]);
   const k = mods.findIndex((m) => m.id === view.logMod);
   const modId = k < 0 ? "" : view.logMod;
-  const lines = useMemo(() => mergeLogs(snap, modId, view.logLevel), [tick, modId, view.logLevel]);
+  const lines = useMemo(() => mergeLogs(snap, modId, view.logLevel, logsOf), [tick, modId, view.logLevel]);
   return (
     <Column gap={8} style={s.fill}>
       <Box style={s.controls}>
@@ -999,13 +1049,12 @@ function FramePage({ snap }: { snap: ModsSnapshot }): UiNode {
 function Inspector({ onClose }: { onClose: () => void }): UiNode {
   const [view, set] = useView();
   const [paused, setPaused] = useState(false);
-  const tick = useTick(WINDOW_EVERY, paused);
-  const snap = useMemo(() => inspect(), [tick]);
+  const { tick, snap, logsOf } = useReads(view, paused);
   let content: UiNode;
   if (view.page === 0)
-    content = <ModsPage snap={snap} view={view} set={set} tick={tick} />;
+    content = <ModsPage snap={snap} view={view} set={set} tick={tick} logsOf={logsOf} />;
   else if (view.page === 1)
-    content = <LogPage snap={snap} view={view} set={set} tick={tick} />;
+    content = <LogPage snap={snap} view={view} set={set} tick={tick} logsOf={logsOf} />;
   else
     content = <FramePage snap={snap} />;
   return (

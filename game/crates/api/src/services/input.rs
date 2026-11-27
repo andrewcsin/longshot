@@ -892,6 +892,58 @@ mod tests {
         assert_eq!(e.0.len(), 3, "pressed again after its let-go");
     }
 
+    /// An action on `key` of `owner`, as `input.action` makes one.
+    fn action_on(s: &mut Services, owner: &str, setting: &str, key: &str) -> Handle {
+        s.input
+            .get_mut()
+            .actions
+            .insert(
+                &ModId::new(owner),
+                Action {
+                    key: key.into(),
+                    chord: 0,
+                    consume: false,
+                    held: false,
+                    by_pad: false,
+                    wait_up: false,
+                    pressed_once: false,
+                    down: false,
+                    setting: setting.into(),
+                    live: LiveKey::default(),
+                },
+            )
+            .expect("an action")
+    }
+
+    #[test]
+    fn a_press_from_before_an_action_was_made_does_not_fire_it() {
+        // (an F typed minutes ago, into a text field, with no action on it: the host's latch must not keep it)
+        use host_sys::fake;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        let mut e = Fired::default();
+        fake::tap_key("F");
+        s.input_step(&main, &mut e);
+        s.input_step(&main, &mut e);
+        action_on(&mut s, "a/b", "go", "F");
+        s.input_step(&main, &mut e);
+        assert!(e.0.is_empty(), "no press of its own: {:?}", e.0);
+    }
+
+    #[test]
+    fn one_press_of_a_key_fires_every_action_on_it() {
+        use host_sys::fake;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        let a = action_on(&mut s, "a/one", "go", "F");
+        let b = action_on(&mut s, "a/two", "go", "F");
+        let mut e = Fired::default();
+        fake::tap_key("F");
+        s.input_step(&main, &mut e);
+        let pressed = EventId::ActionPressed as u16;
+        assert!(e.0.contains(&(pressed, a)) && e.0.contains(&(pressed, b)), "both pressed: {:?}", e.0);
+    }
+
     #[test]
     fn another_mods_rumble_is_not_ended() {
         use host_sys::fake;

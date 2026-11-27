@@ -56,6 +56,8 @@ pub struct DocOptions {
     overrides: Mutex<BTreeMap<String, String>>,
     /// A write is owed.
     dirty: AtomicBool,
+    /// The last write failed, and said so in the log (once, until a write succeeds again).
+    unwritten: AtomicBool,
     generation: AtomicU64,
     /// The keys as the renderer last listed them (`game_options_key` hands out pointers into it).
     listed: Mutex<Vec<CString>>,
@@ -111,6 +113,7 @@ impl DocOptions {
             optional: options_store::optional_owners(),
             overrides: Mutex::new(held),
             dirty: AtomicBool::new(moved),
+            unwritten: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             listed: Mutex::new(Vec::new()),
             last_fixed: std::sync::atomic::AtomicI64::new(engine_rules::QUALITY),
@@ -188,9 +191,17 @@ impl DocOptions {
         }
         let Some(path) = &self.path else { return false };
         match write_whole(path, &self.text()) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.unwritten.store(false, Ordering::Release);
+                true
+            }
             Err(e) => {
-                host_sys::log::warn(&format!("game: the options file {} not written: {e}", path.display()));
+                if !self.unwritten.swap(true, Ordering::AcqRel) {
+                    host_sys::log::warn(&format!(
+                        "game: the options file {} not written (kept as it was; tried again at each change): {e}",
+                        path.display()
+                    ));
+                }
                 if e.kind() != std::io::ErrorKind::PermissionDenied {
                     self.dirty.store(true, Ordering::Release); // (tried again at the next change, or at the end)
                 }
@@ -396,7 +407,9 @@ fn same_text(key: &str, a: &str, b: &str) -> bool {
 }
 
 /// `text` written over the file at `path` whole: through a link to the file it names, beside it as `<name>.part` with
-/// the file's permissions, then moved over it; in place where that cannot be. A read-only file is kept.
+/// the file's permissions, then moved over it. Never in place: where nothing can be written beside it (a full disk, a
+/// folder that takes no new file) the old file is kept whole and the error returned, so a write cut short never
+/// leaves the file cut short. A read-only file is kept.
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let perms = std::fs::metadata(&real).ok().map(|m| m.permissions());
@@ -409,11 +422,10 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let beside = std::fs::write(&part, text.as_bytes())
         .and_then(|()| perms.map_or(Ok(()), |p| std::fs::set_permissions(&part, p)))
         .and_then(|()| std::fs::rename(&part, &real));
-    if beside.is_ok() {
-        return Ok(());
+    if beside.is_err() {
+        let _ = std::fs::remove_file(&part);
     }
-    let _ = std::fs::remove_file(&part);
-    std::fs::write(&real, text.as_bytes())
+    beside
 }
 
 /// The game's options file for the run, once [`open`] made it.
@@ -850,22 +862,50 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_folder_that_takes_no_new_file_is_saved_in_place() {
+    fn a_folder_that_takes_no_new_file_keeps_the_old_file_whole() {
         use std::os::unix::fs::PermissionsExt;
         let dir = scratch("folder");
         let file = dir.join("longshot_options.ini");
-        std::fs::write(&file, "vsync=0\n").expect("written");
+        std::fs::write(&file, "vsync=0\nfps_counter=2\n").expect("written");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("a read-only folder");
         // (as root a read-only folder still takes a file: nothing to check then)
         let held = std::fs::write(dir.join("probe"), "").is_err();
         if held {
-            write_whole(&file, "vsync=1\n").expect("saved in place");
-            assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=1\n");
+            assert!(write_whole(&file, "vsync=1\n").is_err(), "nowhere beside it: not written");
+            assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=0\nfps_counter=2\n", "kept whole");
+            let d = DocOptions::from_text("vsync=0\n", Some(file.clone()), options_store::area_decls(), None, &[]);
+            d.set_line("vsync", "1");
+            assert!(!d.flush(), "not written");
+            assert!(d.unwritten.load(Ordering::Acquire), "said in the log");
+            d.set_line("vsync", "0");
+            assert!(!d.flush() && d.unwritten.load(Ordering::Acquire), "again not written, and not said again");
+            assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=0\nfps_counter=2\n", "still whole");
         }
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("writable again");
         if held {
             assert_eq!(names(&dir), ["longshot_options.ini"], "nothing beside it");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_place_for_the_file_writes_nothing_and_says_so_once() {
+        let dir = scratch("nowhere");
+        let file = dir.join("gone").join("longshot_options.ini");
+        assert!(write_whole(&file, "vsync=1\n").is_err(), "no folder for it");
+        assert!(!file.exists() && !dir.join("gone").exists(), "nothing written");
+        let d = DocOptions::from_text("vsync=0\n", Some(file.clone()), options_store::area_decls(), None, &[]);
+        d.set_line("vsync", "1");
+        assert!(!d.flush());
+        assert!(d.unwritten.load(Ordering::Acquire), "said in the log");
+        d.set_line("vsync", "0");
+        assert!(!d.flush(), "again not written (the log said it once)");
+        assert_eq!(names(&dir), Vec::<String>::new(), "nothing beside it either");
+        std::fs::create_dir_all(dir.join("gone")).expect("a place now");
+        d.set_line("vsync", "1");
+        assert!(d.flush(), "written once it can be");
+        assert!(!d.unwritten.load(Ordering::Acquire), "a later failure is said again");
+        assert!(std::fs::read_to_string(&file).expect("read").contains("vsync=1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

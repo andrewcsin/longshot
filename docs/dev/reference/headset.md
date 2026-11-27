@@ -55,5 +55,5 @@ The runtime may use the session's queue inside the calls XR_KHR_vulkan_enable na
 | The headset taken off, the runtime pausing (STOPPING) | The session ends, the game goes on in its window; it begins again when the runtime is ready |
 | The session or the runtime lost, or the player quits it there | The headset is over for this run (one warn line); the game goes on in its window |
 | A call of the thread fails | The same, the line names the call |
-| The game closes | The session is asked to stop, the thread joined; 2 s at most. A copy the GPU has not finished by then is left with the session, its swapchain and the copy's pool for the process's exit, never destroyed under it (`tests/test_headset_lifetime.py`) |
+| The game closes | The session is asked to stop, the thread joined; 2 s at most. A close while the start makes the session lets it go, and no thread starts after a close. A copy the GPU has not finished by then is left with the session, its swapchain and the copy's pool for the process's exit, never destroyed under it (`tests/test_headset_lifetime.py`) |
 | The GPU lost | As without a headset |

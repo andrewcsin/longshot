@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 #ifndef _WIN32
@@ -42,6 +43,12 @@ namespace rules = headset_rules;
 
 // (the row is on and the runtime answered: from instance_extensions until a step of the start fails or the headset is over)
 std::atomic<bool> wanted{false};
+
+// (start and close, one at a time: the renderer's start and the game's close are on threads of their own, and a window can
+// close while the start makes the session. Once close is asked no thread is started; the thread is there once it is made)
+std::mutex life;
+bool close_asked = false;   // (under life)
+std::thread worker;         // (under life)
 
 #define XR_CALLS(X)                                                                                                         \
     X(xrDestroyInstance) X(xrGetInstanceProperties) X(xrGetSystem) X(xrGetSystemProperties) X(xrPollEvent)                  \
@@ -73,7 +80,6 @@ struct State {
     XrEnvironmentBlendMode blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     VkFormat format = VK_FORMAT_UNDEFINED;
     std::vector<std::string> instance_exts, device_exts;   // (kept: the renderer's lists hold their pointers)
-    std::thread thread;
     std::promise<void> ended;
     std::atomic<bool> closing{false};
     // the headset thread's
@@ -540,16 +546,22 @@ void device_extensions(std::vector<const char*>& want, const std::vector<VkExten
 
 void start() {
     if (!wanted || !make_session()) return;
+    std::lock_guard lk(life);
+    if (close_asked) return let_go();   // (the game closed while the session was made: it never runs)
     on_flag.store(true, std::memory_order_relaxed);
-    st().thread = std::thread(run);
+    worker = std::thread(run);
 }
 
 void close() {
-    if (!on()) return;
+    std::unique_lock lk(life);
+    close_asked = true;
+    if (!worker.joinable()) return;   // (the row off, the start refused, or a close already under way)
+    std::thread t = std::move(worker);
+    lk.unlock();
     State& s = st();
-    if (!s.thread.joinable() || s.closing.exchange(true)) return;
-    if (s.ended.get_future().wait_for(kCloseWait) == std::future_status::ready) return s.thread.join();
-    s.thread.detach();
+    s.closing.store(true, std::memory_order_release);
+    if (s.ended.get_future().wait_for(kCloseWait) == std::future_status::ready) return t.join();
+    t.detach();
     logf_at(log_warn, "vk: headset: the OpenXR runtime did not close in time: the game closes anyway");
 }
 

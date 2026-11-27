@@ -161,10 +161,11 @@ def check_sources():
     for wait in ("xrWaitFrame", "xrWaitSwapchainImage", "vkWaitForFences"):
         if not re.search(r"(?<!held\()(?<!\w)%s\(" % wait, text) or "held(%s" % wait in text:
             raise SystemExit("vk_headset.cpp: %s is a wait: never under the queue's lock" % wait)
-    # off: the outside's calls each begin with one test, and OpenXR is reached only past the row
+    # off: the outside's calls each begin with one test (close's under the lock it shares with start), and OpenXR is reached
+    # only past the row
     for first in (r"void start\(\) \{\s*if \(!wanted \|\|", r"\{\s*wanted = asked\(\) && connect\(\)",
                   r"void device_extensions\([^)]*\) \{\s*if \(!wanted\) return;",
-                  r"void close\(\) \{\s*if \(!on\(\)\) return;"):
+                  r"void close\(\) \{\s*std::unique_lock lk\(life\);\s*close_asked = true;\s*if \(!worker\.joinable\(\)\) return;"):
         if not re.search(first, text):
             raise SystemExit("vk_headset.cpp: with the row off more than one test is made (%s)" % first)
     replay = code((VK / "vk_replay.cpp").read_text(encoding="utf-8"))

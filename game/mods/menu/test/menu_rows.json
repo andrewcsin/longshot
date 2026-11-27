@@ -366,7 +366,7 @@
 {
 "page": "graphics",
 "kind": "link",
-"key": "@Simulated turf",
+"key": "sim_turf_settings",
 "label": "Simulated turf",
 "opens": "sim_turf_settings"
 },
@@ -415,7 +415,7 @@
 {
 "page": "audio",
 "kind": "link",
-"key": "@Controller speaker",
+"key": "controller_speaker",
 "label": "Controller speaker",
 "opens": "controller_speaker"
 },
@@ -471,7 +471,7 @@
 {
 "page": "gameplay",
 "kind": "link",
-"key": "@FPS counter details",
+"key": "fps_details",
 "label": "FPS counter details",
 "opens": "fps_details"
 },
@@ -632,14 +632,14 @@
 {
 "page": "controls",
 "kind": "link",
-"key": "@Motion",
+"key": "motion",
 "label": "Motion",
 "opens": "motion"
 },
 {
 "page": "controls",
 "kind": "link",
-"key": "@Controls",
+"key": "controls_page",
 "label": "Controls",
 "opens": "controls_page"
 },

@@ -399,7 +399,7 @@ def end_check(root, token):
 def cpp_checks(tools, timeout):
     """gpu/vk/tests: the presentation rectangle (all of it), the lowering harness built and run over no programs
     (the programs it reads are dumped from the game, so here it only shows the lowering still compiles), the
-    lowering's register-marker regression and LDSM's address copy"""
+    lowering's register-marker regression, LDSM's address copy and the capabilities' names' UTF-8 cut"""
     cxx = tools["cxx"]
     out = []
 
@@ -421,6 +421,8 @@ def cpp_checks(tools, timeout):
     out.append((regmap, build_and_run(regmap, ["-O1", "-Wno-everything", "-I" + eden, "-I" + compat], [])))
     ldsm = "gpu/vk/tests/ldsm_address_test.cpp"   # (LDSM's row addresses kept apart from its shuffles' registers)
     out.append((ldsm, build_and_run(ldsm, ["-O1", "-Wno-everything", "-I" + eden, "-I" + compat], [])))
+    names = "gpu/vk/tests/caps_name_test.cpp"   # (the capabilities' names cut on a UTF-8 character's boundary)
+    out.append((names, build_and_run(names, ["-Wall", "-Wextra", "-Werror"], [])))
     return out, ([] if cxx else ["a C++ compiler"])
 
 

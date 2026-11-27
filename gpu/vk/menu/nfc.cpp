@@ -3,6 +3,7 @@
 // reader into the folder. The list is the host's, asked again each time the menu opens (refresh_nfc, by vk_menu.cpp:
 // menu/nfc.h); the choice is kept in the options file as any row's, by its place in the list, which refresh_nfc keeps
 // within the list. The parts that ask the host are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
+#include "menu/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
 #include "menu_module.h"
 
 #include "menu/nfc.h"
@@ -92,7 +93,7 @@ MENU_PRESS(scan_tag, "scan_tag", false) { nfc_scan_start(); }
 void menu_caps_nfc(LsCapabilities* out) {
     out->n_nfc_tags = 0;
     for (int i = 0; can_nfc() && i < nfc_listed && out->n_nfc_tags < LS_CAPS_LIST; i++)
-        snprintf(out->nfc_tags[out->n_nfc_tags++], LS_CAPS_NAME_BYTES, "%s", host->nfc_name(i));
+        caps_name(out->nfc_tags[out->n_nfc_tags++], LS_CAPS_NAME_BYTES, host->nfc_name(i));
 }
 #endif
 

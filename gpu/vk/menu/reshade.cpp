@@ -1,3 +1,4 @@
+#include "menu/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
 #include "menu_module.h"
 #include "reshade/fx_builtin.h"
 
@@ -227,7 +228,7 @@ void menu_caps_reshade(LsCapabilities* out) {
     out->n_reshade_files = 0;
     for (const std::string& n : user_names) {
         if (out->n_reshade_files >= LS_CAPS_LIST) break;
-        snprintf(out->reshade_files[out->n_reshade_files++], LS_CAPS_NAME_BYTES, "%s", n.c_str());
+        caps_name(out->reshade_files[out->n_reshade_files++], LS_CAPS_NAME_BYTES, n.c_str());
     }
 }
 #endif

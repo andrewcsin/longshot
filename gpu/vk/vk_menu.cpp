@@ -12,6 +12,7 @@
 // their values from the game's snapshot, each module its own (gpu/vk/menu/*.cpp: MENU_SETTINGS, menu/settings_apply.h),
 // says what this PC has (menu_capabilities) and what it does now (menu_renderer_status), and acts on the game's typed
 // actions (menu_renderer_action: MENU_PRESS). What it changes itself goes back to the game as its line (hand_line).
+#include "menu/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -2638,13 +2639,8 @@ void hand_back_lines() { save(); }
 bool snapshot_ok(const LsSettings* s) {
     return s && s->size == sizeof(LsSettings) && s->layout == LS_SETTINGS_LAYOUT;
 }
-/// A name copied into a fixed field, NUL-ended, cut at a character's end
-void put_name(char* out, size_t cap, const std::string& name) {
-    size_t n = std::min(name.size(), cap - 1);
-    while (n > 0 && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80) n--;
-    memcpy(out, name.data(), n);
-    out[n] = 0;
-}
+/// A name copied into a fixed field, NUL-ended, cut at a character's end (caps_name)
+void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, cap, name.c_str()); }
 } // namespace
 
 int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
@@ -2720,9 +2716,9 @@ int menu_capabilities(LsCapabilities* out) {
     menu_caps_output(out), menu_caps_nfc(out);
     out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)
     for (int i = 0; i < i18n::lang_count() && out->n_menu_langs < LS_CAPS_LANGS; i++)
-        snprintf(out->menu_langs[out->n_menu_langs++], LS_CAPS_NAME_BYTES, "%s", i18n::lang_name(i));
+        caps_name(out->menu_langs[out->n_menu_langs++], LS_CAPS_NAME_BYTES, i18n::lang_name(i));
     for (int i = 0; i < i18n::game_lang_count() && out->n_game_langs < LS_CAPS_LANGS; i++)
-        snprintf(out->game_langs[out->n_game_langs++], LS_CAPS_NAME_BYTES, "%s", i18n::game_lang_name(i));
+        caps_name(out->game_langs[out->n_game_langs++], LS_CAPS_NAME_BYTES, i18n::game_lang_name(i));
     menu_caps_upscaler(out);
     // (the settings locked now and why: the modules' lock functions, MENU_LOCK, apart from the rows)
     for (const menu::Lock& lock : menu::locks()) {

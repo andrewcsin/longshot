@@ -34,6 +34,7 @@
 
 #include "vk_paths.h"
 #include "vk_menu.h"
+#include "menu/settings_apply.h"   // (#2434 f: the modules' appliers, run by menu_settings_apply)
 #include "../../host/hos_atomic_file.h"
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
@@ -4564,6 +4565,26 @@ bool intel_compiler_row();   // (menu/intel.cpp: Intel graphics on Windows, the 
 // owns every setting; until the renderer's rows go (#2434 step f) the rows are still the menu's, and a snapshot sets them as
 // the game holds them: no save (the game writes the file), no Quality preset made Custom (the game's preset already set
 // its rows), no restart question (the game keeps its own).
+namespace menu {
+namespace {
+std::vector<SettingsApplier>& appliers() {
+    static std::vector<SettingsApplier> all;
+    return all;
+}
+} // namespace
+int add_settings_applier(const char* name, std::initializer_list<const char*> keys, SettingsApply apply) {
+    appliers().push_back({name, std::vector<const char*>(keys), apply});
+    return static_cast<int>(appliers().size());
+}
+const std::vector<SettingsApplier>& settings_appliers() { return appliers(); }
+bool settings_applier_owns(const char* key) {
+    for (const SettingsApplier& a : appliers())
+        for (const char* k : a.keys)
+            if (!strcmp(k, key)) return true;
+    return false;
+}
+} // namespace menu
+bool menu_value_held(const int* value) { return row_fixed(value); }
 namespace {
 /// A row's value set from the game's snapshot: the effects of a change, as set_row makes them, without its save, its
 /// preset or its restart note
@@ -4621,10 +4642,14 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
     // and the devices' choices go by their own lists and ids: the game's settings service applies them from step d on)
     for (const Field& f : fields)
         for (Row& r : rows) {
-            if (!r.value || r.heading || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key)) continue;
+            if (!r.value || r.heading || (r.setting && r.setting->unsaved) || strcmp(ini_key(r), f.key) ||
+                menu::settings_applier_owns(f.key))
+                continue;
             const int v = r.restart ? f.start : f.now;
             if (*r.value != v && !row_fixed(r.value)) apply_from_game(r, v);
         }
+    // (#2434 f: the modules' own appliers, which read their fields from the snapshot and run their effects themselves)
+    for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(*now, *at_start);
     // (the HDR values the renderer presents with: the hdr system mod's settings, which have no row of the renderer's)
     opts.hdr = std::clamp(now->hdr, 0, 2);
     opts.hdr_white = std::clamp(now->hdr_paper_white, 80, 400);

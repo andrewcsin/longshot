@@ -9,6 +9,7 @@
 
 #ifndef MENU_LAYOUT_ONLY
 #include "vk_internal.h"   // (host: the bindings, hos_bind)
+#include "menu/settings_apply.h"
 #endif
 
 #include <algorithm>
@@ -136,5 +137,12 @@ MENU_MODULE(bindings) {
               .text = MENU_HOOK([](int v) { return std::string(tx_prompts(v)); }),
               .hint = hn_prompts});
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the Layout preset from the game's snapshot: bound, then read back, Custom when it could not be had whole)
+MENU_SETTINGS(bindings, "layout_preset") {
+    if (take_setting(opts.pad_layout, now.layout_preset, 0, 4)) pad_layout_chosen(opts.pad_layout);
+}
+#endif
 
 } // namespace mkwvk

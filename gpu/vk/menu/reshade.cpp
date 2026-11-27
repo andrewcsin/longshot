@@ -6,6 +6,7 @@
 #include "reshade/fx_runtime.h"
 #include "vk_menu_hit.h"
 #include "vk_ui_theme.h"
+#include "menu/settings_apply.h"
 #endif
 
 namespace mkwvk {
@@ -237,5 +238,13 @@ MENU_MODULE(reshade) {
               .kind = menu::Kind::Action,
               .shown = [] { return opts.reshade == reshade::user_preset; }, .on_activate = MENU_HOOK(scan_presets)});
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the preset, then the user's file, from the game's snapshot, in that order as the rows had them)
+MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
+    if (take_setting(opts.reshade, now.reshade_preset, 0, reshade::last_builtin_preset)) reshade::select(opts.reshade);
+    if (take_setting(user_pick, now.reshade_user_pick, 0, static_cast<int>(user_names.size()))) user_picked(user_pick);
+}
+#endif
 
 }  // namespace mkwvk

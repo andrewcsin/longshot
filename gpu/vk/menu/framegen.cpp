@@ -14,6 +14,7 @@
 #include "vk_framegen.h"
 #include "vk_fsr3fi.h"
 #include "vk_reflex.h"
+#include "menu/settings_apply.h"
 #endif
 
 #include <algorithm>
@@ -300,5 +301,13 @@ MENU_MODULE(framegen) {
               .lo = 0, .hi = 1,
               .hint = hn_pace}, menu::after("save_pipeline_list").order(10));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: Frame generation from the game's snapshot, a fixed multiplier remembered for the next Fixed)
+MENU_SETTINGS(framegen, "frame_generation") {
+    if (take_setting(opts.framegen, now.frame_generation, 0, 8) && opts.framegen >= 2)
+        fg_last_fixed = std::clamp(opts.framegen, 2, 8);
+}
+#endif
 
 } // namespace mkwvk

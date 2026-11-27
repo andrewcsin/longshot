@@ -17,6 +17,9 @@
 #include "vk_fsr4.h"       // (fsr4_why, fsr4_built)
 #include "vk_internal.h"   // (device_vram_bytes)
 #include "vk_xess.h"       // (xess_why, xess_built)
+#include "vk_state.h"      // (samplers_changed)
+#include "vk_temporal.h"   // (temporal_reset_failure)
+#include "menu/settings_apply.h"
 #endif
 
 #include <algorithm>
@@ -394,5 +397,19 @@ MENU_MODULE(upscaler) {
               .hint = MENU_HOOK(hn_sharpness),
               .unit = "%"}, menu::after("handheld_profile").order(50));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: from the game's snapshot. The FSR 4 network chosen again; a Render resolution kept as the last fixed one, the
+// samplers' LOD bias made again and the temporal upscaler's failure forgotten, as a change from the menu makes them)
+MENU_SETTINGS(upscaler, "fsr4_model", "resolution") {
+    if (take_setting(opts.fsr4_model, now.fsr4_model, 0, ur::kFsr4Models - 1))
+        fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
+    if (take_setting(opts.resolution, now.resolution, 0, ur::kValues - 1)) {
+        if (ur::percent(opts.resolution)) last_fixed_resolution = opts.resolution;
+        samplers_changed();
+        temporal_reset_failure();
+    }
+}
+#endif
 
 } // namespace mkwvk

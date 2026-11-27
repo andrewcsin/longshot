@@ -2224,6 +2224,17 @@ fields = [
 ]
 
 [[record]]
+name = "SystemInfo"
+since = "0.1"
+doc = """What this PC renders with (`stats.system`), as the FPS counter's footer shows it. Frozen."""
+fields = [
+  { name = "version", type = "string", doc = "Longshot's version, as the menu's banner says it." },
+  { name = "cpu", type = "string", doc = "The processor's name (\"\" not known)." },
+  { name = "gpu", type = "string", doc = "The GPU's name." },
+  { name = "driver", type = "string", doc = "The GPU's driver." },
+]
+
+[[record]]
 name = "FrameStats"
 since = "0.1"
 doc = """The renderer's frame statistics (`stats.frame`). Frozen. A field past the detail asked reads 0 or null."""
@@ -2243,10 +2254,6 @@ fields = [
   { name = "drawsLeftOut", type = "int", doc = "Draws left out over the graph's 4 s, their shader not ready (`breakdown`)." },
   { name = "scroll", type = "number", doc = "How far into its 62.5 ms the newest column (`stats.graph`) is, 0 to 1: the graph scrolls by it." },
   { name = "dev", type = "DevStats?", doc = "The renderer's counters (`dev`); null below it." },
-  { name = "version", type = "string", doc = "Longshot's version, as the menu's banner says it." },
-  { name = "cpu", type = "string", doc = "The processor's name (\"\" not known)." },
-  { name = "gpu", type = "string", doc = "The GPU's name." },
-  { name = "driver", type = "string", doc = "The GPU's driver." },
   { name = "renderSize", type = "string", doc = "The first render line, when asked: the size the 3D is drawn at, as the last frame drew it; \"\" otherwise." },
   { name = "renderUpscale", type = "string", doc = "The second: what upscales it, with its anti-aliasing; \"\" otherwise." },
 ]

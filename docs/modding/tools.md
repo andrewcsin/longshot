@@ -154,9 +154,10 @@ of its prompt, and whether only Longshot's own built-in mods may hold it. The ta
 game at its build, so this command is the stable way to read it: a launcher or a tool asks here, keeps no copy of its
 own, and never reads the schema's files (whose folder may move). Result: `{"format": 1, "permissions": [...]}`, in the
 schema's order; within a format, keys are only ever added. Each permission: `{"name", "risk", "told", "system",
-"off_pc", "pattern", "held_by"}`: `risk` `low`, `medium`, `high` or `unsafe` (the [tier](permissions.md) the prompt
+"off_pc", "raw", "pattern", "held_by"}`: `risk` `low`, `medium`, `high` or `unsafe` (the [tier](permissions.md) the prompt
 puts it in), `told` what the player is told at the grant, `system` held by built-in mods alone (a player's mod that
-asks for it is refused), `off_pc` a way off the PC (never held with raw game data), `pattern` a name a mod fills in
+asks for it is refused), `off_pc` a way off the PC (never held with raw data), `raw` raw data that stays on the PC (`romfs.read`,
+`memory.read`, `stats.system`: never held with a way off it), `pattern` a name a mod fills in
 (`net:<origin>`, asked for as `net:wss://example.org`), `held_by` the permissions whose grant gives it (itself, and for
 a hooks tier each tier above it).
 

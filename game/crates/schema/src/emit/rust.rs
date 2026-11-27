@@ -384,6 +384,12 @@ fn permissions(o: &mut String, s: &Schema) {
     });
     per(
         o,
+        "Whether it reads raw data that stays on the PC (the game's own, or what identifies the PC): never held with a way off it.",
+        "raw(self) -> bool",
+        &|p| p.raw.to_string(),
+    );
+    per(
+        o,
         "The host code that checks it, for one no schema member needs.",
         "host(self) -> Option<&'static str>",
         &|p| opt(p.host.as_deref().map(lit)),

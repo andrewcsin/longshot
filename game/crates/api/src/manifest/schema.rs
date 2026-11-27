@@ -37,8 +37,6 @@ const HOST: &str = "[a-z0-9](?:(?:[a-z0-9-]|\\.[a-z0-9-])*\\.?[a-z0-9])?";
 const NO_CONTROL: &str = "^[^\\x00-\\x1f\\x7f]*$";
 /// The permissions a mod that is `"local"` may not ask for: what it does is in everyone's world.
 const SHARED: [&str; 5] = ["state.write", "items.grant", "content.add", "actors.spawn", "actors.remove"];
-/// The permissions that read raw game data, never held with a way off the PC.
-const RAW: [&str; 2] = ["romfs.read", "memory.read"];
 
 fn id_pattern() -> String {
     format!("^{ID_HALF}/{ID_HALF}$")
@@ -424,6 +422,7 @@ pub fn schema() -> J {
 fn rules() -> J {
     let off_pc: Vec<&str> =
         Permission::ALL.iter().filter(|p| p.off_pc() && !p.name().contains('<')).map(|p| p.name()).collect();
+    let raw: Vec<&str> = Permission::ALL.iter().filter(|p| p.raw()).map(|p| p.name()).collect();
     let out_of_pc = json!({"anyOf": [{"enum": off_pc}, {"type": "string", "pattern": "^net:"}]});
     let lists_hold = |values: J| {
         json!({"anyOf": [
@@ -445,7 +444,7 @@ fn rules() -> J {
          "then": {"properties": {"permissions": not_shared.clone(), "optionalPermissions": not_shared}}},
         // (game data stays on the PC: raw game data and a way off the PC are never held together)
         {"not": {"allOf": [
-            lists_hold(json!({"enum": RAW})),
+            lists_hold(json!({"enum": raw})),
             {"anyOf": [lists_hold(out_of_pc), not_empty("net")]}
         ]}}
     ])

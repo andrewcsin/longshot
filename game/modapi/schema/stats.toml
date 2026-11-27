@@ -7,8 +7,8 @@
 name = "stats"
 since = "0.1"
 doc = """How fast the game runs, as the renderer measures it: the frame rate, the frame time and its 1% low, a graph of \
-the last 4 seconds' frames, where each frame's time goes, the GPU's own time, the renderer's counters, and what this PC \
-renders with. Nothing is measured while no mod reads it: each read says how much it needs (`detail`), and the renderer \
+the last 4 seconds' frames, where each frame's time goes, the GPU's own time, the renderer's counters, and (`system`, \
+a permission of its own) what this PC renders with. Nothing is measured while no mod reads it: each read says how much it needs (`detail`), and the renderer \
 measures that much for a second after the last read that asked. The numbers move on four times a second (the graph's \
 columns sixty times), so a mod that shows them reads a few times a second, not every frame."""
 
@@ -34,3 +34,13 @@ doc = """The graph's columns as the renderer has them now, oldest first: the las
 its slowest frame (a frame stays in its slot while the graph scrolls; `FrameStats.scroll` says how far into the newest \
 slot now is). Empty while no read asks for `graph` or more (`frame`), and without a renderer. Asks for nothing itself."""
 returns = { type = "list<GraphColumn>", doc = "The 64 columns, frozen; empty for none." }
+
+[[function]]
+name = "system"
+since = "0.1"
+permission = "stats.system"
+contexts = ["mod"]
+doc = """What this PC renders with: Longshot's version, the processor, the GPU and its driver, as the FPS counter's footer \
+shows them. They identify the PC, so they are a permission of their own (`stats.system`), never held with a way off the \
+PC. Null without a renderer, and until a `frame` read has had the renderer measure. Asks for nothing itself."""
+returns = { type = "SystemInfo?", doc = "The names, frozen." }

@@ -267,7 +267,8 @@
                     "contains": {
                       "enum": [
                         "romfs.read",
-                        "memory.read"
+                        "memory.read",
+                        "stats.system"
                       ]
                     }
                   }
@@ -282,7 +283,8 @@
                     "contains": {
                       "enum": [
                         "romfs.read",
-                        "memory.read"
+                        "memory.read",
+                        "stats.system"
                       ]
                     }
                   }
@@ -783,7 +785,11 @@
           },
           {
             "const": "stats.read",
-            "description": "Can see how fast the game runs: its frame rate and frame times, and what this PC renders with"
+            "description": "Can see how fast the game runs: its frame rate and frame times"
+          },
+          {
+            "const": "stats.system",
+            "description": "Can see what this PC is: the names of its processor, graphics card and driver, which can identify it (never with the network)"
           },
           {
             "description": "net:<scheme>://<host>[:<port>]: talk to one server. Scheme wss or https only (ws: and http: are refused), a lower-case host, no path",
@@ -985,7 +991,11 @@
           },
           {
             "const": "stats.read",
-            "description": "Can see how fast the game runs: its frame rate and frame times, and what this PC renders with"
+            "description": "Can see how fast the game runs: its frame rate and frame times"
+          },
+          {
+            "const": "stats.system",
+            "description": "Can see what this PC is: the names of its processor, graphics card and driver, which can identify it (never with the network)"
           },
           {
             "description": "net:<scheme>://<host>[:<port>]: talk to one server. Scheme wss or https only (ws: and http: are refused), a lower-case host, no path",

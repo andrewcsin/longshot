@@ -26,8 +26,10 @@ No keys.
 
 ## API and permissions
 
-- `longshot/stats`' `frame(detail, render)`, under **`stats.read`**: the renderer's frame statistics at the level's
-  detail.
+- `longshot/stats`' `frame(detail, render)` and `graph()`, under **`stats.read`**: the renderer's frame statistics at
+  the level's detail.
+- `longshot/stats`' `system()`, under **`stats.system`** (medium: the hardware's names identify the PC, so the mod holds
+  no way off it): the footer's version, CPU, GPU and driver.
 - `longshot/ui`, a HUD root, under **`ui.hud`**: the counter.
 - `longshot/settings`, `longshot/time`.
 

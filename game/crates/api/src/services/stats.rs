@@ -1,11 +1,14 @@
-//! The renderer's frame statistics (`longshot/stats`, permission `stats.read`; #2434): the FPS counter's numbers, which
+//! The renderer's frame statistics (`longshot/stats`, permission `stats.read`, and `stats.system` for the hardware's names;
+//! #2434): the FPS counter's numbers, which
 //! the system mod fps-counter draws, read from the renderer (`host_sys::settings_link::frame_stats`,
 //! `MkwVkRenderer.frame_stats`, `game/settings_caps.h` `LsFrameStats`). Each read says how much it needs; the renderer
 //! measures that much for a second after the last read that asked, and nothing while none does.
 
 use host_sys::settings_link::{self as link, LsFrameStats, LsStatsColumn, c_text};
 
-use crate::bindings::{DevStats, FrameParts, FrameStats, GraphColumn, RenderThreadParts, StatsApi, StatsDetail};
+use crate::bindings::{
+    DevStats, FrameParts, FrameStats, GraphColumn, RenderThreadParts, StatsApi, StatsDetail, SystemInfo,
+};
 use crate::call::CallCx;
 use crate::error::ApiResult;
 
@@ -111,13 +114,21 @@ pub(crate) fn frame_stats_of(s: &LsFrameStats) -> FrameStats {
         draws_left_out: if breakdown { i64::from(s.draws_left_out.max(0)) } else { 0 },
         scroll: num(s.scroll).clamp(0.0, 1.0),
         dev,
-        version: c_text(&s.version),
-        cpu: c_text(&s.cpu),
-        gpu: c_text(&s.gpu),
-        driver: c_text(&s.driver),
         render_size: render(0),
         render_upscale: render(1),
     }
+}
+
+/// What this PC renders with (`stats.system`); `None` before the renderer has filled it.
+#[must_use]
+pub(crate) fn system_of(s: &LsFrameStats) -> Option<SystemInfo> {
+    let version = c_text(&s.version);
+    (!version.is_empty()).then(|| SystemInfo {
+        version,
+        cpu: c_text(&s.cpu),
+        gpu: c_text(&s.gpu),
+        driver: c_text(&s.driver),
+    })
 }
 
 /// The graph's columns, oldest first; none below `graph`.
@@ -135,6 +146,11 @@ impl StatsApi for Services {
     fn graph(&self, _cx: &mut CallCx<'_>) -> ApiResult<Vec<GraphColumn>> {
         // (0: asks for nothing, the frame's read does)
         Ok(link::frame_stats(0).map(|s| columns_of(&s)).unwrap_or_default())
+    }
+
+    fn system(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<SystemInfo>> {
+        // (0: asks for nothing; the renderer fills the names once any read has asked)
+        Ok(link::frame_stats(0).and_then(|s| system_of(&s)))
     }
 }
 
@@ -176,7 +192,12 @@ mod tests {
         assert_eq!(fps.frame_ms, None, "the frame time is frameTime's");
         assert!(columns_of(&measured(1)).is_empty() && fps.dev.is_none() && fps.render_thread.is_none());
         assert_eq!((fps.parts.game, fps.gpu_ms, fps.shaders_built), (0.0, 0.0, 0));
-        assert_eq!(fps.version, "Longshot v2.0.5", "the footer's version and hardware at every level");
+        let sys = system_of(&measured(1)).expect("the version and hardware at every level");
+        assert_eq!(
+            (sys.version.as_str(), sys.gpu.as_str(), sys.cpu.as_str()),
+            ("Longshot v2.0.5", "NVIDIA GeForce RTX 3090", "")
+        );
+        assert_eq!(system_of(&LsFrameStats::default()), None, "none before the renderer fills it");
         assert!(fps.render_size.is_empty(), "the render lines only when asked");
 
         let time = frame_stats_of(&measured(2));

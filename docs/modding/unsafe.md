@@ -125,7 +125,8 @@ dungeons' map files so, and their placements' flags with `game.flags.placement`.
 
 ### Raw game data stays on the PC
 
-`memory.read` and `romfs.read` give raw game data. A manifest that holds either of them (in `permissions` or
+`memory.read` and `romfs.read` give raw game data (and `stats.system`, not of the unsafe tier, the names of the PC's
+hardware, which are kept on the PC alike). A manifest that holds any of them (in `permissions` or
 `optionalPermissions`) together with any `net:` permission, `net.lan`, `session`, `ipc` or `discord.status` is refused
 by the game, the launcher and the fake game alike. And nothing of a mod holding raw data reaches a mod granted any of
 those (the Discord status holds `ipc`, so a raw-data mod never sets it): its exports' answers,

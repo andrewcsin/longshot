@@ -1,7 +1,8 @@
 // FPS counter, a system mod (#2434: the renderer's own counter until then, gpu/vk/vk_menu.cpp draw_fps): the frame
 // rate in a corner of the screen, and as much more as the player chooses (its row's levels: counter.ts). TypeScript,
-// through the public API alone: the renderer's frame statistics (longshot/stats, stats.read), one HUD root (ui.hud) of
-// one Canvas, and its seventeen settings (mod.toml: the keys the renderer's rows saved, kept in longshot_options.ini).
+// through the public API alone: the renderer's frame statistics (longshot/stats, stats.read; its footer's hardware names,
+// stats.system), one HUD root (ui.hud) of one Canvas, and its seventeen settings (mod.toml: the keys the renderer's
+// rows saved, kept in longshot_options.ini).
 //
 // Cheap: nothing runs while the counter is Off (and the renderer measures nothing: it measures only while a mod reads
 // its statistics). While it shows, a timer reads the statistics and draws the counter again four times a second, ten
@@ -13,7 +14,7 @@ import stats from "longshot/stats";
 import { every } from "longshot/time";
 import { Canvas, mount } from "longshot/ui";
 import type { Mounted } from "longshot/ui";
-import type { FrameStats, GraphColumn, SettingId } from "longshot";
+import type { FrameStats, GraphColumn, SettingId, SystemInfo } from "longshot";
 import { DETAIL, DEV_KEYS, GRAPH, Graph, OFF, draw, plan } from "./counter.ts";
 import type { Look } from "./counter.ts";
 
@@ -51,8 +52,8 @@ let placed = -1;   // (the corner the root was mounted in)
 let clock = 0;     // (seconds, the readings' own: the graph's scale settles by it)
 
 /** The counter for these statistics. */
-function counter(st: FrameStats, cols: readonly GraphColumn[], l: Look) {
-  const p = plan(st, l, measure);
+function counter(st: FrameStats, sys: SystemInfo | null, cols: readonly GraphColumn[], l: Look) {
+  const p = plan(st, sys, l, measure);
   const now = clock;
   return <Canvas style={{ size: { width: p.w, height: p.h } }} onDraw={(d) => draw(d, st, cols, l, p, graph, now)} />;
 }
@@ -75,7 +76,7 @@ function tick(seconds: number): void {
     hide();
     return;
   }
-  const el = counter(st, l.level >= GRAPH ? stats.graph() : [], l);
+  const el = counter(st, footer ? stats.system() : null, l.level >= GRAPH ? stats.graph() : [], l);
   if (shown && placed === l.corner)
     shown.update(el);
   else {

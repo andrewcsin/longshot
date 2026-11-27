@@ -11,7 +11,7 @@
 // counters). At the foot, at Dev or with "Version and hardware at every level": the version, the CPU, GPU and driver,
 // and the render lines.
 
-import type { DevStats, FrameParts, FrameStats, GraphColumn, RenderThreadParts } from "longshot";
+import type { DevStats, FrameParts, FrameStats, GraphColumn, RenderThreadParts, SystemInfo } from "longshot";
 import { t } from "longshot/i18n";
 import type { Draw, DrawColor } from "longshot/ui";
 
@@ -152,13 +152,17 @@ const RT_PARTS: readonly { key: keyof RenderThreadParts; name: string; color: st
 /** A colour with its alpha, 0 to 255. */
 const alpha = (c: string, a: number): DrawColor => (c + Math.round(a).toString(16).padStart(2, "0")) as DrawColor;
 
-/** The footer's lines, by their toggles: the version, the CPU, the GPU, its driver, the render lines. */
-export function footerLines(st: FrameStats, look: Look): string[] {
+/** The footer's lines, by their toggles: the version, the CPU, the GPU, its driver (`sys`, stats.system's; none yet:
+ *  left out), the render lines. */
+export function footerLines(st: FrameStats, sys: SystemInfo | null, look: Look): string[] {
   if (look.level < DEV && !look.footerAlways)
     return [];
-  const out = [st.version];
-  if (look.hardware)
-    out.push(st.cpu || "-", st.gpu || "-", st.driver || "-");
+  const out: string[] = [];
+  if (sys) {
+    out.push(sys.version);
+    if (look.hardware)
+      out.push(sys.cpu || "-", sys.gpu || "-", sys.driver || "-");
+  }
   if (look.renderLines)
     out.push(st.renderSize, st.renderUpscale);
   return out;
@@ -179,7 +183,7 @@ export interface Plan {
  *  half second, and it would jump between the two). */
 const devWide: boolean[] = [];
 
-export function plan(st: FrameStats, look: Look, measure: (t: string, size: number) => number): Plan {
+export function plan(st: FrameStats, sys: SystemInfo | null, look: Look, measure: (t: string, size: number) => number): Plan {
   const s = scaleOf(look.size), level = look.level, left = (look.corner & 1) === 1;
   const gw = (level >= BREAKDOWN ? 280 : 208) * s, row = 17 * s, lh = 16 * s;
   const base = baseText(st);
@@ -216,7 +220,7 @@ export function plan(st: FrameStats, look: Look, measure: (t: string, size: numb
     if (devRows.length)
       h += 6 * s + devRows.length * lh;
   }
-  const footer = footerLines(st, look);
+  const footer = footerLines(st, sys, look);
   if (footer.length)
     h += 6 * s + footer.length * lh;
   const num = measure(String(Math.round(st.fps)), 28 * s) + 4 * s + measure("FPS", 13 * s);

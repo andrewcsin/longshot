@@ -2,7 +2,7 @@
 //! schema's (`[[permission]]`, made into [`api::bindings::Permission`] at the API crate's build), so a launcher or a
 //! tool reads it here and keeps no copy of its own, nor the schema's path.
 //!
-//! The result (`--output json`): `{"format": 1, "permissions": [{"name", "risk", "told", "system", "off_pc",
+//! The result (`--output json`): `{"format": 1, "permissions": [{"name", "risk", "told", "system", "off_pc", "raw",
 //! "pattern", "held_by"}]}`, in the schema's order. Within a format, keys are only ever added.
 
 use std::ffi::OsString;
@@ -23,7 +23,7 @@ const FORMAT: u32 = 1;
 fn row(p: Permission) -> Value {
     let held_by = permission::held_by(p.name());
     json!({
-        "name": p.name(), "risk": p.risk().name(), "told": p.told(), "system": p.system(), "off_pc": p.off_pc(),
+        "name": p.name(), "risk": p.risk().name(), "told": p.told(), "system": p.system(), "off_pc": p.off_pc(), "raw": p.raw(),
         "pattern": p.name().contains('<'),
         "held_by": if held_by.is_empty() { vec![p.name()] } else { held_by.to_vec() },
     })

@@ -765,7 +765,7 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
         "permission",
         text::is_permission_name,
         &["risk", "told", "since"],
-        &["host", "system", "off_pc"],
+        &["host", "system", "off_pc", "raw"],
         false,
     )? {
         let name = s(p, "name");
@@ -776,6 +776,10 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
         };
         let system = flag(&at, p, "system")?;
         let off_pc = flag(&at, p, "off_pc")?;
+        let raw = flag(&at, p, "raw")?;
+        if raw && off_pc {
+            return fail(at, "raw data is never a way off the PC (raw and off_pc together)");
+        }
         let since = check_since(&at, &p["since"], &version)?;
         permissions.push(Permission {
             told: string(&at, "told", &p["told"])?.to_owned(),
@@ -785,6 +789,7 @@ pub(crate) fn load(root: &Path) -> Result<Schema, SchemaError> {
             since,
             system,
             off_pc,
+            raw,
         });
     }
     // (a mod's grants are a 64-bit mask whose bit 0 is "none": 63 permissions at most)

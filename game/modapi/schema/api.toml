@@ -230,7 +230,7 @@ cannot hold)."""
 
 [[module]]
 name = "longshot/stats"
-doc = "The renderer's frame statistics, read only (`stats.read`): the frame rate, the frame time, the graph's columns, where the time goes, the renderer's counters."
+doc = "The renderer's frame statistics, read only (`stats.read`): the frame rate, the frame time, the graph's columns, where the time goes, the renderer's counters; and what this PC renders with (`stats.system`)."
 
 # ---- where script runs ----
 
@@ -690,19 +690,22 @@ since = "0.1"
 system = true
 
 # ---- the unsafe tier (spec 8.3, 12.4, 12.5; docs/modding/unsafe.md) ----
-# Raw game data (romfs.read, memory.read) is never held with net: (api::manifest refuses the manifest).
+# Raw data (each `raw = true`: romfs.read, memory.read, and stats.system's hardware names) is never held with net: or any
+# other way off the PC (api::manifest refuses the manifest).
 
 [[permission]]
 name = "romfs.read"
 risk = "high"
 told = "Can read the game's own files on this PC (never with the network)"
 since = "0.1"
+raw = true
 
 [[permission]]
 name = "memory.read"
 risk = "unsafe"
 told = "Can read all of the running game's memory. Full access to the running game: only for mods you trust"
 since = "0.1"
+raw = true
 
 [[permission]]
 name = "memory.write"
@@ -823,8 +826,18 @@ host = "api::services::hooks (a filter's listener on one of the game's sites; ru
 [[permission]]
 name = "stats.read"
 risk = "low"
-told = "Can see how fast the game runs: its frame rate and frame times, and what this PC renders with"
+told = "Can see how fast the game runs: its frame rate and frame times"
 since = "0.1"
 # (#2434: the FPS counter's numbers, which the system mod fps-counter draws. Added last, so no permission's number moved.
-# Read only: the frame rate, the frame time and its parts, the graph's columns, the GPU's time, the renderer's counters,
-# and the version, the CPU, the GPU, its driver and the render lines the counter's footer shows.)
+# Read only, timings alone: the frame rate, the frame time and its parts, the graph's columns, the GPU's time, the
+# renderer's counters and the render lines. The names of this PC's hardware are stats.system's.)
+
+[[permission]]
+name = "stats.system"
+risk = "medium"
+told = "Can see what this PC is: the names of its processor, graphics card and driver, which can identify it (never with the network)"
+since = "0.1"
+raw = true
+# (#2434: the FPS counter's footer, stats.system(). After stats.read, so no permission's number moved. Medium, and raw: the
+# hardware's names with Longshot's version are a fingerprint of the PC, so a mod that holds it never holds a way off the
+# PC, as romfs.read and memory.read.)

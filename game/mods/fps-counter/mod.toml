@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 api = "0.1"
 runtime = "js"
 entry = "src/main.tsx"
-permissions = ["stats.read", "ui.hud"]
+permissions = ["stats.read", "stats.system", "ui.hud"]
 system = { enabled = "always", required = false }
 
 [game]

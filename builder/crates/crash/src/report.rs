@@ -395,7 +395,8 @@ impl Shown {
 
     /// The settings file's settings (`settings.toml`, [`store::settings_lines`]), a value only when [`clean::value_shown`] allows it; not the controls' bindings.
     fn put_options(&self, b: &mut String) {
-        let Some(text) = store::read_text(&self.paths.options_file(), 256 << 10).map(|t| store::settings_lines(&t)) else {
+        let Some(text) = store::read_text(&self.paths.options_file(), 256 << 10).map(|t| store::settings_lines(&t))
+        else {
             b.push_str("Settings file: none (every setting at its default).\n");
             return;
         };

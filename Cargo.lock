@@ -509,6 +509,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1_smol",
+ "toml",
  "ttf-parser",
  "zune-jpeg",
 ]
@@ -3073,6 +3074,7 @@ dependencies = [
  "sysmod-voice-language",
  "sysmod-widescreen",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]

@@ -89,7 +89,10 @@ pub fn cli() -> BTreeMap<(String, String), String> {
     .clone()
 }
 
-fn said(from: &str, (set, bad): (BTreeMap<(String, String), String>, Vec<String>)) -> BTreeMap<(String, String), String> {
+fn said(
+    from: &str,
+    (set, bad): (BTreeMap<(String, String), String>, Vec<String>),
+) -> BTreeMap<(String, String), String> {
     for why in bad {
         host_sys::log::warn(&format!("{from}: {why}: left out"));
     }

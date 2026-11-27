@@ -38,8 +38,8 @@ use api::settings::{OptionsFile, SettingDecl, Store};
 use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
-use crate::settings_file;
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
+use crate::settings_file;
 
 /// How many snapshots before the latest stay allocated.
 const KEPT: usize = 2;
@@ -155,7 +155,8 @@ impl DocOptions {
         let held = overrides
             .iter()
             .map(|(k, t)| {
-                let text = decls.iter().find(|d| d.key == *k).and_then(|d| held_text(d, t)).unwrap_or_else(|| t.clone());
+                let text =
+                    decls.iter().find(|d| d.key == *k).and_then(|d| held_text(d, t)).unwrap_or_else(|| t.clone());
                 (k.clone(), text)
             })
             .collect();
@@ -1120,8 +1121,9 @@ mod tests {
     fn the_runs_values_reach_the_snapshot_and_are_never_saved() {
         let mut bad = Vec::new();
         let (cli, _) = crate::run_set::parse("system/graphics:output_res=1920x1080");
-        let (set, _) =
-            crate::run_set::parse("system/gameplay:game_speed=0,system/graphics:output_res=640x480,system/graphics:upscaling=9");
+        let (set, _) = crate::run_set::parse(
+            "system/gameplay:game_speed=0,system/graphics:output_res=640x480,system/graphics:upscaling=9",
+        );
         let env = settings_file::overrides(&settings_file::Schema::native(), &cli, &[], &set, &mut bad);
         assert!(bad.is_empty(), "{bad:?}");
         assert!(env.contains(&("output_res".to_owned(), "1920x1080".to_owned())), "--set over LONGSHOT_SET");

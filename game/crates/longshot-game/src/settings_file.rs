@@ -199,7 +199,9 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
         Value::Boolean(_) => Err("on or off for a setting that is not a toggle".to_owned()),
         Value::Integer(_) if toggle => Err("a number for a toggle (true or false)".to_owned()),
         Value::Integer(n) => match d.kind {
-            SettingKind::Choice { .. } if choice_names(d).is_some() => Err("a number for a choice (its name)".to_owned()),
+            SettingKind::Choice { .. } if choice_names(d).is_some() => {
+                Err("a number for a choice (its name)".to_owned())
+            }
             _ => Ok(n.to_string()),
         },
         Value::Float(f) if matches!(d.kind, SettingKind::Number { .. }) => Ok(f.to_string()),
@@ -221,11 +223,9 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
                 "off" | "no" | "0" => Ok("0".to_owned()),
                 _ => Err(format!("\"{s}\" for a toggle (true or false)")),
             },
-            None if matches!(d.kind, SettingKind::Choice { .. } | SettingKind::Slider { .. }) => s
-                .trim()
-                .parse::<i64>()
-                .map(|n| n.to_string())
-                .map_err(|_| format!("\"{s}\" for a number")),
+            None if matches!(d.kind, SettingKind::Choice { .. } | SettingKind::Slider { .. }) => {
+                s.trim().parse::<i64>().map(|n| n.to_string()).map_err(|_| format!("\"{s}\" for a number"))
+            }
             None => Ok(s.clone()),
         },
         _ => Err("not a value of a setting".to_owned()),
@@ -441,10 +441,8 @@ fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<St
 /// `longshot --list-settings`: every setting the file keeps, its name to `--set` it by, its values and its default.
 #[must_use]
 pub fn list(schema: &Schema) -> String {
-    let mut out = String::from(
-        "Settings (settings.toml; for one run: --set <mod id>:<key>=<value>, LONGSHOT_SET):\n",
-    );
-    for (mod_id, line, d) in schema.settings() {
+    let mut out = String::from("Settings (settings.toml; for one run: --set <mod id>:<key>=<value>, LONGSHOT_SET):\n");
+    for (mod_id, _, d) in schema.settings() {
         let default = OptionsDoc::default();
         let values = options_store::read_values(&default, std::slice::from_ref(d));
         let default_text = match values.get(d.key.as_ref()) {
@@ -456,8 +454,14 @@ pub fn list(schema: &Schema) -> String {
             (_, Some(names)) => names.join(" | "),
             (SettingKind::Toggle, _) => "true | false".to_owned(),
             (SettingKind::Slider { lo, hi, .. }, _) => format!("{lo} to {hi}"),
-            (SettingKind::Choice { choices, .. }, None) => format!("a number from {}", d.native.first)
-                + &if d.native.choices_from.is_some() { String::new() } else { format!(" ({} choices)", choices.len()) },
+            (SettingKind::Choice { choices, .. }, None) => {
+                format!("a number from {}", d.native.first)
+                    + &if d.native.choices_from.is_some() {
+                        String::new()
+                    } else {
+                        format!(" ({} choices)", choices.len())
+                    }
+            }
             _ if d.native.codec == Codec::Size => "<width>x<height>".to_owned(),
             _ => "text".to_owned(),
         };

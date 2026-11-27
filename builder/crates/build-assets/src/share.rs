@@ -139,6 +139,10 @@ fn choice_number(key: &str, name: &str) -> Option<i64> {
 /// file that is not TOML (an older longshot_options.ini).
 fn toml_lines(text: &str) -> Option<BTreeMap<String, String>> {
     let t = text.parse::<toml::Table>().ok()?;
+    // (settings.toml holds tables alone: an older file's key=value lines read as TOML too, as bare values)
+    if !t.values().all(toml::Value::is_table) {
+        return None;
+    }
     let mut out = BTreeMap::new();
     for table in t.values().filter_map(toml::Value::as_table) {
         for (k, v) in table {

@@ -340,6 +340,10 @@ impl Services {
                 (!a.key.is_empty() && host_sys::input::key_down(&a.key) == Some(true) && !(a.key == "F8" && shift))
                     || (a.chord != 0 && buttons & a.chord == a.chord);
             if taken && down && !a.down {
+                host_sys::log::info(&format!(
+                    "mods: {owner}: action {} pressed while the input is taken: its window's closeOn asked",
+                    a.setting
+                ));
                 close_on.push((owner.clone(), a.setting.clone()));
             }
             a.down = down;

@@ -663,9 +663,18 @@ mod tests {
     fn c_fields(name: &str) -> Vec<(String, String)> {
         let start = CAPS_H.find(&format!("typedef struct {name} {{")).unwrap();
         let end = start + CAPS_H[start..].find(&format!("}} {name};")).unwrap();
+        // the body, its comments dropped (one may run over several lines)
+        let mut body = String::new();
+        let mut rest = &CAPS_H[start..end];
+        while let Some(open) = rest.find("/*") {
+            body += &rest[..open];
+            let close = rest[open..].find("*/").expect("a comment is closed");
+            rest = &rest[open + close + 2..];
+        }
+        body += rest;
         let mut out = Vec::new();
-        for line in CAPS_H[start..end].lines().skip(1) {
-            let code = line.split("/*").next().unwrap_or("").trim().trim_end_matches(';');
+        for line in body.lines().skip(1) {
+            let code = line.trim().trim_end_matches(';');
             let Some((ty, names)) = code.split_once(' ') else { continue };
             for n in names.split(',') {
                 // (a pointer's name: its last word, its star dropped: "const char *key")

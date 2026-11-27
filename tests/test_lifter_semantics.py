@@ -350,7 +350,7 @@ NAN_CASES = [
     ("NaNs in both operands", ["qa", "one", "qa", "two"], ["qb", "qb", "one", "qb"], ["qb", "one", "qa", "one"]),
     ("a signalling NaN behind a quiet one", ["qa", "qa", "one", "qa"], ["sb", "one", "sb", "sb"],
      ["one", "sa", "one", "qb"]),
-    ("the second lane's NaN alone", ["qa", "one", "two", "four"], ["two", "qb", "one", "-three"], ["one"] * 4),
+    ("the second lane's NaN alone", ["1.5", "one", "two", "four"], ["two", "qb", "one", "-three"], ["one"] * 4),
     ("invalid operations of no NaN", ["inf", "inf", "inf", "0"], ["0", "-inf", "inf", "0"],
      ["qa", "one", "-inf", "one"]),
     ("zeros of each sign", ["-0", "one", "qa", "-0"], ["-0", "-0", "one", "four"], ["0", "-0", "-0", "one"]),

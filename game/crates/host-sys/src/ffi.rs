@@ -234,13 +234,13 @@ unsafe extern "C" {
     pub fn hos_log_at(level: c_int, fmt: *const c_char, ...);
     /// The host's monotonic clock in nanoseconds.
     pub fn hos_now_ns() -> i64;
-    /// The calling thread's CPU time in nanoseconds (Windows: in the scheduler's ticks), the wall clock where the
+    /// The calling thread's CPU time in nanoseconds (Windows: from its cycle count), the monotonic clock where the
     /// system answers neither.
     pub fn hos_thread_cpu_ns() -> i64;
     /// The calling thread's page faults that waited for the disk so far, -1 where they are not counted.
     pub fn hos_thread_major_faults() -> i64;
-    /// The calling thread's user-mode CPU time in nanoseconds (Linux `ru_utime`, Windows `GetThreadTimes`' user time),
-    /// its whole CPU time where the system tells them not apart.
+    /// The calling thread's user-mode CPU time in nanoseconds (Linux `ru_utime`), its whole CPU time where the system
+    /// tells them not apart finely (Windows).
     pub fn hos_thread_user_ns() -> i64;
     /// The game's presents so far (a `volatile int64_t`): the log's frame number.
     pub static hos_present_count: AtomicI64;

@@ -1514,20 +1514,65 @@ void hos_note_slept(int64_t ns) {
 }
 
 /* (game_host.h, the game side's time::thread_cpu_ns and time::major_faults: the mods' time budgets and the slow calls'
-   notes) The calling thread's CPU time in ns: Windows' GetThreadTimes (its kernel and user time, counted in the
-   scheduler's ticks, ~15.6 ms), elsewhere the thread's CPU clock; the wall clock when neither answers. And its page faults
-   that waited for the disk so far, -1 where they are not counted (Windows, the web) */
+   notes) The calling thread's CPU time in ns: Windows' count of the thread's cycles (below), elsewhere the thread's CPU
+   clock; the monotonic clock when neither answers. And its page faults that waited for the disk so far, -1 where they are
+   not counted (Windows, the web) */
 #if !defined(_WIN32) && defined(__linux__)
 #include <sys/resource.h>
 #include <time.h>
 #endif
+#ifdef _WIN32
+/* Windows: QueryThreadCycleTime, the timestamp counter's ticks the thread ran (kernel and user, none while it waits for a
+   core). Not GetThreadTimes: its times step by the scheduler's tick, so a 0.2 ms callback that ran across one read as
+   15.6 ms and the mods' budgets faulted it. A tick's length is measured once, over 1 ms of the monotonic clock: the
+   x86-64 processors the game runs on count at one rate whatever the core's clock does (Microsoft's warning against
+   converting the count is of processors that do not). Not asked of CPUID's invariant bit, which virtual machines hide. */
+#ifndef HOS_RDTSC   /* (the clock's test gives its own) */
+#include <x86intrin.h>
+#define HOS_RDTSC() __rdtsc()
+#endif
+/* the counter and the monotonic clock, read as nearly at once as 5 tries get (a preemption between them left out) */
+static void cycle_pair(uint64_t *tsc, int64_t *ns) {
+    uint64_t best = UINT64_MAX;
+    for (int i = 0; i < 5; i++) {
+        const uint64_t a = HOS_RDTSC();
+        const int64_t n = hos_now_ns();
+        const uint64_t b = HOS_RDTSC();
+        if (b - a < best) best = b - a, *tsc = a + (b - a) / 2, *ns = n;
+    }
+}
+/* The ns of one cycle of a thread's count, negative when the system keeps no count that goes with the timestamp counter.
+   Measured by the first thread to ask; every thread then uses the one that was published first, so no thread's reads
+   change scale between two of them */
+static double thread_cycle_ns(void) {
+    static double published;   /* 0: not measured yet */
+    double per;
+    __atomic_load(&published, &per, __ATOMIC_RELAXED);
+    if (per != 0) return per;
+    double mine = -1;
+    uint64_t t0 = 0, t1 = 0;
+    int64_t n0 = 0, n1 = 0;
+    unsigned long long c0, c1;
+    cycle_pair(&t0, &n0);
+    if (QueryThreadCycleTime(GetCurrentThread(), &c0)) {
+        while (hos_now_ns() - n0 < 1000000) {}
+        if (QueryThreadCycleTime(GetCurrentThread(), &c1)) {
+            cycle_pair(&t1, &n1);
+            /* (the thread's count moved, and no further than the counter did: they count the same cycles) */
+            if (c1 > c0 && t1 > t0 && c1 - c0 <= (t1 - t0) + (t1 - t0) / 8) mine = (double)(n1 - n0) / (double)(t1 - t0);
+        }
+    }
+    if (!__atomic_compare_exchange(&published, &per, &mine, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return per;
+    if (mine < 0) hos_log("clock: no count of a thread's cycles here: the mods' time budgets go by the monotonic clock");
+    return mine;
+}
+#endif
 int64_t hos_thread_cpu_ns(void) {
 #ifdef _WIN32
-    FILETIME created, ended, kernel, user;
-    if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) return hos_now_ns();
-    const uint64_t k = (uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime;
-    const uint64_t u = (uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime;
-    return (int64_t)((k + u) * 100);
+    const double per = thread_cycle_ns();
+    unsigned long long cycles;
+    if (per > 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles)) return (int64_t)((double)cycles * per);
+    return hos_now_ns();
 #elif defined(CLOCK_THREAD_CPUTIME_ID)
     struct timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)) return hos_now_ns();
@@ -1537,11 +1582,7 @@ int64_t hos_thread_cpu_ns(void) {
 #endif
 }
 int64_t hos_thread_user_ns(void) {
-#ifdef _WIN32
-    FILETIME created, ended, kernel, user;
-    if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) return hos_thread_cpu_ns();
-    return (int64_t)(((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime) * 100);
-#elif defined(__linux__) && defined(RUSAGE_THREAD)
+#if !defined(_WIN32) && defined(__linux__) && defined(RUSAGE_THREAD)
     struct rusage u;
     if (getrusage(RUSAGE_THREAD, &u)) return hos_thread_cpu_ns();
     return (int64_t)u.ru_utime.tv_sec * 1000000000LL + (int64_t)u.ru_utime.tv_usec * 1000LL;

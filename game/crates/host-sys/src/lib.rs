@@ -508,7 +508,8 @@ pub mod time {
     }
 
     /// The calling thread's user-mode CPU time, in nanoseconds: what the mods' time budgets count. The kernel's time
-    /// for the thread (its page faults, zram's decompression, the system calls) is [`thread_cpu_ns`] less this.
+    /// for the thread (its page faults, zram's decompression, the system calls) is [`thread_cpu_ns`] less this; on
+    /// Windows the two are the thread's whole CPU time, the kernel's in it.
     #[must_use]
     pub fn thread_user_ns() -> i64 {
         #[cfg(not(feature = "fake"))]

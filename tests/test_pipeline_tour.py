@@ -779,11 +779,13 @@ def folder_kept(tour):
         tour.restore_ini(ini, tour.set_ini(ini, [("dlss", "0")]))
         if open(ini).read() != "dlss=1\n":
             fail("the options file is not put back")
-        # the executable: bin/'s in a builder's folder, whose top-level longshot starts the launcher
-        open(os.path.join(game, "longshot"), "w").close()
+        # the executable: the game folder's own, where today's builder puts it, before an older builder's bin/
+        name = "longshot.exe" if os.name == "nt" else "longshot"
+        open(os.path.join(game, name), "w").close()
         os.makedirs(os.path.join(game, "bin"))
-        if bridge.game_exe(game) != os.path.join(game, "bin", "longshot.exe" if os.name == "nt" else "longshot"):
-            fail("game_exe starts the builder's launcher, not bin/'s game: %s" % bridge.game_exe(game))
+        open(os.path.join(game, "bin", name), "w").close()
+        if bridge.game_exe(game) != os.path.join(game, name):
+            fail("game_exe starts an older builder's bin/ game, not the folder's own: %s" % bridge.game_exe(game))
     for bad in ("0-3,", "x", "5-2"):
         try:
             tour.cpu_list(bad)

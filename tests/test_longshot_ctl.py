@@ -469,9 +469,9 @@ class GamePaths(unittest.TestCase):
             self.assertEqual(m.game_exe(tmp), str(game / name))
             (game / "bin").mkdir()
             (game / "bin" / name).touch()
-            self.assertEqual(m.game_exe(tmp), str(game / "bin" / name))
-            (game / "bin" / name).unlink()
-            self.assertEqual(m.game_exe(tmp), str(game / "bin" / name))
+            self.assertEqual(m.game_exe(tmp), str(game / name), "the folder's own game first")
+            (game / name).unlink()
+            self.assertEqual(m.game_exe(tmp), str(game / "bin" / name), "an older builder's bin/ when it has no other")
             self.assertEqual(m.game_exe(tmp, str(game / "custom")), str(game / "custom"))
 
 

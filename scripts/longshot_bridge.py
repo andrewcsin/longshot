@@ -297,14 +297,13 @@ def test_run_env(env):
 
 
 def game_exe(game, exe=None):
-    """A builder folder's root executable is the launcher, not the game; a source build has no bin folder"""
+    """The game folder's own `longshot` (`longshot.exe` on Windows), as today's builder puts it; an older builder's
+    folder kept it in `bin/` (build-driver's game_program, which a new build's sweep_old_builders tidies away)"""
     if exe:
         return os.path.abspath(exe)
     name = "longshot.exe" if WINDOWS else "longshot"
-    nested = os.path.join(game, "bin", name)
-    if os.path.isfile(nested) or os.path.isdir(os.path.join(game, "bin")):
-        return nested   # (an incomplete builder folder must not fall back to its launcher)
-    return os.path.join(game, name)
+    top, nested = os.path.join(game, name), os.path.join(game, "bin", name)
+    return nested if not os.path.isfile(top) and os.path.isfile(nested) else top
 
 
 def hos_steps(script):

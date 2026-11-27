@@ -345,6 +345,64 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
 
 Screenshots and dumps reach gigabytes: look at them on your PC, then delete them.
 
+### Run your own in-game checks
+
+`dev.py check --checks <folder>` runs check groups you keep outside the repository (what to play and what to look for
+in your change) on this checkout's newest build, building no more than the change needs and launching the game as few
+times as it can. Run it in the background: every build and launch is a job of the [queue](#share-a-pc-the-job-queue).
+
+```sh
+python -I scripts/dev.py check --checks ~/my-checks                 # every group
+python -I scripts/dev.py check --checks ~/my-checks --only-failed   # the groups that did not pass last time
+python -I scripts/dev.py check --checks ~/my-checks boot settings   # those two
+python -I scripts/dev.py check --checks ~/my-checks --dry-run       # what it would build and launch
+python -I scripts/dev.py check --checks ~/my-checks --status        # the last build and each group's last result
+```
+
+What changed since the last build that passed (`jj diff --name-only` from it, the working copy included) decides the
+build (`--build` overrides it):
+
+| Change | Build |
+|---|---|
+| Nothing a build reads (docs, checks, developer tools) | none: the last build |
+| Only TypeScript system mods: `game/mods/<m>/src/**` and `mod.json` of a mod with no `Cargo.toml`, with no `abi`, `api`, `hooks`, `sites`, `permissions`, `id`, `runtime` or `system` change in its `mod.json` (compared parsed) | none: the last build, with `HOS_SYSTEM_MODS_DIR` set to a copy of the checkout's `game/mods` |
+| The lifter's or the builder's crates, the hook sites (`game/sites/`, `site-table`, `game-sites`, any `sites.toml`), `gen/`, a `Cargo.lock` | a whole build into the check's own game folder, its shaders prepared from the PC's shared cache |
+| Anything else | `dev.py pack --own-work` and `dev.py rt`: a pack on the PC's shared base, in its own warm work folder |
+
+It never moves the shared base (agree with the PC's other users before anyone builds a newer one). The groups that
+name the same launch share one game launch and one job in shared mode; the launches run side by side as the queue's
+shared slots allow. A crash in a group fails that group; the launch starts again with the groups after it. Each
+launch plays its own copy of the build, and the caches it grew go back into the check's build for the next run. The
+state (the last build and each group's last result, with the revision it ran at) and each run's folders are in the
+development folder's `checks/<name>--<checkout>/`, never in the checkout.
+
+The checks folder holds `checks.json` (or name a file of your own); the full format is in
+`scripts/devtools/checks.py`:
+
+```json
+{
+  "name": "mine",
+  "driver": ["python3", "-I", "{checks}/drv.py", "{batch}"],
+  "launches": {"menu": {"setup": ["sh", "{checks}/mic.sh", "start", "{out}/mic"], "teardown": ["sh", "{checks}/mic.sh", "stop", "{out}/mic"]}},
+  "groups": {
+    "boot": {"launch": "menu", "steps": ["python3", "-I", "{checks}/gen.py", "boot", "{batch}", "{tree}"],
+             "judge": ["python3", "-I", "{checks}/chk.py", "boot", "{group_out}", "{batch}"]},
+    "keys": {"run": ["sh", "{checks}/keys.sh", "{game}", "{tree}", "{group_out}"]}
+  }
+}
+```
+
+- A group gives `steps` (a command that writes its control-bridge steps, one JSON object a line, to `{steps}`) or
+  `run` (a command that plays the game itself, in a launch of its own), and a `judge` that prints `PASS`, `FAIL` and
+  `INFO` lines. It passes with a `PASS` and no `FAIL`.
+- The `driver` plays a launch's steps, `{batch}/cmd.txt`: each group's steps behind an `{"op": "check", "name": ...}`
+  line, an `{"op": "exit"}` at the end. It appends `{"check": <group>, "state": "start" | "done" | "crashed"}` lines to
+  `$CHECK_PROGRESS` as it goes, which is how a crash is pinned on a group.
+- A launch's `setup` prints `NAME=VALUE` lines that join its environment; its `teardown` runs whatever happened.
+  `"gate"` is a command run before each job is queued until it exits 0, a memory check for instance.
+- Placeholders: `{checks}`, `{tree}`, `{game}` (the launch's copy), `{builder}`, `{out}` (the launch's folder),
+  `{batch}`, `{group}`, `{group_out}`, `{steps}`, `{run}`.
+
 ### Several scenarios in one start
 
 `scripts/scenarios.py <game folder> <scenario.json>... [--out DIR] [--window] [--wrapper JSON]` starts the game once

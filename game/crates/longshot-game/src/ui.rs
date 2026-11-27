@@ -121,9 +121,29 @@ unsafe fn input_of(c: &InputC) -> Input {
     }
 }
 
+/// The one thread that presents (`game_ui_present`): the first to call. The frame it is handed points into the UI
+/// thread's shared `held` frame, which the next present frees, so a second presenting thread would free the frame the
+/// first still reads.
+static PRESENTER: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// Whether this thread is `owner`'s presenter (the first to ask is); another is refused, said once.
+fn is_presenter(owner: &OnceLock<std::thread::ThreadId>) -> bool {
+    let me = std::thread::current().id();
+    if *owner.get_or_init(|| me) == me {
+        return true;
+    }
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| {
+        host_sys::log::warn(
+            "mods: UI: game_ui_present called from a second thread: only the first presenting thread gets frames",
+        );
+    });
+    false
+}
+
 /// One present: its input handed to the UI thread and the newest frame given back (the renderer's until its next
-/// call), and what the UI asks of the renderer in `out`. Null while UI is off or before its first frame. The thread
-/// that presents, one caller.
+/// call), and what the UI asks of the renderer in `out`. Null while UI is off or before its first frame, and on any
+/// thread but the first that presented (`is_presenter`).
 ///
 /// # Safety
 ///
@@ -136,6 +156,9 @@ pub unsafe extern "C" fn game_ui_present(
     out: *mut OutputC,
 ) -> *const FrameC {
     let Some(t) = thread() else { return std::ptr::null() };
+    if !is_presenter(&PRESENTER) {
+        return std::ptr::null();
+    }
     // SAFETY: the caller's: null or a valid input.
     let (unit, safe) = unsafe { input.as_ref() }.map_or((0.0, 0.0), |c| (c.menu_unit, c.menu_safe));
     // SAFETY: the caller's: null or a valid input.
@@ -215,4 +238,18 @@ pub unsafe extern "C" fn game_ui_font(data: *const u8, len: usize) {
     // SAFETY: the caller's: `len` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
     t.lock().unwrap_or_else(PoisonError::into_inner).send(Msg::Font(bytes));
+}
+
+#[cfg(test)]
+mod presenter_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_presenting_thread_gets_frames() {
+        let owner = OnceLock::new();
+        assert!(is_presenter(&owner) && is_presenter(&owner), "the first thread, again and again");
+        std::thread::scope(|s| {
+            assert!(!s.spawn(|| is_presenter(&owner)).join().unwrap(), "a second thread is refused");
+        });
+    }
 }

@@ -864,6 +864,12 @@ int hos_sandbox_start(int argc, char **argv) {
     dlss_dir(&in);
     mod_store_dirs(&in);
     dev_mod_dirs(&in);
+    /* (development: the built-in script mods read from their sources, game/crates/api/src/system.rs; a narrow folder only) */
+    {
+        const char *sys = whole(env("HOS_SYSTEM_MODS_DIR"), NULL);
+        if (sys && is_dir(sys) && sbx_folder_narrow(sys, in.home)) add_to(in.read_only, SBX_LIST_MAX, sys);
+        else if (sys) say("sandbox: HOS_SYSTEM_MODS_DIR=%s is not read: not a folder, or the home, the root or a system folder", sys);
+    }
     diagnostic_dirs(&in);
     /* a private /tmp of the game's own, as TMPDIR (set before any thread: setenv is not safe with others running) */
     char tmp[64];

@@ -451,6 +451,34 @@ mod tests {
     use crate::style::rgba8;
 
     #[test]
+    fn a_wide_faint_gradient_is_dithered_so_it_shows_no_bands() {
+        // (the start-up screen's glow: 33 8-bit steps of blue over 960 px)
+        let q = Quad {
+            rect: [0.0, 0.0, 1920.0, 2.0],
+            uv: [0.0, 1.0, 960.0, 960.0],
+            color: rgba8(8, 9, 12, 255),
+            border_color: rgba8(21, 28, 45, 255),
+            kind: quad::GRADIENT,
+            ..Quad::default()
+        };
+        let stored = |x: f32| {
+            let c = gradient(&q, [x + 0.5, 0.5]);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 to 255")]
+            let b = (srgb_encode(c[2]) * 255.0).round() as u8;
+            b
+        };
+        let row: Vec<u8> = (0..960u16).map(|x| stored(f32::from(x))).collect();
+        assert!(row[0].abs_diff(45) <= 1 && row[959].abs_diff(12) <= 1, "its centre and its edge: {row:?}");
+        // (undithered, each of the 33 steps would be one hard edge; dithered, the two sides of each mix over a width)
+        let changes = row.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(changes > 200, "{changes} changes: bands");
+        // (the dither moves a pixel by one step at most: no speckle)
+        for (i, w) in row.windows(2).enumerate() {
+            assert!(w[0].abs_diff(w[1]) <= 2, "a jump at {i}: {w:?}");
+        }
+    }
+
+    #[test]
     fn each_side_of_a_border_has_its_own_width() {
         let q = Quad {
             rect: [0.0, 0.0, 40.0, 20.0],

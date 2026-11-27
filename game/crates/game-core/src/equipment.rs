@@ -122,7 +122,10 @@ pub fn select_for_test(owner: &str, name: Option<&str>) -> bool {
     let slot = match name {
         None => None,
         Some(name) => {
-            let Some(i) = r.find(name.as_bytes()).filter(|&i| r.items[i].as_ref().is_some_and(|v| v.owner == owner)) else { return false };
+            let Some(i) = r.find(name.as_bytes()).filter(|&i| r.items[i].as_ref().is_some_and(|v| v.owner == owner))
+            else {
+                return false;
+            };
             Some(i)
         }
     };
@@ -257,9 +260,11 @@ fn order_shortcut_tiles(model: u64, table: u64) -> Option<()> {
     for i in 0..u64::from(count) {
         let entry = mem::read_ptr(tiles, i * 8)?;
         let index = mem::read::<u32>(entry, 0)?;
-        let custom = index < row_count && mem::read_ptr(rows, u64::from(index) * 8)
-            .and_then(|row| mem::read_ptr(row, 0x60))
-            .and_then(|key| name_at(key, &mut [0; CAP]).map(independent_pane)) == Some(true);
+        let custom = index < row_count
+            && mem::read_ptr(rows, u64::from(index) * 8)
+                .and_then(|row| mem::read_ptr(row, 0x60))
+                .and_then(|key| name_at(key, &mut [0; CAP]).map(independent_pane))
+                == Some(true);
         needs_move |= saw_native && custom;
         saw_native |= !custom;
         entries.push((custom, entry));
@@ -332,11 +337,22 @@ pub(crate) fn inventory_missing_equip(site: &mut SiteCx<'_, '_>) -> i32 {
 /// Whether independent shortcut rows can safely wait for a pause-menu pane on this build.
 pub fn independent_slots_available() -> bool {
     [
-        "items.inventoryBind", "items.inventoryRefreshRow", "items.inventoryUpdateWidget",
-        "items.inventoryFocusWidget", "items.inventoryButtonWidget", "items.inventoryEquipWidget",
-        "items.inventoryIconWidget", "items.inventoryEquipRefresh", "items.inventoryOpenWidget",
-        "items.inventoryCloseWidget", "items.inventoryFrameWidget", "items.inventoryCursorWidget", "items.shortcutOrder",
-    ].iter().all(|name| game_sites::placed(name))
+        "items.inventoryBind",
+        "items.inventoryRefreshRow",
+        "items.inventoryUpdateWidget",
+        "items.inventoryFocusWidget",
+        "items.inventoryButtonWidget",
+        "items.inventoryEquipWidget",
+        "items.inventoryIconWidget",
+        "items.inventoryEquipRefresh",
+        "items.inventoryOpenWidget",
+        "items.inventoryCloseWidget",
+        "items.inventoryFrameWidget",
+        "items.inventoryCursorWidget",
+        "items.shortcutOrder",
+    ]
+    .iter()
+    .all(|name| game_sites::placed(name))
 }
 pub(crate) fn inventory_selected(site: &mut SiteCx<'_, '_>) -> i32 {
     let c = site.guest();

@@ -793,9 +793,13 @@ pub(crate) fn set_item_use(selected: bool) {
 /// Apply the native item-trigger reservation, including waiting for both buttons to be released.
 pub fn filter_item_use(raw: u32, buttons: u32) -> u32 {
     with(|h| {
-        if h.pad.item_use == 0 { return buttons; }
+        if h.pad.item_use == 0 {
+            return buttons;
+        }
         let triggers = (1 << 8) | (1 << 9);
-        if h.pad.item_use == 2 && (raw | buttons) & triggers == 0 { h.pad.item_use = 0; }
+        if h.pad.item_use == 2 && (raw | buttons) & triggers == 0 {
+            h.pad.item_use = 0;
+        }
         buttons & !triggers
     })
 }

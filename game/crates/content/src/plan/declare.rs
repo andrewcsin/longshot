@@ -505,7 +505,9 @@ fn actor_ok(c: &Content, d: &Json, item: bool) -> R<String> {
         icon_ok(d.get("icon"))?;
         slot_ok(d.get("slot"))?;
         if let Some(id) = d.get("slot").and_then(|s| str_field(s, "id"))
-            && c.decls.iter().any(|e| e.kind == Kind::Item && e.json.get("slot").and_then(|s| str_field(s, "id")) == Some(id))
+            && c.decls
+                .iter()
+                .any(|e| e.kind == Kind::Item && e.json.get("slot").and_then(|s| str_field(s, "id")) == Some(id))
         {
             bail!("the item slot {id} is already assigned in this mod");
         }

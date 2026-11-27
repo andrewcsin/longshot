@@ -121,7 +121,9 @@ fn custom_equipment_uses_the_mods_content_and_native_selection_state() {
     let mut table = Dict::new();
     table.insert("ItemArray", Node::Array(vec![Node::Dict(row)]));
     let bytes = Document { big_endian: false, version: 7, root: Some(Node::Dict(table)) }.write().unwrap();
-    let s = a_mod("usable-items", r#"
+    let s = a_mod(
+        "usable-items",
+        r#"
 import {registerUsable, isSelected, setUsableCount} from "longshot/items";
 import {update} from "longshot/game";
 import log from "longshot/log";
@@ -129,7 +131,8 @@ registerUsable(":First");
 setUsableCount(":First", 7);
 registerUsable(":First");
 update.on(() => log.info(String(isSelected(":First"))));
-"#, &r#"export default { selection: async (game, assert) => {
+"#,
+        &r#"export default { selection: async (game, assert) => {
     game.romfs.add("UI/Pouch/PouchTable/PouchTable.game__ui__PouchTable.bgyml", BYTES);
     await game.frames(1);
     assert.equal(game.content.error, null);
@@ -155,13 +158,22 @@ update.on(() => log.info(String(isSelected(":First"))));
     game.revoke("input.write");
     await game.frames(1);
     assert.equal(game.usableDisplay(":First"), null);
-} }"#.replace("BYTES", &serde_json::to_string(&bytes).unwrap()));
-    s.write("mod.json", MANIFEST.replace("\"state.read\", \"ui.hud\"", "\"state.read\", \"items.read\", \"input.write\", \"content.add\"")
-        .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"));
-    s.write("src/content.js", r#"
+} }"#
+            .replace("BYTES", &serde_json::to_string(&bytes).unwrap()),
+    );
+    s.write(
+        "mod.json",
+        MANIFEST
+            .replace("\"state.read\", \"ui.hud\"", "\"state.read\", \"items.read\", \"input.write\", \"content.add\"")
+            .replace("\"settings\":", "\"content\": \"src/content.js\", \"multiplayer\": \"all\", \"settings\":"),
+    );
+    s.write(
+        "src/content.js",
+        r#"
 import {item} from "longshot/content";
 for (const id of ["First", "Second"]) item({id, from: "Item_Test", slot: {id}});
-"#);
+"#,
+    );
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "selection").status, Status::Passed, "{r:#?}");
 }

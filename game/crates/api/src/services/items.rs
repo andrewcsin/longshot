@@ -554,7 +554,11 @@ impl ItemsApi for Services {
             return Err(ApiError::argument("count must be -1 through 99"));
         }
         let name = self.own_usable_name(cx.mod_id, item)?;
-        if game_core::equipment::set_count(cx.mod_id.as_str(), &name, count as i32) { Ok(()) } else { Err(not_an_item(item)) }
+        if game_core::equipment::set_count(cx.mod_id.as_str(), &name, count as i32) {
+            Ok(())
+        } else {
+            Err(not_an_item(item))
+        }
     }
 
     fn grant(&self, cx: &mut CallCx<'_>, item: &str, options: &GrantOptions, promise: Promise) -> ApiResult<()> {

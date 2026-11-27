@@ -309,16 +309,20 @@ mod tests {
 
     fn run_site(name: &str, regs: &mut guest::Ctx) -> i32 {
         let callback = callbacks().into_iter().find(|cb| cb.site == name);
-        callback.as_ref().zip(SiteId::by_name(name))
-            .map_or(0, |(cb, site)| cb.handler.run_for_test(site, regs))
+        callback.as_ref().zip(SiteId::by_name(name)).map_or(0, |(cb, site)| cb.handler.run_for_test(site, regs))
     }
 
     #[test]
     fn inventory_widget_passes_skip_only_unbound_widgets() {
         let mut regs = guest::Ctx::zeroed();
         regs.x.fill(0x8000_1000);
-        for (name, reg) in [("items.inventoryIconWidget", 8), ("items.inventoryOpenWidget", 8),
-            ("items.inventoryCloseWidget", 8), ("items.inventoryFrameWidget", 8), ("items.inventoryCursorWidget", 22)] {
+        for (name, reg) in [
+            ("items.inventoryIconWidget", 8),
+            ("items.inventoryOpenWidget", 8),
+            ("items.inventoryCloseWidget", 8),
+            ("items.inventoryFrameWidget", 8),
+            ("items.inventoryCursorWidget", 22),
+        ] {
             for (widget, skip) in [(0x8000_2000, 0), (0, 1), (0x8000_3000, 0)] {
                 regs.x[reg] = widget;
                 assert_eq!(run_site(name, &mut regs), skip, "{name}: widget {widget:#x}");

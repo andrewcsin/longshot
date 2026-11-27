@@ -1403,7 +1403,9 @@ pub mod input {
     pub fn pad_item_use(selected: bool) {
         #[cfg(not(feature = "fake"))]
         // SAFETY: a value call; the host updates an atomic flag.
-        unsafe { crate::ffi::hos_pad_item_use(i32::from(selected)); }
+        unsafe {
+            crate::ffi::hos_pad_item_use(i32::from(selected));
+        }
         #[cfg(feature = "fake")]
         crate::fake::set_item_use(selected);
     }

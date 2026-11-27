@@ -2001,10 +2001,18 @@ mod tests {
         use crate::byml::Dict;
         struct Pouch(Vec<u8>);
         impl GameFiles for Pouch {
-            fn model_of(&self, _: &str) -> Result<GameModel, String> { unreachable!() }
-            fn file(&self, _: &str) -> Option<Vec<u8>> { Some(self.0.clone()) }
-            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> { unreachable!() }
-            fn runs(&self, _: &str) -> Result<bool, String> { unreachable!() }
+            fn model_of(&self, _: &str) -> Result<GameModel, String> {
+                unreachable!()
+            }
+            fn file(&self, _: &str) -> Option<Vec<u8>> {
+                Some(self.0.clone())
+            }
+            fn schedule_of(&self, _: &str) -> Result<GameSchedule, String> {
+                unreachable!()
+            }
+            fn runs(&self, _: &str) -> Result<bool, String> {
+                unreachable!()
+            }
         }
         let mut alt = Dict::new();
         alt.insert("ActorShort", Node::String(b"Item_Tool".to_vec()));
@@ -2018,7 +2026,9 @@ mod tests {
         let mut c = Content::new("test/tools", "");
         let actor = c.declare("item", br#"{"id":"Tool","from":"Item_Tool","slot":{"id":"Primary"}}"#).unwrap();
         assert!(c.declare("item", br#"{"id":"Other","from":"Item_Tool","slot":{"id":"Primary"}}"#).is_err());
-        assert!(c.declare("item", br#"{"id":"Other","from":"Item_Tool","slot":{"with":"Item_Tool","id":"X"}}"#).is_err());
+        assert!(
+            c.declare("item", br#"{"id":"Other","from":"Item_Tool","slot":{"with":"Item_Tool","id":"X"}}"#).is_err()
+        );
         c.declare("item", br#"{"id":"Upgrade","from":"Item_Tool","slot":{"with":"Item_Tool"}}"#).unwrap();
         let game = Game { files: Some(&rom), pouch_table: Some("table"), ..Game::default() };
         let patch = c.pouch_patch(&game).unwrap().unwrap();

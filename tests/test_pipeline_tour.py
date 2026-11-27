@@ -167,7 +167,9 @@ def source(tour, a):
     for key in tour.BASE_INI:
         if key not in keys:
             fail("%s: no Insert menu row writes it to longshot_options.ini" % key)
-    if tour.BASE_INI["frame_rate_cap"] != "6" or "Uncapped" not in re.search(r"tx_fps_cap\(int v\) \{(.*?)\}", menu, re.S).group(1).split(",")[6]:
+    # (#2434 f: the row is system/graphics' declaration: its saved value is its choice's place plus its "first")
+    cap = next(s for s in mod_manifest.read(ROOT / "game" / "mods" / "graphics")["settings"] if s["id"] == "frame_rate_cap")
+    if tour.BASE_INI["frame_rate_cap"] != "6" or cap["options"][6 - cap.get("first", 0)] != "Uncapped":
         fail("frame_rate_cap=6 is not Uncapped")
     # the lists the tour moves aside and reads: the notes and play's lists in the game folder's cache/ (the tour starts the game
     # itself: no LONGSHOT_SHADER_CACHE, which only longshot-builder's play sets), the shipped one beside the game (and a build

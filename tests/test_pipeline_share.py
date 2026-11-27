@@ -183,37 +183,45 @@ def check_cxx(cxx, tmp):
         assert run("xdg", t / "dirs").stdout.strip() == "[%s]" % want, (text, run("xdg", t / "dirs").stdout)
 
 
+def decl_all(key):
+    sys.path.insert(0, str(ROOT / "tests"))
+    from area_settings import setting
+    return setting(key)
+
+
 def check_sources():
     menu = menu_sources()   # (vk_menu.cpp and its modules' rows, #1633)
     rows = (ROOT / "gpu" / "vk" / "upscaler_rows.h").read_text(encoding="utf-8")
-    # the builder names the options as the menu does
-    m = re.search(r"const char\* tx_upscaler\(int\) \{\s*static const char\* t\[ur::kUpscalers\] = \{(.*?)\};", menu, re.S)
-    assert m and tuple(re.findall(r'"([^"]*)"', m.group(1))) == share.UPSCALERS, "the Upscaler's names differ from the menu's"
-    # (frame_generation= 0 Off, 1 Auto, 2..8 Fixed: the menu names the mode in tx_framegen and the Fixed multiplier in
-    # tx_framegen_mult, gpu/vk/menu/framegen.cpp, #2383)
-    m = re.search(r'const char\* tx_framegen\(int v\) \{.*?if \(v <= 0\) return "([^"]*)";\s*if \(v == 1\) return "([^"]*)";', menu, re.S)
-    mult = re.search(r"const char\* tx_framegen_mult\(int v\) \{\s*static const char\* const t\[\] = \{(.*?)\};", menu, re.S)
-    assert m and mult and (m.group(1), m.group(2), *re.findall(r'"([^"]*)"', mult.group(1))) == share.FRAMEGEN, \
+    # the builder names the options as the menu does (#2434 f: their declarations, the graphics and hdr mods')
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from devtools import mod_manifest
+    decl = {s["id"]: s for m in ("graphics", "hdr") for s in mod_manifest.read(ROOT / "game" / "mods" / m).get("settings", [])}
+    assert tuple(decl["dlss"]["options"]) == share.UPSCALERS, "the Upscaler's names differ from the menu's"
+    # (frame_generation= in the options file as the renderer keeps it: 0 Off, 1 Auto, 2..8 Fixed at that multiplier: the
+    # mode's choices and the multiplier's range, in x)
+    mode, mult = decl["frame_generation"], decl["frame_generation_multiplier"]
+    names = (*mode["options"][:2], *("%dx" % n for n in range(mult["min"], mult["max"] + 1)))
+    assert mode["options"][2] == "Fixed" and mult.get("unit") == "x" and names == share.FRAMEGEN, \
         "Frame generation's names differ from the menu's"
-    hdr = (ROOT / "gpu" / "vk" / "menu" / "hdr.cpp").read_text(encoding="utf-8")   # (the HDR rows' module, #1633)
-    m = re.search(r'const char\* tx_hdr\(int v\) \{ return v == 1 \? "([^"]*)" : v == 2 \? "([^"]*)" : "([^"]*)"; \}', hdr)
-    assert m and (m.group(3), m.group(1), m.group(2)) == share.HDR, "HDR's names differ from the menu's"
+    assert tuple(decl["hdr"]["options"]) == share.HDR, "HDR's names differ from the menu's"
     m = re.search(r"constexpr int kPercent\[\] = \{([^}]*)\}", rows)
     assert m and tuple(int(x) for x in m.group(1).split(",")) == share.PERCENT, "the Render resolution's shares differ"
     m = re.search(r"constexpr Out kOutputs\[\] = \{(.*?)\};", menu)
     assert m and tuple((int(a), int(b)) for a, b in re.findall(r"\{(\d+), (\d+)\}", m.group(1))) == share.OUTPUTS
-    # the row, on the Debug tab under the Developer heading (the tab lists only the rows after it)
-    assert re.search(r'\{TAB_DEBUG, "Save my pipeline list", nullptr,', menu), "the menu has no Save my pipeline list row on the Debug tab"
-    at_row, at_head = menu.find('"Save my pipeline list", nullptr'), menu.find('{TAB_DEBUG, "Developer", nullptr')
+    # the row: system/developer's button on the Debug tab, under the Developer heading of the menu mod's layout, labelled
+    # Save; its press the pipeline list module's MENU_PRESS; its value (Save, Saved, Not saved) settings-host's from the
+    # renderer's status (pipeline_list)
+    row = decl_all("save_pipeline_list")
+    assert row and row["type"] == "button" and row.get("verb") == "Save" and row["place"]["tab"] == "debug", \
+        "the menu has no Save my pipeline list row on the Debug tab"
+    layout = (ROOT / "game" / "mods" / "menu" / "src" / "layout.ts").read_text(encoding="utf-8")
+    at_head, at_row = layout.find('{ heading: "developer", label: "Developer" }'), layout.find('"save_pipeline_list"')
     assert 0 < at_head < at_row, "the row is not under the Debug tab's Developer heading"
-    # (#1633: a module's button; the row, gpu/vk/menu/pipeline_list.cpp's; the menu system mod draws it from its declaration,
-    # its press by key: settings_decl_tick runs its on_activate, and its text comes with its state, menu_decl_state)
-    assert '.key = "save_pipeline_list"' in menu and '.section("developer")' in menu and \
-        '.choices = {"Save", "Saved", "Not saved"}' in menu
-    assert 'share_value.empty() ? std::string("Save") : share_value' in menu, "the row says nothing after a save"
-    assert '.verb = "Save"' in menu and "if (st && st->verb) d.verb = " in menu, "a prompt says Open for Save my pipeline list"
-    assert ".on_activate = MENU_HOOK(share_pipeline_list)" in menu, "a press of the row does not save the list"
-    assert "st->on_activate();" in body_of(menu, "void settings_decl_tick() {"), "a press of a module's button does nothing"
+    assert 'MENU_PRESS(save_pipeline_list, "save_pipeline_list", false) { share_pipeline_list(); }' in menu, \
+        "a press of the row does not save the list"
+    assert 'return share_value.empty() ? 0 : share_value == "Saved" ? 2 : 3;' in menu, "the row says nothing after a save"
+    host = (ROOT / "game" / "crates" / "api" / "src" / "services" / "settings_host.rs").read_text(encoding="utf-8")
+    assert '2 => "Saved",' in host and '3 => "Not saved",' in host and '_ => "Save",' in host
     body = menu[menu.find("void share_pipeline_list() {"):]
     body = body[:body.index("\n}\n")]
     assert "ps::share_zip(" in body and "state_list_snapshot(" in body and "ps::check_list(" in body

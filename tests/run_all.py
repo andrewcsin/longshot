@@ -635,8 +635,12 @@ def main():
     # gen/shaders/STAMP says they are current; scripts/shaders.py)
     shaders = os.path.join(ROOT, "scripts", "shaders.py")
     if tools["glslang"] and os.path.isfile(shaders):   # (a tree of a test's own, made up, has none)
+        try:   # (a test that runs main() with its stderr a string buffer: no file to hand the child)
+            to = sys.stderr if sys.stderr.fileno() >= 0 else None
+        except (AttributeError, OSError, ValueError):
+            to = None
         subprocess.run([sys.executable, "-I", "-B", shaders, "all", "--glslang", tools["glslang"]], check=True,
-                       stdout=sys.stderr)   # (run_all's own output stays its own: --list, junit)
+                       stdout=to)   # (run_all's own output stays its own: --list, junit)
     elif not os.path.isfile(os.path.join(ROOT, "gen", "shaders", "STAMP")):
         print("run_all: no glslang and no gen/shaders: the shader headers are missing (mise run shaders)", file=sys.stderr)
 

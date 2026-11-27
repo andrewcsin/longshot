@@ -922,6 +922,10 @@ def test_run_other_commands_get_the_dev_folders(d):
     program = d / "longshot-builder"
     program.write_text('#!/bin/sh\nprintf "%%s\\n" "$LONGSHOT_CACHE" > %s\n' % seen, encoding="utf-8")
     program.chmod(0o755)
+    # (the builder refuses a tree without its generated shaders, which packs makes first: scripts/shaders.py all. The
+    # tree here is made up: its shaders.py has nothing to make)
+    (d / "scripts").mkdir(exist_ok=True)
+    (d / "scripts" / "shaders.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
     try:
         os.environ["LONGSHOT_DEV_HOME"] = str(d / "home")
         os.environ["LONGSHOT_BUILD"] = str(program)

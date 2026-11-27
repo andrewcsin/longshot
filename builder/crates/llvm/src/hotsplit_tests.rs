@@ -78,3 +78,22 @@ fn split_a_function_that_calls_setjmp_is_noinline() {
     let off = written(&f, &c, None);
     assert!(off.contains("(ptr noalias nocapture %c) #0 !prof"), "off: as without the switch\n{off}");
 }
+
+#[test]
+fn split_a_later_piece_s_first_block_is_written_as_off_and_a_rare_branch_keeps_a_weight_of_one() {
+    // (passes::split makes a later piece's first block at the function's entry address: the counts there are the
+    // entry block's, so its branch is written as without the switch)
+    let c = counts(&[(0x8000_1000, 1000), (0x8000_1020, 1000)], &[]);
+    let mut piece = branchy();
+    piece.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 2 });
+    assert_eq!(written(&piece, &c, Some(BTreeSet::new())), written(&piece, &c, None));
+    // (piece 0 starts at the entry for real: weighted as any function)
+    piece.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 0 });
+    assert!(written(&piece, &c, Some(BTreeSet::new())).contains("i32 0, i32 1000"));
+    // (taken once in 2^33 runs: scaled, 1 / 5 is 0; split it stays 1, the other side kept to 2^30)
+    let rare = counts(&[(0x8000_1000, 1 << 33), (0x8000_1010, 1), (0x8000_1020, 1 << 33)], &[(0x8000_1000, 1)]);
+    let on = written(&branchy(), &rare, Some(BTreeSet::new()));
+    assert!(on.contains(&format!("!{{!\"branch_weights\", i32 1, i32 {}}}", 1 << 30)), "{on}");
+    let off = written(&branchy(), &rare, None);
+    assert!(off.contains("!{!\"branch_weights\", i32 0, i32"), "off as before: {off}");
+}

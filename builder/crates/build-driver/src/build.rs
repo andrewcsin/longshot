@@ -829,6 +829,7 @@ pub fn compile_only(
 ) -> Result<build_compile::Built> {
     let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
     r.stage(Stage::Compile, "Compiling the game");
+    stages::check_hot_split(&p.work.gen_dir)?;
     let mut c = compile_options(p, upscalers, None)?;
     c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
     c.mode = mode.unwrap_or(build_compile::Mode::Game);

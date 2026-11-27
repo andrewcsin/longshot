@@ -189,12 +189,7 @@ fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
 
 /// The options that change every function's IR.
 fn codegen_text(o: &LiftOptions) -> String {
-    let mut t = format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split);
-    // (only when on: off, the text and every key are what they were)
-    if let Some(skip) = &o.hot_split {
-        t.push_str(&format!(" hot_split=1 skip={skip:x?}"));
-    }
-    t
+    format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.
@@ -214,6 +209,11 @@ fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> 
         None => k.text("npdm", "none"),
     };
     k.text("edits", EDITS);
+    // (the hot units made for hot-cold splitting: only when on, so that off the key is what it was. Each hot function's
+    // own key holds it too, so that a change of it lifts the hot units alone: Session::new)
+    if let Some(skip) = &o.hot_split {
+        k.text("hot_split", &format!("{skip:x?}"));
+    }
     match &o.profiling {
         Profiling::Off => k.text("profile", "off"),
         Profiling::Generate => k.text("profile", "generate"),
@@ -233,6 +233,24 @@ fn base_key(o: &LiftOptions) -> String {
     // (an instrumented unit counts into `@lsp.counts`: a plain lift into this gen/ keeps neither it nor its object)
     k.text("instrumented", if matches!(o.profiling, Profiling::Generate) { "yes" } else { "no" });
     k.hex()
+}
+
+/// The line of the key file a lift with [`LiftOptions::hot_split`] on writes, its skip list after it.
+const HOT_SPLIT_LINE: &str = "hot_split skip";
+
+fn hot_split_words(skip: &BTreeSet<u64>) -> String {
+    skip.iter().map(|e| format!(" {e:x}")).collect()
+}
+
+/// What the lift in `gen_dir` was made with of [`LiftOptions::hot_split`], by its key file: None, no lift there;
+/// Some(None), off; Some(Some(skip)), on, these functions left out.
+pub fn hot_split_of(gen_dir: &Path) -> Option<Option<BTreeSet<u64>>> {
+    let text = std::fs::read_to_string(gen_dir.join(KEY_FILE)).ok()?;
+    Some(
+        text.lines()
+            .find_map(|l| l.strip_prefix(HOT_SPLIT_LINE))
+            .map(|rest| rest.split_whitespace().filter_map(|w| u64::from_str_radix(w, 16).ok()).collect()),
+    )
 }
 
 /// The gen/ files a lift writes besides the units.
@@ -436,7 +454,12 @@ impl Session {
         let program = s.program();
         let key_of = |entry: u64| -> String {
             let r = s.runs(entry);
-            let text = format!("{}\n{}\n{} {:?}", program.inputs(entry), s.edits.key(entry), r.cold, r.counts);
+            let mut text = format!("{}\n{}\n{} {:?}", program.inputs(entry), s.edits.key(entry), r.cold, r.counts);
+            // (a hot function's unit is made for hot-cold splitting with the switch: its key says so, and whether the
+            // skip list names it; the other units' texts, and so their keys, are the same either way)
+            if let Some(skip) = s.o.hot_split.as_ref().filter(|_| hot.contains(&entry)) {
+                text.push_str(if skip.contains(&entry) { "\nhot_split left out" } else { "\nhot_split" });
+            }
             build_core::key::sha1_hex(text.as_bytes())
         };
         let list: Vec<(u64, u64)> = s.plan.functions.iter().map(|(&e, f)| (e, f.len() as u64)).collect();
@@ -893,7 +916,11 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
     }
     let edited = s.edits.functions.len();
     let functions = s.plan.functions.len();
-    let key_text = format!("{key}\nfunctions {functions}\nedited {edited}\nunits {}\n", all.len());
+    let mut key_text = format!("{key}\nfunctions {functions}\nedited {edited}\nunits {}\n", all.len());
+    // (with the hot units made for hot-cold splitting: a compile on its own checks its switch against it, hot_split_of)
+    if let Some(skip) = &o.hot_split {
+        key_text.push_str(&format!("{HOT_SPLIT_LINE}{}\n", hot_split_words(skip)));
+    }
     fsx::write_atomic(&o.gen_dir.join(KEY_FILE), key_text.as_bytes())?;
     if let Some(store) = &o.store {
         store::save(store, &key, &o.gen_dir)?;

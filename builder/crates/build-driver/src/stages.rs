@@ -298,6 +298,28 @@ pub fn hot_split(on: Option<&str>, skip: Option<&str>) -> std::result::Result<Op
     Ok(Some(out))
 }
 
+/// A compile on its own (`longshot-builder compile`) of the lift in `gen_dir`: refused when `LONGSHOT_HOT_SPLIT` and
+/// `LONGSHOT_HOT_SPLIT_SKIP` are not what that lift was made with, or the list is bad. Its units' texts on disk
+/// (`LONGSHOT_KEEP_IR=1`) are not made again, so without this an off lift would compile with the hot flags (or the
+/// other way round), and a setjmp owner the lift did not write noinline could have a region outlined.
+pub fn check_hot_split(gen_dir: &Path) -> Result<()> {
+    let now = hot_split(crate::env("LONGSHOT_HOT_SPLIT").as_deref(), crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref())
+        .map_err(|w| Error::format("LONGSHOT_HOT_SPLIT_SKIP", format!("{w:?} is not a function's entry (hex)")))?;
+    match lift::whole::hot_split_of(gen_dir) {
+        Some(made) if made != now => {
+            let say = |s: &Option<BTreeSet<u64>>| match s {
+                None => "off".to_string(),
+                Some(k) => format!("on, {} functions left out", k.len()),
+            };
+            Err(Error::format(
+                "LONGSHOT_HOT_SPLIT",
+                format!("the lift in gen/ was made with it {}, the compile asks {}: lift again", say(&made), say(&now)),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
 pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Option<Arc<LiftTexts>> {
     let o = lift_options(ask);

@@ -106,6 +106,10 @@ fn words(args: &[String]) -> Result<usize, String> {
     let text = std::fs::read_to_string(&input).map_err(|e| format!("{}: {e}", input.display()))?;
     let mut module =
         llvm::Module::new(llvm::Options { polls: false, mark_bitmap: false, count_checks, ..llvm::Options::default() });
+    // (before the functions are added: the writer reads it as it writes each one)
+    if hot_split {
+        module.split_cold(std::collections::BTreeSet::new());
+    }
     let mut listing = String::new();
     for (i, line) in text.lines().enumerate() {
         let word = u32::from_str_radix(line.trim(), 16)
@@ -144,9 +148,6 @@ fn words(args: &[String]) -> Result<usize, String> {
             f.verify().map_err(|e| format!("sequence at {at:x}: {e}"))?;
             module.add(&f, llvm::Runs::default());
         }
-    }
-    if hot_split {
-        module.split_cold(std::collections::BTreeSet::new());
     }
     let n = module.len();
     std::fs::write(&out, module.finish()).map_err(|e| format!("{}: {e}", out.display()))?;

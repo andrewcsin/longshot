@@ -180,8 +180,10 @@ impl Module {
 
     /// The module made for LLVM's hot-cold splitting (`LONGSHOT_HOT_SPLIT=1`; the compile's `-hot-cold-split`): a
     /// branch whose block ran but that the profile never saw taken is weighted 0 to its block's count (else it has no
-    /// weights), so that LLVM moves the region behind it, which never ran, out of the hot code. The functions at the
-    /// entries of `skip` keep the weights they have without it. A function that calls the host's setjmp
+    /// weights), so that LLVM moves the region behind it, which never ran, out of the hot code; one into a block that ran
+    /// through another edge (a join) is weighted 1, so that the join is not taken for cold. The functions at the entries
+    /// of `skip`, and the first block of a split function's later piece (made at the function's entry address, so the
+    /// counts there are not its own), keep the weights they have without it. A function that calls the host's setjmp
     /// (`Op::SetjmpCall`) is written noinline, which hot-cold splitting leaves whole: an outlined region must never
     /// hold the setjmp, whose frame would be gone when a longjmp comes back to it (LLVM never inlines such a function
     /// anyway: it calls a returns_twice function).
@@ -745,15 +747,21 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         self.line(format!("store i64 {new}, ptr {p}, align 8"));
     }
 
-    /// A conditional branch's weights from the profile (its block's entries, its taken count), as `, !prof !N`.
-    fn weights(&mut self, pc: u64) -> String {
+    /// A conditional branch's weights from the profile (its block's entries, its taken count), as `, !prof !N`; `then`
+    /// is the taken edge.
+    fn weights(&mut self, pc: u64, then: Edge, otherwise: Edge) -> String {
         let Some(c) = self.runs.counts else { return String::new() };
         let Some(&n) = c.blocks.get(&pc) else { return String::new() };
+        // (made for hot-cold splitting ([`Module::split_cold`]), unless the function is left out, or this is the first
+        // block of a split function's later piece: passes::split makes it at the function's entry address, so the
+        // profile's counts there are the entry block's, not its own)
+        let later_piece_start =
+            self.f.pieces.as_ref().is_some_and(|p| p.index > 0) && self.cur == self.f.start.0 as usize;
+        let split = !later_piece_start && self.m.split.as_ref().is_some_and(|skip| !skip.contains(&self.f.entry));
         // (a branch never taken has no taken count in a profile; made for hot-cold splitting it is weighted 0 to n)
-        let never = |skip: &BTreeSet<u64>| n > 0 && !skip.contains(&self.f.entry);
         let t = match c.taken.get(&pc) {
             Some(&t) => t,
-            None if self.m.split.as_ref().is_some_and(never) => 0,
+            None if split && n > 0 => 0,
             None => return String::new(),
         };
         // (taken at most the block's entries, as a profile read says, profile::Function::clamp_taken: a profile made in
@@ -762,7 +770,26 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         let not = n - t;
         // (LLVM's weights are 32 bits: both scaled alike to fit, their sum, n, too)
         let scale = (n.max(1) >> 31) + 1;
-        let node = self.m.node(format!("!{{!\"branch_weights\", i32 {}, i32 {}}}", t / scale, not / scale));
+        let (mut tw, mut nw) = (t / scale, not / scale);
+        if split {
+            // (hot-cold splitting takes the block behind a weight of 0 for cold. That is only right where the block
+            // never ran: an edge never taken into a block that ran through another edge (a join), or one taken that
+            // the scaling made 0, is weighted 1, and the other side kept to 2^30, so that its probability stays above
+            // the compile's 2^-31: build_compile::hotsplit)
+            let ran = |e: Edge| match e.to {
+                Dest::Block(b) => c.blocks.get(&self.f.block(b).pc).is_some_and(|&k| k > 0),
+                _ => false,
+            };
+            if tw == 0 && (t > 0 || ran(then)) {
+                tw = 1;
+                nw = nw.min(1 << 30);
+            }
+            if nw == 0 && (not > 0 || ran(otherwise)) {
+                nw = 1;
+                tw = tw.min(1 << 30);
+            }
+        }
+        let node = self.m.node(format!("!{{!\"branch_weights\", i32 {tw}, i32 {nw}}}"));
         format!(", !prof {node}")
     }
 
@@ -1458,7 +1485,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                     self.count(profile::Counter::Taken(pc), Some(&c));
                 }
                 let (t, f) = (self.edge_label(*then), self.edge_label(*otherwise));
-                let weights = if guest { self.weights(pc) } else { String::new() };
+                let weights = if guest { self.weights(pc, *then, *otherwise) } else { String::new() };
                 self.line(format!("br i1 {c}, label {t}, label {f}{weights}"));
             }
             Term::Switch { value, cases } => {

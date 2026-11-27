@@ -4,7 +4,10 @@
 //! the Linux target; written without the switch, compiled without the flags, or with the function left out, nothing moves.
 //!
 //! The function is a hot function's shape: a branch that the profile says was never taken, whose side reads and writes
-//! guest memory, calls another guest function and returns, and a side that ran, which returns at once.
+//! guest memory, calls another guest function and returns, and a side that ran, which returns at once. Built for this
+//! PC and run from both sides, the program with that side moved out gives every register and every byte of guest memory
+//! the program without the switch gives. A never-taken branch into a join (a block that ran through another edge) is
+//! not taken for cold.
 
 use mir::{BinOp, Dest, Edge, Flag, Function, Loc, Op, Space, Term, Type};
 use std::collections::BTreeSet;
@@ -69,33 +72,56 @@ fn profile() -> profile::Profile {
     profile::Profile { build: String::new(), functions: [(ENTRY, f)].into() }
 }
 
-/// The module's IR (`split`: written for hot-cold splitting, with these functions left out), compiled for `target`
-/// at the hot units' level with the hot units' hot-split flags (`flags`), as assembly (None: no clang).
-fn compiled(target: &str, split: bool, skip: &[u64], flags: bool) -> Option<String> {
-    let clang = clang()?;
-    let p = profile();
+/// The IR of `f` with the counts of `p` (`split`: written for hot-cold splitting, with these functions left out).
+fn ir(f: &Function, p: &profile::Profile, split: bool, skip: &[u64]) -> String {
     let mut m = llvm::Module::new(llvm::Options { polls: false, mark_bitmap: false, ..Default::default() });
     if split {
         m.split_cold(skip.iter().copied().collect::<BTreeSet<u64>>());
     }
-    m.add(&function(), llvm::Runs { hash: 1, counts: p.function(ENTRY, 1), cold: false });
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("hot-split-{target}-{split}-{}-{flags}", skip.len()));
-    std::fs::create_dir_all(&dir).unwrap();
+    m.add(f, llvm::Runs { hash: 1, counts: p.function(f.entry, 1), cold: false });
+    m.finish()
+}
+
+/// `text` compiled by clang at the hot units' level, with the hot units' hot-split flags (`flags`), for `target`
+/// (None: this PC's), into `dir`: assembly (`out` "s") or an object (`out` "o").
+fn compile(
+    clang: &str,
+    text: &str,
+    target: Option<&str>,
+    flags: bool,
+    dir: &std::path::Path,
+    out: &str,
+) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
     let ll = dir.join("t.ll");
-    std::fs::write(&ll, m.finish()).unwrap();
-    let out = std::process::Command::new(clang)
-        .args(["-S", "-O2", "-Wno-override-module", "-mcx16", "-ffunction-sections", "-march=x86-64-v3"])
-        .arg(format!("--target={target}"))
+    std::fs::write(&ll, text).unwrap();
+    let file = dir.join(format!("t.{out}"));
+    let r = std::process::Command::new(clang)
+        .arg(if out == "s" { "-S" } else { "-c" })
+        .args(["-O2", "-Wno-override-module", "-mcx16", "-ffunction-sections", "-ffp-contract=off"])
+        .args(target.map(|t| format!("--target={t}")))
         .args(build_compile::hotsplit::flags(flags))
         .args(["-x", "ir"])
         .arg(&ll)
         .arg("-o")
-        .arg(dir.join("t.s"))
+        .arg(&file)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    Some(std::fs::read_to_string(dir.join("t.s")).unwrap())
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    file
+}
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
+}
+
+/// The module's IR (`split`, `skip` as [`ir`]) compiled for `target` with or without the hot flags, as assembly (None:
+/// no clang).
+fn compiled(target: &str, split: bool, skip: &[u64], flags: bool) -> Option<String> {
+    let clang = clang()?;
+    let dir = tmp(&format!("hot-split-{target}-{split}-{}-{flags}", skip.len()));
+    let s = compile(clang, &ir(&function(), &profile(), split, skip), Some(target), flags, &dir, "s");
+    Some(std::fs::read_to_string(s).unwrap())
 }
 
 /// The functions the assembly defines, by name, each with its body.
@@ -154,4 +180,157 @@ fn the_switch_is_read_by_value_and_a_bad_skip_list_is_refused() {
         let s = build_compile::Settings::from_lookup(|n| (n == "LONGSHOT_HOT_SPLIT").then(|| v.to_string()));
         assert!(!s.hot_split, "{v:?}: off");
     }
+}
+
+/// The program that runs `f_80001000` from both sides of its branch (Z clear, then set) over a guest page mapped at the
+/// window's base (llvm::Options' default) and prints a hash of the whole context and the page after each.
+const HARNESS: &str = r#"
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+uint8_t a64_dirty[1u << 27];
+void f_80002000(uint8_t *c) { uint64_t x0; memcpy(&x0, c, 8); x0 = x0 * 3 + 7; memcpy(c, &x0, 8); }
+void f_80001000(uint8_t *c);
+int main(void) {
+    const uint64_t guest = 0x20000000, size = 0x10000;
+    uint8_t *want = (uint8_t *)(uintptr_t)(0x100000000000ULL + guest);
+#ifdef _WIN32
+    void *got = VirtualAlloc(want, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void *got = mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
+    if (got != (void *)want) { printf("no window\n"); return 2; }
+    for (int z = 0; z < 2; z++) {
+        uint8_t c[864];
+        memset(c, 0, sizeof c);
+        uint64_t x0 = 5, x1 = guest + 0x100;
+        memcpy(c, &x0, 8);
+        memcpy(c + 8, &x1, 8);
+        c[264 + 1] = (uint8_t)z;   /* (the context's flags: n, z, c, v from 264) */
+        memset(want, 0, 0x200);   /* (the region walks the page by the values it loads: from zeros, by x0 a step) */
+        f_80001000(c);
+        uint64_t h = 1469598103934665603ULL;
+        for (int k = 0; k < 864; k++) h = (h ^ c[k]) * 1099511628211ULL;
+        for (int k = 0; k < 0x200; k++) h = (h ^ want[k]) * 1099511628211ULL;
+        printf("z=%d %016llx\n", z, (unsigned long long)h);
+    }
+    return 0;
+}
+"#;
+
+/// The output of the harness linked with `text` compiled for this PC (`flags`: the hot flags), or None (no clang).
+fn run(clang: &str, text: &str, flags: bool, name: &str) -> String {
+    let dir = tmp(&format!("hot-split-run-{name}"));
+    let obj = compile(clang, text, None, flags, &dir, "o");
+    let c = dir.join("main.c");
+    std::fs::write(&c, HARNESS).unwrap();
+    let exe = dir.join(if cfg!(windows) { "t.exe" } else { "t" });
+    let r = std::process::Command::new(clang).args(["-O1"]).arg(&c).arg(&obj).arg("-o").arg(&exe).output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let r = std::process::Command::new(&exe).output().unwrap();
+    assert!(r.status.success(), "{name}: {}", String::from_utf8_lossy(&r.stdout));
+    String::from_utf8_lossy(&r.stdout).into_owned()
+}
+
+#[test]
+fn run_through_the_region_moved_out_it_gives_what_the_program_without_the_switch_gives() {
+    let Some(clang) = clang() else { return };
+    let (f, p) = (function(), profile());
+    let off = run(clang, &ir(&f, &p, false, &[]), false, "off");
+    let on = ir(&f, &p, true, &[]);
+    let asm = std::fs::read_to_string(compile(clang, &on, None, true, &tmp("hot-split-run-asm"), "s")).unwrap();
+    assert!(asm.contains("f_80001000.cold.1"), "the region moved out in this PC's build too:\n{asm}");
+    let on = run(clang, &on, true, "on");
+    let lines: Vec<&str> = off.lines().collect();
+    assert_eq!(lines.len(), 2, "{off}");
+    assert_ne!(lines[0][4..], lines[1][4..], "both sides of the branch change something: {off}");
+    assert_eq!(on, off, "the same registers and memory from both sides");
+}
+
+/// b0 branches on Z: to b1 (never taken from here) or b2; b2 goes on to b1, which ran through it: a join.
+fn join() -> Function {
+    let mut f = Function::new(ENTRY);
+    let (b0, b1, b2) = (f.start, f.add_block(ENTRY + 0x10), f.add_block(ENTRY + 0x40));
+    let z = f.push(b0, Op::Get(Loc::Flag(Flag::Z)));
+    f.terminate(
+        b0,
+        Term::Branch { cond: z, then: Edge::new(Dest::Block(b1), false), otherwise: Edge::new(Dest::Block(b2), false) },
+    );
+    let mut acc = f.push(b1, Op::Get(Loc::X(1)));
+    for k in 0..6u64 {
+        let off = f.push(b1, Op::Const { ty: Type::I64, value: u128::from(8 * k + 16) });
+        let addr = f.push(b1, Op::Bin(BinOp::Add, acc, off));
+        let v = f.push(b1, Op::Load { ty: Type::I64, addr, order: None });
+        f.push(b1, Op::Store { addr, value: v, space: Space::Guest, order: None });
+        acc = f.push(b1, Op::Bin(BinOp::Add, acc, v));
+    }
+    f.push(b1, Op::Set(Loc::X(2), acc));
+    f.push(b1, Op::Call { target: 0x8000_2000 });
+    f.terminate(b1, Term::Return);
+    let x0 = f.push(b2, Op::Get(Loc::X(0)));
+    let one = f.push(b2, Op::Const { ty: Type::I64, value: 1 });
+    let inc = f.push(b2, Op::Bin(BinOp::Add, x0, one));
+    f.push(b2, Op::Set(Loc::X(0), inc));
+    f.terminate(b2, Term::Jump(Edge::new(Dest::Block(b1), false)));
+    f.verify().expect("a well-formed function");
+    f
+}
+
+#[test]
+fn a_branch_never_taken_into_a_join_is_weighted_one_and_nothing_moves_out() {
+    // (b0 ran 1000 times and never branched to b1; b1 ran 1000 times, through b2)
+    let f = profile::Function {
+        hash: 1,
+        entries: 1000,
+        blocks: [(ENTRY, 1000), (ENTRY + 0x10, 1000), (ENTRY + 0x40, 1000)].into(),
+        ..profile::Function::default()
+    };
+    let p = profile::Profile { build: String::new(), functions: [(ENTRY, f)].into() };
+    let text = ir(&join(), &p, true, &[]);
+    assert!(text.contains("!{!\"branch_weights\", i32 1, i32 1000}"), "{text}");
+    assert!(!text.contains("i32 0, i32 1000"), "{text}");
+    let Some(clang) = clang() else { return };
+    for target in ["x86_64-w64-mingw32", "x86_64-unknown-linux-gnu"] {
+        let s = compile(clang, &text, Some(target), true, &tmp(&format!("hot-split-join-{target}")), "s");
+        let asm = std::fs::read_to_string(s).unwrap();
+        assert!(!asm.contains(".cold"), "{target}: the join stays in the hot code:\n{asm}");
+    }
+}
+
+#[test]
+fn a_compile_on_its_own_refuses_a_lift_made_with_the_switch_otherwise() {
+    use build_driver::{set_flag, stages::check_hot_split};
+    let gen_dir = tmp("hot-split-compile-check");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let key = gen_dir.join(lift::whole::KEY_FILE);
+    // (no lift there: nothing to check against)
+    let _ = std::fs::remove_file(&key);
+    set_flag("LONGSHOT_HOT_SPLIT", "1");
+    set_flag("LONGSHOT_HOT_SPLIT_SKIP", "");
+    assert!(check_hot_split(&gen_dir).is_ok());
+    // (an off lift, the switch on: refused; off too: fine)
+    std::fs::write(&key, "k\nfunctions 2\nedited 0\nunits 2\n").unwrap();
+    let e = check_hot_split(&gen_dir).unwrap_err().to_string();
+    assert!(e.contains("lift again"), "{e}");
+    set_flag("LONGSHOT_HOT_SPLIT", "0");
+    assert!(check_hot_split(&gen_dir).is_ok());
+    // (an on lift with f_80001000 left out, the switch off: refused; on with the same list: fine; another list: refused)
+    std::fs::write(&key, "k\nfunctions 2\nedited 0\nunits 2\nhot_split skip 80001000\n").unwrap();
+    assert!(check_hot_split(&gen_dir).is_err());
+    set_flag("LONGSHOT_HOT_SPLIT", "1");
+    set_flag("LONGSHOT_HOT_SPLIT_SKIP", "f_80001000");
+    assert!(check_hot_split(&gen_dir).is_ok());
+    set_flag("LONGSHOT_HOT_SPLIT_SKIP", "");
+    assert!(check_hot_split(&gen_dir).is_err());
+    // (a bad list: refused, whatever the lift)
+    set_flag("LONGSHOT_HOT_SPLIT_SKIP", "f_80001000,nope");
+    assert!(check_hot_split(&gen_dir).unwrap_err().to_string().contains("nope"));
+    set_flag("LONGSHOT_HOT_SPLIT", "0");
+    set_flag("LONGSHOT_HOT_SPLIT_SKIP", "");
 }

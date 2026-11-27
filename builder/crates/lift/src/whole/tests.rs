@@ -455,19 +455,39 @@ fn the_hot_split_is_off_by_default_and_in_the_key_only_when_on() {
     let off_units = by_name(&off.units);
     assert!(off_units.contains_key(&hot), "f0 in a hot unit: {:?}", off_units.keys());
     let off_texts: BTreeMap<String, String> = off_units.keys().map(|n| (n.clone(), text(&o, n))).collect();
-    // (on: every unit's key moves; these functions have no branch, so every text is the same: the switch adds
-    // weights to branches never taken alone, llvm's hotsplit_tests)
+    let key_file = std::fs::read_to_string(o.gen_dir.join(KEY_FILE)).unwrap();
+    assert_eq!(hot_split_of(&o.gen_dir), Some(None), "off: no line in the key file: {key_file}");
+    assert_eq!(hot_split_of(&dir.join("nowhere")), None);
+    // (on: the lift's key moves, and among the units' keys the hot unit's alone: the others' texts are the same either
+    // way. These functions have no branch, so the hot unit's text is the same too: the switch adds weights to branches
+    // never taken alone, llvm's hotsplit_tests)
     o.hot_split = Some(BTreeSet::new());
     let on = run(&o, &quiet()).unwrap();
     assert_ne!(on.key, off.key);
+    assert_eq!(on.units_lifted, 1, "the hot unit alone lifted again");
     for u in &on.units {
-        assert_ne!(u.key, off_units[&u.name].key, "{}", u.name);
+        if u.name == hot {
+            assert_ne!(u.key, off_units[&u.name].key, "{}", u.name);
+        } else {
+            assert_eq!(u.key, off_units[&u.name].key, "{}: not a hot unit, its key as off", u.name);
+        }
         assert_eq!(text(&o, &u.name), off_texts[&u.name], "{}", u.name);
     }
-    // (f0 left out: another key)
+    assert_eq!(hot_split_of(&o.gen_dir), Some(Some(BTreeSet::new())));
+    // (f0 left out: another key for the lift and for f0's hot unit; f1, no hot function, left out: the units' keys as
+    // on, the lift's not: it holds the whole list)
+    let on_units = by_name(&on.units);
+    o.hot_split = Some(BTreeSet::from([F1]));
+    let f1_left = run(&o, &quiet()).unwrap();
+    assert_ne!(f1_left.key, on.key);
+    for u in &f1_left.units {
+        assert_eq!(u.key, on_units[&u.name].key, "{}", u.name);
+    }
     o.hot_split = Some(BTreeSet::from([F0]));
     let left = run(&o, &quiet()).unwrap();
     assert_ne!(left.key, on.key);
+    assert_ne!(by_name(&left.units)[&hot].key, on_units[&hot].key);
+    assert_eq!(hot_split_of(&o.gen_dir), Some(Some(BTreeSet::from([F0]))));
     // (and off again: the first lift's key and units)
     o.hot_split = None;
     let back = run(&o, &quiet()).unwrap();

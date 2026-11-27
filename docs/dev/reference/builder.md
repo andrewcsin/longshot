@@ -513,13 +513,17 @@ another clang made them stale, and they said only hot or not of a function.
   4,000), in `lifted_hot_*.ll` units built at `RX_HOT_OPT`; the functions it saw never run in `lifted_cold_*.ll` units
   built at `RX_COLD_OPT` (`-O0`). The profile is in the lift's key: a new profile lifts again.
 - **Hot-cold splitting** (`LONGSHOT_HOT_SPLIT=1`, off by default; `longshot-builder dev lift --hot-split`): in the
-  hot units a branch whose block ran but that the profile never saw taken is weighted 0 (else it has no weights), and
-  the hot units are compiled with `-hot-cold-split` for blocks behind such a branch alone
-  (`-hotcoldsplit-cold-probability-denom`, `build_compile::hotsplit`). A region of blocks that never ran becomes a
-  `cold` function of its own (`f_<entry>.cold.<n>`) where LLVM can take it out (one way in, few live values); block
-  placement puts the rest after the blocks that ran. A function that calls the host's setjmp is written `noinline`,
-  which the splitting leaves whole; the functions the edits change and those of `LONGSHOT_HOT_SPLIT_SKIP` keep the
-  weights they have without the switch.
+  hot units a branch whose block ran but that the profile never saw taken is weighted 0 (else it has no weights), or 1
+  when it goes to a block that ran through another edge (a join, which must not look cold), and the hot units are
+  compiled with `-hot-cold-split` for blocks behind a weight of 0 alone (`-hotcoldsplit-cold-probability-denom`,
+  `build_compile::hotsplit`). A region of blocks that never ran becomes a `cold` function of its own
+  (`f_<entry>.cold.<n>`) where LLVM can take it out (one way in, few live values); block placement puts the rest after
+  the blocks that ran. A function that calls the host's setjmp is written `noinline`, which the splitting leaves whole.
+  The functions the edits change, those of `LONGSHOT_HOT_SPLIT_SKIP` and the first block of a split function's later
+  piece (`passes::split` makes it at the function's entry address) keep the weights they have without the switch; the
+  flags are the whole unit's, so LLVM can still move out a region of theirs behind such a weight or at a call of a
+  `cold` helper. The lift's key file says the switch (`hot_split skip ...`), and a `longshot-builder compile` on its
+  own refuses a lift made with it otherwise.
 - **Recorded**: [the build](build.md#record-the-guest-profile).
 
 ## What it decodes

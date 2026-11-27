@@ -68,6 +68,13 @@ async function tab(game: FakeGame, i: number): Promise<void> {
   game.ui.change(game.ui.find({ kind: "Tabs" }), i);
   await game.frames(2);
   await drawn(game);
+  await nextRead(game);
+}
+
+/** The next of the window's reads (four a second: the Log tab's lines are read and merged in it), and the page drawn */
+async function nextRead(game: FakeGame): Promise<void> {
+  await game.frames(16);
+  await drawn(game);
 }
 /** Chooses the table's row i (0: the inspector itself, the system mods first): the mod shown beside it */
 async function choose(game: FakeGame, i: number): Promise<void> {
@@ -80,6 +87,7 @@ async function set(game: FakeGame, query: UiQuery, value: number): Promise<void>
   game.ui.change(game.ui.find(query), value);
   await game.frames(2);
   await drawn(game);
+  await nextRead(game);
 }
 
 const ramp = (n: number, f: (i: number) => number): number[] => Array.from({ length: n }, (_v, i) => f(i));

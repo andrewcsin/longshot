@@ -635,23 +635,48 @@ interface Reads {
   tick: number;
   snap: ModsSnapshot;
   logs: Map<string, readonly ModLogLine[]>;
+  /** The Log tab's lines, merged, and the mod ("": all) and level they are of (null: not the Log tab's read) */
+  merged: { modId: string; level: number; lines: LogRow[] } | null;
 }
+
+/** The Log tab's mod: one of its Choice's (the first CHOICES mods), else "" (every mod's) */
+function logModOf(snap: ModsSnapshot, view: View): string {
+  return snap.mods.slice(0, CHOICES).some((m) => m.id === view.logMod) ? view.logMod : "";
+}
+
+/** Each mod's log lines as last read (readAll), and where its turns are */
+const logCache = new Map<string, readonly ModLogLine[]>();
+let logCursor = 0;
+const LOG_READS = 6;
 
 /** The snapshot, and the logs the page shown needs (the Log tab's mods, the Mods tab's chosen one), read now */
 function readAll(tick: number, view: View): Reads {
   const snap = inspect();
-  const ids = view.page === 1 ? (view.logMod ? [view.logMod] : snap.mods.map((m) => m.id))
-    : view.page === 0 ? [chosenOf(snap, view)?.id ?? ""] : [];
+  const ids = (view.page === 1 ? (view.logMod ? [view.logMod] : snap.mods.map((m) => m.id))
+    : view.page === 0 ? [chosenOf(snap, view)?.id ?? ""] : []).filter((id) => id && snap.mods.some((m) => m.id === id));
+  // (LOG_READS mods' logs a read at most, those not read yet first, then in turn: every mod's lines are a few ms to
+  //  read, too many for one callback; the rest kept from the reads before)
+  const fresh = ids.filter((id) => !logCache.has(id));
+  const turn = ids.filter((id) => logCache.has(id));
+  const start = turn.length ? logCursor % turn.length : 0;
+  const take = [...fresh, ...turn.slice(start), ...turn.slice(0, start)].slice(0, LOG_READS);
+  logCursor += Math.max(0, take.length - fresh.length);
+  for (const id of take)
+    logCache.set(id, logs(id));
   const read = new Map<string, readonly ModLogLine[]>();
   for (const id of ids)
-    if (id && snap.mods.some((m) => m.id === id))
-      read.set(id, logs(id));
-  return { tick, snap, logs: read };
+    read.set(id, logCache.get(id) ?? []);
+  // (the Log tab's lines merged here too: 36 mods' 50 lines each are a few ms of their own, never the flush's)
+  const modId = logModOf(snap, view);
+  const merged = view.page === 1
+    ? { modId, level: view.logLevel, lines: mergeLogs(snap, modId, view.logLevel, (id) => read.get(id) ?? []) } : null;
+  return { tick, snap, logs: read, merged };
 }
 
 /** What the window shows, read every WINDOW_EVERY s while not paused: in the timer's callback, not while the page
  *  renders, so the UI flush draws and reads nothing (a snapshot and 36 mods' logs are about 2 ms of their own) */
-function useReads(view: View, paused: boolean): { tick: number; snap: ModsSnapshot; logsOf: LogsOf } {
+function useReads(view: View, paused: boolean):
+  { tick: number; snap: ModsSnapshot; logsOf: LogsOf; merged: Reads["merged"] } {
   const viewRef = useRef(view);
   viewRef.current = view;
   const pausedRef = useRef(paused);
@@ -668,7 +693,7 @@ function useReads(view: View, paused: boolean): { tick: number; snap: ModsSnapsh
     return () => sub.off();
   }, []);
   const logsOf = useMemo(() => (id: string) => reads.logs.get(id) ?? logs(id), [reads]);
-  return { tick: reads.tick, snap: reads.snap, logsOf };
+  return { tick: reads.tick, snap: reads.snap, logsOf, merged: reads.merged };
 }
 
 // ---- the header bar: its name, Pause and the summary ----
@@ -979,13 +1004,20 @@ function ModsPage({ snap, view, set, tick, logsOf }:
 
 // ---- Log ----
 
-function LogPage({ snap, view, set, tick, logsOf }:
-  { snap: ModsSnapshot; view: View; set: SetView; tick: number; logsOf: LogsOf }): UiNode {
+function LogPage({ snap, view, set, tick, logsOf, merged, paused }:
+  { snap: ModsSnapshot; view: View; set: SetView; tick: number; logsOf: LogsOf; merged: Reads["merged"];
+    paused: boolean }): UiNode {
   const mods = snap.mods.slice(0, CHOICES);
   const shown = useMemo(() => shownNames(snap.mods), [snap]);
   const k = mods.findIndex((m) => m.id === view.logMod);
-  const modId = k < 0 ? "" : view.logMod;
-  const lines = useMemo(() => mergeLogs(snap, modId, view.logLevel, logsOf), [tick, modId, view.logLevel]);
+  const modId = logModOf(snap, view);
+  // (the lines the timer's read merged for this mod and level; a tab, mod or level switched to shows them at the next
+  //  read, a quarter of a second on; paused, they are read and merged here, as nothing else reads)
+  const none = useMemo((): LogRow[] => [], []);
+  const own = useMemo(() => (paused ? mergeLogs(snap, modId, view.logLevel, logsOf) : none),
+    [paused, tick, modId, view.logLevel]);
+  const lines = paused ? own
+    : merged !== null && merged.modId === modId && merged.level === view.logLevel ? merged.lines : none;
   return (
     <Column gap={8} style={s.fill}>
       <Box style={s.controls}>
@@ -1049,12 +1081,12 @@ function FramePage({ snap }: { snap: ModsSnapshot }): UiNode {
 function Inspector({ onClose }: { onClose: () => void }): UiNode {
   const [view, set] = useView();
   const [paused, setPaused] = useState(false);
-  const { tick, snap, logsOf } = useReads(view, paused);
+  const { tick, snap, logsOf, merged } = useReads(view, paused);
   let content: UiNode;
   if (view.page === 0)
     content = <ModsPage snap={snap} view={view} set={set} tick={tick} logsOf={logsOf} />;
   else if (view.page === 1)
-    content = <LogPage snap={snap} view={view} set={set} tick={tick} logsOf={logsOf} />;
+    content = <LogPage snap={snap} view={view} set={set} tick={tick} logsOf={logsOf} merged={merged} paused={paused} />;
   else
     content = <FramePage snap={snap} />;
   return (

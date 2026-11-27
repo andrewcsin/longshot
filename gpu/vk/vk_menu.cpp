@@ -293,7 +293,8 @@ void save() {
 // with 120-200 ms of GPU time a frame on the game's own dynamic resolution, docked at 2048 x 1152
 } // namespace   // (#1633: asked by the modules too, menu_module.h's "what modules ask the renderer")
 /// (#2434 f) A setting the renderer changed itself (Auto (this PC)'s steps, Set up for a weak laptop, a first start's
-/// Output resolution), handed to the game as its options file's line, which the game takes as the player's change
+/// Output resolution and RX_VK_LOW_SPEC's rows), handed to the game as its options file's line: the game keeps it as it
+/// is (from_renderer: no rule of its own runs, nothing is sent back), the renderer having made its effect already
 void hand_line(const char* key, const char* text) {
     if (host && host->game_options_load) host->game_options_load(key, text);
 }
@@ -1762,10 +1763,15 @@ void menu_init() {
     }
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first.
-    if (!has_options && env_on("RX_VK_LOW_SPEC")) {   // (#2434 f: Minimum, the game's rows, then the plain scale)
-        menu_game_set("quality_preset", 1);
-        opts.upscale = 0, opts.sharpness = 0;
-        hand_line("upscaling", 0), hand_line("sharpness", 0);
+    // (#2434 f: Minimum's rows here at once, then the plain scale, each handed to the game as its line: the game's preset
+    // rules are not run, so the preset stays as it is and keeps Minimum's mip trimming, as apply_preset(1) did)
+    if (!has_options && env_on("RX_VK_LOW_SPEC")) {
+        opts.resolution = ur::snap_render(upscaler(), 4), opts.pace = 1, opts.realtime = 1, opts.handheld = 1;
+        opts.upscale = 0, opts.sharpness = 0, opts.budget = 1;
+        menu_game_set("shadow_resolution", 0);
+        const std::pair<const char*, int> lines[] = {{"resolution", opts.resolution}, {"frame_pacing", 1}, {"game_speed", 1},
+                                                     {"handheld_profile", 1}, {"upscaling", 0}, {"sharpness", 0}};
+        for (const auto& [k, v] : lines) hand_line(k, v);
     }
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)

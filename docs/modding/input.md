@@ -100,6 +100,7 @@ pad.intercept((draft) => {
   next frame. `draft.frame`, `draft.connected`, `draft.device` and `draft.gyro` are fixed; no field can be added or removed, and a value of the wrong type
   (a string for a stick) skips the filter for that frame and counts as a fault, as a throw does.
 - `draft.cancel()` gives the game nothing this frame: every button up, the sticks at rest. No later filter runs.
+- A synchronous filter on the input thread, with no delay, is [system mods only for now](system-mods.md#system-mods-only-for-now).
 - **A filter adds up to one frame of delay** to the controller while it is on (script runs only at the frame's serial point;
   the game reads the controller in between). With no filter, the game reads the controller exactly as it always does.
 - `intercept` returns a subscription: `off()` ends the filter.

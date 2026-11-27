@@ -185,7 +185,7 @@ their operands masked. Never more of the game's code than the signature needs, n
 | No `engine`, and no `[[value]]` or `[[table]]` | An engine callback (`engine`) and the values and tables the game's rules read are the game's own tables' (the core's and the built-in mods'): your site's listener is your script, and its data rule's value is its own |
 | No `point`, `within`, `fingerprint` or `require` | A site is found by its signature or its entry, and its instruction by its `offset` from its function's entry: the anchors and fingerprints of the game's tables are not a mod's yet |
 | `at` is `entry`, `return`, `after`, `before`, `branch` or `allow` | `replace` does an instruction's work in C, and `jump` needs the lift's flags kept: the engine's |
-| A `worker` site is an `event`, or a `data` rule | On the game's threads nothing can ask your script in order: what a worker site saw is recorded and told at the next frame. It never answers (no `branch`, `allow` or `can_return`) |
+| A `worker` site is an `event`, or a `data` rule | On the game's threads nothing can ask your script in order: what a worker site saw is recorded and told at the next frame. It never answers (no `branch`, `allow` or `can_return`). A handler in place on a worker site is [system mods only for now](system-mods.md#system-mods-only-for-now) |
 | A `filter` is `serial` | Only on the game's main thread does your listener run there and then |
 | A `data` rule is `mul_f32` or `scale_f32` | Its value is the site's own, set by `hooks.setValue`, applied in C on any thread |
 | Arguments are named, at most 8; at most 32 sites a mod | They are your listener's fields |

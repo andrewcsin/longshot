@@ -15,7 +15,7 @@ The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and pr
 TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rust-mods) says which do, and why).
 
 **Contents:** [What is different](#what-is-different) · [Trust](#trust-the-builds-hash-not-the-manifest) ·
-[System-only permissions](#system-only-permissions) · [On, off and required](#on-off-and-required) ·
+[System-only permissions](#system-only-permissions) · [System mods only for now](#system-mods-only-for-now) · [On, off and required](#on-off-and-required) ·
 [The longshot/mods API for system mods](#the-longshotmods-api-for-system-mods) · [System mods as libraries](#system-mods-as-libraries) ·
 [The mod inspector](#the-mod-inspector) · [The Discord status](#the-discord-status) ·
 [Other mods and the Discord status](#other-mods-and-the-discord-status) ·
@@ -88,6 +88,28 @@ They are in the [permission table](permissions.md), marked *system mods only*. A
 it holds what its manifest lists. The game checks each call: `api::services::net` for `ipc`, and the inspector's
 members for the other two (`api::services::inspect`).
 The check needs both a system mod and the grant, so a mod that is not a system mod cannot call them, whatever it holds.
+
+## System mods only for now
+
+These powers are Longshot's own system mods' alone in this API. Opening one to a player's mod needs a permission for
+it and a design for the trust prompt that grants it, so they stay closed until both exist. Some may open later.
+
+| Power | Where the code gates it |
+|---|---|
+| `mods.inspect`, `mods.control`, `ipc`, `settings.host`, `mods.host` | the [system-only permissions](#system-only-permissions): a player's mod that lists one never starts (`ipc` and the manifest's `"ipc"` are refused by its reader) |
+| The manifest's `system` (how it starts: `always`, `required`) | read for a system mod only |
+| A setting's `legacyId`, a `"button"`, a binding's `toggle` column, and the native-use fields (`abi`, `needs`, `shownIn`, `wraps`, ...) | the manifest reader refuses them in a player's mod |
+| Another system mod's settings read from a system mod | `check_other` (`api::services`) |
+| Handlers on the game's hook sites, run in place on the hit, worker sites included, and engine callbacks that answer an outcome site | [built-in Rust mods](#built-in-rust-mods) only (`ModApi::site_handler`); a script's worker-site listener is told at the next frame and never answers ([hook sites](unsafe.md)) |
+| A synchronous pad filter on the input thread, and mod-declared input actions over it | built-in Rust mods only (Sprint and walk); a script's [filter](input.md#changing-what-the-game-reads-a-filter) runs once a frame |
+| A per-present tick on the presenting thread | built-in Rust mods only (Scene, Widescreen UI) |
+| Calling and wrapping the game's functions, and the start-time picture size | built-in Rust mods only (Widescreen UI) |
+| Memory written and read at once, the memory's bases, the raw pad (`pad_hid`), other mods' cheats files | `ModApi::system_only` (`api::services::native`; the Cheats mod) |
+| Named game locations and in-place writes of a game resource, a host event per memory pool and GPU writes | built-in Rust mods only (Grass, Prompts) |
+| Prebuilt SPIR-V for its screen effects | read for a system mod only (`longshot/gfx`); a player's mod's shaders are compiled at the start |
+
+A field-of-view factor is not one of them: `camera.setFovScale` is any mod's, with `camera.write`. What would move each
+Rust mod's power into the public API is in [game/DESIGN.md](../../game/DESIGN.md#the-mod-trait).
 
 ## On, off and required
 

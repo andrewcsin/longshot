@@ -56,8 +56,8 @@ class FieldOfViewTests(unittest.TestCase):
         self.assertIn("camera.setFovScale(", read("game/mods/fov/src/main.ts"))
         self.assertFalse((ROOT / "game/mods/fov/Cargo.toml").exists(), "the native crate is gone")
         self.assertFalse((ROOT / "game/crates/game-core/src/sysmods/fov.rs").exists())
-        game-core = read("game/crates/game-core/src/lib.rs")
-        self.assertNotRegex(game-core, r"pub mod fov;|no_mangle", "game-core exports nothing: #2411's hos_game_fov is gone")
+        core = read("game/crates/game-core/src/lib.rs")
+        self.assertNotRegex(core, r"pub mod fov;|no_mangle", "game-core exports nothing: #2411's hos_game_fov is gone")
         self.assertFalse((ROOT / "game/crates/game-core/src/fov.rs").exists())
 
     def test_the_setting_keeps_the_rows_key_range_and_id(self):

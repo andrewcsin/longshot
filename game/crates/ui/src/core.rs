@@ -1740,6 +1740,20 @@ impl Core {
         self.hits_of(w).into_iter().rev().find(|h| pred(h) && inside(h.visible, p))
     }
 
+    /// The control a click at `p` on its row's name means: the nearest enabled focusable control to the right of `p`
+    /// on the same line (`p` within its height), within half the window's width (a Field's label and its control).
+    fn labelled_at(&self, w: Key, p: [f32; 2]) -> Option<Key> {
+        let frame = self.window_frame(w).unwrap_or_default();
+        let reach = (frame[2] - frame[0]) * 0.5;
+        self.hits_of(w)
+            .into_iter()
+            .filter(|h| h.kind.focusable() && !h.props.disabled)
+            .filter(|h| p[1] >= h.visible[1] && p[1] < h.visible[3] && h.visible[0] > p[0])
+            .filter(|h| h.visible[0] - p[0] <= reach)
+            .min_by(|a, b| a.visible[0].total_cmp(&b.visible[0]))
+            .map(|h| (h.serial, h.id))
+    }
+
     fn set_focus(&mut self, to: Option<Key>) {
         if self.focus == to {
             return;
@@ -2014,6 +2028,9 @@ impl Core {
                                 _ => {}
                             }
                         }
+                    } else if let Some(k) = self.labelled_at(w, p) {
+                        // (a click on a row's name, a Field's label: its control takes the focus, as an HTML label's)
+                        self.set_focus(Some(k));
                     }
                 }
                 None => {

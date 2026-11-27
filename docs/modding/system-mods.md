@@ -146,6 +146,20 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 ([switches](../dev/reference/switches.md)). The parity gates set `*`; the Discord status's old `HOS_DISCORD=0` is
 `HOS_SYSTEM_MODS_OFF=discord`.
 
+### Working on a system mod: HOS_SYSTEM_MODS_DIR
+
+`HOS_SYSTEM_MODS_DIR=<dir>` (development only) reads the script system mods from `<dir>/<name>/`, a checkout's
+`game/mods`, instead of the installed `system_mods/` copies. Their sources are run as they are, not hashed against the
+build's table (the table still says which names are system mods, so a folder there that is no system mod is not
+loaded), and the log says so at the start. They then reload as a folder mod does ([hot reload](dev.md)): a saved
+change reloads the mod, and so do the inspector's **Reload** and <kbd>Shift</kbd>+<kbd>F8</kbd>; what needs a restart
+(its `mod.json`, sites, permissions) still waits for one. The built-in Rust mods are compiled into the game and are not
+changed by it. It is read from the environment only (`longshot_env.txt` sets no `_DIR` switch):
+
+```sh
+HOS_SYSTEM_MODS_DIR=$PWD/game/mods ./Longshot ...
+```
+
 ### A setting for one run: LONGSHOT_SET
 
 `LONGSHOT_SET="<mod id>:<key>=<value>[,...]"` sets any mod's settings for one run, over the player's, and never writes

@@ -81,7 +81,7 @@ mod tests {
         assert!(s.preset_exempt);
         assert_eq!(s.default, SettingValue::Bool(false), "off: the game's standard behaviour");
         assert_eq!((s.section.tab.as_ref(), s.section.order), ("controls", 120));
-        assert_eq!(s.section.before.as_deref(), Some("@Controls"));
+        assert_eq!(s.section.before.as_deref(), Some("controls_page"));
         assert_eq!(hooks::ENGINE_CALLBACKS.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["camera.followYaw"]);
     }
 

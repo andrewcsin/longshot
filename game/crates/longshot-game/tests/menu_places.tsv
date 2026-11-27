@@ -42,10 +42,10 @@ pad_speaker_agony	system/controller-speaker	controller_speaker		180
 pad_speaker_low_health	system/controller-speaker	controller_speaker		190		
 pad_speaker_fishing	system/controller-speaker	controller_speaker		200		
 pad_speaker_bottle	system/controller-speaker	controller_speaker		210		
-disable_camera_centering	system/camera-centering	controls		120		@Controls
-walk_mode	system/sprint-walk	controls		220		@Controls
-walk_speed	system/sprint-walk	controls		230		@Controls
-sprint	system/sprint-walk	controls		240		@Controls
+disable_camera_centering	system/camera-centering	controls		120		controls_page
+walk_mode	system/sprint-walk	controls		220		controls_page
+walk_speed	system/sprint-walk	controls		230		controls_page
+sprint	system/sprint-walk	controls		240		controls_page
 debug_tools	system/cheats	debug		-2147483648		
 heart_protection	system/cheats	debug		0	debug_tools	
 damage_taken	system/damage	debug		20	heart_protection	

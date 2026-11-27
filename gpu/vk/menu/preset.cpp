@@ -33,10 +33,6 @@ void apply_preset(int p) {
         apply_auto();   // (chosen on the row: all of its rows, as any preset)
         return;
     }
-    // (the rows it sets are the preset's from now on, even at the value the environment forced: save writes them)
-    if (p > 0)
-        for (const int* v : {&opts.resolution, &opts.upscale, &opts.sharpness, &opts.pace, &opts.realtime, &opts.handheld})
-            env_release(v);
     // (Shadow resolution back to Auto: the shadows system mod's setting, the size for this PC's memory)
     if (p > 0) menu_game_set("shadow_resolution", 0);
     switch (p) {
@@ -73,7 +69,6 @@ void apply_preset(int p) {
 void apply_auto() {
     const ::auto_settings::Choice& c = auto_choice;
     if (c.tier < 1) return;
-    env_release(&opts.dlss);
     opts.dlss = c.upscaler;   // (before the tier's rows: apply_preset snaps its Render resolution to this upscaler)
     apply_preset(c.tier);   // (the tier's scaling rows)
     if (c.tier == 1) opts.upscale = 0, opts.sharpness = 0;   // (the plain scale, as RX_VK_LOW_SPEC: the lightest)

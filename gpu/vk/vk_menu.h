@@ -140,10 +140,6 @@ void menu_game_set(const char* key, int value);
 // side's; false: no such row, or no game side. A bug report's "Changes from the defaults")
 bool menu_game_row_values(const int* value, int* now, int* fallback);
 // (the options file's game lines: each line read handed over; the game's keys and their text written back from it)
-void menu_game_options_load(const char* key, const char* value);
-bool menu_game_options_has(const char* key);
-const char* menu_game_options_key(int i);   // (index 0 takes a new list; nullptr past the last)
-std::string menu_game_options_value(const char* key);
 constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)
 
 void menu_init();             // (the options from the file, once)

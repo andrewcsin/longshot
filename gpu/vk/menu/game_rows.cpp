@@ -89,16 +89,6 @@ void menu_game_set(const char* key, int value) {
 }
 
 
-void menu_game_options_load(const char* key, const char* value) {
-    if (host && host->game_options_load) host->game_options_load(key, value);
-}
-bool menu_game_options_has(const char* key) { return host && host->game_options_has && host->game_options_has(key) != 0; }
-const char* menu_game_options_key(int i) { return host && host->game_options_key ? host->game_options_key(i) : nullptr; }
-std::string menu_game_options_value(const char* key) {
-    char v[4096] = {};
-    if (host && host->game_options_value) host->game_options_value(key, v, sizeof v);
-    return v;
-}
 
 int menu_colour_vision_mode() {
     // (the Colour vision mod's setting, its key the options file's line: its output effect corrects the picture, and the

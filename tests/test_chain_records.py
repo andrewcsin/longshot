@@ -16,7 +16,8 @@ fail above a size.
   as written.
 - HOS_CHAIN unset: HOS_CHAIN_RECORDS is not read (getenv is counted).
 - Broken variants that must fail: the writer's clamp, or the recorder's full test, left at the default size;
-  HOS_CHAIN_RECORDS read before the HOS_CHAIN test; the write's count, or the stream's error flag, not checked.
+  HOS_CHAIN_RECORDS read before the HOS_CHAIN test; the write's count, or the stream's error flag, not checked;
+  another stream's error flag checked in its place.
 
 python -I -B tests/test_chain_records.py [--cc clang]
 """
@@ -85,19 +86,27 @@ static size_t test_fwrite(const void *p, size_t size, size_t n, FILE *f) {
     if (fwrite_max >= 0 && n > (size_t)fwrite_max) n = (size_t)fwrite_max;
     return fwrite(p, size, n, f);
 }
-static int ferror_set;   /* (the stream's error flag reads as set, as after a failed flush) */
-static int test_ferror(FILE *f) { return ferror_set || ferror(f); }
+static int ferror_set;   /* (the chain file's error flag reads as set, as after a failed flush; no other stream's) */
+static FILE *chain_stream;   /* (the stream the writer opened for writing) */
+static FILE *test_fopen(const char *name, const char *how) {
+    FILE *f = fopen(name, how);
+    if (strchr(how, 'w')) chain_stream = f;
+    return f;
+}
+static int test_ferror(FILE *f) { return (ferror_set && f && f == chain_stream) || ferror(f); }
 static void Sleep(DWORD ms);
 static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *arg, DWORD flags, DWORD *id);
 #define calloc test_calloc
 #define getenv test_getenv
 #define fwrite test_fwrite
 #define ferror test_ferror
+#define fopen test_fopen
 @SOURCE@
 #undef calloc
 #undef getenv
 #undef fwrite
 #undef ferror
+#undef fopen
 
 static const char *mode, *path;
 static char go[1024];
@@ -185,8 +194,8 @@ BROKEN = [
      '    if (!path || !*path) return;\n    const char *v = getenv("HOS_CHAIN_RECORDS");',
      '    const char *v = getenv("HOS_CHAIN_RECORDS");\n    if (!path || !*path) return;'),
     ("the write's count not checked", "if (failed || !closed || put != (size_t)n) {", "if (failed || !closed) {"),
-    ("the stream's error flag not checked", "if (failed || !closed || put != (size_t)n) {",
-     "if (!closed || put != (size_t)n) {"),
+    ("the stream's error flag not checked", "const int failed = ferror(f);", "const int failed = 0;"),
+    ("the error flag of another stream checked", "const int failed = ferror(f);", "const int failed = ferror(stdout);"),
 ]
 
 

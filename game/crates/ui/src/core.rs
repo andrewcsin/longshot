@@ -1618,6 +1618,14 @@ impl Core {
                 hits.iter()
                     .find(|h| auto_of(h) && !was_auto.contains(&h.id))
                     .or_else(|| if lost { hits.iter().find(|h| auto_of(h)) } else { None })
+                    // (none asks: its first control past a tab strip, the new page's first row after a tab switch)
+                    .or_else(|| {
+                        if lost && self.focus.is_some() {
+                            hits.iter().find(|h| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs)
+                        } else {
+                            None
+                        }
+                    })
                     .map(|h| h.id)
             });
             if let Some(id) = auto

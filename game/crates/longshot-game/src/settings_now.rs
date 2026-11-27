@@ -850,7 +850,7 @@ mod tests {
         text.push_str(
             "audio_output_device_id={0.0.1.00000000}.{abc}\naudio_output_device_name=Speakers\nfullscreen_monitor_id=DISPLAY2\n\
              fullscreen_monitor_name=LG\nmicrophone_device=USB Mic\ngpu_device_id=10de:2204\nmemory_budget=3\n\
-             auto_for=00ab00cd00ef0012\nauto_tuned=00ab00cd00ef0012\nauto_steps=2,1\noptions_version=8\n\
+             auto_for=00ab00cd00ef0012\nauto_tuned=00ab00cd00ef0012\nauto_steps=2,1\noptions_version=9\n\
              pad_a=1,2\ntoggle_a=0\nkey_a=65,0\ntoggle_sprint=1\nsprint_auto_bind=3\nfrom_a_mod=hello\n",
         );
         for key in ["autosave:", "amd_anti-lag_2", "write-backs_line", "output_res", "menu_size", "frame_rate_cap"] {
@@ -871,7 +871,7 @@ mod tests {
             &[],
         );
         for line in [
-            "options_version=8",
+            "options_version=9",
             "menu_shortcut=2",
             "ultrawide=1",
             "descriptor_reuse=1",

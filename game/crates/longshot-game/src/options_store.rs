@@ -21,7 +21,7 @@ use api::settings::{Codec, SettingDecl, SettingKind, Store};
 use host_sys::settings_abi::LsSettings;
 
 /// The `options_version` the renderer writes (`vk_menu.cpp` `save`): a file of a lower one is moved by [`migrate`].
-pub const OPTIONS_VERSION: i64 = 8;
+pub const OPTIONS_VERSION: i64 = 9;
 
 /// One line of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,6 +338,13 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
     if let Some(r) = int(values, "rumble_strength") {
         set(values, "rumble_strength", ((r + 12).div_euclid(25) * 25).clamp(25, 200));
     }
+    // (9: Frame generation Off, Auto or Fixed, the Fixed multiplier its own line: 2x to 8x were Frame generation's 2 to 8)
+    if version.is_none_or(|v| v < 9)
+        && let Some(fg) = doc.value_text("frame_generation").map(atoi).filter(|f| *f >= 2)
+    {
+        values.insert("frame_generation_multiplier".to_owned(), Saved::Int(fg.clamp(2, 8)));
+        set(values, "frame_generation", 2);
+    }
     let Some(version) = version else {
         // (no options_version at all: a file from before version 2, whose Game speed was the old default)
         if doc.has_options() {
@@ -543,6 +550,20 @@ mod tests {
         let mut v = read_values(&now, &area_decls());
         migrate(&now, &mut v, Some(1.5));
         assert_eq!((&v["menu_shortcut"], &v["game_speed"]), (&Saved::Int(0), &Saved::Int(0)), "chosen: kept");
+    }
+
+    #[test]
+    fn an_older_files_fixed_frame_generation_is_fixed_at_its_multiplier() {
+        let moved = |text: &str| {
+            let doc = OptionsDoc::parse(text);
+            let mut v = read_values(&doc, &area_decls());
+            migrate(&doc, &mut v, None);
+            (v["frame_generation"].clone(), v["frame_generation_multiplier"].clone())
+        };
+        assert_eq!(moved("options_version=8\nframe_generation=5\n"), (Saved::Int(2), Saved::Int(5)), "5x: Fixed at 5x");
+        assert_eq!(moved("options_version=8\nframe_generation=1\n"), (Saved::Int(1), Saved::Int(2)), "Auto: kept");
+        let now = "options_version=9\nframe_generation=2\nframe_generation_multiplier=4\n";
+        assert_eq!(moved(now), (Saved::Int(2), Saved::Int(4)), "a current file: as it is");
     }
 
     #[test]

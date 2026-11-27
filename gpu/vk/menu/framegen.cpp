@@ -197,13 +197,6 @@ const char* hn_antilag(int v, int variant) {
     static const char* const t[] = {"The game as without it.", "The driver delays each frame's start for less latency."};
     return variant <= 0 ? t[v ? 1 : 0] : nullptr;
 }
-/// Steps the Frame generation Mode row (Off / Auto / Fixed, wrapping), remembering the last fixed multiplier.
-int framegen_step(int now, int dir) {
-    return fgr::step_mode(now, dir, &fg_last_fixed, dlss_fg_most());
-}
-int framegen_mult_step(int now, int dir) {
-    return fgr::step_multiplier(now, dir, dlss_fg_most());
-}
 #endif
 const char* tx_fps_cap(int v) {
     if (v == -1) return "30";
@@ -230,7 +223,6 @@ MENU_MODULE(framegen) {
               .preset_exempt = true,
               .text = MENU_HOOK([](int v) { return std::string(tx_framegen(v)); }),
               .hint = MENU_HOOK(hn_framegen),
-              .step_fn = MENU_HOOK(framegen_step),
               .on_change = MENU_HOOK([](int v) {
                   if (v >= 2) fg_last_fixed = std::clamp(v, 2, 8);
               })})
@@ -246,7 +238,6 @@ MENU_MODULE(framegen) {
               .locked = MENU_HOOK(lock_frame_generation_multiplier),
               .text = MENU_HOOK([](int v) { return std::string(tx_framegen_mult(v)); }),
               .hint = MENU_HOOK(hn_framegen_mult),
-              .step_fn = MENU_HOOK(framegen_mult_step),
               .on_change = MENU_HOOK([](int v) {
                   const int clamped = std::clamp(v, 2, fgr::fixed_top(dlss_fg_most()));
                   opts.framegen = clamped;
@@ -308,10 +299,11 @@ MENU_MODULE(framegen) {
 }
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: Frame generation from the game's snapshot, a fixed multiplier remembered for the next Fixed)
-MENU_SETTINGS(framegen, "frame_generation") {
-    if (take_setting(opts.framegen, now.frame_generation, 0, 8) && opts.framegen >= 2)
-        fg_last_fixed = std::clamp(opts.framegen, 2, 8);
+// (#2434 f: Frame generation from the game's snapshot: Off, Auto, or Fixed at its own multiplier's line)
+MENU_SETTINGS(framegen, "frame_generation", "frame_generation_multiplier") {
+    const int mode = std::clamp(now.frame_generation, 0, 2);
+    const int v = mode < 2 ? mode : std::clamp(now.frame_generation_multiplier, 2, fgr::fixed_top(dlss_fg_most()));
+    if (take_setting(opts.framegen, v, 0, 8) && opts.framegen >= 2) fg_last_fixed = opts.framegen;
 }
 #endif
 

@@ -88,13 +88,6 @@ const char* tx_prompts(int v) {
                                               "Keyboard"};
     return t[std::min(std::max(v, 0), (int)HOS_PROMPT_N)];
 }
-/// (Layout preset's arrows: round the four presets; 4, Custom, is shown only)
-int pad_layout_step(int now, int dir) {
-    int v = now + dir;
-    if (v > 3) v = dir > 0 ? 0 : 3;
-    if (v < 0) v = 3;
-    return v;
-}
 /// (the preset chosen: bound, then read back, Custom when it could not be had whole)
 void pad_layout_chosen(int v) {
     apply_pad_layout(v);
@@ -124,7 +117,6 @@ MENU_MODULE(bindings) {
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_pad_layout(v)); },
               .hint = hn_pad_layout,
-              .step_fn = MENU_HOOK(pad_layout_step),
               .on_change = MENU_HOOK(pad_layout_chosen)})
         .row({.key = "button_prompts",
               .label = "Button prompts",

@@ -288,7 +288,8 @@ pub fn env_overrides(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str,
     let mut out = Vec::new();
     let mut put = |key: &'static str, v: String| out.push((key, v));
     if let Some(e) = get("RX_VK_FRAMEGEN_MULT") {
-        put("frame_generation", crate::options_store::atoi(&e).clamp(2, 8).to_string());
+        put("frame_generation", "2".to_owned()); // (Fixed, at the environment's multiplier)
+        put("frame_generation_multiplier", crate::options_store::atoi(&e).clamp(2, 8).to_string());
     }
     if let Some(e) = get("RX_VK_PACE") {
         put("frame_pacing", on(&e));
@@ -438,7 +439,9 @@ mod tests {
         };
         let o = env_overrides(env);
         assert!(o.contains(&("game_speed", "0".into())));
-        assert!(o.contains(&("frame_generation", "8".into())));
+        assert!(
+            o.contains(&("frame_generation", "2".into())) && o.contains(&("frame_generation_multiplier", "8".into()))
+        );
         assert!(o.contains(&("output_res", "2560x1440".into())));
         assert!(o.contains(&("intel_shader_compiles", "1".into())));
         assert!(!o.iter().any(|(k, _)| *k == "present_queue"), "an empty RX_VK_PRESENT_QUEUE is not read");

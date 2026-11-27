@@ -772,6 +772,9 @@ void save() {
             if (r.value == &opts.output_res) {   // (the size itself: host/nn_applet.c reads it)
                 const Out sz = output_at(*r.value);
                 appendf(o, "%s=%ux%u\n", ini_key(r), sz.w, sz.h);
+            } else if (r.value == &opts.framegen) {   // (#2434 f: Off, Auto or Fixed, and the Fixed multiplier its own line)
+                appendf(o, "%s=%d\n", ini_key(r), std::min(*r.value, 2));
+                if (*r.value >= 2) appendf(o, "frame_generation_multiplier=%d\n", *r.value);
             } else if (r.value == &opts.ultrawide) {   // (the Aspect ratio: 1 the monitor's own shape, else 0; output_res holds the rest)
                 appendf(o, "%s=%d\n", ini_key(r), aspect_follows_host(*r.value) ? 1 : 0);
             } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick &&
@@ -783,8 +786,9 @@ void save() {
         // host/nn_hid.c binds_load; 4: Descriptor reuse on by default, see menu_init and vk_draw.cpp desc_slotgen_on; 5: the
         // Menu shortcut "Insert, F1 or Esc" by default, see menu_init; 6: the Aspect ratio's 16:9 from before moves on a
         // screen narrower than 16:9, see menu_init and host/hos_wide_size.h; 7: Sprint's Toggle on by default, see
-        // menu_init; 8: Plus is Tab alone, Enter no longer its second key, see host/nn_hid.c binds_load)
-        appendf(o, "options_version=8\n");
+        // menu_init; 8: Plus is Tab alone, Enter no longer its second key, see host/nn_hid.c binds_load; 9: Frame
+        // generation Off, Auto or Fixed, its multiplier its own line: the game's, options_store.rs migrate)
+        appendf(o, "options_version=9\n");
         // (#2434 f: the controls' lines, pad_, key_, toggle_ and sprint_auto_bind, and the Layout preset are the game's, from
         // the host's bindings when this line reaches it: settings_now.rs from_renderer)
     };

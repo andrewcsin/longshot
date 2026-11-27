@@ -163,7 +163,7 @@ def check_sources():
             raise SystemExit("vk_headset.cpp: %s is a wait: never under the queue's lock" % wait)
     # off: the outside's calls each begin with one test (close's under the lock it shares with start), and OpenXR is reached
     # only past the row
-    for first in (r"void start\(\) \{\s*if \(!wanted \|\|", r"\{\s*wanted = asked\(\) && connect\(\)",
+    for first in (r"void start\(\) \{\s*if \(!wanted\) return;", r"\{\s*wanted = asked\(\) && connect\(\)",
                   r"void device_extensions\([^)]*\) \{\s*if \(!wanted\) return;",
                   r"void close\(\) \{\s*std::unique_lock lk\(life\);\s*close_asked = true;\s*if \(!worker\.joinable\(\)\) return;"):
         if not re.search(first, text):

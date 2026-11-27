@@ -48,7 +48,9 @@ std::atomic<bool> wanted{false};
 // close while the start makes the session. Once close is asked no thread is started; the thread is there once it is made)
 std::mutex life;
 bool close_asked = false;   // (under life)
-std::thread worker;         // (under life)
+// (under life; never destroyed, as the State: an exit that skips the close, which Windows ends with the renderer's static
+// destructors, would find it joinable, and a joinable std::thread's destructor calls std::terminate)
+std::thread& worker = *new std::thread;
 
 #define XR_CALLS(X)                                                                                                         \
     X(xrDestroyInstance) X(xrGetInstanceProperties) X(xrGetSystem) X(xrGetSystemProperties) X(xrPollEvent)                  \
@@ -545,7 +547,12 @@ void device_extensions(std::vector<const char*>& want, const std::vector<VkExten
 }
 
 void start() {
-    if (!wanted || !make_session()) return;
+    if (!wanted) return;
+    {
+        std::lock_guard lk(life);
+        if (close_asked) return let_go();   // (the game closes already: no session)
+    }
+    if (!make_session()) return;
     std::lock_guard lk(life);
     if (close_asked) return let_go();   // (the game closed while the session was made: it never runs)
     on_flag.store(true, std::memory_order_relaxed);

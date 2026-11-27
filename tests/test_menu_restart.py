@@ -133,11 +133,16 @@ def sources():
         raise SystemExit("menu_auto_for_gpu: the rows Auto sets ask to restart at the menu's first close (not taken as Later)")
     if "restart_state.note(" not in function(menu, "void set_row("):
         raise SystemExit("set_row does not tell the restart state of a change")
+    # (#2434 f: the question is the game's, api::services::menu_flow; the renderer holds the close while the game asks,
+    # and Restart now is its Restart row's press: menu_restart_game, WM_APP + 9)
     tick = function(menu, "void menu_tick() {")
-    for need in ("restart_ask()", "choose_later(", "PostMessageA(app_window(), WM_APP + 9", "save();",
-                 "pipeline_cache_save(true)"):
+    for need in ("close_held.load(", "close_asked.store(true", "close_wanted.exchange("):
         if need not in tick:
-            raise SystemExit("menu_tick: the restart question lacks " + need)
+            raise SystemExit("menu_tick: the game's restart question lacks " + need)
+    if "restart_ask()" in tick or "page = 5" in tick:
+        raise SystemExit("menu_tick: the renderer still asks its own restart question")
+    if "PostMessageA(app_window(), WM_APP + 9" not in function(menu, "void menu_restart_game() {"):
+        raise SystemExit("menu_restart_game: Restart now does not close the window to start again")
     win = (ROOT / "host" / "display.c").read_text(encoding="utf-8")
     sdl = (ROOT / "host" / "posix" / "display_sdl.c").read_text(encoding="utf-8")
     close = win[win.index("case WM_APP + 9:"):]

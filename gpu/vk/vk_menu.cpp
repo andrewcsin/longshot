@@ -224,14 +224,16 @@ constexpr const char* kMicLevelHelp =
     "- Second percentage: peak after Microphone gain, also shown by the bar.\n\n"
     "At 100% gain they match. Increasing gain also raises noise and can clip the signal.";
 namespace dm = display_modes;
-Out output_preview_target{};
-bool output_preview_from_field = false;
+/// (#2434 f) The Output resolution's live preview under way: the game asked the renderer for it (MkwVkRenderer.
+/// output_preview) and has not answered or seen it end. The rows that change the output's shape or the preview's path
+/// wait for it (row_fixed)
+bool preview_busy() { return output_preview_seconds() != 0; }
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool module_locked(const int* value);   // (#1633: a module's row with this value, locked by its own locked(): below)
 bool preview_locked(const int* value);
 bool row_fixed(const int* value) {
     // Output and the settings that can change its shape or invalidate the preview path wait for the trial.
-    if (output_preview_target.w && (value == &opts.output_res || value == &opts.ultrawide ||
+    if (preview_busy() && (value == &opts.output_res || value == &opts.ultrawide ||
         value == &opts.handheld || value == &opts.preset || value == &opts.vsync || value == &opts.framegen ||
         value == &opts.hdr || value == &opts.reflex || value == &opts.dlss || preview_locked(value))) return true;
     return module_locked(value) || (value == &opts.upscale && !filter_needed()) ||
@@ -653,35 +655,6 @@ unsigned restart_pending() {
     restart_values(now);
     return restart_state.pending(now);
 }
-/// Whether closing the menu now asks to restart: something pending, not declined with Later, and a window to close
-bool restart_ask() {
-    int now[mr::kMax];
-    restart_values(now);
-    return app_window() && restart_state.ask(now);
-}
-/// The rows' names in the menu's language, for the restart line and question
-const char* const* tr_names() {
-    static const char* t[mr::kMax];
-    for (int i = 0; i < restart_state.n; i++) t[i] = i18n::tr(restart_names[i]);
-    return t;
-}
-std::string restart_list(const char* last) {
-    return mr::names(tr_names(), restart_state.n, restart_pending(), ", ", last);
-}
-/// The same as a text of the rows' names, each a text of its own ("A, B and C": "%s, %s", then "%s and %s"), for the
-/// restart question the menu mod translates (mtext)
-std::string restart_text_list() {
-    const unsigned pending = restart_pending();
-    std::vector<const char*> names;
-    for (int i = 0; i < restart_state.n; i++)
-        if (pending >> i & 1) names.push_back(restart_names[i]);
-    if (names.empty()) return "";
-    std::string out = mtext::make("%s", mtext::Key{names[0]});
-    for (size_t i = 1; i < names.size(); i++)
-        out = mtext::make(i + 1 == names.size() ? "%s and %s" : "%s, %s", mtext::Of{out}, mtext::Key{names[i]});
-    return out;
-}
-int output_preview_countdown{};
 std::mutex options_save_mu;
 
 /// A row on its tab: the debug tools only with them on; a row for what this PC cannot run not at all (Reflex and Anti-Lag 2
@@ -1093,7 +1066,6 @@ void weak_laptop_apply() {
 }
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 
-static bool request_native_preview(Out target, bool from_field = false);
 void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &output_pick && output_forced()) return;
     // (nothing else to choose: no change, no save. A saved choice that cannot run here is kept)
@@ -1121,7 +1093,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     }
     if (r.value == &opts.output_res) {   // (smallest to largest: step_output_choice)
         v = step_output_choice(*r.value, dir);
-        if (v == *r.value || (keep && request_native_preview(picture_for(v)))) return;
+        if (v == *r.value) return;   // (#2434 f: a preview of it is the game's, settings-host asks it before a set)
     }
     // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
     if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
@@ -1159,122 +1131,6 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (keep) save();
 }
 
-static bool request_native_preview(Out target, bool from_field) {
-    if (output_preview_target.w || opts.handheld || env_holds(&opts.output_res) ||
-        target.w != 1024 || target.h != 576) return false;
-    // The preview needs an atomic save; linked settings keep the regular restart flow which writes through the link.
-    const std::string path = ini_path();
-    if (!game_owns_options.load(std::memory_order_acquire) && (path.empty() || hos_af_is_link(path.c_str()))) return false;
-    const Out original = shown_output();
-    if (original.w != 1280 || original.h != 720 || !output_preview_request(target.w, target.h)) return false;
-    output_preview_target = target;
-    output_preview_from_field = from_field;
-    return true;
-}
-
-// Replace only the resolution setting. Decline on a failed write so the old output remains effective.
-static bool save_preview_size(Out target) {
-    if (game_owns_options.load(std::memory_order_acquire)) {   // (#2434 d: the game writes the file, whole)
-        if (!host || !host->game_options_load) return false;
-        const std::string size = std::to_string(target.w) + "x" + std::to_string(target.h);
-        host->game_options_load("output_res", size.c_str());
-        return true;
-    }
-    std::lock_guard lk(options_save_mu);
-    const std::string path = ini_path();
-    if (path.empty() || hos_af_is_link(path.c_str())) return false;
-    FILE* f = fopen(path.c_str(), "rb");
-    std::string old;
-    if (!f) {
-        if (errno != ENOENT) return false;
-    } else {
-        char buffer[4096];
-        while (const size_t n = fread(buffer, 1, sizeof buffer, f)) old.append(buffer, n);
-        const bool read = !ferror(f);
-        fclose(f);
-        if (!read) return false;
-    }
-    const std::string value = "output_res=" + std::to_string(target.w) + "x" + std::to_string(target.h);
-    std::string replaced;
-    bool written = false;
-    for (size_t from = 0; from < old.size();) {
-        const size_t newline = old.find('\n', from);
-        const size_t to = newline == std::string::npos ? old.size() : newline + 1;
-        if (old.compare(from, 11, "output_res=") == 0) {
-            replaced += value;
-            if (newline != std::string::npos) replaced += newline > from && old[newline - 1] == '\r' ? "\r\n" : "\n";
-            written = true;
-        } else {
-            replaced.append(old, from, to - from);
-        }
-        from = to;
-    }
-    if (!written) {
-        if (!replaced.empty() && replaced.back() != '\n') replaced += '\n';
-        replaced += value + "\n";
-    }
-    char temp[HOS_AF_PATH];
-    if (!hos_af_name(temp, sizeof temp, path.c_str(), HOS_AF_NEW)) return false;
-    const HANDLE out = hos_af_open_new(temp);
-    if (out == INVALID_HANDLE_VALUE) return false;
-    const bool wrote = hos_af_write_all(out, replaced.data(), replaced.size()) && FlushFileBuffers(out);
-    const bool closed = CloseHandle(out);
-    const bool moved = wrote && closed && hos_af_move(temp, path.c_str());
-    if (!moved) DeleteFileA(temp);
-    return moved;
-}
-
-extern int page;
-void output_field_show();
-static void answer_native_preview(bool keep) {
-    const Out selected = output_preview_target;
-    const bool accepted = keep && output_preview_answer(true);
-    if (accepted && save_preview_size(selected)) {
-        opts.output_res = output_started = output_choice_of(selected.w, selected.h);
-        for (Row& r : rows)
-            if (r.value == &opts.output_res) {
-                r.hi = last_choice();
-                const int index = restart_slot_of(r);
-                if (index >= 0) restart_state.restart_value(index, row_restart_value(r));
-            }
-        output_field_show();
-        int values[mr::kMax];
-        restart_values(values);
-        restart_state.note(values);
-    } else {
-        if (accepted) logf("menu: could not save the new output resolution; restoring the previous size");
-        output_preview_answer(false);
-    }
-    output_preview_target = {};
-    output_preview_countdown = 0;
-    page = 0;
-    menu_refresh = true;
-}
-
-// A preview refused before activation falls back to the normal restart setting.
-static void apply_custom_output(unsigned w, unsigned h, bool has_size);
-static void unavailable_native_preview() {
-    const Out selected = output_preview_target;
-    const bool from_field = output_preview_from_field;
-    answer_native_preview(false);
-    if (from_field) apply_custom_output(selected.w, selected.h, true);
-    else {
-        opts.output_res = output_choice_of(selected.w, selected.h);
-        for (Row& r : rows)
-            if (r.value == &opts.output_res) r.hi = last_choice();
-        output_field_show();
-        env_release(&opts.output_res);
-        int values[mr::kMax];
-        restart_values(values);
-        restart_state.note(values);
-        save();
-    }
-    if (restart_ask()) {
-        page = 5;
-        open_now = true;
-    }
-    menu_refresh = true;
-}
 
 // ---- (longshot) the rows that are text fields (text_edit): their fields, what Enter on each sets, the one being edited ----
 /// Custom output size: the Output resolution's size of the player's own (custom_output), typed, as output_res= in
@@ -1349,7 +1205,7 @@ static void apply_custom_output(unsigned w, unsigned h, bool has_size) {
 /// Enter on Custom output size: the Output resolution row on the size typed (one it offers, or the player's own), or, emptied,
 /// none of the player's own; saved. nullptr when taken, else why not
 const char* output_field_apply() {
-    if (output_preview_target.w) {
+    if (preview_busy()) {
         output_field_show();
         return nullptr;
     }
@@ -1360,11 +1216,7 @@ const char* output_field_apply() {
         if (!hos_output_size_valid(w, h))
             return "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.";
     }
-    if (request_native_preview({w, h}, true)) {
-        output_field_show();
-        return nullptr;
-    }
-    apply_custom_output(w, h, output_field.len != 0);
+    apply_custom_output(w, h, output_field.len != 0);   // (#2434 f: its preview is the game's, asked before the text)
     return nullptr;
 }
 struct FieldRow {
@@ -3611,7 +3463,6 @@ struct DeclAsk {
     bool typed = false;   // (a TEXT row's text; else a press)
 };
 std::vector<DeclAsk> decl_asks;   // (made at menu_tick: settings_decl_tick)
-int decl_answer = -1;   // (the menu's own question answered by the menu mod: renderer_setting_set("@ask", i); menu_tick takes it)
 /// A row's default: Options' own for a row of opts, the game side's for a game row, else its lo
 int decl_default(const Row& r) {
     static const Options fresh{};
@@ -3757,12 +3608,6 @@ void decl_build(DeclList& l) {
         d.key = kTabIds[t], d.page = "", d.section = "", d.label = l.keep(i18n::tr(kTabLabels[t])), d.help = "";
         d.kind = t < TAB_COUNT ? MKWVK_SETTING_TAB : MKWVK_SETTING_PAGE;
         add(d, {});
-    }
-    {   // (the menu's own question, page 5's: Restart Needed, Keep changes?; drawn by the menu mod while it waits)
-        MkwVkSettingDecl d{};
-        d.key = "@ask", d.page = "", d.section = "", d.kind = MKWVK_SETTING_QUESTION, d.label = l.keep(i18n::tr("Restart Needed"));
-        d.help = "", d.lo = 0, d.hi = 1, d.step = 1;
-        add(d, {DeclTarget::Ask, 0});
     }
     for (int t = 0; t <= TAB_PAGE; t++) {
         std::unordered_map<std::string, std::string> heading_id;   // (a heading's label: its section's id)
@@ -3948,18 +3793,7 @@ int decl_state_locked(const char* key, MkwVkSettingState* out) {
     case DeclTarget::ResetBindings:
         out->shown = host && host->bind;
         return 1;
-    case DeclTarget::Ask: {   // (page 5's question: as draw_ask says it)
-        const bool preview = output_preview_countdown > 0;
-        out->shown = open_now.load() && page == 5;
-        out->value = preview ? output_preview_countdown : 0;
-        if (preview) {
-            copy_text(out->text, sizeof out->text, mtext::make("Restoring in %d seconds.", output_preview_countdown).c_str());
-        } else {
-            copy_text(out->text, sizeof out->text, mtext::make("Restart to apply %s?", mtext::Of{restart_text_list()}).c_str());
-            copy_text(out->hint, sizeof out->hint, i18n::tr("Progress since your last save is lost."));
-        }
-        return 1;
-    }
+
     default: break;
     }
     const Row& r = rows[to.index];
@@ -4012,8 +3846,6 @@ int menu_decl_state(const char* key, MkwVkSettingState* out) {
 const char* decl_dialog_word(const DeclTarget& to, int which) {
     const bool title = which == MKWVK_TEXT_CONFIRM_TITLE;
     switch (to.what) {
-    case DeclTarget::Ask:
-        return title ? (output_preview_countdown > 0 ? "Keep changes?" : "Restart Needed") : "";
     case DeclTarget::Binding:
         if (which == MKWVK_TEXT_SWAP_TITLE) return "Binding already in use";
         if (which == MKWVK_TEXT_SWAP_YES) return "Rebind";
@@ -4057,11 +3889,6 @@ void menu_decl_text(const char* key, int value, char* out, size_t cap) {
         if (const char* w = decl_dialog_word(to, value); *w) copy_text(out, cap, i18n::tr(w));
         return;
     }
-    if (to.what == DeclTarget::Ask) {   // (an answer's text)
-        const bool preview = output_preview_countdown > 0;
-        if (value == 0 || value == 1) copy_text(out, cap, i18n::tr(value ? (preview ? "Yes" : "Restart Now") : (preview ? "No" : "Later")));
-        return;
-    }
     if (to.what == DeclTarget::Binding) {   // (the name of an input of MKWVK_BIND(slot, code))
         int slot, code;
         binding_value(value, &slot, &code);
@@ -4095,11 +3922,6 @@ int menu_decl_set(const char* key, int value) {
         if (to.what == DeclTarget::None) return 0;
         menu_refresh = true;
         if (to.what == DeclTarget::Binding) return host && host->binding && host->bind && host->rebind_control ? binding_set(to.index, value) : -1;
-        if (to.what == DeclTarget::Ask) {   // (page 5's question answered: menu_tick makes it, as its own keys do)
-            if (page != 5 || value < 0 || value > 1) return -2;
-            decl_answer = value;
-            return 1;
-        }
         if (to.what != DeclTarget::Row) return 0;
     }
     MkwVkSetting s{};
@@ -4125,14 +3947,7 @@ int menu_renderer_action(const LsRendererAction* a) {
     const char* key = a->key ? a->key : "";
     switch (a->kind) {
     case LS_ACTION_PRESS: return *key ? menu_decl_press(key) : 0;
-    case LS_ACTION_ANSWER: {
-        std::lock_guard lk(menu_mu);
-        if (page != 5) return 0;   // (no question asked now)
-        if (a->value < 0 || a->value > 1) return -2;
-        decl_answer = a->value;
-        menu_refresh = true;
-        return 1;
-    }
+    case LS_ACTION_ANSWER: return 0;   // (#2434 f: the menu's questions are the game's: none waits here)
     case LS_ACTION_EFFECT: {
         if (!*key) return 0;
         const std::vector<FxSummary> all = fx_effects_of(key);
@@ -4259,24 +4074,6 @@ void menu_tick() {
     outputs_follow_screen();
     if (const uint64_t size = output_preview_take_rebuilt_size())
         menu_output_rebuilt((uint32_t)(size >> 32), (uint32_t)size);
-    if (output_preview_target.w) {
-        const int remaining = output_preview_seconds();
-        if (remaining == -2) answer_native_preview(false);
-        else if (remaining == 0) {
-            edit_end(false);
-            unavailable_native_preview();
-        }
-        else if (remaining > 0) {
-            if (!output_preview_countdown) {
-                edit_end(false);
-                page = 5;
-                open_now = true;
-                logf("menu: live output confirmation opened");
-            }
-            output_preview_countdown = remaining;
-            menu_refresh = true;
-        }
-    }
     enum { K_N = 18 };
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
@@ -4358,7 +4155,7 @@ void menu_tick() {
         static const char* next = getenv("RX_VK_MENU_SCRIPT");
         static const bool at_confirmation = next && !strncmp(next, "confirm:", 8);
         static int64_t start = at_confirmation ? 0 : prof_now();
-        if (at_confirmation && !start && output_preview_countdown) {
+        if (at_confirmation && !start && output_preview_seconds() > 0) {
             next += 8;
             start = prof_now();
         }
@@ -4449,13 +4246,6 @@ void menu_tick() {
             if (open_now.load() && page == 0) open_now = false, changed = true;
         }
     }
-    // (closing with a setting that takes a restart changed: the restart question first, Later already chosen on it)
-    auto later = [&] {
-        int now[mr::kMax];
-        restart_values(now);
-        restart_state.choose_later(now);
-        open_now = false, page = 0, changed = true;
-    };
     // (Menu shortcut "Insert, F1 or Esc", the default: Esc on a closed menu opens it, the keyboard's and RX_VK_MENU_SCRIPT's
     // ESC alone (the gamepad's back is Esc only while it is open, above). The press that opened it does not go back a page
     // below. No control can be bound to Esc, so nothing in play changes; the window gives the captured mouse back on the close)
@@ -4468,15 +4258,10 @@ void menu_tick() {
         press[5] = true;
         press[0] = press[6] = press[17] = false;
     }
-    if (output_preview_target.w && !output_preview_countdown &&
-        (press[0] || press[5] || press[6] || (open_now.load() && page == 0 && (ptr.pressed & HOS_MOUSE_RIGHT)))) {
-        answer_native_preview(false);
-        if (ptr.pressed & HOS_MOUSE_RIGHT) ptr.pressed &= ~HOS_MOUSE_RIGHT;
-    } else if ((press[0] || press[6]) && open_now.load() && page == 5) {
-        if (output_preview_countdown) answer_native_preview(false);
-        else later();
-    } else if ((press[0] || press[6]) && open_now.load() && restart_ask()) {
-        page = 5, changed = true;
+    // (#2434 f: closing while the game holds the close (its restart question): the game asks it, the menu stays open)
+    if ((press[0] || press[6]) && open_now.load() && close_held.load(std::memory_order_acquire)) {
+        close_asked.store(true, std::memory_order_release);
+        changed = true;
     } else if (press[0] || press[6] || esc_opens) {
         open_now = !open_now.load(), changed = true;
         page = 0;
@@ -4522,7 +4307,7 @@ void menu_tick() {
         if (done != kTextGoOn) edit_end(done == kTextDone), changed = true;
     } else if (open_now.load()) {
         // (the body drawn by the mods' UI: its keys are the page's; the restart question is its "@ask", whose
-        // answer comes as decl_answer, Back being Later)
+        // answer is the game's, #2434 f)
         if (ui_hosted()) {
             // ((longshot) UI's page has the input (vk_ui.cpp took it): Back is the menu's only when the page did not
             // take it, or a "@close" control closes the menu)
@@ -4536,24 +4321,9 @@ void menu_tick() {
             for (int k : {1, 2, 3, 4, 7}) press[k] = false;
             if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;   // (as Esc, when the tree did not take it)
         }
-        if (page == 5) {
-            if (press[5] && decl_answer < 0) decl_answer = 0;
-            const int answer = decl_answer;
-            decl_answer = -1;
-            if (answer >= 0) changed = true;
-            if (answer >= 0 && output_preview_countdown) {
-                answer_native_preview(answer != 0);
-            } else if (answer == 0) {
-                later();
-            } else if (answer > 0) {   // (Restart now: everything saved, then the window closes as the player would close it)
-                logf("menu: restart now, to apply %s", restart_list(", ").c_str());
-                save();
-                pipeline_cache_save(true);
-                open_now = false, page = 0, changed = true;
-                PostMessageA(app_window(), WM_APP + 9, 0, 0);
-            }
-        } else if (press[5] && restart_ask()) {
-            page = 5, changed = true;   // (the restart question first)
+        if (press[5] && close_held.load(std::memory_order_acquire)) {
+            close_asked.store(true, std::memory_order_release);   // (the game's restart question first)
+            changed = true;
         } else if (press[5]) {
             open_now = false;
         }
@@ -4821,8 +4591,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);
     out->menu_open = menu_is_open() ? 1 : 0;
     // (the menu mod's questions: the renderer still waits on them, the menu mod asks them in its words, #2434 e)
-    out->preview_seconds = output_preview_countdown > 0 ? output_preview_countdown : 0;
-    out->question = open_now.load() && page == 5 ? (output_preview_countdown > 0 ? 2 : 1) : 0;
+    // (preview_seconds and question: the game's now, settings-host's status, #2434 f)
     out->mic_state = mic_test_state;
     out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
     out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);

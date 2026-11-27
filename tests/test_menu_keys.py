@@ -222,10 +222,8 @@ namespace reshade_menu { static bool comparing() { return false; } }
 [[maybe_unused]] static int warp_warning_action;
 static bool changed;
 static std::mutex options_save_mu;
-struct { unsigned w; } output_preview_target{};
-int output_preview_countdown;
-void answer_native_preview(bool) { CHECK(false); }   // This fixture opens and closes the normal menu.
-static bool restart_ask() { return false; }
+// (#2434 f: the game holds the close for its restart question; this fixture opens and closes the normal menu)
+static std::atomic<bool> close_held{false}, close_asked{false}, close_wanted{false};
 static int detect_pad_layout() { return 0; }
 static void dlss_probe() {}
 static void dlss_fg_probe() {}

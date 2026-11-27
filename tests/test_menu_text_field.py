@@ -103,31 +103,21 @@ static int saves = 0;
 void save() { saves++; }
 static const int* released = nullptr;   // (main's env_release: the row the player set is theirs, over HOS_OUTPUT_RES)
 void env_release(const int* value) { released = value; }
-struct PreviewSize { unsigned width, height; };
-static bool request_native_preview(PreviewSize, bool = false) { return false; }
 @@CUT@@
-Out output_preview_target{};
-bool output_preview_from_field = false;
-int output_preview_countdown = 0, page = 0;
+int page = 0;
+static bool preview_on = false;   // (#2434 f: the game's preview under way, as the renderer's preview_busy says it)
+bool preview_busy() { return preview_on; }
 int ask_sel = 0, preview_seconds = -1, listening = 0;
 bool host_listening = false;   // (the mods' UI binding a control: menu_tick's)
 std::atomic<bool> open_now{true};
-bool restart_ask() { int now[mr::kMax] = {}; restart_values(now); return restart_state.ask(now); }
 bool module_locked(const int*) { return false; }
 // (the row a preview in play locks besides row_fixed's own list, Frame generation multiplier: not among these rows)
 bool preview_locked(const int*) { return false; }
 bool filter_needed() { return true; }
 bool framegen_by_fixed() { return false; }
 @@ROW_FIXED@@
-static bool output_preview_answer(bool keep) { return keep; }
-static bool save_preview_size(Out) { saves++; return true; }
-@@ANSWER_PREVIEW@@
-@@UNAVAILABLE_PREVIEW@@
 @@OUTPUT_REBUILT@@
 int output_preview_seconds() { return preview_seconds; }
-void preview_tick() {
-    @@PREVIEW_TICK@@
-}
 static const uint32_t K = HOS_TEXT_KEY;
 static void type(TextField& f, const char* s) {
     for (; *s; s++) CHECK(text_edit(f, (unsigned char)*s) == kTextGoOn);
@@ -385,103 +375,22 @@ void test_audio_restart_with_custom_size() {
     CHECK(restart_state.pending(now) == 4u);   // Auto is not assumed to share the stereo layout.
     std::puts("PASS: test_audio_restart_with_custom_size: live Mono/Stereo, size edits and layout changes keep separate slots");
 }
-void test_native_preview_restart_state() {
-    opts.audio_output = 1;
-    startup("1280x720");
-    opts.audio_output = 2;   // A pending speaker-layout change survives the preview.
-    const int initial = opts.output_res;
-    output_preview_target = {1024, 576};
-    answer_native_preview(false);
-    CHECK(opts.output_res == initial && !saves && !output_preview_target.w);
-
-    output_preview_target = {1024, 576};
-    output_preview_countdown = 10;
-    page = 5;
-    answer_native_preview(true);
-    CHECK(opts.output_res == output_started && output_at(opts.output_res).w == 1024);
-    CHECK(saves == 1 && !page && !output_preview_countdown && !output_preview_target.w);
-    // (1024x576 is one of the screen's sizes, a choice the row offers: Custom output size, the player's own size, stays empty)
-    CHECK(rows[1].hi >= opts.output_res && opts.output_res < custom_index() && is(output_field, "", 0));
-    CHECK(restart_state.start[1] == (1024 << 16 | 576) && !restart_changed(rows[1]));
-    int now[mr::kMax] = {};
-    restart_values(now);
-    CHECK(restart_state.pending(now) == 4u);
-    opts.audio_output = 1;
-    restart_values(now);
-    CHECK(!restart_state.ask(now));
-}
 void test_pending_preview_locks_output_edits() {
+    // (#2434 f: the preview is the game's; while one is under way the renderer's rows that change the output wait)
     startup("1280x720");
-    output_preview_target = {1024, 576};
+    preview_on = true;
     CHECK(row_fixed(&opts.output_res) && row_fixed(&opts.ultrawide));
     CHECK(row_fixed(&opts.preset) && row_fixed(&opts.handheld));
     CHECK(!row_fixed(&opts.hud_layout));
     const std::string original_field = output_field.text;
     CHECK(!apply("1920x1080") && original_field == output_field.text);
     CHECK(output_at(opts.output_res).w == 1280 && !saves);
-    answer_native_preview(false);
+    preview_on = false;
     CHECK(!row_fixed(&opts.output_res) && !row_fixed(&opts.ultrawide));
     CHECK(!apply("1920x1080") && output_at(opts.output_res).w == 1920 && saves == 1);
 }
-void test_rebuild_after_keep() {
-    startup("1280x720");
-    output_preview_target = {1024, 576};
-    answer_native_preview(true);
-    CHECK(saves == 1 && !restart_changed(rows[1]));
-    menu_output_rebuilt(1280, 720);
-    CHECK(saves == 1 && output_at(opts.output_res).w == 1024);
-    // (a size the row offers: no size of the player's own in Custom output size)
-    CHECK(output_at(output_started).w == 1280 && is(output_field, "", 0));
-    CHECK(restart_changed(rows[1]) && restart_ask());
-}
-void test_unavailable_preview_restart() {
-    opts.audio_output = 1;
-    startup("1280x720");
-    output_preview_target = {1024, 576};
-    output_preview_countdown = 0;
-    preview_seconds = 0;
-    open_now = false;
-    preview_tick();
-    int now[mr::kMax] = {};
-    restart_values(now);
-    CHECK(output_at(opts.output_res).w == 1024 && restart_state.pending(now) == 2u);
-    CHECK(saves == 1 && page == 5 && open_now && !output_preview_target.w);
-    startup("1280x720");
-    output_preview_target = {1024, 576};
-    output_preview_countdown = 0;   // Activated but never shown: rollback, no restart setting.
-    preview_seconds = -2;
-    preview_tick();
-    restart_values(now);
-    CHECK(!restart_state.pending(now) && !saves && !output_preview_target.w);
-    // Both sizes are absent from the offered list (1024x576 is the screen's: 1152x648); fallback must preserve the running
-    // custom choice.
-    startup("2400x1600", 1);
-    CHECK(output_started == custom_index());
-    CHECK(std::none_of(outputs().begin(), outputs().end(), [](Out o) { return o.w == 1152 && o.h == 648; }));
-    output_preview_target = {1152, 648};
-    output_preview_from_field = true;
-    unavailable_native_preview();
-    CHECK(output_at(opts.output_res).w == 1152 && custom_output.h == 648);
-    CHECK(output_at(output_started).w == 2400 && output_at(output_started).h == 1600);
-    const int back = output_for_aspect(aspect_started);
-    CHECK(output_at(back).w == 2400 && output_at(back).h == 1600);
-    startup("1280x720");
-    CHECK(!apply("1536x864"));
-    opts.output_res = output_choice_of(1280, 720);
-    const int arrow_target = output_choice_of(1024, 576);
-    CHECK(arrow_target != custom_index() && output_at(arrow_target).w == 1024 && output_at(arrow_target).h == 576);
-    CHECK(step_output_choice(opts.output_res, -1) == arrow_target);
-    output_preview_target = {1024, 576};
-    output_preview_from_field = false;
-    unavailable_native_preview();
-    CHECK(output_at(opts.output_res).w == 1024);
-    CHECK(custom_output.w == 1536 && custom_output.h == 864);
-}
 int main() {
-    test_native_preview_restart_state();
     test_pending_preview_locks_output_edits();
-    test_rebuild_after_keep();
-    test_unavailable_preview_restart();
     test_toggle_text_isolation();
     test_pad_only_entry();
     test_pad_edit_existing();
@@ -737,7 +646,6 @@ def main():
                      block(menu, "int restart_slot_of("), block(menu, "bool restart_changed("),
                      block(menu, "void restart_values("),
                      block((ROOT / "gpu/vk/menu/audio.cpp").read_text(encoding="utf-8"), "int speaker_restart_value("),
-                     "extern Out output_preview_target;",
                      between(menu, "bool output_size_char(", "struct FieldRow {"),
                      between(menu, "TextField* editing =", "// ---- (longshot) the Controls page:")])
     # (the text queue, to its taker: what follows it in rx_backend.c, the input recordings' callbacks, is another check's)
@@ -761,10 +669,6 @@ def main():
         compile_run(a.cxx, "c++", "c++20", MENU_FIXTURE.replace("@@TEXT_ENUMS@@", enums).replace("@@CUT@@", cut)
                     .replace("@@ROW_FIXED@@", block(menu, "bool row_fixed(const int* value) {"))
                     .replace("@@OUTPUT_REBUILT@@", rebuild)
-                    .replace("@@ANSWER_PREVIEW@@", block(menu, "static void answer_native_preview("))
-                    .replace("@@UNAVAILABLE_PREVIEW@@", block(menu, "static void unavailable_native_preview("))
-                    .replace("@@PREVIEW_TICK@@", block(block(menu, "void menu_tick() {"),
-                                                       "if (output_preview_target.w) {"))
                     .replace("@@PAD_RAW@@", block(hid, "uint32_t hos_pad_raw("))
                     .replace("@@GAME_KEY@@", block(hid, "static int key("))
                     .replace("@@PAD_POLL@@", pad_poll).replace("@@PAD_EDGE@@", pad_edge)

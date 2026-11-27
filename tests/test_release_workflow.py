@@ -78,7 +78,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 tools = wf[wf.index("- name: The tools"):]
                 self.assertIn("$TOOLS check --require", tools)
                 self.assertIn("Run the Make tools workflow", tools)
-                self.assertLess(wf.index("- name: The tools"), wf.index("upload-artifact"))
+                # (the upload step itself: upload-artifact is named in comments before it too)
+                self.assertLess(wf.index("- name: The tools"), re.search(r"uses: \S*upload-artifact@", wf).start())
         self.assertIn("needs: [version, linux, windows]", jobs(release)["publish"])
 
     def test_the_make_tools_workflow(self):
@@ -109,7 +110,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     step = workflow[workflow.rindex("\n      - ", 0, m.start()):m.end() + 600].split("\n      - ")[1]
                     self.assertRegex(step, r"key: release-downloads-")
                     self.assertIn("github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')", step)
-                    paths = re.search(r"path: \|\n((?:            .*\n)+)", step).group(1).split()
+                    # (one a line: a path starts with ${{ runner.temp }}, spaces and all)
+                    paths = [x.strip() for x in re.search(r"path: \|\n((?:            .*\n)+)", step).group(1).splitlines()]
                     for path in paths:
                         self.assertRegex(path, r"/(rust/\*\.tar\.xz|rust/crates|tools-cache|llvm/\.cache)$")
                 upload = workflow.index("name: " + artifact)

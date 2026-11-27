@@ -774,7 +774,8 @@ void save() {
                 appendf(o, "%s=%ux%u\n", ini_key(r), sz.w, sz.h);
             } else if (r.value == &opts.ultrawide) {   // (the Aspect ratio: 1 the monitor's own shape, else 0; output_res holds the rest)
                 appendf(o, "%s=%d\n", ini_key(r), aspect_follows_host(*r.value) ? 1 : 0);
-            } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick) { // Device choices are saved by ID below.
+            } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick &&
+                       r.value != &opts.pad_layout) {   // (the devices by their ids; the Layout preset the game reads back)
                 appendf(o, "%s=%d\n", ini_key(r), *r.value);
             }
         }
@@ -784,19 +785,8 @@ void save() {
         // screen narrower than 16:9, see menu_init and host/hos_wide_size.h; 7: Sprint's Toggle on by default, see
         // menu_init; 8: Plus is Tab alone, Enter no longer its second key, see host/nn_hid.c binds_load)
         appendf(o, "options_version=8\n");
-        if (const int sprint_auto = can_bind() ? host->binding(HOS_BIND_SPRINT_AUTO, 0, 0) : 0)
-            appendf(o, "sprint_auto_bind=%d\n", sprint_auto);
-        for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows, the HUD's and Sprint do)
-            if (i < HOS_SW_N || (i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X) || i == HOS_KEY_TOGGLE_HUD ||
-                i == HOS_KEY_SPRINT) {
-                const int alternate = host->binding(HOS_BIND_PAD, i, 1);
-                appendf(o, "pad_%s=%d", bind_names[i], host->binding(HOS_BIND_PAD, i, 0));
-                if (alternate >= 0) appendf(o, ",%d", alternate);
-                o += '\n';
-            }
-            if (i < HOS_SW_N || i == HOS_KEY_SPRINT) appendf(o, "toggle_%s=%d\n", bind_names[i], toggle_on(i) ? 1 : 0);
-            appendf(o, "key_%s=%d,%d\n", bind_names[i], host->binding(HOS_BIND_KEY, i, 0), host->binding(HOS_BIND_KEY, i, 1));
-        }
+        // (#2434 f: the controls' lines, pad_, key_, toggle_ and sprint_auto_bind, and the Layout preset are the game's, from
+        // the host's bindings when this line reaches it: settings_now.rs from_renderer)
     };
     // (#2434 d: the game owns the file. Each line is handed to it as made here, and the game writes the file: its own lines
     // and a mod's are the game's, the environment's values are its layer and never a line)

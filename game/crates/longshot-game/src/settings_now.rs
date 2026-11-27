@@ -228,6 +228,16 @@ impl DocOptions {
                 changed |= self.put(k, &v);
             }
         }
+        // (#2434 f: the controls' lines and the Layout preset the game's, from the host's bindings, at the renderer's
+        // save: a preset chosen, or a binding changed, reads back as what the inputs make, Custom when not one whole)
+        if key == "options_version" {
+            for (k, v) in host_sys::bindings::control_lines() {
+                changed |= self.put(&k, &v);
+            }
+            let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
+            let layout = host_sys::bindings::detect_pad_layout(int("button_prompts"), int("layout_preset"));
+            changed |= self.put("layout_preset", &layout.to_string());
+        }
         if !changed {
             return;
         }

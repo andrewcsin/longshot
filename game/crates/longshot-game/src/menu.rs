@@ -590,6 +590,36 @@ mod tests {
         );
     }
 
+    /// A row whose choices go on with a list of the renderer's (`choicesFrom`: Output resolution's sizes) has them on the
+    /// control bridge's row, by their text, and its range reaches them: the bridge set "1280x720" by its text (l8 run 5
+    /// and 6: only "Game's (2048x1152)", 0 to 0).
+    #[test]
+    fn a_rows_listed_choices_are_on_its_bridge_row() {
+        use host_sys::settings_link::{LsCapabilities, LsSize, fake_set};
+        let mut caps = LsCapabilities::default();
+        for (i, (w, h)) in [(1280u16, 720u16), (1920, 1080)].into_iter().enumerate() {
+            caps.sizes[i] = LsSize { w, h, ..LsSize::default() };
+        }
+        caps.n_sizes = 2;
+        fake_set(Some(caps), None);
+        let own: &'static [&'static str] = &["Game's (2048x1152)"];
+        let mut r = row(
+            "output_res",
+            SettingKind::Choice { choices: own.into(), hints: (&[] as &[&str]).into() },
+            SettingValue::Int(0),
+        );
+        r.native.choices_from = Some("outputSizes".into());
+        let b = build(1, Arc::new(vec![r]), false);
+        fake_set(None, None);
+        assert_eq!(b.rows[0].nchoices, 3);
+        assert_eq!((b.rows[0].lo, b.rows[0].hi), (0, 2), "the range reaches the listed sizes");
+        let text = |i: usize| {
+            // SAFETY: test: the built list owns what its pointers point at.
+            unsafe { core::ffi::CStr::from_ptr(*b.rows[0].choices.add(i)) }.to_str().unwrap().to_owned()
+        };
+        assert_eq!((text(0), text(1), text(2)), ("Game's (2048x1152)".into(), "1280x720".into(), "1920x1080".into()));
+    }
+
     #[test]
     fn the_list_points_into_itself() {
         let choices: &'static [&'static str] = &["A", "B"];

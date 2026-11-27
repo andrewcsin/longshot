@@ -184,7 +184,7 @@ def check_wiring(c):
     # the game side
     hosts = (ROOT / "game/crates/longshot-game/src/hosts.rs").read_text(encoding="utf-8")
     c.true("game side: the renderer is said to draw the world layer (has(\"gfx.world\") true)",
-           "Drawn { prompts: true, effects: true, world: true, models: true }" in hosts)
+           re.search(r"Drawn \{[^}]*\bworld: true\b[^}]*\}", hosts) is not None)
     ui = (ROOT / "game/crates/api/src/services/ui.rs").read_text(encoding="utf-8")
     runtime = (ROOT / "game/modapi/ui/runtime.js").read_text(encoding="utf-8")
     c.true("game side: a World root's permission is gfx.world, in UI's service and in longshot/ui's mount()",

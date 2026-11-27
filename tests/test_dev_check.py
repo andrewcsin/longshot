@@ -194,5 +194,48 @@ class Progress(unittest.TestCase):
         self.assertEqual(checks.after_driver(["a"], checks.read_progress("/nonexistent/progress.jsonl"), 1), ([], {}, ["a"]))
 
 
+class Fake:
+    """A launch that runs for `ticks` polls"""
+    def __init__(self, live, ticks):
+        self.live, self.left = live, ticks
+        live.append(self)
+
+    def poll(self):
+        if self.left > 0:
+            self.left -= 1
+            return None
+        if self in self.live:
+            self.live.remove(self)
+        return 0
+
+
+class Limits(unittest.TestCase):
+    def run_jobs(self, jobs, n):
+        live, most = [], [0]
+
+        def start(i):
+            p = Fake(live, 3)
+            most[0] = max(most[0], len(live))
+            return p
+        started = checks.run_limited(range(n), jobs, start, sleep=lambda s: None)
+        return len(started), most[0], live
+
+    def test_jobs_limit(self):
+        for jobs, n, want in ((2, 6, 2), (1, 4, 1), (3, 2, 2), (0, 3, 1)):
+            with self.subTest(jobs=jobs, n=n):
+                started, most, live = self.run_jobs(jobs, n)
+                self.assertEqual((started, most, live), (n, want, []))
+
+    def test_memory(self):
+        reads = iter([1.0, 3.0, 6.5])
+        slept = []
+        checks.wait_memory("settings", 6.0, read=lambda: next(reads), sleep=slept.append)
+        self.assertEqual(len(slept), 2)
+        checks.wait_memory("x", 99.0, read=lambda: None, sleep=slept.append)   # (unreadable: no wait)
+        self.assertEqual(len(slept), 2)
+        self.assertEqual(checks.mem_need_gb({"launches": {"settings": {"mem_gb": 4}}}, "settings"), 6.0)
+        self.assertEqual(checks.mem_need_gb({}, "menu"), checks.MEM_GB + checks.MEM_SPARE_GB)
+
+
 if __name__ == "__main__":
     unittest.main()

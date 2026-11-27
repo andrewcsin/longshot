@@ -355,6 +355,7 @@ times as it can. Run it in the background: every build and launch is a job of th
 python -I scripts/dev.py check --checks ~/my-checks                 # every group
 python -I scripts/dev.py check --checks ~/my-checks --only-failed   # the groups that did not pass last time
 python -I scripts/dev.py check --checks ~/my-checks boot settings   # those two
+python -I scripts/dev.py check --checks ~/my-checks --jobs 1       # one game launch at a time
 python -I scripts/dev.py check --checks ~/my-checks --dry-run       # what it would build and launch
 python -I scripts/dev.py check --checks ~/my-checks --status        # the last build and each group's last result
 ```
@@ -368,6 +369,10 @@ build (`--build` overrides it):
 | Only TypeScript system mods: `game/mods/<m>/src/**` and `mod.json` of a mod with no `Cargo.toml`, with no `abi`, `api`, `hooks`, `sites`, `permissions`, `id`, `runtime` or `system` change in its `mod.json` (compared parsed) | none: the last build, with `HOS_SYSTEM_MODS_DIR` set to a copy of the checkout's `game/mods` |
 | The lifter's or the builder's crates, the hook sites (`game/sites/`, `site-table`, `game-sites`, any `sites.toml`), `gen/`, a `Cargo.lock` | a whole build into the check's own game folder, its shaders prepared from the PC's shared cache |
 | Anything else | `dev.py pack --own-work` and `dev.py rt`: a pack on the PC's shared base, in its own warm work folder |
+
+At most `--jobs` launches (2) run at once, and each is queued only once the checks file's `gate` passes and the PC
+has its memory free: the launch's `"mem_gb"` in `checks.json` (2 GB when it names none) and 2 GB more, said while it
+waits. A game of check runs takes 2 to 4 GB; three beside a build can leave the PC short.
 
 It never moves the shared base (agree with the PC's other users before anyone builds a newer one). The groups that
 name the same launch share one game launch and one job in shared mode; the launches run side by side as the queue's

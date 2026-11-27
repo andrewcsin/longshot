@@ -31,7 +31,9 @@ The checks file (DIR/checks.json, or the FILE named), JSON:
     "restarts": 3,                  how many times a launch starts again after a crash
     "seed_work": DIR,               a warm work folder the first whole build starts from (copied, without rust-target/)
     "seed_game": DIR,               a game folder whose shader caches the first whole build starts from
-    "launches": {"NAME": {"env": {}, "setup": [CMD], "teardown": [CMD]}},
+    "launches": {"NAME": {"env": {}, "setup": [CMD], "teardown": [CMD], "mem_gb": 2}},
+                                    mem_gb: the launch's expected memory; it is queued once MemAvailable holds it and
+                                    2 GB more (and the gate passes), at most --jobs (2) launches at once
     "groups": {
       "NAME": {
         "launch": "NAME",           the launch it shares (default: its own)
@@ -331,6 +333,58 @@ def gate(spec):
         time.sleep(60)
 
 
+JOBS = 2   # (game launches at once, --jobs: three check games beside the PC's builds left it under 5 GB free)
+MEM_GB = 2.0   # (a launch's expected memory when its "mem_gb" says none)
+MEM_SPARE_GB = 2.0   # (what stays free beside it)
+
+
+def mem_available_gb(meminfo="/proc/meminfo"):
+    """MemAvailable in GB, or None where the system has no /proc/meminfo"""
+    try:
+        with open(meminfo, encoding="ascii", errors="replace") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1 << 20)
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def mem_need_gb(spec, launch):
+    """What a launch needs free before it is queued: its "mem_gb" (else MEM_GB) and MEM_SPARE_GB"""
+    return float((spec.get("launches") or {}).get(launch, {}).get("mem_gb", MEM_GB)) + MEM_SPARE_GB
+
+
+def wait_memory(launch, need, read=mem_available_gb, sleep=time.sleep, every=30):
+    """Until MemAvailable is at least need GB (said once a minute while it waits); at once where it can't be read"""
+    said = 0.0
+    while True:
+        have = read()
+        if have is None or have >= need:
+            return
+        if time.time() - said >= 60:
+            say("%s waits for memory: %.1f GB free, %.1f GB wanted" % (launch, have, need))
+            said = time.time()
+        sleep(every)
+
+
+def run_limited(items, jobs, start, sleep=time.sleep, every=2.0):
+    """start(item) for each item in order, at most jobs of them running at once (start returns something with
+    poll(), None while it runs); waits for all. Returns the started ones, in order"""
+    started, running = [], []
+    for item in items:
+        while len(running) >= max(1, jobs):
+            running = [p for p in running if p.poll() is None]
+            if len(running) >= max(1, jobs):
+                sleep(every)
+        p = start(item)
+        started.append(p)
+        running.append(p)
+    while any(p.poll() is None for p in running):
+        sleep(every)
+    return started
+
+
 def do_build(kind, spec, d, rev):
     """The build for kind (pack or full) through the queue: {"game", "builder", "kind", "rev"}; a failure stops"""
     from . import build
@@ -621,19 +675,25 @@ def cmd_check(a):
         json.dump({"checks": os.path.abspath(os.path.expanduser(a.checks)), "rev": rev,
                    "game": b["game"], "builder": b.get("builder"), "kind": kind, "env": env, "launches": launches}, f,
                   indent=1)
-    procs = []
-    for launch, gs in launches.items():
+    logs = []
+
+    def start(launch):
         gate(spec)
+        wait_memory(launch, mem_need_gb(spec, launch))
+        gs = launches[launch]
         cmd = [sys.executable, "-I", os.path.join(ROOT, "scripts", "dev.py"), "queue", "run",
                "check-%s-%s" % (spec["name"], launch), "--mode", "shared",
                "--desc", "%s %s: %s" % (spec["name"], launch, ", ".join(gs)), "--",
                sys.executable, "-I", os.path.join(ROOT, "scripts", "dev.py"), "check-launch", run_dir, launch]
         log = open(os.path.join(run_dir, launch + ".log"), "w", encoding="utf-8")
-        procs.append((launch, subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT), log))
+        logs.append(log)
         say("%s: queued (%s)" % (launch, os.path.join(run_dir, launch + ".log")))
+        p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
         time.sleep(2)   # (the tickets in a steady order)
-    for launch, p, log in procs:
-        p.wait()
+        return p
+
+    run_limited(list(launches), a.jobs, start)
+    for log in logs:
         log.close()
     for launch, gs in launches.items():
         for g in gs:
@@ -667,6 +727,8 @@ def add_commands(sub):
     p.add_argument("--build", choices=("auto",) + KINDS, default="auto",
                    help="what to build: auto (what changed decides), none, ts (none, the mods' sources run as they are), "
                    "pack or full")
+    p.add_argument("--jobs", type=int, default=JOBS, help="game launches at once (default %d); each also waits for "
+                   "its memory: its \"mem_gb\" (default %g) and %g GB spare free" % (JOBS, MEM_GB, MEM_SPARE_GB))
     p.add_argument("--dry-run", action="store_true", help="say what it would build and run, and stop")
     p.add_argument("--status", action="store_true", help="the last build and each group's last result")
     p.set_defaults(func=cmd_check)

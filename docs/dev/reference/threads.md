@@ -20,7 +20,7 @@ in [switches.md](switches.md).
 |---|---|---|
 | The game's threads | the game's own (main thread, Presentation Thread, job threads) | Record NVN command streams into guest memory. At each submit the host takes the capture of the pages written since the last one and hands the render thread a job (`submit_q`); a present is a job too, handed over after the main thread's CPU signal for its frame |
 | Render thread | `mkw_vk replay` (`replay_thread_main`) | Runs the jobs in hand-over order: the memory work (mirror syncs, write-backs), the replay of each command buffer into recordings, every queue submit (with the recorder thread, each part's submit decided here and made there), the frame's copy into the window. Off (Threaded rendering Off, or Auto under 4 cores): the replay runs on the game's submitting thread instead |
-| Recorder thread | `mkw_vk recorder` (`vk_recorder.h` `Recorder::loop`) | Makes the driver's `vkCmd*` calls the render thread packed into its ring, in order, then each part's two `vkEndCommandBuffer` and its `vkQueueSubmit2`, while the render thread goes on into the next part ([the hand-off by part](#the-hand-off-by-part)). Threaded rendering On, or Auto from 6 cores (`RX_VK_RECORDER`) |
+| Recorder thread | `mkw_vk recorder` (`vk_recorder.h` `Recorder::loop`) | Makes the driver's `vkCmd*` calls the replay thread packed into its ring, in order, then each part's two `vkEndCommandBuffer` and its `vkQueueSubmit2`, while the replay goes on into the next part ([the hand-off by part](#the-hand-off-by-part)). Threaded rendering On, Auto from 4 cores where its mode is safe, or Auto alone with serial replay at 6 or more cores when only buffer-pool mirrors are absent (`RX_VK_RECORDER`) |
 | Presenter | `mkw_vk presenter` (`presenter_loop`) | Waits for the copy's fence, then makes the present. On every PC |
 
 Not covered here: frame interpolation's display thread (`gpu/vk/vk_framegen.cpp` `display_main`, which makes its own
@@ -29,8 +29,11 @@ the texture threads.
 
 ## Who records
 
-The render thread replays every command buffer; from 6 cores (`threaded::kAutoRecorderCores`) the recorder thread makes
-the driver's calls for it.
+The render thread replays every command buffer; from 4 cores (`threaded::kAutoCores`), where Auto's mode is safe (the
+buffer pools mirrored, as a discrete GPU's are by default; the capture on: `vk_menu.cpp` `threaded_choice`), the recorder thread makes the driver's
+calls for it. When only buffer-pool mirrors are absent (integrated GPUs where `!f.discrete()`, or `RX_VK_MIRROR=0`), the
+render thread stays off and Auto runs the recorder thread alone with serial replay at 6 or more physical cores
+(`threaded::kAutoRecorderOnlyCores`), leaving 4- and 5-core systems off.
 
 - **The recorder thread** (`RX_VK_RECORDER=thread`) takes the replay's Vulkan calls as packets through a ring and makes
   them in order. It was removed on 2026-11-19 and brought back the same day: without it the render thread makes every one
@@ -75,7 +78,9 @@ Every hand-off is a job or a present, but for the recorder's packets:
 4. **A readback waits for the part that writes its range back**, the camera block aside. The culling camera block
    (0x3980 bytes) is read without its wait on every PC (`RX_VK_READBACK_LATE`, `gpu/vk/readback_late.h`): the game reads
    it right after submitting the work that fills it, so on the console it cannot count on that work either, and the
-   reads of it were 40 to 45% of the readback wait on a Steam Deck.
+   reads of it were 40 to 45% of the readback wait on a Steam Deck. On a discrete RADV card (RX 9070 XT) a rule naming two further sizes besides the camera block
+   (`RX_VK_READBACK_LATE=3980,40,2000`) lowered the median frame time 3.6-10.7% on five of six legs of a heavy route
+   (`docs/tested/`); the exposure meter's own sizes are left waiting.
 5. **One queue, one submission order, under `dev.present_mu`.** Every submit to the replay's queue, and a present on it,
    takes that lock. The presenter thread holds the queue's lock only for its `vkQueuePresentKHR` call, after the copy's
    fence, so the call does not wait for the GPU with the replay's submits held behind it. The recorder thread takes it
@@ -165,14 +170,38 @@ Elsewhere the call returns at once and the thread costs a hand-off.
   are enabled wherever the driver has them.
 - With NVIDIA Reflex its present id goes with the present, and the presenter marks the present's end.
 - Frame interpolation's presents are made by its display thread, as before.
-- **Acquire ahead** (on by default, `RX_VK_ACQUIRE_AHEAD=0` turns it off): after a game frame's present that came back `VK_SUCCESS`, the presenter asks for the next present's image at once (a timeout of 0), while the swapchain is still its own. With AMD's Windows driver `vkAcquireNextImageKHR` returns at once and the wait is in the acquire's fence, which the system signals at its next composition: in a window the render thread waited 2.3 to 2.7 ms a frame for it at its present (RX 9070 XT, a 1280x720 window on a 144 Hz desktop). Asked for a present ahead, the image is nearly always free when the next present comes. Drivers that wait in the acquire itself (NVIDIA's, Mesa's) answer the zero-timeout acquire at once, with an image or with none, so the presenter never waits there. The present still waits up to 250 ms for an image that is not, then holds it (#1376); a swapchain made again lets it go. Not under frame generation or FIFO, and not for the start-up screen. The log's first present says which way it went (`vk: acquire ahead: ...`).
+- **Acquire ahead** (on by default, `RX_VK_ACQUIRE_AHEAD=0` turns it off): after a game frame's present that came back `VK_SUCCESS`, the presenter asks for the next present's image at once (a timeout of 0), while the swapchain is still its own. With AMD's Windows driver `vkAcquireNextImageKHR` returns at once and the wait is in the acquire's fence, which the system signals at its next composition: in a window the render thread waited 2.3 to 2.7 ms a frame for it at its present (RX 9070 XT, a 1280x720 window on a 144 Hz desktop). Asked for a present ahead, the image is nearly always free when the next present comes. Drivers that wait in the acquire itself (NVIDIA's, Mesa's) answer the zero-timeout acquire at once, with an image or with none, so the presenter never waits there. The present still waits up to 250 ms for an image that is not, then holds it (#1376); a swapchain made again lets it go. An image held for 1 s is taken as never coming back and the present makes the swapchain again itself (then after 2 s, then every 4 s, while none comes back; `vk: the window's image was not given back in ... s: the swapchain made again`): the system lets an image go when another is shown, and while one is held nothing else is presented, so with frame generation on AMD's Windows driver one held after Alt+Tab, or after a hitch in full screen, froze the picture until F11 (#1482). Not under frame generation or FIFO, and not for the start-up screen. The log's first present says which way it went (`vk: acquire ahead: ...`).
+
+## A C++ exception out of a thread
+
+Nothing above the renderer catches a C++ exception: the host is C, and a thread's body is the top of its stack. One that
+got out ended the game with exception `0x20474343` (llvm-mingw's code for a C++ exception nothing caught) and "An
+unexpected error", with no word of what was thrown (#1280, #947). Now (`gpu/vk/cxx_escape.h`):
+
+- **Every function the renderer gives the host** (`MkwVkRenderer`, wrapped by `gpu/vk/renderer_guard.h` when
+  `mkwvk_init` returns the table) and `mkwvk_init` itself catch a `std::exception`.
+- **The render thread, the presenter and the order watch** (`sync_watch`) are started with `spawn_needed`: their bodies
+  catch one, and a thread that cannot be started stops the game as out of memory.
+- **The texture decode's helper threads** (the gather of a big texture's pages, the check for holes, the unswizzle) go
+  through `fork_join`: a helper that cannot be started (at the commit limit a thread's stack has no commit) leaves its part
+  to the thread that asked, which makes it after its own.
+
+What is caught is said in the log, `vk: a C++ exception came out of <where>: <type>: <what()>`, then the game stops:
+`std::bad_alloc`, or a `std::system_error` of no memory or a thread that could not be started, through the host's
+out-of-memory line and notice (as the renderer's `new_handler` does at the commit limit, #1291); anything else with
+the renderer's `vk: FATAL:` line (exit code 3). Only `std::exception` is caught, never `catch (...)`: an access
+violation or a driver's own exception (`0xe06d7363`) stays the crash record's, with its backtrace. The recorder thread
+and the background workers catch their own (`vk_recorder.h` `Recorder::main`, `vk_jobs.cpp` `run_guarded`). Game-free
+test: `tests/test_cxx_escape.py`.
 
 ## Measuring
 
 The log lines, in the order they come:
 
-- `vk: Threaded rendering: ...` at the start: the row, Auto's tier, and the cores and logical processors it counted
-  (`Auto: the render thread (...)`).
+- `vk: Threaded rendering: ...` at the start: the row, Auto's tier and why, and the cores and logical processors it
+  counted, but for a run where the mode is not safe (`Auto: on, the render thread and the recorder thread (4 cores of 8
+  logical processors)`, `Auto: the recorder thread only (8 cores of 16 logical processors; the render thread off: the
+  buffer pools have no mirrors)`, `Auto: off (2 cores of 4 logical processors; ...)`, `Auto: off (not safe on this run: ...)`).
 - `vk: presenter thread: each present made on a thread of its own once its copy is done`, and `vk: the presenter thread
   waits for its presents to be shown: yes (VK_KHR_present_wait)` or `no`. Every 600 presents: `vk: presenter thread: the
   copy's fence X ms, the present Y ms`, with how long after it the frame was shown under FIFO.

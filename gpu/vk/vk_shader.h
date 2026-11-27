@@ -49,7 +49,8 @@ struct Stage {
 uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint32_t element = 0);
 /// The handles of elements 0 .. count-1 of such a table (one shadow map per light, say), into out: stage_handle for each,
 /// with the constant words and storage buffer addresses the program reads read once
-void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out);
+/// (key: the program's, for the log line that names which programs a table's count cuts)
+void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key = 0);
 
 /// A translated program variant: its stages, in descriptor order. The pipeline layout and pipelines made for it live
 /// in vk_pipeline.cpp (keyed by key).
@@ -129,7 +130,7 @@ bool pipelines_stamp_ok(uint64_t stamp);   // (a pipeline-side file of this tran
 uint32_t mesh_fallback_layout();
 size_t program_cache_load_some(const std::unordered_set<uint64_t>& wanted, const std::function<void(Program&)>& fn,
                                bool computes = true, bool fallbacks = false);   // (computes: and every kept compute program)
-/// The precompile of every shader of the game (longshot_shaders.bin, from nx2/shader_census.py): how many programs it names, 0: none
+/// The precompile of every shader of the game (longshot_shaders.bin, from builder/crates/build-assets/src/census.rs): how many programs it names, 0: none
 size_t seed_open();
 std::string seed_path();   // (longshot_shaders.bin, beside the game)
 void seed_close();

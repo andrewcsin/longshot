@@ -27,6 +27,7 @@ struct NoteRef {
 /// own uses go through start_note_refs (vk_draw.cpp), which walks once a start. whole: set true when the file was opened and
 /// walked to its end with no read or seek failing (a file missing, held, failing part way or with another stamp gives false)
 std::vector<NoteRef> pipe_notes_refs(bool* whole = nullptr);
+std::unordered_set<uint64_t> program_cache_kept_keys();   // (vk_progcache.cpp: kept program keys, for load-at-create index)
 std::vector<uint64_t> program_cache_compute_keys();   // (vk_progcache.cpp: the kept compute programs, for the first start's warm)
 size_t program_cache_fallback_steps();   // (vk_progcache.cpp: the load at create's steps, for the first start's bar)
 std::string load_fallback_path();   // (longshot_load_start.txt beside the notes: load_default.h)
@@ -43,6 +44,9 @@ VkPipeline compute_pipeline_by_module_id(const Program& p, const uint8_t* id, ui
 /// A pipeline made ahead of its first draw: the draw's lookup takes it (graphics_pipeline). False: that key has one already,
 /// and pl is destroyed
 bool pipeline_keep_ready(uint64_t key, VkPipeline pl);
+/// Whether a note's key is the one this build makes of it from p (pipeline_key): a note is kept across a translator change, and
+/// one whose key is another's is not built under it (vk_draw.cpp)
+bool note_key_holds(const Program& p, const PipeNote& n);
 /// Remember a noted state whose cache probe the waiting draw can take on first use.
 void pipeline_defer(uint64_t key);
 void program_layout(Program& p);   // (ensure_layout)

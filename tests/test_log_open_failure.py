@@ -35,6 +35,7 @@ FIXTURE = r'''#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #define MAX_PATH 4096
+#define HOS_PATH_CAP MAX_PATH
 typedef unsigned long DWORD;
 typedef void *HANDLE;
 #define STD_ERROR_HANDLE ((DWORD)-12)
@@ -58,6 +59,8 @@ static DWORD hos_game_path_a(char *out, DWORD size) { snprintf(out, size, "%s", 
 static DWORD GetFileAttributesA(const char *p) { struct stat st; return stat(p, &st) ? INVALID_FILE_ATTRIBUTES : 0; }
 static int MoveFileExA(const char *from, const char *to, DWORD flags) { (void)flags; return rename(from, to) == 0; }
 static void hos_crash_record_prepare(const char *log_path) { (void)log_path; }
+/* (the run before's log redacted, host/log_redact.c: it opens no descriptor this run keeps) */
+static int hos_log_redact_file(const char *path, const char *run_id) { (void)path; (void)run_id; return 0; }
 static void open_log(void) {
 ''' + "{body}" + r'''
 }
@@ -129,7 +132,7 @@ int main(int real_argc, char **real_argv) {
         } else {
             why = (shellpipe ? "a pipe the player chose (game | tee) is an external stderr: no file, stderr still the pipe"
                              : steamtty ? "Steam's markers in a developer's own terminal session (stdin a tty): stream, no surprise file"
-                                        : "the builder's --prepare-shaders step under Steam's markers: its merged stdout/stderr pipe is read line by line by make_game.py: no file, stderr still the pipe");
+                                        : "the builder's --prepare-shaders step under Steam's markers: its merged stdout/stderr pipe is read line by line by longshot-builder: no file, stderr still the pipe");
             CHECK(!f);
             CHECK(fstat(2, &st) == 0 && S_ISFIFO(st.st_mode));
             printf("PASS: %s\n", shellpipe ? "a shell-piped stderr is left exactly as the player made it"

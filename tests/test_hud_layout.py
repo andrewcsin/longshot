@@ -1,4 +1,4 @@
-"""The HUD is laid out for the picture's shape, never stretched (host/hos_wide_ui.c hos_wide_ui_tick, nx2/oot_wide.py HUD).
+"""The HUD is laid out for the picture's shape, never stretched (game/hos_wide_ui.c hos_wide_ui_tick, the hook site wide.hud).
 
 At its 16:9 size (scaled with the picture's height, as at 16:9) its side panes move out to a wider screen's sides and in to
 a narrower one's; past 12:5 (a 32:9 screen) they stop at 12:5's sides, and at 48:9 (three screens) they stay on the middle
@@ -11,7 +11,7 @@ screen where the HUD's canvas is wider than the screen (16:10 and narrower) it m
 choices stay on it (Longshot #1050). The text box's button guide is the HUD's. At 16:9 nothing changes. The UI projection's
 site scales every screen not kept whole.
 
-python -I -B tests/test_hud_layout.py [--cc gcc]
+python -I -B tests/test_hud_layout.py [--cc clang] [--cargo cargo]
 """
 import argparse
 import subprocess
@@ -19,12 +19,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{clang}", "--cargo", "{cargo}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
 sys.path.insert(0, str(ROOT / "tests"))
-import oot_wide  # noqa: E402
+from widesites import hook  # noqa: E402
+import sitehooks  # noqa: E402
 from test_wide_ui import FIXTURE_HEAD  # noqa: E402
 
 FIXTURE_MAIN = r'''
@@ -84,6 +84,7 @@ static void draw_map(Ctx *ctx) {
     putf(boss_key + 0x28, 1.0f), putf(boss_key + 0x38, 1.0f);
     putf(pause_key + 0x28, 1.0f), putf(pause_key + 0x38, 1.0f);
     place(maproot, 0, 0, 0);
+    place(mapicons, maproot, 0, 0);
     place(map_group, maproot, 100.0f, 100.0f);
     map_group_scale = getf(map_group + 0x28);
     map_group_x = px;
@@ -309,6 +310,68 @@ int main(void) {
     CHECK(live_key_scale == 1.0f && boss_key_scale == 1.0f && pause_key_scale == 1.0f);
     hos_gameplay_hud_toggle();
 
+    /* In a dungeon the icon origin can match the pause page. Use the live screen state,
+       and move the minimap and key siblings by exactly the same physical-width correction. */
+    fixture_hud_layout = 0;
+    fixture_hud_map = HOS_HUD_DEFAULT_PLACEMENT;
+    hos_wide_ratio = 3440.0f / 1440.0f;
+    put32(MAP_SCREEN + 0x2350, 1);
+    hos_wide_ui_tick();
+    hos_gameplay_hud_screen(&c, draw_map);
+    hos_wide_ui_tick();
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(near(map_group_x, 760.0f) && near(live_key_x, 800.0f));
+
+    /* The same pane addresses can become the full map on the next draw. */
+    put32(MAP_SCREEN + 0x2350, 0);
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(near(map_group_x, 100.0f) && near(live_key_x, 140.0f));
+    CHECK(boss_key_scale == 1.0f && pause_key_scale == 1.0f);
+
+    fixture_hud_layout = 1;
+    hos_wide_ui_tick();
+    put32(MAP_SCREEN + 0x2350, 1);
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(near(map_group_x, 100.0f) && near(live_key_x, 140.0f));
+
+    fixture_hud_layout = 2;
+    fixture_hud_map = 6 | (16 << 6) | (100 << 12);
+    hos_wide_ui_tick();
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(near(map_group_x, 244.0f) && near(live_key_x, 284.0f));
+    fixture_hud_layout = 0;
+    hos_wide_ratio = 1.6f;
+    hos_wide_ui_tick();
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(near(map_group_x, -92.0f) && near(live_key_x, -52.0f));
+
+    /* Reuse the former full-map root's address before the next planner tick. */
+    put32(MAP_SCREEN + 0x2350, 0);
+    hos_gameplay_hud_screen(&c, draw_map);
+    const uint64_t reused_root = pane_at(STATUS, 11, "RootPane", 0, 0, 0);
+    const uint64_t reused_gauge = pane_at(STATUS, 24, "Pa_HeartGauge_00", 120, 120, 1);
+    CHECK(reused_root == maproot);
+    place(reused_root, 0, 0, 0);
+    CHECK(near(getf(reused_root + 0x28), 1.0f));
+    place(reused_gauge, reused_root, -1500.0f, 880.0f);
+    hos_wide_ui_tick();
+    place(reused_root, 0, 0, 0);
+    place(reused_gauge, reused_root, -1500.0f, 880.0f);
+    CHECK(near(px, -1308.0f));
+
+    maproot = pane_at(MAP, 11, "RootPane", 0, 0, 0);
+    hos_wide_ui_force = 0;
+    put32(MAP_SCREEN + 0x2350, 1);
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(hos_wide_ui_force >= 3);
+    hos_wide_ui_force = 0;
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(hos_wide_ui_force == 0);
+    put32(MAP_SCREEN + 0x2350, 0);
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(hos_wide_ui_force >= 3);
+    at(0.0f);
+
     /* Health, items, action prompts, control guides, horse and dive gauges retain their updates. */
     const uint64_t gameplay[] = {0x84c0b710ULL, 0x84c05a50ULL, 0x84c02d48ULL,
                                  0x84c05318ULL, 0x84c07400ULL, 0x84c0afe0ULL};
@@ -394,7 +457,7 @@ def build_run(cc, src, tag):
         exe = Path(tmp) / (tag + (".exe" if sys.platform == "win32" else ""))
         c.write_text(src, encoding="utf-8")
         built = subprocess.run([cc, "-std=c11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wno-unused-function", "-o", str(exe), str(c),
-                                "-lm"],
+                                *sitehooks.objects(tmp, src), "-lm"],
                                capture_output=True, text=True)
         check(built.returncode == 0, tag + " did not compile:\n" + built.stdout + built.stderr)
         run = subprocess.run([str(exe)], capture_output=True, text=True)
@@ -404,14 +467,14 @@ def build_run(cc, src, tag):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default="clang")
+    p.add_argument("--cargo")
     a = p.parse_args()
+    sitehooks.use(a.cc, a.cargo)
 
-    host = (ROOT / "host" / "hos_wide_ui.c").read_text(encoding="utf-8")
+    host = (ROOT / "game" / "hos_wide_ui.c").read_text(encoding="utf-8")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
     check("hos_wide_keep_mask &= ~2u;" in backend, "the menus could be kept whole, stretched, on a screen narrower than 16:9")
-    check(any(site == oot_wide.HUD for _, _, site in oot_wide.SITES),
-          "the UI projection's site is not installed")
 
     body = "".join(line for line in host.splitlines(keepends=True) if not line.startswith("#include"))
     decl = "extern volatile float hos_wide_ratio;\n"
@@ -419,11 +482,11 @@ def main():
     body = body.replace(decl, "", 1)
     build_run(a.cc, FIXTURE_HEAD + body + FIXTURE_MAIN, "plan")
 
-    head = FIXTURE_HEAD.replace("volatile float hos_wide_squeeze, hos_wide_ratio;", "volatile float hos_wide_squeeze;")
-    site = (SITE_MAIN.replace("SITE", oot_wide.HUD).replace("FADES", "0x%xULL" % oot_wide.KEEP_VTABLES[2])
-            .replace("LOADING", "0x%xULL" % oot_wide.KEEP_VTABLES[3]))
-    # (the site's own extern declarations, here defined above it)
-    build_run(a.cc, head + site, "site")
+    # (the UI projection's site, wide.hud, as the lift lowers it (tests/sitehooks.py): its callback from game/oot_wide_sites.c, the kept screens'
+    # vtables its address names)
+    defs, line = hook("wide.hud")
+    site = (SITE_MAIN.replace("SITE", line).replace("FADES", "WIDE_KEEP_EVENT_FADE").replace("LOADING", "WIDE_KEEP_LOADING_FADE"))
+    build_run(a.cc, FIXTURE_HEAD + "#define A64_NOESC\n" + defs + site, "site")
 
 
 if __name__ == "__main__":

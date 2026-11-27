@@ -198,7 +198,11 @@ void vkDestroyImage(VkDevice, VkImage i, const void*) { destroyed_images.push_ba
 uint8_t pool_pressure;
 uint64_t cap_bytes = 1ull << 30, st_pool_destroyed, st_pool_trim_cap, st_pool_trim_idle;
 uint64_t pool_cap() { return cap_bytes; }
-void destroy_image(VkImage i, VmaAllocation) { destroyed_images.push_back((uint64_t)(uintptr_t)i); }
+// (the reaper's thread destroys them later, vk_vma.cpp: counted here as destroyed when handed to it)
+void destroy_image_later(VkImage i, VmaAllocation, std::vector<VkImageView> views) {
+    destroyed_images.push_back((uint64_t)(uintptr_t)i);
+    for (const VkImageView v : views) destroyed_views.push_back((uint64_t)(uintptr_t)v);
+}
 struct FitInfo { uint64_t bytes, offset; uint32_t type; bool dedicated; };
 std::map<VmaAllocation, FitInfo> fit_info;
 bool allocation_fit_info(VmaAllocation a, uint64_t* bytes, uint64_t* offset, uint32_t* type, bool* dedicated) {
@@ -210,7 +214,7 @@ std::mutex pool_mu;
 std::list<Pooled> pool_by_age;
 std::unordered_map<uint64_t, std::deque<std::list<Pooled>::iterator>> target_pool, by_class;
 std::unordered_map<uint64_t, uint64_t> taken_by_size;
-uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_resized, st_pool_stolen;
+uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_resized, st_pool_stolen, st_pool_put, st_pool_idle_out;
 uint64_t st_miss[(int)target_pool::Miss::count], st_small_gap_pct;
 std::atomic<uint64_t> dead_pooled_n{0};
 uint64_t target_block_bytes() { return 16ull << 20; }
@@ -470,7 +474,8 @@ class ReuseMemoryTests(unittest.TestCase):
         self.assertIn("!x.sparse", rule)
         # (a reused memory is not counted as made new; the image is still put into GENERAL from UNDEFINED and cleared)
         taken = make.index("pool_take_memory(need, x.image, x.allocation)")
-        self.assertLess(taken, make.index("st_pool_made += pool_key != 0"))
+        self.assertLess(taken, make.index("st_pool_made++"))
+        self.assertIn("st_pool_resized == resized_before", make)
         after = make[taken:]
         self.assertIn("b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;", after)
         self.assertIn("vkCmdClearColorImage", after)
@@ -489,10 +494,12 @@ class ReuseMemoryTests(unittest.TestCase):
     def test_the_wrapper_needs_no_new_vma_and_refuses_memory_of_its_own(self):
         alias = block(self.vma, "bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation, VkImage& image)")
         self.assertIn("vmaCreateAliasingImage(vma, allocation, &ci, &image)", alias)
-        # (only an allocation create_image made in the targets' blocks, which VMA never makes dedicated (an explicit block
-        # size), and told by the tag it gave it: vmaGetAllocationInfo2 is VMA 3.1, and a distribution's VMA may be 3.0)
-        self.assertNotIn("vmaGetAllocationInfo2", self.vma)
         info = block(self.vma, "bool allocation_fit_info(VmaAllocation allocation")
+        # (only an allocation create_image made in the targets' blocks, which VMA never makes dedicated (an explicit block
+        # size), and told by the tag it gave it, not by vmaGetAllocationInfo2: that is VMA 3.1, and a distribution's VMA may
+        # be 3.0. The reaper's allocation_dedicated calls it since #1914, so the build takes no VMA without it)
+        self.assertNotIn("vmaGetAllocationInfo2", info)
+        # (that the builder takes no VMA without vmaGetAllocationInfo2 is build-compile's src/packages_tests.rs)
         self.assertIn("vmaGetAllocationInfo(vma, allocation, &info)", info)
         self.assertIn("info.pUserData != &target_blocks_tag", info)
         image = block(self.vma, "bool create_image(const VkImageCreateInfo& ci")
@@ -530,7 +537,7 @@ class ReuseMemoryTests(unittest.TestCase):
         classed = make.index("pool_key && reuse_memory_level() >= 2 && pool_pressure == 0 &&")
         self.assertEqual(make.count("create_image_in_class("), 1)
         self.assertLess(classed, make.index("create_image_in_class(need, x.image, x.allocation)"))
-        self.assertLess(make.index("st_pool_made += pool_key != 0"), classed)
+        self.assertLess(classed, make.index("st_pool_made++"))
         self.assertLess(classed, make.index("!create_image(ci, x.image, x.allocation, false, as_target"))
         cls = block(self.vma, "bool create_image_in_class(ImageNeed& need, VkImage& image, VmaAllocation& allocation)")
         for part in ("target_images_pool()", "const VkMemoryRequirements* mr = need.get();",

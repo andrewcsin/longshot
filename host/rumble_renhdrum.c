@@ -1,7 +1,9 @@
 /* (longshot) RenHDrum's backends: host/rumble_renhdrum.h says what they are and who calls what. */
 #include "hos.h"
 #include "rumble_renhdrum.h"
+#include "pad_speaker.h"   /* (the speaker's two channels on this stream) */
 #include "hos_sdl.h"
+#include "audio_output_devices.h"   /* (HOS_OUTPUT_ID_CAP, HOS_OUTPUT_NAME_CAP) */
 #include "vibration.h"
 #include <stdarg.h>
 #include <stdbool.h>
@@ -48,6 +50,8 @@
     X(RenHdcEngine *, engine_create, (bool, bool))                                                                     \
     X(void, engine_destroy, (RenHdcEngine *))                                                                          \
     X(int32_t, engine_push_half_sample, (RenHdcEngine *, int64_t, bool, float, float, float, float))                  \
+    X(int32_t, settings_resolve_pure, (const RenHdcConfig *, RenHdcSettings *))                                         \
+    X(int32_t, engine_apply_settings, (RenHdcEngine *, const RenHdcSettings *))                                         \
     X(int32_t, engine_tick, (RenHdcEngine *, int64_t, uint8_t *))
 static struct {
 #define X(ret, name, args) ret(*name) args;
@@ -137,6 +141,7 @@ static int64_t at[2];                 /* when each side last sent (0 never) */
 static int quiet[2] = {1, 1};
 static int testing;
 static volatile LONG gain_percent = 100;
+static volatile LONG usb_gain_percent = 100;
 static RenHdcDualSenseDsp *usb_dsp, *bt_dsp, *sv_dsp;   /* (sv: a Steam Controller (2026)'s grips) */
 static void *usb_pad, *bt_pad, *sv_pad;
 /* (a DualSense's HD Haptics, the Controls page's row, on by default: its speaker taps and its L2/R2 kick back from the
@@ -166,12 +171,9 @@ static void feed(int side, float al, float fl, float ah, float fh) {   /* (lk he
     if (usb_dsp) rh.dualsense_dsp_set_half_target(usb_dsp, right, al, fl, ah, fh);
     if (bt_dsp) rh.dualsense_dsp_set_half_target(bt_dsp, right, al, fl, ah, fh);
     if (sv_dsp) rh.dualsense_dsp_set_half_target(sv_dsp, right, al, fl, ah, fh);
-    /* (the Switch engine has no gain of its own: the strength scales what it is given, for testers' runs) */
-    const float g = vibration_gain((int)gain_percent);
-    const float sal = al * g > 1.0f ? 1.0f : al * g, sah = ah * g > 1.0f ? 1.0f : ah * g;
     for (int i = 0; i < RH_PADS; i++) {
         if (pads[i].xbox) rh.xbox_rumble_push_half_sample(pads[i].xbox, us, right, al, fl, ah, fh);
-        if (pads[i].engine) rh.engine_push_half_sample(pads[i].engine, us, right, sal, fl, sah, fh);
+        if (pads[i].engine) rh.engine_push_half_sample(pads[i].engine, us, right, al, fl, ah, fh);
     }
 }
 
@@ -189,9 +191,10 @@ void rh_push(int side, const float v[4]) {
 
 static void recreate_bt_dsp(int percent);
 static void usb_hd_set(int on);
-void rh_tick(int64_t now, int test, int percent, int hd) {
+void rh_tick(int64_t now, int test, int percent, int usb_percent, int hd) {
     if (!rh_ok) return;
     const int was_percent = (int)InterlockedExchange(&gain_percent, percent);
+    InterlockedExchange(&usb_gain_percent, usb_percent);
     const int was_hd = (int)InterlockedExchange(&hd_on, hd != 0);
     AcquireSRWLockExclusive(&lk);
     if (test) {   /* (the Test vibration row, or a strength just changed: both bands, half the game's top) */
@@ -233,6 +236,27 @@ static void bt_state_off(void) {   /* (lk held) both triggers Off, as 0x36 carri
         memcpy(bt_state + at, one + at, 11);
     }
 }
+/* (longshot) the controller speaker's wish for the cable's speaker (rh_usb_speaker), and what the pad was last told: the
+   speaker is opened and given back here only, by RenHDrum's speaker block, for HD Haptics and the game's sounds alike */
+static int usb_spk_want, usb_spk_gain;
+static int usb_spk_open, usb_spk_told_gain = -1;
+static int usb_speaker_sync(void) {   /* (life held) */
+    void *pad = usb_pad;
+    if (!pad) return 0;
+    const int jack = usb_spk_want == RH_SPEAKER_JACK, game = usb_spk_want == RH_SPEAKER_GAME;
+    const int open = !jack && (usb_hd || game);
+    const int gain = open && game ? usb_spk_gain : -1;   /* (-1: the block's own) */
+    AcquireSRWLockExclusive(&lk);   /* (HD Haptics' taps: silent while the jack has the sound) */
+    if (usb_dsp) rh.dualsense_dsp_set_speaker(usb_dsp, usb_hd && !jack ? RENHDRUM_HD_HAPTICS_SPEAKER_PERCENT : 0);
+    ReleaseSRWLockExclusive(&lk);
+    if (open == usb_spk_open && (!open || gain == usb_spk_told_gain)) return 1;
+    uint8_t block[RH_EFFECTS];
+    rh.hd_haptics_speaker_block(open, block);
+    if (gain >= 0) block[37] = (uint8_t)((block[37] & ~7) | (gain & 7));   /* (the preamp's gain: its low three bits) */
+    if (!hos_sdl_pad_has_effect() || !hos_sdl_pad_effect(pad, block, RH_EFFECTS)) return 0;
+    usb_spk_open = open, usb_spk_told_gain = gain;
+    return 1;
+}
 /* The cable's HD Haptics on or off: its speaker opened (or given back), the DSP's speaker level, and both triggers
    released when it goes off. Under life: the pad thread's (rh_tick, rh_usb_open, rh_usb_close) and the game's end */
 static void usb_hd_set(int on) {
@@ -240,15 +264,21 @@ static void usb_hd_set(int on) {
     if (!pad || on == usb_hd) return;
     uint8_t block[RH_EFFECTS];
     AcquireSRWLockExclusive(&lk);
-    if (usb_dsp) rh.dualsense_dsp_set_speaker(usb_dsp, on ? RENHDRUM_HD_HAPTICS_SPEAKER_PERCENT : 0);
     tri_pair(usb_tri, on);
     usb_seen[0] = fed[0], usb_seen[1] = fed[1];
     ReleaseSRWLockExclusive(&lk);
-    rh.hd_haptics_speaker_block(on, block);
-    send_effects(pad, block);
+    usb_hd = on;
+    usb_speaker_sync();   /* (its speaker level, and the speaker opened or given back) */
     if (!on)
         for (int s = 0; s < 2; s++) rh.hd_haptics_trigger_block(s, NULL, block), send_effects(pad, block);
-    usb_hd = on;
+}
+int rh_usb_speaker(int want, int gain) {
+    if (!rh_ok) return 0;
+    AcquireSRWLockExclusive(&life);
+    usb_spk_want = want, usb_spk_gain = gain;
+    int sent = usb_speaker_sync();
+    ReleaseSRWLockExclusive(&life);
+    return sent;
 }
 void rh_ds_triggers(void *pad, int64_t now, int left_depth, int right_depth, int other_held) {
     if (!rh_ok || !pad || !hd_on || (pad != usb_pad && pad != bt_pad)) return;
@@ -295,21 +325,29 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
     ReleaseSRWLockExclusive(&lk);
     if (!filled) {
         memset(out, 0, (size_t)len);   /* (nothing to play: silence, never a held waveform) */
+        hos_pad_speaker_fill(f, frames);   /* (longshot) the game's sounds added to the speaker's, host/pad_speaker.c */
         return;
     }
     /* the Vibration strength, once, on the samples the DSP made: its law stays the core's (a gain before it would go
        through its curve, and past 100 % its normalising held the output still) */
-    const float g = vibration_gain((int)gain_percent);
+    const float g = vibration_gain((int)InterlockedCompareExchange(&usb_gain_percent, 0, 0));
     for (int i = 0; i < frames; i++)
         for (int ch = 1; ch < 4; ch++) {   /* (1: HD Haptics' speaker; 2 and 3: the voice coils) */
             const float v = f[i * 4 + ch] * g;
             f[i * 4 + ch] = v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v;
         }
+    /* (longshot) the game's sounds added to channels 0 and 1, HD Haptics' taps on 1 kept: host/pad_speaker.c, after the
+       strength above, which is the vibration's and not theirs */
+    hos_pad_speaker_fill(f, frames);
 }
-int rh_usb_find(void) {
-    if (!rh_ok) return 0;
+/* The vibration's endpoint, found by its name as before the controller speaker: on every system, Linux and the Steam Deck
+   too. Only the speaker's sharing of the stream asks more (host/pad_speaker.c: the endpoint matched to the pad itself,
+   hos_sdl_pad_audio_endpoint) */
+int rh_usb_find(void *pad) {
+    (void)pad;
+    if (!rh_ok) return -1;
     int found = -1, named = 0;
-    char id[512], name[256];
+    char id[HOS_OUTPUT_ID_CAP], name[HOS_OUTPUT_NAME_CAP];
     const int n = hos_sdl_output_count();
     for (int i = 0; i < n; i++) {
         if (!hos_sdl_output_info(i, id, (int)sizeof id, name, (int)sizeof name)) continue;
@@ -323,23 +361,23 @@ int rh_usb_find(void) {
         hos_log(found >= 0 ? "vibration: the DualSense's four-channel sound card is there"
                            : "vibration: %d playback devices, %d named for a DualSense, none with four channels", n, named);
     }
-    usb_token = found;
-    return found >= 0;
+    return found;
 }
-int rh_usb_open(void *pad) {
-    if (!rh_ok || usb_token < 0) return 0;
+int rh_usb_open(void *pad, int token) {
+    if (!rh_ok || token < 0) return 0;
     AcquireSRWLockExclusive(&life);
     int ok = 0;
     if (!closed && !usb_pad) {
-        RenHdcDualSenseDsp *dsp = rh.dualsense_dsp_create(100, false);   /* (its full gain: the strength is ours) */
+        RenHdcDualSenseDsp *dsp = rh.dualsense_dsp_create(100, true);   /* (its full gain: the strength is ours) */
         if (dsp) {
             AcquireSRWLockExclusive(&lk);
             usb_dsp = dsp;
             ReleaseSRWLockExclusive(&lk);
-            usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, usb_pull, NULL);
+            usb_stream = hos_sdl_audio_open((unsigned)token, 48000, 4, 0, hos_pad_speaker_share_frames(pad, token), usb_pull, NULL);
             if (usb_stream) {
-                usb_pad = pad, ok = 1;
+                usb_pad = pad, usb_token = token, ok = 1;
                 hos_log("vibration: the DualSense's voice coils on its cable (48 kHz, four channels)");
+                usb_spk_want = RH_SPEAKER_NONE, usb_spk_open = 0, usb_spk_told_gain = -1;   /* (the speaker asks again) */
                 if (hd_on) usb_hd_set(1);
             } else {
                 AcquireSRWLockExclusive(&lk);
@@ -354,10 +392,31 @@ int rh_usb_open(void *pad) {
     return ok;
 }
 int rh_usb_alive(void) { return usb_stream && hos_sdl_audio_alive(usb_stream); }
+static void usb_close_locked(void);
+int rh_usb_token(void) { return usb_stream ? usb_token : -1; }
+/* (the controller speaker's route change: the stream closed and opened again, its queued samples gone. The endpoint is
+   matched to the pad again first: one that changed under the same name is refused, and the stream given up, so the
+   pads' poll finds the pad's own again) */
+int rh_usb_restart_audio(void) {
+    AcquireSRWLockExclusive(&life);
+    int ok = 0;
+    if (usb_stream && usb_pad && hos_sdl_pad_audio_endpoint(usb_pad) == usb_token) {
+        hos_sdl_audio_close(usb_stream);
+        usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, hos_pad_speaker_share_frames(usb_pad, usb_token), usb_pull, NULL);
+        ok = usb_stream != NULL;
+    } else if (usb_stream) {
+        hos_log("vibration: the DualSense's sound card no longer matches the pad: let go");
+    }
+    if (!ok && usb_pad) usb_close_locked();   /* (none open, or not the pad's: rh_usb_alive says so to the pads' poll) */
+    ReleaseSRWLockExclusive(&life);
+    return ok;
+}
 static void usb_close_locked(void) {   /* (life held) */
+    usb_spk_want = RH_SPEAKER_NONE;   /* (longshot: the controller speaker's wish ends with the stream) */
     usb_hd_set(0);   /* (the speaker given back and the triggers released, while the pad is still open) */
+    usb_speaker_sync();   /* (given back also when only the controller speaker had it open) */
     void *stream = usb_stream;
-    usb_stream = NULL, usb_pad = NULL;
+    usb_stream = NULL, usb_pad = NULL, usb_token = -1;
     if (stream) hos_sdl_audio_close(stream);   /* (waits for its callback, which takes lk: lk is not held here) */
     AcquireSRWLockExclusive(&lk);
     RenHdcDualSenseDsp *dsp = usb_dsp;
@@ -377,10 +436,37 @@ void *rh_usb_owner(void) { return usb_pad; }
 static void *bt_hid;
 static HANDLE bt_thread;
 static volatile LONG bt_run, bt_failed;
+/* Relative, high-resolution deadlines are shared by the two HID audio threads. */
+static HANDLE rh_report_timer(void) {
+    return CreateWaitableTimerExW(NULL, NULL, 0x2 /* HIGH_RESOLUTION */, 0x00100002 /* SYNCHRONIZE | TIMER_MODIFY_STATE */);
+}
+static void rh_wait_until(HANDLE timer, int64_t deadline) {
+    const int64_t ns = deadline - hos_now_ns();
+    if (ns <= 0) return;
+    LARGE_INTEGER due;
+    due.QuadPart = -(ns + 99) / 100;
+    if (timer && SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0)) {
+        WaitForSingleObject(timer, INFINITE);
+        return;
+    }
+    Sleep((DWORD)((ns + 999999) / 1000000));
+}
+
+/* A stalled HID write can outlive shutdown. Keep its handles and DSP until the writer has exited. */
+static int rh_join_writer(HANDLE *thread, volatile LONG *run, DWORD timeout) {
+    InterlockedExchange(run, 0);
+    if (!*thread) return 1;
+    if (WaitForSingleObject(*thread, timeout) != WAIT_OBJECT_0) return 0;
+    CloseHandle(*thread);
+    *thread = NULL;
+    return 1;
+}
+
 static DWORD WINAPI bt_main(LPVOID unused) {
     (void)unused;
     void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c) */
     hos_host_thread_register_self("vibration (DualSense, Bluetooth)");
+    HANDLE timer = rh_report_timer();
     uint8_t report[RENHDRUM_DS5_BT36_REPORT_SIZE > RENHDRUM_DS5_BT_REPORT_SIZE ? RENHDRUM_DS5_BT36_REPORT_SIZE
                                                                               : RENHDRUM_DS5_BT_REPORT_SIZE];
     int64_t next = hos_now_ns(), loud_at = 0;
@@ -423,9 +509,11 @@ static DWORD WINAPI bt_main(LPVOID unused) {
                 fails = 0;
             }
         }
-        if (now > next + 4 * (int64_t)RENHDRUM_DS5_BT_PERIOD_NS) next = now;   /* (far behind: start again from now) */
-        if (next > now) Sleep((DWORD)((next - now + 999999) / 1000000));
+        const int64_t after_write = hos_now_ns();
+        if (after_write > next + 4 * (int64_t)RENHDRUM_DS5_BT_PERIOD_NS) next = after_write;
+        rh_wait_until(timer, next);
     }
+    if (timer) CloseHandle(timer);
     if (hd == 1 && !bt_failed) {   /* (closing: both triggers Off, so none stays stiff; the speaker stops with the reports) */
         int r = -1;
         AcquireSRWLockExclusive(&lk);
@@ -464,10 +552,12 @@ static void recreate_bt_dsp(int percent) {
     }
     ReleaseSRWLockExclusive(&life);
 }
+static void bt_close_locked(DWORD timeout);
 int rh_bt_open(void *pad, const char *hid_path) {
     if (!rh_ok || !hid_path || !*hid_path) return 0;
     AcquireSRWLockExclusive(&life);
     int ok = 0;
+    if (bt_thread && !bt_run) bt_close_locked(0);
     if (!closed && !bt_pad) {
         void *hid = hos_sdl_hid_open(hid_path);
         const int p = (int)gain_percent;
@@ -497,11 +587,8 @@ int rh_bt_open(void *pad, const char *hid_path) {
     return ok;
 }
 int rh_bt_alive(void) { return bt_thread && !bt_failed; }
-static void bt_close_locked(void) {   /* (life held) */
-    HANDLE thread = bt_thread;
-    bt_thread = NULL;
-    InterlockedExchange(&bt_run, 0);
-    if (thread) WaitForSingleObject(thread, 2000), CloseHandle(thread);   /* (it takes lk only, never life) */
+static void bt_close_locked(DWORD timeout) {   /* (life held) */
+    if (!rh_join_writer(&bt_thread, &bt_run, timeout)) return;
     if (bt_hid) hos_sdl_hid_close(bt_hid);
     bt_hid = NULL, bt_pad = NULL;
     AcquireSRWLockExclusive(&lk);
@@ -512,10 +599,10 @@ static void bt_close_locked(void) {   /* (life held) */
 }
 void rh_bt_close(void) {
     AcquireSRWLockExclusive(&life);
-    bt_close_locked();
+    bt_close_locked(100);
     ReleaseSRWLockExclusive(&life);
 }
-void *rh_bt_owner(void) { return bt_pad; }
+void *rh_bt_owner(void) { return bt_run ? bt_pad : NULL; }
 
 /* ---- a Steam Controller (2026)'s grips: report 0x88 every 3.875 ms on its cable, 7.75 ms over Bluetooth or its dongle,
    and the 0x86 reports that keep it in that mode, written beside SDL's own. RenHDrum's experimental: built from one
@@ -525,24 +612,11 @@ static void *sv_hid;
 static HANDLE sv_thread;
 static volatile LONG sv_run, sv_failed;
 static uint8_t sv_format;
-static void sv_wait(int64_t ns) {   /* (the periods are under the system's 1 ms sleep: a high-resolution timer, as nn_vi.c's) */
-    static _Thread_local HANDLE timer;
-    static _Thread_local int tried;
-    if (!tried) tried = 1, timer = CreateWaitableTimerExW(NULL, NULL, 0x2 /* HIGH_RESOLUTION */, 0x1F0003 /* ALL_ACCESS */);
-    if (timer) {
-        LARGE_INTEGER due;
-        due.QuadPart = -(ns / 100 > 0 ? ns / 100 : 1);
-        if (SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0)) {
-            WaitForSingleObject(timer, INFINITE);
-            return;
-        }
-    }
-    Sleep((DWORD)((ns + 999999) / 1000000));
-}
 static DWORD WINAPI sv_main(LPVOID unused) {
     (void)unused;
     void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c) */
     hos_host_thread_register_self("vibration (Steam Controller)");
+    HANDLE timer = rh_report_timer();
     const int64_t period = (int64_t)(sv_format == RENHDRUM_VALVE_GRIP_FORMAT_MULAW_8K ? RENHDRUM_VALVE_GRIP_PERIOD_NS_8K
                                                                                       : RENHDRUM_VALVE_GRIP_PERIOD_NS_4K);
     uint8_t report[RENHDRUM_VALVE_GRIP_REPORT_SIZE], modes[RENHDRUM_VALVE_GRIP_MODE_REPORTS_SIZE];
@@ -579,19 +653,23 @@ static DWORD WINAPI sv_main(LPVOID unused) {
                 fails = 0;
             }
         }
-        if (now > next + 4 * period) next = now;   /* (far behind: start again from now) */
-        if (next > now) sv_wait(next - now);
+        const int64_t after_write = hos_now_ns();
+        if (after_write > next + 4 * period) next = after_write;
+        rh_wait_until(timer, next);
     }
+    if (timer) CloseHandle(timer);
     /* (every way out: its mode off, so it is not left waiting for grip audio) */
     if (rh.valve_grip_mode_off(sv_format, modes) == RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT)
         for (int k = 0; k < RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT; k++)
             hos_sdl_hid_write(sv_hid, modes + k * RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE, RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE);
     return 0;
 }
+static void sv_close_locked(DWORD timeout);
 int rh_steam_open(void *pad, const char *hid_path, int cable) {
     if (!rh_ok || !hid_path || !*hid_path) return 0;
     AcquireSRWLockExclusive(&life);
     int ok = 0;
+    if (sv_thread && !sv_run) sv_close_locked(0);
     if (!closed && !sv_pad) {
         void *hid = hos_sdl_hid_open(hid_path);
         const int p = (int)gain_percent;
@@ -624,11 +702,8 @@ int rh_steam_open(void *pad, const char *hid_path, int cable) {
     return ok;
 }
 int rh_steam_alive(void) { return sv_thread && !sv_failed; }
-static void sv_close_locked(void) {   /* (life held) */
-    HANDLE thread = sv_thread;
-    sv_thread = NULL;
-    InterlockedExchange(&sv_run, 0);
-    if (thread) WaitForSingleObject(thread, 2000), CloseHandle(thread);   /* (it takes lk only, never life) */
+static void sv_close_locked(DWORD timeout) {   /* (life held) */
+    if (!rh_join_writer(&sv_thread, &sv_run, timeout)) return;
     if (sv_hid) hos_sdl_hid_close(sv_hid);
     sv_hid = NULL, sv_pad = NULL;
     AcquireSRWLockExclusive(&lk);
@@ -639,10 +714,10 @@ static void sv_close_locked(void) {   /* (life held) */
 }
 void rh_steam_close(void) {
     AcquireSRWLockExclusive(&life);
-    sv_close_locked();
+    sv_close_locked(100);
     ReleaseSRWLockExclusive(&life);
 }
-void *rh_steam_owner(void) { return sv_pad; }
+void *rh_steam_owner(void) { return sv_run ? sv_pad : NULL; }
 
 /* ---- an Xbox pad's four motors, a Switch pad's packets ---- */
 int rh_pad_open(void *pad, int backend, int bluetooth, int pro) {
@@ -653,6 +728,16 @@ int rh_pad_open(void *pad, int backend, int bluetooth, int pro) {
         if (pads[i].pad) continue;
         RenHdcXboxRumble *x = backend == VIB_RH_XBOX ? rh.xbox_rumble_create(bluetooth != 0) : NULL;
         RenHdcEngine *e = backend == VIB_RH_SWITCH ? rh.engine_create(bluetooth != 0, pro != 0) : NULL;
+        if (e) {
+            /* Stock SDL takes standard USB packets and Bluetooth level 4 (Compatible). */
+            RenHdcSettings settings;
+            const int resolved = rh.settings_resolve_pure(NULL, &settings);
+            settings.bluetooth_level = 4;
+            if (resolved < 0 || rh.engine_apply_settings(e, &settings) < 0) {
+                rh.engine_destroy(e);
+                e = NULL;
+            }
+        }
         if (!x && !e) break;
         AcquireSRWLockExclusive(&lk);
         pads[i].pad = pad, pads[i].backend = backend, pads[i].xbox = x, pads[i].engine = e;
@@ -705,8 +790,8 @@ void rh_shutdown(void) {
     AcquireSRWLockExclusive(&life);
     closed = 1;
     usb_close_locked();
-    bt_close_locked();
-    sv_close_locked();
+    bt_close_locked(100);
+    sv_close_locked(100);
     ReleaseSRWLockExclusive(&life);
     for (int i = 0; i < RH_PADS; i++)
         if (pads[i].pad) rh_pad_close(pads[i].pad);

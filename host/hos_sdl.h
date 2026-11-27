@@ -68,7 +68,8 @@ int hos_sdl_output_count(void);
 int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int name_capacity);
 int hos_sdl_output_resolve(const char *id);
 int hos_sdl_output_channels(int index);   /* (longshot) the index'th device's channels, after hos_sdl_output_count; 0 unknown */
-void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16,
+int hos_sdl_pad_audio_endpoint(void *pad); /* token for this pad's four-channel endpoint, or -1 */
+void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames,
                          void (*pull)(void *user, uint8_t *out, int len), void *user);
 void hos_sdl_audio_close(void *audio);   /* stops callbacks before freeing their state */
 int hos_sdl_audio_alive(void *audio);   /* bounded polling for a removed named endpoint/stopped SDL2 device */
@@ -103,6 +104,7 @@ void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
    SDL_GameControllerSendEffect): 1 when SDL took it */
 int hos_sdl_pad_type(void *pad);
 int hos_sdl_pad_has_effect(void);
+int hos_sdl_pad_virtual(int32_t id, int open_index);
 int hos_sdl_pad_effect(void *pad, const void *data, int size);
 /* motion sensors (SDL_SENSOR_ACCEL m/s^2, SDL_SENSOR_GYRO rad/s, three values each): 0 when the pad or the SDL has none */
 enum { HOS_SDL_SENSOR_ACCEL = 1, HOS_SDL_SENSOR_GYRO = 2 };
@@ -124,3 +126,4 @@ int hos_sdl_hid_can(void);
 void *hos_sdl_hid_open(const char *path);
 int hos_sdl_hid_write(void *hid, const void *data, int size);   /* the bytes written, -1 on failure */
 void hos_sdl_hid_close(void *hid);
+int hos_sdl_pad_headphones(void *pad);   /* (longshot) a DualSense's jack: 1 headphones in, 0 out, -1 when it cannot say */

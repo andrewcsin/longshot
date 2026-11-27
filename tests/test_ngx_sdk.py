@@ -126,7 +126,7 @@ class FetchTests(unittest.TestCase):
     def test_wrong_download_is_not_kept(self):
         bad = dict(self.good, **{"lib/Windows_x86_64/x64/nvsdk_ngx_s.lib": b"not nvidia's"})
         with mock.patch.object(dlss, "files", lambda platform, runtime=True: self.table):
-            with self.assertRaisesRegex(ValueError, "nvsdk_ngx_s.lib is not the file expected"):
+            with self.assertRaisesRegex(ValueError, r"nvsdk_ngx_s\.lib: not the file pinned"):   # (scripts/helpers.py's check)
                 dlss.fetch(self.sdk, "windows", Opener(bad), say=lambda *_: None)
         lib = dlss.library(self.sdk, "windows")
         self.assertFalse(os.path.exists(lib))
@@ -184,6 +184,20 @@ class LicenseTests(unittest.TestCase):
             self.assertEqual(fetch.main(["dlss", "--platform", "windows", "x"]), 2)
         self.assertIn("not accepted", err.getvalue())
 
+
+
+class SameAsTheBuilder(unittest.TestCase):
+    """longshot-builder fetches the same files for players (builder/crates/build-driver/src/runtimes.rs): every pin here,
+    commit and SHA-256, is one there, so a developer's build and a player's have the same vendors' files"""
+    def test_the_pins_match(self):
+        rust = (ROOT / "builder" / "crates" / "build-driver" / "src" / "runtimes.rs").read_text(encoding="utf-8")
+        for commit in (fetch.DLSS_COMMIT, fetch.FSR_COMMIT, fetch.XESS_COMMIT):
+            self.assertIn('"%s"' % commit, rust)
+        pins = list(dlss.common) + [v for p in dlss.platforms.values() for v in p.values()]
+        pins += [(path, sha) for path, sha, _ in fetch.FSR.files + fetch.XESS.files]
+        for path, sha in pins:
+            self.assertIn('"%s"' % path, rust, path)
+            self.assertIn('"%s"' % sha, rust, path)
 
 if __name__ == "__main__":
     unittest.main()

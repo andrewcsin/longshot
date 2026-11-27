@@ -7,6 +7,7 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 #include "input_constants.inc"
 #include "../host/hold_toggle.h"
+#include "../host/input_movie.h"   /* (MoviePad: npad_states hands each read to the input recording, host/input_movie.c) */
 static int toggle_flags, toggle_reset, sprint_reset_pending;
 static int controls_case, mouse_mode, native_free = 1, mouse_pointing;
 static int mouse_let_go, game_menu_mouse, side_binds;   /* (the game's menus and the mouse's side buttons: menu_side_case) */
@@ -54,7 +55,6 @@ static LONG hud_bind_generation;
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static SRWLOCK input_bind_lock = SRWLOCK_INIT;
 static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active;
-static _Thread_local uint64_t injected_buttons;
 static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
 static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : key_bind[i][k]; }
 static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
@@ -68,7 +68,7 @@ static char last_log[256];
 static int origin_logs, script_logs;
 static long long logged_origin;
 volatile int64_t hos_hid_last_read;
-volatile uint64_t hos_hid_buttons;   /* (host/cheats.c reads it) */
+volatile uint64_t hos_hid_buttons;   /* (game/cheats.c reads it) */
 volatile int hos_nvn_sync_log_on;
 static int32_t bridge_stick[4];   /* (the bridge's sticks: the stick-directions case) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
@@ -78,6 +78,10 @@ int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
         if (bridge_stick[i]) stick[i] = bridge_stick[i];
     return bridge_active;
 }
+/* (no recording and no playback here: every read is the player's, and each one is offered to the recording once) */
+static int movie_begins, movie_ends;
+int hos_input_movie_begin(MoviePad *given) { (void)given; movie_begins++; return 0; }
+void hos_input_movie_end(const MoviePad *p) { (void)p; movie_ends++; CHECK(movie_ends == movie_begins); }
 static void *at(uint64_t address) { CHECK(address <= 512 - 8); return memory + address; }
 #define GP(a) at(a)
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a <= 512 && n <= 512 - a ? memory + a : NULL; }
@@ -198,7 +202,7 @@ static void stick_directions_case(void) {
     static const int32_t d[8][2] = {{0, 32767}, {0, -32767}, {-32767, 0}, {32767, 0},
                                     {-23170, 23170}, {23170, 23170}, {-23170, -23170}, {23170, -23170}};
     const uint64_t a = 1ULL << B_A;
-    front = bridge_active = 1;
+    controls_case = front = bridge_active = 1;   /* (no pad or key of the player's held: the bridge's input alone, then none) */
     for (int stick = 0; stick < 2; stick++)
         for (int k = 0; k < 8; k++) {
             memset(bridge_stick, 0, sizeof bridge_stick);
@@ -253,6 +257,12 @@ static void hold_toggle_case(void) {
     bridge_buttons = 0; packet(0, 0, 0, 0);
 }
 
+/* Sprint's input as npad_states hands it to game/oot_sprint.c (a spy here): Sprint never presses A, so the game's buttons
+   are the player's own; held, toggled, a toggled sprint held (never ended) by Insert, Plus and the focus lost, a bridge's
+   exclusive input keeping the player's Sprint out, and a bridge's SPRINT counted as its key, behind other windows too */
+#define SPY(on, down, toggle, reset, blocked) \
+    CHECK(spy_sprint_on == (on) && spy_sprint_down == (down) && spy_sprint_toggle == (toggle) && \
+          spy_sprint_reset == (reset) && spy_sprint_blocked == (blocked) && !spy_sprint_l3)
 static void sprint_toggle_case(void) {
     const uint64_t a = 1ULL << B_A;
     controls_case = front = 1;
@@ -260,61 +270,42 @@ static void sprint_toggle_case(void) {
     key_bind[HOS_KEY_SPRINT][0] = 'G';
     held_keys['W'] = 1;
     packet(0, 0, 32767, 0);
-    held_keys['G'] = 1; packet(a, 0, 32767, 0);
-    menu_open = 1; packet(0, 0, 0, 0);
+    SPY(1, 0, 1, 0, 0);
+    held_keys['G'] = 1; packet(0, 0, 32767, 0);   /* (no A from Sprint: the game's run comes from Link's flags) */
+    SPY(1, 1, 1, 0, 0);
+    menu_open = 1; packet(0, 0, 0, 0);            /* Insert open: no press is Sprint's, a toggled sprint is held */
+    CHECK(!spy_sprint_reset && spy_sprint_blocked == (SPRINT_BLOCKED | SPRINT_AWAY));   /* (the keys may go to the menu) */
     menu_open = 0; packet(0, 0, 32767, 0);
+    SPY(1, 1, 1, 0, 0);
     held_keys['G'] = 0; packet(0, 0, 32767, 0);
-    held_keys['G'] = 1; packet(a, 0, 32767, 0);
-    front = 0; focus_gain_after_query = focus_queries + 1; packet(0, 0, 0, 0);
-    CHECK(front); packet(0, 0, 32767, 0); /* focus returned after the background sample, while G was held */
-    held_keys['G'] = 0; packet(0, 0, 32767, 0);
-    held_keys['G'] = 1; packet(a, 0, 32767, 0);
-    held_keys['G'] = 0; packet(a, 0, 32767, 0);
-    bridge_active = 1; bridge_up = 1; bridge_buttons = a; packet(0, 0, 32767, 0);
-    uint64_t previous = G64(72);
-    bridge_active = 0; bridge_buttons = 0; packet(0, 0, 32767, 0);
-    bridge_active = 1; packet(0, 0, 32767, 0); /* a second takeover preserves the bridge tap */
-    now_ns += 60000000; packet(a, 0, 32767, 0);
-    CHECK((G64(72) & ~previous & a) && !(hos_sprint_press_mask & a));
-    bridge_buttons = 0; now_ns += 60000000; packet(0, 0, 32767, 0);
-    bridge_active = 0; packet(a, 0, 32767, 0); /* exclusion kept the physical latch */
-    held_keys['G'] = 1; packet(0, 0, 32767, 0);
-    held_keys['G'] = 0; packet(0, 0, 32767, 0);
-    held_keys['G'] = 1; packet(a, 0, 32767, 0);
-    held_keys['G'] = 0; packet(a, 0, 32767, 0);
-    bridge_buttons = a; packet(0, 0, 32767, 0); /* nonexclusive injected tap during Sprint */
-    bridge_buttons = 0; bridge_active = 1; bridge_up = 1; packet(0, 0, 32767, 0);
-    now_ns += 60000000; packet(a, 0, 32767, 0);
-    CHECK(!(hos_sprint_press_mask & a));
-    now_ns += 60000000; packet(0, 0, 32767, 0);
-    bridge_active = 0; packet(a, 0, 32767, 0);
-    physical_buttons = a; packet(0, 0, 32767, 0); /* handoff pending */
-    physical_buttons = 0;
-    bridge_active = 1; bridge_buttons = 0; packet(0, 0, 32767, 0);
-    now_ns += 60000000; packet(0, 0, 32767, 0);
-    bridge_active = 0; packet(a, 0, 32767, 0);
-    physical_buttons = a; packet(0, 0, 32767, 0); /* physical tap starts the gap */
+    SPY(1, 0, 1, 0, 0);
+    physical_buttons = a; packet(a, 0, 32767, 0); /* the player's own A: theirs, untouched */
     physical_buttons = 0; packet(0, 0, 32767, 0);
-    bridge_buttons = a; packet(0, 0, 32767, 0); /* injected tap joins it */
+    physical_buttons = 1ULL << B_PLUS; packet(1ULL << B_PLUS, 0, 32767, 0);   /* the game's pause: nothing ended, */
+    SPY(1, 0, 1, 0, SPRINT_PAUSE);                /* (its press said, for the hold while the game stops under it) */
+    packet(1ULL << B_PLUS, 0, 32767, 0);          /* (held: said once) */
+    SPY(1, 0, 1, 0, 0);
+    physical_buttons = 0; packet(0, 0, 32767, 0);
+    front = 0; packet(0, 0, 0, 0);                /* the focus lost: away, a toggled sprint held, nothing ended */
+    SPY(1, 0, 1, 0, SPRINT_AWAY);
+    front = 1; packet(0, 0, 32767, 0);
+    SPY(1, 0, 1, 0, 0);
+    sprint_toggle_mode = 0;                       /* Toggle off: Sprint while held */
+    held_keys['G'] = 1; packet(0, 0, 32767, 0);
+    SPY(1, 1, 0, 0, 0);
+    front = 0; packet(0, 0, 0, 0);                /* (held: the focus lost is not away, as before) */
+    SPY(1, 0, 0, 0, 0);
+    front = 1; packet(0, 0, 32767, 0);
+    held_keys['G'] = 0;
+    bridge_up = 1; bridge_active = 1; bridge_buttons = 1ULL << B_SPRINT; packet(0, 0, 32767, 0);
+    CHECK(spy_sprint_down && !spy_sprint_blocked);   /* a bridge's SPRINT is Sprint's key, even exclusive */
     bridge_buttons = 0; packet(0, 0, 32767, 0);
-    previous = G64(72);
-    bridge_active = 1; packet(0, 0, 32767, 0); /* movement-only exclusive takeover */
-    now_ns += 60000000; packet(a, 0, 32767, 0);
-    CHECK((G64(72) & ~previous & a) && !(hos_sprint_press_mask & a));
-    now_ns += 60000000; packet(0, 0, 32767, 0);
-    bridge_up = 1;
-    bridge_buttons = 1ULL << B_SPRINT; packet(a, 0, 32767, 0);
-    bridge_buttons = 0; packet(0, 0, 32767, 0);
-    bridge_active = 0; packet(a, 0, 32767, 0); /* released G rearms the retained latch */
-    held_keys['G'] = 1; packet(0, 0, 32767, 0); /* turn the latch off */
-    held_keys['G'] = 0; packet(0, 0, 32767, 0);
-    held_keys['G'] = 1; packet(a, 0, 32767, 0);
-    held_keys['G'] = 0; packet(a, 0, 32767, 0);
-    bridge_active = 1; front = 0; packet(0, 0, 32767, 0);
-    front = 1; bridge_active = 0; packet(0, 0, 32767, 0); /* real focus loss resets it */
+    CHECK(!spy_sprint_down && spy_sprint_blocked);   /* an exclusive bridge input keeps the player's Sprint out */
+    bridge_active = 0; packet(0, 0, 32767, 0);
 }
+#undef SPY
 
-/* The game's menus' mouse clicks (host/oot_menu.c), through the real hos_hid_tap and host_taps: a click is a short
+/* The game's menus' mouse clicks (game/oot_menu.c), through the real hos_hid_tap and host_taps: a click is a short
    press of the host's own, which a Toggle on that button must not latch; the player's presses of it still do. */
 static void hold_taps_case(void) {
     front = controls_case = 1;

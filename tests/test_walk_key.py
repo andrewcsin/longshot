@@ -125,7 +125,7 @@ static int npresses;
 static int64_t script_end_ms;
 static int64_t script_elapsed_ms(int64_t now) { (void)now; return 0; }
 static void scripted_input(uint64_t *b, uint64_t *taps, int32_t s[4]) { (void)b; (void)taps; (void)s; }
-void hos_oot_autoload_input(void) {}   /* (host/oot_autoload.c: Skip title screen off) */
+void game_autoload_input(void) {}   /* (game/oot_autoload.c: Skip title screen off) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) { (void)buttons; (void)stick; return 0; }   /* (host/control.c: off) */
 static int game_in_front(void) { return front; }
 static volatile LONG pad_raw_now;
@@ -168,7 +168,9 @@ static void poll(void) {
     uint64_t taps = 0;
     read_input(&buttons, &taps, st);
     CHECK(oc_consumed_pads == 0);   /* the inactive note layer must not consume the controller while walking */
-    CHECK(!sprint_toggle_frame && !sprint_excluded && !injected_buttons);   /* no toggle or injected input in these cases */
+    /* Sprint's Toggle as the controls left it (on by default: it does nothing with the Sprint row off, as here); no
+       exclusive input in these cases */
+    CHECK(sprint_toggle_frame == (int)sprint_toggle_mode && sprint_toggle_frame == 1 && !sprint_excluded);
 }
 static void release(void) { memset(held, 0, sizeof held); }
 static int near_share(int32_t v, int percent) {   /* (a straight tilt: percent of 32767, within one step) */

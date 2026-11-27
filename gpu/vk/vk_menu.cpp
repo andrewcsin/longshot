@@ -2704,6 +2704,14 @@ int menu_capabilities(LsCapabilities* out) {
         z.native = native ? 1 : 0;
         z.reduced = 0;   // (the game's own reduced size is outputs()[0], the setting's own choice, not listed here)
     }
+    // (the player's own size, Custom output size's, after them when it is not one of them)
+    if (custom_output.w && out->n_sizes < LS_CAPS_SIZES &&
+        std::none_of(sizes.begin(), sizes.end(), [](const Out& o) { return o.w == custom_output.w && o.h == custom_output.h; })) {
+        LsSize& z = out->sizes[out->n_sizes++];
+        z.w = z.picture_w = (uint16_t)std::min<uint32_t>(custom_output.w, UINT16_MAX);
+        z.h = z.picture_h = (uint16_t)std::min<uint32_t>(custom_output.h, UINT16_MAX);
+        z.custom = 1;
+    }
     for (size_t i = 0; i < fullscreen_monitors.size() && out->n_monitors < LS_CAPS_NAMES; i++)
         put_name(out->monitors[out->n_monitors++], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].name);
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++)
@@ -2776,6 +2784,12 @@ int menu_renderer_status(LsRendererStatus* out) {
         caps_name(out->nfc_scan_name, sizeof out->nfc_scan_name,
                   out->nfc_scan == 2 && host && host->nfc_scan_name ? host->nfc_scan_name() : "");
         out->laptop_applied = laptop_applied ? 1 : 0;
+        out->row_bits = (output_missing ? LS_ROW_OUTPUT_MISSING : 0u) | (monitor_missing ? LS_ROW_MONITOR_MISSING : 0u) |
+                        (mic_missing ? LS_ROW_MIC_MISSING : 0u) | (output_forced() ? LS_ROW_OUTPUT_FORCED : 0u) |
+                        (filter_needed() ? 0u : LS_ROW_FILTER_UNNEEDED) |
+                        (ur::cnn_for_vram(ur::MODEL_K, device_vram_bytes()) ? LS_ROW_DLSS_SMALL_VRAM : 0u);
+        if (const char* e = dlss_preset_env())
+            out->dlss_env_preset = (uint8_t)ur::preset_letter(ur::dlss_preset(opts.dlss_model, e));
     }
     {   // (the options file's lines that are the renderer's own: the game writes them)
         std::lock_guard ol(own_lines_mu);

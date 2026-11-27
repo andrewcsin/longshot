@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 14u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 15u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -46,7 +46,8 @@ typedef struct LsSize {
     uint16_t picture_w, picture_h;  /* the picture it makes: the Aspect ratio's widening to the monitor's shape */
     uint8_t native;                 /* 1: the monitor's own size, "(native)" */
     uint8_t reduced;                /* 1: the game's own reduced size, "(reduced)" */
-    uint8_t reserved[2];
+    uint8_t custom;                 /* 1: the player's own, Custom output size's */
+    uint8_t reserved;
 } LsSize;
 
 #define LS_CAPS_LIST 16       /* a longer list's entries, at most (the ReShade presets' files) */
@@ -161,7 +162,19 @@ typedef struct LsRendererStatus {
     char fullscreen_monitor_id[LS_STATUS_TEXT_BYTES];    /* fullscreen_monitor_id= and _name=: Fullscreen's monitor */
     char fullscreen_monitor_name[LS_STATUS_TEXT_BYTES];
     char nfc_scan_name[LS_STATUS_TEXT_BYTES];   /* the scanned tag's file name (nfc_scan 2: saved), cut */
+    uint32_t row_bits;        /* LS_ROW_*: the rows' state the game words (a device not connected, the filter not needed) */
+    uint8_t dlss_env_preset;  /* RX_VK_DLSS_PRESET for the DLSS model now: 0 not set, '0' NVIDIA's default, else its letter */
+    uint8_t reserved4[3];
 } LsRendererStatus;
+/* (LsRendererStatus.row_bits) */
+enum {
+    LS_ROW_OUTPUT_MISSING = 1u << 0,    /* the chosen audio output is not connected: Default stands in */
+    LS_ROW_MONITOR_MISSING = 1u << 1,   /* the chosen fullscreen monitor is not connected */
+    LS_ROW_MIC_MISSING = 1u << 2,       /* the chosen microphone is not connected */
+    LS_ROW_OUTPUT_FORCED = 1u << 3,     /* HOS_AUDIO_DEVICE chooses the audio output for this run */
+    LS_ROW_FILTER_UNNEEDED = 1u << 4,   /* the window is the Output resolution's size: no Window scaling filter */
+    LS_ROW_DLSS_SMALL_VRAM = 1u << 5    /* under 7 GB of video memory: the DLSS model's K draws as CNN (E) */
+};
 
 /* (LsRendererAction.kind) what the game asks the renderer to do (#2434 f): typed, never a key with a prefix */
 enum {

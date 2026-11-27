@@ -128,6 +128,9 @@ fn read_count(which: usize, n: usize) {
     });
 }
 
+/// The sliders whose values' texts are words of the game's (`service_text`), not the number and its unit.
+const VALUE_TEXT_ROWS: [&str; 1] = ["pad_speaker_sync"];
+
 /// Dynamic resolution's key: a view of the Render resolution and the Upscaler, set through the options file.
 const DYNAMIC_RESOLUTION: &str = "dynamic_resolution";
 
@@ -199,7 +202,7 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
     match list {
         "outputSizes" => c.sizes().iter().map(size_json).collect(),
         "monitors" => c.monitors().iter().map(|n| name_json(n)).collect(),
-        "gpus" => c.gpus().iter().map(|n| name_json(n)).collect(),
+        "gpus" => c.gpus().iter().enumerate().map(|(i, n)| lines::gpu_choice(i, n)).collect(),
         "audioOutputs" => c.outputs().iter().map(|n| name_json(n)).collect(),
         "microphones" => c.mics().iter().map(|n| name_json(n)).collect(),
         "reshadePresets" => c.reshade_files().iter().map(|n| name_json(n)).collect(),
@@ -221,14 +224,28 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
     }
 }
 
-/// A row's choices, its own then its list's.
+/// A row's choices, its own then its list's, then the chosen device while it is not connected (its last entry).
 fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
     let SettingKind::Choice { choices, .. } = &r.kind else { return Vec::new() };
     let mut out: Vec<J> = choices.iter().map(|c| text_json(c)).collect();
     if let Some(list) = &r.native.choices_from {
         out.extend(list_choices(list, caps));
+        if let Some(missing) = link::status().as_ref().and_then(|s| missing_choice(list, s)) {
+            out.push(missing);
+        }
     }
     out
+}
+
+/// The chosen device of `list` while it is not connected, as the old rows named it, `None` while it is.
+fn missing_choice(list: &str, s: &link::LsRendererStatus) -> Option<J> {
+    let (bit, name, fallback) = match list {
+        "audioOutputs" => (link::ROW_OUTPUT_MISSING, &s.audio_output_device_name[..], Some("Selected output")),
+        "monitors" => (link::ROW_MONITOR_MISSING, &s.fullscreen_monitor_name[..], Some("Selected monitor")),
+        "microphones" => (link::ROW_MIC_MISSING, &s.microphone_device[..], None),
+        _ => return None,
+    };
+    (s.row_bits & bit != 0).then(|| lines::not_connected(&link::c_text(name), fallback))
 }
 
 /// A row's whole number as the options file and the menu hold it.
@@ -271,6 +288,8 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
     let (lo, hi, step, default) = numbers_of(r, choices.len());
     let hi = top_of(r).map_or(hi, |t| hi.min(t).max(lo));
     let unit = match &r.kind {
+        // (a row whose values' texts are the game's own words: none, so the menu asks for them, `texts`)
+        SettingKind::Slider { .. } if VALUE_TEXT_ROWS.contains(&r.key.as_str()) => None,
         SettingKind::Slider { .. } | SettingKind::Number { .. } => Some(r.format.unit.to_string()),
         _ => None,
     };
@@ -521,6 +540,7 @@ fn service_text(r: &MenuRow, v: i64, caps: Option<&LsCapabilities>) -> J {
             .ok()
             .and_then(|i| choices_of(r, caps).get(i).cloned())
             .unwrap_or_else(|| text_json("")),
+        SettingKind::Slider { .. } if r.key == "pad_speaker_sync" => lines::sync_text(v),
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
             text_json(&r.format.value_text(v as f64, SettingValue::Int(v) == r.default))
@@ -779,11 +799,31 @@ impl Services {
             "frame_generation_multiplier" => {
                 j["hint"] = lines::multiplier_hint(value, status.is_some_and(|s| s.fg_maker == 3));
             }
-            "output_device" => j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE),
-            "microphone" if value >= 2 => j["hint"] = text_json(lines::MICROPHONE_LINE),
+            "output_device" => {
+                j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE);
+                if status.is_some_and(|s| s.row_bits & link::ROW_OUTPUT_FORCED != 0) {
+                    j["text"] = text_json("Overridden by HOS_AUDIO_DEVICE");
+                } else {
+                    self.missing_now(key, j);
+                }
+            }
+            "fullscreen_monitor" => {
+                self.missing_now(key, j);
+            }
+            "microphone" => {
+                if self.missing_now(key, j) {
+                    j["hint"] = text_json(lines::MIC_MISSING_LINE);
+                } else if value >= 2 {
+                    j["hint"] = text_json(lines::MICROPHONE_LINE);
+                }
+            }
             "test_microphone" => {
                 let testing = status.is_some_and(|s| s.mic_state & 1 != 0);
-                j["text"] = lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing);
+                j["text"] = if link::capabilities().is_some_and(|c| !c.has("microphone")) {
+                    text_json("Unavailable")
+                } else {
+                    lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing)
+                };
             }
             // (a shape or a size of the list: how it compares, as the old rows said)
             "ultrawide" if value >= 2 => {
@@ -813,6 +853,20 @@ impl Services {
                     j["text"] = t;
                 }
             }
+            "upscaling" if status.is_some_and(|s| s.row_bits & link::ROW_FILTER_UNNEEDED != 0) => {
+                j["text"] = text_json("Not needed (window = output)");
+            }
+            "dlss_model" => {
+                let (preset, small) =
+                    status.map_or((0, false), |s| (s.dlss_env_preset, s.row_bits & link::ROW_DLSS_SMALL_VRAM != 0));
+                if let Some(t) = lines::dlss_model_text(value, preset, small) {
+                    j["text"] = t;
+                }
+                if preset == 0 && small && value == 0 {
+                    j["hint"] = text_json(lines::DLSS_CNN_LINE);
+                }
+            }
+            "pad_speaker_sync" => j["text"] = lines::sync_text(value),
             "threaded_rendering" => {
                 if let Some(h) = lines::threaded_env_hint(|k| std::env::var_os(k).is_some()) {
                     j["hint"] = h;
@@ -828,6 +882,19 @@ impl Services {
             }
             _ => {}
         }
+    }
+
+    /// A device row on its chosen device while that is not connected (its last entry, [`missing_choice`]): its value
+    /// and text the entry's; true when it is.
+    fn missing_now(&self, key: &str, j: &mut J) -> bool {
+        let Some(r) = self.service_row(key) else { return false };
+        let caps = link::capabilities();
+        let Some(list) = r.native.choices_from.as_deref() else { return false };
+        let Some(entry) = link::status().as_ref().and_then(|s| missing_choice(list, s)) else { return false };
+        let n = choices_of(&r, caps.as_ref()).len();
+        j["value"] = json!(i64::try_from(n).unwrap_or(1).saturating_sub(1).saturating_add(r.native.first));
+        j["text"] = entry;
+        true
     }
 
     /// A placed row's value as the options file holds it (a choice's `first` plus its index), `None` for none.

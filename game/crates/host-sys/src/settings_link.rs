@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 14;
+pub const CAPS_LAYOUT: u32 = 15;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -88,9 +88,24 @@ pub struct LsSize {
     pub native: u8,
     /// 1: the game's own reduced size, "(reduced)".
     pub reduced: u8,
+    /// 1: the player's own, Custom output size's.
+    pub custom: u8,
     /// (0)
-    pub reserved: [u8; 2],
+    pub reserved: u8,
 }
+
+/// `LsRendererStatus.row_bits` (`LS_ROW_*`): the chosen audio output is not connected.
+pub const ROW_OUTPUT_MISSING: u32 = 1 << 0;
+/// The chosen fullscreen monitor is not connected.
+pub const ROW_MONITOR_MISSING: u32 = 1 << 1;
+/// The chosen microphone is not connected.
+pub const ROW_MIC_MISSING: u32 = 1 << 2;
+/// `HOS_AUDIO_DEVICE` chooses the audio output for this run.
+pub const ROW_OUTPUT_FORCED: u32 = 1 << 3;
+/// The window is the Output resolution's size: no Window scaling filter.
+pub const ROW_FILTER_UNNEEDED: u32 = 1 << 4;
+/// Under 7 GB of video memory: the DLSS model's K draws as CNN (E).
+pub const ROW_DLSS_SMALL_VRAM: u32 = 1 << 5;
 
 /// `LsCapabilities` (`game/settings_caps.h`): what this PC can run.
 #[repr(C)]
@@ -340,6 +355,9 @@ pub struct LsRendererStatus {
     pub fullscreen_monitor_id: [u8; STATUS_TEXT_BYTES],
     pub fullscreen_monitor_name: [u8; STATUS_TEXT_BYTES],
     pub nfc_scan_name: [u8; STATUS_TEXT_BYTES],
+    pub row_bits: u32,
+    pub dlss_env_preset: u8,
+    pub reserved4: [u8; 3],
 }
 
 /// A NUL-ended field's text.
@@ -404,6 +422,9 @@ impl Default for LsRendererStatus {
             fullscreen_monitor_id: [0; STATUS_TEXT_BYTES],
             fullscreen_monitor_name: [0; STATUS_TEXT_BYTES],
             nfc_scan_name: [0; STATUS_TEXT_BYTES],
+            row_bits: 0,
+            dlss_env_preset: 0,
+            reserved4: [0; 3],
         }
     }
 }
@@ -854,7 +875,10 @@ mod tests {
                 "audio_output_device_name",
                 "fullscreen_monitor_id",
                 "fullscreen_monitor_name",
-                "nfc_scan_name"
+                "nfc_scan_name",
+                "row_bits",
+                "dlss_env_preset",
+                "reserved4"
             ]
         );
         assert_eq!(std::mem::size_of::<LsSize>(), 12);
@@ -870,10 +894,21 @@ mod tests {
                 + (2 * CAPS_LIST + 2 * CAPS_LANGS) * CAPS_NAME_BYTES,
             "no padding: a multiple of 8"
         );
-        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 7 * STATUS_TEXT_BYTES);
+        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 120 + 7 * STATUS_TEXT_BYTES);
         assert!(CAPS_H.contains(&format!("#define LS_STATUS_TEXT_BYTES {STATUS_TEXT_BYTES} ")));
         assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
         assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);
+        for (name, bit) in [
+            ("LS_ROW_OUTPUT_MISSING", ROW_OUTPUT_MISSING),
+            ("LS_ROW_MONITOR_MISSING", ROW_MONITOR_MISSING),
+            ("LS_ROW_MIC_MISSING", ROW_MIC_MISSING),
+            ("LS_ROW_OUTPUT_FORCED", ROW_OUTPUT_FORCED),
+            ("LS_ROW_FILTER_UNNEEDED", ROW_FILTER_UNNEEDED),
+            ("LS_ROW_DLSS_SMALL_VRAM", ROW_DLSS_SMALL_VRAM),
+        ] {
+            assert!(CAPS_H.contains(&format!("{name} = 1u << {}", bit.trailing_zeros())), "{name}: the header's bit");
+        }
+        assert!(CAPS_H.contains("uint8_t custom; "), "LsSize's custom");
         assert_eq!(std::mem::size_of::<LsEffectStatus>(), 8 + FX_WHY_BYTES);
         assert!(CAPS_H.contains(&format!("#define LS_FX_WHY_BYTES {FX_WHY_BYTES}")));
         assert!(CAPS_H.contains(&format!("#define LS_CAPS_LAYOUT {CAPS_LAYOUT}u")));

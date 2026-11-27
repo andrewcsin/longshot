@@ -333,6 +333,9 @@ pub(super) fn output_size_hint(
     z: &host_sys::settings_link::LsSize,
     native: Option<&host_sys::settings_link::LsSize>,
 ) -> Option<J> {
+    if z.custom != 0 {
+        return Some(text_json("Your own size, from Custom output size below."));
+    }
     if z.native != 0 {
         return Some(text_json(
             "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.",
@@ -375,6 +378,51 @@ pub(super) fn gyro_text(on: bool, gyro: i32) -> Option<J> {
         (0, false) => "Off (no controller)",
         _ => return None,
     }))
+}
+
+/// A chosen device that is not connected, as its row's last entry: its saved name (else `fallback`, "Selected
+/// output"), then " (not connected)".
+pub(super) fn not_connected(name: &str, fallback: Option<&str>) -> J {
+    let name = match (name.is_empty(), fallback) {
+        (true, Some(f)) => text_json(f),
+        _ => json!({ "key": "%s", "vars": [name] }),
+    };
+    with("%s%s", vec![name, text_json(" (not connected)")])
+}
+
+/// The Microphone row's line while the chosen one is not connected.
+pub(super) const MIC_MISSING_LINE: &str = "Not plugged in: Default stands in until it is back.";
+
+/// The DLSS model's text while `RX_VK_DLSS_PRESET` chooses (`preset`: `'0'` NVIDIA's default, else its letter), or
+/// at K on a card under 7 GB (`small`: it draws as CNN (E)); `None` otherwise (the choice's own).
+pub(super) fn dlss_model_text(value: i64, preset: u8, small: bool) -> Option<J> {
+    match preset {
+        0 => (value == 0 && small).then(|| text_json("CNN (E)")),
+        b'0' => Some(text_json("NVIDIA default (RX_VK_DLSS_PRESET)")),
+        p => Some(with("Preset %c (RX_VK_DLSS_PRESET)", vec![json!(char::from(p).to_string())])),
+    }
+}
+
+/// The DLSS model's line at K on a card under 7 GB.
+pub(super) const DLSS_CNN_LINE: &str = "NVIDIA's CNN model, chosen for graphics cards with less than 7 GB of memory: less \
+                                        video memory and GPU time than the transformer.";
+
+/// Controller sync's text by its value: which one waits, and how long.
+pub(super) fn sync_text(ms: i64) -> J {
+    match ms {
+        ..0 => with("TV waits %d ms", vec![json!(-ms)]),
+        0 => with("%d ms", vec![json!(0)]),
+        _ => with("Controller waits %d ms", vec![json!(ms)]),
+    }
+}
+
+/// A GPU of the list by its index and name (`"0: NVIDIA GeForce RTX 3090"`), `Device N` when it has none.
+pub(super) fn gpu_choice(i: usize, name: &str) -> J {
+    if name.is_empty() {
+        with("%d: Device %d", vec![json!(i), json!(i)])
+    } else {
+        with("%d: %s", vec![json!(i), json!(name)])
+    }
 }
 
 #[cfg(test)]
@@ -546,5 +594,21 @@ mod tests {
         assert_eq!(gyro_text(true, 2), Some(text_json("On (gyro found)")));
         assert_eq!(gyro_text(false, 1), Some(text_json("Off (no gyro on this pad)")));
         assert_eq!(gyro_text(true, -1), None, "not known: the choice's own");
+    }
+
+    #[test]
+    fn the_rows_state_the_game_is_given_words_them() {
+        let selected = not_connected("", Some("Selected output"));
+        assert_eq!(selected, with("%s%s", vec![text_json("Selected output"), text_json(" (not connected)")]));
+        assert_eq!(not_connected("USB mic", None)["vars"][0], json!({ "key": "%s", "vars": ["USB mic"] }));
+        assert_eq!(dlss_model_text(0, 0, true), Some(text_json("CNN (E)")));
+        assert_eq!(dlss_model_text(1, 0, true), None);
+        assert_eq!(dlss_model_text(2, b'0', false), Some(text_json("NVIDIA default (RX_VK_DLSS_PRESET)")));
+        assert_eq!(dlss_model_text(2, b'K', false).expect("K")["vars"][0], json!("K"));
+        assert_eq!(sync_text(-30), with("TV waits %d ms", vec![json!(30)]));
+        assert_eq!(sync_text(40), with("Controller waits %d ms", vec![json!(40)]));
+        assert_eq!(gpu_choice(1, ""), with("%d: Device %d", vec![json!(1), json!(1)]));
+        let custom = host_sys::settings_link::LsSize { w: 3000, h: 1500, custom: 1, ..Default::default() };
+        assert_eq!(output_size_hint(&custom, None), Some(text_json("Your own size, from Custom output size below.")));
     }
 }

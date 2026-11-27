@@ -272,7 +272,7 @@ place = { tab = "graphics", section = "post_processing" }
 [[settings]]
 id = "reshade_user_pick"
 type = "choice"
-options = ["None"]
+options = ["Choose a preset"]
 choicesFrom = "reshadePresets"
 label = "User preset file"
 help = "Copy INI files to reshade/presets and FX and FXH files to reshade/shaders, then rescan."

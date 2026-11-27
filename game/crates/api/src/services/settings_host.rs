@@ -571,6 +571,14 @@ impl Services {
     }
 
     /// The settings service's placed row of `key`.
+    /// Whether `key` is a binding (the Controls grid's): the settings service's row, else the renderer's.
+    fn is_binding(&self, key: &str) -> bool {
+        match self.service_row(key) {
+            Some(r) => matches!(r.kind, SettingKind::Binding { .. }),
+            None => rs::list().1.iter().any(|d| d.key == renderer_key(key) && d.kind == Some(Kind::Binding)),
+        }
+    }
+
     fn service_row(&self, key: &str) -> Option<MenuRow> {
         self.menu_rows().iter().find(|r| r.key == key && placed(r)).cloned()
     }
@@ -703,8 +711,9 @@ impl SettingsHostApi for Services {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
             return Ok(());
         };
-        // (a binding's slot is bind's, never a set's: its bits would name a slot)
-        if v & (bind::ASK | bind::SWAP) != 0 {
+        // (a binding's slot is bind's, never a set's: its bits would name a slot. Only a binding's: another row's
+        // value may be negative, as the Frame rate cap's -1)
+        if !set_takes(self.is_binding(key), v) {
             return Err(ApiError::argument(format!("value {value}: a binding's inputs are bound with bind()")));
         }
         // (a game row its mod locked takes no change, also through the renderer's mirror of it)
@@ -811,8 +820,22 @@ impl SettingsHostApi for Services {
     }
 }
 
+/// Whether a `set` of `v` is one (a binding's input is `bind`'s alone, its slot bits never a set's value).
+fn set_takes(binding: bool, v: i32) -> bool {
+    !(binding && v & (bind::ASK | bind::SWAP) != 0)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_negative_value_is_a_rows_and_a_slots_bits_only_a_bindings() {
+        assert!(set_takes(false, -1), "the Frame rate cap's Uncapped, -1: a choice's value, not a binding's slot");
+        assert!(set_takes(false, 6));
+        assert!(!set_takes(true, -1), "a binding's set with the slot bits is bind's");
+        assert!(!set_takes(true, bind::ASK | 3));
+        assert!(set_takes(true, 3));
+    }
+
     use super::*;
 
     #[test]

@@ -1957,6 +1957,9 @@ void mods_debug_keys() {
 /// (longshot) The Mods tab's Open debug page line (mods-tab's edit "debug": renderer_setting_set("@debug:<mod id>", 1)):
 /// the menu closes, and UI hosts that mod's debug page in play
 std::atomic<bool> close_for_debug{false};
+/// (#2434 f) The game holds the menu's close for its question (the restart's): a close the player makes sets close_asked
+/// and leaves the menu open; the game's LS_ACTION_CLOSE then closes it (close_wanted, menu_tick)
+std::atomic<bool> close_held{false}, close_asked{false}, close_wanted{false};
 
 // ---- (longshot) the Insert menu's body drawn by the mods' UI: the menu system mod's tree (game/mods/menu, TypeScript: its tabs
 // and rows from the renderer's declarations, longshot/settings-host) and, in its Mods tab's slot, the Mods tab system mod's
@@ -4142,6 +4145,14 @@ int menu_renderer_action(const LsRendererAction* a) {
         ui_debug_open(key);
         close_for_debug = true;
         return 1;
+    case LS_ACTION_HOLD_CLOSE:
+        close_held.store(a->value != 0, std::memory_order_release);
+        if (!a->value) close_asked.store(false, std::memory_order_release);
+        return 1;
+    case LS_ACTION_CLOSE:
+        close_asked.store(false, std::memory_order_release);
+        close_wanted.store(true, std::memory_order_release);
+        return 1;
     default: return -2;
     }
 }
@@ -4448,6 +4459,8 @@ void menu_tick() {
     // (Menu shortcut "Insert, F1 or Esc", the default: Esc on a closed menu opens it, the keyboard's and RX_VK_MENU_SCRIPT's
     // ESC alone (the gamepad's back is Esc only while it is open, above). The press that opened it does not go back a page
     // below. No control can be bound to Esc, so nothing in play changes; the window gives the captured mouse back on the close)
+    // (#2434 f: the game's question answered: the menu closes as the player closed it)
+    if (close_wanted.exchange(false, std::memory_order_acq_rel) && open_now.load()) open_now = false, page = 0, changed = true;
     const bool esc_opens = opts.menu_shortcut == 2 && press[5] && !open_now.load();
     if (esc_opens) press[5] = false;
     const bool comparing = open_now.load() && reshade_menu::comparing();
@@ -4814,6 +4827,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
     out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
+    out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
     {   // (the options file's lines that are the renderer's own: the game writes them)
         std::lock_guard ol(own_lines_mu);
         out->lines_known = own_lines.known ? 1 : 0;

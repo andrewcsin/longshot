@@ -65,6 +65,7 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(renderer_status);
     MKWVK_GUARD(renderer_action);
     MKWVK_GUARD(renderer_effects);
+    MKWVK_GUARD(output_preview);
 #undef MKWVK_GUARD
 }
 

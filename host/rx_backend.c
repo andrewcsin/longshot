@@ -842,6 +842,9 @@ int rx_renderer_action(const LsRendererAction *action) {
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap) {
     return vk && vk->version >= 74 && vk->renderer_effects ? vk->renderer_effects(mod_id, out, cap) : 0;
 }
+int rx_output_preview(int op, uint32_t width, uint32_t height) {
+    return vk && vk->version >= 76 && vk->output_preview ? vk->output_preview(op, width, height) : 0;
+}
 
 /* (#2434 e) The renderer's status as the host's reads take it per use (the menu holding input, HDR, dynamic resolution,
    the zstd answer, the render thread): asked at most once a millisecond on each thread, NULL with no renderer status */

@@ -8297,6 +8297,15 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.capabilities = menu_capabilities;
     t.renderer_action = menu_renderer_action;   // (version 74: the game's actions typed, #2434 f)
     t.renderer_effects = menu_renderer_effects;
+    t.output_preview = [](int op, uint32_t w, uint32_t h) -> int {   // (version 76: the game drives the preview, #2434 f)
+        switch (op) {
+        case LS_PREVIEW_REQUEST: return output_preview_request(w, h) ? 1 : 0;
+        case LS_PREVIEW_SECONDS: return output_preview_seconds();
+        case LS_PREVIEW_KEEP: return output_preview_answer(true) ? 1 : 0;
+        case LS_PREVIEW_REVERT: return output_preview_answer(false) ? 1 : 0;
+        default: return 0;
+        }
+    };
     t.renderer_status = [](LsRendererStatus* out) -> int {   // (the menu's, and what the frame's code alone knows)
         if (!menu_renderer_status(out)) return 0;
         out->input_held = menu_is_open() || ui_captures_input();

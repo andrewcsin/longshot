@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 6;
+pub const CAPS_LAYOUT: u32 = 7;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -175,7 +175,8 @@ pub struct LsRendererStatus {
     pub auto_steps: i32,
     pub auto_went_down: u8,
     pub lines_known: u8,
-    pub reserved3: [u8; 14],
+    pub close_asked: u8,
+    pub reserved3: [u8; 13],
     pub auto_for: u64,
     pub auto_tuned: u64,
     pub gpu_device_id: [u8; STATUS_TEXT_BYTES],
@@ -228,7 +229,8 @@ impl Default for LsRendererStatus {
             auto_steps: 0,
             auto_went_down: 0,
             lines_known: 0,
-            reserved3: [0; 14],
+            close_asked: 0,
+            reserved3: [0; 13],
             auto_for: 0,
             auto_tuned: 0,
             gpu_device_id: [0; STATUS_TEXT_BYTES],
@@ -341,6 +343,10 @@ pub enum Action<'a> {
     },
     /// A mod's debug page opened in play (the menu closes).
     Debug(&'a str),
+    /// Closing the menu asks the game first (`close_asked`), or not.
+    HoldClose(bool),
+    /// The menu closed, as the player closes it.
+    Close,
 }
 
 /// `LsRendererAction` (`game/settings_caps.h`).
@@ -394,6 +400,8 @@ pub fn action(a: Action<'_>) -> i32 {
         Action::Answer(v) => (2, "", v, false),
         Action::Effect { mod_id, index, on } => (3, mod_id, index, on),
         Action::Debug(k) => (4, k, 0, false),
+        Action::HoldClose(on) => (5, "", i32::from(on), false),
+        Action::Close => (6, "", 0, false),
     };
     let Ok(key) = std::ffi::CString::new(key) else { return -2 };
     let raw = LsRendererAction {
@@ -440,6 +448,62 @@ pub fn effects(mod_id: &str) -> Vec<LsEffectStatus> {
     }
 }
 
+/// The Output resolution's live preview (`LS_PREVIEW_*`, MkwVkRenderer.output_preview, version 76), which the game
+/// drives: asked for, its seconds, kept or put back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preview {
+    /// Asked for, of a width and height: 1 taken, 0 not.
+    Request(u32, u32),
+    /// -1 waiting, positive the seconds left, -2 ended, 0 none or refused before it showed.
+    Seconds,
+    /// Kept: 1 taken, 0 too late.
+    Keep,
+    /// Put back.
+    Revert,
+}
+
+/// The renderer's answer to a [`Preview`] op; 0 with no renderer (none taken, none under way).
+#[must_use]
+pub fn preview(op: Preview) -> i32 {
+    let (code, w, h) = match op {
+        Preview::Request(w, h) => (1, w, h),
+        Preview::Seconds => (2, 0, 0),
+        Preview::Keep => (3, 0, 0),
+        Preview::Revert => (4, 0, 0),
+    };
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: plain numbers.
+        unsafe { crate::ffi::rx_output_preview(code, w, h) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = (code, w, h);
+        let mut f = fake::lock(&fake::PREVIEW);
+        f.ops.push(op);
+        match op {
+            Preview::Request(..) => i32::from(f.take),
+            Preview::Seconds => f.seconds,
+            Preview::Keep => i32::from(f.keep),
+            Preview::Revert => 1,
+        }
+    }
+}
+
+/// (the stand-in renderer) What [`preview`] answers: a request taken, the seconds, a keep taken.
+#[cfg(feature = "fake")]
+pub fn fake_set_preview(take: bool, seconds: i32, keep: bool) {
+    let mut f = fake::lock(&fake::PREVIEW);
+    (f.take, f.seconds, f.keep) = (take, seconds, keep);
+}
+
+/// (the stand-in renderer) The preview ops [`preview`] was handed, taken.
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_take_preview_ops() -> Vec<Preview> {
+    std::mem::take(&mut fake::lock(&fake::PREVIEW).ops)
+}
+
 /// (the stand-in renderer) The effects [`effects`] gives, by mod id, in order.
 #[cfg(feature = "fake")]
 pub fn fake_set_effects(effects: Vec<(String, LsEffectStatus)>) {
@@ -479,6 +543,16 @@ mod fake {
     pub(super) static STATUS: Mutex<Option<LsRendererStatus>> = Mutex::new(None);
     pub(super) static EFFECTS: Mutex<Vec<(String, LsEffectStatus)>> = Mutex::new(Vec::new());
     pub(super) static ACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub(super) static PREVIEW: Mutex<FakePreview> =
+        Mutex::new(FakePreview { take: false, seconds: 0, keep: false, ops: Vec::new() });
+
+    /// The stand-in preview's answers and the ops it was handed.
+    pub(super) struct FakePreview {
+        pub take: bool,
+        pub seconds: i32,
+        pub keep: bool,
+        pub ops: Vec<super::Preview>,
+    }
 
     pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -562,6 +636,7 @@ mod tests {
                 "auto_steps",
                 "auto_went_down",
                 "lines_known",
+                "close_asked",
                 "reserved3",
                 "auto_for",
                 "auto_tuned",

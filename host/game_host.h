@@ -64,6 +64,8 @@ int rx_renderer_status(LsRendererStatus *out);
    (LsEffectStatus, their count: out filled up to cap) */
 int rx_renderer_action(const LsRendererAction *action);
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
+/* (version 76) the Output resolution's live preview, the game's op (LS_PREVIEW_*: game/settings_caps.h) */
+int rx_output_preview(int op, uint32_t width, uint32_t height);
 void rx_setting_text(const char *key, int value, char *out, size_t cap);
 int rx_setting_set(const char *key, int value);
 int rx_setting_press(const char *key);

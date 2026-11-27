@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 75   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 76   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -53,7 +53,9 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   wide_menus' place, the menu sides and worldDrawn told by the game side; 74: the game's
                                   actions typed, renderer_action, and a mod's screen effects listed, renderer_effects, last:
                                   game/settings_caps.h's LsRendererAction and LsEffectStatus; 75: no option: the host
-                                  reads its settings from the game's snapshot and the renderer's state from its status) */
+                                  reads its settings from the game's snapshot and the renderer's state from its status; 76: output_preview,
+                                  last, the Output resolution's preview driven by the game, and the menu's close held
+                                  for the game's question: LS_ACTION_HOLD_CLOSE, LS_ACTION_CLOSE, close_asked) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -735,6 +737,9 @@ typedef struct MkwVkRenderer {
     /* (version 74) a mod's screen effects as the renderer runs them, in the order they run: the count (out filled up to cap
        of them; NULL with cap 0 asks the count alone). The menu's thread or any: the effects' lock */
     int (*renderer_effects)(const char *mod_id, LsEffectStatus *out, int cap);
+    /* (version 76) the Output resolution's live preview, which the game drives (LS_PREVIEW_*, game/settings_caps.h):
+       asked for, its seconds left, kept or put back. Any thread: the menu's lock, then the trial's */
+    int (*output_preview)(int op, uint32_t width, uint32_t height);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

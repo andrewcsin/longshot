@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 6u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 7u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -96,7 +96,9 @@ typedef struct LsRendererStatus {
     int32_t auto_steps;       /* auto_steps=<steps>,<went_down>: Auto (this PC)'s tuning steps so far, 0 none */
     uint8_t auto_went_down;
     uint8_t lines_known;      /* 1: the fields below and above are the renderer's (0 before its first save) */
-    uint8_t reserved3[14];    /* (to auto_for's 8: no padding the mirror must guess) */
+    uint8_t close_asked;      /* the player closed the menu while the game holds its close (LS_ACTION_HOLD_CLOSE): it is
+                                 still open, the game's question next */
+    uint8_t reserved3[13];    /* (to auto_for's 8: no padding the mirror must guess) */
     uint64_t auto_for;        /* auto_for=%016llx: the hardware Auto (this PC) chose for, 0 none */
     uint64_t auto_tuned;      /* auto_tuned=%016llx: and measured in play for, 0 none */
     char gpu_device_id[LS_STATUS_TEXT_BYTES];            /* gpu_device_id=: the GPU device row's card, "" none */
@@ -112,7 +114,17 @@ enum {
     LS_ACTION_PRESS = 1,    /* a button of the renderer's by its key (Restart now, Test microphone, Save my pipeline list...) */
     LS_ACTION_ANSWER = 2,   /* the menu's question (LsRendererStatus.question) answered: value 0 the one Back gives, 1 yes */
     LS_ACTION_EFFECT = 3,   /* a mod's screen effect's player switch: key the mod's id, value the effect's index, on */
-    LS_ACTION_DEBUG = 4     /* a mod's debug page opened in play: key the mod's id; the menu closes */
+    LS_ACTION_DEBUG = 4,    /* a mod's debug page opened in play: key the mod's id; the menu closes */
+    LS_ACTION_HOLD_CLOSE = 5,   /* value 1: closing the menu asks the game first (close_asked), 0: it closes (#2434 f) */
+    LS_ACTION_CLOSE = 6     /* the menu closed, as the player closes it (its question answered) */
+};
+/* (MkwVkRenderer.output_preview's op, version 76) the Output resolution's live preview, which the game drives */
+enum {
+    LS_PREVIEW_REQUEST = 1,   /* asked for, of w x h: 1 taken (the renderer and the host can stage it now), 0 not */
+    LS_PREVIEW_SECONDS = 2,   /* -1 waiting, positive the seconds left to keep it, -2 ended (shown, then over), 0 none or
+                                 refused before it was shown */
+    LS_PREVIEW_KEEP = 3,      /* kept: 1 taken, 0 too late (then revert) */
+    LS_PREVIEW_REVERT = 4     /* put back, or the request dropped */
 };
 typedef struct LsRendererAction {
     uint32_t size;      /* sizeof(LsRendererAction) */

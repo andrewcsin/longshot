@@ -26,9 +26,11 @@ ROOT = Path(__file__).resolve().parents[1]
 V69 = ["control_state"]
 V71 = ["settings_apply", "capabilities", "renderer_status"]
 V74 = ["renderer_action", "renderer_effects"]
+V76 = ["output_preview"]
 WRAPS = {"settings_apply": "int rx_settings_apply(const LsSettings *now, const LsSettings *at_start)",
          "capabilities": "int rx_capabilities(LsCapabilities *out)",
          "renderer_status": "int rx_renderer_status(LsRendererStatus *out)"}
+WRAPS76 = {"output_preview": "int rx_output_preview(int op, uint32_t width, uint32_t height)"}
 WRAPS74 = {"renderer_action": "int rx_renderer_action(const LsRendererAction *action)",
            "renderer_effects": "int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap)"}
 
@@ -47,7 +49,7 @@ def main():
     api = read("gpu/vk/vk_api.h")
     true("vk_api.h: MKWVK_API_VERSION 71 or later", api_version(api) >= 71)
     members = renderer_members(api)
-    true("vk_api.h: the version-71 members right after control_state, then version 74's", in_order(members, V69 + V71 + V74),
+    true("vk_api.h: the version-71 members right after control_state, then version 74's", in_order(members, V69 + V71 + V74 + V76),
          members[-8:])
     true("vk_api.h: MKWVK_API_VERSION 74 or later (renderer_action, renderer_effects)", api_version(api) >= 74)
     game_h = read("game/game.h")
@@ -57,7 +59,7 @@ def main():
     replay = read("gpu/vk/vk_replay.cpp")
     set_ = renderer_table(replay)
     guard = read("gpu/vk/renderer_guard.h")
-    for m in V71 + V74:
+    for m in V71 + V74 + V76:
         true("vk_replay.cpp: mkwvk_init sets " + m, m in set_)
         true("renderer_guard.h: guard_renderer guards " + m, "MKWVK_GUARD(%s);" % m in guard)
     menu = read("gpu/vk/vk_menu.cpp")
@@ -77,10 +79,10 @@ def main():
         true("game_host.h declares " + sig, sig + ";" in host_h)
         name = sig.split("(")[0].split()[-1]
         true("host-sys ffi.rs declares " + name, ("pub fn %s(" % name) in ffi)
-    for m, sig in WRAPS74.items():
+    for m, sig, v in [(m, s, 74) for m, s in WRAPS74.items()] + [(m, s, 76) for m, s in WRAPS76.items()]:
         wrap = block(backend, sig + " {")
-        true("rx_backend.c: %s asks for version 74 and calls %s" % (sig.split("(")[0], m),
-             "vk->version >= 74" in wrap and ("vk->%s(" % m) in wrap, wrap)
+        true("rx_backend.c: %s asks for version %d and calls %s" % (sig.split("(")[0], v, m),
+             ("vk->version >= %d" % v) in wrap and ("vk->%s(" % m) in wrap, wrap)
         true("game_host.h declares " + sig, sig + ";" in host_h)
         name = sig.split("(")[0].split()[-1]
         true("host-sys ffi.rs declares " + name, ("pub fn %s(" % name) in ffi)

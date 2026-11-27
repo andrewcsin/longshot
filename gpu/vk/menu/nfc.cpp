@@ -165,4 +165,13 @@ MENU_PRESS(remove_tag, "remove_tag", false) { nfc_press(false); }
 MENU_PRESS(scan_tag, "scan_tag", false) { nfc_scan_start(); }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) The NFC folder's tags for the capabilities, in the NFC tag's order
+void menu_caps_nfc(LsCapabilities* out) {
+    out->n_nfc_tags = 0;
+    for (int i = 0; can_nfc() && i < nfc_listed && out->n_nfc_tags < LS_CAPS_LIST; i++)
+        snprintf(out->nfc_tags[out->n_nfc_tags++], LS_CAPS_NAME_BYTES, "%s", host->nfc_name(i));
+}
+#endif
+
 } // namespace mkwvk

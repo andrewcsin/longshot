@@ -4200,6 +4200,8 @@ bool intel_compiler_row();
 int menu_pipeline_list_state();
 void menu_caps_reshade(LsCapabilities* out);    // (menu/reshade.cpp, menu/audio.cpp, menu/upscaler.cpp: #2434 f, 4b-2)
 void menu_caps_audio(LsCapabilities* out);
+void menu_caps_output(LsCapabilities* out);   // (menu/output.cpp: the Aspect ratio's values)
+void menu_caps_nfc(LsCapabilities* out);      // (menu/nfc.cpp: the NFC folder's tags)
 void menu_caps_upscaler(LsCapabilities* out);   // (menu/pipeline_list.cpp: Save my pipeline list's press, as the status says it)   // (menu/intel.cpp: Intel graphics on Windows, the Intel rows')
 // ---- (longshot, #2434 step c) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
@@ -4390,6 +4392,12 @@ int menu_capabilities(LsCapabilities* out) {
     out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;
     menu_caps_reshade(out);
     menu_caps_audio(out);
+    menu_caps_output(out), menu_caps_nfc(out);
+    out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)
+    for (int i = 0; i < i18n::lang_count() && out->n_menu_langs < LS_CAPS_LANGS; i++)
+        snprintf(out->menu_langs[out->n_menu_langs++], LS_CAPS_NAME_BYTES, "%s", i18n::lang_name(i));
+    for (int i = 0; i < i18n::game_lang_count() && out->n_game_langs < LS_CAPS_LANGS; i++)
+        snprintf(out->game_langs[out->n_game_langs++], LS_CAPS_NAME_BYTES, "%s", i18n::game_lang_name(i));
     menu_caps_upscaler(out);
     // (the settings locked now and why: the modules' lock functions, MENU_LOCK, apart from the rows)
     for (const menu::Lock& lock : menu::locks()) {
@@ -4406,6 +4414,8 @@ int menu_capabilities(LsCapabilities* out) {
     };
     mix(out->reshade_files, sizeof out->reshade_files), mix(out->outputs, sizeof out->outputs), mix(out->mics, sizeof out->mics);
     mix(out->upscaler_why, sizeof out->upscaler_why), mix(out->locked, sizeof out->locked);
+    mix(out->aspects, sizeof out->aspects), mix(&out->aspect_monitors, sizeof out->aspect_monitors);
+    mix(out->nfc_tags, sizeof out->nfc_tags), mix(&out->n_menu_langs, sizeof out->n_menu_langs);
     out->generation = ((uint64_t)out->n_sizes << 32 ^ (uint64_t)out->n_monitors << 16 ^ out->n_gpus ^ (uint64_t)bits << 40) ^ lists;
 
     return 1;

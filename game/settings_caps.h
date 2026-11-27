@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 10u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 11u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -49,6 +49,7 @@ typedef struct LsSize {
 } LsSize;
 
 #define LS_CAPS_LIST 16       /* a longer list's entries, at most (the ReShade presets' files) */
+#define LS_CAPS_LANGS 32      /* the languages, at most (the menu's, the game's) */
 #define LS_CAPS_WHY_BYTES 128 /* a reason's text key, its NUL included */
 #define LS_CAPS_LOCKS 12      /* the settings a lock reason is given for, at most */
 #define LS_CAPS_KEY_BYTES 32
@@ -92,6 +93,17 @@ typedef struct LsCapabilities {
     char mics[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
     char upscaler_why[3][LS_CAPS_WHY_BYTES];   /* why DLSS, FSR and XeSS are not offered ("" offered): text keys */
     LsLocked locked[LS_CAPS_LOCKS];            /* the settings locked now, and why */
+    /* (#2434 f) the choice lists the rows made alone: the choices' own data, which the game names */
+    uint16_t n_aspects;       /* the Aspect ratio's values, in its order */
+    uint16_t aspect_monitors; /* a bit a value: that aspect is the monitor's own shape */
+    uint16_t n_menu_langs;    /* the Menu language's languages, after its Auto */
+    uint16_t n_game_langs;    /* the Game language's */
+    uint16_t n_nfc_tags;      /* the NFC folder's tags, in the NFC tag's order */
+    uint16_t reserved5;
+    char aspects[LS_CAPS_LIST][LS_CAPS_NAME_BYTES];   /* each a shape ("21:9"), "" the monitor's when its own is not known */
+    char menu_langs[LS_CAPS_LANGS][LS_CAPS_NAME_BYTES];   /* each by its own name */
+    char game_langs[LS_CAPS_LANGS][LS_CAPS_NAME_BYTES];
+    char nfc_tags[LS_CAPS_LIST][LS_CAPS_NAME_BYTES];  /* names as the files have them */
 } LsCapabilities;
 
 /* (LsRendererStatus.upscaler: the vendor's upscaler that runs now) */

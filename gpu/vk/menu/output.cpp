@@ -430,4 +430,17 @@ MENU_SETTINGS(output_rows, "ultrawide", "handheld_profile") {
 }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) The Aspect ratio's values for the capabilities: each its shape, and which is the monitor's own
+void menu_caps_output(LsCapabilities* out) {
+    out->n_aspects = 0, out->aspect_monitors = 0;
+    for (int v = 0; v <= aspect_last() && out->n_aspects < LS_CAPS_LIST; v++) {
+        const bool unknown = v == aspect_monitor_value();
+        snprintf(out->aspects[out->n_aspects], LS_CAPS_NAME_BYTES, "%s", unknown ? "" : aspect_shape(v).c_str());
+        if (unknown || aspect_is_monitors(v)) out->aspect_monitors |= (uint16_t)(1u << out->n_aspects);
+        out->n_aspects++;
+    }
+}
+#endif
+
 } // namespace mkwvk

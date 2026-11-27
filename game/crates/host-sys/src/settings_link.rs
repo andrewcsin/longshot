@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 10;
+pub const CAPS_LAYOUT: u32 = 11;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -18,6 +18,8 @@ pub const CAPS_NAMES: usize = 8;
 pub const CAPS_NAME_BYTES: usize = 128;
 /// `LS_CAPS_LIST`: a longer list's entries, at most.
 pub const CAPS_LIST: usize = 16;
+/// `LS_CAPS_LANGS`: the languages, at most.
+pub const CAPS_LANGS: usize = 32;
 /// `LS_CAPS_WHY_BYTES`: a reason's text key, its NUL included.
 pub const CAPS_WHY_BYTES: usize = 128;
 /// `LS_CAPS_LOCKS`: the settings a lock reason is given for, at most.
@@ -125,6 +127,16 @@ pub struct LsCapabilities {
     pub mics: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
     pub upscaler_why: [[u8; CAPS_WHY_BYTES]; 3],
     pub locked: [LsLocked; CAPS_LOCKS],
+    pub n_aspects: u16,
+    pub aspect_monitors: u16,
+    pub n_menu_langs: u16,
+    pub n_game_langs: u16,
+    pub n_nfc_tags: u16,
+    pub reserved5: u16,
+    pub aspects: [[u8; CAPS_NAME_BYTES]; CAPS_LIST],
+    pub menu_langs: [[u8; CAPS_NAME_BYTES]; CAPS_LANGS],
+    pub game_langs: [[u8; CAPS_NAME_BYTES]; CAPS_LANGS],
+    pub nfc_tags: [[u8; CAPS_NAME_BYTES]; CAPS_LIST],
 }
 
 impl Default for LsCapabilities {
@@ -160,6 +172,16 @@ impl Default for LsCapabilities {
             mics: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
             upscaler_why: [[0; CAPS_WHY_BYTES]; 3],
             locked: [LsLocked::default(); CAPS_LOCKS],
+            n_aspects: 0,
+            aspect_monitors: 0,
+            n_menu_langs: 0,
+            n_game_langs: 0,
+            n_nfc_tags: 0,
+            reserved5: 0,
+            aspects: [[0; CAPS_NAME_BYTES]; CAPS_LIST],
+            menu_langs: [[0; CAPS_NAME_BYTES]; CAPS_LANGS],
+            game_langs: [[0; CAPS_NAME_BYTES]; CAPS_LANGS],
+            nfc_tags: [[0; CAPS_NAME_BYTES]; CAPS_LIST],
         }
     }
 }
@@ -201,6 +223,35 @@ impl LsCapabilities {
         names(&self.mics, self.n_mics)
     }
 
+    /// The Aspect ratio's values, each `(shape, the monitor's own)`: a shape `"21:9"`, `""` the monitor's when its own
+    /// is not known.
+    #[must_use]
+    pub fn aspects(&self) -> Vec<(String, bool)> {
+        list(&self.aspects, self.n_aspects)
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (s, i < 16 && (self.aspect_monitors >> i) & 1 == 1))
+            .collect()
+    }
+
+    /// The Menu language's languages by their own names, after its Auto.
+    #[must_use]
+    pub fn menu_langs(&self) -> Vec<String> {
+        list(&self.menu_langs, self.n_menu_langs)
+    }
+
+    /// The Game language's languages.
+    #[must_use]
+    pub fn game_langs(&self) -> Vec<String> {
+        list(&self.game_langs, self.n_game_langs)
+    }
+
+    /// The NFC folder's tags, in the NFC tag's order.
+    #[must_use]
+    pub fn nfc_tags(&self) -> Vec<String> {
+        list(&self.nfc_tags, self.n_nfc_tags)
+    }
+
     /// Why DLSS, FSR and XeSS are not offered here (`""` offered), each a text key.
     #[must_use]
     pub fn upscaler_why(&self) -> [String; 3] {
@@ -225,6 +276,11 @@ impl LsCapabilities {
 }
 
 /// The first `n` of the names, each up to its NUL, read as UTF-8 (a byte that is not: replaced).
+/// The first `n` texts of a list of any length.
+fn list<const N: usize>(texts: &[[u8; CAPS_NAME_BYTES]; N], n: u16) -> Vec<String> {
+    texts.iter().take(usize::from(n).min(N)).map(|b| c_text(b)).collect()
+}
+
 fn names(list: &[[u8; CAPS_NAME_BYTES]; CAPS_NAMES], n: u16) -> Vec<String> {
     list.iter()
         .take(usize::from(n).min(CAPS_NAMES))
@@ -721,7 +777,17 @@ mod tests {
                 "outputs",
                 "mics",
                 "upscaler_why",
-                "locked"
+                "locked",
+                "n_aspects",
+                "aspect_monitors",
+                "n_menu_langs",
+                "n_game_langs",
+                "n_nfc_tags",
+                "reserved5",
+                "aspects",
+                "menu_langs",
+                "game_langs",
+                "nfc_tags"
             ]
         );
         assert_eq!(

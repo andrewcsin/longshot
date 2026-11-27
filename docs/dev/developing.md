@@ -180,7 +180,10 @@ python -I scripts/dev.py queue cancel <name>   # the job and every process it st
 ```
 
 `--desc` says in a few words what a game run tests: it shows under the version in the menu (F1) and on the start-up
-screen, so a screenshot or a stream says which change it is (default: the job's name).
+screen, so a screenshot or a stream says which change it is (default: the job's name). `--set <mod id>:<key>=<value>`
+(repeatable) and `--settings <file.toml>` (a file of `settings.toml`'s form) set the game's settings for the job's runs
+alone: they join `LONGSHOT_SET`, after the environment's entries, so they win (`longshot --list-settings` names every
+setting).
 
 | Mode | For | Runs beside |
 |---|---|---|
@@ -419,6 +422,11 @@ The checks folder holds `checks.json` (or name a file of your own); the full for
   `"gate"` is a command run before each job is queued until it exits 0, a memory check for instance.
 - Placeholders: `{checks}`, `{tree}`, `{game}` (the launch's copy), `{builder}`, `{out}` (the launch's folder),
   `{batch}`, `{group}`, `{group_out}`, `{steps}`, `{run}`.
+- `"settings"`: a settings file of `settings.toml`'s form (`["<mod id>"]` tables of settings), in the whole checks
+  file, a launch or a group, for the games it starts: passed as `LONGSHOT_SET` entries, a launch's over the file's, a
+  group's (for a `run` group's game: groups that share a launch share its game) over its launch's, and
+  `dev.py check --set <mod id>:<key>=<value>` (repeatable) over them all. A check that needs a setting says so here,
+  never in the player's profile.
 - `"known_noise"`: regexes, in a group, a launch or the whole checks file. A judge's `FAIL` line one matches is said as
   `KNOWN` and fails nothing; a crash line too, so a launch-level failure of the environment (gamescope falling back to a
   window, a missing PipeWire) goes in its launch's list. Keep each to the exact text of a failure you have understood

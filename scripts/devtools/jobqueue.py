@@ -2,7 +2,9 @@
 CPUs and memory, and a timed run is only worth its numbers when nothing else runs beside it (docs/dev/developing.md,
 *Share a PC: the job queue*). Python's standard library only.
 
-    dev.py queue run NAME [--mode MODE] -- CMD...   CMD when the queue lets it; exits with CMD's status
+    dev.py queue run NAME [--mode MODE] [--set MOD:KEY=VALUE]... [--settings FILE.toml]... -- CMD...
+                                                    CMD when the queue lets it; exits with CMD's status. --set and
+                                                    --settings: the game's settings for the job's runs (LONGSHOT_SET)
     dev.py queue status                             who plays, what runs, what waits and why, memory and disk
     dev.py queue history                            the last 20 jobs: waited, ran, status, a timed run's noise
     dev.py queue cancel ID|NAME                     stop a job and every process it started (Windows: by its job object)
@@ -53,7 +55,7 @@ import sys
 import threading
 import time
 
-from . import cargoenv, common, procs
+from . import cargoenv, common, procs, runset
 
 PRIO = {"high": 0, "normal": 1, "low": 2}
 AGING = 1800   # (seconds of waiting that move a ticket up one level)
@@ -1045,6 +1047,11 @@ def add_commands(sub):
                    "start-up screen (LONGSHOT_BUILD_NAME; default: the job's name)")
     r.add_argument("--noise", metavar="FILE", help="a timed run: append the queue's samples of how busy the PC was, every 2 s, "
                    "to FILE as JSON lines (dev.py ab judges its measured stretch by them)")
+    r.add_argument("--set", action="append", default=[], metavar="MOD:KEY=VALUE",
+                   help="a game setting for the job's runs (LONGSHOT_SET, after the environment's: it wins), repeatable")
+    r.add_argument("--settings", action="append", default=[], metavar="FILE.toml",
+                   help="a settings file of the game's form (settings.toml) for the job's runs, as --set for each of its "
+                   "settings, repeatable")
     r.set_defaults(func=cmd_run, takes_command=True)
     qs.add_parser("status", help="who plays, what runs, what waits and why").set_defaults(func=lambda a: status(settings()))
     qs.add_parser("history", help="the last 20 jobs").set_defaults(func=lambda a: history(settings()))
@@ -1059,4 +1066,11 @@ def cmd_run(a):
     if not common.WINDOWS:   # (a kill runs the clean-up: the command stopped, the ticket gone)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
-    return run(a.name, a.mode, a.command, desc=a.desc, noise_file=a.noise)
+    environ = None
+    if a.set or a.settings:   # (the run's settings: runset.py)
+        try:
+            entries = [e for f in a.settings for e in runset.from_file(f)] + [runset.check(e) for e in a.set]
+        except ValueError as e:
+            sys.exit("dev.py queue run: %s" % e)
+        environ = dict(os.environ, **{runset.SWITCH: runset.joined(os.environ.get(runset.SWITCH), entries)})
+    return run(a.name, a.mode, a.command, environ=environ, desc=a.desc, noise_file=a.noise)

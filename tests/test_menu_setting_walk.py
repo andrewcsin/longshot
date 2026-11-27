@@ -20,7 +20,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text, output_engine  # noqa: E402
+from menu_model_fixture import menu_sources, output_engine  # noqa: E402
 
 
 def block(text, start):
@@ -190,7 +190,7 @@ int main() {
 
 def fixture(source):
     # (vk_menu.cpp and its modules, #1633: the Aspect ratio's and Output resolution's steps are gpu/vk/menu/output.cpp's)
-    menu = menu_text(source)
+    menu = menu_sources(source)
     # (a size of another shape than the one chosen: menu_setting_set moves the Aspect ratio to its shape before the walk)
     setter_text = definition(menu, "int menu_setting_set")
     if "aspect_for_choice(want)" not in setter_text:   # (its shape: test_output_resolution checks aspect_for_choice)

@@ -24,7 +24,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_model_member  , menu_text# noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
@@ -436,7 +436,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
-    menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
+    menu = menu_sources()   # (vk_menu.cpp and its modules' rows, #1633)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     # The public header pulls in C-only NVN assertions; use its real enums as test_pad_layout does.
     enums = [re.search(r"enum \{ " + first + r"\b.*?\};", api, re.S).group(0)

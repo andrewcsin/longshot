@@ -29,7 +29,7 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 from test_sprint import compiler_command  # noqa: E402
 from area_settings import HOS_SETTING_C  # noqa: E402
 
@@ -393,7 +393,7 @@ class WalkKeyTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, mode + ": " + run.stdout + run.stderr)
 
     def test_wiring(self):
-        api, hid, menu = read("gpu", "vk", "vk_api.h"), read("host", "nn_hid.c"), menu_text(ROOT)
+        api, hid, menu = read("gpu", "vk", "vk_api.h"), read("host", "nn_hid.c"), menu_sources(ROOT)
         rows = read("game", "mods", "sprint-walk", "src", "settings.rs")
         self.assertRegex(api, r"HOS_KEY_OC_NOTE_X, HOS_KEY_WALK, HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N \};")
         # (the host's two copies of the names: the ini's key_walk)

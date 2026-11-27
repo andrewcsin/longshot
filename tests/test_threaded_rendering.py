@@ -51,7 +51,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 VK = ROOT / "gpu" / "vk"
 
 # The rule and the count: threaded_rendering.h alone, and usable_cores cut from vk_progcache.cpp on stand-ins
@@ -471,7 +471,7 @@ def read_sources():
                  settings=ROOT / "docs" / "user" / "graphics-and-controls.md",
                  docs=ROOT / "docs" / "dev" / "reference" / "switches.md")
     s = {k: p.read_text(encoding="utf-8") for k, p in paths.items()}
-    s["menu"] = menu_text(ROOT)   # (vk_menu.cpp and its modules, their rows as table lines, #1633: threads.cpp's row)
+    s["menu"] = menu_sources(ROOT)   # (vk_menu.cpp and its modules, their rows as table lines, #1633: threads.cpp's row)
     return s
 
 

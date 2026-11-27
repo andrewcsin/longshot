@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 RUN_ALL_SKIP = {"windows": "the tour runs on Linux (/proc, the bridge's Unix socket): checked on Linux"}
 
@@ -66,7 +66,7 @@ def source(tour, a):
     """What the tour reads from the source, and what it relies on there"""
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
     debug, travel = text("game/crates/game-core/src/debug.rs"), text("game/crates/game-core/src/travel.rs")
-    hid, menu, ctl_c = text("host/nn_hid.c"), menu_text(), text("host/control.c")
+    hid, menu, ctl_c = text("host/nn_hid.c"), menu_sources(), text("host/control.c")
     cheats = text("game/mods/cheats/src/debug_tab.rs")
     # the bridge: a teleport by index is the Debug tab's TELEPORT_ACTION + index, the age switch AGE_ACTION
     if "Ask::Teleport(i) => code = Action::Teleport(i).code()," not in debug or "code = AGE_ACTION;" not in debug or \

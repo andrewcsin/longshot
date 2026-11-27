@@ -18,7 +18,7 @@ RUN_ALL_ARGS = ["--cxx", "g++", "--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 RELAUNCH_TEST = r"""
 #include "hos_relaunch.h"
@@ -99,7 +99,7 @@ def function(source, start):
 
 def sources():
     # (vk_menu.cpp and its modules' rows as table lines, #1633: GPU device is gpu/vk/menu/gpu.cpp's)
-    menu = menu_text(ROOT)
+    menu = menu_sources(ROOT)
     for row in ('"GPU device", &opts.gpu_device', '"Output resolution", &opts.output_res', '"Profile", &opts.handheld',
                 '"Aspect ratio", &opts.ultrawide', '"Robust buffers", &opts.robust'):
         at = menu.find(row)

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 from area_settings import setting  # noqa: E402
 
 
@@ -44,7 +44,7 @@ def main():
     if pick.index('getenv("RX_VK_DEVICE")') > pick.index("gpu_choice::menu_device"):
         raise SystemExit("pick_device takes the GPU row before RX_VK_DEVICE")
     menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")
-    if not preset_exempt(menu_text(ROOT) if (vk / "menu" / "gpu.cpp").exists() else menu, "gpu_device"):
+    if not preset_exempt(menu_sources(ROOT) if (vk / "menu" / "gpu.cpp").exists() else menu, "gpu_device"):
         raise SystemExit("vk_menu.cpp: changing the GPU row resets the quality preset to Custom")
     # (the row saved as the card itself, gpu_device_id=, and found where it is in this run's list: gpu_choice.h)
     if "gpu_device_cards.push_back({p.vendorID, p.deviceID})" not in pick or \

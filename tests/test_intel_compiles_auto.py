@@ -19,7 +19,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 VK = ROOT / "gpu" / "vk"
 
 MEASURED = 101 << 14 | 9154   # (Intel's Windows driverVersion: 32.0.101.9154)
@@ -82,7 +82,7 @@ def main():
             raise SystemExit(r.stdout.strip() or "FAIL: the fixture ended with %d" % r.returncode)
 
     # (vk_menu.cpp and its modules, their rows as table lines: menu_text, #1633)
-    menu = menu_text(ROOT)
+    menu = menu_sources(ROOT)
     need('{TAB_DEBUG, "Intel shader compiles", &opts.intel_compiles, 0, 2, 1, tx_intel_compiles,' in menu,
          "the row no longer has three values with Auto, 0, the default")
     need('const char* tx_intel_compiles(int v) { return v == 1 ? "Side by side" : v == 2 ? "One at a time" : "Auto"; }' in menu,

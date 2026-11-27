@@ -18,7 +18,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 # (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
 MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
@@ -204,7 +204,7 @@ int main() {
 
 def fixture(source):
     # (vk_menu.cpp and its modules' rows as table lines, #1633: the frame rate cap row is gpu/vk/menu/framegen.cpp's)
-    menu = menu_text(source) if (source / "gpu" / "vk" / "menu").is_dir() else \
+    menu = menu_sources(source) if (source / "gpu" / "vk" / "menu").is_dir() else \
         (source / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     framegen_module = source / "gpu" / "vk" / "menu" / "framegen.cpp"
     if framegen_module.exists() and '.key = "frame_rate_cap"' not in framegen_module.read_text(encoding="utf-8"):

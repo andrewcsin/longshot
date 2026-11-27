@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block  # noqa: E402
@@ -146,7 +146,7 @@ def main():
     framegen = (vk / "vk_framegen.cpp").read_text(encoding="utf-8")
     main_cpp = (vk / "vk_main.cpp").read_text(encoding="utf-8")
     dlss = (vk / "vk_dlss.cpp").read_text(encoding="utf-8")
-    menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
+    menu = menu_sources()   # (vk_menu.cpp and its modules' rows, #1633)
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
     capped = block(framegen, "int framegen_capped(", where="gpu/vk/vk_framegen.cpp")
     fixture = "#include <algorithm>\n" + capped + MAIN

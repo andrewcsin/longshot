@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import between, block   # noqa: E402
-from menu_model_fixture import menu_text   # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -77,7 +77,7 @@ def check_sources():
     wanted = block(chain, "bool pre_bloom_wanted(int mode)")
     assert "opts.dlss_pre_bloom != 0" in wanted, "pre_bloom_wanted: the DLAA before the bloom row (off by default)"
     # (vk_menu.cpp and its modules, their rows as table lines, #1633: the upscaler rows are gpu/vk/menu/upscaler.cpp's)
-    menu = menu_text(ROOT)
+    menu = menu_sources(ROOT)
     module = (vk / "menu" / "upscaler.cpp").read_text(encoding="utf-8")
     assert '{TAB_GRAPHICS, "DLAA before the bloom", &opts.dlss_pre_bloom, 0, 1, 1, tx_onoff,' in menu, "vk_menu.cpp: the row"
     assert menu.index('"DLSS model", &opts.dlss_model') < menu.index('"DLAA before the bloom", &opts.dlss_pre_bloom') < \

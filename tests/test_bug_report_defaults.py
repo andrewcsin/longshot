@@ -14,7 +14,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text, output_engine  # noqa: E402
+from menu_model_fixture import menu_sources, output_engine  # noqa: E402
 
 # (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
 MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
@@ -36,7 +36,7 @@ def definition(text, name):
 
 def fixture(source):
     # (vk_menu.cpp and its modules' rows as table lines, #1633: tx_gpu is gpu/vk/menu/gpu.cpp's)
-    menu = menu_text(source) if (source / "gpu/vk/menu").is_dir() else (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    menu = menu_sources(source) if (source / "gpu/vk/menu").is_dir() else (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     header = (source / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     options = re.search(r"struct Options \{.*?\n\};", header, re.S).group()
     row = re.search(r"struct Row \{.*?\n\};", menu, re.S).group()

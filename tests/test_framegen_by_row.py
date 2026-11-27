@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from menu_model_fixture import menu_model_prelude  , menu_text# noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 # (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
 MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
@@ -245,7 +245,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
-    menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
+    menu = menu_sources()   # (vk_menu.cpp and its modules' rows, #1633)
     header = (VK / "vk_menu.h").read_text(encoding="utf-8")
     dlss = (VK / "vk_dlss.cpp").read_text(encoding="utf-8")
     dlss_h = (VK / "vk_dlss.h").read_text(encoding="utf-8")

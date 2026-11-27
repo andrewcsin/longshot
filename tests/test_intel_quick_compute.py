@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 
 def block(text, marker, start_at=0):
@@ -84,7 +84,7 @@ def main():
          "the first dispatch of a precompiled quick pipeline does not queue its optimized build once, before binding")
 
     # (vk_menu.cpp and its modules, their rows as table lines: menu_text, #1633)
-    menu = menu_text(ROOT)
+    menu = menu_sources(ROOT)
     need('{TAB_DEBUG, "Intel quick compute builds", &opts.intel_quick, 0, 1, 1, tx_onoff,' in menu, "no Intel quick compute builds row")
     intel = (ROOT / "gpu/vk/menu/intel.cpp").read_text(encoding="utf-8")   # (the row's own visibility, #1633)
     need(".shown = MENU_HOOK(intel_compiler_row)" in intel[intel.index('.key = "intel_quick_compute_builds"'):],

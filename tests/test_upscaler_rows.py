@@ -19,7 +19,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import built_menu, menu_text, module_rows  # noqa: E402
+from menu_model_fixture import built_menu, menu_sources, module_rows  # noqa: E402
 
 # (a row's texts as their English: gpu/vk/menu_text.h, its keys and values left out)
 MTEXT_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "menu_text.h")
@@ -39,7 +39,7 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     # (vk_menu.cpp and its modules' rows as table lines, #1633: the frame rows are gpu/vk/menu/framegen.cpp's)
-    menu = menu_text(ROOT) if (ROOT / "gpu" / "vk" / "menu").is_dir() else \
+    menu = menu_sources(ROOT) if (ROOT / "gpu" / "vk" / "menu").is_dir() else \
         (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     # the picture's way, top to bottom: the output, what fills it, the 3D's size and its sharpening (Resolution and
     # upscaling); then the frame rows, Reflex with them (Frame generation and latency); then the window (Screen). (Frame

@@ -59,6 +59,8 @@ pub struct DocOptions {
     generation: AtomicU64,
     /// The keys as the renderer last listed them (`game_options_key` hands out pointers into it).
     listed: Mutex<Vec<CString>>,
+    /// Dynamic resolution's last fixed Render resolution, for its Off (the renderer's row kept it: #2434 f).
+    last_fixed: std::sync::atomic::AtomicI64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -106,6 +108,7 @@ impl DocOptions {
             dirty: AtomicBool::new(moved),
             generation: AtomicU64::new(0),
             listed: Mutex::new(Vec::new()),
+            last_fixed: std::sync::atomic::AtomicI64::new(engine_rules::QUALITY),
         }
     }
 
@@ -233,9 +236,33 @@ impl DocOptions {
         writer_wake();
     }
 
+    /// Dynamic resolution as its row shows it: on while the Render resolution is Auto and the upscaler runs below
+    /// full scale.
+    #[must_use]
+    pub fn dynamic_resolution(&self) -> bool {
+        let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
+        engine_rules::dynamic_resolution_on(int("dlss"), int("resolution"))
+    }
+
+    /// Dynamic resolution turned on or off, as the renderer's row did it (#2434 f, the game's now): the Render
+    /// resolution's and the Upscaler's lines set ([`engine_rules::toggle_dynamic_resolution`]), the last fixed stop kept.
+    pub fn set_dynamic_resolution(&self, on: bool) {
+        let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
+        let mut last = self.last_fixed.load(Ordering::Relaxed);
+        let (res, upscaler) = engine_rules::toggle_dynamic_resolution(int("dlss"), int("resolution"), on, &mut last);
+        self.last_fixed.store(last, Ordering::Relaxed);
+        if upscaler != int("dlss") {
+            self.set_line("dlss", &upscaler.to_string());
+        }
+        self.set_line("resolution", &res.to_string());
+    }
+
     /// What follows from the game's change of `key` (the Quality preset's rules), made in the document.
     fn rules_after(&self, key: &str) {
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
+        if key == "resolution" && engine_rules::fixed_stop(int("resolution")) {
+            self.last_fixed.store(int("resolution"), Ordering::Relaxed);
+        }
         if key == "quality_preset" {
             let caps = host_sys::settings_link::capabilities();
             let has = |n: &str| caps.as_ref().is_some_and(|c| c.has(n));
@@ -637,6 +664,21 @@ mod tests {
 
     fn has_line(d: &DocOptions, line: &str) -> bool {
         d.text().lines().any(|l| l == line)
+    }
+
+    #[test]
+    fn dynamic_resolution_sets_the_render_resolution_and_keeps_the_last_fixed_one() {
+        host_sys::fake::reset();
+        let d = doc("dlss=1\nresolution=5\n", &[]);
+        assert!(!d.dynamic_resolution());
+        d.set_dynamic_resolution(true);
+        assert!(has_line(&d, "resolution=0") && d.dynamic_resolution(), "{}", d.text());
+        d.set_dynamic_resolution(false);
+        assert!(has_line(&d, "resolution=5"), "the fixed stop it had: {}", d.text());
+        d.set_line("resolution", "4");
+        d.set_dynamic_resolution(true);
+        d.set_dynamic_resolution(false);
+        assert!(has_line(&d, "resolution=4"), "the last one set: {}", d.text());
     }
 
     #[test]

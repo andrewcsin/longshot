@@ -125,6 +125,58 @@ pub fn snap_render(u: i64, v: i64) -> i64 {
     if has_native(engine(u)) { slider_snap(v) } else { snap(u, v) }
 }
 
+/// A Render resolution stop that is the engine's Native (full scale), not a percentage (`kNativeStop`).
+pub const NATIVE_STOP: i64 = -1;
+/// The Render resolution Dynamic resolution's Off falls back to with none remembered: Quality, 67 %.
+pub const QUALITY: i64 = 3;
+
+/// The engine's full-scale Native (`native_of`): DLAA, FSR 4's AA, XeSS's AA; `None` for one with none.
+fn native_of(engine: i64) -> Option<i64> {
+    match engine {
+        up::DLSS => Some(up::DLAA),
+        up::FSR4 => Some(up::FSR4_AA),
+        up::XESS => Some(up::XESS_AA),
+        _ => None,
+    }
+}
+
+/// Whether a Render resolution value is a fixed stop (a percentage), not Auto.
+#[must_use]
+pub fn fixed_stop(v: i64) -> bool {
+    percent(v) != 0
+}
+
+/// `dynamic_resolution_on`: Dynamic resolution as its row shows it, from the Upscaler and the Render resolution: on
+/// for Auto (0) where the upscaler does not run at full scale.
+#[must_use]
+pub fn dynamic_resolution_on(u: i64, res: i64) -> bool {
+    !full_scale(u) && percent(res) == 0
+}
+
+/// `toggle_dynamic_resolution`: Dynamic resolution turned on or off, as `(resolution, upscaler)` lines, keeping the
+/// last fixed stop in `last_fixed` across the toggles (Quality 67 % with none; Native when it left one). On: Auto (0),
+/// and a full-scale upscaler goes to its engine. Off: the last fixed stop on the engine's steps, or its Native again.
+#[must_use]
+pub fn toggle_dynamic_resolution(u: i64, res: i64, enable: bool, last_fixed: &mut i64) -> (i64, i64) {
+    let e = engine(u);
+    if enable {
+        if full_scale(u) && native_of(e).is_some() {
+            *last_fixed = NATIVE_STOP;
+        } else if percent(res) != 0 {
+            *last_fixed = res;
+        }
+        return (0, e);
+    }
+    if *last_fixed == NATIVE_STOP
+        && let Some(native) = native_of(e)
+    {
+        return (res, native);
+    }
+    let pick = if percent(*last_fixed) != 0 { *last_fixed } else { QUALITY };
+    let snapped = snap_render(e, pick);
+    (if percent(snapped) != 0 { snapped } else { QUALITY }, e)
+}
+
 /// The capability that lets an Upscaler value run (`LsCapabilities.has`), `None` for those that always run.
 fn upscaler_cap(u: i64) -> Option<&'static str> {
     Some(match u {
@@ -279,6 +331,24 @@ pub fn env_overrides(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dynamic_resolution_toggles_as_the_renderers_row_did() {
+        let mut last = QUALITY;
+        // (on from a fixed stop: Auto, the stop kept; off again: the stop back)
+        assert_eq!(toggle_dynamic_resolution(up::DLSS, 5, true, &mut last), (0, up::DLSS));
+        assert_eq!(last, 5);
+        assert!(dynamic_resolution_on(up::DLSS, 0) && !dynamic_resolution_on(up::DLSS, 5));
+        assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut last), (5, up::DLSS));
+        // (on from DLAA: its engine, Native kept; off: DLAA again)
+        assert_eq!(toggle_dynamic_resolution(up::DLAA, 0, true, &mut last), (0, up::DLSS));
+        assert_eq!(last, NATIVE_STOP);
+        assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut last), (0, up::DLAA));
+        assert!(!dynamic_resolution_on(up::DLAA, 0), "a full-scale upscaler is never dynamic");
+        // (none remembered: Quality)
+        let mut none = 0;
+        assert_eq!(toggle_dynamic_resolution(up::DLSS, 0, false, &mut none), (QUALITY, up::DLSS));
+    }
+
     use super::*;
 
     fn repo_file(rel: &str) -> String {

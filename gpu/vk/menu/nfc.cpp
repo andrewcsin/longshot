@@ -9,6 +9,7 @@
 
 #ifndef MENU_LAYOUT_ONLY
 #include "vk_internal.h"   // (host: the tags, the reader, the scan)
+#include "menu/settings_apply.h"
 #endif
 
 #include <algorithm>
@@ -151,5 +152,10 @@ MENU_MODULE(nfc) {
               .on_activate = MENU_HOOK(nfc_scan_start),
               .verb = "Scan"});
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the NFC tag from the game's snapshot, held to the tags listed now: its place in the host's list)
+MENU_SETTINGS(nfc, "nfc_tag") { take_setting(nfc_choice, now.nfc_tag, 0, std::max(0, nfc_listed - 1)); }
+#endif
 
 } // namespace mkwvk

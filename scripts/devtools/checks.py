@@ -31,9 +31,11 @@ The checks file (DIR/checks.json, or the FILE named), JSON:
     "restarts": 3,                  how many times a launch starts again after a crash
     "seed_work": DIR,               a warm work folder the first whole build starts from (copied, without rust-target/)
     "seed_game": DIR,               a game folder whose shader caches the first whole build starts from
+    "warm_up": true,                the first launch starts alone until its game wrote its caches (WARM_S at most),
+                                    which the others then start from
     "launches": {"NAME": {"env": {}, "setup": [CMD], "teardown": [CMD], "mem_gb": 2}},
                                     mem_gb: the launch's expected memory; it is queued once MemAvailable holds it and
-                                    2 GB more (and the gate passes), at most --jobs (2) launches at once
+                                    2 GB more (and the gate passes), at most --jobs (3) launches at once
     "groups": {
       "NAME": {
         "launch": "NAME",           the launch it shares (default: its own)
@@ -387,7 +389,7 @@ def gate(spec):
         time.sleep(60)
 
 
-JOBS = 2   # (game launches at once, --jobs: three check games beside the PC's builds left it under 5 GB free)
+JOBS = 3   # (game launches at once, --jobs; each also waits for its memory, wait_memory)
 MEM_GB = 2.0   # (a launch's expected memory when its "mem_gb" says none)
 MEM_SPARE_GB = 2.0   # (what stays free beside it)
 
@@ -422,11 +424,14 @@ def wait_memory(launch, need, read=mem_available_gb, sleep=time.sleep, every=30)
         sleep(every)
 
 
-def run_limited(items, jobs, start, sleep=time.sleep, every=2.0):
+def run_limited(items, jobs, start, sleep=time.sleep, every=2.0, after_first=None):
     """start(item) for each item in order, at most jobs of them running at once (start returns something with
-    poll(), None while it runs); waits for all. Returns the started ones, in order"""
+    poll(), None while it runs); waits for all. after_first(item, started): called once the first is started, before
+    the second (the warm-up: the others start from the caches the first made). Returns the started ones, in order"""
     started, running = [], []
     for item in items:
+        if len(started) == 1 and after_first:
+            after_first(items[0], started[0])
         while len(running) >= max(1, jobs):
             running = [p for p in running if p.poll() is None]
             if len(running) >= max(1, jobs):
@@ -437,6 +442,38 @@ def run_limited(items, jobs, start, sleep=time.sleep, every=2.0):
     while any(p.poll() is None for p in running):
         sleep(every)
     return started
+
+
+WARM_S = 600   # (the longest a warm-up waits for the first launch's caches: l8-3's first boots took 180 to 430 s)
+
+
+def caches_written(cache, since):
+    """Whether a cache file in cache/ was written after since and has not changed for 10 s"""
+    try:
+        times = [os.path.getmtime(os.path.join(cache, f)) for f in os.listdir(cache) if packs.is_cache(f)]
+    except OSError:
+        return False
+    newest = max(times, default=0)
+    return newest > since and time.time() - newest >= 10
+
+
+def warm_up(out, game, proc, timeout=WARM_S, sleep=time.sleep, clock=time.time):
+    """The first launch's first caches (the driver's pipelines, made again at its first boot when the build's were made
+    for other settings) taken into the build as soon as its game wrote them, before the other launches start: each of
+    them would otherwise make them again (minutes a launch). Gives up after timeout, or when the launch ends"""
+    t0, cache = clock(), os.path.join(out, "game", packs.CACHE_DIR)
+    copied = False   # (the clock runs from the launch's copy of the build: its job may wait in the queue first)
+    while clock() - t0 < timeout and proc.poll() is None:
+        if not copied:
+            copied = os.path.isdir(os.path.join(out, "game"))
+            t0 = clock()
+        elif caches_written(cache, t0):
+            n = harvest(os.path.join(out, "game"), game)
+            say("warm-up: %d cache files from the first launch's first boot, for the others" % n)
+            return n
+        sleep(5)
+    say("warm-up: no caches from the first launch within %d s: the others start without them" % (clock() - t0))
+    return 0
 
 
 def do_build(kind, spec, d, rev):
@@ -494,7 +531,7 @@ def run_cmd(cmd, env, log, cwd=None, timeout=None):
 
 
 def harvest(copy, game):
-    """The caches a launch's copy of the build grew (cache/, bigger than the build's own) cloned back into the build's
+    """The caches a launch's copy of the build grew or made again (cache/, bigger or newer than the build's own) cloned back into the build's
     folder, under its lock: the next launch starts warm. Never the shared base: game is the check's own build"""
     src, dst = os.path.join(copy, packs.CACHE_DIR), os.path.join(game, packs.CACHE_DIR)
     if not os.path.isdir(src):
@@ -505,8 +542,9 @@ def harvest(copy, game):
             s, t = os.path.join(src, name), os.path.join(dst, name)
             if not (packs.is_cache(name) and os.path.isfile(s)):
                 continue
-            if os.path.isfile(t) and os.path.getsize(t) >= os.path.getsize(s):
-                continue
+            if os.path.isfile(t) and (os.path.getsize(t) >= os.path.getsize(s) and
+                                      os.path.getmtime(t) >= os.path.getmtime(s) or packs.same_file(s, t)):
+                continue   # (kept: as big and as new; a cache the game made again for this driver is newer)
             os.makedirs(dst, exist_ok=True)
             packs.clone(s, t + ".new")
             os.replace(t + ".new", t)
@@ -757,7 +795,11 @@ def cmd_check(a):
         time.sleep(2)   # (the tickets in a steady order)
         return p
 
-    run_limited(list(launches), a.jobs, start)
+    def first(launch, proc):
+        if spec.get("warm_up", True) and len(launches) > 1:
+            warm_up(os.path.join(run_dir, launch), b["game"], proc)
+
+    run_limited(list(launches), a.jobs, start, after_first=first)
     for log in logs:
         log.close()
     for launch, gs in launches.items():

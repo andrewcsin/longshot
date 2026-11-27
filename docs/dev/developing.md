@@ -380,7 +380,9 @@ build (`--build` overrides it):
 | The lifter's or the builder's crates, the hook sites (`game/sites/`, `site-table`, `game-sites`, any `sites.toml`), `gen/`, a `Cargo.lock` | a whole build into the check's own game folder, its shaders prepared from the PC's shared cache |
 | Anything else | `dev.py pack --own-work` and `dev.py rt`: a pack on the PC's shared base, in its own warm work folder |
 
-At most `--jobs` launches (2) run at once, and each is queued only once the checks file's `gate` passes and the PC
+The first launch starts alone until its game has written its caches (the driver's pipelines a first boot makes
+again: minutes), which go into the build for the other launches (`"warm_up": false` turns it off). At most `--jobs`
+launches (3) run at once, and each is queued only once the checks file's `gate` passes and the PC
 has its memory free: the launch's `"mem_gb"` in `checks.json` (2 GB when it names none) and 2 GB more, said while it
 waits. A game of check runs takes 2 to 4 GB; three beside a build can leave the PC short.
 

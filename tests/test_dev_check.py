@@ -266,6 +266,48 @@ class Limits(unittest.TestCase):
                 started, most, live = self.run_jobs(jobs, n)
                 self.assertEqual((started, most, live), (n, want, []))
 
+    def test_after_first(self):
+        live, calls = [], []
+
+        def start(i):
+            calls.append(("start", i))
+            return Fake(live, 2)
+        checks.run_limited([0, 1, 2], 3, start, sleep=lambda s: None,
+                           after_first=lambda item, p: calls.append(("warm", item)))
+        self.assertEqual(calls, [("start", 0), ("warm", 0), ("start", 1), ("start", 2)])
+
+    def test_warm_up(self):
+        d = tempfile.mkdtemp()
+        out, game = os.path.join(d, "launch"), os.path.join(d, "build")
+        os.makedirs(os.path.join(game, "cache"))
+        with open(os.path.join(game, "cache", "longshot_vk_pipelines.bin"), "wb") as f:
+            f.write(b"for another driver")
+        os.utime(os.path.join(game, "cache", "longshot_vk_pipelines.bin"), (1000, 1000))
+        now = [5000.0]
+
+        def tick(s):
+            now[0] += s
+            if now[0] > 5010 and not os.path.isdir(os.path.join(out, "game")):   # (the job's copy appears)
+                os.makedirs(os.path.join(out, "game", "cache"))
+            if now[0] > 5030 and not os.path.exists(os.path.join(out, "game", "cache", "longshot_vk_pipelines.bin")):
+                p = os.path.join(out, "game", "cache", "longshot_vk_pipelines.bin")
+                with open(p, "wb") as f:
+                    f.write(b"made again")
+                os.utime(p, (now[0], now[0]))
+
+        class Running:
+            def poll(self):
+                return None
+        real = checks.time.time
+        checks.time.time = lambda: now[0]
+        try:
+            n = checks.warm_up(out, game, Running(), sleep=tick, clock=lambda: now[0])
+        finally:
+            checks.time.time = real
+        self.assertEqual(n, 1)
+        with open(os.path.join(game, "cache", "longshot_vk_pipelines.bin"), "rb") as f:
+            self.assertEqual(f.read(), b"made again")
+
     def test_memory(self):
         reads = iter([1.0, 3.0, 6.5])
         slept = []

@@ -19,13 +19,13 @@ async function pressKey(game: FakeGame): Promise<void> {
   await drawn(game);
 }
 
-/** More frames until the window is drawn whole: a big page takes a few (the reconciler renders 2 ms a frame at most),
- *  done once a frame commits nothing */
+/** More frames until the window is drawn whole: a big page takes a few (a flush renders a slice of its components),
+ *  done once nothing is left to render and a frame commits nothing */
 async function drawn(game: FakeGame): Promise<void> {
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 60; i++) {
     const c = game.ui.commits;
     await game.frames(1);
-    if (game.ui.commits === c)
+    if (game.ui.commits === c && !game.ui.pending)
       return;
   }
 }

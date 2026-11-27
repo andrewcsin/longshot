@@ -499,23 +499,9 @@ mod os_clock {
         t.sec.saturating_mul(1_000_000_000).saturating_add(t.nsec)
     }
 
-    #[cfg(windows)]
-    pub(crate) fn thread_cpu_ns() -> i64 {
-        unsafe extern "system" {
-            fn GetCurrentThread() -> *mut core::ffi::c_void;
-            fn GetThreadTimes(t: *mut core::ffi::c_void, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
-        }
-        let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
-        // SAFETY: the current thread's pseudo handle, and four FILETIMEs the call writes.
-        let ok = unsafe { GetThreadTimes(GetCurrentThread(), &raw mut c, &raw mut e, &raw mut k, &raw mut u) } != 0;
-        if !ok {
-            return wall_ns();
-        }
-        // (100 ns units, user and kernel)
-        i64::try_from((k + u).saturating_mul(100)).unwrap_or(i64::MAX)
-    }
-
-    #[cfg(not(any(unix, windows)))]
+    // (Windows: the wall's. Its thread times (GetThreadTimes) move in 15.6 ms ticks, of no use for a callback's
+    // fraction of a ms; mod test's cost checks scale their ceilings by a reference timed on the same clock)
+    #[cfg(not(unix))]
     pub(crate) fn thread_cpu_ns() -> i64 {
         wall_ns()
     }
@@ -532,7 +518,8 @@ mod os_clock {
 pub mod time {
     /// The calling thread's CPU time on the OS's own clock, in nanoseconds, the fake host's too (whose clocks are the
     /// test's): what `mod test`'s cost checks read. Time the thread waited for a core is not in it, so a busy PC does
-    /// not move it as it moves the wall clock. Where the OS has no such clock, the wall's.
+    /// not move it as it moves the wall clock. On Windows (whose thread times tick at 15.6 ms) and where the OS has no
+    /// such clock, the wall's.
     #[must_use]
     pub fn os_thread_cpu_ns() -> i64 {
         crate::os_clock::thread_cpu_ns()

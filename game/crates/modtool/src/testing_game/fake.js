@@ -569,6 +569,8 @@
         else
           call("ui.host", { mod: info.id, surface: "debug" });
       },
+      /** Whether the mod's UI has components left to render (a render slice cut short: the next frame's flush). */
+      get pending() { return call("uiPending", info.id); },
       /** The batches the mod's UI committed so far. */
       get commits() { return call("ui.batches", info.id).count; },
       /** The last one's changes: [op, id] each (["text", id, text] a Text's). */
@@ -945,6 +947,7 @@
       /** The tested mod's script CPU each frame since it started, as its runtime counts it for the budgets:
        *  { frames: [ms, ...] (oldest first), maxMs } */
       get scriptTime() { return call("scriptTime"); },
+      get cpuScale() { return call("cpuScale"); },
       allowTextShown() { call("allowTextShown"); return self(); },
       setGamePaused(on) { call("setGamePaused", !!on); return self(); },
       setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },

@@ -190,7 +190,9 @@ The reconciler renders for 2 ms of a frame at most (its clock's whole ms). A com
 props) renders at the next frame, what it showed staying till then: a page of a few hundred nodes built whole, or a
 big tree drawn again, takes two or three frames, and no UI flush runs into the 5 ms a callback may (the batch is
 committed after the render). Each frame renders at least one component, so it always gets there. To show the top of a
-page first, put it first: components render in the order they appear.
+page first, put it first: components render in the order they appear. Under `mod test`'s fake game a frame renders 24
+components at most instead, the same on every PC: a test waits for a page drawn whole until `game.ui.pending` is false
+(testing.md), not a count of frames.
 
 ## Lists: only the rows that show
 

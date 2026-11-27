@@ -164,12 +164,13 @@ async function showTab(game: Game, index: number) {
  *  a frame at most), done once two frames in a row commit nothing */
 async function drawn(game: Game) {
   await game.frames(2);
-  // (two frames in a row with no commit: a page switched to reads its declarations in a frame of its own first)
+  // (two frames in a row with no commit and nothing left to render: a page switched to reads its declarations in a
+  //  frame of its own first, and a big page renders over a few flushes)
   let quiet = 0;
-  for (let i = 0; i < 30 && quiet < 2; i++) {
+  for (let i = 0; i < 60 && quiet < 2; i++) {
     const c = game.ui.commits;
     await game.frames(1);
-    quiet = game.ui.commits === c ? quiet + 1 : 0;
+    quiet = game.ui.commits === c && !game.ui.pending ? quiet + 1 : 0;
   }
 }
 
@@ -357,9 +358,10 @@ export default {
     log.info(`menu cost: start ${boot.toFixed(2)} ms at least of ${SAMPLES} (${opens.map((o) => o.toFixed(2)).join(", ")}) (ceiling ${START_MS}); steady ${steady.toFixed(2)} ms (median) (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
       + `ms (ceiling ${SWITCH_MS})`);
     // (the start: the declarations' read and the first flush, which the game gives a start's longer budget)
-    assert.ok(boot < START_MS, `the start's script CPU ${boot.toFixed(2)} ms, under ${START_MS} ms`);
-    assert.ok(steady < STEADY_MS, `a steady frame's script CPU ${steady.toFixed(2)} ms, under ${STEADY_MS} ms`);
-    assert.ok(switchMost < SWITCH_MS, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${SWITCH_MS} ms`);
+    const cpuScale = game.cpuScale;   // (measured now, beside the samples: one value for every ceiling)
+    assert.ok(boot < START_MS * cpuScale, `the start's script CPU ${boot.toFixed(2)} ms, under ${(START_MS * cpuScale).toFixed(2)} ms`);
+    assert.ok(steady < STEADY_MS * cpuScale, `a steady frame's script CPU ${steady.toFixed(2)} ms, under ${(STEADY_MS * cpuScale).toFixed(2)} ms`);
+    assert.ok(switchMost < SWITCH_MS * cpuScale, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${(SWITCH_MS * cpuScale).toFixed(2)} ms`);
   },
 
   "layout: every page a link opens draws its rows under Back, and Back comes up again": async (game: Game,

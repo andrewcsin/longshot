@@ -109,8 +109,9 @@ export default {
         () => game.ui.change(game.ui.find({ kind: "List", focusKey: "mods" }), 0)));
     log.info(`inspector cost: steady ${steady.toFixed(2)} ms (median), the Log tab's ${logSteady.toFixed(2)} (ceiling `
       + `${STEADY_MS}); switched to: ${steps.join(", ")} ms (ceiling ${SWITCH_MS})`);
-    assert.ok(steady < STEADY_MS, `a read again's script CPU ${steady.toFixed(2)} ms, under ${STEADY_MS} ms`);
-    assert.ok(logSteady < STEADY_MS, `the Log tab's read again ${logSteady.toFixed(2)} ms, under ${STEADY_MS} ms`);
-    assert.ok(switchMost < SWITCH_MS, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${SWITCH_MS} ms`);
+    const cpuScale = game.cpuScale;   // (measured now, beside the samples: one value for every ceiling)
+    assert.ok(steady < STEADY_MS * cpuScale, `a read again's script CPU ${steady.toFixed(2)} ms, under ${(STEADY_MS * cpuScale).toFixed(2)} ms`);
+    assert.ok(logSteady < STEADY_MS * cpuScale, `the Log tab's read again ${logSteady.toFixed(2)} ms, under ${(STEADY_MS * cpuScale).toFixed(2)} ms`);
+    assert.ok(switchMost < SWITCH_MS * cpuScale, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${(SWITCH_MS * cpuScale).toFixed(2)} ms`);
   },
 } satisfies Tests;

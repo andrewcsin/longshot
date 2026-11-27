@@ -736,7 +736,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuSetRecordings" => super::menu::set_recordings(a),
         "menuStatus" => super::menu::status(a),
         "menuAsked" => Ok(super::menu::asked(services)),
+        "uiPending" => {
+            let id = api::call::ModId::new(a.as_str().unwrap_or_default());
+            Ok(J::Bool(services.is_some_and(|s| s.ui_flush_pending(&id))))
+        }
         "menuReads" => Ok(super::menu::reads()),
+        "cpuScale" => Ok(json!(super::cpu_ref::scale())),
         "scriptTime" => {
             // (the tested mod's script CPU each frame, ms, oldest first; the most of them)
             #[allow(clippy::cast_precision_loss)] // (a frame's ns: far below 2^52)

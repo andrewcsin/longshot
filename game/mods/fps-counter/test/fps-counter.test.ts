@@ -170,7 +170,8 @@ export default {
         steady = rest.length ? rest[rest.length >> 1] : 0;
       }
     }
-    assert.ok(first < 5, `its first frames at Dev: ${first} ms at most`);
-    assert.ok(steady < 4, `a frame at Dev after them: ${steady} ms at most`);
+    const cpuScale = game.cpuScale;   // (measured now, beside the samples: one value for every ceiling)
+    assert.ok(first < 5 * cpuScale, `its first frames at Dev: ${first} ms at most (x${cpuScale.toFixed(2)})`);
+    assert.ok(steady < 4 * cpuScale, `a frame at Dev after them: ${steady} ms at most (x${cpuScale.toFixed(2)})`);
   },
 } satisfies Tests;

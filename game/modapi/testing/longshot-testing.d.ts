@@ -697,6 +697,9 @@ declare module "longshot/testing" {
     closeDebug(): void;
     /** The batches the mod's UI committed so far, and the last one's changes ([op, id], ["text", id, text]). */
     readonly commits: number;
+    /** Whether the mod's UI has components left to render (a flush renders a slice of them; under the fake game a fixed
+     *  count, the same on every PC): a page is drawn whole once this is false and a frame commits nothing. */
+    readonly pending: boolean;
     readonly lastBatch: unknown[][] | null;
   }
 
@@ -844,9 +847,13 @@ declare module "longshot/testing" {
     readonly texts: readonly { readonly frame: number; readonly file: string; readonly label: string; readonly text: string;
       readonly shown: string }[];
     /** The tested mod's script time in each frame since it started (ms, oldest first), as its runtime counts it for the
-     *  budgets (its callbacks', its UI flushes' (a first flush's too) and its collector's), on the real clock: the fake
-     *  game's own clocks are the test's. On this PC: a ceiling on it is a cost check. */
+     *  budgets (its callbacks', its UI flushes' (a first flush's too) and its collector's), on the OS's thread CPU clock:
+     *  the fake game's own clocks are the test's. On this PC: a ceiling on it, times cpuScale, is a cost check. */
     readonly scriptTime: { readonly frames: readonly number[]; readonly maxMs: number };
+    /** How much slower this PC runs a fixed piece of work now than the project's dev PC does quiet, at least 1 (its
+     *  least thread CPU time of several runs, once a run): a cost test's ceiling times it holds on a busy PC (a CI
+     *  runner, a build beside) and still fails a real 2x slowdown. */
+    readonly cpuScale: number;
     /** The renderer's frame statistics as longshot/stats' frame() reads them from now on (null: none, as with no
      *  renderer). Left out: 0, "" or none; `render` given: the render lines asked for are these. */
     frameStats(stats: FakeStats | null): this;

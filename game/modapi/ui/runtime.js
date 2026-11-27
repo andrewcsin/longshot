@@ -53,6 +53,10 @@
   // drawn again, takes a few frames and no flush runs past the 5 ms a callback may (its commit after it). Each flush
   // renders at least one fiber, so it always gets there.
   const SLICE_MS = 2;
+  // (under mod test's fake game, a count of components instead (native sliceFibers, 0 in the game): the wall clock's
+  //  2 ms is stretched by a busy PC, so a test's page took more frames there; a count is the same on every PC)
+  const SLICE_FIBERS = hasOwn.call(native, "sliceFibers") && typeof native.sliceFibers === "function"
+    ? native.sliceFibers() : 0;
 
   // ---- elements ----
 
@@ -132,6 +136,7 @@
   const dirty = new SetC();       // fibers to render again
   const deferred = new SetC();    // components left for the next flush, the slice spent (rendered then, as dirty)
   let sliceEnd = 0;
+  let sliceRenders = 0;   // (the components rendered in this slice: SLICE_FIBERS's count)
   const roots = new SetC();       // live mounts
   const mountDirty = new SetC();  // mounts whose surface state changes (open, close)
   const gameWatchers = new SetC(); // useGame hooks: {fiber, hook}
@@ -855,6 +860,8 @@
 
   /** Whether this flush's render slice is spent */
   function overSlice() {
+    if (SLICE_FIBERS > 0)
+      return sliceEnd !== 0 && sliceRenders >= SLICE_FIBERS;
     return sliceEnd !== 0 && DateNow() >= sliceEnd;
   }
 
@@ -905,6 +912,7 @@
 
   function renderComponent(f) {
     dirty.delete(f);
+    sliceRenders++;
     let out;
     for (let pass = 0; ; pass++) {
       f.dirty = false;
@@ -1706,6 +1714,7 @@
         dirty.add(f);
       deferred.clear();
       sliceEnd = DateNow() + SLICE_MS;
+      sliceRenders = 0;
       let renders = 0;
       for (let pass = 0; dirty.size; pass++) {
         if (renders && overSlice()) {   // (the rest at the next flush)

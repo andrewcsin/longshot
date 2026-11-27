@@ -12,8 +12,10 @@ fail above a size.
 - 0, empty, a word, a number with a suffix, below the floor, over the ceiling, negative, too large for a long long:
   the default, with a log line (none for empty).
 - The ceiling with no memory for it: the default size instead, logged; no memory at all: no recording, as before.
-- HOS_CHAIN unset: HOS_CHAIN_RECORDS is not read.
-- Broken variants that must fail: the writer's clamp, or the recorder's full test, left at the default size.
+- A short write (a full disk): logged as failed, not as written.
+- HOS_CHAIN unset: HOS_CHAIN_RECORDS is not read (getenv is counted).
+- Broken variants that must fail: the writer's clamp, or the recorder's full test, left at the default size;
+  HOS_CHAIN_RECORDS read before the HOS_CHAIN test; the write's result not checked.
 
 python -I -B tests/test_chain_records.py [--cc clang]
 """
@@ -73,11 +75,24 @@ static void *test_calloc(size_t n, size_t size) {
     printf("CALLOC: %llu\n", (unsigned long long)n);
     return n > calloc_max ? NULL : calloc(n, size);
 }
+static char *test_getenv(const char *name) {
+    printf("GETENV: %s\n", name);
+    return getenv(name);
+}
+static long long fwrite_max = -1;   /* (records: a write of more puts only this many, as on a full disk) */
+static size_t test_fwrite(const void *p, size_t size, size_t n, FILE *f) {
+    if (fwrite_max >= 0 && n > (size_t)fwrite_max) n = (size_t)fwrite_max;
+    return fwrite(p, size, n, f);
+}
 static void Sleep(DWORD ms);
 static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *arg, DWORD flags, DWORD *id);
 #define calloc test_calloc
+#define getenv test_getenv
+#define fwrite test_fwrite
 @SOURCE@
 #undef calloc
+#undef getenv
+#undef fwrite
 
 static const char *mode, *path;
 static char go[1024];
@@ -144,6 +159,8 @@ int main(int argc, char **argv) {
     fill = atoll(argv[2]);
     const char *m = getenv("TEST_CALLOC_MAX");
     if (m) calloc_max = strtoull(m, NULL, 10);
+    const char *w = getenv("TEST_FWRITE_MAX");
+    if (w) fwrite_max = atoll(w);
     path = getenv("HOS_CHAIN");
     if (path) snprintf(go, sizeof go, "%s.go", path);
     hos_chain_start();
@@ -158,6 +175,10 @@ BROKEN = [
      "if (n > CHAIN_CAP_DEFAULT) n = CHAIN_CAP_DEFAULT;"),
     ("the recorder's full test left at the default size", "if (i >= chain_cap) { hos_chain_on = 0; return; }",
      "if (i >= CHAIN_CAP_DEFAULT) { hos_chain_on = 0; return; }"),
+    ("HOS_CHAIN_RECORDS read before the HOS_CHAIN test",
+     '    if (!path || !*path) return;\n    const char *v = getenv("HOS_CHAIN_RECORDS");',
+     '    const char *v = getenv("HOS_CHAIN_RECORDS");\n    if (!path || !*path) return;'),
+    ("the write's result not checked", "if (!closed || put != (size_t)n) {", "if (!closed) {"),
 ]
 
 
@@ -176,8 +197,9 @@ def build(cc, source, folder, name):
     return exe
 
 
-def run(exe, folder, mode, fill, records=None, chain_file="chain.bin", calloc_max=None):
-    env = {k: v for k, v in os.environ.items() if k not in ("HOS_CHAIN", "HOS_CHAIN_RECORDS", "TEST_CALLOC_MAX")}
+def run(exe, folder, mode, fill, records=None, chain_file="chain.bin", calloc_max=None, fwrite_max=None):
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("HOS_CHAIN", "HOS_CHAIN_RECORDS", "TEST_CALLOC_MAX", "TEST_FWRITE_MAX")}
     path = folder / (chain_file or "unused.bin")
     for p in (path, Path(str(path) + ".go")):
         if p.exists():
@@ -188,6 +210,8 @@ def run(exe, folder, mode, fill, records=None, chain_file="chain.bin", calloc_ma
         env["HOS_CHAIN_RECORDS"] = records
     if calloc_max is not None:
         env["TEST_CALLOC_MAX"] = str(calloc_max)
+    if fwrite_max is not None:
+        env["TEST_FWRITE_MAX"] = str(fwrite_max)
     r = subprocess.run([str(exe), mode, str(fill)], env=env, capture_output=True, text=True, timeout=120)
     if r.returncode:
         raise Fail("the fixture exited %d:\n%s%s" % (r.returncode, r.stdout, r.stderr))
@@ -256,9 +280,14 @@ def cases(exe, folder):
     out, _ = run(exe, folder, "size", 0, None, calloc_max=0)
     expect("LOG: chain: no memory for the records\nTHREAD RETURNED\n" in out and "ON:" not in out,
            "no memory for the records: the recording did not give up", out)
+    # a short write (a full disk): logged as failed, never as written
+    out, path = run(exe, folder, "fill", 1000, "2500000", fwrite_max=10)
+    expect("LOG: chain: writing %s failed after 10 of 1000 records\n" % path in out and " written to " not in out,
+           "a short write is not logged as failed", out)
+    path.unlink()
     # HOS_CHAIN unset: no thread and HOS_CHAIN_RECORDS not read
     out, _ = run(exe, folder, "size", 0, "lots", chain_file="")
-    expect(out == "RETURNED\n", "HOS_CHAIN unset: something ran or HOS_CHAIN_RECORDS was read", out)
+    expect(out == "GETENV: HOS_CHAIN\nRETURNED\n", "HOS_CHAIN unset: something ran or HOS_CHAIN_RECORDS was read", out)
 
 
 def main():
@@ -282,7 +311,8 @@ def main():
                 continue
             raise SystemExit("FAIL: the broken variant (%s) passed: the check cannot see it" % what)
     print("PASS: HOS_CHAIN keeps HOS_CHAIN_RECORDS records (2,097,152 unset), stops at exactly that many, and falls "
-          "back to the default for 0, words, out-of-range values and no memory; both broken variants fail")
+          "back to the default for 0, words, out-of-range values and no memory; a short write is logged as failed; every "
+          "broken variant fails")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@
    The buffer holds 2,097,152 records (64 MB: about 6 s of Hyrule Field with the camera turning), or what
    HOS_CHAIN_RECORDS=<n> asks for, from 1,048,576 to 33,554,432 records (32 MB to 1 GB of memory while it records, and
    that much file). Unset, 0, not a whole number or out of that range: the default. Its size is fixed before recording
-   starts; when the memory is not there then, the default size instead. The log says the size it records with.
+   starts; when the memory is not there then, the default size instead. The log says the size it records with. One
+   capture a run: a .go file made again after the write records nothing, and the buffer is kept until the game exits.
 
    Off (no HOS_CHAIN): one load and a branch per wait and signal (hos_chain_on). */
 #include "hos.h"
@@ -79,8 +80,13 @@ static void chain_write(const char *path) {
     }
     fprintf(f, "records %lld\n", (long long)n);
     /* (records still being filled in by a thread that took its index just before the stop: at worst one odd record) */
-    fwrite(recs, sizeof *recs, (size_t)n, f);
-    fclose(f);
+    const size_t put = fwrite(recs, sizeof *recs, (size_t)n, f);
+    /* (a short write, a full disk say, leaves a file the reader refuses: logged as such, not as written) */
+    const int closed = fclose(f) == 0;
+    if (!closed || put != (size_t)n) {
+        hos_log("chain: writing %s failed after %llu of %lld records", path, (unsigned long long)put, (long long)n);
+        return;
+    }
     hos_log("chain: %lld records of %d threads written to %s", (long long)n, nt, path);
 }
 

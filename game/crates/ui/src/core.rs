@@ -205,6 +205,8 @@ pub struct Core {
     pub dropped: u64,
     images: BTreeMap<u32, Img>,
     image_drops: Vec<u32>,
+    /// A shown root went with its mod ([`Msg::Gone`]) since the last tick: a frame without it is owed.
+    roots_gone: bool,
     size: [u32; 2],
     scale: f32,
     screen: [f32; 2],
@@ -338,6 +340,7 @@ impl Core {
             dropped: 0,
             images: BTreeMap::new(),
             image_drops: Vec::new(),
+            roots_gone: false,
             size: [0, 0],
             scale: 1.0,
             screen: [1920.0, 1080.0],
@@ -662,7 +665,9 @@ impl Core {
                 self.hud_places.retain(|k, _| k.0 != s);
                 self.slot_at.retain(|k, _| k.0 != s);
                 self.slot_size.retain(|k, _| k.0 != s);
+                let shown = self.roots.len();
                 self.roots.retain(|k, _| k.0 != s);
+                self.roots_gone |= self.roots.len() != shown;
                 self.texts.retain(|k, _| k.0 != s);
                 self.z.retain(|k| k.0 != s);
                 self.widgets.forget_mod(s);
@@ -1082,7 +1087,7 @@ impl Core {
         let was_shown = self.roots.len();
         self.roots.retain(|k, _| order.contains(k));
         // (a root no longer shown, a HUD root hidden with the game's HUD: the frame changes though nothing is dirty)
-        let hidden = self.roots.len() != was_shown;
+        let hidden = std::mem::take(&mut self.roots_gone) || self.roots.len() != was_shown;
         for r in self.roots.values_mut() {
             r.shown = true;
         }

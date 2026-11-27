@@ -18,7 +18,7 @@ export const LAID_OUT: ReadonlySet<string> = new Set([...TABS, ...PAGES].flatMap
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = ""): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: [], opens, verb: "",
-    confirm: "", confirmTitle: "", confirmYes: "", unit: null, displayScale: null, mod: MENU_OWN,
+    confirm: "", unit: null, displayScale: null, mod: MENU_OWN,
     flags: { restart: false, presetExempt: false, stopsAtEnds: false, wraps: false, commitOnRelease: false,
       hints: false, game: false, live: false } };
 }
@@ -148,9 +148,18 @@ export const BIND = { pad: [0, 1], keys: [2, 3], toggle: 4 } as const;
 /** The value that binds code to slot (null clears it), as the renderer's texts name an input. */
 export const bindValue = (slot: number, code: number | null): number => (slot << 16) | (code ?? 0xffff);
 
-/** renderer_setting_text's values beside a row's own (vk_api.h MKWVK_TEXT_*; host_sys::renderer_settings::dialog):
- *  a question's title (a confirm's too), a confirm's yes, a binding's question's title and yes. */
-export const DIALOG = { title: 0x7fff0001, yes: 0x7fff0002, swapTitle: 0x7fff0003, swapYes: 0x7fff0004 } as const;
+/** The confirm dialog's words of the rows whose question has words of its own (its title, its yes; in English, for
+ *  t): the Controls grid's Reset to defaults, and each binding's Reset. Any other row's are its label and its verb. */
+export const DIALOG_WORDS: Readonly<Record<string, { readonly title: string; readonly yes: string }>> = {
+  bindings_reset: { title: "Reset bindings?", yes: "Reset" },
+};
+/** The words of a binding's question when the input it takes is in use (in English, for t). */
+export const SWAP_WORDS = { title: "Binding already in use", yes: "Rebind" } as const;
+
+/** A row's confirm dialog's words, in English: its own (`DIALOG_WORDS`; a binding's Reset's), else null. */
+export function dialogWords(d: SettingsHostDecl): { readonly title: string; readonly yes: string } | null {
+  return DIALOG_WORDS[d.kind === "binding" ? "bindings_reset" : d.key] ?? null;
+}
 
 /** What a question's yes does. */
 export type Then =
@@ -196,17 +205,18 @@ export function valuesOf(d: SettingsHostDecl, most: number): number[] | null {
   return out;
 }
 
-/** A row's question, its yes doing `then`. */
-export function askingOf(d: SettingsHostDecl, then: Then): Asking {
-  // (the old dialog's words when the renderer gives them: "Enable Debug Tools?", "Reset bindings?")
-  return { key: d.key, title: d.confirmTitle || d.label, question: d.confirm, yes: d.confirmYes || d.verb || d.label,
-    yesDefault: false, then };
+/** A row's question, its yes doing `then`; `tr` puts the menu's own words in its language. */
+export function askingOf(d: SettingsHostDecl, then: Then, tr: (english: string) => string = (e) => e): Asking {
+  // (the old dialog's words where the row has its own: "Reset bindings?")
+  const words = dialogWords(d);
+  return { key: d.key, title: words ? tr(words.title) : d.label, question: d.confirm,
+    yes: words ? tr(words.yes) : d.verb || d.label, yesDefault: false, then };
 }
 
-/** A binding's question ("F7 is used by Jump."): Swap, chosen first, binds it anyway; Cancel changes nothing. */
-export function swapOf(d: SettingsHostDecl, words: { swapTitle: string; swapYes: string }, question: string, slot: number,
-  input: number | string | null): Asking {
-  return { key: d.key, title: words.swapTitle || d.label, question, yes: words.swapYes || "Swap", yesDefault: true,
+/** A binding's question ("F7 is used by Jump."): Rebind, chosen first, binds it anyway; Cancel changes nothing. */
+export function swapOf(d: SettingsHostDecl, question: string, slot: number, input: number | string | null,
+  tr: (english: string) => string = (e) => e): Asking {
+  return { key: d.key, title: tr(SWAP_WORDS.title), question, yes: tr(SWAP_WORDS.yes), yesDefault: true,
     then: { kind: "bind", slot, input } };
 }
 

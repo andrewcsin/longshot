@@ -59,9 +59,6 @@ export interface SettingsHostDecl {
   readonly verb: SettingsHostText;
   /** The question asked before a press acts or a toggle turns on (key `""` none). */
   readonly confirm: SettingsHostText;
-  /** The confirm dialog's title and its yes button's text, the old menu's words (key `""`: the presenter's own). */
-  readonly confirmTitle: SettingsHostText;
-  readonly confirmYes: SettingsHostText;
   /** A slider's unit when its values' texts are its numbers and it (`"%"`, `"°"`; `""` the number alone); null when
    *  they are texts of their own (Native, Auto). */
   readonly unit: string | null;
@@ -109,9 +106,6 @@ export interface SettingsHostBinding {
   readonly keys: readonly [SettingsHostText, SettingsHostText];
   readonly toggle: SettingsHostText | null;
   readonly isDefault: boolean;
-  /** The question's title and yes when an input it takes is in use (key `""`: the presenter's own). */
-  readonly swapTitle: SettingsHostText;
-  readonly swapYes: SettingsHostText;
   /** The gamepad's inputs it can take. */
   readonly inputs: readonly { readonly code: number; readonly name: SettingsHostText }[];
 }
@@ -138,7 +132,7 @@ doc = """Every declaration, in the menu's order: each tab and page first, then e
 (docs/dev/reference/settings-declarations.md, A declaration). Read again when `state().generation` moves on. It never \
 waits on the renderer: they are read off the script's thread, and until they are it answers `ready: false` with no \
 declaration, and `changed` fires once they are."""
-returns = { type = "value", doc = "`{ generation, decls, ready }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, confirmTitle, confirmYes, unit, displayScale, flags }`, its texts keys and values." }
+returns = { type = "value", doc = "`{ generation, decls, ready }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, unit, displayScale, flags }`, its texts keys and values." }
 ts = "decls(): { generation: number; decls: SettingsHostDecl[]; ready: boolean }"
 
 [[function]]

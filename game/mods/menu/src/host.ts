@@ -49,24 +49,23 @@ export function say(text: SettingsHostText): string {
 }
 
 /** A declaration, its texts in the menu's language. */
-export type Decl = Omit<SettingsHostDecl, "label" | "help" | "choices" | "verb" | "confirm" | "confirmTitle" | "confirmYes">
+export type Decl = Omit<SettingsHostDecl, "label" | "help" | "choices" | "verb" | "confirm">
   & {
     readonly label: string; readonly help: string; readonly choices: readonly string[]; readonly verb: string;
-    readonly confirm: string; readonly confirmTitle: string; readonly confirmYes: string;
+    readonly confirm: string;
   };
 /** A row's state, its texts in the menu's language. */
 export type Row = Omit<SettingsHostRow, "text" | "hint" | "locked">
   & { readonly text: string; readonly hint: string; readonly locked: string };
 /** A binding, its inputs' names in the menu's language. */
-export type Binding = Omit<SettingsHostBinding, "pad" | "keys" | "toggle" | "swapTitle" | "swapYes" | "inputs"> & {
+export type Binding = Omit<SettingsHostBinding, "pad" | "keys" | "toggle" | "inputs"> & {
   readonly pad: readonly [string, string] | null; readonly keys: readonly [string, string]; readonly toggle: string | null;
-  readonly swapTitle: string; readonly swapYes: string;
   readonly inputs: readonly { readonly code: number; readonly name: string }[];
 };
 
 /** A declaration's fields that are texts: each looked up when first read, not when the declarations are read (the
  *  generation's read is the menu's heaviest frame, and most of a generation's rows are on pages not shown). */
-const TEXTS = ["label", "help", "choices", "verb", "confirm", "confirmTitle", "confirmYes"] as const;
+const TEXTS = ["label", "help", "choices", "verb", "confirm"] as const;
 const TEXT_SET: ReadonlySet<string> = new Set(TEXTS);
 const RAW = Symbol("raw");
 const SHOWN = Symbol("shown");
@@ -178,7 +177,7 @@ export function binding(...args: Parameters<typeof raw.binding>): Binding | null
   if (b === null)
     return null;
   return { ...b, pad: b.pad && [say(b.pad[0]), say(b.pad[1])], keys: [say(b.keys[0]), say(b.keys[1])],
-    toggle: b.toggle === null ? null : say(b.toggle), swapTitle: say(b.swapTitle), swapYes: say(b.swapYes),
+    toggle: b.toggle === null ? null : say(b.toggle),
     inputs: b.inputs.map((i) => ({ ...i, name: say(i.name) })) };
 }
 

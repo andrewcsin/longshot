@@ -163,7 +163,6 @@ fn numbers_of(r: &MenuRow, theirs: Option<&Decl>) -> (i64, i64, i64, i64) {
 pub fn service_decl_json(r: &MenuRow, theirs: Option<&Decl>) -> J {
     use rs::flag;
     let (lo, hi, step, default) = numbers_of(r, theirs);
-    let said = |key: &str, value: i32| text_json(&rs::text(key, value));
     let choices: Vec<J> = match &r.kind {
         SettingKind::Choice { choices, .. } => choices.iter().map(|c| text_json(c)).collect(),
         _ => Vec::new(),
@@ -176,7 +175,6 @@ pub fn service_decl_json(r: &MenuRow, theirs: Option<&Decl>) -> J {
     };
     let text_of = |t: &Option<String>| text_json(t.as_deref().unwrap_or(""));
     let confirm = r.native.confirm.as_deref().unwrap_or("");
-    let rk = renderer_key(&r.key);
     let has = |f: i32| theirs.is_some_and(|d| d.has(f));
     json!({
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
@@ -184,8 +182,6 @@ pub fn service_decl_json(r: &MenuRow, theirs: Option<&Decl>) -> J {
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
         // (a game row's own scale, also while the renderer mirrors the row: its texts are the game's)
         "displayScale": if theirs.is_some_and(|d| !d.has(flag::GAME)) { None } else { r.format.scale },
-        "confirmTitle": if confirm.is_empty() { text_json("") } else { said(rk, rs::dialog::TITLE) },
-        "confirmYes": if confirm.is_empty() { text_json("") } else { said(rk, rs::dialog::YES) },
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "flags": {
             "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
@@ -314,15 +310,11 @@ fn text_ok(j: &J, depth: usize) -> bool {
 #[must_use]
 pub fn decl_json(d: &Decl) -> J {
     use rs::flag;
-    let said = |key: &str, value: i32| text_json(&rs::text(key, value));
     json!({
         "key": d.key, "page": d.page, "section": d.section, "kind": kind_name(d.kind), "label": text_json(&d.label),
         "help": text_json(&d.help), "lo": d.lo, "hi": d.hi, "step": d.step, "default": d.default_value,
         "choices": d.choices.iter().map(|c| text_json(c)).collect::<Vec<_>>(),
         "opens": d.opens, "verb": text_json(&d.verb), "confirm": text_json(&d.confirm), "unit": d.unit, "displayScale": J::Null,
-        // (the confirm dialog's words, the old drawing's: "" for the presenter's own)
-        "confirmTitle": if d.confirm.is_empty() { text_json("") } else { said(&d.key, rs::dialog::TITLE) },
-        "confirmYes": if d.confirm.is_empty() { text_json("") } else { said(&d.key, rs::dialog::YES) },
         "flags": {
             "restart": d.has(flag::RESTART), "presetExempt": d.has(flag::PRESET_EXEMPT),
             "stopsAtEnds": d.has(flag::STOPS_AT_ENDS), "wraps": d.has(flag::WRAPS),
@@ -424,10 +416,8 @@ fn binding_json(d: &Decl, s: &State) -> J {
     } else {
         Vec::new()
     };
-    let said = |which: i32| text_json(&rs::text(&d.key, which));
     json!({ "pad": b.pad.map(|p| p.map(|t| text_json(&t))), "keys": b.keys.map(|t| text_json(&t)),
-        "toggle": b.toggle.map(|t| text_json(&t)), "isDefault": s.value != 0, "inputs": inputs,
-        "swapTitle": said(rs::dialog::SWAP_TITLE), "swapYes": said(rs::dialog::SWAP_YES) })
+        "toggle": b.toggle.map(|t| text_json(&t)), "isDefault": s.value != 0, "inputs": inputs })
 }
 
 /// A settings service's row's state as the mod reads it: its value as the renderer's row holds it (a choice's `first`

@@ -8,7 +8,7 @@
 // preview's countdown, from its status), the Microphone level line, the bindings and what goes back to the game.
 
 import rows from "./menu_rows.json" with { type: "json" };
-import { BIND, DIALOG, bindValue, laidOut } from "../src/view.ts";
+import { BIND, askingOf, bindValue, laidOut, swapOf } from "../src/view.ts";
 import { PAGES, TABS } from "../src/layout.ts";
 import type { Entry, Panel } from "../src/layout.ts";
 import log from "longshot/log";
@@ -211,7 +211,7 @@ export default {
     void game;
     const row = (page: string, key: string, place: Record<string, unknown> = {}) => ({ key, page, section: "",
       kind: "toggle", label: key, help: "", lo: 0, hi: 1, step: 1, default: 0, choices: [], opens: "", verb: "",
-      confirm: "", confirmTitle: "", confirmYes: "", unit: null, mod: "system/x", flags: { restart: false,
+      confirm: "", unit: null, mod: "system/x", flags: { restart: false,
         presetExempt: false, stopsAtEnds: false, wraps: false, commitOnRelease: false, hints: false, game: true,
         live: false }, ...place }) as any;
     const out = laidOut([
@@ -551,17 +551,18 @@ export default {
       `set bind_jump ${bindValue(BIND.keys[1], 0x76) | (1 << 24)}`, "press bind_jump"]);
   },
 
-  "a confirm has the old dialog's words": async (game: Game, assert: Assert) => {
-    // (the dialog's words come with the declarations: given before them)
-    game.menu.setText("debug_tools", DIALOG.title, "Enable Debug Tools?").setText("debug_tools", DIALOG.yes, "Enable Debug Tools");
-    await started(game, [
-      { page: "graphics", kind: "toggle", key: "debug_tools", label: "Debug tools", opens: "", confirm: "Debug tools can change your progress." },
-    ]);
-    await press(game, "debug_tools");
-    assert.ok(shows(game, "Enable Debug Tools?"), "the question's title");
-    assert.ok(shows(game, "Enable Debug Tools"));
-    await press(game, "@no");
-    assert.deepEqual(game.menu.asked, []);
+  "a confirm has the menu's own words for its row, else the row's label and verb": async (game: Game, assert: Assert) => {
+    void game;
+    const d = (key: string, kind: string, verb = "") => ({ key, kind, label: key, verb, confirm: "Sure?" }) as any;
+    const tr = (e: string) => `<${e}>`;
+    const reset = askingOf(d("bindings_reset", "button"), { kind: "press" }, tr);
+    assert.deepEqual([reset.title, reset.yes, reset.question], ["<Reset bindings?>", "<Reset>", "Sure?"]);
+    const one = askingOf(d("bind_jump", "binding"), { kind: "press" }, tr);
+    assert.deepEqual([one.title, one.yes], ["<Reset bindings?>", "<Reset>"], "a binding's Reset: the grid's words");
+    const other = askingOf(d("debug_tools", "toggle", "Enable"), { kind: "set", value: 1 }, tr);
+    assert.deepEqual([other.title, other.yes], ["debug_tools", "Enable"], "its label, then its verb");
+    const swap = swapOf(d("bind_jump", "binding"), "F7 is used by Crouch.", 3, "F7", tr);
+    assert.deepEqual([swap.title, swap.yes, swap.yesDefault], ["<Binding already in use>", "<Rebind>", true]);
   },
 
   "the Output resolution's keep-changes countdown is the menu's own, over everything, its seconds counting down": async (

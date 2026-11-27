@@ -104,10 +104,10 @@ countdown). The menu mod asks it in its own words (#2434 step e), from the rende
 lists the settings a restart applies (its first value), and `renderer_setting_set("@ask", i)` answers (0 Later or No,
 1 Restart Now or Yes).
 
-**A dialog's words.** `renderer_setting_text(key, MKWVK_TEXT_CONFIRM_TITLE)` and `MKWVK_TEXT_CONFIRM_YES` are the title and
-yes of the dialog a row's `confirm` opens (Enable Debug Tools?, Reset bindings?), and `MKWVK_TEXT_SWAP_TITLE` and
-`MKWVK_TEXT_SWAP_YES` a binding's question's (Binding already in use, Rebind): the old drawing's words (`""` the
-presenter's own). `longshot/settings-host` gives them as `confirmTitle`, `confirmYes`, `swapTitle`, `swapYes`.
+**A dialog's words** are the menu mod's (`game/mods/menu/src/view.ts` `DIALOG_WORDS`, `SWAP_WORDS`): the title and yes
+of the dialog a row's `confirm` opens where the row has words of its own (Reset bindings? and Reset, for the Controls
+grid's Reset to defaults and each binding's Reset), else its label and its verb; a binding's question's (Binding already
+in use, Rebind). `longshot/settings-host` gives no dialog words.
 
 **Places and order** are the renderer's, in the declarations' order: the menu model (`gpu/vk/menu_model.h`) works out
 every module's `after`, `before` and `order` once, the game's rows among them each by its own declaration's `section`

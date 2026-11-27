@@ -233,7 +233,7 @@ function textsOf(d: SettingsHostDecl, values: readonly number[]): string[] {
 /** A press of the row: asked first when it has a question. */
 function press(d: SettingsHostDecl, ask: (a: Asking) => void) {
   if (d.confirm)
-    ask(askingOf(d, { kind: "press" }));
+    ask(askingOf(d, { kind: "press" }, t));
   else
     settle(d.key, host.press(d.key));
 }
@@ -271,8 +271,7 @@ function BindingRow({ d, s, ask }: RowProps) {
   const bind = (slot: number, input: number | string | null) => {
     const question = host.bindQuestion(d.key, slot, input);
     if (question) {
-      const swap = swapOf(d, b, question, slot, input);
-      ask({ ...swap, yes: t(swap.yes) });   // (its own words translated: the renderer's are already)
+      ask(swapOf(d, question, slot, input, t));
     } else
       settle(d.key, host.bind(d.key, slot, input, false));
   };
@@ -347,7 +346,7 @@ function SettingLineOf(props: RowProps): UiNode {
         onReset={() => settle(d.key, host.set(d.key, d.default))}
         onChange={(on) => {
           if (on && d.confirm)
-            ask(askingOf(d, { kind: "set", value: 1 }));
+            ask(askingOf(d, { kind: "set", value: 1 }, t));
           else
             settle(d.key, host.set(d.key, on ? 1 : 0));
         }} />;

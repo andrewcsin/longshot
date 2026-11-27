@@ -1128,6 +1128,71 @@ mod tests {
         assert!(CAPS_H.contains(&format!("#define LS_STATUS_TEXT_BYTES {STATUS_TEXT_BYTES} ")));
         assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
         assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);
+        assert_eq!(
+            names(c_fields("LsStartupView")),
+            [
+                "size",
+                "layout",
+                "on",
+                "fraction",
+                "fade",
+                "serial",
+                "version",
+                "run_name",
+                "step",
+                "title",
+                "pct",
+                "left",
+                "right",
+                "hint",
+                "menu_lang"
+            ]
+        );
+        assert_eq!(names(c_fields("LsStatsColumn")), ["at_ns", "ms", "part", "rt", "marked"]);
+        assert_eq!(
+            names(c_fields("LsFrameStats")),
+            [
+                "size",
+                "layout",
+                "detail",
+                "frames",
+                "framegen",
+                "render_thread",
+                "vram_over",
+                "shaders_built",
+                "draws_left_out",
+                "reserved",
+                "fps",
+                "game_fps",
+                "target_ms",
+                "frame_ms",
+                "low_fps",
+                "gpu_ms",
+                "part",
+                "rt",
+                "scroll",
+                "columns",
+                "framegen_by",
+                "dev",
+                "version",
+                "cpu",
+                "gpu",
+                "driver",
+                "render"
+            ]
+        );
+        // and the sizes the header's own asserts hold it to
+        for (name, size) in [
+            ("LsSize", std::mem::size_of::<LsSize>()),
+            ("LsCapabilities", std::mem::size_of::<LsCapabilities>()),
+            ("LsRendererStatus", std::mem::size_of::<LsRendererStatus>()),
+            ("LsEffectStatus", std::mem::size_of::<LsEffectStatus>()),
+            ("LsStartupView", std::mem::size_of::<LsStartupView>()),
+            ("LsStatsColumn", std::mem::size_of::<LsStatsColumn>()),
+            ("LsFrameStats", std::mem::size_of::<LsFrameStats>()),
+        ] {
+            assert!(CAPS_H.contains(&format!("sizeof({name}) == {size},")), "{name}: settings_caps.h asserts {size}");
+        }
         for (name, bit) in [
             ("LS_ROW_OUTPUT_MISSING", ROW_OUTPUT_MISSING),
             ("LS_ROW_MONITOR_MISSING", ROW_MONITOR_MISSING),

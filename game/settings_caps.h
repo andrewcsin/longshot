@@ -285,3 +285,37 @@ typedef struct LsFrameStats {
     char driver[96];
     char render[2][128];      /* the render size, and the upscaler and anti-aliasing, as the last frame drew them */
 } LsFrameStats;
+
+/* Each struct's size and a few offsets, as host-sys's settings_link.rs mirrors them (its tests compare the fields by name
+   and order): a change here that moves one fails to compile until the mirror and LS_CAPS_LAYOUT follow */
+#include <stddef.h>
+#ifdef __cplusplus
+#define LS_CAPS_ASSERT(c, m) static_assert(c, m)
+#else
+#define LS_CAPS_ASSERT(c, m) _Static_assert(c, m)
+#endif
+LS_CAPS_ASSERT(sizeof(LsSize) == 12, "LsSize");
+LS_CAPS_ASSERT(sizeof(LsLocked) == 160, "LsLocked");
+LS_CAPS_ASSERT(sizeof(LsCapabilities) == 21576, "LsCapabilities");
+LS_CAPS_ASSERT(offsetof(LsCapabilities, sizes) == 44, "LsCapabilities.sizes");
+LS_CAPS_ASSERT(offsetof(LsCapabilities, nfc_tags) == 19528, "LsCapabilities.nfc_tags");
+LS_CAPS_ASSERT(sizeof(LsRendererStatus) == 1912, "LsRendererStatus");
+LS_CAPS_ASSERT(offsetof(LsRendererStatus, mic_levels) == 48, "LsRendererStatus.mic_levels");
+LS_CAPS_ASSERT(offsetof(LsRendererStatus, gpu_device_id) == 112, "LsRendererStatus.gpu_device_id");
+LS_CAPS_ASSERT(sizeof(LsRendererAction) == 32, "LsRendererAction (64-bit targets alone)");
+LS_CAPS_ASSERT(offsetof(LsRendererAction, key) == 24, "LsRendererAction.key");
+LS_CAPS_ASSERT(sizeof(LsEffectStatus) == 136, "LsEffectStatus");
+LS_CAPS_ASSERT(offsetof(LsEffectStatus, why) == 8, "LsEffectStatus.why");
+LS_CAPS_ASSERT(sizeof(LsStartupView) == 904, "LsStartupView");
+LS_CAPS_ASSERT(offsetof(LsStartupView, version) == 24, "LsStartupView.version");
+LS_CAPS_ASSERT(offsetof(LsStartupView, menu_lang) == 888, "LsStartupView.menu_lang");
+LS_CAPS_ASSERT(sizeof(LsStatsColumn) == 56, "LsStatsColumn");
+LS_CAPS_ASSERT(offsetof(LsStatsColumn, part) == 12, "LsStatsColumn.part");
+LS_CAPS_ASSERT(offsetof(LsStatsColumn, marked) == 52, "LsStatsColumn.marked");
+LS_CAPS_ASSERT(sizeof(LsFrameStats) == 4752, "LsFrameStats");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, fps) == 40, "LsFrameStats.fps");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, columns) == 176, "LsFrameStats.columns");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, framegen_by) == 3760, "LsFrameStats.framegen_by");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, version) == 4144, "LsFrameStats.version");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, render) == 4496, "LsFrameStats.render");
+#undef LS_CAPS_ASSERT

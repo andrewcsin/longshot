@@ -95,7 +95,8 @@ function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], byKey: Re
 /** The menu as it lays it out: its tabs and pages first, then each one's lines in order (`panelLines`), from the
  *  settings' declarations (`decls`, keyed by .ini key) and the menu's own layout (layout.ts). `tr` puts the layout's
  *  English in the menu's language. */
-export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string) => string): SettingsHostDecl[] {
+export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string) => string, only?: string | null):
+  SettingsHostDecl[] {
   const byKey = new Map(decls.map((d) => [d.key, d]));
   // (each page's declarations gathered once: every panel scanning every declaration was the first open's cost)
   const byPage = new Map<string, SettingsHostDecl[]>();
@@ -109,8 +110,16 @@ export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string
   return [
     ...TABS.map((p) => own("tab", p.key, "", "", tr(p.label))),
     ...PAGES.map((p) => own("page", p.key, "", "", tr(p.label))),
-    ...[...TABS, ...PAGES].flatMap((p) => panelLines(p, byPage.get(p.key) ?? [], byKey, tr)),
+    ...[...TABS, ...PAGES].filter((p) => only === undefined || p.key === only)
+      .flatMap((p) => panelLines(p, byPage.get(p.key) ?? [], byKey, tr)),
   ];
+}
+
+/** The row keys the layout puts on a tab or page (`settingsHost.decls` reads them with the rows whose place is there:
+ *  the page's own, a page at a time). */
+export function panelKeys(page: string): string[] {
+  const p = [...TABS, ...PAGES].find((x) => x.key === page);
+  return p ? p.entries.flatMap((e) => (typeof e === "string" ? [e] : [])) : [];
 }
 
 /** The Microphone level line's two texts, as the renderer's meter said them (keys in English and their values, for

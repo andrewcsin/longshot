@@ -30,10 +30,10 @@ import type { Mounted, StyleRef, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "./host.ts";   // (longshot/settings-host, its texts in the menu's language)
 import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
-import { t } from "longshot/i18n";
+import { lang, t } from "longshot/i18n";
 import log from "longshot/log";
 import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, START, askingOf, bindValue, helpOf, laidOut, listOf, micTexts,
-  pageKeys, pageLines, questionOf, swapOf, tabsOf, valuesOf } from "./view.ts";
+  pageKeys, pageLines, panelKeys, questionOf, swapOf, tabsOf, valuesOf } from "./view.ts";
 import type { SettingsHostStatus } from "longshot/settings-host";
 import type { Asking, View } from "./view.ts";
 import { CREDITS, MARKS } from "./credits.ts";
@@ -89,25 +89,44 @@ function sameStatus(a: SettingsHostStatus, b: SettingsHostStatus): boolean {
 /** The settings a restart applies (the game's list, `status.restart`), in the menu's language: each its row's label
  *  ("the mods" for theirs), "A, B and C". */
 function restartNames(keys: readonly string[]): string {
-  const label = (k: string) => (k === "mods" ? t("the mods") : declsRead?.decls.find((d) => d.key === k)?.label ?? k);
+  // (rows of other pages too: their declarations read for their labels alone, a few keys, once a generation)
+  const missing = keys.filter((k) => k !== "mods" && !labels.has(k));
+  if (missing.length) {
+    for (const d of host.made(host.readDecls(missing, [], -1).decls ?? []))
+      labels.set(d.key, d.label);
+    for (const k of missing)
+      if (!labels.has(k))
+        labels.set(k, k);
+  }
+  const label = (k: string) => (k === "mods" ? t("the mods") : labels.get(k) ?? k);
   return listOf(keys.map(label), (k, v) => t(k, v));
 }
+
+/** The rows' labels by key, from every declaration read in this generation (the restart question names rows of other
+ *  pages). */
+const labels = new Map<string, string>();
 
 /** Game seconds between reads of the shown page's rows while nothing asks for one sooner. */
 const REREAD_S = 0.25;
 
-/** The declarations of the generation read last (host.decls is called once a generation). */
-let declsRead: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
+/** The shown page's declarations, laid out with the menu's tabs and pages, and the generation and page they were read
+ *  for (settingsHost.decls reads a page at a time; a read again of the same generation costs a compare). */
+let declsRead: { readonly generation: number; readonly page: string | null; readonly decls: readonly SettingsHostDecl[] }
+  | null = null;
 /** Game seconds between a declarations' read that faulted and the next. */
 const DECLS_RETRY_S = 25;
 /** A declarations' read under way: still set at the next frame, it faulted. */
 let declsAsked = false;
 /** Game seconds before the declarations may be read again (after a read that faulted). */
 let declsWait = 0;
-/** The declarations read this frame, laid out at the next (the generation's read and its layout: a frame each). */
-let declsPending: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
-/** The declarations as read this frame, made the menu's at the next (then laid out at the one after). */
-let declsRaw: host.ReadDecls | null = null;
+/** The menu's own tabs and pages alone (the layout's, in the menu's language), for the page shown before any read. */
+let index: { readonly lang: string; readonly decls: readonly SettingsHostDecl[] } | null = null;
+function tabsAndPages(): readonly SettingsHostDecl[] {
+  const l = lang();
+  if (index?.lang !== l)
+    index = { lang: l, decls: laidOut([], (english) => t(english), null) };
+  return index.decls;
+}
 /** A read wanted at the next frame: a change the menu made settled, the menu opened, the generation moved on. */
 let stale = true;
 /** Game seconds since the rows were read. */
@@ -184,22 +203,7 @@ function read(before: Data, view: View, dt: number): Data {
   since += Number.isFinite(dt) && dt > 0 ? dt : 0;
   const same = (): Data => view === before.view ? before : { ...before, view };
   const due = stale || since >= REREAD_S || !before.ready;
-  if (declsRaw !== null) {
-    // (the read, its making and its layout a frame each: together they ran past a callback's 5 ms)
-    declsPending = host.made(declsRaw);
-    declsRaw = null;
-    return before;
-  }
-  if (declsPending !== null) {
-    // (the declarations read last frame laid out in a frame of their own: the read and the layout together ran past a
-    // callback's 5 ms on a loaded PC, l8 run 5's system/menu faults)
-    const d = declsPending;
-    declsPending = null;
-    declsRead = { generation: d.generation, decls: laidOut(d.decls, (english) => t(english)) };
-    texts.clear();
-    stale = true;   // (the rows next frame)
-    return before;
-  }
+  const page = shownPage(declsRead?.decls ?? tabsAndPages(), view);
   if (declsWait > 0)
     declsWait -= Number.isFinite(dt) && dt > 0 ? dt : 1 / 60;   // (a frame, when the game time stands still)
   if (declsAsked) {
@@ -208,16 +212,30 @@ function read(before: Data, view: View, dt: number): Data {
     declsAsked = false;
     declsWait = DECLS_RETRY_S;
   }
-  if (due && declsWait <= 0 && (declsRead === null || host.state().generation !== declsRead.generation)) {
-    // (the renderer moves the generation on when the menu's language changes: the texts are made again)
+  if ((due || declsRead?.page !== page) && declsWait <= 0) {
+    // (the shown page's declarations: read again when the page changed or the generation moved on (the renderer moves
+    // it when the menu's language changes too); the same generation's read answers null, a compare)
+    const known = declsRead !== null && declsRead.page === page ? declsRead.generation : -1;
+    const keys = page === null || page === MODS_TAB ? [] : panelKeys(page);
     declsAsked = true;
-    declsRaw = host.readDecls();
+    const got = host.readDecls(keys, page === null ? [] : [page], known);
     declsAsked = false;
-    return before;
+    if (got.decls !== null) {
+      // (a page's few declarations made and laid out in the read's frame, its rows read below)
+      if (got.generation !== declsRead?.generation)
+        labels.clear();
+      const made = host.made(got.decls);
+      for (const x of made)
+        labels.set(x.key, x.label);
+      declsRead = { generation: got.generation, page, decls: laidOut(made, (english) => t(english), page) };
+      texts.clear();
+      stale = true;   // (its rows read whole below)
+    }
   }
-  const decls = declsRead?.decls ?? [];
-  const generation = declsRead?.generation ?? -1;
-  const page = shownPage(decls, view);
+  if (declsRead === null || declsRead.page !== page)
+    return before;   // (its declarations not read yet (a read that faulted, waiting): the page before till then)
+  const decls = declsRead.decls;
+  const generation = declsRead.generation;
   const switched = !before.ready || page !== before.page || generation !== before.generation;
   // (between the reads of them all, the page's live rows alone (a meter), every frame, in the same one call)
   const whole = due || switched;

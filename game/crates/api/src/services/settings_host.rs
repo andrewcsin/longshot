@@ -118,20 +118,6 @@ pub fn reset_reads() {
     READS.with(|r| r.set([0; 3]));
 }
 
-/// What a `decls` answer was made from ([`SettingsHostApi::decls`]): the same inputs, the same answer.
-#[derive(PartialEq)]
-struct DeclsKey {
-    rows: usize,
-    generation: u64,
-    row_bits: u32,
-    recordings: Vec<J>,
-}
-
-thread_local! {
-    /// The last `decls` answer and what it was made from.
-    static DECLS_KEPT: std::cell::RefCell<Option<(DeclsKey, Json)>> = const { std::cell::RefCell::new(None) };
-}
-
 fn read_count(which: usize, n: usize) {
     READS.with(|r| {
         let mut v = r.get();
@@ -381,13 +367,77 @@ fn pickable(r: &MenuRow, v: i64) -> bool {
     !r.native.not_pickable.contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
-/// The declarations read now, as `decls` answers them: the settings service's placed rows, then the Play recording
-/// page's.
-fn read_decls(rows: &[MenuRow]) -> J {
+/// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
+/// is one of `keys` or whose page is one of `pages`, in that order, their fields at their defaults left out ([`sparse`]).
+fn read_decls(rows: &[MenuRow], keys: &[String], pages: &[String]) -> J {
+    let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
     let caps = link::capabilities();
-    let mut list: Vec<J> = rows.iter().filter(|r| placed(r)).map(|r| service_decl_json(r, caps.as_ref())).collect();
-    list.extend(super::recordings::decls());
-    json!({ "generation": generation_of(rows), "decls": list })
+    let mut list: Vec<J> = rows
+        .iter()
+        .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
+        .map(|r| sparse(service_decl_json(r, caps.as_ref())))
+        .collect();
+    list.extend(
+        super::recordings::decls()
+            .into_iter()
+            .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or("")))
+            .map(sparse),
+    );
+    J::Array(list)
+}
+
+/// A declaration with each field at its default left out, as `SettingsHostDecl` says them (`section` `""`, `lo` 0,
+/// `hi` 0, `step` 1, `default` 0, `choices` and `notPickable` empty, `opens` `""`, `unit`, `displayScale`, `after`,
+/// `before` null, `order` 0, `help`, `verb`, `confirm` the empty text, each flag false); a text's `vars` when empty.
+#[must_use]
+pub fn sparse(mut d: J) -> J {
+    fn bare_text(t: &mut J) {
+        if let Some(o) = t.as_object_mut()
+            && o.get("vars").and_then(J::as_array).is_some_and(Vec::is_empty)
+        {
+            o.remove("vars");
+        }
+    }
+    let Some(o) = d.as_object_mut() else { return d };
+    let empty_text = |v: &J| {
+        v.get("key").and_then(J::as_str) == Some("")
+            && v.get("vars").is_none_or(|x| x.as_array().is_some_and(Vec::is_empty))
+    };
+    o.retain(|k, v| match k.as_str() {
+        "section" | "opens" => v.as_str() != Some(""),
+        "lo" | "hi" | "default" | "order" => v.as_f64() != Some(0.0),
+        "step" => v.as_f64() != Some(1.0),
+        "choices" | "notPickable" => v.as_array().is_none_or(|a| !a.is_empty()),
+        "unit" | "displayScale" | "after" | "before" => !v.is_null(),
+        "help" | "verb" | "confirm" => !empty_text(v),
+        _ => true,
+    });
+    if let Some(f) = o.get_mut("flags").and_then(J::as_object_mut) {
+        f.retain(|_, v| v.as_bool() != Some(false));
+    }
+    if o.get("flags").and_then(J::as_object).is_some_and(serde_json::Map::is_empty) {
+        o.remove("flags");
+    }
+    for k in ["label", "help", "verb", "confirm"] {
+        if let Some(t) = o.get_mut(k) {
+            bare_text(t);
+        }
+    }
+    if let Some(cs) = o.get_mut("choices").and_then(J::as_array_mut) {
+        cs.iter_mut().for_each(bare_text);
+    }
+    d
+}
+
+/// A list argument of strings, at most [`KEYS_MAX`].
+fn strings_of(v: &Json, what: &str) -> ApiResult<Vec<String>> {
+    list_of(v, what)?
+        .into_iter()
+        .map(|k| match k {
+            J::String(s) => Ok(s),
+            _ => Err(ApiError::argument(format!("{what}: each a string"))),
+        })
+        .collect()
 }
 
 /// A change of a row its mod locked, refused: why, as its row says.
@@ -1034,27 +1084,17 @@ impl SettingsHostApi for Services {
         }))
     }
 
-    fn decls(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        read_count(0, 1);
+    fn decls(&self, _cx: &mut CallCx<'_>, keys: &Json, pages: &Json, since: i64) -> ApiResult<Json> {
+        let keys = strings_of(keys, "keys")?;
+        let pages = strings_of(pages, "pages")?;
         let rows = self.menu_rows();
-        // (the answer kept for its inputs: a read again of the same declarations (one whose frame faulted, so the menu
-        // asks again; another instance's) costs a compare, not hundreds of rows written again)
-        let key = DeclsKey {
-            rows: Arc::as_ptr(&rows) as usize,
-            generation: generation_of(&rows),
-            row_bits: link::status().map_or(0, |s| s.row_bits),
-            recordings: super::recordings::decls(),
-        };
-        DECLS_KEPT.with(|k| {
-            if let Some((was, json)) = k.borrow().as_ref()
-                && *was == key
-            {
-                return Ok(json.clone());
-            }
-            let json = Json::from_value(&read_decls(&rows))?;
-            *k.borrow_mut() = Some((key, json.clone()));
-            Ok(json)
-        })
+        let generation = generation_of(&rows);
+        // (the caller's generation still the one: nothing read, nothing made)
+        if u64::try_from(since).is_ok_and(|s| s == generation) {
+            return Json::tree(json!({ "generation": generation, "decls": J::Null }));
+        }
+        read_count(0, 1);
+        Json::tree(json!({ "generation": generation, "decls": read_decls(&rows, &keys, &pages) }))
     }
 
     fn rows(&self, _cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {
@@ -1296,6 +1336,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// `decls` leaves each field at its default out, as SettingsHostDecl says (the menu fills them, host.ts `filled`).
+    #[test]
+    fn a_declarations_fields_at_their_defaults_are_left_out() {
+        let full = json!({
+            "key": "vsync", "page": "graphics", "section": "", "kind": "toggle", "label": { "key": "VSync", "vars": [] },
+            "help": { "key": "", "vars": [] }, "lo": 0, "hi": 0, "step": 1, "default": 0, "choices": [], "opens": "",
+            "verb": { "key": "", "vars": [] }, "confirm": { "key": "", "vars": [] }, "unit": null, "displayScale": null,
+            "mod": "system/graphics", "after": null, "before": null, "order": 0, "notPickable": [],
+            "flags": { "restart": true, "presetExempt": false, "stopsAtEnds": false, "wraps": false,
+                "commitOnRelease": false, "hints": false, "game": true, "live": false },
+        });
+        assert_eq!(
+            sparse(full),
+            json!({ "key": "vsync", "page": "graphics", "kind": "toggle", "label": { "key": "VSync" },
+                "mod": "system/graphics", "flags": { "restart": true, "game": true } })
+        );
+        let kept = json!({ "key": "k", "page": "p", "kind": "slider", "label": { "key": "%d", "vars": [3] }, "lo": 5,
+            "hi": 9, "step": 2, "unit": "%", "choices": [{ "key": "Off", "vars": [] }] });
+        assert_eq!(
+            sparse(kept),
+            json!({ "key": "k", "page": "p", "kind": "slider", "label": { "key": "%d", "vars": [3] }, "lo": 5, "hi": 9,
+                "step": 2, "unit": "%", "choices": [{ "key": "Off" }] })
+        );
+    }
 
     #[test]
     fn a_binding_input_is_its_slots_code() {

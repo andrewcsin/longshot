@@ -391,7 +391,11 @@ pub(crate) fn to_js(m: &ModState, v: &Value, frozen: bool) -> JsResult<Val> {
             }
             obj
         }
-        Value::Json(j) => cx.parse_json(j.as_str(), "<value>")?,
+        Value::Json(j) => match j.as_tree() {
+            // (a tree the game side made: its objects built as they are, no text written and parsed again)
+            Some(t) => tree_to_js(cx, t)?,
+            None => cx.parse_json(j.as_str(), "<value>")?,
+        },
         Value::List(items) => {
             let arr = cx.new_array()?;
             let records = items.iter().any(|i| matches!(i, Value::Record(_)));
@@ -405,6 +409,36 @@ pub(crate) fn to_js(m: &ModState, v: &Value, frozen: bool) -> JsResult<Val> {
             arr
         }
         Value::Callback(CallbackId(_)) => cx.undefined(),
+    })
+}
+
+/// A structured value's tree as the script's value: what JSON.parse of its text would give, made directly.
+fn tree_to_js(cx: &Context, v: &serde_json::Value) -> JsResult<Val> {
+    use serde_json::Value as J;
+    Ok(match v {
+        J::Null => cx.null(),
+        J::Bool(b) => cx.bool(*b),
+        J::Number(n) => match n.as_i64() {
+            Some(i) if i.unsigned_abs() <= api::value::INT_MAX.unsigned_abs() => cx.int64(i),
+            _ => cx.float64(n.as_f64().unwrap_or(0.0)),
+        },
+        J::String(s) => cx.string(s)?,
+        J::Array(items) => {
+            let arr = cx.new_array()?;
+            for (i, item) in items.iter().enumerate() {
+                let e = tree_to_js(cx, item)?;
+                cx.define_index(&arr, u32::try_from(i).unwrap_or(u32::MAX), e, crate::qjs::sys::JS_PROP_C_W_E)?;
+            }
+            arr
+        }
+        J::Object(fields) => {
+            let obj = cx.new_object()?;
+            for (name, f) in fields {
+                let fv = tree_to_js(cx, f)?;
+                cx.define(&obj, name, fv, crate::qjs::sys::JS_PROP_C_W_E)?;
+            }
+            obj
+        }
     })
 }
 

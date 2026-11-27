@@ -147,10 +147,13 @@ settles at the next acquire phase, a refusal is a `SettingsHostError` or `ModsHo
 events reach only the permission's holders.
 
 - **`longshot/settings-host`** (`api::services::settings_host`, over the settings service and the renderer's
-  capabilities and status, `host_sys::settings_link`): `decls()`,
+  capabilities and status, `host_sys::settings_link`): `decls(keys, pages, since)`,
   `rows(keys)`, `texts(key, values)`, `set`, `press`, `putText`, a binding's `binding(key)`, `bindQuestion` and
   `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation, whether the menu is open and the vendor's upscaler that runs (`upscaler`: `dlss`, `fsr`, `xess` or null, the renderer's `HOS_OPT_UPSCALER`; the About page's trademark line goes by it, never by the Upscaler row's text);
-  `changed` fires when either moves. `decls()` is `{ generation, decls }`, read at once from the settings service.
+  `changed` fires when either moves. `decls(keys, pages, since)` is `{ generation, decls }`: the declarations of `keys`
+  and of the rows placed on `pages` (a page at a time), each field at its default left out (`SettingsHostDecl`), a
+  structured value the engine builds as it is (never JSON text parsed on the mod's thread); `decls` is null while
+  `since` is still the generation, so a read of an unchanged page is a compare.
   Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `locked`.
 - **`longshot/mods-host`** (`api::services::mods_host`, over the host part `ModsTabHost` that `longshot-game`'s
   `mods_host` gives): `tab()` (every mod with its page, the list's lines, keybinds, commands, HUD roots, the cheats the
@@ -172,7 +175,8 @@ mod's), with what only the renderer's row of the same key knows taken from it un
 a list the renderer fills, the old dialogs' words), and the renderer's rows the settings do not declare (the
 recordings' buttons) as they are; the renderer's tabs, pages, headings, links and question are no declarations of it.
 Its own lines: the Microphone level meter (the status's `mic`, its texts the mod's, shown while the test runs) and the
-empty Play recording page's line. It reads the declarations once a generation, in a frame of its own, the renderer's
+empty Play recording page's line. It reads the shown page's declarations (`view.ts` `panelKeys` and the page) when the page or the generation changes,
+laying them out the frame after the read, in a frame of their own, the renderer's
 status every frame (one cheap call: its question's countdown and the microphone move), and the shown page's rows in one
 `rows` call (one hold of
 the renderer's menu lock) only when something may have changed them: a change it made settled, the menu opened, the

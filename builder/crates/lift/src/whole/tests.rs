@@ -464,18 +464,18 @@ fn float_image(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_hot_units_only() {
+fn the_float_middle_path_is_off_by_default_in_the_hot_units_and_their_keys_only() {
     let dir = scratch("fp-nan-mid");
     let mut o = options(&dir);
     let (image, profile) = float_image(&dir);
     o.image = image;
     o.profiling = Profiling::Use { path: profile, share: 0.95, max: 10 };
     assert_eq!(o.fp_nan_mid, None, "off by default");
-    // (off, the options' text is a lift's without the option, so no unit's key moves)
-    assert_eq!(
-        codegen_text(&o),
-        format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
-    );
+    // (the option is never in the options every unit's key holds)
+    let options_text = codegen_text(&o);
+    o.fp_nan_mid = Some(BTreeSet::from([F0]));
+    assert_eq!(codegen_text(&o), options_text);
+    o.fp_nan_mid = None;
     let text = |o: &LiftOptions, u: &Listed| std::fs::read_to_string(o.gen_dir.join(format!("{}.ll", u.name))).unwrap();
     let texts = |o: &LiftOptions, units: &[Listed]| -> BTreeMap<String, String> {
         units.iter().map(|u| (u.name.clone(), text(o, u))).collect()
@@ -488,17 +488,16 @@ fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_ho
     let off_texts = texts(&o, &off.units);
     assert_eq!(off_texts.keys().cloned().collect::<Vec<_>>(), [cold.clone(), hot.clone()], "{off_texts:?}");
     assert!(off_texts.values().all(|t| t.contains("@lifter.fp.add.f32.f32.i64(") && !t.contains("lifter.fp.mid")));
-    // (on: every unit lifted again under keys of their own; the hot unit's float slow path has its middle path, inline,
-    // the cold unit's not)
+    // (on: the lift's key moves and the hot unit's, so the hot unit alone is lifted again; the cold unit keeps its key
+    // and its text. The hot unit's float slow path has its middle path, inline)
     o.fp_nan_mid = Some(BTreeSet::new());
     let (on, log) = logged(&o);
-    assert!(log.contains("LONGSHOT_FP_NAN_MID, in the 2 units made now (not those kept from before): 1 of the 1 float fast paths of the functions given it"), "{log}");
-    assert_eq!((on.how, on.units_lifted), (How::Lifted, 2));
+    assert!(log.contains("LONGSHOT_FP_NAN_MID, in the 1 units made now (not those kept from before): 1 of the 1 float fast paths of the functions given it"), "{log}");
+    assert_eq!((on.how, on.units_lifted), (How::Lifted, 1));
     assert_ne!(on.key, off.key);
-    let off_units = by_name(&off.units);
-    for u in &on.units {
-        assert_ne!(u.key, off_units[&u.name].key, "{}", u.name);
-    }
+    let (off_units, on_units) = (by_name(&off.units), by_name(&on.units));
+    assert_ne!(on_units[&hot].key, off_units[&hot].key);
+    assert_eq!(on_units[&cold].key, off_units[&cold].key, "the cold unit's key as without the option");
     let on_texts = texts(&o, &on.units);
     let h = &on_texts[&hot];
     assert!(h.contains("call i1 @lifter.fp.mid.subnormal.f32.f32.f32(float "), "{h}");
@@ -509,24 +508,32 @@ fn the_float_middle_path_is_off_by_default_in_the_key_only_when_on_and_in_the_ho
     if let Some(cc) = clang() {
         compiles(&cc, &o.gen_dir.join(format!("{hot}.ll")), &o.gen_dir.join("rt"));
     }
-    // (a cold function on the list: the hot one still given it; the list's entries counted as entries)
+    // (a cold function on the list: the lift's key moves, no unit's: nothing lifted again)
     o.fp_nan_mid = Some(BTreeSet::from([F1]));
-    let (skipped, log) = logged(&o);
+    let skipped = run(&o, &quiet()).unwrap();
     assert_ne!(skipped.key, on.key);
-    assert!(log.contains("1 of the 1 float fast paths") && log.contains("the 1 entries on the skip list"), "{log}");
-    // (with the hot function left out, the units are the lift's without it, text for text: the option touches nothing
-    // else)
-    o.fp_nan_mid = Some(BTreeSet::from([F0]));
+    assert_eq!(by_name(&skipped.units), on_units, "a skip entry moves its own unit's key alone");
+    assert_eq!((skipped.how, skipped.units_lifted), (How::Lifted, 0));
+    // (the hot function on the list: its unit's key moves, the cold one's not; the units are the lift's without the
+    // option, text for text: the option touches nothing else. The line counts the entries as entries)
+    o.fp_nan_mid = Some(BTreeSet::from([F0, F1]));
     let (none, log) = logged(&o);
+    let none_units = by_name(&none.units);
+    assert_ne!(none_units[&hot].key, on_units[&hot].key);
+    assert_ne!(none_units[&hot].key, off_units[&hot].key, "on, the unit's key says what it left out");
+    assert_eq!(none_units[&cold].key, off_units[&cold].key);
+    assert_eq!(none.units_lifted, 1);
     assert_eq!(texts(&o, &none.units), off_texts);
     assert!(
-        log.contains("2 units made now (not those kept from before): 0 of the 0 float fast paths"),
+        log.contains("1 units made now (not those kept from before): 0 of the 0 float fast paths")
+            && log.contains("the 2 entries on the skip list"),
         "none given it: {log}"
     );
-    // (and off again: the first lift's key and units)
+    // (and off again: the first lift's key and units, the hot one lifted again)
     o.fp_nan_mid = None;
     let back = run(&o, &quiet()).unwrap();
     assert_eq!(back.key, off.key);
     assert_eq!(by_name(&back.units), off_units);
+    assert_eq!(back.units_lifted, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

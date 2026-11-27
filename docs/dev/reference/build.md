@@ -715,13 +715,12 @@ libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares 
 
 **The lift** keeps no unit's text by default: the compile has each made as it needs it ([the
 builder](builder.md#the-units-texts)). `LONGSHOT_KEEP_IR=1` writes them to gen/ (5.7 GB), to read or compare them.
-`LONGSHOT_FP_NAN_MID=1` (off by default; part of the lift's key when on) gives the hot units' float slow paths a middle
-path for a NaN lane with no subnormal one ([floating point](builder.md#floating-point)), and the log counts them;
-`LONGSHOT_FP_NAN_MID_SKIP=<entries>` (hex, `f_81c7f880,f_820e2520`) leaves those functions out of it. The list is part
-of the options every unit's key holds: changing it makes every unit's text again, not only those of the functions named
-(a unit whose IR did not change compiles nothing only when the object store holds an object made from the same
-text). A developer's
-switch, for finding a function by halves.
+`LONGSHOT_FP_NAN_MID=1` (off by default) gives the hot units' float slow paths a middle path for a NaN lane with no
+subnormal one ([floating point](builder.md#floating-point)), and the log counts them;
+`LONGSHOT_FP_NAN_MID_SKIP=<entries>` (hex, `f_81c7f880,f_820e2520`) leaves those functions out of it (a developer's
+switch, for finding a function by halves). On, the switch is in the lift's key and in each hot unit's key, with the
+entries of the list among that unit's functions: turning it on or off makes the hot units' texts again, and a change of
+the list only the texts of the hot units whose functions it adds or removes; no other unit's key moves.
 A function of more than 60,000 mid IR instructions is split into pieces of
 about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).

@@ -86,7 +86,8 @@ pub struct LiftOptions {
     /// taken ([`sem::nan_mid`]; `LONGSHOT_FP_NAN_MID=1`), in the hot units' functions (where the profile says the time
     /// goes; inline, it is code of every slow path that has it), except those of these entries
     /// (`LONGSHOT_FP_NAN_MID_SKIP`, to find a function it changes by halves). None (the default): off, the IR and every
-    /// key as without it.
+    /// key as without it. On, it is in the hot units' keys (with the entries left out among each one's functions) and
+    /// in the lift's whole key, not in the other units' keys: their IR is the same.
     pub fp_nan_mid: Option<BTreeSet<u64>>,
     /// Which functions are split into pieces for the compiler, and how ([`passes::split`]).
     pub split: passes::SplitOptions,
@@ -190,14 +191,17 @@ fn tables_key(k: &mut Key, tables: &Path, build_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The options that change every function's IR (an option that is off adds nothing: the text of a lift without it).
+/// The options that change every function's IR.
 fn codegen_text(o: &LiftOptions) -> String {
-    let mut text =
-        format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split);
-    if let Some(skip) = &o.fp_nan_mid {
-        text.push_str(&format!(" fp_nan_mid=1 skip={skip:?}"));
-    }
-    text
+    format!("{:?} mark_each={} no_simplify={} split={:?}", o.codegen, o.mark_each, o.no_simplify, o.split)
+}
+
+/// What of [`LiftOptions::fp_nan_mid`] a hot unit of `functions` is made with: on, and which of its functions are
+/// left out (None: off, the unit's key as without the option).
+fn fp_nan_mid_text(o: &LiftOptions, functions: &[u64]) -> Option<String> {
+    let skip = o.fp_nan_mid.as_ref()?;
+    let left_out: Vec<u64> = functions.iter().copied().filter(|e| skip.contains(e)).collect();
+    Some(format!("fp_nan_mid=1 left_out={left_out:x?}"))
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.
@@ -217,6 +221,11 @@ fn whole_key(o: &LiftOptions, image: &image::Image, host: &Host, base: &str) -> 
         None => k.text("npdm", "none"),
     };
     k.text("edits", EDITS);
+    // (the middle path is in the hot units' keys alone; here too, whole, so that a lift of another setting is never
+    // taken for this one: off adds nothing)
+    if let Some(skip) = &o.fp_nan_mid {
+        k.text("fp_nan_mid", &format!("{skip:x?}"));
+    }
     match &o.profiling {
         Profiling::Off => k.text("profile", "off"),
         Profiling::Generate => k.text("profile", "generate"),
@@ -470,7 +479,9 @@ impl Session {
                 .collect();
             parts.into_iter().flat_map(|h| h.join().expect("a key worker panicked")).collect()
         });
-        let planned = units::plan(&list, &hot, &cold, o.sizing, &base, &|e| keys[&e].clone());
+        let planned = units::plan_with(&list, &hot, &cold, o.sizing, &base, &|e| keys[&e].clone(), &|functions| {
+            fp_nan_mid_text(o, functions)
+        });
         s.planned = planned;
         Ok(s)
     }

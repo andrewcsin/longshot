@@ -3,7 +3,7 @@
 // a row's help, a page's rows and sections, the questions asked first. Pure, so the drawing (main.tsx) and the tests
 // read the same rules (docs/dev/reference/settings-declarations.md).
 
-import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
+import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { OWN, PAGES, TABS } from "./layout.ts";
 import type { Entry, Panel } from "./layout.ts";
 
@@ -22,15 +22,14 @@ const SHOWN_WITH: ReadonlyMap<string, string> = new Map([...TABS, ...PAGES].flat
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = ""): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: [], opens, verb: "",
-    confirm: "", unit: null, displayScale: null, mod: MENU_OWN,
+    confirm: "", unit: null, displayScale: null, mod: MENU_OWN, after: null, before: null, order: 0, notPickable: [],
     flags: { restart: false, presetExempt: false, stopsAtEnds: false, wraps: false, commitOnRelease: false,
-      hints: false, game: false, live: false } };
+      hints: false, game: false } };
 }
 
-/** A declaration on a page and in a section: a copy with its prototype, whose getters look its texts up (host.ts
- *  decl); a spread would drop them, leaving its label, help and choices undefined. */
+/** A declaration on a page and in a section. */
 function placed(d: SettingsHostDecl, page: string, section: string): SettingsHostDecl {
-  return Object.assign(Object.create(Object.getPrototypeOf(d) as object) as SettingsHostDecl, d, { page, section });
+  return { ...d, page, section };
 }
 
 /** The lines of one tab or page: the layout's in order, each row its declaration's (a key with none is left out), then
@@ -56,7 +55,7 @@ function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], byKey: Re
     }
   }
   const strays = onPage.filter((d) => !LAID_OUT.has(d.key) && d.mod !== MENU_OWN)
-    .map((d, i) => ({ d, i })).sort((a, b) => (a.d.order ?? 0) - (b.d.order ?? 0) || a.i - b.i).map((x) => x.d);
+    .map((d, i) => ({ d, i })).sort((a, b) => a.d.order - b.d.order || a.i - b.i).map((x) => x.d);
   // (each anchor's strays in their order: the next one goes after the ones placed there before it)
   const placedAt = new Map<string, number>();
   for (const d of strays) {
@@ -102,7 +101,6 @@ function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], byKey: Re
 export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string) => string, only?: string | null):
   SettingsHostDecl[] {
   const byKey = new Map(decls.map((d) => [d.key, d]));
-  // (each page's declarations gathered once: every panel scanning every declaration was the first open's cost)
   const byPage = new Map<string, SettingsHostDecl[]>();
   for (const d of decls) {
     const list = byPage.get(d.page);
@@ -239,7 +237,7 @@ export function valuesOf(d: SettingsHostDecl, most: number, now?: number): numbe
   for (let v = d.lo; v <= d.hi; v += step) {
     if (out.length === most)
       return null;
-    if (v === now || !d.notPickable?.includes(v))   // (a value shown only: while it is the value)
+    if (v === now || !d.notPickable.includes(v))   // (a value shown only: while it is the value)
       out.push(v);
   }
   return out;

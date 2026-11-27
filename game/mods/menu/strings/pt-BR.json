@@ -290,7 +290,6 @@
  "Limits frames rendered by the game. Generated frames are additional. Changes at once. Past 60 is experimental: the game keeps real time, but some cutscenes and bosses can misbehave (Gohma, the intro's narration). 60 is the safe choice. Uncapped: as fast as the PC can, still at real time; with V-Sync on, the display's refresh rate is the limit. 30 FPS always uses real-time game speed, even when Game speed is Per frame.": "Limita os quadros renderizados pelo jogo. Os quadros gerados vêm a mais. Muda na hora. Acima de 60 é experimental: o jogo mantém o tempo real, mas algumas cenas e chefes podem se comportar mal (Gohma, a narração da introdução). 60 é a escolha segura. Sem limite: o mais rápido que o PC conseguir, ainda em tempo real; com o V-Sync ligado, a taxa de atualização da tela é o limite. 30 FPS sempre usa o tempo real, mesmo com a velocidade do jogo definida por quadro.",
  "Lines up the sounds set to Controller + TV. If the controller plays later than the TV, go below 0: the TV waits. If the TV plays later, go above 0: the controller waits.": "Alinha os sons em Controle + TV. Se o controle tocar depois da TV, vá abaixo de 0: a TV espera. Se a TV tocar depois, vá acima de 0: o controle espera.",
  "Lite (INT8)": "Lite (INT8)",
- "Loading…": "Carregando…",
  "Local structure": "Estrutura local",
  "Local tone": "Tom local",
  "Low": "Baixa",

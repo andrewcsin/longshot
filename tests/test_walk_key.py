@@ -114,6 +114,7 @@ static const char *hos_options_file(void) {   /* (host/options_path.c: here, bes
     snprintf(p + n, sizeof p - n, "longshot_options.ini");
     return p;
 }
+#include "game_options_stub.h"   /* (the game's lines: tests/fixtures) */
 /* the keys held, the Insert menu (option 1), the Walk mode and Walk speed rows, the window in front */
 static int held[256], menu_open, walk_mode, walk_speed, front = 1;
 int rx_option(int id, int otherwise) {
@@ -380,7 +381,7 @@ class WalkKeyTests(unittest.TestCase):
             (tmp / "t.c").write_text(source, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
             build = subprocess.run(compiler + ["-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror",
-                                    "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"), str(tmp / "t.c"), "-o", str(binary)],
+                                    "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "tests" / "fixtures"), str(tmp / "t.c"), "-o", str(binary)],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             for mode, ini in INI.items():

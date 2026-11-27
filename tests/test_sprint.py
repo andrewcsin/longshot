@@ -274,13 +274,14 @@ class SprintTests(unittest.TestCase):
         code = code.replace("GetModuleFileNameA(NULL,", "GetModuleFileNameA(0,")
         module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
         layout = test_bound_keys.block(module, "void apply_sprint_layout(")
-        include = ["-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "gpu")]
+        include = ["-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "gpu"), "-I", str(ROOT / "tests" / "fixtures")]
         with tempfile.TemporaryDirectory(prefix="longshot-sprint-") as tmp:
             tmp = Path(tmp)
             prelude = test_bound_keys.PRELUDE
             start = prelude.index("static const char *hos_options_file(void)")
             end = prelude.index("static int held[256];", start)
-            prelude = prelude[:start] + 'static const char *hos_options_file(void) { return "longshot_options.ini"; }\n' + prelude[end:]
+            prelude = prelude[:start] + 'static const char *hos_options_file(void) { return "longshot_options.ini"; }\n' \
+                + '#include "game_options_stub.h"\n' + prelude[end:]
             (tmp / "t.c").write_text(prelude + code + MAIN, encoding="utf-8")
             (tmp / "layout.cpp").write_text(LAYOUT % layout, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")

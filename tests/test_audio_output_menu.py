@@ -35,7 +35,9 @@ FIXTURE = r"""
 #include <iterator>
 
 using DWORD = unsigned long;
-static const char *hos_options_file() { return "./longshot_options.ini"; }   // (host/options_path.c: the user folder's)
+#include "host/options_path.h"
+const char *hos_options_file(void) { return "./longshot_options.ini"; }   // (host/options_path.c: the user folder's)
+#include "tests/fixtures/game_options_stub.h"   // (the game's lines)
 static char logged[256];
 static void hos_log(const char *format, ...) {
     va_list args;

@@ -52,7 +52,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         for const in ('BUILDS: &str = "builds"', 'DEFAULT_BUILD: &str = "default"'):
             self.assertIn(const, code_mods)
         self.assertIn("pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD,", play)
-        for const in ('SAVES: &str = "saves"', 'SETTINGS: &str = "settings.ini"'):
+        for const in ('SAVES: &str = "saves"', 'SETTINGS_DIR: &str = "settings"', 'SETTINGS: &str = "settings.toml"'):
             self.assertIn(const, crate)
         # (Play starts the release's program for the same profile, which updates that folder and starts the game it
         # holds: play.rs)

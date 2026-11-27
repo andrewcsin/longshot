@@ -76,7 +76,7 @@ At most 64 settings. Every setting has:
 
 | Field | Required | What it is |
 |---|---|---|
-| `id` | yes | A lower-case letter, then letters, digits and `_` (and `-` with a `store`), at most 64; unique in the mod. What `get` and `set` take, and with `store = "options"` its line's key in `longshot_options.ini` |
+| `id` | yes | A lower-case letter, then letters, digits and `_` (and `-` with a `store`), at most 64; unique in the mod. What `get` and `set` take, and with `store = "options"` its key in the player's `settings.toml`, under the mod's id |
 | `type` | yes | `toggle`, `choice`, `slider`, `number`, `text`, `keybind` or `color` |
 | `label` | yes | Its row's name, 1 to 128 bytes, no control character |
 | `help` | no | What the help box says when its row is selected, up to 1024 bytes |

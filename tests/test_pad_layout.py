@@ -77,6 +77,7 @@ static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG c) { LONG 
 static void Sleep(int ms) { (void)ms; }
 static void hos_log(const char *f, ...) { (void)f; }
 static const char *hos_options_file(void) { return ""; }   /* (no options file: the defaults; host/options_path.c) */
+#include "game_options_stub.h"   /* (the game's lines: tests/fixtures) */
 /* TABLE */
 """
 
@@ -190,7 +191,7 @@ class PadLayoutTests(unittest.TestCase):
             (tmp / "menu.cpp").write_text(fixture, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
             build = subprocess.run([cc, "-std=gnu11", "-Wall", "-Wno-unused-function", "-Wno-unused-variable", "-I", str(ROOT / "gpu" / "vk"),
-                                    "-I", str(ROOT / "gpu"),
+                                    "-I", str(ROOT / "gpu"), "-I", str(ROOT / "tests" / "fixtures"),
                                     "-c", str(tmp / "hid.c"), "-o", str(tmp / "hid.o")], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             build = subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", str(tmp / "menu.cpp"), str(tmp / "hid.o"), "-o", str(binary)],

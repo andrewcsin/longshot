@@ -44,7 +44,11 @@ impl Oracle {
             return None;
         }
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let dir = std::env::temp_dir().join(format!("game-prompts-oracle-{}", std::process::id()));
+        // One folder per build: tests run in parallel, and one test's compiler writing the
+        // file another test runs fails that run with "Text file busy".
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("game-prompts-oracle-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).ok()?;
         let exe = dir.join("prompts_texts");
         let ok = Command::new(&cc)

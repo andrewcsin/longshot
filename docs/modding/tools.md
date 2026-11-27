@@ -594,8 +594,8 @@ fails with the code `no_game` (exit status 1).
 - `settings`: `{"format", "id", "version", "settings", "changed"}`, `changed` the keys `--set` and `--reset` gave. Each
   setting: `{"id", "type", "label", "help", "default", "store", "scope", "restart", "place", "presetExempt",
   "shownIf", "hints", "defaultText", "secret", "value", "text", "is_default", "editable"}` and its type's own (`options`;
-  `min`, `max`, `step`, `unit`; `maxLength`). `store` is `options` (a line of the options file: the profile's
-  `settings.ini`), `run`, or its scope's (`global`, `profile`, `save`: the mod's settings store in the game's user
+  `min`, `max`, `step`, `unit`; `maxLength`). `store` is `options` (a line of the player's settings file: the profile's
+  `settings/settings.toml`, under the mod's id), `run`, or its scope's (`global`, `profile`, `save`: the mod's settings store in the game's user
   folder); `place` is `{"tab", "section", "after", "before", "order"}` or `null`. A choice setting's `value` is
   the index of its option (0 for the first), and `text` is that option's label, read-only; every setting's `text` is
   its value as the menu shows it. A `--set` value is JSON (`true`, `3`, `"#ff0000"`, `{"key": "F1", "pad": null}`),

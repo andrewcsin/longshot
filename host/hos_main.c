@@ -223,6 +223,9 @@ static void guard_below_guest(void) {
                 (unsigned long long)at);
 }
 #endif
+/* (Windows) the system's own page in every process, KUSER_SHARED_DATA, and whether a low window runs across it */
+#define WINDOW_SYS_PAGE 0x7ffe0000ULL
+#define WINDOW_SPLIT (A64_HOST_BASE < WINDOW_SYS_PAGE && A64_HOST_BASE + GUEST_SPACE > WINDOW_SYS_PAGE + 0x10000)
 static int reserve_guest(void) {
 #if defined(A64_MEM_ZERO)
     hos_space_end = (uint64_t)(uintptr_t)&__global_base & ~0xFFFFULL;
@@ -230,20 +233,39 @@ static int reserve_guest(void) {
 #elif defined(_WIN32)
     /* Committed but untouched pages cost no physical memory. Not write-watched: lifted stores and host writes mark
        their pages themselves (the soft write watch, rt/a64.h A64_MARK), and the renderer reads those marks. */
-    if (env_on("HOS_LARGE_PAGES") && reserve_large(GUEST_SPACE) == (void *)A64_HOST_BASE) {
-        hos_large_pages = 1;
-        hos_log("mem: the guest window is in large pages (%llu MB)", (unsigned long long)(GUEST_SPACE >> 20));
-        return 1;
+    if (env_on("HOS_LARGE_PAGES")) {
+        if (WINDOW_SPLIT)   /* (one allocation of large pages: not around the system's page) */
+            hos_log("mem: HOS_LARGE_PAGES: not with the guest window under 2 GB (it is reserved in two parts): normal pages");
+        else if (reserve_large(GUEST_SPACE) == (void *)A64_HOST_BASE) {
+            hos_large_pages = 1;
+            hos_log("mem: the guest window is in large pages (%llu MB)", (unsigned long long)(GUEST_SPACE >> 20));
+            return 1;
+        }
     }
-    /* mkw-recomp: 512 GB reserved, committed as the runtime hands memory out (hos_commit) or on first touch */
+    /* mkw-recomp: 512 GB reserved, committed as the runtime hands memory out (hos_commit) or on first touch. (a low base)
+       Windows keeps one page of its own at 0x7ffe0000 in every process (KUSER_SHARED_DATA): the window is reserved below
+       it and above its 64 KB, two allocations; the guest's 64 KB there (between its system region and its image, which
+       nothing hands out) stays the system's: readable, never committed. A commit is always inside one of the two parts */
     void hos_commit_init(void);
     hos_commit_init();
-    if (VirtualAlloc((void *)A64_HOST_BASE, GUEST_SPACE, MEM_RESERVE, PAGE_NOACCESS) == (void *)A64_HOST_BASE) return 1;
+    const uint64_t lo = A64_HOST_BASE, hi = A64_HOST_BASE + GUEST_SPACE;
+    const uint64_t cut = WINDOW_SPLIT ? WINDOW_SYS_PAGE : hi, again = WINDOW_SPLIT ? WINDOW_SYS_PAGE + 0x10000 : hi;
+    uint64_t bad = 0;
+    if (VirtualAlloc((void *)(uintptr_t)lo, (SIZE_T)(cut - lo), MEM_RESERVE, PAGE_NOACCESS) != (void *)(uintptr_t)lo) bad = lo;
+    else if (again < hi && VirtualAlloc((void *)(uintptr_t)again, (SIZE_T)(hi - again), MEM_RESERVE, PAGE_NOACCESS) !=
+                               (void *)(uintptr_t)again) {
+        bad = again;
+        const DWORD err = GetLastError();
+        VirtualFree((void *)(uintptr_t)lo, 0, MEM_RELEASE);
+        SetLastError(err);
+    } else
+        return 1;
     {
         const DWORD err = GetLastError();
         const size_t n = (size_t)snprintf(guest_refused, sizeof guest_refused, "error %lu", (unsigned long)err);
+        const uint64_t end = bad == lo ? cut : hi;
         MEMORY_BASIC_INFORMATION m;
-        for (uint64_t p = A64_HOST_BASE; p < A64_HOST_BASE + GUEST_SPACE && VirtualQuery((void *)(uintptr_t)p, &m, sizeof m);
+        for (uint64_t p = bad; p < end && VirtualQuery((void *)(uintptr_t)p, &m, sizeof m);
              p = (uint64_t)(uintptr_t)m.BaseAddress + m.RegionSize)
             if (m.State != MEM_FREE) {
                 snprintf(guest_refused + n, sizeof guest_refused - n, "; in the way: %#llx, %llu KB",
@@ -1289,7 +1311,8 @@ static int game_main(int argc, char **argv) {
         hos_fatal(NULL, "guest_window_refused: the game's memory (%llu GB at %#llx) can't be reserved: %s.%s",
                   (unsigned long long)(GUEST_SPACE >> 30), (unsigned long long)A64_HOST_BASE, guest_refused,
                   A64_HOST_BASE < 0x80000000ULL ? " This build puts it low, under 2 GB; one built with LONGSHOT_MEMORY_BASE=high "
-                                                  "puts it at 16 TB" : "");
+                                                  "puts it at 16 TB (on Windows, often a program that put itself into the game "
+                                                  "at its start: an overlay or a security tool)" : "");
 #endif
     }
 #ifndef A64_MEM_ZERO

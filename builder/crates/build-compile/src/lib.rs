@@ -1013,6 +1013,13 @@ fn links(
             cmd.extend(["-o".into(), exe.display().to_string()]);
             cmd.extend(tc.linker(&[format!("/map:{}", exe.with_extension("map").display())]));
             cmd.extend([tc.link_opt("/stack:8388608"), format!("@{}", rsp.display())]);
+            // (the guest window under 2 GB, the lift's choice in gen/rt/a64_config.h: it runs from 1.75 GB to 514 GB, and
+            // with high-entropy ASLR Windows puts some of the process's heaps and stacks there in about half of the starts
+            // (a probe of the game's image size: 52 of 100 starts could reserve it; 1,000 of 1,000 without). The image and
+            // the system DLLs keep their own high bases either way (host/hos_main.c reserve_guest)
+            if plan::lift_base(&l.rt).is_some_and(|b| b < 0x8000_0000) {
+                cmd.push(tc.link_opt("/highentropyva:no"));
+            }
             cmd.extend(rust_link.iter().cloned());
             cmd.extend(host_libs.iter().cloned());
             cmd.extend(exe_resources(o, l)?.iter().map(|p| p.display().to_string()));

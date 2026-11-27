@@ -567,6 +567,14 @@ impl ModSettings<'_> {
         self.services.settings.borrow().native_get(self.main, &self.services.storage.borrow(), mod_id, key)
     }
 
+    /// Another system mod's setting set, for a system mod (the cheats' Debug tools turn the developer area's Autosave
+    /// off), as that mod's own change.
+    pub fn set_of(&mut self, mod_id: &str, key: &str, value: &SettingValue) -> ApiResult<()> {
+        self.check_other(mod_id)?;
+        let s = &mut *self.services;
+        s.settings.get_mut().native_set(self.main, s.storage.get_mut(), mod_id, key, value)
+    }
+
     /// Another system mod's setting published, as [`Self::published`] (a system mod's only).
     pub fn published_of<T: Publish + Send + Sync + 'static>(
         &mut self,

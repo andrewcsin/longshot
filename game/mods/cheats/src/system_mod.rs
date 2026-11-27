@@ -53,8 +53,10 @@ use crate::{command, debug_tab, tab};
 /// The mod's id.
 pub const ID: &str = "system/cheats";
 
-/// The renderer's Autosave row (the Debug tab's), turned off as the Debug tools are turned on.
+/// The developer area's Autosave setting (the Debug tab's), turned off as the Debug tools are turned on.
 const AUTOSAVE_ROW: &str = "autosave:";
+/// The mod that declares it.
+const AUTOSAVE_MOD: &str = "system/developer";
 
 /// The renderer's option that is 1 while the Insert menu is open (`rx_option(1, 0)` in the C).
 const INSERT_MENU_OPTION: i32 = 1;
@@ -454,10 +456,10 @@ impl Mod for CheatsMod {
                 return self.show_amount(cx);
             }
             k if debug_tab::KEYS.contains(&k) => return,
-            // (the tools can change progress: the Debug tab's Autosave, the renderer's row, goes off with them)
+            // (the tools can change progress: the Debug tab's Autosave, the developer area's setting, goes off with them)
             DEBUG_TOOLS
                 if cx.settings().get_bool(DEBUG_TOOLS).unwrap_or(false)
-                    && host_sys::renderer_settings::set(AUTOSAVE_ROW, 0) != 1 =>
+                    && cx.settings().set_of(AUTOSAVE_MOD, AUTOSAVE_ROW, &SettingValue::Bool(false)).is_err() =>
             {
                 host_sys::log::warn("cheats: the Autosave row could not be turned off with the Debug tools");
             }

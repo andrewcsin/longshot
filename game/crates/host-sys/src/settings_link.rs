@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 4;
+pub const CAPS_LAYOUT: u32 = 5;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -168,6 +168,16 @@ pub struct LsRendererStatus {
     pub question: i32,
     pub mic_state: i32,
     pub mic_levels: [i32; 2],
+    pub menu_lang: [u8; 16],
+}
+
+impl LsRendererStatus {
+    /// The menu's language now, its BCP-47 code; `""` none.
+    #[must_use]
+    pub fn menu_lang(&self) -> String {
+        let end = self.menu_lang.iter().position(|&b| b == 0).unwrap_or(self.menu_lang.len());
+        String::from_utf8_lossy(&self.menu_lang[..end]).into_owned()
+    }
 }
 
 impl Default for LsRendererStatus {
@@ -192,6 +202,7 @@ impl Default for LsRendererStatus {
             question: 0,
             mic_state: 0,
             mic_levels: [0; 2],
+            menu_lang: [0; 16],
         }
     }
 }
@@ -493,7 +504,8 @@ mod tests {
                 "preview_seconds",
                 "question",
                 "mic_state",
-                "mic_levels"
+                "mic_levels",
+                "menu_lang"
             ]
         );
         assert_eq!(std::mem::size_of::<LsSize>(), 8);
@@ -502,7 +514,7 @@ mod tests {
             44 + 8 * CAPS_SIZES + 2 * CAPS_NAMES * CAPS_NAME_BYTES + 4,
             "C's padding to 8"
         );
-        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 60);
+        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 76);
         assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
         assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);
         assert_eq!(std::mem::size_of::<LsEffectStatus>(), 8 + FX_WHY_BYTES);

@@ -44,6 +44,27 @@ use crate::manifest::{ModManifest, Version};
 use crate::storage::{Refused, Storage};
 use crate::value::{Json, Value};
 
+/// The options file's lines that are Longshot's own and no setting declares (the renderer's and the host's bookkeeping:
+/// the devices' ids and names, Auto (this PC)'s hardware and tuning, the memory budget, the file's version, the
+/// controls' lines): a mod's setting can't be kept under one.
+pub const OWN_LINES: [&str; 16] = [
+    "options_version",
+    "memory_budget",
+    "auto_for",
+    "auto_tuned",
+    "auto_steps",
+    "auto_output",
+    "gpu_device_id",
+    "audio_output_device_id",
+    "audio_output_device_name",
+    "microphone_device",
+    "fullscreen_monitor_id",
+    "fullscreen_monitor_name",
+    "sprint_auto_bind",
+    "mesh_shaders",
+    "vram_budget",
+    "toggle_set",
+];
 /// Changes waiting at once; more are dropped (logged): a mod hears of them as its next change.
 pub const CHANGES: usize = 256;
 /// The Sound volume row's key.
@@ -701,16 +722,9 @@ impl Settings {
             }
         }
         if !system {
-            // (the renderer's own rows, not the mods' rows it shows)
-            let (_, decls) = host_sys::renderer_settings::list();
-            if let Some(d) = decls
-                .iter()
-                .find(|d| !d.has(host_sys::renderer_settings::flag::GAME) && lines.contains(&d.key.as_str()))
-            {
-                return Some(format!(
-                    "its setting {} is kept in the options file under a key of Longshot's own",
-                    d.key
-                ));
+            // (the options file's lines no setting declares: Longshot's own bookkeeping)
+            if let Some(key) = lines.iter().find(|k| OWN_LINES.contains(k)) {
+                return Some(format!("its setting {key} is kept in the options file under a key of Longshot's own"));
             }
         }
         None

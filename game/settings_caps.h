@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 4u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 5u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -88,6 +88,7 @@ typedef struct LsRendererStatus {
     int32_t question;         /* the menu's question the renderer waits on: 0 none, 1 Restart Needed, 2 keep the output */
     int32_t mic_state;        /* the microphone test: 0 off, then the host's states */
     int32_t mic_levels[2];    /* its incoming and adjusted levels, 0 to 1000 */
+    char menu_lang[16];       /* the menu's language now, its BCP-47 code (Auto worked out to the game's), NUL-ended */
 } LsRendererStatus;
 
 /* (LsRendererAction.kind) what the game asks the renderer to do (#2434 f): typed, never a key with a prefix */

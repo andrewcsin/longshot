@@ -146,7 +146,7 @@ impl ModsTabHost for Game {
     fn restart(&self) {
         // (the menu's Restart: everything saved, the window closed, the game started again; always posted)
         host_sys::log::info("menu: restart now, from the Mods tab");
-        host_sys::renderer_settings::press("restart");
+        let _ = host_sys::settings_link::action(host_sys::settings_link::Action::Press("restart"));
     }
 
     fn cheats(&self) -> Vec<CheatLine> {

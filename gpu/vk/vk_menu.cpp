@@ -4784,6 +4784,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->mic_state = mic_test_state;
     out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
     out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);
+    snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     return 1;
 }
 

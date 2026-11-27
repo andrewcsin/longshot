@@ -1,7 +1,6 @@
 //! `longshot/i18n`: a mod's translations. Its folder's `strings/<lang>.json` (a language code each: `en.json`,
 //! `pt-BR.json`), each a JSON object of texts by key, nested objects joined with `.`. A key is looked up in the menu's
-//! language (the renderer's Menu language row, Auto worked out to the game's: `renderer_settings::text("menu_language",
-//! LANG_CODE)`), then that language's first part (`pt` for `pt-BR`), then English, then the key itself (said once in
+//! language (the renderer's status, `menu_lang`: the Menu language setting, Auto worked out to the game's), then that language's first part (`pt` for `pt-BR`), then English, then the key itself (said once in
 //! the log when the mod has an `en.json` that lacks it). Its values fill it in: an object's by name (`{name}`), a list's
 //! in order through its printf conversions (`%d`, `%s`, `%.1f`, `%2$s`: [`printf`]). A value is a string, a number, or a
 //! text of its own, `{ key, vars }`, looked up in turn (the Insert menu's texts: a format and its values, a control's
@@ -416,7 +415,7 @@ pub fn fill_vars(
 /// The language lookups are made in now: the menu's, `en` when the renderer gives none.
 #[must_use]
 pub fn menu_lang() -> String {
-    let code = host_sys::renderer_settings::text("menu_language", host_sys::renderer_settings::LANG_CODE);
+    let code = host_sys::settings_link::status().map(|s| s.menu_lang()).unwrap_or_default();
     if lang_code_ok(&code) { code } else { FALLBACK.to_owned() }
 }
 
@@ -458,8 +457,8 @@ impl I18n {
 }
 
 impl Services {
-    /// The menu's language this frame ([`menu_lang`], read once a frame: a read asks the renderer under its menu's lock,
-    /// and a tab's drawing makes many lookups).
+    /// The menu's language this frame ([`menu_lang`], read once a frame: a read asks the renderer for its status, and a
+    /// tab's drawing makes many lookups).
     fn lang_now(&self) -> String {
         let frame = self.frame_no.get();
         let mut i = self.i18n.borrow_mut();
@@ -682,20 +681,23 @@ mod tests {
 
     #[test]
     fn the_menus_language_is_asked_of_the_renderer_once_a_frame() {
-        use host_sys::fake::settings;
+        use host_sys::settings_link::{LsRendererStatus, fake_set};
         host_sys::fake::reset();
+        let lang = |code: &str| {
+            let mut st = LsRendererStatus::default();
+            st.menu_lang[..code.len()].copy_from_slice(code.as_bytes());
+            fake_set(None, Some(st));
+        };
         let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
-        settings::put_text_of("menu_language", host_sys::renderer_settings::LANG_CODE, "fr");
-        let texts = || settings::reads()[2];
-        let before = texts();
+        lang("fr");
         assert_eq!(s.lang_now(), "fr");
-        assert_eq!(s.lang_now(), "fr");
-        assert_eq!(texts() - before, 1, "one read in a frame");
-        settings::put_text_of("menu_language", host_sys::renderer_settings::LANG_CODE, "de");
-        assert_eq!(s.lang_now(), "fr", "the frame's language until the next");
+        lang("de");
+        assert_eq!(s.lang_now(), "fr", "the frame's language until the next: one read in a frame");
         s.frame_no.set(s.frame_no.get() + 1);
         assert_eq!(s.lang_now(), "de", "read again the next frame");
-        assert_eq!(texts() - before, 2);
+        fake_set(None, None);
+        s.frame_no.set(s.frame_no.get() + 1);
+        assert_eq!(s.lang_now(), "en", "English with no renderer");
     }
 
     #[test]

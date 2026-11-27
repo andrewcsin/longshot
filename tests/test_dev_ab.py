@@ -116,47 +116,28 @@ class Scenes(unittest.TestCase):
             ab.scene_of("nowhere")
 
     def test_options_keys_in_source(self):
-        """The rows the pinned options file sets, by the key and the value each menu module gives them"""
-        menu = os.path.join(ROOT, "gpu", "vk", "menu")
+        """The rows the pinned options file sets, by their keys, as the mods declare them (#2434 f: every row a declaration)"""
         rows = {}
-        for name in sorted(os.listdir(menu)):
-            if name.endswith(".cpp"):
-                with open(os.path.join(menu, name), encoding="utf-8") as f:
-                    for m in re.finditer(r'\.row\(\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
-                        rows[m.group(1)] = (m.group(2), m.group(3), name)
-        # (and the built-in mods' settings, Rust or TypeScript, as each one's game/mods/<name> manifest declares them; a key
-        # the renderer's rows still hold is theirs here: the area mods declare the same keys, #2434, until step f takes the
-        # rows away)
         for path in mod_manifest.folders(os.path.join(ROOT, "game", "mods")):
-            manifest = mod_manifest.read(path)
-            for s in manifest.get("settings", []):
-                rows.setdefault(s["id"], (s["label"], s, path))
+            for s in mod_manifest.read(path).get("settings", []):
+                rows[s["id"]] = (s["label"], s, path)
         with open(os.path.join(ROOT, "game", "options.h"), encoding="utf-8") as f:
             skip_title_id = re.search(r"\bHOS_OPT_SKIP_TITLE = (\d+)", f.read()).group(1)
         # (Skip title screen: the skip-title system mod's toggle, its old number HOS_OPT_SKIP_TITLE's)
         self.assertIn(ab.SKIP_TITLE[0], rows)
         self.assertEqual(rows[ab.SKIP_TITLE[0]][0], "Skip title screen")
         self.assertEqual(rows[ab.SKIP_TITLE[0]][1]["type"], "toggle")
-        legacy = str(rows[ab.SKIP_TITLE[0]][1]["legacyId"])
-        self.assertEqual(legacy, skip_title_id)
+        self.assertEqual(str(rows[ab.SKIP_TITLE[0]][1]["legacyId"]), skip_title_id)
         self.assertEqual(ab.SKIP_TITLE[1], 1)
-        for (key, value), label, field in ((ab.FRAMEGEN_OFF, "Frame generation", ".value = &opts.framegen"),
-                                           (ab.VSYNC_OFF, "V-Sync", ".value = &opts.vsync")):
+        # (Frame generation Off and V-Sync Off by their choices' places, saved in the options file)
+        for (key, value), label, choice in ((ab.FRAMEGEN_OFF, "Frame generation", "Off"), (ab.VSYNC_OFF, "V-Sync", "Off")):
             self.assertIn(key, rows)
             self.assertEqual(rows[key][0], label)
-            self.assertRegex(rows[key][1], r'\s*=\s*'.join(map(re.escape, field.split(" = "))) + r'\s*,')
-        with open(os.path.join(menu, rows["vsync"][2]), encoding="utf-8") as f:
-            source = f.read()
-        self.assertRegex(rows["vsync"][1], r'\.text\s*=\s*\[\]\(int v\)\s*\{\s*return std::string\(tx_vsync\(v\)\);\s*$')
-        mapping = re.search(r'const char\* tx_vsync\(int v\)\s*\{\s*static const char\* const t\[\]\s*=\s*\{([^}]*)\};\s*return t\[std::clamp\(v,\s*0,\s*(\d+)\)\];', source)
-        self.assertIsNotNone(mapping)
-        labels = re.findall(r'"([^"]+)"', mapping.group(1))
-        self.assertLessEqual(ab.VSYNC_OFF[1], int(mapping.group(2)))
-        self.assertEqual(labels[ab.VSYNC_OFF[1]], "Off")
+            self.assertEqual(rows[key][1].get("store"), "options")
+            self.assertEqual(rows[key][1]["options"][value], choice)
         with open(os.path.join(ROOT, "gpu", "vk", "upscaler_rows.h"), encoding="utf-8") as f:
             self.assertIn("kPercent[] = {0, 100, 75, 67,", f.read())   # (FIXED_RESOLUTION's 3: 67 %, Auto 0)
-        with open(os.path.join(menu, "upscaler.cpp"), encoding="utf-8") as f:
-            self.assertIn('.key = "resolution"', f.read())
+        self.assertEqual(rows["resolution"][1]["options"][3], "67%")
 
     def test_title_skipped_by_the_game_waits(self):
         # (the bench's skip_title_screen=1 is the setting's own key, the Skip title system mod's, which presses as the game

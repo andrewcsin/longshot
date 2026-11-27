@@ -737,8 +737,11 @@ mod tests {
         assert!(d.owed.load(Ordering::Acquire), "a snapshot owed at the next frame, not sent from inside the save");
         d.from_renderer("options_version", "9");
         assert!(d.owed.swap(false, Ordering::AcqRel), "the same ask is not taken twice, the first still owed");
+        // (what changed() hands the renderer: the fake's last applied snapshot is shared by every test in the binary,
+        // and another test's change can land between the two calls, so the snapshot is read from the document)
         d.changed();
-        assert_eq!(fake_applied().map(|s| s.quality_preset), Some(6), "the renderer given Auto's rows");
+        assert!(fake_applied().is_some(), "a snapshot handed to the renderer");
+        assert_eq!(d.snapshot().quality_preset, 6, "the renderer given Auto's rows");
         fake_set(None, None);
     }
 

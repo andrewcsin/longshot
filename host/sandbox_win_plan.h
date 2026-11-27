@@ -423,6 +423,8 @@ static inline int sbxw_pipe_sddl(char *out, size_t cap, const char *user_sid, co
    probe is given (host/sandbox_win_diag.h). entries: "NAME=value" strings (Windows's own
    "=C:=C:\..." lines kept as they are), NULL-ended; out gets pointers into entries and into sets (NULL-ended), at most cap.
    The count, -1 when it does not fit */
+#define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the outer process opened: sbxw_handle_text) */
+#define SBXW_NEEDS_ENV "LONGSHOT_SANDBOX_NEEDS"         /* (what the confined game must read, probed first: sbxw_needs_add) */
 static inline int sbxw_env_name_is(const char *entry, const char *name) {
     const size_t k = strlen(name);
     for (size_t i = 0; i < k; i++)
@@ -431,7 +433,7 @@ static inline int sbxw_env_name_is(const char *entry, const char *name) {
 }
 static inline int sbxw_env_build(const char *const *entries, const char *const *sets, const char **out, int cap) {
     static const char *const ours[] = {"LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER",
-                                       "LONGSHOT_SANDBOX_PROBE", "TMP", "TEMP"};
+                                       "LONGSHOT_SANDBOX_PROBE", SBXW_NUP_HANDLE_ENV, SBXW_NEEDS_ENV, "TMP", "TEMP"};
     int n = 0;
     for (int i = 0; entries && entries[i]; i++) {
         int drop = 0;
@@ -457,4 +459,84 @@ static inline int sbxw_note_line_ok(const char *line, size_t n) {
     for (size_t i = 0; i < n; i++)
         if ((unsigned char)line[i] < 0x20 || line[i] == 0x7f) return 0;
     return 1;
+}
+
+
+/* ---- the .nup's handle ----
+   The outer process opens the player's .nup read-only (as host/romfs_index.c romfs_os_open does: overlapped, sharing read
+   and write) and the confined game inherits that handle (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), its value in
+   LONGSHOT_NUP_HANDLE as "0x" and hex digits. So the .nup is read whatever its ACL lets this user change: a .nup the player
+   may read but not re-permission (error 5 at its grant) still plays confined. The index's own checks (the .nup's size and
+   its TOC's SHA-256) still say whether it is the one the game was built from. A value that is not a handle's (0, a low bit
+   set, more than 8 hex digits) is refused, and the game opens the .nup by its path as before */
+static inline int sbxw_handle_text(uint64_t h, char *out, size_t cap) {
+    if (!h || (h & 3) || h >> 32) return 0;
+    const int n = snprintf(out, cap, "0x%llx", (unsigned long long)h);
+    return n > 0 && (size_t)n < cap;
+}
+static inline int sbxw_handle_parse(const char *s, uint64_t *h) {
+    if (!s || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') || !s[2]) return 0;
+    uint64_t v = 0;
+    int digits = 0;
+    for (const char *p = s + 2; *p; p++, digits++) {
+        const char c = *p;
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0 || digits >= 8) return 0;
+        v = v << 4 | (uint64_t)d;
+    }
+    if (!v || (v & 3)) return 0;
+    *h = v;
+    return 1;
+}
+
+/* ---- a grant that failed ----
+   What a failed grant does to the start: a folder's on a drive with no ACLs (FAT32, exFAT: ERROR_NOT_SUPPORTED) is skipped,
+   the drive noted as not protected from mods, and the confined game probes that it can read what it needs (SBXW_NEEDS_ENV);
+   a file's, or a folder's that is not there, is said and left (that setting is not kept; the .nup is read through its
+   handle); any other folder's ends the confined start (the game would not run, or not save) */
+#define SBXW_ERROR_NOT_SUPPORTED 50u
+enum { SBXW_GF_SAY = 0, SBXW_GF_NO_ACLS = 1, SBXW_GF_FAIL = 2 };
+static inline int sbxw_grant_failed(int access, int there, uint32_t err) {
+    if (err == SBXW_ERROR_NOT_SUPPORTED) return SBXW_GF_NO_ACLS;
+    if (sbxw_access_is_file(access) || !there) return SBXW_GF_SAY;
+    return SBXW_GF_FAIL;
+}
+/* the path's drive ("X:") added to list ("E: F:"), once: 1, 0 when it does not fit or is no drive's path */
+static inline int sbxw_drive_note(char *list, size_t cap, const char *path) {
+    char norm[SBXW_PATH_MAX];
+    if (!sbxw_path_norm(path, norm, sizeof norm)) return 0;
+    for (const char *p = list; *p; p++)
+        if (p[0] == norm[0] && p[1] == ':') return 1;
+    const size_t n = strlen(list);
+    if (n + (n ? 4 : 3) > cap) return 0;
+    snprintf(list + n, cap - n, "%s%c:", n ? " " : "", norm[0]);
+    return 1;
+}
+
+/* ---- what the confined game must read, probed at its start ----
+   LONGSHOT_SANDBOX_NEEDS: paths joined by '|' (a character no Windows name has), each a folder (listed) or a file (read).
+   The confined game opens each before anything else; one it cannot ends it with SBXW_NEED_EXIT, the path on its stderr,
+   and the outer process then starts the game unconfined, a player's script mods held (HOS_SANDBOX=strict: not at all) */
+#define SBXW_NEED_EXIT 72u
+#define SBXW_NEEDS_MAX 8192u
+static inline int sbxw_needs_add(char *list, size_t cap, const char *path) {
+    if (!path || !*path || strchr(path, '|')) return 0;
+    const size_t n = strlen(list), k = strlen(path);
+    if (n + k + 2 > cap) return 0;
+    if (n) list[n] = '|';
+    memcpy(list + n + (n ? 1 : 0), path, k + 1);
+    return 1;
+}
+/* the next path of list from *at into out: 1, 0 at the end (a path too long for out is skipped) */
+static inline int sbxw_needs_next(const char *list, size_t *at, char *out, size_t cap) {
+    while (list[*at]) {
+        const char *p = list + *at;
+        const size_t k = strcspn(p, "|");
+        *at += k + (p[k] == '|');
+        if (k && k < cap) {
+            memcpy(out, p, k), out[k] = 0;
+            return 1;
+        }
+    }
+    return 0;
 }

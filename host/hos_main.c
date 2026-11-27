@@ -673,7 +673,8 @@ static void recover_writes(void) {
 static int env_sandbox_own(const char *name) {
     return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_PROBE");
+           !strcmp(name, "LONGSHOT_SANDBOX_PROBE") || !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
+           !strcmp(name, "LONGSHOT_SANDBOX_NEEDS");
 }
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};

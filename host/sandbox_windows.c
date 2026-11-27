@@ -8,7 +8,9 @@
      game has no network (spec 12.5), and no device class beyond what every AppContainer has.
    - The relaunch: CreateProcessW of this executable with the same command line, STARTUPINFOEX holding
      PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES (the container's SID, no capability) and PROC_THREAD_ATTRIBUTE_HANDLE_LIST
-     (the standard handles alone, so a launcher that reads the game's output still does), suspended, put in a job object
+     (standard handles of this process's own making, NUL and two pipes relayed to this process's stdout and stderr, never
+     the caller's, so a launcher that reads the game's output still does; and the player's .nup, opened here: the game
+     reads through it whatever its grant did), suspended, put in a job object
      (KILL_ON_JOB_CLOSE: a launcher that ends this process ends the confined game too), then let go. Its environment is this
      one with LONGSHOT_BROKER_PIPE (the broker's pipe), LONGSHOT_SANDBOX_NOTE (these lines, for its log) and TMP/TEMP (the
      user folder's temp\). This process then serves the broker until every process of the job has ended, and ends with the
@@ -20,8 +22,11 @@
      %LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt (a folder no grant reaches, so the container cannot change the
      record), and `longshot --sandbox-revoke` (for the launcher, at uninstall or when the player turns the sandbox off) takes
      those back from the container's SID, derived from its name, and deletes the profile.
-   - A failure at any step (no userenv.dll, a folder on a drive with no ACLs such as exFAT, a folder this user may not change
-     the ACL of, the pipe, the job, the process) leaves the game unconfined, as it would have been, with a line in its log
+   - A drive with no ACLs (FAT32, exFAT) is skipped, its files said not protected from mods, and the confined game first
+     checks it can read what it needs (LONGSHOT_SANDBOX_NEEDS): when it cannot, it ends with SBXW_NEED_EXIT and the game
+     runs here unconfined. A file's grant that fails (the .nup's, error 5) is said and left.
+   - A failure at any other step (no userenv.dll, a folder this user may not change the ACL of, the pipe, the job, the
+     process) leaves the game unconfined, as it would have been, with a line in its log
      saying which; HOS_SANDBOX=strict ends the start instead.
    - A confined game that was made and that Windows then could not load (0xc0000142 and its kin, no client at the broker:
      host/sandbox_win_diag.h) is never started unconfined: it is probed under a debugger, started again confined if a probe
@@ -86,6 +91,10 @@ const char *hos_nfc_dir(void);        /* (host/nn_nfp.c) */
 extern const char *hos_user_dir;     /* (host/nn_fs.c: the saves' folder hos_main.c user_dir_early chose, before this) */
 
 static int confined, network_closed, exit_code;
+/* (the outer process's, for every confined start: the .nup's handle the child inherits, what it must read, the drives
+   with no ACLs) */
+static HANDLE nup_handle = INVALID_HANDLE_VALUE;
+static char needs[SBXW_NEEDS_MAX], unprotected[64];
 static char said[SBXW_NOTE_MAX + 1024];
 static size_t said_n;
 
@@ -500,21 +509,63 @@ static int revoke_all(void) {
 }
 
 /* ---- the relaunch ---- */
-/* the standard handles worth passing (a file, a pipe, a console), each once, made inheritable: their count */
-static int std_handles(HANDLE out[3], HANDLE std[3]) {
-    static const DWORD which[3] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
-    int n = 0;
-    for (int i = 0; i < 3; i++) {
-        HANDLE h = GetStdHandle(which[i]);
-        std[i] = NULL;
-        if (!h || h == INVALID_HANDLE_VALUE || GetFileType(h) == FILE_TYPE_UNKNOWN) continue;
-        if (!SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) continue;
-        std[i] = h;
-        int dup = 0;
-        for (int k = 0; k < n; k++) dup |= out[k] == h;
-        if (!dup) out[n++] = h;   /* (a handle twice in the list is refused) */
+/* The confined game's standard handles are never the caller's: a console's handles or a pipe a shell made (PowerShell's
+   redirection, a subshell's `> file 2>&1`) are objects of the caller's that a process started into an AppContainer may
+   be refused while it starts, and Windows then ends it before main with 0xc0000142. This process makes its own: stdin
+   NUL, stdout and stderr each an anonymous pipe whose write end the game inherits alone, and a thread of this process
+   copies each to this process's own stdout and stderr (whatever they are: a console, a file, a launcher's pipe), so the
+   game's output still reaches whoever reads this process's. A relay ends when the game's write end closes (every
+   process of the job gone) */
+static HANDLE relays[8];
+static int nrelays;
+typedef struct { HANDLE from, to; } Relay;
+static DWORD WINAPI relay_run(void *arg) {
+    Relay r = *(Relay *)arg;
+    free(arg);
+    char buf[4096];
+    DWORD got = 0, put = 0;
+    while (ReadFile(r.from, buf, sizeof buf, &got, NULL) && got) {
+        for (DWORD at = 0; r.to && at < got; at += put)   /* (none to write to: read and dropped, so the game never blocks) */
+            if (!WriteFile(r.to, buf + at, got - at, &put, NULL) || !put) {
+                r.to = NULL;
+                break;
+            }
     }
-    return n;
+    CloseHandle(r.from);
+    return 0;
+}
+/* the game's three standard handles made (inheritable, into std[3]; its stdout and stderr pipes relayed to this
+   process's): 1, 0 when a pipe or NUL could not be made */
+static int std_handles(HANDLE std[3]) {
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
+    std[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, NULL);
+    if (std[0] == INVALID_HANDLE_VALUE) return std[0] = std[1] = std[2] = NULL, 0;
+    static const DWORD which[2] = {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    for (int i = 0; i < 2; i++) {
+        HANDLE rd = NULL, wr = NULL;
+        Relay *r = (Relay *)malloc(sizeof *r);
+        if (!r || !CreatePipe(&rd, &wr, &inherit, 0) || !SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0)) {
+            free(r);
+            if (rd) CloseHandle(rd);
+            if (wr) CloseHandle(wr);
+            for (int k = 0; k <= i; k++)
+                if (std[k]) CloseHandle(std[k]);
+            return std[0] = std[1] = std[2] = NULL, 0;
+        }
+        HANDLE to = GetStdHandle(which[i]);
+        r->from = rd, r->to = to && to != INVALID_HANDLE_VALUE && GetFileType(to) != FILE_TYPE_UNKNOWN ? to : NULL;
+        HANDLE t = CreateThread(NULL, 64 * 1024, relay_run, r, 0, NULL);
+        if (!t) CloseHandle(rd), free(r);   /* (no relay: the pipe's reader gone, the game's writes fail, and it runs on) */
+        else if (nrelays < (int)(sizeof relays / sizeof *relays)) relays[nrelays++] = t;
+        else CloseHandle(t);
+        std[1 + i] = wr;
+    }
+    return 1;
+}
+/* the relays given time to copy what the game wrote last (its write ends closed when it ended) */
+static void relays_finish(void) {
+    if (nrelays) WaitForMultipleObjects((DWORD)nrelays, relays, TRUE, 3000);
+    fflush(stdout), fflush(stderr);
 }
 /* this process's environment with sets added (sbxw_env_build), as a block for CreateProcessW: malloc'd */
 static wchar_t *child_env(const char *const *sets) {
@@ -565,10 +616,10 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
         return *why = "the job object could not be made", NULL;
     }
     static char set_pipe[SBXW_PIPE_MAX + 32], set_note[SBXW_NOTE_MAX + 32], set_tmp[SBXW_PATH_MAX + 8], set_temp[SBXW_PATH_MAX + 8];
-    static char set_user[SBXW_PATH_MAX + 32];
+    static char set_user[SBXW_PATH_MAX + 32], set_nup[64], set_needs[SBXW_NEEDS_MAX + 32];
     snprintf(set_pipe, sizeof set_pipe, "LONGSHOT_BROKER_PIPE=%s", pipe_name);
     snprintf(set_note, sizeof set_note, "LONGSHOT_SANDBOX_NOTE=%.*s", (int)(said_n < SBXW_NOTE_MAX ? said_n : SBXW_NOTE_MAX), said);
-    const char *sets[8] = {set_pipe, set_note};
+    const char *sets[12] = {set_pipe, set_note};
     int nset = 2;
     if (temp && is_dir(temp)) {
         snprintf(set_tmp, sizeof set_tmp, "TMP=%s", temp), snprintf(set_temp, sizeof set_temp, "TEMP=%s", temp);
@@ -578,14 +629,25 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
     if (user && snprintf(set_user, sizeof set_user, "LONGSHOT_SANDBOX_USER=%s", user) < (int)sizeof set_user) sets[nset++] = set_user;
     /* (a probe: main ends at once, and its heap is a run's, not a debugged process's) */
     if (how & START_PROBE) sets[nset++] = "LONGSHOT_SANDBOX_PROBE=1", sets[nset++] = "_NO_DEBUG_HEAP=1";
+    char hv[24];
+    const int nup_passed = nup_handle != INVALID_HANDLE_VALUE && sbxw_handle_text((uint64_t)(uintptr_t)nup_handle, hv, sizeof hv);
+    if (nup_passed) snprintf(set_nup, sizeof set_nup, SBXW_NUP_HANDLE_ENV "=%s", hv), sets[nset++] = set_nup;
+    if (needs[0]) snprintf(set_needs, sizeof set_needs, SBXW_NEEDS_ENV "=%s", needs), sets[nset++] = set_needs;
+
     wchar_t *envblock = child_env(sets);
     wchar_t exe[MAX_PATH * 4];
     const DWORD exe_n = GetModuleFileNameW(NULL, exe, MAX_PATH * 4);   /* (the real one: bin\longshot.exe, not hos_game_path_w's) */
     const wchar_t *line = GetCommandLineW();
     wchar_t *cmd = (wchar_t *)malloc((wcslen(line) + 1) * sizeof *cmd);   /* (CreateProcessW may write into it) */
     if (cmd) wcscpy(cmd, line);
-    HANDLE pass[3], std[3];
-    const int npass = std_handles(pass, std);
+    HANDLE std[3], pass[4];
+    const int have_std = std_handles(std);
+    int npass = 0;
+    if (have_std) pass[npass++] = std[0], pass[npass++] = std[1], pass[npass++] = std[2];
+    if (nup_passed) pass[npass++] = nup_handle;   /* (the .nup's: read through it, whatever its grant did) */
+    /* (a caller with no console of its own, a subshell's or a launcher's: the game gets none either, rather than a new
+       console Windows would make for it inside the container. Its output goes through the relays) */
+    const DWORD console = GetConsoleWindow() || GetConsoleCP() ? 0 : DETACHED_PROCESS;
     SECURITY_CAPABILITIES caps;
     memset(&caps, 0, sizeof caps);
     caps.AppContainerSid = sid, caps.Capabilities = NULL, caps.CapabilityCount = 0;   /* (none: no internetClient, no network) */
@@ -595,7 +657,7 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof si);
     si.StartupInfo.cb = sizeof si;
-    if (npass) {
+    if (have_std) {
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         si.StartupInfo.hStdInput = std[0], si.StartupInfo.hStdOutput = std[1], si.StartupInfo.hStdError = std[2];
     }
@@ -611,10 +673,11 @@ static HANDLE start_confined(PSID sid, const char *temp, const char *user, const
                                                                                  &mitigations, sizeof mitigations, NULL, NULL));
     si.lpAttributeList = list;
     const int started = ready && CreateProcessW(exe, cmd, NULL, NULL, npass ? TRUE : FALSE,
-                                                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
+                                                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | console |
                                                     ((how & START_PROBE) ? DEBUG_ONLY_THIS_PROCESS : 0), envblock,
                                                 NULL, &si.StartupInfo, &pi);
     DWORD err = started ? 0 : GetLastError();
+    for (int i = 0; have_std && i < 3; i++) CloseHandle(std[i]);   /* (the game's own now: its relays end when it closes them) */
     if (listed) DeleteProcThreadAttributeList(list);
     free(list), free(cmd), free(envblock);
     if (started && (!AssignProcessToJobObject(*job, pi.hProcess) || ResumeThread(pi.hThread) == (DWORD)-1)) {
@@ -830,6 +893,27 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         goto done;
     }
     for (int i = 0; i < plan.ndropped; i++) say("sandbox: not granted: %s (%s)", plan.dropped[i].path, plan.dropped[i].why);
+    /* (the .nup opened here, as host/romfs_index.c opens it, and inherited: the confined game reads through this handle
+       whatever the .nup's grant does, host/sandbox_win_plan.h "the .nup's handle") */
+    unprotected[0] = needs[0] = 0;
+    if (in.nup) {
+        SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
+        wchar_t *w = wide_of(in.nup);
+        nup_handle = w ? CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL)
+                       : INVALID_HANDLE_VALUE;
+        free(w);
+        if (nup_handle == INVALID_HANDLE_VALUE)
+            say("sandbox: the .nup %s could not be opened here (error %lu): the confined game opens it itself",
+                in.nup, (unsigned long)GetLastError());
+    }
+    /* (what the confined game must read, probed at its start: the game folder, its user folder, the RomFS or the .nup when
+       no handle carries it, an image from elsewhere) */
+    sbxw_needs_add(needs, sizeof needs, game);
+    if (f.user && is_dir(f.user)) sbxw_needs_add(needs, sizeof needs, f.user);
+    if (in.romfs) sbxw_needs_add(needs, sizeof needs, in.romfs);
+    if (in.image) sbxw_needs_add(needs, sizeof needs, in.image);
+    if (in.nup && nup_handle == INVALID_HANDLE_VALUE) sbxw_needs_add(needs, sizeof needs, in.nup);
 
     /* the grants: each folder made first. A folder's that fails is a failure (the game would not run, or not save); a file's,
        or a folder's that is not there, is said and left (that setting is then not kept) */
@@ -843,17 +927,32 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         DWORD err = 0;
         const int r = grant(g->path, g->access, sid, &err);
         added[i] = r == 1, fresh += r == 1;
-        if (r) say("sandbox: allowed %s %s (%s)%s", sbxw_access_name(g->access), g->path, g->why, r == 2 ? ", granted before" : "");
-        else if (sbxw_access_is_file(g->access) || !exists(g->path)) say("sandbox: not granted: %s (error %lu)", g->path, (unsigned long)err);
-        else {
-            snprintf(reason, sizeof reason, err == ERROR_NOT_SUPPORTED ? "%s is on a drive with no permissions to grant (FAT or exFAT)"
-                                                                       : "%s could not be granted to the AppContainer (error %lu)",
-                     g->path, (unsigned long)err);
+        if (r) {
+            say("sandbox: allowed %s %s (%s)%s", sbxw_access_name(g->access), g->path, g->why, r == 2 ? ", granted before" : "");
+            continue;
+        }
+        const int is_nup = in.nup && sbxw_same(g->path, in.nup);
+        switch (sbxw_grant_failed(g->access, exists(g->path), (uint32_t)err)) {
+        case SBXW_GF_NO_ACLS:   /* (no permissions there to grant, nor to keep anyone out: the confined game probes it reads them) */
+            sbxw_drive_note(unprotected, sizeof unprotected, g->path);
+            say("sandbox: not granted: %s is on a drive with no permissions (FAT32 or exFAT): skipped; the confined game reads "
+                "it as any program may, and files on that drive are NOT protected from mods", g->path);
+            break;
+        case SBXW_GF_SAY:
+            say("sandbox: not granted: %s (error %lu%s)%s", g->path, (unsigned long)err,
+                err == ERROR_ACCESS_DENIED ? ": this account may not change its permissions" : "",
+                is_nup && nup_handle != INVALID_HANDLE_VALUE ? "; the game reads it through a handle this process opened" : "");
+            break;
+        default:
+            snprintf(reason, sizeof reason, "%s could not be granted to the AppContainer (error %lu)", g->path, (unsigned long)err);
             *why = reason, failed = 1;
         }
     }
     record_grants(record_dir, record, &plan, added);   /* (what was added is recorded, a start that failed half way too) */
     if (failed) goto done;
+    if (unprotected[0])
+        say("sandbox: WARNING: files on %s are not protected from mods (a drive with no permissions: FAT32 or exFAT); the "
+            "game runs confined, a player's script mods with it. NTFS keeps them out", unprotected);
     if (fresh && record) say("sandbox: %d grants added this start, recorded in %s (longshot --sandbox-revoke takes them back)", fresh, record);
 
     /* the broker's pipe, before the game: it connects at its first instructions */
@@ -877,9 +976,20 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         goto done;
     }
     exit_code = hos_broker_win_serve(pipe, name, job, game_process, sid, game);
+    if ((uint32_t)exit_code == SBXW_NEED_EXIT && !hos_broker_win_reached()) {
+        /* (the confined game could not read what it needs, its stderr said which: on a drive with no permissions to grant,
+           that drive's files are as any program's; the game runs here unconfined, a player's script mods held) */
+        relays_finish();
+        said_n = before, said[said_n] = 0;
+        *why = "the confined game could not read a folder or file it needs (the game's stderr names it; a drive with no "
+               "permissions to grant, FAT32 or exFAT, may refuse an AppContainer)";
+        goto done;
+    }
     served = 1;   /* (the job, the game's handle and the SID stay until the process ends: the broker's threads may still hold them) */
     if (sbxw_never_ran((uint32_t)exit_code, hos_broker_win_reached())) recover(&launch, pipe, job, (uint32_t)exit_code);
+    relays_finish();
 done:
+    if (!served && nup_handle != INVALID_HANDLE_VALUE) CloseHandle(nup_handle), nup_handle = INVALID_HANDLE_VALUE;
     if (sid_text) LocalFree(sid_text);
     if (user_sid) LocalFree(user_sid);
     if (!served) FreeSid(sid);
@@ -898,6 +1008,27 @@ static void inside(void) {
             if (sbxw_note_line_ok(line, len)) say("%.*s", (int)len, line);
             line = end ? end + 1 : NULL;
         }
+    /* (what it must read, before anything else: one it cannot ends it, and the outer process starts the game unconfined) */
+    static char list[SBXW_NEEDS_MAX];
+    const DWORD ln = GetEnvironmentVariableA(SBXW_NEEDS_ENV, list, sizeof list);
+    size_t at = 0;
+    char need[SBXW_PATH_MAX];
+    while (ln && ln < sizeof list && sbxw_needs_next(list, &at, need, sizeof need)) {
+        wchar_t *w = wide_of(need);
+        HANDLE h = w ? CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS, NULL)
+                     : INVALID_HANDLE_VALUE;
+        const DWORD e = GetLastError();
+        free(w);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+            continue;
+        }
+        fprintf(stderr, "sandbox: the confined game cannot read %s (error %lu): starting it again unconfined\n", need, (unsigned long)e);
+        fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);
+    }
+    SetEnvironmentVariableA(SBXW_NEEDS_ENV, NULL);
     confined = 1;
     const int caps = token_capabilities();
     network_closed = caps == 0;

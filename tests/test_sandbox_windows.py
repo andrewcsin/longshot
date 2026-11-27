@@ -532,7 +532,52 @@ static void diagnosis(void) {
           sbxw_env_build(entries, NULL, merged, 8) == 1 && !strcmp(merged[0], "A=1"));
 }
 
+/* a player's report (Windows 11): the .nup's read grant failed with error 5, which ended the start with nup_moved; a drive
+   with no ACLs ended confinement */
+static void handles_and_failures(void) {
+    char t[24];
+    uint64_t h = 0;
+    CHECK("nup handle: written", sbxw_handle_text(0x1a4, t, sizeof t) && !strcmp(t, "0x1a4"));
+    CHECK("nup handle: read back", sbxw_handle_parse(t, &h) && h == 0x1a4);
+    CHECK("nup handle: 0, a low bit, past 32 bits refused",
+          !sbxw_handle_text(0, t, sizeof t) && !sbxw_handle_text(0x1a5, t, sizeof t) && !sbxw_handle_text(1ull << 32, t, sizeof t));
+    CHECK("nup handle: not hex, empty, too long, a low bit refused",
+          !sbxw_handle_parse("1a4", &h) && !sbxw_handle_parse("0x", &h) && !sbxw_handle_parse("0x1a4g", &h) &&
+          !sbxw_handle_parse("0x100000000", &h) && !sbxw_handle_parse("0x1a6", &h) && !sbxw_handle_parse("0x0", &h) &&
+          !sbxw_handle_parse(NULL, &h));
+    CHECK("the .nup's grant refused (error 5): said, never the start's end",
+          sbxw_grant_failed(SBXW_FILE_READ, 1, 5) == SBXW_GF_SAY);
+    CHECK("a folder on FAT32/exFAT: skipped, confined anyway",
+          sbxw_grant_failed(SBXW_READ, 1, SBXW_ERROR_NOT_SUPPORTED) == SBXW_GF_NO_ACLS &&
+          sbxw_grant_failed(SBXW_WRITE, 1, SBXW_ERROR_NOT_SUPPORTED) == SBXW_GF_NO_ACLS &&
+          sbxw_grant_failed(SBXW_FILE_READ, 1, SBXW_ERROR_NOT_SUPPORTED) == SBXW_GF_NO_ACLS);
+    CHECK("a folder there refused on NTFS: the confined start ends", sbxw_grant_failed(SBXW_WRITE, 1, 5) == SBXW_GF_FAIL);
+    CHECK("a folder not there: said", sbxw_grant_failed(SBXW_WRITE, 0, 5) == SBXW_GF_SAY);
+    char drives[16] = "";
+    CHECK("drives noted once each", sbxw_drive_note(drives, sizeof drives, "e:\\Games\\x.nup") &&
+                                    sbxw_drive_note(drives, sizeof drives, "E:\\Other") &&
+                                    sbxw_drive_note(drives, sizeof drives, "F:\\Games") && !strcmp(drives, "E: F:"));
+    CHECK("a drive note that does not fit", !sbxw_drive_note(drives, 6, "G:\\x"));
+    char needs[64] = "", one[SBXW_PATH_MAX];
+    size_t at = 0;
+    CHECK("needs: added", sbxw_needs_add(needs, sizeof needs, "D:\\Game") && sbxw_needs_add(needs, sizeof needs, "E:\\a.nup") &&
+                          !strcmp(needs, "D:\\Game|E:\\a.nup"));
+    CHECK("needs: a '|' refused, a full list refused", !sbxw_needs_add(needs, sizeof needs, "D:\\a|b") &&
+                                                      !sbxw_needs_add(needs, 20, "D:\\Longer\\path"));
+    CHECK("needs: read back in order", sbxw_needs_next(needs, &at, one, sizeof one) && !strcmp(one, "D:\\Game") &&
+                                       sbxw_needs_next(needs, &at, one, sizeof one) && !strcmp(one, "E:\\a.nup") &&
+                                       !sbxw_needs_next(needs, &at, one, sizeof one));
+    at = 0;
+    CHECK("needs: empty parts skipped", sbxw_needs_next("||D:\\x|", &at, one, sizeof one) && !strcmp(one, "D:\\x"));
+    CHECK("the probe's exits differ", SBXW_NEED_EXIT != SBXW_PROBE_EXIT && !sbxw_loader_status(SBXW_NEED_EXIT) &&
+                                      !sbxw_never_ran(SBXW_NEED_EXIT, 0));
+    const char *entries[] = {"A=1", "LONGSHOT_NUP_HANDLE=0x10", "longshot_sandbox_needs=C:\\x", NULL}, *merged[8];
+    CHECK("an inherited nup handle or needs list never reaches the confined game",
+          sbxw_env_build(entries, NULL, merged, 8) == 1 && !strcmp(merged[0], "A=1"));
+}
+
 int main(void) {
+    handles_and_failures();
     decide();
     paths();
     plan();
@@ -563,8 +608,27 @@ def test_source():
     check("CREATE_SUSPENDED" in start and start.index("CreateProcessW(") < start.index("AssignProcessToJobObject(") <
           start.index("ResumeThread("), "the game is started suspended, put in the job, then let go")
     check("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE" in start, "a launcher that ends the broker ends the confined game")
-    check("PROC_THREAD_ATTRIBUTE_HANDLE_LIST" in start and "std_handles(pass, std)" in start,
-          "only the standard handles are inherited")
+    check("PROC_THREAD_ATTRIBUTE_HANDLE_LIST" in start and "std_handles(std)" in start and "pass[npass++] = nup_handle" in start,
+          "only the game's own standard handles and the .nup's are inherited")
+    # (0xc0000142 with a subshell's redirected output: the caller's handles are never the game's; its own pipes, relayed)
+    stdh = block(sbx, "static int std_handles(HANDLE std[3]) {")
+    check("GetStdHandle(" not in stdh.split("HANDLE to = GetStdHandle(")[0] and "CreatePipe(" in stdh and 'L"NUL"' in stdh and
+          "HANDLE_FLAG_INHERIT, 0" in stdh and "relay_run" in stdh, "the game's stdout and stderr are pipes of this process's, relayed")
+    check("DETACHED_PROCESS" in start and "GetConsoleWindow()" in start, "no console of its own made for a game whose caller has none")
+    check("CloseHandle(std[i])" in start, "this process's copies of the game's ends closed, so the relays end")
+    # (the .nup: opened here and inherited; its grant refused is said; a FAT drive skipped; a needs probe's fallback)
+    relaunch_ = block(sbx, "static int relaunch(int argc, char **argv, const char *game, const char **why) {")
+    check("nup_handle = w ? CreateFileW(" in relaunch_ and "&inherit" in relaunch_ and "sbxw_grant_failed(" in relaunch_ and
+          "SBXW_GF_NO_ACLS" in relaunch_ and "NOT protected from mods" in relaunch_,
+          "the .nup's handle, a refused file grant and a drive with no ACLs")
+    check("SBXW_NEED_EXIT && !hos_broker_win_reached()" in relaunch_ and relaunch_.index("SBXW_NEED_EXIT") < relaunch_.index("served = 1;"),
+          "a confined game that cannot read what it needs: the start goes on unconfined, never served as confined")
+    inner = block(sbx, "static void inside(void) {")
+    check(inner.index("SBXW_NEEDS_ENV") < inner.index("confined = 1;") and "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
+          "the confined game probes what it needs before anything else")
+    ix = (ROOT / "host/romfs_index.c").read_text(encoding="utf-8")
+    check("SBXW_NUP_HANDLE_ENV" in ix and "FILE_TYPE_DISK" in ix and "nup_denied:" in ix and "ERROR_ACCESS_DENIED" in ix,
+          "the .nup's reader takes the passed handle, and says denied apart from gone")
     check("JOB_OBJECT_LIMIT_BREAKAWAY_OK" not in code, "nothing breaks away from the job")
     relaunch = block(sbx, "static int relaunch(int argc, char **argv, const char *game, const char **why) {")
     check(relaunch.index("grant(g->path") < relaunch.index("hos_broker_win_listen(") < relaunch.index("start_confined("),
@@ -638,6 +702,9 @@ def test_source():
     rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
     check(rest.index("longshot_log.txt") < rest.index("    game_init();"), "the sandbox before the log and the game side's start")
     allowed = block(main, "static int env_sandbox_own(const char *name) {")   # (env_line_allowed's and HOS_ENV_FILE's refusals)
+    check('"LONGSHOT_NUP_HANDLE"' in allowed and '"LONGSHOT_SANDBOX_NEEDS"' in allowed and
+          "SW(LONGSHOT_NUP_HANDLE," in (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8"),
+          "the .nup's handle and the needs list are refused from longshot_env.txt and have their rows")
     check('"LONGSHOT_BROKER_PIPE"' in allowed and '"LONGSHOT_SANDBOX_NOTE"' in allowed,
           "the broker's pipe and the note are refused from longshot_env.txt")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")

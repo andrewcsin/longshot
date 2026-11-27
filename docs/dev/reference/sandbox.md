@@ -339,6 +339,29 @@ folder once to set its grant (a few seconds on a slow disk); later starts find i
 
 `TMP` and `TEMP` are the user folder's `temp\` for the confined game (your own `%TEMP%` is not granted).
 
+**Your `.nup`** is opened by the first process, read-only, and the confined game reads its files through that handle
+(inherited, its value in `LONGSHOT_NUP_HANDLE`; [the game files' index](../../../host/romfs_index.c) takes it once and
+checks the `.nup`'s size and TOC as for one it opened itself). Its read grant is still added, but one your account may not
+make (error 5: a `.nup` on another drive whose permissions are not yours to change) is only a log line,
+`sandbox: not granted: ...nup (error 5: this account may not change its permissions); the game reads it through a handle
+this process opened`, and the game plays confined. A `.nup` the game cannot read stops with `nup_denied` (there, but not
+readable), apart from `nup_moved` (not there, or not the one the game was built from).
+
+**Its standard handles** are never the caller's: a shell's redirection (PowerShell's, a subshell's `> file 2>&1`) or a
+console made objects a process started into an AppContainer could be refused as it started, and Windows ended it with
+`0xc0000142` before `main()`. The first process gives the game `NUL` as its input and a pipe of its own for each of its
+output and error, which a thread copies to the first process's own (a console, a file, a launcher's pipe: the game's
+output reaches whoever reads the first process's, in order per stream). A caller with no console gives the game none
+(`DETACHED_PROCESS`), rather than a new one Windows would make for it inside the container.
+
+**A drive with no permissions** (FAT32, exFAT: a USB stick, an SD card) has no grants to make: each grant there is
+skipped with a log line, and the game starts confined anyway. Files on that drive are **not protected from mods**
+(nothing there can keep a program out), and the log says so plainly: `sandbox: WARNING: files on E: are not protected
+from mods ...`; a player's script mods run, with that warning. The confined game first checks it can read what it needs
+(`LONGSHOT_SANDBOX_NEEDS`: the game folder, the user folder, a RomFS folder or an image from elsewhere, the `.nup` when no
+handle carries it); when one is refused it ends at once (exit 72, the path on its error output), and the first process
+starts the game unconfined, a player's script mods held, the log saying why (`HOS_SANDBOX=strict`: not at all).
+
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
 the container alone and that only a process in the game's job and container may use: opening links and the log folders, taking a grant back in the profile's `trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
 its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder (each file opened as the game would open it, so the broker reads nothing the game could not):
@@ -369,8 +392,8 @@ What Linux has and Windows does not need: the session bus's filter. `hos_broker_
 `HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".
 
 **When it cannot confine**, the game runs as before, unconfined, and the log says why: a Windows without AppContainers
-(before 8), a game or user folder on a drive with no permissions to grant (FAT32, exFAT: a USB stick, an SD card), a
-folder whose permissions your account may not change, a game folder on a network share. `HOS_SANDBOX=strict` refuses
+(before 8), a folder whose permissions your account may not change (a file's, such as the `.nup`'s, is only said), a game
+folder on a network share, a drive with no permissions whose files the confined game then cannot read (above). `HOS_SANDBOX=strict` refuses
 to start instead.
 
 **When Windows cannot load the confined game** (it ends with `0xc0000142`, `0xc0000135`, `0xc0000139`, `0xc0000022`,
@@ -404,7 +427,8 @@ network (by design), other processes' named objects. To be checked by a run, eac
 
 | What | Why it may fail | What to look at |
 |---|---|---|
-| **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060) | the cause is not known: the diagnosis was run under Wine, which has no AppContainer and no loader snaps | `logs\longshot_sandbox.txt`: the DLL its probes name |
+| **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060; a player's report on Windows 11 saw it only when started from a subshell with its output redirected) | thought to be the caller's standard handles or console, which the game no longer inherits (its own pipes, relayed); not yet confirmed on Windows | the game starts from a redirecting subshell; else `logs\longshot_sandbox.txt`: the DLL its probes name |
+| **A FAT32 or exFAT drive** | whether an AppContainer may read a drive with no ACLs at all | the log's `WARNING: files on ... are not protected` and a confined run; else `cannot read` on the error output and an unconfined start |
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
 | **XInput pads** | `xinput1_4` talks to the XUSB driver through a device interface | an Xbox pad moves Link |

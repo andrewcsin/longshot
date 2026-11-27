@@ -104,7 +104,9 @@ def source_contract():
         "broker_windows.c": ["ExitProcess(3);"],
         # the sandbox's own probe ends at main's first line, before a record starts (host/sandbox_win_diag.h); the others end
         # a child the sandbox started: a start that could not be finished, a probe that would not end
-        "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);", "TerminateProcess(pi.hProcess, 1);"],
+        # (and the confined game that cannot read what it needs ends there too, before the log: SBXW_NEED_EXIT)
+        "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);", "TerminateProcess(pi.hProcess, 1);",
+                              "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
         "sandbox_diag_windows.c": ["TerminateProcess(process, 1);"],
     }
     observed = {}
@@ -121,7 +123,8 @@ def source_contract():
             exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c" or (
                 rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);") or (
                 rel == "broker_windows.c" and match.group() == "ExitProcess(3);") or (
-                match.group() == "TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);") or (
+                match.group() in ("TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);",
+                                  "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);")) or (
                 match.group().startswith("TerminateProcess(") and not match.group().startswith("TerminateProcess(GetCurrentProcess(),"))
             if not exempt:
                 clean = "hos_close_finish();" if rel in ("control.c", "hos_relaunch.c", "windows_stop.c") else "hos_crash_clean_end();"

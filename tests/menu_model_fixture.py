@@ -6,7 +6,7 @@ are its appliers, presses and locks. Standard library only.
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
     from menu_model_fixture import menu_sources, output_engine
 
-menu_sources(root): vk_menu.cpp's text, menu_module.h's and every module's (gpu/vk/menu/*.cpp and *.h), for a check that
+menu_sources(root): vk_menu.cpp's text, menu_module.h's and every module's (gpu/vk/menu/*.cpp), for a check that
 looks for an applier, a tx_ text or a lock by its text.
 output_engine(root, end): gpu/vk/menu/output.cpp's output engine, for a check that compiles part of it.
 unbroken(text): text without vk_menu.cpp's breaks out of its anonymous namespace.
@@ -23,7 +23,7 @@ def _vk(root):
 def menu_sources(root=None):
     vk = _vk(root)
     return "\n".join(p.read_text(encoding="utf-8") for p in [vk / "vk_menu.cpp", vk / "menu_module.h"] +
-                     sorted((vk / "menu").glob("*.cpp")) + sorted((vk / "menu").glob("*.h")))
+                     sorted((vk / "menu").glob("*.cpp")))
 
 
 def output_engine(root=None, end=None):

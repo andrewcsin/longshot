@@ -815,9 +815,19 @@ void save() {
             if (end == std::string::npos) end = o.size();
             const std::string line = o.substr(at, end - at);
             const size_t eq = line.find('=');
-            if (eq != std::string::npos && eq > 0 && host && host->game_options_load)
-                host->game_options_load(line.substr(0, eq).c_str(), line.c_str() + eq + 1);
             at = end + 1;
+            if (eq == std::string::npos || eq == 0 || !host || !host->game_options_load) continue;
+            const std::string key = line.substr(0, eq);
+            // (#2434 f: only what the renderer changed itself goes to the game, set through it: Auto (this PC)'s steps,
+            // the first start's preset for the card, Set up for a weak laptop, a preset's rows, a value held here. A
+            // line the game has as it is was the game's own. options_version always, last: the game then takes the
+            // renderer's own lines (own_lines, the status) and the controls' from the host)
+            if (key != "options_version" && host->game_options_value) {
+                char had[4096] = {};
+                host->game_options_value(key.c_str(), had, sizeof had);
+                if (line.compare(eq + 1, std::string::npos, had) == 0) continue;
+            }
+            host->game_options_load(key.c_str(), line.c_str() + eq + 1);
         }
     }
 }

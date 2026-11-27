@@ -31,7 +31,7 @@
   "use strict";
   // (the built-ins it uses, taken once: the mod's own code runs later and may put its own names on its global)
   const ObjectC = Object, ArrayC = Array, ErrorC = Error, TypeErrorC = TypeError, JSONC = JSON, MapC = Map, SetC = Set,
-    WeakSetC = WeakSet, WeakMapC = WeakMap, PromiseC = Promise, StringC = String, SymbolC = Symbol,
+    WeakSetC = WeakSet, WeakMapC = WeakMap, DateNow = Date.now, PromiseC = Promise, StringC = String, SymbolC = Symbol,
     RangeErrorC = RangeError, MathC = Math;
   const freezeOne = ObjectC.freeze, isArray = ArrayC.isArray, is = ObjectC.is, keysOf = ObjectC.keys,
     hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
@@ -48,6 +48,11 @@
   const UI_PERMISSIONS = ["ui.hud", "ui.window", "ui.settings"];
   const MAX_ID = 2147483647;
   const RENDER_PASSES = 50;   // re-renders of one flush before it is called an update loop
+  // A flush renders for SLICE_MS at most (the clock's, whole ms): past it, a component still to render (made, or given
+  // new props) renders at the next flush, its host nodes as they were till then, so a page built whole, or a big tree
+  // drawn again, takes a few frames and no flush runs past the 5 ms a callback may (its commit after it). Each flush
+  // renders at least one fiber, so it always gets there.
+  const SLICE_MS = 2;
 
   // ---- elements ----
 
@@ -125,6 +130,8 @@
 
   const nodes = new MapC();       // node id -> host fiber
   const dirty = new SetC();       // fibers to render again
+  const deferred = new SetC();    // components left for the next flush, the slice spent (rendered then, as dirty)
+  let sliceEnd = 0;
   const roots = new SetC();       // live mounts
   const mountDirty = new SetC();  // mounts whose surface state changes (open, close)
   const gameWatchers = new SetC(); // useGame hooks: {fiber, hook}
@@ -807,6 +814,10 @@
     }
     const f = newFiber(COMPONENT_F, el.type, key, el.props, parent);
     f.hooks = [];
+    if (overSlice()) {   // (the slice spent: made now, rendered at the next flush)
+      defer(f);
+      return f;
+    }
     renderComponent(f);
     return f;
   }
@@ -835,7 +846,22 @@
     if (!f.dirty && same(f.props, el.props))
       return;
     f.props = el.props;
+    if (overSlice()) {   // (the slice spent: drawn as it was until the next flush renders it with these props)
+      defer(f);
+      return;
+    }
     renderComponent(f);
+  }
+
+  /** Whether this flush's render slice is spent */
+  function overSlice() {
+    return sliceEnd !== 0 && DateNow() >= sliceEnd;
+  }
+
+  function defer(f) {
+    f.dirty = true;
+    dirty.delete(f);
+    deferred.add(f);
   }
 
   /** A host node's text or children */
@@ -1014,6 +1040,7 @@
       return;
     f.alive = false;
     dirty.delete(f);
+    deferred.delete(f);
     if (f.kind === HOST_F) {
       nodes.delete(f.id);
       if (removeHost && f.id)
@@ -1606,6 +1633,7 @@
     ops = [];
     effects = [];
     errors = [];
+    deferred.clear();
     for (const r of roots) {
       unmount(r.fiber, false);   // (its effects' cleanups queued: they run after this flush's commit)
       r.fiber = newFiber(ROOT_F, null, "", null, null);
@@ -1671,16 +1699,40 @@
           }
         }
       }
+      // (what the last slice left, rendered first, in the order it was left (the page's order: its top first); then
+      //  what changed since, parents first)
+      let carried = deferred.size ? [...deferred] : null;
+      for (const f of deferred)
+        dirty.add(f);
+      deferred.clear();
+      sliceEnd = DateNow() + SLICE_MS;
+      let renders = 0;
       for (let pass = 0; dirty.size; pass++) {
+        if (renders && overSlice()) {   // (the rest at the next flush)
+          for (const f of dirty)
+            deferred.add(f);
+          dirty.clear();
+          break;
+        }
         if (pass >= RENDER_PASSES) {
           errors.push(new ErrorC("longshot/ui: the UI rendered " + RENDER_PASSES + " times in one frame (a component "
             + "sets state every time it renders?): the rest waits for the next frame"));
           break;
         }
-        const list = [...dirty].sort((a, b) => a.depth - b.depth);
+        let list = [...dirty].sort((a, b) => a.depth - b.depth);
+        if (carried) {
+          const first = new SetC(carried);
+          list = carried.concat(list.filter((f) => !first.has(f)));
+          carried = null;
+        }
         for (const f of list) {
           if (!f.alive || !dirty.has(f) || (f.root && f.root.dead))
             continue;
+          if (renders++ && overSlice()) {
+            deferred.add(f);
+            dirty.delete(f);
+            continue;
+          }
           const r = f.root, mark = ops.length, idMark = nextId, id = r.id;
           try {
             renderAgain(f);
@@ -1690,6 +1742,7 @@
           }
         }
       }
+      sliceEnd = 0;
       for (const r of mountDirty)
         if (!r.dead)
           syncMount(r);
@@ -1742,8 +1795,9 @@
       unwatch();
     } finally {
       flushing = false;
+      sliceEnd = 0;
     }
-    if (dirty.size || mountDirty.size || resync)
+    if (dirty.size || deferred.size || mountDirty.size || resync)
       request();
     if (errors.length) {
       const e = errors[0];

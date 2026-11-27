@@ -7183,8 +7183,22 @@ void vmap_changing(uint64_t gpu, uint64_t size) {
     const int n = texture_flush_to_guest(gpu, size);
     if (log_calls && logged < 300) logf("vk: vmap changing %#llx: %d written back", (unsigned long long)gpu, n);
 }
+void texels_written_job(const nvn_tex* t);   // (below enqueue)
 void write_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, const uint8_t* src,
                   uint64_t row, uint64_t img) {
+    // (longshot) With the render thread, the texels go into the game's memory at once, as the console's CPU write does:
+    // no wait for the GPU work submitted before it, which uses the texture's image, or a copy made when it was recorded (a
+    // texture is loaded again only at a later use that finds its pages stamped). The bookkeeping (the write-back diff's
+    // shadows, the page stamp, the textures' flags) is the render thread's, a job in order with the submits. A submit handed
+    // over before the write and not replayed yet may load the new texels, as the console's GPU, running behind the CPU,
+    // reads them: a game that needs the old ones waits for a fence first. RX_VK_TEXELS_NO_WAIT=0, or without the render
+    // thread: all GPU work first, under replay_mu, as before
+    static const bool no_wait = env_on_or("RX_VK_TEXELS_NO_WAIT", 1) && async_on();
+    if (no_wait) {
+        texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true, false);
+        if (t) texels_written_job(t);
+        return;
+    }
     finish();   // (after the submits before it read the texture)
     std::lock_guard lk(replay_mu);
     texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true);
@@ -7211,7 +7225,7 @@ void do_program_released(const nvn_prog* p) {
 // waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized textures and programs
 // are queued too, in order with the work that may still use them.
 enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEASED, JOB_REGISTER_TEXTURE, JOB_REGISTER_SAMPLER,
-               JOB_EVENT_SIGNAL };
+               JOB_EVENT_SIGNAL, JOB_TEXELS_WRITTEN };
 struct Job {
     JobKind kind;
     std::vector<uint64_t> handles;
@@ -7743,6 +7757,11 @@ void replay_thread_main() {
             break;
         case JOB_REGISTER_TEXTURE: register_texture_copy(j.id, j.tex, j.has_view ? &j.view : nullptr); break;
         case JOB_REGISTER_SAMPLER: register_sampler_copy(j.id, j.samp); break;
+        case JOB_TEXELS_WRITTEN: {   // (write_texels: a WriteTexels' bookkeeping, in order with the submits)
+            std::lock_guard lk(replay_mu);
+            texture_texels_written(&j.tex);
+            break;
+        }
         case JOB_EVENT_SIGNAL:   // (the CPU set an event: the stopped ones may go on)
             {
                 std::lock_guard ek(ev_cpu_mu);
@@ -7846,6 +7865,11 @@ void enqueue(Job&& j) {
     }
     q_jobs.push_back(std::move(j));
     q_cv.notify_one();
+}
+void texels_written_job(const nvn_tex* t) {   // (write_texels' bookkeeping, to the render thread)
+    Job j{JOB_TEXELS_WRITTEN};
+    j.tex = *t, j.has_tex = true;
+    enqueue(std::move(j));
 }
 
 void wait_queue_empty() {

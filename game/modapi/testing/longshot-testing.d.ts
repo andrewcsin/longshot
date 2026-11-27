@@ -840,8 +840,9 @@ declare module "longshot/testing" {
     /** Every text showText gave the game, and what the filters made of it ("" when one cancelled). */
     readonly texts: readonly { readonly frame: number; readonly file: string; readonly label: string; readonly text: string;
       readonly shown: string }[];
-    /** The tested mod's script CPU in each frame since it started (ms, oldest first), as its runtime counts it for the
-     *  budgets: its callbacks', its UI flush's and its collector's. On this PC's CPU: a ceiling on it is a cost check. */
+    /** The tested mod's script time in each frame since it started (ms, oldest first), as its runtime counts it for the
+     *  budgets (its callbacks', its UI flushes' (a first flush's too) and its collector's), on the real clock: the fake
+     *  game's own clocks are the test's. On this PC: a ceiling on it is a cost check. */
     readonly scriptTime: { readonly frames: readonly number[]; readonly maxMs: number };
     /** The renderer's frame statistics as longshot/stats' frame() reads them from now on (null: none, as with no
      *  renderer). Left out: 0, "" or none; `render` given: the render lines asked for are these. */

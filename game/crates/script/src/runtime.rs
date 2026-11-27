@@ -177,6 +177,9 @@ pub(crate) enum Called {
 pub struct ModStats {
     /// Its script's time in the last frame.
     pub frame_ns: i64,
+    /// The same on the real clock (the wall's, `std::time::Instant`), every call of its counted, a first UI flush's too:
+    /// what `mod test`'s cost checks read, where the host's clocks are the fake game's.
+    pub frame_real_ns: i64,
     /// A running average of it.
     pub frame_avg_ns: i64,
     /// The most.
@@ -258,6 +261,8 @@ pub(crate) struct ModState {
     pub last_fault: RefCell<String>,
     // ---- the frame's accounting
     pub frame_ns: Cell<i64>,
+    /// Its calls' time this frame on the real clock ([`ModStats::frame_real_ns`]).
+    pub frame_real_ns: Cell<i64>,
     warned_at: Cell<i64>,
     pub cost: RefCell<Cost>,
     gc_next: Cell<usize>,
@@ -338,6 +343,7 @@ impl ModState {
             last_error: RefCell::new(String::new()),
             last_fault: RefCell::new(String::new()),
             frame_ns: Cell::new(0),
+            frame_real_ns: Cell::new(0),
             warned_at: Cell::new(0),
             cost: RefCell::new(Cost::default()),
             gc_next: Cell::new(0),
@@ -615,6 +621,7 @@ impl ModState {
         let saved_budget = self.budget_ns.get();
         let api0 = self.api_cpu_ns.get();
         let script0 = self.script_cpu_ns.get();
+        let real0 = std::time::Instant::now();
         let t0 = thread_user_ns();
         let k0 = host_sys::time::thread_cpu_ns();
         let w0 = now_ns();
@@ -672,6 +679,8 @@ impl ModState {
             if !self.uncounted.get() {
                 self.frame_ns.set(self.frame_ns.get() + took);
             }
+            let real = i64::try_from(real0.elapsed().as_nanos()).unwrap_or(i64::MAX);
+            self.frame_real_ns.set(self.frame_real_ns.get().saturating_add(real));
             let mut c = self.cost.borrow_mut();
             c.cpu_ns += took;
             c.sys_ns += kernel;
@@ -923,6 +932,7 @@ impl ModState {
     /// The frame begins: its budgets start again.
     pub fn frame_begin(&self) {
         self.frame_ns.set(0);
+        self.frame_real_ns.set(0);
         self.frame_faulted.set(false);
         self.stray_polls.set(0);
         *self.cost.borrow_mut() = Cost::default();
@@ -938,9 +948,12 @@ impl ModState {
             return 0;
         }
         self.cx.update_stack_top();
+        let real0 = std::time::Instant::now();
         let c0 = thread_user_ns();
         let w0 = now_ns();
         self.cx.run_gc();
+        let real = i64::try_from(real0.elapsed().as_nanos()).unwrap_or(i64::MAX);
+        self.frame_real_ns.set(self.frame_real_ns.get().saturating_add(real));
         let cpu = thread_user_ns() - c0;
         let wall = now_ns() - w0;
         {
@@ -968,6 +981,7 @@ impl ModState {
         {
             let mut s = self.stats.borrow_mut();
             s.frame_ns = spent;
+            s.frame_real_ns = self.frame_real_ns.get();
             s.frame_avg_ns = frame_average(s.frame_avg_ns, spent);
             s.frame_max_ns = self.frame_max_ns.get();
             s.heap = self.cx.heap().used();

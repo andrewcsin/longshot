@@ -7342,11 +7342,13 @@ bool job_wait(std::unique_lock<std::mutex>& lk, Job& j, bool present_held, bool 
 /// widens itself, so that a move home of its own that crossed the rescue is undone. Nothing is handed back and forth: the
 /// render thread alone arms and disarms (rt_rescue, 1 or 0, never 1 without a handle on it), from before its first pin to
 /// when it is free for the run; a waiting thread only widens it, and counts each widening in rt_rescues, which the render
-/// thread compares with what it counted (sol's third review: no state for the two to overwrite)
+/// thread compares with what it counted (sol's third review: no state for the two to overwrite). rt_rescues: the count in
+/// its high 32 bits, the last rescuing wait's window in ms in the low ones, written whole under q_mu (rt_rescue_look), so
+/// that one read gives a rescue with its own window
 std::atomic<int> rt_rescue{0};
 std::atomic<uint64_t> rt_rescues{0};
 struct RtRescue {   // (one wait's readings, the waiting thread's own)
-    bool primed = false, freed = false;   // (freed: widened once in this wait, which is all a rescue can do)
+    bool primed = false;
     uint64_t tsc0 = 0, c0 = 0;
     int64_t t0 = 0;
 };
@@ -7691,7 +7693,6 @@ constexpr bool rt_windows = false;
 #endif
 #ifdef RT_HOME_CLOCK
 HANDLE rt_rescue_thread = nullptr;   // (the render thread, for the waiting threads: OpenThread in rt_place, kept for the run)
-std::atomic<int64_t> rt_rescue_seen{0};   // (the last rescuing wait's window, ns: for the guard's count and the log)
 /// (the render thread) rt_rescue to v: armed (1) only with a handle on it for the waiting threads
 void rt_rescue_set(int v) {
     if (!v || rt_rescue_thread) rt_rescue.store(v, std::memory_order_release);
@@ -7714,9 +7715,10 @@ uint64_t rt_free_mask() {
 /// (longshot, RX_VK_RT_HOME on; a game's thread waiting for the render thread, q_mu held) Between 100 ms steps of the wait:
 /// when for 250 ms (Guard::kWindowNs) or more of it the render thread's cycle count grew by under a quarter of the TSC's, it
 /// was held off (or blocked that long: a false rescue costs one stay, the free placement 0 gives): it is widened
-/// (rt_free_mask) and the widening counted in rt_rescues for the guard. Its readings start again after each window
+/// (rt_free_mask) and the widening counted in rt_rescues for the guard. Its readings start again after each window, so a
+/// thread still held 250 ms later (its move home crossed the widening, or nothing could run it) is widened again
 void rt_rescue_look(RtRescue& r) {
-    if (!rt_rescue.load(std::memory_order_acquire) || !rt_rescue_thread || r.freed) return void(r.primed = false);
+    if (!rt_rescue.load(std::memory_order_acquire) || !rt_rescue_thread) return void(r.primed = false);
     ULONG64 c = 0;
     if (!QueryThreadCycleTime(rt_rescue_thread, &c)) return void(r.primed = false);
     const uint64_t tsc = __rdtsc();
@@ -7725,8 +7727,8 @@ void rt_rescue_look(RtRescue& r) {
     if (t - r.t0 < rt_pin::Guard::kWindowNs) return;
     const uint64_t to = (c - r.c0) * 4 < tsc - r.tsc0 ? rt_free_mask() : 0;
     if (to && SetThreadAffinityMask(rt_rescue_thread, (DWORD_PTR)to)) {
-        rt_rescue_seen.store(t - r.t0, std::memory_order_relaxed);
-        rt_rescues.fetch_add(1, std::memory_order_release), r.freed = true;
+        const uint64_t ms = (uint64_t)std::min<int64_t>((t - r.t0) / 1000000, 0xffffffffll);
+        rt_rescues.store((((rt_rescues.load(std::memory_order_relaxed) >> 32) + 1) << 32) | ms, std::memory_order_release);
     }
     r.tsc0 = tsc, r.c0 = c, r.t0 = t;
 }
@@ -7976,14 +7978,16 @@ void rt_home_frame() {
         h.rescues_seen = n;   // (that hold counted now, and the widening made its own: a move home may have crossed it)
         if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)rt_free_mask()))
             return rt_home_off("SetThreadAffinityMask failed after a waiting thread's rescue");
-        const int64_t seen = rt_rescue_seen.load(std::memory_order_relaxed);
-        const bool counted = g.rescued(now, seen) == rt_pin::Guard::Act::Widen;
-        h.t_prev = now, h.primed = false;
-        if (counted && g.holds <= 8)
-            logf("vk: RX_VK_RT_HOME: held off its core so that it could not present (hold %llu, rescue %llu): a game's thread waited "
-                 "for it %.0f ms while it ran under a quarter of that: free to move to %#llx for %.0f s", (unsigned long long)g.holds,
-                 (unsigned long long)g.rescues, seen / 1e6, (unsigned long long)h.wide, g.hold_stay / 1e9);
-        return;
+        const int64_t seen = (int64_t)(n & 0xffffffffull) * 1000000;
+        if (g.rescued(now, seen) == rt_pin::Guard::Act::Widen) {   // (wide already: its stay goes on, ticked below)
+            h.t_prev = now, h.primed = false;
+            if (g.holds <= 8)
+                logf("vk: RX_VK_RT_HOME: held off its core so that it could not present (hold %llu, rescue %llu): a game's thread "
+                     "waited for it %.0f ms while it ran under a quarter of that: free to move to %#llx for %.0f s",
+                     (unsigned long long)g.holds, (unsigned long long)g.rescues, seen / 1e6, (unsigned long long)h.wide,
+                     g.hold_stay / 1e9);
+            return;
+        }
     }
     if (!h.ns_per_tsc) {   // (the TSC's rate, once a second has gone: until then nothing is judged)
         const uint64_t tsc = __rdtsc();

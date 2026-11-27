@@ -1228,21 +1228,28 @@ static void rescue() {
     // (held off through the wait, from the start on (no TSC rate needed): it runs none of 1 s)
     fx::reset();
     const uint64_t r0 = rt_rescues.load();
+    // (each window of 300 ms it stays held: widened again, as it must be when its own move home crossed the first widening
+    // (sol's fourth review))
     int at = starve(0, 10);
-    CHECK(at == 5 && fx::aff_calls == 1 && fx::aff_mask == 0xffff && rt_rescues.load() == r0 + 1 && fx::game_timed == 10
-          && fx::game_plain == 0 && starve_n == 10, "held off while the game waits: widened at its 4th look (seen at the 5th step), "
-          "once (at %d, %d calls, %llu rescues, %d timed waits)", at, fx::aff_calls, (unsigned long long)(rt_rescues.load() - r0),
-          fx::game_timed);
+    CHECK(at == 5 && fx::aff_calls == 2 && fx::aff_mask == 0xffff && (rt_rescues.load() >> 32) == (r0 >> 32) + 2
+          && (rt_rescues.load() & 0xffffffffull) == 300 && fx::game_timed == 10 && fx::game_plain == 0 && starve_n == 10,
+          "held off while the game waits: widened at its 4th look (seen at the 5th step), and again at its 7th (at %d, %d calls, "
+          "%llu rescues, %llu ms, %d timed waits)", at, fx::aff_calls, (unsigned long long)((rt_rescues.load() >> 32) - (r0 >> 32)),
+          (unsigned long long)(rt_rescues.load() & 0xffffffffull), fx::game_timed);
     frame(11.5, 9.0, 2.2, 1.5, 0);
     CHECK(rt_home.guard.wide && rt_home.guard.holds == 1 && rt_home.guard.rescues == 1 && rt_home.guard.hold_stay == 2000000000ll
-          && fx::aff_calls == 2 && fx::aff_handle == (HANDLE)1 && fx::aff_mask == 0xffff
-          && fx::log.find("could not present (hold 1, rescue 1)") != std::string::npos,
+          && fx::aff_calls == 3 && fx::aff_handle == (HANDLE)1 && fx::aff_mask == 0xffff
+          && fx::log.find("could not present (hold 1, rescue 1): a game's thread waited for it 300 ms") != std::string::npos,
           "the rescue counted at the next present as a hold of 2 s, and the widening made its own (%d calls):\n%s", fx::aff_calls,
           fx::log.c_str());
     starve(0, 10);
     frame(11.5, 9.0, 2.2, 1.5, 0);
     CHECK(rt_home.guard.holds == 1 && rt_home.guard.wide, "wide: a widening again counts no hold (%llu holds)",
           (unsigned long long)rt_home.guard.holds);
+    // (a rescue before every present while wide (a driver that blocks each present): the stay still ends)
+    for (int i = 0; i < 300 && fx::aff_mask != 0xc000; i++) rt_rescues += 1ull << 32, frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(fx::aff_mask == 0xc000, "rescues at every present while wide: home after the stay all the same (%#llx)",
+          (unsigned long long)fx::aff_mask);
     until_home();
     CHECK(rt_rescue.load() == 1, "home again: still armed (state %d)", rt_rescue.load());
     // (through wait_queue_empty: the same; the stay doubled to 4 s)
@@ -1269,7 +1276,7 @@ static void rescue() {
           (unsigned long long)rt_home.guard.holds);
     // (a rescue whose widening the guard's own move home then undid: the render thread widens itself at its next present)
     bool fired = false;
-    fx::on_aff = [&](HANDLE t, uint64_t m) { if (!fired && t == (HANDLE)1 && m == 0xc000) rt_rescues++, fired = true; };
+    fx::on_aff = [&](HANDLE t, uint64_t m) { if (!fired && t == (HANDLE)1 && m == 0xc000) rt_rescues += 1ull << 32, fired = true; };
     const int64_t give = fx::now_ns + 40'000'000'000ll;
     while (!fired && fx::now_ns < give) frame(11.5, 9.0, 2.2, 1.5, 0);
     fx::on_aff = nullptr;
@@ -1555,7 +1562,7 @@ def check_source():
     need(replay.count("rt_held_wait(lk, q_space, ") == 1 and replay.count("rt_held_wait(lk, q_idle, ") == 1
          and "q_space.wait(" not in replay and "q_idle.wait(" not in replay,
          "the game's threads wait for the render thread outside rt_held_wait (a hold that keeps it from presenting goes unseen)")
-    need(replay.count("SetThreadAffinityMask(rt_rescue_thread") == 1 and replay.count("rt_rescues.fetch_add(") == 1
+    need(replay.count("SetThreadAffinityMask(rt_rescue_thread") == 1 and replay.count("rt_rescues.store(") == 1
          and "SetThreadAffinityMask(rt_rescue_thread" in block(replay, "void rt_rescue_look(RtRescue& r) {"),
          "another thread than the render thread changes its affinity elsewhere than in rt_rescue_look")
     need("SetThreadAffinityMask" not in main and "SetThreadIdealProcessor" not in main,
@@ -1700,10 +1707,15 @@ def main():
               ""), None),
             ("a rescue counted without its stay", ("rescues++;\n        return widen(now, gone, gone, gone);",
              "rescues++, holds++;\n        return wide = true, until = now + kStayNs, Act::Widen;"), None, None),
-            ("a rescue again in the same wait", None, ("rt_rescues.fetch_add(1, std::memory_order_release), r.freed = true;",
-             "rt_rescues.fetch_add(1, std::memory_order_release);"), None),
+            ("a rescue only once a wait (a crossed move home left on the core: round 7)", None,
+             ("    r.tsc0 = tsc, r.c0 = c, r.t0 = t;\n}", "    r.tsc0 = tsc, r.c0 = c, r.t0 = t + 1000000000000ll;\n}"), None),
+            ("a rescue while wide ending each present before its tick (round 7)", None,
+             ("if (g.rescued(now, seen) == rt_pin::Guard::Act::Widen) {", "if (g.rescued(now, seen) == rt_pin::Guard::Act::Widen || true) {"),
+             None),
+            ("a rescue's window not in its count (round 7)", None, ("<< 32) | ms, std::memory_order_release);", "<< 32), std::memory_order_release);"),
+             None),
             ("a rescue while disarmed", None,
-             ("if (!rt_rescue.load(std::memory_order_acquire) || !rt_rescue_thread || r.freed)", "if (!rt_rescue_thread || r.freed)"), None),
+             ("if (!rt_rescue.load(std::memory_order_acquire) || !rt_rescue_thread)", "if (!rt_rescue_thread)"), None),
             ("rt_home_off leaving the rescue armed", None, ("        rt_rescue_set(0);   // (the waiting threads' plain wait again)\n", ""), None),
             ("a rescue with the mask of the start", None, ("? rt_free_mask() : 0;", "? rt_home.wide : 0;"), None),
             ("no wake at the arming", None, ("            q_space.notify_all(), q_idle.notify_all();", "            (void)0;"), None),

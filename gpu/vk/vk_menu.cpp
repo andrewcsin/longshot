@@ -2040,6 +2040,7 @@ MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contra
     // (the preset's renderer part: its mip trimming, Auto's own state; its rows are the game's, engine_rules preset_lines)
     if (preset && opts.preset >= 1 && opts.preset <= 5) opts.budget = opts.preset;
     if (preset && opts.preset == kAutoPreset) auto_chosen();
+    if (preset) drs_reset();
     if (aniso || preset) samplers_changed();
     if (take_setting(opts.transition_autosave, now.autosave, 0, 1)) sync_transition_autosave();
     // (Button prompts take a restart, unless the host has every part of the prompts live: host/prompts.c)

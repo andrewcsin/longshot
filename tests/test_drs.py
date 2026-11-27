@@ -702,6 +702,9 @@ def check_wiring():
     preset = (ROOT / "gpu/vk/menu/preset.cpp").read_text(encoding="utf-8")
     need("gpu/vk/menu/preset.cpp", preset, "drs_publish_snapshot();")
 
+    upscaler = (ROOT / "gpu/vk/menu/upscaler.cpp").read_text(encoding="utf-8")
+    need("gpu/vk/menu/upscaler.cpp", upscaler, "drs_reset();")
+
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     need("gpu/vk/vk_replay.cpp", replay, "if (menu_drs_enabled())")
     need("gpu/vk/vk_replay.cpp", replay, "menu_drs_tick(")

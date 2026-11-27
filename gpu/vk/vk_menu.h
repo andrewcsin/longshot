@@ -139,6 +139,7 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
 void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's 120-present windows: Auto (this PC) measured in play)
 bool menu_drs_enabled();   // (RX_VK_DRS=0 or HOS_RES_SCALE set: false, lets vk_replay skip the 1 s DRS window)
 void menu_drs_tick(double gpu_ms, double draws, double native_fps);   // (~1 s native-present windows: host DRS for Render resolution = Auto)
+void drs_reset();   // (reset host DRS controller and republish atomic snapshot when upscaler/resolution/preset changes)
 /// (longshot) The V-Sync row as this run applies it: RX_VK_FIFO=1 is On and RX_VK_IMMEDIATE=1 Off, whatever the row says
 /// (for the run only: the row keeps the player's choice). 0 Auto, 1 On, 2 Off
 int menu_vsync();

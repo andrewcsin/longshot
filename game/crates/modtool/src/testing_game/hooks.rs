@@ -728,6 +728,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuDeclare" => super::menu::declare(a),
         "menuSetRow" => super::menu::set_row(a),
         "menuSetText" => super::menu::set_text(a),
+        "menuSetLang" => super::menu::set_lang(a),
         "menuSetBinding" => super::menu::set_binding(a),
         "menuSetRecordings" => super::menu::set_recordings(a),
         "menuStatus" => super::menu::status(a),

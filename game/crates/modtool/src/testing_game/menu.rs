@@ -193,7 +193,9 @@ pub fn status(a: &J) -> Result<J, String> {
         .map(|l| l.iter().filter_map(J::as_str).map(str::to_owned).collect())
         .unwrap_or_default();
     if a.is_null() {
-        host_sys::settings_link::fake_set(None, None);
+        // (no status: the menu's language with it, unless the test gave one)
+        let lang = LANG.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        host_sys::settings_link::fake_set(None, (!lang.is_empty()).then(|| with_lang(Default::default(), &lang)));
         return Ok(J::Null);
     }
     let levels = a.get("micLevels").and_then(J::as_array);
@@ -211,7 +213,31 @@ pub fn status(a: &J) -> Result<J, String> {
         mic_levels: [level(0), level(1)],
         ..Default::default()
     };
-    host_sys::settings_link::fake_set(None, Some(st));
+    let lang = LANG.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    host_sys::settings_link::fake_set(None, Some(with_lang(st, &lang)));
+    Ok(J::Null)
+}
+
+/// The menu's language the test gave (`game.menu.setLang`), "" none: kept in every status the test gives after.
+static LANG: Mutex<String> = Mutex::new(String::new());
+
+/// The status with the menu's language in it (its code cut to the field, NUL-ended).
+fn with_lang(
+    mut st: host_sys::settings_link::LsRendererStatus,
+    lang: &str,
+) -> host_sys::settings_link::LsRendererStatus {
+    let n = lang.len().min(st.menu_lang.len() - 1);
+    st.menu_lang = [0; 16];
+    st.menu_lang[..n].copy_from_slice(&lang.as_bytes()[..n]);
+    st
+}
+
+/// `game.menu.setLang(code)`: the menu's language, as the renderer's status gives it (`longshot/i18n` reads it there).
+pub fn set_lang(a: &J) -> Result<J, String> {
+    let code = a.as_str().ok_or("setLang(code): a language code")?.to_owned();
+    let st = host_sys::settings_link::status().unwrap_or_default();
+    host_sys::settings_link::fake_set(None, Some(with_lang(st, &code)));
+    *LANG.lock().unwrap_or_else(PoisonError::into_inner) = code;
     Ok(J::Null)
 }
 
@@ -268,6 +294,7 @@ pub fn reset() {
     host_sys::settings_link::fake_set(None, None);
     let _ = host_sys::settings_link::fake_take_actions();
     RESTART.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    LANG.lock().unwrap_or_else(PoisonError::into_inner).clear();
     ANSWERS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     MOVIES.lock().unwrap_or_else(PoisonError::into_inner).clear();
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;

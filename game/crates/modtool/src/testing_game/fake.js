@@ -694,7 +694,7 @@
        *  restart: [keys] (the settings a restart applies; "mods" the mods), micState, micLevels: [in, out] }; null: none */
       status(st) { call("menuStatus", st ?? null); return menu; },
       /** The menu's language as a code ("pt-BR"): what longshot/i18n looks texts up in (en until set) */
-      setLang(code) { call("menuSetText", { key: "menu_language", value: 0x7FFF0010, text: String(code) }); return menu; },
+      setLang(code) { call("menuSetLang", String(code)); return menu; },
       open(on = true) { call("menuOpen", !!on); return menu; },
       /** The vendor's upscaler the renderer runs: "dlss", "fsr", "xess" or null (none) */
       upscaler(id) { call("menuUpscaler", id ?? null); return menu; },

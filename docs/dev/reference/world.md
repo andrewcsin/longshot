@@ -16,39 +16,101 @@ docs: [World drawing](../../modding/world.md) and [Writes](../../modding/writes.
 
 ## Rays
 
-`world.ray(from, to)` casts a ray against the game's own collision and settles a Promise with its hit (`hit`,
-`position`, `normal`, `distance`) or null. A [colliding camera rig](camera.md#colliding) uses the same rays.
+`world.ray(from, to, options?)` and `world.rayAll(from, to, options?)` cast a ray against the game's own collision and
+settle a Promise with its nearest hit, or every hit along it (nearest first, each body once, at most 16), or null. A
+hit has `position`, `normal`, `distance`, its `kind` (`RayKind`: ground, object, character, player, water), the
+`actorKey` of the actor whose body it is (for a mod with `actors.read`), and `inside` (the ray started in it). A
+[colliding camera rig](camera.md#colliding) casts the same rays, against the ground alone.
 
-The cast is not made on the main thread. The game's query executor (`rays.execute`) takes the physics world's
-reader/writer lock shared, and the physics step holds it exclusively for its whole step while it waits on job batches,
-which may run on the main thread: a cast from there could wait on a step that waits on it. So the step casts: the site
+The same shape as other engines' rays (Unity's `Physics.Raycast`/`RaycastAll`, Unreal's line traces, Godot's
+`intersect_ray`): the kinds are on or off (`RayOptions`: the ground, objects, characters and water on, Link off so a
+ray cast from him does not stop on him at once), and one actor's bodies are passed through (`ignore`, its key: the
+actor the ray is cast from).
+
+### Where it is cast
+
+Not on the main thread. The game's query executor (`rays.execute`) takes the physics world's reader/writer lock
+shared, and the physics step holds it exclusively for its whole step while it waits on job batches, which may run on
+the main thread: a cast from there could wait on a step that waits on it. So the step casts: the site
 `physics.stepped` is at the end of the step play runs (the manager's end of a step, as it releases the world's lock),
-and `physics.steppedOther` after the manager's other, whole step, with the world stepped and the lock still the stepping
-thread's (its read side lets its own writer in). (`physics.stepped` was first placed after a whole step, as
+and `physics.steppedOther` after the manager's other, whole step, with the world stepped and the lock still the
+stepping thread's (its read side lets its own writer in). (`physics.stepped` was first placed after a whole step, as
 `physics.steppedOther` is; a listener there heard nothing in a minute of play, and that step's code is cold in the
 shipped profile, as the other's is.)
 
-The hand-over is a fixed array of 256 slots (`game_core::rays::RAYS`), with no lock. The main thread writes a slot's ask and
-marks it asked (a release store); the step takes each asked slot with a compare-and-swap, casts, writes the answer and
-marks it done; the main thread reads a done answer (an acquire load) and frees the slot. A ray not answered within 4
-frames (`RAY_FRAMES`) is cancelled and settles null: an asked slot is freed at once, a casting one is marked dropped
-for the step to free. A stopped mod's rays are let go (`world_gone`). With no ray asked the sites are off, and a step
-costs its flag's load. A mod may ask 64 rays a frame.
+The hand-over is a fixed array of 256 slots (`game_core::rays::RAYS`). The main thread writes a slot's ask and marks
+it asked (a release store); the step takes each asked slot with a compare-and-swap, casts, writes the answer and marks
+it done; the main thread reads a done answer (an acquire load) and frees the slot. A slot's ask and answer sit behind
+a lock each that the state's owner alone takes, so it is never contended. A ray not answered within 4 frames
+(`RAY_FRAMES`) is cancelled and settles null: an asked slot is freed at once, a casting one is marked dropped for the
+step to free. A stopped mod's rays are let go (`world_gone`). With no ray asked the sites are off, and a step costs its
+flag's load. A mod may ask 64 rays a frame, `ray` and `rayAll` together.
 
-The query object is built as the game's own ground check (f_80e865e0) builds it on its stack: 0x180 bytes, its vtable,
-the ray's start and end, a collision filter from a preset of the game's table and a layer, and outputs for the hit,
-position, normal, fraction and distance (`layout/rays.rs`). A ray hits the scenery only. Which preset is the scenery
-(48, `PRESET_SCENERY`) is a best guess from the read, and the build offers rays only when the executor, the filter's
-setup, the query's vtable and both sites are found (`game_core::rays::features`); elsewhere a ray settles null.
+### The query
 
-### What a game run must confirm
+The query object is built as the game's own ground check (f_80e865e0) builds it on its stack: 0x180 bytes, its
+vtable, the ray's start and end, a collision filter, and outputs for the hit, position, normal, fraction, distance and
+the hit body's handle (`+0x120`, all ones before a hit) (`layout/rays.rs`). The filter is set from the game's preset 48
+(every layer), then given the entity layers of the kinds asked (its first mask word at `+0x138`, bits 14 and 15
+cleared as the game's own rays clear them; the game's sub-layers at `+0x140`), the ray's own layer at `+0x130` (3, as
+the ground check), and an actor's collision group to pass through (`ignore`: at `+0x134`, with bit 12 of `+0x130`
+when the group is flagged, and in the query at `+0x94` and `+0x98`, as the game's own helper f_80e86ac0 puts it).
 
-- A ray down from above Link hits the ground under him, at his feet's height, its normal up.
-- A ray through a wall stops at the wall, and one through an actor (not scenery) does not stop at it: the preset is the
-  scenery's.
-- The cost: with no ray asked, nothing measurable.
-- `physics.stepped` is reached in play (an observe-only listener hears it every frame), and a cast there does not
-  wait: the thread that ends the step holds the lock it releases.
+**Preset 48 is every layer, Link included.** A run with the preset alone (the first version of this, "the scenery")
+stopped a ray down through Link on the top of his head, 1.17 m above his feet. The kinds below fix that: a ray asks
+for its layers by kind, and the camera's for the ground alone.
+
+### The kinds
+
+The filter's entity layers are a bit each. Their names are in the binary in this order (Object, SmallObject,
+GroundObject, Player, Character, Water, GroundHighRes, GroundHighResSmooth, GroundHighResRough, GroundStaticTree,
+HitOnlyGround, CharacterSight, CameraSight, CameraBody, NoHit, CustomReceiver, ...; 22 in all), and a run of the C
+mod API's rays (#2422) checked them by casting the same rays with one bit at a time against things of each kind:
+
+| Bit | Layer | Met there | Kind |
+|---|---|---|---|
+| 0-2 | Object, SmallObject, GroundObject | Kokiri Forest's doors, each named by its actor | `object` |
+| 3 | Player | Link (from above: the top of his head; from inside: at once) | `player` |
+| 4 | Character | Keese and Octoroks spawned at Link, a Kokiri by the forest's exit | `character` |
+| 5 | Water | Lake Hylia's surface, the stream under Kokiri Forest's dragonflies | `water` |
+| 6-9, 19, 21 | GroundHighRes (+Smooth, +Rough), GroundStaticTree, ... | terrain, floors, walls, roofs, beds, lamps, trees | `ground` |
+| 11-15 | the sight and camera layers, NoHit, CustomReceiver | never asked (the game clears 14 and 15 from its own rays) | |
+
+A hit's kind is the ray cast again with one asked kind's layers at a time, the commonest first (ground, character,
+object, water, Link), until the same body (by its handle) is hit; the last kind left needs no cast. A ray of one kind
+costs one cast. `rayAll` casts on from 1 cm past each hit; a body hit again at once (the ray inside it, a convex body's
+far side) is stepped through 10 cm at a time, so each body is one hit. `inside`: the hit is where that cast started.
+
+The squirrels, insects and Navi have no collision body: no ray meets them, the game's own neither. **The invisible
+walls answer no ray**: their collision is the character controllers', not the ray queries' (a run swept every layer
+and sub-layer across Kokiri Forest's, in both of the physics manager's worlds).
+
+### Which actor
+
+On the main thread, when an answer that hit a body is settled for a mod with `actors.read`: the listed actor
+(`game_core::actors`, the list `actors.list` reads) one of whose bodies has the hit's handle. A rigid body's handle is
+`[[body + 0x78] + 8]` (what f_8121dd00 gives the query); an actor's bodies are its main rigid body, its character
+controller's own (`+0x20`), and the body its controller drives (`controller +0x10 -> +0x108`: Link's, found in a run by
+its handle). An object of several bodies may be hit on one of the others: its kind is right, its actor null.
+`ignore`'s group is read the same way, from the actor's bodies (f_803f2dd0's: a body's `+0x150 -> +0xc`, its flag
+`+9 & 0xf0`), as the actor is when the ray is asked.
+
+### What the runs showed
+
+A probe mod through `dev.py game-tests` (the save `kokiri-start`, in Link's house; Windows, an RTX 4060 laptop GPU,
+2026-11-27), rays from 2 m above Link to 3 m below him, cast by the step a frame after they were asked:
+
+- `physics.stepped` is reached in play and the rays are answered (60 of 60 in the first run, none null).
+- The default kinds: the ground at his feet (`y` his own, 118.44), its normal up, `actorKey` null.
+- `player: true`: the top of his head (1.17 m above his feet), `kind` `player`, his key; with `ignore` his key, the
+  ground again; cast from his chest, him at once, `inside`.
+- `ground: false`: a miss (nothing else below him there).
+- `rayAll` with `player: true`: him once (he has two overlapping bodies), then the ground at his feet. (A first version
+  stepped through him 10 cm at a time with every kind asked: it gave him twice and met the floor 6 cm low, the step
+  having passed its top. The same kind is now stepped through alone, the other kinds cast from just past the hit.)
+
+The C mod API's run (#2422, the same layers) met characters (Keese, Octoroks, a Kokiri), objects (doors, by their
+actors) and water (Lake Hylia's surface): those kinds are still to be met by this one.
 
 ## Destinations and travel
 

@@ -1,31 +1,51 @@
 # The module "longshot/world": questions about the game's world itself (spec 9's longshot/world), and travel through it. A
 # ray against the game's own collision first (api::services::world over game_core::rays): asked at the serial point, cast
 # on the physics step's own thread after its step (never from the main thread: the step can wait on jobs the main thread
-# runs while it holds the world's lock), answered at the next serial point. Preview: has("world.ray") is false in the game
-# until a run has shown the cast (docs/dev/reference/world.md).
+# runs while it holds the world's lock), answered at the next serial point. What it hits is by kind, each kind the
+# game's own collision layers, checked in a run (docs/dev/reference/world.md).
 
 [namespace]
 name = "world"
 since = "0.1"
-doc = "The game's world: a ray against its own collision, and travel to its maps."
+doc = "The game's world: rays against its own collision, and travel to its maps."
 
 [[function]]
 name = "ray"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = """Casts a ray from `from` to `to` against the game's scenery (the ground, walls, what Link stands on and bumps \
-into; not actors, water or trigger volumes) and settles with where it first hits. The game casts it after its next physics step, on that step's own \
-thread, so the Promise settles at a later frame (the next one, as a rule), with the world as that step left it. A ray \
-that hits nothing gives `hit` false with `to`, no normal and the whole length. Null when the game has no world to ask \
-(the title screen, a load) or did not cast it within 4 frames (no physics step ran: a pause, a load). At most 64 rays a \
-frame a mod: one past that is a LimitError. **Preview**: no game build casts one yet, `has("world.ray")` says so."""
+doc = """Casts a ray from `from` to `to` against the game's own collision and settles with where it first hits: what \
+it hit by kind (the ground, an object, a character, Link, water), and for a mod that holds `actors.read` the actor it \
+belongs to (`actorKey`, as `actors.list` gives it). By default it hits all but Link, so a ray cast from him does not \
+stop on him at once; `options` turns kinds off or Link on, and passes through one actor's bodies (`ignore`, an actor's \
+key: the actor it is cast from). The game casts it after its next physics step, on that step's own thread, so the \
+Promise settles at a later frame (the next one, as a rule), with the world as that step left it. A ray that hits \
+nothing gives `hit` false with `to`, no normal and the whole length. Null when the game has no world to ask (the title \
+screen, a load) or did not cast it within 4 frames (no physics step ran: a pause, a load). At most 64 rays a frame a \
+mod, `ray` and `rayAll` together: one past that is a LimitError."""
 params = [
   { name = "from", type = "Vec3", doc = "Where the ray starts, in metres." },
   { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, all but Link." },
 ]
 returns = { type = "value", async = true, doc = "Where it hit (a RayHit), or null: no world to ask, or not cast in 4 frames." }
-ts = "ray(from: Vec3, to: Vec3): Promise<RayHit | null>"
+ts = "ray(from: Vec3, to: Vec3, options?: RayOptions): Promise<RayHit | null>"
+throws = ["LimitError"]
+
+[[function]]
+name = "rayAll"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """As `ray`, every hit along the ray: nearest first, each body once (a ray that starts inside one, or meets the \
+far side of one, does not hit it again), at most 16. An empty list when it hits nothing; null as for `ray`."""
+params = [
+  { name = "from", type = "Vec3", doc = "Where the ray starts, in metres." },
+  { name = "to", type = "Vec3", doc = "Where it ends, in metres." },
+  { name = "options", type = "RayOptions", optional = true, doc = "What it hits, and an actor it passes through; left out, all but Link." },
+]
+returns = { type = "value", async = true, doc = "Its hits (RayHits, each with `hit` true), or null: no world to ask, or not cast in 4 frames." }
+ts = "rayAll(from: Vec3, to: Vec3, options?: RayOptions): Promise<RayHit[] | null>"
 throws = ["LimitError"]
 
 # Travel (api::services::world over Longshot's own map change, game_core::travel: the event request the game's

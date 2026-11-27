@@ -62,6 +62,51 @@ pub const PRESET_SCENERY: u32 = 48;
 /// The ray's own layer, as the ground check sets it.
 pub const RAY_LAYER: u32 = 3;
 
+// ---- what a ray hits, and what it hit (read and run on the build: docs/dev/reference/world.md, "Kinds")
+
+/// The collision group the ray passes through (an actor's, `ignore`): a u32 in the query (f_80e86ac0's field).
+pub const Q_GROUP: u64 = 0x94;
+/// A byte: the group's flag (the actor's bodies' `+9 & 0xf0`, set).
+pub const Q_GROUP_FLAG: u64 = 0x98;
+/// The hit body's handle: a u64, all ones before a hit.
+pub const Q_BODY: u64 = 0x120;
+/// The filter's u32 of the group passed through.
+pub const Q_FILTER_GROUP: u64 = 0x134;
+/// The filter's layer word's bit set with a flagged group.
+pub const LAYER_GROUP_FLAG: u32 = 0x1000;
+/// The sub-layers the game's own rays hit: the filter's second mask word.
+pub const SUBLAYERS: u64 = 0x07ff_ffff_eeff_ffff;
+/// The preset the filter is set from before its entity layers are set by kind: 48, every layer.
+pub const PRESET_ALL: u32 = 48;
+
+/// The entity layers of each kind of thing (the filter's first mask word, a bit a layer, in the binary's order: Object,
+/// SmallObject, GroundObject, Player, Character, Water, GroundHighRes (+Smooth, +Rough), GroundStaticTree, ...), each
+/// checked in a run against things of that kind.
+pub const LAYERS_GROUND: u64 = 0x2803c0;
+/// Object, SmallObject, GroundObject: doors, chests, pots, rocks.
+pub const LAYERS_OBJECT: u64 = 0x7;
+/// Character: enemies and people.
+pub const LAYERS_CHARACTER: u64 = 1 << 4;
+/// Player: Link.
+pub const LAYERS_PLAYER: u64 = 1 << 3;
+/// Water: its surface.
+pub const LAYERS_WATER: u64 = 1 << 5;
+
+/// A rigid body's `+0x78 -> +8`: its handle, as a hit reports it (f_8121dd00).
+pub const BODY_HANDLE: u64 = 0x78;
+/// A rigid body's `+0x150`: its collision info, whose `+0xc` is its group and `+9 & 0xf0` its flag (f_803f2dd0).
+pub const BODY_GROUP_INFO: u64 = 0x150;
+/// The group's u32 in the collision info.
+pub const INFO_GROUP: u64 = 0xc;
+/// The flag's byte in the collision info.
+pub const INFO_FLAG: u64 = 9;
+/// A character controller's own body (`+0x20`), and its driver (`+0x10`) whose `+0x108` is the body it drives.
+pub const CONTROLLER_BODY: u64 = 0x20;
+/// See [`CONTROLLER_BODY`].
+pub const CONTROLLER_DRIVER: u64 = 0x10;
+/// See [`CONTROLLER_BODY`].
+pub const DRIVER_BODY: u64 = 0x108;
+
 const _: () = assert!(Q_FILTER_PTR + 8 <= Q_ONE_90 && Q_FILTER > Q_FLAGS, "the filter's pointer and the filter apart");
 
 #[cfg(test)]

@@ -35,6 +35,9 @@ sources read.
   a buffer of the call's own (the game's channel and the side channel hold different locks); Windows' main() calls the
   sandbox after the settings file is chosen and before the log and the game run's start;
   LONGSHOT_BROKER_PIPE and LONGSHOT_SANDBOX_NOTE are refused from longshot_env.txt and have their rows;
+- a confined game Windows could not load (sandbox_win_diag.h): which endings those are, what is tried next (never an
+  unconfined start), the report naming the DLL whose initialisation failed and whose it is, with the loader's lines
+  (tests/test_sandbox_diag_wine.py runs the watching itself under Wine);
 - with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the broker syntax-checked for
   x86_64-w64-mingw32.
 
@@ -59,6 +62,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 #include "sandbox_win_plan.h"
 #include "broker_frame.h"
+#include "sandbox_win_diag.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -468,6 +472,66 @@ static void frames(void) {
     CHECK("win open: no roots", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a.txt", 0, empty, 2));
 }
 
+static int says(const char *text, const char *want) { return strstr(text, want) != NULL; }
+/* the confined game Windows could not load: what the first process makes of the diagnosis' start of it */
+static void diagnosis(void) {
+    CHECK("0xc0000142 before the broker: never ran", sbxw_never_ran(0xC0000142u, 0));
+    CHECK("0xc0000135, 0xc0000022, 0xc0000139, 0xc000007b, 0xc0000428: never ran",
+          sbxw_never_ran(0xC0000135u, 0) && sbxw_never_ran(0xC0000022u, 0) && sbxw_never_ran(0xC0000139u, 0) &&
+          sbxw_never_ran(0xC000007Bu, 0) && sbxw_never_ran(0xC0000428u, 0));
+    CHECK("0xc0000142 after the broker: it ran", !sbxw_never_ran(0xC0000142u, 1));
+    CHECK("a clean end, a crash, a refusal of its own: it ran",
+          !sbxw_never_ran(0, 0) && !sbxw_never_ran(1, 0) && !sbxw_never_ran(0xC0000005u, 0) && !sbxw_never_ran(0xC0000409u, 0));
+    CHECK("a start that now loads is tried again as it was", sbxw_retry(1, 0) == SBXW_RETRY_AS_WAS && sbxw_retry(1, 1) == SBXW_RETRY_AS_WAS);
+    CHECK("one that loads only without extension points: without them", sbxw_retry(0, 1) == SBXW_RETRY_NO_EXTENSIONS);
+    CHECK("one that never loads is not started again", sbxw_retry(0, 0) == SBXW_RETRY_NONE);
+
+    const char *win = "C:\\Windows", *game = "D:\\Games\\Longshot";
+    CHECK("a DLL of Windows'", sbxw_origin("C:\\WINDOWS\\System32\\user32.dll", win, game) == SBXW_FROM_WINDOWS);
+    CHECK("a DLL of the game folder's", sbxw_origin("D:\\Games\\Longshot\\SDL2.dll", win, game) == SBXW_FROM_GAME);
+    CHECK("another program's", sbxw_origin("C:\\Program Files (x86)\\RivaTuner\\RTSSHooks64.dll", win, game) == SBXW_FROM_OTHER &&
+                               sbxw_origin("(unknown)", win, game) == SBXW_FROM_OTHER);
+
+    static SbxwDiag d;
+    static char out[SBXW_DIAG_REPORT];
+    sbxw_diag_init(&d);
+    sbxw_diag_module(&d, 0x10000, 0x1000, 0x10100, "C:\\Windows\\System32\\user32.dll");
+    sbxw_diag_module(&d, 0x20000, 0x1000, 0x20100, "C:\\Hooks\\overlay64.dll");
+    CHECK("an address's module", sbxw_diag_at(&d, 0x20004) == 1 && sbxw_diag_at(&d, 0x10fff) == 0 && sbxw_diag_at(&d, 0x30000) == -1);
+    sbxw_diag_entered(&d, 0), sbxw_diag_returned(&d, 0, 1);
+    sbxw_diag_entered(&d, 1), sbxw_diag_returned(&d, 1, 0);
+    d.exited = 1, d.exit_code = 0xC0000142u;
+    sbxw_diag_report(&d, win, game, out, sizeof out);
+    CHECK("the DLL whose initialisation said no is named, and whose it is",
+          says(out, "C:\\Hooks\\overlay64.dll (another program's) failed to initialise") && !sbxw_diag_reached(&d));
+    CHECK("the DLLs loaded are listed", says(out, "loaded C:\\Windows\\System32\\user32.dll"));
+
+    sbxw_diag_init(&d);
+    sbxw_diag_module(&d, 0x20000, 0x1000, 0x20100, "C:\\Hooks\\overlay64.dll");
+    sbxw_diag_entered(&d, 0);
+    sbxw_diag_exception(&d, 0xC0000005u, 0x20040, 1);
+    sbxw_diag_snap(&d, "1a2c:0f10 @ 000 - LdrpInitializeNode - ERROR: Init routine 0000 for DLL \"x\" failed during DLL_PROCESS_ATTACH\r\n");
+    d.exited = 1, d.exit_code = 0xC0000142u;
+    sbxw_diag_report(&d, win, game, out, sizeof out);
+    CHECK("an initialisation that never returned is named, with the exception and the loader's line",
+          says(out, "overlay64.dll (another program's) did not come back from its initialisation") &&
+          says(out, "exception 0xc0000005 at overlay64.dll+0x40") && says(out, "failed during DLL_PROCESS_ATTACH"));
+    for (int i = 0; i < 1000; i++) sbxw_diag_snap(&d, "x - LdrpLoadDll - INFO: loading\n");
+    sbxw_diag_report(&d, win, game, out, sizeof out);
+    CHECK("the loader's errors outlive its chatter", says(out, "failed during DLL_PROCESS_ATTACH"));
+
+    sbxw_diag_init(&d);
+    d.exited = 1, d.exit_code = SBXW_PROBE_EXIT;
+    sbxw_diag_report(&d, win, game, out, sizeof out);
+    CHECK("a probe that reached main says so", sbxw_diag_reached(&d) && says(out, "reached the game's main"));
+    char small[64];
+    sbxw_diag_report(&d, win, game, small, sizeof small);
+    CHECK("a report is cut to fit", strlen(small) < sizeof small);
+    const char *entries[] = {"A=1", "LONGSHOT_SANDBOX_PROBE=1", NULL}, *merged[8];
+    CHECK("an inherited probe switch never reaches the confined game",
+          sbxw_env_build(entries, NULL, merged, 8) == 1 && !strcmp(merged[0], "A=1"));
+}
+
 int main(void) {
     decide();
     paths();
@@ -475,6 +539,7 @@ int main(void) {
     record();
     pipe_and_env();
     frames();
+    diagnosis();
     printf("checks %d\n", checks);
     return failed;
 }
@@ -504,6 +569,16 @@ def test_source():
     relaunch = block(sbx, "static int relaunch(int argc, char **argv, const char *game, const char **why) {")
     check(relaunch.index("grant(g->path") < relaunch.index("hos_broker_win_listen(") < relaunch.index("start_confined("),
           "the grants, then the pipe, then the game")
+    check(relaunch.index("hos_broker_win_serve(") < relaunch.index("sbxw_never_ran(") < relaunch.index("recover("),
+          "a confined game that never ran is diagnosed")
+    recovery = block(sbx, "static void recover(")
+    check("start_confined(" in recovery and "SBXW_RUN" not in recovery and "return 0" not in recovery,
+          "the diagnosis only ever starts the game confined")
+    check("DEBUG_ONLY_THIS_PROCESS" in sbx and "LONGSHOT_SANDBOX_PROBE=1" in sbx, "the probe is watched as a debugger")
+    check("EXTENSION_POINT_DISABLE" in start, "the second try turns legacy extension points off")
+    listen = block(broker, "static DWORD WINAPI listen_thread(void *arg) {")
+    check(listen.index("client_is_ours(") < listen.index("InterlockedExchange(&reached, 1)"),
+          "the broker notes that a client of its own reached it")
     sandbox_start = block(sbx, "int hos_sandbox_start(int argc, char **argv) {")
     check("sbxw_failure_goes_on(mode)" in sandbox_start and "return -1;" in sandbox_start, "strict refuses a failed relaunch")
     check('getenv("HOS_SANDBOX")' in sandbox_start, "HOS_SANDBOX read from the environment")
@@ -550,6 +625,10 @@ def test_source():
           "the broker's pipe: the first instance, local only, its own DACL")
 
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    win_start = main[main.index("int main(int argc, char **argv) {"):]
+    check(win_start.index("hos_sandbox_probe()") < win_start.index("game_mod_tool("), "a probe ends at main's first line")
+    allowed_names = block(main, "static int env_sandbox_own(const char *name) {")
+    check('"LONGSHOT_SANDBOX_PROBE"' in allowed_names, "longshot_env.txt cannot set the probe switch")
     win_main = between(main, "int main(int argc, char **argv) {\n#else\nstatic int game_main(int argc, char **argv) {",
                        "longshot_log.txt")
     at = win_main.index("hos_sandbox_start(argc, argv)")
@@ -587,7 +666,7 @@ def test_mingw():
     if not clang or not clang.exists():
         print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
         return 0
-    files = ["host/sandbox_windows.c", "host/broker_windows.c"]
+    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/sandbox_diag_windows.c"]
     files += ["host/broker_net.c"] if (ROOT / "host/broker_net.c").exists() else []
     for f in files:
         r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",

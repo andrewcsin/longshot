@@ -4,28 +4,27 @@
 //! microphone test's levels). Data only: the mod draws everything. Its permission, `settings.host`, is a system mod's
 //! alone (`docs/dev/reference/settings-declarations.md`).
 //!
-//! #2434 step e: a declaration is the settings service's (every setting with a place: Longshot's own area mods' and
-//! any mod's), with what only the renderer's row of the same key knows still taken from it (a slider's unit, the end of a
-//! list the renderer fills, the confirm dialog's words); the renderer's rows the service does not declare (the
-//! recordings' buttons) are given as they are. A row's state, its texts and the player's changes go to the renderer's
-//! row while it has one (its effects are still its own), else to the settings service. Step f moves them to the service
-//! whole and deletes the renderer's rows.
+//! #2434 step f: every declaration, row state, text and change is the settings service's (every setting with a place:
+//! Longshot's own area mods' and any mod's). What only this PC knows comes from the renderer's capabilities
+//! (`host_sys::settings_link`): the lists a choice goes on with (`choicesFrom`), a row a capability hides (`needs`), the
+//! settings locked here and why, an upscaler's reason. The renderer's buttons are pressed through its typed action; the
+//! Play recording page is the host's recordings (`super::recordings`), the Controls grid the host's bindings.
 //!
-//! A change settles its Promise at once with the renderer's answer; the engine hands it to the mod at the next acquire
-//! phase. `changed` fires when the declarations' generation moves on or the menu opens or closes.
+//! A change settles its Promise at once; the engine hands it to the mod at the next acquire phase. `changed` fires when
+//! the declarations' generation moves on or the menu opens or closes.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use game_sites::MainThread;
 use host_sys::bindings as hb;
-use host_sys::renderer_settings::{self as rs, Decl, Kind, State, bind};
+use host_sys::renderer_settings::bind;
 use host_sys::settings_link as link;
 
 use super::menu_flow::{Effect, Target};
 use serde_json::{Value as J, json};
 
 use crate::settings::{AREA_MODS, MenuRow, SettingKind, SettingValue};
+use host_sys::settings_link::LsCapabilities;
 
 use crate::bindings::{SettingsHostApi, SettingsHostChanged};
 use crate::call::{CallCx, Promise};
@@ -50,8 +49,6 @@ pub(crate) struct SettingsHostService {
     /// The declarations' answer as the mod reads it, by its generation: written as JSON where it was read (off the
     /// script's thread), so `decls` hands the script the text alone.
     ready: Option<(u64, Answer)>,
-    /// A read under way: its answer comes through here (the fake game's: read at the next step, `fake::settings::hold`).
-    building: Option<std::sync::mpsc::Receiver<(u64, Answer)>>,
     /// The settings service's rows the read under way reads (the fake game's, read at its next step).
     rows: Arc<Vec<MenuRow>>,
     /// The Play recording page's (the host's input recordings).
@@ -63,40 +60,15 @@ pub(crate) struct SettingsHostService {
 /// `decls`'s answer, written; or why it could not be.
 type Answer = Result<Json, ApiError>;
 
-/// The renderer's keys of the rows the menu mod names otherwise: the renderer made these from their labels (#2434 step f
-/// deletes them with its rows).
-pub const RENDERER_KEYS: [(&str, &str); 3] = [
-    ("custom_output_size", "@Custom output size"),
-    ("sim_turf_reset_area", "@Reset current simulated-turf area"),
-    ("bindings_reset", "@Reset to defaults"),
-];
-
-/// The renderer's key of the menu mod's `key`.
-#[must_use]
-pub fn renderer_key(key: &str) -> &str {
-    RENDERER_KEYS.iter().find(|(k, _)| *k == key).map_or(key, |(_, r)| r)
-}
-
-/// The menu mod's key of the renderer's `key`.
-fn menu_key(key: &str) -> &str {
-    RENDERER_KEYS.iter().find(|(_, r)| *r == key).map_or(key, |(k, _)| k)
-}
-
-/// The renderer's rows the menu mod draws itself (the Microphone level line, the empty recordings line), or lays out
-/// itself (its tabs, pages, headings and links, its questions): none of them a declaration it is given.
-fn menu_own(d: &Decl) -> bool {
-    matches!(d.kind, Some(Kind::Tab | Kind::Page | Kind::Heading | Kind::Link | Kind::Question) | None)
-        || matches!(d.key.as_str(), "microphone_level" | "no_recordings" | "play_recording")
-}
-
 /// The settings service's rows the menu shows: each with a place in the Insert menu (a mod's page of the Mods tab is
 /// the Mods tab's).
 fn placed(r: &MenuRow) -> bool {
     r.section.tab != "mods"
 }
 
-/// The declarations' generation: the renderer's, moved on by the settings service's declarations too (a mod that
-/// started or stopped, a language), so the mod reads them again when either changes.
+/// The declarations' generation: the settings service's declarations' (a mod that started or stopped, a language),
+/// moved on by the renderer's capabilities' (a list that grew, a card chosen), so the mod reads them again when either
+/// changes.
 fn generation_of(rows: &[MenuRow]) -> u64 {
     use std::hash::{Hash, Hasher};
     // (the rows' list is swapped whole when one changes: its hash kept by its address and length, worked out again only
@@ -113,10 +85,9 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     }
     let h = kept.2;
     drop(kept);
-    let renderer = rs::generation();
-    // (0 stays "no renderer": closed_why)
+    let caps = link::capabilities().map_or(0, |c| c.generation.wrapping_add(1));
     // (a whole number JavaScript holds exactly: below 2^53)
-    if renderer == 0 { 0 } else { (renderer.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h) & ((1 << 53) - 1) | 1 }
+    (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h) & ((1 << 53) - 1) | 1
 }
 
 /// A service row's kind as `SettingsHostDecl.kind` says it.
@@ -131,72 +102,113 @@ fn kind_name_of(k: &SettingKind) -> &'static str {
     }
 }
 
-/// A service row's whole-number range, step and default as the options file and the renderer's row hold them (a
-/// choice's `first` plus its index): `(lo, hi, step, default)`.
-fn numbers_of(r: &MenuRow, theirs: Option<&Decl>) -> (i64, i64, i64, i64) {
-    let first = r.native.first;
-    let int = |v: &SettingValue| match v {
+/// A literal text (`{ key, vars }` with no values): its own key, translated by the menu mod.
+#[must_use]
+pub fn text_json(text: &str) -> J {
+    json!({ "key": text, "vars": [] })
+}
+
+/// A name that is no text to translate (a monitor's, a device's): shown as it is.
+fn name_json(name: &str) -> J {
+    json!({ "key": "%s", "vars": [name] })
+}
+
+/// An output size's choice as the old row named it: the picture it makes (the Aspect ratio's widening), `(native)` the
+/// monitor's own, `(reduced)` the game's reduced one.
+fn size_json(z: &host_sys::settings_link::LsSize) -> J {
+    let (w, h) = if z.picture_w != 0 { (z.picture_w, z.picture_h) } else { (z.w, z.h) };
+    let key = if z.native != 0 {
+        "%ux%u (native)"
+    } else if z.reduced != 0 {
+        "%ux%u (reduced)"
+    } else {
+        "%ux%u"
+    };
+    json!({ "key": key, "vars": [w, h] })
+}
+
+/// The choices a row's own go on with (`choicesFrom`), from this PC's capabilities; none for a list they do not carry.
+fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
+    let Some(c) = caps else { return Vec::new() };
+    match list {
+        "outputSizes" => c.sizes().iter().map(size_json).collect(),
+        "monitors" => c.monitors().iter().map(|n| name_json(n)).collect(),
+        "gpus" => c.gpus().iter().map(|n| name_json(n)).collect(),
+        "audioOutputs" => c.outputs().iter().map(|n| name_json(n)).collect(),
+        "microphones" => c.mics().iter().map(|n| name_json(n)).collect(),
+        "reshadePresets" => c.reshade_files().iter().map(|n| name_json(n)).collect(),
+        // (aspects, menuLanguages, gameLanguages, nfcTags: not in the capabilities yet)
+        _ => Vec::new(),
+    }
+}
+
+/// A row's choices, its own then its list's.
+fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
+    let SettingKind::Choice { choices, .. } = &r.kind else { return Vec::new() };
+    let mut out: Vec<J> = choices.iter().map(|c| text_json(c)).collect();
+    if let Some(list) = &r.native.choices_from {
+        out.extend(list_choices(list, caps));
+    }
+    out
+}
+
+/// A row's whole number as the options file and the menu hold it.
+fn int_of_value(v: &SettingValue) -> i64 {
+    match v {
         SettingValue::Bool(b) => i64::from(*b),
         SettingValue::Int(i) => *i,
         #[allow(clippy::cast_possible_truncation, reason = "a row's number, far within i64")]
         SettingValue::Number(n) => n.round() as i64,
         _ => 0,
-    };
+    }
+}
+
+/// A service row's whole-number range, step and default as the options file holds them (a choice's `first` plus its
+/// index): `(lo, hi, step, default)`. A choice's `n` is how many choices it has (its list's too).
+fn numbers_of(r: &MenuRow, n: usize) -> (i64, i64, i64, i64) {
+    let first = r.native.first;
+    let int = int_of_value;
     match &r.kind {
         SettingKind::Toggle => (0, 1, 1, int(&r.default)),
-        SettingKind::Choice { choices, .. } => {
-            let n = i64::try_from(choices.len()).unwrap_or(i64::MAX).saturating_sub(1).max(0);
-            // (a list the renderer goes on with: its end is the renderer's)
-            let hi = match theirs {
-                Some(d) if r.native.choices_from.is_some() => i64::from(d.hi),
-                _ => first.saturating_add(n),
-            };
-            (first, hi, 1, first.saturating_add(int(&r.default)))
+        SettingKind::Choice { .. } => {
+            let n = i64::try_from(n).unwrap_or(i64::MAX).saturating_sub(1).max(0);
+            (first, first.saturating_add(n), 1, first.saturating_add(int(&r.default)))
         }
         SettingKind::Slider { lo, hi, step } => (*lo, *hi, (*step).max(1), int(&r.default)),
         #[allow(clippy::cast_possible_truncation, reason = "a row's number, far within i64")]
         SettingKind::Number { lo, hi, step } => {
             (lo.round() as i64, hi.round() as i64, (step.round() as i64).max(1), int(&r.default))
         }
-        SettingKind::Binding { .. } => theirs.map_or((0, 1, 1, 0), |d| {
-            (i64::from(d.lo), i64::from(d.hi), i64::from(d.step), i64::from(d.default_value))
-        }),
+        // (a binding's gamepad inputs: none, then each of the host's)
+        SettingKind::Binding { .. } => (-1, i64::from(hb::PAD_N) - 1, 1, 1),
         _ => (0, 0, 1, 0),
     }
 }
 
-/// A settings service's row as the mod reads its declaration, with what only the renderer's row of the same key knows
-/// (`theirs`).
+/// A settings service's row as the mod reads its declaration (`caps`: the lists its choices go on with).
 #[must_use]
-pub fn service_decl_json(r: &MenuRow, theirs: Option<&Decl>) -> J {
-    use rs::flag;
-    let (lo, hi, step, default) = numbers_of(r, theirs);
+pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
+    let choices = choices_of(r, caps);
+    let (lo, hi, step, default) = numbers_of(r, choices.len());
     let hi = top_of(r).map_or(hi, |t| hi.min(t).max(lo));
-    let choices: Vec<J> = match &r.kind {
-        SettingKind::Choice { choices, .. } => choices.iter().map(|c| text_json(c)).collect(),
-        _ => Vec::new(),
-    };
-    // (a slider's unit: the renderer's while it has the row, which knows a slider whose values have texts of their own)
-    let unit = match (&r.kind, theirs) {
-        (_, Some(d)) => d.unit.clone(),
-        (SettingKind::Slider { .. } | SettingKind::Number { .. }, None) => Some(r.format.unit.to_string()),
+    let unit = match &r.kind {
+        SettingKind::Slider { .. } | SettingKind::Number { .. } => Some(r.format.unit.to_string()),
         _ => None,
     };
     let text_of = |t: &Option<String>| text_json(t.as_deref().unwrap_or(""));
     let confirm = r.native.confirm.as_deref().unwrap_or("");
-    let has = |f: i32| theirs.is_some_and(|d| d.has(f));
+    let hints = matches!(&r.kind, SettingKind::Choice { hints, .. } if !hints.is_empty()) || r.restart;
     json!({
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
-        // (a game row's own scale, also while the renderer mirrors the row: its texts are the game's)
-        "displayScale": if theirs.is_some_and(|d| !d.has(flag::GAME)) { None } else { r.format.scale },
+        "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "notPickable": r.native.not_pickable,
         "flags": {
             "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
-            "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": has(flag::HINTS),
-            "game": !AREA_MODS.contains(&r.mod_id.as_str()), "live": has(flag::LIVE),
+            "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": hints,
+            "game": !AREA_MODS.contains(&r.mod_id.as_str()), "live": false,
         },
     })
 }
@@ -213,163 +225,32 @@ fn pickable(r: &MenuRow, v: i64) -> bool {
     !r.native.not_pickable.contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
-/// The declarations read now, as `decls` answers them: the settings service's placed rows, then the renderer's rows it
-/// does not declare.
+/// The declarations read now, as `decls` answers them: the settings service's placed rows, then the Play recording
+/// page's.
 fn read_decls(rows: &[MenuRow]) -> (u64, Answer) {
     let generation = generation_of(rows);
-    let (_, decls) = rs::list();
-    let theirs: HashMap<&str, &Decl> = decls.iter().map(|d| (d.key.as_str(), d)).collect();
-    let mut list: Vec<J> = Vec::with_capacity(rows.len() + 32);
-    let mut ours: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for r in rows.iter().filter(|r| placed(r)) {
-        ours.insert(renderer_key(&r.key));
-        list.push(service_decl_json(r, theirs.get(renderer_key(&r.key)).copied()));
-    }
-    // (the Play recording page's rows: the host's recordings, never the renderer's)
-    let recordings = super::recordings::keys();
-    ours.extend(recordings.iter().map(String::as_str));
+    let caps = link::capabilities();
+    let mut list: Vec<J> = rows.iter().filter(|r| placed(r)).map(|r| service_decl_json(r, caps.as_ref())).collect();
     list.extend(super::recordings::decls());
-    for d in decls.iter().filter(|d| !menu_own(d) && !ours.contains(d.key.as_str())) {
-        let mut j = decl_json(d);
-        j["key"] = J::from(menu_key(&d.key));
-        list.push(j);
-    }
     (generation, Json::from_value(&json!({ "generation": generation, "decls": list, "ready": true })))
 }
 
 impl SettingsHostService {
-    /// A read of the declarations started, unless one is under way.
+    /// A read of the declarations, made now (nothing waits on the renderer any more).
     fn start(&mut self, rows: Arc<Vec<MenuRow>>) {
-        if self.building.is_some() {
-            return;
-        }
-        self.rows = Arc::clone(&rows);
-        let (tx, rx) = std::sync::mpsc::channel();
-        if rs::READ_OFF_THREAD {
-            let spawned = std::thread::Builder::new().name("settings-host decls".into()).spawn(move || {
-                let _ = tx.send(read_decls(&rows));
-            });
-            if spawned.is_err() {
-                return;
-            }
-        } else {
-            drop(tx); // (read at the next step, on this thread: take)
-        }
-        self.building = Some(rx);
+        self.rows = rows;
+        self.ready = Some(read_decls(&self.rows));
     }
 
-    /// A read finished taken in: true when it was.
+    /// (kept for `decls`' shape: a read is always taken at once)
     fn take(&mut self) -> bool {
-        let Some(rx) = &self.building else { return false };
-        if !rs::READ_OFF_THREAD {
-            if rs::held() {
-                return false;
-            }
-            self.ready = Some(read_decls(&self.rows));
-            self.building = None;
-            return true;
-        }
-        match rx.try_recv() {
-            Ok(r) => {
-                self.ready = Some(r);
-                self.building = None;
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.building = None; // (the thread ended without an answer: the next decls starts another)
-                false
-            }
-        }
+        self.ready.is_some()
     }
-}
-
-/// A kind's name, as `SettingsHostDecl.kind` says it.
-#[must_use]
-pub fn kind_name(k: Option<Kind>) -> &'static str {
-    match k {
-        Some(Kind::Tab) => "tab",
-        Some(Kind::Page) => "page",
-        Some(Kind::Heading) => "heading",
-        Some(Kind::Toggle) => "toggle",
-        Some(Kind::Choice) => "choice",
-        Some(Kind::Slider) => "slider",
-        Some(Kind::Button) => "button",
-        Some(Kind::Link) => "link",
-        Some(Kind::Text) => "text",
-        Some(Kind::Line) => "line",
-        Some(Kind::Binding) => "binding",
-        Some(Kind::Question) => "question",
-        None => "unknown",
-    }
-}
-
-/// The deepest a text's values nest (a text of texts: a list of rows' names).
-pub const TEXT_DEPTH: usize = 16;
-
-/// A renderer's text as the mod reads it, `{ key, vars }` (`SettingsHostText`), for `longshot/i18n`'s `t(key, vars)`: a
-/// literal is its own key with no values; one made from a format ([`rs::TEXT_SEP`]) its format and values, a value a
-/// number, a string as it is, or a text of its own. Anything else in the JSON (a renderer's mistake) is the English alone.
-#[must_use]
-pub fn text_json(text: &str) -> J {
-    // (a binding's inputs, tab-separated, each a text of its own: their keys as they are, `binding` gives them apart)
-    if text.contains('\t') {
-        let keys: Vec<&str> = text.split('\t').map(|p| rs::text_parts(p).0).collect();
-        return json!({ "key": keys.join("\t"), "vars": [] });
-    }
-    let (english, made) = rs::text_parts(text);
-    made.and_then(|m| serde_json::from_str::<J>(m).ok())
-        .filter(|j| text_ok(j, 0))
-        .map_or_else(|| json!({ "key": english, "vars": [] }), |j| json!({ "key": j["key"], "vars": j["vars"] }))
-}
-
-/// Whether `j` is a `{ key, vars }` text whose values are numbers, strings or texts, nested at most [`TEXT_DEPTH`].
-fn text_ok(j: &J, depth: usize) -> bool {
-    depth <= TEXT_DEPTH
-        && j["key"].is_string()
-        && j["vars"].as_array().is_some_and(|vs| {
-            vs.iter().all(|v| v.is_number() || v.is_string() || (v.is_object() && text_ok(v, depth + 1)))
-        })
-}
-
-/// A declaration as the mod reads it.
-#[must_use]
-pub fn decl_json(d: &Decl) -> J {
-    use rs::flag;
-    json!({
-        "key": d.key, "page": d.page, "section": d.section, "kind": kind_name(d.kind), "label": text_json(&d.label),
-        "help": text_json(&d.help), "lo": d.lo, "hi": d.hi, "step": d.step, "default": d.default_value,
-        "choices": d.choices.iter().map(|c| text_json(c)).collect::<Vec<_>>(),
-        "opens": d.opens, "verb": text_json(&d.verb), "confirm": text_json(&d.confirm), "unit": d.unit, "displayScale": J::Null,
-        "flags": {
-            "restart": d.has(flag::RESTART), "presetExempt": d.has(flag::PRESET_EXEMPT),
-            "stopsAtEnds": d.has(flag::STOPS_AT_ENDS), "wraps": d.has(flag::WRAPS),
-            "commitOnRelease": d.has(flag::COMMIT_ON_RELEASE), "hints": d.has(flag::HINTS), "game": d.has(flag::GAME),
-            "live": d.has(flag::LIVE),
-        },
-    })
-}
-
-/// A row's state as the mod reads it.
-#[must_use]
-pub fn state_json(s: &State) -> J {
-    json!({ "value": s.value, "shown": s.shown, "fixed": s.fixed, "text": text_json(&s.text), "hint": text_json(&s.hint),
-        "locked": text_json(&s.locked) })
-}
-
-/// Why the renderer does not answer (`None`: it does).
-fn closed_why() -> Option<&'static str> {
-    (rs::generation() == 0)
-        .then_some("The renderer declares no settings (none is running, or it is older than this game's side).")
 }
 
 /// A change of a row its mod locked, refused: why, as its row says.
 fn locked(r: &MenuRow) -> ApiError {
     ApiError::settings_host("locked", r.locked.clone())
-}
-
-fn closed() -> ApiError {
-    ApiError::settings_host("closed", closed_why().unwrap_or("The renderer does not answer."))
 }
 
 /// A list argument of strings or numbers, at most [`KEYS_MAX`].
@@ -484,25 +365,56 @@ fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32) -> J {
     json!({ "key": "%s is used by %s.", "vars": [input, names] })
 }
 
-/// A settings service's row's state as the mod reads it: its value as the renderer's row holds it (a choice's `first`
-/// plus its index), shown as its `shownIf` says, its value's text and a choice's hint.
-fn service_state_json(r: &MenuRow) -> J {
-    let index = match &r.value {
-        SettingValue::Bool(b) => i64::from(*b),
-        SettingValue::Int(i) => *i,
-        #[allow(clippy::cast_possible_truncation, reason = "a row's number, far within i64")]
-        SettingValue::Number(n) => n.round() as i64,
-        _ => 0,
-    };
-    let value = if matches!(r.kind, SettingKind::Choice { .. }) { index.saturating_add(r.native.first) } else { index };
-    let hint = match &r.kind {
+/// A settings service's row's state as the mod reads it: its value as the options file holds it (a choice's `first`
+/// plus its index), shown as its `shownIf` and its capability (`needs`) say, its value's text, a choice's hint (and
+/// "Takes effect after a restart" when `pending` says so), and why it is locked: its mod's reason, else this PC's.
+fn service_state_json(r: &MenuRow, caps: Option<&LsCapabilities>, pending: bool) -> J {
+    let index = int_of_value(&r.value);
+    let choice = matches!(r.kind, SettingKind::Choice { .. });
+    let value = if choice { index.saturating_add(r.native.first) } else { index };
+    let mut hint = match &r.kind {
         SettingKind::Choice { hints, .. } => {
-            usize::try_from(index).ok().and_then(|i| hints.get(i)).copied().unwrap_or("")
+            text_json(usize::try_from(index).ok().and_then(|i| hints.get(i)).copied().unwrap_or(""))
         }
-        _ => "",
+        _ => text_json(""),
     };
-    json!({ "value": value, "shown": r.shown, "fixed": false, "text": text_json(&r.text), "hint": text_json(hint),
-        "locked": text_json(&r.locked) })
+    // (an upscaler's choice this PC does not run: why, as the renderer says it)
+    if let (Some(c), Some(need)) = (caps, usize::try_from(index).ok().and_then(|i| r.native.choice_needs.get(i))) {
+        let vendor = match need.as_str() {
+            "dlss" | "dlaa" => Some(0),
+            "fsr3" | "fsr4" | "fsr4Aa" => Some(1),
+            "xess" | "xessAa" => Some(2),
+            _ => None,
+        };
+        if !need.is_empty()
+            && !c.has(need)
+            && let Some(why) = vendor.map(|v| c.upscaler_why()[v].clone()).filter(|w| !w.is_empty())
+        {
+            hint = text_json(&why);
+        }
+    }
+    if pending {
+        hint = if hint["key"] == "" {
+            text_json("Takes effect after a restart")
+        } else {
+            json!({ "key": "%s\n\n%s", "vars": [hint, text_json("Takes effect after a restart")] })
+        };
+    }
+    let text = if choice {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| choices_of(r, caps).get(i).cloned())
+            .unwrap_or_else(|| text_json(&r.text))
+    } else {
+        text_json(&r.text)
+    };
+    let shown = r.shown && r.native.needs.as_deref().is_none_or(|n| caps.is_some_and(|c| c.has(n)));
+    let locked = if r.locked.is_empty() {
+        caps.and_then(|c| c.locked().into_iter().find(|(k, _)| *k == r.key)).map_or(String::new(), |(_, why)| why)
+    } else {
+        r.locked.clone()
+    };
+    json!({ "value": value, "shown": shown, "fixed": false, "text": text, "hint": hint, "locked": text_json(&locked) })
 }
 
 /// A settings service's row's value for the renderer's number `v` (a choice's `first` plus its index), `None` for one
@@ -510,9 +422,10 @@ fn service_state_json(r: &MenuRow) -> J {
 fn service_value(r: &MenuRow, v: i64) -> Option<SettingValue> {
     Some(match &r.kind {
         SettingKind::Toggle | SettingKind::Binding { .. } => SettingValue::Bool(v != 0),
-        SettingKind::Choice { choices, .. } => {
+        SettingKind::Choice { .. } => {
             let i = v.checked_sub(r.native.first)?;
-            (0..i64::try_from(choices.len()).ok()?).contains(&i).then_some(SettingValue::Int(i))?
+            let n = choices_of(r, link::capabilities().as_ref()).len();
+            (0..i64::try_from(n).ok()?).contains(&i).then_some(SettingValue::Int(i))?
         }
         SettingKind::Slider { .. } => SettingValue::Int(v),
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
@@ -522,20 +435,32 @@ fn service_value(r: &MenuRow, v: i64) -> Option<SettingValue> {
     })
 }
 
-/// The text of a settings service's row's value `v` (the renderer's number), as its row shows it.
-fn service_text(r: &MenuRow, v: i64) -> String {
+/// The text of a settings service's row's value `v` (as the options file holds it), as its row shows it.
+fn service_text(r: &MenuRow, v: i64, caps: Option<&LsCapabilities>) -> J {
     match &r.kind {
-        SettingKind::Toggle | SettingKind::Binding { .. } => if v != 0 { "On" } else { "Off" }.to_owned(),
-        SettingKind::Choice { choices, .. } => usize::try_from(v.saturating_sub(r.native.first))
+        SettingKind::Toggle | SettingKind::Binding { .. } => text_json(if v != 0 { "On" } else { "Off" }),
+        SettingKind::Choice { .. } => usize::try_from(v.saturating_sub(r.native.first))
             .ok()
-            .and_then(|i| choices.get(i))
-            .map_or_else(String::new, |c| (*c).to_owned()),
+            .and_then(|i| choices_of(r, caps).get(i).cloned())
+            .unwrap_or_else(|| text_json("")),
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
-            r.format.value_text(v as f64, SettingValue::Int(v) == r.default)
+            text_json(&r.format.value_text(v as f64, SettingValue::Int(v) == r.default))
         }
-        _ => String::new(),
+        _ => text_json(""),
     }
+}
+
+/// An output size's `WxH` for `output_res`'s value `v` (the game's own: none).
+fn size_of_value(r: &MenuRow, v: i64) -> Option<(u32, u32)> {
+    let own = match &r.kind {
+        SettingKind::Choice { choices, .. } => i64::try_from(choices.len()).ok()?,
+        _ => return None,
+    };
+    let i = usize::try_from(v.checked_sub(r.native.first)?.checked_sub(own)?).ok()?;
+    let caps = link::capabilities()?;
+    let z = caps.sizes().get(i)?;
+    Some((u32::from(z.w), u32::from(z.h)))
 }
 
 /// The renderer's status as the mod reads it (`status`): its question waiting, the Output resolution preview's seconds
@@ -554,9 +479,20 @@ pub fn status_json(s: Option<&host_sys::settings_link::LsRendererStatus>) -> J {
             "state": s.map_or(0, |s| s.mic_state),
             "levels": s.map_or([0, 0], |s| [s.mic_levels[0].clamp(0, 1000), s.mic_levels[1].clamp(0, 1000)]),
         },
-        "upscaler": rs::upscaler().map(rs::Upscaler::id),
+        "upscaler": s.and_then(|s| upscaler_id(s.upscaler)),
         "menuOpen": host_sys::settings_link::menu_open(),
     })
+}
+
+/// The vendor's upscaler running, by the status's number (`HOS_UPSCALER_*`: 1 DLSS, 2 FSR, 3 XeSS), as
+/// `SettingsHostUpscaler` names it.
+fn upscaler_id(n: u8) -> Option<&'static str> {
+    match n {
+        1 => Some("dlss"),
+        2 => Some("fsr"),
+        3 => Some("xess"),
+        _ => None,
+    }
 }
 
 impl Services {
@@ -623,8 +559,8 @@ impl Services {
     /// What a question's answer or the preview's end does.
     fn menu_effect(&self, e: Effect) {
         let set = |t: &Target| match t {
-            Target::Row(v) => rs::set(renderer_key("output_res"), *v) == 1,
-            Target::Field(text) => rs::put_text(renderer_key("custom_output_size"), text),
+            Target::Row(v) => self.set_service("output_res", i64::from(*v)),
+            Target::Field(text) => self.put_service("custom_output_size", text),
         };
         match e {
             Effect::Revert => {
@@ -675,15 +611,29 @@ impl Services {
         }
     }
 
-    /// The settings service's placed row of `key`.
-    /// Whether `key` is a binding (the Controls grid's): the settings service's row, else the renderer's.
+    /// Whether `key` is a binding (the Controls grid's).
     fn is_binding(&self, key: &str) -> bool {
-        match self.service_row(key) {
-            Some(r) => matches!(r.kind, SettingKind::Binding { .. }),
-            None => rs::list().1.iter().any(|d| d.key == renderer_key(key) && d.kind == Some(Kind::Binding)),
-        }
+        self.service_row(key).is_some_and(|r| matches!(r.kind, SettingKind::Binding { .. }))
     }
 
+    /// The settings service's row of `key` set to `v` (as the options file holds it): true when it takes it.
+    fn set_service(&self, key: &str, v: i64) -> bool {
+        let Some(row) = self.service_row(key) else { return false };
+        let Some(value) = service_value(&row, v) else { return false };
+        self.settings.borrow().menu().set(&row.mod_id, &row.key, value);
+        true
+    }
+
+    /// The settings service's text row of `key` set to `text`: true when it is one.
+    fn put_service(&self, key: &str, text: &str) -> bool {
+        let Some(row) = self.service_row(key).filter(|r| matches!(r.kind, SettingKind::Text { .. })) else {
+            return false;
+        };
+        self.settings.borrow().menu().set(&row.mod_id, &row.key, SettingValue::Text(text.to_owned()));
+        true
+    }
+
+    /// The settings service's placed row of `key`.
     fn service_row(&self, key: &str) -> Option<MenuRow> {
         self.menu_rows().iter().find(|r| r.key == key && placed(r)).cloned()
     }
@@ -713,10 +663,8 @@ impl Services {
 
 impl SettingsHostApi for Services {
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        let why = closed_why();
-        let ops: &[&str] = if why.is_some() {
-            &[]
-        } else {
+        let why: Option<&str> = None;
+        let ops: &[&str] = {
             &[
                 "decls",
                 "rows",
@@ -734,7 +682,7 @@ impl SettingsHostApi for Services {
         Json::from_value(&json!({
             "channel": why.is_none(), "why": why, "ops": ops, "generation": generation_of(&self.menu_rows()),
             "menuOpen": host_sys::settings_link::menu_open(),
-            "upscaler": rs::upscaler().map(rs::Upscaler::id),
+            "upscaler": link::status().and_then(|s| upscaler_id(s.upscaler)),
         }))
     }
 
@@ -765,31 +713,18 @@ impl SettingsHostApi for Services {
             .iter()
             .map(|k| k.as_str().ok_or_else(|| ApiError::argument("keys: each a row's key, a string")))
             .collect::<ApiResult<Vec<&str>>>()?;
-        // (one call to the renderer for them all: one hold of its menu's lock, not one a row; a row the renderer has
-        // none of is the settings service's)
-        let theirs: Vec<&str> = keys.iter().map(|k| renderer_key(k)).collect();
-        let states = rs::states(&theirs);
-        let mut service: Option<Arc<Vec<MenuRow>>> = None;
+        let rows = self.menu_rows();
+        let caps = link::capabilities();
+        let pending = self.restart_pending();
         let out = keys
             .iter()
-            .zip(&states)
-            .map(|(k, st)| match st {
-                _ if super::recordings::owns(k) => {
-                    self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null)
+            .map(|k| {
+                if super::recordings::owns(k) {
+                    return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
-                Some(st) => {
-                    let mut j = state_json(st);
-                    // (a game row the renderer mirrors: locked as its mod says, over the mirror's)
-                    let rows = service.get_or_insert_with(|| self.menu_rows());
-                    if let Some(r) = rows.iter().find(|r| r.key == *k && placed(r) && !r.locked.is_empty()) {
-                        j["locked"] = text_json(&r.locked);
-                    }
-                    j
-                }
-                None => {
-                    let rows = service.get_or_insert_with(|| self.menu_rows());
-                    rows.iter().find(|r| r.key == *k && placed(r)).map_or(J::Null, service_state_json)
-                }
+                rows.iter()
+                    .find(|r| r.key == *k && placed(r))
+                    .map_or(J::Null, |r| service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k)))
             })
             .collect();
         Json::from_value(&J::Array(out))
@@ -800,22 +735,15 @@ impl SettingsHostApi for Services {
         let mut out = Vec::with_capacity(values.len());
         for v in &values {
             let v = int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number"))?;
-            let said = rs::text(renderer_key(key), v);
-            let said = if said.is_empty() {
-                self.service_row(key).map_or(said, |r| service_text(&r, i64::from(v)))
-            } else {
-                said
-            };
-            out.push(text_json(&said));
+            let caps = link::capabilities();
+            out.push(
+                self.service_row(key).map_or_else(|| text_json(""), |r| service_text(&r, i64::from(v), caps.as_ref())),
+            );
         }
         Json::from_value(&J::Array(out))
     }
 
     fn set(&self, _cx: &mut CallCx<'_>, key: &str, value: i64, promise: Promise) -> ApiResult<()> {
-        if closed_why().is_some() {
-            promise.reject(closed());
-            return Ok(());
-        }
         let Ok(v) = i32::try_from(value) else {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
             return Ok(());
@@ -835,35 +763,26 @@ impl SettingsHostApi for Services {
             promise.reject(locked(&row));
             return Ok(());
         }
-        if key == "output_res" && self.preview_asked(Target::Row(v), &rs::text(renderer_key(key), v)) {
+        if key == "output_res"
+            && let Some((w, h)) = self.service_row(key).and_then(|r| size_of_value(&r, i64::from(v)))
+            && self.preview_asked(Target::Row(v), &format!("{w}x{h}"))
+        {
             promise.resolve(Value::Bool(true));
             return Ok(());
         }
-        let r = rs::set(renderer_key(key), v);
-        if r == 0
-            && let Some(row) = self.service_row(key)
-        {
-            // (a row the renderer has none of: the settings service's, set as the player sets it)
-            match service_value(&row, i64::from(v)) {
-                Some(value) => {
-                    self.settings.borrow().menu().set(&row.mod_id, &row.key, value);
-                    promise.resolve(Value::Bool(true));
-                }
-                None => {
-                    promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."))
-                }
-            }
-            return Ok(());
+        if self.set_service(key, i64::from(v)) {
+            promise.resolve(Value::Bool(true));
+        } else if self.service_row(key).is_some() {
+            promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
+        } else {
+            promise.reject(ApiError::settings_host("unknown_row", format!("The menu has no row \"{key}\".")));
         }
-        settle_set(r, key, promise);
         Ok(())
     }
 
     fn press(&self, _cx: &mut CallCx<'_>, key: &str, promise: Promise) -> ApiResult<()> {
         let lock = self.service_row(key).filter(|r| !r.locked.is_empty());
-        if closed_why().is_some() {
-            promise.reject(closed());
-        } else if let Some(row) = lock {
+        if let Some(row) = lock {
             promise.reject(locked(&row));
         } else if super::recordings::owns(key) {
             let drift = self.service_row("drift_correction").map_or(1, |r| match r.value {
@@ -872,7 +791,8 @@ impl SettingsHostApi for Services {
             });
             self.settings_host.borrow_mut().recordings.press(key, super::recordings::sync_of(drift));
             promise.resolve(Value::Bool(true));
-        } else if rs::press(renderer_key(key)) {
+        } else if link::action(link::Action::Press(key)) == 1 {
+            // (the renderer's buttons: its MENU_PRESS table)
             promise.resolve(Value::Bool(true));
         } else if let Some(row) = self.service_row(key).filter(|r| r.kind == SettingKind::Button) {
             self.settings.borrow().menu().set(&row.mod_id, &row.key, SettingValue::None);
@@ -887,10 +807,8 @@ impl SettingsHostApi for Services {
         if text.len() > TEXT_MAX {
             return Err(ApiError::argument(format!("text: {} bytes, at most {TEXT_MAX}", text.len())));
         }
-        if closed_why().is_some() {
-            promise.reject(closed());
-        } else if (key == "custom_output_size" && self.preview_asked(Target::Field(text.to_owned()), text))
-            || rs::put_text(renderer_key(key), text)
+        if (key == "custom_output_size" && self.preview_asked(Target::Field(text.to_owned()), text))
+            || self.put_service(key, text)
         {
             promise.resolve(Value::Bool(true));
         } else {
@@ -913,10 +831,6 @@ impl SettingsHostApi for Services {
     }
 
     fn answer(&self, _cx: &mut CallCx<'_>, yes: bool, promise: Promise) -> ApiResult<()> {
-        if closed_why().is_some() {
-            promise.reject(closed());
-            return Ok(());
-        }
         let pending = self.restart_pending();
         let close_asked = host_sys::settings_link::status().is_some_and(|s| s.close_asked != 0);
         let effect = self.settings_host.borrow_mut().flow.answer(yes, close_asked, &pending);
@@ -949,12 +863,19 @@ impl SettingsHostApi for Services {
         promise: Promise,
     ) -> ApiResult<()> {
         let (slot, code) = input_code(slot, input)?;
-        if closed_why().is_some() {
-            promise.reject(closed());
+        if slot == bind::TOGGLE {
+            // (a control's Toggle is its bind_* setting)
+            if self.set_service(key, i64::from(code.unwrap_or(0) != 0)) {
+                promise.resolve(Value::Bool(true));
+            } else {
+                promise.reject(ApiError::settings_host("unknown_row", format!("The menu has no row \"{key}\".")));
+            }
             return Ok(());
         }
         let v = bind::value(slot, code) | if swap { bind::SWAP } else { 0 };
-        settle_set(rs::set(key, v), key, promise);
+        // TODO(4b-3, item 1): the host's binding calls (host_sys::bindings) once the game's options file writes the
+        // pad_/key_ lines and the layout preset; until then the renderer's grid binds and saves them.
+        settle_set(host_sys::renderer_settings::set(key, v), key, promise);
         Ok(())
     }
 }
@@ -1005,49 +926,67 @@ mod tests {
         assert!(input_code(0, &j("65535")).is_err(), "the clear code is null's");
     }
 
-    #[test]
-    fn a_declaration_reads_as_the_mod_sees_it() {
-        let d = Decl {
-            key: "vsync".into(),
-            page: "graphics".into(),
-            kind: Some(Kind::Toggle),
-            label: "VSync".into(),
-            hi: 1,
-            step: 1,
-            choices: vec!["Off".into(), "On".into()],
-            flags: rs::flag::RESTART,
-            ..Decl::default()
-        };
-        let j = decl_json(&d);
-        assert_eq!(j["kind"], "toggle");
-        assert_eq!(j["label"], json!({ "key": "VSync", "vars": [] }), "a literal: its own key");
-        assert_eq!(j["choices"][1], json!({ "key": "On", "vars": [] }));
-        assert_eq!(j["flags"]["restart"], true);
-        assert_eq!(j["flags"]["wraps"], false);
-        assert_eq!(j["unit"], J::Null, "no unit: texts of its own");
-        let slider = Decl { kind: Some(Kind::Slider), unit: Some("%".into()), ..Decl::default() };
-        assert_eq!(decl_json(&slider)["unit"], "%", "a slider's unit, the renderer's");
-        assert_eq!(decl_json(&Decl { unit: Some(String::new()), ..slider })["unit"], "", "the number alone");
+    /// A choice of the graphics area's, as the settings service gives its row.
+    fn choice(key: &str, own: &[&'static str], list: Option<&str>, value: i64) -> MenuRow {
+        MenuRow {
+            mod_id: "system/graphics".into(),
+            key: key.into(),
+            label: key.into(),
+            help: String::new(),
+            kind: SettingKind::Choice { choices: own.to_vec().into(), hints: Vec::new().into() },
+            section: crate::settings::Section {
+                tab: "graphics".into(),
+                heading: "".into(),
+                order: 0,
+                after: None,
+                before: None,
+            },
+            restart: true,
+            preset_exempt: true,
+            value: SettingValue::Int(value),
+            text: String::new(),
+            format: crate::settings::Format::PLAIN,
+            default: SettingValue::Int(0),
+            shown: true,
+            locked: String::new(),
+            native: crate::settings::NativeUse { choices_from: list.map(str::to_owned), ..Default::default() },
+        }
     }
 
     #[test]
-    fn a_text_made_from_a_format_reads_as_its_key_and_values() {
-        let made = "3 of 9\u{1f}{\"key\":\"%d of %d\",\"vars\":[3,9]}";
-        assert_eq!(text_json(made), json!({ "key": "%d of %d", "vars": [3, 9] }), "never the finished English");
-        let nested =
-            "F7 is used by Jump.\u{1f}{\"key\":\"%s is used by %s.\",\"vars\":[\"F7\",{\"key\":\"Jump\",\"vars\":[]}]}";
-        assert_eq!(
-            text_json(nested)["vars"][1],
-            json!({ "key": "Jump", "vars": [] }),
-            "a value that is a text of its own"
-        );
-        assert_eq!(text_json(""), json!({ "key": "", "vars": [] }));
-        // (a renderer's broken text: its English, as a literal)
-        assert_eq!(text_json("Hi\u{1f}{not json"), json!({ "key": "Hi", "vars": [] }));
-        assert_eq!(text_json("Hi\u{1f}{\"key\":\"%d\",\"vars\":[true]}"), json!({ "key": "Hi", "vars": [] }));
-        let deep = (0..=TEXT_DEPTH + 1)
-            .fold(json!({ "key": "x", "vars": [] }), |inner, _| json!({ "key": "%s", "vars": [inner] }));
-        assert_eq!(text_json(&format!("x\u{1f}{deep}")), json!({ "key": "x", "vars": [] }), "nested too deep");
+    fn a_choices_list_and_its_texts_are_this_pcs() {
+        let mut caps = LsCapabilities { n_sizes: 2, n_locked: 1, ..LsCapabilities::default() };
+        caps.sizes[0] = host_sys::settings_link::LsSize {
+            w: 2560,
+            h: 1440,
+            picture_w: 3440,
+            picture_h: 1440,
+            ..Default::default()
+        };
+        caps.sizes[1] = host_sys::settings_link::LsSize { w: 3840, h: 2160, native: 1, ..Default::default() };
+        caps.locked[0].key[..10].copy_from_slice(b"output_res");
+        caps.locked[0].why[..4].copy_from_slice(b"Busy");
+        let r = choice("output_res", &["Game's (2048x1152)"], Some("outputSizes"), 2);
+        let d = service_decl_json(&r, Some(&caps));
+        assert_eq!((d["lo"].clone(), d["hi"].clone()), (json!(0), json!(2)), "its own, then the PC's two");
+        assert_eq!(d["choices"][1], json!({ "key": "%ux%u", "vars": [3440, 1440] }), "the picture it makes");
+        assert_eq!(d["choices"][2], json!({ "key": "%ux%u (native)", "vars": [3840, 2160] }));
+        let st = service_state_json(&r, Some(&caps), true);
+        assert_eq!(st["text"], d["choices"][2]);
+        assert_eq!(st["locked"], text_json("Busy"), "locked here, as the renderer says why");
+        assert_eq!(st["hint"], text_json("Takes effect after a restart"));
+        assert_eq!(service_value(&r, 3), None, "past the list");
+        let none = service_decl_json(&r, None);
+        assert_eq!(none["hi"], 0, "no capabilities yet: its own choice alone");
+    }
+
+    #[test]
+    fn a_row_a_capability_hides_is_not_shown() {
+        let mut r = choice("nvidia_reflex", &["Off", "On"], None, 0);
+        r.native.needs = Some("reflex".into());
+        assert_eq!(service_state_json(&r, None, false)["shown"], false);
+        let caps = LsCapabilities { has: 1 << 12, ..LsCapabilities::default() };
+        assert_eq!(service_state_json(&r, Some(&caps), false)["shown"], true, "Reflex here");
     }
 
     #[test]
@@ -1078,23 +1017,13 @@ mod tests {
         let d = service_decl_json(&r, None);
         assert_eq!(d["displayScale"], json!(0.1));
         assert_eq!(d["unit"], "m");
-        let s = service_state_json(&r);
+        let s = service_state_json(&r, None, false);
         assert_eq!(s["locked"], json!({ "key": "Visit an area with simulated turf to tune it.", "vars": [] }));
         assert_eq!(s["value"], 64, "the value unscaled");
-        assert_eq!(service_text(&r, 125), "12.5m", "a value's text scaled");
+        assert_eq!(service_text(&r, 125, None), text_json("12.5m"), "a value's text scaled");
         let plain = MenuRow { format: crate::settings::Format::PLAIN, locked: String::new(), ..r };
         assert_eq!(service_decl_json(&plain, None)["displayScale"], J::Null);
-        assert_eq!(service_state_json(&plain)["locked"], json!({ "key": "", "vars": [] }));
-    }
-
-    #[test]
-    fn a_rows_state_and_a_bindings_inputs_are_keys() {
-        let s =
-            State { text: "75%\u{1f}{\"key\":\"%d%%\",\"vars\":[75]}".into(), hint: "Off".into(), ..State::default() };
-        let j = state_json(&s);
-        assert_eq!(j["text"], json!({ "key": "%d%%", "vars": [75] }));
-        assert_eq!(j["hint"], json!({ "key": "Off", "vars": [] }));
-        assert_eq!(j["locked"], json!({ "key": "", "vars": [] }));
+        assert_eq!(service_state_json(&plain, None, false)["locked"], json!({ "key": "", "vars": [] }));
     }
 
     #[test]

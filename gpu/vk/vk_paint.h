@@ -1,5 +1,5 @@
 // (longshot) The renderer's painter (vk_paint.cpp): the overlays drawn over the window's image with a pipeline of the
-// renderer's own (shaders/paint.vert, paint.frag), no third-party UI library. What draws on it: game-ui's paint list
+// renderer's own (shaders/paint.vert, paint.frag, and paint_gradient.frag for a radial gradient), no third-party UI library. What draws on it: game-ui's paint list
 // (vk_ui.cpp), the ReShade comparison bar (menu/reshade.cpp) and the FPS counter (vk_menu.cpp). Nothing here runs while
 // nothing is shown: no frame, no render pass.
 //
@@ -47,6 +47,11 @@ struct Cmd {
     Vec4 ClipRect;             // (x0, y0, x1, y1, pixels)
     Texture* tex = nullptr;    // (null: the glyph atlas)
     uint32_t IdxOffset = 0, ElemCount = 0;
+    int gradient = -1;         // (an index into the list's Gradients: drawn by the gradient's pipeline; -1: none)
+};
+/// A radial gradient's two colours: sRGB-encoded, straight alpha, 0 to 1
+struct Gradient {
+    float centre[4], outer[4];
 };
 /// A vector with a Size field for its length, which the FPS counter's code reads
 template <class T>
@@ -70,6 +75,7 @@ public:
     Buf<Vertex> VtxBuffer;
     Buf<uint32_t> IdxBuffer;
     Buf<Cmd> CmdBuffer;
+    Buf<Gradient> Gradients;
     uint32_t _VtxCurrentIdx = 0;   // (the next vertex's index: PrimWriteVtx's)
 
     /// Emptied for a frame drawing into a w x h target
@@ -95,6 +101,9 @@ public:
     void AddRectFilled(Vec2 a, Vec2 b, Col col, float rounding = 0);
     void AddRectFilledMultiColor(Vec2 a, Vec2 b, Col tl, Col tr, Col br, Col bl);
     void AddTriangleFilled(Vec2 a, Vec2 b, Vec2 c, Col col);
+    /// A convex polygon of a radial gradient about centre, reaching radius across and down: per pixel and dithered
+    /// (shaders/paint_gradient.frag), so a wide, faint one shows no bands
+    void AddGradient(const Vec2* pts, int n, Vec2 centre, Vec2 radius, const Gradient& g);
     void AddQuadFilled(Vec2 a, Vec2 b, Vec2 c, Vec2 d, Col col);
     void AddCircle(Vec2 m, float r, Col col, int segments = 0, float thickness = 1.0f);
     void AddCircleFilled(Vec2 m, float r, Col col, int segments = 0);
@@ -107,6 +116,7 @@ private:
     std::vector<Vec4> clips_;
     std::vector<Texture*> texs_;
     Vec4 full_{};
+    int gradient_ = -1;   // (the one being added)
     void header();   // (the current command: a new one when the clip or the texture changed)
     void path_rect(Vec2 a, Vec2 b, float rounding);
     void path_arc(Vec2 c, float r, float a0, float a1, int n);

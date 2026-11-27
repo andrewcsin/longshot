@@ -1,5 +1,5 @@
 // (longshot) The painter (vk_paint.h): the overlays over the window's image, at the window's size, after the game's picture,
-// its scaling and frame generation, in present_image. One pipeline of the renderer's own (shaders/paint.vert, paint.frag)
+// its scaling and frame generation, in present_image. A pipeline of the renderer's own (shaders/paint.vert, paint.frag; paint_gradient.frag for gradients)
 // a target format, alpha blended as the overlays always were (colour: src alpha, 1 - src alpha; alpha: 1, 1 - src alpha).
 // It takes no input: the menu keeps its keys, gamepad and mouse (vk_menu.cpp menu_tick), UI its own (vk_ui.cpp ui_tick).
 //
@@ -18,6 +18,7 @@
 #include "vk_paint.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -35,6 +36,7 @@
 #include "vk_menu.h"          // (opts.hdr_white: the overlays' white on an HDR10 display)
 #include "vk_menu_i18n.h"     // (the menu's language: the letters its fonts need, script_fonts)
 #include "shaders/paint_frag_spv.h"
+#include "shaders/paint_gradient_frag_spv.h"
 #include "shaders/paint_vert_spv.h"
 
 // (builder/crates/build-compile/src/generated: the bundled fonts)
@@ -237,8 +239,8 @@ int circle_segments(float r) {
 } // namespace
 
 void List::reset(float w, float h) {
-    VtxBuffer.clear(), IdxBuffer.clear(), CmdBuffer.clear();
-    _VtxCurrentIdx = 0;
+    VtxBuffer.clear(), IdxBuffer.clear(), CmdBuffer.clear(), Gradients.clear();
+    _VtxCurrentIdx = 0, gradient_ = -1;
     full_ = Vec4{0, 0, w, h};
     clips_.assign(1, full_);
     texs_.assign(1, nullptr);
@@ -249,17 +251,18 @@ void List::header() {
     const Vec4& clip = clips_.back();
     Texture* tex = texs_.back();
     if (last.ElemCount == 0) {
-        last.ClipRect = clip, last.tex = tex;
+        last.ClipRect = clip, last.tex = tex, last.gradient = gradient_;
         // (the one before: the same header again, as after a pop, joins it)
         if (CmdBuffer.Size >= 2) {
             Cmd& prev = CmdBuffer.v[(size_t)CmdBuffer.Size - 2];
-            if (same(prev.ClipRect, clip) && prev.tex == tex && prev.IdxOffset + prev.ElemCount == last.IdxOffset)
+            if (same(prev.ClipRect, clip) && prev.tex == tex && prev.gradient == gradient_ &&
+                prev.IdxOffset + prev.ElemCount == last.IdxOffset)
                 CmdBuffer.v.pop_back(), CmdBuffer.Size--;
         }
         return;
     }
-    if (same(last.ClipRect, clip) && last.tex == tex) return;
-    CmdBuffer.push_back(Cmd{clip, tex, (uint32_t)IdxBuffer.Size, 0});
+    if (same(last.ClipRect, clip) && last.tex == tex && last.gradient == gradient_) return;
+    CmdBuffer.push_back(Cmd{clip, tex, (uint32_t)IdxBuffer.Size, 0, gradient_});
 }
 void List::PushClipRect(Vec2 a, Vec2 b, bool intersect) {
     Vec4 r{a.x, a.y, b.x, b.y};
@@ -282,6 +285,19 @@ void List::PrimReserve(int idx, int vtx) {
     header();
     VtxBuffer.v.reserve(VtxBuffer.v.size() + (size_t)vtx);
     IdxBuffer.v.reserve(IdxBuffer.v.size() + (size_t)idx);
+}
+
+void List::AddGradient(const Vec2* pts, int n, Vec2 centre, Vec2 radius, const Gradient& g) {
+    if (n < 3 || !(radius.x > 0) || !(radius.y > 0)) return;
+    gradient_ = Gradients.Size;
+    Gradients.push_back(g);
+    const int first = VtxBuffer.Size;
+    AddConvexPolyFilled(pts, n, rgba(255, 255, 255));
+    for (int i = first; i < VtxBuffer.Size; i++) {   // (the place from the centre, in radii: moved with the vertex after)
+        Vertex& v = VtxBuffer[i];
+        v.uv = Vec2((v.pos.x - centre.x) / radius.x, (v.pos.y - centre.y) / radius.y);
+    }
+    gradient_ = -1;
 }
 
 void List::AddConvexPolyFilled(const Vec2* pts, int n, Col col) {
@@ -699,9 +715,9 @@ constexpr int64_t kFramesLater = kPresentSlotsMax + 1;
 VkDescriptorPool pool = VK_NULL_HANDLE;
 VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
 VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
-VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
+VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE, gradient_frag = VK_NULL_HANDLE;
 VkSampler sampler = VK_NULL_HANDLE;
-std::map<int, VkPipeline> pipes;   // (by the target's format)
+std::map<std::pair<int, bool>, VkPipeline> pipes;   // (by the target's format, and whether it is the gradient's)
 std::vector<Texture*> live;        // (made and not given back: uploaded at record)
 int users = 0;                     // (user textures among them)
 
@@ -777,6 +793,23 @@ struct Colours {
         if (srgb_target) return linear_of(c);
         if (hdr) return hdr10_of(c, white);
         return c;
+    }
+    /// paint_gradient.frag's push constants for g on an image of format: its colours corrected, and what the shader makes of
+    /// them (an sRGB view's linear light, HDR10 at the paper white) with the image's step to dither by
+    std::array<float, 12> gradient(const Gradient& g, VkFormat format) const {
+        std::array<float, 12> p{};
+        for (int k = 0; k < 2; k++) {
+            const float* c = k ? g.outer : g.centre;
+            std::array<float, 3> rgb{c[0], c[1], c[2]};
+            if (colour_vision::enabled(mode)) {
+                const auto o = colour_vision::correct_srgb({rgb[0], rgb[1], rgb[2]}, mode);
+                rgb = {o[0], o[1], o[2]};
+            }
+            p[k * 4] = rgb[0], p[k * 4 + 1] = rgb[1], p[k * 4 + 2] = rgb[2], p[k * 4 + 3] = c[3];
+        }
+        const bool ten = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+        p[8] = srgb_target ? 1.0f : hdr ? 2.0f : 0.0f, p[9] = white, p[10] = 1.0f / (ten ? 1023.0f : 255.0f);
+        return p;
     }
 };
 void layout(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 src_stage,
@@ -908,12 +941,14 @@ bool upload(VkCommandBuffer cmd, Texture& tex) {
     return true;
 }
 
-VkPipeline pipeline_for(VkFormat format) {
-    if (auto it = pipes.find((int)format); it != pipes.end()) return it->second;
+VkPipeline pipeline_for(VkFormat format, bool gradient) {
+    const std::pair<int, bool> key{(int)format, gradient};
+    if (auto it = pipes.find(key); it != pipes.end()) return it->second;
     VkPipeline pipe = VK_NULL_HANDLE;
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main"};
-    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main"};
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+                 gradient ? gradient_frag : frag, "main"};
     const VkVertexInputBindingDescription bind{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription attrs[3] = {{0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, pos)},
                                                         {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
@@ -952,8 +987,10 @@ VkPipeline pipeline_for(VkFormat format) {
         IntelDriverGate gate;
         if (extern_guarded_graphics(VK_NULL_HANDLE, &gi, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     }
-    if (!pipe) logf("vk: paint: its pipeline for the format %d was not made: no overlays", (int)format);
-    pipes[(int)format] = pipe;
+    if (!pipe)
+        logf("vk: paint: its %spipeline for the format %d was not made: %s", gradient ? "gradient's " : "", (int)format,
+             gradient ? "no gradients" : "no overlays");
+    pipes[key] = pipe;
     return pipe;
 }
 
@@ -973,7 +1010,7 @@ int ring_next = 0;
 /// colours made the target's
 void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkFormat format, Colours& colours) {
     if (!list.IdxBuffer.Size || !list.VtxBuffer.Size) return;
-    VkPipeline pipe = pipeline_for(format);
+    VkPipeline pipe = pipeline_for(format, false);
     if (!pipe) return;
     Ring& r = ring[ring_next];
     ring_next = (ring_next + 1) % kRing;
@@ -1011,6 +1048,7 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
     const float pc[4] = {2.0f / (float)w, 2.0f / (float)h, -1.0f, -1.0f};
     vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
     VkDescriptorSet bound = VK_NULL_HANDLE;
+    VkPipeline bound_pipe = pipe;
     for (int i = 0; i < list.CmdBuffer.Size; i++) {
         const Cmd& c = list.CmdBuffer[i];
         if (!c.ElemCount) continue;
@@ -1020,6 +1058,13 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
         const float x1 = std::min(c.ClipRect.z, (float)w), y1 = std::min(c.ClipRect.w, (float)h);
         if (x1 <= x0 || y1 <= y0) continue;
         const VkRect2D sc{{(int32_t)x0, (int32_t)y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
+        const VkPipeline use = c.gradient < 0 ? pipe : pipeline_for(format, true);
+        if (!use) continue;
+        if (use != bound_pipe) bound_pipe = use, vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, use);
+        if (c.gradient >= 0) {
+            const auto p = colours.gradient(list.Gradients[c.gradient], format);
+            vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 16, (uint32_t)sizeof p, p.data());
+        }
         vkCmdSetScissor(cmd, 0, 1, &sc);
         if (tex->set != bound)
             bound = tex->set, vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &bound, 0, nullptr);
@@ -1043,9 +1088,10 @@ bool init() {
     const VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 1, li.pBindings = &b;
-    const VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT, 0, 16};
+    // (the vertex's place; the gradient's colours and target, paint_gradient.frag)
+    const VkPushConstantRange pr[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 16}, {VK_SHADER_STAGE_FRAGMENT_BIT, 16, 48}};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 1, pli.pSetLayouts = &set_layout, pli.pushConstantRangeCount = 1, pli.pPushConstantRanges = &pr;
+    pli.setLayoutCount = 1, pli.pSetLayouts = &set_layout, pli.pushConstantRangeCount = 2, pli.pPushConstantRanges = pr;
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = si.minFilter = VK_FILTER_LINEAR;
     si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
@@ -1055,7 +1101,8 @@ bool init() {
               vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set_layout) == VK_SUCCESS &&
               vkCreatePipelineLayout(dev.device, &pli, nullptr, &pipe_layout) == VK_SUCCESS &&
               vkCreateSampler(dev.device, &si, nullptr, &sampler) == VK_SUCCESS;
-    for (const auto& [spv, out] : {std::pair{BUILTIN_SPV(PAINT_VERT_SPV), &vert}, std::pair{BUILTIN_SPV(PAINT_FRAG_SPV), &frag}}) {
+    for (const auto& [spv, out] : {std::pair{BUILTIN_SPV(PAINT_VERT_SPV), &vert}, std::pair{BUILTIN_SPV(PAINT_FRAG_SPV), &frag},
+                                   std::pair{BUILTIN_SPV(PAINT_GRADIENT_FRAG_SPV), &gradient_frag}}) {
         if (!ok) break;
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         mi.codeSize = spv.size, mi.pCode = spv.code;

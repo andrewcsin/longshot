@@ -202,11 +202,11 @@ shaders' preparation at the build, the launcher's Play), so the shaders are prep
   [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h). Any change to it bumps `MKWVK_API_VERSION`, and both binaries are rebuilt
   together: the renderer takes a host of its own version only, so its code never checks a host's version.
 - The overlays over the window's image (the mods' UI, the Insert menu's frame and page, the FPS counter, the ReShade
-  comparison bar) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): one pipeline (`shaders/paint.vert`,
-  `paint.frag`) a target format, anti-aliased convex shapes and stb_truetype glyphs on its lists, its textures copied in
-  on the present's own command buffer as only the rects that changed, its colours made the target's (linear for an sRGB
-  view, HDR10 at the paper white, the Colour vision mode's correction). No UI library: the menu's pages are game-ui's
-  ([UI's draw list](ui-draw-list.md)).
+  comparison bar) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): a pipeline (`shaders/paint.vert`,
+  `paint.frag`; another with `paint_gradient.frag` once a radial gradient is drawn) a target format, anti-aliased convex
+  shapes and stb_truetype glyphs on its lists, its textures copied in on the present's own command buffer as only the
+  rects that changed, its colours made the target's (linear for an sRGB view, HDR10 at the paper white, the Colour
+  vision mode's correction). No UI library: the menu's pages are game-ui's ([UI's draw list](ui-draw-list.md)).
 - The host publishes small samples that the renderer reads, such as the pointer (`MkwVkPointer`,
   `host/display_pointer.h`) and the frame's jitter (`MkwVkJitter`). Each sits behind a short lock of its own. The
   renderer never calls the window system for them, and no window call runs while one of those locks is held.
@@ -576,11 +576,11 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 Script mods describe their UI with `longshot/ui`; the game side keeps each mod's tree, checked whole at each batch
 (`game/crates/api` `services::ui`, `game/crates/ui`'s shadow). Its UI thread lays out and paints the trees into a draw
 list each present (`game/crates/ui`, `game/crates/longshot-game` `ui.rs`), and the renderer (`gpu/vk/vk_ui.cpp`) only
-uploads the atlas pages and images that changed and draws the list on the renderer's painter (`gpu/vk/vk_paint.h`: one
-pipeline of its own, `shaders/paint.vert` and `paint.frag`) in the overlays' frame, over the game and under the Insert
-menu. The list is a contract a second renderer can implement:
-[UI's draw list](ui-draw-list.md). The channel, its caps and its elements are [game/DESIGN.md](../../../game/DESIGN.md)
-("The mods' UI in Rust"). These rules keep the threads apart and the game untouched when no mod has a UI.
+uploads the atlas pages and images that changed and draws the list on the renderer's painter (`gpu/vk/vk_paint.h`:
+pipelines of its own, `shaders/paint.vert` with `paint.frag` and `paint_gradient.frag`) in the overlays' frame, over the
+game and under the Insert menu. The list is a contract a second renderer can implement: [UI's draw
+list](ui-draw-list.md). The channel, its caps and its elements are [game/DESIGN.md](../../../game/DESIGN.md) ("The mods'
+UI in Rust"). These rules keep the threads apart and the game untouched when no mod has a UI.
 
 1. **The renderer reads one frame that never changes.** Once a present, on the thread that presents, `ui_tick` hands
    the input over and takes the frame back (`MkwVkHost.ui_present`, version 64: `game/game.h` `game_ui_present`); the

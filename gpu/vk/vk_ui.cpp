@@ -7,13 +7,14 @@
 // queue, and typed text while a field is typed into, both only while the last frame said a UI window has the focus),
 // hands it over (MkwVkHost.ui_present) and keeps the frame it gets back, the host's until the next call. ui_draw
 // (menu_record, into the painter's frame list, over the game and under the Insert menu) then draws it on the painter
-// (vk_paint.h: one pipeline of the renderer's own, shaders/paint.vert and paint.frag):
+// (vk_paint.h: pipelines of the renderer's own, shaders/paint.vert, paint.frag and paint_gradient.frag):
 //   1. the pages the frame drops, and its images, are given back (ui::user_texture_release: destroyed once no present in
 //      flight samples them); a fresh page gets a kept texture (Alpha8 for coverage, RGBA32 for colour glyphs), its dirty rect
 //      copied in and uploaded as only that rect; a fresh image a texture of its own. An idle frame uploads nothing;
 //   2. each batch in order, as convex polygons with a pixel's anti-aliased fringe: a shape as its rounded rect (each corner its
 //      own radius) filled inside its border's inner edge, the border a band between the two edges (each side its own width),
-//      a shadow as a few rounded rects growing and fading (no Gaussian), a glyph as its page's part, an image (rounded), a
+//      a shadow as a few rounded rects growing and fading (no Gaussian), a radial gradient per pixel and dithered, a glyph
+//      as its page's part, an image (rounded), a
 //      mesh's triangles with their own colours. Each is cut to its clip's scissor, and to the clip's rounded rect by
 //      tessellation when it reaches one of its corners (the polygon cut by Sutherland-Hodgman, its uv and colours carried
 //      along). Colours are made the painter's (sRGB, straight alpha), so the HDR and sRGB paths are the painter's own.
@@ -150,6 +151,16 @@ Col col_of(const float c[4], float k = 1.0f) {
         return (int)(e * 255.0f + 0.5f);
     };
     return paint::rgba(enc(c[0]), enc(c[1]), enc(c[2]), (int)(a * 255.0f + 0.5f));
+}
+
+/// A linear premultiplied colour sRGB-encoded with straight alpha, in full precision (a gradient's ends)
+void encoded(const float c[4], float out[4]) {
+    const float a = std::clamp(c[3], 0.0f, 1.0f);
+    for (int k = 0; k < 3; k++) {
+        const float s = a > 0.0f ? std::clamp(c[k] / c[3], 0.0f, 1.0f) : 0.0f;
+        out[k] = s <= 0.0031308f ? s * 12.92f : 1.055f * std::pow(s, 1.0f / 2.4f) - 0.055f;
+    }
+    out[3] = a;
 }
 
 /// The clip `i` of the frame pushed as a scissor (0: the whole window), over what the caller had
@@ -377,6 +388,19 @@ void draw_quad(paint::List* dl, const MkwUiFrame& f, const MkwUiQuad& q, paint::
         clip_poly(poly, *cut);
         image_poly(dl, poly, tex, q.rect, q.uv, col_of(q.color));
         break;
+    case MKW_UI_QUAD_GRADIENT: {
+        box_poly(q.rect, q.radii, poly);
+        if (cut) clip_poly(poly, *cut);
+        if (poly.size() < 3) break;
+        static std::vector<Vec2> pts;
+        pts.clear();
+        for (const Pt& p : poly) pts.push_back(iv(p));
+        paint::Gradient g;
+        encoded(q.border_color, g.centre);
+        encoded(q.color, g.outer);
+        dl->AddGradient(pts.data(), (int)pts.size(), Vec2(q.uv[0], q.uv[1]), Vec2(q.uv[2], q.uv[3]), g);
+        break;
+    }
     case MKW_UI_QUAD_IMAGE:
         if (!tex) break;
         box_poly(q.rect, q.radii, poly);

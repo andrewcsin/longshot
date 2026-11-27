@@ -10,19 +10,20 @@ their Rust twins `game/crates/ui/src/draw.rs` and `input.rs` (each side tests th
 formulas below (the crate's snapshot tests and `mod test`'s `game.ui.snapshot()` draw with it): where this page and it
 disagree, say so, and fix one.
 
-**Today's drawer** (`gpu/vk/vk_ui.cpp`) draws the frame on the renderer's painter (`gpu/vk/vk_paint.h`, one pipeline
-of its own: `shaders/paint.vert` and `paint.frag`, a vertex colour times a texel, straight-alpha blending), inside the
-overlays' frame, as convex polygons with a pixel's anti-aliased fringe: a shape is its rounded rect (each
-corner its own radius) filled inside its border's inner edge, its border the band between the two edges (each side its
-own width), a shadow a few rounded rects growing and fading (no Gaussian), a glyph its page's part, an image a rounded
-polygon of its texture, a mesh its triangles. A clip is its scissor (`rect`), and its rounded part (`round`, `radii`) by
-tessellation: what reaches one of its corners is cut to it as a polygon (Sutherland-Hodgman, the texture's place and the
-colours carried along; a border's band piece by piece, unfringed). The colours are made the painter's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the overlays' own.
-A coverage page is an R8 texture seen as white with its coverage as alpha; a colour page or image an RGBA8 one (sRGB
-for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas below may
-replace the tessellation later, against the same frames.
+**Today's drawer** (`gpu/vk/vk_ui.cpp`) draws the frame on the renderer's painter (`gpu/vk/vk_paint.h`, pipelines of its
+own: `shaders/paint.vert` with `paint.frag`, a vertex colour times a texel, and with `paint_gradient.frag` for a
+GRADIENT, per pixel; straight-alpha blending), inside the overlays' frame, as convex polygons with a pixel's
+anti-aliased fringe: a shape is its rounded rect (each corner its own radius) filled inside its border's inner edge, its
+border the band between the two edges (each side its own width), a shadow a few rounded rects growing and fading (no
+Gaussian), a glyph its page's part, an image a rounded polygon of its texture, a mesh its triangles. A clip is its
+scissor (`rect`), and its rounded part (`round`, `radii`) by tessellation: what reaches one of its corners is cut to it
+as a polygon (Sutherland-Hodgman, the texture's place and the colours carried along; a border's band piece by piece,
+unfringed). The colours are made the painter's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the
+overlays' own. A coverage page is an R8 texture seen as white with its coverage as alpha; a colour page or image an
+RGBA8 one (sRGB for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas
+below may replace the tessellation later, against the same frames.
 
-`MKW_UI_VERSION` is 7 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI_VERSION` is 8 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -104,9 +105,22 @@ bottom-left), `border` (the widths: left, top, right, bottom), `blur`, `kind`, `
 | `SHADOW` (1) | the rounded rect blurred by a Gaussian of sigma `blur` px, in `color`. `rect` is the shape's own: draw over `rect` grown by 3 sigma. `blur` under 0.25: drawn as a SHAPE with no border |
 | `MASK` (2) | a glyph: the texture's first channel (an R8 page's coverage) at `uv` over `rect`, times `color`. `rect` is the glyph's texels, placed on whole pixels: no edge to anti-alias |
 | `IMAGE` (3) | a picture (an image, a colour glyph): the texture's RGBA (straight alpha, sampled as linear, then premultiplied: `rgb * a`) at `uv` over `rect`, times `color` componentwise, cut to `radii` |
+| `GRADIENT` (4) | a radial gradient over the rounded rect `rect` with `radii`: `border_color` at its centre (`uv`'s first two numbers, pixels) fading to `color` at its radii (`uv`'s last two, across and down) and beyond. The two are mixed **sRGB-encoded** by `(1 - t^2)^2` (`t` the distance from the centre in radii, at most 1) and **dithered** (below), so a wide, faint one shows no bands on an 8-bit target |
 
-`uv` maps `rect`'s corners to the texture (`u0, v0` at the top-left, normalised): sample at `mix(uv.xy, uv.zw, t)`
-where `t` is the pixel's place in `rect`, from 0 to 1, clamped.
+`uv` otherwise maps `rect`'s corners to the texture (`u0, v0` at the top-left, normalised): sample at `mix(uv.xy, uv.zw,
+t)` where `t` is the pixel's place in `rect`, from 0 to 1, clamped.
+
+A GRADIENT's colour, before its clip. The noise is added to the value the target stores, so it is worked out in the
+target's own encoding and by its own step (1/255 on an 8-bit image, 1/1023 on a 10-bit one; on HDR10 after PQ; on an
+sRGB view before going back to linear, which the view encodes again):
+
+```glsl
+const float t2 = dot((p - uv.xy) / uv.zw, (p - uv.xy) / uv.zw), u = max(1.0 - t2, 0.0);
+// (outer, centre: color and border_color sRGB-encoded, still premultiplied)
+const vec4 m = mix(outer, centre, u * u);
+const float noise = fract(52.982918 * fract(dot(floor(p), vec2(0.06711056, 0.00583715)))) - 0.5;   // (Jimenez's)
+const vec3 stored = encode_for_target(m.rgb / m.a) + noise * step;
+```
 
 The reference functions (GLSL, for a GPU drawer; `reference.rs` has them in Rust):
 
@@ -294,8 +308,8 @@ held untaken keeps them; a newer one carries them forward (a page dirtied in bot
 4. `same` 0: copy the quads, clips, vertices and indices where the GPU reads them (never over what a present in flight
    reads); `same` 1: draw what you copied last.
 5. One pass over the target, loading it; for each batch in order: quads instanced (a box of two triangles each, grown by
-   a pixel for SHAPE and IMAGE and by `3 * blur + 1` for SHADOW, not at all for MASK) with the batch's texture, or the
-   mesh's triangles; in the fragment: the kind's colour ([Quads](#quads)), times `clip_cover`, encoded for the target,
-   blended premultiplied over.
+   a pixel for SHAPE, IMAGE and GRADIENT and by `3 * blur + 1` for SHADOW, not at all for MASK) with the batch's
+   texture, or the mesh's triangles; in the fragment: the kind's colour ([Quads](#quads)), times `clip_cover`, encoded
+   for the target, blended premultiplied over.
 6. Hand the input over as [Input](#input-and-what-the-ui-asks) says, and follow `out`'s flags.
 7. Check it against the reference renderer's pictures (`game/crates/ui` snapshot tests, `reference.rs`) side by side: a box with a border and radii, a shadow, a line of Latin, CJK and Arabic text, a clipped scroll, a Canvas.

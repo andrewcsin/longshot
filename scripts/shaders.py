@@ -207,6 +207,7 @@ BUILTIN = (
     ("model_vert", "model.vert", "vulkan1.2", ()),
     ("movie_upscale_comp", "movie_upscale.comp", "vulkan1.3", ()),
     ("paint_frag", "paint.frag", "vulkan1.2", ()),
+    ("paint_gradient_frag", "paint_gradient.frag", "vulkan1.2", ()),
     ("paint_vert", "paint.vert", "vulkan1.2", ()),
     ("reactive_mask_comp", "reactive_mask.comp", "vulkan1.3", ()),
     ("taau_upscale_comp", "taau_upscale.comp", "vulkan1.3", ()),

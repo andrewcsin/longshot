@@ -106,11 +106,12 @@ const s = styles({
   with `styles()` at the top of a module, and give widgets their changing numbers as props (`value`) rather than a new
   style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
-  `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`,
-  `$selected`, `$hover`. A length is virtual px of the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`,
-  `$text.body`, `$text.large`, `$text.title`, `$space.0` to `$space.8`, `$radius`, `$row`. Tokens are sent as tokens
-  and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic), so a mod
-  styled by tokens follows it, and a theme change costs the mod nothing.
+  `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
+  `$hover`, `$backdrop`, `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
+  the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`, `$text.body`, `$text.large`, `$text.title`,
+  `$space.0` to `$space.8`, `$radius`, `$radius.pill` (round ends in Modern dark, square in Classic), `$row`. Tokens are
+  sent as tokens and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic),
+  so a mod styled by tokens follows it, and a theme change costs the mod nothing.
 - **The keys are the libraries' own.** A resolved style is taffy's `Style` (the layout), parley's text properties and a
   small visual of UI's (fill, border colour, corners, shadow, opacity); each key is one of those fields by its own name,
   camelCase, so what taffy's and parley's documentation say of a field holds here. The sides (`padding`, `margin`,
@@ -130,8 +131,10 @@ game/DESIGN.md, "Styles"; the types say each):
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
   `wordSpacing`, `textAlign`, `textWrapMode`;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
-  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`), `opacity`, `accent`, `translate` (`{ x, y }`) and
-  `scale`, which move and scale the node as painted, its children with it, keeping its place in the layout;
+  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`), `radialGradient` (`{ x, y, radius, color }`: a soft
+  light, `color` at `x`, `y` of the box, fractions, fading to the box's `background` `radius` virtual px away; the game
+  dithers it, so it shows no bands, where a large `boxShadow` blur does), `opacity`, `accent`, `translate` (`{ x, y }`)
+  and `scale`, which move and scale the node as painted, its children with it, keeping its place in the layout;
 - **animation** ([below](#animation)): `transition`, `enter`, `exit`.
 
 ## Animation

@@ -11,13 +11,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 7u
+#define MKW_UI_VERSION 8u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
 #define MKW_UI_QUAD_SHADOW 1u   /* a rounded rect's shadow: its fill blurred by a Gaussian of sigma blur (an erf) */
 #define MKW_UI_QUAD_MASK 2u     /* a glyph: the texture's red (an R8 page's coverage) times color */
 #define MKW_UI_QUAD_IMAGE 3u    /* a picture: the texture's RGBA (premultiplied) times color, cut to the radii */
+#define MKW_UI_QUAD_GRADIENT 4u /* a radial gradient, dithered: border_color at its centre to color a radius away */
 /* a batch's kind */
 #define MKW_UI_BATCH_QUADS 0u   /* count quads from first, instanced */
 #define MKW_UI_BATCH_MESH 1u    /* count indices from first: triangles of MkwUiVertex */
@@ -72,9 +73,11 @@
 /* One quad (112 bytes) */
 typedef struct MkwUiQuad {
     float rect[4];           /* left, top, right, bottom; a shadow's is the shape's (drawn grown by 3 sigma) */
-    float uv[4];             /* u0, v0, u1, v1 of the texture over the box (MASK, IMAGE) */
-    float color[4];          /* the fill (SHAPE, SHADOW), or what the texture is multiplied by (MASK, IMAGE) */
-    float border_color[4];   /* SHAPE */
+    float uv[4];             /* u0, v0, u1, v1 of the texture over the box (MASK, IMAGE); a GRADIENT's centre x, y
+                                and radius across, down, in pixels */
+    float color[4];          /* the fill (SHAPE, SHADOW), a GRADIENT's outer colour, or what the texture is multiplied
+                                by (MASK, IMAGE) */
+    float border_color[4];   /* SHAPE; a GRADIENT's centre colour */
     float radii[4];          /* top-left, top-right, bottom-right, bottom-left */
     float border[4];         /* the border's widths inside the box: left, top, right, bottom (SHAPE; 0 none) */
     float blur;              /* sigma (SHADOW) */

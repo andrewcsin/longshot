@@ -219,7 +219,26 @@ impl P<'_, '_> {
         let bw = [border[0] * s, border[2] * s, border[1] * s, border[3] * s];
         let (fill, edge) =
             (value(prop::BACKGROUND, c.visual.background), value(prop::BORDER_COLOR, c.visual.border_color));
-        self.shape(r, fade(fill, a), radii, (bw, fade(edge, a)), clip);
+        if let Some((g, centre)) = c.visual.gradient {
+            // (its fill is the gradient's outer colour: one quad, then the border alone)
+            let reach = (g.radius * s).max(1.0);
+            self.out.list.quad(
+                Quad {
+                    rect: r,
+                    uv: [r[0] + (r[2] - r[0]) * g.x, r[1] + (r[3] - r[1]) * g.y, reach, reach],
+                    color: fade(fill, a),
+                    border_color: fade(centre, a),
+                    radii,
+                    kind: quad::GRADIENT,
+                    clip,
+                    ..Quad::default()
+                },
+                Texture::None,
+            );
+            self.shape(r, [0.0; 4], radii, (bw, fade(edge, a)), clip);
+        } else {
+            self.shape(r, fade(fill, a), radii, (bw, fade(edge, a)), clip);
+        }
         let ink = fade(value(prop::COLOR, inh.color), a);
         let accent = fade(c.visual.accent, a);
         let inside = rect(r[0] + bw[0], r[1] + bw[1], r[2] - bw[2], r[3] - bw[3]);

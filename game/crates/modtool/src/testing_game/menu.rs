@@ -143,10 +143,22 @@ pub fn status(a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
-/// What the mod asked of the renderer, in order (`"set <key> <value>"`, `"press <key>"`, `"text <key> <text>"`).
+/// The renderer's question's answers the mod gave (`settingsHost.answer`), in order: `"answer 0"`, `"answer 1"`.
+static ANSWERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What the mod asked of the renderer, in order (`"set <key> <value>"`, `"press <key>"`, `"text <key> <text>"`), then
+/// its question's answers (`"answer <0|1>"`).
 #[must_use]
 pub fn asked() -> J {
-    json!(host_sys::fake::settings::asked())
+    let mut answers = ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
+    for a in host_sys::settings_link::fake_take_actions() {
+        if let Some(v) = a.strip_prefix("Answer(").and_then(|v| v.strip_suffix(')')) {
+            answers.push(format!("answer {v}"));
+        }
+    }
+    let mut out = host_sys::fake::settings::asked();
+    out.extend(answers.iter().cloned());
+    json!(out)
 }
 
 /// How often the mod read the renderer's settings: `{ decls, rows, texts }` (a row each, a value each).
@@ -173,9 +185,11 @@ fn with<R>(f: impl FnOnce(&mut Tab) -> R) -> R {
     f(TAB.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Tab::default))
 }
 
-/// A new game's tab: empty.
+/// A new game's tab: empty, and no answers given yet.
 pub fn reset() {
     host_sys::settings_link::fake_set(None, None);
+    let _ = host_sys::settings_link::fake_take_actions();
+    ANSWERS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 

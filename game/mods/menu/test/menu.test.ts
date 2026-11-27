@@ -579,11 +579,11 @@ export default {
     await game.frames(1);
     assert.ok(shows(game, "Restoring in 8 seconds."), "a second later");
     await press(game, "@yes");
-    assert.deepEqual(game.menu.asked, ["set @ask 1"], "Yes keeps it");
+    assert.deepEqual(game.menu.asked, ["answer 1"], "Yes keeps it");
     game.menu.status({ question: "keep", previewSeconds: 3 });
     await game.frames(1);
     await press(game, "@no");
-    assert.deepEqual(game.menu.asked, ["set @ask 1", "set @ask 0"], "No goes back");
+    assert.deepEqual(game.menu.asked, ["answer 1", "answer 0"], "No goes back");
     game.menu.status({ question: "", previewSeconds: 0 });
     await game.frames(1);
     assert.ok(drawnKeys(game).includes("output_res"), "answered: the page again");
@@ -607,7 +607,7 @@ export default {
     assert.equal(game.ui.text(input(game, "@no")), "Later");
     assert.equal(game.ui.text(input(game, "@yes")), "Restart Now");
     await press(game, "@no");
-    assert.deepEqual(game.menu.asked, ["set @ask 0"], "Later");
+    assert.deepEqual(game.menu.asked, ["answer 0"], "Later");
   },
 
   "Tune puts a slider's row alone in a strip over the live game": async (game: Game, assert: Assert) => {

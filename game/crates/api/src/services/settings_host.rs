@@ -534,7 +534,19 @@ impl SettingsHostApi for Services {
         let ops: &[&str] = if why.is_some() {
             &[]
         } else {
-            &["decls", "rows", "texts", "set", "press", "putText", "binding", "bindQuestion", "bind", "status"]
+            &[
+                "decls",
+                "rows",
+                "texts",
+                "set",
+                "press",
+                "putText",
+                "binding",
+                "bindQuestion",
+                "bind",
+                "status",
+                "answer",
+            ]
         };
         Json::from_value(&json!({
             "channel": why.is_none(), "why": why, "ops": ops, "generation": generation_of(&self.menu_rows()),
@@ -684,6 +696,17 @@ impl SettingsHostApi for Services {
 
     fn status(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
         Json::from_value(&status_json(host_sys::settings_link::status().as_ref()))
+    }
+
+    fn answer(&self, _cx: &mut CallCx<'_>, yes: bool, promise: Promise) -> ApiResult<()> {
+        if closed_why().is_some() {
+            promise.reject(closed());
+            return Ok(());
+        }
+        // (0: no question waits; -2 never, for 0 or 1)
+        let taken = host_sys::settings_link::action(host_sys::settings_link::Action::Answer(i32::from(yes))) == 1;
+        promise.resolve(Value::Bool(taken));
+        Ok(())
     }
 
     fn binding(&self, _cx: &mut CallCx<'_>, key: &str) -> ApiResult<Json> {

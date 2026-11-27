@@ -9,7 +9,7 @@ import * as raw from "longshot/settings-host";
 import type { SettingsHostBinding, SettingsHostDecl, SettingsHostRow, SettingsHostText } from "longshot/settings-host";
 
 export { raw };
-export const { state, set, press, putText, bind, changed, status } = raw;
+export const { state, set, press, putText, bind, changed, status, answer } = raw;
 
 /** A key in the menu's language; the key itself when the lookup throws (one bad text never stops the menu). */
 function look(key: string, vars?: SettingsHostText["vars"]): string {

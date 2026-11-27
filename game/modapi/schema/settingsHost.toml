@@ -215,6 +215,18 @@ returns = { type = "value", doc = "`{ question, previewSeconds, mic: { state, le
 ts = "status(): SettingsHostStatus"
 
 [[function]]
+name = "answer"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """The answer to the question the renderer waits on (`status().question`): Restart Now or Yes (true; the \
+Output resolution kept), Later or No (false). Resolves false when no question waits; rejects with `closed` with no \
+renderer."""
+params = [{ name = "yes", type = "bool", doc = "Restart Now or Yes." }]
+returns = { type = "bool", async = true, doc = "True once taken." }
+ts = "answer(yes: boolean): Promise<boolean> & { readonly call: number }"
+
+[[function]]
 name = "binding"
 since = "0.1"
 permission = "settings.host"

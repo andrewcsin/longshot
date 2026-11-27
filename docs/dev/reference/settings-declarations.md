@@ -101,8 +101,8 @@ defaults back. The Rust side has `renderer_settings::bind::value` and `Binding::
 when the menu closes with a restart-taking change waiting, Keep changes? with the Output resolution preview's
 countdown). The menu mod asks it in its own words (#2434 step e), from the renderer's status (`LsRendererStatus`
 `question` 1 or 2, `preview_seconds`, `game/settings_caps.h`; `settingsHost.status()`); `@ask`'s state `text` still
-lists the settings a restart applies (its first value), and `renderer_setting_set("@ask", i)` answers (0 Later or No,
-1 Restart Now or Yes).
+lists the settings a restart applies (its first value). `settingsHost.answer(yes)` answers, the renderer's action
+`LS_ACTION_ANSWER` (false Later or No, true Restart Now or Yes).
 
 **A dialog's words** are the menu mod's (`game/mods/menu/src/view.ts` `DIALOG_WORDS`, `SWAP_WORDS`): the title and yes
 of the dialog a row's `confirm` opens where the row has words of its own (Reset bindings? and Reset, for the Controls

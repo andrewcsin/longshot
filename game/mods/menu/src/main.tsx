@@ -535,7 +535,7 @@ function Menu() {
   // (the menu's own question waiting (Restart Needed, Keep changes?): over everything, answered by index; Back is 0)
   if (!data.ready)   // (the renderer still reading its declarations: a frame or two at most)
     return <Page><Body><Text style={st.muted}>{t("Loading…")}</Text></Body></Page>;
-  // (the renderer's question waiting (Restart Needed, Keep changes?): over everything, answered by "@ask" 0 or 1)
+  // (the renderer's question waiting (Restart Needed, Keep changes?): over everything, answered by settingsHost.answer)
   const q = questionOf(data.status.question, data.status.previewSeconds, data.restartNames);
   if (q) {
     return (
@@ -545,8 +545,8 @@ function Menu() {
             <Text>{t(q.text.key, [...q.text.vars])}</Text>
             {q.hint ? <Text style={st.muted}>{t(q.hint)}</Text> : null}
             <Row>
-              <Button focusKey="@no" autoFocus onPress={() => settle("@ask", host.set("@ask", 0))}>{t(q.no)}</Button>
-              <Button focusKey="@yes" onPress={() => settle("@ask", host.set("@ask", 1))}>{t(q.yes)}</Button>
+              <Button focusKey="@no" autoFocus onPress={() => settle("@ask", host.answer(false))}>{t(q.no)}</Button>
+              <Button focusKey="@yes" onPress={() => settle("@ask", host.answer(true))}>{t(q.yes)}</Button>
             </Row>
           </Section>
         </Body>

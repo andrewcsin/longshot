@@ -47,11 +47,22 @@ i5-12400's -17.8 ms was the raw lower bound of a window with a processor free); 
 own busy time stand in for the core taken together (sol's review of round 2); the present's fence wait (FpsRtWait of kind
 -1) is summed in the waits and not in the counter's render lane.
 
+Round 4 (sol's review of the default, 11-27): a hold that never lets the render thread present is seen by the game's
+thread that waits for it (rt_held_wait, rt_rescue_look, through the real enqueue): held off through 250 ms or more of the
+wait (it ran under a quarter of it), it is widened, once, and the guard counts that hold at the next present with the stay
+doubling; a thread that ran (all of the wait, a third of it), a wait under 250 ms, a thread already wide: no rescue; the
+guard off (0): the plain wait, as before; rt_home_off and a missing thread handle leave the rescue off; a refused widening
+in rt_home_off is tried again a second later; the process's default CPU sets without the reserved core: 1 and the
+default do as 0 (0 reads none of them); RX_VK_RT_HOME_MS not understood is said only where there is a guard.
+
 Broken variants that must fail: fact 2 left out (11-20's rule); the stay latched after three holds; the stay not doubled;
 no 30 s cap; no reset after a quiet minute; a window over 250 ms not judged (v3: 300 ms holds missed), judged by
 RX_VK_RT_HOME_MS alone (its small losses add up), needing all of itself, or each fact's half-window bar left out; unset made 0
 on Windows (the default lost), unset made 1 elsewhere, 0 or a value not understood taken as the default, rt_place reading
-unset as 0, the default's lines not naming it; the placement pinning outside the
+unset as 0, the default's lines not naming it; round 4's: no rescue, a rescue without the cycle count, a rescue from the first look, a
+rescue not counted by the guard, a rescue counted without its stay, a rescue while wide, the move home not re-arming it,
+rt_home_off leaving it armed, a timed wait with the guard off, the CPU sets not read, a refused widening not tried again,
+RX_VK_RT_HOME_MS's line with the guard off; the placement pinning outside the
 process's affinity; an efficiency core kept; rt_home_frame setting the affinity at every present; others taken from the
 time alone (no idle counts); fact 2 as the processors' sum (the recorder's case); fact 2 not taking its waits out; a
 processor parked when read taken as parked the whole window; parked processors not taken out; the waits not taken out; a
@@ -141,6 +152,11 @@ struct GROUP_AFFINITY {
 
 namespace fx {
 int aff_calls, ideal_calls, proc_calls, fastest_calls, cycle_calls, idle_calls, wait_sum_calls, cpuset_calls;
+int open_calls, sets_calls, game_plain, game_timed;   // (OpenThread, GetProcessDefaultCpuSets; the game threads' waits)
+bool open_ok = true;
+HANDLE aff_handle;   // (the thread SetThreadAffinityMask was last asked for)
+std::vector<ULONG> proc_sets;   // (the process's default CPU sets' ids: none set when empty)
+std::function<bool()> game_wait;   // (a game thread's timed wait of 100 ms: what goes on meanwhile; true: its wait is over)
 uint64_t aff_mask, g_proc, g_fastest, parked, aff_allow = ~0ull;
 long ideal = -1;
 bool aff_ok = true, idle_ok = true;
@@ -158,6 +174,7 @@ std::string log;
 int failures;
 void reset() {
     aff_calls = ideal_calls = proc_calls = fastest_calls = cycle_calls = idle_calls = wait_sum_calls = cpuset_calls = 0;
+    open_calls = sets_calls = game_plain = game_timed = 0, open_ok = true, aff_handle = nullptr, proc_sets.clear(), game_wait = nullptr;
     aff_mask = 0, ideal = -1, log.clear(), aff_ok = true, idle_ok = true, aff_allow = ~0ull;
 }
 }   // namespace fx
@@ -167,8 +184,8 @@ void reset() {
 
 static HANDLE GetCurrentThread() { return (HANDLE)1; }
 static HANDLE GetCurrentProcess() { return (HANDLE)2; }
-static DWORD_PTR SetThreadAffinityMask(HANDLE, DWORD_PTR m) {   // (refused: aff_ok off, or a processor outside aff_allow)
-    fx::aff_calls++;
+static DWORD_PTR SetThreadAffinityMask(HANDLE t, DWORD_PTR m) {   // (refused: aff_ok off, or a processor outside aff_allow)
+    fx::aff_calls++, fx::aff_handle = t;
     if (!fx::aff_ok || (m & ~fx::aff_allow)) return 0;
     fx::aff_mask = m;
     if (fx::move_hold_ns && m == fx::move_to) {
@@ -182,6 +199,13 @@ static DWORD SetThreadIdealProcessor(HANDLE, DWORD i) { fx::ideal_calls++, fx::i
 static BOOL GetProcessAffinityMask(HANDLE, DWORD_PTR* p, DWORD_PTR* s) { fx::proc_calls++, *p = *s = fx::g_proc; return 1; }
 static BOOL GetThreadGroupAffinity(HANDLE, GROUP_AFFINITY* g) { g->Mask = (uintptr_t)fx::aff_mask, g->Group = 0; return 1; }
 static DWORD GetLastError() { return 87; }
+#define FALSE 0
+constexpr DWORD THREAD_SET_INFORMATION = 0x20, THREAD_QUERY_INFORMATION = 0x40;
+static DWORD GetCurrentThreadId() { return 77; }
+static HANDLE OpenThread(DWORD access, BOOL, DWORD id) {   // (the render thread's own handle, for the waiting threads)
+    fx::open_calls++;
+    return fx::open_ok && id == 77 && access == (THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION) ? (HANDLE)5 : nullptr;
+}
 // (a 3 GHz TSC: the thread's cycle count, the idle counts and the TSC in its units, as they count on x86)
 static BOOL QueryThreadCycleTime(HANDLE, ULONG64* c) { fx::cycle_calls++, *c = (ULONG64)fx::cpu_ns * 3; return 1; }
 static BOOL QueryIdleProcessorCycleTimeEx(USHORT group, ULONG* len, ULONG64* out) {
@@ -231,10 +255,17 @@ struct FxCv {   // (the render thread's q_cv: a sleep runs the next step, the ot
         return wait_until(l, fx_steady::now() + d, p);
     }
 };
-struct FxCvGame {   // (the game's threads' q_space and q_idle: their waits are not what is tested; they return)
+struct FxCvGame {   // (the game's threads' q_space and q_idle: they return, but for a timed wait with fx::game_wait set)
     void notify_one() {}
     void notify_all() {}
-    template <class L, class P> void wait(L&, P) {}
+    template <class L, class P> void wait(L&, P) { fx::game_plain++; }
+    template <class L, class R, class Q, class P> bool wait_for(L& l, std::chrono::duration<R, Q> d, P p) {
+        fx::game_timed++;
+        if (!l.owns_lock()) std::fprintf(stderr, "FAIL: a game thread's wait without q_mu\n"), std::exit(1);
+        if (!fx::game_wait) return true;
+        fx::now_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(d).count();
+        return fx::game_wait() || p();
+    }
 };
 // (the CPU sets: 16 logical processors in group 0, fx::parked's parked)
 static BOOL fake_cpusets(PSYSTEM_CPU_SET_INFORMATION out, ULONG len, PULONG ret, HANDLE, ULONG) {
@@ -249,8 +280,18 @@ static BOOL fake_cpusets(PSYSTEM_CPU_SET_INFORMATION out, ULONG len, PULONG ret,
     }
     return 1;
 }
+static BOOL fake_proc_sets(HANDLE, PULONG ids, ULONG n, PULONG ret) {   // (GetProcessDefaultCpuSets)
+    fx::sets_calls++;
+    *ret = (ULONG)fx::proc_sets.size();
+    if (n < *ret) return 0;
+    for (size_t i = 0; i < fx::proc_sets.size(); i++) ids[i] = fx::proc_sets[i];
+    return 1;
+}
 static void* GetModuleHandleA(const char*) { return (void*)3; }
-static void* GetProcAddress(void*, const char* n) { return strcmp(n, "GetSystemCpuSetInformation") ? nullptr : (void*)&fake_cpusets; }
+static void* GetProcAddress(void*, const char* n) {
+    return !strcmp(n, "GetSystemCpuSetInformation") ? (void*)&fake_cpusets : !strcmp(n, "GetProcessDefaultCpuSets") ? (void*)&fake_proc_sets
+         : nullptr;
+}
 
 static void set_env(const char* k, const char* v) {
 #ifdef _WIN32
@@ -666,6 +707,16 @@ static void placement() {
           "unset on Windows: kept home with the guard, RX_VK_RT_HOME_MS=12 reaching it:\n%s", fx::log.c_str());
     set_env("RX_VK_RT_HOME_MS", nullptr), set_env("RX_VK_RT_HOME", nullptr);
 #endif
+#ifdef RT_FIXTURE_WIN32
+    // (round 4: RX_VK_RT_HOME_MS not understood is said only where there is a guard: with 0 the base's lines and its one)
+    set_env("RX_VK_RT_HOME", "0"), set_env("RX_VK_RT_HOME_MS", "bogus");
+    fx::g_proc = 0xffff, fx::g_fastest = 0xffff;
+    fx::reset(), mkwvk::rt_place(0xc000);
+    CHECK(fx::log == base_log(0xc000, 0xffff) + "vk: RX_VK_RT_HOME=0: free to move (the placement before the default was 1)\n",
+          "RX_VK_RT_HOME=0, RX_VK_RT_HOME_MS=bogus: the base's lines and 0's alone, got:\n%s", fx::log.c_str());
+    CHECK(fx::sets_calls == 0, "RX_VK_RT_HOME=0: the CPU sets not read");
+    set_env("RX_VK_RT_HOME", nullptr), set_env("RX_VK_RT_HOME_MS", nullptr);
+#endif
     std::printf("placement: %zu CPUs, 3 process masks, %zu values, %d runs\n", cpus.size(), sizeof envs / sizeof envs[0], runs);
 }
 
@@ -817,6 +868,7 @@ static void arm() {
     fx::reset();
     mkwvk::rt_home = mkwvk::RtHome{};
     mkwvk::rt_home_on = false;
+    mkwvk::rt_rescue = 0, mkwvk::rt_rescue_tsc = 0, mkwvk::rt_rescue_thread = nullptr;
     mkwvk::rt_place(0xc000);
     set_env("RX_VK_RT_HOME", nullptr);
 }
@@ -910,9 +962,18 @@ static void guard_wired() {
     frame(45, 8, 2, 45, 35);
     CHECK(!mkwvk::rt_home_on && fx::log.find("failed") != std::string::npos && fx::log.find("could not be let free") != std::string::npos,
           "a refused affinity call: the guard gives up, said:\n%s", fx::log.c_str());
+    CHECK(mkwvk::rt_rescue.load() == 0, "the guard gave up: the rescue off");
     fx::reset();
     for (int i = 0; i < 10; i++) frame(45, 8, 2, 45, 35);
     CHECK(fx::idle_calls == 0, "after it gave up: nothing read");
+    // (round 4, sol: its own widening was refused too, so it is tried again once a second at a present until it is made)
+    CHECK(fx::aff_calls == 0, "the widening tried again before a second (%d calls)", fx::aff_calls);
+    frames_for(0.6);
+    CHECK(fx::aff_calls == 1 && fx::aff_mask == 0xffff && fx::log.find("after all") != std::string::npos,
+          "a refused widening tried again a second later and made (%d calls, %#llx):\n%s", fx::aff_calls,
+          (unsigned long long)fx::aff_mask, fx::log.c_str());
+    frames_for(2);
+    CHECK(fx::aff_calls == 1, "made: not tried again (%d calls)", fx::aff_calls);
     // (a 15 ms hold right after a normal frame, within 10 s of a window that lost the time: judged alone, so caught; a
     // window of both frames would add the normal frame's idle sibling to the bound and miss it)
     arm();
@@ -1080,6 +1141,93 @@ static void guard_wired() {
           fx::log.c_str());
     std::printf("guard wired: ok\n");
 }
+// (a game's thread hands a present over while the render thread is a frame behind: the real enqueue's wait for room, steps
+// of 100 ms; ran: the share of each the render thread spends on the CPU; the wait ends after `steps` of them. Returns at
+// which step the render thread was widened (0: never))
+static int starve(double ran, int steps) {
+    using namespace mkwvk;
+    queue_reset();
+    q_presents = presents_ahead();
+    const int calls = fx::aff_calls;
+    int n = 0, at = 0;
+    fx::game_wait = [&] {
+        fx::cpu_ns += (int64_t)(100e6 * ran);
+        n++;
+        if (!at && fx::aff_calls > calls && fx::aff_mask == 0xffff) at = n;
+        return n >= steps;
+    };
+    hand(JOB_PRESENT);
+    fx::game_wait = nullptr;
+    queue_reset();
+    return at;
+}
+static void rescue() {
+    using namespace mkwvk;
+    // (the default arms it: RX_VK_RT_HOME unset)
+    set_env("RX_VK_RT_HOME", nullptr);
+    fx::g_proc = 0xffff, fx::g_fastest = 0xffff;
+    fx::reset(), rt_home = RtHome{}, rt_home_on = false, rt_rescue = 0, rt_rescue_tsc = 0, rt_rescue_thread = nullptr;
+    rt_place(0xc000);
+    CHECK(rt_home_on && rt_rescue.load() == 1 && rt_rescue_thread == (HANDLE)5 && rt_rescue_wide == 0xffff && fx::open_calls == 1,
+          "the default arms the rescue (state %d)", rt_rescue.load());
+    CHECK(starve(0, 10) == 0 && fx::aff_calls == 1, "no rescue before the TSC's rate is known");
+    frames_for(1.2);
+    CHECK(rt_rescue_tsc.load() == 750000000ull, "the rescue's window: 250 ms of TSC (%llu)", (unsigned long long)rt_rescue_tsc.load());
+    // (held off through the wait: it runs none of 1 s)
+    fx::reset();
+    int at = starve(0, 10);
+    CHECK(at == 5 && fx::aff_calls == 1 && fx::aff_handle == (HANDLE)5 && rt_rescue.load() == 3 && fx::game_timed == 10
+          && fx::game_plain == 0, "held off while the game waits: widened at its 4th look (seen at the 5th step), once (at %d, %d calls, state %d, "
+          "%d timed waits)", at, fx::aff_calls, rt_rescue.load(), fx::game_timed);
+    frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(rt_home.guard.wide && rt_home.guard.holds == 1 && rt_home.guard.rescues == 1 && rt_home.guard.hold_stay == 2000000000ll
+          && rt_rescue.load() == 2 && fx::aff_calls == 1 && fx::log.find("could not present (hold 1, rescue 1)") != std::string::npos,
+          "the rescue counted at the next present as a hold of 2 s, no affinity call of its own (state %d, %d calls):\n%s",
+          rt_rescue.load(), fx::aff_calls, fx::log.c_str());
+    CHECK(starve(0, 10) == 0 && fx::aff_calls == 1, "wide: no rescue");
+    until_home();
+    CHECK(rt_rescue.load() == 1, "home again: the rescue armed again (state %d)", rt_rescue.load());
+    // (it ran: all of the wait, a third of it; a wait under 250 ms; a widening refused)
+    fx::reset();
+    CHECK(starve(1.0, 10) == 0 && starve(0.34, 10) == 0 && starve(0, 2) == 0 && fx::aff_calls == 0 && rt_rescue.load() == 1,
+          "a thread that ran, a short wait: no rescue (%d calls)", fx::aff_calls);
+    fx::aff_ok = false;
+    starve(0, 10);
+    CHECK(rt_rescue.load() == 1 && fx::aff_mask != 0xffff, "a refused rescue: still home, left to the guard (state %d)", rt_rescue.load());
+    fx::aff_ok = true;
+    // (a fifth of the time on the CPU, within a minute of the hold before: a rescue, the stay doubled to 4 s)
+    fx::reset();
+    CHECK(starve(0.2, 10) == 5, "it ran a fifth: rescued");
+    frame(11.5, 9.0, 2.2, 1.5, 0);
+    CHECK(rt_home.guard.holds == 2 && rt_home.guard.rescues == 2 && rt_home.guard.hold_stay == 4000000000ll,
+          "the second rescue: a 4 s stay (%lld ns, %llu holds)", (long long)rt_home.guard.hold_stay,
+          (unsigned long long)rt_home.guard.holds);
+    until_home();
+    // (the guard off, 0: the plain wait, nothing armed)
+    set_env("RX_VK_RT_HOME", "0");
+    fx::reset(), rt_home = RtHome{}, rt_home_on = false, rt_rescue = 0;
+    rt_place(0xc000);
+    CHECK(starve(0, 10) == 0 && fx::game_plain == 1 && fx::game_timed == 0 && rt_rescue.load() == 0 && fx::open_calls == 0,
+          "RX_VK_RT_HOME=0: the plain wait (%d plain, %d timed)", fx::game_plain, fx::game_timed);
+    // (no handle on the render thread: the guard without the rescue, said)
+    set_env("RX_VK_RT_HOME", nullptr);
+    fx::reset(), rt_home = RtHome{}, rt_home_on = false, rt_rescue = 0, fx::open_ok = false;
+    rt_place(0xc000);
+    CHECK(rt_home_on && rt_rescue.load() == 0 && fx::log.find("no handle on the render thread") != std::string::npos,
+          "no handle: no rescue, said:\n%s", fx::log.c_str());
+    // (the process's default CPU sets: 0-5 leave the reserved core out, so the default does as 0; all of them keep it)
+    fx::reset(), rt_home = RtHome{}, rt_home_on = false, rt_rescue = 0;
+    for (ULONG i = 0; i < 6; i++) fx::proc_sets.push_back(256 + i);
+    rt_place(0xc000);
+    CHECK(!rt_home_on && rt_rescue.load() == 0 && fx::aff_mask == 0xffff && fx::ideal == 15 && fx::sets_calls == 1
+          && fx::log.find("is not all in the process's CPU sets 0x3f: free to move, as 0") != std::string::npos,
+          "CPU sets without the reserved core: as 0 (%#llx):\n%s", (unsigned long long)fx::aff_mask, fx::log.c_str());
+    fx::reset(), rt_home = RtHome{}, rt_home_on = false, rt_rescue = 0;
+    for (ULONG i = 0; i < 16; i++) fx::proc_sets.push_back(256 + i);
+    rt_place(0xc000);
+    CHECK(rt_home_on && fx::aff_mask == 0xc000, "CPU sets with the reserved core: kept home (%#llx)", (unsigned long long)fx::aff_mask);
+    std::printf("the rescue: ok\n");
+}
 #endif
 
 int main() {
@@ -1088,6 +1236,7 @@ int main() {
     queue_wake();
 #if defined(RT_FIXTURE_WIN32) && !defined(RT_FIXTURE_NO_CLOCK)
     guard_wired();
+    rescue();
 #endif
     if (fx::failures) return 1;
     std::printf("rt_pin: ok\n");
@@ -1107,6 +1256,7 @@ ANCHOR_OFF = 'if (a == b || is(a, b, "0") || is(a, b, "off") || is(a, b, "false"
 ANCHOR_UNKNOWN = "if (known) *known = false;\n    return Mode::Free;"
 ANCHOR_PLACE_MODE = "rt_pin::Mode mode = rt_pin::mode(env, windows, &known);"
 ANCHOR_SAY = 'const char* v = env ? env : "1 (unset: the default)";'
+ANCHOR_RESCUE = "if ((c - r.c0) * 4 < dt && SetThreadAffinityMask(rt_rescue_thread, (DWORD_PTR)rt_rescue_wide)) {"
 ANCHOR_INSIDE = "if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};"
 ANCHOR_FASTEST = "if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};"
 ANCHOR_ACT = "if (act != rt_pin::Guard::Act::None) {"
@@ -1274,8 +1424,17 @@ def check_source():
          "        logf(\"vk: RX_VK_RT_HOME=%s: the host keeps no core free for the render thread on this PC, so it moves freely, as 0\",\n"
          "             v ? v : \"1 (unset: the default)\");" in head,
          "replay_thread_main does not say that RX_VK_RT_HOME (on by default on Windows) does nothing when the host keeps no core free")
-    need("#ifdef _WIN32\nconstexpr bool rt_windows = true;" in replay and replay.count("constexpr bool rt_windows =") == 2,
-         "rt_windows is not true on Windows alone (RX_VK_RT_HOME's default follows it)")
+    need(replay.count("#ifdef _WIN32\nconstexpr bool rt_windows = true;   // (RX_VK_RT_HOME unset reads as 1 here, as 0 elsewhere: "
+                      "rt_pin::unset_mode)\n#else\nconstexpr bool rt_windows = false;\n#endif\n") == 1
+         and replay.count("constexpr bool rt_windows =") == 2,
+         "rt_windows is not true on Windows and false elsewhere (RX_VK_RT_HOME's default follows it; sol's review)")
+    # (round 4: the game's threads' two waits for the render thread are rt_held_wait, which looks for a hold between steps)
+    need(replay.count("rt_held_wait(lk, q_space, ") == 1 and replay.count("rt_held_wait(lk, q_idle, ") == 1
+         and "q_space.wait(" not in replay and "q_idle.wait(" not in replay,
+         "the game's threads wait for the render thread outside rt_held_wait (a hold that keeps it from presenting goes unseen)")
+    need(replay.count("SetThreadAffinityMask(rt_rescue_thread") == 1 and replay.count("rt_rescue.compare_exchange_strong(") == 1
+         and "SetThreadAffinityMask(rt_rescue_thread" in block(replay, "void rt_rescue_look(RtRescue& r) {"),
+         "another thread than the render thread changes its affinity elsewhere than in rt_rescue_look")
     need("SetThreadAffinityMask" not in main and "SetThreadIdealProcessor" not in main,
          "replay_thread_main sets the render thread's processors itself again: rt_place and rt_home_frame are what this check covers")
     # (the render thread's affinity is changed by the render thread alone: rt_place from replay_thread_main, rt_home_frame from
@@ -1400,6 +1559,23 @@ def main():
             ("rt_place reading unset as 0", None, (ANCHOR_PLACE_MODE, "rt_pin::Mode mode = rt_pin::mode(env ? env : \"0\", windows, &known);"),
              None),
             ("the default's lines not naming it", None, (ANCHOR_SAY, 'const char* v = env ? env : "1";'), None),
+            ("no rescue (round 4)", None, (ANCHOR_RESCUE, "if (false) {"), None),
+            ("a rescue without the cycle count (a running thread widened)", None,
+             (ANCHOR_RESCUE, "if (SetThreadAffinityMask(rt_rescue_thread, (DWORD_PTR)rt_rescue_wide)) {"), None),
+            ("a rescue from the first look (no 250 ms)", None, ("    if (dt < need) return;\n", ""), None),
+            ("a rescue not counted by the guard", None, ("if (rt_rescue.load(std::memory_order_acquire) == 3) {", "if (false) {"), None),
+            ("a rescue counted without its stay", ("rescues++;\n        return widen(now, gone, gone, gone);",
+             "rescues++, holds++;\n        return wide = true, until = now + kStayNs, Act::Widen;"), None, None),
+            ("a rescue while wide", None, ("if (rt_rescue.load(std::memory_order_acquire) != 1 || !need)", "if (!need)"), None),
+            ("the move home not re-arming the rescue", None,
+             ("if (act == rt_pin::Guard::Act::Home) rt_rescue.store(1, std::memory_order_release);", "if (false) {}"), None),
+            ("rt_home_off leaving the rescue armed", None,
+             ("    rt_rescue.store(0, std::memory_order_release);   // (the waiting threads' plain wait again)\n", ""), None),
+            ("the CPU sets not read", None, ("if (mode != rt_pin::Mode::Free) sets = rt_cpu_sets();", "(void)sets;"), None),
+            ("a refused widening not tried again", None,
+             ("if (!rt_home_on) return rt_home.free_to ? rt_home_free_again() : void();", "if (!rt_home_on) return;"), None),
+            ("RX_VK_RT_HOME_MS's line with the guard off", None,
+             ("if (!ms_known && mode == rt_pin::Mode::Home)", "if (!ms_known)"), None),
             ("the placement pinning outside the process's affinity", (ANCHOR_INSIDE, ""), None, None),
             ("an efficiency core kept", (ANCHOR_FASTEST, ""), None, None),
             ("rt_home_frame setting the affinity at every present", None, (ANCHOR_ACT, "{"), None),
@@ -1461,6 +1637,7 @@ def main():
             ("a stamp while the gate is shut", [(QA_OPEN, "if (rt_wake_on && !rt_ready_set) rt_ready_at")]),
             ("the gate's deadline without the wait's floor", [(QA_FLOOR, "rt_ready_at = q_jobs.front().queued + gate_ms(), rt_ready_set = true;")]),
             ("the stamp not cleared when the wait ends", [(QA_CLEAR_IN, "rt_wake_on = guard;"), (QA_CLEAR_OUT, "    }\n    return have;")]),
+            ("a timed wait with the guard off (round 4)", [("    if (!rt_rescue.load(std::memory_order_acquire)) return cv.wait(lk, done);\n", "")]),
         ]
         decl, tls, funcs = wait_parts()
         ok, out = run_wait(args.cxx, tmp / "wait", decl, tls, funcs)

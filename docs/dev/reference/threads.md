@@ -170,9 +170,14 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   waits for, which is not a hold. A job handed over while it sat in its job wait (`job_wait`) and that it started late
   counts as lost from the moment it could go (stamped under `q_mu` by the thread that let it go), not as waiting: a hold
   that starts while it waits for work is still a hold. Going home takes the readings, so the first stretch there is
-  judged too. The stay is 2 s, doubled for each hold within a minute at home, 30 s at most. `strict`
+  judged too. The stay is 2 s, doubled for each hold within a minute at home, 30 s at most. A hold that never lets it
+  present (a thread above its priority always ready on its core) is seen by the game's thread that waits for it instead
+  (`rt_held_wait`, `rt_rescue_look`: in steps of 100 ms while the guard is armed): when the render thread ran under a
+  quarter of 250 ms or more of that wait, the waiting thread widens it, and the guard counts the hold at its next present,
+  with its stay. `strict`
   keeps it there with no guard, for measuring. Both keep the thread on the core only when the core lies inside the
-  process's affinity and is of the fastest kind; otherwise they do as `0` and say so. Elsewhere than on Windows the switch
+  process's affinity (and its default CPU sets, a launcher's) and is of the fastest kind; otherwise they do as `0` and say
+  so. Elsewhere than on Windows the switch
   does nothing: the thread is kept to the core alone, as before (the guard is Windows' alone and unmeasured on Linux).
   The log's `vk: RX_VK_RT_HOME` lines say each of the first 8 holds, up to 16 presents in each 600 at home that came
   more than 40 ms after the one before (the window's CPU time, waits by kind, wake delay, the two facts and what the

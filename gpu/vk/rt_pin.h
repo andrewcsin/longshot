@@ -39,6 +39,10 @@
 // A hold widens it for a stay (kStayNs, 2 s), then it goes home; a hold within kQuietNs (a minute) at home doubles the
 // next stay, up to kStayMaxNs (30 s); a minute at home with none takes it back to 2 s. Nothing latches: a PC with #838's
 // stalls is wide nearly always, a false hold costs its stay. Widening and going home are each one affinity call.
+// A hold that never lets it present (a thread above its priority always ready on every processor of its core) is never
+// judged at a present, so a game's thread that waits for the render thread looks too (vk_replay.cpp rt_held_wait,
+// rt_rescue_look): when for 250 ms or more of its wait the render thread ran under a quarter of the time, it widens it, and
+// at its next present the guard counts that as a hold (Guard::rescued), the stay with it (sol's review of the default).
 // Elsewhere than on Windows the thread is kept to the core whatever the switch says, as before: unset there reads as 0, and
 // the guard is neither built for nor measured on Linux.
 //
@@ -109,8 +113,9 @@ constexpr int held_ms(const char* v, bool* known = nullptr) {
 /// What the thread is given: its affinity mask and its ideal processor (-1: none set); wide: the mask the guard widens to
 /// (the free placement's); refused: Home or Strict asked for but the placement is the free one, because the reserved core
 /// is not all inside the process's affinity (kOutsideProcess: a launcher's mask, #1776) or not all of the fastest kind
-/// (kNotFastest: under such a mask the host may reserve an efficiency core, which is no core to keep the thread to alone)
-enum Refused { kKept = 0, kOutsideProcess = 1, kNotFastest = 2 };
+/// (kNotFastest: under such a mask the host may reserve an efficiency core, which is no core to keep the thread to alone), or
+/// not all in the process's default CPU sets (kOutsideCpuSets: a launcher's; a hard mask outside them would override them)
+enum Refused { kKept = 0, kOutsideProcess = 1, kNotFastest = 2, kOutsideCpuSets = 3 };
 struct Placement {
     uint64_t mask;
     int ideal;
@@ -119,11 +124,12 @@ struct Placement {
 };
 
 /// reserved: the reserved core's logical processors (hos_reserved_cpus); fastest: those of the cores of the fastest kind
-/// (fastest_kind_cpus); proc: the process's affinity (0: not known). On Windows, free (Free, or refused): the core plus the
+/// (fastest_kind_cpus); proc: the process's affinity (0: not known); sets: the logical processors of the process's default
+/// CPU sets (~0: none set, or not known). On Windows, free (Free, or refused): the core plus the
 /// fastest cores the process may run on, the ideal processor the core's last logical processor when that is wider, as #838
 /// made it. Home and Strict: the core alone, the same ideal processor (so that widened the thread still prefers it). Not on
 /// Windows, or no reserved core: the reserved mask alone, no ideal processor, the guard off, as before
-constexpr Placement place(Mode m, bool windows, uint64_t reserved, uint64_t fastest, uint64_t proc) {
+constexpr Placement place(Mode m, bool windows, uint64_t reserved, uint64_t fastest, uint64_t proc, uint64_t sets = ~0ull) {
     if (!windows || !reserved) return {reserved, -1, reserved, kKept};
     const uint64_t wide = reserved | (fastest & proc);
     const int last = 63 - __builtin_clzll(reserved);
@@ -131,6 +137,7 @@ constexpr Placement place(Mode m, bool windows, uint64_t reserved, uint64_t fast
     if (m == Mode::Free) return {wide, wide_ideal, wide, kKept};
     if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, kOutsideProcess};
     if (reserved & ~fastest) return {wide, wide_ideal, wide, kNotFastest};
+    if (reserved & ~sets) return {wide, wide_ideal, wide, kOutsideCpuSets};
     return {reserved, last, wide, kKept};
 }
 
@@ -160,6 +167,7 @@ struct Guard {
     // (what the log says)
     uint64_t holds = 0, blocked = 0;   // (holds; windows that lost the time with a processor of its core not taken: not holds)
     uint64_t long_holds = 0;           // (holds in windows longer than kWindowNs)
+    uint64_t rescues = 0;              // (holds seen by a waiting game thread, not at a present: rescued)
     int64_t home_ns = 0, wide_ns = 0;
     int64_t hold_span = 0, hold_lost = 0, hold_others = 0, hold_stay = 0;   // (the last hold's window and stay)
     int64_t top_lost = 0, top_others = 0;   // (the window of kWindowNs or less that lost the most since clear_top; its
@@ -185,7 +193,6 @@ struct Guard {
     Act sample(int64_t now, int64_t gone, int64_t lost, int64_t others) {
         account(now);
         if (wide) return Act::None;
-        if (now - home_since >= kQuietNs) stay = kStayNs;
         const int64_t at_least = need(gone);
         if (gone <= kWindowNs && lost > top_lost) top_lost = lost, top_others = others > 0 ? others : 0;
         if (lost < at_least) return Act::None;   // (fact 1: it did not lose the time)
@@ -193,6 +200,20 @@ struct Guard {
             blocked++;
             return Act::None;
         }
+        return widen(now, gone, lost, others);
+    }
+    /// While home, a hold so long that the thread could not present: a game's thread that waited gone for it saw it run under
+    /// a quarter of that and widened it already (vk_replay.cpp rt_rescue_look); counted as a hold of sample's, the stay with it
+    Act rescued(int64_t now, int64_t gone) {
+        account(now);
+        if (wide) return Act::None;
+        rescues++;
+        return widen(now, gone, gone, gone);
+    }
+
+private:
+    Act widen(int64_t now, int64_t gone, int64_t lost, int64_t others) {
+        if (now - home_since >= kQuietNs) stay = kStayNs;
         holds++, long_holds += gone > kWindowNs;
         hold_span = gone, hold_lost = lost, hold_others = others, hold_stay = stay;
         wide = true, until = now + stay;

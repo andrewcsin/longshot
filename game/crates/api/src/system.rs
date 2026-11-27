@@ -16,6 +16,11 @@
 //!
 //! With no mod of the player's and no system mod that loads without one (`always`), nothing here reads a file.
 //! `HOS_SYSTEM_MODS_OFF` names system mods not looked at this run (`*`: none).
+//!
+//! `HOS_SYSTEM_MODS_DIR=<dir>` (development only, environment only: `longshot_env.txt` takes no `_DIR` switch) reads
+//! the script system mods from `<dir>/<name>/` (a checkout's `game/mods`) instead of `system_mods/`: their sources as
+//! they are, not hashed against the build's table (the table still says which names are system mods), and reloaded
+//! by hot reload as a folder mod is ([`crate::watch`]). Native mods are compiled in and not changed by it.
 
 /// The build's table of its system mods' folders (`SYSTEM_MODS`, `SYSTEM_IPC`), made by `build.rs` from `game/mods`
 /// with the schema crate.
@@ -260,6 +265,15 @@ pub struct Scanned {
     pub refused: Option<String>,
 }
 
+/// The switch that reads the script system mods from a folder of sources (a checkout's `game/mods`).
+pub const DIR_SWITCH: &str = "HOS_SYSTEM_MODS_DIR";
+
+/// The folder `HOS_SYSTEM_MODS_DIR` names (set and not empty), else `None`: the installed `system_mods/`.
+#[must_use]
+pub fn source_dir(switch: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    switch(DIR_SWITCH).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
 /// What a scan of `system_mods/` found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Scan {
@@ -269,6 +283,8 @@ pub struct Scan {
     pub missing: Vec<String>,
     /// Folders there that are in no build's table: never read.
     pub strangers: Vec<String>,
+    /// Read from `HOS_SYSTEM_MODS_DIR`'s folder of sources, unhashed ([`source_dir`]).
+    pub dev: bool,
 }
 
 /// The script system mods of this start: with a mod of the player's (`player_mods`), every one of the table's; with
@@ -287,8 +303,11 @@ pub fn scan(
     if !table.mods.iter().any(looked) {
         return out; // (a game with no mods of the player's: nothing is read)
     }
-    let base = game_dir.join("system_mods");
-    if !always_only && disk.kind(&base) == Some(EntryKind::Dir) {
+    let dev = source_dir(switch);
+    out.dev = dev.is_some();
+    let base = dev.unwrap_or_else(|| game_dir.join("system_mods"));
+    // (a folder of sources holds the native mods' folders too: only the installed folder has strangers)
+    if !always_only && !out.dev && disk.kind(&base) == Some(EntryKind::Dir) {
         for e in disk.list(&base).unwrap_or_default() {
             let name = e.name.unwrap_or_default();
             if table.entry(&name).is_none() {
@@ -302,7 +321,7 @@ pub fn scan(
             out.missing.push(e.name.to_string());
             continue;
         }
-        let refused = verify(disk, table, &folder, &e.name).err().map(|x| x.to_string());
+        let refused = if out.dev { None } else { verify(disk, table, &folder, &e.name).err().map(|x| x.to_string()) };
         out.found.push(Scanned { id: format!("system/{}", e.name), folder, entry: e.clone(), refused });
     }
     out
@@ -386,5 +405,24 @@ mod tests {
         assert_eq!(verify(&d, &t, folder, "inspector").unwrap_err().code(), 2);
         let off = |k: &str| (k == "HOS_SYSTEM_MODS_OFF").then(|| "discord,inspector".to_owned());
         assert!(scan(&d, &t, Path::new("/g"), true, false, &off).found.is_empty(), "HOS_SYSTEM_MODS_OFF names it");
+    }
+
+    #[test]
+    fn the_dir_switch_reads_the_sources_unhashed() {
+        let d = MemDisk::new();
+        d.put("/g/system_mods/inspector/mod.json", "{}");
+        d.put("/src/mods/inspector/mod.json", "{}");
+        d.put("/src/mods/inspector/src/main.ts", "edited");
+        d.put("/src/mods/crt/mod.json", "{}");
+        let t = table("0".repeat(64));
+        let dir = |k: &str| (k == DIR_SWITCH).then(|| "/src/mods".to_owned());
+        let s = scan(&d, &t, Path::new("/g"), true, false, &dir);
+        assert!(s.dev);
+        assert_eq!(s.found.len(), 1);
+        assert_eq!(s.found[0].folder, Path::new("/src/mods/inspector"), "the switch's folder, not system_mods/");
+        assert_eq!(s.found[0].refused, None, "its sources are not hashed against the build's");
+        assert!(s.strangers.is_empty(), "the native mods' folders beside it are no strangers");
+        let empty = |k: &str| (k == DIR_SWITCH).then(String::new);
+        assert!(!scan(&d, &t, Path::new("/g"), true, false, &empty).dev, "empty: the installed copies");
     }
 }

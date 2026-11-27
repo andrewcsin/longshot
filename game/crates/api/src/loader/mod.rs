@@ -649,6 +649,9 @@ pub struct Loader {
     edits_done: u64,
     /// The system mods found, before the list puts them first.
     pending_systems: Vec<Row>,
+    /// The script system mods come from `HOS_SYSTEM_MODS_DIR`'s sources: not hashed at their starts, and watched for
+    /// hot reload as folder mods are.
+    system_dev: bool,
     /// Hot reload's watch of the mods folder and `profile.json`.
     watch: Arc<Watch>,
     /// Shift+F8 was down at the last frame.
@@ -843,6 +846,7 @@ impl Loader {
             tab_dirty: true,
             edits_done: 0,
             pending_systems: Vec::new(),
+            system_dev: false,
             watch,
             reload_key_was: false,
             scanned: false,
@@ -1918,6 +1922,15 @@ impl Loader {
             self.cfg.safe_start,
             &switch,
         );
+        self.system_dev = scan.dev;
+        if scan.dev {
+            host_sys::log::warn(&format!(
+                "mods: the built-in script mods are read from {} ({}): their sources as they are, unchecked, and reloaded \
+                 when they change (development only)",
+                system::source_dir(&switch).unwrap_or_default().display(),
+                system::DIR_SWITCH
+            ));
+        }
         for s in &scan.strangers {
             host_sys::log::error(&format!(
                 "mods: system_mods/{s} is not one of this Longshot's built-in mods: it is never loaded. A built-in mod comes \
@@ -1933,7 +1946,7 @@ impl Loader {
             let mut f = Found {
                 id: s.id.clone(),
                 path: s.folder.clone(),
-                rel: format!("system_mods/{}", s.entry.name),
+                rel: if scan.dev { s.id.clone() } else { format!("system_mods/{}", s.entry.name) },
                 package: false,
                 manifest: None,
                 text: Vec::new(),
@@ -2758,6 +2771,7 @@ impl Loader {
             return true;
         }
         if matches!(self.rows[i].kind, RowKind::ScriptSystem)
+            && !self.system_dev
             && let Err(e) =
                 system::verify(self.cfg.disk.as_ref(), &self.cfg.system_table, &self.found[c].path, &id.as_str()[7..])
         {
@@ -2787,8 +2801,10 @@ impl Loader {
                 .rules_start(&id)
                 .and_then(|()| services.handlers_start(&id, scripts))
                 .and_then(|()| scripts.start(main, services, &sm).map_err(|e| e.0));
-            // (a folder reloads when it changes, even after its entry failed: not a package's or a system mod's)
-            if !self.found[c].package && !system && !self.pinned(&self.found[c].path) {
+            // (a folder reloads when it changes, even after its entry failed: not a package's or a system mod's, but
+            // a script system mod's read from HOS_SYSTEM_MODS_DIR's sources)
+            let dev_system = system && self.system_dev && matches!(self.rows[i].kind, RowKind::ScriptSystem);
+            if !self.found[c].package && (!system || dev_system) && !self.pinned(&self.found[c].path) {
                 self.watch.script(id.as_str(), Some(sm.root.as_path()), m.entry.as_deref());
             }
             started

@@ -1958,6 +1958,53 @@ fn a_built_in_mod_stopped_by_its_faults_starts_again_once_after_a_pause_then_sta
     assert_eq!(s.started.len(), 2, "started again once only");
 }
 
+fn system_mods_dir(name: &str) -> Option<String> {
+    (name == crate::system::DIR_SWITCH).then(|| "/src/mods".to_owned())
+}
+
+#[test]
+fn the_system_mods_dir_switch_runs_the_sources_and_watches_them_for_reload() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let mut cfg = system_menu(&disk);
+    cfg.switch = system_mods_dir;
+    // (the checkout's sources, edited since the build: they hash to another tree than the table's)
+    disk.put("/src/mods/menu/mod.json", script_mod("system/menu", ""));
+    disk.put("/src/mods/menu/main.js", "edited");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    let i = l.row("system/menu").expect("its row");
+    assert_eq!(l.rows()[i].state, State::Running, "{}", l.rows()[i].why);
+    assert_eq!(l.control_row("system/menu").unwrap().root, Path::new("/src/mods/menu"), "the switch's folder");
+    assert!(l.watch().has("system/menu"), "watched as a folder mod");
+    // (a reload as a folder mod's: stopped, and started again the next frame from the same folder)
+    s.calls.clear();
+    assert_eq!(l.watch().request("system/menu"), Ok(()));
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.calls, ["fire dev.reloading system/menu", "take system/menu", "stop system/menu"]);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[i].state, State::Running, "{}", l.rows()[i].why);
+    assert_eq!(s.started, ["system/menu", "system/menu"]);
+}
+
+#[test]
+fn installed_system_mods_are_not_watched() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(system_menu(&disk));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[l.row("system/menu").unwrap()].state, State::Running);
+    assert!(!l.watch().has("system/menu"));
+}
+
 #[test]
 fn a_players_mod_stopped_by_its_faults_stays_stopped() {
     host_sys::fake::reset();

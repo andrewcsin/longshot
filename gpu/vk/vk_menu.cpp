@@ -2120,6 +2120,11 @@ void bindings_reset_all() {
     opts.pad_layout = 0;
     opts.hold_toggle = 0;
     toggle_set(HOS_KEY_SPRINT, toggle_default(HOS_KEY_SPRINT));
+    // (#2434 f: the Toggle column is the game's binding settings: each back to its default, Sprint's on, the buttons' off)
+    for (const char* k : {"bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r", "bind_zl", "bind_zr", "bind_ls", "bind_rs",
+                          "bind_up", "bind_down", "bind_left", "bind_right"})
+        menu_game_set(k, 0);
+    menu_game_set("bind_sprint", toggle_default(HOS_KEY_SPRINT) ? 1 : 0);
     if (int sprint = 0; menu_game_setting("sprint", &sprint) && sprint) apply_sprint_layout(true);
     save();
 }

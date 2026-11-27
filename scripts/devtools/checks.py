@@ -281,7 +281,7 @@ def after_driver(groups, progress, rc):
             crashed[g] = p.get("why") or "the game stopped"
         else:
             crashed[g] = "the driver stopped (exit status %s) while it ran" % rc
-    if rc == 0 and left and not crashed:
+    if rc == 0 and left:   # (a driver that went on after a crash and ended: nothing to start it again for)
         crashed.update({g: "the driver ended before it" for g in left})
         left = []
     return done, crashed, left

@@ -186,7 +186,8 @@ class Progress(unittest.TestCase):
         pr = self.progress([{"check": "a", "state": "start"}, {"check": "a", "state": "done"},
                             {"check": "b", "state": "start"}, {"check": "b", "state": "crashed", "why": "SIGSEGV"},
                             {"check": "c", "state": "start"}, {"check": "c", "state": "done"}])
-        self.assertEqual(checks.after_driver(["a", "b", "c", "d"], pr, 0), (["a", "c"], {"b": "SIGSEGV"}, []))
+        self.assertEqual(checks.after_driver(["a", "b", "c", "d"], pr, 0),
+                         (["a", "c"], {"b": "SIGSEGV", "d": "the driver ended before it"}, []))
 
     def test_driver_died(self):
         pr = self.progress([{"check": "a", "state": "start"}, {"check": "a", "state": "done"},

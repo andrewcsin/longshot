@@ -6,6 +6,10 @@
 #include "../game.h"
 
 /* ---- the Gameplay tab: how the game plays and starts */
+static const char *const day_lengths[] = {"x1 (original)", "x2", "x3", "x4", "x5"};
+static const char *const day_length_hints[] = {"The game's own day: a whole day and night in about 12 minutes.",
+                                               "Twice as long: about 24 minutes.", "Three times as long: about 36 minutes.",
+                                               "Four times as long: about 48 minutes.", "Five times as long: about 60 minutes."};
 static const char *const text_speeds[] = {"Normal", "2x", "4x", "Instant"};
 static const char *const text_speed_hints[] = {"The game's own pace, with its pauses.", "Twice as fast.", "Four times as fast.",
                                                "Each page at once, as pressing A does."};
@@ -22,6 +26,13 @@ static const char *const wide_menus_hints[] = {
     "The menus at their 16:9 size, what sits at their sides moved out to the screen's edges."};
 
 static const GameMenuRow rows[] = {
+    {.key = "day_length",
+     .label = "Day length",
+     .help = "How long a day and night last, in times the game's own. Changes apply at once, whatever the Game frame rate cap "
+             "and Game speed.",
+     .tab = "gameplay", .kind = GAME_MENU_CHOICE, .option = HOS_OPT_DAY_LENGTH,   /* (game/oot_day_length.c) */
+     .lo = 0, .hi = 4, .step = 1, .default_value = 0, .choices = day_lengths, .hints = day_length_hints,
+     .before = "bug_report", .order = 305, .preset_exempt = 1},
     {.key = "field_of_view",
      .label = "Field of view",
      .help = "How much of the world you see: 100% is the original view. Higher is wider, lower is closer. Changes apply at once "

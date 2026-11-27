@@ -36,6 +36,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "crt_filter": "&opts.crt_filter",
     "crt_lines": "&opts.crt_lines",
     "damage_taken": "&opts.damage_taken",
+    "day_length": "menu_game_value(HOS_OPT_DAY_LENGTH)",
     "debug_tools": "&opts.debug_tools",
     "drift_correction": "&opts.input_replay_sync",
     "descriptor_reuse": "&opts.descriptor_reuse",

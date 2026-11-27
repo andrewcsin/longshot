@@ -146,6 +146,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Menu size | Small, Medium, Large | Medium |
 | | Menu theme | Modern dark, Classic (the game's own tan and gold); the menu, the FPS counter and the start-up screen | Modern dark |
 | | Game speed | Per frame, Real time | Real time |
+| | Day length | x1 (original), x2, x3, x4, x5: how many times longer a day and night last; applies immediately | x1 (original) |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
 | | Text speed | Normal, 2x, 4x, Instant | Normal |
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
@@ -289,6 +290,8 @@ helper asks you to.
   upscaled and anti-aliased it, as the last frame drew them. **FPS counter details** turns the Dev level's lines on or off
   and can show the footer at every level.
 - **Game speed:** Per frame slows the game whenever it is below 60 fps; Real time keeps normal speed down to 15 fps.
+- **Day length** makes a day and night last two to five times as long as the game's own (about 12 minutes of play at
+  x1). It keeps that length at any Frame rate cap (30, 60, 120 ...) and with either Game speed.
 - **Field of view** changes the gameplay camera's angle: 100% is the game's. Cutscenes, the HUD and movies keep theirs.
 - **Skip title screen** loads your most recent save at the start, once you have saved once. It presses A for you on the
   title screen, its file list and its Yes, each as soon as the game waits there; the game itself loads the save. Where

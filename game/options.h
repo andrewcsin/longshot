@@ -41,4 +41,8 @@ enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };
    the menus at their 16:9 size with their side panes at the screen's edges. The existing option callback: no new member.) */
 enum { HOS_OPT_WIDE_MENUS = 102, HOS_WIDE_MENUS_EXTENDED = 3 };
 
+/* (longshot) HOS_OPT_DAY_LENGTH, 160: Gameplay's Day length (game/oot_day_length.c reads it each frame of the time of day): 0 the
+   game's (x1), 1 to 4 the day and night two to five times as long. 160: past the renderer's Controller speaker block, 140 to 155 */
+enum { HOS_OPT_DAY_LENGTH = 160 };
+
 #endif

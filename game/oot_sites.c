@@ -326,8 +326,9 @@ int hos_site_whole_water(Ctx *A64_NOESC c) {
     return 0;
 }
 
+uint32_t hos_oot_day_whole(uint64_t at, uint32_t amount_bits);   /* (game/oot_day_length.c: Day length's, hos_frame_whole at x1) */
 int hos_site_whole_time_of_day(Ctx *A64_NOESC c) {
-    c->x[8] = hos_frame_whole(c->x[19] + 60, (uint32_t)c->vreg[0][0]);
+    c->x[8] = hos_oot_day_whole(c->x[19] + 60, (uint32_t)c->vreg[0][0]);
     return 0;
 }
 

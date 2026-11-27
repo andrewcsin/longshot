@@ -45,30 +45,78 @@ pub struct Arrival {
     pub boot: &'static str,
 }
 
-/// `HrlField_isFirstNightTime_Adult`: holds the clock at 20:00 while set and the quest that ends the first adult night
-/// is not Ready (Longshot #1064).
+/// `HrlField_HasEnteredFirstTime_Adult`: holds the clock while set and the quest that ends the first adult night
+/// (`Meet_DekuTree`) is not Ready (Longshot #1064, #2636). (Not `HrlField_isFirstNightTime_Adult`, 0xf1024b60, which
+/// the clock never reads.)
 const FIRST_NIGHT_FLAG: u32 = 0x8592_aa82;
 
-/// The first adult night's time lock (Longshot #1064): the flag belongs to Hyrule Field's first night only. A save in
-/// any other map that still holds it can never leave night, so it is cleared there with the game's own Bool, once,
-/// and said, never while an event (the escape's cutscene) plays. `HOS_GAME_FIRST_NIGHT_FIX=0` leaves it for a run.
+/// What [`first_night_fix`] does with the first adult night's time lock in a map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstNight {
+    /// The flag is left as it is.
+    Leave,
+    /// The flag is cleared through the game's Bool setter.
+    Clear,
+    /// The flag would be cleared, but this game build has no Bool setter: left, and said once.
+    NoSetter,
+}
+
+/// The rule of [`first_night_fix`], without the game: `map` the map's name, `child` Link's age (`None`: not read),
+/// `set` the flag (`None`: not read), `event` whether an event plays, `setter` whether the game's Bool setter is known.
+///
+/// The Temple of Time's event (`Dm_TimeTemple_0055`) sets the flag when Link becomes adult, and only the arrival
+/// `Dm_SY_BancChangeArrive_HyruleField_02` clears it: adult Link walking out of the Market's main gate onto the field.
+/// Every other way out (a warp song, Farore's Wind, the Debug tab's teleport, a save made in the field with it set)
+/// keeps the clock held for good, Hyrule Field included. So the flag is cleared anywhere but where the game keeps the
+/// lock itself: the Market's maps (the Temple of Time is inside them) and the Chamber of Sages, with Link adult or
+/// his age not read there. Never while an event plays (the field's arrival event clears it itself).
+fn first_night_rule(map: &str, child: Option<bool>, set: Option<bool>, event: bool, setter: bool) -> FirstNight {
+    if map.is_empty() || event || set != Some(true) {
+        return FirstNight::Leave;
+    }
+    if (map.starts_with("Market") || map.starts_with("SageRoom")) && child != Some(true) {
+        return FirstNight::Leave;
+    }
+    if setter { FirstNight::Clear } else { FirstNight::NoSetter }
+}
+
+/// The first adult night's time lock (Longshot #1064, #2636), from the map refresh: [`first_night_rule`] says where.
+/// The flag is cleared through the game's own Bool setter, which queues the save's copy too (writing the live byte
+/// alone left the save holding the lock, so every load needed the repair again: #2636's log). Said each time it clears;
+/// a game build without the setter is said once and the flag left. `HOS_GAME_FIRST_NIGHT_FIX=0` leaves it for a run.
 /// Whether it cleared the flag.
-fn first_night_fix(mgr: Option<GameData>, map: &str) -> bool {
+fn first_night_fix(g: &mut GuestCtx<'_>, mgr: Option<GameData>, map: &str, child: Option<bool>) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static SAID_NO_SETTER: AtomicBool = AtomicBool::new(false);
     let on = *ON.get_or_init(|| {
         !matches!(host_sys::paths::switch("HOS_GAME_FIRST_NIGHT_FIX").as_deref(), Some("0" | "off" | "false" | "no"))
     });
-    if !on || map.is_empty() || map.starts_with("HyruleField") || event_playing() {
-        return false;
+    let Some(mgr) = mgr.filter(|_| on && !map.is_empty()) else { return false };
+    let set = mgr.bool(FIRST_NIGHT_FLAG);
+    let setter = Location::flags_setBool.func().is_some();
+    match first_night_rule(map, child, set, set == Some(true) && event_playing(), setter) {
+        FirstNight::Leave => false,
+        FirstNight::NoSetter => {
+            // (another game build: said, so a report's log shows why the night stayed)
+            if !SAID_NO_SETTER.swap(true, Ordering::Relaxed) {
+                log::info(&format!(
+                    "game: the first adult night's time lock is set in {map}, but the game's Bool setter was not \
+                     found: left"
+                ));
+            }
+            false
+        }
+        FirstNight::Clear => {
+            if mgr.set_bool_queued(g, FIRST_NIGHT_FLAG, false).is_err() {
+                return false;
+            }
+            log::info(&format!(
+                "game: cleared the first adult night's time lock (the save was in {map}, away from the Temple and the \
+                 ruined Market)"
+            ));
+            true
+        }
     }
-    let Some(mgr) = mgr else { return false };
-    if mgr.bool(FIRST_NIGHT_FLAG) != Some(true) || mgr.set_bool(FIRST_NIGHT_FLAG, false).is_err() {
-        return false;
-    }
-    log::info(&format!(
-        "game: cleared the first adult night's time lock (the save was in {map}, outside Hyrule Field)"
-    ));
-    true
 }
 
 /// One of the Debug tab's destinations: where it takes the child and the adult (`None`: no map for that age).
@@ -711,7 +759,7 @@ impl Traveller {
                 Some(false) => "adult",
                 None => "age not known",
             };
-            first_night_fix(mgr, &map);
+            first_night_fix(g, mgr, &map, child);
             let line = format!("{map} ({age})");
             if line != self.logged {
                 log::info(&format!("map: {line}"));
@@ -1397,6 +1445,36 @@ pub fn prep_step(want_child: Option<bool>, start_map: &str) -> Prep {
 mod tests {
     use super::*;
     use host_sys::fake;
+
+    #[test]
+    fn the_first_nights_lock_is_cleared_away_from_the_temple_and_the_ruined_market() {
+        use FirstNight::{Clear, Leave, NoSetter};
+        let adult = Some(false);
+        let rule = |map, child, set| first_night_rule(map, child, set, false, true);
+        // (the field: where players were stuck, the lock kept by every way in but the Market's gate)
+        assert_eq!(rule("HyruleField_Adult", adult, Some(true)), Clear, "Hyrule Field as adult");
+        assert_eq!(rule("HyruleField_Child", adult, Some(true)), Clear, "Hyrule Field (the child's map name)");
+        assert_eq!(rule("Kakariko_Adult", adult, Some(true)), Clear, "another map");
+        assert_eq!(rule("HyruleField_Adult", None, Some(true)), Clear, "the field, the age not read");
+        // (the game's own lock: the Temple of Time is inside the Market's maps, and the Chamber of Sages)
+        assert_eq!(rule("Market_Adult", adult, Some(true)), Leave, "the ruined Market as adult");
+        assert_eq!(rule("Market_Child", adult, Some(true)), Leave, "the Market's other map as adult");
+        assert_eq!(rule("SageRoom", adult, Some(true)), Leave, "the Chamber of Sages as adult");
+        assert_eq!(rule("Market_Adult", None, Some(true)), Leave, "the Market, the age not read");
+        assert_eq!(rule("Market_Child", Some(true), Some(true)), Clear, "the Market as a child");
+        // (nothing to clear, or nowhere)
+        assert_eq!(rule("HyruleField_Adult", adult, Some(false)), Leave, "the flag already clear");
+        assert_eq!(rule("HyruleField_Adult", adult, None), Leave, "the flag not read");
+        assert_eq!(rule("", adult, Some(true)), Leave, "no map");
+        // (an event plays: the field's arrival event clears it itself)
+        assert_eq!(first_night_rule("HyruleField_Adult", adult, Some(true), true, true), Leave, "an event");
+        // (another game build: no setter, so nothing is written)
+        assert_eq!(first_night_rule("HyruleField_Adult", adult, Some(true), false, false), NoSetter, "no setter");
+        assert_eq!(first_night_rule("Market_Adult", adult, Some(true), false, false), Leave, "no setter, the Market");
+        // (the flag's real name: #2298 called it HrlField_isFirstNightTime_Adult, another Bool the clock never reads)
+        assert_eq!(crate::flags::hash(b"HrlField_HasEnteredFirstTime_Adult"), FIRST_NIGHT_FLAG);
+        assert_ne!(crate::flags::hash(b"HrlField_isFirstNightTime_Adult"), FIRST_NIGHT_FLAG);
+    }
 
     #[test]
     fn the_destinations_are_the_menus() {

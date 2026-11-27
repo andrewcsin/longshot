@@ -232,13 +232,7 @@ def main():
         if commit is not None and row.get("commitOnRelease") is not commit:
             raise SystemExit("FAIL: row %r commitOnRelease is %r, expected %r" % (key, row.get("commitOnRelease"), commit))
 
-    # Check vk_menu.cpp wiring regressions: slider_cell text fitting
-    vk_menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-    from srccut import block  # noqa: E402
-    slider_cell_fn = block(vk_menu, "void slider_cell(", where="gpu/vk/vk_menu.cpp")
-    if "fit(" not in slider_cell_fn:
-        raise SystemExit("FAIL: slider_cell() does not call fit() (long Render resolution labels would overflow)")
-
+    # (a slider's cell, its label fitted, is the menu mod's now: game/mods/menu, its own tests)
     with tempfile.TemporaryDirectory(prefix="menu-stepped-sliders-") as tmp:
         src = Path(tmp) / "stepped_sliders.cpp"
         exe = Path(tmp) / ("stepped_sliders.exe" if os.name == "nt" else "stepped_sliders")

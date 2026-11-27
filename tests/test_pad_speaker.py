@@ -60,7 +60,7 @@ def main():
     assert 'MENU_SETTINGS(controller_speaker_rows, "%s") {' % '", "'.join(keys) in module
     assert "take_setting(opts.pad_speaker_sync, now.pad_speaker_sync, -100, 150);" in module
     layout = (ROOT / "game/mods/menu/src/layout.ts").read_text(encoding="utf-8")
-    assert '{ link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker" }' in layout
+    assert '{ link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker",' in layout
     assert '{ key: "controller_speaker", label: "Controller speaker", entries: [' in layout
     assert "game_pad_route_mode(i)" in speaker and "Navi" not in speaker and "ocarina_seen" not in speaker
     # (#2434: the game owns the speaker's own rows now: system/audio declares each, in the page's order, and the host

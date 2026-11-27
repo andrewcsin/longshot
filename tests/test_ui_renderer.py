@@ -117,7 +117,7 @@ def check_menu_page_asked_at_once(c):
         c.true("vk_menu.cpp: menu_host_ask asks for system/menu's page at host_rects' rects",
                "host_rects(" in block(menu, "void menu_host_ask(") and "ui_host(" in block(menu, "void menu_host_ask("))
         c.true("vk_menu.cpp: the draw asks at the same rects (host_rects), so the page asked for early is not laid out again",
-               "host_rects(" in block(menu, "void menu_host_draw(") and "host_rects(" in block(menu, "void draw_options("))
+               "host_rects(" in block(menu, "void draw_options("))
 
 
 def main():

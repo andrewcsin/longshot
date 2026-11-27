@@ -56,7 +56,7 @@ def built():
     out = {}
     for m in re.finditer(r'\{ key: "(\w+)", label: "[^"]*", entries: \[(.*?)\] \}', text, re.S):
         items = []
-        for e in re.finditer(r'\{ heading: "\w+", label: "([^"]+)" \}|\{ link: "\w+", opens: "\w+", label: "([^"]+)" \}'
+        for e in re.finditer(r'\{ heading: "\w+", label: "([^"]+)"[^}]*\}|\{ link: "\w+", opens: "\w+", label: "([^"]+)"[^}]*\}'
                              r'|\{ own: "(\w+)" \}|"([\w:-]+)"', m.group(2)):
             if e.group(1):
                 items.append((True, e.group(1)))

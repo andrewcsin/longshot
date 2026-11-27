@@ -19,7 +19,8 @@ def main():
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     tick = source[source.index("void menu_tick()"):source.index("void menu_record(")]
-    if "fps_take(" not in tick:
+    # (menu_tick measures the statistics a mod reads in stats_tick, longshot/stats)
+    if "stats_tick();" not in tick or "fps_take(" not in block(source, "static void stats_tick("):
         raise SystemExit("the counter still divides the frames since launch by one second")
     fn = block(source, "bool fps_take(")
     fixture = r'''#include <cstdint>

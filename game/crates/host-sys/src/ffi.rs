@@ -563,6 +563,9 @@ unsafe extern "C" {
     /// (host/nn_hid.c, any thread) The motion the game is handed now: 1 with the acceleration (G) and the angular
     /// velocity (turns a second) in the Switch's frame, 0 while the game is handed a controller lying still.
     pub fn hos_pad_motion(accel: *mut f32, gyro: *mut f32) -> c_int;
+    /// (host/pad_sdl.c, any thread) Whether a controller with a gyroscope is connected, for the Motion controls row:
+    /// 2 one is, 1 the connected one has none, 0 no controller, -1 not known.
+    pub fn hos_sdl_gyro_status() -> c_int;
     /// (host/prompts.c, any thread) The kind of controller the player plays with, `HOS_PROMPT_*`: 0 Switch, 1 Xbox,
     /// 2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard.
     pub fn hos_pad_device() -> c_int;

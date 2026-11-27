@@ -177,6 +177,206 @@ pub(super) fn threaded_env_hint(set: impl Fn(&str) -> bool) -> Option<J> {
         .map(|k| with("%s is set: it chooses for this run.", vec![json!(k)]))
 }
 
+/// A toggle's line by its value (0 Off, 1 On), as the old renderer rows had them; `None` for a row with none.
+pub(super) fn toggle_hint(key: &str, on: bool) -> Option<J> {
+    let [off, on_line] = match key {
+        "dynamic_resolution" => [
+            "Fixed render resolution: choose a steady scale on the Render resolution slider below.",
+            "Automatic: the game adjusts the 3D resolution dynamically to maintain frame rate.",
+        ],
+        "frame_pacing" => [
+            "As soon as it is ready. Frame generation's fixed multipliers show each frame at its own time.",
+            "At an even interval: less stutter, at up to one frame of delay. Frame generation's fixed multipliers show \
+             each frame at its own time.",
+        ],
+        "controller_in_background" => [
+            "Only while the game's window has the focus.",
+            "Also behind other windows, for streaming or other apps. The keyboard and mouse still need the game's \
+             window.",
+        ],
+        "invert_mouse_vertical" => ["", "Moving the mouse forward tilts the camera down."],
+        "dlss_pre_bloom" => [
+            "Off: DLAA smooths the finished picture, after the game's bloom and tone map.",
+            "On: DLAA smooths the 3D before the game's bloom and tone map, so the glow is made from a smooth picture.",
+        ],
+        _ => return None,
+    };
+    let line = if on { on_line } else { off };
+    (!line.is_empty()).then(|| text_json(line))
+}
+
+/// The Upscaler row's choices (its index): DLSS and DLAA.
+const UP_DLSS: i64 = 1;
+const UP_DLAA: i64 = 2;
+const UP_FSR3: i64 = 3;
+const UP_FSR4: i64 = 4;
+const UP_FSR4_AA: i64 = 5;
+const UP_OFF: i64 = 6;
+const UP_XESS: i64 = 7;
+const UP_XESS_AA: i64 = 8;
+
+/// Sharpness's line: with DLSS or DLAA (`upscaler` the Upscaler row's index) the amount that suits them; at 0, Off.
+pub(super) fn sharpness_hint(value: i64, upscaler: i64) -> Option<J> {
+    if upscaler == UP_DLSS || upscaler == UP_DLAA {
+        return Some(text_json("DLSS and DLAA look softer than the game's own upscaler: around 80% suits them."));
+    }
+    (value == 0).then(|| text_json("Off: the picture as it is."))
+}
+
+/// Frame generation multiplier's line: how many frames are made between each two of the game's (2x to 8x); at 2x
+/// with AMD FSR 3.1 making them (`fsr3`), that it does.
+pub(super) fn multiplier_hint(value: i64, fsr3: bool) -> J {
+    if value == 2 && fsr3 {
+        return text_json(
+            "One made frame between each two of the game's, by AMD FSR 3.1 from the scene's depth and motion.",
+        );
+    }
+    const MADE: [&str; 7] = [
+        "One made frame",
+        "Two made frames",
+        "Three made frames",
+        "Four made frames",
+        "Five made frames",
+        "Six made frames",
+        "Seven made frames",
+    ];
+    let i = usize::try_from(value.clamp(2, 8) - 2).unwrap_or(0);
+    with("%s between each two of the game's.", vec![text_json(MADE[i])])
+}
+
+/// The Render resolution row's choices' percentages, by index (`Auto (dynamic)` 0).
+const RESOLUTION_PERCENT: [i64; 10] = [0, 100, 75, 67, 50, 58, 33, 42, 83, 92];
+
+/// The Render resolution's line: the value chosen (`value` its index) for the Upscaler (`upscaler` its index).
+pub(super) fn resolution_hint(value: i64, upscaler: i64) -> Option<J> {
+    let p = usize::try_from(value).ok().and_then(|i| RESOLUTION_PERCENT.get(i).copied())?;
+    let line = match upscaler {
+        UP_DLAA => "DLAA: the 3D at the picture's full size, anti-aliased by DLSS. The sharpest, and the heaviest.",
+        UP_FSR4_AA => "FSR 4's native AA: the 3D at the picture's full size. The sharpest, and the heaviest.",
+        UP_XESS_AA => "XeSS's Native AA: the 3D at the picture's full size. The sharpest, and the heaviest.",
+        UP_DLSS => match p {
+            0 => "The game lowers it when the GPU is busy, and DLSS follows. Set Sharpness to around 80%.",
+            92 | 83 | 75 => "Between Native and Quality: sharper than Quality, a little slower.",
+            67 => "DLSS's Quality mode: its sharpest from a smaller 3D. Set Sharpness to around 80%.",
+            58 => "Between Quality and Performance. Set Sharpness to around 80%.",
+            50 => "Faster, and softer. Set Sharpness to around 80%.",
+            42 => "Between Performance and Ultra Performance.",
+            33 => "DLSS's fastest mode, and its softest. Set Sharpness to around 80%.",
+            _ => return None,
+        },
+        UP_FSR3 | UP_FSR4 => match p {
+            0 => "The game lowers it when the GPU is busy, and FSR follows.",
+            100 => {
+                "FSR 3.1's native AA: the 3D at the picture's full size, anti-aliased by FSR. The sharpest, and the \
+                 heaviest."
+            }
+            92 | 83 | 75 => "Between native AA and Quality: sharper than Quality, a little slower.",
+            67 => "FSR's Quality mode, 1.5x: the sharpest of AMD's upscaling modes.",
+            58 => "FSR's Balanced mode, 1.7x.",
+            50 => "FSR's Performance mode, 2x: faster, and softer.",
+            33 => "FSR's Ultra Performance mode, 3x: its fastest, and its softest.",
+            _ => return None,
+        },
+        UP_XESS => match p {
+            0 => "The game lowers it when the GPU is busy, and XeSS follows.",
+            92 | 83 => "XeSS's Ultra Quality Plus mode, 1.3x: sharper than Ultra Quality, a little slower.",
+            75 => "Between Ultra Quality Plus and Ultra Quality, under XeSS's Ultra Quality mode.",
+            67 => "XeSS's Ultra Quality mode, 1.5x.",
+            58 => "Between XeSS's Quality and Balanced, under its Balanced mode.",
+            50 => "XeSS's Balanced mode, 2x: faster, and softer.",
+            33 => "XeSS's Ultra Performance mode, 3x: its fastest, and its softest.",
+            _ => return None,
+        },
+        UP_OFF => match p {
+            0 => "The game lowers it when the GPU is busy; the 3D is stretched from whatever size it draws.",
+            100 => "The 3D at the output's full size, not stretched: the sharpest, but its edges stay jagged.",
+            _ => "A steady size, stretched to the output: lower is faster, and blurrier.",
+        },
+        _ => match p {
+            0 => "The game lowers it when the GPU is busy.",
+            100 => "The 3D at the output's full size: the sharpest, and the slowest.",
+            _ => "A steady size: lower is faster, and softer.",
+        },
+    };
+    Some(text_json(line))
+}
+
+/// Output device's line, the same for every choice.
+pub(super) const OUTPUT_DEVICE_LINE: &str =
+    "Where the game plays sound. A change briefly restarts only the audio stream.";
+/// A microphone of the list's line (the Microphone row past Off and Default).
+pub(super) const MICROPHONE_LINE: &str = "This microphone, by its name. A change applies at once.";
+
+/// The Aspect ratio's line for a shape of the list (`"21:9"`, `own` the monitor's): the monitor's own fills it,
+/// wider or narrower than 16:9 says so, 16:9 itself is the game's.
+pub(super) fn aspect_hint(shape: &str, own: bool) -> Option<J> {
+    if own {
+        return Some(text_json(
+            "Your monitor's own shape: the picture fills it. The HUD keeps its 16:9 shape in the middle.",
+        ));
+    }
+    let (w, h) = shape.split_once(':')?;
+    let r = w.trim().parse::<f64>().ok()? / h.trim().parse::<f64>().ok().filter(|h| *h > 0.0)?;
+    let game = 16.0 / 9.0;
+    Some(text_json(if r > game * 1.01 {
+        "Wider than 16:9: the camera sees more at the sides. The HUD and menus keep the middle 16:9."
+    } else if r < game * 0.99 {
+        "Narrower than 16:9: the picture keeps its height, and the HUD fills its width."
+    } else {
+        "The game's own shape."
+    }))
+}
+
+/// The Output resolution's line for a size of the list, against the screen's own (`native`: the list's native
+/// size, none when it is not known): its own, larger or smaller.
+pub(super) fn output_size_hint(
+    z: &host_sys::settings_link::LsSize,
+    native: Option<&host_sys::settings_link::LsSize>,
+) -> Option<J> {
+    if z.native != 0 {
+        return Some(text_json(
+            "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.",
+        ));
+    }
+    if z.reduced != 0 {
+        return Some(text_json("The game's own reduced size, 80% of its 2560x1440: lighter on the GPU."));
+    }
+    let n = native?;
+    let (pw, ph) = if z.picture_w != 0 { (z.picture_w, z.picture_h) } else { (z.w, z.h) };
+    Some(text_json(if u32::from(pw) * u32::from(ph) > u32::from(n.w) * u32::from(n.h) {
+        "Larger than your screen: drawn bigger, then scaled down to the window. Sharper, and slower. The game's render \
+         targets get a bigger GPU pool, so a full-size 3D fits."
+    } else {
+        "Smaller than your screen: faster, and scaled up to the window."
+    }))
+}
+
+/// Test microphone's text: what a press does now (`microphone` the Microphone row's value, 0 Off; `testing` the
+/// test runs).
+pub(super) fn mic_test_text(microphone: i64, testing: bool) -> J {
+    text_json(if microphone == 0 {
+        "Microphone Off"
+    } else if testing {
+        "Stop test"
+    } else {
+        "Start test"
+    })
+}
+
+/// Motion controls' text: the choice, and whether a connected controller has a gyroscope (`gyro`: 2 one does, 1 the
+/// pad has none, 0 no controller); `None` while it is not known (the choice's own text).
+pub(super) fn gyro_text(on: bool, gyro: i32) -> Option<J> {
+    Some(text_json(match (gyro, on) {
+        (2, true) => "On (gyro found)",
+        (2, false) => "Off (gyro found)",
+        (1, true) => "On (no gyro on this pad)",
+        (1, false) => "Off (no gyro on this pad)",
+        (0, true) => "On (no controller)",
+        (0, false) => "Off (no controller)",
+        _ => return None,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +487,64 @@ mod tests {
         let line = threaded_env_hint(|k| k == "RX_VK_RECORDER").expect("set");
         assert_eq!(line, with("%s is set: it chooses for this run.", vec![json!("RX_VK_RECORDER")]));
         assert_eq!(threaded_env_hint(|_| true).expect("both")["vars"][0], json!("RX_VK_ASYNC"), "the first named");
+    }
+
+    #[test]
+    fn the_rows_lines_by_value_are_the_old_renderers() {
+        assert_eq!(
+            toggle_hint("frame_pacing", false),
+            Some(text_json(
+                "As soon as it is ready. Frame generation's fixed multipliers show each frame at its own time."
+            ))
+        );
+        assert_eq!(toggle_hint("invert_mouse_vertical", false), None, "no line Off");
+        assert_eq!(toggle_hint("vsync", true), None, "a choice's are its declaration's");
+        assert_eq!(
+            sharpness_hint(40, UP_DLAA).map(|j| key(&j).to_owned()).as_deref(),
+            Some("DLSS and DLAA look softer than the game's own upscaler: around 80% suits them.")
+        );
+        assert_eq!(sharpness_hint(0, 0), Some(text_json("Off: the picture as it is.")));
+        assert_eq!(sharpness_hint(30, 0), None);
+        assert_eq!(multiplier_hint(4, false)["vars"][0], text_json("Three made frames"));
+        assert!(key(&multiplier_hint(2, true)).ends_with("by AMD FSR 3.1 from the scene's depth and motion."));
+        assert_eq!(
+            resolution_hint(3, UP_FSR3),
+            Some(text_json("FSR's Quality mode, 1.5x: the sharpest of AMD's upscaling modes."))
+        );
+        assert_eq!(resolution_hint(7, UP_FSR3), None, "42% is no FSR step");
+        assert_eq!(
+            resolution_hint(2, UP_OFF),
+            Some(text_json("A steady size, stretched to the output: lower is faster, and blurrier."))
+        );
+        assert_eq!(mic_test_text(1, true), text_json("Stop test"));
+        assert_eq!(mic_test_text(0, true), text_json("Microphone Off"));
+    }
+
+    #[test]
+    fn a_list_choices_line_compares_it() {
+        assert_eq!(
+            key(&aspect_hint("21:9", false).expect("wider")),
+            "Wider than 16:9: the camera sees more at the sides. The HUD and menus keep the middle 16:9."
+        );
+        assert!(key(&aspect_hint("4:3", false).expect("narrower")).starts_with("Narrower than 16:9"));
+        assert!(key(&aspect_hint("32:9", true).expect("own")).starts_with("Your monitor's own shape"));
+        assert_eq!(aspect_hint("", false), None);
+        use host_sys::settings_link::LsSize;
+        let native = LsSize { w: 2560, h: 1440, native: 1, ..LsSize::default() };
+        assert!(key(&output_size_hint(&native, Some(&native)).expect("own")).starts_with("Your screen's own size"));
+        let big = LsSize { w: 3840, h: 2160, ..LsSize::default() };
+        assert!(key(&output_size_hint(&big, Some(&native)).expect("larger")).starts_with("Larger than your screen"));
+        let small = LsSize { w: 1280, h: 720, ..LsSize::default() };
+        assert!(
+            key(&output_size_hint(&small, Some(&native)).expect("smaller")).starts_with("Smaller than your screen")
+        );
+        assert_eq!(output_size_hint(&small, None), None);
+    }
+
+    #[test]
+    fn motion_controls_say_whether_a_gyro_is_there() {
+        assert_eq!(gyro_text(true, 2), Some(text_json("On (gyro found)")));
+        assert_eq!(gyro_text(false, 1), Some(text_json("Off (no gyro on this pad)")));
+        assert_eq!(gyro_text(true, -1), None, "not known: the choice's own");
     }
 }

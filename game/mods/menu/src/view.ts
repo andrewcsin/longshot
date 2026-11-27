@@ -45,7 +45,7 @@ function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], byKey: Re
       section = e.heading;
       out.push(own("heading", e.heading, panel.key, e.heading, tr(e.label)));
     } else if ("link" in e) {
-      out.push(own("link", e.link, panel.key, section, tr(e.label), e.opens));
+      out.push(own("link", e.link, panel.key, section, tr(e.label), e.opens, e.help ? tr(e.help) : ""));
     } else {
       const o = OWN[e.own];
       out.push(own("line", e.own, panel.key, section, tr(o.label), "", o.help ? tr(o.help) : ""));

@@ -256,6 +256,9 @@ void hos_rumble_mod(double strength, int ms);
    player, z out of the face), after the player's Motion rows; 0 while the game is handed a controller lying still
    (Motion controls off, no controller with a gyroscope, the window behind another). Any thread */
 int hos_pad_motion(float accel[3], float gyro[3]);
+/* (host/pad_sdl.c) Whether a controller with a gyroscope is connected, for the Motion controls row's text: 2 one is, 1 the
+   connected one has none, 0 no controller. Any thread */
+int hos_sdl_gyro_status(void);
 /* (host/prompts.c) The kind of controller the player plays with, as Auto's button prompts tell it (HOS_PROMPT_*: 0 Switch,
    1 Xbox, 2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard): the first controller's, an XInput pad's the
    Xbox's, else the keyboard's. Whatever the player's Button prompts row shows. Any thread */

@@ -1409,6 +1409,23 @@ pub mod input {
         (r == 1).then_some(Motion { accel, gyro })
     }
 
+    /// Whether a controller with a gyroscope is connected (`hos_sdl_gyro_status`): 2 one is, 1 the connected one has
+    /// none, 0 no controller, -1 not known (the stand-in host: not known).
+    #[must_use]
+    pub fn gyro_status() -> i32 {
+        let status: i32;
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host reads its own state.
+            status = unsafe { crate::ffi::hos_sdl_gyro_status() };
+        }
+        #[cfg(feature = "fake")]
+        {
+            status = -1;
+        }
+        status
+    }
+
     /// The kind of controller the player plays with (`hos_pad_device`), as Auto's button prompts tell it.
     #[must_use]
     pub fn pad_device() -> Device {

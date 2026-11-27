@@ -712,11 +712,15 @@ impl Services {
             j["text"] = text_json(&binding_text(button, self.prompt_face()));
             return;
         }
+        let value = int_of(&j["value"]).map_or(0, i64::from);
         match key {
             DYNAMIC_RESOLUTION => {
                 if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
                     j["value"] = json!(i64::from(on));
                     j["text"] = text_json(if on { "On" } else { "Off" });
+                    if let Some(h) = lines::toggle_hint(key, on) {
+                        j["hint"] = h;
+                    }
                 }
             }
             "test_vibration" => {
@@ -725,19 +729,18 @@ impl Services {
                 j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
             }
             "hdr" => {
-                if let Some(h) = status.and_then(|s| lines::hdr_hint(int_of(&j["value"]).map_or(0, i64::from), s)) {
+                if let Some(h) = status.and_then(|s| lines::hdr_hint(value, s)) {
                     j["hint"] = h;
                 }
             }
             "frame_generation" => {
-                if let Some(t) = status.and_then(|s| lines::framegen_text(int_of(&j["value"]).map_or(0, i64::from), s))
-                {
+                if let Some(t) = status.and_then(|s| lines::framegen_text(value, s)) {
                     j["text"] = t;
                 }
             }
             "frame_generation_by" => {
-                let mode = self.service_row("frame_generation").map_or(0, |r| int_of_value(&r.value) + r.native.first);
-                let by = int_of(&j["value"]).map_or(0, i64::from);
+                let mode = self.row_value("frame_generation").unwrap_or(0);
+                let by = value;
                 if let Some(h) = status.and_then(|s| lines::framegen_by_hint(by, mode, s)) {
                     j["hint"] = h;
                 }
@@ -758,6 +761,58 @@ impl Services {
                     j["hint"] = lines::game_upscaler_hint(j["hint"].take(), &c);
                 }
             }
+            "dlss_pre_bloom" | "frame_pacing" | "controller_in_background" | "invert_mouse_vertical" => {
+                if let Some(h) = lines::toggle_hint(key, value != 0) {
+                    j["hint"] = h;
+                }
+            }
+            "sharpness" => {
+                if let Some(h) = lines::sharpness_hint(value, self.row_value("dlss").unwrap_or(0)) {
+                    j["hint"] = h;
+                }
+            }
+            "resolution" => {
+                if let Some(h) = lines::resolution_hint(value, self.row_value("dlss").unwrap_or(0)) {
+                    j["hint"] = h;
+                }
+            }
+            "frame_generation_multiplier" => {
+                j["hint"] = lines::multiplier_hint(value, status.is_some_and(|s| s.fg_maker == 3));
+            }
+            "output_device" => j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE),
+            "microphone" if value >= 2 => j["hint"] = text_json(lines::MICROPHONE_LINE),
+            "test_microphone" => {
+                let testing = status.is_some_and(|s| s.mic_state & 1 != 0);
+                j["text"] = lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing);
+            }
+            // (a shape or a size of the list: how it compares, as the old rows said)
+            "ultrawide" if value >= 2 => {
+                let caps = link::capabilities();
+                let shape = caps
+                    .as_ref()
+                    .and_then(|c| usize::try_from(value - 2).ok().and_then(|i| c.aspects().get(i).cloned()));
+                if let Some(h) = shape.and_then(|(shape, own)| lines::aspect_hint(&shape, own)) {
+                    j["hint"] = h;
+                }
+            }
+            "output_res" if value >= 1 => {
+                if let Some(c) = link::capabilities() {
+                    let sizes = c.sizes();
+                    let native = sizes.iter().find(|z| z.native != 0);
+                    if let Some(h) = usize::try_from(value - 1)
+                        .ok()
+                        .and_then(|i| sizes.get(i))
+                        .and_then(|z| lines::output_size_hint(z, native))
+                    {
+                        j["hint"] = h;
+                    }
+                }
+            }
+            "motion_controls" => {
+                if let Some(t) = lines::gyro_text(value != 0, host_sys::input::gyro_status()) {
+                    j["text"] = t;
+                }
+            }
             "threaded_rendering" => {
                 if let Some(h) = lines::threaded_env_hint(|k| std::env::var_os(k).is_some()) {
                     j["hint"] = h;
@@ -773,6 +828,11 @@ impl Services {
             }
             _ => {}
         }
+    }
+
+    /// A placed row's value as the options file holds it (a choice's `first` plus its index), `None` for none.
+    fn row_value(&self, key: &str) -> Option<i64> {
+        self.service_row(key).map(|r| int_of_value(&r.value) + r.native.first)
     }
 
     /// Whether `key` is a binding (the Controls grid's).

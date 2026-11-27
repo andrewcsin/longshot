@@ -13,6 +13,13 @@ system = { enabled = "always", required = true }
 id = "layout_preset"
 type = "choice"
 options = ["Nintendo (Def)", "Xbox / PC", "Swap Face", "Switch 2 Pro", "Custom"]
+hints = [
+  "The Switch's order: A on the right, B at the bottom, X at the top, Y on the left.",
+  "A at the bottom (action and talk), B on the right, X on the left, Y at the top.",
+  "A at the bottom, B on the right; X and Y as on the Switch.",
+  "For a Switch 2 Pro Controller, or any Switch pad: every button its own (the sticks, shoulders, triggers, + and -, the D-pad too, whatever was bound before), and the Switch's button icons.",
+  "Bindings of your own, from the Controls page.",
+]
 notPickable = [4]
 label = "Layout preset"
 help = "Which face button is which. Binding one yourself on the Controls page makes it Custom."
@@ -25,6 +32,15 @@ place = { tab = "controls" }
 id = "button_prompts"
 type = "choice"
 options = ["Auto", "Switch", "Xbox", "PlayStation 4", "PlayStation 5", "Steam Deck", "Keyboard"]
+hints = [
+  "Those of the first controller, from its type and name (SDL's). With none, the keyboard's (the Switch's with XInput alone).",
+  "The Switch's buttons.",
+  "An Xbox controller's.",
+  "A PlayStation 4 controller's.",
+  "A PlayStation 5 controller's.",
+  "A Steam Deck's.",
+  "The keys and mouse buttons your controls put each action on.",
+]
 label = "Button prompts"
 help = "The button icons the game shows, in its texts and menus: those of this controller, for the buttons your controls put each action on."
 store = "options"
@@ -37,6 +53,11 @@ place = { tab = "controls" }
 id = "mouse_camera"
 type = "choice"
 options = ["As the stick", "Native", "Off"]
+hints = [
+  "The mouse stands in for the right stick, with its curve and top speed.",
+  "The mouse turns the camera itself, one to one, as in a PC game.",
+  "The mouse plays no part: a click in the window doesn't capture it. For a controller or the keyboard alone.",
+]
 label = "Mouse camera"
 help = "How the captured mouse turns the camera."
 store = "options"
@@ -184,6 +205,10 @@ place = { tab = "controls", before = "controls_page", order = 203 }
 id = "motion_controls"
 type = "choice"
 options = ["Off", "On"]
+hints = [
+  "The sticks alone aim.",
+  "Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4. The value says whether the connected pad has a gyroscope.",
+]
 default = 1
 label = "Motion controls"
 help = "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch. Works with Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4. Shown beside it: whether the connected pad has one."

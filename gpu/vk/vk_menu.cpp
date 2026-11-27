@@ -2795,6 +2795,13 @@ int menu_renderer_status(LsRendererStatus* out) {
     return 1;
 }
 
+// (the Window scaling filter while the window is the Output resolution's size: nothing to scale, its choice kept)
+static const char* lock_upscaling() {
+    return filter_needed() ? nullptr
+                           : "The window is the Output resolution's size: nothing to scale. The choice is kept for another size.";
+}
+MENU_LOCK(lock_upscaling, "upscaling")
+
 // (#2434 f: the Controls page's Reset to defaults, by its key apart from the rows)
 MENU_PRESS(bindings_reset, "bindings_reset", false) { bindings_reset_all(); }
 

@@ -4,29 +4,7 @@
 // and the loader's (a row's detail, note, state, warning and changes). The tab's own words are in the menu's language
 // (longshot/i18n: strings/<lang>.json, keyed by the English, `{name}` a part filled in); the loader's are as it says them.
 
-import { t as translate } from "longshot/i18n";
-
-/** longshot/i18n's t, each text (with its values) kept until the language changes (`textsOf`): a draw of the tab looked
- *  up fifty texts or more each time */
-const said = new Map<string, string>();
-let saidLang: string | null = null;
-/** The language the tab draws in now (read once a draw): another clears the texts kept. */
-export function textsOf(lang: string): void {
-  if (lang !== saidLang) {
-    saidLang = lang;
-    said.clear();
-  }
-}
-export function t(key: string, vars?: Parameters<typeof translate>[1]): string {
-  const k = vars === undefined ? key : `${key}\u0000${JSON.stringify(vars)}`;
-  let out = said.get(k);
-  if (out === undefined) {
-    out = translate(key, vars);
-    if (said.size < 4096)
-      said.set(k, out);
-  }
-  return out;
-}
+import { t } from "longshot/i18n";
 import type { ModsHostMod, ModsHostTab } from "longshot/mods-host";
 
 /** A page of the tab. */
@@ -208,25 +186,3 @@ export function rowIdOf(tab: ModsHostTab, id: string): string {
   return tab.mods.find((m) => m.page?.id === id)?.id ?? id;
 }
 
-/** `now` with every part equal to `was`'s (by value) taken from `was`: `was` itself when nothing changed. A JSON value. */
-export function share<T>(was: unknown, now: T): T {
-  if (was === now || typeof was !== "object" || typeof now !== "object" || was === null || now === null)
-    return now;
-  if (Array.isArray(now) !== Array.isArray(was))
-    return now;
-  if (Array.isArray(now)) {
-    const w = was as unknown[];
-    const out = now.map((v, i) => share(w[i], v));
-    return (out.length === w.length && out.every((v, i) => v === w[i]) ? was : out) as T;
-  }
-  const w = was as Record<string, unknown>;
-  const n = now as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  const keys = Object.keys(n);
-  let same = keys.length === Object.keys(w).length;
-  for (const k of keys) {
-    out[k] = share(w[k], n[k]);
-    same &&= k in w && out[k] === w[k];
-  }
-  return (same ? was : out) as T;
-}

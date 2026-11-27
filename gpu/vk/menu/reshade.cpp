@@ -253,4 +253,16 @@ MENU_PRESS(reshade_compare, "reshade_compare", false) { start_comparison(); }
 MENU_PRESS(reshade_rescan, "reshade_rescan", false) { scan_presets(); }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f, 4b-2) The User preset file's files, in its order, for the capabilities
+void menu_caps_reshade(LsCapabilities* out) {
+    if (!user_listed) list_user_presets();
+    out->n_reshade_files = 0;
+    for (const std::string& n : user_names) {
+        if (out->n_reshade_files >= LS_CAPS_LIST) break;
+        snprintf(out->reshade_files[out->n_reshade_files++], LS_CAPS_NAME_BYTES, "%s", n.c_str());
+    }
+}
+#endif
+
 }  // namespace mkwvk

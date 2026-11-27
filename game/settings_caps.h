@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 9u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 10u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -47,6 +47,18 @@ typedef struct LsSize {
     uint8_t reserved[2];
 } LsSize;
 
+#define LS_CAPS_LIST 16       /* a longer list's entries, at most (the ReShade presets' files) */
+#define LS_CAPS_WHY_BYTES 128 /* a reason's text key, its NUL included */
+#define LS_CAPS_LOCKS 12      /* the settings a lock reason is given for, at most */
+#define LS_CAPS_KEY_BYTES 32
+
+/* A setting the renderer cannot change here now, and why: its .ini key and the reason, a text key the game translates
+   (the renderer's own English, as its rows said it) */
+typedef struct LsLocked {
+    char key[LS_CAPS_KEY_BYTES];
+    char why[LS_CAPS_WHY_BYTES];
+} LsLocked;
+
 typedef struct LsCapabilities {
     uint32_t size;            /* sizeof(LsCapabilities) */
     uint32_t layout;          /* LS_CAPS_LAYOUT */
@@ -66,6 +78,19 @@ typedef struct LsCapabilities {
     LsSize sizes[LS_CAPS_SIZES];
     char monitors[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];   /* names as the system gives them: data, never a sentence */
     char gpus[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
+    /* (#2434 f, 4b-2) what the renderer's rows knew alone, as data the game formats */
+    uint8_t dlss_fg_most;     /* the most frames DLSS Frame Generation makes a frame here (2x on an RTX 40), 0 none */
+    uint8_t framegen_by_fixed;   /* 1: Frame generation by has nothing to choose (RX_VK_DLSS_FG=1 chose DLSS FG) */
+    uint16_t n_reshade_files; /* the ReShade user presets' files (reshade/presets), in the User preset file's order */
+    uint16_t n_outputs;       /* the audio output devices, in the Output device's order after Default */
+    uint16_t n_mics;          /* the microphones, in the Microphone's order after Off and Default */
+    uint16_t n_locked;
+    uint16_t reserved4;
+    char reshade_files[LS_CAPS_LIST][LS_CAPS_NAME_BYTES];
+    char outputs[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
+    char mics[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
+    char upscaler_why[3][LS_CAPS_WHY_BYTES];   /* why DLSS, FSR and XeSS are not offered ("" offered): text keys */
+    LsLocked locked[LS_CAPS_LOCKS];            /* the settings locked now, and why */
 } LsCapabilities;
 
 /* (LsRendererStatus.upscaler: the vendor's upscaler that runs now) */

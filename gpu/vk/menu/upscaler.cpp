@@ -101,6 +101,22 @@ int resolution_slider_value(int permille) {
     const int* stops = ur::fixed_steps(upscaler(), n);
     return menu_hit::slider_stop_value(permille, stops, n);
 }
+/// Why AMD FSR 4 and Intel XeSS do not run here, by their FsrWhy and XessWhy (nullptr: they run)
+const char* const fsr_no[FSR_WHY_COUNT] = {
+    nullptr,
+    "AMD FSR 4: not in this build (see the readme).",
+    "AMD FSR 4: off for this run (RX_VK_FSR4=0).",
+    "AMD FSR 4: AMD's files were not found beside the game (see the readme).",
+    "AMD FSR 4: AMD's files have no FSR 4 for this GPU.",
+};
+const char* const xess_no[XESS_WHY_COUNT] = {
+    nullptr,
+    "Intel XeSS: Windows only (Intel makes no XeSS library for Linux).",
+    "Intel XeSS: off for this run (RX_VK_XESS=0).",
+    "Intel XeSS: Intel's libxess.dll was not found beside the game (see the readme).",
+    "Intel XeSS: the GPU or its Vulkan driver lacks what XeSS needs.",
+    "Intel XeSS: Intel's library does not run on this GPU or driver.",
+};
 /// The Upscaler: the one shown (what runs, upscaler()), and with the game's own, why DLSS, FSR and XeSS are not offered.
 /// Variants (every one): each value, then the game's own with each of DLSS's reasons, then with each of FSR's, then XeSS's
 const char* hn_upscaler(int v, int variant) {
@@ -120,21 +136,6 @@ const char* hn_upscaler(int v, int variant) {
         "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by "
         "themselves can trail for now.",
         "Intel's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.",
-    };
-    static const char* const fsr_no[FSR_WHY_COUNT] = {
-        nullptr,
-        "AMD FSR 4: not in this build (see the readme).",
-        "AMD FSR 4: off for this run (RX_VK_FSR4=0).",
-        "AMD FSR 4: AMD's files were not found beside the game (see the readme).",
-        "AMD FSR 4: AMD's files have no FSR 4 for this GPU.",
-    };
-    static const char* const xess_no[XESS_WHY_COUNT] = {
-        nullptr,
-        "Intel XeSS: Windows only (Intel makes no XeSS library for Linux).",
-        "Intel XeSS: off for this run (RX_VK_XESS=0).",
-        "Intel XeSS: Intel's libxess.dll was not found beside the game (see the readme).",
-        "Intel XeSS: the GPU or its Vulkan driver lacks what XeSS needs.",
-        "Intel XeSS: Intel's library does not run on this GPU or driver.",
     };
     // (now: the value shown and what runs here, with every engine's reasons; every one: as said above)
     int d = 0, f = 0, x = 0;
@@ -422,6 +423,17 @@ MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
 MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "sharpness") {
     take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, 0, 1);
     take_setting(opts.sharpness, now.sharpness, 0, 100);
+}
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f, 4b-2) Why DLSS, FSR and XeSS are not offered here, as the Upscaler's line says it: each a text key, "" when
+/// it runs (or is not in the build, where the line says nothing of it)
+void menu_caps_upscaler(LsCapabilities* out) {
+    const int d = (int)dlss_why(), f = (int)fsr4_why(), x = (int)xess_why();
+    const char* const why[3] = {dlss_built() && d != DLSS_OK ? menu_dlss_why_text(d) : nullptr,
+                                fsr4_built() ? fsr_no[f] : nullptr, xess_built() ? xess_no[x] : nullptr};
+    for (int i = 0; i < 3; i++) snprintf(out->upscaler_why[i], sizeof out->upscaler_why[i], "%s", why[i] ? why[i] : "");
 }
 #endif
 

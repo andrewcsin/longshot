@@ -9,13 +9,37 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 9;
+pub const CAPS_LAYOUT: u32 = 10;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
 pub const CAPS_NAMES: usize = 8;
 /// `LS_CAPS_NAME_BYTES`: a name's bytes, its NUL included.
 pub const CAPS_NAME_BYTES: usize = 128;
+/// `LS_CAPS_LIST`: a longer list's entries, at most.
+pub const CAPS_LIST: usize = 16;
+/// `LS_CAPS_WHY_BYTES`: a reason's text key, its NUL included.
+pub const CAPS_WHY_BYTES: usize = 128;
+/// `LS_CAPS_LOCKS`: the settings a lock reason is given for, at most.
+pub const CAPS_LOCKS: usize = 12;
+/// `LS_CAPS_KEY_BYTES`: a setting's key, its NUL included.
+pub const CAPS_KEY_BYTES: usize = 32;
+
+/// `LsLocked`: a setting the renderer cannot change here now, and why (a text key).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LsLocked {
+    /// Its .ini key.
+    pub key: [u8; CAPS_KEY_BYTES],
+    /// Why, a text key the game translates.
+    pub why: [u8; CAPS_WHY_BYTES],
+}
+
+impl Default for LsLocked {
+    fn default() -> Self {
+        Self { key: [0; CAPS_KEY_BYTES], why: [0; CAPS_WHY_BYTES] }
+    }
+}
 /// `LS_STATUS_TEXT_BYTES`: a status line's text (a device's id or name), its NUL included.
 pub const STATUS_TEXT_BYTES: usize = 256;
 /// `LS_FX_WHY_BYTES`: an effect's reason's bytes, its NUL included.
@@ -88,6 +112,18 @@ pub struct LsCapabilities {
     pub sizes: [LsSize; CAPS_SIZES],
     pub monitors: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
     pub gpus: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
+    pub dlss_fg_most: u8,
+    pub framegen_by_fixed: u8,
+    pub n_reshade_files: u16,
+    pub n_outputs: u16,
+    pub n_mics: u16,
+    pub n_locked: u16,
+    pub reserved4: u16,
+    pub reshade_files: [[u8; CAPS_NAME_BYTES]; CAPS_LIST],
+    pub outputs: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
+    pub mics: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
+    pub upscaler_why: [[u8; CAPS_WHY_BYTES]; 3],
+    pub locked: [LsLocked; CAPS_LOCKS],
 }
 
 impl Default for LsCapabilities {
@@ -111,6 +147,18 @@ impl Default for LsCapabilities {
             sizes: [LsSize::default(); CAPS_SIZES],
             monitors: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
             gpus: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
+            dlss_fg_most: 0,
+            framegen_by_fixed: 0,
+            n_reshade_files: 0,
+            n_outputs: 0,
+            n_mics: 0,
+            n_locked: 0,
+            reserved4: 0,
+            reshade_files: [[0; CAPS_NAME_BYTES]; CAPS_LIST],
+            outputs: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
+            mics: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
+            upscaler_why: [[0; CAPS_WHY_BYTES]; 3],
+            locked: [LsLocked::default(); CAPS_LOCKS],
         }
     }
 }
@@ -132,6 +180,40 @@ impl LsCapabilities {
     #[must_use]
     pub fn monitors(&self) -> Vec<String> {
         names(&self.monitors, self.n_monitors)
+    }
+
+    /// The ReShade user presets' files, in the User preset file's order.
+    #[must_use]
+    pub fn reshade_files(&self) -> Vec<String> {
+        self.reshade_files.iter().take(usize::from(self.n_reshade_files).min(CAPS_LIST)).map(|b| c_text(b)).collect()
+    }
+
+    /// The audio output devices' names, after Default.
+    #[must_use]
+    pub fn outputs(&self) -> Vec<String> {
+        names(&self.outputs, self.n_outputs)
+    }
+
+    /// The microphones' names, after Off and Default.
+    #[must_use]
+    pub fn mics(&self) -> Vec<String> {
+        names(&self.mics, self.n_mics)
+    }
+
+    /// Why DLSS, FSR and XeSS are not offered here (`""` offered), each a text key.
+    #[must_use]
+    pub fn upscaler_why(&self) -> [String; 3] {
+        self.upscaler_why.each_ref().map(|b| c_text(b))
+    }
+
+    /// The settings locked now, each `(key, why)`, why a text key.
+    #[must_use]
+    pub fn locked(&self) -> Vec<(String, String)> {
+        self.locked
+            .iter()
+            .take(usize::from(self.n_locked).min(CAPS_LOCKS))
+            .map(|l| (c_text(&l.key), c_text(&l.why)))
+            .collect()
     }
 
     /// The GPUs' names, in the GPU device row's order.
@@ -617,7 +699,19 @@ mod tests {
                 "reserved2",
                 "sizes",
                 "monitors",
-                "gpus"
+                "gpus",
+                "dlss_fg_most",
+                "framegen_by_fixed",
+                "n_reshade_files",
+                "n_outputs",
+                "n_mics",
+                "n_locked",
+                "reserved4",
+                "reshade_files",
+                "outputs",
+                "mics",
+                "upscaler_why",
+                "locked"
             ]
         );
         assert_eq!(
@@ -663,8 +757,13 @@ mod tests {
         assert_eq!(std::mem::size_of::<LsSize>(), 12);
         assert_eq!(
             std::mem::size_of::<LsCapabilities>(),
-            44 + 12 * CAPS_SIZES + 2 * CAPS_NAMES * CAPS_NAME_BYTES + 4,
-            "C's padding to 8"
+            44 + 12 * CAPS_SIZES
+                + 2 * CAPS_NAMES * CAPS_NAME_BYTES
+                + 12
+                + (CAPS_LIST + 2 * CAPS_NAMES) * CAPS_NAME_BYTES
+                + 3 * CAPS_WHY_BYTES
+                + CAPS_LOCKS * (CAPS_KEY_BYTES + CAPS_WHY_BYTES),
+            "no padding: a multiple of 8"
         );
         assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 6 * STATUS_TEXT_BYTES);
         assert!(CAPS_H.contains(&format!("#define LS_STATUS_TEXT_BYTES {STATUS_TEXT_BYTES} ")));

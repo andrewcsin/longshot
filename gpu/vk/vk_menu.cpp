@@ -4429,7 +4429,10 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 
 
 bool intel_compiler_row();
-int menu_pipeline_list_state();   // (menu/pipeline_list.cpp: Save my pipeline list's press, as the status says it)   // (menu/intel.cpp: Intel graphics on Windows, the Intel rows')
+int menu_pipeline_list_state();
+void menu_caps_reshade(LsCapabilities* out);    // (menu/reshade.cpp, menu/audio.cpp, menu/upscaler.cpp: #2434 f, 4b-2)
+void menu_caps_audio(LsCapabilities* out);
+void menu_caps_upscaler(LsCapabilities* out);   // (menu/pipeline_list.cpp: Save my pipeline list's press, as the status says it)   // (menu/intel.cpp: Intel graphics on Windows, the Intel rows')
 // ---- (longshot, #2434 step c) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
 // owns every setting; until the renderer's rows go (#2434 step f) the rows are still the menu's, and a snapshot sets them as
@@ -4604,7 +4607,31 @@ int menu_capabilities(LsCapabilities* out) {
         put_name(out->monitors[out->n_monitors++], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].name);
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++)
         put_name(out->gpus[out->n_gpus++], LS_CAPS_NAME_BYTES, gpu_device_names[i]);
-    out->generation = (uint64_t)out->n_sizes << 32 ^ (uint64_t)out->n_monitors << 16 ^ out->n_gpus ^ (uint64_t)bits << 40;
+    // (#2434 f, 4b-2: what the rows knew alone: the lists, the reasons, Frame generation's ends)
+    out->dlss_fg_most = (uint8_t)std::clamp(dlss_fg_most(), 0, 255);
+    out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;
+    menu_caps_reshade(out);
+    menu_caps_audio(out);
+    menu_caps_upscaler(out);
+    // (the settings locked now and why, as their rows said it: locked() of each, with a key of its own)
+    for (const char* key : {"dlss", "dlss_model", "dlss_pre_bloom", "fsr4_model", "resolution", "frame_generation_multiplier",
+                            "frame_generation_by", "intel_shader_compiles", "present_queue", "astc_as_rgba8"}) {
+        const menu::Setting* st = menu::find(key);
+        const char* why = st && st->locked ? st->locked() : nullptr;
+        if (!why || out->n_locked >= LS_CAPS_LOCKS) continue;
+        LsLocked& l = out->locked[out->n_locked++];
+        snprintf(l.key, sizeof l.key, "%s", key);
+        snprintf(l.why, sizeof l.why, "%s", why);
+    }
+    // (moves on when a list or a lock does: the game reads them again)
+    uint64_t lists = 1469598103934665603ull;
+    const auto mix = [&](const void* p, size_t n) {
+        for (size_t i = 0; i < n; i++) lists = (lists ^ ((const unsigned char*)p)[i]) * 1099511628211ull;
+    };
+    mix(out->reshade_files, sizeof out->reshade_files), mix(out->outputs, sizeof out->outputs), mix(out->mics, sizeof out->mics);
+    mix(out->upscaler_why, sizeof out->upscaler_why), mix(out->locked, sizeof out->locked);
+    out->generation = ((uint64_t)out->n_sizes << 32 ^ (uint64_t)out->n_monitors << 16 ^ out->n_gpus ^ (uint64_t)bits << 40) ^ lists;
+
     return 1;
 }
 

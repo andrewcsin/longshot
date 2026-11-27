@@ -344,4 +344,18 @@ MENU_SETTINGS(audio, "output_device", "audio_output", "microphone", "microphone_
 MENU_PRESS(test_microphone, "test_microphone", false) { mic_test_press(); }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f, 4b-2) The output devices' and the microphones' names, in their rows' orders, for the capabilities
+void menu_caps_audio(LsCapabilities* out) {
+    out->n_outputs = 0;
+    for (const OutputChoice& o : output_devices) {
+        if (out->n_outputs >= LS_CAPS_NAMES) break;
+        snprintf(out->outputs[out->n_outputs++], LS_CAPS_NAME_BYTES, "%s", o.name.c_str());
+    }
+    out->n_mics = 0;
+    for (int i = 0; can_mic() && i < mic_listed && out->n_mics < LS_CAPS_NAMES; i++)
+        snprintf(out->mics[out->n_mics++], LS_CAPS_NAME_BYTES, "%s", host->mic_name(i));
+}
+#endif
+
 } // namespace mkwvk

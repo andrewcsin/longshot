@@ -2764,6 +2764,19 @@ int menu_renderer_status(LsRendererStatus* out) {
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
     out->pipeline_list = (uint8_t)menu_pipeline_list_state();
+    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's, the NFC scan's, the weak laptop's)
+        unsigned most = 0;
+        out->fg_maker = (uint8_t)framegen_maker();
+        out->fg_unavailable = (uint8_t)((dlss_fg_unavailable() & 0x7f) | (dlss_fg_forced() ? 0x80 : 0));
+        out->fg_skip = (uint8_t)std::clamp(dlss_fg_skip(&most), 0, 255);
+        out->fg_most = (uint8_t)std::min(most, 255u);
+        out->dlss_why = (uint8_t)dlss_why();
+        out->hdr_sdr_why = (uint8_t)dev.hdr_sdr_why;
+        out->nfc_scan = (uint8_t)std::clamp(host && host->nfc_scan ? host->nfc_scan(0) : 0, 0, 255);
+        caps_name(out->nfc_scan_name, sizeof out->nfc_scan_name,
+                  out->nfc_scan == 2 && host && host->nfc_scan_name ? host->nfc_scan_name() : "");
+        out->laptop_applied = laptop_applied ? 1 : 0;
+    }
     {   // (the options file's lines that are the renderer's own: the game writes them)
         std::lock_guard ol(own_lines_mu);
         out->lines_known = own_lines.known ? 1 : 0;

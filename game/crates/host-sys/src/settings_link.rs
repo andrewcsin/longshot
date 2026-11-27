@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 13;
+pub const CAPS_LAYOUT: u32 = 14;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -323,7 +323,14 @@ pub struct LsRendererStatus {
     pub close_asked: u8,
     pub pipeline_list: u8,
     pub auto_asked: u32,
-    pub reserved3: [u8; 8],
+    pub fg_maker: u8,
+    pub fg_unavailable: u8,
+    pub fg_skip: u8,
+    pub fg_most: u8,
+    pub dlss_why: u8,
+    pub hdr_sdr_why: u8,
+    pub nfc_scan: u8,
+    pub laptop_applied: u8,
     pub auto_for: u64,
     pub auto_tuned: u64,
     pub gpu_device_id: [u8; STATUS_TEXT_BYTES],
@@ -332,6 +339,7 @@ pub struct LsRendererStatus {
     pub audio_output_device_name: [u8; STATUS_TEXT_BYTES],
     pub fullscreen_monitor_id: [u8; STATUS_TEXT_BYTES],
     pub fullscreen_monitor_name: [u8; STATUS_TEXT_BYTES],
+    pub nfc_scan_name: [u8; STATUS_TEXT_BYTES],
 }
 
 /// A NUL-ended field's text.
@@ -379,7 +387,14 @@ impl Default for LsRendererStatus {
             close_asked: 0,
             pipeline_list: 0,
             auto_asked: 0,
-            reserved3: [0; 8],
+            fg_maker: 0,
+            fg_unavailable: 0,
+            fg_skip: 0,
+            fg_most: 0,
+            dlss_why: 0,
+            hdr_sdr_why: 0,
+            nfc_scan: 0,
+            laptop_applied: 0,
             auto_for: 0,
             auto_tuned: 0,
             gpu_device_id: [0; STATUS_TEXT_BYTES],
@@ -388,6 +403,7 @@ impl Default for LsRendererStatus {
             audio_output_device_name: [0; STATUS_TEXT_BYTES],
             fullscreen_monitor_id: [0; STATUS_TEXT_BYTES],
             fullscreen_monitor_name: [0; STATUS_TEXT_BYTES],
+            nfc_scan_name: [0; STATUS_TEXT_BYTES],
         }
     }
 }
@@ -822,7 +838,14 @@ mod tests {
                 "close_asked",
                 "pipeline_list",
                 "auto_asked",
-                "reserved3",
+                "fg_maker",
+                "fg_unavailable",
+                "fg_skip",
+                "fg_most",
+                "dlss_why",
+                "hdr_sdr_why",
+                "nfc_scan",
+                "laptop_applied",
                 "auto_for",
                 "auto_tuned",
                 "gpu_device_id",
@@ -830,7 +853,8 @@ mod tests {
                 "audio_output_device_id",
                 "audio_output_device_name",
                 "fullscreen_monitor_id",
-                "fullscreen_monitor_name"
+                "fullscreen_monitor_name",
+                "nfc_scan_name"
             ]
         );
         assert_eq!(std::mem::size_of::<LsSize>(), 12);
@@ -846,7 +870,7 @@ mod tests {
                 + (2 * CAPS_LIST + 2 * CAPS_LANGS) * CAPS_NAME_BYTES,
             "no padding: a multiple of 8"
         );
-        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 6 * STATUS_TEXT_BYTES);
+        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 7 * STATUS_TEXT_BYTES);
         assert!(CAPS_H.contains(&format!("#define LS_STATUS_TEXT_BYTES {STATUS_TEXT_BYTES} ")));
         assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
         assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);

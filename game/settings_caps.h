@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 13u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 14u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -142,7 +142,16 @@ typedef struct LsRendererStatus {
     uint8_t pipeline_list;    /* Save my pipeline list: 0 not saved this run, 1 saving, 2 saved, 3 not saved (its press) */
     uint32_t auto_asked;      /* moves on each time the renderer asks the game for Auto (this PC)'s settings (a first start, the
                                  hardware changed): the game sets the Quality preset Auto and its rows (engine_rules) */
-    uint8_t reserved3[8];     /* (to auto_for's 8: no padding the mirror must guess) */
+    /* (the rows' lines the game words, #2434 f: the renderer's state, each by its own enum) */
+    uint8_t fg_maker;         /* who makes the frames now: vk_framegen.h FgMaker (0 none, 1 built-in, 2 DLSS, 3 FSR 3.1,
+                                 4 DLSS paused) */
+    uint8_t fg_unavailable;   /* why DLSS FG cannot run this run: vk_dlss.h FG_SKIP_* (0 it can), bit 7 RX_VK_DLSS_FG=1 chooses */
+    uint8_t fg_skip;          /* why DLSS FG does not make the frames now: FG_SKIP_* (dlss_fg_skip) */
+    uint8_t fg_most;          /* and its runtime's most made frames (FG_SKIP_TOO_MANY) */
+    uint8_t dlss_why;         /* why DLSS does not run here: vk_dlss.h DlssWhy */
+    uint8_t hdr_sdr_why;      /* why the picture stays SDR with HDR on: vk_internal.h HdrSdrWhy, 0 it does not */
+    uint8_t nfc_scan;         /* the NFC Scan row's scan: host/nn_nfp.c SCAN_* (0 none ... 6 not read or not written) */
+    uint8_t laptop_applied;   /* Set up for a weak laptop was applied this run */
     uint64_t auto_for;        /* auto_for=%016llx: the hardware Auto (this PC) chose for, 0 none */
     uint64_t auto_tuned;      /* auto_tuned=%016llx: and measured in play for, 0 none */
     char gpu_device_id[LS_STATUS_TEXT_BYTES];            /* gpu_device_id=: the GPU device row's card, "" none */
@@ -151,6 +160,7 @@ typedef struct LsRendererStatus {
     char audio_output_device_name[LS_STATUS_TEXT_BYTES];
     char fullscreen_monitor_id[LS_STATUS_TEXT_BYTES];    /* fullscreen_monitor_id= and _name=: Fullscreen's monitor */
     char fullscreen_monitor_name[LS_STATUS_TEXT_BYTES];
+    char nfc_scan_name[LS_STATUS_TEXT_BYTES];   /* the scanned tag's file name (nfc_scan 2: saved), cut */
 } LsRendererStatus;
 
 /* (LsRendererAction.kind) what the game asks the renderer to do (#2434 f): typed, never a key with a prefix */

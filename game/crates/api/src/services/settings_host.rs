@@ -33,6 +33,7 @@ use crate::script::ScriptHost;
 use crate::value::{Json, ToValue, Value};
 
 use super::Services;
+use super::renderer_lines as lines;
 
 /// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
 pub const MENU_OPEN: i32 = 1;
@@ -399,6 +400,19 @@ fn binding_json(r: Option<&MenuRow>, button: i32, face: i32) -> J {
         "isDefault": hb::is_default(button) && (!toggle || on == default), "inputs": inputs })
 }
 
+/// A binding's row's text: its inputs' names (its gamepad's two, then its keys), tab-separated, each a text key of
+/// its own (the menu mod looks each up), so the row's state moves on when the host's inputs do and its line is drawn
+/// again.
+fn binding_text(button: i32, face: i32) -> String {
+    let pads =
+        hb::has_pad(button).then(|| [0, 1].map(|slot| hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face)));
+    let keys = [0, 1].map(|slot| match hb::binding(hb::Set::Key, button, slot) {
+        vk if vk <= 0 => "None".to_owned(),
+        vk => hb::key_name(vk).unwrap_or_else(|| format!("Key {vk}")),
+    });
+    pads.into_iter().flatten().map(str::to_owned).chain(keys).collect::<Vec<_>>().join("\t")
+}
+
 /// A binding's question before `code` goes to its slot (`"F7 is used by Jump."`: the input, then the controls that use
 /// it, each its name: [`hb::LABELS`]), `""` when no other control uses it.
 fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32) -> J {
@@ -691,8 +705,13 @@ impl Services {
     }
 
     /// What the game makes of a row's state beyond its setting's: Dynamic resolution's value (a view of the Render
-    /// resolution), Test vibration's cell and line (the renderer's vibration status), Save my pipeline list's cell.
+    /// resolution), Test vibration's cell and line (the renderer's vibration status), Save my pipeline list's cell, and the rows'
+    /// lines worded from the renderer's state (`renderer_lines`).
     fn game_state(&self, key: &str, j: &mut J, status: Option<&link::LsRendererStatus>) {
+        if let Some(button) = hb::button_of(key).filter(|_| self.is_binding(key)) {
+            j["text"] = text_json(&binding_text(button, self.prompt_face()));
+            return;
+        }
         match key {
             DYNAMIC_RESOLUTION => {
                 if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
@@ -704,6 +723,45 @@ impl Services {
                 let s = status.map_or(0, |s| usize::from(s.vibration % 16));
                 j["text"] = text_json(VIBRATION_CELLS.get(s).copied().unwrap_or(VIBRATION_CELLS[2]));
                 j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
+            }
+            "hdr" => {
+                if let Some(h) = status.and_then(|s| lines::hdr_hint(int_of(&j["value"]).map_or(0, i64::from), s)) {
+                    j["hint"] = h;
+                }
+            }
+            "frame_generation" => {
+                if let Some(t) = status.and_then(|s| lines::framegen_text(int_of(&j["value"]).map_or(0, i64::from), s))
+                {
+                    j["text"] = t;
+                }
+            }
+            "frame_generation_by" => {
+                let mode = self.service_row("frame_generation").map_or(0, |r| int_of_value(&r.value) + r.native.first);
+                let by = int_of(&j["value"]).map_or(0, i64::from);
+                if let Some(h) = status.and_then(|s| lines::framegen_by_hint(by, mode, s)) {
+                    j["hint"] = h;
+                }
+            }
+            "scan_tag" => {
+                if let Some(h) = status.and_then(lines::nfc_scan_hint) {
+                    j["hint"] = h;
+                }
+            }
+            "weak_laptop" => {
+                if let Some(t) = status.and_then(lines::laptop_text) {
+                    j["text"] = t;
+                }
+            }
+            // (the game's own network: why DLSS, FSR 4 and XeSS are not offered)
+            "dlss" if self.service_row(key).is_some_and(|r| int_of_value(&r.value) == 0) => {
+                if let Some(c) = link::capabilities() {
+                    j["hint"] = lines::game_upscaler_hint(j["hint"].take(), &c);
+                }
+            }
+            "threaded_rendering" => {
+                if let Some(h) = lines::threaded_env_hint(|k| std::env::var_os(k).is_some()) {
+                    j["hint"] = h;
+                }
             }
             "save_pipeline_list" => {
                 let said = match status.map_or(0, |s| s.pipeline_list) {
@@ -1226,6 +1284,7 @@ mod tests {
             { "key": "%s", "vars": [{ "key": "B", "vars": [] }] }] })
         );
         assert_eq!(binding_question(a, bind::KEY[1], Some(0x41), 0)["key"], "", "no other control uses it");
+        assert_eq!(binding_text(a, 0), "A\tNone\tF7\tNone", "the row's text: its inputs, tab-separated");
         assert_eq!(
             binding_json(None, hb::SPRINT, 0)["toggle"],
             json!({ "key": "On", "vars": [] }),

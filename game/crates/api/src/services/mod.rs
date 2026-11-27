@@ -69,6 +69,7 @@ pub mod ogg;
 pub mod pad_routes;
 pub mod recordings;
 pub mod reload;
+mod renderer_lines;
 pub mod rules;
 pub mod settings_host;
 pub mod shared;

@@ -155,6 +155,11 @@ place = { tab = "debug", after = "save_pipeline_list", order = 40 }
 id = "threaded_rendering"
 type = "choice"
 options = ["Auto", "On", "Off"]
+hints = [
+  "On with 4 or more processor cores for the game, Off with fewer or where ruled out (recorder thread alone with 6 or more when buffer pools have no mirrors).",
+  "The picture is drawn on threads of its own while the game goes on to its next frame. Still being tested: it can show flashes.",
+  "The picture is drawn on the game's own thread, as before.",
+]
 label = "Threaded rendering"
 help = "Draws the picture on threads of its own, beside the game's, on a processor with threads to spare. Applies after a restart."
 store = "options"

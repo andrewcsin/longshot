@@ -57,8 +57,18 @@ fn split_a_branch_never_taken_is_weighted_zero_and_nothing_else_changes() {
         .collect();
     assert_eq!(stripped, off);
     crate::tests::compiles(&on);
-    // (left out: as off)
+    // (left out: as off, no new zero weight)
     assert_eq!(written(&branchy(), &c, Some([0x8000_1000].into())), off);
+    // (left out, but its weights without the switch are (n, 0) into a join: kept from 0 there too)
+    let joined = counts(&[(0x8000_1000, 1000), (0x8000_1010, 1000), (0x8000_1020, 1000)], &[(0x8000_1000, 1000)]);
+    assert!(written(&branchy(), &joined, None).contains("i32 1000, i32 0"), "off as before");
+    assert!(
+        written(&branchy(), &joined, Some([0x8000_1000].into())).contains("!{!\"branch_weights\", i32 1000, i32 1}")
+    );
+    // (taken once in 2^31 - 2: unscaled 1 to 2147483645, which LLVM rounds to its cutoff; kept to 1 to 2^30)
+    let once = counts(&[(0x8000_1000, (1 << 31) - 2), (0x8000_1010, 1)], &[(0x8000_1000, 1)]);
+    let on = written(&branchy(), &once, Some(BTreeSet::new()));
+    assert!(on.contains(&format!("!{{!\"branch_weights\", i32 1, i32 {}}}", 1u64 << 30)), "{on}");
     // (a branch taken keeps its weights; a block that never ran has none, on or off)
     let taken = counts(&[(0x8000_1000, 1000)], &[(0x8000_1000, 10)]);
     assert_eq!(written(&branchy(), &taken, Some(BTreeSet::new())), written(&branchy(), &taken, None));

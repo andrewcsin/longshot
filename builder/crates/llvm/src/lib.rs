@@ -752,12 +752,14 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     fn weights(&mut self, pc: u64, then: Edge, otherwise: Edge) -> String {
         let Some(c) = self.runs.counts else { return String::new() };
         let Some(&n) = c.blocks.get(&pc) else { return String::new() };
-        // (made for hot-cold splitting ([`Module::split_cold`]), unless the function is left out)
+        // (made for hot-cold splitting ([`Module::split_cold`]): `guard`, the weights kept from marking a block that ran
+        // cold, in every function of the module; `split`, the new zero weights too, unless the function is left out)
+        let guard = self.m.split.is_some();
         let split = self.m.split.as_ref().is_some_and(|skip| !skip.contains(&self.f.entry));
         // (the first block of a split function's piece: passes::split makes it at the function's entry address, so the
         // profile's counts there are the entry block's, not its own. Made for hot-cold splitting, its branch has no
         // weights at all: any of them could be 0 for a side that ran)
-        if split && self.piece_start(BlockId(self.cur as u32)) {
+        if guard && self.piece_start(BlockId(self.cur as u32)) {
             return String::new();
         }
         // (a branch never taken has no taken count in a profile; made for hot-cold splitting it is weighted 0 to n)
@@ -773,23 +775,24 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         // (LLVM's weights are 32 bits: both scaled alike to fit, their sum, n, too)
         let scale = (n.max(1) >> 31) + 1;
         let (mut tw, mut nw) = (t / scale, not / scale);
-        if split {
-            // (hot-cold splitting takes the block behind a weight of 0 for cold. That is only right where the block
-            // never ran: an edge never taken into a block that ran through another edge (a join), or one taken that
-            // the scaling made 0, is weighted 1, and the other side kept to 2^30, so that its probability stays above
-            // the compile's 2^-31: build_compile::hotsplit)
+        if guard {
+            // (hot-cold splitting takes the block behind an edge of probability 2^-31 or less for cold
+            // (build_compile::hotsplit). That is only right where the block never ran: a side that was taken, or that
+            // goes to a block that ran through another edge (a join), is weighted at least 1, and the other side kept to
+            // 2^30 times it, so that its probability stays above the cutoff after LLVM's rounding. In a function left
+            // out too: its weights without the switch can be (n, 0) into a join)
             // (a piece's first block: its counts are not its own, so it is taken to have run)
             let ran = |e: Edge| match e.to {
                 Dest::Block(b) => self.piece_start(b) || c.blocks.get(&self.f.block(b).pc).is_some_and(|&k| k > 0),
                 _ => false,
             };
-            if tw == 0 && (t > 0 || ran(then)) {
-                tw = 1;
-                nw = nw.min(1 << 30);
+            if t > 0 || ran(then) {
+                tw = tw.max(1);
+                nw = nw.min(tw << 30);
             }
-            if nw == 0 && (not > 0 || ran(otherwise)) {
-                nw = 1;
-                tw = tw.min(1 << 30);
+            if not > 0 || ran(otherwise) {
+                nw = nw.max(1);
+                tw = tw.min(nw << 30);
             }
         }
         let node = self.m.node(format!("!{{!\"branch_weights\", i32 {tw}, i32 {nw}}}"));

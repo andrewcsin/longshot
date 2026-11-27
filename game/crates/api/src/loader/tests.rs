@@ -573,13 +573,17 @@ fn a_reload_that_does_not_compile_keeps_the_old_instances_rows() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/a/glow/mod.json", glow_mod("a/glow"));
     disk.put("/p/mods/a/glow/main.js", "");
+    // (switched on: a mod the profile does not list yet is off, as every other running-mod test's profile says)
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/glow","on":true}]}"#);
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
-    assert!(glow_of(&services, "a/glow").is_some());
+    let i = l.row("a/glow").expect("its row");
+    assert_eq!(l.rows()[i].state, State::Running, "{}", l.rows()[i].why);
+    assert!(glow_of(&services, "a/glow").is_some(), "its rows show while it runs");
     s.check_fails = Some("src/main.ts:3:7: Expected `;`".into());
     l.watch().request("a/glow").unwrap();
     l.frame(&main, &mut services, &mut s);

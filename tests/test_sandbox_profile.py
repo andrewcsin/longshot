@@ -120,6 +120,10 @@ def test_sources():
         for part in ("profile.json", "trust.json", "mods"):
             check('profile_part("%s")' % part in text, "%s no longer takes the profile's %s" % (f, part))
         check("env(LONGSHOT_DEV_MODS)" in text, f + " no longer reads the development mods' folders")
+        if f.endswith("linux.c"):
+            # (the built-in script mods read from their sources, HOS_SYSTEM_MODS_DIR (game/crates/api/src/system.rs
+            # DIR_SWITCH): unread, every system mod's mod.toml was "Permission denied" in a confined run, l8 run 5's reload)
+            check('env("HOS_SYSTEM_MODS_DIR")' in text, f + " does not read HOS_SYSTEM_MODS_DIR's folder")
         check("HOS_MODS" not in text and "-trust.json" not in text, f + " reads a list or trust file of before profiles")
         check("hos_options_file()" in text and "hos_save_dir_chosen()" in text,
               f + " no longer grants the settings file and the save folder the host chose")

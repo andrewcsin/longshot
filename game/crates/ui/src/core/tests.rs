@@ -760,3 +760,26 @@ fn a_control_gone_from_an_open_window_gives_the_focus_to_its_autofocus_one() {
     u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
     assert!(u.core.take_events().iter().any(|e| e.node == 7 && e.kind == Ev::Press), "Enter presses it");
 }
+
+#[test]
+fn a_tab_switched_from_a_row_focuses_the_new_pages_first_row() {
+    // (the Insert menu: E on a row switches the tab; the row goes with its page, and the focus lands on the new page's
+    // first row, not nowhere; on the tab strip it stays there)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Tabs", {"titles": ["Video", "Audio"], "selected": 0}],
+        ["create", 3, "Pressable", {"onPress": true, "autoFocus": true}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 3)), "a row of Video");
+    u.commit(json!([["set", 2, {"selected": 1}], ["remove", 3], ["create", 4, "Pressable", {"onPress": true}],
+        ["create", 5, "Pressable", {"onPress": true}], ["insert", 1, 4, 0], ["insert", 1, 5, 0]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 4)), "Audio's first row");
+    u.tick(&Input { nav: navb::UP, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 2)), "up to the strip");
+    u.commit(json!([["set", 2, {"selected": 0}], ["remove", 4], ["remove", 5],
+        ["create", 6, "Pressable", {"onPress": true}], ["insert", 1, 6, 0]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)), "on the strip: it stays there");
+}

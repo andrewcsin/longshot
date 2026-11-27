@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 12u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 13u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -32,7 +32,8 @@ enum {
     LS_CAP_NFC = 1u << 17,
     LS_CAP_MICROPHONE = 1u << 18,
     LS_CAP_LAPTOP = 1u << 19,
-    LS_CAP_FSR4_LITE = 1u << 20,   // (FSR 4's Lite network runs here: the FSR 4 model setting has a choice)
+    /* (FSR 4's Lite network runs here: the FSR 4 model setting has a choice) */
+    LS_CAP_FSR4_LITE = 1u << 20,
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */
@@ -99,7 +100,7 @@ typedef struct LsCapabilities {
     uint16_t n_menu_langs;    /* the Menu language's languages, after its Auto */
     uint16_t n_game_langs;    /* the Game language's */
     uint16_t n_nfc_tags;      /* the NFC folder's tags, in the NFC tag's order */
-    uint16_t reserved5;
+    uint16_t reserved5[3];    /* (to the lists' 8: no padding the mirror must guess) */
     char aspects[LS_CAPS_LIST][LS_CAPS_NAME_BYTES];   /* each a shape ("21:9"), "" the monitor's when its own is not known */
     char menu_langs[LS_CAPS_LANGS][LS_CAPS_NAME_BYTES];   /* each by its own name */
     char game_langs[LS_CAPS_LANGS][LS_CAPS_NAME_BYTES];

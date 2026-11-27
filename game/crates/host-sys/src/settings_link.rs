@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 12;
+pub const CAPS_LAYOUT: u32 = 13;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -132,7 +132,7 @@ pub struct LsCapabilities {
     pub n_menu_langs: u16,
     pub n_game_langs: u16,
     pub n_nfc_tags: u16,
-    pub reserved5: u16,
+    pub reserved5: [u16; 3],
     pub aspects: [[u8; CAPS_NAME_BYTES]; CAPS_LIST],
     pub menu_langs: [[u8; CAPS_NAME_BYTES]; CAPS_LANGS],
     pub game_langs: [[u8; CAPS_NAME_BYTES]; CAPS_LANGS],
@@ -177,7 +177,7 @@ impl Default for LsCapabilities {
             n_menu_langs: 0,
             n_game_langs: 0,
             n_nfc_tags: 0,
-            reserved5: 0,
+            reserved5: [0; 3],
             aspects: [[0; CAPS_NAME_BYTES]; CAPS_LIST],
             menu_langs: [[0; CAPS_NAME_BYTES]; CAPS_LANGS],
             game_langs: [[0; CAPS_NAME_BYTES]; CAPS_LANGS],
@@ -841,7 +841,9 @@ mod tests {
                 + 12
                 + (CAPS_LIST + 2 * CAPS_NAMES) * CAPS_NAME_BYTES
                 + 3 * CAPS_WHY_BYTES
-                + CAPS_LOCKS * (CAPS_KEY_BYTES + CAPS_WHY_BYTES),
+                + CAPS_LOCKS * (CAPS_KEY_BYTES + CAPS_WHY_BYTES)
+                + 16
+                + (2 * CAPS_LIST + 2 * CAPS_LANGS) * CAPS_NAME_BYTES,
             "no padding: a multiple of 8"
         );
         assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 6 * STATUS_TEXT_BYTES);

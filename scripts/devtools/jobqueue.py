@@ -293,6 +293,11 @@ def _signal(found, sig):
                 pass
 
 
+def scope_unit(t):
+    """The systemd scope a job's command runs in (run(), Linux), by its ticket"""
+    return "longshot-job-%s-%d" % (safe(t.get("name") or ""), t["pid"])
+
+
 def _scope(t, sig):
     """sig to every process left in the job's systemd scope (run() puts the command in one): one that dropped its
     LONGSHOT_JOB too"""
@@ -300,7 +305,7 @@ def _scope(t, sig):
         return
     try:
         subprocess.run(["systemctl", "--user", "kill", "--signal=%s" % sig,
-                        "longshot-job-%s-%d.scope" % (safe(t.get("name") or ""), t["pid"])],
+                        scope_unit(t) + ".scope"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -866,7 +871,7 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
         if s["LONGSHOT_QUEUE_SCOPE"] != "0" and scope_ok():
             props = ["-p", "MemorySwapMax=0"] if cpu == "quiet" and s["LONGSHOT_QUEUE_NO_SWAP"] != "0" else []
             run_cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                       "--unit=longshot-job-%s-%d" % (safe(name), me["pid"])] + props + ["--"] + run_cmd
+                       "--unit=" + scope_unit(me)] + props + ["--"] + run_cmd
             scoped = True
         stop = threading.Event()
         if common.WINDOWS:

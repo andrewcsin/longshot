@@ -54,10 +54,14 @@ def main():
     # controller-speaker system mod's (game/mods/controller-speaker), and the host knows no kind of sound
     speaker = (ROOT / "host/pad_speaker.c").read_text(encoding="utf-8")
     module = (ROOT / "gpu/vk/menu/controller_speaker.cpp").read_text(encoding="utf-8")
-    keys = re.findall(r'\.key = "(pad_speaker_[a-z_]+)"', module)
-    assert keys == ["pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume"], keys
-    assert re.search(r'\.key = "pad_speaker_sync",.*?\.lo = -100, \.hi = 150, \.step = 10,', module, re.S)
-    assert '.opens = "controller_speaker"' in module and 'menu::page("controller_speaker"' in module
+    keys = ["pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume"]
+    # (#2434 f: the renderer's module takes the four from the game's snapshot; the menu mod's layout has the page and
+    # the Audio tab's link to it)
+    assert 'MENU_SETTINGS(controller_speaker_rows, "%s") {' % '", "'.join(keys) in module
+    assert "take_setting(opts.pad_speaker_sync, now.pad_speaker_sync, -100, 150);" in module
+    layout = (ROOT / "game/mods/menu/src/layout.ts").read_text(encoding="utf-8")
+    assert '{ link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker" }' in layout
+    assert '{ key: "controller_speaker", label: "Controller speaker", entries: [' in layout
     assert "game_pad_route_mode(i)" in speaker and "Navi" not in speaker and "ocarina_seen" not in speaker
     # (#2434: the game owns the speaker's own rows now: system/audio declares each, in the page's order, and the host
     # reads them from the game's snapshot)
@@ -69,10 +73,7 @@ def main():
     assert decls["pad_speaker_headphones"]["default"] == 2 and decls["pad_speaker_headphone_volume"]["default"] == 80
     assert all("host" in s.get("abi", []) for s in decls.values())
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    assert "return opts.pad_speaker_volume;" in replay and "opts.pad_speaker[" not in replay
-    for row in ("SYNC) return opts.pad_speaker_sync;", "HEADPHONES) return opts.pad_speaker_headphones;",
-                "HEADPHONE_VOLUME) return opts.pad_speaker_headphone_volume;"):
-        assert "if (id == HOS_OPT_PAD_SPEAKER_" + row in replay, row
+    assert "t.option = " not in replay and "opts.pad_speaker[" not in replay   # (the host reads the snapshot, #2434 f)
     # the vibration's stream carries the speaker's channels (host/rumble_renhdrum.c), both ways out of its pull
     vib = (ROOT / "host/rumble_renhdrum.c").read_text(encoding="utf-8")
     pull = vib[vib.index("static void usb_pull("):vib.index("int rh_usb_find(void *pad)")]

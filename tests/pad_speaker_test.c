@@ -88,11 +88,6 @@ const LsSettings *game_settings(void) {
     now.pad_speaker_sync = menu_sync == -1000 ? 0 : menu_sync;
     now.pad_speaker_headphones = menu_headphones < 0 ? HOS_PAD_HEADPHONES_ALL : menu_headphones;
     now.pad_speaker_headphone_volume = menu_headphone_volume < 0 ? 80 : menu_headphone_volume;
-    int32_t *const cls[12] = {&now.pad_speaker_navi_voice, &now.pad_speaker_navi_sound, &now.pad_speaker_target,
-        &now.pad_speaker_ocarina, &now.pad_speaker_pickup, &now.pad_speaker_item, &now.pad_speaker_fairy, &now.pad_speaker_ui,
-        &now.pad_speaker_agony, &now.pad_speaker_low_health, &now.pad_speaker_fishing, &now.pad_speaker_bottle};
-    for (int i = 0; i < 12; i++) *cls[i] = menu_class[i] < 0 ? class_default[i + 1] : menu_class[i];
-    for (int i = 0; i < 12; i++) CHECK(hos_pad_speaker_class_of(&now, i) == *cls[i]);   /* (the header's order: the classes') */
     return &now;
 }
 #ifndef _WIN32

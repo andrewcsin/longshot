@@ -103,6 +103,7 @@ static int held[256];
 static int key(int vk) { return held[vk & 255]; }
 static int oc_menu, oc_front = 1;   /* (oc_pad_word shares read_input's gates: the Insert menu, the pads held after it, the window) */
 int rx_option(int id, int otherwise) { return id == 1 ? oc_menu : otherwise; }
+static int hos_input_held(void) { return oc_menu; }   /* (host/game_settings.h: the Insert menu holds the input) */
 static int game_in_front(void) { return oc_front; }
 /* (game/game.h's note wait, as the game side answers it: hos_oc_wait set by the cases as the ocarina sites set it, a
    button wait with no new beat for 500 ms over at the poll) */
@@ -290,12 +291,18 @@ class OcarinaNotesTests(unittest.TestCase):
         self.assertIn("oc_notes();", block(hid, "static void read_input("), "read_input never runs oc_notes")
         self.assertIn("oc_consumed_pads", hid[hid.index("static uint64_t bound_pad_buttons("):hid.index("static volatile LONG pad_raw_now")],
                       "the pad read does not consult the consumed pad mask")
-        menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+        # (#2434 f: the Controls page's rows are system/controls' bindings, each note with a gamepad column (pad); the
+        # game knows which controls have one, host-sys bindings.rs has_pad: the moves and the camera keys only)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from devtools import mod_manifest
+        binds = {s["label"]: s for s in mod_manifest.read(ROOT / "game" / "mods" / "controls")["settings"]
+                 if s.get("type") == "binding"}
         for label in ("Ocarina note (L)", "Ocarina note (R)", "Ocarina note (A)", "Ocarina note (Y)", "Ocarina note (X)"):
-            self.assertIn('"%s"' % label, menu, "the Controls page has no row for " + label)
-        self.assertIn("controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT", menu,
-                      "keys_only does not leave the note rows a gamepad column")
-        self.assertIn("i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X", menu, "the ini save writes no pad_ line for a note row")
+            self.assertIn(label, binds, "the Controls page has no row for " + label)
+            self.assertTrue(binds[label].get("pad"), label + " has no gamepad column")
+        bindings = (ROOT / "game" / "crates" / "host-sys" / "src" / "bindings.rs").read_text(encoding="utf-8")
+        self.assertIn("(0..32).contains(&button) && !(16..=23).contains(&button) && button != 29", bindings,
+                      "has_pad does not leave the note rows a gamepad column (only the moves, the camera and Walk are keys only)")
         with tempfile.TemporaryDirectory(prefix="longshot-oc-notes-") as tmp:
             tmp = Path(tmp)
             (tmp / "t.c").write_text(PRELUDE + code + MAIN, encoding="utf-8")

@@ -49,6 +49,9 @@ const char* hn_present_queue(int, int variant) {
 }
 } // namespace
 
+/// (#2434 f) Why present_queue cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_present_queue() { return hn_present_queue(0, -1); }
+
 MENU_MODULE(threads) {
     menu::tab("debug")
         .row({.key = "threaded_rendering",
@@ -70,7 +73,7 @@ MENU_MODULE(threads) {
               .lo = 0, .hi = 1,
               .restart = true,
               .preset_exempt = true,
-              .locked = []() -> const char* { return hn_present_queue(0, -1); },   // (why: its line while RX_VK_PRESENT_QUEUE holds it)
+              .locked = lock_present_queue,   // (why: its line while RX_VK_PRESENT_QUEUE holds it)
               .hint = hn_present_queue}, menu::after("save_pipeline_list").order(60));
 }
 
@@ -80,6 +83,11 @@ MENU_SETTINGS(threads_rows, "threaded_rendering", "present_queue") {
     take_setting(opts.threaded_rendering, at_start.threaded_rendering, 0, 2);
     take_setting(opts.present_queue, at_start.present_queue, 0, 1);
 }
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the locks above, by their keys, for the capabilities' locked list apart from the rows)
+MENU_LOCK(lock_present_queue, "present_queue")
 #endif
 
 } // namespace mkwvk

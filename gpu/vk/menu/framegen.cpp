@@ -212,6 +212,11 @@ const char* tx_fps_cap(int v) {
 }
 } // namespace
 
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) Why frame_generation_multiplier cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_frame_generation_multiplier() { return fgr::fixed_top(dlss_fg_most()) <= 2 ? "DLSS Frame Generation runs at 2x on this GPU." : nullptr; }
+#endif
+
 MENU_MODULE(framegen) {
     menu::tab("graphics")
         .heading("framegen", "Frame generation and latency", menu::after("resolution"))
@@ -238,7 +243,7 @@ MENU_MODULE(framegen) {
               .lo = 2, .hi = 8, .step = 1,
               .preset_exempt = true,
               .shown = MENU_HOOK([] { return fgr::mode_of(opts.framegen) == fgr::MODE_FIXED; }),
-              .locked = MENU_HOOK([] { return fgr::fixed_top(dlss_fg_most()) <= 2 ? "DLSS Frame Generation runs at 2x on this GPU." : nullptr; }),
+              .locked = MENU_HOOK(lock_frame_generation_multiplier),
               .text = MENU_HOOK([](int v) { return std::string(tx_framegen_mult(v)); }),
               .hint = MENU_HOOK(hn_framegen_mult),
               .step_fn = MENU_HOOK(framegen_mult_step),
@@ -319,6 +324,11 @@ MENU_SETTINGS(framegen_rows, "frame_generation_by", "frame_rate_cap", "nvidia_re
     take_setting(opts.antilag, now.amd_anti_lag_2, 0, 1);
     take_setting(opts.pace, now.frame_pacing, 0, 1);
 }
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the locks above, by their keys, for the capabilities' locked list apart from the rows)
+MENU_LOCK(lock_frame_generation_multiplier, "frame_generation_multiplier")
 #endif
 
 } // namespace mkwvk

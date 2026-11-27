@@ -41,6 +41,11 @@ const char* tx_gpu(int v) {
 MODULE_HINTS(hn_gpu, 0, "The best dedicated GPU.")
 } // namespace
 
+/// (#2434 f) Why astc_as_rgba8 cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_astc_as_rgba8() {   // (why: its line while the switch holds it, hn_astc_rgba8)
+    return getenv("RX_VK_ASTC_RGBA8") ? hn_astc_rgba8(0, -1) : nullptr;
+}
+
 MENU_MODULE(gpu) {
     menu::tab("graphics")
         .heading("gpu", "GPU and memory", menu::after("detail"))
@@ -73,9 +78,7 @@ MENU_MODULE(gpu) {
               .lo = 0, .hi = 1,
               .restart = true,
               .preset_exempt = true,
-              .locked = []() -> const char* {   // (why: its line while the switch holds it, hn_astc_rgba8)
-                      return getenv("RX_VK_ASTC_RGBA8") ? hn_astc_rgba8(0, -1) : nullptr;
-                  },
+              .locked = lock_astc_as_rgba8,
               .hint = hn_astc_rgba8}, menu::after("save_pipeline_list").order(70));
 }
 
@@ -86,6 +89,11 @@ MENU_SETTINGS(gpu_rows, "gpu_device", "robust_buffers", "astc_as_rgba8") {
     take_setting(opts.robust, at_start.robust_buffers, 0, 2);
     take_setting(opts.astc_rgba8, at_start.astc_as_rgba8, 0, 1);
 }
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the locks above, by their keys, for the capabilities' locked list apart from the rows)
+MENU_LOCK(lock_astc_as_rgba8, "astc_as_rgba8")
 #endif
 
 } // namespace mkwvk

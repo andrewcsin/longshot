@@ -58,6 +58,11 @@ bool intel_prepare_side_by_side() {
 bool intel_quick_compute() { return opts.intel_quick != 0 && intel_compiler_row(); }   // (RX_VK_COMPUTE_QUICK_FIRST in it: menu_init)
 #endif
 
+/// (#2434 f) Why intel_shader_compiles cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_intel_shader_compiles() {   // (why: its line while the switch holds it, hn_intel_compiles)
+    return getenv("RX_VK_NO_INTEL_SERIAL") ? hn_intel_compiles(0, -1) : nullptr;
+}
+
 MENU_MODULE(intel) {
     menu::tab("debug")
         .row({.key = "intel_shader_compiles",
@@ -68,9 +73,7 @@ MENU_MODULE(intel) {
               .restart = true,
               .preset_exempt = true,
               .shown = MENU_HOOK(intel_compiler_row),
-              .locked = []() -> const char* {   // (why: its line while the switch holds it, hn_intel_compiles)
-                      return getenv("RX_VK_NO_INTEL_SERIAL") ? hn_intel_compiles(0, -1) : nullptr;
-                  },
+              .locked = lock_intel_shader_compiles,
               .text = [](int v) { return std::string(tx_intel_compiles(v)); },
               .hint = hn_intel_compiles}, menu::after("save_pipeline_list").order(80))
         .row({.key = "intel_quick_compute_builds",
@@ -90,6 +93,11 @@ MENU_SETTINGS(intel_rows, "intel_shader_compiles", "intel_quick_compute_builds")
     take_setting(opts.intel_compiles, at_start.intel_shader_compiles, 0, 2);
     take_setting(opts.intel_quick, now.intel_quick_compute_builds, 0, 1);
 }
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the locks above, by their keys, for the capabilities' locked list apart from the rows)
+MENU_LOCK(lock_intel_shader_compiles, "intel_shader_compiles")
 #endif
 
 } // namespace mkwvk

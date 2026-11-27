@@ -303,6 +303,37 @@ const char* fixed_by_line(bool fixed, const char* line) { return fixed ? (line ?
 #endif
 } // namespace
 
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) Why dlss cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_dlss() { return fixed_by_line(ur::upscaler_fixed(upscalers_available()), hn_upscaler(opts.dlss, -1)); }
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) Why dlss_model cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_dlss_model() {
+    return fixed_by_line(ur::model_fixed(upscaler(), dlss_preset_env() != nullptr), hn_dlss_model(opts.dlss_model, -1));
+}
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) Why fsr4_model cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_fsr4_model() {
+    return fixed_by_line(ur::fsr4_model_fixed(upscaler(), fsr4_model_env() >= 0), hn_fsr4_model(opts.fsr4_model, -1));
+}
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) Why dlss_pre_bloom cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_dlss_pre_bloom() {
+    return fixed_by_line(ur::pre_bloom_fixed(upscaler(), pre_bloom_env()), hn_dlss_pre_bloom(opts.dlss_pre_bloom, -1));
+}
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+/// (#2434 f) Why resolution cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+static const char* lock_resolution() { return fixed_by_line(ur::render_fixed(upscaler()), hn_resolution(opts.resolution, -1)); }
+#endif
+
 MENU_MODULE(upscaler) {
     menu::tab("graphics")
         .row({.key = "dlss",
@@ -311,7 +342,7 @@ MENU_MODULE(upscaler) {
               .value = &opts.dlss,
               .lo = 0, .hi = ur::kUpscalers - 1,
               .shown = MENU_HOOK([] { return ur::upscaler_shown(upscalers_available()); }),
-              .locked = MENU_HOOK([] { return fixed_by_line(ur::upscaler_fixed(upscalers_available()), hn_upscaler(opts.dlss, -1)); }),
+              .locked = MENU_HOOK(lock_dlss),
               .text = MENU_HOOK([](int v) { return std::string(tx_upscaler(v)); }),
               .hint = MENU_HOOK(hn_upscaler)}, menu::after("handheld_profile").order(10))
         .row({.key = "dlss_model",
@@ -321,9 +352,7 @@ MENU_MODULE(upscaler) {
               .lo = 0, .hi = ur::kModels - 1,
               .preset_exempt = true,
               .shown = MENU_HOOK([] { return ur::model_shown(dlss_why() == DLSS_OK, upscaler()); }),
-              .locked = MENU_HOOK([] {
-                  return fixed_by_line(ur::model_fixed(upscaler(), dlss_preset_env() != nullptr), hn_dlss_model(opts.dlss_model, -1));
-              }),
+              .locked = MENU_HOOK(lock_dlss_model),
               .text = MENU_HOOK([](int v) { return std::string(tx_dlss_model(v)); }),
               .hint = MENU_HOOK(hn_dlss_model)}, menu::after("handheld_profile").order(20))
         .row({.key = "fsr4_model",
@@ -333,9 +362,7 @@ MENU_MODULE(upscaler) {
               .lo = 0, .hi = ur::kFsr4Models - 1,
               .preset_exempt = true,
               .shown = MENU_HOOK([] { return ur::fsr4_model_shown(fsr4_why() == FSR_OK, fsr4_lite_available()); }),
-              .locked = MENU_HOOK([] {
-                  return fixed_by_line(ur::fsr4_model_fixed(upscaler(), fsr4_model_env() >= 0), hn_fsr4_model(opts.fsr4_model, -1));
-              }),
+              .locked = MENU_HOOK(lock_fsr4_model),
               .text = MENU_HOOK([](int v) { return std::string(tx_fsr4_model(v)); }),
               .hint = MENU_HOOK(hn_fsr4_model),
               .on_change = MENU_HOOK([](int v) { fsr4_set_model(v ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO); })},
@@ -349,9 +376,7 @@ MENU_MODULE(upscaler) {
               .lo = 0, .hi = 1,
               .preset_exempt = true,
               .shown = MENU_HOOK([] { return ur::pre_bloom_shown(dlss_why() == DLSS_OK, upscaler()); }),
-              .locked = MENU_HOOK([] {
-                  return fixed_by_line(ur::pre_bloom_fixed(upscaler(), pre_bloom_env()), hn_dlss_pre_bloom(opts.dlss_pre_bloom, -1));
-              }),
+              .locked = MENU_HOOK(lock_dlss_pre_bloom),
               .hint = MENU_HOOK(hn_dlss_pre_bloom)}, menu::after("handheld_profile").order(30))
         .row({.key = "dynamic_resolution",
               .label = "Dynamic resolution",
@@ -376,7 +401,7 @@ MENU_MODULE(upscaler) {
               .value = &opts.resolution,
               .lo = 0, .hi = ur::kValues - 1,
               .shown = MENU_HOOK([] { return !ur::dynamic_resolution_on(upscaler(), opts.resolution); }),
-              .locked = MENU_HOOK([] { return fixed_by_line(ur::render_fixed(upscaler()), hn_resolution(opts.resolution, -1)); }),
+              .locked = MENU_HOOK(lock_resolution),
               .text = MENU_HOOK([](int v) { return std::string(tx_resolution(v)); }),
               .hint = MENU_HOOK(hn_resolution),
               .on_change = MENU_HOOK([](int v) {
@@ -435,6 +460,15 @@ void menu_caps_upscaler(LsCapabilities* out) {
                                 fsr4_built() ? fsr_no[f] : nullptr, xess_built() ? xess_no[x] : nullptr};
     for (int i = 0; i < 3; i++) snprintf(out->upscaler_why[i], sizeof out->upscaler_why[i], "%s", why[i] ? why[i] : "");
 }
+#endif
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: the locks above, by their keys, for the capabilities' locked list apart from the rows)
+MENU_LOCK(lock_dlss, "dlss")
+MENU_LOCK(lock_dlss_model, "dlss_model")
+MENU_LOCK(lock_fsr4_model, "fsr4_model")
+MENU_LOCK(lock_dlss_pre_bloom, "dlss_pre_bloom")
+MENU_LOCK(lock_resolution, "resolution")
 #endif
 
 } // namespace mkwvk

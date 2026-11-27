@@ -40,6 +40,16 @@ int add_press(const char* key, void (*press)(), bool confirm);
 /// The button of that key, nullptr none
 const Press* find_press(const char* key);
 
+/// A setting the renderer may lock (#2434 f): its key, and why it cannot change now (a text key), nullptr when it can
+struct Lock {
+    const char* key;
+    const char* (*why)();
+};
+/// Registers a lock (MENU_LOCK does)
+int add_lock(const char* key, const char* (*why)());
+/// Every lock, in registration order
+const std::vector<Lock>& locks();
+
 } // namespace mkwvk::menu
 
 namespace mkwvk {
@@ -69,3 +79,7 @@ inline bool take_setting(int& held, int v, int lo, int hi) {
     [[maybe_unused]] static const int menu_press_registered_##name =                                                        \
         ::mkwvk::menu::add_press(key, menu_press_##name, confirm);                                                           \
     static void menu_press_##name()
+
+/// MENU_LOCK(fn, "key"): a module's lock function, by its setting's key, for the capabilities' locked list
+#define MENU_LOCK(fn, key)                                                                                                   \
+    [[maybe_unused]] static const int menu_lock_registered_##fn = ::mkwvk::menu::add_lock(key, fn);

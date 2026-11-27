@@ -4461,6 +4461,15 @@ int add_press(const char* key, void (*press)(), bool confirm) {
     presses().push_back({key, press, confirm});
     return static_cast<int>(presses().size());
 }
+std::vector<Lock>& lock_list() {
+    static std::vector<Lock> all;
+    return all;
+}
+int add_lock(const char* key, const char* (*why)()) {
+    lock_list().push_back({key, why});
+    return static_cast<int>(lock_list().size());
+}
+const std::vector<Lock>& locks() { return lock_list(); }
 const Press* find_press(const char* key) {
     for (const Press& p : presses())
         if (key && !strcmp(p.key, key)) return &p;
@@ -4613,14 +4622,12 @@ int menu_capabilities(LsCapabilities* out) {
     menu_caps_reshade(out);
     menu_caps_audio(out);
     menu_caps_upscaler(out);
-    // (the settings locked now and why, as their rows said it: locked() of each, with a key of its own)
-    for (const char* key : {"dlss", "dlss_model", "dlss_pre_bloom", "fsr4_model", "resolution", "frame_generation_multiplier",
-                            "frame_generation_by", "intel_shader_compiles", "present_queue", "astc_as_rgba8"}) {
-        const menu::Setting* st = menu::find(key);
-        const char* why = st && st->locked ? st->locked() : nullptr;
+    // (the settings locked now and why: the modules' lock functions, MENU_LOCK, apart from the rows)
+    for (const menu::Lock& lock : menu::locks()) {
+        const char* why = lock.why();
         if (!why || out->n_locked >= LS_CAPS_LOCKS) continue;
         LsLocked& l = out->locked[out->n_locked++];
-        snprintf(l.key, sizeof l.key, "%s", key);
+        snprintf(l.key, sizeof l.key, "%s", lock.key);
         snprintf(l.why, sizeof l.why, "%s", why);
     }
     // (moves on when a list or a lock does: the game reads them again)

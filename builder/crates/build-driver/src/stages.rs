@@ -275,7 +275,19 @@ pub fn profiling(root: &Path, g: &crate::GuestProfile) -> lift::whole::Profiling
 /// The lift's options for `ask`, from the environment's switches: the one place both the lift ([`lift`]) and a
 /// compile alone ([`lift_texts`], `longshot-builder compile`) take them from, so that both refuse what one refuses.
 pub fn lift_options(ask: &LiftAsk) -> Result<lift::whole::LiftOptions> {
+    unicode_switches(&crate::env_os)?;
     lift_options_from(ask, &crate::env)
+}
+
+/// The lift's switches read as text ([`crate::env`] reads one that is not Unicode as unset): one that is set but not
+/// Unicode is refused, not taken for unset (a skip list read as none would give every function the option).
+fn unicode_switches(env_os: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<()> {
+    for name in ["LONGSHOT_FP_NAN_MID", "LONGSHOT_FP_NAN_MID_SKIP"] {
+        if env_os(name).is_some_and(|v| v.to_str().is_none()) {
+            return Err(Error::format(name, "its value is not Unicode text"));
+        }
+    }
+    Ok(())
 }
 
 /// [`lift_options`] with the switches read from `env`.
@@ -314,6 +326,7 @@ pub fn fp_nan_mid(on: Option<&str>, skip: Option<&str>) -> Result<Option<BTreeSe
 
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
 pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Result<Option<Arc<LiftTexts>>> {
+    unicode_switches(&crate::env_os)?;
     lift_texts_from(ask, session, &crate::env)
 }
 
@@ -389,7 +402,7 @@ impl Stages<'static> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LiftAsk, fp_nan_mid, lift_options_from, lift_texts_from};
+    use super::{LiftAsk, fp_nan_mid, lift_options_from, lift_texts_from, unicode_switches};
     use std::collections::BTreeSet;
 
     #[test]
@@ -435,6 +448,15 @@ mod tests {
         assert!(lift_texts_from(&ask, None, &with("1", "f_81c7f880")).unwrap().is_some());
         let o = lift_options_from(&ask, &with("1", "f_81c7f880")).unwrap();
         assert_eq!(o.fp_nan_mid, Some(BTreeSet::from([0x81c7_f880])));
+        // (a list that is not Unicode: refused, not read as none)
+        #[cfg(windows)]
+        let bad: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x66, 0xd800]);
+        #[cfg(unix)]
+        let bad: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'f', 0xff]);
+        let os = |name: &str| (name == "LONGSHOT_FP_NAN_MID_SKIP").then(|| bad.clone());
+        let e = unicode_switches(&os).unwrap_err().to_string();
+        assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("not Unicode"), "{e}");
+        assert!(unicode_switches(&|_: &str| Some("f_81c7f880".into())).is_ok());
         // (off: the list is not read)
         assert_eq!(lift_options_from(&ask, &with("0", "f_zz")).unwrap().fp_nan_mid, None);
     }

@@ -515,6 +515,46 @@ fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
             let (m, r) = (result_of(&mid_block, &value), result_of(&full_block, &full));
             assert!(phi.contains(&format!("[ {m}, %{mid_label} ]")), "{phi}");
             assert!(phi.contains(&format!("[ {r}, %{full_label} ]")), "{phi}");
+            // (what the test reads: through the empty asm, the helper's operands (its arguments but FPCR) and the fast
+            // value (the phi's first), in that order; a vector of two singles through a double, there and back)
+            let full_line = full_block.iter().find(|l| l.contains(&full)).unwrap();
+            let mut expect: Vec<String> = full_line
+                .split('(')
+                .nth(1)
+                .unwrap()
+                .split(", ")
+                .take(2)
+                .map(|a| a.rsplit(' ').next().unwrap().to_string())
+                .collect();
+            expect.push(phi.split("[ ").nth(1).unwrap().split(',').next().unwrap().to_string());
+            let slow: Vec<&str> = body[..test_at].lines().rev().take_while(|l| !l.ends_with(':')).collect();
+            let slow: Vec<&str> = slow.into_iter().rev().collect();
+            let mut read = Vec::new();
+            for l in slow.iter().filter(|l| l.contains("asm \"\", \"=x,0\"")) {
+                let input = l.split("=x,0\"(").nth(1).unwrap().split(')').next().unwrap();
+                let input = input.rsplit(' ').next().unwrap().to_string();
+                let out = l.trim().split(" = ").next().unwrap();
+                // (through a bitcast: its source, and the cast back of the asm's result)
+                let source = slow
+                    .iter()
+                    .find(|b| b.trim().starts_with(&format!("{input} = bitcast ")))
+                    .map(|b| b.split(" to ").next().unwrap().rsplit(' ').next().unwrap().to_string());
+                let given = slow
+                    .iter()
+                    .find(|b| b.contains(&format!(" bitcast {carrier} {out} to ")))
+                    .map(|b| b.trim().split(" = ").next().unwrap().to_string());
+                read.push((source.unwrap_or(input), given.unwrap_or(out.to_string())));
+            }
+            assert_eq!(read.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), expect, "{body}");
+            let test_args: Vec<String> = test_line
+                .split('(')
+                .nth(1)
+                .unwrap()
+                .trim_end_matches(')')
+                .split(", ")
+                .map(|a| a.rsplit(' ').next().unwrap().to_string())
+                .collect();
+            assert_eq!(test_args, read.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), "{body}");
         }
         let phis: Vec<&str> = text.lines().filter(|l| l.contains(&format!("= phi {t} "))).collect();
         assert_eq!(phis.len(), 3, "{text}");

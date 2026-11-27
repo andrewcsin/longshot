@@ -457,18 +457,20 @@ mod tests {
         // its last parameter, a bit of it read as a shift right by the bit's number)
         let value = &m.value;
         let body = &value.body;
-        let fpcr = body
+        let fpcr: Vec<Value> = body
             .blocks()
             .flat_map(|(_, b)| b.insts.clone())
-            .find(|&v| matches!(body.inst(v).op, Op::Param { index: 3, .. }))
-            .expect("FPCR, the fourth parameter");
-        // (every use of FPCR is that shift, by 25: no other read of it, a mask or a compare, can carry FZ)
+            .filter(|&v| matches!(body.inst(v).op, Op::Param { index: 3, .. }))
+            .collect();
+        assert!(!fpcr.is_empty(), "FPCR, the fourth parameter");
+        // (every use of FPCR, of any node of it, is that shift, by 25: no other read of it, a mask or a compare, can
+        // carry FZ)
         let uses: Vec<Option<u128>> = body
             .blocks()
             .flat_map(|(_, b)| b.insts.clone())
-            .filter(|&v| body.inst(v).op.operands().contains(&fpcr))
+            .filter(|&v| body.inst(v).op.operands().iter().any(|x| fpcr.contains(x)))
             .map(|v| match body.inst(v).op {
-                Op::Bin(BinOp::LShr, x, k) if x == fpcr => match body.inst(k).op {
+                Op::Bin(BinOp::LShr, x, k) if fpcr.contains(&x) => match body.inst(k).op {
                     Op::Const { value, .. } => Some(value),
                     _ => None,
                 },

@@ -246,7 +246,7 @@ pub fn conflicts(set: Set, button: i32, slot: i32, code: i32) -> u64 {
     }
 }
 
-/// A binding's slots and the values that name them (the Controls grid's, `MKWVK_BIND`): slot 0 and 1 the gamepad's,
+/// A binding's slots and the values that name them (the Controls grid's): slot 0 and 1 the gamepad's,
 /// 2 and 3 the keys, 4 the Toggle.
 pub mod slot {
     /// The gamepad's first and second inputs.

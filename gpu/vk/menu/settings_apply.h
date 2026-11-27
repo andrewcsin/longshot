@@ -23,8 +23,6 @@ struct SettingsApplier {
 int add_settings_applier(const char* name, std::initializer_list<const char*> keys, SettingsApply apply);
 /// Every registered applier, in registration order
 const std::vector<SettingsApplier>& settings_appliers();
-/// A key one applier takes
-bool settings_applier_owns(const char* key);
 /// The snapshot handed over before menu_init, the values this run started from; nullptr when there was none
 const LsSettings* first_snapshot();
 /// The start pass (#2434 f: menu_init's, over the first snapshot): the appliers take their values and run no effect, as

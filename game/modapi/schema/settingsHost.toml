@@ -1,7 +1,7 @@
 # The module "longshot/settings-host": the game's settings for the system mod that draws the Insert menu (game/mods/menu,
-# TypeScript), which lays them out itself. Game side: api::services::settings_host over the settings service and, while
-# the renderer still has its rows (#2434 step f deletes them), host_sys::renderer_settings
-# (docs/dev/reference/settings-declarations.md); the fake game: modtool testing_game::menu. System only:
+# TypeScript), which lays them out itself. Game side: api::services::settings_host over the settings service, the
+# renderer's capabilities and status (host_sys::settings_link) and the host's bindings (host_sys::bindings); the fake
+# game: modtool testing_game::menu. System only:
 # its permission, settings.host, is refused for a player's mod. Data only: the mod draws everything.
 
 [namespace]

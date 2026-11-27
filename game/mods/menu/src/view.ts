@@ -166,7 +166,7 @@ export const MODS_SLOT = "mods";
 /** The most options a Choice takes (the UI channel's cap). */
 export const CHOICES = 64;
 
-/** A binding's slots and values (MKWVK_BIND). */
+/** A binding's slots and values (settings_host bind: host-sys bindings::slot). */
 export const BIND = { pad: [0, 1], keys: [2, 3], toggle: 4 } as const;
 /** The value that binds code to slot (null clears it), as the renderer's texts name an input. */
 export const bindValue = (slot: number, code: number | null): number => (slot << 16) | (code ?? 0xffff);

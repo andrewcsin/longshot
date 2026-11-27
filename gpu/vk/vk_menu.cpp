@@ -218,26 +218,15 @@ void outputs_sync() {
 }
 
 
-// ---- the rows that take a restart: their values at the start (menu_init, the GPU's at menu_set_gpu_count) ----
-std::mutex options_save_mu;
-
-/// A row on its tab: the debug tools only with them on; a row for what this PC cannot run not at all (Reflex and Anti-Lag 2
-/// only where the driver has them, the Upscaler only where more than the game's own runs, the DLSS model only where DLSS
-/// runs); HDR's paper white, peak brightness and contrast only with HDR on. A row that comes or goes moves those after it: the
-/// selection is a place on its tab (tab_selected), so a row hidden after the selected one leaves the selection where it is,
-/// and menu_tick brings back one past the end
-
-
+std::mutex options_save_mu;   // (save(): one at a time)
 std::atomic<bool> open_now{false};
 bool menu_refresh = false;
 // (a value too long for its row, a GPU's name: the selected row's slides through it, a character a step, resting at
 // each end; the other rows end it with "...". The drawing (fit) says how far it can slide, menu_tick moves it)
 int marquee_pos = 0, marquee_max = 0;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-/// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-// (a Slider unless it wraps, as Sharpness; a Choice that says so: tests/test_menu_slider_ends.py. One line: checks read it so)
-std::atomic<bool> menu_inited{false};   // (menu_init ran: a snapshot is applied to the rows from then on)
-LsSettings first_now{}, first_at_start{};   // (the snapshot handed over before menu_init: its values over the file's lines)
+std::atomic<bool> menu_inited{false};   // (menu_init ran: a snapshot is applied to the options from then on)
+LsSettings first_now{}, first_at_start{};   // (the snapshot handed over before menu_init: the start pass's)
 bool have_first = false;
 /// A row's line in longshot_options.ini (and its key over the control bridge, option_get and option_set). (longshot, #1633)
 bool toggle_on(int button);   // (the Controls page's Toggle column: below, with the page)
@@ -345,7 +334,7 @@ void toggle_set(int button, bool on) {
 }
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
 // else by its place
-int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question, 6 the
+int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 6 the
 
 
 
@@ -1541,9 +1530,6 @@ void draw_startup(ui::Ctx& c) {
 // V-Sync switch for the run, whether the window needs scaling and a filter's name; whether the game presents Native HDR
 // (menu/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives)
 const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
-void menu_save_options() {
-    save();
-}
 void menu_redraw() { menu_refresh = true; }
 const char* menu_version() { return LONGSHOT_VERSION; }
 /// (as the restart question's Restart now: the window closes, then the game starts again, host/hos_relaunch.c)
@@ -2008,9 +1994,9 @@ bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* 
     return have;
 }
 
-// (longshot) the rows' values and the options file, kept apart between menu_tick (the present's thread), menu_option_set
-// (the game's) and the control bridge's menu_setting and menu_setting_set (its own thread). Recursive: a setter reached from
-// inside menu_tick's frame on the same thread does not lock itself out
+// (longshot) the options and the renderer's own lines, kept apart between menu_tick (the present's thread) and the game's
+// (menu_option_set, menu_settings_apply, its actions). Recursive: a setter reached from inside menu_tick's frame on the same
+// thread does not lock itself out
 std::recursive_mutex menu_mu;
 
 // The native window was rebuilt after Yes. The next valid stock frame supplies the running size.
@@ -2046,7 +2032,7 @@ void menu_option_set(int id, int value) {
 }
 
 /// (the upscalers' answers asked for first: the capabilities say what runs)
-static void bridge_probe_first() { (void)upscalers_available(), (void)dlss_why(); }
+static void probe_upscalers_first() { (void)upscalers_available(), (void)dlss_why(); }
 /// (longshot) The Quality preset Auto (this PC)'s measured tuning in play (auto_settings.h tune): each of the replay's 120-present
 /// windows (vk_replay.cpp), the Render resolution one step lighter while frames are missed with the GPU over 90% of the cap's
 /// frame time, or one heavier while the cap holds with the GPU under 50%, up to the best mode that still upscales (never
@@ -2554,12 +2540,12 @@ void menu_caps_reshade(LsCapabilities* out);    // (menu/reshade.cpp, menu/audio
 void menu_caps_audio(LsCapabilities* out);
 void menu_caps_output(LsCapabilities* out);   // (menu/output.cpp: the Aspect ratio's values)
 void menu_caps_nfc(LsCapabilities* out);      // (menu/nfc.cpp: the NFC folder's tags)
-void menu_caps_upscaler(LsCapabilities* out);   // (menu/pipeline_list.cpp: Save my pipeline list's press, as the status says it)   // (menu/intel.cpp: Intel graphics on Windows, the Intel rows')
+void menu_caps_upscaler(LsCapabilities* out);   // (menu/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
 // ---- (longshot, #2434 step c) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
-// owns every setting; until the renderer's rows go (#2434 step f) the rows are still the menu's, and a snapshot sets them as
-// the game holds them: no save (the game writes the file), no Quality preset made Custom (the game's preset already set
-// its rows), no restart question (the game keeps its own).
+// owns every setting (#2434 f): each module's applier takes its fields from a snapshot (MENU_SETTINGS) and runs its effect,
+// nothing saved (the game writes the file), no Quality preset made Custom (the game's preset set its rows already), no
+// restart question (the game's own).
 namespace menu {
 namespace {
 std::vector<SettingsApplier>& appliers() {
@@ -2597,12 +2583,6 @@ const Press* find_press(const char* key) {
     for (const Press& p : presses())
         if (key && !strcmp(p.key, key)) return &p;
     return nullptr;
-}
-bool settings_applier_owns(const char* key) {
-    for (const SettingsApplier& a : appliers())
-        for (const char* k : a.keys)
-            if (!strcmp(k, key)) return true;
-    return false;
 }
 } // namespace menu
 bool menu_value_held(const int* value) { return held_now(value); }
@@ -2676,13 +2656,14 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
         first_now = *now, first_at_start = *at_start, have_first = true;
         return 1;
     }
-    bridge_probe_first();
+    probe_upscalers_first();
     std::lock_guard lk(menu_mu);
     // (#2434 f: the modules' own appliers, which read their fields from the snapshot and run their effects themselves)
     for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(*now, *at_start);
     menu_refresh = true;
     // (what the rows made of it goes back to the game: a value held to what runs here, a layout preset's bindings and
     // prompts, the host's controls; the game takes only what differs, and writes the file itself)
+    // (#2434 f: every snapshot taken is a save too, own_lines and the cue: a few dozen bytes, the game takes what differs)
     hand_back_lines();
     return 1;
 }
@@ -2693,7 +2674,7 @@ int menu_capabilities(LsCapabilities* out) {
     out->size = sizeof(LsCapabilities);
     out->layout = LS_CAPS_LAYOUT;
     if (!dev.props.vendorID) return 0;   // (the card not chosen yet)
-    bridge_probe_first();
+    probe_upscalers_first();
     const unsigned up = upscalers_available();
     const auto has = [&](int upscaler, uint32_t bit) { return (up & ur::bit(upscaler)) ? bit : 0u; };
     uint32_t bits = has(ur::DLSS, LS_CAP_DLSS) | has(ur::DLAA, LS_CAP_DLAA) | has(ur::FSR3, LS_CAP_FSR3) |

@@ -85,6 +85,13 @@ pub trait ScriptHost {
 
     /// Starts a mod: its runtime made and its entry run within its budget.
     fn start(&mut self, main: &MainThread, services: &mut Services, m: &ScriptMod) -> Result<(), StartError>;
+    /// A reload's check of a mod's new code before its running instance is stopped: each TypeScript module of its
+    /// folder compiled (not run). `Err` with the first error ("src/main.ts:3:7: <message>"): the old instance keeps
+    /// running. The default checks nothing.
+    fn check(&mut self, m: &ScriptMod) -> Result<(), String> {
+        let _ = m;
+        Ok(())
+    }
     /// The frame begins: the budgets of a frame start.
     fn frame_begin(&mut self, main: &MainThread, frame: u64);
     /// An event fired, to every running mod subscribed (or only `to`'s), in load order.

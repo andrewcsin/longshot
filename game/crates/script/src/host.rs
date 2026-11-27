@@ -520,6 +520,10 @@ impl ScriptHost for QuickJsHost {
         }
     }
 
+    fn check(&mut self, m: &ScriptMod) -> Result<(), String> {
+        crate::ts::check_folder(&self.shared.ts, &m.root, m.system)
+    }
+
     fn frame_begin(&mut self, _main: &MainThread, frame: u64) {
         self.shared.frame.set(frame);
         for m in &self.running {

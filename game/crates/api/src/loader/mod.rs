@@ -3349,6 +3349,25 @@ impl Loader {
             return again;
         }
         let mid = ModId::new(id);
+        // (its new code compiled first: one that does not leaves the old instance running, the error on its row)
+        if let Some(c) = self.rows[i].chosen {
+            let m = self.manifest_of(i);
+            let root = self.rows[i].root.clone().unwrap_or_else(|| self.found[c].path.clone());
+            let sm = ScriptMod {
+                id: mid.clone(),
+                root,
+                entry: m.entry.clone().unwrap_or_default(),
+                system: self.rows[i].system,
+            };
+            if let Err(e) = scripts.check(&sm) {
+                warn(&format!(
+                    "script runtime: {id}: not reloaded ({why}): its new code does not compile: {e}: the old instance keeps running"
+                ));
+                self.rows[i].why = format!("Its new code does not compile, the old code still runs: {e}");
+                self.tab_dirty = true;
+                return true;
+            }
+        }
         if let Some(n) = crate::services::event_number("dev.reloading") {
             let payload =
                 crate::value::Value::Record(vec![("reason".into(), crate::value::Value::String(reason.name().into()))]);
@@ -3710,6 +3729,12 @@ impl Loader {
             State::Content => self.files_note(r).into(),
             State::Running => {
                 let mut n = String::from("Running.");
+                if !r.why.is_empty() {
+                    // (a reload whose new code did not compile)
+                    n.push(' ');
+                    n.push_str(&r.why);
+                    n.push('.');
+                }
                 let notes = services.map(|s| [s.claims.borrow().note(&r.id), s.sites_note(&r.id).unwrap_or_default()]);
                 for more in notes.into_iter().flatten() {
                     if !more.is_empty() {

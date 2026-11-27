@@ -315,6 +315,51 @@ impl Compiler {
     }
 }
 
+/// Files a reload's check looks at, at most, and how many folders deep.
+const CHECK_FILES: usize = 4096;
+const CHECK_DEPTH: usize = 8;
+
+/// Each TypeScript module of a mod's folder `root` compiled (a reload's check, before the running instance stops):
+/// not its `test/`, `node_modules`, `.` names or links; a file too big or not UTF-8 is left to the start. The first
+/// error, as a module's compile gives it ("src/main.ts:3:7: <message>").
+pub fn check_folder(compiler: &Compiler, root: &Path, trusted: bool) -> Result<(), String> {
+    let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
+    let mut seen = 0usize;
+    while let Some((dir, rel, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for e in entries {
+            let Ok(name) = e.file_name().into_string() else { continue };
+            if name.starts_with('.') || name == "node_modules" || (rel.is_empty() && name == "test") {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            let sub = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            if ft.is_dir() {
+                if depth < CHECK_DEPTH {
+                    stack.push((e.path(), sub, depth + 1));
+                }
+                continue;
+            }
+            if !ft.is_file() || !crate::modules::is_ts(&sub) {
+                continue;
+            }
+            seen += 1;
+            if seen > CHECK_FILES {
+                return Ok(());
+            }
+            let Ok(bytes) = std::fs::read(e.path()) else { continue };
+            if bytes.len() > CACHE_MAX {
+                continue;
+            }
+            let Ok(src) = String::from_utf8(bytes) else { continue };
+            compiler.compile(&sub, &src, trusted)?;
+        }
+    }
+    Ok(())
+}
+
 /// A TypeScript module of mod `m` (`name`: "/src/main.ts") compiled, then compiled again as a module: the time it took
 /// counts in no budget (its deadline moved on by it), and its map kept for its stack lines.
 pub(crate) fn compile_for(m: &ModState, name: &str, src: &str) -> JsResult<Val> {
@@ -339,6 +384,22 @@ pub(crate) fn compile_for(m: &ModState, name: &str, src: &str) -> JsResult<Val> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folders_check_finds_a_module_that_does_not_compile() {
+        let dir = std::env::temp_dir().join(format!("longshot-ts-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("test")).unwrap();
+        std::fs::write(dir.join("src/main.ts"), "export const x: number = 1;\n").unwrap();
+        std::fs::write(dir.join("test/a.test.ts"), "this is not ( typescript").unwrap();
+        let c = Compiler::with_cache(None);
+        assert_eq!(check_folder(&c, &dir, false), Ok(()), "test/ is not the mod's code");
+        std::fs::write(dir.join("src/ui.tsx"), "export const v = <box;\n").unwrap();
+        let err = check_folder(&c, &dir, false).unwrap_err();
+        assert!(err.starts_with("src/ui.tsx:"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn types_are_stripped_and_jsx_imports_the_ui_runtime() {

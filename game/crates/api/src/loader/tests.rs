@@ -14,6 +14,8 @@ struct Scripts {
     fired: Vec<(u16, Option<String>)>,
     reap: Vec<(ModId, crate::script::Stop)>,
     fail: Option<String>,
+    /// What a reload's `check` gives (`None`: the new code compiles).
+    check_fails: Option<String>,
     /// What the loader asked, in order: `fire <path> <to>`, `take <id>`, `stop <id>`, `start <id>`.
     calls: Vec<String>,
     /// What `take_kept` gives.
@@ -33,6 +35,10 @@ impl ScriptHost for Scripts {
         self.calls.push(format!("start {}", m.id));
         self.faulted.retain(|f| f != m.id.as_str());
         Ok(())
+    }
+    fn check(&mut self, m: &ScriptMod) -> Result<(), String> {
+        self.calls.push(format!("check {}", m.id));
+        self.check_fails.clone().map_or(Ok(()), Err)
     }
     fn frame_begin(&mut self, _: &MainThread, _: u64) {}
     fn fire(&mut self, _: &MainThread, _: &mut Services, event: u16, _: &Value, to: Option<&ModId>) {
@@ -994,7 +1000,11 @@ fn a_reload_tells_the_mod_takes_its_values_stops_it_and_starts_it_next_frame() {
     ];
     assert_eq!(l.watch().request("a/hud"), Ok(()));
     l.frame(&main, &mut services, &mut s);
-    assert_eq!(s.calls, ["fire dev.reloading a/hud", "take a/hud", "stop a/hud"], "no stopping at a reload");
+    assert_eq!(
+        s.calls,
+        ["check a/hud", "fire dev.reloading a/hud", "take a/hud", "stop a/hud"],
+        "no stopping at a reload"
+    );
     let i = l.row("a/hud").unwrap();
     assert_eq!(l.rows()[i].state, State::Pending, "the reap of the old instance is not a stop");
     l.frame(&main, &mut services, &mut s);
@@ -1007,13 +1017,42 @@ fn a_reload_tells_the_mod_takes_its_values_stops_it_and_starts_it_next_frame() {
 }
 
 #[test]
+fn a_reload_whose_code_does_not_compile_keeps_the_old_instance_and_shows_why_until_a_fix_reloads() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let (main, mut services, mut l, mut s) = running_hud(&disk);
+    s.check_fails = Some("src/main.ts:3:7: Expected `;`".into());
+    l.watch().request("a/hud").unwrap();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.calls, ["check a/hud"], "not told, not stopped");
+    let i = l.row("a/hud").unwrap();
+    assert_eq!(l.rows()[i].state, State::Running, "the old instance runs on");
+    assert!(l.rows()[i].why.contains("src/main.ts:3:7: Expected `;`"), "{}", l.rows()[i].why);
+    let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+    assert!(
+        lines.iter().any(|t| t.contains("a/hud: not reloaded") && t.contains("the old instance keeps running")),
+        "{lines:?}"
+    );
+    // (fixed: the next reload replaces it, and the error is gone)
+    s.check_fails = None;
+    s.calls.clear();
+    l.watch().request("a/hud").unwrap();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(s.calls, ["check a/hud", "fire dev.reloading a/hud", "take a/hud", "stop a/hud", "start a/hud"]);
+    assert_eq!(l.rows()[i].state, State::Running);
+    assert!(l.rows()[i].why.is_empty());
+    assert_eq!(s.started, ["a/hud", "a/hud"]);
+}
+
+#[test]
 fn a_mod_that_faults_in_its_reloading_listener_stays_stopped_until_asked_again() {
     let disk = Arc::new(MemDisk::new());
     let (main, mut services, mut l, mut s) = running_hud(&disk);
     s.faults_on_reloading = Some("a/hud".into());
     l.watch().request("a/hud").unwrap();
     l.frame(&main, &mut services, &mut s);
-    assert_eq!(s.calls, ["fire dev.reloading a/hud"], "neither its values taken nor stopped again");
+    assert_eq!(s.calls, ["check a/hud", "fire dev.reloading a/hud"], "neither its values taken nor stopped again");
     let i = l.row("a/hud").unwrap();
     assert_eq!(l.rows()[i].state, State::Stopped);
     // (its folder is still watched: the next reload starts it again)
@@ -1985,7 +2024,10 @@ fn the_system_mods_dir_switch_runs_the_sources_and_watches_them_for_reload() {
     s.calls.clear();
     assert_eq!(l.watch().request("system/menu"), Ok(()));
     l.frame(&main, &mut services, &mut s);
-    assert_eq!(s.calls, ["fire dev.reloading system/menu", "take system/menu", "stop system/menu"]);
+    assert_eq!(
+        s.calls,
+        ["check system/menu", "fire dev.reloading system/menu", "take system/menu", "stop system/menu"]
+    );
     l.frame(&main, &mut services, &mut s);
     assert_eq!(l.rows()[i].state, State::Running, "{}", l.rows()[i].why);
     assert_eq!(s.started, ["system/menu", "system/menu"]);

@@ -39,12 +39,17 @@ mod's files, once the folder has been still for 0.3 s (an editor or a copy still
 checked against what the mod started with (by name, size and time; dot files and `node_modules/` anywhere, and `src/` and
 `test/` at the top unless the entry is in them, are left out: a mod whose entry is `src/main.ts` has `src/` watched). Changed, at the end of a frame:
 
-1. `dev.reloading` fires (order 18, after `update`, the settings' and permissions' events and the input's), with
+1. each TypeScript module of the mod's folder (not `test/`, `node_modules/` or dot names) is compiled first. One that
+   does not compile stops the reload there: the old instance keeps running, untold, and the error is in the log
+   (`script runtime: <id>: not reloaded (...): its new code does not compile: src/main.ts:3:7: ...: the old instance
+   keeps running`), on the mod's row of the Mods tab ("Running. Its new code does not compile, the old code still
+   runs: ...") and in the inspector's status. The next change that compiles reloads it as below and clears the error;
+2. `dev.reloading` fires (order 18, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for the inspector's Reload and Shift+F8;
-2. the values the mod keeps with `dev.keep` are taken (as JSON);
-3. the mod stops as when it is turned off ([lifecycle](scripting.md#when-the-player-turns-your-mod-off), without `stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay
+3. the values the mod keeps with `dev.keep` are taken (as JSON);
+4. the mod stops as when it is turned off ([lifecycle](scripting.md#when-the-player-turns-your-mod-off), without `stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay
    pending for ever, and what the `dev.reloading` listener asked to write is not made;
-4. its entry module runs again from its files, in a new runtime, at the next frame (each changed TypeScript module
+5. its entry module runs again from its files, in a new runtime, at the next frame (each changed TypeScript module
    compiled again; the others come from the cache), with
    `script runtime: <id>: reloading (its files changed)` in the log.
 
@@ -135,7 +140,8 @@ script runtime: mooki/tracker: fault in longshot/game update listener: TypeError
 
 - A TypeScript module needs nothing of you: its map is made with it, kept with it in the cache (`modcache/js/`), and
   read only when a line of your mod holds a frame of that module.
-- A module that does not compile is the mod's fault at its start (or its reload), named by its place:
+- A module that does not compile is the mod's fault at its start, named by its place (at a reload the old instance
+  keeps running instead, the error shown: above):
   `src/main.ts:3:7: Expected a semicolon or an implicit semicolon after a statement, but found none`.
 - A JavaScript module made by a tool of your own (a bundle from esbuild) can ship its own map: the one its last line
   names (`//# sourceMappingURL=bundle.js.map`, a path relative to the module, or a `data:application/json;base64,`

@@ -654,6 +654,12 @@ fn changed_from_start(key: &str, ints: (Option<i32>, Option<i32>), lines: (Optio
     }
 }
 
+/// The Output resolution the run started with, as a restart and the preview compare it: the start snapshot's size
+/// (`start`). `handed`: the size the renderer handed back at its start when the file chose none.
+fn started_size(start: (i32, i32), _handed: Option<(i32, i32)>) -> (i32, i32) {
+    start
+}
+
 /// The start's snapshot beside today's, for the settings service (`api::services::host::SettingsAtStart`).
 pub struct AtStart;
 
@@ -674,7 +680,9 @@ impl api::services::host::SettingsAtStart for AtStart {
         let lines = LINES_AT_START.get();
         keys.iter()
             .filter(|k| match **k {
-                "output_res" => (now.output_res_w, now.output_res_h) != (start.output_res_w, start.output_res_h),
+                "output_res" => {
+                    (now.output_res_w, now.output_res_h) != started_size((start.output_res_w, start.output_res_h), None)
+                }
                 k => {
                     let line_now = doc.as_ref().and_then(|d| d.file_line(k));
                     let line_then = lines.and_then(|l| l.get(k)).map(String::as_str);
@@ -799,6 +807,16 @@ mod tests {
         assert!(changed_from_start("skip_title_screen", (None, None), (Some("true"), None)));
         assert!(changed_from_start("skip_title_screen", (None, None), (Some("false"), Some("true"))));
         assert!(!changed_from_start("skip_title_screen", (None, None), (Some("true"), Some("true"))));
+    }
+
+    #[test]
+    fn a_new_installs_output_resolution_is_the_size_the_renderer_started_at() {
+        // (no output_res line at the start: the start snapshot's 0x0; the renderer's menu_init hands back the size the
+        // host started at, 2560x1440. That is the start's, not a change a restart applies: else every close of the
+        // menu holds it for a restart question, and a key that closes the menu (Insert) only asks it)
+        assert_eq!(started_size((0, 0), Some((2560, 1440))), (2560, 1440), "none chosen: the size handed back");
+        assert_eq!(started_size((0, 0), None), (0, 0), "none handed back yet");
+        assert_eq!(started_size((1280, 720), Some((1920, 1080))), (1280, 720), "a size chosen: the start's own");
     }
 
     #[test]

@@ -14,7 +14,7 @@
 static const char* hos_game_title(const char* fallback) { return fallback; } // (host/hos_paths.h: no game folder here)
 using HANDLE = void*;
 constexpr int TRUE = 1, FALSE = 0;
-constexpr unsigned INFINITE = ~0u;
+constexpr unsigned WAIT_OBJECT_0 = 0;
 constexpr unsigned HOS_SDL_VIDEO = 1, HOS_SDL_EVENTS = 2;
 struct HosSdlEvent {};
 struct ProcessExit { int code; };
@@ -102,10 +102,18 @@ static HANDLE CreateThread(void*, unsigned, unsigned (*entry)(void*), void* arg,
     return &game_token;
 }
 static void SetThreadDescription(HANDLE h, const wchar_t*) { require(h == &game_token, "wrong game thread"); }
-static void WaitForSingleObject(HANDLE h, unsigned timeout) {
-    require(h == &game_token && timeout == INFINITE, "changed game-thread wait");
+// (hos_display_wait_windowless's: the game's thread waited for, 50 ms at a time; it has ended here)
+static unsigned WaitForSingleObject(HANDLE h, unsigned timeout) {
+    require(h == &game_token && timeout == 50, "changed game-thread wait");
     ++waited;
+    return WAIT_OBJECT_0;
 }
+static volatile int restart_asked, close_asked;   // (display_sdl.c's: the menu's Restart now and Quit, not asked here)
+static void hos_relaunch_ask() {}
+static void rx_close_asked() {}
+static void hos_window_closed_exit() {}
+static int game_module_first(int, char**) { return 1; }   // (host/hos_main.c: the game module's table, loaded)
+static void bc_claim() {}   // (host/builder_channel.c: no builder's channel here)
 static void hand_over(int, char**) {}   // (host/hos_main.c: started by itself in a version folder, the builder's to start)
 static void load_longshot_env() {}
 static void profile_start_slot() {}   // (host/hos_main.c: the profile's start_slot handed on)

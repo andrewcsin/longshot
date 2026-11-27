@@ -279,13 +279,13 @@ pub fn lift_options(ask: &LiftAsk) -> Result<lift::whole::LiftOptions> {
     lift_options_from(ask, &crate::env)
 }
 
-/// The lift's switches read as text ([`crate::env`] reads one that is not Unicode as unset): one that is set but not
-/// Unicode is refused, not taken for unset (a skip list read as none would give every function the option).
+/// The middle path's skip list read as text ([`crate::env`] reads one that is not Unicode as unset): with the switch
+/// on, a list that is set but not Unicode is refused, not taken for none (which would give every function the option).
+/// With the switch off the list is not read at all, as [`fp_nan_mid`] does not.
 fn unicode_switches(env_os: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<()> {
-    for name in ["LONGSHOT_FP_NAN_MID", "LONGSHOT_FP_NAN_MID_SKIP"] {
-        if env_os(name).is_some_and(|v| v.to_str().is_none()) {
-            return Err(Error::format(name, "its value is not Unicode text"));
-        }
+    let on = env_os("LONGSHOT_FP_NAN_MID").is_some_and(|v| v == "1");
+    if on && env_os("LONGSHOT_FP_NAN_MID_SKIP").is_some_and(|v| v.to_str().is_none()) {
+        return Err(Error::format("LONGSHOT_FP_NAN_MID_SKIP", "its value is not Unicode text"));
     }
     Ok(())
 }
@@ -453,10 +453,21 @@ mod tests {
         let bad: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x66, 0xd800]);
         #[cfg(unix)]
         let bad: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'f', 0xff]);
-        let os = |name: &str| (name == "LONGSHOT_FP_NAN_MID_SKIP").then(|| bad.clone());
-        let e = unicode_switches(&os).unwrap_err().to_string();
+        let os = |on: &'static str| {
+            let bad = bad.clone();
+            move |name: &str| match name {
+                "LONGSHOT_FP_NAN_MID" => Some(on.into()),
+                "LONGSHOT_FP_NAN_MID_SKIP" => Some(bad.clone()),
+                _ => None,
+            }
+        };
+        let e = unicode_switches(&os("1")).unwrap_err().to_string();
         assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("not Unicode"), "{e}");
-        assert!(unicode_switches(&|_: &str| Some("f_81c7f880".into())).is_ok());
+        // (off, or not 1: the list is not read, whatever it holds)
+        for off in ["0", "", "yes"] {
+            assert!(unicode_switches(&os(off)).is_ok(), "{off:?}");
+        }
+        assert!(unicode_switches(&|_: &str| None).is_ok());
         // (off: the list is not read)
         assert_eq!(lift_options_from(&ask, &with("0", "f_zz")).unwrap().fp_nan_mid, None);
     }

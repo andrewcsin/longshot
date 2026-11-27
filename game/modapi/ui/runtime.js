@@ -1934,6 +1934,8 @@
    * The draw list of onDraw(d): d's calls, in order, as the "draw" op's commands (docs/modding/ui.md, Free drawing).
    * Coordinates are the canvas's own virtual px from its top-left; what passes its box is cut.
    */
+  const drawColors = new SetC();   // the draw lists' colours found good (strings only)
+
   function record(onDraw, width, height) {
     const cmds = [];
     let clips = 0;
@@ -1949,9 +1951,13 @@
     const color = (fn, name, v) => {
       if (v === undefined || v === null)
         return null;
+      if (drawColors.has(v))   // (a colour seen before: a graph's hundred bars of three colours test each once)
+        return v;
       if (typeof v !== "string" || !(TOKEN.test(v) || HEX.test(v)))
         throw new TypeErrorC(where(fn) + ": " + name + " is a theme token (\"$accent\"), \"#rrggbb\" or \"#rrggbbaa\" "
           + "(it was " + StringC(v) + ")");
+      if (drawColors.size < 1024)
+        drawColors.add(v);
       return v;
     };
     const opts = (fn, o) => {

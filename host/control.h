@@ -32,7 +32,7 @@ typedef struct HosControlPicture {
     unsigned width, height;   /* crop size, or the texture size when there is no crop */
 } HosControlPicture;
 
-/* One of the Insert menu's settings (gpu/vk/vk_api.h MkwVkSetting's fields) */
+/* One of the game's settings, as the bridge lists it (game.h's game_setting_*) */
 typedef struct HosControlSetting {
     char key[32], name[48], text[64], tab[16];
     int value, lo, hi, step;
@@ -57,13 +57,7 @@ typedef struct HosControlGame {
     int (*frame_info)(int64_t *replayed, int64_t *draws, int *width, int *height);
     /* a PNG of the first present after `after`; done(ctx, present, ok) from any thread. 0: not taken */
     int (*shot)(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
-    int (*setting)(int index, HosControlSetting *out);   /* the index-th settings row, to list them: 0 past the last */
-    /* the row whose longshot_options.ini key is key set to value as the menu sets it, out the row after it: 1 set, 0 no such
-       row, -1 nothing to choose on this PC, -2 no step of a list row reaches value here, left as it was (out the row as it
-       is) */
-    int (*setting_set)(const char *key, int value, HosControlSetting *out);
-    /* the game side's settings (every mod's, as its settings service lists them: game.h's game_setting_*), for a key no
-       renderer row has: the index-th one with a value (a toggle, a slider, a choice), 0 past the last; and one set by key
+    /* the game's settings (every mod's, as its settings service lists them: game.h's game_setting_*): the index-th one with a value (a toggle, a slider, a choice), 0 past the last; and one set by key
        as the player sets it (made at the game's next frame: out holds the value asked for, cut to its range), 1 set, 0 no
        such setting. NULL: none */
     int (*game_setting)(int index, HosControlSetting *out);

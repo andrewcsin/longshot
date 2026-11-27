@@ -48,13 +48,6 @@ extern "C" {
 #endif
 /* ---- the options (host/rx_backend.c) */
 void rx_option_set(int id, int value);  /* the game's change of one, which the menu shows */
-/* (version 57) the Insert menu's settings as declarations (vk_api.h MkwVkRenderer renderer_setting_*): the renderer's, 0,
-   NULL or "" without one (docs/dev/reference/settings-declarations.md) */
-uint64_t rx_settings_generation(void);
-int rx_setting_count(void);
-const MkwVkSettingDecl *rx_setting_decl(int i);
-int rx_setting_state(const char *key, MkwVkSettingState *out);
-int rx_setting_states(const char *const *keys, int n, MkwVkSettingState *out, int *found);   /* (version 67) */
 /* (version 71, #2434) the game's settings to the renderer as a typed snapshot (game/settings_abi.h): 1 taken, 0 none or
    refused; and what only the renderer knows (game/settings_caps.h): 1 filled, 0 none yet */
 int rx_settings_apply(const LsSettings *now, const LsSettings *at_start);
@@ -66,10 +59,6 @@ int rx_renderer_action(const LsRendererAction *action);
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 /* (version 76) the Output resolution's live preview, the game's op (LS_PREVIEW_*: game/settings_caps.h) */
 int rx_output_preview(int op, uint32_t width, uint32_t height);
-void rx_setting_text(const char *key, int value, char *out, size_t cap);
-int rx_setting_set(const char *key, int value);
-int rx_setting_press(const char *key);
-int rx_setting_put_text(const char *key, const char *utf8);
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]);   /* the temporal upscalers' jitter, in the game's projection */
 
 /* ---- the frame's clock and the picture (host/nn_vi.c, host/display.c, host/hos_main.c, host/hos_thread.c) */

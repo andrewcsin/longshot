@@ -8281,17 +8281,6 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.jitter_sample = jitter_sample;
     t.frame_info = frame_info;
     t.shot = shot_ask;
-    t.setting = menu_setting;
-    t.setting_set = menu_setting_set;
-    t.renderer_settings_generation = menu_decl_generation;
-    t.renderer_setting_count = menu_decl_count;
-    t.renderer_setting_decl = menu_decl;
-    t.renderer_setting_state = menu_decl_state;
-    t.renderer_setting_text = menu_decl_text;
-    t.renderer_setting_set = menu_decl_set;
-    t.renderer_setting_press = menu_decl_press;
-    t.renderer_setting_put_text = menu_decl_put_text;
-    t.renderer_setting_states = menu_decl_states;
     t.control_state = menu_control_state;
     t.settings_apply = menu_settings_apply;   // (version 71: the game's settings, #2434)
     t.capabilities = menu_capabilities;

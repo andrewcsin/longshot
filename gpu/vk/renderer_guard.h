@@ -41,8 +41,6 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(jitter_sample);
     MKWVK_GUARD(frame_info);
     MKWVK_GUARD(shot);
-    MKWVK_GUARD(setting);
-    MKWVK_GUARD(setting_set);
     MKWVK_GUARD(nvn_program_created);
     MKWVK_GUARD(nvn_invalidate_quick);
     MKWVK_GUARD(output_preview_stage);
@@ -50,15 +48,6 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(output_trial_phase);
     MKWVK_GUARD(output_trial_publish);
     MKWVK_GUARD(nvn_present_trial);
-    MKWVK_GUARD(renderer_settings_generation);
-    MKWVK_GUARD(renderer_setting_count);
-    MKWVK_GUARD(renderer_setting_decl);
-    MKWVK_GUARD(renderer_setting_state);
-    MKWVK_GUARD(renderer_setting_text);
-    MKWVK_GUARD(renderer_setting_set);
-    MKWVK_GUARD(renderer_setting_press);
-    MKWVK_GUARD(renderer_setting_put_text);
-    MKWVK_GUARD(renderer_setting_states);
     MKWVK_GUARD(control_state);
     MKWVK_GUARD(settings_apply);
     MKWVK_GUARD(capabilities);

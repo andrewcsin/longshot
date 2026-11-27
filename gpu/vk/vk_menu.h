@@ -179,18 +179,6 @@ bool scene_rgba16f();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse's sensitivity, the - and = keys)
-int menu_setting(int index, MkwVkSetting* out);   // (the control bridge, host/control.c: the rows with a value)
-int menu_setting_set(const char* key, int value, MkwVkSetting* out);
-/// (version 57) The menu's settings as declarations, for the Settings system mod (vk_api.h MkwVkRenderer renderer_setting_*)
-uint64_t menu_decl_generation();
-int menu_decl_count();
-const MkwVkSettingDecl* menu_decl(int i);
-int menu_decl_state(const char* key, MkwVkSettingState* out);
-int menu_decl_states(const char* const* keys, int n, MkwVkSettingState* out, int* found);
-void menu_decl_text(const char* key, int value, char* out, size_t cap);
-int menu_decl_set(const char* key, int value);
-int menu_decl_press(const char* key);
-int menu_decl_put_text(const char* key, const char* utf8);
 int menu_transition_autosave();
 /// (version 71, #2434) The game's settings as it holds them: each row set as the snapshot says (one that takes a restart from
 /// at_start's), without a save. 1 taken; 0 a snapshot of another layout. Any thread

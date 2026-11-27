@@ -1188,26 +1188,17 @@ static int name_match(const char *want, const HosControlSetting *s) {
     name_norm(key, sizeof key, s->key);
     return !strcmp(a, key) || !strcmp(a, k);
 }
-/* the setting a name means, listed now (the key is what the setters take: rows come and go, an index is no name): 2 the
-   game side's (the settings service's: every mod's, the area mods' too, #2434 f), 1 a renderer row it has none of, 0 none */
+/* the setting a name means, listed now (the key is what the setter takes: settings come and go, an index is no name): the
+   game's (its settings service's: every mod's, the area mods' too, #2434 f); 0 none */
 static int setting_find(const char *name, HosControlSetting *out) {
     for (int i = 0; i < 512 && G.game->game_setting && G.game->game_setting(i, out); i++)
-        if (name_match(name, out)) return 2;
-    for (int i = 0; i < 512 && G.game->setting && G.game->setting(i, out); i++)
         if (name_match(name, out)) return 1;
-    return 0;
-}
-/* whether the game side has the key (a renderer row of a setting the game owns is listed once, as the game's) */
-static int game_has(const char *key) {
-    HosControlSetting s;
-    for (int i = 0; i < 512 && G.game->game_setting && G.game->game_setting(i, &s); i++)
-        if (!strcmp(s.key, key)) return 1;
     return 0;
 }
 /* any setting at all: a renderer row, or one of the game side's */
 static int settings_there(void) {
     HosControlSetting s;
-    return (G.game->setting && G.game->setting(0, &s)) || (G.game->game_setting && G.game->game_setting(0, &s));
+    return G.game->game_setting && G.game->game_setting(0, &s);
 }
 static void cmd_option_get(int ci, const JDoc *d, int req, const char *id) {
     Conn *c = &G.conns[ci];
@@ -1228,11 +1219,6 @@ static void cmd_option_get(int ci, const JDoc *d, int req, const char *id) {
             if (n++) buf_puts(&b, ",");
             setting_json(&b, &s);
         }
-        for (int i = 0; i < 512 && G.game->setting && G.game->setting(i, &s); i++) {
-            if (game_has(s.key)) continue;
-            if (n++) buf_puts(&b, ",");
-            setting_json(&b, &s);
-        }
         buf_puts(&b, "]");
     }
     reply_end(c, &b);
@@ -1246,13 +1232,11 @@ static void cmd_option_set(int ci, const JDoc *d, int req, const char *id) {
     if (v->type == J_NUM && (v->num < -1e9 || v->num > 1e9)) return reply_error(c, id, "bad_request", "value: out of range");
     HosControlSetting s, now;
     if (!settings_there()) return reply_error(c, id, "unavailable", "no Insert menu (the Vulkan renderer has not started)");
-    const int where = setting_find(name, &s);
-    if (!where) return reply_error(c, id, "not_found", "no setting %.100s", name);
+    if (!setting_find(name, &s)) return reply_error(c, id, "not_found", "no setting %.100s", name);
     const int value = v->type == J_NUM ? (int)lround(v->num) : v->type == J_TRUE;
     memset(&now, 0, sizeof now);
-    /* (the game's setting through its settings service; a renderer row the game has none of through the menu's setter) */
-    const int r = where == 1 ? (G.game->setting_set ? G.game->setting_set(s.key, value, &now) : 0)
-                             : (G.game->game_setting_set ? G.game->game_setting_set(s.key, value, &now) : 0);
+    /* (through the game's settings service, as the player sets it) */
+    const int r = G.game->game_setting_set ? G.game->game_setting_set(s.key, value, &now) : 0;
     if (r == -2) return reply_error(c, id, "failed", "%s: no step reaches %d on this PC (left as it was)", s.key, value);
     if (r < 0) return reply_error(c, id, "failed", "%s: nothing to choose on this PC (the menu shows it greyed)", s.key);
     if (r == 0) return reply_error(c, id, "not_found", "no setting %.100s (gone meanwhile)", name);
@@ -2691,8 +2675,6 @@ int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *he
 int rx_control_picture(HosControlPicture *out);
 int rx_control_state(char *out, size_t cap);   /* (rx_backend.c: MkwVkRenderer.control_state) */
 int rx_control_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
-int rx_control_setting(int index, HosControlSetting *out);   /* (rx_backend.c: MkwVkSetting's fields) */
-int rx_control_setting_set(const char *key, int value, HosControlSetting *out);
 int rx_control_game_setting(int index, HosControlSetting *out);   /* (rx_backend.c: game.h's game_setting_*) */
 int rx_control_game_setting_set(const char *key, int value, HosControlSetting *out);
 int hos_mem_region(uint64_t addr, uint64_t size);           /* (hos_mem.c) */
@@ -2753,8 +2735,8 @@ static void game_recorder(HosControlRecorder *out) {
     snprintf(out->path, sizeof out->path, "%s", s.path);
 }
 static HosControlGame game = {
-    .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot, .setting = rx_control_setting,
-    .setting_set = rx_control_setting_set, .game_setting = rx_control_game_setting,
+    .frame = game_frame, .frame_info = rx_control_frame_info, .shot = rx_control_shot,
+    .game_setting = rx_control_game_setting,
     .game_setting_set = rx_control_game_setting_set, .mem_region = game_mem_region, .mem_read = game_mem_read,
     .mem_write = game_mem_write, .save_root = game_save_root, .save_end = hos_fs_save_end, .log = game_log, .quit = game_quit,
     .renderer = game_renderer, .map = game_current_map, .destination = game_destination,

@@ -1056,27 +1056,6 @@ int rx_guest_imported(uint64_t lo, uint64_t hi) {
 /* (an input recording's playback sets the game's settings it holds through the game side: host/input_movie.c) */
 void rx_option_set(int id, int value) { if (vk && vk->option_set) vk->option_set(id, value); }
 /* (version 57) the Insert menu's settings as declarations, for the menu system mod (game/mods/menu, through longshot/settings-host) */
-uint64_t rx_settings_generation(void) { return vk && vk->renderer_settings_generation ? vk->renderer_settings_generation() : 0; }
-int rx_setting_count(void) { return vk && vk->renderer_setting_count ? vk->renderer_setting_count() : 0; }
-const MkwVkSettingDecl *rx_setting_decl(int i) { return vk && vk->renderer_setting_decl ? vk->renderer_setting_decl(i) : NULL; }
-int rx_setting_state(const char *key, MkwVkSettingState *out) {
-    return vk && vk->renderer_setting_state ? vk->renderer_setting_state(key, out) : 0;
-}
-/* (version 67) n rows' states in one call: found[i] 1 read, 0 not (out[i] zeroed); the rows read */
-int rx_setting_states(const char *const *keys, int n, MkwVkSettingState *out, int *found) {
-    if (vk && vk->renderer_setting_states) return vk->renderer_setting_states(keys, n, out, found);
-    for (int i = 0; i < n; i++) { memset(&out[i], 0, sizeof out[i]); found[i] = 0; }
-    return 0;
-}
-void rx_setting_text(const char *key, int value, char *out, size_t cap) {
-    if (cap) out[0] = 0;
-    if (vk && vk->renderer_setting_text) vk->renderer_setting_text(key, value, out, cap);
-}
-int rx_setting_set(const char *key, int value) { return vk && vk->renderer_setting_set ? vk->renderer_setting_set(key, value) : 0; }
-int rx_setting_press(const char *key) { return vk && vk->renderer_setting_press ? vk->renderer_setting_press(key) : 0; }
-int rx_setting_put_text(const char *key, const char *utf8) {
-    return vk && vk->renderer_setting_put_text ? vk->renderer_setting_put_text(key, utf8) : 0;
-}
 /* (longshot) the control bridge (host/control.c): the Vulkan back end's, none without it (0) */
 int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *height) {
     if (!vk || !vk->frame_info) return 0;
@@ -1085,27 +1064,6 @@ int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *he
 }
 int rx_control_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx) {
     return vk && vk->shot ? vk->shot(path, after, done, ctx) : 0;
-}
-#define CTL_SAME(f) (sizeof ((HosControlSetting *)0)->f == sizeof ((MkwVkSetting *)0)->f)
-_Static_assert(CTL_SAME(key) && CTL_SAME(name) && CTL_SAME(text) && CTL_SAME(tab), "control.h and vk_api.h: one setting");
-static void control_setting_copy(HosControlSetting *to, const MkwVkSetting *from) {   /* (the same fields, field by field) */
-    memcpy(to->key, from->key, sizeof to->key), memcpy(to->name, from->name, sizeof to->name);
-    memcpy(to->text, from->text, sizeof to->text), memcpy(to->tab, from->tab, sizeof to->tab);
-    to->value = from->value, to->lo = from->lo, to->hi = from->hi, to->step = from->step;
-    to->restart = from->restart, to->fixed = from->fixed;
-}
-int rx_control_setting(int index, HosControlSetting *out) {
-    MkwVkSetting s;
-    if (!vk || !vk->setting || !vk->setting(index, &s)) return 0;
-    control_setting_copy(out, &s);
-    return 1;
-}
-int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
-    MkwVkSetting s;
-    memset(&s, 0, sizeof s);
-    const int r = vk && vk->setting_set ? vk->setting_set(key, value, &s) : 0;
-    if (r) control_setting_copy(out, &s);
-    return r;
 }
 /* The game side's settings for the control bridge (control.h's game_setting): each with a value (a toggle, a slider, a
    choice) its settings service lists, every mod's (a script mod's too, from its start on), the renderer's menu or not */

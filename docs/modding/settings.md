@@ -90,6 +90,7 @@ At most 64 settings. Every setting has:
 | `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
 | `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
 | `displayScale` | no | (slider, number) its row shows the value times this, with as many decimals as it has (at most 4): `0.1` with `unit = "x"` shows a multiplier kept in tenths, `10`, as `1.0x`. The value kept, read and set stays the unscaled one |
+| `renamedFrom` | no | Its old id, or a list of them (newest first), after a rename: a value saved under an old id, and none under its id, is read as this setting's, then saved under its id |
 | `legacyId` | no | (Longshot's own system mods only, until input movies name settings by key) its old option number, which an input movie recorded before holds |
 | `abi`, `needs`, `choiceNeeds`, `choicesFrom`, `codec`, `first`, `shownIn`, `verb`, `confirm`, `stopsAtEnds`, `wraps`, `commitOnRelease` | no | (Longshot's own area mods only: [The engine's settings](#the-engines-settings)) a player's mod that gives one is refused |
 

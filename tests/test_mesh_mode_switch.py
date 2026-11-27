@@ -95,8 +95,9 @@ def check_source():
     if 'mesh_rule::choose(getenv("RX_VK_MESH_SHADERS"), getenv("RX_VK_FORCE_MESH_FALLBACK"))' not in device:
         raise SystemExit("FAIL: create_device does not take the mode from RX_VK_MESH_SHADERS through mesh_mode.h's rule")
     # (the old line is only looked at to be named in the log: nothing read from the file reaches the choice)
-    if re.search(r"atoi\(line \+ 13\)", device) or "mesh_rule::old_ini_choice(line, &old)" not in device:
-        raise SystemExit("FAIL: create_device reads mesh_shaders= from longshot_options.ini other than to name it in the log")
+    if re.search(r"atoi\(line \+ 13\)", device) or "mesh_rule::old_ini_choice(line.c_str(), &old)" not in device \
+            or 'options_line("mesh_shaders", t, sizeof t)' not in device:
+        raise SystemExit("FAIL: create_device reads mesh_shaders= from the settings (options_line) other than to name it in the log")
     if 'logf("vk: mesh shaders: %s, from %s: %s"' not in device or "mesh_choice.why" not in device:
         raise SystemExit("FAIL: the log line does not say where the mesh mode came from")
     # (Automatic's rule for RADV is kept. It asked for AMD off Windows; it asks the driver the deadlock is in, issue 2245,

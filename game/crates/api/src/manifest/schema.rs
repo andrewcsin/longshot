@@ -275,6 +275,12 @@ fn setting() -> J {
                                    most 4): 0.1 shows a value kept in tenths, 40, as 4.0; kept and set unscaled"}),
         ),
         (
+            "renamedFrom",
+            json!({"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "uniqueItems": true}],
+                   "description": "its old id, or its old ids (newest first): a value kept under one and none under \
+                                   its id is read as this setting's once, and written back under its id"}),
+        ),
+        (
             "legacyId",
             json!({"type": "integer", "minimum": 0, "maximum": 65535, "description":
                 "(Longshot's own system mods only, until input movies name settings by key) its old HOS_OPT_* number"}),

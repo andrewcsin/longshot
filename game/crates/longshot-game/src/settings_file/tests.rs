@@ -61,6 +61,30 @@ fn a_value_that_is_none_of_its_settings_is_left_out_and_an_unknown_one_kept() {
 }
 
 #[test]
+fn a_renamed_settings_old_value_is_read_once_under_its_id_now() {
+    let decls = crate::registry::NATIVE_MODS.iter().flat_map(|m| {
+        m.manifest().settings.iter().map(move |d| {
+            let mut d = d.clone();
+            if d.key == "game_speed" {
+                d.renamed_from = vec!["old_speed".to_owned()];
+            }
+            (m.manifest().id.to_string(), d)
+        })
+    });
+    let s = Schema::of(decls);
+    let r = read("[\"system/gameplay\"]\nold_speed = \"per-frame\"\n", &s).expect("TOML");
+    assert_eq!(r.doc.value_text("game_speed"), Some("0"), "the old id's value, as its own");
+    assert_eq!(r.doc.value_text("old_speed"), None, "{:?}", r.doc.keys());
+    let text = write(&r.doc, &s, &r.owners);
+    assert!(text.contains("game_speed = \"per-frame\"") && !text.contains("old_speed"), "under its id alone\n{text}");
+    let both =
+        read("[\"system/gameplay\"]\nold_speed = \"per-frame\"\ngame_speed = \"real-time\"\n", &s).expect("TOML");
+    assert_eq!(both.doc.value_text("game_speed"), Some("1"), "its id's value over the old one's");
+    let other = read("[\"someone/else\"]\nold_speed = 3\n", &s).expect("TOML");
+    assert_eq!(other.doc.value_text("game_speed"), None, "another mod's key of that name is its own");
+}
+
+#[test]
 fn the_quality_presets_rows_are_a_layer_under_the_file() {
     let s = schema();
     let doc = lines("quality_preset=2\nsharpness=30\nframe_pacing=1\nmemory_budget=2\n");

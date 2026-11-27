@@ -412,6 +412,9 @@ pub struct SettingDecl {
     pub store: Store,
     /// The old `HOS_OPT_*` number, kept only so an input movie that recorded a change of it by number replays.
     pub legacy_id: Option<u16>,
+    /// Its keys before (the declaration's `renamedFrom`, newest first): a value under one and none under its key is
+    /// read as its own, and saved under its key.
+    pub renamed_from: Vec<String>,
     /// The row is shown only while this other setting is not 0 / off: one of the mod's own by its key, or another
     /// system mod's as `system/<name>:<key>`.
     pub shown_if: Option<Cow<'static, str>>,
@@ -503,6 +506,7 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
         preset_exempt: s.preset_exempt,
         store: s.store,
         legacy_id: s.legacy_id,
+        renamed_from: s.renamed_from.clone(),
         shown_if: s.shown_if.clone().map(Cow::Owned),
         format: Format {
             unit: Cow::Owned(unit.unwrap_or("").to_owned()),

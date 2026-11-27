@@ -65,6 +65,8 @@ pub struct Owner {
 #[derive(Debug, Clone, Default)]
 pub struct Schema {
     by_line: BTreeMap<String, Owner>,
+    /// A setting's lines before (its declaration's `renamedFrom`), by (mod id, old line): its line now.
+    renamed: BTreeMap<(String, String), String>,
 }
 
 impl Schema {
@@ -81,6 +83,7 @@ impl Schema {
     /// These mods' settings (mod id, declaration), the ones kept in the file.
     pub fn of(decls: impl IntoIterator<Item = (String, SettingDecl)>) -> Self {
         let mut by_line = BTreeMap::new();
+        let mut renamed = BTreeMap::new();
         for (mod_id, d) in decls {
             if d.store != Store::Options || matches!(d.native.codec, Codec::View | Codec::OutputText) {
                 continue;
@@ -92,16 +95,26 @@ impl Schema {
             }
             let line = d.native.codec.binding_line(&d.key).unwrap_or_else(|| d.key.to_string());
             if d.native.codec.has_line() || d.native.codec == Codec::Binding {
+                for old in &d.renamed_from {
+                    let old_line = d.native.codec.binding_line(old).unwrap_or_else(|| old.clone());
+                    renamed.entry((mod_id.clone(), old_line)).or_insert_with(|| line.clone());
+                }
                 by_line.insert(line, Owner { mod_id, decl: Some(d) });
             }
         }
-        Self { by_line }
+        Self { by_line, renamed }
     }
 
     /// The owner of `line`, `None` for a line no mod declares.
     #[must_use]
     pub fn owner(&self, line: &str) -> Option<&Owner> {
         self.by_line.get(line)
+    }
+
+    /// The line now of mod `mod_id`'s line `old` from before a rename (`renamedFrom`), `None` when it is no old one.
+    #[must_use]
+    pub fn renamed(&self, mod_id: &str, old: &str) -> Option<&str> {
+        self.renamed.get(&(mod_id.to_owned(), old.to_owned())).map(String::as_str)
     }
 
     /// Mod `mod_id`'s setting `key`: its line and declaration.
@@ -274,12 +287,13 @@ pub fn write(doc: &OptionsDoc, schema: &Schema, owners: &BTreeMap<String, String
     let mut tables: BTreeMap<String, Table> = BTreeMap::new();
     for key in doc.keys() {
         let Some(text) = doc.value_text(key) else { continue };
-        if NOT_KEPT.contains(&key) || text.contains(['\n', '\r']) {
+        // (a line at what the preset sets, a setting's or an undeclared one's like `memory_budget`: the preset's)
+        if NOT_KEPT.contains(&key) || text.contains(['\n', '\r']) || fill.get(key).is_some_and(|f| f == text) {
             continue;
         }
         let (table, value) = match schema.owner(key) {
             Some(Owner { mod_id, decl: Some(d) }) => {
-                if fill.get(key).is_some_and(|f| f == text) || is_default(key, d, text) {
+                if is_default(key, d, text) {
                     continue;
                 }
                 (mod_id.clone(), encode(d, text))
@@ -325,6 +339,21 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
             continue;
         };
         for (key, v) in t {
+            // (a setting's value under its id before a rename, and none under its id now: read as its own once, and
+            // written back under its id)
+            let renamed = schema.owner(key).is_none().then(|| schema.renamed(table, key)).flatten();
+            if let Some(now) = renamed {
+                let Some(Owner { decl: Some(d), .. }) = schema.owner(now) else { continue };
+                if t.contains_key(now) || lines.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k == now)) {
+                    continue;
+                }
+                match decode(d, v) {
+                    Ok(text) if !text.contains(['\n', '\r']) => lines.push_str(&format!("{now}={text}\n")),
+                    Ok(_) => out.dropped.push(format!("{table}.{key}: not a line the game keeps")),
+                    Err(why) => out.dropped.push(format!("{table}.{key} (now {now}): {why}")),
+                }
+                continue;
+            }
             let text = match schema.owner(key) {
                 Some(Owner { decl: Some(d), .. }) => match decode(d, v) {
                     Ok(t) => t,

@@ -197,6 +197,9 @@ pub struct SettingSpec {
     /// (system mods only, until input movies name settings by key: the clean break takes it away) its old `HOS_OPT_*`
     /// number, which an input movie recorded before holds.
     pub legacy_id: Option<u16>,
+    /// Its ids before (`"renamedFrom"`: one id or a list, newest first): a value kept under an old id and none under this
+    /// one is read as this setting's, and written back under this id alone.
+    pub renamed_from: Vec<String>,
     /// (Longshot's own area mods only) who reads it natively and how it is written: [`NativeUse`].
     pub native: NativeUse,
 }
@@ -653,6 +656,34 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
                 .ok_or_else(|| format!("{what}: \"legacyId\" is an option's old number, 0 to 65535"))?,
         ),
     };
+    let renamed_from = match obj.get("renamedFrom") {
+        None => Vec::new(),
+        Some(v) => {
+            let ids: Vec<&J> = match v {
+                J::Array(a) => a.iter().collect(),
+                one => vec![one],
+            };
+            let mut out: Vec<String> = Vec::with_capacity(ids.len());
+            for v in ids {
+                match v.as_str() {
+                    Some(old)
+                        if id_ok(old, matches!(store, Store::Options | Store::Run))
+                            && old != id
+                            && !out.iter().any(|o| o == old) =>
+                    {
+                        out.push(old.to_owned());
+                    }
+                    _ => {
+                        return bad(
+                            "\"renamedFrom\" is its old id, or a list of them: each a setting's id, not its own, once"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            out
+        }
+    };
     let restart = match obj.get("restart") {
         None => false,
         Some(r) => match r.as_bool() {
@@ -714,6 +745,7 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
         default_text,
         display_scale,
         legacy_id,
+        renamed_from,
         native: NativeUse::default(),
     };
     match ty {
@@ -1147,6 +1179,19 @@ mod tests {
         }
         let b = read(&json!({"id": "b", "type": "button", "label": "B", "legacyId": 4}), true).unwrap();
         assert_eq!((b.kind, b.default, b.legacy_id), (SettingType::Button, J::Null, Some(4)));
+    }
+
+    #[test]
+    fn a_renamed_setting_names_its_old_ids() {
+        let one = spec(json!({"id": "speed", "type": "toggle", "label": "S", "renamedFrom": "pace"})).unwrap();
+        assert_eq!(one.renamed_from, ["pace"]);
+        let two =
+            spec(json!({"id": "speed", "type": "toggle", "label": "S", "renamedFrom": ["pace", "step"]})).unwrap();
+        assert_eq!(two.renamed_from, ["pace", "step"]);
+        for bad in [json!("speed"), json!(["pace", "pace"]), json!("Not an id"), json!(4), json!([1])] {
+            let d = json!({"id": "speed", "type": "toggle", "label": "S", "renamedFrom": bad});
+            assert!(spec(d.clone()).is_err(), "{d}");
+        }
     }
 
     #[test]

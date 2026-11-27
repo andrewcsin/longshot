@@ -422,6 +422,7 @@ fn lamp_manifest(id: &'static str, required: bool) -> Manifest {
         preset_exempt: false,
         store: Store::Options,
         legacy_id: None,
+        renamed_from: Vec::new(),
         shown_if: None,
         format: Format::PLAIN,
         native: NativeUse::default(),

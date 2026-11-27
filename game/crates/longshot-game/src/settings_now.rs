@@ -535,13 +535,7 @@ pub fn open() -> Arc<DocOptions> {
         let schema = settings_file::Schema::native();
         let mut bad = Vec::new();
         let (files, cli, env) = (crate::modtool::run_settings().1, crate::run_set::cli(), crate::run_set::env());
-        let mut overrides = settings_file::overrides(&schema, &cli, &files, &env, &mut bad);
-        // (the switches the renderer still reads itself, under the run's settings)
-        for (k, v) in engine_rules::env_overrides(host_sys::paths::switch) {
-            if !overrides.iter().any(|(l, _)| *l == k) {
-                overrides.push((k, v));
-            }
-        }
+        let overrides = settings_file::overrides(&schema, &cli, &files, &env, &mut bad);
         for b in &bad {
             host_sys::log::warn(&format!("game: a setting for this run left out: {b}"));
         }
@@ -1021,7 +1015,9 @@ mod tests {
         d.set_line("vsync", "1");
         assert!(d.flush(), "written once it can be");
         assert!(!d.unwritten.load(Ordering::Acquire), "a later failure is said again");
-        assert!(std::fs::read_to_string(&file).expect("read").contains("vsync=1"));
+        let text = std::fs::read_to_string(&file).expect("read");
+        let back = settings_file::read(&text, &settings_file::Schema::native()).expect("settings.toml's form");
+        assert_eq!(back.doc.value_text("vsync"), Some("1"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

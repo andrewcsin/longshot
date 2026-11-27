@@ -158,6 +158,7 @@ fn host_row() -> SettingSpec {
         default_text: None,
         display_scale: None,
         legacy_id: None,
+        renamed_from: Vec::new(),
         native: crate::settings::NativeUse::default(),
     }
 }
@@ -223,6 +224,7 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         default_text: d.format.default_text.as_ref().map(ToString::to_string),
         display_scale: d.format.scale,
         legacy_id: d.legacy_id,
+        renamed_from: d.renamed_from.clone(),
         native: d.native.clone(),
     }
 }
@@ -375,7 +377,12 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
         }
         // (a binding's Toggle: its toggle_<name> line, 1 on and anything else off, as the renderer read it)
         Codec::Binding => J::Bool(leading_int(&options.line(&n.codec.binding_line(&s.id)?)?)? == 1),
-        _ => return line_value(s, &options.line(&s.id)?),
+        // (a script mod's line under its id, else under an id it had before, `renamedFrom`: the engine's own are
+        // read so by the settings file, game/crates/longshot-game/src/settings_file.rs)
+        _ => {
+            let line = options.line(&s.id).or_else(|| s.renamed_from.iter().find_map(|old| options.line(old)))?;
+            return line_value(s, &line);
+        }
     };
     setting::value_ok(s, &v).ok().map(|()| v)
 }
@@ -1719,6 +1726,7 @@ mod tests {
                 preset_exempt: false,
                 store: Store::Options,
                 legacy_id: Some(41),
+                renamed_from: Vec::new(),
                 shown_if: None,
                 format: Format::PLAIN,
                 native: crate::settings::NativeUse::default(),
@@ -1734,6 +1742,7 @@ mod tests {
                 preset_exempt: false,
                 store: Store::Options,
                 legacy_id: None,
+                renamed_from: Vec::new(),
                 shown_if: Some("sprint".into()),
                 format: Format::PLAIN,
                 native: crate::settings::NativeUse::default(),
@@ -1803,6 +1812,7 @@ mod tests {
             preset_exempt: true,
             store: Store::Run,
             legacy_id: None,
+            renamed_from: Vec::new(),
             shown_if: None,
             format: Format::PLAIN,
             native: crate::settings::NativeUse::default(),

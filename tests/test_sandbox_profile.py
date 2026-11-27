@@ -112,7 +112,8 @@ def test_sources():
     base = (ROOT / "builder/crates/launcher-profile/src/lib.rs").read_text(encoding="utf-8")
     consts.update(re.findall(r'pub const (\w+): &str = "([^"]*)";', base))
     check(consts.get("FILE") == "profile.json" and consts.get("TRUST") == "trust.json" and consts.get("MODS") == "mods"
-          and consts.get("SETTINGS") == "settings.ini" and consts.get("SAVES") == "saves",
+          and consts.get("SETTINGS") == "settings.toml"
+          and consts.get("SETTINGS_OLD") == "settings.ini" and consts.get("SAVES") == "saves",
           "the profile's list, trust file, mods, settings and saves: %s" % consts)
     check('pub const FILE: &str = "trust.json";' in (ROOT / "game/crates/api/src/loader/trust.rs").read_text(encoding="utf-8"),
           "the game's trust file is no longer the profile's trust.json")

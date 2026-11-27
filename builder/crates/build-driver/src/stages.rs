@@ -281,7 +281,7 @@ pub fn lift_options(ask: &LiftAsk) -> Result<lift::whole::LiftOptions> {
 
 /// The middle path's skip list read as text ([`crate::env`] reads one that is not Unicode as unset): with the switch
 /// on, a list that is set but not Unicode is refused, not taken for none (which would give every function the option).
-/// With the switch off the list is not read at all, as [`fp_nan_mid`] does not.
+/// With the switch off the list is not used (nor refused), as [`fp_nan_mid`] does not use it.
 fn unicode_switches(env_os: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<()> {
     let on = env_os("LONGSHOT_FP_NAN_MID").is_some_and(|v| v == "1");
     if on && env_os("LONGSHOT_FP_NAN_MID_SKIP").is_some_and(|v| v.to_str().is_none()) {
@@ -463,12 +463,12 @@ mod tests {
         };
         let e = unicode_switches(&os("1")).unwrap_err().to_string();
         assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("not Unicode"), "{e}");
-        // (off, or not 1: the list is not read, whatever it holds)
+        // (off, or not 1: the list is not used, whatever it holds, and nothing of it is refused)
         for off in ["0", "", "yes"] {
             assert!(unicode_switches(&os(off)).is_ok(), "{off:?}");
         }
         assert!(unicode_switches(&|_: &str| None).is_ok());
-        // (off: the list is not read)
+        // (off: the list is not used)
         assert_eq!(lift_options_from(&ask, &with("0", "f_zz")).unwrap().fp_nan_mid, None);
     }
 }

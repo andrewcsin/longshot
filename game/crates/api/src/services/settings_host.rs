@@ -118,6 +118,20 @@ pub fn reset_reads() {
     READS.with(|r| r.set([0; 3]));
 }
 
+/// What a `decls` answer was made from ([`SettingsHostApi::decls`]): the same inputs, the same answer.
+#[derive(PartialEq)]
+struct DeclsKey {
+    rows: usize,
+    generation: u64,
+    row_bits: u32,
+    recordings: Vec<J>,
+}
+
+thread_local! {
+    /// The last `decls` answer and what it was made from.
+    static DECLS_KEPT: std::cell::RefCell<Option<(DeclsKey, Json)>> = const { std::cell::RefCell::new(None) };
+}
+
 fn read_count(which: usize, n: usize) {
     READS.with(|r| {
         let mut v = r.get();
@@ -984,7 +998,25 @@ impl SettingsHostApi for Services {
 
     fn decls(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
         read_count(0, 1);
-        Json::from_value(&read_decls(&self.menu_rows()))
+        let rows = self.menu_rows();
+        // (the answer kept for its inputs: a read again of the same declarations (one whose frame faulted, so the menu
+        // asks again; another instance's) costs a compare, not hundreds of rows written again)
+        let key = DeclsKey {
+            rows: Arc::as_ptr(&rows) as usize,
+            generation: generation_of(&rows),
+            row_bits: link::status().map_or(0, |s| s.row_bits),
+            recordings: super::recordings::decls(),
+        };
+        DECLS_KEPT.with(|k| {
+            if let Some((was, json)) = k.borrow().as_ref()
+                && *was == key
+            {
+                return Ok(json.clone());
+            }
+            let json = Json::from_value(&read_decls(&rows))?;
+            *k.borrow_mut() = Some((key, json.clone()));
+            Ok(json)
+        })
     }
 
     fn rows(&self, _cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {

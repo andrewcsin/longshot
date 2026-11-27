@@ -98,6 +98,12 @@ const REREAD_S = 0.25;
 
 /** The declarations of the generation read last (host.decls is called once a generation). */
 let declsRead: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
+/** Game seconds between a declarations' read that faulted and the next. */
+const DECLS_RETRY_S = 25;
+/** A declarations' read under way: still set at the next frame, it faulted. */
+let declsAsked = false;
+/** Game seconds before the declarations may be read again (after a read that faulted). */
+let declsWait = 0;
 /** The declarations read this frame, laid out at the next (the generation's read and its layout: a frame each). */
 let declsPending: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
 /** A read wanted at the next frame: a change the menu made settled, the menu opened, the generation moved on. */
@@ -186,9 +192,19 @@ function read(before: Data, view: View, dt: number): Data {
     stale = true;   // (the rows next frame)
     return before;
   }
-  if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
+  if (declsWait > 0)
+    declsWait -= Number.isFinite(dt) && dt > 0 ? dt : 1 / 60;   // (a frame, when the game time stands still)
+  if (declsAsked) {
+    // (the last frame's read never came back: its call ran past the budget and faulted. Asked again only after
+    // DECLS_RETRY_S, not every frame: three faults in a minute would stop the menu)
+    declsAsked = false;
+    declsWait = DECLS_RETRY_S;
+  }
+  if (due && declsWait <= 0 && (declsRead === null || host.state().generation !== declsRead.generation)) {
     // (the renderer moves the generation on when the menu's language changes: the texts are made again)
+    declsAsked = true;
     declsPending = host.decls();
+    declsAsked = false;
     return before;
   }
   const decls = declsRead?.decls ?? [];

@@ -476,6 +476,14 @@ def compiler(given):
     return None
 
 
+def identity_read_once(body):
+    """obj_is's body reads the object's identity as one word: exactly one atomic load, of o->ident, and no read of
+    o->key or o->kind (comments left out)"""
+    code = re.sub(r"/\*.*?\*/", " ", body, flags=re.S)
+    loads = re.findall(r"__atomic_load_n\(([^,]+),", code)
+    return loads == ["&o->ident"] and not re.search(r"o->(key|kind)\b", code)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cc")
@@ -491,6 +499,15 @@ def main():
     if ("obj_lookup_cached(key, kind, mode)" not in nock or "obj_cache_mode_read()" not in nock or
             'getenv("HOS_OBJ_CACHE")' not in block(src, "static __attribute__((noinline, cold)) int obj_cache_mode_first(void) {")):
         raise SystemExit("FAIL: obj_nockpt does not take HOS_OBJ_CACHE's sized cache")
+    # (obj_is reads an object's identity in one load of its ident word. The reuse mode below sees only atomic loads: a split
+    # read, the kind atomically and the key plainly, would pass it, so the body is checked here, with a split variant)
+    is_head = "static inline int obj_is(Obj *o, uint64_t key, int kind) {"
+    split = is_head + ("\n    return __atomic_load_n(&o->kind, __ATOMIC_ACQUIRE) == kind && o->key == key;\n}")
+    for body, want in ((block(src, is_head), True), (split, False)):
+        if identity_read_once(body) != want:
+            raise SystemExit("FAIL: obj_is does not read the identity in one load of o->ident" if want else
+                             "FAIL: the identity check takes a split read (the kind, then the key) for one load")
+    print("ok: obj_is reads the identity in one load; a split read of the kind and the key is refused")
     code = ENV_ON_H.read_text(encoding="utf-8") + HARNESS + "\n".join(source_pieces(src)) + MAIN
     with tempfile.TemporaryDirectory() as tmp:
         c = os.path.join(tmp, "obj_cache.c")

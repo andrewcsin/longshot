@@ -357,14 +357,17 @@ static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with i
 /* (longshot, HOS_MUTEX_GUEST_ID: off unless set; 1 or 2) A mutex's host object found through the guest's own MutexType: its
    number kept in the struct's internal critical-section word (MUTEX_GUEST_WORD; nn::os's own mutex code is its only user,
    and the HLE functions stand in for all of it: Atmosphere's os::MutexType has state, is_recursive, lock_level,
-   nest_count and owner_thread before it). obj_mutex's lookup (obj_by_word) reads it, with =1 where a per-thread cache
-   misses (obj_miss: obj_word names it while obj_mutex looks up), with =2 before the cache, and takes the object it names
-   while that is still the address's mutex (obj_is: its key and kind, one word), as a cache checks an entry; anything else
-   there (the game's bytes, 0, a number out of range or not given yet, another object's) is never taken: the lookup as
-   before, after which the word is written. The word is read and written with relaxed atomics: a word another guest
-   thread changes meanwhile names either object, and each is checked. Unset or =0: the guest struct is left alone, as
-   before */
+   nest_count and owner_thread before it). obj_mutex's lookup (obj_by_word) takes the object the word names, with =1
+   where a per-thread cache misses (obj_miss: obj_word names it while obj_mutex looks up), with =2 before the cache,
+   while that is still the address's mutex (obj_is: its key and kind, one word), as a cache checks an entry; anything
+   else there (the game's bytes, 0, a number out of range or not given yet, another object's) is never taken: the lookup
+   as before, after which the word is written. In both modes every lookup then reads the word once more, a cache hit's
+   too, and writes the object's number where it differs. The word is read and written with relaxed atomics: a word
+   another guest thread changes meanwhile names either object, and each is checked. A mutex in the window's first MiB
+   (a null or near-null pointer: never committed, mkw_glue.c commit_on_touch) is looked up as before and its bytes are
+   never touched. Unset or =0: the guest struct is left alone, as before */
 #define MUTEX_GUEST_WORD 0x18
+#define MUTEX_GUEST_LOW 0x100000   /* (below it no guest page is committed: mkw_glue.c commit_on_touch) */
 static _Thread_local const uint32_t *obj_word;
 static Obj *obj_of_word(const uint32_t *w, uint64_t key, int kind) {   /* (w's object while it is still key's of that kind) */
     Obj *o = obj_of_id(__atomic_load_n(w, __ATOMIC_RELAXED));
@@ -573,8 +576,10 @@ static Obj *obj_lookup(uint64_t key, int kind) {
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
             obj_kind_set(o, 0);
         } else {   /* (numbered for HOS_OBJ_CACHE=sets or HOS_MUTEX_GUEST_ID set on. The cache's mode is read before any
-                      lookup reaches here; HOS_MUTEX_GUEST_ID may be read here first, once, a getenv under table_lock) */
-            o = obj_cache_mode_read() == OBJ_CACHE_SETS || mutex_guest_id() ? obj_new_locked() : (Obj *)calloc(1, sizeof *o);
+                      lookup reaches here; HOS_MUTEX_GUEST_ID may be read here first, once, a getenv under table_lock,
+                      and before the cache's mode, so that with the sets cache too the first object made reads it) */
+            const int numbered = mutex_guest_id() || obj_cache_mode_read() == OBJ_CACHE_SETS;
+            o = numbered ? obj_new_locked() : (Obj *)calloc(1, sizeof *o);
             if (!o) hos_fatal(NULL, "os: no memory for a sync object at %#llx", (unsigned long long)key);
         }
         InitializeSRWLock(&o->lk);
@@ -590,9 +595,11 @@ static Obj *obj_lookup(uint64_t key, int kind) {
    per-thread cache; mode 1, the word where the cache misses (obj_miss). The word is then the object's number, written only
    when it was not (an object past the numbered ones has none and leaves it). The struct is checked from its address to
    the end of the word, as one guest range, so an address near 2^64 never wraps round to the window's first bytes. A word
-   outside the guest window, or not on a 4-byte boundary (no atomic access): the lookup alone */
+   outside the guest window, or not on a 4-byte boundary (no atomic access), or a mutex below MUTEX_GUEST_LOW (a null
+   pointer's page, never committed: a read there would fault where main touched no guest byte): the lookup alone */
 static __attribute__((noinline)) Obj *obj_by_word(uint64_t key, int kind, int mode) {
-    char *m = (key + MUTEX_GUEST_WORD) & 3 ? NULL : (char *)hos_guest_range(key, MUTEX_GUEST_WORD + 4);
+    const int off = key < MUTEX_GUEST_LOW || (key + MUTEX_GUEST_WORD) & 3;
+    char *m = off ? NULL : (char *)hos_guest_range(key, MUTEX_GUEST_WORD + 4);
     uint32_t *w = m ? (uint32_t *)(m + MUTEX_GUEST_WORD) : NULL;
     if (!w) return obj_nockpt(key, kind);
     Obj *o = mode == 2 ? obj_of_word(w, key, kind) : NULL;

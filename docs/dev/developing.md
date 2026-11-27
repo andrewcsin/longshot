@@ -382,7 +382,7 @@ build (`--build` overrides it):
 
 The first launch starts alone until its game has written its caches (the driver's pipelines a first boot makes
 again: minutes), which go into the build for the other launches (`"warm_up": false` turns it off). At most `--jobs`
-launches (3) run at once, and each is queued only once the checks file's `gate` passes and the PC
+launches (3; 4 is fine when the PC has the memory: `--jobs 4`) run at once, and each is queued only once the checks file's `gate` passes and the PC
 has its memory free: the launch's `"mem_gb"` in `checks.json` (2 GB when it names none) and 2 GB more, said while it
 waits. A game of check runs takes 2 to 4 GB; three beside a build can leave the PC short.
 

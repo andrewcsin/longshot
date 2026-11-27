@@ -139,34 +139,16 @@ impl Schema {
     }
 }
 
-/// A choice's label as the file names it: lower case, each run of other characters than letters and digits one `-`
-/// (`"Auto (this PC)"`: `auto-this-pc`; `"2x"`: `2x`).
+/// A choice's label as the file names it (`api::settings::choice_name`).
 #[must_use]
 pub fn name_of(label: &str) -> String {
-    let mut out = String::new();
-    for c in label.chars() {
-        if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').to_owned()
+    api::settings::choice_name(label)
 }
 
-/// A choice setting's names, `None` when it keeps a number (its list from the PC, or names that are not each one's
-/// own: two alike, an empty one, one that reads as a number).
+/// A choice setting's names, `None` when it keeps a number (`SettingDecl::choice_names`).
 #[must_use]
 pub fn choice_names(d: &SettingDecl) -> Option<Vec<String>> {
-    let SettingKind::Choice { choices, .. } = &d.kind else { return None };
-    if d.native.choices_from.is_some() {
-        return None;
-    }
-    let names: Vec<String> = choices.iter().map(|c| name_of(c)).collect();
-    let own = names.iter().enumerate().all(|(i, n)| {
-        !n.is_empty() && n.parse::<i64>().is_err() && !names[..i].contains(n) && !matches!(n.as_str(), "true" | "false")
-    });
-    own.then_some(names)
+    d.choice_names()
 }
 
 /// Whether a setting's line is left out at its default (a value the game reads by its declaration alone).

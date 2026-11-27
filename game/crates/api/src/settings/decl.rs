@@ -517,6 +517,42 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
     }
 }
 
+/// A choice's label as the player's settings file names it: lower case, each run of other characters than letters and
+/// digits one `-` (`"Auto (this PC)"`: `auto-this-pc`; `"2x"`: `2x`). The game's `settings.toml` and the mod tool's
+/// writes of it alike.
+#[must_use]
+pub fn choice_name(label: &str) -> String {
+    let mut out = String::new();
+    for c in label.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+impl SettingDecl {
+    /// A choice setting's names in the player's settings file ([`choice_name`]), `None` when it keeps a number (its
+    /// list from the PC, or names that are not each one's own: two alike, an empty one, one that reads as a number).
+    #[must_use]
+    pub fn choice_names(&self) -> Option<Vec<String>> {
+        let SettingKind::Choice { choices, .. } = &self.kind else { return None };
+        if self.native.choices_from.is_some() {
+            return None;
+        }
+        let names: Vec<String> = choices.iter().map(|c| choice_name(c)).collect();
+        let own = names.iter().enumerate().all(|(i, n)| {
+            !n.is_empty()
+                && n.parse::<i64>().is_err()
+                && !names[..i].contains(n)
+                && !matches!(n.as_str(), "true" | "false")
+        });
+        own.then_some(names)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

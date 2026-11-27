@@ -360,6 +360,9 @@ pub(crate) struct TomlFile {
     path: PathBuf,
     tables: Mutex<toml::Table>,
     owners: Mutex<std::collections::BTreeMap<String, String>>,
+    /// The built-in mods' settings kept in the file, by line: their mod and declaration, the game's form of each
+    /// (a toggle `true` or `false`, a choice by its name: longshot-game's `settings_file::encode`).
+    native: std::collections::BTreeMap<String, (String, api::settings::SettingDecl)>,
     /// The file is there but is not TOML: it is never written over.
     broken: bool,
     changed: Mutex<bool>,
@@ -407,6 +410,7 @@ impl TomlFile {
             path: path.to_path_buf(),
             tables: Mutex::new(tables),
             owners: Mutex::default(),
+            native: native_lines().clone(),
             broken,
             changed: Mutex::new(false),
         }
@@ -434,10 +438,63 @@ impl TomlFile {
     }
 }
 
+/// The built-in Rust mods' settings kept in the settings file, by line ([`TomlFile::native`]).
+fn native_lines() -> &'static std::collections::BTreeMap<String, (String, api::settings::SettingDecl)> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, (String, api::settings::SettingDecl)>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        let mut out = std::collections::BTreeMap::new();
+        for n in crate::native::registry() {
+            let m = n.manifest();
+            let id = m.id.to_string();
+            for d in m.settings.iter().filter(|d| d.store == api::settings::Store::Options) {
+                let line = d.native.codec.binding_line(&d.key).unwrap_or_else(|| d.key.to_string());
+                out.insert(line, (id.clone(), d.clone()));
+            }
+        }
+        out
+    })
+}
+
+/// C's atoi, as the renderer and the game read a line's number: its leading whole number, else 0.
+fn atoi(text: &str) -> i64 {
+    let t = text.trim_start();
+    let end = t.char_indices().take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))).count();
+    t[..end].parse().unwrap_or(0)
+}
+
+/// A built-in setting's line as the game's file writes it (longshot-game `settings_file::encode`): a toggle as `true` or
+/// `false`, a choice by its name, a choice or a slider as a number; `None` for a line written as one no mod declares.
+fn encode(d: &api::settings::SettingDecl, text: &str) -> Option<toml::Value> {
+    use api::settings::{Codec, SettingKind};
+    if d.native.codec == Codec::Size {
+        return None;
+    }
+    if matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding {
+        return Some(toml::Value::Boolean(atoi(text) != 0));
+    }
+    if let Some(n) = d
+        .choice_names()
+        .and_then(|names| usize::try_from(atoi(text) - d.native.first).ok().and_then(|i| names.get(i).cloned()))
+    {
+        return Some(toml::Value::String(n));
+    }
+    matches!(d.kind, SettingKind::Choice { .. } | SettingKind::Slider { .. }).then(|| toml::Value::Integer(atoi(text)))
+}
+
+/// A built-in choice's name in the file as its line (its index, from the declaration's first): `None` for any other.
+fn decode_name(d: &api::settings::SettingDecl, v: &toml::Value) -> Option<String> {
+    let toml::Value::String(s) = v else { return None };
+    let names = d.choice_names()?;
+    let i = names.iter().position(|n| *n == api::settings::choice_name(s))?;
+    Some((d.native.first + i64::try_from(i).ok()?).to_string())
+}
+
 impl OptionsFile for TomlFile {
     fn line(&self, key: &str) -> Option<String> {
         let tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
-        tables.values().filter_map(toml::Value::as_table).find_map(|t| t.get(key)).and_then(unraw)
+        let v = tables.values().filter_map(toml::Value::as_table).find_map(|t| t.get(key))?;
+        self.native.get(key).and_then(|(_, d)| decode_name(d, v)).or_else(|| unraw(v))
     }
 
     fn owned_by(&self, key: &str, mod_id: &str) {
@@ -454,13 +511,15 @@ impl OptionsFile for TomlFile {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(key)
                 .cloned()
+                .or_else(|| self.native.get(key).map(|(id, _)| id.clone()))
                 .unwrap_or_else(|| LINES.to_owned())
         });
         let t = tables.entry(table).or_insert_with(|| toml::Value::Table(toml::Table::new()));
         let Some(t) = t.as_table_mut() else { return };
         // (a toggle the game wrote as true or false stays one; any other line as the game writes one it does not know)
-        let value = match t.get(key) {
-            Some(toml::Value::Boolean(_)) => toml::Value::Boolean(text == "1" || text == "true"),
+        let value = match (self.native.get(key).and_then(|(_, d)| encode(d, text)), t.get(key)) {
+            (Some(v), _) => v,
+            (None, Some(toml::Value::Boolean(_))) => toml::Value::Boolean(text == "1" || text == "true"),
             _ => match text.parse::<i64>() {
                 Ok(n) if n.to_string() == text => toml::Value::Integer(n),
                 _ => toml::Value::String(text.to_owned()),
@@ -483,7 +542,8 @@ mod tests {
         let s = Scratch::new("toml-keep");
         let p =
             s.write("settings.toml", "[\"system/graphics\"]\nvsync = true\nfov = 100\n\n[lines]\npad_a = \"1,2\"\n");
-        let f = TomlFile::open(&p, None);
+        let mut f = TomlFile::open(&p, None);
+        f.native.clear(); // (no built-in setting's form: lines as the game keeps ones no mod declares)
         assert_eq!(f.line("fov").as_deref(), Some("100"));
         assert_eq!(f.line("vsync").as_deref(), Some("1"));
         assert_eq!(f.line("nope"), None);
@@ -500,6 +560,37 @@ mod tests {
         assert_eq!(t["me/good"]["zoom"].as_integer(), Some(1));
         assert_eq!(t["lines"]["new_key"].as_str(), Some("x"));
         assert_eq!(t["lines"]["pad_a"].as_str(), Some("1,2"));
+    }
+
+    #[test]
+    fn a_built_in_choice_is_written_by_its_name_and_read_back_as_its_index() {
+        let s = Scratch::new("toml-native");
+        let p = s.path().join("settings.toml");
+        let mut f = TomlFile::open(&p, None);
+        let decl = |key: &'static str, kind| api::settings::SettingDecl {
+            key: key.into(),
+            kind,
+            ..native_lines().values().next().expect("a built-in setting kept in the file").1.clone()
+        };
+        let choice = api::settings::SettingKind::Choice {
+            choices: std::borrow::Cow::Borrowed(&["Off", "Auto (this PC)", "On"]),
+            hints: std::borrow::Cow::Borrowed(&[]),
+        };
+        let mut d = decl("mode", choice);
+        d.native.choices_from = None;
+        d.native.first = 0;
+        d.native.codec = api::settings::Codec::default();
+        f.native.insert("mode".into(), ("system/graphics".into(), d));
+        let mut t = decl("sharp", api::settings::SettingKind::Toggle);
+        t.native.codec = api::settings::Codec::default();
+        f.native.insert("sharp".into(), ("system/graphics".into(), t));
+        f.set_line("mode", "1");
+        f.set_line("sharp", "1");
+        assert_eq!(f.line("mode").as_deref(), Some("1"), "read back as its index, as the settings service reads it");
+        assert!(f.save().unwrap());
+        let t: toml::Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+        assert_eq!(t["system/graphics"]["mode"].as_str(), Some("auto-this-pc"), "by its name, as the game writes it");
+        assert_eq!(t["system/graphics"]["sharp"].as_bool(), Some(true));
     }
 
     #[test]

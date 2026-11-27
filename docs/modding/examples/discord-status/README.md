@@ -38,6 +38,6 @@ In this folder:
 
 ```sh
 Longshot.exe mod test            # the tests, headless on the game's own engine over a fake game
-Longshot.exe mod check --types   # mod.json, lint, sites, assets, and the types with tsgo
-Longshot.exe mod pack            # mod.json and src/ into local.discord-status_0.1.0.lsmod
+Longshot.exe mod check --types   # mod.toml, lint, sites, assets, and the types with tsgo
+Longshot.exe mod pack            # mod.toml and src/ into local.discord-status_0.1.0.lsmod
 ```

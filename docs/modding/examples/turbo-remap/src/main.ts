@@ -2,7 +2,7 @@
 //
 //  - L and R together are ZL (a remap, in a filter: the game reads the pad as the filter leaves it);
 //  - the left stick is flipped left to right while the D-pad's down is held (a filter changing a stick);
-//  - while the "turbo" action is held (the T key, or ZL+ZR on the controller: mod.json's keybind setting), A is tapped
+//  - while the "turbo" action is held (the T key, or ZL+ZR on the controller: mod.toml's keybind setting), A is tapped
 //    eight times a second (timed presses), with a short rumble when turbo starts.
 //
 // TypeScript, compiled by the game as it loads it.

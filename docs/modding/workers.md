@@ -64,7 +64,7 @@ parent.message.on((m) => {
 
 ## Starting and stopping
 
-- `start(path)` takes a module of the mod's own folder, by its path from the folder (where `mod.json` is), not from the
+- `start(path)` takes a module of the mod's own folder, by its path from the folder (where `mod.toml` is), not from the
   calling file: `"src/generate.ts"`, or the same as `"./src/generate.ts"`. It is a `.ts`, `.tsx` or `.mts` file, which
   the game compiles as it loads it, or a `.js` or `.mjs` one. No `..`, no `\`, no absolute path: `ArgumentError`.
 - `terminate()` stops a worker at once; what it had not handled is dropped. A stopped mod's workers are stopped with it.

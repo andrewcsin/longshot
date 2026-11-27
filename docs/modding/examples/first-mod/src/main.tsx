@@ -28,7 +28,7 @@ update.on(() => {
   }
 });
 
-// The HUD, and the setting "warn_at" of mod.json that turns it red.
+// The HUD, and the setting "warn_at" of mod.toml that turns it red.
 function Hearts() {
   // read at each `update`; the component renders again only when the value changes
   const hearts = useGame(() => {

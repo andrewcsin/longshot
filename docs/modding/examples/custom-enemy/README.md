@@ -4,7 +4,7 @@ An example of the actor kit ([docs/modding/content.md](../../content.md#componen
 [docs/modding/behaviour.md](../../behaviour.md)): a new enemy made of the game's Octorok, with its own
 life, drop, behaviour tree and a behaviour written in TypeScript.
 
-- [src/content.ts](src/content.ts) (mod.json's `content`) declares the **Brave Octorok**, `Enemy_M08263cb7_Brave`:
+- [src/content.ts](src/content.ts) (mod.toml's `content`) declares the **Brave Octorok**, `Enemy_M08263cb7_Brave`:
   - its life three times the Octorok's (`components.Life`, a path through the file the life component names, and a
     relative value, `{ $mul: 3 }`);
   - its drop: three blue rupees in place of a green one (`components.Drop`, three files down);

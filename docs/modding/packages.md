@@ -1,10 +1,10 @@
 # Packing a mod: `.lsmod` and `.zip`
 
-A mod reaches players as one file: a **package**, `<owner>.<name>_<version>.lsmod` (or a `.zip` with `mod.json` at its
+A mod reaches players as one file: a **package**, `<owner>.<name>_<version>.lsmod` (or a `.zip` with `mod.toml` at its
 root, read the same way). It is an ordinary zip archive. This page says how to make one that Longshot takes, every rule the
 archive reader checks (with the exact message it gives when it refuses), and where an unpacked mod goes.
 
-What goes in `mod.json` is in [manifest.md](manifest.md).
+What goes in `mod.toml` is in [manifest.md](manifest.md).
 
 - [What the mods folder can hold](#what-a-profiles-mods-folder-can-hold)
 - [Making a package](#making-a-package)
@@ -20,11 +20,11 @@ What goes in `mod.json` is in [manifest.md](manifest.md).
 
 | What | How Longshot recognises it | Its id |
 |---|---|---|
-| A **package** `something.lsmod` | a zip with `mod.json` at its root | the manifest's |
-| A **folder mod** | a folder with `mod.json`: directly in `mods/`, or at `<owner>/<name>/` of its id as the launcher installs it ([Ids](manifest.md#ids)) | the manifest's. The folder at `<owner>/<name>/` of its id wins over every other copy of that id (a folder directly in `mods/`, a package) (while developing, `Longshot.exe mod run` links your folder in, in place of every copy). With none there, copies of one id in two places (two folders, or a folder and a package) load neither: the Mods tab names both, remove one. A mod's grants and storage are its id's, so no other copy can take them |
-| An **emulator mod** | a folder with `romfs/`, `exefs/` or `cheats/` in it, one to four levels down, and no `mod.json` | `local/<folder name>` |
+| A **package** `something.lsmod` | a zip with `mod.toml` at its root | the manifest's |
+| A **folder mod** | a folder with `mod.toml`: directly in `mods/`, or at `<owner>/<name>/` of its id as the launcher installs it ([Ids](manifest.md#ids)) | the manifest's. The folder at `<owner>/<name>/` of its id wins over every other copy of that id (a folder directly in `mods/`, a package) (while developing, `Longshot.exe mod run` links your folder in, in place of every copy). With none there, copies of one id in two places (two folders, or a folder and a package) load neither: the Mods tab names both, remove one. A mod's grants and storage are its id's, so no other copy can take them |
+| An **emulator mod** | a folder with `romfs/`, `exefs/` or `cheats/` in it, one to four levels down, and no `mod.toml` | `local/<folder name>` |
 
-A `.zip` with no `mod.json` at its root is not read by the game: unpack an emulator mod's `.zip` into a folder of
+A `.zip` with no `mod.toml` at its root is not read by the game: unpack an emulator mod's `.zip` into a folder of
 `mods/` ([using mods](../user/using-mods.md#install-a-mod)).
 
 While you develop, use a folder mod: nothing to pack, and the files are read where they are. Pack when you publish or
@@ -33,25 +33,25 @@ share.
 ## Making a package
 
 **With `Longshot.exe mod pack`** ([the tools](tools.md#pack)), in the mod's folder: it checks the mod as `mod check`
-does, packs `mod.json`, `src/`, `vendor/` and the mod's other files (not tests, `types/`, `node_modules/`, dot files or
+does, packs `mod.toml`, `src/`, `vendor/` and the mod's other files (not tests, `types/`, `node_modules/`, dot files or
 the npm and TypeScript project files), reads the package back with the game's own reader (the rules below), and writes
 `<owner>.<name>_<version>.lsmod`. By hand, or from another tool, as follows.
 
-**`mod.json` must be at the root of the archive**, not inside a folder. Zip the *contents* of your mod's folder, not
+**`mod.toml` must be at the root of the archive**, not inside a folder. Zip the *contents* of your mod's folder, not
 the folder itself.
 
 ```
 heart-tracker/            <- your mod's folder (not in the archive)
-  mod.json                <- mod.json
+  mod.toml                <- mod.toml
   main.js                 <- main.js
   assets/heart.png        <- assets/heart.png
 ```
 
-A TypeScript mod's package holds what the game loads: its sources, `src/` (`src/main.ts`, named by `mod.json`'s
+A TypeScript mod's package holds what the game loads: its sources, `src/` (`src/main.ts`, named by `mod.toml`'s
 `entry`), which the game compiles as it loads them. Nothing is built before packing.
 
 Name it `<owner>.<name>_<version>.lsmod`: `mooki.heart-tracker_1.2.0.lsmod`. (Longshot reads the id and the version
-from `mod.json`, not from the name; the name is for people.)
+from `mod.toml`, not from the name; the name is for people.)
 
 **Linux and macOS**, from inside the folder:
 

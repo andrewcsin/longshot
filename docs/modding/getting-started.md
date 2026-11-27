@@ -89,51 +89,51 @@ owner/name` gives another):
 
 ```text
 first-mod/
-  mod.json                      the manifest (step 3)
+  mod.toml                      the manifest (step 3)
   src/
     main.ts                     the script (step 4)
   tsconfig.json                 TypeScript for the game, with the API's types from types/
   types/
     longshot.d.ts               the API's types
     longshot-testing.d.ts       the test API's types (step 6)
-    longshot-env.d.ts           the mod's own: its required features and settings, from mod.json
-    mod.schema.json             mod.json's JSON Schema, for your editor
+    longshot-env.d.ts           the mod's own: its required features and settings, from mod.toml
+    mod.schema.json             mod.toml's JSON Schema, for your editor
   .gitignore
   README.md
 ```
 
-- **`mod.json`** says what the mod is and what it may do: step 3 goes through it.
+- **`mod.toml`** says what the mod is and what it may do: step 3 goes through it.
 - **`src/main.ts`** is what the game runs. There is no `dist/` and nothing to build: the game compiles your TypeScript
   itself as it loads it ([How TypeScript runs](scripting.md#how-typescript-runs)).
 - **`tsconfig.json`** sets TypeScript up for the game: the language the game runs (ES2023), ES modules, no DOM and no
   Node, TSX for longshot/ui, and `src`, `test` and `types` included, so your editor knows every module, member and
   permission with no npm install. `tsgo` only checks (`noEmit`); the game compiles whatever this file says.
 - **`types/`** is written by `Longshot.exe mod types` (and `init`, and `check --types`): run it again after a Longshot
-  update, or after you change `requires` or `settings` in `mod.json`. The game never reads it.
+  update, or after you change `requires` or `settings` in `mod.toml`. The game never reads it.
 
 Keep the folder under version control (`git init` in it). `.gitignore` leaves out what the tools write (`types/`'s
 files, `*.lsmod`, `node_modules/`).
 
 The rest of this page grows the mod into the tutorial's `first-mod`: change its files as each step says.
 
-## 3. The manifest: `mod.json`
+## 3. The manifest: `mod.toml`
 
-Every mod has a `mod.json`. `init` wrote this one (add `license`, which a release names):
+Every mod has a `mod.toml`. `init` wrote this one (add `license`, which a release names):
 
-```json
-{
-  "$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json",
-  "id": "local/first-mod",
-  "name": "First Mod",
-  "version": "0.1.0",
-  "license": "GPL-3.0-or-later",
-  "api": "0.1",
-  "runtime": "js",
-  "entry": "src/main.ts",
-  "game": { "builds": ["*"] },
-  "permissions": ["state.read"],
-  "requires": ["player.state.life", "player.state.maxLife"]
-}
+```toml
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "local/first-mod"
+name = "First Mod"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read"]
+requires = ["player.state.life", "player.state.maxLife"]
+
+[game]
+builds = ["*"]
 ```
 
 | Field | What it says |
@@ -185,7 +185,7 @@ What it does:
   returns a subscription; `off()` ends it ([events](api-guide.md#events-are-values)).
 - **`player.state()`** is `null` when there is no Link (the title screen, loading): check it. Its values are the game's
   own units, here quarter hearts.
-- `p.life` is a `number`, never `null`, because `mod.json` requires `player.state.life`: `Longshot.exe mod types` (and
+- `p.life` is a `number`, never `null`, because `mod.toml` requires `player.state.life`: `Longshot.exe mod types` (and
   `init`, and `check --types`) writes `types/longshot-env.d.ts` from `requires`, and the types drop the `null` a game
   build without it would give.
 
@@ -200,8 +200,8 @@ Longshot.exe mod check
 check: local/first-mod: no problems
 ```
 
-`Longshot.exe mod check` reads `mod.json` with the game's own reader and its lint rules (the permissions the code uses
-against those `mod.json` declares, its imports, its files), compiles the modules with the game's own compiler and links
+`Longshot.exe mod check` reads `mod.toml` with the game's own reader and its lint rules (the permissions the code uses
+against those `mod.toml` declares, its imports, its files), compiles the modules with the game's own compiler and links
 them as the game does, without running them: so an import of a file that is not there, or of a name a module does not
 export, fails here, not in the game. With `--types` it also writes `types/` again and runs TypeScript 7's
 `tsgo --noEmit` (the mod's own `node_modules/.bin` one, else the PATH's); without tsgo it checks the rest, says so and
@@ -233,7 +233,7 @@ the game. The command ends when the game does, with the game's exit code.
 looked at every 2 seconds. Change the script (say, `hearts left: ...`) and save: within two seconds the game compiles
 and runs the new code, and the log says `script runtime: local/first-mod: reloading (its files changed)`. Code that
 does not load is in the log and the Mods tab; run `Longshot.exe mod check` in another terminal for the details. A
-change to `mod.json` (its permissions, its settings) takes a restart of the game: close it, and `Longshot.exe mod run`
+change to `mod.toml` (its permissions, its settings) takes a restart of the game: close it, and `Longshot.exe mod run`
 again.
 
 **F8** opens the [mod inspector](system-mods.md#the-mod-inspector): what each mod is doing, its time each frame against
@@ -291,7 +291,7 @@ runs the tests whose name has the text; `--echo` prints the mod's log lines as t
 - The fake game is strict: a fault in the mod (a callback that throws) rejects the `await game.frames()` that met it,
   so the test fails there, with the mod's own stack ([the strict
   rule](testing.md#the-fake-game-is-strict-a-fault-fails-frames)).
-- A test starts with the permissions of `mod.json`.
+- A test starts with the permissions of `mod.toml`.
 - `mod test` runs your mod's code and its tests on your PC, with your rights, as any project's `npm test` does: it is
   not a sandbox. Run it on mods you trust ([what the tools run](tools.md#what-the-tools-run-on-your-pc)).
 
@@ -319,10 +319,10 @@ Where the results go and every option are in [testing in the game](testing.md#in
 
 A mod draws its own UI with components in TSX, from `longshot/ui`: it is shaped like React (function components,
 hooks), but it is Longshot's own, and the game draws it. TSX is in a `.tsx` file: rename `src/main.ts` to
-`src/main.tsx`, and in `mod.json` say `"entry": "src/main.tsx"`. Add the permission there too:
+`src/main.tsx`, and in `mod.toml` say `entry = "src/main.tsx"`. Add the permission there too:
 
-```json
-"permissions": ["state.read", "ui.hud"],
+```toml
+permissions = ["state.read", "ui.hud"]
 ```
 
 and the HUD to `src/main.tsx`, after the `update` listener:
@@ -361,7 +361,7 @@ mount(<Hearts />, { surface: "hud", region: "top-left", margin: 24 });
 - `styles()` names a node's look once; colours are the theme's tokens (`"$ink"`, `"$danger"`, `"$accent"`...) or
   `"#rrggbb"`.
 
-Since `mod.json` changed, restart the game (close it, and `Longshot.exe mod run` again): it asks for the new permission
+Since `mod.toml` changed, restart the game (close it, and `Longshot.exe mod run` again): it asks for the new permission
 ("Can draw on your screen over the game") before the mod starts. In the fake game a test can read the UI's tree (a
 `{ fake: true }` test: the real game draws it instead):
 
@@ -378,14 +378,20 @@ Windows, lists, buttons, pictures, labels over the world and the mod's own setti
 
 ## 8. Add a setting
 
-The player should choose when the hearts turn red. A mod declares its settings in `mod.json`, and the game draws them on
-the mod's page of the Mods tab, with the menu's own rows: there is no menu to write. Add to `mod.json`:
+The player should choose when the hearts turn red. A mod declares its settings in `mod.toml`, and the game draws them on
+the mod's page of the Mods tab, with the menu's own rows: there is no menu to write. Add to `mod.toml`:
 
-```json
-"settings": [
-  { "id": "warn_at", "type": "slider", "label": "Warn at", "min": 1, "max": 10, "step": 1, "default": 1,
-    "unit": "hearts", "help": "The hearts on the HUD turn red at this many hearts or fewer." }
-]
+```toml
+[[settings]]
+id = "warn_at"
+type = "slider"
+label = "Warn at"
+min = 1
+max = 10
+step = 1
+default = 1
+unit = "hearts"
+help = "The hearts on the HUD turn red at this many hearts or fewer."
 ```
 
 and read it in the HUD with `useSetting`, which renders the component again when the player changes it:
@@ -410,7 +416,7 @@ function Hearts() {
 `warnAt` is a `number`, and a misspelt id does not compile. Outside the UI, `get("warn_at")` of `longshot/settings`
 reads it, and its `changed` event hears it change. Settings need no permission: they are the mod's own.
 
-Restart the game (`mod.json` changed), then open **First Mod** in the Mods tab: **Warn at** is there, under its switch
+Restart the game (`mod.toml` changed), then open **First Mod** in the Mods tab: **Warn at** is there, under its switch
 and its permissions. In the fake game, `game.setSetting` changes it as the player would:
 
 ```ts
@@ -430,14 +436,14 @@ Every type of setting (toggles, choices, text, colours, keys), their scopes and 
 ## 9. Check and pack it
 
 **Check** says what the game would say of the mod, without running it: besides compiling and linking (step 4), its
-lint rules read the manifest by the game's own rules, the permissions the code uses against those `mod.json` declares,
+lint rules read the manifest by the game's own rules, the permissions the code uses against those `mod.toml` declares,
 imports of other mods, and any of the game's own files in the mod.
 
 ```sh
 Longshot.exe mod check
 ```
 
-A permission the code uses and `mod.json` does not declare is an error (the call would throw `PermissionError` in the
+A permission the code uses and `mod.toml` does not declare is an error (the call would throw `PermissionError` in the
 game); one declared and never used is a warning, since the player is asked for it. Errors fail the check; warnings and
 hints do not.
 
@@ -449,13 +455,13 @@ Longshot.exe mod pack
 
 ```text
 local/first-mod 0.1.0: packed 3 files into .../first-mod/local.first-mod_0.1.0.lsmod (... bytes)
-  mod.json
+  mod.toml
   README.md
   src/main.tsx
 content hash: ...
 ```
 
-`Longshot.exe mod pack` checks the mod first (a mod with a problem is not packed), then zips `mod.json`, `src/` (what
+`Longshot.exe mod pack` checks the mod first (a mod with a problem is not packed), then zips `mod.toml`, `src/` (what
 the game compiles and runs) and your other files (pictures, sounds, a README, a LICENSE), and reads the package back
 with the game's own archive reader. Tests, `types/`, `tsconfig.json`, `node_modules/` and dot files stay out. Its bytes
 are the same whoever packs the same files. A player copies the `.lsmod` into their profile's `mods` folder ([installing
@@ -468,7 +474,7 @@ prints the entry, for a pull request to a repo kept in git ([the tools](tools.md
 
 ## Without TypeScript
 
-Mods are written in TypeScript, but a mod can also be plain JavaScript: `mod.json`, a `main.js` beside it
+Mods are written in TypeScript, but a mod can also be plain JavaScript: `mod.toml`, a `main.js` beside it
 (`"entry": "main.js"`) and tests in `test/*.test.js`. The game, `Longshot.exe mod test` and `Longshot.exe mod pack`
 take the folder as it is. [The author's guide](scripting.md#plain-javascript) says how.
 

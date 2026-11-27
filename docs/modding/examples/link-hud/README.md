@@ -10,7 +10,7 @@ it with its close box or Esc (or F7 while the game has the input).
 What it shows:
 
 - TSX with `"jsx": "react-jsx"` and `"jsxImportSource": "longshot/ui"` ([tsconfig.json](tsconfig.json));
-  [src/main.tsx](src/main.tsx) is the file the game runs (mod.json's `entry`): the game compiles the TSX as it loads it,
+  [src/main.tsx](src/main.tsx) is the file the game runs (mod.toml's `entry`): the game compiles the TSX as it loads it,
   so there is nothing to build;
 - a custom hook over `useGame`, which reads `player.state()` at each `update` and renders again only when the hearts or
   the rupees change, so an idle HUD sends nothing;

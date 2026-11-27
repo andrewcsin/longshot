@@ -3,7 +3,7 @@
 An example of the content stage ([docs/modding/content.md](../../content.md)): a mod that adds to the
 game rather than changing it.
 
-- [src/content.ts](src/content.ts) (mod.json's `content`, compiled by the game as it loads it) runs once while the game starts, before it reads its first file. It declares a new
+- [src/content.ts](src/content.ts) (mod.toml's `content`, compiled by the game as it loads it) runs once while the game starts, before it reads its first file. It declares a new
   item, `Rupee7`: a copy of the blue rupee worth seven, in the purple rupee's colour, with its name and description in
   three languages; and a new actor, `LuckyPot`, a copy of the game's pot, placed in Kokiri Forest (as a child) to drop
   the new rupee.

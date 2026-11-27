@@ -1,6 +1,6 @@
 # Settings: what the player chooses
 
-A mod declares its settings in `mod.json`, and the game draws them in the mod's page of the Mods tab, with the menu's
+A mod declares its settings in `mod.toml`, and the game draws them in the mod's page of the Mods tab, with the menu's
 own rows: the player changes them there (or in the launcher, with the game closed), and the mod reads them with
 `longshot/settings`. There is no settings file to write and no menu to draw; a mod that wants a page of its own mounts a
 `SettingsPage` ([Surfaces](ui.md#surfaces-mount)) and the Mods tab shows it under the declared ones (`<SettingRow id>` puts
@@ -13,17 +13,63 @@ which the launcher keeps too (the fake game uses the game's own):
 
 ## Declaring them
 
-```json
-"settings": [
-  { "id": "enabled",   "type": "toggle", "label": "Alarm", "default": true, "help": "Writes to the log when ..." },
-  { "id": "threshold", "type": "slider", "label": "Amount", "min": 0, "max": 500, "step": 10, "default": 200, "unit": "rupees" },
-  { "id": "style",     "type": "choice", "label": "Tell me", "options": ["Once", "Every 30 seconds"] },
-  { "id": "tries",     "type": "number", "label": "Tries", "min": 1, "default": 3 },
-  { "id": "note",      "type": "text",   "label": "Message", "default": "Spend some rupees!", "maxLength": 60 },
-  { "id": "token",     "type": "text",   "label": "Room key", "secret": true, "scope": "global" },
-  { "id": "badge",     "type": "color",  "label": "Badge color", "default": "#e0b040" },
-  { "id": "mute",      "type": "keybind","label": "Mute", "default": { "key": "F7", "pad": "Minus" }, "scope": "global" }
-]
+```toml
+[[settings]]
+id = "enabled"
+type = "toggle"
+label = "Alarm"
+default = true
+help = "Writes to the log when ..."
+
+[[settings]]
+id = "threshold"
+type = "slider"
+label = "Amount"
+min = 0
+max = 500
+step = 10
+default = 200
+unit = "rupees"
+
+[[settings]]
+id = "style"
+type = "choice"
+label = "Tell me"
+options = ["Once", "Every 30 seconds"]
+
+[[settings]]
+id = "tries"
+type = "number"
+label = "Tries"
+min = 1
+default = 3
+
+[[settings]]
+id = "note"
+type = "text"
+label = "Message"
+default = "Spend some rupees!"
+maxLength = 60
+
+[[settings]]
+id = "token"
+type = "text"
+label = "Room key"
+secret = true
+scope = "global"
+
+[[settings]]
+id = "badge"
+type = "color"
+label = "Badge color"
+default = "#e0b040"
+
+[[settings]]
+id = "mute"
+type = "keybind"
+label = "Mute"
+default = { key = "F7", pad = "Minus" }
+scope = "global"
 ```
 
 At most 64 settings. Every setting has:
@@ -166,7 +212,7 @@ settings.set("note", null);       // null puts back its default
 
 - `get(id)` is its value now: the default while nothing is stored, and the default too when what is stored is not one
   of its values any more (a new version of the mod changed the setting's range) or was written by a newer version of the
-  mod. An id `mod.json` does not declare is `UnknownNameError`.
+  mod. An id `mod.toml` does not declare is `UnknownNameError`.
 - `set(id, value)` keeps it at once (on the disk in the background, as [storage](storage.md) is), shows it in the
   Mods tab, and tells `changed`. A value that is not one of the setting's is `ArgumentError`, never clamped.
   `NewerDataError` when a newer version of the mod wrote the scope's settings, `QuotaError` past the scope's quota.
@@ -179,20 +225,20 @@ settings.set("note", null);       // null puts back its default
   works out from a setting is best kept with the value it was worked out for (rupee-alarm keeps the amount it told the
   player about), not reset from `changed`, or `update` acts on the new value twice.
 - `changed.on("threshold", fn)` hears one setting, `changed.on(["text_speed", "text_size"], fn)` a few, and
-  `changed.on(fn)` them all. Each id is one `mod.json` declares: another is `UnknownNameError` when the mod subscribes,
+  `changed.on(fn)` them all. Each id is one `mod.toml` declares: another is `UnknownNameError` when the mod subscribes,
   so a typo is said at once, not by a listener that never runs. `changed` tells only the mod's own settings.
 
 Settings need no permission: they are the mod's own.
 
 ### Another mod's setting: `reads`
 
-A mod may read, never change, a setting of another mod it names in `mod.json`'s `reads`, with the permission
+A mod may read, never change, a setting of another mod it names in `mod.toml`'s `reads`, with the permission
 `settings.read` (low risk; the permission prompt and the Mods tab list each setting named, and `Longshot.exe mod check`
 prints them):
 
-```json
-"permissions": ["state.write", "settings.read"],
-"reads": ["system/cheats:debug_tools"]
+```toml
+permissions = ["state.write", "settings.read"]
+reads = ["system/cheats:debug_tools"]
 ```
 
 `settings.get("system/cheats:debug_tools")` is its value now, or `null` while that mod does not run (it is off, or not
@@ -207,7 +253,7 @@ and `changed` as a hook ([Mods' UI](ui.md#hooks)).
 
 ### Types
 
-`Longshot.exe mod types` (and `check --types`, which writes it too) writes `types/longshot-env.d.ts` from `mod.json`,
+`Longshot.exe mod types` (and `check --types`, which writes it too) writes `types/longshot-env.d.ts` from `mod.toml`,
 with each setting's id and the type of its value:
 
 ```ts
@@ -226,7 +272,7 @@ so `settings.get("threshold")` is a `number`, `settings.set("style", 2)` and `se
 
 ### In the content module
 
-The content module (`"content"` in mod.json, [Content](content.md)) may `get` the mod's settings too, read only: `set`
+The content module (`"content"` in mod.toml, [Content](content.md)) may `get` the mod's settings too, read only: `set`
 and `changed` there are `ContextError`. A content module runs once at the start, and its declarations are kept by the
 mod's files and the values of its settings marked `restart`: a change of one of those runs it again at the next start.
 Mark every setting the content module reads `restart`, so the Mods tab tells the player when a change takes effect.
@@ -261,7 +307,7 @@ store as `$debugKey` (not longshot_options.ini; for a mod that asks for `ui.sett
 mod cannot read it either. Then its own settings page, when it mounts one, and "About": its version and author, its
 state, its files and notes, **Start again** for a mod stopped by its faults or whose start failed, **Move in the list**,
 and last, while it has a debug page mounted, **Debug**, which opens it. A mod's cheats are on its page, under Cheats, before About (a folder of the emulators' layout: a mod with
-`mod.json` brings none).
+`mod.toml` brings none).
 Its help box shows who made it and what its script costs a frame (the last frame's and the average). The Permissions page lists each permission in its words with its risk; an optional
 one is switched there ([Permissions](scripting.md#permissions)).
 

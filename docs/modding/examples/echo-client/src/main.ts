@@ -1,5 +1,5 @@
 // Echo Client: a WebSocket client in its smallest useful form. It connects to an echo server, tells it each map Link
-// enters, and logs what comes back. The server is declared in mod.json's "net", which makes the permission
+// enters, and logs what comes back. The server is declared in mod.toml's "net", which makes the permission
 // net:wss://echo.example.org; the player grants it, and Longshot's network broker makes the connection
 // (docs/modding/net.md). What arrives is heard at the frame's serial phase, like every other event.
 //

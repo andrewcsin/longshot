@@ -23,12 +23,12 @@ the endless loading screens that oversized RomFS textures do, and your images ar
 
 ## What a pack is
 
-A mod folder (or `.lsmod` package) with a `mod.json` that asks for `gfx.textures`, and a `textures/` folder of PNG images:
+A mod folder (or `.lsmod` package) with a `mod.toml` that asks for `gfx.textures`, and a `textures/` folder of PNG images:
 
 ```
 mods/
   mooki-hd-grass/
-    mod.json
+    mod.toml
     textures/
       Grass_A_Alb.png
       Tex/Rock_B_Nrm/Rock_B_Nrm.png
@@ -139,7 +139,7 @@ the numbers of the textures a pack replaces).
 
 ## Recipes
 
-A mod that asks for `gfx.textures` may also carry a **recipe**: `recipe.json` beside its `mod.json`, saying how large the
+A mod that asks for `gfx.textures` may also carry a **recipe**: `recipe.json` beside its `mod.toml`, saying how large the
 renderer draws some of the game's own pictures, and, in its `upscale` part, how the launcher makes the player's own textures
 bigger ([below](#upscale-recipes)). It is data, and it may be all the mod has (no `textures/` folder).
 

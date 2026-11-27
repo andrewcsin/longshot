@@ -95,18 +95,18 @@ strips types as it compiles):
 - `types/longshot.d.ts`: the API's declarations (`longshot`, `longshot/game`, ...), those of the builder that wrote
   them: run `types` again after a Longshot update;
 - `types/longshot-testing.d.ts`: the test API (`longshot/testing`: `Tests`, `FakeGame`, `Assert`; [testing](testing.md));
-- `types/longshot-env.d.ts`: the mod's own, from `mod.json`: its required features (the API's types give a field a
+- `types/longshot-env.d.ts`: the mod's own, from `mod.toml`: its required features (the API's types give a field a
   build can lack as `T | null`; a required one is `T`) and its declared settings (`settings.get` and `set` take only
   their ids, each with its value's type). Run `types` again after changing `requires` or `settings`;
-- `types/mod.schema.json`: `mod.json`'s JSON Schema, a copy of what [`schema`](#schema) prints, for an editor with no
+- `types/mod.schema.json`: `mod.toml`'s JSON Schema, a copy of what [`schema`](#schema) prints, for an editor with no
   network.
 
-A `mod.toml` whose first line names no schema is given the `#:schema` line, and a `mod.json` that names no
+A `mod.toml` whose first line names no schema is given the `#:schema` line, and a `mod.toml` that names no
 `"$schema"` is given one as its first field, the schema's URL (the rest of the file is kept as it is). A file that already says the same is left alone. None of them ships: `types/` is yours, and the `.gitignore` leaves
 them out. Result: `{"api": "<API version>", "files": [{"file", "written"}]}`.
 
 `--game` also writes the types made from **your own copy of the game**, read where the builder has your game's files
-(the game it built, as [`data`](#data) reads them), beside mod.json:
+(the game it built, as [`data`](#data) reads them), beside mod.toml:
 
 - `longshot-components.d.ts`: a type for each actor component type with its paths (through the files it names:
   `LifeParameters/MaxLife`) and their types, and `ContentComponents` augmented with each component reference, so an
@@ -120,7 +120,7 @@ They are made of the game's files: **never commit or ship them** (the mod's `.gi
 game checks your content's components and a tree's new nodes against them (`game.content`'s `problems`). With `--game` the result also has `"game":
 {"actors", "types", "trees"}`.
 
-`--lib` also writes a library's published declarations, `mod.d.ts` beside mod.json ([mods
+`--lib` also writes a library's published declarations, `mod.d.ts` beside mod.toml ([mods
 together](mods-together.md)): `declare module "mod:<id>"` with each name of `"exports"` as the entry module exports it
 (through `export ... from` and `export *`), each return type `R` as `Promise<Awaited<R>>`, its JSDoc kept, and the
 imports of other packages its types need. The types come from oxc's isolated declarations, what a declaration file
@@ -136,9 +136,9 @@ aside).
 Longshot.exe mod schema
 ```
 
-Prints `mod.json`'s JSON Schema (draft 2020-12): every field with its description, the permissions, the patterns of
+Prints `mod.toml`'s JSON Schema (draft 2020-12): every field with its description, the permissions, the patterns of
 ids and versions, and the rules between fields ([the manifest](manifest.md#every-field)). It is made from the game's
-own reader of manifests, so it is this Longshot's. A mod's `mod.json` names the served copy,
+own reader of manifests, so it is this Longshot's. A mod's `mod.toml` names the served copy,
 `"$schema": "https://longshot.magicbean.dev/schemas/mod.schema.json"`, and [`init`](#init) and [`types`](#types) write a copy into `types/mod.schema.json`.
 Longshot's own built-in mods' fields are in it too (`rust`, a setting's `native` and `place`, `ipc`,
 `system`), each said to be theirs alone. Result: `{"url", "schema"}`.
@@ -181,7 +181,7 @@ The mod as the game would take it, without running it:
   the mod's own (`node_modules/.bin`) else the PATH's. Without tsgo it says so and exits 77.
 
 A folder of a checkout's `game/mods/` is a built-in mod, checked as the game takes its own: its `system/` id
-allowed, a Rust one's `mod.json` by the native reader and its `sites.toml` as the core's. Anywhere else a `system/` id is
+allowed, a Rust one's `mod.toml` by the native reader and its `sites.toml` as the core's. Anywhere else a `system/` id is
 refused, as the game refuses a player's mod claiming one.
 
 Errors fail it; warnings and hints do not. Result: `{"id", "version", "problems": [{"file", "line", "col", "severity",
@@ -249,7 +249,7 @@ requests; [dev](dev.md)). What follows `--` is passed to the game as it is.
 
 Reloading is the game's own: the loader watches every running folder mod where its folder is, and a folder outside the
 profile's `mods/` is walked **every 2 seconds**, so saving a file reloads the mod with nothing more from you. A change
-of `mod.json`, its sites or its `exefs/` waits for the next start, as for any mod. `HOS_MODS_WATCH=0` turns the watch
+of `mod.toml`, its sites or its `exefs/` waits for the next start, as for any mod. `HOS_MODS_WATCH=0` turns the watch
 off.
 
 The game's [control bridge](#the-running-game) is on, at an address of the profile's own (a socket in a private
@@ -294,7 +294,7 @@ Longshot.exe mod pack [folder] [--out FILE]
 
 The mod's package, `<owner>.<name>_<version>.lsmod` in its folder (or `--out`): its shipped files in a zip. The mod is
 checked first, as `check` checks it without `--types`, and a mod with a problem is not packed; then the package is read
-back with the game's own archive reader, so a name or a size the game would refuse fails here. What ships: `mod.json`,
+back with the game's own archive reader, so a name or a size the game would refuse fails here. What ships: `mod.toml`,
 `src/`, `vendor/`, a library's `mod.d.ts`, the mod's assets, data, README and licences; never tests (`test/`, `tests/`,
 `*.test.ts`), `types/`, `node_modules/`, the npm and TypeScript project files or dot files ([packages](packages.md)).
 
@@ -508,7 +508,7 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
   `null`.
 - `source refresh`: the `source list` array.
 
-A repo's `longshot-repo.json` may give a release `dependencies` (as `mod.json` writes them), `licence`, `withdrawn`,
+A repo's `longshot-repo.json` may give a release `dependencies` (as `mod.toml` writes them), `licence`, `withdrawn`,
 `api_minor` and `replaces_game_files`, and a mod `categories`.
 
 ### What the game will do
@@ -557,14 +557,14 @@ fails with the code `no_game` (exit status 1).
     `mods/`). `state`: `off`, `broken`, `not-loaded`, `held`, `loads` (its files alone), `starts` (its script), or
     `missing` (an entry whose files are not there) or `not-built` (a built-in mod, while the game is not built). `why`: the Mods tab's reason. `load_order`: its place among the
     mods that load (from 0), else `null`.
-  - `manifest`: the game's reading of its `mod.json`, every default filled in: `{"id", "name", "version", "author",
+  - `manifest`: the game's reading of its `mod.toml`, every default filled in: `{"id", "name", "version", "author",
     "licence", "runtime", "entry", "content", "api", "builds", "permissions": {"required", "optional"}, "net", "ipc",
     "exports", "dependencies": [{"kind", "id", "range"}], "requires", "claims", "reads", "replaces", "multiplayer",
     "saves", "saveFlags": [{"id", "kind", "default", "min", "max"}], "defaultLanguage", "sites", "settings", "switch"}`.
     `reads`: the other mods' settings it reads, `"<mod>:<id>"` (with the permission `settings.read`). A dependency's `kind` is `required`, `optional`, `hidden`, `incompatible` or `unordered`, its `range` `>= 1.2.0` or
     `*`. `switch` is how the player switches it: `{"system", "enabled", "required"}`, `enabled`
     `always` or `with-mods` (a system mod) or `player`. `settings` are as `settings` gives them, without values. It is
-    `null` when its `mod.json` is refused, and `manifest_problem` is then `{"field", "text"}`, `field` the top-level key
+    `null` when its `mod.toml` is refused, and `manifest_problem` is then `{"field", "text"}`, `field` the top-level key
     at fault (`""` the file itself).
   - `code_hash`: the hash of its own code (its `sites.toml`, and with `exefs` its ExeFS patches), `null` without.
     `trust`: `{"accepted", "asks", "observe_only", "unsafe": {"required", "granted", "missing"}}`: `accepted` its code
@@ -580,7 +580,7 @@ fails with the code `no_game` (exit status 1).
   `[{"id", "on"}]` (`[]` without them); a mod the profile has no entry of is read as if it had `{"id", "on"}`. `order`: the ids that load, in load order. `off`: each mod
   that is on and does not load, `{"id", "reason", "other", "text"}`: the resolver's reason (`not-installed`,
   `version-not-installed`, `api`, `longshot`, `dependency-missing`, `dependency-disabled`, `dependency-failed`,
-  `dependency-version`, `incompatible`, `claim`, `cycle`) or the loader's own (`broken`: its `mod.json` is refused or
+  `dependency-version`, `incompatible`, `claim`, `cycle`) or the loader's own (`broken`: its `mod.toml` is refused or
   two copies claim its id; `held`: its code waits for its warning or a build); `other` the mod, feature or claim it
   names; `text` the Mods tab's words. `needs`: by id, for each mod that is on, its dependencies on other mods,
   `[{"dep": {"kind", "id", "range"}, "state", "have"}]`, `state` `loads`, `wrong-version`, `missing`, `off` or
@@ -653,7 +653,7 @@ Longshot.exe mod stop
 These talk to the game [`run`](#run) started, over its control bridge (the game's local socket for tools; [the
 protocol](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/control-bridge.md)).
 Each takes `--socket ADDR` for another game's bridge (default `HOS_CONTROL`, else `run`'s own). A mod's `id` is the one
-given, else the `mod.json` of `--mod DIR`, else of the folder you are in. With nothing answering they fail with
+given, else the `mod.toml` of `--mod DIR`, else of the folder you are in. With nothing answering they fail with
 `no_game`; a refusal of the game keeps its code (`refused`, `busy`, `timeout`...) as `--output json`'s `error.code`.
 
 | Command | What it does |
@@ -661,7 +661,7 @@ given, else the `mod.json` of `--mod DIR`, else of the folder you are in. With n
 | `status` | The game (its state, frame rate, version, map) and each mod's state, faults and last fault, and a question of a mod's that waits for the player |
 | `log` | A mod's last lines (50, `--lines`); `--follow` prints the new ones as they come until the game closes |
 | `reload` | A folder mod loaded again, at the game's next frame (the game does it by itself when a file changes); it keeps its `dev.keep` values |
-| `restart` | A folder mod started again from its entry, in a new runtime (its `dev.keep` values gone); `--manifest` starts the game itself again, which reads `mod.json` |
+| `restart` | A folder mod started again from its entry, in a new runtime (its `dev.keep` values gone); `--manifest` starts the game itself again, which reads `mod.toml` |
 | `eval` | Code run in the mod's own runtime, with its grants and budgets, as a module whose imports are the mod's; its default export printed as JSON, then its log lines and its error. Only with `run --eval`, for a folder mod that is no system mod and is granted nothing of the unsafe tier |
 | `shot` | A PNG of the next frame: at `PATH`, else in the bridge's `shots/` folder |
 | `press`, `stick`, `sequence` | Buttons (`"A"`, `"A+B"`, `"ZL+LUP"`) or a stick (x and y from -1 to 1) held for N frames (8), or a file of steps: JSON (`[{"buttons": "A", "at": 0, "frames": 8}]`) or `HOS_INPUT_SCRIPT`'s text (`0:A,30:B/12`) |
@@ -681,7 +681,7 @@ Longshot.exe mod allow [id] [--grant PERMISSION]...
 
 A mod of the profile trusted as the game's Mods tab asks it: the builder's own window shows the mod (its version,
 source, content and code hashes, code files and permissions), and **only the player's Accept** writes anything. Its
-code is accepted and the unsafe tier its `mod.json` requires granted; each `--grant` is one more permission it
+code is accepted and the unsafe tier its `mod.toml` requires granted; each `--grant` is one more permission it
 declares, granted on Accept too. A coding agent cannot answer the window. Exit 1 when the player declines. Result:
 `{"accepted"}`.
 

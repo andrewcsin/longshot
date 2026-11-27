@@ -1,4 +1,4 @@
-// Example Dependent: logs the rupees Link gains and spends. It depends on local/example-lib (>= 1.1.0, in mod.json),
+// Example Dependent: logs the rupees Link gains and spends. It depends on local/example-lib (>= 1.1.0, in mod.toml),
 // so the resolver loads the library first and keeps this mod off without it.
 //
 // It takes the library's helper with `import { count } from "mod:local/example-lib"`: a call to another mod goes

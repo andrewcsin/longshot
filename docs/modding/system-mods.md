@@ -57,7 +57,7 @@ The same table is in the game folder's `longshot_version.txt`, as a line
 the Discord status's "with-presence" until 2026-11-20), so the launcher can check a system mod's
 folder the way the game does without starting it ([the line](../dev/reference/mods.md#what-the-build-stamps-for-the-launcher)).
 
-Only then is its `mod.json` read, by the one reader that accepts a `system/` id (`MOD_MANIFEST_SYSTEM`), and its id must
+Only then is its `mod.toml` read, by the one reader that accepts a `system/` id (`MOD_MANIFEST_SYSTEM`), and its id must
 be `system/<name>`. The hash is checked again each time the mod starts (a restart, Start again), so a file changed while
 the game runs never runs with the mod's trust.
 
@@ -113,10 +113,10 @@ Rust mod's power into the public API is in [game/DESIGN.md](../../game/DESIGN.md
 
 ## On, off and required
 
-A system mod's `mod.json` says when it is on, in a `system` object (only a system mod's is read):
+A system mod's `mod.toml` says when it is on, in a `system` object (only a system mod's is read):
 
-```json
-"system": { "enabled": "with-mods", "required": false }
+```toml
+system = { enabled = "with-mods", required = false }
 ```
 
 A run turns a system mod off with `HOS_SYSTEM_MODS_OFF` and sets any mod's
@@ -175,7 +175,7 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 build's table (the table still says which names are system mods, so a folder there that is no system mod is not
 loaded), and the log says so at the start. They then reload as a folder mod does ([hot reload](dev.md)): a saved
 change reloads the mod, and so do the inspector's **Reload** and <kbd>Shift</kbd>+<kbd>F8</kbd>; what needs a restart
-(its `mod.json`, sites, permissions) still waits for one. A game with no profile watches the folder too (its notices cover it). The built-in Rust mods are compiled into the game and are not
+(its `mod.toml`, sites, permissions) still waits for one. A game with no profile watches the folder too (its notices cover it). The built-in Rust mods are compiled into the game and are not
 changed by it. It is read from the environment only (`longshot_env.txt` sets no `_DIR` switch):
 
 ```sh
@@ -232,7 +232,7 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
 - Switched off by the player, a system mod is a mod that is off: a required dependent does not load
   (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
-- Its types are its `mod.d.ts` beside `mod.json` (committed; written by `Longshot.exe mod types --lib`), and the `api`
+- Its types are its `mod.d.ts` beside `mod.toml` (committed; written by `Longshot.exe mod types --lib`), and the `api`
   crate's build (its `build.rs`, at each build: the declarations are not checked in) puts them into the API's
   `longshot.d.ts`: a dependent's `types/` (`Longshot.exe mod types`) has `"mod:system/<name>"` with no portal and no
   path. A change of its exports is a `Longshot.exe mod types --lib`; the next build of the game's Rust takes it.
@@ -300,7 +300,7 @@ the PC itself, over [`longshot/ipc`](ipc.md):
 |---|---|---|
 | What the status says | `src/status.ts` | the place: `game.state().map`'s name as the player's game names it (`src/main.ts` reads it with `read.mapName`, the map's own name until then), the age, `player.state()`'s `life`, `maxLife`, `rupees`, `skulltulas` and `heartPieces`, `longshot.version.longshot`, the player's templates (its settings); Link "in a map" while he was seen in the last 90 s (the pause menu, a cutscene and a load keep him out a while) |
 | Discord's protocol | `src/discord.ts`, `src/main.ts` | frames of `<op u32 LE><length u32 LE><JSON>`; the handshake `{"v":1,"client_id":<appId>}` answered by a frame (Ready) within 2 s; `SET_ACTIVITY` with a nonce and the game's process id (`ipc.pid`); a Ping answered by a Pong of its payload; a Close ends it. Discord's rules: a line cut to 128 bytes at a whole letter and left out under 2, a picture that is an art asset's key, never a link (else `longshot`), the JSON made by `JSON.stringify` |
-| Where Discord is | `src/main.ts`, mod.json's `"ipc"` | `discord-ipc-0` to `9` (and Flatpak's `app/com.discordapp.Discord/`, Snap's `snap.discord/`) in the first of `$XDG_RUNTIME_DIR`, `$TMPDIR` and `/tmp` that is set, as the engine's C chose; `pipe:discord-ipc-0` to `9` on Windows. The broker opens them when the game is confined |
+| Where Discord is | `src/main.ts`, mod.toml's `"ipc"` | `discord-ipc-0` to `9` (and Flatpak's `app/com.discordapp.Discord/`, Snap's `snap.discord/`) in the first of `$XDG_RUNTIME_DIR`, `$TMPDIR` and `/tmp` that is set, as the engine's C chose; `pipe:discord-ipc-0` to `9` on Windows. The broker opens them when the game is confined |
 | The rate | `src/main.ts` | a change sent at once, but never sooner than 15 s after the last send (then when those 15 s are up); the last again every 60 s (the keep-alive). A send that fails, or Discord closing, ends the connection |
 | Reconnecting | `src/main.ts` | a sweep of the endpoints every 15 s while none answers; while disconnected it does nothing else |
 
@@ -416,10 +416,10 @@ game's registry of native mods lists), so nothing of theirs is in `system_mods/`
 
 | File | What it is |
 |---|---|
-| `mod.json` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. It names no code: the folder's `Cargo.toml` makes it a Rust mod. The game's build reads it with the game's own reader, and a bad one fails the build, naming the mod and the error |
-| `sites.toml` | The hook sites the mod alone handles, in the one format of every owner's sites ([hooks](../dev/reference/hooks.md#the-format)), read with the core's by the same reader: each site's definition and where it is in each supported game build (its `builds.<id>` entry; `Longshot.exe mod sites port` writes a new build's). A build with no place for one of its required sites leaves the mod out, and the game holds it back, "not available for your game version", saying which. A mod uses only the core's sites and its own (a test reads its `mod.json` and sources). A mod that handles only the core's sites has none. Text speed and size (`game/mods/text`, TypeScript) is the whole example: its site's row and its `rules.toml` over it, named nowhere else |
+| `mod.toml` | Its manifest, in the [player's format](manifest.md): `id` (`system/<name>`), `name`, `version`, `description`, `permissions`, `sites` (the game's hook sites its handlers use), `settings` (each with its `place` in the Insert menu) and `system`. It names no code: the folder's `Cargo.toml` makes it a Rust mod. The game's build reads it with the game's own reader, and a bad one fails the build, naming the mod and the error |
+| `sites.toml` | The hook sites the mod alone handles, in the one format of every owner's sites ([hooks](../dev/reference/hooks.md#the-format)), read with the core's by the same reader: each site's definition and where it is in each supported game build (its `builds.<id>` entry; `Longshot.exe mod sites port` writes a new build's). A build with no place for one of its required sites leaves the mod out, and the game holds it back, "not available for your game version", saying which. A mod uses only the core's sites and its own (a test reads its `mod.toml` and sources). A mod that handles only the core's sites has none. Text speed and size (`game/mods/text`, TypeScript) is the whole example: its site's row and its `rules.toml` over it, named nowhere else |
 | `src/hooks.rs` | Its sites' callbacks: what runs at each site, over the site's registers. On an outcome site (one that changes the game's outcome on a worker thread, which takes no handler at run time: Voice language's `options.voiceWritten`) it is an engine callback, listed in the crate's `ENGINE_CALLBACKS` and installed at start by `longshot-game` (its registry's `NATIVE_ENGINE`) whether the mod runs or not; it reads a value the mod sets while it runs |
-| `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.json`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
+| `src/lib.rs` | The mod (`api::Mod`) and its one entry point, `api::native_mod!(<the mod>, keys: [<the setting keys its code reads>]);`: the `pub fn new()` the game's registry calls when the mod starts, and a compile-time check that each key is in its `mod.toml`. The mod reads its manifest, if it needs it, from `cx.manifest()` |
 | `effects/*.glsl` | Its screen effects' shaders, carried in its code (`include_bytes!`) and compiled when it makes the effect and run through `longshot/gfx` as a script mod's are (`ModApi::gfx`; [Output effects](gfx.md#output-effects)) |
 | `Cargo.toml` | Its crate, `sysmod-<name>` |
 
@@ -439,14 +439,14 @@ built-in mod's alone may have is a `"button"`, and, until input movies name sett
 option number).
 
 **The registry.** `longshot-game`'s `build.rs` walks `game/mods/*/` and makes the registry of the native mods
-(`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml`, its `mod.json` checked by the game's reader
+(`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml`, its `mod.toml` checked by the game's reader
 (`api::manifest::native`) as the game is built, embedded, and parsed once into the manifest the loader, the Insert
 menu's start-up rows and the input movies read, and its constructor, which runs only when the loader starts the mod.
 Its test checks every built-in mod's manifest; `api::native_mod!` checks each crate's setting keys at compile time.
 
 **Adding a built-in Rust mod:**
 
-1. Its folder, `game/mods/<name>/`: `mod.json` (`"id": "system/<name>"`), `Cargo.toml` (`name = "sysmod-<name>"`,
+1. Its folder, `game/mods/<name>/`: `mod.toml` (`id = "system/<name>"`), `Cargo.toml` (`name = "sysmod-<name>"`,
    `api` among its dependencies), and `src/lib.rs` with the mod and its `api::native_mod!` line.
 2. Its crate in the three lists cargo needs and a build script cannot write: the root `Cargo.toml`'s workspace
    `members` and `[workspace.dependencies]` (`sysmod-<name> = { path = "game/mods/<name>" }`), and
@@ -459,15 +459,15 @@ to the host (the controllers' reads, the widescreen picture), each listed in tha
 `Longshot.exe mod check` reads a folder as a player's mod, so it refuses a built-in one's `system/` id.
 The built-in mods are checked as the build takes them instead (`modtool`'s `check_built_in`, run over every
 `game/mods/*` by its test `every_built_in_mod_passes`): a script one by the system mods' reader and every rule of
-`mod check`, a Rust one's `mod.json` by `api::manifest::native` and its `sites.toml` by the tables' reader.
+`mod check`, a Rust one's `mod.toml` by `api::manifest::native` and its `sites.toml` by the tables' reader.
 
 ## Making a system mod
 
-1. Put it in `game/mods/<name>/`, laid out as `Longshot.exe mod init` lays out a mod: `mod.json` with
+1. Put it in `game/mods/<name>/`, laid out as `Longshot.exe mod init` lays out a mod: `mod.toml` with
    `"id": "system/<name>"` and its `system` object, its TypeScript in `src/`, `tsconfig.json` and `.gitignore` as
    `mod init` writes them, the API's types in `types/` (written by `Longshot.exe mod types`, not committed), and
    `test/`. There is no `package.json`: nothing needs npm. `src/` is what ships and what the game runs (it compiles it
-   as it loads it): `mod.json`'s `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,
+   as it loads it): `mod.toml`'s `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,
    `node_modules/`, `package.json`, `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with
    `.`; so the trust table's hash covers the sources the game runs.
 2. Test it with `Longshot.exe mod test` in its folder. The fake game trusts a mod as a system mod by its folder

@@ -60,7 +60,7 @@ screen). It asks the game at the call, so ask it in `update` or an item event, n
 ```ts
 import { grant } from "longshot/items";
 
-// needs "items.grant" in mod.json's permissions, and "multiplayer": "all" or "host"
+// needs "items.grant" in mod.toml's permissions, and "multiplayer": "all" or "host"
 const result = await grant("Item_Bomb", { count: 5, key: "ap-item-42" });   // "given" once it arrived, or "known"
 void grant("Item_Melody_SariaSong");                                        // one, with no key: no need to wait
 ```

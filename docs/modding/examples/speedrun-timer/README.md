@@ -10,7 +10,7 @@ What it shows:
   permission) to count time, `update` (where the game's state is consistent) to read `state()` and give that time to
   an area;
 - `mode` and `map` from `state()` of `longshot/game`, and `null` maps on the title screen;
-- `requires` in `mod.json` for the features the mod cannot work without, so a game build that lacks one keeps it off
+- `requires` in `mod.toml` for the features the mod cannot work without, so a game build that lacks one keeps it off
   rather than letting `frame.on()` throw `NotAvailableError`.
 
 Its tests ([test/splits.test.ts](test/splits.test.ts)) drive area changes, pauses, loading and movies with
@@ -27,8 +27,8 @@ In this folder:
 
 ```sh
 Longshot.exe mod test            # the tests, headless on the game's own engine over a fake game
-Longshot.exe mod check --types   # mod.json, lint, sites, assets, and the types with tsgo
-Longshot.exe mod pack            # mod.json, src/ and assets into local.speedrun-timer_0.1.0.lsmod
+Longshot.exe mod check --types   # mod.toml, lint, sites, assets, and the types with tsgo
+Longshot.exe mod pack            # mod.toml, src/ and assets into local.speedrun-timer_0.1.0.lsmod
 ```
 
 Or from the root of a Longshot checkout:

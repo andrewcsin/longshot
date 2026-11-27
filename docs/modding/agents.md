@@ -16,11 +16,11 @@ that takes a mod's folder takes it as its first argument (default: the folder yo
 
 | Command | What it does |
 |---|---|
-| `Longshot.exe mod init [folder] [--id OWNER/NAME]` | A new mod: `mod.json`, `src/main.ts` (it logs Link's hearts), `tsconfig.json`, the API's types, a `.gitignore` and a README |
+| `Longshot.exe mod init [folder] [--id OWNER/NAME]` | A new mod: `mod.toml`, `src/main.ts` (it logs Link's hearts), `tsconfig.json`, the API's types, a `.gitignore` and a README |
 | `Longshot.exe mod types [folder]` | The API's types written again: `types/longshot.d.ts`, `types/longshot-testing.d.ts`, `types/longshot-env.d.ts` |
 | `Longshot.exe mod check [folder] [--types]` | The mod as the game would take it: its manifest and the lint rules, its modules compiled and linked, its assets and sites; `--types`: TypeScript 7's type check too (tsgo) |
 | `Longshot.exe mod format [folder] [--check]` | Its sources formatted |
-| `Longshot.exe mod schema` | `mod.json`'s JSON Schema (`init` and `types` write it to `types/mod.schema.json`; `mod.json`'s `"$schema"` names it) |
+| `Longshot.exe mod schema` | `mod.toml`'s JSON Schema (`init` and `types` write it to `types/mod.schema.json`; `mod.toml`'s `"$schema"` names it) |
 | `Longshot.exe mod test [folder] [--filter TEXT] [--echo]` | Its tests, headless, on the game's engine over a fake game: seconds, no game run |
 | `Longshot.exe mod run [folder] [-- game arguments]` | The game played with the mod's folder linked in, in dev mode, reloaded when a file changes |
 | `Longshot.exe mod pack [folder]` | The `.lsmod` a player installs |
@@ -40,11 +40,11 @@ tools](tools.md)).
 - In the game folder, `logs/longshot_log.txt`: the game's log, where a mod's log lines and faults go.
 
 The API's types are the mod's own: `mod init` writes them into its `types/`, and `mod types` writes them again after a
-Longshot update or a change of `mod.json`'s `requires` or `settings`.
+Longshot update or a change of `mod.toml`'s `requires` or `settings`.
 
 ## The loop
 
-1. `Longshot.exe mod init my-mod` writes `my-mod/`: `mod.json`, `src/main.ts`, `tsconfig.json` for TypeScript 7 and
+1. `Longshot.exe mod init my-mod` writes `my-mod/`: `mod.toml`, `src/main.ts`, `tsconfig.json` for TypeScript 7 and
    `types/`. Tests go in `test/` (`*.test.ts`, their types from `"longshot/testing"`: [testing](testing.md)).
 2. `mod check --types` after each change: what would stop the game loading the mod, the permissions it uses against
    those it declares, and the types. `--types` needs tsgo (TypeScript 7), the mod's own in `node_modules/.bin` or one
@@ -52,7 +52,7 @@ Longshot update or a change of `mod.json`'s `requires` or `settings`.
 3. `mod test`: the mod's tests over the fake game, in seconds. This is the agent's main way to see what the mod does.
 4. `mod run` plays the game with the mod's folder linked in, in dev mode. The game asks you to turn the mod on and to
    accept its code: you answer it, in the game. While it runs, saving a file reloads the mod by itself (a change of
-   `mod.json` waits for the next start). The command ends when the game does; the mod's log lines and faults are in
+   `mod.toml` waits for the next start). The command ends when the game does; the mod's log lines and faults are in
    the game's log.
 5. `mod pack` for the `.lsmod`.
 

@@ -10,7 +10,7 @@ Two mods, and the manifests around them that the resolver has to refuse or reord
 
 What it shows:
 
-- **A library and its caller** ([Mods together](../../mods-together.md)). The library's `mod.json` lists
+- **A library and its caller** ([Mods together](../../mods-together.md)). The library's `mod.toml` lists
   its `exports`; the dependent imports one with `import { count } from "mod:local/example-lib"`. The call goes through
   the host, copies its arguments and its answer, and is asynchronous for the caller: `count(...)` returns a Promise,
   answered at the frame's serial phase, so the dependent logs its line when the answer comes. A call the library does
@@ -19,7 +19,7 @@ What it shows:
 - **A shared event.** The library emits `counted` (`event("counted")` of `longshot/mods`) each time it counts for
   another mod, with the total; the dependent hears it as `"local/example-lib:counted"` and says so every tenth count.
   `caller()` tells the library a call is another mod's.
-- **Published declarations.** The library's [`mod.d.ts`](lib/mod.d.ts), beside its `mod.json`, declares
+- **Published declarations.** The library's [`mod.d.ts`](lib/mod.d.ts), beside its `mod.toml`, declares
   `"mod:local/example-lib"` with each export returning a Promise; it is written by hand (or from tsc's declaration
   output) and committed. The dependent's `tsconfig.json` includes it, so its `count` is typed. `pack` puts it in the package and the portal publishes it with the release.
 - **The dependency decides what loads.** Before anything runs, it decides whether the dependent loads and that it
@@ -44,9 +44,9 @@ What it shows:
   game) finds as `src/format.ts`: a `.js` name that is not there is its `.ts`. Its tests import the helper the same way
   (`../src/format.js`).
 - **Packing.** `tests/test_mod_examples.py` packs `lib/` and `dependent/` into `.lsmod` archives with Python's zipfile,
-  holding what `Longshot.exe mod pack` puts in (`mod.json`, `src/`, the library's `mod.d.ts`, the README; not tests or
+  holding what `Longshot.exe mod pack` puts in (`mod.toml`, `src/`, the library's `mod.d.ts`, the README; not tests or
   the TypeScript settings), as [packages.md](../../packages.md#making-a-package) shows, and checks that Longshot's archive reader
-  takes them (and its manifest reader their `mod.json`), and refuses a copy with a `..` name or a name twice. It also
+  takes them (and its manifest reader their `mod.toml`), and refuses a copy with a `..` name or a name twice. It also
   checks that the resolve cases use exactly these files.
 
 The tests in the fake game: the library says it is ready, needs no permission, `count` picks the word, and with the

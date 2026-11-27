@@ -134,7 +134,7 @@ mod that exports or emits for its reviewer.
 
 ### Your own hook sites: `sites.toml` and `longshot/hooks`
 
-A mod that needs a function the team has not named declares its own sites, in a `sites.toml` beside its `mod.json`, and
+A mod that needs a function the team has not named declares its own sites, in a `sites.toml` beside its `mod.toml`, and
 holds `hooks.unsafe`. It is in the one format of every owner's sites, the game's own and the built-in mods' alike,
 read by the same reader ([hooks.md](../dev/reference/hooks.md#the-format)): a row a site, with what finds it in any game
 build (its signature) and, for each build you know, where it is there (a `builds.<build>` entry). A mod whose rows only
@@ -238,7 +238,7 @@ row hooks (`engine`), and each one's place in its chain (`place` of `chain`, 1 o
 **The life of such a mod.** Your sites are your mod's code: hashed (the SHA-256 of `sites.toml`; with ExeFS patches as
 well, of every code file, below), off until the player accepts the warning, built in by Restart to apply, held back
 whole while the game's build of them is not the `sites.toml` as it is now. The build takes a mod's sites only when its
-`mod.json` asks for the tier its rows need (`hooks.unsafe` for a site of its own) and the player accepted it, or with no
+`mod.toml` asks for the tier its rows need (`hooks.unsafe` for a site of its own) and the player accepted it, or with no
 acceptance when the mod is observe-only (its `sites.toml` alone, every row one of the game's sites, `hooks.observe` and
 no higher hooks tier nor `exefs`: `mods_stamp::observe_only`, the builder's and the game's one rule); it takes every such mod, on or off, so switching it
 needs no build (a site nobody listens to costs one byte load). A packaged mod (`.lsmod`, `.zip`) with a `sites.toml` at
@@ -254,9 +254,9 @@ A site several mods need is a candidate to become a named hook: open an issue wi
 The other unsafe code route is the one emulator mods already use, and it needs no API: **ExeFS patches** (`.ips`,
 `.pchtxt`), written into the game's code before the build translates it.
 
-- **An emulator mod's** `exefs/` folder (no `mod.json`) is read as emulators read it.
+- **An emulator mod's** `exefs/` folder (no `mod.toml`) is read as emulators read it.
 - **A manifest mod's** `exefs/` folder is its code under the permission `exefs`: the build applies it only when its
-  `mod.json` asks for `exefs` and the player accepted its warning for the mod's code as it is now. Its hash is then
+  `mod.toml` asks for `exefs` and the player accepted its warning for the mod's code as it is now. Its hash is then
   over every code file: its `sites.toml` (if any) and its patch files, each as its name from the mod's folder
   (`exefs/<file>`), a 0 byte, its size (8 bytes, little-endian) and its bytes, in the order of the names' bytes, all
   through one SHA-256. Without the permission its `exefs/` is not read. `exefs_patches.txt` lists its files under its id.

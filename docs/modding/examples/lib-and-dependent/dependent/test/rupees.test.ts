@@ -99,7 +99,7 @@ export default {
     assert.deepEqual(texts(game), ["+5 rupees (25)"]);
   },
 
-  "without player.state.rupees the rupees read null, which is why mod.json requires it": async (game, assert) => {
+  "without player.state.rupees the rupees read null, which is why mod.toml requires it": async (game, assert) => {
     withLib(game);
     game.removeFeature("player.state.rupees");
     game.enterMap("test-shop").setPlayer({ rupees: 20, maxRupees: 99 });

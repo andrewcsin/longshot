@@ -27,7 +27,7 @@ and the [permission table](permissions.md), so they always say what the API real
 
 ## What a script mod is
 
-A mod is a folder with a manifest, `mod.json`. A **script mod** also carries a script: ES modules that run inside the
+A mod is a folder with a manifest, `mod.toml`. A **script mod** also carries a script: ES modules that run inside the
 game, each mod in its own sandboxed interpreter, and reach the game only through the API's modules
 (`import { update } from "longshot/game"`), and only with the permissions the player granted. There is no global to
 reach for: what a module does not import, it does not touch. Write the script in TypeScript or in plain JavaScript:
@@ -45,14 +45,14 @@ function or a `null` map is red before anything runs. Your `src/` is what the ga
 compiles the JSX of each module when it loads it, and `Longshot.exe mod test` runs the same sources over the fake game,
 on the same engine and compiled by the same compiler. (A mod can also be [plain JavaScript](#plain-javascript).)
 
-`Longshot.exe mod init heart-log` makes the folder below, but the test: `mod.json`, `src/main.ts`, `tsconfig.json`,
+`Longshot.exe mod init heart-log` makes the folder below, but the test: `mod.toml`, `src/main.ts`, `tsconfig.json`,
 `types/`, a `.gitignore` and a README ([init](tools.md#init)).
 
 ### The folder
 
 ```
 heart-log/
-  mod.json            the manifest; its "entry" is the source, src/main.ts
+  mod.toml            the manifest; its "entry" is the source, src/main.ts
   tsconfig.json       the settings below
   types/              the API's types, written by mod init and mod types (not shipped, not committed)
   src/
@@ -66,19 +66,19 @@ start. [The other examples](examples.md) show timers, flags, dependencies and wh
 
 ### The manifest
 
-```json
-{
-  "id": "local/heart-log",
-  "name": "Heart Log",
-  "version": "0.1.0",
-  "license": "GPL-3.0-or-later",
-  "api": "0.1",
-  "runtime": "js",
-  "entry": "src/main.ts",
-  "game": { "builds": ["*"] },
-  "permissions": ["state.read"],
-  "requires": ["player.state.life", "player.state.maxLife"]
-}
+```toml
+id = "local/heart-log"
+name = "Heart Log"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = ["state.read"]
+requires = ["player.state.life", "player.state.maxLife"]
+
+[game]
+builds = ["*"]
 ```
 
 | Field | What to put |
@@ -211,13 +211,13 @@ No `package.json` and no install: your editor reads `types/` through `include`, 
 type.
 
 A field a game build can lack is typed `Opt<Feature, T>`: `T | null`, unless your manifest `requires` that feature.
-`mod types` writes `types/longshot-env.d.ts` from `mod.json`'s `requires` (and its `settings`, each id with its value's
+`mod types` writes `types/longshot-env.d.ts` from `mod.toml`'s `requires` (and its `settings`, each id with its value's
 type: [settings](settings.md)), and with it in your project `player.state()!.life` is a `number` rather than `number |
 null`. Run `mod types` again after changing `requires` or `settings` (`check --types` writes it too). `types/` is
 yours and never ships; the `.gitignore` `mod init` writes leaves it out:
 
 ```ts
-// types/longshot-env.d.ts, written by Longshot.exe mod types from mod.json's "requires"
+// types/longshot-env.d.ts, written by Longshot.exe mod types from mod.toml's "requires"
 export {};
 declare module "longshot" {
   interface RequiredFeatures {
@@ -233,12 +233,12 @@ declare module "longshot" {
 ### Checking types
 
 ```sh
-Longshot.exe mod check --types   # mod.json, its modules compiled and linked, the lint rules, then tsgo --noEmit
+Longshot.exe mod check --types   # mod.toml, its modules compiled and linked, the lint rules, then tsgo --noEmit
 ```
 
 Nothing checks your types before the game runs the mod: the game, like the fake game, only strips them. A type
 error is a mistake the game finds when the line runs, or never. Checking is optional, and recommended:
-`Longshot.exe mod check [folder]` reads `mod.json`, compiles your modules with the game's compiler and links them
+`Longshot.exe mod check [folder]` reads `mod.toml`, compiles your modules with the game's compiler and links them
 without running them (so an import of a file that is not there, of a name a module does not export, or of an API module
 this version does not have fails here), and applies the lint rules (the permissions the code uses against those it
 declares, `mod:` imports, data reads, budgets). With `--types` it writes `types/` as `mod types` does, then runs
@@ -250,7 +250,7 @@ in step with them.
 
 ### Plain JavaScript
 
-A mod can be plain JavaScript: `mod.json`, a `main.js` beside it (`"entry": "main.js"`) or in `src/`, and tests in
+A mod can be plain JavaScript: `mod.toml`, a `main.js` beside it (`"entry": "main.js"`) or in `src/`, and tests in
 `test/*.test.js`. The game loads it as it is, `Longshot.exe mod test` runs it as it is, and `mod pack` packs the
 folder. Write the same code without the types. To have the editor check it anyway, use the `tsconfig.json` above with
 `"allowJs": true`, `"checkJs": true` and `"include": ["*.js", "test"]`, and give types in JSDoc (`/** @type {number |
@@ -334,7 +334,7 @@ flag names: tests, like everything you publish, carry nothing taken from the gam
 
 By default a callback that throws fails the test, with the mod's own stack. The fake game checks every value against
 the schema both ways: an argument of the wrong type throws `ArgumentError` in your script, as in the game, and a
-`setPlayer({ life: "full" })` in a test fails at once. A mod.json whose `api` is not the fake game's version is
+`setPlayer({ life: "full" })` in a test fails at once. A mod.toml whose `api` is not the fake game's version is
 refused before the mod's code is read, as the game refuses it.
 
 Time limits: a test's code between two of the game's steps may run 10 s at most, to catch a loop that never ends; a
@@ -351,13 +351,13 @@ The loop is: edit, `Longshot.exe mod check --types` (and your editor's red marks
 
 | Command | Does |
 |---|---|
-| `Longshot.exe mod init [folder] [--id OWNER/NAME]` | A new mod: `mod.json`, `src/main.ts`, `tsconfig.json`, `types/` ([the tools](tools.md#init)) |
-| `Longshot.exe mod check [folder] [--types]` | `mod.json`, its modules compiled with the game's compiler and linked, the lint rules; `--types`: then `tsgo --noEmit` ([Checking types](#checking-types)) |
+| `Longshot.exe mod init [folder] [--id OWNER/NAME]` | A new mod: `mod.toml`, `src/main.ts`, `tsconfig.json`, `types/` ([the tools](tools.md#init)) |
+| `Longshot.exe mod check [folder] [--types]` | `mod.toml`, its modules compiled with the game's compiler and linked, the lint rules; `--types`: then `tsgo --noEmit` ([Checking types](#checking-types)) |
 | `Longshot.exe mod types [folder]` | The API's types written into `types/`, with `types/longshot-env.d.ts` from the manifest ([the tools](tools.md#types)) |
 | `Longshot.exe mod format [folder] [--check]` | The sources formatted ([the tools](tools.md#format)) |
 | `Longshot.exe mod test [folder] [--filter TEXT] [--echo]` | Runs the tests over the fake game ([testing](testing.md)) |
 | `Longshot.exe mod run [folder] [-- game arguments]` | Plays the game with the mod's folder linked in, in dev mode ([the tools](tools.md#run)) |
-| `Longshot.exe mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.json`, `src/` and the assets |
+| `Longshot.exe mod pack [folder] [--out FILE]` | Packs `<owner>.<name>_<version>.lsmod`: `mod.toml`, `src/` and the assets |
 | `Longshot.exe mod publish [folder] ...` | Check, pack and the release's repo entry, signed ([publishing](publishing.md)) |
 
 Screen effects' shaders are compiled with glslang by hand ([glslang](tools.md#screen-effects-glslang)). The game's test
@@ -365,7 +365,7 @@ mode runs the tests in the real game ([testing](testing.md#in-the-game)). Not in
 that drove a running game (`reload`, `restart`, `log`, `eval`; [what they do not do
 yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
-`pack` puts in `mod.json`, `src/` (what the game compiles and runs; not its `*.test.ts` or `.d.ts` files)
+`pack` puts in `mod.toml`, `src/` (what the game compiles and runs; not its `*.test.ts` or `.d.ts` files)
 and the mod's other files (its data, assets, README, LICENSE, a library's `mod.d.ts`, `vendor/`), and leaves out
 `test/`, `tests/`, `types/`, `node_modules/`, dot files, the npm and TypeScript project files, `AGENTS.md` and
 `CLAUDE.md` ([packages](packages.md)). It checks the mod first, as `check` does, and reads the package back with the
@@ -820,7 +820,7 @@ Put the mod's folder in the profile's `mods` folder, as it is (`Longshot.exe mod
 folder's `mods` folder instead, as a development mod): there is no build first, since the game compiles `src/` as
 it loads it. It goes in directly as `mods/<name>/` (a manual mod), or as `mods/<owner>/<name>/` of its id ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `Longshot.exe mod pack` (a
 `mods/<name>/` ([Ids](manifest.md#ids) says why a folder elsewhere is refused); or put in its package from `Longshot.exe mod pack` (a
-`.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
+`.lsmod`, or a `.zip` with `mod.toml` at its root). The game finds it at its next start and gives it a row in the
 Insert menu's Mods tab under its id. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
@@ -923,14 +923,14 @@ These still take effect at the **next start**, and the Mods tab says "Takes effe
   neither can it. Between mods that switch, turning one off stops the mods that need it first, as below;
 - a **move** of a mod with code, a texture pack or a script, past another such: code's bytes go in in the build's
   order, a texture pack's replacements in the start's, and scripts load in the order the start resolved;
-- a **cheat file** or a mod's `mod.json` changed while the game runs (its cheats and its permissions, settings and
+- a **cheat file** or a mod's `mod.toml` changed while the game runs (its cheats and its permissions, settings and
   entry are read at the start);
 - what a file needs **more room** for in the resource size table than the game set at the start (a file that grew, or
   a new file): the game reads that table once. The file keeps its old bytes until the next start, as with hot reload,
   while the rest of the mod switches;
 - any switch with `HOS_MODS_WATCH=0` (nothing is rebuilt), and in the game's test mode.
 
-Nothing in `mod.json` asks for one or the other: it follows from what the mod has.
+Nothing in `mod.toml` asks for one or the other: it follows from what the mod has.
 
 Every game confines itself at its start ([the sandbox](../dev/reference/sandbox.md)), and a player's script mod
 starts only in a confined game. One that the system could not confine (a kernel without Landlock, a Windows drive with no

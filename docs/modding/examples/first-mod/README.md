@@ -11,7 +11,7 @@ What it shows:
 - an `update` listener that reads `player.state()` (null when there is no Link) and logs with `longshot/log`;
 - a HUD in TSX: `mount()` of a `Hud`, `useGame` (it renders again only when the hearts change) and `useSetting` (the
   player's choice, read and heard);
-- the TypeScript layout: [src/main.tsx](src/main.tsx) is the file the game runs (mod.json's `entry`), compiled by the
+- the TypeScript layout: [src/main.tsx](src/main.tsx) is the file the game runs (mod.toml's `entry`), compiled by the
   game as it loads it: there is no build step. `Longshot.exe mod check --types` checks its types with TypeScript 7's
   tsgo ([tsconfig.json](tsconfig.json): `"jsx": "react-jsx"`, `"jsxImportSource": "longshot/ui"`), which is recommended
   and not needed to run it.

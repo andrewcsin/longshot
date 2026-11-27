@@ -11,7 +11,7 @@ What it shows:
 - `where`: `sourceKind: "player"` keeps a rule to the hits Link deals, `damage: { min: 9 }` to the big ones;
 - a `Rule` handle and its `remove()`, to put new rules in place of old ones when a setting changes;
 - rules reaching the game at the end of the frame they are set in, and going when the mod stops;
-- declared settings (`mod.json`'s `settings`) read with `useSetting`, and their defaults on a build that has no mods'
+- declared settings (`mod.toml`'s `settings`) read with `useSetting`, and their defaults on a build that has no mods'
   settings yet (`NotAvailableError`).
 
 Its tests ([test/tuner.test.ts](test/tuner.test.ts)) deal hits with the fake game's `damage()` and read `rules`. Run

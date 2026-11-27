@@ -282,7 +282,7 @@ mount(element, options?): Mounted
 | `"debug"` | a `Window` | the mod's debug page ([below](#a-debug-page)); one a mod |
 | `"slot"` | any node | into another mod's (or its own) `Slot`: `{ mod, name }` ([below](#slots-mods-ui-together)) |
 
-Each needs its permission in `mod.json`: `ui.hud` for the HUD, `gfx.world` for a World, `ui.window` for a window,
+Each needs its permission in `mod.toml`: `ui.hud` for the HUD, `gfx.world` for a World, `ui.window` for a window,
 `ui.settings` for a settings or debug page, and any of the three for a slot; without it `mount()` throws
 `PermissionError`. The handle: `update(element)`, `unmount()` (and `[Symbol.dispose]`), and for a window `open()`,
 `close()` and `isOpen` (a window starts closed: `mount(el, { open: true })` opens it at once). `{ for: seconds }`

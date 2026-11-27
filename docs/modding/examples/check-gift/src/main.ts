@@ -5,7 +5,7 @@
 import { checked, grant, granted, pending } from "longshot/items";
 import log from "longshot/log";
 
-const ME = "local/check-gift";   // (this mod's id, from mod.json: a granted event names the mod whose grant it was)
+const ME = "local/check-gift";   // (this mod's id, from mod.toml: a granted event names the mod whose grant it was)
 
 checked.on((e) => {
   if (e.resets)

@@ -1,6 +1,6 @@
 // Example Library: a small library mod, for local/example-dependent to depend on. It needs no permission.
 //
-// mod.json's "exports" names what other mods may call: `count`, which a dependent imports with
+// mod.toml's "exports" names what other mods may call: `count`, which a dependent imports with
 // `import { count } from "mod:local/example-lib"`. A call from another mod comes through the host and is asynchronous
 // for the caller (it gets a Promise); here it is a plain function. The library also has an event, "counted", which any
 // mod hears as "local/example-lib:counted": it says how many times the library has counted for other mods.

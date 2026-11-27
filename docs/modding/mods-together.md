@@ -13,9 +13,12 @@ The module is `longshot/mods`. It needs no permission. Its types are in the API'
 The library lists the functions other mods may call in its manifest's `exports`, and exports them from its entry
 module:
 
-```json
-{ "id": "mooki/item-names", "version": "2.0.0", "runtime": "js", "entry": "src/main.ts",
-  "exports": ["displayName"] }
+```toml
+id = "mooki/item-names"
+version = "2.0.0"
+runtime = "js"
+entry = "src/main.ts"
+exports = ["displayName"]
 ```
 
 ```ts
@@ -27,8 +30,9 @@ export function displayName(item: string): string {
 
 A mod that names the library in its `dependencies` imports it with the `mod:` prefix:
 
-```json
-{ "id": "mooki/heart-tracker", "dependencies": ["mooki/item-names >= 2.0.0"] }
+```toml
+id = "mooki/heart-tracker"
+dependencies = ["mooki/item-names >= 2.0.0"]
 ```
 
 ```ts
@@ -57,7 +61,7 @@ const name = await displayName("Item_Bomb");   // "Bomb"
   at the import: it may not be there, so use `load()` (below); but an optional dependency on a
   [system mod](#system-mods-as-libraries) is imported, as it is always there. Only the names in the library's `exports` can be
   imported; a name it lists but its entry module does not export answers `ModCallError` (reason `no-export`).
-- **The published types.** The library's `mod.d.ts` beside its `mod.json` declares the module `"mod:<id>"` with each
+- **The published types.** The library's `mod.d.ts` beside its `mod.toml` declares the module `"mod:<id>"` with each
   export's return type wrapped in `Promise`, as dependents see it. `Longshot.exe mod types --lib`
   ([tools](tools.md#types)) writes it from the exports' types; write each export's parameter and return types (what
   a declaration cannot say from the code alone is named, and nothing is written). Commit it: `Longshot.exe mod pack` packs it. The portal publishes it with the
@@ -94,8 +98,9 @@ not a dependency is refused with `ArgumentError`. `running(id)` says whether a m
 Longshot's own [system mods](system-mods.md) are libraries like any other: a system mod lists `exports`, and any mod names
 it in its `dependencies`. The first is the [Discord status](system-mods.md#other-mods-and-the-discord-status):
 
-```json
-{ "id": "mooki/fishing", "dependencies": ["? system/discord >= 0.3.0"] }
+```toml
+id = "mooki/fishing"
+dependencies = ["? system/discord >= 0.3.0"]
 ```
 
 ```ts
@@ -109,7 +114,7 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
 - **Always installed.** A system mod ships with every Longshot build (`system_mods/` of the game folder, the build's table):
   there is nothing to download, and a `system/` dependency never makes the launcher fetch anything. One this build does not
   ship is `dependency-missing`, as any mod that is not there.
-- **Its version is its own.** `"system/discord >= 0.3.0"` is against the system mod's `version` in its `mod.json`, which
+- **Its version is its own.** `"system/discord >= 0.3.0"` is against the system mod's `version` in its `mod.toml`, which
   goes up with its exports; a mod that needs a Longshot release names `"longshot >= ..."` beside it.
 - **Switched off.** The player can switch a system mod off (unless it is required). A **required** dependency on it then
   follows the rules for any mod: the dependent does not load, and the Mods tab says why (`dependency-disabled`). An
@@ -123,7 +128,7 @@ if (!r.shown) log.info(`not in the status: ${r.reason}`);
 - **Its types are in the API's.** Each library system mod's published declarations (its committed `mod.d.ts`) are
   part of the API's `longshot.d.ts` (made from the schema when Longshot is built: `api`'s build.rs), which
   `Longshot.exe mod types` writes into a mod's `types/`, so a dependent needs nothing more, with no portal and no path
-  to a checkout or a game folder. Add the `mod.json` entry (`"dependencies"`) by hand: the old tools' `add` is not in the builder's.
+  to a checkout or a game folder. Add the `mod.toml` entry (`"dependencies"`) by hand: the old tools' `add` is not in the builder's.
 - **Testing it.** The fake game runs this checkout's system mod (`game/mods/<name>`) beside a mod that depends on it,
   as the game runs the one its build ships: `game.systemMod("discord")` is its game (its log, its settings), and
   `game.systemMod("discord", { off: true })` the player having switched it off. See the
@@ -286,7 +291,7 @@ is the game's, in Rust.
 | `game/crates/api/src/claims.rs` (`api::claims`) | The claims at run time: `take`, `release`, `holder`, `declarer`, `gone`, `note` |
 | `game/crates/script/src/worker.rs` (`script::worker`) | Workers ([workers.md](workers.md)) |
 | `game/crates/api/src/services/net.rs` (`api::services::net`) | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../dev/reference/broker-net.md)) |
-| `game/crates/api/src/manifest/` (`api::manifest`) | `exports` and `net` in mod.json ([manifest.md](manifest.md)) |
+| `game/crates/api/src/manifest/` (`api::manifest`) | `exports` and `net` in mod.toml ([manifest.md](manifest.md)) |
 
 The services' tests are beside them (`services/together/tests.rs`, `services/net/tests.rs`).
 

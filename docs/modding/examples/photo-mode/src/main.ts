@@ -1,7 +1,7 @@
 // Photo Mode: press P (or Minus with the right stick pressed in) to stop the game's camera where it is and fly your own;
 // press it again to give it back. Built on longshot/camera and longshot/input (docs/modding/camera.md):
 //
-//  - camera.override() takes the claim `camera` (declared in mod.json, so no other mod's camera can take it);
+//  - camera.override() takes the claim `camera` (declared in mod.toml, so no other mod's camera can take it);
 //  - an exclusive pad filter (the claim `input.pad`) keeps the controller from Link while the photo mode is on, and reads
 //    the sticks to fly: left stick moves, right stick (or the mouse, through a pointer capture) turns, the D-pad's up and
 //    down change the field of view;

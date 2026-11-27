@@ -3,7 +3,7 @@
 Tells the player when Link's wallet passes an amount they choose. The example of the [settings
 guide](../../settings.md) and the [dev mode guide](../../dev.md):
 
-- its `settings` in `mod.json`: a toggle, a slider, a choice, a color, a text and a keybind, which the game draws in the
+- its `settings` in `mod.toml`: a toggle, a slider, a choice, a color, a text and a keybind, which the game draws in the
   mod's page of the Mods tab, read with `longshot/settings`' `get` and heard with `changed`;
 - `Longshot.exe mod types` writes `types/longshot-env.d.ts` from them, so `settings.get("threshold")` is a `number` and
   `settings.get("nope")` does not compile;

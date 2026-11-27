@@ -19,7 +19,7 @@ launcher shows as the docs' Game data page.
 ## In short
 
 A new rupee worth seven, and a pot of the mod's own that drops it, declared by the mod's content module
-(`src/content.ts`, named by `mod.json`'s `"content"`), which runs once while the game starts:
+(`src/content.ts`, named by `mod.toml`'s `"content"`), which runs once while the game starts:
 
 ```ts
 import { actor, item, place } from "longshot/content";
@@ -40,15 +40,13 @@ is [seven-rupee](examples/seven-rupee).
 
 ## The content module
 
-```json
-{
-  "id": "local/seven-rupee",
-  "runtime": "js",
-  "content": "src/content.ts",
-  "entry": "src/main.ts",
-  "permissions": ["content.add", "items.grant"],
-  "multiplayer": "all"
-}
+```toml
+id = "local/seven-rupee"
+runtime = "js"
+content = "src/content.ts"
+entry = "src/main.ts"
+permissions = ["content.add", "items.grant"]
+multiplayer = "all"
 ```
 
 `"content"` names a module of the mod, TypeScript or JavaScript: the game compiles `src/content.ts` as it loads it, as
@@ -209,7 +207,7 @@ Which components an actor has, and which paths each has, are the player's game's
 ### Component types
 
 `Longshot.exe mod types --game` ([tools](tools.md#types)) reads the actor components of **your own copy of the game**
-and writes `longshot-components.d.ts` and `longshot-components.json` beside mod.json (a type for each component type
+and writes `longshot-components.d.ts` and `longshot-components.json` beside mod.toml (a type for each component type
 with its paths and their types, and `ContentComponents`, which `components` takes, with each reference), and
 `longshot-ainb-schema.txt` (the node classes of your game's behaviour trees). These files are made of the game's files:
 **never commit or ship them** (the examples' `.gitignore` lists them, and `Longshot.exe mod pack` leaves them out).

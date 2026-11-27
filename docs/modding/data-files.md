@@ -96,7 +96,7 @@ Then, as the file is looked for (`NotFoundError` when it fails):
   (each part is matched against the folder's own name). A mod that works on one system works on the others;
 - a folder where a file is asked for is not found either.
 
-Everything else of the mod's folder is the mod's own and can be read: its scripts, `mod.json`, its sounds, `native/`
+Everything else of the mod's folder is the mod's own and can be read: its scripts, `mod.toml`, its sounds, `native/`
 and its build. `list` leaves out what a read refuses (`.` names, `node_modules`, links).
 
 ## JSON

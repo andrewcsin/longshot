@@ -9,7 +9,7 @@ import { damageDealt, damageTaken } from "longshot/rules";
 import { mount, useEffect, useSetting } from "longshot/ui";
 import log from "longshot/log";
 
-/** The declared settings' defaults (mod.json): what the mod uses until the player changes one. */
+/** The declared settings' defaults (mod.toml): what the mod uses until the player changes one. */
 const DEFAULTS: ModSettings = { taken: 0.5, dealt: 2, cap: true };
 
 let current: ModSettings | null = null;   // the settings the rules are for

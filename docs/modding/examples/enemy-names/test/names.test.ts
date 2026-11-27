@@ -115,7 +115,7 @@ export default {
   },
 
   "without gfx.world the mod cannot mount its labels": async (game, assert) => {
-    // (a World root is the world layer's: the game asks gfx.world for it, as mod.json does, not ui.hud)
+    // (a World root is the world layer's: the game asks gfx.world for it, as mod.toml does, not ui.hud)
     game.revoke("gfx.world");
     game.enterMap("test-field");
     game.setActor("a", { type: "Enemy_Octorok", life: 8, maxLife: 8, position: { x: 0, y: 0, z: -5 } });

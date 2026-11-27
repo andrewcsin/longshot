@@ -5,7 +5,7 @@ server, tells it each map Link enters, and logs what comes back.
 
 What it shows:
 
-- a server declared in `mod.json`'s `net` (`"wss://echo.example.org"`), which is the permission
+- a server declared in `mod.toml`'s `net` (`"wss://echo.example.org"`), which is the permission
   `net:wss://echo.example.org` the player grants; Longshot's network broker makes the connection, not the game;
 - `connect()` of `longshot/net` resolving to a `Socket`, its `message` and `closed` events heard at the frame's serial
   phase, and `send()` of a text line;

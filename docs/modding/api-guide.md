@@ -38,12 +38,12 @@ import, it cannot reach.
 | `longshot/input` | The controller: the mod's actions, the pad as the game reads it, a filter on it, presses, rumble, the mouse | [Input](input.md) |
 | `longshot/camera` | The camera: its view each frame, and an override | [Camera](camera.md) |
 | `longshot/ui` | The mod's UI in TSX: the HUD, windows, a settings page, labels over the world, slots | [Mods' UI](ui.md) |
-| `longshot/settings` | The settings `mod.json` declares: `get`, `set`, `changed` | [Settings](settings.md) |
+| `longshot/settings` | The settings `mod.toml` declares: `get`, `set`, `changed` | [Settings](settings.md) |
 | `longshot/permissions` | What the player granted, and asking for an optional permission | [Permissions](#permissions-and-optional-permissions) |
 | `longshot/time` | Real-time timers: `after`, `every`, and when the game started (`gameStarted`) | [Dev mode](dev.md#timers) |
 | `longshot/dev` | Values kept across a hot reload, and `reloading` | [Dev mode](dev.md) |
 | `longshot/mods` | Other mods: their exports, events between mods, registries, claims | [Mods together](mods-together.md) |
-| `longshot/net` | WebSockets and HTTPS to the servers `mod.json` declares and the player grants | [The network](net.md) |
+| `longshot/net` | WebSockets and HTTPS to the servers `mod.toml` declares and the player grants | [The network](net.md) |
 | `longshot/worker` | Heavy work on a thread of its own, by messages | [Workers](workers.md) |
 | `longshot/gfx` | Screen effects (GLSL shaders) and shapes drawn inside the 3D scene | [Screen effects](gfx.md), [World drawing](world.md) |
 | `longshot/content` | What a mod adds to the game (items, actors, models, placements, texts, flags, behaviour trees), declared once at the start, and the game's data read back (`read`) | [Content](content.md) |
@@ -52,7 +52,7 @@ import, it cannot reach.
 | `longshot/files` | The mod's own files, read-only: text, bytes, JSON, and the list of them; a JSON file is a module too (`with { type: "json" }`) | [A mod's own files](data-files.md) |
 | `longshot/world` | The maps Link can be taken to (`destinations()`, `travel()`), the world's state by name (`states()`, `state()`, `setState()`), and a ray against the game's scenery (the ground and walls, not actors), answered a frame later (Preview: not in any game build yet, `has("world.ray")` is false) | [Writes](writes.md#the-worlds-state), [Reference](reference.md#longshotworld) |
 | `longshot/memory`, `longshot/romfs`, `longshot/hooks` | The unsafe tier: the game's memory by address, its files, and a mod's own hook sites | [Unsafe mods](unsafe.md) |
-| `longshot/ipc` | Another program's local socket or named pipe, ones `mod.json` declares (system mods only for now: the Discord status) | [Local IPC](ipc.md) |
+| `longshot/ipc` | Another program's local socket or named pipe, ones `mod.toml` declares (system mods only for now: the Discord status) | [Local IPC](ipc.md) |
 
 The table generated from the API's schema, with every module's exports and permissions, is in
 [the author's guide](scripting.md#the-api).
@@ -158,7 +158,7 @@ try {
 }
 ```
 
-A feature the mod cannot do without goes in `mod.json`'s `requires`: on a build without it the mod stays off and says
+A feature the mod cannot do without goes in `mod.toml`'s `requires`: on a build without it the mod stays off and says
 why, and `Longshot.exe mod types` tells TypeScript that its fields are never `null`. `has()` takes any text and answers
 `false` for a name this API does not have, so a mod written for a newer API asks rather than throws. More:
 [supporting several game builds](scripting.md#supporting-several-game-builds).
@@ -205,11 +205,11 @@ The rules of every mod combine the same way every time (the scales, then the add
 Some things only one mod can have at a time: the camera, the controller taken whole, the reward table. A mod **claims**
 them. An API call that needs a claim takes it (`camera.override()`, an exclusive `pad.intercept`), and another mod's call
 then throws `ClaimError`, naming the `claim` and its `holder`. It is given back when the handle is released or the mod
-stops. A mod that always takes one says so in `mod.json`, so that two such mods are found to conflict before the game
+stops. A mod that always takes one says so in `mod.toml`, so that two such mods are found to conflict before the game
 starts:
 
-```json
-"claims": ["camera"]
+```toml
+claims = ["camera"]
 ```
 
 `claimant(claim)` of `longshot/mods` says which mod holds or declares a claim. More:
@@ -264,13 +264,13 @@ not 500. The [mod inspector](system-mods.md#the-mod-inspector) (F8) shows each m
 
 ## Permissions and optional permissions
 
-A call without its permission throws `PermissionError`, whose `permission` names it. `mod.json` lists what the mod needs
+A call without its permission throws `PermissionError`, whose `permission` names it. `mod.toml` lists what the mod needs
 (`permissions`: the player is asked for these when turning it on) and what it may ask for while it runs
 (`optionalPermissions`: asked only when a feature of the mod needs it).
 
-```json
-"permissions": ["state.read"],
-"optionalPermissions": ["ui.hud"]
+```toml
+permissions = ["state.read"]
+optionalPermissions = ["ui.hud"]
 ```
 
 ```tsx
@@ -293,7 +293,7 @@ settings, `longshot/permissions`, `longshot/dev`, `longshot/time` and `longshot`
 
 ## Multiplayer modes
 
-`mod.json`'s `multiplayer` says who in a co-op room needs the mod:
+`mod.toml`'s `multiplayer` says who in a co-op room needs the mod:
 
 | `multiplayer` | Means | For |
 |---|---|---|

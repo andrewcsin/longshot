@@ -13,12 +13,10 @@ engine only opens the endpoint and moves bytes. The engine behind it is the netw
 
 ## Declaring the endpoints
 
-```json
-{
-  "id": "system/example",
-  "permissions": ["ipc"],
-  "ipc": ["unix:$XDG_RUNTIME_DIR/app-ipc-{0-9}", "unix:/tmp/app-ipc-{0-9}", "pipe:app-ipc-{0-9}"]
-}
+```toml
+id = "system/example"
+permissions = ["ipc"]
+ipc = ["unix:$XDG_RUNTIME_DIR/app-ipc-{0-9}", "unix:/tmp/app-ipc-{0-9}", "pipe:app-ipc-{0-9}"]
 ```
 
 - `ipc` lists 1 to 32 patterns, each at most 200 bytes. `unix:` and a path, or `pipe:` and a pipe's name (the part after

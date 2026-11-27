@@ -2,7 +2,7 @@
 // changes. A flag counts as done when it reads anything but 0 (a switch reads 0 or 1, a counter more).
 //
 // On a game build that cannot read flags, it says so once and does nothing more, rather than keeping itself off
-// (which "requires": ["game.flags"] in mod.json would do).
+// (which "requires": ["game.flags"] in mod.toml would do).
 
 import { has } from "longshot";
 import { flags, update } from "longshot/game";

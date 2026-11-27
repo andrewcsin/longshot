@@ -17,12 +17,15 @@ never operate the Insert menu or answer a permission prompt.
 
 ## Actions: keys and buttons the player binds
 
-Declare a **keybind setting** in `mod.json`, and ask for its action:
+Declare a **keybind setting** in `mod.toml`, and ask for its action:
 
-```json
-"settings": [
-  { "id": "turbo", "type": "keybind", "label": "Hold for turbo A", "default": "T", "pad": "zl+zr" }
-]
+```toml
+[[settings]]
+id = "turbo"
+type = "keybind"
+label = "Hold for turbo A"
+default = "T"
+pad = "zl+zr"
 ```
 
 ```js
@@ -106,7 +109,7 @@ pad.intercept((draft) => {
 - `intercept` returns a subscription: `off()` ends the filter.
 - **Taking the controller away** (a photo mode, a cutscene editor) is `pad.intercept(fn, { exclusive: true })`. It takes the
   claim `input.pad`: the filter runs after every other mod's and has the last word, and another mod asking for the claim
-  gets `ClaimError` naming this one. Declare `"claims": ["input.pad"]` in `mod.json` when the mod always takes it, so two
+  gets `ClaimError` naming this one. Declare `"claims": ["input.pad"]` in `mod.toml` when the mod always takes it, so two
   such mods are found to conflict before the game starts.
 
 ## Pressing buttons for the player

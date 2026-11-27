@@ -77,7 +77,7 @@ export default {
     await assert.rejects(game.start(), /PermissionError: longshot\/game update\.on\(\)/);
   },
 
-  "a build without the frame event refuses the subscription (so mod.json requires it)": async (game, assert) => {
+  "a build without the frame event refuses the subscription (so mod.toml requires it)": async (game, assert) => {
     game.removeFeature("game.frame");
     await assert.rejects(game.start(), /NotAvailableError: longshot\/game frame\.on\(\): this game build has no "game\.frame"/);
   },

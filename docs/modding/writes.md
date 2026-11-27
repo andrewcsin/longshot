@@ -40,11 +40,11 @@ field leaves the others unwritten too. A field left out (or `undefined`) is not 
 not have is an `ArgumentError`.
 
 **The permission.** Each needs `state.write`, which the player is told as "Can change your game and what gets saved",
-a medium risk (the spec's 12.4). Ask for it in `mod.json` beside `state.read`:
+a medium risk (the spec's 12.4). Ask for it in `mod.toml` beside `state.read`:
 
-```json
-"permissions": ["state.read", "state.write"],
-"multiplayer": "all"
+```toml
+permissions = ["state.read", "state.write"]
+multiplayer = "all"
 ```
 
 Without it every write throws `PermissionError`, before anything else is looked at. A mod that changes the game is not

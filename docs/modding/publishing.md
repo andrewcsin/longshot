@@ -11,7 +11,7 @@ store](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/
 | Source | What it is | Its releases |
 |---|---|---|
 | **A repo** | an index of many mods, `longshot-repo.json`, signed: at the root of a git repository, or at an HTTPS URL (a static site) | the index's entries |
-| **A single mod in git** | a git repository with `mod.json` at its root, or at a folder (`--path DIR`, or `?path=sub/dir` in the URL) | its tags: a tag named as a version (`v1.2.0`, `1.2.0`) is that version, any other tag the version its `mod.json` has there (the newest 32 tags); with "follow the branch" (`--follow-branch`) the default branch's newest commit too, as a pre-release |
+| **A single mod in git** | a git repository with `mod.toml` at its root, or at a folder (`--path DIR`, or `?path=sub/dir` in the URL) | its tags: a tag named as a version (`v1.2.0`, `1.2.0`) is that version, any other tag the version its `mod.toml` has there (the newest 32 tags); with "follow the branch" (`--follow-branch`) the default branch's newest commit too, as a pre-release |
 | **A single `.lsmod`** | an HTTPS URL to a package | one release, a new one when the file at the URL changes |
 
 A git URL is `https://...`, a forge's repository page, `ssh://...` or `git@host:path`; it is fetched shallow. A

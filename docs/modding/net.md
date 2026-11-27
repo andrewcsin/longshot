@@ -7,12 +7,10 @@ behind it is described for contributors in [broker-net.md](../dev/reference/brok
 
 ## Declaring the servers
 
-```json
-{
-  "id": "mooki/ap-client",
-  "net": ["wss://ap.example.org:38281", "https://api.example.org"],
-  "optionalPermissions": ["net:https://api.example.org"]
-}
+```toml
+id = "mooki/ap-client"
+net = ["wss://ap.example.org:38281", "https://api.example.org"]
+optionalPermissions = ["net:https://api.example.org"]
 ```
 
 - `net` lists the origins the mod may reach: `wss://host[:port]` for WebSockets and `https://host[:port]` for requests.

@@ -54,7 +54,7 @@ checked against what the mod started with (by name, size and time; dot files and
    `script runtime: <id>: reloading (its files changed)` in the log.
 
 The game's state, the mod's [storage](storage.md) and its [settings](settings.md) stay as they are: a reload is the
-same mod starting again in the same game. Its `mod.json` is not read again: a change of its permissions, settings or
+same mod starting again in the same game. Its `mod.toml` is not read again: a change of its permissions, settings or
 entry takes a start of the game again (close the game and `mod run` again). It starts with the permissions granted *now*: one the player took back in the Mods
 tab since is not there, and one they granted is.
 
@@ -66,8 +66,8 @@ sandbox's default). In one the system could not confine its row says "the game i
 and the log's `sandbox:` lines say why.
 
 A **packed** mod (`.lsmod`) the launcher replaces while the game runs is unpacked again and reloaded the same way, when
-its switch takes effect at once (a script and nothing else) and its `mod.json` is the same; otherwise its line in the
-Mods tab says to restart. A change of a mod's `mod.json`, `exefs/`, `native/`, `sites.toml` or `cheats/` is never applied
+its switch takes effect at once (a script and nothing else) and its `mod.toml` is the same; otherwise its line in the
+Mods tab says to restart. A change of a mod's `mod.toml`, `exefs/`, `native/`, `sites.toml` or `cheats/` is never applied
 while the game runs: the Mods tab says "Changed while the game runs: ... Restart the game to apply it". In a co-op room
 (once co-op is built) nothing is applied until the room lets the mods go.
 
@@ -75,7 +75,7 @@ while the game runs: the Mods tab says "Changed while the game runs: ... Restart
 
 > **Not in this Longshot yet.** A mod added to or removed from the profile's `mods` folder or the profile's list, or a package
 > replaced, while the game runs: those are logged and apply at the next start. `profile.json` is read again when it
-> changes: a switch it changed is applied while the game runs. A change of a mod's `mod.json`, `exefs/`, `native/`,
+> changes: a switch it changed is applied while the game runs. A change of a mod's `mod.toml`, `exefs/`, `native/`,
 > `sites.toml` or `cheats/` checks the mods' code against the build again, and the Mods tab offers **Restart** to
 > apply it. The Mods tab does not show the map's reload line yet; dev mode makes the reload by itself, and the log says
 > when one is offered.
@@ -126,7 +126,7 @@ What it does not do while the game runs, each said in the log and on the Mods ta
   on next load; adding keys, rows or text does not until the restart.
 - **A move, or a switch, in the Mods tab since the start**: the layers are the start's, so changes wait for the next
   start until the list is as it was (this Longshot does not rebuild the layers for a switch or a move yet).
-- A packed mod (`.lsmod`), a mod's `mod.json`, and the texture packs (`gfx.textures`) are as at the start.
+- A packed mod (`.lsmod`), a mod's `mod.toml`, and the texture packs (`gfx.textures`) are as at the start.
 
 ## Source maps
 

@@ -2,7 +2,7 @@
 
 > **This is not an example to follow, and not a mod to install or publish.** It breaks the modding API's rules on
 > purpose, so that its tests can check the fake game turns each misdeed into the fault the docs promise, and goes on.
-> Its `mod.json` says so in a field of its own (`x-test-only`) and has no `license`, which the portal requires.
+> Its `mod.toml` says so in a field of its own (`x-test-only`) and has no `license`, which the portal requires.
 
 **It is TypeScript, as every example is, and its wrong calls are marked so**: it passes the API wrong types
 (`has(42)`, `flags.has()` with no argument, `player.set({ mana: 1 })`, an assignment to the frozen module), which the type

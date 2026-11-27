@@ -3,14 +3,14 @@
 This folder is a Longshot script mod, `{{id}}`, made with `Longshot.exe mod init`. You (the agent) change it with the
 person you work for. Read the guide first: `agents.md` in https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/modding, then
 `getting-started.md` and `scripting.md` beside it. The API's types are in `types/longshot.d.ts`, written by
-`Longshot.exe mod types` (and `Longshot.exe mod init`) from `mod.json`'s `requires` and settings.
+`Longshot.exe mod types` (and `Longshot.exe mod init`) from `mod.toml`'s `requires` and settings.
 
 ## The loop
 
 Every command is the builder's own, `Longshot.exe mod <command>` (on Linux the builder binary takes the same
 commands): nothing else to install, no checkout needed. Each takes the mod's folder, this one by default.
 
-1. `Longshot.exe mod check --types` after each change: mod.json, the modules compiled with the game's compiler, lint,
+1. `Longshot.exe mod check --types` after each change: mod.toml, the modules compiled with the game's compiler, lint,
    the sites, assets and the permissions the code uses against those declared, and the types with TypeScript 7's tsgo.
    `Longshot.exe mod types` again after a change of `requires` or settings.
 2. `Longshot.exe mod test` runs `test/` headless on the game's own engine over a fake game: no game needed. Add a test

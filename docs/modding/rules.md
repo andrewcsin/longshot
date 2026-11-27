@@ -275,13 +275,13 @@ and `game.skips` lists them. Where the sites are and what a run has to confirm:
 
 Beside the named rules above, a mod can put rules on the game's hook sites itself: a fixed list of templates
 (`set`, `scale`, `add`, `min`, `max`, `or`, `and`, `when`, `keep`, `capture`, `answer`) over a site's arguments and
-fields, run natively at every hit, reading values the mod's script publishes. Declare the values in `mod.json`, put the
+fields, run natively at every hit, reading values the mod's script publishes. Declare the values in `mod.toml`, put the
 rules in `rules.toml` beside it (or set them from the script with `hooks.setRules(text)`), and publish the values from
 the script:
 
-```json
-"snapshot": { "fov": "f32" },
-"permissions": ["hooks.change"]
+```toml
+snapshot = { fov = "f32" }
+permissions = ["hooks.change"]
 ```
 
 ```toml

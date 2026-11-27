@@ -2,7 +2,7 @@
 // (system/discord), as another mod's API: "Speedrun: split 3" over the area, with Discord's clock counting from the
 // split's start. Back on the title screen (the run is over) it clears its status, and Longshot's own shows again.
 //
-// system/discord is a system mod: it ships with Longshot, so there is nothing to install, and mod.json names it as an
+// system/discord is a system mod: it ships with Longshot, so there is nothing to install, and mod.toml names it as an
 // optional dependency ("? system/discord >= 0.3.0"): this mod runs whether or not the player has the Discord status
 // switched on. An optional dependency on a system mod is imported like a required one (its exports are always known);
 // while it is off, each call is refused with ModCallError (reason "not-running"). The types of "mod:system/discord"

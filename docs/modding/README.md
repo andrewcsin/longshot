@@ -19,7 +19,7 @@ Most mods are script mods, often with some files of their own.
 
 ## Where to start
 
-1. **[Your first mod](getting-started.md)**: a tutorial, from `Longshot.exe mod init` to a packed mod: `mod.json`, a
+1. **[Your first mod](getting-started.md)**: a tutorial, from `Longshot.exe mod init` to a packed mod: `mod.toml`, a
    script, the game's reload, tests, a HUD, a setting, check and pack. It needs only the launcher's builder and a game
    it built: the builder's `Longshot.exe mod` commands make, check, test, run and pack a mod ([the tools](tools.md)).
    No Node, no checkout, no build step: the game compiles a mod's TypeScript itself. TypeScript 7 (tsgo), the type
@@ -40,7 +40,7 @@ How to do one thing, each starting with an example:
 
 - [Mods' UI](ui.md): components in TSX over primitives the game lays out and draws, interned styles with states and
   theme tokens, the kit, the HUD, windows, the settings page, labels over the world, slots, virtualised lists.
-- [Settings](settings.md): declared in `mod.json`, drawn by the game in the Mods tab, read with `longshot/settings`.
+- [Settings](settings.md): declared in `mod.toml`, drawn by the game in the Mods tab, read with `longshot/settings`.
 - [Translations](i18n.md): a mod's texts in the player's language, `strings/<lang>.json` and `longshot/i18n`.
 - [Storage](storage.md): a mod's own data in three scopes (with the mod, with the mod list, with the save slot).
 - [Input](input.md): actions the player binds, the controller, a filter on what the game reads, rumble, the mouse.
@@ -77,7 +77,7 @@ How to do one thing, each starting with an example:
   `pack`, `anim`, `publish`, `data`: your own game's names, and the sources and store commands), and what the builder's
   tools do not do yet.
 - [Publishing](publishing.md): releasing a mod with `mod publish`, repos and sources, and how a player trusts them.
-- [The manifest](manifest.md): every field of `mod.json`, versions, dependencies, and why a mod is off.
+- [The manifest](manifest.md): every field of `mod.toml`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
 - [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a
   mod, over `longshot/ipc`) and the settings that were the engine's.

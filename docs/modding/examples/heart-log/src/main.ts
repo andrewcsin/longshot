@@ -14,7 +14,7 @@ update.on(() => {
     last = null;
     return;
   }
-  // (never null here: mod.json requires player.state.life and player.state.maxLife, and types/longshot-env.d.ts,
+  // (never null here: mod.toml requires player.state.life and player.state.maxLife, and types/longshot-env.d.ts,
   //  which `Longshot.exe mod types` writes from "requires", tells TypeScript so)
   if (p.life !== last) {
     log.info(`hearts: ${p.life / 4} / ${p.maxLife / 4}`);   // life is in quarter hearts

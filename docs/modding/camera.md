@@ -55,7 +55,7 @@ view.release();                               // the game's camera is back at it
 
 - It takes the claim **`camera`**: one mod at a time sets the view. Another mod asking gets `ClaimError`, whose `holder`
   names the mod that has it, and the Mods tab shows who holds it and who was refused. Declare `"claims": ["camera"]` in
-  `mod.json`, so two camera mods are found to conflict before the game starts instead of when the player presses a key.
+  `mod.toml`, so two camera mods are found to conflict before the game starts instead of when the player presses a key.
 - The view is applied where the game builds its view each frame, after its own camera update: culling, the picture and the
   upscaler follow it. The game's camera keeps running underneath (its collision, lock-on and cutscene cameras), so releasing
   the override, or the mod stopping, gives the game's view back at once.

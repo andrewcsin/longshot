@@ -101,7 +101,7 @@ Open `longshot_log.txt` in the game folder's `logs` folder after a start:
 
 Some mods have an `exefs` folder with patch files (`.ips`, `.pchtxt`): a new menu page, a gameplay change, a frame
 rate patch. Longshot builds the game's code ahead of time, so such a patch is not read at a start: it goes in when the
-game is built, and only from a Longshot mod (a folder with `mod.json` in your profile's `mods` folder). A mod made for
+game is built, and only from a Longshot mod (a folder with `mod.toml` in your profile's `mods` folder). A mod made for
 emulators is imported once, which makes it a Longshot mod:
 
 ```text
@@ -109,7 +109,7 @@ Longshot.exe mod import <the mod's folder>
 ```
 
 1. **Import the mod.** A mod left in an emulator's layout in your profile's `mods` folder (`romfs`, `exefs` or
-   `cheats` folders and no `mod.json`) is left out: Longshot says so at each start, naming it, until it is imported.
+   `cheats` folders and no `mod.toml`) is left out: Longshot says so at each start, naming it, until it is imported.
 2. **Start Longshot.** It builds the patches of the mods that are on into the game. Only the game code the patches
    change is rebuilt, so this takes seconds to a minute or two.
 3. The Mods tab says for each mod whether its patches are built into the game.
@@ -130,8 +130,8 @@ Up to eight mods that change code are built this way, the first in your list. Th
 mod past those eight, one that brings a code module (`exefs/subsdk*`), and one that changes a byte such a mod changes
 too.
 
-A mod made for Longshot (a folder with `mod.json`) may bring an `exefs` folder too. Its patches are its own code: they
-go in only when its `mod.json` asks for the `exefs` permission and you accepted its warning in the Mods tab, and again
+A mod made for Longshot (a folder with `mod.toml`) may bring an `exefs` folder too. Its patches are its own code: they
+go in only when its `mod.toml` asks for the `exefs` permission and you accepted its warning in the Mods tab, and again
 after its patches change.
 
 A patch made for another version of the game is left out, and the tab says so.

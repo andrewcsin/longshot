@@ -8076,7 +8076,7 @@ void rt_home_frame() {
         uint64_t tsc = 0;
         if (act == rt_pin::Guard::Act::Home && !rt_home_read(h, c, idle, tsc))
             return rt_home_off("the processors' idle counts could not be read");
-        rt_at_home.store(act == rt_pin::Guard::Act::Home, std::memory_order_release);   // (before the move: a hold meeting it is seen)
+        if (act == rt_pin::Guard::Act::Home) rt_at_home.store(true, std::memory_order_release);   // (before the move: a hold meeting it is seen)
         if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to)) {   // (the process's affinity narrowed since the start)
             char why[96];
             std::snprintf(why, sizeof why, "SetThreadAffinityMask(%#llx) failed (%lu)", (unsigned long long)to,
@@ -8085,6 +8085,7 @@ void rt_home_frame() {
             return rt_home_off(why);
         }
         if (act == rt_pin::Guard::Act::Home) rt_home_keep(h, now, c, idle, tsc);
+        else rt_at_home.store(false, std::memory_order_release);   // (widened: after the move, so a hold before it is still seen)
         if (act == rt_pin::Guard::Act::Widen && g.holds <= 8)
             logf("vk: RX_VK_RT_HOME: held off its core (hold %llu): in %.1f ms it lost %.1f ms off the CPU outside its waits, and "
                  "every processor of its core was taken by others %.1f ms at least: free to move to %#llx for %.0f s",

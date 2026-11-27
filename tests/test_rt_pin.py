@@ -1319,6 +1319,19 @@ static void rescue() {
     CHECK(fx::game_plain == 1 && fx::game_timed == 8 && starve_n == 10, "armed during the plain wait: timed from then, until done "
           "(%d timed, %d plain, %d steps)", fx::game_timed, fx::game_plain, starve_n);
     rt_rescue = 1;
+    // (the guard's own widening: rt_at_home cleared only after its move, so a hold in that gap is still a rescue's to see:
+    // sol's sixth review)
+    frame(11.5, 9.0, 2.2, 1.5, 0);   // (the rescues of the waits above, counted)
+    until_home();
+    frames_for(1);
+    int at_widen = -1;
+    fx::on_aff = [&](HANDLE t, uint64_t m) { if (t == (HANDLE)1 && m == 0xffff && at_widen < 0) at_widen = rt_at_home.load(); };
+    frame(45, 8, 2, 45, 35);
+    fx::on_aff = nullptr;
+    CHECK(at_widen == 1 && !rt_at_home.load() && rt_home.guard.wide, "the guard's widening: home still said at its move (%d), "
+          "not after it", at_widen);
+    until_home();
+    CHECK(rt_at_home.load(), "home again: said");
     // (the guard off, 0: the plain wait, nothing armed)
     set_env("RX_VK_RT_HOME", "0");
     fx::reset(), rt_home = RtHome{}, rt_home_on = false, rt_rescue = 0;
@@ -1724,6 +1737,9 @@ def main():
             ("a rescue's window across a wide stay (round 8)", None,
              ("    if (!rt_at_home.load(std::memory_order_acquire)) return void(r.primed = false);   // (wide: a block there is not a hold)\n", ""),
              None),
+            ("home unsaid before the guard's own widening (round 9)", None,
+             ("        if (act == rt_pin::Guard::Act::Home) rt_at_home.store(true, std::memory_order_release);",
+              "        rt_at_home.store(act == rt_pin::Guard::Act::Home, std::memory_order_release);"), None),
             ("a rescue's window rounded down (round 8)", None, ("(t - r.t0 + 999999) / 1000000", "(t - r.t0) / 1000000"), None),
             ("a rescue's window not in its count (round 7)", None, ("<< 32) | ms, std::memory_order_release);", "<< 32), std::memory_order_release);"),
              None),

@@ -75,8 +75,7 @@ pub fn fields(root: &std::path::Path) -> Result<Vec<Field>, SchemaError> {
     let mut out: Vec<Field> = Vec::new();
     for f in order {
         let area = f.name.as_str();
-        let rel = format!("{}/mod.json", f.rel);
-        let text = super::read_text(&f.path.join("mod.json"))?;
+        let (rel, _, text) = f.manifest()?;
         let json: J = match serde_json::from_str(&text) {
             Ok(j) => j,
             Err(e) => return fail(&rel, format!("is not JSON: {e}")),

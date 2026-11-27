@@ -872,12 +872,12 @@ mod tests {
         let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
         let manifests: Vec<String> = std::fs::read_dir(&mods)
             .expect("game/mods")
-            .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("mod.json")).ok())
+            .filter_map(|e| {
+                let f = api::manifest::file::read(&e.ok()?.path(), 1 << 20).ok()??;
+                String::from_utf8(f.text).ok()
+            })
             .collect();
-        let declared = |k: &str| {
-            let (a, b) = (format!("\"id\": \"{k}\""), format!("\"id\":\"{k}\""));
-            manifests.iter().any(|m| m.contains(&a) || m.contains(&b))
-        };
+        let declared = |k: &str| manifests.iter().any(|m| api::manifest::native::declares(m, k));
         let unknown: Vec<&String> = frozen.iter().filter(|k| !declared(k) && k.as_str() != "discord_status").collect();
         assert!(unknown.is_empty(), "FROZEN keys no built-in mod declares: {unknown:?}");
         text.push_str(

@@ -43,6 +43,28 @@ pub struct Folder {
     pub compiled: PathBuf,
 }
 
+impl Folder {
+    /// Which manifest file it has, its path for errors and its path on the disk.
+    pub fn manifest_file(&self) -> Result<(mod_manifest::Format, String, PathBuf), SchemaError> {
+        let format = match mod_manifest::find(&self.path) {
+            Ok(Some(f)) => f,
+            Ok(None) => return fail(&self.rel, "has no mod.toml or mod.json"),
+            Err(e) => return fail(&self.rel, e.to_string()),
+        };
+        Ok((format, format!("{}/{}", self.rel, format.name()), self.path.join(format.name())))
+    }
+
+    /// Its manifest file (`mod.toml` or `mod.json`, exactly one): its path for errors (`game/mods/<name>/mod.toml`), its
+    /// path on the disk, and its JSON text (a `mod.toml`'s as the JSON of the same value).
+    pub fn manifest(&self) -> Result<(String, PathBuf, String), SchemaError> {
+        let (format, at, path) = self.manifest_file()?;
+        let text = std::fs::read(&path).map_err(|e| SchemaError::io(&path, e))?;
+        let json = mod_manifest::to_json(format, &text).map_err(|e| SchemaError::invalid(&at, e.to_string()))?;
+        let json = String::from_utf8(json.into_owned()).map_err(|e| SchemaError::invalid(&at, e.to_string()))?;
+        Ok((at, path, json))
+    }
+}
+
 /// The glslang `scripts/shaders.py` compiles Longshot's shaders with (mise.toml's test-deps).
 pub const PINNED_GLSLANG: &str = "16.6.0";
 
@@ -63,7 +85,7 @@ pub fn compiled_dir(root: &Path, name: &str) -> PathBuf {
 }
 
 /// The built-in Rust mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
-/// `mod.json` and a `Cargo.toml` (its crate, `sysmod-<name>`). The one walk of them: the game's registry
+/// manifest (`mod.toml` or `mod.json`) and a `Cargo.toml` (its crate, `sysmod-<name>`). The one walk of them: the game's registry
 /// (`longshot-game`'s build) and the tools' list of them (`api::system::native`) both take it.
 pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
     let base = paths::SYSTEM_MOD_DIR;
@@ -76,7 +98,7 @@ pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
         let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
         let Ok(name) = entry.file_name().into_string() else { continue };
         let path = dir.join(&name);
-        if path.is_dir() && path.join("mod.json").is_file() && path.join("Cargo.toml").is_file() {
+        if path.is_dir() && mod_manifest::has(&path) && path.join("Cargo.toml").is_file() {
             let compiled = compiled_dir(root, &name);
             out.push(Folder { rel: format!("{base}/{name}"), name, path, compiled });
         }
@@ -86,7 +108,7 @@ pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
 }
 
 /// The script system mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
-/// `mod.json` and no `Cargo.toml`.
+/// manifest (`mod.toml` or `mod.json`) and no `Cargo.toml`.
 pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
     let base = paths::SYSTEM_MOD_DIR;
     let dir = root.join(base);
@@ -98,7 +120,7 @@ pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
         let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
         let Ok(name) = entry.file_name().into_string() else { continue };
         let path = dir.join(&name);
-        if !path.is_dir() || !path.join("mod.json").is_file() || path.join("Cargo.toml").exists() {
+        if !path.is_dir() || !mod_manifest::has(&path) || path.join("Cargo.toml").exists() {
             continue;
         }
         if !id_name(&name) {
@@ -302,9 +324,7 @@ pub fn read_leaving(schema: &Schema, leave_uncompiled: bool) -> Result<(SystemMo
             left.push(folder.name.clone());
             continue;
         }
-        let at = format!("{}/mod.json", folder.rel);
-        let man_path = folder.path.join("mod.json");
-        let text = std::fs::read_to_string(&man_path).map_err(|e| SchemaError::io(&man_path, e))?;
+        let (at, _, text) = folder.manifest()?;
         let man = json::parse(&text).map_err(|e| SchemaError::invalid(&at, e))?;
         if man.get("id").and_then(J::as_str) != Some(format!("system/{}", folder.name).as_str()) {
             return fail(at, format!("its id is \"system/{}\" (a system mod's folder is its id's name)", folder.name));

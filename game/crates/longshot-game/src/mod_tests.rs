@@ -192,7 +192,7 @@ fn start(args: &[String]) -> c_int {
     let Some(asked) = asked.filter(|a| !a.is_empty() && a != "0") else { return -1 };
     let whole = made_whole(&asked);
     let dir = Path::new(trimmed(&whole));
-    let inside = (!dir.join("mod.json").is_file()).then(|| mods_in(dir));
+    let inside = (!api::manifest::file::has(dir)).then(|| mods_in(dir));
     let game_dir = paths::dir(Dir::Game).map_or_else(String::new, |g| g.to_string_lossy().into_owned());
     let planned = plan(&whole, inside.as_deref(), &game_dir, paths::switch("HOS_MOD_TESTS_OUT").as_deref());
     let p = match planned {
@@ -298,7 +298,7 @@ pub fn frame(main: &MainThread, rt: &mut Runtime) {
         match rt.loader.test_row(run.k) {
             TestRow::End => {
                 let why = (run.batch.kept() == 0)
-                    .then_some("no mod to test was found (a folder with mod.json, or a folder of them)");
+                    .then_some("no mod to test was found (a folder with mod.toml or mod.json, or a folder of them)");
                 finish(run, why);
                 return;
             }

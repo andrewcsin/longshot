@@ -1,4 +1,4 @@
-//! A mod's manifest, `mod.json`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
+//! A mod's manifest, `mod.toml` or `mod.json`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
 //! Every field, default and rule is written for mod authors in `docs/modding/manifest.md`; the launcher keeps the
 //! same rules and passes the same vectors (`tests/mod_vectors/manifest.json`: which manifests are taken, and which
 //! top-level field refuses the others). A change of a rule here is a change of those vectors and of that page.
@@ -7,6 +7,10 @@
 //! then read with serde into a tree, then checked field by field into a [`ModManifest`]. A refusal names the
 //! top-level field at fault ([`ManifestError::field`], `""` for the file itself), so the Mods tab and the launcher can
 //! point at it.
+//!
+//! A folder has exactly one of the two files ([`file`], the crate `mod-manifest`: every reader of a mod's folder finds
+//! it there); a `mod.toml` is read into the JSON of the same value and that JSON is judged here as a `mod.json`'s is
+//! ([`parse_as`]), so the two have one set of rules.
 //!
 //! Fields it does not know are ignored, `"$schema"` among them: the manifest's JSON Schema, which [`schema`] makes of
 //! the same limits and tables, for an author's editor.
@@ -20,6 +24,9 @@ pub mod permission;
 pub mod schema;
 pub mod setting;
 pub mod version;
+
+/// A mod folder's manifest file: which one, and its text as JSON.
+pub use mod_manifest as file;
 
 use serde_json::Value as J;
 
@@ -335,6 +342,15 @@ fn opt_str<'a>(root: &'a serde_json::Map<String, J>, field: &'static str) -> Res
 
 fn req_str<'a>(root: &'a serde_json::Map<String, J>, field: &'static str) -> Result<&'a str, ManifestError> {
     opt_str(root, field)?.map_or_else(|| bad(field, "missing"), Ok)
+}
+
+/// The manifest of a manifest file's text in `format` (a `mod.toml` read as the JSON of the same value, then judged as
+/// [`parse`] judges a `mod.json`), or why it is refused: a TOML syntax error names `mod.toml` and its line.
+pub fn parse_as(format: file::Format, text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
+    match file::to_json(format, text) {
+        Ok(json) => parse(&json, reader),
+        Err(e) => bad("", e.to_string()),
+    }
 }
 
 /// The manifest of a `mod.json`'s text, or why it is refused.

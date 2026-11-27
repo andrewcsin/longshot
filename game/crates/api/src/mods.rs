@@ -119,7 +119,7 @@ pub trait Mod: Send + 'static {
 pub type ModCtor = fn() -> Box<dyn Mod>;
 
 /// A built-in Rust mod, as the native mods' registry lists it. `longshot-game`'s build makes the list from
-/// `game/mods/*`: each folder with a `Cargo.toml` is one, its `mod.json` checked there by [`native::parse`]
+/// `game/mods/*`: each folder with a `Cargo.toml` is one, its manifest (`mod.toml` or `mod.json`) checked there by [`native::parse`]
 /// (`crate::manifest::native`), so a bad one fails the build.
 ///
 /// [`native::parse`]: crate::manifest::native::parse
@@ -128,9 +128,9 @@ pub type ModCtor = fn() -> Box<dyn Mod>;
 pub struct NativeMod {
     /// Its folder's name, `game/mods/<name>`; its id is `system/<name>`.
     pub name: &'static str,
-    /// Its `mod.json`, as the build embedded it.
+    /// Its manifest's text (`mod.toml`'s or `mod.json`'s), as the build embedded it.
     pub json: &'static str,
-    /// Its `mod.json` parsed, once, at its first use.
+    /// Its manifest parsed, once, at its first use.
     pub parsed: &'static std::sync::LazyLock<Manifest>,
     /// Its constructor.
     pub ctor: ModCtor,
@@ -147,16 +147,20 @@ impl NativeMod {
 
 /// A built-in Rust mod's one entry point, in its crate's `lib.rs`: `pub fn new() -> impl Mod`, the mod made of
 /// `$make`, for the native mods' registry (which calls it when the loader starts the mod), and a compile-time check
-/// that each setting key the code reads (`keys: [..]`) is one its `mod.json` declares. The crate's tests also get
-/// `manifest()`, its `mod.json` parsed.
+/// that each setting key the code reads (`keys: [..]`) is one its manifest declares. The crate's tests also get
+/// `manifest()`, its manifest parsed.
+///
+/// The manifest is the crate's `mod.json`; a mod whose manifest is its `mod.toml` says so with `manifest: "mod.toml"`
+/// (the file is embedded at compile time, so the macro is told which one).
 ///
 /// ```ignore
 /// api::native_mod!(FovMod, keys: [settings::FIELD_OF_VIEW]);
+/// api::native_mod!(FovMod, manifest: "mod.toml", keys: [settings::FIELD_OF_VIEW]);
 /// ```
 #[cfg(feature = "runtime")]
 #[macro_export]
 macro_rules! native_mod {
-    ($make:expr $(, keys: [$($key:expr),* $(,)?])? $(,)?) => {
+    (@with $make:expr, $file:literal $(, keys: [$($key:expr),*])?) => {
         /// The mod, not started: the native mods' registry's constructor (`longshot-game`), which the loader calls
         /// when it starts the mod.
         #[must_use]
@@ -164,22 +168,28 @@ macro_rules! native_mod {
             $make
         }
 
-        /// Its `mod.json` parsed, for its crate's tests (the game reads the registry's).
+        /// Its manifest parsed, for its crate's tests (the game reads the registry's).
         #[cfg(test)]
         #[allow(dead_code)]
         pub(crate) fn manifest() -> $crate::Manifest {
-            match $crate::manifest::native::parse(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/mod.json"))) {
+            match $crate::manifest::native::parse(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file))) {
                 Ok(n) => n.manifest,
-                Err(e) => panic!("mod.json: {e:?}"),
+                Err(e) => panic!(concat!($file, ": {:?}"), e),
             }
         }
 
         const _: () = {
-            const JSON: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/mod.json"));
+            const TEXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file));
             $($(assert!(
-                $crate::manifest::native::declares(JSON, $key),
-                concat!("a setting key the code reads is not in its mod.json: ", stringify!($key))
+                $crate::manifest::native::declares(TEXT, $key),
+                concat!("a setting key the code reads is not in its ", $file, ": ", stringify!($key))
             );)*)?
         };
+    };
+    ($make:expr, manifest: $file:literal $(, keys: [$($key:expr),* $(,)?])? $(,)?) => {
+        $crate::native_mod!(@with $make, $file $(, keys: [$($key),*])?);
+    };
+    ($make:expr $(, keys: [$($key:expr),* $(,)?])? $(,)?) => {
+        $crate::native_mod!(@with $make, "mod.json" $(, keys: [$($key),*])?);
     };
 }

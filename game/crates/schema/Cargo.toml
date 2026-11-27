@@ -8,6 +8,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# (a system mod's manifest file: mod.toml or mod.json)
+mod-manifest.workspace = true
 serde.workspace = true
 # (a manifest and a package.json read in their own order: the switches' table keeps a manifest's order)
 serde_json.workspace = true

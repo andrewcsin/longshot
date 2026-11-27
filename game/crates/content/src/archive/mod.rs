@@ -571,7 +571,7 @@ impl Archive {
     fn checked(src: Source, length: u64, limits: Option<&Limits>) -> Result<Archive, ArchiveError> {
         let lim = limits_of(limits);
         let entries = zip::read_entries(&src, length, &lim)?;
-        let manifest = entries.iter().rposition(|e| !e.folder && e.name == "mod.json");
+        let manifest = entries.iter().rposition(|e| !e.folder && mod_manifest::is_name(&e.name));
         Ok(Archive { src, length, entries, manifest })
     }
 
@@ -605,13 +605,18 @@ impl Archive {
         self.entries.iter().position(|e| e.name == name)
     }
 
-    /// Whether `mod.json` is at the archive's root: a package.
+    /// Whether a manifest (`mod.toml` or `mod.json`) is at the archive's root: a package.
     #[must_use]
     pub fn has_manifest(&self) -> bool {
         self.manifest.is_some()
     }
 
-    /// Whether it has no `mod.json` and a folder named romfs or exefs (any case) among the first four parts of a path:
+    /// Which manifest is at the archive's root, an error when both are.
+    pub fn manifest(&self) -> Result<Option<mod_manifest::Format>, mod_manifest::FindError> {
+        mod_manifest::choose(Path::new(""), |n| self.entries.iter().any(|e| !e.folder && e.name == n))
+    }
+
+    /// Whether it has no manifest and a folder named romfs or exefs (any case) among the first four parts of a path:
     /// an emulator mod's layout (docs/dev/reference/mods.md).
     #[must_use]
     pub fn is_emulator_mod(&self) -> bool {

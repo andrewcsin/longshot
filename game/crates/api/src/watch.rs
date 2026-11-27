@@ -189,12 +189,12 @@ const FNV: u64 = 0xcbf2_9ce4_8422_2325;
 
 impl HostWalk {
     fn shape_walk(&self, dir: &Path, name: &str, depth: usize, h: &mut u64) {
-        const MARKS: [&str; 4] = ["mod.json", "romfs", "exefs", "cheats"];
+        const MARKS: [&str; 5] = ["mod.toml", "mod.json", "romfs", "exefs", "cheats"];
         if depth > 0 && MARKS.iter().any(|m| dir.join(m).exists()) {
             // (a mod: its start parts, which a rescan reads; its served files are the layers' and its scripts the
             // reloads')
             let mut e = mix(FNV, name.as_bytes());
-            for part in ["mod.json", "sites.toml"] {
+            for part in ["mod.toml", "mod.json", "sites.toml"] {
                 e = mix(e, &self.file_sig(&dir.join(part)).to_le_bytes());
             }
             for part in ["exefs", "native", "cheats"] {
@@ -287,7 +287,7 @@ fn first_is(sub: &str, name: &str) -> bool {
 
 /// What a start makes of a mod folder: a change there is the rescan's.
 fn start_part(sub: &str) -> bool {
-    ["mod.json", "exefs", "native", "sites.toml", "cheats"].iter().any(|n| first_is(sub, n))
+    ["mod.toml", "mod.json", "exefs", "native", "sites.toml", "cheats"].iter().any(|n| first_is(sub, n))
 }
 
 fn earliest(a: Option<i64>, b: i64) -> Option<i64> {
@@ -1257,7 +1257,7 @@ mod tests {
         assert_eq!(under("a/hud/main.js", "a/hud"), Some("main.js"));
         assert_eq!(under("a/hud", "a/hud"), Some(""));
         assert_eq!(under("a/hudx/main.js", "a/hud"), None);
-        assert!(start_part("mod.json") && start_part("exefs/main.npdm") && !start_part("romfs/x"));
+        assert!(start_part("mod.json") && start_part("mod.toml") && start_part("exefs/main.npdm") && !start_part("romfs/x"));
         assert!(first_is("romfs/a", "romfs") && !first_is("romfsx", "romfs"));
         assert_eq!(Mode::from_switch(Some("0")), Mode::Off);
         assert_eq!(Mode::from_switch(Some("poll")), Mode::Poll);

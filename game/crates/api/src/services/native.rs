@@ -98,8 +98,8 @@ impl Services {
             }
         }
         for (name, dir) in folders {
-            // (a mod with mod.json never brings cheats: the C's rule)
-            if name == except || self.disk.kind(&dir.join("mod.json")).is_some() {
+            // (a mod with a manifest never brings cheats: the C's rule)
+            if name == except || crate::manifest::file::NAMES.iter().any(|n| self.disk.kind(&dir.join(n)).is_some()) {
                 continue;
             }
             let cheats = dir.join("cheats");

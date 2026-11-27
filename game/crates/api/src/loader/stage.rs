@@ -69,14 +69,15 @@ fn mix_str(h: u64, s: &str) -> u64 {
     mix(mix(h, s.as_bytes()), &[0])
 }
 
-/// A script module's name (what the plan's key reads by content): JavaScript, or the TypeScript the game compiles.
+/// A script module's name (what the plan's key reads by content): JavaScript, or the TypeScript the game compiles; and
+/// the manifest (`mod.toml` or `mod.json`).
 fn script_name(name: &str) -> bool {
     name.ends_with(".js")
         || name.ends_with(".mjs")
         || (name.ends_with(".ts") && !name.ends_with(".d.ts"))
         || name.ends_with(".tsx")
         || (name.ends_with(".mts") && !name.ends_with(".d.mts"))
-        || name == "mod.json"
+        || crate::manifest::file::is_name(name)
 }
 
 /// What the outputs read of the player's game: its text archives, tables, flag list and pause-menu table.

@@ -2,7 +2,7 @@
 //! folders: each `game/mods/<name>/` with a `Cargo.toml` is a Rust mod, its crate `sysmod-<name>` (a member of the
 //! workspace and of this crate's `[dependencies]`, which `tests/registry.rs` holds to the folders).
 //!
-//! Each mod's `mod.json` is read here by the game's own reader (`api::manifest::native::parse`, `api` without its
+//! Each mod's manifest (`mod.toml` or `mod.json`, the folder's one) is read here by the game's own reader (`api::manifest::native::parse`, `api` without its
 //! `runtime` feature): a bad one fails the build, naming the mod and the reader's error. The registry embeds the file
 //! and parses it once, at its first use, into the `&'static Manifest` the loader, the menu and the input read; the
 //! constructor (`sysmod_<name>::new`) runs only when the loader starts the mod.
@@ -32,22 +32,23 @@ fn main() {
         let name = e.file_name().to_string_lossy().into_owned();
         assert!(
             !e.path().join("Cargo.toml").is_file() || folders.iter().any(|f| f.name == name),
-            "game/mods/{name}: a built-in Rust mod has a mod.json"
+            "game/mods/{name}: a built-in Rust mod has a manifest (mod.toml or mod.json, one of them)"
         );
     }
     for f in folders {
-        found.push(read(&f.path, f.name));
+        let (_, at, json) = f.manifest_file().unwrap_or_else(|e| panic!("{e}"));
+        found.push(read(&f.path, f.name, &at, json));
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(out.join("registry.rs"), render(&found)).expect("registry.rs is written");
 }
 
-/// A mod's folder read and checked: its crate named as the registry names it, its `mod.json` the reader's.
-fn read(folder: &Path, name: String) -> Found {
+/// A mod's folder read and checked: its crate named as the registry names it, its manifest (`at`, the file `json`)
+/// the reader's.
+fn read(folder: &Path, name: String, at: &str, json: PathBuf) -> Found {
     let cargo = folder.join("Cargo.toml");
-    let json = folder.join("mod.json");
     let hooks = folder.join("src/hooks.rs");
-    for f in [&cargo, &json, &hooks] {
+    for f in [&cargo, &folder.join("mod.toml"), &folder.join("mod.json"), &hooks] {
         println!("cargo::rerun-if-changed={}", f.display());
     }
     let package = format!("sysmod-{name}");
@@ -57,11 +58,11 @@ fn read(folder: &Path, name: String) -> Found {
         "game/mods/{name}: a built-in Rust mod's crate is named {package} (its Cargo.toml's [package] name)"
     );
     let text = std::fs::read_to_string(&json)
-        .unwrap_or_else(|e| panic!("game/mods/{name}: a built-in Rust mod has a mod.json: {e}"));
+        .unwrap_or_else(|e| panic!("{at}: {e}"));
     match api::manifest::native::parse(&text) {
         Ok(n) if n.manifest.id == format!("system/{name}") => {}
-        Ok(n) => panic!("game/mods/{name}/mod.json: its id is {}, not system/{name}", n.manifest.id),
-        Err(e) => panic!("game/mods/{name}/mod.json is refused: \"{}\": {}", e.field, e.message),
+        Ok(n) => panic!("{at}: its id is {}, not system/{name}", n.manifest.id),
+        Err(e) => panic!("{at} is refused: \"{}\": {}", e.field, e.message),
     }
     let engine = std::fs::read_to_string(&hooks).is_ok_and(|s| s.contains("pub const ENGINE_CALLBACKS"));
     Found { krate: package.replace('-', "_"), json, engine, name }
@@ -78,7 +79,7 @@ fn render(found: &[Found]) -> String {
              // (checked by the build: never refused here)\n    \
              match api::manifest::native::parse(include_str!({:?})) {{\n        \
              Ok(n) => n.manifest,\n        \
-             Err(e) => unreachable!(\"game/mods/{}/mod.json was checked at the build: {{e:?}}\"),\n    }}\n}});\n",
+             Err(e) => unreachable!(\"game/mods/{}'s manifest was checked at the build: {{e:?}}\"),\n    }}\n}});\n",
             upper(&f.name),
             f.json.display().to_string(),
             f.name

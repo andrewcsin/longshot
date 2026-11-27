@@ -1197,4 +1197,13 @@ mod tests {
         assert!(read(&coded, true).unwrap_err().contains("codec"));
         assert!(read(&json!({"id": "t", "type": "toggle", "label": "T", "toggle": true}), true).is_err());
     }
+
+    #[test]
+    fn an_absent_keybind_part_is_null() {
+        // (a mod.toml cannot write null: leaving "pad" or "key" out says the same)
+        let with = |d: J| spec(json!({"id": "m", "type": "keybind", "label": "M", "default": d})).unwrap().default;
+        assert_eq!(with(json!({"key": "F7"})), with(json!({"key": "F7", "pad": null})));
+        assert_eq!(with(json!({"pad": "L"})), with(json!({"key": null, "pad": "L"})));
+        assert_eq!(with(json!({})), with(json!({"key": null, "pad": null})));
+    }
 }

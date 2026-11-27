@@ -20,7 +20,7 @@ use crate::bindings::Permission;
 
 /// Where the schema is served, what a `mod.json`'s `"$schema"` names: the website's copy of [`text`],
 /// `website/public/schemas/mod.schema.json` (`examples/mod_schema.rs` writes it, a test holds it to this).
-pub const URL: &str = "https://longshot.magicbean.dev/schemas/mod.schema.json";
+pub const URL: &str = super::file::SCHEMA_URL;
 
 /// The schema's file in a mod's folder, for an editor with no network.
 pub const LOCAL_FILE: &str = "types/mod.schema.json";
@@ -670,6 +670,21 @@ fn render(mut v: J) -> String {
 /// has one already or is not a JSON object. The rest of the text is kept as it is.
 #[must_use]
 pub fn with_ref(text: &str) -> Option<String> {
+    with_json_ref(text)
+}
+
+/// A `mod.toml`'s text with the schema named on its first line ([`super::file::SCHEMA_LINE`], as taplo and Even
+/// Better TOML read it) when its first line names none; `None` when it does (any `#:schema` line first is kept).
+#[must_use]
+pub fn toml_with_ref(text: &str) -> Option<String> {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if body.trim_start_matches([' ', '\t']).starts_with("#:schema") {
+        return None;
+    }
+    Some(format!("{}\n{body}", super::file::SCHEMA_LINE))
+}
+
+fn with_json_ref(text: &str) -> Option<String> {
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     let root: J = serde_json::from_str(body).ok()?;
     let obj = root.as_object()?;

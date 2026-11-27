@@ -1,4 +1,4 @@
-//! A built-in Rust mod's `mod.json` (`game/mods/<name>/mod.json` beside its `Cargo.toml`), read into the
+//! A built-in Rust mod's manifest (`game/mods/<name>/mod.toml` or `mod.json` beside its `Cargo.toml`), read into the
 //! [`Manifest`] the loader takes. The native mods' registry (`longshot-game`'s build) embeds it, checks it with
 //! [`parse`] when the game is built (a bad one fails the build, naming the mod and the error), and parses it once at
 //! its first use; [`declares`] checks at compile time that the keys a mod's code reads are its manifest's.
@@ -11,6 +11,9 @@
 //! [`decl_of`](crate::settings::decl::decl_of), as a script mod's is. A folder with a `Cargo.toml` is a Rust mod: its
 //! `mod.json` names no code. What a built-in mod's setting may have that a player's may not is a system mod's: a
 //! `"button"`, and until input movies name settings by key, a `legacyId`.
+//!
+//! The text embedded is the file's as written, either format: [`format_of`] tells them apart by their first character
+//! (a JSON manifest is an object, `{`; a TOML document never starts with one), so the registry's shapes hold either.
 
 use std::borrow::Cow;
 
@@ -48,13 +51,21 @@ fn strs(root: &Map<String, J>, field: &'static str) -> Result<Vec<&'static str>,
     }
 }
 
-/// A built-in Rust mod's `mod.json`, read and checked.
+/// The format of a built-in mod's embedded manifest text: JSON when its first character past spaces (and a byte-order
+/// mark) is `{`, TOML otherwise.
+#[must_use]
+pub fn format_of(text: &str) -> super::file::Format {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if body.trim_start().starts_with('{') { super::file::Format::Json } else { super::file::Format::Toml }
+}
+
+/// A built-in Rust mod's manifest (`mod.toml` or `mod.json`), read and checked.
 ///
 /// # Errors
 ///
 /// Why it is refused: what the system mods' reader refuses, or a built-in field that is wrong.
 pub fn parse(text: &str) -> Result<Native, ManifestError> {
-    let root: J = match serde_json::from_str(text) {
+    let root: J = match super::file::to_value(format_of(text), text.as_bytes()) {
         Ok(v) => v,
         Err(e) => return bad("", e.to_string()),
     };
@@ -95,11 +106,11 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
     })
 }
 
-/// Whether `json`, a built-in mod's `mod.json`, has a setting of id `key` (an `"id": "<key>"` pair; the top-level
-/// id, `system/<name>`, is never a setting's key): for [`native_mod!`](crate::native_mod)'s compile-time check of the
-/// keys its code reads.
+/// Whether `text`, a built-in mod's manifest, has a setting of id `key` (JSON's `"id": "<key>"`, TOML's
+/// `id = "<key>"`; the top-level id, `system/<name>`, is never a setting's key): for
+/// [`native_mod!`](crate::native_mod)'s compile-time check of the keys its code reads.
 #[must_use]
-pub const fn declares(json: &str, key: &str) -> bool {
+pub const fn declares(text: &str, key: &str) -> bool {
     const fn skip_ws(b: &[u8], mut i: usize) -> usize {
         while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
             i += 1;
@@ -120,12 +131,24 @@ pub const fn declares(json: &str, key: &str) -> bool {
         }
         true
     }
-    let (b, key) = (json.as_bytes(), key.as_bytes());
+    /// Whether `c` may be part of a bare TOML key.
+    const fn bare(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+    }
+    let (b, key) = (text.as_bytes(), key.as_bytes());
     let mut i = 0;
     while i < b.len() {
-        if at(b, i, b"\"id\"") {
-            let mut j = skip_ws(b, i + 4);
-            if j < b.len() && b[j] == b':' {
+        // (the key `id`: quoted, or bare with no key character either side)
+        let end = if at(b, i, b"\"id\"") {
+            Some(i + 4)
+        } else if at(b, i, b"id") && (i == 0 || !bare(b[i - 1])) && (i + 2 >= b.len() || !bare(b[i + 2])) {
+            Some(i + 2)
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            let mut j = skip_ws(b, end);
+            if j < b.len() && (b[j] == b':' || b[j] == b'=') {
                 j = skip_ws(b, j + 1);
                 if j < b.len() && b[j] == b'"' && at(b, j + 1, key) && at(b, j + 1 + key.len(), b"\"") {
                     return true;
@@ -207,5 +230,62 @@ mod tests {
         assert!(!declares(ONE, "field"), "a whole id, not its start");
         assert!(!declares(ONE, "Field of view"), "a label is no id");
         assert!(declares(r#"{"settings":[{"id"  :"a"}]}"#, "a"));
+    }
+
+    /// [`ONE`] in TOML.
+    const ONE_TOML: &str = r#"#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "system/t"
+name = "T"
+version = "1.2.3"
+description = "A test mod."
+api = "0.1"
+permissions = ["hooks.unsafe"]
+sites = ["camera.lens"]
+system = { enabled = "always" }
+
+[[settings]]
+id = "field_of_view"
+type = "slider"
+label = "Field of view"
+help = "Wider."
+min = 50
+max = 150
+step = 5
+default = 100
+unit = "%"
+place = { tab = "gameplay", before = "bug_report", order = 310 }
+store = "options"
+legacyId = 51
+presetExempt = true
+defaultText = "100% (original)"
+
+[[settings]]
+id = "no-clip_mode"
+type = "choice"
+label = "Mode"
+options = ["Off", "On"]
+default = 1
+store = "run"
+hints = ["", "Yes."]
+shownIf = "field_of_view"
+
+[[settings]]
+  id="reset"
+type = "button"
+label = "Reset"
+place = { tab = "graphics", order = 70 }
+"#;
+
+    #[test]
+    fn a_built_in_toml_manifest_is_its_json_twin() {
+        assert_eq!(format_of(ONE), super::super::file::Format::Json);
+        assert_eq!(format_of(ONE_TOML), super::super::file::Format::Toml);
+        assert_eq!(parse(ONE_TOML).unwrap(), parse(ONE).unwrap());
+        for key in ["field_of_view", "no-clip_mode", "reset"] {
+            assert!(declares(ONE_TOML, key), "{key}");
+        }
+        assert!(!declares(ONE_TOML, "field") && !declares("valid = \"a\"", "a"), "a whole key `id`, not a part");
+        let e = parse("id = \"system/t\"\nname = \n").unwrap_err();
+        assert!(e.field.is_empty() && e.message.starts_with("mod.toml:2: "), "{e}");
     }
 }

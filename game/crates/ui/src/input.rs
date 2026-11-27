@@ -253,6 +253,28 @@ pub struct Input {
 }
 
 impl Input {
+    /// This present's input over `earlier`, a present the UI did not take yet: what happened in that one (its presses,
+    /// its moves, its keys and text, its wheel, its time) is kept in this one, never lost because the UI's thread was
+    /// behind; the state (the pointer, the buttons held, the flags, the host) is this one's.
+    pub fn absorb(&mut self, earlier: Input) {
+        self.pressed |= earlier.pressed;
+        self.released |= earlier.released;
+        self.nav |= earlier.nav;
+        self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
+        self.dt += earlier.dt;
+        if !earlier.keys.is_empty() {
+            let mut keys = earlier.keys;
+            keys.append(&mut self.keys);
+            self.keys = keys;
+        }
+        if !earlier.text.is_empty() {
+            self.text.insert_str(0, &earlier.text);
+        }
+        if self.taken.is_none() {
+            self.taken = earlier.taken;
+        }
+    }
+
     /// Nothing at all happened: no tick is needed for it.
     #[must_use]
     pub fn is_idle(&self, last: &Input) -> bool {

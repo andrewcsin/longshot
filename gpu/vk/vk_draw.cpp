@@ -3861,7 +3861,7 @@ float upscale_lod_bias() {
         return std::isfinite(v) ? std::clamp(v, -3.0f, 0.0f) : -1.0f;
     }();
     const int up = fsr3_wanted() ? (int)upscaler_rows::FSR3 : temporal_mode();
-    return upscaler_rows::upscale_lod_bias_for(up, resolution_scale(), offset);   // (share in 1/10000 of the output; 0: Auto)
+    return upscaler_rows::upscale_lod_bias_for(up, effective_resolution_scale(), offset);   // (share in 1/10000 of the output; 0: Auto)
 }
 /// compare: the shader reads depth with a reference (a sampler without one cannot compare). one_level: the image bound with it
 /// has a single level, and the Anisotropic filtering row's anisotropy is not added (the game's own stays)

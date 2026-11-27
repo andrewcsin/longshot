@@ -4728,6 +4728,29 @@ uint64_t made_ring[32];
 int64_t made_ring_present = 0;
 void log_frame_stats() {
     log_slow_frame();
+    if (menu_drs_enabled()) {   // (longshot) Continuous framegen-aware host DRS: ~1 s native-present windows (RX_VK_DRS=0 skips completely)
+        static int64_t drs_n = 0, drs_gpu = 0, drs_draws = 0;
+        static auto drs_t = std::chrono::steady_clock::now();
+        static bool drs_init = false;
+        const auto drs_now = std::chrono::steady_clock::now();
+        if (!drs_init) {
+            int64_t d0 = 0, sk0 = 0, di0 = 0, pl0 = 0;
+            draw_stats(&d0, &sk0, &di0, &pl0);
+            drs_gpu = st_gpu_ns, drs_draws = d0, drs_t = drs_now, drs_n = 0, drs_init = true;
+        } else if (++drs_n >= 4) {
+            const double drs_secs = std::chrono::duration<double>(drs_now - drs_t).count();
+            if (drs_secs >= 1.0) {
+                int64_t d1 = 0, sk1 = 0, di1 = 0, pl1 = 0;
+                draw_stats(&d1, &sk1, &di1, &pl1);
+                if (drs_secs <= 3.0) {   // (discard multi-second stalls/loading pauses so they never poison native FPS)
+                    const double drs_gpu_ms = std::max<int64_t>(0, st_gpu_ns - drs_gpu) / (double)drs_n / 1e6;
+                    const double drs_dpf = std::max<int64_t>(0, d1 - drs_draws) / (double)drs_n;
+                    menu_drs_tick(drs_gpu_ms, drs_dpf, (double)drs_n / drs_secs);
+                }
+                drs_gpu = st_gpu_ns, drs_draws = d1, drs_t = drs_now, drs_n = 0;
+            }
+        }
+    }
     made_ring[presents % 32] = texture_made();
     made_ring_present = presents;
     if (presents % 600 == 0) programs_census_log("play");
@@ -8303,8 +8326,8 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (!menu_renderer_status(out)) return 0;
         out->input_held = menu_is_open() || ui_captures_input();
         out->hdr_native = dev.hdr && opts.hdr == 2;
-        out->dynres = resolution_auto() && !temporal_full_scale();
-        out->dynres_scale = temporal_full_scale() ? 10000 : resolution_scale();
+        out->dynres = effective_resolution_auto() && !temporal_full_scale();
+        out->dynres_scale = temporal_full_scale() ? 10000 : effective_resolution_scale();
         out->native_zstd = (uint8_t)std::clamp(native_zstd_default.load(std::memory_order_acquire), 0, 255);
         out->render_state = (uint8_t)((dev.hdr ? HOS_RENDER_HDR : 0) |
                                       (present_native_pq.load(std::memory_order_relaxed) ? HOS_RENDER_NATIVE_HDR : 0) |

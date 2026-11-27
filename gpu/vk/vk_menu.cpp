@@ -79,6 +79,7 @@
 #include "menu/reshade.h"
 #include "reshade/fx_runtime.h"   // (reshade::set_split: HOS_OPT_RESHADE_SPLIT)
 #include "auto_settings.h"
+#include "drs.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
@@ -1087,6 +1088,42 @@ int resolution_scale() {
     const float s = upscaler_rows::percent(ur::snap_render(upscaler(), opts.resolution)) / 100.0f;
     return s > 0 ? (int)(twelfths(s) * 10000.0f / 12.0f + 0.5f) : 0;   // (the twelfth game_size labels)
 }
+namespace {
+bool drs_enabled() {
+    static const bool on = [] {
+        if (!env_on_or("RX_VK_DRS", 1)) return false;
+        const char* s = getenv("HOS_RES_SCALE");
+        return !(s && *s);
+    }();
+    return on;
+}
+bool drs_integrated_gpu() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
+drs::State drs_state;
+// (packed (upscaler << 8) | resolution_id for lock-free reads from the host option query and sampler LOD bias)
+std::atomic<int> drs_active_packed{0};
+void drs_reset() {
+    drs_state.reset();
+    drs_active_packed.store(0, std::memory_order_relaxed);
+}
+int effective_resolution() {
+    const int saved = opts.resolution;
+    if (saved != 0) return saved;
+    const int u = upscaler();
+    if (!drs_enabled() || ur::full_scale(u)) return 0;
+    const int packed = drs_active_packed.load(std::memory_order_relaxed);
+    const int id = packed & 0xff;
+    if (id > 0 && (packed >> 8) == u) return id;
+    return drs::initial_stop(u, drs_integrated_gpu());
+}
+}   // namespace
+bool menu_drs_enabled() { return drs_enabled(); }
+bool effective_resolution_auto() { return effective_resolution() == 0; }
+int effective_resolution_scale() {
+    const int u = upscaler();
+    const int res = effective_resolution();
+    const float s = upscaler_rows::percent(ur::snap_render(u, res)) / 100.0f;
+    return s > 0 ? (int)(twelfths(s) * 10000.0f / 12.0f + 0.5f) : 0;
+}
 
 /// The usable GPUs counted (vk_main.cpp pick_device, gpu_device_cards filled): the row offers them, and a card the options file
 /// saved (gpu_device_id=) is found where it is in this run's list, whatever its place was (gpu_choice.h). One not here (taken
@@ -1442,6 +1479,35 @@ void menu_auto_tune(double gpu_ms, double draws, double fps) {
              "%d%% kept", tuning.fps_mid, cap, tuning.gpu_mid, 1000.0 / cap, ur::percent(v));
     }
     save();   // (after a step too: its steps, auto_steps=, so a restart before the next verdict keeps the no-seesaw rule)
+}
+
+/// (longshot) Continuous framegen-aware host DRS (drs.h) for Render resolution = Auto (opts.resolution == 0).
+/// Fed ~1 s native-present windows from vk_replay.cpp: never mutates saved opts.resolution or writes the options file.
+void menu_drs_tick(double gpu_ms, double draws, double native_fps) {
+    if (!drs_enabled()) return;
+    std::lock_guard lk(menu_mu);
+    const int u = upscaler();
+    drs::Sample s{};
+    s.gpu_ms = (float)gpu_ms;
+    s.draws = (float)draws;
+    s.native_fps = (float)native_fps;
+    s.cap_fps = fps_cap_now();
+    s.display_hz = (display_refresh_mhz() + 500) / 1000;
+    s.framegen_active = framegen_on();
+    s.fifo_vsync = menu_vsync() == 1;
+    s.fg_fixed_mult = opts.framegen >= 2 ? opts.framegen : 0;
+    s.upscaler = u;
+    s.saved_resolution = opts.resolution;
+    s.integrated_gpu = drs_integrated_gpu();
+    s.enabled = true;
+    const drs::Result r = drs::update(drs_state, s);
+    drs_active_packed.store(drs_state.resolution_id > 0 ? ((u << 8) | (drs_state.resolution_id & 0xff)) : 0,
+                            std::memory_order_relaxed);
+    if (r.action == drs::Action::StepDown || r.action == drs::Action::StepUp) {
+        samplers_changed();   // (keep upscaler texture LOD bias matched to the active DRS stop)
+        logf("vk: drs: %d%% -> %d%% (gpu %.1f ms / budget %.1f ms, native %.1f fps)",
+             r.old_percent, r.new_percent, gpu_ms, r.budget_ms, native_fps);
+    }
 }
 
 namespace {
@@ -1978,7 +2044,9 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
     probe_upscalers_first();
     std::lock_guard lk(menu_mu);
     // (#2434 f: the modules' own appliers, which read their fields from the snapshot and run their effects themselves)
+    const int prev_dlss = opts.dlss, prev_res = opts.resolution, prev_preset = opts.preset;
     for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(*now, *at_start);
+    if (opts.dlss != prev_dlss || opts.resolution != prev_res || opts.preset != prev_preset) drs_reset();
     menu_refresh = true;
     // (what the rows made of it goes back to the game: a value held to what runs here, a layout preset's bindings and
     // prompts, the host's controls; the game takes only what differs, and writes the file itself)

@@ -659,7 +659,14 @@ pub fn run_with(
         // (the first check's time from this program's start: longshot.json read and checked)
         let since = if std::mem::take(&mut first) { t.elapsed() } else { took };
         let said = stale.map_or("up to date", |s| s.why());
-        crate::output::log(format!("fast check: {said} ({:.1} ms)", since.as_secs_f64() * 1000.0));
+        let elapsed_ms = since.as_secs_f64() * 1000.0;
+        tracing::info!(
+            code = "fast_check",
+            elapsed_ms,
+            rebuild = stale.is_some(),
+            reason = said,
+            "fast check: {said} ({elapsed_ms:.1} ms)"
+        );
         build_core::report::Reporter::stdout(crate::output::chosen().format())
             .send(build_core::report::Event::PlayPlan { rebuild: stale.map(RebuildReason::why) });
     };

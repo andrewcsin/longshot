@@ -52,6 +52,7 @@ use std::process::ExitCode;
 
 mod after;
 mod dev;
+mod diagnostics;
 mod doctor;
 mod fetch_cmd;
 mod from_source;
@@ -977,6 +978,7 @@ fn version_line(pack: &[u8]) -> String {
 }
 
 fn main() -> ExitCode {
+    diagnostics::init();
     // (Windows: the version folder's Longshot.exe is a windowed program, release_cmd.rs: what it starts opens no window;
     // started from a terminal, it says what it does there)
     build_core::hidden_console();

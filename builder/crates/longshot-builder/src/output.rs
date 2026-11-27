@@ -60,11 +60,7 @@ pub fn json_requested(args: &[String]) -> bool {
 /// A builder diagnostic, formatted consistently with the selected output.
 pub fn log(text: impl Into<String>) {
     let text = text.into();
-    if chosen() == Output::Json {
-        build_core::report::Reporter::stdout(build_core::report::Format::Json).log(text);
-    } else {
-        eprintln!("longshot: {text}");
-    }
+    tracing::info!("{text}");
 }
 
 pub fn stdout(text: std::fmt::Arguments<'_>) {
@@ -86,9 +82,15 @@ pub fn stderr(text: std::fmt::Arguments<'_>) {
 pub fn tool_output(output: &std::process::Output) {
     use std::io::Write;
     if chosen() == Output::Json {
-        for line in [&output.stdout, &output.stderr].into_iter().flat_map(|bytes| bytes.split(|b| *b == b'\n')) {
-            if !line.is_empty() {
-                log(String::from_utf8_lossy(line).trim_end_matches('\r'));
+        for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+            for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+                tracing::info!(
+                    code = "tool_output",
+                    source = "tool",
+                    stream,
+                    "{}",
+                    String::from_utf8_lossy(line).trim_end_matches('\r')
+                );
             }
         }
     } else {

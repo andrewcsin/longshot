@@ -69,7 +69,7 @@ builds use their usual startup.
 | `compile_plan` | `changed`, `total` | Once the compile knows how many units it compiles of all of them (the others come from the store). |
 | `unit` | `name`, `seconds`, `result`: `compiled`, `cached`, `retried` (compiled again alone after failing among others) or `failed` | A unit of the compile done. |
 | `eta` | `seconds` | The compile's time left, from what earlier builds took on this PC. |
-| `log` | `text`, optional `source` (`game`) and `stream` (`stdout` or `stderr`) | A diagnostic from the builder or its game process. Game output is wrapped as log events while startup progress is forwarded directly. |
+| `log` | `text`, optional `level`, `target`, `code`, `fields`, `source` (`builder`, `tool`, or `game`) and `stream` (`stdout` or `stderr`) | A diagnostic. Traced CLI events include severity and Rust target. The `fast_check` event includes numeric `elapsed_ms`, boolean `rebuild`, and string `reason` in `fields`. Game output is wrapped as log events while startup progress is forwarded directly. |
 | `warning` | `code`, `text` | Something the player may want to know or fix, that does not stop the build. |
 | `check` | `ok`, `build` (main's build id, short), `text` | `longshot-builder check`'s answer. |
 | `stamps` | `stamps`: `{"compiler": ..., "translator": ...}` (the SHA-256 of tools.lock's compiler, sysroot and `cpm` lines; the shader translator's stamp, the renderer's `LONGSHOT_SHADER_STAMP`) | `longshot-builder stamps`'s answer: what a launcher keys a game folder's shader caches by (two builders with the same two keep each other's). A build writes both into `longshot_version.txt` (`compiler_stamp=`, `translator_stamp=`). |

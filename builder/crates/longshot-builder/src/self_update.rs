@@ -319,8 +319,12 @@ pub fn in_background(exe: &Path, own: Option<&str>, args: &mut Vec<String>) {
         let Ok(Some(to)) = check(&own, channel, &Cancel::default()) else { return };
         if s.answer == Some(true) {
             match update_to(&exe, &to, &r, &Cancel::default(), false) {
-                Ok(()) => crate::output::log(format!("updated to {to}, used from the next start")),
-                Err(e) => crate::output::log(format!("the update to {to} failed: {e}")),
+                Ok(()) => {
+                    tracing::info!(code = "update_installed", version = %to, "updated to {to}, used from the next start")
+                }
+                Err(e) => {
+                    tracing::warn!(code = "update_failed", version = %to, error = %e, "the update to {to} failed: {e}")
+                }
             }
         } else {
             s.offered = Some(to);

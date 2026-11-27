@@ -46,7 +46,7 @@ pub fn hold(profile: &Path) -> Result<Option<ProfileLock>, i32> {
         Ok(Some(lock)) => Ok(Some(lock)),
         Ok(None) => Err(said(profile, crate::output::chosen())),
         Err(e) => {
-            crate::output::log(format!("the profile can't be locked ({e}): a second start of it isn't stopped"));
+            tracing::warn!(code = "profile_lock_failed", error = %e, "the profile can't be locked ({e}): a second start of it isn't stopped");
             Ok(None)
         }
     }

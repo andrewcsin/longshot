@@ -1,6 +1,6 @@
-// The Insert menu's frame and its settings. Drawn with Dear ImGui over the window's image at the last step of a present
-// (menu_record; vk_imgui.h, in the game's style: vk_ui_theme.h), so it costs nothing while closed and it never touches the game's
-// picture, nor what frame interpolation sees. The FPS counter and the start-up screen are drawn the same way. F1 always
+// The Insert menu's frame and its settings. Drawn on the renderer's painter over the window's image at the last step of a
+// present (menu_record; vk_paint.h), so it costs nothing while closed and it never touches the game's picture, nor what
+// frame interpolation sees. The FPS counter is drawn the same way (in the game's style: vk_ui_theme.h). F1 always
 // opens and closes it, Insert too by default; the game gets no keyboard or gamepad input while it is open.
 // (longshot) Its body is the menu system mod's settings page (game/mods/menu, TypeScript, the Mods tab system mod's in its
 // Mods slot), drawn with the mods' UI: this file draws no row. It keeps the frame (the dimmed game, the banner, the help
@@ -42,12 +42,12 @@
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "../../game/game.h"   // (the game's: the Debug tab's inventory items, GAME_CHEAT_ITEMS)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
-#include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
+#include "vk_paint.h"   // (the renderer's side of the overlay: begin, fonts, record)
 #include "ui_draw.h"   // ((longshot) MKW_UI_OUT_*: what the hosted page asks
 #include "vk_ui.h"     // ((longshot) UI, the mods' UI in Rust: under the menu)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui_theme.h"
-#include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
+#include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
@@ -223,7 +223,6 @@ std::atomic<bool> open_now{false};
 bool menu_refresh = false;
 // (a value too long for its row, a GPU's name: the selected row's slides through it, a character a step, resting at
 // each end; the other rows end it with "...". The drawing (fit) says how far it can slide, menu_tick moves it)
-int marquee_pos = 0, marquee_max = 0;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
 std::atomic<bool> menu_inited{false};   // (menu_init ran: a snapshot is applied to the options from then on)
 LsSettings first_now{}, first_at_start{};   // (the snapshot handed over before menu_init: the start pass's)
@@ -338,7 +337,7 @@ int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 
 
 
 
-// ---- what is drawn: Dear ImGui over the window's image (vk_imgui.h) in the game's own style (vk_ui_theme.h). Built anew at each
+// ---- what is drawn: the painter's lists over the window's image (vk_paint.h) in the game's own style (vk_ui_theme.h). Built anew at each
 // present while something shows, from the menu's state (menu_tick and menu_record run on the presenting thread, one at a time:
 // present_image's lock); nothing at all while nothing shows ----
 std::mutex startup_mu;   // (the start-up screen's view, set from its own thread)
@@ -377,7 +376,7 @@ double fps_target_ms() {
 menu_hit::Map hits;      // (the menu's controls as last drawn: the mouse's, menu_tick)
 
 ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
-    ui::Ctx c{ImGui::GetForegroundDrawList(), ui::fonts(), 1, (float)w, (float)h, 0, pad_last};
+    ui::Ctx c{ui::frame_list(), ui::fonts(), 1, (float)w, (float)h, 0, pad_last};
     c.confirm_dot = menu_keys::dot(pad_confirm), c.back_dot = menu_keys::dot(pad_back);
     c.paste_dot = menu_keys::dot(pad_paste);   // (longshot: a text field's Paste)
     c.s = ui::unit((float)h, opts.menu_size, &c.safe);
@@ -387,67 +386,6 @@ ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
 /// The banner's height
 float banner_h(const ui::Ctx& c) { return std::max(52 * c.s, c.safe + 36 * c.s); }
 
-std::string mic_help_text(const char* help) {
-    // Whole-string lookup: translate each complete paragraph before joining the shared explanation.
-    return std::string(help ? i18n::tr(help) : "") + "\n\n" + i18n::tr(kMicLevelHelp);
-}
-std::string mic_meter_label(int state, int incoming, int adjusted) {
-    if (!(state & 1)) return i18n::tr("Test stopped");
-    char text[64];
-    snprintf(text, sizeof text, "Testing: %d%% -> %d%%", std::clamp(incoming, 0, 1000) / 10, std::clamp(adjusted, 0, 1000) / 10);
-    return i18n::tr(text);
-}
-std::string mic_meter_status(int state) {
-    if (!(state & 1)) return i18n::tr("Test stopped");
-    std::string text = i18n::tr(!(state & 2) ? "Microphone unavailable" : !(state & 8) ? "Waiting for samples" :
-                              (state & 16) ? "Clipping" : "");
-    if (state & 4) text += i18n::tr(text.empty() ? "Default fallback" : " (Default fallback)");
-    return text;
-}
-float mic_meter_height(ui::Ctx& c, float width) {
-    float status = 0;
-    for (int state : {0, 1, 5, 3, 7, 11, 15, 27, 31})
-        status = std::max(status, ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, mic_meter_status(state).c_str(), width, false));
-    return 42 * c.s + 8 * c.s + status + 14 * c.s;
-}
-void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b);
-/// label in room pixels: as it is when it fits; the selected row's slides through it (marquee_pos, marquee_max for menu_tick);
-/// another's ends with "..."
-/// (UTF-8: the byte offsets where its characters start, and the end; labels are cut and slid a character at a time, never
-/// inside one: a microphone's name can be in any script)
-std::vector<size_t> char_starts(const std::string& t) {
-    std::vector<size_t> at;
-    for (size_t i = 0; i < t.size(); i++)
-        if (((unsigned char)t[i] & 0xC0) != 0x80) at.push_back(i);
-    at.push_back(t.size());
-    return at;
-}
-std::string fit(ui::Ctx& c, ImFont* f, float px, float room, const std::string& label, bool sel) {
-    auto width = [&](const std::string& t) { return ui::size_of(f, px, t.c_str()).x; };
-    if (width(label) <= room) return label;
-    const std::vector<size_t> at = char_starts(label);
-    const int chars = (int)at.size() - 1;
-    if (sel) {   // (marquee_pos and marquee_max count characters)
-        int start = chars;   // (the last start that still shows the label's end)
-        while (start > 0 && width(label.substr(at[start - 1])) <= room) start--;
-        marquee_max = start;
-        const int from = std::min(marquee_pos, marquee_max);
-        int end = chars;
-        while (end > from + 1 && width(label.substr(at[from], at[end] - at[from])) > room) end--;
-        return label.substr(at[from], at[end] - at[from]);
-    }
-    int end = chars;
-    while (end > 1 && width(label.substr(0, at[end]) + "...") > room) end--;
-    std::string t = label.substr(0, at[end]);
-    while (!t.empty() && t.back() == ' ') t.pop_back();
-    return t + "...";
-}
-/// Keep translated microphone explanations readable in the available help area. Other help keeps its normal size.
-float mic_help_font_size(ui::Ctx& c, const char* help, float width, float height) {
-    for (float px = 18; px > 14; px -= 0.5f)
-        if (!help || ui::para(c, c.f.body, px * c.s, ImVec2(), 0, help, width, false) <= height) return px * c.s;
-    return 14 * c.s;
-}
 /// The menu's column: from the safe margin to about 58% of the width (wide enough for a row at any unit); the help box beside it,
 /// or, on a narrow window, over the column's foot (*narrow)
 void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, bool* narrow) {
@@ -458,78 +396,6 @@ void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, boo
     *narrow = *hx1 - *hx0 < 260 * s;
     if (*narrow) *hx0 = *x0 + 20 * s, *hx1 = *x1 - 20 * s;
 }
-void column(ui::Ctx& c, float x0, float x1, float top) {
-    const float s = c.s;
-    c.d->AddRectFilled(ImVec2(x0, top), ImVec2(x1, c.h), ui::kColumn);
-    c.d->AddLine(ImVec2(x0, top), ImVec2(x0, c.h), ui::alpha(ui::kEdge, 1), 2 * s);
-    c.d->AddLine(ImVec2(x1, top), ImVec2(x1, c.h), ui::alpha(ui::kEdge, 1), 2 * s);
-}
-ImVec2 name_end(-1, -1);   // (the last name cell's top right: a value cell starting there joins it, in Modern dark one box)
-/// (Modern dark) One half of a row's box, the name's (left) or the value's: drawn whole, rounded, past the seam, and cut at it on
-/// a whole pixel, so neither half's anti-aliased fringe or edge falls on the seam (no line where the two meet)
-void half_box(ui::Ctx& c, ImVec2 a, ImVec2 b, ImU32 fill, bool left) {
-    const float s = c.s, r = ui::kRound * s, ext = r + 4 * s;
-    const float seam = std::floor((left ? b.x : a.x) + 0.5f);
-    if (left) c.d->PushClipRect(ImVec2(std::floor(a.x) - 2, a.y - 2), ImVec2(seam, b.y + 2), true);
-    else c.d->PushClipRect(ImVec2(seam, a.y - 2), ImVec2(std::ceil(b.x) + 2, b.y + 2), true);
-    const ImVec2 p = left ? a : ImVec2(seam - ext, a.y), q = left ? ImVec2(seam + ext, b.y) : b;
-    c.d->AddRectFilled(p, q, fill, r);
-    c.d->AddRect(p, q, ui::kEdge, r, 0, std::max(1.0f, s));
-    c.d->PopClipRect();
-}
-/// A value cell's frame. Classic: a dark cell with a fine edge. Modern dark: next to its row's name cell (name_end), the name's
-/// box carried on over it (its seam covered), the value in a dark well inset in it; on its own, a rounded dark cell
-void value_frame(ui::Ctx& c, ImVec2 a, ImVec2 b, bool sel) {
-    const float s = c.s, r = ui::kRound * s, in = 4 * s;
-    if (r <= 0) {
-        c.d->AddRectFilled(a, b, ui::kCellDark);
-        c.d->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
-        return;
-    }
-    if (std::fabs(a.x - name_end.x) < 1 && std::fabs(a.y - name_end.y) < 1) {
-        half_box(c, a, b, sel ? ui::kCellNameSel : ui::kCellName, false);
-        c.d->AddRectFilled(a + ImVec2(in, in), b - ImVec2(in, in), ui::kCellDark, std::max(0.0f, r - s));
-    } else {
-        c.d->AddRectFilled(a, b, ui::kCellDark, r);
-        c.d->AddRect(a, b, ui::kEdge, r, 0, std::max(1.0f, s));
-    }
-}
-/// A value cell's selection: Classic, the ring around the cell; Modern dark, a crisp ring on its inner well
-void value_glow(ui::Ctx& c, ImVec2 a, ImVec2 b) {
-    const float s = c.s;
-    if (ui::kRound <= 0) return ui::glow(c, a, b);
-    c.d->AddRect(a + ImVec2(4 * s, 4 * s), b - ImVec2(4 * s, 4 * s), ui::kOutline, std::max(0.0f, (ui::kRound - 1) * s), 0, std::max(1.0f, 1.75f * s));
-}
-/// A slider's value cell; a display-only meter omits adjustment arrows and mouse track bounds.
-void slider_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* value, int permille, bool sel, float* t0, float* t1, bool adjustable = true) {
-    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = 18 * s;
-    const bool lit = sel && adjustable;
-    value_frame(c, a, b, sel);
-    if (lit) ui::gold(c, a + ImVec2(in, in), b - ImVec2(in, in));
-    const float x0 = a.x + in + 24 * s, x1 = b.x - in - 24 * s, xv = x0 + (x1 - x0) * permille / 1000.0f, ty = b.y - in - 5.5f * s;
-    const ImU32 track = lit ? ui::kTrackSel : ui::rgba(255, 255, 255, 40), done = lit ? ui::kGoldInk : ui::kAccent;
-    const ImU32 ink = lit ? ui::kGoldInk : (sel && !adjustable) ? ui::kDim : ui::kInk;
-    c.d->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(x1, ty + 1.5f * s), track, 1.5f * s);
-    c.d->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(xv, ty + 1.5f * s), done, 1.5f * s);
-    ui::diamond(c, ImVec2(xv, ty), 4.5f * s, done);
-    const std::string shown = fit(c, c.f.strong, px, b.x - a.x - 2 * in - (adjustable ? 48 : 16) * s, value, sel);
-    ui::text_mid_centre(c, c.f.strong, px, (a.x + b.x) * 0.5f, mid - 3 * s, ink, shown.c_str());
-    if (adjustable) {
-        const ImU32 arrow = lit ? ui::kGoldInk : ui::kDim;
-        ui::triangle(c, ImVec2(a.x + in + 11 * s, mid), 9 * s, 0, arrow), ui::triangle(c, ImVec2(b.x - in - 11 * s, mid), 9 * s, 1, arrow);
-    }
-    if (sel) value_glow(c, a, b);
-    *t0 = adjustable ? x0 : 0, *t1 = adjustable ? x1 : 0;
-}
-/// Read-only live meter in help, with no mouse-hit registration or adjustment arrows.
-void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b) {
-    const std::string label = mic_meter_label(mic_test_state, mic_levels[0], mic_levels[1]);
-    const std::string status = mic_meter_status(mic_test_state);
-    float unused0 = 0, unused1 = 0;
-    slider_cell(c, a, b, label.c_str(), std::clamp(mic_levels[1], 0, 1000), false, &unused0, &unused1, false);
-    if (!status.empty()) ui::para(c, c.f.body, 16 * c.s, ImVec2(a.x, b.y + 8 * c.s), ui::kSoft, status.c_str(), b.x - a.x);
-}
-
 // A report cannot format Options{} as a live list index, or format a hypothetical
 /// (the report's picture: the control bridge's kind of shot, of the next present, vk_replay.cpp shot_ask_next: an image and a
 /// buffer of its own, 1280x720, copied from the game's frame, which the menu is never drawn into, read back once the GPU is past it)
@@ -761,31 +627,13 @@ void draw_options(ui::Ctx& c) {
     float cx0, cx1, hx0, hx1;
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
-    c.d->PushClipRect(ImVec2(cx0, body[1]), ImVec2(cx1, body[3]), true);
+    c.d->PushClipRect(ui::Vec2(cx0, body[1]), ui::Vec2(cx1, body[3]), true);
     ui_draw_hosted(c.d);
     c.d->PopClipRect();
     ui_draw_hosted_bar(c.d);
 }
 
 void draw_menu(ui::Ctx& c);
-/// The menu's text sizes at this window's unit, baked ahead by vk_imgui.cpp a few a frame: the first open then draws with no
-/// glyphs to make (it took 2.6 ms at 1080p)
-float prebaked[2] = {0, 0};   // (the unit and the width prebake last did)
-/// The menu's unit now for a window w x h: whether prebake has not done it yet
-bool prebake_needed(uint32_t w, uint32_t h) {
-    float m = 0;
-    return ui::unit((float)h, opts.menu_size, &m) != prebaked[0] || (float)w != prebaked[1];
-}
-void prebake(const ui::Ctx& c) {
-    if (c.s == prebaked[0] && c.w == prebaked[1]) return;
-    prebaked[0] = c.s, prebaked[1] = c.w;
-    static const float points[] = {12, 12.5f, 13, 13.6f, 14, 14.28f, 14.5f, 15, 15.5f, 16, 16.5f, 17, 18, 18.5f, 19, 20, 21, 23, 24};
-    constexpr int n = sizeof points / sizeof points[0];
-    float px[n];
-    for (int i = 0; i < n; i++) px[i] = points[i] * c.s;
-    ui::prebake(px, n);
-}
-
 float menu_ox = 0;   // (the menu's column's left edge in the window: more than 0 only on a window wider than 16:9)
 /// The menu: the game dimmed across the whole window, the pages in a column as wide as a 16:9 screen of this height, in the
 /// middle (a window of 16:9 or narrower: the whole of it). The pages draw from 0 as on 16:9; their vertices and clip
@@ -807,13 +655,26 @@ void draw_menu(ui::Ctx& c) {
     // (a clip rectangle of the column's: moved with it; the whole window's (the dim's, and the draw list's own) stays, as it
     // holds the column wherever it is)
     for (int i = std::max(0, cmd0 - 1); i < c.d->CmdBuffer.Size; i++) {
-        ImVec4& r = c.d->CmdBuffer[i].ClipRect;
+        paint::Vec4& r = c.d->CmdBuffer[i].ClipRect;
         if (r.x <= 0 && r.z >= c.w) continue;
         r.x += menu_ox, r.z += menu_ox;
     }
     // (the draw list's current header, for whatever is drawn next: the window's again after the pages' pops)
 }
 
+
+// (the FPS counter below was written on Dear ImGui's draw list: its names, for the painter's, until the counter moves to a
+// mod and this goes with it)
+using ImVec2 = paint::Vec2;
+using ImU32 = paint::Col;
+using ImFont = paint::Font;
+using ImDrawList = paint::List;
+using ImDrawIdx = uint32_t;
+constexpr int IM_COL32_A_SHIFT = paint::kAlphaShift;
+constexpr int ImDrawFlags_None = 0;
+namespace ImGui {
+inline paint::Vec2 GetFontTexUvWhitePixel() { return paint::white_uv(); }
+}
 
 /// (the FPS counter's lines past the number) Text with a soft shadow: a thin dark outline, lighter than the number's, and a
 /// darker copy a step down, so it reads over sand and sky as over a dungeon. Digits on even steps (tabular: the widest
@@ -2346,26 +2207,16 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool ui = ui_shown();      // ((longshot) UI's frame: something to draw, or textures to take)
-    if (!start && !fps && !open && !ui) {   // (nothing shows: no ImGui frame, no render pass)
-        // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
-        // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
-        if (prebake_needed(w, h) && ui::begin(w, h)) {
-            ui::Ctx c = ui_ctx(w, h);
-            prebake(c);
-            ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
-            ui::record(cmd, index, w, h, colour_vision);
-            return;
-        }
+    if (!start && !fps && !open && !ui) {   // (nothing shows: no painter's frame, no render pass)
         ui::idle();
         return;
     }
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
-    prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (ui) ui_draw(c.d);   // ((longshot) UI: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
-    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }
 
@@ -2380,7 +2231,7 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     if (ui) ui_draw(c.d);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
-    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }
 

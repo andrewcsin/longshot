@@ -153,19 +153,19 @@ void draw_comparison(ui::Ctx& c, menu_hit::Map& hits) {
     const float row = 34 * s, gap = 5 * s;
     const float height = (row + gap) * (comparison.has_user_row() ? 3 : 2) + gap;
     const float x = (c.w - width) * 0.5f, y = c.h - c.safe - height;
-    const ImVec2 start(x, y), end(x + width, y + height);
+    const ui::Vec2 start(x, y), end(x + width, y + height);
     c.d->AddRectFilled(start, end, ui::kBox, 4 * s);
     c.d->AddRect(start, end, ui::kEdge, 4 * s);
     hits.clear(start.x, start.y, end.x, end.y);
     c.d->PushClipRect(start, end, true);
-    auto control = [&](CompareControl id, ImVec2 a, ImVec2 b, const char* label, bool arrows = false) {
+    auto control = [&](CompareControl id, ui::Vec2 a, ui::Vec2 b, const char* label, bool arrows = false) {
         const bool focused = id == comparison.focus;
         if (focused) ui::gold(c, a, b);
         else c.d->AddRectFilled(a, b, ui::kCellName);
         c.d->AddRect(a, b, focused ? ui::kGoldHi : ui::kEdge, 0, std::max(1.0f, s));
-        const ImU32 ink = focused ? ui::kGoldInk : ui::kInk;
+        const ui::Col ink = focused ? ui::kGoldInk : ui::kInk;
         const float arrow = arrows ? std::min(38 * s, (b.x - a.x) * 0.22f) : 0;
-        c.d->PushClipRect(ImVec2(a.x + arrow, a.y), ImVec2(b.x - arrow, b.y), true);
+        c.d->PushClipRect(ui::Vec2(a.x + arrow, a.y), ui::Vec2(b.x - arrow, b.y), true);
         ui::text_mid_centre(c, c.f.strong, 16 * s, (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f,
                             ink, label);
         c.d->PopClipRect();
@@ -194,7 +194,7 @@ void draw_comparison(ui::Ctx& c, menu_hit::Map& hits) {
     if (comparison.enabled && (!comparison.has_user_row() || !comparison.files.empty())) {
         const auto status = reshade::status();
         if (!status.empty() && !status.starts_with("Ready")) {
-            const ImVec2 a(x, y - 28 * s), b(end.x, y - gap);
+            const ui::Vec2 a(x, y - 28 * s), b(end.x, y - gap);
             c.d->AddRectFilled(a, b, ui::kBox, 4 * s);
             c.d->PushClipRect(a, b, true);
             ui::text_mid_centre(c, c.f.body, 13 * s, middle, (a.y + b.y) * 0.5f, ui::kSoft, status.c_str());

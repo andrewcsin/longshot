@@ -142,7 +142,7 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
     give up a wait while the `present_mu` holder waits for `presenter_queue_mu` instead (logged once, counted).
 - **What still drains.** On the render thread, every other boundary call still waits for the recorder to run all it
   was handed: a command buffer's or pool's begin, reset or destruction outside a slot's own (the present's copy,
-  Dear ImGui, NGX, FSR, XeSS: `B_DIRECT`), any `vkDestroy*` and `vmaDestroy*`, a sparse bind, a present, an idle
+  the painter, NGX, FSR, XeSS: `B_DIRECT`), any `vkDestroy*` and `vmaDestroy*`, a sparse bind, a present, an idle
   wait, a call not packed (a fallback), a packet too big for the ring, and the recorder's stop at the device's
   destruction. `replay_mu`'s release publishes and does not wait: the next holder produces after it in the one ring,
   so a thread without the lock waits, at its boundary calls and recorded calls, for what was published before them

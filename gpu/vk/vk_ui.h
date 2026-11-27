@@ -1,9 +1,9 @@
 // (longshot) UI's renderer (game/DESIGN.md "The mods' UI in Rust"): each present the input
 // handed to the game side's UI thread (MkwVkHost.ui_present, version 63) and the newest frame it finished drawn over the
-// game, under the Insert menu, through ImGui's draw list: its changed atlas pages and new images
-// uploaded as ImGui textures, its batches drawn as ImGui's rounded rects, images and triangles. The draw list is a contract
-// (gpu/vk/ui_draw.h; docs/dev/reference/ui-draw-list.md) a drawer of the renderer's own takes later. With the switch off
-// nothing here runs past one load of a flag a present.
+// game, under the Insert menu, on the renderer's painter (vk_paint.h): its changed atlas pages and new images uploaded as
+// the painter's textures, its batches drawn as anti-aliased rounded rects, images and triangles. The draw list is a contract
+// (gpu/vk/ui_draw.h; docs/dev/reference/ui-draw-list.md). With the switch off nothing here runs past one load of a flag a
+// present.
 #pragma once
 
 #include <cstdint>
@@ -11,17 +11,19 @@
 
 #include "vk_internal.h"
 
-struct ImDrawList;   // (imgui.h not included here: vk_ui_theme.h defines IMGUI_DEFINE_MATH_OPERATORS before it)
+namespace mkwvk::paint {
+class List;
+}
 
 namespace mkwvk {
 
 /// Once a present, on the thread that presents, before the menu reads its own input (menu_tick): this present's input gathered and handed over, and the newest frame taken (the host's until the next
 /// call)
 void ui_tick();
-/// Whether the frame taken has anything to draw (menu_record makes an ImGui frame for it)
+/// Whether the frame taken has anything to draw (menu_record begins a painter's frame for it)
 bool ui_shown();
-/// The frame taken drawn into dl (the overlays' ImGui frame, menu_record: over the game, under the menu), its textures' changes taken first. Call it every present the frame was taken, so no change is missed
-void ui_draw(ImDrawList* dl);
+/// The frame taken drawn into dl (the painter's frame list, menu_record: over the game, under the menu), its textures' changes taken first. Call it every present the frame was taken, so no change is missed
+void ui_draw(paint::List* dl);
 /// Headless: the size the shots are drawn at (menu_record_image), which the UI is laid out for from the next tick
 void ui_shot_size(uint32_t w, uint32_t h);
 /// The Insert menu's draw: the page it hosts, mod's settings page (surface 1) or debug page (2) laid into rect (pixels:
@@ -38,14 +40,14 @@ const std::string& ui_help_text();
 /// The frame taken has the page the renderer hosts (the Insert menu's body: ui_host)
 bool ui_hosted();
 /// That page's batches drawn into dl (the menu's frame, where it asked for it)
-void ui_draw_hosted(ImDrawList* dl);
+void ui_draw_hosted(paint::List* dl);
 /// A mod's debug page in play, the menu closed (its key): opened, or closed when it is the one open. UI hosts it in the
 /// middle of the picture with the input; Back or its "@close" control closes it
 void ui_debug_toggle(const char* mod);
 /// Likewise, opened (the Mods tab's Open debug page line, as the menu closes)
 void ui_debug_open(const char* mod);
 /// The page's top Tabs' titles drawn into dl, in the banner ui_host gave (after the page, unclipped); false: none
-bool ui_draw_hosted_bar(ImDrawList* dl);
+bool ui_draw_hosted_bar(paint::List* dl);
 /// A UI window has the focus and leaves the game no input: the game gets none. Any thread
 bool ui_captures_input();
 /// A UI window has the focus: the mouse stays let go. The thread that presents

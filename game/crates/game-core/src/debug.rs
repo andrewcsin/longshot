@@ -2,7 +2,7 @@
 //! edits, the pouch edits, the hour, Mark and Return), the flight, the free camera and Movement speed; and Link's
 //! update itself, where they all run.
 //!
-//! The Debug tab's ImGui, the window and the input devices stay the host's: the menu sets the knobs below, and the
+//! The Debug tab's page, the window and the input devices stay the host's: the menu sets the knobs below, and the
 //! host's input reaches here through `host_sys::input`.
 //!
 //! **Threads.** Link can be updated by a different game worker on successive frames. His update's tools take one

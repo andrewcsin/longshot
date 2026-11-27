@@ -1,5 +1,5 @@
 // The Insert menu's Restart and Quit (#1633): the Gameplay tab's last rows, after Bug report. Each asks before it acts
-// (Setting.confirm, its question: the ImGui menu's "Press again to confirm", the Settings mod's dialog; Esc or B cancels),
+// (Setting.confirm, its question: the old renderer menu's "Press again to confirm", the Settings mod's dialog; Esc or B cancels),
 // then the menu saves its options and the pipeline cache, as the window's own close does not force the cache, and the game
 // starts again or closes (menu_restart_game, menu_quit_game: vk_menu.cpp's, menu_module.h).
 #include "menu_module.h"

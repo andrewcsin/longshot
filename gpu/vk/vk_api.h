@@ -438,7 +438,7 @@ typedef struct MkwVkHost {
     uintptr_t (*vulkan_loader_proc)(void);
     /* (version 46, longshot) a whole file of the game's RomFS (host/romfs.h: the .nup's index, or a romfs folder), by its
        path there: malloc'd, *n its size; NULL when there is none or it is larger than limit. Freed with romfs_free. The
-       renderer's only way to the game's files (the overlays' menu font: gpu/vk/vk_imgui.cpp) */
+       renderer's only way to the game's files (the overlays' menu font: gpu/vk/vk_paint.cpp) */
     uint8_t *(*romfs_read)(const char *rel, size_t *n, size_t limit);
     void (*romfs_free)(void *p);
     /* (version 49, longshot) the game side (game/game.h, the game's Rust in the executable), which the renderer's module

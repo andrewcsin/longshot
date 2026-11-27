@@ -2,7 +2,7 @@
 //! checked and kept as a [`CanvasList`], and drawn into a draw list's meshes, glyphs and images.
 //!
 //! **Anti-aliasing.** The renderer draws a mesh's triangles as they are, with no multisampling, so every edge carries
-//! its own fringe, as Dear ImGui's draw lists do: a fill is its outline brought in by half a pixel and filled (lyon's
+//! its own fringe, as the renderer's painter does (and Dear ImGui's draw lists did): a fill is its outline brought in by half a pixel and filled (lyon's
 //! fill tessellator: concave and self-crossing shapes, non-zero), with a strip a pixel wide round it whose inner edge
 //! is the colour and whose outer edge is transparent; a stroke is the polyline's own strip (miter joins, the miter held
 //! to 4 times the width, butt ends), its core in the colour and a pixel of fringe each side. A stroke thinner than a

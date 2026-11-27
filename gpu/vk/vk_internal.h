@@ -156,7 +156,7 @@ struct Device {
     // (longshot) present_image's frame slots while frame generation runs, as create_swapchain made the chain for frame
     // generation's sets (present_slots_for: 3, or a slot per frame of two sets where the chain is made for two)
     std::atomic<uint32_t> swap_slots{3};
-    std::vector<VkImageView> swap_views;   // (longshot) a view of each, for Dear ImGui's overlays (VK_NULL_HANDLE: none)
+    std::vector<VkImageView> swap_views;   // (longshot) a view of each, for the painter's overlays (VK_NULL_HANDLE: none)
     VkFormat swap_view_format = VK_FORMAT_UNDEFINED;   // (their format: the UNORM one of an sRGB swapchain when it can be)
     bool swap_mutable = false;   // (VK_KHR_swapchain_mutable_format: an sRGB swapchain's images viewed as UNORM)
     std::vector<VkSemaphore> swap_rendered;   // present waits belong to acquired images, not frame slots
@@ -620,8 +620,8 @@ bool present_thread_drain();   // (vk_replay.cpp: the presenter thread's present
 bool swapchain_made_ready();   // (vk_replay.cpp: the same rule, factored: drain, and say whether the chain may be let go and made again now. The resize, out-of-date and startup-retry paths retire through create_swapchain, and retire clears the very vector the presenter thread reads — a present in the making keeps its chain)
 extern std::mutex present_image_mu;   // (vk_replay.cpp: one present at a time, direct or made; held over acquire and present)
 int swapchain_framegen();   // (vk_main.cpp: frame generation's fixed multiplier as the swapchain is made for it, 0 none)
-/// (longshot) present_image's frame slots (vk_replay.cpp frames[]), at most; ImGui keeps one more vertex buffer, and the
-/// overlays keep what they let go one more present (vk_imgui.cpp ImageCount, kFramesLater)
+/// (longshot) present_image's frame slots (vk_replay.cpp frames[]), at most; the painter keeps one more vertex buffer, and the
+/// overlays keep what they let go one more present (vk_paint.cpp kRing, kFramesLater)
 constexpr int kPresentSlotsMax = 8;
 int present_slots_for(int framegen, bool two_sets);   // (vk_replay.cpp: the slots present_image uses; create_swapchain's)
 bool swapchain_dlssg();     // (vk_main.cpp: and DLSS-G makes its sets: V-Sync Auto's FIFO)

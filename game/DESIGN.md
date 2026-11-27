@@ -416,7 +416,7 @@ and no fixed pass kind of a system mod's.
   nits, `hdr_pq.comp`): the SDR-to-HDR expansion, the contrast grade, Native's decode and the PQ encode are the
   renderer's HDR rows'. Colour vision's correction in nits is no longer fused into it: it is the mod's pass over the
   nits image, so Expanded and Native HDR are corrected by the same shader the SDR picture is.
-- **The Insert menu's own palette correction** (`vk_imgui.cpp`, `gpu/vk/colour_vision.h`'s CPU `correct_srgb`): the
+- **The Insert menu's own palette correction** (`vk_paint.cpp`, `gpu/vk/colour_vision.h`'s CPU `correct_srgb`): the
   menu is drawn after every output effect, by the renderer, so no mod's pass can reach it; it reads the colour-vision
   mod's `colour_vision` setting (`menu_colour_vision_mode`) while that mod's effect runs (`fx_output_ran_of`).
 - **Bypassing an SDR effect on Native HDR**: an output effect without `hdr` is not run on the game's own PQ codes
@@ -1426,12 +1426,13 @@ sub-pixel bins across and sizes in quarter pixels (as bevy_text's), and a full a
 page under a new id; only a page's dirty rect is sent. Events go back through the UI thread's own queue
 (`UiSink::take_events`), each with its mod's serial.
 
-**The renderer**, for now (`gpu/vk/vk_ui.cpp`): the frame drawn through Dear ImGui's draw list inside the overlays'
-frame, with no pipeline of its own (convex polygons with ImGui's fringe: rounded rects with a radius a corner, borders a
-width a side, images, glyph quads from the pages, a mesh's triangles; scissors, and rounded clips by cutting what reaches
-a clip's corner to its polygon; shadows as a few fading rects), so the HDR and sRGB paths stay ImGui's. The renderer's own drawer of
-the contract (one SDF shader: per-corner rounded rects, borders, erf shadows, rounded clips, the maths the reference
-renderer and the contract's page give) comes at the renderer's swap, against the same frames.
+**The renderer** (`gpu/vk/vk_ui.cpp`): the frame drawn on the renderer's painter (`gpu/vk/vk_paint.h`, one pipeline of
+its own, `shaders/paint.vert` and `paint.frag`) in the overlays' frame: convex polygons with a pixel's anti-aliased
+fringe (rounded rects with a radius a corner, borders a width a side, images, glyph quads from the pages, a mesh's
+triangles; scissors, and rounded clips by cutting what reaches a clip's corner to its polygon; shadows as a few fading
+rects), the HDR and sRGB paths the painter's. An SDF drawer of the contract (per-corner rounded rects, borders, erf
+shadows, rounded clips, the maths the reference renderer and the contract's page give) may replace the tessellation
+later, against the same frames.
 
 ### The spike's metrics
 
@@ -1458,8 +1459,8 @@ Done, in this order, each a step of the same track:
    rows only as `range` asks for them, the UI thread laying out what has come.
 4. **The old path deleted** (done): the renderer's old mods' UI, the snapshot block and its `MkwVkHost` members
    (version 68), the old service, `longshot-game`'s block writer, the fake game's old UI helper,
-   and `longshot/capture` (its thumbnails may come back as a feature of their own). Still to go: `vk_imgui.cpp` and
-   Dear ImGui once the Insert menu itself is drawn by the UI.
+   and `longshot/capture` (its thumbnails may come back as a feature of their own). Dear ImGui went too
+   (#2434): the renderer draws with a painter of its own (`gpu/vk/vk_paint.cpp`).
 5. **Next: the renderer's own drawer** of the contract at the renderer's swap (the SDF pass; per-side borders, see below).
 
 ### Open questions of the spike

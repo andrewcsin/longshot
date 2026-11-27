@@ -1,11 +1,11 @@
-"""UI's drawer (gpu/vk/vk_ui.cpp, the mods' UI drawn through ImGui's draw list; its contract
+"""UI's drawer (gpu/vk/vk_ui.cpp, the mods' UI drawn on the renderer's painter, vk_paint.h; its contract
 docs/dev/reference/ui-draw-list.md), game-free:
 
   - the C twins of the draw list and the input (gpu/vk/ui_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
   - the wiring, in the source: nothing with a host that has no UI; the Insert menu's page asked for at UI's first tick
     with the menu open, not only by a draw of it (headless, the menu is drawn only into a shot); MkwVkHost's three members of
-    version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the overlays' ImGui frame under the menu, its
+    version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the painter's frame under the menu, its
     tick first in menu_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
 
@@ -61,7 +61,7 @@ def check_header_compiles(cxx, tmp, c):
 
 def check_wiring(c):
     ui = (VK / "vk_ui.cpp").read_text(encoding="utf-8")
-    for fn in ("void ui_tick() {", "void ui_draw(ImDrawList* dl) {"):
+    for fn in ("void ui_tick() {", "void ui_draw(paint::List* dl) {"):
         body = block(ui, fn)
         c.true("vk_ui.cpp: %s does nothing with a host that has no UI (its first line)" % fn.split("(")[0],
                body.split("\n")[1].strip().startswith("if (!usable()"), body[:300])
@@ -69,16 +69,16 @@ def check_wiring(c):
     c.true("vk_ui.cpp: a page uploads its dirty rect alone, an image only when fresh",
            "(int)p.dirty[0], (int)p.dirty[1], (int)p.dirty[2], (int)p.dirty[3], p.pixels" in tex
            and "if (!im.fresh || !im.rgba) continue;" in tex)
-    draw = block(ui, "void ui_draw(ImDrawList* dl) {")
+    draw = block(ui, "void ui_draw(paint::List* dl) {")
     c.true("vk_ui.cpp: a frame with the same lists takes no texture change again",
            "if (!f->same || f->serial != serial_taken)" in draw)
-    c.true("vk_ui.cpp: no pipeline of its own (ImGui's draw list; the renderer's drawer comes at its swap)",
+    c.true("vk_ui.cpp: no pipeline of its own (the painter's lists, vk_paint.cpp)",
            "vkCmd" not in ui and "VkPipeline" not in ui)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     record = block(menu, "void menu_record(")
     c.true("vk_menu.cpp: UI drawn in the overlays' frame, before the menu (under it)",
            0 <= record.index("ui_draw(c.d);") < record.index("if (open) draw_menu(c);"), record[:400])
-    c.true("vk_menu.cpp: a frame of UI's makes an ImGui frame (its textures are taken each present)",
+    c.true("vk_menu.cpp: a frame of UI's begins a painter's frame (its textures are taken each present)",
            "!open && !ui) {" in record)
     tick = block(menu, "void menu_tick() {")
     c.true("vk_menu.cpp: UI's tick first (its window's keys before the menu reads its own)",

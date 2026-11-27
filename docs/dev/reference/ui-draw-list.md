@@ -10,15 +10,17 @@ their Rust twins `game/crates/ui/src/draw.rs` and `input.rs` (each side tests th
 formulas below (the crate's snapshot tests and `mod test`'s `game.ui.snapshot()` draw with it): where this page and it
 disagree, say so, and fix one.
 
-**Today's drawer** (`gpu/vk/vk_ui.cpp`) draws the frame through Dear ImGui's draw list, inside the overlays' ImGui frame,
-with no pipeline of its own, as convex polygons with ImGui's anti-aliased fringe: a shape is its rounded rect (each
+**Today's drawer** (`gpu/vk/vk_ui.cpp`) draws the frame on the renderer's painter (`gpu/vk/vk_paint.h`, one pipeline
+of its own: `shaders/paint.vert` and `paint.frag`, a vertex colour times a texel, straight-alpha blending), inside the
+overlays' frame, as convex polygons with a pixel's anti-aliased fringe: a shape is its rounded rect (each
 corner its own radius) filled inside its border's inner edge, its border the band between the two edges (each side its
 own width), a shadow a few rounded rects growing and fading (no Gaussian), a glyph its page's part, an image a rounded
 polygon of its texture, a mesh its triangles. A clip is its scissor (`rect`), and its rounded part (`round`, `radii`) by
 tessellation: what reaches one of its corners is cut to it as a polygon (Sutherland-Hodgman, the texture's place and the
-colours carried along; a border's band piece by piece, unfringed). The colours are made ImGui's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the overlays' own. It is an approximation of
-this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
-swap, against the same frames.
+colours carried along; a border's band piece by piece, unfringed). The colours are made the painter's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the overlays' own.
+A coverage page is an R8 texture seen as white with its coverage as alpha; a colour page or image an RGBA8 one (sRGB
+for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas below may
+replace the tessellation later, against the same frames.
 
 `MKW_UI_VERSION` is 7 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
@@ -206,7 +208,7 @@ game side.
   first; upload it, nothing else. A page whose dirty rect is empty is uploaded no more.
 - `dropped_pages`: pages let go since the last frame taken. An id is never given again while a renderer may hold it: a
   page let go is listed here first, and no batch of this frame samples it. Destroy its texture once no present in flight
-  samples it (`vk_ui.cpp`: ImGui's own texture release, `ui::user_texture_release`).
+  samples it (`vk_ui.cpp`: the painter's texture release, `ui::user_texture_release`, destroyed some presents later).
 
 `MkwUiImage { id, width, height, fresh, rgba }` (24 bytes): every image live. `fresh` 1: upload `rgba` (`width *
 height * 4` bytes, RGBA8, straight alpha, sRGB-encoded, rows top first); 0: known, `rgba` NULL. An image's id is never 0,
@@ -221,7 +223,7 @@ drawn with a white texel or skipped; say so in the log once.
   menu (`gpu/vk/vk_menu.cpp` `menu_record`: UI drawn first in the overlays' frame). Load the
   target, store it.
 - **Blending**: premultiplied over, `ONE, ONE_MINUS_SRC_ALPHA` for colour; keep the target's alpha (`ZERO, ONE`): the
-  window image's alpha means nothing there. (Today's drawer: ImGui's own blending, its colours made straight.)
+  window image's alpha means nothing there. (Today's drawer: the painter's straight-alpha blending, its colours made straight.)
 - **Encoding**, after the clip, from the premultiplied linear colour `c` (straight `s = c.rgb / c.a`, encoded, multiplied
   by `c.a` again):
 
@@ -229,7 +231,7 @@ drawn with a white texel or skipped; say so in the log once.
   |---|---|
   | an sRGB format (its view encodes) | `c` as it is |
   | a UNORM SDR image | `s` sRGB-encoded (the transfer function, `1.055 * s^(1/2.4) - 0.055` above 0.0031308) |
-  | HDR10 (PQ, Rec. 2020) | `s` to Rec. 2020 (the matrix of `vk_imgui.cpp` `hdr10_of`), times the paper white's nits / 10000, PQ-encoded (ST 2084) |
+  | HDR10 (PQ, Rec. 2020) | `s` to Rec. 2020 (the matrix of `vk_paint.cpp` `hdr10_of`), times the paper white's nits / 10000, PQ-encoded (ST 2084) |
   | scRGB (FP16, 1.0 = 80 nits) | `c` times the paper white's nits / 80 (no renderer of ours has one yet) |
 
   The paper white is the Insert menu's HDR white (`opts.hdr_white`, 80 to 400 nits). Blending happens in the target's

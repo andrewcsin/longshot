@@ -34,7 +34,7 @@ int game_lang_index();
 /// file could not be written (it is then as it was). The menu's Auto stays on game_language() until the restart
 bool set_game_language(int index);
 /// The languages' names the Game language and Menu language rows showed (game_lang_name, lang_name) since the last call, as
-/// {code, name}: those with letters past Latin (Русский, 日本語, 한국어, 简体中文 ...), each once. vk_imgui.cpp merges in a font
+/// {code, name}: those with letters past Latin (Русский, 日本語, 한국어, 简体中文 ...), each once. vk_paint.cpp merges in a font
 /// of their letters when the menu's fonts lack them, whatever language the menu is in
 std::vector<std::pair<std::string, std::string>> names_shown_since();
 

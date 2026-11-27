@@ -6626,7 +6626,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             logf("vk: present geometry: limit of %u changes reached; further geometry messages suppressed", PresentGeometryTrace::kLimit);
         }
     }
-    // (longshot) Dear ImGui's overlays, over all of it: their own palette corrected for the Colour vision mod's mode (its
+    // (longshot) The painter's overlays, over all of it: their own palette corrected for the Colour vision mod's mode (its
     // setting, menu_colour_vision_mode) while its output effect corrects the picture under them
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height,
                 fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);

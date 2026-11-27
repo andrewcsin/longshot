@@ -1,6 +1,7 @@
-"""The Insert menu's UTF-8 text (a microphone's name can be in any script; #1389 made the old Linux menu draw it). Dear ImGui
-draws UTF-8 as it is; what the menu does to text itself must keep whole characters: the cut and slid labels (char_starts,
-for fit) and the saved microphone name cut to its key (text_char_start, mic_key). The real functions from gpu/vk/vk_menu.cpp, compiled with a fixture; no ImGui, GPU or game.
+"""The Insert menu's UTF-8 text (a microphone's name can be in any script; #1389 made the old Linux menu draw it). The
+painter draws UTF-8 as it is; what the menu does to text itself must keep whole characters: the saved microphone name cut
+to its key (text_char_start, mic_key). The real functions from gpu/vk/vk_menu.cpp and its modules, compiled with a fixture;
+no GPU or game.
 
     python -I -B tests/test_menu_utf8.py [--cxx g++]
 """
@@ -24,8 +25,7 @@ def main():
     a = p.parse_args()
     # (vk_menu.cpp and its modules, #1633: the microphone's name functions are gpu/vk/menu/audio.cpp's)
     src = menu_sources(ROOT)
-    parts = [block(src, m) for m in ("size_t text_char_start(", "std::string mic_key(",
-                                     "std::vector<size_t> char_starts(")]
+    parts = [block(src, m) for m in ("size_t text_char_start(", "std::string mic_key(")]
     fixture = r'''#include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -47,12 +47,6 @@ bool whole(const std::string& s) {
     return true;
 }
 int main() {
-    const std::string mixed = "a\xC3\xA9\xE6\x97\xA5\xF0\x9F\x8E\xA4z";   // (a, e acute, a CJK character, a microphone emoji, z)
-    const std::vector<size_t> at = char_starts(mixed);
-    CHECK((at == std::vector<size_t>{0, 1, 3, 6, 10, 11}));
-    for (size_t i = 0; i + 1 < at.size(); i++)   // (every cut and slide at a start: whole characters on both sides)
-        for (size_t j = i; j < at.size(); j++) CHECK(whole(mixed.substr(at[i], at[j] - at[i])));
-    CHECK(char_starts("") == std::vector<size_t>{0});
     // (the saved key: at most kMicNameKept bytes, whole characters)
     std::string name;
     for (int i = 0; i < 40; i++) name += "\xD0\x96";   // (Cyrillic, two bytes each: 80 bytes)
@@ -64,7 +58,7 @@ int main() {
     CHECK(mic_key(nullptr).empty() && mic_key("USB Mic") == "USB Mic");
     // (a device's name with a line break would have added lines to longshot_options.ini)
     CHECK(mic_key("Mic\noutput_res=2\r") == "Mic output_res=2");   // (the line break a space, the end trimmed)
-    std::printf("PASS: the menu's text cut and slid by whole UTF-8 characters\n");
+    std::printf("PASS: the menu's text cut by whole UTF-8 characters\n");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="menu-utf8-") as tmp:

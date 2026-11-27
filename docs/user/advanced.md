@@ -60,6 +60,15 @@ and Khronos' OpenXR loader, which Longshot does not include:
 - **Linux:** install your distribution's OpenXR loader package, which has `libopenxr_loader.so.1` (Debian and Ubuntu:
   `libopenxr-loader1`).
 
+The game's sandbox (on by default) decides what the runtime can reach:
+
+- **Windows:** the sandbox lets no headset runtime through yet. Start the game with the environment variable
+  `HOS_SANDBOX=0` set (`longshot_env.txt` cannot set it); with it, a player's script mods also run unconfined.
+- **Linux:** with the row on, the sandbox lets the active runtime through from the next start: after turning the row on,
+  quit the game and start it again (a restart from the Insert menu keeps the sandbox's rules of the run before). Start the
+  runtime's service (Monado's, WiVRn's) before the game. A runtime other than Monado or WiVRn may not be reached with the
+  sandbox on; `HOS_SANDBOX=0` then.
+
 The log's `vk: headset:` lines say whether it started, and why not.
 
 ## Switches: longshot_env.txt

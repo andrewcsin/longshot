@@ -1722,7 +1722,8 @@
               "gpu",
               "aspect",
               "view",
-              "language"
+              "language",
+              "outputText"
             ]
           },
           "commitOnRelease": {

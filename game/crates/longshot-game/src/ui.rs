@@ -253,3 +253,37 @@ mod presenter_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+    use host_sys::settings_link::{LsStartupView, fake_startup};
+
+    /// Presents from a thread of its own until a frame comes that `done` takes; false when none does.
+    fn presents_until(done: fn(&FrameC) -> bool) -> bool {
+        std::thread::spawn(move || {
+            (0..400).any(|_| {
+                // SAFETY: no input and no output: both may be null.
+                let p = unsafe { game_ui_present(std::ptr::null(), 1280, 720, std::ptr::null_mut()) };
+                // SAFETY: the frame lives until the next present, and the presents here are one at a time.
+                let got = unsafe { p.as_ref() }.is_some_and(done);
+                if !got {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                got
+            })
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[test]
+    fn the_game_s_thread_takes_the_presents_over_from_the_start_up_screen_s() {
+        // (the renderer presents the start-up screen from a paint thread of its own, then the game's frames from other
+        // threads, one present at a time: vk_main.cpp prepare_with_screen, vk_replay.cpp present_image's lock)
+        fake_startup(Some(LsStartupView { on: 1, fraction: 0.5, ..LsStartupView::default() }));
+        assert!(presents_until(|f| f.nbatches > 0), "the start-up screen is drawn");
+        fake_startup(None);
+        assert!(presents_until(|f| f.nbatches == 0), "the next thread gets frames, and the start-up screen is gone from them");
+    }
+}

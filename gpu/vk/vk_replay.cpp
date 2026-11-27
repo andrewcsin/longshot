@@ -3216,8 +3216,20 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
 }
 uint64_t fence();
 /// (longshot) A fence of one queue (nvnQueueFenceSync): the value of that queue's last submission
+// (longshot) The render thread's last value of each queue, as enqueue numbers its submits, and of the last present (which
+// carries no queue: a fence taken after it covers it, as on main): a leaf lock, enqueue writes them under q_mu and fence_q
+// reads them alone. Without the render thread q_last is the same, under sync_order_mu
+std::mutex q_own_mu;
+std::unordered_map<uint64_t, uint64_t> q_own;
+uint64_t q_own_present = 0;
 uint64_t fence_q(uint64_t queue) {
-    if (async_on() || !sync_waits_on() || per_queue_fences_off() || !queue) return fence();
+    if (per_queue_fences_off() || !queue) return fence();
+    if (async_on()) {
+        std::lock_guard lk(q_own_mu);
+        auto it = q_own.find(queue);
+        return it != q_own.end() ? std::max(it->second, q_own_present) : fence();
+    }
+    if (!sync_waits_on()) return fence();
     std::lock_guard lk(sync_order_mu);
     auto it = q_last.find(queue);
     return it != q_last.end() ? it->second : fence();
@@ -3247,6 +3259,47 @@ int wait(uint64_t f, uint64_t timeout_ns) {
     gtl_line('W', f, t0, gtl_now(), (int64_t)(std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xffff), 0);
     return r;
 }
+/// (longshot, the render thread) A wait for a fence of one queue (fence_q): for the recording its submission was finished in
+/// (value_rec), as the submitting thread's replay waits (wait_recorded), not for the shared timeline, which signals a value
+/// only once no older submission of any queue is stopped at an event wait: a fence of the scene's queue waited for the
+/// presentation queues' stopped work too. Not recorded yet (the render thread behind, or the queue stopped at a wait, which
+/// the render thread lets go on by itself): until it is, or the timeline passes the value, within the wait's time (woken
+/// when a recording is mapped; the timeline polled each 1 ms). False: neither within that time, `timeout_ns` what is left
+/// of it (the shared timeline then, as before)
+bool wait_own_recording(uint64_t f, uint64_t& timeout_ns, int* ok) {
+    if (!rec_timeline) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto spent = [&] {
+        return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    };
+    uint64_t seq = 0;
+    const auto known = [&] {
+        auto it = value_rec.find(f);
+        if (it == value_rec.end()) return false;
+        seq = it->second;
+        return true;
+    };
+    for (;;) {
+        {
+            std::unique_lock mk(rec_map_mu);
+            if (known()) break;
+            const uint64_t s = spent();
+            if (s >= timeout_ns) {
+                timeout_ns = 0;
+                return false;
+            }
+            const uint64_t slice = std::min<uint64_t>(timeout_ns - s, 1000000);
+            if (rec_map_cv.wait_for(mk, std::chrono::nanoseconds(slice), known)) break;
+        }
+        if (completed() >= f) {
+            *ok = 1;
+            return true;
+        }
+    }
+    const uint64_t s = spent();
+    wait_rec_seq(seq, timeout_ns > s ? timeout_ns - s : 0, ok);
+    return true;
+}
 int wait_inner(uint64_t f, uint64_t timeout_ns) {
     gf_waited_ns = gf_now();   // (RX_VK_LOG_READBACK_RANGES: this thread waited for the GPU, or asked whether it was done)
     if (completed() >= f) return 1;
@@ -3262,6 +3315,10 @@ int wait_inner(uint64_t f, uint64_t timeout_ns) {
     FpsRender fr;   // (the FPS counter's Breakdown: the replay of stopped work in here is the renderer's, the waits the GPU's)
     // (RX_VK_RECORDER_PARTS: the parts waited for within the wait's time, the rest of it left to the waits below; a poll: not)
     timeout_ns = time_left(timeout_ns, queue_flush_for(FR_WAIT, timeout_ns));
+    if (async_on() && !per_queue_fences_off()) {   // (the render thread: its own queue's work, wait_own_recording)
+        int ok = 0;
+        if (wait_own_recording(f, timeout_ns, &ok)) return ok;
+    }
     // (longshot) a fence of one queue whose work up to it is recorded whole (none of it stopped): that work, not the other
     // queues' stopped work the timeline above waits for (which a wait for it forced past its waits after RX_VK_WAIT_HOLD_US)
     if (!async_on() && sync_waits_on() && !per_queue_fences_off()) {
@@ -7805,6 +7862,14 @@ void enqueue(Job&& j) {
     }
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
+    if (j.kind == JOB_SUBMIT && j.queue) {   // (fence_q's value for this queue)
+        std::lock_guard ol(q_own_mu);
+        q_own[j.queue] = j.value;
+    }
+    if (j.kind == JOB_PRESENT) {   // (fence_q: a fence taken after the present covers it)
+        std::lock_guard ol(q_own_mu);
+        q_own_present = j.value;
+    }
     q_handed++;
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);

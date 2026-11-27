@@ -179,7 +179,7 @@ pub fn build(s: &Shown) -> (String, u32) {
     (format!("[{}]", ops.join(",")), root)
 }
 
-/// The screen's state between presents (the presenting thread's).
+/// The screen's state between presents.
 #[derive(Default)]
 pub struct Startup {
     shadow: Shadow,

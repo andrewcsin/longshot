@@ -508,7 +508,8 @@ struct MkwUiInput;
 struct MkwUiOutput;
 /* This present's input handed to the UI thread (copied before it returns), and the newest frame it has finished: the
    renderer's until the next call (the one it held before goes back to the game side). *out what the UI asks of the
-   renderer, as of that frame. NULL while nothing shows. The thread that presents, one caller */
+   renderer, as of that frame. NULL while nothing shows. Called by one thread at a time (the renderer's presents: the
+   start-up screen's paint thread, then the game's), the frame and *out's texts read only until the next call */
 const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t width, uint32_t height,
                                            struct MkwUiOutput *out);
 /* The Menu theme the UI's tokens resolve against: 0 Modern dark, 1 Classic. Any thread */

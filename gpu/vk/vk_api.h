@@ -495,7 +495,8 @@ typedef struct MkwVkHost {
     /* (version 64, longshot) UI, the mods' UI in Rust (game/game.h's game_ui_*, the frame's and
        the input's layout gpu/vk/ui_draw.h, the contract docs/dev/reference/ui-draw-list.md): ui_present hands this
        present's input to the game side's UI thread and gives the newest frame it finished, the renderer's until the next call
-       (NULL: nothing to draw), its asks in *out; on the thread that presents, one caller (gpu/vk/vk_ui.cpp). ui_theme: the
+       (NULL: nothing to draw), its asks in *out; called by one present at a time, from whichever thread makes it
+       (gpu/vk/vk_ui.cpp). ui_theme: the
        Menu theme its tokens resolve against; ui_font: a font's bytes (copied) for its fallbacks. Any thread */
     const struct MkwUiFrame *(*ui_present)(const struct MkwUiInput *in, uint32_t width, uint32_t height,
                                              struct MkwUiOutput *out);

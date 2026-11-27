@@ -288,7 +288,7 @@ pub fn build(f: &FrameIn) -> (String, u32) {
     (format!("[{}]", t.ops.join(",")), root)
 }
 
-/// The frame's state between presents (the presenting thread's).
+/// The frame's state between presents.
 #[derive(Default)]
 pub struct MenuFrame {
     shadow: Shadow,

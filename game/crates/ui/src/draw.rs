@@ -543,7 +543,7 @@ pub struct Frame {
 }
 
 /// A frame's C view: [`FrameC`] and the arrays it points to that are not the frame's own. Valid while the frame it
-/// was made from lives unchanged; the presenting thread keeps the two together.
+/// was made from lives unchanged; the presents keep the two together (longshot-game's `ui.rs`).
 #[derive(Debug)]
 pub struct FrameView {
     /// The block the renderer reads.

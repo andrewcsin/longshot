@@ -4,11 +4,10 @@
 //! over and the newest frame given back as `gpu/vk/ui_draw.h`'s `MkwUiFrame`.
 //!
 //! The frame stays in the thread's handle (behind one `Mutex`, taken for a copy of the input and a pointer swap), and
-//! its C view (whose arrays the view owns) in a thread-local of the presenting thread, its one caller: both live
-//! until the next present.
+//! its C view (whose arrays the view owns) beside the screens' state in [`Presents`]: both live until the next present,
+//! whichever thread makes it (the renderer presents from several, one at a time).
 
 use core::ffi::c_int;
-use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use api::services::ui::UiSink;
@@ -17,6 +16,9 @@ use game_ui::draw::{FrameC, FrameView};
 use game_ui::events::Event;
 use game_ui::input::{Input, InputC, Output, OutputC};
 use game_ui::thread::UiThread;
+
+use crate::screens::menu_frame::MenuFrame;
+use crate::screens::startup::Startup;
 
 fn thread() -> Option<&'static Mutex<UiThread>> {
     static T: OnceLock<Option<Mutex<UiThread>>> = OnceLock::new();
@@ -55,15 +57,33 @@ impl UiSink for Sink {
     }
 }
 
-thread_local! {
-    /// The frame's C view the renderer reads until its next present (the presenting thread's alone).
-    static VIEW: RefCell<Option<FrameView>> = const { RefCell::new(None) };
-    /// What the UI asked, whose texts the output's C view points into until the next present.
-    static ASKED: RefCell<Output> = RefCell::new(Output::default());
+/// A frame's C view, kept with the presents.
+struct View(FrameView);
+
+// SAFETY: the view's raw pointers point into its own arrays and into the frame the UI thread's handle holds (a static
+// behind a `Mutex`): neither belongs to the thread that made them, and both change only under [`Presents`]' lock.
+unsafe impl Send for View {}
+
+/// What the presents keep from one to the next, whichever thread makes each: the engine's screens and what the renderer
+/// reads until the next present.
+#[derive(Default)]
+struct Presents {
+    /// The frame's C view the renderer reads.
+    view: Option<View>,
+    /// What the UI asked, whose texts the output's C view points into.
+    asked: Output,
     /// The start-up screen's state (the engine's screen, `crate::screens::startup`).
-    static STARTUP: RefCell<crate::screens::startup::Startup> = RefCell::new(crate::screens::startup::Startup::default());
-    /// The Insert menu's frame's state, and whether the last frame had the hosted page.
-    static MENU_FRAME: RefCell<(crate::screens::menu_frame::MenuFrame, bool)> = RefCell::new(Default::default());
+    startup: Startup,
+    /// The Insert menu's frame's state.
+    menu_frame: MenuFrame,
+    /// Whether the last frame had the hosted page.
+    hosted: bool,
+}
+
+/// The one [`Presents`], locked for a whole present.
+fn presents() -> &'static Mutex<Presents> {
+    static P: OnceLock<Mutex<Presents>> = OnceLock::new();
+    P.get_or_init(Mutex::default)
 }
 
 /// `n` items of `p`, or none for a null or empty one.
@@ -121,33 +141,14 @@ unsafe fn input_of(c: &InputC) -> Input {
     }
 }
 
-/// The one thread that presents (`game_ui_present`): the first to call. The frame it is handed points into the UI
-/// thread's shared `held` frame, which the next present frees, so a second presenting thread would free the frame the
-/// first still reads.
-static PRESENTER: OnceLock<std::thread::ThreadId> = OnceLock::new();
-
-/// Whether this thread is `owner`'s presenter (the first to ask is); another is refused, said once.
-fn is_presenter(owner: &OnceLock<std::thread::ThreadId>) -> bool {
-    let me = std::thread::current().id();
-    if *owner.get_or_init(|| me) == me {
-        return true;
-    }
-    static TOLD: std::sync::Once = std::sync::Once::new();
-    TOLD.call_once(|| {
-        host_sys::log::warn(
-            "mods: UI: game_ui_present called from a second thread: only the first presenting thread gets frames",
-        );
-    });
-    false
-}
-
 /// One present: its input handed to the UI thread and the newest frame given back (the renderer's until its next
-/// call), and what the UI asks of the renderer in `out`. Null while UI is off or before its first frame, and on any
-/// thread but the first that presented (`is_presenter`).
+/// call), and what the UI asks of the renderer in `out`. Null while UI is off or before its first frame.
 ///
 /// # Safety
 ///
-/// `input` is null or a valid `MkwUiInput` (its arrays as its counts say), `out` null or writable.
+/// `input` is null or a valid `MkwUiInput` (its arrays as its counts say), `out` null or writable. The caller makes
+/// its presents one at a time, from any thread, and reads a frame and `out`'s texts only until its next call (the
+/// renderer: `present_image`'s lock).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn game_ui_present(
     input: *const InputC,
@@ -156,9 +157,6 @@ pub unsafe extern "C" fn game_ui_present(
     out: *mut OutputC,
 ) -> *const FrameC {
     let Some(t) = thread() else { return std::ptr::null() };
-    if !is_presenter(&PRESENTER) {
-        return std::ptr::null();
-    }
     // SAFETY: the caller's: null or a valid input.
     let (unit, safe) = unsafe { input.as_ref() }.map_or((0.0, 0.0), |c| (c.menu_unit, c.menu_safe));
     // SAFETY: the caller's: null or a valid input.
@@ -168,16 +166,16 @@ pub unsafe extern "C" fn game_ui_present(
     });
     // (the start-up screen, as the renderer has it now: the engine's own tree, sent before this present's input)
     let startup = host_sys::settings_link::startup_view();
+    let mut p = presents().lock().unwrap_or_else(PoisonError::into_inner);
+    let p = &mut *p;
     let mut g = t.lock().unwrap_or_else(PoisonError::into_inner);
-    STARTUP.with(|s| s.borrow_mut().tick(startup.as_ref(), &mut |m| g.send(m)));
+    p.startup.tick(startup.as_ref(), &mut |m| g.send(m));
     // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
     let menu = inp.host.as_ref().filter(|h| h.surface == 1 && unit > 0.0).map(|_| {
-        let hosted = MENU_FRAME.with(|m| m.borrow().1);
-        let (label, help, typing) = ASKED.with(|a| {
-            let a = a.borrow();
-            let t = |x: &Option<Arc<str>>| x.as_deref().unwrap_or("").to_owned();
-            (t(&a.label), t(&a.help), a.flags & game_ui::input::out::TEXT != 0)
-        });
+        let hosted = p.hosted;
+        let owned = |x: &Option<Arc<str>>| x.as_deref().unwrap_or("").to_owned();
+        let (label, help) = (owned(&p.asked.label), owned(&p.asked.help));
+        let typing = p.asked.flags & game_ui::input::out::TEXT != 0;
         let text = |b: Option<&[u8]>| b.map(host_sys::settings_link::c_text).unwrap_or_default();
         #[allow(clippy::cast_precision_loss, reason = "a window's size")]
         crate::screens::menu_frame::FrameIn {
@@ -194,26 +192,21 @@ pub unsafe extern "C" fn game_ui_present(
             lang: text(startup.as_ref().map(|v| &v.menu_lang[..])),
         }
     });
-    MENU_FRAME.with(|m| m.borrow_mut().0.tick(menu, &mut |x| g.send(x)));
+    p.menu_frame.tick(menu, &mut |x| g.send(x));
     let (frame, o) = g.present(inp, width, height);
     let hosted = frame.is_some_and(|f| f.roots.iter().any(|r| r.kind == game_ui::draw::root::HOSTED));
-    MENU_FRAME.with(|m| m.borrow_mut().1 = hosted);
-    let view = frame.map(game_ui::draw::Frame::view);
+    p.hosted = hosted;
+    let view = frame.map(|f| View(f.view()));
     drop(g);
-    let c = ASKED.with(|a| {
-        let mut a = a.borrow_mut();
-        *a = o;
-        a.c()
-    });
+    p.asked = o;
+    let c = p.asked.c();
     if !out.is_null() {
-        // SAFETY: the caller's: writable. Its texts point into ASKED, kept until the next call.
+        // SAFETY: the caller's: writable. Its texts point into `asked`, kept until the next call.
         unsafe { out.write(c) };
     }
-    VIEW.with(|v| {
-        let mut v = v.borrow_mut();
-        *v = view;
-        v.as_ref().map_or(std::ptr::null(), FrameView::as_ptr)
-    })
+    p.view = view;
+    // (the view's address: in the static, so it stays when the lock is let go, until the next present)
+    p.view.as_ref().map_or(std::ptr::null(), |v| v.0.as_ptr())
 }
 
 /// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic). Any thread.
@@ -238,20 +231,6 @@ pub unsafe extern "C" fn game_ui_font(data: *const u8, len: usize) {
     // SAFETY: the caller's: `len` readable bytes.
     let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
     t.lock().unwrap_or_else(PoisonError::into_inner).send(Msg::Font(bytes));
-}
-
-#[cfg(test)]
-mod presenter_tests {
-    use super::*;
-
-    #[test]
-    fn only_the_first_presenting_thread_gets_frames() {
-        let owner = OnceLock::new();
-        assert!(is_presenter(&owner) && is_presenter(&owner), "the first thread, again and again");
-        std::thread::scope(|s| {
-            assert!(!s.spawn(|| is_presenter(&owner)).join().unwrap(), "a second thread is refused");
-        });
-    }
 }
 
 #[cfg(test)]
@@ -284,6 +263,9 @@ mod handover_tests {
         fake_startup(Some(LsStartupView { on: 1, fraction: 0.5, ..LsStartupView::default() }));
         assert!(presents_until(|f| f.nbatches > 0), "the start-up screen is drawn");
         fake_startup(None);
-        assert!(presents_until(|f| f.nbatches == 0), "the next thread gets frames, and the start-up screen is gone from them");
+        assert!(
+            presents_until(|f| f.nbatches == 0),
+            "the next thread gets frames, and the start-up screen is gone from them"
+        );
     }
 }

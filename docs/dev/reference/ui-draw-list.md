@@ -32,7 +32,8 @@ const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t w
                                            struct MkwUiOutput *out);   /* game/game.h; MkwVkHost.ui_present */
 ```
 
-- **One caller, the thread that presents, once a present.** It hands this present's input (copied before it returns) and
+- **Once a present, one call at a time.** The thread may change from one present to the next (the renderer presents
+  the start-up screen from a paint thread of its own, then the game's frames from others, under one lock). It hands this present's input (copied before it returns) and
   the target's size to the game side's UI thread, and returns the newest frame that thread has finished: usually laid
   out from the last present's input (the UI thread works beside the renderer, a present behind at most), or NULL when
   there is nothing to draw (the switch off, no mod has mounted anything).
@@ -284,7 +285,7 @@ held untaken keeps them; a newer one carries them forward (a page dirtied in bot
 
 ## A renderer's checklist
 
-1. Call `game_ui_present` once a present on the thread that presents; draw nothing when it returns NULL or a frame of
+1. Call `game_ui_present` once a present, never two at once; draw nothing when it returns NULL or a frame of
    another `version`.
 2. Drop the frame's `dropped_pages` and `dropped_images` (destroy them once no present in flight samples them).
 3. For each page: `fresh`, make its texture (R8 UNORM or RGBA8 sRGB); a non-empty `dirty` rect, copy `pixels` into it.

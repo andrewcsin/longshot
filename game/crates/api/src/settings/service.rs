@@ -1599,6 +1599,27 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_setting_may_not_take_one_of_the_options_files_own_lines() {
+        host_sys::fake::reset();
+        let s = Settings::new(Arc::new(MemOptions::with(&[])) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        let with = |key: &str, kept: &str| {
+            let text = format!(
+                r#"{{"id":"other/x","name":"X","version":"1.0.0","settings":[
+                  {{"id":"{key}","type":"toggle","label":"Mine"{kept}}}]}}"#
+            );
+            Arc::new(parse(text.as_bytes(), Reader::Player).unwrap())
+        };
+        let options = r#","store":"options""#;
+        for key in OWN_LINES {
+            let why = s.refused("other/x", &with(key, options), false);
+            assert!(why.is_some_and(|w| w.contains("Longshot's own")), "{key}");
+            assert_eq!(s.refused("system/x", &with(key, options), true), None, "a system mod's own: {key}");
+        }
+        assert_eq!(s.refused("other/x", &with("memory_budget", ""), false), None, "not kept in the options file");
+        assert_eq!(s.refused("other/x", &with("budget_of_mine", options), false), None);
+    }
+
+    #[test]
     fn a_locked_row_shows_why_and_takes_no_change_of_the_players() {
         host_sys::fake::reset();
         let main = MainThread::for_tests();

@@ -634,6 +634,14 @@ impl Files {
         }
     }
 
+    /// Which manifest it has, `mod.toml` or `mod.json` (exactly one).
+    fn manifest_format(&self) -> Result<manifest::file::Format> {
+        let unreadable = |why: String| ProfileError::Unreadable { path: PathBuf::from("mod.toml"), why };
+        manifest::file::choose(Path::new(""), |n| self.files().has(n))
+            .map_err(|e| unreadable(e.to_string()))?
+            .ok_or_else(|| unreadable("no mod.toml or mod.json".to_owned()))
+    }
+
     /// A file's bytes (a store's checked against its blob's hash).
     fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
         match self {
@@ -724,9 +732,10 @@ impl ModInfo {
 
 /// A mod's manifest, read as the game's loader reads a player's mod.
 pub fn manifest_of(files: &Files) -> Result<ModManifest> {
-    let text = files.read("mod.json", MANIFEST_MAX)?;
-    manifest::parse(&text, Reader::Player)
-        .map_err(|e| ProfileError::Unreadable { path: PathBuf::from("mod.json"), why: e.to_string() })
+    let format = files.manifest_format()?;
+    let text = files.read(format.name(), MANIFEST_MAX)?;
+    manifest::parse_as(format, &text, Reader::Player)
+        .map_err(|e| ProfileError::Unreadable { path: PathBuf::from(format.name()), why: e.to_string() })
 }
 
 /// A mod's code files, by the loader's rule (`api::loader::is_code_file`), in the order of their paths' bytes: its
@@ -953,9 +962,9 @@ pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)
             ));
         }
         let dir = cache.join("mods").join("code").join(&info.content_hash);
-        if !dir.join("mod.json").is_file() {
-            let manifest = files.read("mod.json", MANIFEST_MAX);
-            let written = manifest.and_then(|m| {
+        if !manifest::file::has(&dir) {
+            let manifest = files.manifest_format().and_then(|f| Ok((f.name(), files.read(f.name(), MANIFEST_MAX)?)));
+            let written = manifest.and_then(|(name, m)| {
                 let tmp = build_core::fsx::temporary(&dir);
                 let put = |rel: &str, bytes: &[u8]| -> Result<()> {
                     let path = tmp.join(rel);
@@ -964,7 +973,7 @@ pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)
                     }
                     std::fs::write(&path, bytes).map_err(|e| ProfileError::io(&path, e))
                 };
-                put("mod.json", &m)?;
+                put(name, &m)?;
                 for (rel, bytes) in &info.code {
                     put(rel, bytes)?;
                 }

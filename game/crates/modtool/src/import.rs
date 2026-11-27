@@ -1,9 +1,9 @@
-//! `import`: a mod in the emulators' layout (a folder with `romfs/`, `exefs/` or `cheats/` and no `mod.json`)
+//! `import`: a mod in the emulators' layout (a folder with `romfs/`, `exefs/` or `cheats/` and no manifest)
 //! converted once into a manifest mod, so the loader, the stamp and the builder see one kind of mod.
 //!
 //! The folder `<name>` becomes `<profile>/mods/local~<slug>/` with:
 //!
-//! - a `mod.json` made for it: the id `local/<slug>` (the manifest's ids are `owner/name`, so the `local/` owner the
+//! - a `mod.toml` made for it: the id `local/<slug>` (the manifest's ids are `owner/name`, so the `local/` owner the
 //!   emulator mods had, not `local.<slug>`, which the manifest reader refuses), its name the folder's, version
 //!   `1.0.0`, and the permission `exefs` when it has ExeFS patches (their code is the unsafe tier's, so the player
 //!   accepts it as for any mod's patches); its `romfs/` needs no permission (a manifest mod's `romfs/` is served as
@@ -26,7 +26,7 @@ pub struct Converted {
     pub id: String,
     /// Its folder's name in the profile's `mods/`.
     pub folder: String,
-    /// Its files, `mod.json` among them.
+    /// Its files, `mod.toml` among them.
     pub files: Vec<(String, Vec<u8>)>,
     /// Whether it has ExeFS patches (code: a build applies them).
     pub exefs: bool,
@@ -48,10 +48,10 @@ fn part(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `dir` is an emulator mod: no `mod.json`, and a `romfs`, `exefs` or `cheats` folder (any case).
+/// Whether `dir` is an emulator mod: no manifest (`mod.toml` or `mod.json`), and a `romfs`, `exefs` or `cheats` folder (any case).
 #[must_use]
 pub fn is_emulator_mod(dir: &Path) -> bool {
-    !dir.join("mod.json").exists()
+    !api::manifest::file::NAMES.iter().any(|n| dir.join(n).exists())
         && std::fs::read_dir(dir).is_ok_and(|r| {
             r.flatten()
                 .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && part(&e.file_name().to_string_lossy()).is_some())
@@ -70,7 +70,7 @@ pub fn find(root: &Path) -> Result<Vec<PathBuf>, OpError> {
         return Err(OpError::new(
             "not_found",
             format!(
-                "{}: no mod in the emulators' layout (romfs, exefs or cheats, and no mod.json) within {DEPTH} folders",
+                "{}: no mod in the emulators' layout (romfs, exefs or cheats, and no mod.toml or mod.json) within {DEPTH} folders",
                 root.display()
             ),
         ));
@@ -93,7 +93,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if is_emulator_mod(&p) {
             out.push(p);
-        } else if depth < DEPTH && !p.join("mod.json").exists() {
+        } else if depth < DEPTH && !api::manifest::file::NAMES.iter().any(|n| p.join(n).exists()) {
             walk(&p, depth + 1, out);
         }
     }
@@ -155,13 +155,22 @@ pub fn convert(dir: &Path, name: Option<&str>) -> Result<Converted, OpError> {
     if files.is_empty() {
         return Err(fail(dir, "no romfs or exefs files to convert (a manifest mod does not run cheats)"));
     }
-    let mut manifest = serde_json::json!({"id": id, "name": name, "version": "1.0.0"});
+    // (a mod.toml, as mod init writes: the schema's line first, then the fields in the order a person reads them)
+    let quoted = |s: &str| toml::Value::String(s.to_owned()).to_string();
+    let mut text = format!(
+        "{}\nid = {}\nname = {}\nversion = \"1.0.0\"\n",
+        api::manifest::file::SCHEMA_LINE,
+        quoted(&id),
+        quoted(&name)
+    );
     if exefs {
-        manifest["permissions"] = serde_json::json!(["exefs"]);
+        text.push_str("permissions = [\"exefs\"]\n");
     }
-    let text = format!("{}\n", serde_json::to_string_pretty(&manifest).map_err(|e| fail(dir, e))?).into_bytes();
-    api::manifest::parse(&text, api::manifest::Reader::Player).map_err(|e| fail(dir, format!("its mod.json: {e}")))?;
-    files.push(("mod.json".into(), text));
+    let text = text.into_bytes();
+    let format = api::manifest::file::Format::Toml;
+    api::manifest::parse_as(format, &text, api::manifest::Reader::Player)
+        .map_err(|e| fail(dir, format!("its mod.toml: {e}")))?;
+    files.push((format.name().into(), text));
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     Ok(Converted { id, folder: format!("local~{slug}"), files, exefs, left_out })
 }
@@ -173,8 +182,10 @@ mod tests {
 
     fn converted(s: &Scratch, name: &str) -> (Converted, api::manifest::ModManifest) {
         let c = convert(&s.path().join(name), None).unwrap();
-        let m = c.files.iter().find(|(p, _)| p == "mod.json").unwrap();
-        let manifest = api::manifest::parse(&m.1, api::manifest::Reader::Player).unwrap();
+        let m = c.files.iter().find(|(p, _)| p == "mod.toml").unwrap();
+        assert!(m.1.starts_with(api::manifest::file::SCHEMA_LINE.as_bytes()), "the schema's line first");
+        let manifest =
+            api::manifest::parse_as(api::manifest::file::Format::Toml, &m.1, api::manifest::Reader::Player).unwrap();
         (c, manifest)
     }
 
@@ -188,7 +199,7 @@ mod tests {
         assert_eq!(m.id, "local/green-grass");
         assert!(m.permissions.is_empty() && !c.exefs);
         let paths: Vec<&str> = c.files.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(paths, ["mod.json", "romfs/Model/grass.bfres"]);
+        assert_eq!(paths, ["mod.toml", "romfs/Model/grass.bfres"]);
         assert!(paths.iter().all(|p| crate::files::ships(p)), "every file ships");
     }
 

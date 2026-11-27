@@ -356,7 +356,7 @@ class ForTooling(unittest.TestCase):
     def test_the_mods_the_docs_carry_are_code(self):
         # (the examples and the mod template moved under docs/modding/: their code is a mod's, which the game runs,
         # not docs; their .md files are docs still)
-        for path in ("docs/modding/examples/first-mod/src/main.ts", "docs/modding/template/mod.json"):
+        for path in ("docs/modding/examples/first-mod/src/main.ts", "docs/modding/template/mod.toml"):
             self.assertTrue(path.startswith(check.GAME_PATHS), path)
             self.assertTrue(check.is_code(path), path)
             self.assertFalse(check.DOCS.match(path), path)

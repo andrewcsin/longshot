@@ -69,7 +69,10 @@ pub(crate) fn make(dir: &Path, out: &mut Out) -> Result<Package> {
     let back = content::archive::Archive::open_memory(bytes.clone(), None)
         .map_err(|e| Error::Failed(format!("not packed: the game's reader would refuse it: {e}")))?;
     if !back.has_manifest() {
-        return Err(Error::Failed(format!("not packed: no {} at its root", moddir::MANIFEST)));
+        return Err(Error::Failed("not packed: no mod.toml or mod.json at its root".to_owned()));
+    }
+    if let Err(e) = back.manifest() {
+        return Err(Error::Failed(format!("not packed: {e}")));
     }
     let sha256 = hash::of_files(read.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     Ok(Package { manifest, bytes, files: read, sha256 })

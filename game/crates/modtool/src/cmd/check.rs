@@ -92,13 +92,13 @@ pub(crate) fn check(m: &ModDir, report: &mut Report) -> Result<()> {
             } else if m.dir.join(rel).is_file() {
                 report.error(
                     "manifest.module",
-                    Some(moddir::MANIFEST),
+                    Some(m.file_name()),
                     format!("\"{key}\" is \"{rel}\", which a package leaves out (a test or types only)"),
                 );
             } else {
                 report.error(
                     "manifest.module",
-                    Some(moddir::MANIFEST),
+                    Some(m.file_name()),
                     format!(
                         "\"{key}\" is \"{rel}\", and there is no such file (a TypeScript mod's entry is its source: \
                          \"src/main.ts\")"
@@ -261,7 +261,8 @@ fn declarations(m: &ModDir, report: &mut Report) {
 /// mods' reader and every rule of [`check`]; a Rust one (a folder with a `Cargo.toml`) by
 /// `api::manifest::native`, and its own `sites.toml` as the game's table of sites (the core's format, not a player's).
 pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
-    let file = dir.join(moddir::MANIFEST);
+    let format = moddir::find(dir)?.ok_or_else(|| Error::Failed(format!("{}: no mod.toml or mod.json", dir.display())))?;
+    let file = dir.join(format.name());
     let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
     // (each built-in mod says what it does, its settings, permissions and sites, and how to test it)
     if !dir.join("README.md").is_file() {
@@ -276,7 +277,7 @@ pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
         return check(&ModDir::open_as(dir, api::manifest::Reader::System)?, report);
     }
     if let Err(e) = api::manifest::native::parse(&text) {
-        report.error("manifest", Some(moddir::MANIFEST), e.to_string());
+        report.error("manifest", Some(format.name()), moddir::refusal(format, &e));
     }
     const SITES: &str = "sites.toml";
     let sites = dir.join(SITES);
@@ -623,7 +624,7 @@ mod tests {
             .expect("game/mods")
             .flatten()
             .map(|e| e.path())
-            .filter(|d| d.join("mod.json").is_file())
+            .filter(|d| api::manifest::file::has(d))
             .collect();
         dirs.sort();
         assert!(dirs.len() >= 16, "{} built-in mods", dirs.len());
@@ -650,7 +651,8 @@ mod tests {
         let s = Scratch::new("check-system-id");
         let copy = s.path().join("fov");
         std::fs::create_dir_all(&copy).expect("copy dir");
-        std::fs::copy(fov.join("mod.json"), copy.join("mod.json")).expect("mod.json");
+        let name = moddir::manifest_name(&fov);
+        std::fs::copy(fov.join(name), copy.join(name)).expect("the manifest");
         assert!(!moddir::is_built_in(&copy));
         let m = ModDir::open(&copy).expect("a mod folder");
         assert!(m.manifest.is_err(), "a player's folder claiming system/fov is refused");
@@ -662,7 +664,7 @@ mod tests {
         let mut mods = Vec::new();
         let mut stack = vec![root.clone()];
         while let Some(d) = stack.pop() {
-            if d.join("mod.json").is_file() {
+            if api::manifest::file::has(&d) {
                 mods.push(d);
                 continue;
             }

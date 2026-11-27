@@ -533,7 +533,11 @@ fn details(a: &DetailsArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
         .chain(o.m.releases.iter().map(|r| r.version.clone()))
         .find(|v| store.record(&a.id, v).ok().flatten().is_some());
     let file = |rel: &str| have.as_deref().and_then(|v| stored_file(&store, &a.id, v, rel, 1 << 20));
-    let manifest: Value = file("mod.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let manifest: Value = api::manifest::file::NAMES
+        .iter()
+        .find_map(|&n| Some((api::manifest::file::Format::of(n)?, file(n)?)))
+        .and_then(|(f, b)| api::manifest::file::to_value(f, &b).ok())
+        .unwrap_or(Value::Null);
     let readme = file("README.md").map(|b| String::from_utf8_lossy(&b).into_owned());
     let vendored = vendored(file("vendor/longshot-vendor.json"));
     let mut licences: Vec<Value> = manifest.get("license").cloned().into_iter().collect();
@@ -865,8 +869,11 @@ fn store_error(e: &mod_store::Error) -> OpError {
 fn into_store(env: &Env<'_, '_>, id: &str, source: &Source, r: &Release) -> Result<bool, OpError> {
     let store = env.store();
     if let Ok(mod_store::PinState::Ready(_)) = store.check_pin(id, &r.version, &r.sha256) {
-        let manifest = stored_file(&store, id, &r.version, "mod.json", 1 << 20)
-            .and_then(|b| api::manifest::parse(&b, api::manifest::Reader::Player).ok());
+        let manifest = api::manifest::file::NAMES.iter().find_map(|&n| {
+            let format = api::manifest::file::Format::of(n)?;
+            let b = stored_file(&store, id, &r.version, n, 1 << 20)?;
+            api::manifest::parse_as(format, &b, api::manifest::Reader::Player).ok()
+        });
         let exefs = store.open(id, &r.version).is_ok_and(|f| {
             f.files().iter().any(|x| x.path.split('/').next().is_some_and(|t| t.eq_ignore_ascii_case("exefs")))
         });

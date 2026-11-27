@@ -32,7 +32,7 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     let dir = moddir::folder(a.at_most("types", 1)?);
     let m = ModDir::open(&dir)?;
     let mut written = apitypes::write(&dir, m.manifest.as_ref().ok())?;
-    written.push((moddir::MANIFEST, apitypes::reference(&dir)?));
+    written.push(apitypes::reference(&dir)?);
     for (rel, w) in &written {
         out.line(if *w { format!("wrote {rel}") } else { format!("{rel}: up to date") });
     }
@@ -74,8 +74,8 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     match &m.manifest {
         Ok(_) => Ok(()),
         Err(e) => Err(Error::Failed(format!(
-            "{}: {e}: {} not written (mod check says more)",
-            moddir::MANIFEST,
+            "{}: {} not written (mod check says more)",
+            moddir::refusal(m.format, e),
             apitypes::ENV_FILE
         ))),
     }

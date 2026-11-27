@@ -31,10 +31,10 @@ const OUT_MAX: usize = 999;
 /// The game's own timeout for a run by default (`HOS_MOD_TESTS_TIMEOUT`).
 const GAME_TIMEOUT: u64 = 1800;
 
-/// The mods a folder holds: itself when it has `mod.json`, else each folder of it that has one (not those whose
+/// The mods a folder holds: itself when it has a manifest (`mod.toml` or `mod.json`), else each folder of it that has one (not those whose
 /// names the game's mods folder leaves off: a leading `.`, `_` or `-`).
 fn mods_of(dir: &Path) -> Vec<PathBuf> {
-    if dir.join("mod.json").is_file() {
+    if api::manifest::file::has(dir) {
         return vec![dir.to_path_buf()];
     }
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -43,7 +43,7 @@ fn mods_of(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with(['.', '_', '-']))
         .map(|e| e.path())
-        .filter(|p| p.join("mod.json").is_file())
+        .filter(|p| api::manifest::file::has(p))
         .collect();
     out.sort();
     out
@@ -151,7 +151,7 @@ pub(crate) fn run_game(dir: &Path, a: &Args, cx: &BuilderCx<'_>, out: &mut Out) 
     let mods = mods_of(&dir);
     if mods.is_empty() {
         return Err(Error::Failed(format!(
-            "no mod in {} (a folder with mod.json, or a folder of them)",
+            "no mod in {} (a folder with mod.toml or mod.json, or a folder of them)",
             dir.display()
         )));
     }

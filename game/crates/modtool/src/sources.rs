@@ -268,11 +268,11 @@ impl Fetcher<'_> {
             return repo_found(&bytes, &sig, key);
         }
         let at = |dir: &Path| path.map_or_else(|| dir.to_path_buf(), |p| dir.join(p));
-        if !at(&head_dir).join("mod.json").is_file() {
+        if !api::manifest::file::has(&at(&head_dir)) {
             return Err(OpError::new(
                 "not_found",
                 format!(
-                    "{url}: neither a repo ({} at its root) nor a mod (mod.json at {})",
+                    "{url}: neither a repo ({} at its root) nor a mod (mod.toml or mod.json at {})",
                     repo::INDEX,
                     path.map_or_else(|| "its root".to_owned(), |p| format!("{p}/"))
                 ),
@@ -390,18 +390,20 @@ pub struct ModBundle {
 }
 
 impl ModBundle {
-    /// Of shipped files: `mod.json` read with the manifest reader (a player's mod), the content hash computed.
+    /// Of shipped files: the manifest (`mod.toml` or `mod.json`, exactly one) read with the manifest reader (a
+    /// player's mod), the content hash computed.
     pub fn of(files: Vec<(String, Vec<u8>)>) -> Result<Self, OpError> {
-        let manifest = files
-            .iter()
-            .find(|(r, _)| r == "mod.json")
-            .ok_or_else(|| OpError::new("failed", "no mod.json at the mod's root"))?;
-        let m = api::manifest::parse(&manifest.1, api::manifest::Reader::Player)
-            .map_err(|e| OpError::new("failed", format!("mod.json: {e}")))?;
+        use api::manifest::file;
+        let format = file::choose(Path::new(""), |n| files.iter().any(|(r, _)| r == n))
+            .map_err(|e| OpError::new("failed", e.to_string()))?
+            .ok_or_else(|| OpError::new("failed", "no mod.toml or mod.json at the mod's root"))?;
+        let manifest = files.iter().find(|(r, _)| r == format.name()).expect("chosen of the files");
+        let m = api::manifest::parse_as(format, &manifest.1, api::manifest::Reader::Player)
+            .map_err(|e| OpError::new("failed", crate::moddir::refusal(format, &e)))?;
         let sha256 = crate::hash::of_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())));
         let size = files.iter().map(|(_, b)| b.len() as u64).sum();
         // (the dependencies as written: the manifest reader has them parsed, the listing keeps their text)
-        let raw: serde_json::Value = serde_json::from_slice(&manifest.1).unwrap_or_default();
+        let raw = file::to_value(format, &manifest.1).unwrap_or_default();
         let dependencies = raw["dependencies"]
             .as_array()
             .map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_owned)).collect())
@@ -491,9 +493,10 @@ pub fn package_files(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, OpError> {
         let size = usize::try_from(a.size(i)).unwrap_or(usize::MAX);
         files.push((name, a.read(i, size).map_err(bad)?));
     }
-    // (a zip of the mod's folder: its one top folder, holding mod.json, is the mod)
-    if !files.iter().any(|(n, _)| n == "mod.json")
-        && let Some((top, _)) = files.iter().find_map(|(n, _)| n.split_once('/').filter(|(_, r)| *r == "mod.json"))
+    // (a zip of the mod's folder: its one top folder, holding the manifest, is the mod)
+    let manifest = |n: &str| api::manifest::file::is_name(n);
+    if !files.iter().any(|(n, _)| manifest(n))
+        && let Some((top, _)) = files.iter().find_map(|(n, _)| n.split_once('/').filter(|(_, r)| manifest(r)))
     {
         let top = format!("{top}/");
         if files.iter().all(|(n, _)| n.starts_with(&top)) {

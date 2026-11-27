@@ -20,7 +20,6 @@ use std::path::Path;
 use api::manifest::{ModManifest, SettingType, schema};
 
 use crate::error::{Error, Result};
-use crate::moddir::MANIFEST;
 
 /// The API's declarations, made from the schema ([`api::bindings::DTS`]).
 pub(crate) const LONGSHOT_DTS: &str = api::bindings::DTS;
@@ -112,14 +111,23 @@ pub(crate) fn write(dir: &Path, m: Option<&ModManifest>) -> Result<Vec<(&'static
     Ok(out)
 }
 
-/// Names the schema in the mod's `mod.json` (`"$schema"`, its first field) when it names none; the rest of its text is
-/// kept. Whether it was written (`false`: it names one already, or it is not a JSON object, which `mod check` says).
-pub(crate) fn reference(dir: &Path) -> Result<bool> {
-    let path = dir.join(MANIFEST);
+/// Names the schema in the mod's manifest when it names none: a `mod.toml`'s first line (`#:schema <url>`), a
+/// `mod.json`'s `"$schema"` (its first field); the rest of its text is kept. The file's name, and whether it was
+/// written (`false`: it names one already, or a `mod.json` is not a JSON object, which `mod check` says).
+pub(crate) fn reference(dir: &Path) -> Result<(&'static str, bool)> {
+    let Some(format) = crate::moddir::find(dir)? else {
+        return Err(Error::Failed(format!("{}: no mod.toml or mod.json", dir.display())));
+    };
+    let name = format.name();
+    let path = dir.join(name);
     let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-    match schema::with_ref(&text) {
-        Some(new) => write_if_changed(dir, MANIFEST, &new),
-        None => Ok(false),
+    let new = match format {
+        api::manifest::file::Format::Toml => schema::toml_with_ref(&text),
+        api::manifest::file::Format::Json => schema::with_ref(&text),
+    };
+    match new {
+        Some(new) => Ok((name, write_if_changed(dir, name, &new)?)),
+        None => Ok((name, false)),
     }
 }
 

@@ -1,10 +1,10 @@
-//! `mod init [folder] [--id OWNER/NAME]`: a new mod in the folder (made when it is not there): its `mod.json` (naming
-//! its JSON Schema, `"$schema"`), a `src/main.ts` to change into the mod, a `tsconfig.json` for TypeScript 7's `tsgo`,
+//! `mod init [folder] [--id OWNER/NAME]`: a new mod in the folder (made when it is not there): its `mod.toml` (naming
+//! its JSON Schema on its first line, `#:schema`), a `src/main.ts` to change into the mod, a `tsconfig.json` for TypeScript 7's `tsgo`,
 //! the API's types and the schema's local copy (`types/`, as `mod types` writes them), a `.gitignore` and a README.
 //! Nothing needs Node or npm: the game compiles `src/` itself as it loads it.
 //!
 //! The id is `--id`'s (`owner/name`; `owner.name`, a repository's form, is taken too), else `local/<the folder's
-//! name>`: the owner `local` is for a mod never published. A folder that has a `mod.json` already is refused; a file
+//! name>`: the owner `local` is for a mod never published. A folder that has a `mod.toml` or `mod.json` already is refused; a file
 //! of the others that is there already is kept as it is.
 //!
 //! The result (`--output json`): `{"id", "dir", "written": [...], "kept": [...]}`.
@@ -18,11 +18,11 @@ use crate::apitypes;
 use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
-use crate::moddir::{self, MANIFEST};
+use crate::moddir::{self, NEW_MANIFEST};
 use crate::out::Out;
 
-/// The new mod's manifest (the template's).
-const MOD_JSON: &str = include_str!("../../../../../docs/modding/template/mod.json");
+/// The new mod's manifest (the template's): a `mod.toml`, its first line naming the schema for the editor.
+const MOD_TOML: &str = include_str!("../../../../../docs/modding/template/mod.toml");
 /// Its entry module.
 const MAIN_TS: &str = include_str!("../../../../../docs/modding/template/src/main.ts");
 
@@ -38,8 +38,9 @@ A Longshot script mod (`{{id}}`), made with `Longshot.exe mod init`. It writes L
 change: change it into your own.
 
 - `src/main.ts`: the mod. The game compiles it as it loads it, and reloads it when a file changes.
-- `mod.json`: its id, version, permissions and settings (the game's manifest: docs/modding/manifest.md). Its
-  `$schema` is the manifest's JSON Schema, for your editor (`types/mod.schema.json` is a copy of it).
+- `mod.toml`: its id, version, permissions and settings (the game's manifest: docs/modding/manifest.md). Its first
+  line, `#:schema`, names the manifest's JSON Schema for your editor (Even Better TOML, taplo; `types/mod.schema.json`
+  is a copy of it).
 - `types/`: the API's types for your editor and TypeScript 7's `tsgo`, written by `Longshot.exe mod types`.
 
 `Longshot.exe mod check` checks it as the game would take it (`--types`: with tsgo too), `mod run` plays it, and
@@ -109,24 +110,22 @@ fn fill(text: &str, id: &str, title: &str) -> String {
 pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let a = Args::parse("init", args, &[], &["--id"])?;
     let dir = moddir::folder(a.at_most("init", 1)?);
-    if dir.join(MANIFEST).exists() {
-        return Err(Error::Failed(format!(
-            "{}: a mod is there already ({MANIFEST}): nothing was written",
-            dir.display()
-        )));
+    if let Some(name) = api::manifest::file::NAMES.iter().find(|n| dir.join(n).exists()) {
+        return Err(Error::Failed(format!("{}: a mod is there already ({name}): nothing was written", dir.display())));
     }
     let id = match a.value("--id") {
         Some(given) => id_of(given)?,
         None => default_id(&dir)?,
     };
     let title = title_of(id.split_once('/').map_or(id.as_str(), |(_, n)| n));
-    let manifest = fill(MOD_JSON, &id, &title);
+    let manifest = fill(MOD_TOML, &id, &title);
     // (the template is the game's to read: a change of either that breaks it fails here, not in a player's game)
-    if let Err(e) = api::manifest::parse(manifest.as_bytes(), api::manifest::Reader::Player) {
-        return Err(Error::Failed(format!("the new mod's {MANIFEST} is refused by the game: {e}")));
+    let format = api::manifest::file::Format::Toml;
+    if let Err(e) = api::manifest::parse_as(format, manifest.as_bytes(), api::manifest::Reader::Player) {
+        return Err(Error::Failed(format!("the new mod's {NEW_MANIFEST} is refused by the game: {e}")));
     }
     let files = [
-        (MANIFEST, manifest.clone()),
+        (NEW_MANIFEST, manifest.clone()),
         ("src/main.ts", fill(MAIN_TS, &id, &title)),
         ("tsconfig.json", TSCONFIG.to_owned()),
         (".gitignore", GITIGNORE.to_owned()),
@@ -173,15 +172,17 @@ mod tests {
         let b = FakeBuilder::new("init");
         let (r, text) = b.run(&["init", &d]);
         assert!(r.is_ok(), "{text}");
-        for f in ["mod.json", "src/main.ts", "tsconfig.json", ".gitignore", "README.md", "types/longshot.d.ts"] {
+        for f in ["mod.toml", "src/main.ts", "tsconfig.json", ".gitignore", "README.md", "types/longshot.d.ts"] {
             assert!(dir.join(f).is_file(), "{f}");
         }
-        // (its mod.json names the schema, and the schema's local copy is beside the types)
-        let man: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join("mod.json")).expect("written")).expect("JSON");
-        assert_eq!(man["$schema"], api::manifest::schema::URL);
+        assert!(!dir.join("mod.json").exists(), "a new mod's manifest is its mod.toml alone");
+        // (its mod.toml names the schema on its first line, and the schema's local copy is beside the types)
+        let man = std::fs::read_to_string(dir.join("mod.toml")).expect("written");
+        assert_eq!(man.lines().next(), Some(api::manifest::file::SCHEMA_LINE));
+        assert!(api::manifest::file::SCHEMA_LINE.ends_with(api::manifest::schema::URL));
         assert!(dir.join(api::manifest::schema::LOCAL_FILE).is_file());
         let m = ModDir::open(&dir).expect("a mod");
+        assert_eq!(m.format, api::manifest::file::Format::Toml);
         let man = m.manifest.as_ref().expect("the game reads it");
         assert_eq!(man.id, "local/heart-log");
         assert_eq!(man.name, "Heart Log");

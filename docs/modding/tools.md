@@ -30,7 +30,7 @@ Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [o
 The exit status is 0, 1 (a failure: a problem found, a test failed), 2 (a usage error) or 77 (a tool it needs is not
 installed: `check --types` without tsgo). `run`'s is the game's.
 
-A command that takes a mod's folder takes it as its first argument: the folder with `mod.json` (default: the one you
+A command that takes a mod's folder takes it as its first argument: the folder with `mod.toml` or `mod.json` ([exactly one](manifest.md#modtoml-or-modjson); default: the one you
 are in).
 
 | Command | What it does |
@@ -70,11 +70,11 @@ or contacts npm; `install` never runs a mod's code either.
 Longshot.exe mod init [folder] [--id OWNER/NAME]
 ```
 
-A new mod in the folder (made when it is not there): `mod.json` (its `"$schema"` naming the manifest's
-[schema](#schema)), `src/main.ts` (it logs Link's hearts: change it into yours), `tsconfig.json` for TypeScript 7,
+A new mod in the folder (made when it is not there): `mod.toml` (its first line, `#:schema <url>`, naming the
+manifest's [schema](#schema) for taplo and Even Better TOML), `src/main.ts` (it logs Link's hearts: change it into yours), `tsconfig.json` for TypeScript 7,
 `types/` (as [`types`](#types) writes it), a `.gitignore` and a README. The
 id is `--id`'s (`owner/name`; `owner.name` is taken too), else `local/<the folder's name>`: the owner `local` is for a
-mod never published, and `longshot` and `system` are Longshot's own. A folder that has a `mod.json` already is refused;
+mod never published, and `longshot` and `system` are Longshot's own. A folder that has a `mod.toml` or `mod.json` already is refused;
 a file of the others that is there already is kept.
 
 Result: `{"id", "dir", "written": [...], "kept": [...]}`.
@@ -101,8 +101,8 @@ strips types as it compiles):
 - `types/mod.schema.json`: `mod.json`'s JSON Schema, a copy of what [`schema`](#schema) prints, for an editor with no
   network.
 
-A `mod.json` that names no `"$schema"` is given one as its first field, the schema's URL (the rest of the file is kept
-as it is). A file that already says the same is left alone. None of them ships: `types/` is yours, and the `.gitignore` leaves
+A `mod.toml` whose first line names no schema is given the `#:schema` line, and a `mod.json` that names no
+`"$schema"` is given one as its first field, the schema's URL (the rest of the file is kept as it is). A file that already says the same is left alone. None of them ships: `types/` is yours, and the `.gitignore` leaves
 them out. Result: `{"api": "<API version>", "files": [{"file", "written"}]}`.
 
 `--game` also writes the types made from **your own copy of the game**, read where the builder has your game's files

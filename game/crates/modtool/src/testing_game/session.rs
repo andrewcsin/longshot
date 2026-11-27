@@ -164,7 +164,7 @@ pub struct SystemMod {
 fn system_dir(name: &str) -> Option<PathBuf> {
     let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("system_mods").join(name)));
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods").join(name);
-    [beside, Some(checkout)].into_iter().flatten().find(|d| d.join("mod.json").is_file())
+    [beside, Some(checkout)].into_iter().flatten().find(|d| api::manifest::file::has(d))
 }
 
 /// The system mods `manifest` depends on, or reads a setting of (`"reads"`), that this build has.
@@ -178,8 +178,8 @@ fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
         }
         let Some(name) = id.strip_prefix("system/") else { continue };
         let Some(root) = system_dir(name) else { continue };
-        let Ok(text) = std::fs::read(root.join("mod.json")) else { continue };
-        let Ok(m) = api::manifest::parse(&text, api::manifest::Reader::System) else { continue };
+        let Ok(Some(file)) = api::manifest::file::read(&root, 1 << 20) else { continue };
+        let Ok(m) = api::manifest::parse_as(file.format, &file.text, api::manifest::Reader::System) else { continue };
         let root = std::fs::canonicalize(&root).unwrap_or(root);
         out.push(SystemMod {
             name: name.to_owned(),

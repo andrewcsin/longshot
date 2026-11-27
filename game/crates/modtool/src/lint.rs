@@ -29,7 +29,7 @@ use api::bindings as b;
 use api::manifest::{DepKind, ModManifest, permission};
 
 use crate::files::Shipped;
-use crate::moddir::{MANIFEST, ModDir};
+use crate::moddir::{self, ModDir};
 use crate::report::{Report, Severity};
 use crate::scan::{Imported, Scan};
 
@@ -269,7 +269,7 @@ pub(crate) fn lint(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
     let manifest = match &m.manifest {
         Ok(man) => man,
         Err(e) => {
-            report.error("manifest", Some(MANIFEST), e.to_string());
+            report.error("manifest", Some(m.file_name()), moddir::refusal(m.format, e));
             package(m, shipped, report);
             return;
         }
@@ -277,7 +277,7 @@ pub(crate) fn lint(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
     if manifest.license.as_deref().is_none_or(|l| l.trim().is_empty()) {
         report.warning(
             "manifest.license",
-            Some(MANIFEST),
+            Some(m.file_name()),
             "no \"license\": a repository takes no release without one (an OSI-listed licence; a mod built into the \
              game, a GPL-compatible one)",
         );
@@ -286,7 +286,7 @@ pub(crate) fn lint(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
         report.add(
             Severity::Hint,
             "manifest.local",
-            Some(MANIFEST),
+            Some(m.file_name()),
             "the owner \"local\" is for mods never published: a release goes out under your own name",
         );
     }
@@ -572,7 +572,7 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
             }
             report.warning(
                 "permission.unused",
-                Some(MANIFEST),
+                Some(m.file_name()),
                 format!(
                     "declares {perm}, which the code does not seem to use: the player is asked for it before the mod \
                      starts (the check follows imports of longshot/* and the members called on them)"

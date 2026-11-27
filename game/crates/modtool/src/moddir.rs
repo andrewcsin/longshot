@@ -1,28 +1,50 @@
-//! A mod's folder as the author's commands take it: the folder argument, and its `mod.json` read as the game reads a
-//! player's mod (`api::manifest`, the one reader).
+//! A mod's folder as the author's commands take it: the folder argument, and its manifest (`mod.toml` or `mod.json`,
+//! exactly one: `api::manifest::file`) read as the game reads a player's mod (`api::manifest`, the one reader).
 
 use std::path::{Path, PathBuf};
 
+use api::manifest::file::{self, Format};
 use api::manifest::{ManifestError, ModManifest, Reader};
 
 use crate::error::{Error, Result};
 
-/// The manifest's name in a mod's folder.
-pub(crate) const MANIFEST: &str = "mod.json";
+/// The manifest's name a new mod gets: `mod.toml`.
+pub(crate) const NEW_MANIFEST: &str = file::TOML;
+
+/// Which manifest file `dir` has, `None` none: an error naming both when both are there.
+pub(crate) fn find(dir: &Path) -> Result<Option<Format>> {
+    file::find(dir).map_err(|e| Error::Failed(e.to_string()))
+}
+
+/// The name of `dir`'s manifest file for a message: the one it has, else `mod.toml`.
+#[must_use]
+pub(crate) fn manifest_name(dir: &Path) -> &'static str {
+    find(dir).ok().flatten().map_or(NEW_MANIFEST, Format::name)
+}
+
+/// A refusal of the manifest `format` as a line: `mod.json: <why>` (a TOML syntax error's own `mod.toml:<line>: ..`).
+#[must_use]
+pub(crate) fn refusal(format: Format, e: &ManifestError) -> String {
+    let text = e.to_string();
+    if text.starts_with(format.name()) { text } else { format!("{format}: {text}") }
+}
 
 /// A mod's folder and its manifest.
 #[derive(Debug)]
 pub(crate) struct ModDir {
     /// The folder.
     pub dir: PathBuf,
+    /// Which file its manifest is.
+    pub format: Format,
     /// The manifest as the game reads it, or why it refuses it.
     pub manifest: Result<ModManifest, ManifestError>,
-    /// The manifest's JSON as written (`None` when it is not a JSON object): what the reader does not keep.
+    /// The manifest's value as written (`None` when it is not an object): what the reader does not keep.
     pub raw: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl ModDir {
-    /// The mod at `dir`: an error when it has no `mod.json` (or it cannot be read), a refused manifest kept as such.
+    /// The mod at `dir`: an error when it has no manifest (or it cannot be read, or it has both), a refused manifest
+    /// kept as such.
     pub fn open(dir: &Path) -> Result<Self> {
         Self::open_as(dir, Reader::Player)
     }
@@ -30,29 +52,31 @@ impl ModDir {
     /// The mod at `dir`, its manifest read by `reader` (the system mods' reader for a built-in script mod of a
     /// checkout's `game/mods/`).
     pub fn open_as(dir: &Path, reader: Reader) -> Result<Self> {
-        let file = dir.join(MANIFEST);
-        let text = match std::fs::read(&file) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::Failed(format!(
-                    "{}: no {MANIFEST}: the folder is not a mod's (mod init makes one)",
-                    dir.display()
-                )));
-            }
-            Err(e) => return Err(Error::io(&file, e)),
+        let Some(format) = find(dir)? else {
+            return Err(Error::Failed(format!(
+                "{}: no mod.toml or mod.json: the folder is not a mod's (mod init makes one)",
+                dir.display()
+            )));
         };
-        let manifest = api::manifest::parse(&text, reader);
-        let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
-        let raw = match serde_json::from_slice(body) {
+        let path = dir.join(format.name());
+        let text = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+        let manifest = api::manifest::parse_as(format, &text, reader);
+        let raw = match file::to_value(format, &text) {
             Ok(serde_json::Value::Object(m)) => Some(m),
             _ => None,
         };
-        Ok(Self { dir: dir.to_path_buf(), manifest, raw })
+        Ok(Self { dir: dir.to_path_buf(), format, manifest, raw })
+    }
+
+    /// Its manifest file's name.
+    #[must_use]
+    pub fn file_name(&self) -> &'static str {
+        self.format.name()
     }
 
     /// The manifest, or the game's refusal of it as a failure.
     pub fn manifest(&self) -> Result<&ModManifest> {
-        self.manifest.as_ref().map_err(|e| Error::Failed(format!("{MANIFEST}: {e}")))
+        self.manifest.as_ref().map_err(|e| Error::Failed(refusal(self.format, e)))
     }
 
     /// A string field of the manifest as written.

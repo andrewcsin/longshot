@@ -59,7 +59,7 @@ pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Resul
     };
     let target = a.value("--out").map(|o| std::path::absolute(o).unwrap_or_else(|_| PathBuf::from(o)));
     if let Some(t) = &target
-        && let Some(m) = t.ancestors().skip(1).find(|d| d.join(crate::moddir::MANIFEST).is_file())
+        && let Some(m) = t.ancestors().skip(1).find(|d| api::manifest::file::has(d))
     {
         return Err(Error::Failed(format!(
             "--out {}: inside the mod {}: {}",

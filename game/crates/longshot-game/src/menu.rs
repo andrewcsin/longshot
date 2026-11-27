@@ -86,6 +86,9 @@ struct Lists {
 
 static HANDLE: OnceLock<MenuHandle> = OnceLock::new();
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
+/// The control bridge's list: every setting, the area mods' too (#2434 f: the bridge sets them through the settings
+/// service, not the renderer's rows).
+static CONTROL_LISTS: Mutex<Option<Lists>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// The settings service's menu handle, given once at start (`game_init`).
@@ -179,7 +182,7 @@ fn kind_of(k: &SettingKind) -> (i32, i32, i32, i32) {
     }
 }
 
-fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
+fn build(generation: u64, from: Arc<Vec<MenuRow>>, every: bool) -> Arc<Built> {
     let mut texts: Vec<CString> = Vec::new();
     let mut choices: Vec<Vec<*const c_char>> = Vec::new();
     // (a CString's buffer does not move when the Vec holding it grows: the pointer taken here stays valid)
@@ -191,7 +194,7 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
     };
     let mut rows = Vec::with_capacity(from.len());
     // (the area mods' settings are the renderer's own rows until the menu mod lays them out, #2434 step e: not twice)
-    for r in from.iter().filter(|r| !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
+    for r in from.iter().filter(|r| every || !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
         let (k, lo, hi, step) = kind_of(&r.kind);
         let (choice_ptrs, n) = match &r.kind {
             SettingKind::Choice { choices: c, .. } => {
@@ -236,15 +239,20 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>) -> Arc<Built> {
 
 /// The list for the service's snapshot now, made again when the snapshot changed.
 fn current() -> Arc<Built> {
+    current_of(&LISTS, false)
+}
+
+/// A list ([`LISTS`], or every setting's: [`CONTROL_LISTS`]) for the snapshot now.
+fn current_of(lists: &Mutex<Option<Lists>>, every: bool) -> Arc<Built> {
     let snap = snapshot();
-    let mut g = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut g = lists.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(l) = g.as_ref()
         && Arc::ptr_eq(&l.current.from, &snap)
     {
         return Arc::clone(&l.current);
     }
     let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    let new = build(generation, snap);
+    let new = build(generation, snap, every);
     let before = g.take().map(|l| l.current);
     *g = Some(Lists { current: Arc::clone(&new), _before: before });
     new
@@ -305,6 +313,20 @@ pub extern "C" fn game_settings_generation() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn game_setting_count() -> c_int {
     c_int::try_from(current().rows.len()).unwrap_or(c_int::MAX)
+}
+
+/// How many settings the control bridge lists: every one with a place, the area mods' too.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_control_setting_count() -> c_int {
+    c_int::try_from(current_of(&CONTROL_LISTS, true).rows.len()).unwrap_or(c_int::MAX)
+}
+
+/// The control bridge's setting `i`, NULL past the last; valid until the generation has changed twice.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_control_setting_row(i: c_int) -> *const GameSettingRow {
+    let built = current_of(&CONTROL_LISTS, true);
+    // (held by CONTROL_LISTS until two generations later, as game_setting_row's)
+    usize::try_from(i).ok().and_then(|i| built.rows.get(i)).map_or(core::ptr::null(), core::ptr::from_ref)
 }
 
 /// Row `i`, NULL past the last; valid until the generation has changed twice.
@@ -500,7 +522,7 @@ mod tests {
                 SettingValue::Int(0),
             ),
         ]);
-        let b = build(1, rows);
+        let b = build(1, rows, false);
         assert_eq!(b.rows.len(), 2);
         assert_eq!(b.rows[1].nchoices, 2);
         // SAFETY: test: the built list owns what its pointers point at.

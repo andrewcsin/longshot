@@ -243,6 +243,10 @@ typedef struct GameSettingRow {
 uint64_t game_settings_generation(void);
 int game_setting_count(void);
 const GameSettingRow *game_setting_row(int i);   /* NULL past the last */
+/* (#2434 f) the control bridge's settings: every one, the area mods' too, as game_setting_row's (the menu's list leaves
+   those to the renderer's rows) */
+int game_control_setting_count(void);
+const GameSettingRow *game_control_setting_row(int i);
 /* A row's value as an int (a toggle 0 or 1, a choice's index, a slider's value), and setting it as the player does */
 int game_setting_get(const char *key);
 void game_setting_set(const char *key, int value);

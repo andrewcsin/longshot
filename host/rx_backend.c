@@ -1124,9 +1124,9 @@ static void control_game_fill(HosControlSetting *out, const GameSettingRow *r, i
     game_setting_text(r->key, value, out->text, sizeof out->text);
 }
 int rx_control_game_setting(int index, HosControlSetting *out) {
-    const int n = game_setting_count();
+    const int n = game_control_setting_count();
     for (int i = 0, k = 0; i < n; i++) {
-        const GameSettingRow *r = game_setting_row(i);
+        const GameSettingRow *r = game_control_setting_row(i);
         if (!control_game_value_row(r) || k++ != index) continue;
         control_game_fill(out, r, game_setting_get(r->key));
         return 1;
@@ -1134,9 +1134,9 @@ int rx_control_game_setting(int index, HosControlSetting *out) {
     return 0;
 }
 int rx_control_game_setting_set(const char *key, int value, HosControlSetting *out) {
-    const int n = game_setting_count();
+    const int n = game_control_setting_count();
     for (int i = 0; i < n && key; i++) {
-        const GameSettingRow *r = game_setting_row(i);
+        const GameSettingRow *r = game_control_setting_row(i);
         if (!control_game_value_row(r) || strcmp(r->key, key)) continue;
         HosControlSetting range;
         control_game_fill(&range, r, 0);

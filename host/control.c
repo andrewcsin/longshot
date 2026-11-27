@@ -1188,19 +1188,19 @@ static int name_match(const char *want, const HosControlSetting *s) {
     name_norm(key, sizeof key, s->key);
     return !strcmp(a, key) || !strcmp(a, k);
 }
-/* the row a name means, listed now (the key is what setting_set takes: rows come and go, an index is no name): 1 a renderer
-   row, 2 a setting of the game side's (a mod's, its settings service's) that no renderer row has, 0 none */
+/* the setting a name means, listed now (the key is what the setters take: rows come and go, an index is no name): 2 the
+   game side's (the settings service's: every mod's, the area mods' too, #2434 f), 1 a renderer row it has none of, 0 none */
 static int setting_find(const char *name, HosControlSetting *out) {
-    for (int i = 0; i < 512 && G.game->setting && G.game->setting(i, out); i++)
-        if (name_match(name, out)) return 1;
     for (int i = 0; i < 512 && G.game->game_setting && G.game->game_setting(i, out); i++)
         if (name_match(name, out)) return 2;
+    for (int i = 0; i < 512 && G.game->setting && G.game->setting(i, out); i++)
+        if (name_match(name, out)) return 1;
     return 0;
 }
-/* whether a renderer row has the key (the game side's setting the menu drew is listed once, as its row) */
-static int renderer_has(const char *key) {
+/* whether the game side has the key (a renderer row of a setting the game owns is listed once, as the game's) */
+static int game_has(const char *key) {
     HosControlSetting s;
-    for (int i = 0; i < 512 && G.game->setting && G.game->setting(i, &s); i++)
+    for (int i = 0; i < 512 && G.game->game_setting && G.game->game_setting(i, &s); i++)
         if (!strcmp(s.key, key)) return 1;
     return 0;
 }
@@ -1224,12 +1224,12 @@ static void cmd_option_get(int ci, const JDoc *d, int req, const char *id) {
         reply_start(&b, id, 1);
         buf_puts(&b, ",\"options\":[");
         int n = 0;
-        for (int i = 0; i < 512 && G.game->setting && G.game->setting(i, &s); i++) {
+        for (int i = 0; i < 512 && G.game->game_setting && G.game->game_setting(i, &s); i++) {
             if (n++) buf_puts(&b, ",");
             setting_json(&b, &s);
         }
-        for (int i = 0; i < 512 && G.game->game_setting && G.game->game_setting(i, &s); i++) {
-            if (renderer_has(s.key)) continue;
+        for (int i = 0; i < 512 && G.game->setting && G.game->setting(i, &s); i++) {
+            if (game_has(s.key)) continue;
             if (n++) buf_puts(&b, ",");
             setting_json(&b, &s);
         }
@@ -1250,7 +1250,7 @@ static void cmd_option_set(int ci, const JDoc *d, int req, const char *id) {
     if (!where) return reply_error(c, id, "not_found", "no setting %.100s", name);
     const int value = v->type == J_NUM ? (int)lround(v->num) : v->type == J_TRUE;
     memset(&now, 0, sizeof now);
-    /* (a renderer row through the menu's setter; a mod's setting the menu has no row of through its settings service) */
+    /* (the game's setting through its settings service; a renderer row the game has none of through the menu's setter) */
     const int r = where == 1 ? (G.game->setting_set ? G.game->setting_set(s.key, value, &now) : 0)
                              : (G.game->game_setting_set ? G.game->game_setting_set(s.key, value, &now) : 0);
     if (r == -2) return reply_error(c, id, "failed", "%s: no step reaches %d on this PC (left as it was)", s.key, value);

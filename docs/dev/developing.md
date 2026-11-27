@@ -356,13 +356,19 @@ in your change) on this checkout's newest build, building no more than the chang
 times as it can. Run it in the background: every build and launch is a job of the [queue](#share-a-pc-the-job-queue).
 
 ```sh
-python -I scripts/dev.py check --checks ~/my-checks                 # every group
+python -I scripts/dev.py check --checks ~/my-checks                 # the changed groups (a normal run)
+python -I scripts/dev.py check --checks ~/my-checks --milestone     # every group: before a push or a pull request
 python -I scripts/dev.py check --checks ~/my-checks --only-failed   # the groups that did not pass last time
 python -I scripts/dev.py check --checks ~/my-checks boot settings   # those two
 python -I scripts/dev.py check --checks ~/my-checks --jobs 1       # one game launch at a time
 python -I scripts/dev.py check --checks ~/my-checks --dry-run       # what it would build and launch
 python -I scripts/dev.py check --checks ~/my-checks --status        # the last build and each group's last result
 ```
+
+A normal run runs the changed groups: each that failed or never ran, and each that passed whose inputs changed since
+the revision it passed at. A group's inputs are its `"paths"` (regexes of repository paths, such as
+`"^game/mods/menu/"`), else any file a build reads. `--milestone` runs every group, whatever changed: the run that
+counts before a push. Named groups run as named.
 
 What changed since the last build that passed (`jj diff --name-only` from it, the working copy included) decides the
 build (`--build` overrides it):
@@ -411,6 +417,18 @@ The checks folder holds `checks.json` (or name a file of your own); the full for
   `"gate"` is a command run before each job is queued until it exits 0, a memory check for instance.
 - Placeholders: `{checks}`, `{tree}`, `{game}` (the launch's copy), `{builder}`, `{out}` (the launch's folder),
   `{batch}`, `{group}`, `{group_out}`, `{steps}`, `{run}`.
+- `"known_noise"`: regexes, in a group, a launch or the whole checks file. A judge's `FAIL` line one matches is said as
+  `KNOWN` and fails nothing; a crash line too, so a launch-level failure of the environment (gamescope falling back to a
+  window, a missing PipeWire) goes in its launch's list. Keep each to the exact text of a failure you have understood
+  and recorded: a broad pattern hides real ones. `--status` and the summary count the known lines per group.
+
+Launches are cheap when:
+- **Groups share a game.** A driver that keeps a running game for a group whose start matches the last one (same
+  switches, options and mods), the settings put back between groups, saves a start per group.
+- **The shaders are prepared once.** Each launch plays a copy-on-write clone of the build with its prepared caches,
+  and what it grew goes back for the next launch, so no launch prepares what another already did.
+- **A launch's switches fit it.** A launch's `"env"` can make its games smaller where its shots need no full size
+  (`HOS_WINDOW_SIZE=640x360`, the shots' `RX_VK_SHOT_W`/`RX_VK_SHOT_H`); keep the sizes a check judges.
 
 ### Several scenarios in one start
 

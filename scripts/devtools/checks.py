@@ -2,7 +2,7 @@
 as the change allows: `dev.py check`. The groups themselves (what to play, what to look for) stay outside the repository,
 in a folder or a file you name with --checks; this runs them. docs/dev/developing.md, *Run your own in-game checks*.
 
-    dev.py check --checks DIR|FILE [GROUP...] [--only-failed] [--build auto|none|pack|full] [--dry-run]
+    dev.py check --checks DIR|FILE [GROUP...] [--only-failed | --milestone] [--build auto|none|pack|full] [--dry-run]
     dev.py check --checks DIR|FILE --status
 
 What it does, each time:
@@ -41,6 +41,10 @@ The checks file (DIR/checks.json, or the FILE named), JSON:
         "steps": [CMD],             writes its bridge steps, one JSON object a line, to {steps}
         "run": [CMD],               instead of steps: a command that plays the game itself (a launch of its own)
         "judge": [CMD],             prints its PASS/FAIL/INFO lines (default: the run's own output)
+        "paths": [REGEX],           the repository paths it reads: a normal run runs it, once it passed, only when a
+                                    file changed since matches one (default: any file a build reads)
+        "known_noise": [REGEX],     a FAIL line one matches is said as KNOWN and fails nothing (also the checks
+                                    file's and a launch's "known_noise": a launch-level failure such as a fallback)
         "env": {"K": "V"}
       }
     }
@@ -196,19 +200,56 @@ def load_spec(path):
     return os.path.dirname(f), spec
 
 
-def select(spec, state, named=(), only_failed=False):
-    """The groups to run, in the checks file's order: those named, else with only_failed those whose last result was no
-    pass (or that never ran), else all"""
+def select(spec, state, named=(), only_failed=False, milestone=False, changed_since=None):
+    """The groups to run, in the checks file's order: those named; with only_failed those whose last result was no pass
+    (or that never ran); with milestone all; else (a normal run) the changed groups: each that did not pass last time,
+    and each that did pass whose inputs changed since the revision it passed at (changed_since(rev): the files changed
+    since, None when that can't be said). A group's inputs are its "paths" (regexes of repository paths), else anything
+    a build reads"""
     groups = list(spec["groups"])
     unknown = [g for g in named if g not in groups]
     if unknown:
         die("no group %s (the groups: %s)" % (", ".join(unknown), ", ".join(groups)))
     if named:
         return [g for g in groups if g in named]
+    last = state.get("groups", {})
     if only_failed:
-        last = state.get("groups", {})
         return [g for g in groups if not last.get(g, {}).get("ok")]
-    return groups
+    if milestone or changed_since is None:
+        return groups
+    out = []
+    for g in groups:
+        r = last.get(g) or {}
+        changed = changed_since(r["rev"]) if r.get("ok") and r.get("rev") else None
+        if changed is None or reads(spec["groups"][g], changed):
+            out.append(g)
+    return out
+
+
+def reads(group, changed):
+    """Whether a change (its files) reaches a group: a file its "paths" match, else a file a build reads"""
+    pats = group.get("paths")
+    if pats:
+        return any(re.search(p, f) for p in pats for f in changed)
+    return bool(packs.built_paths(sorted(changed)))
+
+
+def noise(spec, g):
+    """The known-noise regexes for a group: the checks file's, its launch's and its own known_noise"""
+    launch = launch_of(spec, g)
+    pats = list(spec.get("known_noise") or ()) + list(((spec.get("launches") or {}).get(launch) or {}).get(
+        "known_noise") or ()) + list(spec["groups"][g].get("known_noise") or ())
+    return [re.compile(p) for p in pats]
+
+
+def mark_noise(text, pats):
+    """text with each FAIL line a known-noise regex matches said as KNOWN instead (it fails nothing)"""
+    out = []
+    for line in text.splitlines():
+        if line.startswith("FAIL") and any(p.search(line) for p in pats):
+            line = "KNOWN" + line[4:]
+        out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
 
 
 def launch_of(spec, g):
@@ -539,15 +580,15 @@ def judge(spec, g, gph, env, text, crashed=None):
     rc = 0
     if s.get("judge"):
         rc, text = run_cmd(fill(s["judge"], gph), genv, os.path.join(gph["group_out"], "judge.log"))
-    elif s.get("run") is None:
-        rc = 0 if not crashed else 1
     if crashed:
         text += "\nFAIL %s: the game crashed or stopped in this group: %s\n" % (g, crashed)
+    text = mark_noise(text, noise(spec, g))   # (a crash the noise names, a gamescope fallback, is KNOWN too)
     with open(os.path.join(gph["group_out"], "chk.txt"), "w", encoding="utf-8") as f:
         f.write(text)
     passes, fails = judge_lines(text)
-    return {"group": g, "ok": verdict(rc, text, crashed), "judge_rc": rc, "passes": len(passes), "fails": fails[:40],
-            "crashed": crashed, "batch": gph["batch"]}
+    known = [x for x in text.splitlines() if x.startswith("KNOWN")]
+    return {"group": g, "ok": verdict(rc, text), "judge_rc": rc, "passes": len(passes), "fails": fails[:40],
+            "known": known[:40], "crashed": crashed, "batch": gph["batch"]}
 
 
 def run_group(spec, g, ph, env, out):
@@ -639,7 +680,9 @@ def summary(spec, state, groups):
         lines.append("%s %s%s" % ("PASS" if r and r.get("ok") else "FAIL", g,
                                   "" if r is None else "  (run %s at %s%s)" % (r.get("run"), (r.get("rev") or "?")[:12],
                                                                                "; " + "; ".join(r.get("fails", [])[:3])
-                                                                               if not r.get("ok") else "")))
+                                                                               if not r.get("ok") else "")
+                                                                               + ("; %d known noise" % len(r["known"])
+                                                                                  if r.get("known") else "")))
     return lines
 
 
@@ -654,7 +697,16 @@ def cmd_check(a):
         return 0
     rev = current_rev(ROOT)
     kind, why, since = plan_build(state, a.build)
-    groups = select(spec, state, a.groups, a.only_failed)
+    seen = {}
+
+    def changed_since(r):
+        if r not in seen:
+            try:
+                seen[r] = vcs.changed_files(ROOT, r)
+            except (subprocess.CalledProcessError, OSError):
+                seen[r] = None
+        return seen[r]
+    groups = select(spec, state, a.groups, a.only_failed, a.milestone, changed_since)
     launches = merge(spec, groups)
     say("%s since %s: %s" % ({"none": "nothing to build", "ts": "no build (TypeScript only)", "pack": "a pack on the base",
                              "full": "a whole build"}[kind], (since or "the start")[:12], why))
@@ -662,8 +714,8 @@ def cmd_check(a):
                                           "; ".join("%s (%s)" % (n, ", ".join(g)) for n, g in launches.items())))
     if a.dry_run:
         return 0
-    if not groups and kind in ("none", "ts"):
-        say("nothing to run")
+    if not groups:
+        say("nothing to run: no group's inputs changed since it passed (--milestone runs them all)")
         return 0
     n = state.get("n", 0) + 1
     state["n"] = n
@@ -716,7 +768,8 @@ def cmd_check(a):
             except (OSError, ValueError):
                 r = {"ok": False, "fails": ["FAIL %s: no result (see %s)" % (g, os.path.join(run_dir, launch + ".log"))]}
             state.setdefault("groups", {})[g] = {"ok": bool(r.get("ok")), "rev": rev, "run": n,
-                                                 "fails": r.get("fails", [])[:10], "crashed": r.get("crashed")}
+                                                 "fails": r.get("fails", [])[:10], "known": r.get("known", [])[:10],
+                                                 "crashed": r.get("crashed")}
     write_state(d, state)
     lines = summary(spec, state, groups)
     with open(os.path.join(run_dir, "summary.txt"), "w", encoding="utf-8") as f:
@@ -737,6 +790,8 @@ def add_commands(sub):
     p.add_argument("--checks", required=True, help="the checks folder (its checks.json) or file")
     p.add_argument("groups", nargs="*", help="only these groups")
     p.add_argument("--only-failed", action="store_true", help="only the groups that did not pass last time")
+    p.add_argument("--milestone", action="store_true", help="every group (a normal run: only those that failed, never "
+                   "ran, or whose inputs changed since they passed)")
     p.add_argument("--build", choices=("auto",) + KINDS, default="auto",
                    help="what to build: auto (what changed decides), none, ts (none, the mods' sources run as they are), "
                    "pack or full")

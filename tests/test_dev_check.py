@@ -128,6 +128,36 @@ class Groups(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             checks.select(SPEC, {}, ["nope"])
 
+    def test_normal_run_takes_the_changed_groups(self):
+        spec = {"driver": ["d"], "groups": {
+            "menu": {"steps": ["s"], "paths": [r"^game/mods/menu/"]},
+            "audio": {"steps": ["s"], "paths": [r"^host/audio", r"^game/mods/audio/"]},
+            "any": {"steps": ["s"]},
+            "failed": {"steps": ["s"], "paths": [r"^nothing/"]},
+            "new": {"steps": ["s"], "paths": [r"^nothing/"]}}}
+        state = {"groups": {"menu": {"ok": True, "rev": "r1"}, "audio": {"ok": True, "rev": "r1"},
+                            "any": {"ok": True, "rev": "r2"}, "failed": {"ok": False, "rev": "r1"}}}
+        files = {"r1": {"game/mods/menu/src/main.tsx"}, "r2": {"docs/a.md"}}
+        got = checks.select(spec, state, changed_since=files.get)
+        self.assertEqual(got, ["menu", "failed", "new"])
+        files["r2"] = {"host/control.c"}
+        self.assertIn("any", checks.select(spec, state, changed_since=files.get))
+        self.assertEqual(checks.select(spec, state, changed_since=lambda r: None), list(spec["groups"]))
+        self.assertEqual(checks.select(spec, state, milestone=True, changed_since=files.get), list(spec["groups"]))
+
+    def test_known_noise(self):
+        spec = {"known_noise": [r"gamescope"], "launches": {"menu": {"known_noise": [r"no PipeWire"]}},
+                "groups": {"boot": {"launch": "menu", "steps": ["s"], "known_noise": [r"^FAIL mic meter"]},
+                           "other": {"steps": ["s"]}}}
+        text = ("PASS a\nFAIL mic meter flat\nFAIL the game crashed: gamescope fell back\nFAIL no PipeWire here\n"
+                "FAIL real\n")
+        got = checks.mark_noise(text, checks.noise(spec, "boot"))
+        self.assertEqual(got.splitlines(), ["PASS a", "KNOWN mic meter flat", "KNOWN the game crashed: gamescope fell back",
+                                            "KNOWN no PipeWire here", "FAIL real"])
+        self.assertFalse(checks.verdict(0, got))
+        self.assertTrue(checks.verdict(0, checks.mark_noise("PASS a\nFAIL x gamescope\n", checks.noise(spec, "other"))))
+        self.assertIn("FAIL no PipeWire", checks.mark_noise("FAIL no PipeWire\n", checks.noise(spec, "other")))
+
     def test_merge(self):
         m = checks.merge(SPEC, checks.select(SPEC, {}))
         self.assertEqual(m, {"menu": ["boot", "buttons"], "play": ["settings"], "keys": ["keys"], "alone": ["alone"]})

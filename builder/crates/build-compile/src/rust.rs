@@ -166,14 +166,19 @@ pub fn library(
 
 /// The C compilers the build scripts' `cc` takes for `target` (cargo's variables for its run): for llvm-mingw's
 /// Windows, the toolchain's own clang and clang++ with its target flags, and an `llvm-ar` (llvm-mingw's, else the
-/// LLVM's the settings name); otherwise none, the PATH's as before. (Without them cc looks for
-/// `x86_64-w64-mingw32-clang` on the PATH, which a cross build on Linux need not have and the trimmed llvm-mingw of
-/// the Windows builder does not.)
+/// LLVM's the settings name). (Without them cc looks for `x86_64-w64-mingw32-clang` on the PATH, which a cross build
+/// on Linux need not have and the trimmed llvm-mingw of the Windows builder does not.) For Linux with the pinned
+/// sysroot: the toolchain's clang with `--sysroot`, so the game's Rust's C (QuickJS) is compiled against the glibc
+/// the game links with, not the PC's newer headers (whose `__isoc23_strtol` the sysroot's glibc lacks: the link
+/// fails); without a sysroot, none, the PATH's as before.
 pub fn cc_env(
     target: Target,
     tc: &crate::toolchain::Toolchain,
     s: &crate::options::Settings,
 ) -> Vec<(String, OsString)> {
+    if target == Target::Linux {
+        return linux_cc_env(tc, s);
+    }
     if target != Target::WindowsGnu {
         return Vec::new();
     }
@@ -212,10 +217,66 @@ pub fn cc_env(
     env
 }
 
+/// [`cc_env`]'s Linux half: the toolchain's clang and its C++ driver with its target flags (the sysroot among them)
+/// for the game's target, when the toolchain builds against a sysroot; nothing otherwise.
+fn linux_cc_env(tc: &crate::toolchain::Toolchain, s: &crate::options::Settings) -> Vec<(String, OsString)> {
+    if !tc.target.iter().any(|f| f.starts_with("--sysroot=")) {
+        return Vec::new();
+    }
+    let t = Target::Linux.triple().replace('-', "_");
+    let mut cxx = tc.cxx_mode.clone();
+    cxx.extend(tc.target.iter().cloned());
+    let mut env = vec![
+        (format!("CC_{t}"), tc.cc.clone().into_os_string()),
+        (format!("CFLAGS_{t}"), OsString::from(tc.target.join(" "))),
+        (format!("CXX_{t}"), tc.cxx.clone().into_os_string()),
+        (format!("CXXFLAGS_{t}"), OsString::from(cxx.join(" "))),
+    ];
+    let ar = crate::toolchain::find("llvm-ar", s);
+    if ar.is_file() {
+        env.push((format!("AR_{t}"), ar.into_os_string()));
+    }
+    env
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use build_core::report::Format;
+
+    fn linux_toolchain(target: Vec<String>) -> crate::toolchain::Toolchain {
+        crate::toolchain::Toolchain {
+            windows: false,
+            mingw: None,
+            cc: PathBuf::from("/pinned/llvm/bin/clang"),
+            cxx: PathBuf::from("/pinned/llvm/bin/clang"),
+            cxx_mode: vec!["--driver-mode=g++".into()],
+            target,
+            native_target: Vec::new(),
+            native_link: Vec::new(),
+            cpu: Vec::new(),
+            third_party_cpu: Vec::new(),
+            native_cpu: None,
+            nm: None,
+        }
+    }
+
+    /// Linux with the pinned sysroot: the game's Rust's C is compiled by the toolchain's clang against that sysroot
+    /// (the PC's newer glibc headers left a `__isoc23_strtol` the sysroot's glibc does not have); without one, the
+    /// PATH's compiler as before.
+    #[test]
+    fn linux_cc_takes_the_sysroot() {
+        let s = crate::options::Settings::from_lookup(|_| None);
+        let tc = linux_toolchain(vec!["--sysroot=/pinned/sysroot".into()]);
+        let env: std::collections::HashMap<_, _> = cc_env(Target::Linux, &tc, &s).into_iter().collect();
+        assert_eq!(env["CC_x86_64_unknown_linux_gnu"], OsString::from("/pinned/llvm/bin/clang"));
+        assert_eq!(env["CFLAGS_x86_64_unknown_linux_gnu"], OsString::from("--sysroot=/pinned/sysroot"));
+        assert_eq!(
+            env["CXXFLAGS_x86_64_unknown_linux_gnu"],
+            OsString::from("--driver-mode=g++ --sysroot=/pinned/sysroot")
+        );
+        assert!(cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s).is_empty());
+    }
 
     fn tree(name: &str) -> PathBuf {
         let d = crate::testdir(name);

@@ -74,6 +74,14 @@ void hos_options_choose(void) {
     file[0] = 0;
     char settings[HOS_PATH_CAP], game[HOS_PATH_CAP];
     if (longshot_profile_settings(getenv(LONGSHOT_PROFILE), SEP, settings, sizeof settings)) {
+        /* (the profile's settings/ folder, its own: the confined game writes in it alone, the file beside itself then moved
+           over, never left cut short. Made here, before the sandbox grants it; a settings.ini at the profile's top, from
+           before the folder, moved in once) */
+        char dir[HOS_PATH_CAP], old[HOS_PATH_CAP];
+        if (longshot_profile_settings_dir(getenv(LONGSHOT_PROFILE), SEP, dir, sizeof dir)) CreateDirectoryA(dir, NULL);
+        if (longshot_profile_settings_old(getenv(LONGSHOT_PROFILE), SEP, old, sizeof old) &&
+            GetFileAttributesA(settings) == INVALID_FILE_ATTRIBUTES && GetFileAttributesA(old) != INVALID_FILE_ATTRIBUTES)
+            (void)MoveFileExA(old, settings, 0);   /* (logged by hos_options_carry: where the file is) */
         put("", settings, NULL);   /* (absolute: the builder gives it so) */
         return;
     }
@@ -117,7 +125,21 @@ void hos_options_carry(void) {
     snprintf(folder, sizeof folder, "%s", file);
     char *slash = folder + strlen(folder);
     while (slash > folder && !is_sep(slash[-1])) slash--;
-    if (slash > folder) slash[-1] = 0, CreateDirectoryA(folder, NULL);   /* (the builder made the profile: in case) */
+    if (slash > folder) {   /* (the builder made the profile: in case; its settings/ folder in it) */
+        slash[-1] = 0;
+        char up[HOS_PATH_CAP];
+        snprintf(up, sizeof up, "%s", folder);
+        char *s = up + strlen(up);
+        while (s > up && !is_sep(s[-1])) s--;
+        if (s > up) s[-1] = 0, CreateDirectoryA(up, NULL);
+        if (!CreateDirectoryA(folder, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            /* (a profile that takes no new folder: said by its own error, as a failed copy's) */
+            hos_log("options: %s could not be copied to %s (error %lu): this run keeps the game folder's", from, file,
+                    (unsigned long)GetLastError());
+            snprintf(file, sizeof file, "%s", from);
+            return;
+        }
+    }
     if (hos_atomic_copy_file(from, file)) {
         hos_log("options: the settings in %s were copied to %s, where every build the profile plays reads them now (the game "
                 "folder's copy is no longer read, but for compile_shaders=)", from, file);

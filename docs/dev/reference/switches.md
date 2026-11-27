@@ -36,7 +36,7 @@ stands in for a menu row overrides it for that run only; the options file keeps 
 
   The one path it takes is `RX_VK_DLSS_DIR`'s, a folder on this PC (not a network share).
 - The file `HOS_ENV_FILE` names has none of these limits: use it for a scripted or A/B run, so the player's file stays as
-  it is. Its settings come from the run's own profile (`LONGSHOT_PROFILE`'s `settings.ini`), the only place the game
+  it is. Its settings come from the run's own profile (`LONGSHOT_PROFILE`'s `settings/settings.ini`), the only place the game
   reads them from.
 - Lines left out are logged as `env: longshot_env.txt: <name> left out (...)`.
 
@@ -90,11 +90,11 @@ the translator doesn't read belongs elsewhere.
 `longshot_options.ini`'s lines hold the Insert menu's settings. They live in the profile the game plays, with its saves
 (`host/options_path.c`):
 
-1. the profile's `settings.ini` (`LONGSHOT_PROFILE`, [profiles](profiles.md));
+1. the profile's `settings/settings.ini` (`LONGSHOT_PROFILE`, [profiles](profiles.md));
 2. without a profile (a developer's game folder), `longshot_options.ini` beside the game.
 
 No switch and no command line names another file: a scripted or test run plays a profile of its own, with the settings
-it wants in its `settings.ini` (`scripts/longshot_bridge.py` `start_session(options=...)`).
+it wants in its `settings/settings.ini` (`scripts/longshot_bridge.py` `start_session(options=...)`).
 
 The log's `options: the settings file is <path>` says which. Only `compile_shaders=`, the build's choice, stays in the game
 folder's own file, where `longshot-builder --compile-shaders` writes it.
@@ -143,12 +143,12 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `LONGSHOT_BUILD_NAME=<text>` | Shown under the version at the menu's top right (F1) and on the start-up screen, so a screenshot says which change it was. `dev.py queue run --desc` sets it for a game run (default: the job's name) |
 | `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it at volume 0 |
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
-| `HOS_ENV_FILE=<path>` | A test's own switches file (its settings: its own profile's `settings.ini`) |
+| `HOS_ENV_FILE=<path>` | A test's own switches file (its settings: its own profile's `settings/settings.ini`) |
 | `LONGSHOT_SET=<mod id>:<key>=<value>[,...]` | Any mod's settings for this run, never written: `system/skip-title:skip_opening=1` skips the new-game opening, `system/cheats:debug_tools=1` turns the Debug tools on, `system/cheats:heart_protection=1` protects the hearts. `longshot-builder play --set` passes it ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)) |
 | `LONGSHOT_BUILDER_CHANNEL=<read>,<write>` | Set by longshot-builder's play: the descriptors (Windows: handle values) of the two pipes to the builder that started the game, which only that process has. The game opens them (host/builder_channel.c), makes them non-inheritable and takes the variable out of its environment ([the game's channel to its builder](build.md#the-games-channel-to-its-builder)). Environment only: `longshot_env.txt` cannot set it |
 | `LONGSHOT_DEV_MODS=<folders>` | Set by `longshot-builder mod run`: mod folders linked in for this run beside the profile's mods, joined by the OS's path separator (`:` on Linux, `;` on Windows). The builder only passes it on; the Mod API's game side reads it ([the mod command](build.md#the-mod-command)). Environment only |
 | `LONGSHOT_GAME_MODULE=<path>` | The game module (`game.so`, `game.dll`: the lifted game linked apart from the runtime) to load at the start; the builder's play sets it. Unset: the game linked into the executable, else `game.so` / `game.dll` beside it. Environment only |
-| `LONGSHOT_PROFILE=<folder>` | Play that [profile](profiles.md) (longshot-builder's play sets it, and so does `longshot_bridge.start_session` for a developer's run): the run keeps its saves in its `saves/` and its settings in its `settings.ini`, and starts on its `profile.json`'s `start_slot`. The one place of the three: no switch and no `--user` names another. A profile folder the game cannot write in is the builder's to say before the game starts ([an unusable profile folder](profiles.md#an-unusable-profile-folder)). Environment only (`longshot_env.txt` cannot name a folder). The game says it can (`longshot-builder info`'s `capabilities.game` lists `profile`) |
+| `LONGSHOT_PROFILE=<folder>` | Play that [profile](profiles.md) (longshot-builder's play sets it, and so does `longshot_bridge.start_session` for a developer's run): the run keeps its saves in its `saves/` and its settings in its `settings/settings.ini`, and starts on its `profile.json`'s `start_slot`. The one place of the three: no switch and no `--user` names another. A profile folder the game cannot write in is the builder's to say before the game starts ([an unusable profile folder](profiles.md#an-unusable-profile-folder)). Environment only (`longshot_env.txt` cannot name a folder). The game says it can (`longshot-builder info`'s `capabilities.game` lists `profile`) |
 | `LONGSHOT_SAFE_START=1` | Set by `longshot-builder play --safe-start` for that play. The builder only passes it on; the Mod API's game side is to read it (no mod starts, and the Mods tab says why): this release's game does not read it yet. Environment only |
 | `LONGSHOT_SHADER_CACHE=<folder>` | Keep the shader and pipeline caches (the prepared programs, the pipeline cache and its play files, the pipeline notes, the preparation's record, the driver's faults) in that folder instead of the game folder's `cache/`. longshot-builder sets it for the game it plays and for its shader preparation: `<the builder's cache>/shaders/<translator stamp>/<driver>/`, shared by every build of that translator on this driver ([where things are](build.md#where-things-are)). A whole path, made when missing. Environment only (`longshot_env.txt` cannot name a folder) |
 | `HOS_START_SLOT` | Not a switch to set: the game sets it at the start from the profile's `start_slot`, for its own side (the Mod API's Skip title mod presses through to it), and takes away one the environment brought. A run that starts on a slot plays a profile whose `profile.json` names it |

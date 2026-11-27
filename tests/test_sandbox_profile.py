@@ -1,6 +1,7 @@
 """Game-free: a launcher profile's folder (LONGSHOT_PROFILE=<p>, docs/dev/reference/profiles.md) is granted to the confined
 game as the profile needs it and no more: its mods/ read, its saves/ save tree written (save/, save-work/, modstore/, the
-folder itself listed), its settings.ini and profile.json written in place, its trust.json read alone (the broker
+folder itself listed), its settings/ folder written (settings.ini written beside itself and moved over), its
+profile.json written in place, its trust.json read alone (the broker
 writes it), and nothing else of <p>.
 
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
@@ -43,8 +44,8 @@ int main(void) {
     in.exe_dir = "/home/p/Games/Longshot/bin";
     in.user_dirs[0] = "/home/p/.local/share/longshot";
     in.save_dir = P "/saves";
-    in.writable_files[0] = P "/settings.ini";
-    in.writable_files[1] = P "/profile.json";
+    in.writable[0] = P "/settings";
+    in.writable_files[0] = P "/profile.json";
     in.read_only[0] = P "/mods";
     in.read_only[1] = P "/trust.json";
     static SbxRule out[256];
@@ -71,7 +72,7 @@ int main(void) {
     memset(&in, 0, sizeof in);
     in.game_dir = "C:\\Games\\Longshot";
     in.user_dir = "C:\\Users\\p\\AppData\\Roaming\\Longshot";
-    in.options_file = P "\\settings.ini";
+    in.settings_dir = P "\\settings";
     in.mods_list = P "\\profile.json";
     in.mods_trust = P "\\trust.json";
     in.mods_dir = P "\\mods";
@@ -120,6 +121,8 @@ def test_sources():
         for part in ("profile.json", "trust.json", "mods"):
             check('profile_part("%s")' % part in text, "%s no longer takes the profile's %s" % (f, part))
         check("env(LONGSHOT_DEV_MODS)" in text, f + " no longer reads the development mods' folders")
+        check("profile_part(LONGSHOT_PROFILE_SETTINGS_DIR)" in text,
+              f + " no longer grants the profile's settings/ folder (its file written whole, beside itself)")
         if f.endswith("linux.c"):
             # (the built-in script mods read from their sources, HOS_SYSTEM_MODS_DIR (game/crates/api/src/system.rs
             # DIR_SWITCH): unread, every system mod's mod.toml was "Permission denied" in a confined run, l8 run 5's reload)
@@ -151,7 +154,7 @@ def test_linux(cc, tmp):
             rules[path] = rules.get(path, 0) | int(access)
     mine = {p[len(P):]: a for p, a in rules.items() if p == P or p.startswith(P + "/")}
     want = {"/saves": const["read_dir"], "/saves/save": const["rw"], "/saves/save-work": const["rw"],
-            "/saves/modstore": const["rw"], "/settings.ini": const["file_rw"], "/profile.json": const["file_rw"]}
+            "/saves/modstore": const["rw"], "/settings": const["rw"], "/profile.json": const["file_rw"]}
     for path, access in want.items():
         check(mine.get(path) == access, "Linux: %s: %r, not %r" % (path, mine.get(path), access))
     check(mine.get("/mods") and not mine["/mods"] & ~const["ro"], "Linux: mods/ read (and run) alone: %r" % mine.get("/mods"))
@@ -172,7 +175,7 @@ def test_windows(cc, tmp):
             grants[path] = access
     mine = {p[len(PW):]: a for p, a in grants.items() if p == PW or p.startswith(PW + "\\")}
     want = {"\\saves": "file-read", "\\saves\\save": "write", "\\saves\\save-work": "write", "\\saves\\modstore": "write",
-            "\\settings.ini": "file-write", "\\profile.json": "file-write", "\\trust.json": "file-read",
+            "\\settings": "write", "\\profile.json": "file-write", "\\trust.json": "file-read",
             "\\mods": "read"}
     check(mine == want, "Windows: the profile's grants are %s, not %s" % (mine, want))
     return len(mine)

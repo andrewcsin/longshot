@@ -100,7 +100,10 @@ int main(void) {
     assert(!longshot_profile_saves(NULL, '/', saves, sizeof saves) && !longshot_profile_saves("", '/', saves, sizeof saves));
     assert(!longshot_profile_saves("/a/long/profile", '/', saves, 12));
     assert(longshot_profile_saves("/a", '/', saves, 9) && !longshot_profile_saves("/a", '/', saves, 8));
-    assert(longshot_profile_settings("/p/ann/", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings.ini"));
+    assert(longshot_profile_settings("/p/ann/", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings/settings.ini"));
+    assert(longshot_profile_settings("C:\\P", '\\', saves, sizeof saves) && !strcmp(saves, "C:\\P\\settings\\settings.ini"));
+    assert(longshot_profile_settings_dir("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings"));
+    assert(longshot_profile_settings_old("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings.ini"));
     assert(longshot_profile_file("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/profile.json"));
     /* (profile.json's start_slot, as launcher_profile's Profile::start_slot reads it) */
     for (int i = 0; slots[i].text; i++) {

@@ -2,7 +2,9 @@
    which longshot-builder's play gives the game it starts (builder/crates/build-driver/src/play.rs; its reader and
    writer of profile.json is builder/crates/launcher-profile):
      <profile>/profile.json   which profile it is; the game reads its start_slot alone (longshot_profile_start_slot)
-     <profile>/settings.ini   the game's settings (longshot_options.ini's lines: host/options_path.c)
+     <profile>/settings/      the game's settings, a folder of its own the confined game may write (its file written
+                              beside itself and moved over, never left cut short): settings.ini, longshot_options.ini's
+                              lines (host/options_path.c). A settings.ini at the profile's top (before) is moved in once
      <profile>/saves/         the saves alone, save/<uid>/ and save-work/ (host/save_dir.h, host/nn_fs.c)
    These three come from the profile alone: no switch and no command line names another place (a developer's or a
    test's run plays a profile of its own, scripts/longshot_bridge.py). Everything else of the game's stays where it is
@@ -21,7 +23,8 @@
    list (build_driver::play::DEV_MODS_VAR). The Mod API's game side links each folder's mod in beside the profile's. */
 #define LONGSHOT_DEV_MODS "LONGSHOT_DEV_MODS"
 #define LONGSHOT_PROFILE_FILE "profile.json"
-#define LONGSHOT_PROFILE_SETTINGS "settings.ini"
+#define LONGSHOT_PROFILE_SETTINGS_DIR "settings"
+#define LONGSHOT_PROFILE_SETTINGS "settings.ini"   /* (in LONGSHOT_PROFILE_SETTINGS_DIR; at the profile's top before) */
 #define LONGSHOT_PROFILE_SAVES "saves"
 /* The most bytes of a profile.json read (launcher_profile::FILE_MAX) */
 #define LONGSHOT_PROFILE_FILE_MAX (1u << 20)
@@ -43,8 +46,20 @@ static inline int longshot_profile_path(const char *profile, char sep, const cha
 static inline int longshot_profile_saves(const char *profile, char sep, char *out, size_t cap) {
     return longshot_profile_path(profile, sep, LONGSHOT_PROFILE_SAVES, out, cap);
 }
-/* The profile's settings.ini */
+/* The profile's settings/ folder */
+static inline int longshot_profile_settings_dir(const char *profile, char sep, char *out, size_t cap) {
+    return longshot_profile_path(profile, sep, LONGSHOT_PROFILE_SETTINGS_DIR, out, cap);
+}
+/* The profile's settings file, settings/settings.ini */
 static inline int longshot_profile_settings(const char *profile, char sep, char *out, size_t cap) {
+    char name[sizeof LONGSHOT_PROFILE_SETTINGS_DIR + sizeof LONGSHOT_PROFILE_SETTINGS];
+    memcpy(name, LONGSHOT_PROFILE_SETTINGS_DIR, sizeof LONGSHOT_PROFILE_SETTINGS_DIR - 1);
+    name[sizeof LONGSHOT_PROFILE_SETTINGS_DIR - 1] = sep;
+    memcpy(name + sizeof LONGSHOT_PROFILE_SETTINGS_DIR, LONGSHOT_PROFILE_SETTINGS, sizeof LONGSHOT_PROFILE_SETTINGS);
+    return longshot_profile_path(profile, sep, name, out, cap);
+}
+/* Where the settings file was before the settings/ folder: the profile's top (moved in once, host/options_path.c) */
+static inline int longshot_profile_settings_old(const char *profile, char sep, char *out, size_t cap) {
     return longshot_profile_path(profile, sep, LONGSHOT_PROFILE_SETTINGS, out, cap);
 }
 /* The profile's profile.json */

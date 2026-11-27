@@ -233,9 +233,9 @@ pub fn saves(profile: &Path) -> PathBuf {
     profile.join(SAVES)
 }
 
-/// The settings file of profile `profile`: its `settings.ini`.
+/// The settings file of profile `profile`: its `settings/settings.ini`.
 pub fn settings(profile: &Path) -> PathBuf {
-    profile.join(SETTINGS)
+    profile.join(launcher_profile::SETTINGS_DIR).join(SETTINGS)
 }
 
 /// The mods folder of profile `profile`: its `mods/`.
@@ -283,6 +283,9 @@ pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> Option<PathBuf> {
         let (from, to) = (old.join(OPTIONS_FILE), settings(profile));
         if from.is_file() && !to.exists() {
             let bytes = std::fs::read(&from)?;
+            if let Some(dir) = to.parent() {
+                std::fs::create_dir_all(dir)?; // (the profile's settings/ folder)
+            }
             build_core::fsx::write_atomic(&to, &bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         Ok(())
@@ -484,8 +487,13 @@ pub trait Host {
 /// `settings.ini`), `mods/`, `saves/save` and `saves/save-work`. The sentence for the player when one can't be used
 /// (`profile_unwritable`: which folder, and why).
 pub fn prepare_profile(profile: &Path) -> std::result::Result<(), String> {
-    let folders =
-        [profile.to_path_buf(), profile.join("mods"), saves(profile).join("save"), saves(profile).join("save-work")];
+    let folders = [
+        profile.to_path_buf(),
+        profile.join(launcher_profile::SETTINGS_DIR),
+        profile.join("mods"),
+        saves(profile).join("save"),
+        saves(profile).join("save-work"),
+    ];
     for d in folders {
         let tried = std::fs::create_dir_all(&d).and_then(|()| {
             let probe = d.join(".longshot-write-test");
@@ -679,7 +687,7 @@ mod tests {
         assert_eq!(game_folder(v, Some("ab12")), Path::new("/v/builds/ab12"));
         assert_eq!(default_profile(v), Path::new("/v/profile"));
         assert_eq!(saves(&default_profile(v)), Path::new("/v/profile/saves"));
-        assert_eq!(settings(&default_profile(v)), Path::new("/v/profile/settings.ini"));
+        assert_eq!(settings(&default_profile(v)), Path::new("/v/profile/settings/settings.ini"));
         assert_eq!(mods_stamp(&default_profile(v)), None, "no mods: the default build");
     }
 
@@ -851,7 +859,7 @@ mod tests {
         assert!(saves(&own).join("save/2222").is_dir() && own.join("save/2222").is_dir());
         // (a profile with settings of its own keeps them)
         let kept = d.join("kept");
-        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::create_dir_all(kept.join(launcher_profile::SETTINGS_DIR)).unwrap();
         std::fs::write(settings(&kept), b"dlss=4\n").unwrap();
         assert_eq!(carry_saves(&kept, std::slice::from_ref(&old)), Some(old.clone()));
         assert_eq!(std::fs::read(settings(&kept)).unwrap(), b"dlss=4\n");

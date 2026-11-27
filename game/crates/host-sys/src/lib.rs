@@ -1002,7 +1002,7 @@ pub mod paths {
         {
             crate::fake::switch("LONGSHOT_PROFILE")
                 .filter(|p| !p.is_empty())
-                .map(|p| PathBuf::from(p).join("settings.ini"))
+                .map(|p| PathBuf::from(p).join("settings").join("settings.ini"))
         }
     }
 

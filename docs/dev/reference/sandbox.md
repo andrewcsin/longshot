@@ -61,7 +61,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 
 A launcher profile (`LONGSHOT_PROFILE=<p>`, [profiles](profiles.md)) needs no rule of its own: the game sets the
 profile's switches before the sandbox looks, so `<p>/mods/` is read, `<p>/saves/` is the saves' folder (host/save_dir.h: its
-`save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings.ini` and `<p>/profile.json` are the
+`save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings/` (written, its file replaced whole) and `<p>/profile.json` are the
 settings file and the list (written in place), and `<p>/trust.json` is the trust file (read; the broker
 narrows it). Nothing else of `<p>` is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a
 profile there is no list, no trust file and no mods folder to grant. The source mods' store (the builder cache's

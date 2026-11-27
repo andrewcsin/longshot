@@ -35,7 +35,11 @@ pub const SWITCH: &str = "LONGSHOT_PROFILE";
 
 /// The profile's own file.
 pub const FILE: &str = "profile.json";
-/// The game's settings (host/longshot_profile.h's `longshot_profile_settings`).
+/// The game's settings' folder, its own (host/longshot_profile.h's `longshot_profile_settings_dir`): the confined game
+/// writes in it alone.
+pub const SETTINGS_DIR: &str = "settings";
+/// The game's settings file, in [`SETTINGS_DIR`] (host/longshot_profile.h's `longshot_profile_settings`; at the
+/// profile's top before, which the game moves in once).
 pub const SETTINGS: &str = "settings.ini";
 /// The saves' folder: `save/` and `save-work/` alone (host/longshot_profile.h's `longshot_profile_saves`).
 pub const SAVES: &str = "saves";
@@ -68,10 +72,10 @@ impl Layout {
         self.dir.join(FILE)
     }
 
-    /// `settings.ini`.
+    /// `settings/settings.ini`.
     #[must_use]
     pub fn settings(&self) -> PathBuf {
-        self.dir.join(SETTINGS)
+        self.dir.join(SETTINGS_DIR).join(SETTINGS)
     }
 
     /// `saves/`.

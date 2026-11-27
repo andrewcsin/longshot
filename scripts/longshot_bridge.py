@@ -1118,7 +1118,7 @@ def copy_repo_save(name, saves, repo=None):
 
 
 # (a profile the way the game plays it: docs/dev/reference/profiles.md, host/longshot_profile.h)
-PROFILE_FILE, PROFILE_SETTINGS, PROFILE_SAVES = "profile.json", "settings.ini", "saves"
+PROFILE_FILE, PROFILE_SETTINGS, PROFILE_SAVES = "profile.json", os.path.join("settings", "settings.ini"), "saves"
 
 
 @session_call
@@ -1138,6 +1138,7 @@ def make_profile(folder, name="run", options=None):
             raise Failed("options: %s has its settings already (%s): not written over" % (folder, settings), 2)
         if not os.path.isfile(options):
             raise Failed("options: %s is not a file" % options, 2)
+        os.makedirs(os.path.dirname(settings), exist_ok=True)
         shutil.copyfile(options, settings)
     return folder
 

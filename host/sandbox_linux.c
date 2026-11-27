@@ -834,13 +834,16 @@ int hos_sandbox_start(int argc, char **argv) {
     }
     if (in.xdg_data_home && is_dir(keep("%s/longshot", in.xdg_data_home))) make_dirs(keep("%s/longshot/nfc", in.xdg_data_home));
 
-    /* the files the game writes at the top of folders it may not write: the settings (host/options_path.c, the renderer's
-       writer), the profile's profile.json (the loader's list, game/crates/api/src/loader), the mods' items journal (the user folder's,
+    /* the files the game writes at the top of folders it may not write: the settings without a profile (host/options_path.c), the profile's profile.json (the loader's list, game/crates/api/src/loader), the mods' items journal (the user folder's,
        game/crates/api/src/services/items.rs), language.txt, mouse_sens.txt. Each written in place where no stand-in can be
        made beside it (host/hos_atomic_file.h), so each is made now when it is not there: a rule names a file that is */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
     prepare_file(options, keep("%s/longshot_options.ini", game), has_settings, "");
-    writable_file(&in, options);
+    /* (a profile's settings: its settings/ folder, its own (host/longshot_profile.h), written whole: the file beside itself
+       then moved over, which takes the folder. Without a profile, the game folder's file alone, in place) */
+    const char *settings_dir = profile_part(LONGSHOT_PROFILE_SETTINGS_DIR);
+    if (options && settings_dir && is_dir(settings_dir)) add_to(in.writable, SBX_LIST_MAX, settings_dir);
+    else writable_file(&in, options);
     const char *mods_list = profile_part("profile.json");
     const char *items = in.user_dirs[0] ? keep("%s/longshot_mod_items.txt", in.user_dirs[0]) : NULL;
     prepare_file(mods_list, NULL, NULL, "{\n  \"mods\": []\n}\n");

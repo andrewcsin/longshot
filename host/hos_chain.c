@@ -12,7 +12,8 @@
    HOS_CHAIN_RECORDS=<n> asks for, from 1,048,576 to 33,554,432 records (32 MB to 1 GB of memory while it records, and
    that much file). Unset, 0, not a whole number or out of that range: the default. Its size is fixed before recording
    starts; when the memory is not there then, the default size instead. The log says the size it records with. One
-   capture a run: a .go file made again after the write records nothing, and the buffer is kept until the game exits.
+   capture a run: once the file is written the buffer is freed and the recorder's thread ends, so a .go file made again
+   records nothing.
 
    Off (no HOS_CHAIN): one load and a branch per wait and signal (hos_chain_on). */
 #include "hos.h"
@@ -34,19 +35,33 @@ typedef struct {   /* (32 bytes; scripts/profiling/chain.py reads them as "<qQQH
 } ChainRec;
 
 enum { CHAIN_CAP_DEFAULT = 2 << 20, CHAIN_CAP_MIN = 1 << 20, CHAIN_CAP_MAX = 32 << 20, CHAIN_THREADS = 1024 };
-/* (the records recs holds: set before hos_chain_on first goes to 1 and never changed after, so every thread that sees
-   the recording on reads the size its records were allocated with) */
+/* (the records recs holds: both set before hos_chain_on first goes to 1, by a sequentially consistent store, and never
+   changed while it records; a note reads them only after its own sequentially consistent load sees the recording on) */
 static LONG64 chain_cap = CHAIN_CAP_DEFAULT;
 static ChainRec *recs;
 static volatile LONG64 nrecs;
+/* (notes past the recording's check and not yet done: the recorder turns the recording off, then waits for none before
+   it writes the records and frees them. A note counts itself in before it checks the recording again and the recorder
+   turns it off before it reads the count, both sequentially consistent: either the note sees it off and leaves without
+   a record, or the recorder sees the note and waits for it) */
+static volatile LONG chain_writers;
 static HosThread *threads[CHAIN_THREADS];   /* (names resolved when written: games name threads after they start) */
 static volatile LONG nthreads;
 static _Thread_local int my_index = -1;
 
 void hos_chain_note(int kind, uint64_t key, uint64_t lr) {
     if (!hos_chain_on) return;
+    __atomic_add_fetch(&chain_writers, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&hos_chain_on, __ATOMIC_SEQ_CST)) {
+        __atomic_sub_fetch(&chain_writers, 1, __ATOMIC_SEQ_CST);
+        return;
+    }
     const LONG64 i = InterlockedIncrement64(&nrecs) - 1;
-    if (i >= chain_cap) { hos_chain_on = 0; return; }
+    if (i >= chain_cap) {
+        __atomic_store_n(&hos_chain_on, 0, __ATOMIC_SEQ_CST);
+        __atomic_sub_fetch(&chain_writers, 1, __ATOMIC_SEQ_CST);
+        return;
+    }
     if (my_index < 0) {
         const LONG k = InterlockedIncrement(&nthreads) - 1;
         my_index = k < CHAIN_THREADS ? (int)k : CHAIN_THREADS - 1;
@@ -62,6 +77,7 @@ void hos_chain_note(int kind, uint64_t key, uint64_t lr) {
     r->lr = lr;
     r->thread = (uint16_t)my_index;
     r->kind = (uint8_t)kind;
+    __atomic_sub_fetch(&chain_writers, 1, __ATOMIC_SEQ_CST);
 }
 
 static void chain_write(const char *path) {
@@ -79,7 +95,6 @@ static void chain_write(const char *path) {
         fprintf(f, "thread %d %s\n", i, name);
     }
     fprintf(f, "records %lld\n", (long long)n);
-    /* (records still being filled in by a thread that took its index just before the stop: at worst one odd record) */
     const size_t put = fwrite(recs, sizeof *recs, (size_t)n, f);
     /* (a short write, a full disk say, leaves a file the reader refuses: logged as such, not as written. ferror also
        catches a failed flush of the header, which fwrite's count for the records doesn't show) */
@@ -96,12 +111,11 @@ static DWORD WINAPI chain_thread(void *p) {
     const char *path = (const char *)p;
     char go[1024];
     snprintf(go, sizeof go, "%s.go", path);
-    int done = 0;
     for (;;) {
         Sleep(100);
         FILE *g = fopen(go, "rb");
         if (g) fclose(g);
-        if (g && !hos_chain_on && !done && !nrecs) {
+        if (g && !hos_chain_on && !nrecs) {
             recs = (ChainRec *)calloc((size_t)chain_cap, sizeof *recs);
             if (!recs && chain_cap != CHAIN_CAP_DEFAULT) {
                 hos_log("chain: no memory for %lld records (HOS_CHAIN_RECORDS); %d instead", (long long)chain_cap,
@@ -111,15 +125,24 @@ static DWORD WINAPI chain_thread(void *p) {
             }
             if (!recs) { hos_log("chain: no memory for the records"); return 0; }
             hos_log("chain: recording (%s, at most %lld records)", path, (long long)chain_cap);
-            hos_chain_on = 1;
-        } else if (!done && nrecs && (!g || !hos_chain_on)) {
-            hos_chain_on = 0;
-            Sleep(50);   /* (notes under way finish) */
+            __atomic_store_n(&hos_chain_on, 1, __ATOMIC_SEQ_CST);
+        } else if (nrecs && (!g || !hos_chain_on)) {
+            __atomic_store_n(&hos_chain_on, 0, __ATOMIC_SEQ_CST);
+            /* (the notes under way finish: a note is a few stores, so a second only passes for a thread stopped inside
+               one; then the buffer is kept rather than freed under it) */
+            int waited = 0;
+            while (__atomic_load_n(&chain_writers, __ATOMIC_SEQ_CST) && waited++ < 100) Sleep(10);
+            const int quiet = __atomic_load_n(&chain_writers, __ATOMIC_SEQ_CST) == 0;
+            if (!quiet)
+                hos_log("chain: a note was still being written after about 1 s; the records are written as they are");
             chain_write(path);
-            done = 1;   /* (one recording a run) */
+            if (quiet) {
+                free(recs);
+                recs = NULL;
+            }
+            return 0;   /* (one recording a run) */
         }
     }
-    return 0;
 }
 
 /* HOS_CHAIN_RECORDS's value as a number of records: a whole decimal number from CHAIN_CAP_MIN to CHAIN_CAP_MAX (spaces

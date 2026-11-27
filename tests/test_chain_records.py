@@ -14,10 +14,14 @@ fail above a size.
 - The ceiling with no memory for it: the default size instead, logged; no memory at all: no recording, as before.
 - A short write (a full disk), or the stream's error flag set (a failed flush of the header): logged as failed, not
   as written.
+- A written capture frees its records, once, after the write; a note still under way when the window ends is waited
+  for (a second at most), and then the records are kept, not freed under it.
 - HOS_CHAIN unset: HOS_CHAIN_RECORDS is not read (getenv is counted).
 - Broken variants that must fail: the writer's clamp, or the recorder's full test, left at the default size;
   HOS_CHAIN_RECORDS read before the HOS_CHAIN test; the write's count, or the stream's error flag, not checked;
-  another stream's error flag checked in its place.
+  another stream's error flag checked in its place; the stop not waiting for notes under way; the records never freed.
+The fixture runs on one thread: the ordering between notes and the stop is argued in hos_chain.c (chain_writers), not
+raced here.
 
 python -I -B tests/test_chain_records.py [--cc clang]
 """
@@ -33,7 +37,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import find  # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -95,15 +99,22 @@ static FILE *test_fopen(const char *name, const char *how) {
 }
 __attribute__((unused))   /* (main's writer never calls ferror: its code must still compile here, and fail) */
 static int test_ferror(FILE *f) { return (ferror_set && f && f == chain_stream) || ferror(f); }
+__attribute__((unused))   /* (main's recorder never frees its records) */
+static void test_free(void *p) {
+    if (p) printf("FREE\n");
+    free(p);
+}
 static void Sleep(DWORD ms);
 static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *arg, DWORD flags, DWORD *id);
 #define calloc test_calloc
+#define free test_free
 #define getenv test_getenv
 #define fwrite test_fwrite
 #define ferror test_ferror
 #define fopen test_fopen
 @SOURCE@
 #undef calloc
+#undef free
 #undef getenv
 #undef fwrite
 #undef ferror
@@ -112,6 +123,7 @@ static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *
 static const char *mode, *path;
 static char go[1024];
 static long long fill;
+static int stuck;
 static int stage;
 
 static void verify(void) {
@@ -152,6 +164,9 @@ static void Sleep(DWORD ms) {
             if (stopped < 0 && !hos_chain_on) stopped = k;
         }
         printf("STOPPED: %lld\n", stopped);
+#if @WRITERS@   /* (main's recorder has no count of notes under way) */
+        if (stuck) __atomic_add_fetch(&chain_writers, 1, __ATOMIC_SEQ_CST);   /* (a note that never finishes) */
+#endif
         if (hos_chain_on) remove(go);   /* (the window ends before the buffer is full) */
         return;
     }
@@ -163,7 +178,12 @@ static void Sleep(DWORD ms) {
 static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *arg, DWORD flags, DWORD *id) {
     (void)attr; (void)stack; (void)flags; (void)id;
     printf("THREAD\n");
-    fn(arg);   /* (returns only when there is no memory for the records) */
+    fn(arg);   /* (returns when there is no memory for the records, or once they are written) */
+    if (stage >= 2) {   /* (written: the file read back) */
+        remove(go);
+        verify();
+        exit(0);
+    }
     printf("THREAD RETURNED\n");
     return NULL;
 }
@@ -177,6 +197,7 @@ int main(int argc, char **argv) {
     const char *w = getenv("TEST_FWRITE_MAX");
     if (w) fwrite_max = atoll(w);
     ferror_set = getenv("TEST_FERROR") != NULL;
+    stuck = getenv("TEST_STUCK") != NULL;
     path = getenv("HOS_CHAIN");
     if (path) snprintf(go, sizeof go, "%s.go", path);
     hos_chain_start();
@@ -197,6 +218,12 @@ BROKEN = [
     ("the write's count not checked", "if (failed || !closed || put != (size_t)n) {", "if (failed || !closed) {"),
     ("the stream's error flag not checked", "const int failed = ferror(f);", "const int failed = 0 && ferror(f);"),
     ("the error flag of another stream checked", "const int failed = ferror(f);", "const int failed = ferror(stdout);"),
+    ("the stop not waiting for notes under way",
+     "            int waited = 0;\n"
+     "            while (__atomic_load_n(&chain_writers, __ATOMIC_SEQ_CST) && waited++ < 100) Sleep(10);\n"
+     "            const int quiet = __atomic_load_n(&chain_writers, __ATOMIC_SEQ_CST) == 0;",
+     "            const int quiet = 1;"),
+    ("the records never freed", "                free(recs);\n", ""),
 ]
 
 
@@ -206,7 +233,8 @@ class Fail(Exception):
 
 def build(cc, source, folder, name):
     c = folder / (name + ".c")
-    c.write_text(FIXTURE.replace("@SOURCE@", source), encoding="utf-8")
+    writers = "1" if "chain_writers" in source else "0"   # (main's recorder has no count of notes under way)
+    c.write_text(FIXTURE.replace("@SOURCE@", source).replace("@WRITERS@", writers), encoding="utf-8")
     exe = folder / (name + ".exe")
     r = subprocess.run([cc, "-x", "c", "-std=c11", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-Wall", "-Wextra", "-Werror",
                         str(c), "-o", str(exe)], capture_output=True, text=True, timeout=180)
@@ -216,9 +244,10 @@ def build(cc, source, folder, name):
 
 
 def run(exe, folder, mode, fill, records=None, chain_file="chain.bin", calloc_max=None, fwrite_max=None,
-        ferror=False):
+        ferror=False, stuck=False):
     env = {k: v for k, v in os.environ.items()
-           if k not in ("HOS_CHAIN", "HOS_CHAIN_RECORDS", "TEST_CALLOC_MAX", "TEST_FWRITE_MAX", "TEST_FERROR")}
+           if k not in ("HOS_CHAIN", "HOS_CHAIN_RECORDS", "TEST_CALLOC_MAX", "TEST_FWRITE_MAX", "TEST_FERROR",
+                        "TEST_STUCK")}
     path = folder / (chain_file or "unused.bin")
     for p in (path, Path(str(path) + ".go")):
         if p.exists():
@@ -233,6 +262,8 @@ def run(exe, folder, mode, fill, records=None, chain_file="chain.bin", calloc_ma
         env["TEST_FWRITE_MAX"] = str(fwrite_max)
     if ferror:
         env["TEST_FERROR"] = "1"
+    if stuck:
+        env["TEST_STUCK"] = "1"
     r = subprocess.run([str(exe), mode, str(fill)], env=env, capture_output=True, text=True, timeout=120)
     if r.returncode:
         raise Fail("the fixture exited %d:\n%s%s" % (r.returncode, r.stdout, r.stderr))
@@ -262,6 +293,9 @@ def full(exe, folder, records, cap, label):
     check_size(path, cap, out)
     expect("LOG: chain: recording (%s, at most %d records)" % (path, cap) in out,
            "%s: the recording does not say %d records at most" % (label, cap), out)
+    written = "LOG: chain: %d records of 1 threads written to" % cap
+    expect(out.count("FREE\n") == 1 and written in out and out.index(written) < out.index("FREE\n"),
+           "%s: the records are not freed once, after the write" % label, out)
     path.unlink()
 
 
@@ -301,6 +335,12 @@ def cases(exe, folder):
     out, _ = run(exe, folder, "size", 0, None, calloc_max=0)
     expect("LOG: chain: no memory for the records\nTHREAD RETURNED\n" in out and "ON:" not in out,
            "no memory for the records: the recording did not give up", out)
+    # a note still under way when the window ends: the stop waits for it, then writes and keeps the buffer
+    out, path = run(exe, folder, "fill", 1000, "2500000", stuck=True)
+    expect("LOG: chain: a note was still being written after about 1 s; the records are written as they are\n" in out
+           and "LOG: chain: 1000 records of 1 threads written to" in out and "FREE\n" not in out,
+           "a note under way at the stop: the recorder did not wait for it, or freed the records under it", out)
+    path.unlink()
     # a short write (a full disk): logged as failed, never as written
     out, path = run(exe, folder, "fill", 1000, "2500000", fwrite_max=10)
     expect("LOG: chain: writing %s failed after 10 of 1000 records\n" % path in out
@@ -320,7 +360,7 @@ def cases(exe, folder):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cc", default=shutil.which("clang") or shutil.which("gcc") or "cc")
+    ap.add_argument("--cc", default=os.environ.get("CC") or shutil.which("clang") or shutil.which("gcc") or "cc")
     args = ap.parse_args()
     src = (ROOT / "host" / "hos_chain.c").read_text(encoding="utf-8")
     source = src[find(src, "volatile int hos_chain_on;"):]

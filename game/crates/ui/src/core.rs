@@ -1598,7 +1598,9 @@ impl Core {
         };
         let painted = paint::paint_root(&r.layout, doc, &mut cx);
         self.work.paints += 1;
-        let auto_of = |h: &paint::Hit| h.props.auto_focus && !h.props.disabled && h.kind.focusable();
+        // (a List takes the focus as the window's first does: an autoFocus table drawn a flush after the window opened)
+        let auto_of =
+            |h: &paint::Hit| h.props.auto_focus && !h.props.disabled && (h.kind.focusable() || h.kind == Kind::List);
         let mut was_auto: Vec<u32> = Vec::new();
         if let Some(r) = self.roots.get_mut(&k) {
             was_auto = r.painted.hits.iter().filter(|h| auto_of(h)).map(|h| h.id).collect();

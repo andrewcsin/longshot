@@ -60,6 +60,7 @@ pub mod inspect;
 pub mod items;
 pub mod longshot;
 pub mod memory;
+pub mod menu_flow;
 pub mod models;
 pub mod mods_host;
 pub mod native;

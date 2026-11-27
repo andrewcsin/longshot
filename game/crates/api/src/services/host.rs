@@ -829,6 +829,15 @@ pub trait SettingsAtStart: Send + Sync {
     fn changed_since_start(&self, keys: &[&str]) -> Vec<String>;
     /// Whether the mods' order or switches changed since the start.
     fn mods_changed(&self) -> bool;
+    /// The Output resolution's size at the start and now (`(0, 0)` the game's own), `None` with no snapshot.
+    fn output_sizes(&self) -> Option<((u32, u32), (u32, u32))> {
+        None
+    }
+    /// Whether the Output resolution takes no live preview this run: handheld at the start, or the size the
+    /// environment's (`HOS_OUTPUT_RES`).
+    fn preview_held(&self) -> bool {
+        true
+    }
 }
 
 /// A mod's screen effect compiled from its GLSL (the `effect-compiler` crate): a fragment shader for Vulkan 1.0 that

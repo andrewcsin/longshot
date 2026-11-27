@@ -491,6 +491,21 @@ impl api::services::host::SettingsAtStart for AtStart {
     fn mods_changed(&self) -> bool {
         crate::mods_host::latest(false).changed != 0
     }
+
+    fn output_sizes(&self) -> Option<((u32, u32), (u32, u32))> {
+        let start = AT_START.get()?;
+        // SAFETY: as changed_since_start: read at once.
+        let now = unsafe { game_settings().as_ref() }?;
+        let size =
+            |s: &LsSettings| (u32::try_from(s.output_res_w).unwrap_or(0), u32::try_from(s.output_res_h).unwrap_or(0));
+        Some((size(start), size(now)))
+    }
+
+    fn preview_held(&self) -> bool {
+        let handheld = AT_START.get().is_some_and(|s| s.handheld_profile != 0);
+        let env = opened().is_some_and(|d| lock(&d.overrides).contains_key("output_res"));
+        handheld || env
+    }
 }
 
 /// The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. The snapshot stays valid

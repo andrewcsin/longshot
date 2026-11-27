@@ -20,6 +20,9 @@ use std::sync::Arc;
 use game_sites::MainThread;
 use host_sys::bindings as hb;
 use host_sys::renderer_settings::{self as rs, Decl, Kind, State, bind};
+use host_sys::settings_link as link;
+
+use super::menu_flow::{Effect, Target};
 use serde_json::{Value as J, json};
 
 use crate::settings::{AREA_MODS, MenuRow, SettingKind, SettingValue};
@@ -53,6 +56,8 @@ pub(crate) struct SettingsHostService {
     rows: Arc<Vec<MenuRow>>,
     /// The Play recording page's (the host's input recordings).
     recordings: super::recordings::Recordings,
+    /// The menu's questions, the game's own: the Output resolution's preview and the restart asked at the close.
+    flow: super::menu_flow::MenuFlow,
 }
 
 /// `decls`'s answer, written; or why it could not be.
@@ -572,10 +577,85 @@ impl Services {
             .map(|r| r.key.as_str())
             .collect();
         let mut out = at.changed_since_start(&keys);
+        // (a kept preview's size runs now: not one a restart applies)
+        if let Some((started, now)) = at.output_sizes()
+            && self.settings_host.borrow().flow.running(started) == now
+        {
+            out.retain(|k| k != "output_res");
+        }
         if at.mods_changed() {
             out.push("mods".to_owned());
         }
         out
+    }
+
+    /// A change of the Output resolution to `text`'s size, asked as the live preview when it takes one: true when the
+    /// renderer took it (nothing set until the player keeps it).
+    fn preview_asked(&self, target: Target, text: &str) -> bool {
+        let Some(size) = super::menu_flow::size_of(text) else { return false };
+        let Some(at) = self.hosts().at_start else { return false };
+        let Some((started, _)) = at.output_sizes() else { return false };
+        let mut sv = self.settings_host.borrow_mut();
+        if !sv.flow.wants_preview(size, started, at.preview_held(), false) {
+            return false;
+        }
+        if link::preview(link::Preview::Request(size.0, size.1)) != 1 {
+            return false;
+        }
+        sv.flow.start(target, size);
+        true
+    }
+
+    /// What a question's answer or the preview's end does.
+    fn menu_effect(&self, e: Effect) {
+        let set = |t: &Target| match t {
+            Target::Row(v) => rs::set(renderer_key("output_res"), *v) == 1,
+            Target::Field(text) => rs::put_text(renderer_key("custom_output_size"), text),
+        };
+        match e {
+            Effect::Revert => {
+                let _ = link::preview(link::Preview::Revert);
+            }
+            Effect::Keep(t, size) => {
+                if link::preview(link::Preview::Keep) == 1 && set(&t) {
+                    self.settings_host.borrow_mut().flow.kept(size);
+                } else {
+                    host_sys::log::info("menu: the output resolution's preview could not be kept; the size before it");
+                    let _ = link::preview(link::Preview::Revert);
+                }
+            }
+            Effect::Fallback(t) => {
+                // (refused before it showed: the change waits for a restart, as any other size)
+                let _ = link::preview(link::Preview::Revert);
+                let _ = set(&t);
+            }
+            Effect::Restart => {
+                host_sys::log::info(&format!("menu: restart now, to apply {}", self.restart_pending().join(", ")));
+                let _ = link::action(link::Action::Press("restart"));
+            }
+            Effect::Later => {
+                self.settings_host.borrow_mut().flow.held = false;
+                let _ = link::action(link::Action::HoldClose(false));
+                let _ = link::action(link::Action::Close);
+            }
+        }
+    }
+
+    /// A frame of the menu's questions: the preview polled, the menu's close held while closing it asks to restart.
+    fn menu_flow_step(&self) {
+        let previewing = self.settings_host.borrow().flow.previewing();
+        if previewing {
+            let seconds = link::preview(link::Preview::Seconds);
+            let effect = self.settings_host.borrow_mut().flow.poll(seconds, link::menu_open());
+            if let Some(e) = effect {
+                self.menu_effect(e);
+            }
+        }
+        let want = self.settings_host.borrow().flow.should_ask(&self.restart_pending());
+        let mut sv = self.settings_host.borrow_mut();
+        if want != sv.flow.held && link::action(link::Action::HoldClose(want)) == 1 {
+            sv.flow.held = want;
+        }
     }
 
     /// The settings service's placed row of `key`.
@@ -597,6 +677,7 @@ impl Services {
         if !self.held_by_any("settings.host") {
             return;
         }
+        self.menu_flow_step();
         let sv = self.settings_host.get_mut();
         sv.take();
         let ready = sv.ready.as_ref().map_or(0, |r| r.0);
@@ -732,6 +813,10 @@ impl SettingsHostApi for Services {
             promise.reject(locked(&row));
             return Ok(());
         }
+        if key == "output_res" && self.preview_asked(Target::Row(v), &rs::text(renderer_key(key), v)) {
+            promise.resolve(Value::Bool(true));
+            return Ok(());
+        }
         let r = rs::set(renderer_key(key), v);
         if r == 0
             && let Some(row) = self.service_row(key)
@@ -782,7 +867,9 @@ impl SettingsHostApi for Services {
         }
         if closed_why().is_some() {
             promise.reject(closed());
-        } else if rs::put_text(renderer_key(key), text) {
+        } else if (key == "custom_output_size" && self.preview_asked(Target::Field(text.to_owned()), text))
+            || rs::put_text(renderer_key(key), text)
+        {
             promise.resolve(Value::Bool(true));
         } else {
             promise.reject(ApiError::settings_host("unknown_row", format!("The menu took no text of \"{key}\".")));
@@ -791,8 +878,15 @@ impl SettingsHostApi for Services {
     }
 
     fn status(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
-        let mut j = status_json(host_sys::settings_link::status().as_ref());
-        j["restart"] = json!(if j["question"] == "restart" { self.restart_pending() } else { Vec::new() });
+        let st = host_sys::settings_link::status();
+        let mut j = status_json(st.as_ref());
+        // (the questions are the game's: the preview's countdown, the restart once the player closed the menu)
+        let pending = self.restart_pending();
+        let close_asked = st.as_ref().is_some_and(|s| s.close_asked != 0);
+        let (question, seconds) = self.settings_host.borrow().flow.question(close_asked, &pending);
+        j["question"] = json!(question);
+        j["previewSeconds"] = json!(seconds);
+        j["restart"] = json!(if question == "restart" { pending } else { Vec::new() });
         Json::from_value(&j)
     }
 
@@ -801,8 +895,13 @@ impl SettingsHostApi for Services {
             promise.reject(closed());
             return Ok(());
         }
-        // (0: no question waits; -2 never, for 0 or 1)
-        let taken = host_sys::settings_link::action(host_sys::settings_link::Action::Answer(i32::from(yes))) == 1;
+        let pending = self.restart_pending();
+        let close_asked = host_sys::settings_link::status().is_some_and(|s| s.close_asked != 0);
+        let effect = self.settings_host.borrow_mut().flow.answer(yes, close_asked, &pending);
+        let taken = effect.is_some();
+        if let Some(e) = effect {
+            self.menu_effect(e);
+        }
         promise.resolve(Value::Bool(taken));
         Ok(())
     }

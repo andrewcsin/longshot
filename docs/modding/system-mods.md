@@ -153,7 +153,7 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 build's table (the table still says which names are system mods, so a folder there that is no system mod is not
 loaded), and the log says so at the start. They then reload as a folder mod does ([hot reload](dev.md)): a saved
 change reloads the mod, and so do the inspector's **Reload** and <kbd>Shift</kbd>+<kbd>F8</kbd>; what needs a restart
-(its `mod.json`, sites, permissions) still waits for one. The built-in Rust mods are compiled into the game and are not
+(its `mod.json`, sites, permissions) still waits for one. A game with no profile watches the folder too (its notices cover it). The built-in Rust mods are compiled into the game and are not
 changed by it. It is read from the environment only (`longshot_env.txt` sets no `_DIR` switch):
 
 ```sh

@@ -2034,6 +2034,32 @@ fn the_system_mods_dir_switch_runs_the_sources_and_watches_them_for_reload() {
 }
 
 #[test]
+fn with_no_profile_the_system_mods_dir_is_what_the_watch_covers() {
+    host_sys::fake::reset();
+    let disk = Arc::new(MemDisk::new());
+    let mut cfg = system_menu(&disk);
+    cfg.switch = system_mods_dir;
+    cfg.profile = None;
+    disk.put("/src/mods/menu/mod.json", script_mod("system/menu", ""));
+    disk.put("/src/mods/menu/main.js", "edited");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(cfg);
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[l.row("system/menu").unwrap()].state, State::Running);
+    assert_eq!(l.watch_root(), Some(PathBuf::from("/src/mods")), "watched with no profile");
+    assert!(l.watch().has("system/menu"));
+    // (with no profile and the installed copies, nothing is watched)
+    let disk = Arc::new(MemDisk::new());
+    let mut cfg = system_menu(&disk);
+    cfg.profile = None;
+    let l = Loader::new(cfg);
+    assert_eq!(l.watch_root(), None);
+}
+
+#[test]
 fn installed_system_mods_are_not_watched() {
     host_sys::fake::reset();
     let disk = Arc::new(MemDisk::new());

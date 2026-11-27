@@ -3160,9 +3160,16 @@ impl Loader {
                 self.watch.content(&r.path, module);
             }
         }
-        let Some(mods) = self.cfg.mods_dir() else { return };
         let list = self.cfg.list_path();
+        let Some(mods) = self.watch_root() else { return };
         self.watch.start(&mods, list.as_deref(), &self.cfg.dev_mods);
+    }
+
+    /// The folder the watch's notices cover: the profile's `mods/`; in a game with no profile, `HOS_SYSTEM_MODS_DIR`'s
+    /// when the script system mods are read from it (their folders then watched by its notices); else none, and
+    /// nothing is watched.
+    fn watch_root(&self) -> Option<PathBuf> {
+        self.cfg.mods_dir().or_else(|| self.system_dev.then(|| system::source_dir(&self.cfg.switch)).flatten())
     }
 
     /// Whether `path` is a mod from the store, read through its record: never changed, so never watched (a new

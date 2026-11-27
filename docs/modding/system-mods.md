@@ -11,7 +11,7 @@ The first one is [`system/mod-inspector`](#the-mod-inspector), a debugger and pr
 (docs/dev/reference/settings-declarations.md). So are the CRT filter (`system/crt`) and Colour vision
 (`system/colour-vision`), each an output effect of `longshot/gfx` with its shaders in `effects/`, and Area names
 (`system/area-names`), a HUD banner over `longshot/game`'s state: their settings keep the Insert menu's keys and rows
-(`"store": "options"` and a `"place"`, as any mod's may: [settings](settings.md#the-options-file)). A built-in mod is
+(`store = "options"` and a `"place"`, as any mod's may: [settings](settings.md#the-options-file)). A built-in mod is
 TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rust-mods) says which do, and why).
 
 **Contents:** [What is different](#what-is-different) · [Trust](#trust-the-builds-hash-not-the-manifest) ·
@@ -464,7 +464,7 @@ The built-in mods are checked as the build takes them instead (`modtool`'s `chec
 ## Making a system mod
 
 1. Put it in `game/mods/<name>/`, laid out as `Longshot.exe mod init` lays out a mod: `mod.toml` with
-   `"id": "system/<name>"` and its `system` object, its TypeScript in `src/`, `tsconfig.json` and `.gitignore` as
+   `id = "system/<name>"` and its `system` object, its TypeScript in `src/`, `tsconfig.json` and `.gitignore` as
    `mod init` writes them, the API's types in `types/` (written by `Longshot.exe mod types`, not committed), and
    `test/`. There is no `package.json`: nothing needs npm. `src/` is what ships and what the game runs (it compiles it
    as it loads it): `mod.toml`'s `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,

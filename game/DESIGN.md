@@ -224,7 +224,7 @@ a build script cannot write: the workspace's `members`, its `[workspace.dependen
 **TypeScript unless native code is needed.** A built-in mod is TypeScript, a script system mod over the public API
 (the CRT filter, Colour vision, Area names, the Discord status, the menu and its Mods tab, the mod inspector), unless
 it truly needs native code: speed on a game thread, or native work on the same hit, that the public API cannot give a
-script yet. Its settings are no reason: `"store": "options"` and a `"place"` are any mod's. Those that stay Rust, and
+script yet. Its settings are no reason: `store = "options"` and a `"place"` are any mod's. Those that stay Rust, and
 why:
 
 | Mod | Why it is Rust | What moves it |

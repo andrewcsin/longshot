@@ -285,7 +285,7 @@ takes its own, and by its own rules (an enemy defeated is gone, and its key with
 
 Limits: a mod has at most **16** actors spawned or waiting at once and calls `spawn` at most **8** times in 60 frames
 (LimitError past either); all mods together, 64. A mod with `actors.spawn` changes the world every player shares, so its
-manifest must say `"multiplayer": "all"` or `"host"` ([the manifest](manifest.md)): `"local"`, the default, is
+manifest must say `multiplayer = "all"` or `"host"` ([the manifest](manifest.md)): `"local"`, the default, is
 refused. In a **co-op room** `spawn` is NotAvailableError (its `feature` is
 `actors.spawn`): there an actor one player makes has to exist in every member's game, and spawning becomes a
 shared-world event when co-op lands ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
@@ -327,7 +327,7 @@ for (const pot of list({ type: "Pot", near: { position: here, within: 3 } }))
   save and a load, is not known yet. **Preview**: read from the game's code, not confirmed by a run.
 - An actor this mod spawned is better taken with `remove(key)`, which also ends its spawn; `remove` still answers false
   for the game's actors.
-- A mod with `actors.remove` changes the world every player shares, so its manifest must say `"multiplayer": "all"` or
+- A mod with `actors.remove` changes the world every player shares, so its manifest must say `multiplayer = "all"` or
   `"host"`; in a **co-op room** `despawn` is NotAvailableError (its `feature` is `actors.despawn`), as spawning is.
 
 ## Attaching

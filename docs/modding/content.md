@@ -66,7 +66,7 @@ file, and never again in that session:
   game"), or, for a module that only gives [typed patches](#typed-patches), **`content.patch`** alone. Without the grant it
   does not run, and nothing is added; each declaration needs its own (`patch` needs `content.patch`, the others
   `content.add`).
-- A mod with `content.add` cannot be `"multiplayer": "local"`: what it adds is part of the world everyone plays in. A
+- A mod with `content.add` cannot be `multiplayer = "local"`: what it adds is part of the world everyone plays in. A
   module of typed patches alone may be, as a mod's `patches/` files may.
 - `"entry"` is optional with a content module: a mod that only adds things needs no script.
 - A throw in the content module (a declaration refused, your own bug) adds **nothing** of the mod's content; the log says

@@ -33,4 +33,4 @@ the root of a Longshot checkout:
 Longshot.exe mod test docs/modding/examples/pot-hat
 ```
 
-Nothing is built: the game compiles `src/` as it loads the mod (`"entry": "src/main.ts"`), as the fake game does.
+Nothing is built: the game compiles `src/` as it loads the mod (`entry = "src/main.ts"`), as the fake game does.

@@ -519,7 +519,7 @@ and sites send what they capture back through bounded buffers. No mutable state 
 script.
 
 - **The snapshot** (`game_sites::snapshot`): the values and small tables the mod's `mod.toml` declares
-  (`"snapshot": { "speed": "f32", "heights": "f32[8]" }`; the layout is site-table's `snapshot::Layout`, one 64-bit
+  (`snapshot = { speed = "f32", heights = "f32[8]" }`; the layout is site-table's `snapshot::Layout`, one 64-bit
   word an element, at most 256). The mod's start claims one of 128 cells (zeros); `longshot/hooks`' `publish` sets
   the fields it names over what it published before and swaps the whole snapshot in with one pointer store. A hit
   counts itself into the cell, reads the snapshot it loaded and counts itself out, so it never sees half an update;

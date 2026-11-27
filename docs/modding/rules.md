@@ -14,7 +14,7 @@ const cap = damageTaken.add({ max: 8, where: { damage: { min: 9 } } });         
 cap.remove();                                                                   // ...until it is removed
 ```
 
-Rules need the permission `state.write` (they change the game, so the manifest says `"multiplayer": "all"` or
+Rules need the permission `state.write` (they change the game, so the manifest says `multiplayer = "all"` or
 `"host"`), and `has("rules.damageTaken.add")` says whether this game build has them. The [damage-tuner](examples/damage-tuner) example sets its rules from its declared
 settings.
 

@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `477cb43466676e44`).
+This guide describes API **0.1** (schema sha256 `3cc96d335574d2ca`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -250,7 +250,7 @@ in step with them.
 
 ### Plain JavaScript
 
-A mod can be plain JavaScript: `mod.toml`, a `main.js` beside it (`"entry": "main.js"`) or in `src/`, and tests in
+A mod can be plain JavaScript: `mod.toml`, a `main.js` beside it (`entry = "main.js"`) or in `src/`, and tests in
 `test/*.test.js`. The game loads it as it is, `Longshot.exe mod test` runs it as it is, and `mod pack` packs the
 folder. Write the same code without the types. To have the editor check it anyway, use the `tsconfig.json` above with
 `"allowJs": true`, `"checkJs": true` and `"include": ["*.js", "test"]`, and give types in JSDoc (`/** @type {number |
@@ -901,7 +901,7 @@ not. The event is `stopping` of the module `longshot` (its [reference](reference
 
 Most mods switch **while the game runs**:
 
-- a **script mod** (`"runtime": "js"` and an `entry`): its script stops (below) or starts afresh at the next frame;
+- a **script mod** (`runtime = "js"` and an `entry`): its script stops (below) or starts afresh at the next frame;
 - a mod with **files** (a `romfs` or `patches` folder) or a **content module** (`content`), with a script or without,
   packed or a folder: the game's file layers are rebuilt at the frame of the switch (as for
   [hot reload](dev.md#files-content-and-patches)), so its files and its content stage's outputs are served, or the

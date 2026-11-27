@@ -10,7 +10,7 @@ What it shows:
 - the **claim** `items.rewards`: the first reward takes it, the manifest's `claims` names it so two randomizers are kept
   from loading together, and another mod's call is refused with `ClaimError`;
 - rewards reaching the game at the end of the frame they are set in, and going when the mod stops;
-- `"multiplayer": "all"`: a mod with `state.write` changes the game for everyone in a room.
+- `multiplayer = "all"`: a mod with `state.write` changes the game for everyone in a room.
 
 The two ids in [src/main.ts](src/main.ts) are made up for the example: a randomizer takes its places from the checks it
 hears (`items.checked`), never from the game's files. Its tests ([test/swap.test.ts](test/swap.test.ts)) ask the fake

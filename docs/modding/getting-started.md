@@ -475,7 +475,7 @@ prints the entry, for a pull request to a repo kept in git ([the tools](tools.md
 ## Without TypeScript
 
 Mods are written in TypeScript, but a mod can also be plain JavaScript: `mod.toml`, a `main.js` beside it
-(`"entry": "main.js"`) and tests in `test/*.test.js`. The game, `Longshot.exe mod test` and `Longshot.exe mod pack`
+(`entry = "main.js"`) and tests in `test/*.test.js`. The game, `Longshot.exe mod test` and `Longshot.exe mod pack`
 take the folder as it is. [The author's guide](scripting.md#plain-javascript) says how.
 
 ## Nothing needs Node

@@ -7,7 +7,7 @@
 name = "storage.saves"
 since = "0.1"
 doc = """The saves the game plays with: the player's own saves, byte for byte what the unmodded game and the emulators \
-read, or a mod's own save folder. A mod that declares `"saves": "separate"` in mod.toml (one that changes \
+read, or a mod's own save folder. A mod that declares `saves = "separate"` in mod.toml (one that changes \
 progression: a randomizer, a new quest), or that holds `save.flags`, plays in a save folder of its own, so the \
 player's own saves are never opened; `profile(name)` gives it one per seed or room. The folder is chosen when the game \
 starts, before it reads a save, so a change applies at the next start. (The names `profile` and `SaveProfile` are the \
@@ -22,7 +22,7 @@ contexts = ["mod"]
 doc = """Chooses the save folder this mod plays in from the next start: its own save folder with that name (one per \
 seed or room: `"seed-12"`), or with `""` its base one. Kept with the player's saves folder, so it holds for every later \
 start until changed. The running game keeps the save folder it started in: the return value says whether that already \
-is the one asked for. A ContextError for a mod that plays in the player's own saves (no `"saves": "separate"`, no \
+is the one asked for. A ContextError for a mod that plays in the player's own saves (no `saves = "separate"`, no \
 `save.flags`)."""
 params = [{ name = "name", type = "string", doc = "1 to 64 characters of a-z, A-Z, 0-9, `-`, `_` and `.`, not beginning or ending with `.`; `\"\"` for the mod's base save folder." }]
 returns = { type = "bool", doc = "True when the game plays in that save folder now; false when it applies at the next start." }

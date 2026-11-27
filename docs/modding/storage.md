@@ -206,11 +206,11 @@ if (!saves.profile(`seed-${seed}`)) ui.toast("Restart the game to play this seed
   (`"seed-12"`: 1 to 64 of letters, digits, `-`, `_`, `.`, not beginning or ending with `.`), or with `""` its base
   one. The folder is chosen when the game starts, before it reads a save, so the running game keeps the one it started in; the
   call returns whether that already is the one asked for. The name is kept with the player's saves folder, for every
-  later start until changed. A mod without `"saves": "separate"` or `save.flags` gets `ContextError`.
+  later start until changed. A mod without `saves = "separate"` or `save.flags` gets `ContextError`.
 - **`current()`** is the saves the game plays with: `id` (`"default"` for the player's own, or the save folder's
   name), `separate`, `vanillaCompatible`, `name` (the one this mod chose that is playing, else null). The folder's
   mods are in its `id`.
-- **Which folder.** The mods that load with `"saves": "separate"` or `save.flags` together make it, each with the name
+- **Which folder.** The mods that load with `saves = "separate"` or `save.flags` together make it, each with the name
   it chose: a randomizer alone plays in `mooki~rando@seed-12`, with a second such mod in `a~b+mooki~rando@seed-12`.
   Turning one of them off plays in another folder; the one with its flags is never loaded without it. It is
   `save/.profiles/<name>/` in the saves' folder: a launcher profile's `saves/` when the game plays one, so each
@@ -364,7 +364,7 @@ Written and tested without the game. These rest on the game's own save code and 
 - **The title screen.** It is seen through `game.state()`'s `mode` (`"title"`). If that mode is late or missed at the
   title, a new game started after playing another slot, without a restart and in a slot the game does not make anew,
   begins with that slot's data.
-- **Save profiles.** With a `"saves": "separate"` mod on, the log says `fs: the saves are kept in ...` with the
+- **Save profiles.** With a `saves = "separate"` mod on, the log says `fs: the saves are kept in ...` with the
   profile's folder before any save is read, the file select shows no slot of the player's own, and a save made there
   lands in `save/.profiles/<profile>/save/<user id>/` while the player's own `save/<user id>/` keeps its bytes. The
   sandbox (Linux and Windows) lets the game make and write the dotted folder inside `save/`.

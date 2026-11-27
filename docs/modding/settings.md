@@ -76,7 +76,7 @@ At most 64 settings. Every setting has:
 
 | Field | Required | What it is |
 |---|---|---|
-| `id` | yes | A lower-case letter, then letters, digits and `_` (and `-` with a `store`), at most 64; unique in the mod. What `get` and `set` take, and with `"store": "options"` its line's key in `longshot_options.ini` |
+| `id` | yes | A lower-case letter, then letters, digits and `_` (and `-` with a `store`), at most 64; unique in the mod. What `get` and `set` take, and with `store = "options"` its line's key in `longshot_options.ini` |
 | `type` | yes | `toggle`, `choice`, `slider`, `number`, `text`, `keybind` or `color` |
 | `label` | yes | Its row's name, 1 to 128 bytes, no control character |
 | `help` | no | What the help box says when its row is selected, up to 1024 bytes |
@@ -89,7 +89,7 @@ At most 64 settings. Every setting has:
 | `shownIf` | no | Its row shows only while this setting is on (not `0` or `false`): one of the mod's own by its id, or another mod's as `"<mod id>:<setting id>"` (`"system/crt:crt_filter"`) |
 | `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
 | `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
-| `displayScale` | no | (slider, number) its row shows the value times this, with as many decimals as it has (at most 4): `0.1` with `"unit": "x"` shows a multiplier kept in tenths, `10`, as `1.0x`. The value kept, read and set stays the unscaled one |
+| `displayScale` | no | (slider, number) its row shows the value times this, with as many decimals as it has (at most 4): `0.1` with `unit = "x"` shows a multiplier kept in tenths, `10`, as `1.0x`. The value kept, read and set stays the unscaled one |
 | `legacyId` | no | (Longshot's own system mods only, until input movies name settings by key) its old option number, which an input movie recorded before holds |
 | `abi`, `needs`, `choiceNeeds`, `choicesFrom`, `codec`, `first`, `shownIn`, `verb`, `confirm`, `stopsAtEnds`, `wraps`, `commitOnRelease` | no | (Longshot's own area mods only: [The engine's settings](#the-engines-settings)) a player's mod that gives one is refused |
 
@@ -110,7 +110,7 @@ A default must be one of its setting's values, or the manifest is refused and th
 
 ### The options file
 
-A setting with `"store": "options"` is kept in `longshot_options.ini` as a line of its own, `<id>=<value>` (a toggle `0`
+A setting with `store = "options"` is kept in `longshot_options.ini` as a line of its own, `<id>=<value>` (a toggle `0`
 or `1`, a choice its option's index, a number as written, a text as it is, a keybind `<key>+<pad>`), read and written
 as Longshot's own settings are: the player's file keeps it across updates, and a line already there is its value. Its
 id is the line's key, so it may hold a `-`, and it never changes once players have it. A key belongs to one mod: a mod
@@ -148,7 +148,7 @@ lines players' files hold (`tests/test_menu_ini_keys.py`'s FROZEN, `tests/test_s
 
 One type is theirs alone, `"binding"`: a control of the Controls page (`system/controls`' `bind_<name>`, one for each
 of the host's controls). Its value is its Toggle column, `true` or `false` (on: a press holds the button until the next
-press), kept as the line `toggle_<name>=1` or `0`; `"pad": true` says the control takes gamepad inputs, `"toggle": true`
+press), kept as the line `toggle_<name>=1` or `0`; `pad = true` says the control takes gamepad inputs, `toggle = true`
 that it has the Toggle column (one without is always `false`). Its inputs are the host's own lines, `pad_<name>=` and
 `key_<name>=` (`host/nn_hid.c`), which the file keeps as they are. It names no `codec`.
 

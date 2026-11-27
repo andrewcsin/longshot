@@ -109,7 +109,7 @@ pad.intercept((draft) => {
 - `intercept` returns a subscription: `off()` ends the filter.
 - **Taking the controller away** (a photo mode, a cutscene editor) is `pad.intercept(fn, { exclusive: true })`. It takes the
   claim `input.pad`: the filter runs after every other mod's and has the last word, and another mod asking for the claim
-  gets `ClaimError` naming this one. Declare `"claims": ["input.pad"]` in `mod.toml` when the mod always takes it, so two
+  gets `ClaimError` naming this one. Declare `claims = ["input.pad"]` in `mod.toml` when the mod always takes it, so two
   such mods are found to conflict before the game starts.
 
 ## Pressing buttons for the player

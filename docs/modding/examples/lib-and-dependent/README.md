@@ -4,7 +4,7 @@ Two mods, and the manifests around them that the resolver has to refuse or reord
 
 | Folder | Mod | What it is |
 |---|---|---|
-| [`lib/`](lib) | `local/example-lib` 1.2.0 | A small library: one export, `count` (`"exports": ["count"]`), and an event, `counted`. Needs no permission |
+| [`lib/`](lib) | `local/example-lib` 1.2.0 | A small library: one export, `count` (`exports = ["count"]`), and an event, `counted`. Needs no permission |
 | [`dependent/`](dependent) | `local/example-dependent` 1.0.0 | Logs the rupees Link gains and spends, with the library's `count`. Depends on `"local/example-lib >= 1.1.0"` |
 | [`variants/`](variants) | (not mods) | The same manifests changed, for the resolver's cases below |
 

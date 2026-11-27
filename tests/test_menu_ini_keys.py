@@ -1,5 +1,6 @@
-"""The Insert menu's lines in longshot_options.ini (#1633, step 1; #2434 f): every saved setting's key is its
-declaration's id (game/mods/<mod>/mod.toml or mod.json), and the keys players' files hold stay as they are.
+"""The saved settings' keys (#1633, step 1; #2434 f): each a key of settings.toml, under its mod's table (the lines of
+longshot_options.ini and settings.ini before, which the game reads once into it by the same keys). Every saved setting's
+key is its declaration's id (game/mods/<mod>/mod.toml or mod.json), and the keys players' files hold stay as they are.
 
 A key was made from the row's label, so renaming a row moved its setting to a new line and the player's value was lost (and a
 control bridge script asking for the old name got nothing). Now each setting's key is its id, whatever its label. This check

@@ -54,8 +54,9 @@ whether each started, and why not.
 
 Some workarounds are switches: lines of `NAME=VALUE` in a text file named `longshot_env.txt` in the game folder, read
 when the game starts. It takes only the game's own switches (names starting `RX_`, `HOS_`, `LONGSHOT_`, `EDEN_`,
-`NVN_` or `SDL_`) and no paths; the log names any line it left out. A switch that stands in for a menu row wins over
-it while the line is there, and `longshot_options.ini` keeps your menu choice. Delete the line to undo it. On Windows, check
+`NVN_` or `SDL_`) and no paths; the log names any line it left out. A menu row's setting is not a switch: set it
+for one start with `LONGSHOT_SET=<mod id>:<key>=<value>` (`longshot --list-settings` lists them), which wins over the
+row while the line is there, and `settings.toml` keeps your menu choice. Delete the line to undo it. On Windows, check
 that the file isn't really called `longshot_env.txt.txt` (File Explorer: **View → Show → File name extensions**).
 
 The switches worth knowing as a player are on the pages that need them ([common problems](common-issues.md),

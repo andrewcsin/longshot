@@ -638,12 +638,17 @@ static void binds_load(void) {
         return;
     }
     binds_default();
-    FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
+    const char *first = game_options_key(0);   /* (the game's lines, as longshot_options.ini held them: host/options_path.h) */
     int changed = 0;
-    if (f) {
+    if (first) {
         char line[80];
         int version = 0, had_keys = 0, walk_named = 0;   /* (options_version: 3 since the mouse's buttons are bindings) */
-        while (fgets(line, sizeof line, f)) {
+        for (int n = 0;; n++) {
+            const char *k = n ? game_options_key(n) : first;
+            if (!k) break;
+            char v[64];
+            game_options_value(k, v, sizeof v);
+            snprintf(line, sizeof line, "%s=%s", k, v);
             char *eq = strchr(line, '=');
             if (!eq) continue;
             *eq = 0;
@@ -671,7 +676,6 @@ static void binds_load(void) {
                 }
             }
         }
-        fclose(f);
         /* An options file from before version 3 wrote key_y and key_zl without the mouse's buttons, which pressed Y and ZL
            by themselves then: they go into the second slot when it is empty and no other control has them */
         if (version < 3 && had_keys) {

@@ -20,8 +20,9 @@ At start the game takes switches from, in order:
 2. **`longshot_env.txt`** beside `image.bin`, or the file `HOS_ENV_FILE=<path>` names instead. A line for a name the
    environment already set is left out, and the log says so.
 
-Settings from the Insert menu live in a separate file, [`longshot_options.ini`](#the-options-file). A `player` switch that
-stands in for a menu row overrides it for that run only; the options file keeps the player's own value.
+Settings from the Insert menu live in a separate file, [`settings.toml`](#the-options-file). A setting is never a
+switch: `LONGSHOT_SET=<mod id>:<key>=<value>` (or the game's `--set`) sets any of them for one run, and the settings file
+keeps the player's own value. The switches that only stood in for a setting are gone (below).
 
 ### longshot_env.txt
 
@@ -87,14 +88,17 @@ the translator doesn't read belongs elsewhere.
 
 ## The options file
 
-`longshot_options.ini`'s lines hold the Insert menu's settings. They live in the profile the game plays, with its saves
+`settings.toml` holds the Insert menu's settings, one table per mod, only what differs from the defaults
+([the settings file](profiles.md#the-settings-file)). It lives in the profile the game plays, with its saves
 (`host/options_path.c`):
 
-1. the profile's `settings/settings.ini` (`LONGSHOT_PROFILE`, [profiles](profiles.md));
-2. without a profile (a developer's game folder), `longshot_options.ini` beside the game.
+1. the profile's `settings/settings.toml` (`LONGSHOT_PROFILE`, [profiles](profiles.md));
+2. without a profile (a developer's game folder), `settings.toml` beside the game.
 
-No switch and no command line names another file: a scripted or test run plays a profile of its own, with the settings
-it wants in its `settings/settings.ini` (`scripts/longshot_bridge.py` `start_session(options=...)`).
+An older Longshot's file (the profile's `settings.ini`, a game folder's `longshot_options.ini`) is read once into it. No
+switch and no command line names another file: a scripted or test run plays a profile of its own, with the settings it
+wants in its `settings/settings.toml` (`scripts/longshot_bridge.py` `start_session(options=...)`), or sets them for the
+run (`LONGSHOT_SET`, the game's `--set` and `--settings <file.toml>`, which are never written).
 
 The log's `options: the settings file is <path>` says which. Only `compile_shaders=`, the build's choice, stays in the game
 folder's own file, where `longshot-builder --compile-shaders` writes it.
@@ -276,7 +280,7 @@ above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`,
 | `RX_VK_VRAM_MB=<MB>` | The texture budget, in place of the hardware rule |
 | `RX_VK_TEST_VRAM_MB=<MiB>` | Treat the card as having at most this much VRAM, the driver's allowance included, to play a smaller card's whole policy (4096 makes a small card: the textures' smaller top levels, half-float HDR nits) |
 | `RX_VK_TEST_ALLOWED_MB=<MiB>` | Cap the VRAM allowance the renderer sees, to exercise eviction |
-| `RX_VK_LOW_SPEC=1` | A first run (no `longshot_options.ini` yet) starts on Minimum (4GB) with frame generation and the upscaling filter off, keeps no staging blocks and uses no capture copy helpers |
+| `RX_VK_LOW_SPEC=1` | A first run (no settings file yet) starts on Minimum (4GB) with frame generation and the upscaling filter off, keeps no staging blocks and uses no capture copy helpers |
 | `RX_VK_WB_MAX_KB=<KB>` | Size from which a GPU-written binding is written back only where the CPU reads or writes it (1024; `0`: every written binding written back whole) |
 | `RX_VK_WB_PROBATION=<n>` | Submissions that write such a binding back whole before it may be left out (8) |
 | `RX_VK_ASTC_BC7=1` | Re-encode big ASTC textures as BC7 instead of BC3: the same memory, better gradients and alpha. `RX_VK_ASTC_RGBA8=1` wins over it |

@@ -161,7 +161,7 @@ pub unsafe extern "C" fn game_options_load(key: *const c_char, value: *const c_c
 /// the one before stay valid until the next index 0).
 #[unsafe(no_mangle)]
 pub extern "C" fn game_options_key(i: core::ffi::c_int) -> *const c_char {
-    if let Some(doc) = crate::settings_now::opened() {
+    if let Some(doc) = early_doc() {
         return usize::try_from(i).map_or(core::ptr::null(), |i| crate::settings_now::listed_key(&doc, i));
     }
     let o = options();
@@ -181,7 +181,7 @@ pub extern "C" fn game_options_key(i: core::ffi::c_int) -> *const c_char {
 pub unsafe extern "C" fn game_options_has(key: *const c_char) -> core::ffi::c_int {
     // SAFETY: the caller's contract.
     let Some(k) = (unsafe { c_str(key) }) else { return 0 };
-    if let Some(doc) = crate::settings_now::opened() {
+    if let Some(doc) = early_doc() {
         return core::ffi::c_int::from(doc.line(k).is_some());
     }
     core::ffi::c_int::from(options().has(k))
@@ -196,7 +196,7 @@ pub unsafe extern "C" fn game_options_has(key: *const c_char) -> core::ffi::c_in
 pub unsafe extern "C" fn game_options_value(key: *const c_char, out: *mut c_char, cap: usize) {
     // SAFETY: the caller's contract.
     let text = unsafe { c_str(key) }
-        .and_then(|k| match crate::settings_now::opened() {
+        .and_then(|k| match early_doc() {
             // (the file's line, the player's: never the environment's value over it, which the snapshot carries)
             Some(doc) => doc.file_line(k),
             None => options().line(k),
@@ -204,6 +204,12 @@ pub unsafe extern "C" fn game_options_value(key: *const c_char, out: *mut c_char
         .unwrap_or_default();
     // SAFETY: the caller's contract.
     unsafe { put_text(&text, out, cap) };
+}
+
+/// The game's settings for a reader that may come before `game_init` (the host's C at its start, the renderer):
+/// opened now when they are not yet.
+fn early_doc() -> Option<std::sync::Arc<crate::settings_now::DocOptions>> {
+    crate::settings_now::opened().or_else(|| api::settings::AREA_SETTINGS_LIVE.then(crate::settings_now::open))
 }
 
 #[cfg(test)]

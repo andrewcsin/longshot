@@ -150,7 +150,8 @@ fn the_layout() {
     let l = Layout::new("/p/ana");
     assert!(l.dir().is_absolute());
     assert_eq!(l.file(), l.dir().join("profile.json"));
-    assert_eq!(l.settings(), l.dir().join("settings").join("settings.ini"));
+    assert_eq!(l.settings(), l.dir().join("settings").join("settings.toml"));
+    assert_eq!(l.settings_old(), l.dir().join("settings").join("settings.ini"));
     assert_eq!(l.saves(), l.dir().join("saves"));
     assert_eq!(l.mods(), l.dir().join("mods"));
     assert!(Layout::new("rel").dir().is_absolute(), "made whole");

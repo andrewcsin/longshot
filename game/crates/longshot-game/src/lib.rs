@@ -59,6 +59,7 @@ pub mod run_set;
 pub mod runtime;
 pub mod safe_start;
 pub mod screens;
+pub mod settings_file;
 pub mod settings_now;
 pub mod switches;
 pub mod sysmods;

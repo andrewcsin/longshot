@@ -8,7 +8,8 @@
 //! <profile>/profile.json                     the profile (docs/dev/reference/profiles.md): this builder reads and
 //!                                            writes its `game` and `upscalers` alone ([`Profile`]), every other key
 //!                                            kept; the game reads its `start_slot`
-//! <profile>/settings.ini                     the game's settings ([`settings`])
+//! <profile>/settings/settings.toml           the game's settings ([`settings`]; an older settings.ini there is read
+//!                                            into it once by the game, [`settings_old`])
 //! <profile>/saves/                           the saves alone: save/, save-work/ ([`saves`])
 //! <profile>/mods/                            its mods, manifest mods alone ([`mods`])
 //! ```
@@ -233,9 +234,15 @@ pub fn saves(profile: &Path) -> PathBuf {
     profile.join(SAVES)
 }
 
-/// The settings file of profile `profile`: its `settings/settings.ini`.
+/// The settings file of profile `profile`: its `settings/settings.toml`.
 pub fn settings(profile: &Path) -> PathBuf {
     profile.join(launcher_profile::SETTINGS_DIR).join(SETTINGS)
+}
+
+/// An older Longshot's settings file in profile `profile`: its `settings/settings.ini`, which the game reads once into
+/// [`settings`] when that is not there.
+pub fn settings_old(profile: &Path) -> PathBuf {
+    profile.join(launcher_profile::SETTINGS_DIR).join(launcher_profile::SETTINGS_OLD)
 }
 
 /// The mods folder of profile `profile`: its `mods/`.
@@ -248,13 +255,14 @@ fn has_save(dir: &Path) -> bool {
     std::fs::read_dir(dir.join("save")).is_ok_and(|mut d| d.next().is_some())
 }
 
-/// A user folder's settings file ([`carry_saves`]: the profile's [`settings`] when it has none).
+/// A user folder's settings file ([`carry_saves`]: the profile's [`settings_old`], which the game reads, when it has
+/// none).
 const OPTIONS_FILE: &str = "longshot_options.ini";
 
 /// Copies a player's earlier saves into profile `profile`'s empty `saves/`, once, keeping them where they were: from
 /// the first of `from` that has a save (a game folder's `user/` an earlier play made, the per-user place a game moved
-/// them to). Its `save/` into `saves/save/`, and its settings (`longshot_options.ini`) as the profile's `settings.ini`
-/// when the profile has none; never `save-work/` (a write cut halfway, which the game in the old place finishes), nor
+/// them to). Its `save/` into `saves/save/`, and its settings (`longshot_options.ini`) as the profile's
+/// `settings/settings.ini` when the profile has no settings (the game reads it into `settings.toml`); never `save-work/` (a write cut halfway, which the game in the old place finishes), nor
 /// anything else. Where they came from, when they did.
 pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> Option<PathBuf> {
     let to = saves(profile);
@@ -280,8 +288,8 @@ pub fn carry_saves(profile: &Path, from: &[PathBuf]) -> Option<PathBuf> {
     }
     let done = copy_tree(&old.join("save"), &part.join("save")).and_then(|_| {
         // (the settings first, whole: the saves' folder renamed in is what says the copy was done)
-        let (from, to) = (old.join(OPTIONS_FILE), settings(profile));
-        if from.is_file() && !to.exists() {
+        let (from, to) = (old.join(OPTIONS_FILE), settings_old(profile));
+        if from.is_file() && !to.exists() && !settings(profile).exists() {
             let bytes = std::fs::read(&from)?;
             if let Some(dir) = to.parent() {
                 std::fs::create_dir_all(dir)?; // (the profile's settings/ folder)
@@ -484,7 +492,7 @@ pub trait Host {
 }
 
 /// The profile's folders the game writes in, made when missing and tried for writing: the profile itself (its
-/// `settings.ini`), `mods/`, `saves/save` and `saves/save-work`. The sentence for the player when one can't be used
+/// `settings.toml`), `mods/`, `saves/save` and `saves/save-work`. The sentence for the player when one can't be used
 /// (`profile_unwritable`: which folder, and why).
 pub fn prepare_profile(profile: &Path) -> std::result::Result<(), String> {
     let folders = [
@@ -535,7 +543,7 @@ pub enum Played {
 
 /// Plays profile `p` (at `profile`) in the version folder at `version` for builder `builder` with the game's arguments
 /// `args`: the fast check, the update only when it says so, the game (given the profile in [`PROFILE_VAR`] alone: the
-/// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings.ini`; the player's earlier saves
+/// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings/settings.toml`; the player's earlier saves
 /// copied in first, [`carry_saves`]);
 /// after the game asked for a build (`restart_to_apply`) and exited normally (0), an update and the game again with the
 /// same arguments, at most [`MAX_RESTARTS`] times in a row. `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
@@ -687,7 +695,7 @@ mod tests {
         assert_eq!(game_folder(v, Some("ab12")), Path::new("/v/builds/ab12"));
         assert_eq!(default_profile(v), Path::new("/v/profile"));
         assert_eq!(saves(&default_profile(v)), Path::new("/v/profile/saves"));
-        assert_eq!(settings(&default_profile(v)), Path::new("/v/profile/settings/settings.ini"));
+        assert_eq!(settings(&default_profile(v)), Path::new("/v/profile/settings/settings.toml"));
         assert_eq!(mods_stamp(&default_profile(v)), None, "no mods: the default build");
     }
 
@@ -839,7 +847,8 @@ mod tests {
         assert_eq!(carry_saves(&profile, &[old.clone(), appdata.clone()]), Some(old.clone()));
         let to = saves(&profile);
         assert_eq!(std::fs::read(to.join("save/0000/file")).unwrap(), b"slot");
-        assert_eq!(std::fs::read(settings(&profile)).unwrap(), b"dlss=1\n", "the settings: the profile's settings.ini");
+        assert_eq!(std::fs::read(settings_old(&profile)).unwrap(), b"dlss=1\n", "the settings: for the game to read");
+        assert!(!settings(&profile).exists(), "the game writes settings.toml");
         // (the saves alone in saves/: the rest stays in the user folder the game keeps)
         let mut names: Vec<_> = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name()).collect();
         names.sort();
@@ -863,6 +872,7 @@ mod tests {
         std::fs::write(settings(&kept), b"dlss=4\n").unwrap();
         assert_eq!(carry_saves(&kept, std::slice::from_ref(&old)), Some(old.clone()));
         assert_eq!(std::fs::read(settings(&kept)).unwrap(), b"dlss=4\n");
+        assert!(!settings_old(&kept).exists(), "no old file beside a profile's own settings");
         // (the places looked in)
         let env = |k: &str| match k {
             "HOME" => Some("/home/p".to_string()),

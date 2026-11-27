@@ -1,6 +1,7 @@
-//! `longshot_options.ini`, as the game side reads and writes its lines: the settings kept there (`Store::Options`).
+//! The player's settings file's lines (`settings.toml`, which `longshot-game`'s `settings_file` writes as one table per
+//! mod), as the game side reads and writes them: the settings kept there (`Store::Options`).
 //!
-//! The renderer owns the file (its own options are in it too); `longshot-game` implements [`OptionsFile`] over it.
+//! `longshot-game` implements [`OptionsFile`] over it, the renderer's own lines in it too.
 //! Each line is `key=text`; the game side's values are written in these forms, which the renderer's reader takes:
 //!
 //! | Setting | Text |
@@ -20,7 +21,18 @@ pub trait OptionsFile: Send + Sync {
     fn line(&self, key: &str) -> Option<String>;
     /// The line set (made when missing), and the file written again at the renderer's next write.
     fn set_line(&self, key: &str, text: &str);
+    /// The mod whose setting `key`'s line is: the file keeps each mod's lines under its id (`settings.toml`). A file
+    /// that groups nothing leaves it.
+    fn owned_by(&self, _key: &str, _mod_id: &str) {}
+    /// Whether the run sets `key`'s line over the file (`--set`, `--settings`, `LONGSHOT_SET`): its row is locked,
+    /// [`SET_BY_RUN`] saying why.
+    fn set_by_run(&self, _key: &str) -> bool {
+        false
+    }
 }
+
+/// Why a row the run sets is locked.
+pub const SET_BY_RUN: &str = "Set by the command line (--set, --settings or LONGSHOT_SET) for this run: not saved.";
 
 /// An options file in memory, for tests and for a run with none.
 #[derive(Debug, Default)]

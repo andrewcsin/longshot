@@ -724,6 +724,13 @@ impl Settings {
         let specs = decls.iter().map(spec_of).collect();
         self.native.insert(id.to_owned(), Native { decls: decls.to_vec(), specs, ver, script: false });
         self.menu_dirty = true;
+        // (a setting the run sets over the file: shown locked, the player's value kept for the next start)
+        for d in decls {
+            let line = d.native.codec.binding_line(&d.key).unwrap_or_else(|| d.key.to_string());
+            if d.store == Store::Options && self.options.set_by_run(&line) {
+                let _ = self.set_locked(id, &d.key, Some(super::options::SET_BY_RUN));
+            }
+        }
     }
 
     /// A native mod's rows shown in the menu (`shown`, while it is on) or left out (switched off). Its settings stay
@@ -831,6 +838,7 @@ impl Settings {
             let lines = options_lines(s, &v)
                 .map_err(|why| ApiError::argument(format!("setting \"{}\" (a {}): {why}", s.id, s.kind.name())))?;
             for (key, text) in lines {
+                self.options.owned_by(&key, id);
                 self.options.set_line(&key, &text);
             }
             return Ok(setting::json_of(s, &v) != before);

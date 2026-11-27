@@ -622,7 +622,9 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     /* the files the game writes at the top of folders it may not write, made first: the settings, the profile's
        profile.json, the items journal (the user folder's), language.txt; and the profile's trust.json, which it reads */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
-    prepare_file(options, keep("%s\\longshot_options.ini", game), has_settings, "");
+    /* (settings.toml made empty: the game reads an empty one as none, and an older Longshot's file beside it into it, settings_file.rs
+       OLD_FILES; never copied over, the old file's lines are not TOML) */
+    prepare_file(options, NULL, has_settings, "");
     const char *mods_list = profile_part("profile.json");
     char items[SBXW_PATH_MAX];   /* (the mods' items journal, the user folder's: sbxw_plan grants it, once it is there) */
     static char trust[SBXW_PATH_MAX + 16];   /* (trust.json: read by the game alone; the broker keeps it) */

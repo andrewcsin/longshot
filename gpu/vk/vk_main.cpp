@@ -112,6 +112,14 @@ int display_refresh_mhz();   // (below, outside the unnamed namespace)
 std::vector<std::string> gpu_device_names;
 std::vector<gpu_choice::Card> gpu_device_cards;
 const MkwVkHost* host;
+bool options_line(const char* key, char* out, size_t cap) {
+    if (!cap) return false;
+    out[0] = 0;
+    if (!host || !host->game_options_has || !host->game_options_value || !host->game_options_has(key)) return false;
+    host->game_options_value(key, out, cap);
+    return true;
+}
+
 std::string options_path() {
     if (host && host->options_path) {
         const char* p = host->options_path();
@@ -408,16 +416,12 @@ bool create_device() {
     // fallback the GTX 10xx and RX 5000 cards run can be tried on any GPU. A mesh_shaders= line in longshot_options.ini
     // does not choose: it is only told of in the log)
     static const mesh_rule::Choice mesh_choice = [] {
-        if (FILE* fl = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
-            char line[80];
+        if (char t[32]; options_line("mesh_shaders", t, sizeof t)) {   // (vk_paths.h)
+            const std::string line = std::string("mesh_shaders=") + t;
             int old = 0;
-            while (fgets(line, sizeof line, fl))
-                if (mesh_rule::old_ini_choice(line, &old)) {
-                    logf("vk: mesh_shaders=%d in longshot_options.ini is no longer read (the Mesh shaders row left the menu): "
-                         "set RX_VK_MESH_SHADERS=native or compute in longshot_env.txt to choose", old);
-                    break;
-                }
-            fclose(fl);
+            if (mesh_rule::old_ini_choice(line.c_str(), &old))
+                logf("vk: mesh_shaders=%d in the settings is no longer read (the Mesh shaders row left the menu): "
+                     "set RX_VK_MESH_SHADERS=native or compute in longshot_env.txt to choose", old);
         }
         return mesh_rule::choose(getenv("RX_VK_MESH_SHADERS"), getenv("RX_VK_FORCE_MESH_FALLBACK"));
     }();
@@ -530,14 +534,8 @@ bool create_device() {
         bool want = false;
         if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) {
             want = !env_value_off(e);
-        } else if (FILE* fl = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
-            char line[80];
-            while (fgets(line, sizeof line, fl))
-                if (!strncmp(line, "present_queue=", 14)) {
-                    want = atoi(line + 14) != 0;
-                    break;
-                }
-            fclose(fl);
+        } else if (char t[32]; options_line("present_queue", t, sizeof t)) {   // (vk_paths.h)
+            want = atoi(t) != 0;
         }
         for (uint32_t i = 0; want && i < n && compute_family == UINT32_MAX; i++)
             if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
@@ -652,15 +650,7 @@ bool create_device() {
     static const bool robust = []() -> bool {
         if (const char* e = getenv("RX_VK_ROBUST")) return atoi(e) != 0;
         int v = 0;   // (Auto)
-        if (FILE* f = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
-            char line[80];
-            while (fgets(line, sizeof line, f))
-                if (!strncmp(line, "robust_buffers=", 15)) {
-                    v = atoi(line + 15);
-                    break;
-                }
-            fclose(f);   // (once: the PR closed it twice when the row said Auto)
-        }
+        if (char t[32]; options_line("robust_buffers", t, sizeof t)) v = atoi(t);   // (vk_paths.h)
         return v != 1;   // (Auto and On: on)
     }();
     const bool robust_ok = robust && robust2.robustBufferAccess2 && f.features.robustBufferAccess;

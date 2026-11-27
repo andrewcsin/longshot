@@ -60,7 +60,7 @@ menu shows them, the places worked out already (below).
 
 | Field | |
 |---|---|
-| `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's line in `longshot_options.ini` (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
+| `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's key in `settings.toml`, under its mod's table (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
 | `page`, `section` | where it is: its tab or page, and its section by its heading's key (`""` the page's top) |
 | `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `BINDING` (below), `QUESTION` (the menu's own question, below) |
 | `label`, `help` | keys in English, which the menu mod shows in the menu's language (below, A text); `help` is the row's help line and its tooltip |

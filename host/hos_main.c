@@ -487,8 +487,9 @@ static void user_dir_early(int argc, char **argv) {
     static char beside[HOS_PATH_CAP];
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--user") || !strcmp(argv[i], "--prepare-shaders")) return;
-        if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i])) && i + 1 < argc) i++;
-        else if (strcmp(argv[i], "--trace")) return;   /* (an image named: game_main's choice) */
+        if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders") || hos_prepare_arg_switch(argv[i]) ||
+             hos_settings_arg(argv[i]) == 2) && i + 1 < argc) i++;
+        else if (strcmp(argv[i], "--trace") && !hos_settings_arg(argv[i])) return;   /* (an image named: game_main's choice) */
     }
 #ifdef _WIN32
     const char *granted = getenv("LONGSHOT_SANDBOX_USER");
@@ -1210,6 +1211,8 @@ static int game_main(int argc, char **argv) {
             printf("@@error no usable Vulkan here: the game prepares its shaders at its first start\n");
             return 3;
         }
+        else if (hos_settings_arg(argv[i]) == 2 && i + 1 < argc) i++;   /* (the game's settings for the run: modtool.rs) */
+        else if (hos_settings_arg(argv[i])) {}
         else if (!image) image = argv[i];
     }
     static char beside_image[HOS_PATH_CAP], beside_romfs[HOS_PATH_CAP], beside_user[HOS_PATH_CAP];
@@ -1318,16 +1321,9 @@ static int game_main(int argc, char **argv) {
         const char *e = getenv("HOS_ASPECT");
         float want = e ? (float)atof(e) : 0.0f;
         if (!e) {
-            int saved = -1, version = 0;   /* (the Aspect ratio's ultrawide= and options_version=, -1 / 0 without them) */
-            FILE *o = fopen(hos_options_file(), "r");
-            if (o) {
-                char line[80];
-                while (fgets(line, sizeof line, o)) {
-                    if (!strncmp(line, "ultrawide=", 10)) saved = atoi(line + 10) != 0;
-                    if (!strncmp(line, "options_version=", 16)) version = atoi(line + 16);
-                }
-                fclose(o);
-            }
+            /* (the Aspect ratio's ultrawide= and options_version=, -1 / 0 without them: the game's lines, host/options_path.h) */
+            const int ultrawide = hos_options_int("ultrawide", -1);
+            int saved = ultrawide < 0 ? -1 : ultrawide != 0, version = hos_options_int("options_version", 0);
             void hos_monitor_prepare(void);
             int hos_monitor_screen_size(int *,int *);
             hos_monitor_prepare();
@@ -1544,7 +1540,8 @@ int main(int argc, char **argv) {
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
-        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders")) i++;
+        else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders") ||
+                 hos_settings_arg(argv[i]) == 2) i++;
     }
 #ifndef __EMSCRIPTEN__
     // doc: docs/dev/reference/sandbox.md

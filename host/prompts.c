@@ -182,17 +182,12 @@ int hos_pad_device(void) {
 
 /* HOS_PROMPT_* (faces[]) */
 static int choose_face(const char *dir) {
-    char path[MAX_PATH], line[80];
+    char path[MAX_PATH];
     int choice = 0;
     snprintf(path, sizeof path, "%sprompts/keyboard", dir);
     keyboard_built = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
     game_prompts_keyboard_built(keyboard_built);   /* (the texts' sticks: game_core::prompts) */
-    FILE *f = fopen(hos_options_file(), "r");   /* (host/options_path.c) */
-    if (f) {
-        while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "button_prompts=", 15)) choice = atoi(line + 15);
-        fclose(f);
-    }
+    choice = hos_options_int("button_prompts", 0);   /* (the game's lines: host/options_path.h) */
     if (choice >= 1 && choice <= HOS_PROMPT_N) return choice - 1;
     /* Auto: the first controller SDL opens (it scans every second: up to 1.5 s for one, at the game's start) */
     char name[128] = "";

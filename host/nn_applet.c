@@ -120,19 +120,7 @@ int hos_ini_option(const char *key, int otherwise);
    host/options_path.c), the last line that sets it, its line end cut: whether there was one */
 static int ini_text(const char *key, char *out, size_t size) {
     if (!size) return 0;
-    FILE *f = fopen(hos_options_file(), "r");
-    if (!f) return 0;
-    char line[80];
-    const size_t len = strlen(key);
-    int found = 0;
-    while (fgets(line, sizeof line, f))
-        if (!strncmp(line, key, len) && line[len] == '=') {
-            snprintf(out, size, "%s", line + len + 1);
-            out[strcspn(out, "\r\n")] = 0;
-            found = 1;
-        }
-    fclose(f);
-    return found;
+    return hos_options_line(key, out, size);   /* (the game's lines: host/options_path.h) */
 }
 int hos_ini_option(const char *key, int otherwise) {   /* (longshot: the Insert menu's choice, gpu/vk/vk_menu.cpp; nn_vi.c reads it too) */
     char text[80];

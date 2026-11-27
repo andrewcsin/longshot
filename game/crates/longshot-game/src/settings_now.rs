@@ -19,9 +19,12 @@
 //!   [`DocOptions::from_renderer`]): its own lines as its writer made them, the rows' effects already made. They go to
 //!   the host's snapshot only: the renderer has them.
 //!
-//! The run's environment switches over saved settings (`HOS_REALTIME_STEP=1`, `RX_VK_PACE=0`, ...:
-//! [`crate::engine_rules::env_overrides`]) are a layer over the document that is never written: the snapshot and the
-//! service's reads see the switch's value, the file keeps the player's. A change to another value (the player's, a
+//! The file is `settings.toml` (one table per mod, only what differs from the defaults: [`crate::settings_file`]); a
+//! profile's `settings.ini` from before is read once, its old versions moved, and written as `settings.toml`.
+//!
+//! The run's settings over the file (`--set`, `--settings`, `LONGSHOT_SET`: [`crate::settings_file::overrides`]) are a
+//! layer over the document that is never written: the snapshot and the service's reads see the run's value, the file
+//! keeps the player's, and the rows are locked ([`api::settings::SET_BY_RUN`]). A change to another value (the player's, a
 //! preset's) takes the layer off that setting for the rest of the run, as the renderer's `env_release` did.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -35,6 +38,7 @@ use api::settings::{OptionsFile, SettingDecl, Store};
 use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
+use crate::settings_file;
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
 
 /// How many snapshots before the latest stay allocated.
@@ -65,6 +69,10 @@ pub struct DocOptions {
     last_fixed: std::sync::atomic::AtomicI64,
     /// The renderer's last ask for Auto (this PC)'s settings taken (`LsRendererStatus.auto_asked`).
     auto_seen: std::sync::atomic::AtomicU32,
+    /// The owners of the lines the built-in mods do not declare (a script mod's), by key: their tables in the file.
+    owners: Mutex<BTreeMap<String, String>>,
+    /// The lines the built-in mods declare, and their mods.
+    schema: settings_file::Schema,
     /// A snapshot owed to the renderer at the game's next frame ([`frame`]): settings the game set while the renderer
     /// handed it its lines (Auto (this PC)'s rows), which the renderer has not made yet.
     owed: AtomicBool,
@@ -83,7 +91,7 @@ impl DocOptions {
         path: Option<PathBuf>,
         decls: Vec<SettingDecl>,
         aspect: Option<f32>,
-        overrides: &[(&str, String)],
+        overrides: &[(String, String)],
     ) -> Self {
         let mut doc = OptionsDoc::parse(text);
         let mut values = options_store::read_values(&doc, &decls);
@@ -99,11 +107,56 @@ impl DocOptions {
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
+        Self::with_doc(doc, path, decls, overrides, moved, BTreeMap::new())
+    }
+
+    /// `settings.toml`'s text read (not TOML: every setting at its default, the file copied beside itself as
+    /// `settings.toml.unreadable` before it is written over), `overrides` (line, text) over it for the run.
+    #[must_use]
+    pub fn from_file(
+        text: &str,
+        path: Option<PathBuf>,
+        decls: Vec<SettingDecl>,
+        overrides: &[(String, String)],
+    ) -> Self {
+        let schema = settings_file::Schema::native();
+        let (mut doc, owners) = match settings_file::read(text, &schema) {
+            Ok(r) => {
+                for d in &r.dropped {
+                    host_sys::log::warn(&format!("game: the settings file: {d} (its default this run)"));
+                }
+                (r.doc, r.owners)
+            }
+            Err(e) => {
+                let kept = path.as_ref().map(|p| p.with_extension("toml.unreadable"));
+                let copied = kept.as_ref().is_some_and(|k| std::fs::write(k, text).is_ok());
+                host_sys::log::warn(&format!(
+                    "game: the settings file is not TOML ({}): every setting at its default{}",
+                    e.trim(),
+                    kept.filter(|_| copied).map(|k| format!(", the file kept as {}", k.display())).unwrap_or_default()
+                ));
+                (OptionsDoc::default(), BTreeMap::new())
+            }
+        };
+        // (the lines as the renderer and the host read them: always of the current version, and a file there is no
+        // first start)
+        doc.set("options_version", &OPTIONS_VERSION.to_string());
+        Self::with_doc(doc, path, decls, overrides, false, owners)
+    }
+
+    fn with_doc(
+        doc: OptionsDoc,
+        path: Option<PathBuf>,
+        decls: Vec<SettingDecl>,
+        overrides: &[(String, String)],
+        dirty: bool,
+        owners: BTreeMap<String, String>,
+    ) -> Self {
         let held = overrides
             .iter()
-            .filter_map(|(k, t)| {
-                let d = decls.iter().find(|d| d.key == *k)?;
-                Some(((*k).to_owned(), held_text(d, t)?))
+            .map(|(k, t)| {
+                let text = decls.iter().find(|d| d.key == *k).and_then(|d| held_text(d, t)).unwrap_or_else(|| t.clone());
+                (k.clone(), text)
             })
             .collect();
         Self {
@@ -112,26 +165,50 @@ impl DocOptions {
             decls,
             optional: options_store::optional_owners(),
             overrides: Mutex::new(held),
-            dirty: AtomicBool::new(moved),
+            dirty: AtomicBool::new(dirty),
             unwritten: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             listed: Mutex::new(Vec::new()),
             last_fixed: std::sync::atomic::AtomicI64::new(engine_rules::QUALITY),
             auto_seen: std::sync::atomic::AtomicU32::new(0),
             owed: AtomicBool::new(false),
+            owners: Mutex::new(owners),
+            schema: settings_file::Schema::native(),
         }
     }
 
-    /// The file at `path` read (none or unreadable: an empty one), as [`Self::from_text`].
+    /// `settings.toml` at `path` read ([`Self::from_file`]); when there is none, an older Longshot's file beside it
+    /// ([`settings_file::OLD_FILES`]) read as before ([`Self::from_text`]) and written as `settings.toml` at once, the
+    /// old one left as it is; neither: every setting at its default (a first start).
     #[must_use]
     pub fn open(
         path: Option<PathBuf>,
         decls: Vec<SettingDecl>,
         aspect: Option<f32>,
-        overrides: &[(&str, String)],
+        overrides: &[(String, String)],
     ) -> Self {
-        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        Self::from_text(&text, path, decls, aspect, overrides)
+        // (an empty one, which the sandbox makes before the game starts, is none: the old file beside it is still read)
+        if let Some(text) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| !t.trim().is_empty())
+        {
+            return Self::from_file(&text, path, decls, overrides);
+        }
+        let old = path.as_ref().and_then(|p| {
+            let dir = p.parent()?;
+            settings_file::OLD_FILES.iter().find_map(|n| {
+                let o = dir.join(n);
+                Some((std::fs::read_to_string(&o).ok()?, o))
+            })
+        });
+        let Some((text, old)) = old else { return Self::from_text("", path, decls, aspect, overrides) };
+        let doc = Self::from_text(&text, path, decls, aspect, overrides);
+        if doc.doc().has_options() {
+            host_sys::log::info(&format!(
+                "game: the settings in {} read once into the settings file (settings.toml), which is read from now on",
+                old.display()
+            ));
+            doc.dirty.store(true, Ordering::Release);
+        }
+        doc
     }
 
     fn doc(&self) -> MutexGuard<'_, OptionsDoc> {
@@ -166,10 +243,16 @@ impl DocOptions {
         options_store::snapshot(&values, self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1))
     }
 
-    /// The file's text as it would be written now (never the environment's values).
+    /// The lines as the renderer and the host read them (never the run's values over them).
     #[must_use]
     pub fn text(&self) -> String {
         self.doc().render()
+    }
+
+    /// `settings.toml`'s text as it would be written now (never the run's values).
+    #[must_use]
+    pub fn file_text(&self) -> String {
+        settings_file::write(&self.doc(), &self.schema, &lock(&self.owners))
     }
 
     /// `key`'s line as the file holds it (the environment's layer left out).
@@ -190,7 +273,7 @@ impl DocOptions {
             return false;
         }
         let Some(path) = &self.path else { return false };
-        match write_whole(path, &self.text()) {
+        match write_whole(path, &self.file_text()) {
             Ok(()) => {
                 self.unwritten.store(false, Ordering::Release);
                 true
@@ -385,6 +468,16 @@ impl OptionsFile for DocOptions {
         self.doc().value_text(key).map(str::to_owned)
     }
 
+    fn owned_by(&self, key: &str, mod_id: &str) {
+        if self.schema.owner(key).is_none() {
+            lock(&self.owners).insert(key.to_owned(), mod_id.to_owned());
+        }
+    }
+
+    fn set_by_run(&self, key: &str) -> bool {
+        lock(&self.overrides).contains_key(key)
+    }
+
     fn set_line(&self, key: &str, text: &str) {
         if self.put(key, text) {
             self.rules_after(key);
@@ -438,7 +531,13 @@ static DOC: OnceLock<Arc<DocOptions>> = OnceLock::new();
 /// the same.
 pub fn open() -> Arc<DocOptions> {
     Arc::clone(DOC.get_or_init(|| {
-        let overrides = engine_rules::env_overrides(host_sys::paths::switch);
+        let schema = settings_file::Schema::native();
+        let mut bad = Vec::new();
+        let (files, cli, env) = (crate::modtool::run_settings().1, crate::run_set::cli(), crate::run_set::env());
+        let overrides = settings_file::overrides(&schema, &cli, &files, &env, &mut bad);
+        for b in &bad {
+            host_sys::log::warn(&format!("game: a setting for this run left out: {b}"));
+        }
         let doc = DocOptions::open(
             host_sys::paths::options_file(),
             options_store::area_decls(),
@@ -454,9 +553,9 @@ pub fn open() -> Arc<DocOptions> {
             doc.flush();
         }
         if !overrides.is_empty() {
-            let keys: Vec<&str> = overrides.iter().map(|(k, _)| *k).collect();
+            let keys: Vec<&str> = overrides.iter().map(|(k, _)| k.as_str()).collect();
             host_sys::log::info(&format!(
-                "game: settings this run from the environment, not saved: {}",
+                "game: settings this run from --set, --settings or LONGSHOT_SET, not saved: {}",
                 keys.join(", ")
             ));
         }
@@ -742,7 +841,7 @@ mod tests {
 
     use super::*;
 
-    fn doc(text: &str, overrides: &[(&str, String)]) -> DocOptions {
+    fn doc(text: &str, overrides: &[(String, String)]) -> DocOptions {
         DocOptions::from_text(text, None, options_store::area_decls(), None, overrides)
     }
 
@@ -1012,13 +1111,14 @@ mod tests {
     }
 
     #[test]
-    fn the_environments_values_reach_the_snapshot_and_are_never_saved() {
-        let env = engine_rules::env_overrides(|k| match k {
-            "HOS_REALTIME_STEP" => Some("0".to_owned()),
-            "HOS_OUTPUT_RES" => Some("1920x1080".to_owned()),
-            "RX_VK_UPSCALE" => Some("9".to_owned()),
-            _ => None,
-        });
+    fn the_runs_values_reach_the_snapshot_and_are_never_saved() {
+        let mut bad = Vec::new();
+        let (cli, _) = crate::run_set::parse("system/graphics:output_res=1920x1080");
+        let (set, _) =
+            crate::run_set::parse("system/gameplay:game_speed=0,system/graphics:output_res=640x480,system/graphics:upscaling=9");
+        let env = settings_file::overrides(&settings_file::Schema::native(), &cli, &[], &set, &mut bad);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(env.contains(&("output_res".to_owned(), "1920x1080".to_owned())), "--set over LONGSHOT_SET");
         // (a current file: one from before OPTIONS_VERSION is migrated, its version and new defaults written)
         let file = format!("game_speed=1\noutput_res=3840x2160\noptions_version={OPTIONS_VERSION}\n");
         let d = doc(&file, &env);

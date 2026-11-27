@@ -838,7 +838,9 @@ int hos_sandbox_start(int argc, char **argv) {
        game/crates/api/src/services/items.rs), language.txt, mouse_sens.txt. Each written in place where no stand-in can be
        made beside it (host/hos_atomic_file.h), so each is made now when it is not there: a rule names a file that is */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
-    prepare_file(options, keep("%s/longshot_options.ini", game), has_settings, "");
+    /* (settings.toml made empty: the game reads an empty one as none, and an older Longshot's file beside it into it, settings_file.rs
+       OLD_FILES; never copied over, the old file's lines are not TOML) */
+    prepare_file(options, NULL, has_settings, "");
     /* (a profile's settings: its settings/ folder, its own (host/longshot_profile.h), written whole: the file beside itself
        then moved over, which takes the folder. Without a profile, the game folder's file alone, in place) */
     const char *settings_dir = profile_part(LONGSHOT_PROFILE_SETTINGS_DIR);

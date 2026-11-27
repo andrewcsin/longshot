@@ -377,11 +377,19 @@ const char *hos_options_file(void);   /* options_path.c */
    host/posix/display_sdl.c's key-down events). A press the control bridge sent is kept as such
    (MKW_VK_KEY_PRESS_BRIDGE): the menu takes it whatever has the desktop's focus; the window's own need the focus. */
 static unsigned char menu_key_press[256];
+static unsigned char game_key_press[256];   /* (the game's own latch, the mods' actions': hos_key_take_presses) */
 void hos_vk_note_key_press(unsigned key) {
     if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_OWN, __ATOMIC_RELAXED);
+    if (key < sizeof game_key_press) __atomic_store_n(&game_key_press[key], 1, __ATOMIC_RELAXED);
 }
 void hos_vk_note_bridge_key_press(unsigned key) {
     if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_BRIDGE, __ATOMIC_RELAXED);
+    if (key < sizeof game_key_press) __atomic_store_n(&game_key_press[key], 1, __ATOMIC_RELAXED);
+}
+void hos_key_take_presses(uint8_t out[32]) {
+    memset(out, 0, 32);
+    for (unsigned vk = 1; vk < sizeof game_key_press; vk++)
+        if (__atomic_exchange_n(&game_key_press[vk], 0, __ATOMIC_RELAXED)) out[vk >> 3] |= (uint8_t)(1u << (vk & 7));
 }
 int hos_vk_take_key_press(int key) {
     if ((unsigned)key >= sizeof menu_key_press) return 0;
@@ -624,6 +632,9 @@ static HMODULE vk_module;   /* (the last back end loaded: rx_close_asked) */
 /* (longshot) its mkwvk_texture_decode (hos_texture_decode), set once the module is loaded: before its start, which can take
    minutes (the shaders prepared) */
 static void *texture_decoder;
+/* (#2434) the renderer from just before its start, for rx_startup_view: the start-up screen is presented from inside the
+   start, while vk is still NULL */
+static void *startup_renderer;
 
 /* The game registers its first textures and samplers before the window's thread starts the renderer (NVN is up
    first): those calls are kept here and given to the renderer rx_start chose, in order. Without that the Vulkan back
@@ -738,6 +749,7 @@ int rx_start(void *hwnd) {
     /* (the crash report's renderer: builder/crates/crash/src/facts.rs reads it. Before start(), which prepares the shaders: a crash in there
        is a crash of this renderer too) */
     if (r) hos_log("report: renderer Vulkan");
+    (void)InterlockedExchangePointer((PVOID *)&startup_renderer, (void *)r);
     if (r && r->start(hwnd)) {
         vk = r;
         hos_log("rx: renderer: Vulkan (%s)", dll);
@@ -845,6 +857,13 @@ int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap) {
 }
 int rx_output_preview(int op, uint32_t width, uint32_t height) {
     return vk && vk->version >= 76 && vk->output_preview ? vk->output_preview(op, width, height) : 0;
+}
+int rx_startup_view(LsStartupView *out) {
+    const MkwVkRenderer *const r = (const MkwVkRenderer *)InterlockedCompareExchangePointer(&startup_renderer, NULL, NULL);
+    return r && r->version >= 78 && r->startup_view ? r->startup_view(out) : 0;
+}
+int rx_frame_stats(LsFrameStats *out, int detail) {
+    return vk && vk->version >= 79 && vk->frame_stats ? vk->frame_stats(out, detail) : 0;
 }
 
 /* (#2434 e) The renderer's status as the host's reads take it per use (the menu holding input, HDR, dynamic resolution,

@@ -6,9 +6,10 @@
 //!
 //! - to the renderer, `settings_link::apply(now, at_start)`, the start's snapshot kept for what applies at the next
 //!   start (the host hands the renderer the first one when it loads it, `host/rx_backend.c`);
-//! - to the host, [`game_settings`]: the latest snapshot behind an atomic pointer, the ones before it kept alive for
-//!   [`KEPT`] more changes, so a reader on another thread that read the pointer just before a change still reads a
-//!   whole snapshot.
+//! - to the host, [`game_settings`]: the latest snapshot behind an atomic pointer. A snapshot once published is never
+//!   freed in the run, so a C reader on another thread that read the pointer before any number of changes still reads a
+//!   whole snapshot. The run holds one per distinct set of values (a change back to values held before publishes that
+//!   one again): a few hundred bytes each, bounded by the player's changes.
 //!
 //! Two kinds of change come in:
 //!
@@ -19,12 +20,15 @@
 //!   [`DocOptions::from_renderer`]): its own lines as its writer made them, the rows' effects already made. They go to
 //!   the host's snapshot only: the renderer has them.
 //!
-//! The run's environment switches over saved settings (`HOS_REALTIME_STEP=1`, `RX_VK_PACE=0`, ...:
-//! [`crate::engine_rules::env_overrides`]) are a layer over the document that is never written: the snapshot and the
-//! service's reads see the switch's value, the file keeps the player's. A change to another value (the player's, a
+//! The file is `settings.toml` (one table per mod, only what differs from the defaults: [`crate::settings_file`]); a
+//! profile's `settings.ini` from before is read once, its old versions moved, and written as `settings.toml`.
+//!
+//! The run's settings over the file (`--set`, `--settings`, `LONGSHOT_SET`: [`crate::settings_file::overrides`]) are a
+//! layer over the document that is never written: the snapshot and the service's reads see the run's value, the file
+//! keeps the player's, and the rows are locked ([`api::settings::SET_BY_RUN`]). A change to another value (the player's, a
 //! preset's) takes the layer off that setting for the rest of the run, as the renderer's `env_release` did.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -36,9 +40,8 @@ use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
+use crate::settings_file;
 
-/// How many snapshots before the latest stay allocated.
-const KEPT: usize = 2;
 /// How long after a change the file is written: a slider dragged writes once.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
 
@@ -56,6 +59,11 @@ pub struct DocOptions {
     overrides: Mutex<BTreeMap<String, String>>,
     /// A write is owed.
     dirty: AtomicBool,
+    /// Held by a flush from taking the text to the file moved over: one write at a time, in the order of the changes
+    /// (the ls-options writer thread, `game_shutdown`'s flush, the menu's save now).
+    writing: Mutex<()>,
+    /// The last write failed, and said so in the log (once, until a write succeeds again).
+    unwritten: AtomicBool,
     generation: AtomicU64,
     /// The keys as the renderer last listed them (`game_options_key` hands out pointers into it).
     listed: Mutex<Vec<CString>>,
@@ -63,6 +71,10 @@ pub struct DocOptions {
     last_fixed: std::sync::atomic::AtomicI64,
     /// The renderer's last ask for Auto (this PC)'s settings taken (`LsRendererStatus.auto_asked`).
     auto_seen: std::sync::atomic::AtomicU32,
+    /// The owners of the lines the built-in mods do not declare (a script mod's), by key: their tables in the file.
+    owners: Mutex<BTreeMap<String, String>>,
+    /// The lines the built-in mods declare, and their mods.
+    schema: settings_file::Schema,
     /// A snapshot owed to the renderer at the game's next frame ([`frame`]): settings the game set while the renderer
     /// handed it its lines (Auto (this PC)'s rows), which the renderer has not made yet.
     owed: AtomicBool,
@@ -81,7 +93,7 @@ impl DocOptions {
         path: Option<PathBuf>,
         decls: Vec<SettingDecl>,
         aspect: Option<f32>,
-        overrides: &[(&str, String)],
+        overrides: &[(String, String)],
     ) -> Self {
         let mut doc = OptionsDoc::parse(text);
         let mut values = options_store::read_values(&doc, &decls);
@@ -97,11 +109,51 @@ impl DocOptions {
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
+        Self::with_doc(doc, path, decls, overrides, moved, BTreeMap::new())
+    }
+
+    /// `settings.toml`'s text read (not TOML: every setting at its default, the file copied beside itself as
+    /// `settings.toml.unreadable` before it is written over), `overrides` (line, text) over it for the run.
+    #[must_use]
+    pub fn from_file(
+        text: &str,
+        path: Option<PathBuf>,
+        decls: Vec<SettingDecl>,
+        overrides: &[(String, String)],
+    ) -> Self {
+        let schema = settings_file::Schema::native();
+        let (mut doc, owners) = match settings_file::read(text, &schema) {
+            Ok(r) => {
+                for d in &r.dropped {
+                    host_sys::log::warn(&format!("game: the settings file: {d} (its default this run)"));
+                }
+                (r.doc, r.owners)
+            }
+            Err(e) => {
+                keep_unreadable(path.as_deref(), text.as_bytes(), &format!("not TOML ({})", e.trim()));
+                (OptionsDoc::default(), BTreeMap::new())
+            }
+        };
+        // (the lines as the renderer and the host read them: always of the current version, and a file there is no
+        // first start)
+        doc.set("options_version", &OPTIONS_VERSION.to_string());
+        Self::with_doc(doc, path, decls, overrides, false, owners)
+    }
+
+    fn with_doc(
+        doc: OptionsDoc,
+        path: Option<PathBuf>,
+        decls: Vec<SettingDecl>,
+        overrides: &[(String, String)],
+        dirty: bool,
+        owners: BTreeMap<String, String>,
+    ) -> Self {
         let held = overrides
             .iter()
-            .filter_map(|(k, t)| {
-                let d = decls.iter().find(|d| d.key == *k)?;
-                Some(((*k).to_owned(), held_text(d, t)?))
+            .map(|(k, t)| {
+                let text =
+                    decls.iter().find(|d| d.key == *k).and_then(|d| held_text(d, t)).unwrap_or_else(|| t.clone());
+                (k.clone(), text)
             })
             .collect();
         Self {
@@ -110,25 +162,69 @@ impl DocOptions {
             decls,
             optional: options_store::optional_owners(),
             overrides: Mutex::new(held),
-            dirty: AtomicBool::new(moved),
+            dirty: AtomicBool::new(dirty),
+            writing: Mutex::new(()),
+            unwritten: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             listed: Mutex::new(Vec::new()),
             last_fixed: std::sync::atomic::AtomicI64::new(engine_rules::QUALITY),
             auto_seen: std::sync::atomic::AtomicU32::new(0),
             owed: AtomicBool::new(false),
+            owners: Mutex::new(owners),
+            schema: settings_file::Schema::native(),
         }
     }
 
-    /// The file at `path` read (none or unreadable: an empty one), as [`Self::from_text`].
+    /// `settings.toml` at `path` read ([`Self::from_file`]); when there is none, an older Longshot's file beside it
+    /// ([`settings_file::OLD_FILES`]) read as before ([`Self::from_text`]) and written as `settings.toml` at once, the
+    /// old one left as it is; neither: every setting at its default (a first start). Only a file that is not there is
+    /// none: one not UTF-8 is kept beside itself as an unreadable one is ([`Self::from_file`]), and one that cannot be
+    /// read at all (refused, a folder, an I/O error) starts every setting at its default and is never written this run.
     #[must_use]
     pub fn open(
         path: Option<PathBuf>,
         decls: Vec<SettingDecl>,
         aspect: Option<f32>,
-        overrides: &[(&str, String)],
+        overrides: &[(String, String)],
     ) -> Self {
-        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        Self::from_text(&text, path, decls, aspect, overrides)
+        // (an empty one, which the sandbox makes before the game starts, is none: the old file beside it is still read)
+        match path.as_ref().map(std::fs::read) {
+            None => {}
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Some(Err(e)) => {
+                host_sys::log::warn(&format!(
+                    "game: the settings file {} could not be read ({e}): every setting at its default, and nothing saved \
+                     this run (the file kept as it is)",
+                    path.as_deref().map_or_else(String::new, |p| p.display().to_string())
+                ));
+                return Self::from_text("", None, decls, aspect, overrides);
+            }
+            Some(Ok(bytes)) => match String::from_utf8(bytes) {
+                Ok(text) if !text.trim().is_empty() => return Self::from_file(&text, path, decls, overrides),
+                Ok(_) => {}
+                Err(e) => {
+                    keep_unreadable(path.as_deref(), e.as_bytes(), "not UTF-8");
+                    return Self::from_file("", path, decls, overrides);
+                }
+            },
+        }
+        let old = path.as_ref().and_then(|p| {
+            let dir = p.parent()?;
+            settings_file::OLD_FILES.iter().find_map(|n| {
+                let o = dir.join(n);
+                Some((std::fs::read_to_string(&o).ok()?, o))
+            })
+        });
+        let Some((text, old)) = old else { return Self::from_text("", path, decls, aspect, overrides) };
+        let doc = Self::from_text(&text, path, decls, aspect, overrides);
+        if doc.doc().has_options() {
+            host_sys::log::info(&format!(
+                "game: the settings in {} read once into the settings file (settings.toml), which is read from now on",
+                old.display()
+            ));
+            doc.dirty.store(true, Ordering::Release);
+        }
+        doc
     }
 
     fn doc(&self) -> MutexGuard<'_, OptionsDoc> {
@@ -163,10 +259,16 @@ impl DocOptions {
         options_store::snapshot(&values, self.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1))
     }
 
-    /// The file's text as it would be written now (never the environment's values).
+    /// The lines as the renderer and the host read them (never the run's values over them).
     #[must_use]
     pub fn text(&self) -> String {
         self.doc().render()
+    }
+
+    /// `settings.toml`'s text as it would be written now (never the run's values).
+    #[must_use]
+    pub fn file_text(&self) -> String {
+        settings_file::write(&self.doc(), &self.schema, &lock(&self.owners))
     }
 
     /// `key`'s line as the file holds it (the environment's layer left out).
@@ -181,16 +283,31 @@ impl DocOptions {
         self.doc().keys().into_iter().map(str::to_owned).collect()
     }
 
-    /// Writes the file when a write is owed. False: not written.
+    /// Writes the file when a write is owed. False: not written. One at a time: a flush that finds another writing
+    /// waits for it, then writes the text of the changes since.
     pub fn flush(&self) -> bool {
+        let _writing = lock(&self.writing);
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return false;
         }
         let Some(path) = &self.path else { return false };
-        match write_whole(path, &self.text()) {
-            Ok(()) => true,
+        let text = self.file_text();
+        #[cfg(test)]
+        if let Some(f) = lock(&BEFORE_WRITE).as_ref() {
+            f(path);
+        }
+        match write_whole(path, &text) {
+            Ok(()) => {
+                self.unwritten.store(false, Ordering::Release);
+                true
+            }
             Err(e) => {
-                host_sys::log::warn(&format!("game: the options file {} not written: {e}", path.display()));
+                if !self.unwritten.swap(true, Ordering::AcqRel) {
+                    host_sys::log::warn(&format!(
+                        "game: the options file {} not written (kept as it was; tried again at each change): {e}",
+                        path.display()
+                    ));
+                }
                 if e.kind() != std::io::ErrorKind::PermissionDenied {
                     self.dirty.store(true, Ordering::Release); // (tried again at the next change, or at the end)
                 }
@@ -227,6 +344,11 @@ impl DocOptions {
     pub fn from_renderer(&self, key: &str, text: &str) {
         let text = text.trim_end_matches(['\r', '\n']);
         let mut changed = !key.is_empty() && self.put(key, text);
+        // (a new install's size, menu_init's: the start's, not a change for the restart question)
+        if key == "output_res" && LINES_AT_START.get().is_some_and(|l| !l.contains_key("output_res")) {
+            let (w, h) = options_store::parse_size(text);
+            let _ = OUTPUT_HANDED.set((i32::try_from(w).unwrap_or(0), i32::try_from(h).unwrap_or(0)));
+        }
         // (the renderer's own lines, typed in its status: made before its lines, whose options_version says so)
         if key == "options_version"
             && let Some(st) = host_sys::settings_link::status().filter(|s| s.lines_known != 0)
@@ -236,6 +358,8 @@ impl DocOptions {
             }
             // (#2434 f: Auto (this PC) asked for, a first start or the hardware changed: its preset and rows the game's)
             if self.auto_seen.swap(st.auto_asked, Ordering::AcqRel) != st.auto_asked {
+                // (its restart rows count as the player's Later: the first close of the menu asks nothing)
+                AUTO_COUNT.fetch_add(1, Ordering::AcqRel);
                 self.put("quality_preset", &engine_rules::AUTO_PRESET.to_string());
                 self.rules_after("quality_preset");
                 changed = true;
@@ -352,15 +476,22 @@ impl DocOptions {
         self.publish_host();
     }
 
-    /// The latest snapshot made the host's ([`game_settings`]).
+    /// The latest snapshot made the host's ([`game_settings`]): one held before with the same values (but for its
+    /// generation) published again, else a new one held for the rest of the run. Never freed: a C reader may hold any
+    /// pointer handed out.
     fn publish_host(&self) {
-        let mut ring = lock(&RING);
-        let held = Box::new(self.snapshot());
-        NOW.store(core::ptr::from_ref::<LsSettings>(&held).cast_mut(), Ordering::Release);
-        ring.push_back(held);
-        while ring.len() > KEPT + 1 {
-            ring.pop_front();
-        }
+        let mut held = lock(&RING);
+        let now = self.snapshot();
+        let same = |b: &LsSettings| LsSettings { generation: now.generation, ..b.clone() } == now;
+        let at = if let Some(b) = held.iter().find(|b| same(b)) {
+            core::ptr::from_ref::<LsSettings>(b)
+        } else {
+            let b = Box::new(now);
+            let at = core::ptr::from_ref::<LsSettings>(&b);
+            held.push(b);
+            at
+        };
+        NOW.store(at.cast_mut(), Ordering::Release);
     }
 }
 
@@ -372,12 +503,33 @@ impl OptionsFile for DocOptions {
         self.doc().value_text(key).map(str::to_owned)
     }
 
+    fn owned_by(&self, key: &str, mod_id: &str) {
+        if self.schema.owner(key).is_none() {
+            lock(&self.owners).insert(key.to_owned(), mod_id.to_owned());
+        }
+    }
+
+    fn set_by_run(&self, key: &str) -> bool {
+        lock(&self.overrides).contains_key(key)
+    }
+
     fn set_line(&self, key: &str, text: &str) {
         if self.put(key, text) {
             self.rules_after(key);
             self.changed();
         }
     }
+}
+
+/// A settings file the game cannot read (`why`) copied beside itself as `settings.toml.unreadable` (its `bytes`), and the
+/// log told: every setting starts at its default, and the next write replaces the file.
+fn keep_unreadable(path: Option<&Path>, bytes: &[u8], why: &str) {
+    let kept = path.map(|p| p.with_extension("toml.unreadable"));
+    let copied = kept.as_ref().is_some_and(|k| std::fs::write(k, bytes).is_ok());
+    host_sys::log::warn(&format!(
+        "game: the settings file is {why}: every setting at its default{}",
+        kept.filter(|_| copied).map(|k| format!(", the file kept as {}", k.display())).unwrap_or_default()
+    ));
 }
 
 /// A switch's text as the file would hold the setting's value (held to its range as a line read is), `None` for one
@@ -396,7 +548,11 @@ fn same_text(key: &str, a: &str, b: &str) -> bool {
 }
 
 /// `text` written over the file at `path` whole: through a link to the file it names, beside it as `<name>.part` with
-/// the file's permissions, then moved over it; in place where that cannot be. A read-only file is kept.
+/// the file's permissions, flushed to the disk, then moved over it and the move flushed (the folder on Unix, a
+/// write-through move on Windows), so a crash or a power cut leaves the old file or the new one. Never in place: where
+/// nothing can be written beside it (a full disk, a folder that takes no new file) the old file is kept whole and the
+/// error returned, so a write cut short never leaves the file cut short. A read-only file is kept. One writer at a time
+/// ([`DocOptions::flush`]): the `.part` is its own.
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let perms = std::fs::metadata(&real).ok().map(|m| m.permissions());
@@ -406,15 +562,61 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let mut part = real.clone().into_os_string();
     part.push(".part");
     let part = PathBuf::from(part);
-    let beside = std::fs::write(&part, text.as_bytes())
-        .and_then(|()| perms.map_or(Ok(()), |p| std::fs::set_permissions(&part, p)))
-        .and_then(|()| std::fs::rename(&part, &real));
-    if beside.is_ok() {
-        return Ok(());
+    let beside = (|| {
+        let mut f = std::fs::File::create(&part)?;
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
+        if let Some(p) = perms {
+            f.set_permissions(p)?;
+        }
+        f.sync_all()?;
+        drop(f);
+        move_durably(&part, &real)
+    })();
+    if beside.is_err() {
+        let _ = std::fs::remove_file(&part);
     }
-    let _ = std::fs::remove_file(&part);
-    std::fs::write(&real, text.as_bytes())
+    beside
 }
+
+/// `from` moved over `to` (in one folder), the move itself on the disk when this returns.
+#[cfg(unix)]
+fn move_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)?;
+    // (the folder's entry: without this a power cut can bring back the old name's file, or none)
+    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// `from` moved over `to` (in one folder), the move itself on the disk when this returns: `MoveFileExW` with
+/// `MOVEFILE_WRITE_THROUGH`.
+#[cfg(windows)]
+fn move_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (f, t) = (wide(from), wide(to));
+    // SAFETY: two NUL-terminated UTF-16 paths that live across the call.
+    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn move_durably(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// A test's pause between a flush's text and its write.
+#[cfg(test)]
+type BeforeWrite = Box<dyn Fn(&Path) + Send>;
+#[cfg(test)]
+static BEFORE_WRITE: Mutex<Option<BeforeWrite>> = Mutex::new(None);
 
 /// The game's options file for the run, once [`open`] made it.
 static DOC: OnceLock<Arc<DocOptions>> = OnceLock::new();
@@ -424,7 +626,13 @@ static DOC: OnceLock<Arc<DocOptions>> = OnceLock::new();
 /// the same.
 pub fn open() -> Arc<DocOptions> {
     Arc::clone(DOC.get_or_init(|| {
-        let overrides = engine_rules::env_overrides(host_sys::paths::switch);
+        let schema = settings_file::Schema::native();
+        let mut bad = Vec::new();
+        let (files, cli, env) = (crate::modtool::run_settings().1, crate::run_set::cli(), crate::run_set::env());
+        let overrides = settings_file::overrides(&schema, &cli, &files, &env, &mut bad);
+        for b in &bad {
+            host_sys::log::warn(&format!("game: a setting for this run left out: {b}"));
+        }
         let doc = DocOptions::open(
             host_sys::paths::options_file(),
             options_store::area_decls(),
@@ -440,9 +648,9 @@ pub fn open() -> Arc<DocOptions> {
             doc.flush();
         }
         if !overrides.is_empty() {
-            let keys: Vec<&str> = overrides.iter().map(|(k, _)| *k).collect();
+            let keys: Vec<&str> = overrides.iter().map(|(k, _)| k.as_str()).collect();
             host_sys::log::info(&format!(
-                "game: settings this run from the environment, not saved: {}",
+                "game: settings this run from --set, --settings or LONGSHOT_SET, not saved: {}",
                 keys.join(", ")
             ));
         }
@@ -516,11 +724,19 @@ fn writer_wake() {
 }
 
 static NOW: AtomicPtr<LsSettings> = AtomicPtr::new(core::ptr::null_mut());
-static RING: Mutex<VecDeque<Box<LsSettings>>> = Mutex::new(VecDeque::new());
+/// Every snapshot published this run ([`DocOptions::publish_host`]), never freed: boxed, so each stays where
+/// [`game_settings`] handed it out.
+#[allow(clippy::vec_box, reason = "each snapshot boxed: its address handed out stays put as the list grows")]
+static RING: Mutex<Vec<Box<LsSettings>>> = Mutex::new(Vec::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
+/// Auto (this PC)'s sets this run ([`api::services::host::SettingsAtStart::auto_count`]).
+static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
 /// screen's), for the restart question.
 static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+/// The Output resolution the renderer handed back first when the file chose none (a new install: menu_init's size, the
+/// one the host started the game at), the start's ([`started_size`]).
+static OUTPUT_HANDED: OnceLock<(i32, i32)> = OnceLock::new();
 
 /// A setting's value as a restart compares it: two that run the same are one (the renderer's speaker_restart_value:
 /// Speaker layout's Mono, 3, changes live from Stereo, 1, so it is Stereo's).
@@ -538,23 +754,41 @@ fn changed_from_start(key: &str, ints: (Option<i32>, Option<i32>), lines: (Optio
     }
 }
 
+/// The Output resolution the run started with, as a restart and the preview compare it: the start snapshot's size
+/// (`start`). `handed`: the size the renderer handed back at its start when the file chose none.
+fn started_size(start: (i32, i32), handed: Option<(i32, i32)>) -> (i32, i32) {
+    match handed {
+        Some(size) if start == (0, 0) => size,
+        _ => start,
+    }
+}
+
+/// The start's Output resolution as [`started_size`] takes it, from [`AT_START`] and [`OUTPUT_HANDED`].
+fn started_output(start: &LsSettings) -> (i32, i32) {
+    started_size((start.output_res_w, start.output_res_h), OUTPUT_HANDED.get().copied())
+}
+
 /// The start's snapshot beside today's, for the settings service (`api::services::host::SettingsAtStart`).
 pub struct AtStart;
 
 impl api::services::host::SettingsAtStart for AtStart {
+    fn auto_count(&self) -> u32 {
+        AUTO_COUNT.load(Ordering::Acquire)
+    }
+
     fn int_at_start(&self, key: &str) -> Option<i64> {
         AT_START.get()?.int(key).map(i64::from)
     }
 
     fn changed_since_start(&self, keys: &[&str]) -> Vec<String> {
         let Some(start) = AT_START.get() else { return Vec::new() };
-        // SAFETY: game_settings's snapshot stays valid for KEPT more changes: read here at once, never kept.
+        // SAFETY: game_settings's snapshot is never freed in the run.
         let Some(now) = (unsafe { game_settings().as_ref() }) else { return Vec::new() };
         let doc = opened();
         let lines = LINES_AT_START.get();
         keys.iter()
             .filter(|k| match **k {
-                "output_res" => (now.output_res_w, now.output_res_h) != (start.output_res_w, start.output_res_h),
+                "output_res" => (now.output_res_w, now.output_res_h) != started_output(start),
                 k => {
                     let line_now = doc.as_ref().and_then(|d| d.file_line(k));
                     let line_then = lines.and_then(|l| l.get(k)).map(String::as_str);
@@ -573,9 +807,8 @@ impl api::services::host::SettingsAtStart for AtStart {
         let start = AT_START.get()?;
         // SAFETY: as changed_since_start: read at once.
         let now = unsafe { game_settings().as_ref() }?;
-        let size =
-            |s: &LsSettings| (u32::try_from(s.output_res_w).unwrap_or(0), u32::try_from(s.output_res_h).unwrap_or(0));
-        Some((size(start), size(now)))
+        let size = |(w, h): (i32, i32)| (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
+        Some((size(started_output(start)), size((now.output_res_w, now.output_res_h))))
     }
 
     fn controls_changed(&self) {
@@ -603,8 +836,8 @@ impl api::services::host::SettingsAtStart for AtStart {
     }
 }
 
-/// The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. The snapshot stays valid
-/// until [`KEPT`] more changes: read a field per use, never keep the pointer. Any thread.
+/// The game's settings as the host reads them: the latest snapshot, NULL before `game_init`. A snapshot handed out stays
+/// valid for the run (never freed); read the pointer again for the values now. Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_settings() -> *const LsSettings {
     NOW.load(Ordering::Acquire).cast_const()
@@ -682,6 +915,16 @@ mod tests {
     }
 
     #[test]
+    fn a_new_installs_output_resolution_is_the_size_the_renderer_started_at() {
+        // (no output_res line at the start: the start snapshot's 0x0; the renderer's menu_init hands back the size the
+        // host started at, 2560x1440. That is the start's, not a change a restart applies: else every close of the
+        // menu holds it for a restart question, and a key that closes the menu (Insert) only asks it)
+        assert_eq!(started_size((0, 0), Some((2560, 1440))), (2560, 1440), "none chosen: the size handed back");
+        assert_eq!(started_size((0, 0), None), (0, 0), "none handed back yet");
+        assert_eq!(started_size((1280, 720), Some((1920, 1080))), (1280, 720), "a size chosen: the start's own");
+    }
+
+    #[test]
     fn the_renderers_own_lines_come_back_byte_for_byte() {
         use host_sys::settings_link::{LsRendererStatus, STATUS_TEXT_BYTES};
         let put = |to: &mut [u8; STATUS_TEXT_BYTES], t: &str| to[..t.len()].copy_from_slice(t.as_bytes());
@@ -722,7 +965,7 @@ mod tests {
 
     use super::*;
 
-    fn doc(text: &str, overrides: &[(&str, String)]) -> DocOptions {
+    fn doc(text: &str, overrides: &[(String, String)]) -> DocOptions {
         DocOptions::from_text(text, None, options_store::area_decls(), None, overrides)
     }
 
@@ -735,6 +978,8 @@ mod tests {
         d.from_renderer("options_version", "9");
         assert!(has_line(&d, "quality_preset=6"), "Auto (this PC)");
         assert!(d.owed.load(Ordering::Acquire), "a snapshot owed at the next frame, not sent from inside the save");
+        use api::services::host::SettingsAtStart as _;
+        assert!(AtStart.auto_count() >= 1, "counted: its restart rows are the player's Later");
         d.from_renderer("options_version", "9");
         assert!(d.owed.swap(false, Ordering::AcqRel), "the same ask is not taken twice, the first still owed");
         // (what changed() hands the renderer: the fake's last applied snapshot is shared by every test in the binary,
@@ -850,22 +1095,147 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_folder_that_takes_no_new_file_is_saved_in_place() {
+    fn a_folder_that_takes_no_new_file_keeps_the_old_file_whole() {
+        // (never the sandbox's case: it grants the settings' own folder, a profile's settings/ or the game folder's
+        // without one, host/options_path.c; a folder the player made read-only, or a full disk)
         use std::os::unix::fs::PermissionsExt;
         let dir = scratch("folder");
-        let file = dir.join("longshot_options.ini");
-        std::fs::write(&file, "vsync=0\n").expect("written");
+        let file = dir.join("settings.toml");
+        std::fs::write(&file, "vsync=0\nfps_counter=2\n").expect("written");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("a read-only folder");
         // (as root a read-only folder still takes a file: nothing to check then)
         let held = std::fs::write(dir.join("probe"), "").is_err();
         if held {
-            write_whole(&file, "vsync=1\n").expect("saved in place");
-            assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=1\n");
+            assert!(write_whole(&file, "vsync=1\n").is_err(), "nowhere beside it: not written");
+            assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=0\nfps_counter=2\n", "kept whole");
+            let d = DocOptions::from_text("vsync=0\n", Some(file.clone()), options_store::area_decls(), None, &[]);
+            d.set_line("vsync", "1");
+            assert!(!d.flush(), "not written");
+            assert!(d.unwritten.load(Ordering::Acquire), "said in the log");
+            d.set_line("vsync", "0");
+            assert!(!d.flush() && d.unwritten.load(Ordering::Acquire), "again not written, and not said again");
+            assert_eq!(std::fs::read_to_string(&file).expect("read"), "vsync=0\nfps_counter=2\n", "still whole");
         }
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("writable again");
         if held {
-            assert_eq!(names(&dir), ["longshot_options.ini"], "nothing beside it");
+            assert_eq!(names(&dir), ["settings.toml"], "nothing beside it");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_place_for_the_file_writes_nothing_and_says_so_once() {
+        let dir = scratch("nowhere");
+        let file = dir.join("gone").join("longshot_options.ini");
+        assert!(write_whole(&file, "vsync=1\n").is_err(), "no folder for it");
+        assert!(!file.exists() && !dir.join("gone").exists(), "nothing written");
+        let d = DocOptions::from_text("vsync=0\n", Some(file.clone()), options_store::area_decls(), None, &[]);
+        d.set_line("vsync", "1");
+        assert!(!d.flush());
+        assert!(d.unwritten.load(Ordering::Acquire), "said in the log");
+        d.set_line("vsync", "0");
+        assert!(!d.flush(), "again not written (the log said it once)");
+        assert_eq!(names(&dir), Vec::<String>::new(), "nothing beside it either");
+        std::fs::create_dir_all(dir.join("gone")).expect("a place now");
+        d.set_line("vsync", "1");
+        assert!(d.flush(), "written once it can be");
+        assert!(!d.unwritten.load(Ordering::Acquire), "a later failure is said again");
+        let text = std::fs::read_to_string(&file).expect("read");
+        let back = settings_file::read(&text, &settings_file::Schema::native()).expect("settings.toml's form");
+        assert_eq!(back.doc.value_text("vsync"), Some("1"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_settings_file_not_utf8_is_kept_beside_itself_before_it_is_written_over() {
+        let dir = scratch("not-utf8");
+        let file = dir.join("settings.toml");
+        let bytes = b"[graphics]\nvsync = 1\n# \xff\xfe not UTF-8\n".to_vec();
+        std::fs::write(&file, &bytes).expect("written");
+        std::fs::write(dir.join("settings.ini"), "vsync=2\n").expect("an old file beside it");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        let kept = std::fs::read(dir.join("settings.toml.unreadable")).expect("the unreadable file kept beside itself");
+        assert_eq!(kept, bytes, "kept byte for byte");
+        assert_ne!(d.file_line("vsync").as_deref(), Some("2"), "the old file is not read over a file that is there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_never_written_this_run() {
+        let dir = scratch("unread");
+        let file = dir.join("settings.toml");
+        // (a folder where the file is: read fails with another error than "not there", even as root)
+        std::fs::create_dir(&file).expect("a folder in its place");
+        std::fs::write(dir.join("settings.ini"), "vsync=2\n").expect("an old file beside it");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        assert_ne!(d.file_line("vsync").as_deref(), Some("2"), "nothing read: the old file is not taken over it");
+        assert!(d.path.is_none(), "never written this run");
+        d.set_line("vsync", "1");
+        assert!(!d.flush(), "a change is not written");
+        assert!(file.is_dir(), "left as it was");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The published snapshots the run holds with `volume` at `v`.
+    fn held_at(v: i32) -> usize {
+        lock(&RING).iter().filter(|b| b.volume == v).count()
+    }
+
+    #[test]
+    fn a_snapshot_a_reader_took_stays_valid_whatever_changes_follow() {
+        let d = doc("", &[]);
+        let values = (1..20).map(|i| i * 5); // (Volume's stops but its default, 100, which other tests' snapshots hold)
+        for v in values.clone() {
+            d.set_line("volume", &v.to_string());
+        }
+        // (a C reader may still hold any pointer game_settings handed out: none is freed in the run; the allocator
+        // reuses a freed one's address, so the held boxes are counted, not the pointers compared)
+        for v in values {
+            assert!(held_at(v) >= 1, "the snapshot of volume={v} freed while a reader may hold it");
+        }
+        // (the same values again publish no new one: a run holds one snapshot per distinct set of values)
+        d.set_line("volume", "45");
+        assert_eq!(held_at(45), 1, "an unchanged snapshot is held once");
+        // SAFETY: the published snapshot is never freed in the run.
+        assert_eq!(unsafe { game_settings().as_ref() }.map(|s| s.volume), Some(45));
+    }
+
+    #[test]
+    fn a_write_racing_another_never_moves_an_older_text_over_a_newer() {
+        // (the ls-options writer thread and game_shutdown's flush, or the menu's save now: the first has taken the
+        // file's text and is paused before its write; the second writes a newer one meanwhile)
+        let dir = scratch("race");
+        let file = dir.join("settings.toml");
+        let d = Arc::new(DocOptions::from_text("", Some(file.clone()), options_store::area_decls(), None, &[]));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(Some(wait));
+        let at = file.clone();
+        *lock(&BEFORE_WRITE) = Some(Box::new(move |p: &Path| {
+            if p == at
+                && let Some(w) = lock(&wait).take()
+            {
+                let _ = w.recv_timeout(Duration::from_millis(300)); // (paused until the newer write is done, or a while)
+            }
+        }));
+        d.set_line("volume", "5");
+        let first = {
+            let d = Arc::clone(&d);
+            std::thread::spawn(move || d.flush())
+        };
+        std::thread::sleep(Duration::from_millis(50)); // (the first has its text and waits)
+        d.set_line("volume", "10");
+        let second = {
+            let d = Arc::clone(&d);
+            std::thread::spawn(move || d.flush())
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = go.send(());
+        first.join().expect("the first writer");
+        second.join().expect("the second writer");
+        *lock(&BEFORE_WRITE) = None;
+        let text = std::fs::read_to_string(&file).expect("read");
+        assert_eq!(text, d.file_text(), "the file is the last change's, never an older text moved over it");
+        assert_eq!(names(&dir), ["settings.toml"], "no .part left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -911,7 +1281,7 @@ mod tests {
         }
         // (the rest of FROZEN is the optional system mods' own settings, a mod's line like any, and a few that are not
         // the options file's values: each is still some built-in mod's declaration)
-        assert!(held > 80, "the area mods hold FROZEN's engine keys ({held})");
+        assert!(held > 70, "the area mods hold FROZEN's engine keys ({held})");
         let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
         let manifests: Vec<String> = std::fs::read_dir(&mods)
             .expect("game/mods")
@@ -929,7 +1299,7 @@ mod tests {
              auto_for=00ab00cd00ef0012\nauto_tuned=00ab00cd00ef0012\nauto_steps=2,1\noptions_version=9\n\
              pad_a=1,2\ntoggle_a=0\nkey_a=65,0\ntoggle_sprint=1\nsprint_auto_bind=3\nfrom_a_mod=hello\n",
         );
-        for key in ["autosave:", "amd_anti-lag_2", "write-backs_line", "output_res", "menu_size", "frame_rate_cap"] {
+        for key in ["autosave:", "amd_anti-lag_2", "output_res", "menu_size", "frame_rate_cap"] {
             assert!(text.lines().any(|l| l.starts_with(&format!("{key}="))), "{key}");
         }
         let d = doc(&text, &[]);
@@ -962,13 +1332,15 @@ mod tests {
     }
 
     #[test]
-    fn the_environments_values_reach_the_snapshot_and_are_never_saved() {
-        let env = engine_rules::env_overrides(|k| match k {
-            "HOS_REALTIME_STEP" => Some("0".to_owned()),
-            "HOS_OUTPUT_RES" => Some("1920x1080".to_owned()),
-            "RX_VK_UPSCALE" => Some("9".to_owned()),
-            _ => None,
-        });
+    fn the_runs_values_reach_the_snapshot_and_are_never_saved() {
+        let mut bad = Vec::new();
+        let (cli, _) = crate::run_set::parse("system/graphics:output_res=1920x1080");
+        let (set, _) = crate::run_set::parse(
+            "system/gameplay:game_speed=0,system/graphics:output_res=640x480,system/graphics:upscaling=9",
+        );
+        let env = settings_file::overrides(&settings_file::Schema::native(), &cli, &[], &set, &mut bad);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(env.contains(&("output_res".to_owned(), "1920x1080".to_owned())), "--set over LONGSHOT_SET");
         // (a current file: one from before OPTIONS_VERSION is migrated, its version and new defaults written)
         let file = format!("game_speed=1\noutput_res=3840x2160\noptions_version={OPTIONS_VERSION}\n");
         let d = doc(&file, &env);

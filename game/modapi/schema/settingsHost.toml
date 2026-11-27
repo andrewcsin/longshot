@@ -22,19 +22,22 @@ ts_types = """
  *  values. `longshot/i18n`'s `t(key, vars)` shows it in the menu's language. */
 export interface SettingsHostText {
   readonly key: string;
-  readonly vars: readonly (string | number | SettingsHostText)[];
+  /** Its values; left out for none in a declaration (`decls`). */
+  readonly vars?: readonly (string | number | SettingsHostText)[];
 }
 /** What a declaration is (docs/dev/reference/settings-declarations.md). */
 export type SettingsHostKind = "tab" | "page" | "heading" | "toggle" | "choice" | "slider" | "button" | "link" | "text"
   | "line" | "binding" | "question";
-/** One setting's declaration: a row, by its options-file key (a mod's setting's id). */
+/** One setting's declaration: a row, by its options-file key (a mod's setting's id). A field at its default is left out
+ *  (`decls`): `section` `""`, `lo` and `hi` 0, `step` 1, `default` 0, `choices` and `notPickable` empty, `opens` `""`,
+ *  `help`, `verb` and `confirm` the empty text, `unit` and `displayScale` null, each flag false. */
 export interface SettingsHostDecl {
   /** Its options-file key, or its mod's id for the setting. */
   readonly key: string;
   /** The tab or page its declaration places it in (another menu's layout: Longshot's menu lays out its own). */
   readonly page: string;
   /** Its section there, by its heading's key (`""`: the page's top). */
-  readonly section: string;
+  readonly section?: string;
   /** Its mod (a renderer's row the settings do not declare yet: absent). */
   readonly mod?: string;
   /** The row its place puts it after or before, and its order there (lower first). */
@@ -45,33 +48,33 @@ export interface SettingsHostDecl {
   /** A key: the menu mod shows it in the menu's language (longshot/i18n). */
   readonly label: SettingsHostText;
   /** The row's help line, its tooltip. */
-  readonly help: SettingsHostText;
-  readonly lo: number;
-  readonly hi: number;
-  readonly step: number;
+  readonly help?: SettingsHostText;
+  readonly lo?: number;
+  readonly hi?: number;
+  readonly step?: number;
   /** A fresh options file's value. */
-  readonly default: number;
+  readonly default?: number;
   /** A choice's values shown but never picked (Layout preset's Custom): the arrows pass them, a set is refused. */
   readonly notPickable?: readonly number[];
   /** The texts of `lo` onwards when they never change (a toggle's Off and On); else empty, and `texts` gives each. */
-  readonly choices: readonly SettingsHostText[];
+  readonly choices?: readonly SettingsHostText[];
   /** The page a link opens. */
-  readonly opens: string;
+  readonly opens?: string;
   /** What a button's press does; on a choice, the press beside it acting on the value chosen. */
-  readonly verb: SettingsHostText;
+  readonly verb?: SettingsHostText;
   /** The question asked before a press acts or a toggle turns on (key `""` none). */
-  readonly confirm: SettingsHostText;
+  readonly confirm?: SettingsHostText;
   /** A slider's unit when its values' texts are its numbers and it (`"%"`, `"°"`; `""` the number alone); null when
    *  they are texts of their own (Native, Auto). */
-  readonly unit: string | null;
+  readonly unit?: string | null;
   /** A game row's value shown times this, with as many decimals as it has (`0.1`: 40 shows as `4.0`); null the value
    *  itself. Set and read it unscaled. */
-  readonly displayScale: number | null;
-  readonly flags: {
-    readonly restart: boolean; readonly presetExempt: boolean; readonly stopsAtEnds: boolean; readonly wraps: boolean;
-    readonly commitOnRelease: boolean; readonly hints: boolean; readonly game: boolean;
+  readonly displayScale?: number | null;
+  readonly flags?: {
+    readonly restart?: boolean; readonly presetExempt?: boolean; readonly stopsAtEnds?: boolean; readonly wraps?: boolean;
+    readonly commitOnRelease?: boolean; readonly hints?: boolean; readonly game?: boolean;
     /** Its state moves every frame (the microphone's meter): read every frame it is shown, the others now and then. */
-    readonly live: boolean;
+    readonly live?: boolean;
   };
 }
 /** What the renderer does now (`status`). */
@@ -133,11 +136,20 @@ name = "decls"
 since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
-doc = """Every declaration, in the menu's order: each tab and page first, then every page's headings and rows \
-(docs/dev/reference/settings-declarations.md, A declaration), the settings service's, read now. Read again when \
-`state().generation` moves on."""
-returns = { type = "value", doc = "`{ generation, decls }`: each `{ key, page, section, kind, label, help, lo, hi, step, default, choices, opens, verb, confirm, unit, displayScale, flags }`, its texts keys and values." }
-ts = "decls(): { generation: number; decls: SettingsHostDecl[] }"
+doc = """The declarations of `keys` and of the rows whose place is on one of `pages`, in the menu's order \
+(docs/dev/reference/settings-declarations.md, A declaration): the settings service's rows, then the Play recording \
+page's, read now, each with its fields at their defaults left out (`SettingsHostDecl`). A page at a time: the menu \
+asks for the page it shows. `since`: the generation the caller read last (`state().generation`); while it is still \
+the one, nothing is read and `decls` is null, so a read of an unchanged page costs a compare. -1: read whatever the \
+generation. A structured value the engine builds as it is (never JSON text parsed on the script's thread)."""
+params = [
+  { name = "keys", type = "value", doc = "The rows' keys (at most 4096)." },
+  { name = "pages", type = "value", doc = "The pages whose rows are wanted, by their keys (at most 4096)." },
+  { name = "since", type = "int", doc = "The generation read last, or -1." },
+]
+returns = { type = "value", doc = "`{ generation, decls }`: `decls` each `{ key, page, kind, label, ... }` (`SettingsHostDecl`), or null while `since` is the generation." }
+ts = "decls(keys: readonly string[], pages: readonly string[], since: number): { generation: number; decls: SettingsHostDecl[] | null }"
+throws = ["SettingsHostError"]
 
 [[function]]
 name = "rows"

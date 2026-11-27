@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
 
 RUN_ALL_SKIP = {"windows": "the tour runs on Linux (/proc, the bridge's Unix socket): checked on Linux"}
 
@@ -66,7 +66,7 @@ def source(tour, a):
     """What the tour reads from the source, and what it relies on there"""
     # (the menu: vk_menu.cpp and its modules' rows, #1633)
     debug, travel = text("game/crates/game-core/src/debug.rs"), text("game/crates/game-core/src/travel.rs")
-    hid, menu, ctl_c = text("host/nn_hid.c"), menu_text(), text("host/control.c")
+    hid, menu, ctl_c = text("host/nn_hid.c"), menu_sources(), text("host/control.c")
     cheats = text("game/mods/cheats/src/debug_tab.rs")
     # the bridge: a teleport by index is the Debug tab's TELEPORT_ACTION + index, the age switch AGE_ACTION
     if "Ask::Teleport(i) => code = Action::Teleport(i).code()," not in debug or "code = AGE_ACTION;" not in debug or \
@@ -167,7 +167,9 @@ def source(tour, a):
     for key in tour.BASE_INI:
         if key not in keys:
             fail("%s: no Insert menu row writes it to longshot_options.ini" % key)
-    if tour.BASE_INI["frame_rate_cap"] != "6" or "Uncapped" not in re.search(r"tx_fps_cap\(int v\) \{(.*?)\}", menu, re.S).group(1).split(",")[6]:
+    # (#2434 f: the row is system/graphics' declaration: its saved value is its choice's place plus its "first")
+    cap = next(s for s in mod_manifest.read(ROOT / "game" / "mods" / "graphics")["settings"] if s["id"] == "frame_rate_cap")
+    if tour.BASE_INI["frame_rate_cap"] != "6" or cap["options"][6 - cap.get("first", 0)] != "Uncapped":
         fail("frame_rate_cap=6 is not Uncapped")
     # the lists the tour moves aside and reads: the notes and play's lists in the game folder's cache/ (the tour starts the game
     # itself: no LONGSHOT_SHADER_CACHE, which only longshot-builder's play sets), the shipped one beside the game (and a build
@@ -374,8 +376,9 @@ def cli(tour, a):
     # the switches: fast and headless by default; a window, the Game Over's hearts, the opening, --env over them
     env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o"]))
     for k, v in (("HOS_HEADLESS", "1"), ("HOS_FPS_MAX", "1000"), ("HOS_FPS_STEP", "0"), ("HOS_NO_PACING", "1"),
-                 ("HOS_OUTPUT_RES", "640x360"), ("RX_VK_FRAMEGEN", "0"),
-                 ("LONGSHOT_SET", "system/cheats:debug_tools=1,system/cheats:heart_protection=1,system/skip-title:skip_opening=0")):
+                 ("RX_VK_FRAMEGEN", "0"),
+                 ("LONGSHOT_SET", "system/gameplay:game_speed=0,system/graphics:output_res=640x360,system/cheats:debug_tools=1,"
+                                  "system/cheats:heart_protection=1,system/skip-title:skip_opening=0")):
         if env.get(k) != v:
             fail("the run's %s is %s, not %s" % (k, env.get(k), v))
     env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o", "--window", "960x540", "--part", "gameover",
@@ -387,10 +390,11 @@ def cli(tour, a):
     for part in route.PARTS:   # (the speed settings in every part's game, the opening's too)
         env = tour.run_env(p.parse_args(["run", "--game", "g", "--out", "o", "--part", part] + (["--skip-opening"] if part != "opening"
                                                                                              else [])))
-        for k, v in (("HOS_HEADLESS", "1"), ("HOS_OUTPUT_RES", "640x360"), ("HOS_NO_PACING", "1"), ("HOS_FPS_MAX", "1000"),
-                     ("HOS_FPS_STEP", "0")):
+        for k, v in (("HOS_HEADLESS", "1"), ("HOS_NO_PACING", "1"), ("HOS_FPS_MAX", "1000"), ("HOS_FPS_STEP", "0")):
             if env.get(k) != v:
                 fail("the %s part's %s is %s, not %s" % (part, k, env.get(k), v))
+        if "system/graphics:output_res=640x360" not in env["LONGSHOT_SET"]:
+            fail("the %s part's output is not 640x360: %s" % (part, env["LONGSHOT_SET"]))
     for k, v in (("output_res", "640x360"), ("frame_pacing", "0"), ("frame_rate_cap", "6"), ("vsync", "0")):
         if tour.BASE_INI.get(k) != v:
             fail("the runs' options: %s=%s, not %s" % (k, tour.BASE_INI.get(k), v))

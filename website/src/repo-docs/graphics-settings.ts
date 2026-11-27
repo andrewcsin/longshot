@@ -28,7 +28,7 @@ export const BADGES = [
   { test: /\bshown with a CRT filter on\b/i, label: 'With a CRT filter on', shown: true },
   { test: /\bshown while Test microphone runs\b/i, label: 'While Test microphone runs', shown: true },
   { test: /\bnot shown in the menu for now\b/i, label: 'Not in the menu for now', shown: true },
-  { test: /\bshown with HUD layout set to Custom and no `HOS_WIDE_UI` override\b/i, label: 'Custom HUD layout without a HOS_WIDE_UI override', shown: true },
+  { test: /\bused with HUD layout set to Custom\b/i, label: 'With HUD layout set to Custom', shown: true },
   { test: /while HDR is on/i, label: 'While HDR is on', shown: true },
   { test: /\bwith HDR set to Native\b/i, label: 'With HDR on Native', shown: true },
   { test: /\bwith User selected\b/i, label: 'With User selected', shown: true },

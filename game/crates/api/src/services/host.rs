@@ -834,7 +834,7 @@ pub trait SettingsAtStart: Send + Sync {
         None
     }
     /// Whether the Output resolution takes no live preview this run: handheld at the start, or the size the
-    /// environment's (`HOS_OUTPUT_RES`).
+    /// run's (`LONGSHOT_SET`).
     fn preview_held(&self) -> bool {
         true
     }
@@ -852,6 +852,11 @@ pub trait SettingsAtStart: Send + Sync {
     /// file.
     fn set_dynamic_resolution(&self, _on: bool) -> bool {
         false
+    }
+    /// How many times Auto (this PC) set its rows this run (a first start, or the hardware changed): each time, the
+    /// rows it changed that take a restart count as the player's Later ([`super::menu_flow::MenuFlow::auto_set`]).
+    fn auto_count(&self) -> u32 {
+        0
     }
 }
 

@@ -188,7 +188,7 @@ into its own primitives at once (`gpu/vk/world_list.h`: a box's 12 edges, a circ
 its id; the primitives' layout `gpu/vk/mod_world.h`), and draws in `gpu/vk/vk_world_layer.cpp` with its math in
 `gpu/vk/world_layer.h` and its shaders `gpu/vk/shaders/world.vert` and `world.frag`. The same pass draws the
 World roots of `occlude="depth"` from the atlas the overlays draw them into (`world_labels_*` in
-`gpu/vk/vk_world_layer.h`; `gpu/vk/vk_ui.cpp`, `gpu/vk/vk_imgui.h` `offscreen`). The rules are
+`gpu/vk/vk_world_layer.h`; `gpu/vk/vk_ui.cpp`, `gpu/vk/vk_paint.h` `offscreen`). The rules are
 [architecture: the world layer](../dev/reference/architecture.md#the-world-layer). Checked by
 `api::services::gfx`'s tests and `tests/test_gfx_world.py`.
 `RX_VK_WORLD=0` draws no mod's shapes, for an A/B.

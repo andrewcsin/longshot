@@ -65,10 +65,11 @@ def main():
     menu = read("gpu/vk/vk_menu.cpp")
     apply = block(menu, "int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {")
     true("vk_menu.cpp: menu_settings_apply refuses a snapshot of another layout first",
-         apply.index("snapshot_ok(now)") < apply.index("LS_SETTINGS_INTS"), apply)
-    true("vk_menu.cpp: menu_settings_apply sets a restart's row from at_start", "r.restart ? f.start : f.now" in apply, apply)
-    true("vk_menu.cpp: a snapshot is never saved by the renderer (its rows' lines go back to the game)", not re.search(r"\bsave\(\)", apply)
-         and not re.search(r"\bsave\(\)", block(menu, "void apply_from_game(Row& r, int v) {")))   # (not sync_transition_autosave())
+         apply.index("if (!snapshot_ok(now) || !snapshot_ok(at_start)) return 0;") < apply.index("menu::settings_appliers()"), apply)
+    # (#2434 f: each module's applier takes its fields, a restart's from at_start: take_setting(..., at_start.x, ...))
+    true("the appliers are given both snapshots", "a.apply(*now, *at_start);" in apply, apply)
+    true("vk_menu.cpp: a snapshot is never saved by the renderer (its own lines go back to the game)",
+         not re.search(r"\bsave\(\)", apply) and "hand_back_lines();" in apply, apply)
     backend = read("host/rx_backend.c")
     host_h = read("host/game_host.h")
     ffi = re.sub(r"\s+", " ", read("game/crates/host-sys/src/ffi.rs"))

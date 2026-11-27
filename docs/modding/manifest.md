@@ -274,7 +274,8 @@ runs without something it asked for, and never asks for one the player is not to
 patches (below) (`content.patch` is
 [`patch`](content.md#typed-patches)'s; `save.flags` is a content module's [saved flags](content.md#saved-flags)').
 
-Game data stays on the PC (spec 12.5): `romfs.read` or `memory.read` cannot be held, in either list, together with a way
+Raw data stays on the PC (spec 12.5): `romfs.read`, `memory.read` (the game's own) or `stats.system` (the names of the
+PC's hardware, which identify it) cannot be held, in either list, together with a way
 off the PC (`net`'s origins, `net:...`, `net.lan`, `session`, `ipc`, `discord.status`); such a manifest is refused (field `permissions`). All the
 origins together (`net` and the `net:` permissions of both lists) are at most 64.
 

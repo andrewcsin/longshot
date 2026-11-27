@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 /// The usage `longshot --help` prints.
 const USAGE: &str = "\
 usage: longshot [--romfs <dir>] [--user <dir>] [--mod-dev] ...    start the game
+         [--set <mod id>:<key>=<value>] ...                         a setting for this run alone, never saved
+         [--settings <file.toml>] ...                               a settings.toml's settings for this run alone
+       longshot --list-settings                                   every setting, its values and its default
        longshot --version [--json]                                which Longshot this is
        longshot --help                                            this
 
@@ -81,10 +84,14 @@ fn json_text(s: &str) -> String {
 /// starts). `args` is the whole command line, the exe first.
 pub fn tool_command(args: &[String]) -> Option<i32> {
     let first = args.get(1)?.as_str();
-    if !matches!(first, "mod" | "--version" | "--help" | "-h") {
+    if !matches!(first, "mod" | "--version" | "--help" | "-h" | "--list-settings") {
         return None;
     }
     console_up();
+    if first == "--list-settings" {
+        print!("{}", crate::settings_file::list(&crate::settings_file::Schema::native()));
+        return Some(0);
+    }
     if first == "mod" {
         eprintln!("{MOVED}");
         return Some(2);
@@ -141,7 +148,41 @@ pub unsafe extern "C" fn game_mod_tool(argc: c_int, argv: *const *const c_char) 
     if args.iter().skip(1).any(|a| a == "--mod-dev") {
         crate::runtime::set_dev_mode(true);
     }
+    let _ = RUN_SETTINGS.set(run_settings_of(&args));
     tool_command(&args).unwrap_or(-1)
+}
+
+/// The command line's `--set` values and `--settings` files, in order (`--set x` or `--set=x`).
+static RUN_SETTINGS: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
+
+/// `--set` and `--settings` from a command line (the exe first).
+fn run_settings_of(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut sets, mut files) = (Vec::new(), Vec::new());
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        let mut take = |name: &str, to: &mut Vec<String>| {
+            if a == name {
+                to.extend(it.next().cloned());
+                true
+            } else if let Some(v) = a.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+                to.push(v.to_owned());
+                true
+            } else {
+                false
+            }
+        };
+        if !take("--set", &mut sets) {
+            take("--settings", &mut files);
+        }
+    }
+    (sets, files)
+}
+
+/// The game's command line's `--set` values and `--settings` files (`crate::settings_file::overrides`): none before
+/// the host's main handed it over.
+#[must_use]
+pub fn run_settings() -> (Vec<String>, Vec<String>) {
+    RUN_SETTINGS.get().cloned().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -150,6 +191,23 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_runs_settings_are_taken_from_the_command_line() {
+        let (sets, files) = run_settings_of(&args(&[
+            "longshot",
+            "--set",
+            "system/graphics:vsync=on",
+            "--romfs",
+            "r",
+            "--set=a=1",
+            "--settings",
+            "x.toml",
+        ]));
+        assert_eq!(sets, ["system/graphics:vsync=on", "a=1"]);
+        assert_eq!(files, ["x.toml"]);
+        assert_eq!(tool_command(&args(&["longshot", "--set", "a=1"])), None, "the game starts");
     }
 
     #[test]

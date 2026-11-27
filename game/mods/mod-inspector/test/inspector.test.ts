@@ -16,6 +16,18 @@ async function pressKey(game: FakeGame): Promise<void> {
   await game.frames(1);
   game.input.releaseKey("F8");
   await game.frames(2);
+  await drawn(game);
+}
+
+/** More frames until the window is drawn whole: a big page takes a few (a flush renders a slice of its components),
+ *  done once nothing is left to render and a frame commits nothing */
+async function drawn(game: FakeGame): Promise<void> {
+  for (let i = 0; i < 60; i++) {
+    const c = game.ui.commits;
+    await game.frames(1);
+    if (game.ui.commits === c && !game.ui.pending)
+      return;
+  }
 }
 
 /** Opens the window: it takes the input as it opens */
@@ -49,21 +61,33 @@ const button = (game: FakeGame, label: string): UiTreeNode => game.ui.find({ kin
 async function pressButton(game: FakeGame, label: string): Promise<void> {
   game.ui.activate(button(game, label));
   await game.frames(2);
+  await drawn(game);
 }
 /** Shows a tab: 0 Mods, 1 Log, 2 Frame */
 async function tab(game: FakeGame, i: number): Promise<void> {
   game.ui.change(game.ui.find({ kind: "Tabs" }), i);
   await game.frames(2);
+  await drawn(game);
+  await nextRead(game);
+}
+
+/** The next of the window's reads (four a second: the Log tab's lines are read and merged in it), and the page drawn */
+async function nextRead(game: FakeGame): Promise<void> {
+  await game.frames(16);
+  await drawn(game);
 }
 /** Chooses the table's row i (0: the inspector itself, the system mods first): the mod shown beside it */
 async function choose(game: FakeGame, i: number): Promise<void> {
   game.ui.change(game.ui.find(TABLE), i);
   await game.frames(2);
+  await drawn(game);
 }
 /** A control given a value (a Slider's, a Choice's) and the frames for the mod to hear it */
 async function set(game: FakeGame, query: UiQuery, value: number): Promise<void> {
   game.ui.change(game.ui.find(query), value);
   await game.frames(2);
+  await drawn(game);
+  await nextRead(game);
 }
 
 const ramp = (n: number, f: (i: number) => number): number[] => Array.from({ length: n }, (_v, i) => f(i));
@@ -134,6 +158,17 @@ export default {
     game.ui.nav("back");
     await game.frames(2);
     assert.equal(game.ui.windows().length, 0, "Back with no window open opens nothing of the mod's");
+  },
+
+  "a tap of its key between two frames opens it, and one closes it while it has the input": async (game, assert) => {
+    await game.frames(1);
+    game.input.tapKey("F8");
+    await game.frames(2);
+    await drawn(game);
+    assert.equal(game.ui.windows().length, 1, "a tap opened it (no frame saw the key held)");
+    game.input.tapKey("F8");
+    await game.frames(3);
+    assert.equal(game.ui.windows().length, 0, "a tap closed it through the focused window");
   },
 
   "its key closes it while it has the input (closeOn), and opens it again after": async (game, assert) => {
@@ -261,7 +296,8 @@ export default {
     // (it opens on the first mod not itself: row 1, mooki/aaa; the table has the focus)
     assert.ok(game.ui.query(/^mooki\/aaa /), windowText(game));
     game.ui.nav("down");
-    await game.frames(2);
+    // (until drawn whole, not two frames: the reconciler renders 2 ms a frame, so a busy PC's took more)
+    await drawn(game);
     assert.ok(game.ui.query(/^mooki\/bbb /), "Down: the next row, " + windowText(game));
     assert.equal(stored(game).mod, "mooki/bbb");
   },

@@ -3,6 +3,7 @@
 // microphone the ocarina hears (host/nn_audio_in.c), its gain and a live test of it. The device lists and the choices are this
 // module's; vk_menu.cpp keeps their lines in the options file and draws the test's meter (menu/audio.h). The parts that ask
 // the host are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK: menu_module.h).
+#include "menu/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
 #include "menu_module.h"
 
 #include "menu/audio.h"
@@ -189,11 +190,11 @@ void menu_caps_audio(LsCapabilities* out) {
     out->n_outputs = 0;
     for (const OutputChoice& o : output_devices) {
         if (out->n_outputs >= LS_CAPS_NAMES) break;
-        snprintf(out->outputs[out->n_outputs++], LS_CAPS_NAME_BYTES, "%s", o.name.c_str());
+        caps_name(out->outputs[out->n_outputs++], LS_CAPS_NAME_BYTES, o.name.c_str());
     }
     out->n_mics = 0;
     for (int i = 0; can_mic() && i < mic_listed && out->n_mics < LS_CAPS_NAMES; i++)
-        snprintf(out->mics[out->n_mics++], LS_CAPS_NAME_BYTES, "%s", host->mic_name(i));
+        caps_name(out->mics[out->n_mics++], LS_CAPS_NAME_BYTES, host->mic_name(i));
 }
 #endif
 

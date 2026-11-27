@@ -74,6 +74,11 @@ impl UiThread {
         let (mx, cv) = &*self.shared;
         let (fresh, out) = {
             let mut g = lock(mx);
+            // (a present the UI's thread has not taken yet: its presses and moves kept in this one, not dropped)
+            let mut input = input;
+            if let Some((earlier, _, _)) = g.input.take() {
+                input.absorb(earlier);
+            }
             g.input = Some((input, width, height));
             let mut out = g.out.clone();
             out.copy = g.out.copy.take(); // (a copy asked for once)
@@ -316,5 +321,29 @@ mod tests {
         assert!(p.fresh);
         assert_eq!(p.dirty, [0, 0, 4, 4]);
         assert_eq!(p.pixels, vec![6; 16]);
+    }
+
+    /// A present the UI's thread did not take yet keeps its presses in the next (l8: a headless run's scripted Tab, one
+    /// present's nav, was overwritten by the next present's empty one while the thread was behind).
+    #[test]
+    fn a_present_not_taken_keeps_its_presses_in_the_next() {
+        use crate::input::{Input, nav as navb};
+        let mut later =
+            Input { nav: 0, pointer: [5.0, 6.0], keys: vec![2], text: "b".into(), dt: 0.5, ..Input::default() };
+        let earlier = Input {
+            nav: navb::TAB_NEXT,
+            pressed: 1,
+            keys: vec![1],
+            text: "a".into(),
+            wheel: [0.0, 1.0],
+            dt: 0.25,
+            pointer: [1.0, 1.0],
+            ..Input::default()
+        };
+        later.absorb(earlier);
+        assert_eq!(later.nav, navb::TAB_NEXT);
+        assert_eq!(later.pressed, 1);
+        assert_eq!((later.keys.as_slice(), later.text.as_str()), (&[1u16, 2][..], "ab"), "in their order");
+        assert_eq!((later.wheel, later.dt, later.pointer), ([0.0, 1.0], 0.75, [5.0, 6.0]), "the pointer the newest");
     }
 }

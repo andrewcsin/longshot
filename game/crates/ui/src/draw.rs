@@ -13,7 +13,7 @@
 //! encodes them for its target (sRGB, or scaled to the paper white's nits for HDR).
 
 /// `MKW_UI_VERSION`: the layout of every struct below.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 8;
 
 /// A quad's kind (`MKW_UI_QUAD_*`).
 pub mod quad {
@@ -26,6 +26,9 @@ pub mod quad {
     /// A picture (an image, a colour glyph): the texture's RGBA (sampled linear, then premultiplied) times `color`, cut
     /// to the radii.
     pub const IMAGE: u32 = 3;
+    /// A radial gradient over the rounded rect: `border_color` at its centre (`uv`'s first two, pixels) fading to
+    /// `color` at `uv`'s radii from it, mixed in sRGB encoding and dithered.
+    pub const GRADIENT: u32 = 4;
 }
 
 /// A batch's kind (`MKW_UI_BATCH_*`).
@@ -102,7 +105,8 @@ pub mod format {
 pub struct Quad {
     /// Its box, pixels: left, top, right, bottom. A shadow's box is the shape's; the renderer grows it by 3 sigma.
     pub rect: [f32; 4],
-    /// The texture's part drawn over the box, in texels' fractions: u0, v0, u1, v1 (MASK, IMAGE).
+    /// The texture's part drawn over the box, in texels' fractions: u0, v0, u1, v1 (MASK, IMAGE). A GRADIENT's: its
+    /// centre's x and y, then its radius across and down, pixels.
     pub uv: [f32; 4],
     /// Its fill (SHAPE, SHADOW), or what the texture is multiplied by (MASK, IMAGE).
     pub color: [f32; 4],
@@ -458,6 +462,10 @@ impl DrawList {
             q.blur *= s;
             q.color = t.color(q.color);
             q.border_color = t.color(q.border_color);
+            if q.kind == quad::GRADIENT {
+                let [x, y] = t.point([q.uv[0], q.uv[1]]);
+                q.uv = [x, y, q.uv[2] * s, q.uv[3] * s];
+            }
         }
         for v in self.vertices.iter_mut().skip(m.vertices) {
             v.pos = t.point(v.pos);
@@ -543,7 +551,7 @@ pub struct Frame {
 }
 
 /// A frame's C view: [`FrameC`] and the arrays it points to that are not the frame's own. Valid while the frame it
-/// was made from lives unchanged; the presenting thread keeps the two together.
+/// was made from lives unchanged; the presents keep the two together (longshot-game's `ui.rs`).
 #[derive(Debug)]
 pub struct FrameView {
     /// The block the renderer reads.
@@ -678,7 +686,8 @@ mod tests {
         assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8);
         assert_eq!(std::mem::offset_of!(FrameC, roots), 136);
         assert_eq!(size_of::<RootGroup>(), 88);
-        assert_eq!(size_of::<crate::input::InputC>(), 144);
+        assert_eq!(size_of::<crate::input::InputC>(), 152);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, menu_unit), 144);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, taken), 136);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, bar_rect), 120);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, host_mod), 104);

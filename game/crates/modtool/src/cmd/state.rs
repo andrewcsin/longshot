@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::args::Args;
 use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
-use crate::mods_state::{self, IniFile, ModsState, ReadOnly};
+use crate::mods_state::{self, ModsState, ReadOnly, TomlFile};
 use crate::ops::{self, OpError};
 use crate::out::Out;
 use crate::profile::Trust;
@@ -575,7 +575,7 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
     let disk: Arc<dyn Disk> = if writes { Arc::new(mods_state::FileDisk(os)) } else { Arc::new(ReadOnly(os)) };
     let mut storage = storage(&user, profile.as_deref(), disk);
-    let options = Arc::new(IniFile::open(&st.places.options));
+    let options = Arc::new(TomlFile::open(&st.places.options, Some(&st.places.options_old)));
     let mut service = Settings::new(Arc::clone(&options) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
     let mut changes: Vec<(String, Option<Value>)> = sets.into_iter().map(|(k, v)| (k, Some(v))).collect();
     if a.has("--reset") {

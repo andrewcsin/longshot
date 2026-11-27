@@ -476,8 +476,55 @@ pub mod log {
     }
 }
 
+mod os_clock {
+    //! The OS's thread CPU clock, apart from the host's (`time::os_thread_cpu_ns`).
+
+    #[cfg(unix)]
+    pub(crate) fn thread_cpu_ns() -> i64 {
+        #[repr(C)]
+        struct Timespec {
+            sec: i64,
+            nsec: i64,
+        }
+        unsafe extern "C" {
+            fn clock_gettime(clock: i32, out: *mut Timespec) -> i32;
+        }
+        // (CLOCK_THREAD_CPUTIME_ID: 3 on Linux, 16 on macOS)
+        const THREAD: i32 = if cfg!(target_os = "macos") { 16 } else { 3 };
+        let mut t = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: t is a timespec the call writes (64-bit fields on the 64-bit targets the game's tools build for).
+        if unsafe { clock_gettime(THREAD, &raw mut t) } != 0 {
+            return super::os_clock::wall_ns();
+        }
+        t.sec.saturating_mul(1_000_000_000).saturating_add(t.nsec)
+    }
+
+    // (Windows: the wall's. Its thread times (GetThreadTimes) move in 15.6 ms ticks, of no use for a callback's
+    // fraction of a ms; mod test's cost checks scale their ceilings by a reference timed on the same clock)
+    #[cfg(not(unix))]
+    pub(crate) fn thread_cpu_ns() -> i64 {
+        wall_ns()
+    }
+
+    #[allow(dead_code, reason = "the fallback of a clock that failed, or of an OS with none")]
+    pub(crate) fn wall_ns() -> i64 {
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        i64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_nanos()).unwrap_or(i64::MAX)
+    }
+}
+
 /// Clocks and counters.
 pub mod time {
+    /// The calling thread's CPU time on the OS's own clock, in nanoseconds, the fake host's too (whose clocks are the
+    /// test's): what `mod test`'s cost checks read. Time the thread waited for a core is not in it, so a busy PC does
+    /// not move it as it moves the wall clock. On Windows (whose thread times tick at 15.6 ms) and where the OS has no
+    /// such clock, the wall's.
+    #[must_use]
+    pub fn os_thread_cpu_ns() -> i64 {
+        crate::os_clock::thread_cpu_ns()
+    }
+
     /// The host's monotonic clock, in nanoseconds.
     #[must_use]
     pub fn now_ns() -> i64 {
@@ -508,7 +555,8 @@ pub mod time {
     }
 
     /// The calling thread's user-mode CPU time, in nanoseconds: what the mods' time budgets count. The kernel's time
-    /// for the thread (its page faults, zram's decompression, the system calls) is [`thread_cpu_ns`] less this.
+    /// for the thread (its page faults, zram's decompression, the system calls) is [`thread_cpu_ns`] less this; on
+    /// Windows the two are the thread's whole CPU time, the kernel's in it.
     #[must_use]
     pub fn thread_user_ns() -> i64 {
         #[cfg(not(feature = "fake"))]
@@ -1002,7 +1050,7 @@ pub mod paths {
         {
             crate::fake::switch("LONGSHOT_PROFILE")
                 .filter(|p| !p.is_empty())
-                .map(|p| PathBuf::from(p).join("settings.ini"))
+                .map(|p| PathBuf::from(p).join("settings").join("settings.ini"))
         }
     }
 
@@ -1409,6 +1457,23 @@ pub mod input {
         (r == 1).then_some(Motion { accel, gyro })
     }
 
+    /// Whether a controller with a gyroscope is connected (`hos_sdl_gyro_status`): 2 one is, 1 the connected one has
+    /// none, 0 no controller, -1 not known (the stand-in host: not known).
+    #[must_use]
+    pub fn gyro_status() -> i32 {
+        let status: i32;
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host reads its own state.
+            status = unsafe { crate::ffi::hos_sdl_gyro_status() };
+        }
+        #[cfg(feature = "fake")]
+        {
+            status = -1;
+        }
+        status
+    }
+
     /// The kind of controller the player plays with (`hos_pad_device`), as Auto's button prompts tell it.
     #[must_use]
     pub fn pad_device() -> Device {
@@ -1561,6 +1626,54 @@ pub mod input {
         #[cfg(feature = "fake")]
         {
             crate::fake::key_down(name)
+        }
+    }
+
+    /// Whether a key is down, the player's input the game's or not (an action's key closing its mod's focused window).
+    #[must_use]
+    pub fn key_held(name: &str) -> Option<bool> {
+        #[cfg(not(feature = "fake"))]
+        {
+            let vk = key_vk(name)?;
+            // SAFETY: a value call; the host reads its keyboard's state.
+            Some(unsafe { crate::ffi::hos_key_held(vk as i32) } != 0)
+        }
+        #[cfg(feature = "fake")]
+        {
+            key_vk(name)?;
+            Some(crate::fake::key_held(name).unwrap_or(false))
+        }
+    }
+
+    /// Every key's presses since the last take, all taken at once (held or let go since: a tap shorter than a game frame,
+    /// the control bridge's presses, are not lost). Taken once a frame, every frame: a press is never kept for a later
+    /// reader, and every reader of a key sees its press.
+    #[must_use]
+    pub fn key_take_presses() -> KeyPresses {
+        let mut out = [0u8; 32];
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: out is the 32 bytes the host writes.
+        unsafe {
+            crate::ffi::hos_key_take_presses(out.as_mut_ptr());
+        }
+        #[cfg(feature = "fake")]
+        for name in crate::fake::key_take_presses() {
+            if let Some(vk) = key_vk(&name).filter(|v| *v < 256) {
+                out[(vk >> 3) as usize] |= 1 << (vk & 7);
+            }
+        }
+        KeyPresses(out)
+    }
+
+    /// The keys pressed since the last take ([`key_take_presses`]), by Windows virtual key.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct KeyPresses(pub [u8; 32]);
+
+    impl KeyPresses {
+        /// Whether the key of this name was pressed; false for a name that is no key's.
+        #[must_use]
+        pub fn has(&self, name: &str) -> bool {
+            key_vk(name).filter(|v| *v < 256).is_some_and(|vk| self.0[(vk >> 3) as usize] & (1 << (vk & 7)) != 0)
         }
     }
 

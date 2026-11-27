@@ -4612,17 +4612,9 @@ bool slow_desc_timing() {
 /// load))
 bool menu_env_on(const char* env_name, const char* ini_key_name, bool def = false, int since = 0) {
     if (const char* e = getenv(env_name)) return !env_value_off(e);   // (longshot_env.h: the switches' one rule)
-    const std::string ini = options_path();   // (vk_paths.h)
-    const size_t klen = strlen(ini_key_name);
-    int v = -1, version = 0;
-    if (FILE* f = fopen(ini.c_str(), "r")) {
-        char line[80];
-        while (fgets(line, sizeof line, f)) {
-            if (!strncmp(line, ini_key_name, klen) && line[klen] == '=') v = atoi(line + klen + 1);
-            if (!strncmp(line, "options_version=", 16)) version = atoi(line + 16);
-        }
-        fclose(f);
-    }
+    char t[32];   // (the game's lines: vk_paths.h options_line)
+    const int v = options_line(ini_key_name, t, sizeof t) ? atoi(t) : -1;
+    const int version = options_line("options_version", t, sizeof t) ? atoi(t) : 0;
     if (v < 0 || version < since) return def;
     return v != 0;
 }
@@ -12475,7 +12467,7 @@ void predicted_check() {
 }
 
 /// (longshot) Intel's one-at-a-time compute builds (serial_builds_on): a dispatch's pipeline is made first without the optimizer
-/// (the Debug tab's Intel quick compute builds row, RX_VK_COMPUTE_QUICK_FIRST), then with it here, behind the builds queued
+/// (the Debug tab's Intel quick compute builds row), then with it here, behind the builds queued
 /// first. With the optimizer, Intel's compiler took 0.3 s to 6.5 min for each of 37 of the game's dispatches on a UHD Graphics
 /// (i3-1115G4), 22 minutes on its one thread, each pass over the scene (its light, its exposure) left out until its turn: the
 /// Deku Tree's dialogue drawn blown out. The dispatch binds this one once made; the first stays for the session, as a quick

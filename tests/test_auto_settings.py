@@ -15,7 +15,8 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 
 def need(where, text, needles):
@@ -35,20 +36,25 @@ def body(text, marker):
 
 
 def check_source():
-    menu = menu_text(ROOT)   # (vk_menu.cpp and its modules, their rows as table lines, #1633)
-    need("vk_menu.cpp", menu, ['{TAB_GRAPHICS, "Quality preset", &opts.preset, 0, 6, 1, tx_preset,', '"Auto (this PC)"',
-                               "if (first) opts.preset = kAutoPreset;",
-                               "::auto_settings::choose(hw)", "if (fp == auto_for)", 'appendf(o, "auto_for=%016llx\\n"',
-                               # (save() keeps the lines it does not write: each auto_ key must be one it writes, or the old
-                               # line, kept after the new one, wins at the next start)
-                               '|| key == "memory_budget" || key == "auto_for" ||',
-                               'key == "auto_tuned" || key == "auto_output" || key == "auto_steps";',
+    menu = menu_sources(ROOT)   # (vk_menu.cpp and its modules, their rows as table lines, #1633)
+    # (#2434 f: the row is system/graphics' declaration, Auto (this PC) its last choice)
+    preset = setting("quality_preset")
+    if not preset or preset.get("options", [])[-1:] != ["Auto (this PC)"] or len(preset["options"]) != 7:
+        raise SystemExit("system/graphics: the Quality preset row does not end in Auto (this PC), its seventh")
+    need("vk_menu.cpp", menu, ["if (first) opts.preset = kAutoPreset;",
+                               "::auto_settings::choose(hw)", "if (fp == auto_for)",
+                               # (the renderer's own lines, auto_for, auto_tuned and auto_steps, handed to the game, which
+                               # writes them: settings_now.rs below)
+                               "own_lines.auto_for = auto_for, own_lines.auto_tuned = auto_tuned;",
+                               "own_lines.auto_steps = auto_for ? auto_tuning.steps : 0",
                                # (the measured tuning in play: from the replay's windows, finished once for this PC, its steps
                                # kept across restarts)
-                               "::auto_settings::tune(tuning,", 'appendf(o, "auto_tuned=%016llx\\n"', 'appendf(o, "auto_steps=%d,%d\\n"',
-                               'if (!strcmp(line, "auto_steps"))',
+                               "::auto_settings::tune(tuning,", 'if (!strcmp(line, "auto_steps"))',
                                # (the hardware changed, or Auto chosen on the row: all of its rows)
-                               "apply_auto();   // (the hardware changed)", "apply_auto();   // (chosen on the row"])
+                               "auto_chosen();   // (the hardware changed", "apply_auto();   // (chosen on the row"])
+    now = (ROOT / "game/crates/longshot-game/src/settings_now.rs").read_text(encoding="utf-8")
+    need("settings_now.rs", now, ['out.push(("auto_for", format!("{:016x}", s.auto_for)));',
+                                  'out.push(("auto_tuned", format!("{:016x}", s.auto_tuned)));', 'out.push(("auto_steps",'])
     need("vk_menu.h", (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8"), ["constexpr int kAutoPreset = 6;"])
     if "constexpr int kAutoPreset" in menu:
         raise SystemExit("vk_menu.cpp defines kAutoPreset again: vk_menu.h has it")
@@ -60,8 +66,8 @@ def check_source():
     # only applied at the next start, and a new install's first close of the menu asked to restart for it)
     if "output_res" in auto or "output_w" in (ROOT / "gpu/vk/auto_settings.h").read_text(encoding="utf-8"):
         raise SystemExit("apply_auto: Auto sets the Output resolution (a new install's first menu close asks to restart)")
-    if 'fprintf(f, "auto_output=' in menu or 'appendf(o, "auto_output=' in menu:
-        raise SystemExit("save(): auto_output= is written again (Auto sets no Output resolution)")
+    if "auto_output" in menu or "auto_output" in now:
+        raise SystemExit("auto_output= is written again (Auto sets no Output resolution)")
     # (the CPU holding the frame rate ends the tuning for this run only: no auto_tuned for it)
     tune = body(menu, "void menu_auto_tune(double gpu_ms, double draws, double fps) {")
     need("menu_auto_tune", tune, ["::auto_settings::resolution_for(c, ur::engine(u), v,"])

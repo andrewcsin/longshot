@@ -239,7 +239,11 @@ fn report_manually_saves_and_says_so() {
     let game = folder("manual");
     let started = store::now() - 60;
     log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot+0x10"]);
-    std::fs::write(game.join("longshot_options.ini"), "ultrawide=1\nkey_a=30\nmicrophone_device=My Mic\n").unwrap();
+    std::fs::write(
+        game.join("settings.toml"),
+        "# a comment\n[\"system/graphics\"]\nultrawide = 1\n\n[lines]\nkey_a = 30\nmicrophone_device = \"My Mic\"\n",
+    )
+    .unwrap();
     std::fs::write(game.join("longshot_defaults.ini"), "ultrawide=0\n").unwrap();
     crash_record(&game, 8, started);
     let paths = Paths::of_game(&game);

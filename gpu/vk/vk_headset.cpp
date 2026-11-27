@@ -135,20 +135,11 @@ bool give_up(const char* why, int result = 0) {
 
 // ---- the start ----
 
-/// The Headset row (headset= in longshot_options.ini, read here: the menu's options are not loaded yet)
+/// The Headset row from the game's settings, before the menu is loaded.
 bool asked() {
     if (env_on("LONGSHOT_PREPARE_ONLY")) return false;   // (the Builder's shader preparation: no game)
-    bool yes = false;
-    if (FILE* f = fopen(options_path().c_str(), "r")) {
-        char line[80];
-        while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "headset=", 8)) {
-                yes = atoi(line + 8) != 0;
-                break;
-            }
-        fclose(f);
-    }
-    return yes;
+    char value[32];
+    return options_line("headset", value, sizeof value) && atoi(value) != 0;
 }
 
 PFN_xrGetInstanceProcAddr open_loader() {

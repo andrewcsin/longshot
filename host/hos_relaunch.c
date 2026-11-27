@@ -17,6 +17,8 @@
 #include <string.h>
 #include <windows.h>
 #include "hos_relaunch.h"
+#include "romfs_index.h"   /* (hos_romfs_nup_passed: the .nup's handle a confined game reads through, passed on) */
+#include "sandbox_win_plan.h"   /* (sbxw_handle_text, SBXW_NUP_HANDLE_ENV) */
 
 static volatile LONG relaunch_asked;
 
@@ -68,12 +70,24 @@ static void relaunch(void) {
     swprintf(pid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
     SetEnvironmentVariableW(L"HOS_RESTART_OF", pid);
     wchar_t *env = start_env ? hos_relaunch_env_block(start_env, L"HOS_RESTART_OF", pid) : NULL;   /* (NULL: this one's) */
+    /* (a confined game reading its .nup through the handle its broker opened: the game started again reads through it too,
+       inherited with its value, as it may not open the .nup itself) */
+    char hv[24];
+    wchar_t whv[24];
+    const HANDLE nup = (HANDLE)(uintptr_t)hos_romfs_nup_passed;
+    const int pass_nup = hos_romfs_nup_passed && sbxw_handle_text(hos_romfs_nup_passed, hv, sizeof hv) &&
+                         MultiByteToWideChar(CP_UTF8, 0, hv, -1, whv, 24) > 0 &&
+                         SetHandleInformation(nup, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    if (pass_nup && start_env) {
+        wchar_t *with = hos_relaunch_env_block(env ? env : start_env, L"" SBXW_NUP_HANDLE_ENV, whv);
+        if (with) free(env), env = with;
+    }
     /* (a game given its standard handles (a run of scripts/longshot_ctl.py, whose log.txt is the game's stderr) passes
        them on, so the game started again logs where this one did. Only those handles are inherited
        (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), never another this process holds open, and each only while it is still the
        one the game was started with. A game that opened its own longshot_log.txt passes none, as before. Should the
        start with them fail, the game is started as before, without them) */
-    HANDLE pass[3];
+    HANDLE pass[4];
     DWORD npass = 0;
     STARTUPINFOEXW six;
     memset(&six, 0, sizeof six);
@@ -92,9 +106,11 @@ static void relaunch(void) {
         }
         *std_slot[i] = h;
     }
+    if (!six.StartupInfo.hStdError) six.StartupInfo.dwFlags = 0, npass = 0;   /* (no stderr given: none of them passed) */
+    if (pass_nup) pass[npass++] = nup;
     SIZE_T list_size = 0;
     LPPROC_THREAD_ATTRIBUTE_LIST list = NULL;
-    if (npass && six.StartupInfo.hStdError) {
+    if (npass) {
         InitializeProcThreadAttributeList(NULL, 1, 0, &list_size);
         list = list_size ? (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(list_size) : NULL;
         if (list && !InitializeProcThreadAttributeList(list, 1, 0, &list_size)) free(list), list = NULL;

@@ -112,37 +112,19 @@ static int fake_shot(const char *path, int64_t after, void (*done)(void *, int64
     start_thread(shot_thread, s);
     return 1;
 }
-static HosControlSetting settings[3] = {
+/* the game's settings (every mod's, its settings service's, #2434 f): the only list the bridge reads and sets */
+static HosControlSetting game_settings[4] = {
     {"text_speed", "Text speed", "Normal", "gameplay", 0, 0, 3, 1, 0, 0},
     {"fps_counter", "FPS counter", "Off", "gameplay", 0, 0, 1, 1, 0, 0},
-    {"upscaling", "Upscaler", "Off", "graphics", 0, 0, 2, 1, 1, 1}};   /* (fixed: nothing to choose here) */
-static int fake_setting(int i, HosControlSetting *out) {
-    if (i < 0 || i >= 3) return 0;
-    *out = settings[i];
-    return 1;
-}
-static int fake_setting_set(const char *key, int v, HosControlSetting *out) {   /* (by key, as the menu's menu_setting_set) */
-    for (int i = 0; i < 3; i++) {
-        if (strcmp(settings[i].key, key)) continue;
-        if (settings[i].fixed) return *out = settings[i], -1;
-        settings[i].value = v < settings[i].lo ? settings[i].lo : v > settings[i].hi ? settings[i].hi : v;
-        snprintf(settings[i].text, sizeof settings[i].text, "v%d", settings[i].value);
-        *out = settings[i];
-        return 1;
-    }
-    return 0;
-}
-/* the game side's settings (a script mod's, its settings service's): one the renderer's menu has a row of too, listed once */
-static HosControlSetting game_settings[2] = {
-    {"crt_filter", "CRT filter", "Off", "graphics", 0, 0, 4, 1, 0, 0},
-    {"fps_counter", "FPS counter", "Off", "gameplay", 0, 0, 1, 1, 0, 0}};
+    {"upscaling", "Upscaler", "Off", "graphics", 0, 0, 2, 1, 1, 1},   /* (a restart's, held here) */
+    {"crt_filter", "CRT filter", "Off", "graphics", 0, 0, 4, 1, 0, 0}};
 static int fake_game_setting(int i, HosControlSetting *out) {
-    if (i < 0 || i >= 2) return 0;
+    if (i < 0 || i >= 4) return 0;
     *out = game_settings[i];
     return 1;
 }
 static int fake_game_setting_set(const char *key, int v, HosControlSetting *out) {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 4; i++) {
         if (strcmp(game_settings[i].key, key)) continue;
         game_settings[i].value = v < game_settings[i].lo ? game_settings[i].lo : v > game_settings[i].hi ? game_settings[i].hi : v;
         snprintf(game_settings[i].text, sizeof game_settings[i].text, "g%d", game_settings[i].value);
@@ -280,8 +262,8 @@ static void fake_teleport_cancel(int ticket) {
     log_unlock();
 }
 static HosControlGame game = {
-    .frame = fake_frame, .frame_info = fake_frame_info, .shot = fake_shot, .setting = fake_setting,
-    .setting_set = fake_setting_set, .game_setting = fake_game_setting, .game_setting_set = fake_game_setting_set,
+    .frame = fake_frame, .frame_info = fake_frame_info, .shot = fake_shot,
+    .game_setting = fake_game_setting, .game_setting_set = fake_game_setting_set,
     .mem_region = fake_mem_region, .mem_read = fake_mem_read,
     .mem_write = fake_mem_write, .save_root = fake_save_root, .log = fake_log, .quit = fake_quit,
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
@@ -1038,41 +1020,31 @@ int main(int argc, char **argv) {
         puts("PASS: shots: the default folder, a relative path (the run folder), after a frame, an unwritable path");
     }
 
-    /* the Insert menu's settings */
+    /* the game's settings (#2434 f: every mod's, the area mods' too, through its settings service) */
     ask(c, "{\"id\":21,\"cmd\":\"option_get\"}\n", "21", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"options\":[") && strstr(line, "\"key\":\"text_speed\"") && strstr(line, "\"key\":\"fps_counter\""));
-    ask(c, "{\"id\":22,\"cmd\":\"option_set\",\"name\":\"Text speed\",\"value\":9}\n", "22", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"was\":0") && strstr(line, "\"value\":3") && strstr(line, "\"text\":\"v3\""));
-    ask(c, "{\"id\":23,\"cmd\":\"option_set\",\"name\":\"fps-counter\",\"value\":true}\n", "23", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"value\":1"));
-    ask(c, "{\"id\":24,\"cmd\":\"option_get\",\"name\":\"text_speed\"}\n", "24", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"option\":{\"key\":\"text_speed\"") && strstr(line, "\"value\":3"));
-    ask(c, "{\"id\":25,\"cmd\":\"option_set\",\"name\":\"nope\",\"value\":1}\n", "25", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"error\":\"not_found\""));
-    ask(c, "{\"id\":26,\"cmd\":\"option_set\",\"name\":\"Upscaler\",\"value\":1}\n", "26", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"error\":\"failed\"") && strstr(line, "nothing to choose"));
-    ask(c, "{\"id\":27,\"cmd\":\"option_get\",\"name\":\"upscaling\"}\n", "27", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"restart\":true") && strstr(line, "\"fixed\":true"));
-    ask(c, "{\"id\":28,\"cmd\":\"option_set\",\"name\":\"text_speed\",\"value\":1e300}\n", "28", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"error\":\"bad_request\""));
-    puts("PASS: option_get and option_set by key or name; a fixed row refused; a value out of range");
-
-    /* a mod's setting no renderer row has (a script mod's crt_filter): found through the game side's settings, set there;
-       one the renderer has a row of (fps_counter) is listed once and set through the renderer */
-    ask(c, "{\"id\":29,\"cmd\":\"option_get\"}\n", "29", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"key\":\"crt_filter\""));
+    CHECK(strstr(line, "\"options\":[") && strstr(line, "\"key\":\"text_speed\"") && strstr(line, "\"key\":\"crt_filter\""));
     {
         const char *once = strstr(line, "\"key\":\"fps_counter\"");
         CHECK(once && !strstr(once + 1, "\"key\":\"fps_counter\""));
     }
+    ask(c, "{\"id\":22,\"cmd\":\"option_set\",\"name\":\"Text speed\",\"value\":9}\n", "22", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"was\":0") && strstr(line, "\"value\":3") && strstr(line, "\"text\":\"g3\""));
+    ask(c, "{\"id\":23,\"cmd\":\"option_set\",\"name\":\"fps-counter\",\"value\":true}\n", "23", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"value\":1") && game_settings[1].value == 1);
+    ask(c, "{\"id\":24,\"cmd\":\"option_get\",\"name\":\"text_speed\"}\n", "24", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"option\":{\"key\":\"text_speed\"") && strstr(line, "\"value\":3"));
+    ask(c, "{\"id\":25,\"cmd\":\"option_set\",\"name\":\"nope\",\"value\":1}\n", "25", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"not_found\""));
+    ask(c, "{\"id\":27,\"cmd\":\"option_get\",\"name\":\"upscaling\"}\n", "27", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"restart\":true") && strstr(line, "\"fixed\":true"));
+    ask(c, "{\"id\":28,\"cmd\":\"option_set\",\"name\":\"text_speed\",\"value\":1e300}\n", "28", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"bad_request\""));
     ask(c, "{\"id\":30,\"cmd\":\"option_set\",\"name\":\"crt_filter\",\"value\":3}\n", "30", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"was\":0") && strstr(line, "\"value\":3") && strstr(line, "\"text\":\"g3\""));
-    CHECK(game_settings[0].value == 3);
+    CHECK(game_settings[3].value == 3);
     ask(c, "{\"id\":31,\"cmd\":\"option_get\",\"name\":\"CRT filter\"}\n", "31", line, sizeof line, 2000);
     CHECK(strstr(line, "\"option\":{\"key\":\"crt_filter\"") && strstr(line, "\"value\":3"));
-    ask(c, "{\"id\":32,\"cmd\":\"option_set\",\"name\":\"fps_counter\",\"value\":1}\n", "32", line, sizeof line, 2000);
-    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"text\":\"v1\"") && game_settings[1].value == 0);
-    puts("PASS: a mod's setting the menu has no row of: option_get and option_set through the game side's settings");
+    puts("PASS: option_get and option_set by key or name, through the game's settings; a value out of range");
 
     {   /* saves: none before the game opens them; then the folder, newest slot first, caption.sav's fields when its
            layout is the game's */

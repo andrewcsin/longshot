@@ -25,8 +25,8 @@ function look(key: string, vars?: SettingsHostText["vars"]): string {
 const said = new Map<string, string>();
 let saidLang: string | null = null;
 
-/** The language read again (once a read of the renderer's, never once a text): another clears the literals kept. */
-function langNow(): void {
+/** The language read again (once a frame of the open menu, never once a text): another clears the texts kept. */
+export function langNow(): void {
   const l = lang();
   if (l !== saidLang) {
     saidLang = l;
@@ -38,18 +38,46 @@ function langNow(): void {
 export function say(text: SettingsHostText): string {
   if (text.key === "")
     return "";
-  if (text.vars.length !== 0)
-    return look(text.key, text.vars);
-  let out = said.get(text.key);
+  return tr(text.key, text.vars !== undefined && text.vars.length !== 0 ? text.vars : undefined);
+}
+
+/** A key (and its values) in the menu's language, kept until the language changes: the same text is a call to the game
+ *  once, not once a draw (a page of rows looked up its texts in a hundred calls or more each time it was drawn) */
+export function tr(key: string, vars?: Parameters<typeof t>[1]): string {
+  const k = vars === undefined ? key : `${key}\u0000${JSON.stringify(vars)}`;
+  let out = said.get(k);
   if (out === undefined) {
-    out = look(text.key);
-    said.set(text.key, out);
+    out = look(key, vars as SettingsHostText["vars"]);
+    if (said.size < 4096)
+      said.set(k, out);
   }
   return out;
 }
 
+/** A declaration's fields `decls` leaves out at their defaults. */
+type Defaulted = "section" | "lo" | "hi" | "step" | "default" | "choices" | "opens" | "unit" | "displayScale" | "help"
+  | "verb" | "confirm" | "flags";
+/** A declaration with every field (`filled`): what the menu's rules read. */
+type Filled = Omit<SettingsHostDecl, Defaulted> & {
+  readonly section: string; readonly lo: number; readonly hi: number; readonly step: number; readonly default: number;
+  readonly choices: readonly SettingsHostText[]; readonly opens: string; readonly unit: string | null;
+  readonly displayScale: number | null; readonly help: SettingsHostText; readonly verb: SettingsHostText;
+  readonly confirm: SettingsHostText; readonly flags: Required<NonNullable<SettingsHostDecl["flags"]>>;
+};
+const NO_TEXT: SettingsHostText = { key: "" };
+/** A declaration as `decls` gave it, each field it left out at its default. */
+function filled(d: SettingsHostDecl): Filled {
+  const f = d.flags ?? {};
+  return { ...d, section: d.section ?? "", lo: d.lo ?? 0, hi: d.hi ?? 0, step: d.step ?? 1, default: d.default ?? 0,
+    choices: d.choices ?? [], opens: d.opens ?? "", unit: d.unit ?? null, displayScale: d.displayScale ?? null,
+    help: d.help ?? NO_TEXT, verb: d.verb ?? NO_TEXT, confirm: d.confirm ?? NO_TEXT,
+    flags: { restart: f.restart ?? false, presetExempt: f.presetExempt ?? false, stopsAtEnds: f.stopsAtEnds ?? false,
+      wraps: f.wraps ?? false, commitOnRelease: f.commitOnRelease ?? false, hints: f.hints ?? false, game: f.game ?? false,
+      live: f.live ?? false } };
+}
+
 /** A declaration, its texts in the menu's language. */
-export type Decl = Omit<SettingsHostDecl, "label" | "help" | "choices" | "verb" | "confirm">
+export type Decl = Omit<Filled, "label" | "help" | "choices" | "verb" | "confirm">
   & {
     readonly label: string; readonly help: string; readonly choices: readonly string[]; readonly verb: string;
     readonly confirm: string;
@@ -69,7 +97,7 @@ const TEXTS = ["label", "help", "choices", "verb", "confirm"] as const;
 const TEXT_SET: ReadonlySet<string> = new Set(TEXTS);
 const RAW = Symbol("raw");
 const SHOWN = Symbol("shown");
-type Lazy = Record<string, unknown> & { [RAW]: SettingsHostDecl; [SHOWN]: Record<string, unknown> };
+type Lazy = Record<string, unknown> & { [RAW]: Filled; [SHOWN]: Record<string, unknown> };
 
 /** The prototype of every declaration made here: a text field's getter looks it up once, then keeps it. */
 const LAZY: object = (() => {
@@ -90,7 +118,8 @@ const LAZY: object = (() => {
   return Object.create(Object.prototype, proto) as object;
 })();
 
-function decl(d: SettingsHostDecl): Decl {
+function decl(read: SettingsHostDecl): Decl {
+  const d = filled(read);
   const o = Object.create(LAZY) as Lazy;
   for (const k of Object.keys(d))
     if (!TEXT_SET.has(k))
@@ -100,24 +129,32 @@ function decl(d: SettingsHostDecl): Decl {
   return o as unknown as Decl;
 }
 
-/** The text rows' keys, from the declarations read last: their text is the player's, shown as it is. */
-let typed: ReadonlySet<string> = new Set();
+/** The text rows' keys, from the declarations read: their text is the player's, shown as it is. */
+const typed = new Set<string>();
 
 function row(key: string, s: SettingsHostRow | null): Row | null {
   if (!s)
     return null;
   // (a binding's inputs, tab-separated: each a key of its own)
   const text = typed.has(key) ? s.text.key
-    : s.text.key.includes("\t") ? s.text.key.split("\t").map((p) => (p ? look(p) : p)).join("\t") : say(s.text);
+    : s.text.key.includes("\t") ? s.text.key.split("\t").map((p) => (p ? tr(p) : p)).join("\t") : say(s.text);
   return { ...s, text, hint: say(s.hint), locked: say(s.locked) };
 }
 
-/** The declarations, translated (the read itself as the module's, and its generation). */
-export function decls(): { generation: number; decls: Decl[] } {
+/** The declarations as read (`decls`): those of the keys and pages asked for, null while `since` was the generation. */
+export type ReadDecls = { readonly generation: number; readonly decls: readonly SettingsHostDecl[] | null };
+/** The declarations of `keys` and of `pages`' rows, unless the generation is still `since` (-1: whatever it is). */
+export function readDecls(keys: readonly string[], pages: readonly string[], since: number): ReadDecls {
+  return raw.decls([...keys], [...pages], since);
+}
+
+/** Declarations read (`readDecls`) as the menu's: each field filled, its texts in the menu's language when first read. */
+export function made(decls: readonly SettingsHostDecl[]): Decl[] {
   langNow();
-  const d = raw.decls();
-  typed = new Set(d.decls.filter((x) => x.kind === "text").map((x) => x.key));
-  return { ...d, decls: d.decls.map(decl) };
+  for (const x of decls)
+    if (x.kind === "text")
+      typed.add(x.key);
+  return decls.map(decl);
 }
 
 /** Each key's row as last read, as the renderer gave it and as shown: a row read again with the same fields is the same
@@ -130,10 +167,11 @@ let lastLang: string | null = null;
 function sameText(a: SettingsHostText, b: SettingsHostText): boolean {
   if (a === b)
     return true;
-  if (a.key !== b.key || a.vars.length !== b.vars.length)
+  const av = a.vars ?? [], bv = b.vars ?? [];
+  if (a.key !== b.key || av.length !== bv.length)
     return false;
-  for (let i = 0; i < a.vars.length; i++) {
-    const x = a.vars[i], y = b.vars[i];
+  for (let i = 0; i < av.length; i++) {
+    const x = av[i], y = bv[i];
     if (x === y)
       continue;
     if (typeof x !== "object" || typeof y !== "object" || x === undefined || y === undefined || !sameText(x, y))

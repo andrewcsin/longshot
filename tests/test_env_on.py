@@ -135,11 +135,11 @@ def main():
                          "\n  ".join("%s (%s)" % (n, ", ".join(presence[n])) for n in old))
     # (no on/off switch of host/ or game/ read as a number: atoi says off for true, yes and on. Seen as atoi(getenv(name)), and as
     # atoi(e) within a few lines of e = getenv(name). A switch that is a number says so here)
-    numbers = {"HOS_CORES", "HOS_PROFILE", "HOS_COND_RECORD", "HOS_FPS_TARGET", "HOS_REALTIME_WINDOW", "HOS_FRAME_SLEEP_MS",
+    numbers = {"HOS_CORES", "HOS_PROFILE", "HOS_COND_RECORD", "HOS_FPS_TARGET", "HOS_FRAME_SLEEP_MS",
                "HOS_MKW_INTERVAL", "RX_NVN_WATCH_AFTER", "HOS_MUTEX_TRACE", "HOS_FPS_MAX", "HOS_AUDIO_CHANNELS",
                "HOS_AUDIO_DEVICE", "HOS_CRASH_TEST", "HOS_LOG_BATCH_MS", "HOS_NVN_REC_SHIFT", "HOS_NVN_WATCH_DRAW",
-               "HOS_SDL_VERSION", "HOS_STATS_AFTER", "HOS_TEXT_SIZE", "HOS_THREAD_TIMES", "HOS_VIDEO_INPUT_LIMIT",
-               "HOS_WIDE_UI_LOG", "HOS_PROFILE_EVERY", "HOS_SHADOW_BUCKET"}
+               "HOS_SDL_VERSION", "HOS_STATS_AFTER", "HOS_THREAD_TIMES", "HOS_VIDEO_INPUT_LIMIT",
+               "HOS_PROFILE_EVERY", "HOS_SHADOW_BUCKET"}
     switch = r'"((?:RX|HOS|LONGSHOT|EDEN|NVN)_[A-Z0-9_]+)"'
     direct = re.compile(r"atoi\(getenv\(" + switch + r"\)\)")
     taken = re.compile(r"\b(\w+)\s*=\s*getenv\(" + switch + r"\)")

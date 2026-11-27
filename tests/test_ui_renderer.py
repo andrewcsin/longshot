@@ -1,11 +1,11 @@
-"""UI's drawer (gpu/vk/vk_ui.cpp, the mods' UI drawn through ImGui's draw list; its contract
+"""UI's drawer (gpu/vk/vk_ui.cpp, the mods' UI drawn on the renderer's painter, vk_paint.h; its contract
 docs/dev/reference/ui-draw-list.md), game-free:
 
   - the C twins of the draw list and the input (gpu/vk/ui_draw.h) compiled as C and as C++, their static_asserts holding
     the sizes and offsets the Rust twins (game/crates/ui/src/draw.rs, input.rs) test too;
   - the wiring, in the source: nothing with a host that has no UI; the Insert menu's page asked for at UI's first tick
     with the menu open, not only by a draw of it (headless, the menu is drawn only into a shot); MkwVkHost's three members of
-    version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the overlays' ImGui frame under the menu, its
+    version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the painter's frame under the menu, its
     tick first in menu_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
 
@@ -43,25 +43,25 @@ class Checks:
 def check_header_compiles(cxx, tmp, c):
     """ui_draw.h as C (game.h's way) and as C++, its static_asserts held; and the numbers the Rust twins test"""
     src = tmp / "ui_draw_check.c"
-    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 6u ? 0 : 1; }\n', encoding="utf-8")
+    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 8u ? 0 : 1; }\n', encoding="utf-8")
     for lang, std in (("c", "c11"), ("c++", "c++17")):
         r = subprocess.run([cxx, "-x", lang, "-std=" + std, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-I", str(VK), str(src)],
                            capture_output=True, text=True, timeout=120)
         c.true("ui_draw.h compiles as %s, its sizes held" % lang, r.returncode == 0, r.stdout + r.stderr)
     draw = (ROOT / "game/crates/ui/src/draw.rs").read_text(encoding="utf-8")
     for line in ("size_of::<Quad>(), 112", "size_of::<Vertex>(), 24", "size_of::<Clip>(), 48", "size_of::<Batch>(), 20",
-                 "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 6;"):
+                 "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 8;"):
         c.true("draw.rs: its twins hold %s, as ui_draw.h" % line, line in draw)
     header = (VK / "ui_draw.h").read_text(encoding="utf-8")
     c.true("ui_draw.h: the frame is 144 bytes, as draw.rs's FrameC (24 + 9 pointers + 10 counts + the roots' pointer)",
            "sizeof(MkwUiFrame) == 144" in header and "size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8" in draw)
-    for name, value in (("SHAPE", "0u"), ("SHADOW", "1u"), ("MASK", "2u"), ("IMAGE", "3u")):
+    for name, value in (("SHAPE", "0u"), ("SHADOW", "1u"), ("MASK", "2u"), ("IMAGE", "3u"), ("GRADIENT", "4u")):
         c.true("ui_draw.h: MKW_UI_QUAD_%s is %s, as draw.rs's" % (name, value), "#define MKW_UI_QUAD_%s %s" % (name, value) in header)
 
 
 def check_wiring(c):
     ui = (VK / "vk_ui.cpp").read_text(encoding="utf-8")
-    for fn in ("void ui_tick() {", "void ui_draw(ImDrawList* dl) {"):
+    for fn in ("void ui_tick() {", "void ui_draw(paint::List* dl) {"):
         body = block(ui, fn)
         c.true("vk_ui.cpp: %s does nothing with a host that has no UI (its first line)" % fn.split("(")[0],
                body.split("\n")[1].strip().startswith("if (!usable()"), body[:300])
@@ -69,16 +69,16 @@ def check_wiring(c):
     c.true("vk_ui.cpp: a page uploads its dirty rect alone, an image only when fresh",
            "(int)p.dirty[0], (int)p.dirty[1], (int)p.dirty[2], (int)p.dirty[3], p.pixels" in tex
            and "if (!im.fresh || !im.rgba) continue;" in tex)
-    draw = block(ui, "void ui_draw(ImDrawList* dl) {")
+    draw = block(ui, "void ui_draw(paint::List* dl) {")
     c.true("vk_ui.cpp: a frame with the same lists takes no texture change again",
            "if (!f->same || f->serial != serial_taken)" in draw)
-    c.true("vk_ui.cpp: no pipeline of its own (ImGui's draw list; the renderer's drawer comes at its swap)",
+    c.true("vk_ui.cpp: no pipeline of its own (the painter's lists, vk_paint.cpp)",
            "vkCmd" not in ui and "VkPipeline" not in ui)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     record = block(menu, "void menu_record(")
     c.true("vk_menu.cpp: UI drawn in the overlays' frame, before the menu (under it)",
            0 <= record.index("ui_draw(c.d);") < record.index("if (open) draw_menu(c);"), record[:400])
-    c.true("vk_menu.cpp: a frame of UI's makes an ImGui frame (its textures are taken each present)",
+    c.true("vk_menu.cpp: a frame of UI's begins a painter's frame (its textures are taken each present)",
            "!open && !ui) {" in record)
     tick = block(menu, "void menu_tick() {")
     c.true("vk_menu.cpp: UI's tick first (its window's keys before the menu reads its own)",
@@ -117,7 +117,7 @@ def check_menu_page_asked_at_once(c):
         c.true("vk_menu.cpp: menu_host_ask asks for system/menu's page at host_rects' rects",
                "host_rects(" in block(menu, "void menu_host_ask(") and "ui_host(" in block(menu, "void menu_host_ask("))
         c.true("vk_menu.cpp: the draw asks at the same rects (host_rects), so the page asked for early is not laid out again",
-               "host_rects(" in block(menu, "void menu_host_draw(") and "host_rects(" in block(menu, "void draw_options("))
+               "host_rects(" in block(menu, "void draw_options("))
 
 
 def main():

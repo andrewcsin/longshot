@@ -736,7 +736,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuSetRecordings" => super::menu::set_recordings(a),
         "menuStatus" => super::menu::status(a),
         "menuAsked" => Ok(super::menu::asked(services)),
+        "uiPending" => {
+            let id = api::call::ModId::new(a.as_str().unwrap_or_default());
+            Ok(J::Bool(services.is_some_and(|s| s.ui_flush_pending(&id))))
+        }
         "menuReads" => Ok(super::menu::reads()),
+        "cpuScale" => Ok(json!(super::cpu_ref::scale())),
         "scriptTime" => {
             // (the tested mod's script CPU each frame, ms, oldest first; the most of them)
             #[allow(clippy::cast_precision_loss)] // (a frame's ns: far below 2^52)
@@ -763,6 +768,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "menuSetLang" => super::menu::set_lang(a),
         "menuPreview" => super::menu::preview(a),
         "menuCaps" => super::menu::caps(a),
+        "frameStats" => super::menu::stats(a),
+        "frameStatsAsked" => Ok(super::menu::stats_asked()),
         "modsTabPut" => super::menu::put(a),
         "modsTabEdits" => Ok(super::menu::edits()),
         "allowPause" => {
@@ -1063,6 +1070,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "setPad" => {
             g.input.set_pad(a);
+            Ok(J::Null)
+        }
+        "tapKey" => {
+            let key = str_of(a, "tapKey(name): the key's name")?;
+            if host_sys::input::key_vk(key).is_none() {
+                return Err(format!("tapKey: \"{key}\" is no key's name"));
+            }
+            host_sys::fake::tap_key(key);
             Ok(J::Null)
         }
         "holdKey" | "releaseKey" => {

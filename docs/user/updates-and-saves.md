@@ -24,7 +24,7 @@ The launcher updates itself the same way. What changed in each version is on
 | An update keeps | An update replaces |
 |---|---|
 | Your saves | The game itself (`longshot.exe` or `longshot`, the renderer and their libraries) |
-| Your menu choices and controls (`longshot_options.ini`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
+| Your menu choices and controls (`settings.toml`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
 | Your profile, with its `mods` folder and its `profile.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
 | | `exefs_patches.txt`, the list of the mods' code patches the build applied |
@@ -62,8 +62,9 @@ minutes) and starts it. After that it starts the game at once, unless a new rele
 copy of the game needs a build first. Starting `builds/default/longshot.exe` yourself does the same: it hands over to
 `Longshot.exe`. Your saves from before (the game folder's `user` folder, or `%APPDATA%\Longshot\save`,
 `~/.local/share/longshot/save`) are copied into the profile's `saves/` the first time, and kept where they were; so are
-your settings from there, as the profile's `settings.ini`, when it has none yet. The profile's folder holds
-`profile.json` (your copy of the game and the upscalers), `settings.ini` and `saves/` (your saves alone); the game's
+your settings from there, read into the profile's `settings/settings.toml`, when it has none yet. The profile's folder
+holds `profile.json` (your copy of the game and the upscalers), `settings/settings.toml` and `saves/` (your saves alone);
+the game's
 logs and caches stay in `builds/default/logs` and `cache`.
 ## Where the files go
 
@@ -74,7 +75,7 @@ The build reads your game and never changes it.
 | The game | The folder you chose (`Games\Longshot` in your user folder by default) | The folder you chose (`~/Games/Longshot` by default) |
 | Your copy of the game (`.nup`) | Where you keep it: the game reads its files from it, so leave it there | The same |
 | Your saves | `%APPDATA%\Longshot\save`, also when you start the game yourself ([details](saves.md#where-longshot-keeps-them)) | `~/.local/share/longshot` |
-| Your settings (`longshot_options.ini`) | `%APPDATA%\Longshot` when the launcher starts the game (a portable launcher's profile folder, `Longshot\data\profiles\<profile>` beside it); the game folder when you start it yourself | The game folder |
+| Your settings (`settings.toml`) | `%APPDATA%\Longshot` when the launcher starts the game (a portable launcher's profile folder, `Longshot\data\profiles\<profile>` beside it); the game folder's `settings` folder when you start it yourself | The game folder's `settings` folder |
 | The shader caches and the logs | `cache` and `logs` in the game folder | `cache` and `logs` in the game folder |
 | The launcher, each version's builder and its tools, and the build files (about 2 GB, kept for quick updates, in `longshot-builder`) | The launcher's settings in `%LOCALAPPDATA%\LongshotLauncher`, each version in `%LOCALAPPDATA%\Longshot\data\versions`, the build files in `%LOCALAPPDATA%\Longshot\cache` (a portable launcher: `Longshot\data` and `Longshot\cache` beside it) | The settings in `~/.local/share/longshot/launcher`, each version in `~/.local/share/longshot/versions`, the build files in `~/.cache/longshot` |
 | NFC tags | `%LOCALAPPDATA%\Longshot\nfc` | `~/.local/share/longshot/nfc` |

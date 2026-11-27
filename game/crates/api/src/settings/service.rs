@@ -158,6 +158,7 @@ fn host_row() -> SettingSpec {
         default_text: None,
         display_scale: None,
         legacy_id: None,
+        renamed_from: Vec::new(),
         native: crate::settings::NativeUse::default(),
     }
 }
@@ -223,6 +224,7 @@ pub fn spec_of(d: &SettingDecl) -> SettingSpec {
         default_text: d.format.default_text.as_ref().map(ToString::to_string),
         display_scale: d.format.scale,
         legacy_id: d.legacy_id,
+        renamed_from: d.renamed_from.clone(),
         native: d.native.clone(),
     }
 }
@@ -375,7 +377,12 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
         }
         // (a binding's Toggle: its toggle_<name> line, 1 on and anything else off, as the renderer read it)
         Codec::Binding => J::Bool(leading_int(&options.line(&n.codec.binding_line(&s.id)?)?)? == 1),
-        _ => return line_value(s, &options.line(&s.id)?),
+        // (a script mod's line under its id, else under an id it had before, `renamedFrom`: the engine's own are
+        // read so by the settings file, game/crates/longshot-game/src/settings_file.rs)
+        _ => {
+            let line = options.line(&s.id).or_else(|| s.renamed_from.iter().find_map(|old| options.line(old)))?;
+            return line_value(s, &line);
+        }
     };
     setting::value_ok(s, &v).ok().map(|()| v)
 }
@@ -724,6 +731,13 @@ impl Settings {
         let specs = decls.iter().map(spec_of).collect();
         self.native.insert(id.to_owned(), Native { decls: decls.to_vec(), specs, ver, script: false });
         self.menu_dirty = true;
+        // (a setting the run sets over the file: shown locked, the player's value kept for the next start)
+        for d in decls {
+            let line = d.native.codec.binding_line(&d.key).unwrap_or_else(|| d.key.to_string());
+            if d.store == Store::Options && self.options.set_by_run(&line) {
+                let _ = self.set_locked(id, &d.key, Some(super::options::SET_BY_RUN));
+            }
+        }
     }
 
     /// A native mod's rows shown in the menu (`shown`, while it is on) or left out (switched off). Its settings stay
@@ -831,6 +845,7 @@ impl Settings {
             let lines = options_lines(s, &v)
                 .map_err(|why| ApiError::argument(format!("setting \"{}\" (a {}): {why}", s.id, s.kind.name())))?;
             for (key, text) in lines {
+                self.options.owned_by(&key, id);
                 self.options.set_line(&key, &text);
             }
             return Ok(setting::json_of(s, &v) != before);
@@ -1711,6 +1726,7 @@ mod tests {
                 preset_exempt: false,
                 store: Store::Options,
                 legacy_id: Some(41),
+                renamed_from: Vec::new(),
                 shown_if: None,
                 format: Format::PLAIN,
                 native: crate::settings::NativeUse::default(),
@@ -1726,6 +1742,7 @@ mod tests {
                 preset_exempt: false,
                 store: Store::Options,
                 legacy_id: None,
+                renamed_from: Vec::new(),
                 shown_if: Some("sprint".into()),
                 format: Format::PLAIN,
                 native: crate::settings::NativeUse::default(),
@@ -1795,6 +1812,7 @@ mod tests {
             preset_exempt: true,
             store: Store::Run,
             legacy_id: None,
+            renamed_from: Vec::new(),
             shown_if: None,
             format: Format::PLAIN,
             native: crate::settings::NativeUse::default(),

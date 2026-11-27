@@ -222,7 +222,7 @@ fn settings_and_the_release_flag() {
         (None, "/home/x", false),
         (None, "1.5.3", false),
         (None, "0x10", true),
-        (Some("RX_VK_PACE"), "1", true),
+        (Some("RX_VK_FIFO"), "1", true),
         (Some("HOS_SECRET_TOKEN"), "1", false),
         (Some("HOS_DISCORD_KEY"), "on", false),
         (Some("HOS_CONTROL"), "/x/sock", false),

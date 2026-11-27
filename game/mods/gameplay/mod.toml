@@ -21,6 +21,10 @@ place = { tab = "gameplay" }
 id = "game_speed"
 type = "choice"
 options = ["Per frame", "Real time"]
+hints = [
+  "A step each frame: the game slows down whenever it runs below 60 fps.",
+  "Normal speed down to 15 fps, by taking longer steps.",
+]
 default = 1
 label = "Game speed"
 help = "How the game keeps time when it runs below 60 fps. 30 FPS always uses real-time game speed, even when Game speed is Per frame."

@@ -569,6 +569,8 @@
         else
           call("ui.host", { mod: info.id, surface: "debug" });
       },
+      /** Whether the mod's UI has components left to render (a render slice cut short: the next frame's flush). */
+      get pending() { return call("uiPending", info.id); },
       /** The batches the mod's UI committed so far. */
       get commits() { return call("ui.batches", info.id).count; },
       /** The last one's changes: [op, id] each (["text", id, text] a Text's). */
@@ -673,6 +675,8 @@
       setPad(pad) { call("setPad", pad ?? {}); return self(); },
       holdKey(name) { call("holdKey", name); return self(); },
       releaseKey(name) { call("releaseKey", name); return self(); },
+      // (pressed and let go before the game's next frame reads it: the control bridge's key presses)
+      tapKey(name) { call("tapKey", name); return self(); },
       movePointer(dx, dy) { call("movePointer", { dx, dy }); return self(); },
       // (whether a mod's window has the input: the game then reads nothing of the pad)
       get gameReads() { return call("gameReads"); },
@@ -715,6 +719,10 @@
       get view() { return call("cameraView"); },
     });
     const members = {
+      /** The renderer's frame statistics as longshot/stats reads them (null: none): longshot-testing.d.ts FakeStats */
+      frameStats(st) { call("frameStats", st ?? null); return self(); },
+      /** What the mod's last stats.frame asked for ({ detail, render }); reading it forgets it */
+      get frameStatsAsked() { return call("frameStatsAsked"); },
       get input() { return input; },
       get camera() { return camera; },
       get faults() { return faults(); },
@@ -939,6 +947,7 @@
       /** The tested mod's script CPU each frame since it started, as its runtime counts it for the budgets:
        *  { frames: [ms, ...] (oldest first), maxMs } */
       get scriptTime() { return call("scriptTime"); },
+      get cpuScale() { return call("cpuScale"); },
       allowTextShown() { call("allowTextShown"); return self(); },
       setGamePaused(on) { call("setGamePaused", !!on); return self(); },
       setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },

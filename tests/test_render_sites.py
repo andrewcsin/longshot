@@ -63,7 +63,8 @@ class RenderSitesTests(unittest.TestCase):
         # (the renderer asks the host for the scene's format, MkwVkHost.scene_rgba16f; the tone mapper is no option of its)
         self.assertIn("static int host_scene_rgba16f(void) { return hos_scene_rgba16f; }", read("host/rx_backend.c"))
         self.assertIn("host->scene_rgba16f && host->scene_rgba16f() != 0", read("gpu/vk/vk_menu.cpp"))
-        self.assertNotIn("HOS_OPT_HDR_TONEMAP", read("gpu/vk/vk_api.h") + read("gpu/vk/vk_replay.cpp") + vi)
+        code = re.sub(r"/\*.*?\*/|//[^\n]*", "", read("gpu/vk/vk_api.h") + read("gpu/vk/vk_replay.cpp") + vi, flags=re.S)
+        self.assertNotIn("HOS_OPT_HDR_TONEMAP", code)   # (a comment may still say what 47 was)
         # (a mod asks through the core's render module: the hdr system mod)
         self.assertIn("pub fn want_scene_rgba16f(on: bool)", read("game/crates/game-core/src/render.rs"))
 

@@ -103,11 +103,9 @@ BASE_ENV = {
     "HOS_INPUT_EXCLUSIVE": "1",
     "HOS_INPUT_SCRIPT_BACKGROUND": "1",
     "HOS_NO_PACING": "1",
-    "HOS_REALTIME_STEP": "0",         # (Game speed: Per frame)
     "HOS_FPS_MAX": "1000",            # (Uncapped's)
     "HOS_FPS_STEP": "0",              # (every frame a 60th of a second of game time: host/nn_vi.c)
     "HOS_FPS_LOG": "1",
-    "HOS_OUTPUT_RES": "640x360",
     "HOS_SYSTEM_MODS_OFF": "discord",
     "RX_VK_FRAMEGEN": "0",
     "HOS_RT_POOL_MB": "320",     # (render target pool: 640x360 needs far less than the default 512 MB)
@@ -117,7 +115,7 @@ BASE_ENV = {
 }
 
 # the options for the run (its own copy of longshot_options.ini, restored after it): the cheapest of each that does not take passes
-# or formats away. The output 640x360 (as HOS_OUTPUT_RES), the upscaler the game's own (dlss=0), render scale 50% (resolution=4),
+# or formats away. The output 640x360 (LONGSHOT_SET's), the upscaler the game's own (dlss=0), render scale 50% (resolution=4),
 # no frame generation, sharpening or HDR, the cap Uncapped (frame_rate_cap=6), Game speed Per frame, no V-Sync, text at once. Set
 # in the file before the game starts: several rows take effect only at a start
 BASE_INI = {"output_res": "640x360", "dlss": "0", "upscaling": "0", "resolution": "4", "frame_generation": "0", "sharpness": "0",
@@ -231,9 +229,12 @@ def run_env(args):
         env.pop("HOS_HEADLESS", None)
         env["HOS_WINDOW_SIZE"] = args.window
         env["HOS_WINDOW_NOACTIVATE"] = "1"
-    # (the mods' settings for the run, LONGSHOT_SET: the Debug tab's tools for the inventory through the live input, hearts
-    # protected but for the Game Over, the opening skipped by the game unless this run watches it)
+    # (the mods' settings for the run, LONGSHOT_SET: Game speed Per frame, the output 640x360, the Debug tab's tools for the
+    # inventory through the live input, hearts protected but for the Game Over, the opening skipped by the game unless this
+    # run watches it)
     env["LONGSHOT_SET"] = ",".join([
+        "system/gameplay:game_speed=0",
+        "system/graphics:output_res=640x360",
         "system/cheats:debug_tools=1",
         "system/cheats:heart_protection=%d" % (args.part != "gameover"),
         "system/skip-title:skip_opening=%d" % bool(args.skip_opening),

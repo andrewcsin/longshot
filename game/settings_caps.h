@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 13u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 16u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -46,7 +46,8 @@ typedef struct LsSize {
     uint16_t picture_w, picture_h;  /* the picture it makes: the Aspect ratio's widening to the monitor's shape */
     uint8_t native;                 /* 1: the monitor's own size, "(native)" */
     uint8_t reduced;                /* 1: the game's own reduced size, "(reduced)" */
-    uint8_t reserved[2];
+    uint8_t custom;                 /* 1: the player's own, Custom output size's */
+    uint8_t reserved;
 } LsSize;
 
 #define LS_CAPS_LIST 16       /* a longer list's entries, at most (the ReShade presets' files) */
@@ -142,7 +143,16 @@ typedef struct LsRendererStatus {
     uint8_t pipeline_list;    /* Save my pipeline list: 0 not saved this run, 1 saving, 2 saved, 3 not saved (its press) */
     uint32_t auto_asked;      /* moves on each time the renderer asks the game for Auto (this PC)'s settings (a first start, the
                                  hardware changed): the game sets the Quality preset Auto and its rows (engine_rules) */
-    uint8_t reserved3[8];     /* (to auto_for's 8: no padding the mirror must guess) */
+    /* (the rows' lines the game words, #2434 f: the renderer's state, each by its own enum) */
+    uint8_t fg_maker;         /* who makes the frames now: vk_framegen.h FgMaker (0 none, 1 built-in, 2 DLSS, 3 FSR 3.1,
+                                 4 DLSS paused) */
+    uint8_t fg_unavailable;   /* why DLSS FG cannot run this run: vk_dlss.h FG_SKIP_* (0 it can), bit 7 RX_VK_DLSS_FG=1 chooses */
+    uint8_t fg_skip;          /* why DLSS FG does not make the frames now: FG_SKIP_* (dlss_fg_skip) */
+    uint8_t fg_most;          /* and its runtime's most made frames (FG_SKIP_TOO_MANY) */
+    uint8_t dlss_why;         /* why DLSS does not run here: vk_dlss.h DlssWhy */
+    uint8_t hdr_sdr_why;      /* why the picture stays SDR with HDR on: vk_internal.h HdrSdrWhy, 0 it does not */
+    uint8_t nfc_scan;         /* the NFC Scan row's scan: host/nn_nfp.c SCAN_* (0 none ... 6 not read or not written) */
+    uint8_t laptop_applied;   /* Set up for a weak laptop was applied this run */
     uint64_t auto_for;        /* auto_for=%016llx: the hardware Auto (this PC) chose for, 0 none */
     uint64_t auto_tuned;      /* auto_tuned=%016llx: and measured in play for, 0 none */
     char gpu_device_id[LS_STATUS_TEXT_BYTES];            /* gpu_device_id=: the GPU device row's card, "" none */
@@ -151,7 +161,20 @@ typedef struct LsRendererStatus {
     char audio_output_device_name[LS_STATUS_TEXT_BYTES];
     char fullscreen_monitor_id[LS_STATUS_TEXT_BYTES];    /* fullscreen_monitor_id= and _name=: Fullscreen's monitor */
     char fullscreen_monitor_name[LS_STATUS_TEXT_BYTES];
+    char nfc_scan_name[LS_STATUS_TEXT_BYTES];   /* the scanned tag's file name (nfc_scan 2: saved), cut */
+    uint32_t row_bits;        /* LS_ROW_*: the rows' state the game words (a device not connected, the filter not needed) */
+    uint8_t dlss_env_preset;  /* RX_VK_DLSS_PRESET for the DLSS model now: 0 not set, '0' NVIDIA's default, else its letter */
+    uint8_t reserved4[3];
 } LsRendererStatus;
+/* (LsRendererStatus.row_bits) */
+enum {
+    LS_ROW_OUTPUT_MISSING = 1u << 0,    /* the chosen audio output is not connected: Default stands in */
+    LS_ROW_MONITOR_MISSING = 1u << 1,   /* the chosen fullscreen monitor is not connected */
+    LS_ROW_MIC_MISSING = 1u << 2,       /* the chosen microphone is not connected */
+    LS_ROW_OUTPUT_FORCED = 1u << 3,     /* HOS_AUDIO_DEVICE chooses the audio output for this run */
+    LS_ROW_FILTER_UNNEEDED = 1u << 4,   /* the window is the Output resolution's size: no Window scaling filter */
+    LS_ROW_DLSS_SMALL_VRAM = 1u << 5    /* under 7 GB of video memory: the DLSS model's K draws as CNN (E) */
+};
 
 /* (LsRendererAction.kind) what the game asks the renderer to do (#2434 f): typed, never a key with a prefix */
 enum {
@@ -161,7 +184,8 @@ enum {
     LS_ACTION_DEBUG = 4,    /* a mod's debug page opened in play: key the mod's id; the menu closes */
     LS_ACTION_HOLD_CLOSE = 5,   /* value 1: closing the menu asks the game first (close_asked), 0: it closes (#2434 f) */
     LS_ACTION_CLOSE = 6,    /* the menu closed, as the player closes it (its question answered) */
-    LS_ACTION_SAVE_CACHE = 7   /* the pipeline cache saved now, whole (Restart now: before the window closes) */
+    LS_ACTION_SAVE_CACHE = 7,  /* the pipeline cache saved now, whole (Restart now: before the window closes) */
+    LS_ACTION_PAGE = 8         /* the page the menu shows now: key its id (a tab's or a link's page); the mic test's */
 };
 /* (MkwVkRenderer.output_preview's op, version 76) the Output resolution's live preview, which the game drives */
 enum {
@@ -191,3 +215,107 @@ typedef struct LsEffectStatus {
     uint32_t gpu_us;      /* its GPU time a frame, in microseconds, 0 not measured */
     char why[LS_FX_WHY_BYTES];   /* why it is stopped or not drawn, "" none (English, cut to fit) */
 } LsEffectStatus;
+
+/* (#2434) The start-up screen as the renderer has it now (MkwVkRenderer.startup_view, version 78): the game side draws it
+   (longshot-game screens/startup.rs, on UI). Its texts are in the menu's language already, UTF-8, NUL-ended */
+typedef struct LsStartupView {
+    uint32_t size;            /* sizeof(LsStartupView) */
+    uint32_t layout;          /* LS_CAPS_LAYOUT */
+    uint32_t on;              /* 1 while the start-up screen shows; 0: only version and run_name are filled */
+    float fraction;           /* the bar, 0 to 1; negative: none */
+    float fade;               /* its end's fade to black, 0 to 1 */
+    uint32_t serial;          /* moves on whenever any field below changes */
+    char version[64];         /* "v2.0.5", "Nightly 46 · 434712bb" */
+    char run_name[96];        /* a development run's name for what it tests (LONGSHOT_BUILD_NAME), "" none */
+    char step[48];            /* "Step 1 of 2", "" none */
+    char title[128];          /* "Preparing shaders"; "" the wordmark alone */
+    char pct[16];             /* "32%" */
+    char left[128];           /* under the bar, left: "12,345 / 38,809 shaders" */
+    char right[128];          /* and right: "about 40 s left" */
+    char hint[256];
+    char menu_lang[16];       /* the menu's language now (its BCP-47 code, as LsRendererStatus.menu_lang): always filled */
+} LsStartupView;
+
+/* (#2434) The frame statistics a mod reads (MkwVkRenderer.frame_stats, version 79; longshot/stats, permission stats.read):
+   what the FPS counter showed, measured only while a mod asks (detail, LS_STATS_*: what is measured is the most asked
+   within the last second). The renderer writes them four times a second, the graph's columns sixty times */
+#define LS_STATS_FPS 1         /* the frame rate */
+#define LS_STATS_FRAME_TIME 2  /* and the frame time, its 1% low */
+#define LS_STATS_GRAPH 3       /* and the graph's columns */
+#define LS_STATS_BREAKDOWN 4   /* and the frame's parts, the render thread's, the GPU's time, shaders built, draws left out */
+#define LS_STATS_DEV 5         /* and the renderer's counters */
+#define LS_STATS_RENDER 16     /* a bit over the others: and the render lines (the drawing paths note them only while asked) */
+#define LS_STATS_PARTS 7       /* gpu/vk/fps_stats.h Part */
+#define LS_STATS_RT_PARTS 3    /* fps_stats.h RenderPart */
+#define LS_STATS_DEV_LINES 11  /* fps_stats.h DevLine */
+#define LS_STATS_COLUMNS 64    /* the graph's 4 s, a column each 62.5 ms */
+typedef struct LsStatsColumn {
+    int64_t at_ns;            /* its slowest frame's present (the frame's own id while it scrolls by), 0 none */
+    float ms;                 /* that frame's time, 0 none */
+    float part[LS_STATS_PARTS];
+    float rt[LS_STATS_RT_PARTS];
+    uint32_t marked;          /* one of its frames built shaders or left draws out */
+} LsStatsColumn;
+typedef struct LsFrameStats {
+    uint32_t size;            /* sizeof(LsFrameStats) */
+    uint32_t layout;          /* LS_CAPS_LAYOUT */
+    uint32_t detail;          /* what was measured for these (LS_STATS_*, 0 nothing yet) */
+    uint32_t frames;          /* frames in the last half second */
+    uint32_t framegen;        /* frame generation on */
+    uint32_t render_thread;   /* a render thread was measured */
+    uint32_t vram_over;       /* the VRAM in use past what the driver allows */
+    int32_t shaders_built;    /* over the graph's 4 s */
+    int32_t draws_left_out;   /* likewise */
+    uint32_t reserved;
+    double fps;               /* the frames shown a second, over the last half second */
+    double game_fps;          /* the game's own (fps without frame generation) */
+    double target_ms;         /* the frame time aimed for (the cap's, or V-Sync's), 0 none */
+    double frame_ms;          /* the mean frame time over the last half second, 0 no frames */
+    double low_fps;           /* the 1% low over 10 s, 0 none */
+    double gpu_ms;            /* the GPU's own time a frame */
+    double part[LS_STATS_PARTS];
+    double rt[LS_STATS_RT_PARTS];
+    double scroll;            /* how far into its slot the newest column is, 0 to 1 */
+    LsStatsColumn columns[LS_STATS_COLUMNS];   /* oldest first */
+    char framegen_by[32];     /* who makes the frames ("DLSS FG"), "" none */
+    char dev[LS_STATS_DEV_LINES][32];   /* the Dev lines' values, as the counter wrote them ("5.2 of 7.8 GB", "2481", "-") */
+    char version[64];         /* "Longshot v2.0.5" */
+    char cpu[96];
+    char gpu[96];
+    char driver[96];
+    char render[2][128];      /* the render size, and the upscaler and anti-aliasing, as the last frame drew them */
+} LsFrameStats;
+
+/* Each struct's size and a few offsets, as host-sys's settings_link.rs mirrors them (its tests compare the fields by name
+   and order): a change here that moves one fails to compile until the mirror and LS_CAPS_LAYOUT follow */
+#include <stddef.h>
+#ifdef __cplusplus
+#define LS_CAPS_ASSERT(c, m) static_assert(c, m)
+#else
+#define LS_CAPS_ASSERT(c, m) _Static_assert(c, m)
+#endif
+LS_CAPS_ASSERT(sizeof(LsSize) == 12, "LsSize");
+LS_CAPS_ASSERT(sizeof(LsLocked) == 160, "LsLocked");
+LS_CAPS_ASSERT(sizeof(LsCapabilities) == 21576, "LsCapabilities");
+LS_CAPS_ASSERT(offsetof(LsCapabilities, sizes) == 44, "LsCapabilities.sizes");
+LS_CAPS_ASSERT(offsetof(LsCapabilities, nfc_tags) == 19528, "LsCapabilities.nfc_tags");
+LS_CAPS_ASSERT(sizeof(LsRendererStatus) == 1912, "LsRendererStatus");
+LS_CAPS_ASSERT(offsetof(LsRendererStatus, mic_levels) == 48, "LsRendererStatus.mic_levels");
+LS_CAPS_ASSERT(offsetof(LsRendererStatus, gpu_device_id) == 112, "LsRendererStatus.gpu_device_id");
+LS_CAPS_ASSERT(sizeof(LsRendererAction) == 32, "LsRendererAction (64-bit targets alone)");
+LS_CAPS_ASSERT(offsetof(LsRendererAction, key) == 24, "LsRendererAction.key");
+LS_CAPS_ASSERT(sizeof(LsEffectStatus) == 136, "LsEffectStatus");
+LS_CAPS_ASSERT(offsetof(LsEffectStatus, why) == 8, "LsEffectStatus.why");
+LS_CAPS_ASSERT(sizeof(LsStartupView) == 904, "LsStartupView");
+LS_CAPS_ASSERT(offsetof(LsStartupView, version) == 24, "LsStartupView.version");
+LS_CAPS_ASSERT(offsetof(LsStartupView, menu_lang) == 888, "LsStartupView.menu_lang");
+LS_CAPS_ASSERT(sizeof(LsStatsColumn) == 56, "LsStatsColumn");
+LS_CAPS_ASSERT(offsetof(LsStatsColumn, part) == 12, "LsStatsColumn.part");
+LS_CAPS_ASSERT(offsetof(LsStatsColumn, marked) == 52, "LsStatsColumn.marked");
+LS_CAPS_ASSERT(sizeof(LsFrameStats) == 4752, "LsFrameStats");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, fps) == 40, "LsFrameStats.fps");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, columns) == 176, "LsFrameStats.columns");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, framegen_by) == 3760, "LsFrameStats.framegen_by");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, version) == 4144, "LsFrameStats.version");
+LS_CAPS_ASSERT(offsetof(LsFrameStats, render) == 4496, "LsFrameStats.render");
+#undef LS_CAPS_ASSERT

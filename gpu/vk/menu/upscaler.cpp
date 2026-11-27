@@ -127,8 +127,7 @@ const char* hn_dlss_model(int v, int variant) {
     if (variant == 0 && ur::cnn_for_vram(v, device_vram_bytes())) return cnn;
     return variant == 0 ? t[std::clamp(v, 0, ur::kModels - 1)] : nullptr;
 }
-/// The FSR 4 model: the value chosen; variant 1: the Upscaler is not FSR 4 (the row waits); variant 2: set for this run
-/// by RX_VK_FSR4_MODEL
+/// The FSR 4 model: the value chosen; variant 1: the Upscaler is not FSR 4 (the row waits)
 const char* hn_fsr4_model(int v, int variant) {
     static const char* const t[] = {
         "AMD's own choice for this GPU: FP8 on RDNA 4, full INT8 on RDNA 3 and Strix Halo, the Navi 2 INT8 model on RX 6000, "
@@ -137,20 +136,12 @@ const char* hn_fsr4_model(int v, int variant) {
         "on, this setting does nothing.",
     };
     static const char* const unused = "Used by AMD FSR 4: choose it in the Upscaler row.";
-    static const char* const env = "Set for this run by RX_VK_FSR4_MODEL.";
-    if (variant < 0) variant = fsr4_model_env() >= 0 ? 2 : !ur::is_fsr4(upscaler()) ? 1 : 0;
+    if (variant < 0) variant = !ur::is_fsr4(upscaler()) ? 1 : 0;
     if (variant == 1) return unused;
-    if (variant == 2) return env;
     return variant == 0 ? t[std::clamp(v, 0, ur::kFsr4Models - 1)] : nullptr;
 }
-/// (longshot) The DLAA before the bloom row (opts.dlss_pre_bloom; vk_temporal.cpp pre_bloom_wanted): RX_VK_DLSS_PRE_BLOOM set
-/// for this run wins over it
-bool pre_bloom_env() {
-    static const char* const e = getenv("RX_VK_DLSS_PRE_BLOOM");
-    return e && *e;
-}
-/// Its line: the value chosen; variant 1: DLSS at a Render resolution below Native (the row waits for DLAA); variant 2: set
-/// for this run by RX_VK_DLSS_PRE_BLOOM
+/// (longshot) The DLAA before the bloom row's line (opts.dlss_pre_bloom; vk_temporal.cpp pre_bloom_wanted): the value
+/// chosen; variant 1: DLSS at a Render resolution below Native (the row waits for DLAA)
 const char* hn_dlss_pre_bloom(int v, int variant) {
     static const char* const t[] = {
         "Off: DLAA smooths the finished picture, after the game's bloom and tone map.",
@@ -158,10 +149,8 @@ const char* hn_dlss_pre_bloom(int v, int variant) {
     };
     static const char* const not_dlaa = "DLAA only: set the Render resolution to Native. DLSS's other modes draw the 3D smaller "
                                         "than the picture, which this cannot go back into.";
-    static const char* const env = "Set for this run by RX_VK_DLSS_PRE_BLOOM.";
-    if (variant < 0) variant = pre_bloom_env() ? 2 : upscaler() != ur::DLAA ? 1 : 0;
+    if (variant < 0) variant = upscaler() != ur::DLAA ? 1 : 0;
     if (variant == 1) return not_dlaa;
-    if (variant == 2) return env;
     return variant == 0 ? t[std::clamp(v, 0, 1)] : nullptr;
 }
 /// The Render resolution: the value chosen, for the Upscaler shown (every one: each value with each Upscaler)
@@ -238,14 +227,14 @@ static const char* lock_dlss_model() {
 #ifndef MENU_LAYOUT_ONLY
 /// (#2434 f) Why fsr4_model cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_fsr4_model() {
-    return fixed_by_line(ur::fsr4_model_fixed(upscaler(), fsr4_model_env() >= 0), hn_fsr4_model(opts.fsr4_model, -1));
+    return fixed_by_line(ur::fsr4_model_fixed(upscaler()), hn_fsr4_model(opts.fsr4_model, -1));
 }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
 /// (#2434 f) Why dlss_pre_bloom cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_dlss_pre_bloom() {
-    return fixed_by_line(ur::pre_bloom_fixed(upscaler(), pre_bloom_env()), hn_dlss_pre_bloom(opts.dlss_pre_bloom, -1));
+    return fixed_by_line(ur::pre_bloom_fixed(upscaler()), hn_dlss_pre_bloom(opts.dlss_pre_bloom, -1));
 }
 #endif
 

@@ -60,7 +60,7 @@ menu shows them, the places worked out already (below).
 
 | Field | |
 |---|---|
-| `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's line in `longshot_options.ini` (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
+| `key` | a tab's or page's id (`graphics`, `motion`); a heading's section id (`resolution`, `hdr`); a row's key in `settings.toml`, under its mod's table (never changed: `tests/test_menu_ini_keys.py`'s FROZEN), or `@` and its English label for a row with no value (`@Restart`) |
 | `page`, `section` | where it is: its tab or page, and its section by its heading's key (`""` the page's top) |
 | `kind` | `TAB`, `PAGE`, `HEADING`, `TOGGLE`, `CHOICE`, `SLIDER`, `BUTTON`, `LINK` (opens the page `opens`), `TEXT`, `LINE`, `BINDING` (below), `QUESTION` (the menu's own question, below) |
 | `label`, `help` | keys in English, which the menu mod shows in the menu's language (below, A text); `help` is the row's help line and its tooltip |
@@ -131,7 +131,7 @@ moves the generation on when the language changes. The menu mod shows each text 
 [`longshot/i18n`](../../modding/i18n.md)'s `t(text.key, text.vars)`, as any mod does: `game/mods/menu/strings/<lang>.json`,
 keyed by the English text, formats included (`"%d of %d": "%d sur %d"`). `tests/test_menu_text_keys.py` checks every
 key the declarations can give has a translation in every file, or is on its list of texts with none (no words, the
-debug tools', not translated yet). What the engine draws itself (the start-up screen, the FPS counter, the menu frame's prompts
+debug tools', not translated yet). What the engine draws itself (the start-up screen, the menu frame's prompts
 and the fallback menu) comes from one strings set of its own in the same format, `game/strings/<lang>.json`, built into
 longshot-game (`engine_text.rs`): the renderer asks for each text through `MkwVkHost.engine_text(lang, english)`
 (`i18n::engine`), the fallback menu reads it in Rust. A new text the engine draws gets a line in each of its files
@@ -147,10 +147,13 @@ settles at the next acquire phase, a refusal is a `SettingsHostError` or `ModsHo
 events reach only the permission's holders.
 
 - **`longshot/settings-host`** (`api::services::settings_host`, over the settings service and the renderer's
-  capabilities and status, `host_sys::settings_link`): `decls()`,
+  capabilities and status, `host_sys::settings_link`): `decls(keys, pages, since)`,
   `rows(keys)`, `texts(key, values)`, `set`, `press`, `putText`, a binding's `binding(key)`, `bindQuestion` and
   `bind(key, slot, input, swap)` (a key by its name); `state()` adds the generation, whether the menu is open and the vendor's upscaler that runs (`upscaler`: `dlss`, `fsr`, `xess` or null, the renderer's `HOS_OPT_UPSCALER`; the About page's trademark line goes by it, never by the Upscaler row's text);
-  `changed` fires when either moves. `decls()` is `{ generation, decls }`, read at once from the settings service.
+  `changed` fires when either moves. `decls(keys, pages, since)` is `{ generation, decls }`: the declarations of `keys`
+  and of the rows placed on `pages` (a page at a time), each field at its default left out (`SettingsHostDecl`), a
+  structured value the engine builds as it is (never JSON text parsed on the mod's thread); `decls` is null while
+  `since` is still the generation, so a read of an unchanged page is a compare.
   Codes: `unknown_row`, `fixed`, `off_step`, `taken`, `locked`.
 - **`longshot/mods-host`** (`api::services::mods_host`, over the host part `ModsTabHost` that `longshot-game`'s
   `mods_host` gives): `tab()` (every mod with its page, the list's lines, keybinds, commands, HUD roots, the cheats the
@@ -172,7 +175,8 @@ mod's), with what only the renderer's row of the same key knows taken from it un
 a list the renderer fills, the old dialogs' words), and the renderer's rows the settings do not declare (the
 recordings' buttons) as they are; the renderer's tabs, pages, headings, links and question are no declarations of it.
 Its own lines: the Microphone level meter (the status's `mic`, its texts the mod's, shown while the test runs) and the
-empty Play recording page's line. It reads the declarations once a generation, in a frame of its own, the renderer's
+empty Play recording page's line. It reads the shown page's declarations (`view.ts` `panelKeys` and the page) when the page or the generation changes,
+laying them out the frame after the read, in a frame of their own, the renderer's
 status every frame (one cheap call: its question's countdown and the microphone move), and the shown page's rows in one
 `rows` call (one hold of
 the renderer's menu lock) only when something may have changed them: a change it made settled, the menu opened, the

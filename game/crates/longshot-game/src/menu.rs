@@ -80,6 +80,8 @@ unsafe impl Sync for Built {}
 
 struct Lists {
     current: Arc<Built>,
+    /// The renderer's capabilities' generation `current` was made with: its rows' listed choices (`choicesFrom`).
+    caps: u64,
     /// The list before `current`, only held: a pointer the renderer took from it stays valid one generation more.
     _before: Option<Arc<Built>>,
 }
@@ -108,7 +110,9 @@ fn snapshot() -> Arc<Vec<MenuRow>> {
 fn startup_rows() -> Arc<Vec<MenuRow>> {
     static ROWS: OnceLock<Arc<Vec<MenuRow>>> = OnceLock::new();
     Arc::clone(ROWS.get_or_init(|| {
-        let options: std::sync::Arc<dyn api::settings::OptionsFile> = match crate::settings_now::opened() {
+        // (the run's values over the file's: the renderer reads its start's rows here before the first publish,
+        // game_setting_get)
+        let options: std::sync::Arc<dyn api::settings::OptionsFile> = match crate::options::early_doc() {
             Some(doc) => doc,
             None => crate::options::options(),
         };
@@ -195,10 +199,15 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>, every: bool) -> Arc<Built> {
     let mut rows = Vec::with_capacity(from.len());
     // (the area mods' settings are the renderer's own rows until the menu mod lays them out, #2434 step e: not twice)
     for r in from.iter().filter(|r| every || !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
-        let (k, lo, hi, step) = kind_of(&r.kind);
+        let (k, lo, mut hi, step) = kind_of(&r.kind);
         let (choice_ptrs, n) = match &r.kind {
             SettingKind::Choice { choices: c, .. } => {
-                let v: Vec<*const c_char> = c.iter().map(|s| text(s)).collect();
+                // (its own choices, then its list's from the renderer's capabilities (`choicesFrom`: the Output
+                // resolution's sizes), as the menu shows them: the bridge names and sets them by these)
+                let listed = r.native.choices_from.as_deref().map(api::services::settings_host::list_choice_texts);
+                let mut v: Vec<*const c_char> = c.iter().map(|s| text(s)).collect();
+                v.extend(listed.iter().flatten().map(|s| text(s)));
+                hi = c_int::try_from(v.len()).unwrap_or(c_int::MAX).saturating_sub(1).max(0);
                 let n = c_int::try_from(v.len()).unwrap_or(0);
                 (v, n)
             }
@@ -245,17 +254,35 @@ fn current() -> Arc<Built> {
 /// A list ([`LISTS`], or every setting's: [`CONTROL_LISTS`]) for the snapshot now.
 fn current_of(lists: &Mutex<Option<Lists>>, every: bool) -> Arc<Built> {
     let snap = snapshot();
+    let caps = caps_generation();
     let mut g = lists.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(l) = g.as_ref()
         && Arc::ptr_eq(&l.current.from, &snap)
+        && l.caps == caps
     {
         return Arc::clone(&l.current);
     }
     let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     let new = build(generation, snap, every);
     let before = g.take().map(|l| l.current);
-    *g = Some(Lists { current: Arc::clone(&new), _before: before });
+    *g = Some(Lists { current: Arc::clone(&new), caps, _before: before });
     new
+}
+
+/// The renderer's capabilities' generation (0 none yet), read at most every 100 ms: the lists are asked for a row at a
+/// time, and each read of the capabilities is a copy of their whole table.
+fn caps_generation() -> u64 {
+    static KEPT: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
+    let mut k = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = std::time::Instant::now();
+    if let Some((at, g)) = *k
+        && now.duration_since(at) < std::time::Duration::from_millis(100)
+    {
+        return g;
+    }
+    let g = host_sys::settings_link::capabilities().map_or(0, |c| c.generation.wrapping_add(1));
+    *k = Some((now, g));
+    g
 }
 
 fn row_of<'a>(snap: &'a [MenuRow], key: &str) -> Option<&'a MenuRow> {
@@ -368,7 +395,14 @@ fn text_of(r: &MenuRow, value: i32) -> String {
     match &r.kind {
         SettingKind::Toggle => if value != 0 { "On" } else { "Off" }.to_owned(),
         SettingKind::Choice { choices, .. } => {
-            usize::try_from(value).ok().and_then(|i| choices.get(i)).map_or_else(String::new, |c| (*c).to_owned())
+            let Ok(i) = usize::try_from(value) else { return String::new() };
+            if let Some(c) = choices.get(i) {
+                return (*c).to_owned();
+            }
+            // (past its own: its list's, as its bridge row lists them, build)
+            r.native.choices_from.as_deref().map_or_else(String::new, |l| {
+                api::services::settings_host::list_choice_texts(l).get(i - choices.len()).cloned().unwrap_or_default()
+            })
         }
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
             r.format.value_text(f64::from(value), value == int_of(&r.default))
@@ -551,6 +585,78 @@ mod tests {
             ..row("turf_mult", SettingKind::Slider { lo: 0, hi: 100, step: 1 }, SettingValue::Int(10))
         };
         assert_eq!(text_of(&scaled, 45), "4.5x", "times its displayScale, with its decimals");
+    }
+
+    /// The bug report's "Changes from the defaults" (tests/test_bug_report_defaults.py's cases, the renderer's
+    /// formatter gone with its rows): a setting at its default is not listed, a changed one is, by its label, its
+    /// value's text and its default's; a device chosen by its name is said as one, never by the name; a toggle and a
+    /// key binding at their defaults stay out.
+    #[test]
+    fn the_bug_report_lists_the_changed_settings_and_no_device_names() {
+        let choices: &'static [&'static str] = &["Off", "Low", "High"];
+        let choice = |key: &str, v: i64, d: i64| MenuRow {
+            default: SettingValue::Int(d),
+            ..row(
+                key,
+                SettingKind::Choice { choices: choices.into(), hints: (&[] as &[&str]).into() },
+                SettingValue::Int(v),
+            )
+        };
+        let mic = MenuRow {
+            native: api::settings::NativeUse { codec: api::settings::Codec::Mic, ..Default::default() },
+            ..choice("microphone", 2, 1)
+        };
+        let on = MenuRow {
+            default: SettingValue::Bool(true),
+            ..row("sprint", SettingKind::Toggle, SettingValue::Bool(true))
+        };
+        let fov = MenuRow {
+            label: "Field of view".into(),
+            format: api::settings::Format::percent_with_default("100% (original)"),
+            default: SettingValue::Int(100),
+            ..row("field_of_view", SettingKind::Slider { lo: 50, hi: 150, step: 5 }, SettingValue::Int(110))
+        };
+        let text = changed_text(&[choice("shadows", 2, 1), choice("unchanged", 1, 1), mic, on, fov]);
+        assert_eq!(
+            text,
+            "shadows: High (default: Low)\nmicrophone: a device of this PC by its name (default: Low)\n\
+             Field of view: 110% (default: 100% (original))\n"
+        );
+    }
+
+    /// A row whose choices go on with a list of the renderer's (`choicesFrom`: Output resolution's sizes) has them on the
+    /// control bridge's row, by their text, and its range reaches them: the bridge set "1280x720" by its text (l8 run 5
+    /// and 6: only "Game's (2048x1152)", 0 to 0).
+    #[test]
+    fn a_rows_listed_choices_are_on_its_bridge_row() {
+        use host_sys::settings_link::{LsCapabilities, LsSize, fake_set};
+        let mut caps = LsCapabilities::default();
+        for (i, (w, h)) in [(1280u16, 720u16), (1920, 1080)].into_iter().enumerate() {
+            caps.sizes[i] = LsSize { w, h, ..LsSize::default() };
+        }
+        caps.n_sizes = 2;
+        fake_set(Some(caps.clone()), None);
+        let own: &'static [&'static str] = &["Game's (2048x1152)"];
+        let mut r = row(
+            "output_res",
+            SettingKind::Choice { choices: own.into(), hints: (&[] as &[&str]).into() },
+            SettingValue::Int(0),
+        );
+        r.native.choices_from = Some("outputSizes".into());
+        let b = build(1, Arc::new(vec![r]), false);
+        fake_set(None, None);
+        assert_eq!(b.rows[0].nchoices, 3);
+        assert_eq!((b.rows[0].lo, b.rows[0].hi), (0, 2), "the range reaches the listed sizes");
+        let text = |i: usize| {
+            // SAFETY: test: the built list owns what its pointers point at.
+            unsafe { core::ffi::CStr::from_ptr(*b.rows[0].choices.add(i)) }.to_str().unwrap().to_owned()
+        };
+        assert_eq!((text(0), text(1), text(2)), ("Game's (2048x1152)".into(), "1280x720".into(), "1920x1080".into()));
+        // (and its value's text, the bridge's row's text: a listed size by its own)
+        fake_set(Some(caps), None);
+        let said = text_of(&b.from[0], 2);
+        fake_set(None, None);
+        assert_eq!(said, "1920x1080");
     }
 
     #[test]

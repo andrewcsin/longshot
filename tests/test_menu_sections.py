@@ -6,25 +6,19 @@ Screen, HDR, Post-processing, Detail, and GPU and memory, after the Quality pres
 Accessibility after HDR, which gpu/vk/menu/game_rows.cpp makes for the colour-vision system mod's row when the game side has
 it; the system mods' rows (the CRT filter, Ultrawide menus, Shadow resolution ...) come from the game side, not built here). Each section must keep a
 row on every PC: a row row_shown can hide (Reflex, Anti-Lag 2, the Upscaler, the DLSS model, HDR's levels) cannot be a
-section's only row, or a GPU without it would show a title over nothing. The rows are the menu as built (#1633: vk_menu.cpp's
-own and the modules', gpu/vk/menu/, in the model's order: tests/menu_model_fixture.py built_menu compiles and runs it, with no
-game); a module's row can be hidden when it has a shown() of its own.
+section's only row, or a GPU without it would show a title over nothing. The rows are the menu system mod's layout (game/mods/menu/src/layout.ts TABS, #2434: its headings and the settings' keys
+in order), each setting's label and conditions its declaration's (game/mods/*/mod.toml or mod.json): a setting with
+"needs", "shownIf" or "choiceNeeds" can be hidden, and one no mod declares is a system mod's that may be off.
 
-    python -I -B tests/test_menu_sections.py [--cxx g++]
+    python -I -B tests/test_menu_sections.py
 """
-import argparse
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import built_menu, module_rows  # noqa: E402
-
-RUN_ALL_ARGS = ["--cxx", "g++"]
-
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = {"TAB_GRAPHICS": "graphics", "TAB_AUDIO": "audio", "TAB_GAMEPLAY": "gameplay", "TAB_CONTROLS": "controls",
-         "TAB_NFC": "nfc", "TAB_MODS": "mods", "TAB_DEBUG": "debug", "TAB_MOTION": "motion", "TAB_SPEAKER": "controller_speaker", "TAB_FPS_DEV": "fps_details", "TAB_PAGE": "controls_page"}
+sys.path.insert(0, str(ROOT / "scripts"))
+from devtools import mod_manifest  # noqa: E402
 
 GRAPHICS = [
     ("Resolution and upscaling", ["Aspect ratio", "Output resolution", "Profile", "Upscaler", "DLSS model", "Render resolution", "Sharpness"]),
@@ -36,80 +30,66 @@ GRAPHICS = [
     ("Detail", ["Anisotropic filtering", "Grass distance"]),
     ("GPU and memory", ["GPU device"]),
 ]
+HIDES = ("needs", "shownIf", "choiceNeeds")
 
 
-def function(text, marker):
-    start = text.index(marker)
-    depth = 0
-    for at in range(text.index("{", start), len(text)):
-        depth += text[at] == "{"
-        depth -= text[at] == "}"
-        if depth == 0:
-            return text[start:at + 1]
-    raise SystemExit("unterminated: " + marker)
+def tabs():
+    """{tab key: [(heading label or None, setting key or None)]} of layout.ts's TABS"""
+    text = (ROOT / "game" / "mods" / "menu" / "src" / "layout.ts").read_text(encoding="utf-8")
+    text = text[text.index("export const TABS"):]
+    out = {}
+    for m in re.finditer(r'\{ key: "(\w+)", label: "[^"]*", entries: \[(.*?)\] \}', text, re.S):
+        entries = []
+        for e in re.finditer(r'\{ heading: "\w+", label: "([^"]+)" \}|\{ link:[^}]*\}|"([\w:-]+)"', m.group(2)):
+            if e.group(1):
+                entries.append((e.group(1), None))
+            elif e.group(2):
+                entries.append((None, e.group(2)))
+        out[m.group(1)] = entries
+    return out
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="g++")
-    args = parser.parse_args()
-    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-    pages, diags = built_menu(args.cxx)
-    if diags:
-        raise SystemExit("FAIL: the menu as built has diagnostics: %s" % diags)
-    rows = [(tab, it.label, it.value, it.heading, it.shown) for tab, page in PAGES.items() for it in pages.get(page, [])]
-    if len(rows) < 40:
-        raise SystemExit("FAIL: the menu's rows were not found (%d rows read)" % len(rows))
-
-    # the values row_shown can hide, and a module's row with a shown() of its own: a section needs a row that is neither
-    hidable = set(re.findall(r"&opts\.\w+", function(menu, "bool row_shown(int i) {")))
-    # (#1633: a module's row with a shown() in its source: one asking the renderer is a MENU_HOOK, absent from the layout-only
-    # build the rows above come from: the Upscaler's, Reflex's)
-    module_shown = {row["label"].strip('"') for row in module_rows() if "shown" in row and "label" in row}
-    if ("&opts.dlss" not in hidable and "Upscaler" not in module_shown) or not (module_shown or any(shown for *_, shown in rows)):
-        raise SystemExit("FAIL: row_shown, or a module's shown(), no longer reads as expected (the Upscaler, HDR's levels)")
-
-    tabs = {}
-    for tab, name, value, heading, shown in rows:
-        tabs.setdefault(tab, []).append((name, "(shown)" if shown or name in module_shown else value, heading))
-    hidable.add("(shown)")
-    for tab, entries in tabs.items():
-        for i, (name, value, heading) in enumerate(entries):
+    decls = {}
+    for folder in sorted((ROOT / "game" / "mods").iterdir()):
+        if (folder / "mod.toml").exists() or (folder / "mod.json").exists():
+            for s in mod_manifest.read(folder).get("settings", []):
+                decls[s["id"]] = s
+    layout = tabs()
+    if len(layout) < 5 or "graphics" not in layout:
+        raise SystemExit("FAIL: game/mods/menu/src/layout.ts: TABS not as this check reads them")
+    for tab, entries in layout.items():
+        for i, (heading, _) in enumerate(entries):
             if not heading:
                 continue
             section = []
             for later in entries[i + 1:]:
-                if later[2]:
+                if later[0]:
                     break
-                section.append(later)
+                section.append(later[1])
             if not section:
-                raise SystemExit("FAIL: %s: the section %r has no rows" % (tab, name))
-            if all(v in hidable for _, v, _ in section):
-                raise SystemExit("FAIL: %s: every row of the section %r can be hidden (row_shown): a GPU without them "
-                                 "would show its title over nothing" % (tab, name))
-
-    graphics = tabs.get("TAB_GRAPHICS", [])
-    if not graphics or graphics[0][0] != "Quality preset" or graphics[0][2]:
+                raise SystemExit("FAIL: %s: the section %r has no rows" % (tab, heading))
+            if all(k not in decls or any(h in decls[k] for h in HIDES) for k in section):
+                raise SystemExit("FAIL: %s: every row of the section %r can be hidden: a GPU without them would show its "
+                                 "title over nothing" % (tab, heading))
+    graphics = layout["graphics"]
+    if graphics[0] != (None, "quality_preset"):
         raise SystemExit("FAIL: the Graphics tab does not start with the Quality preset")
-    titles = [name for name, _, heading in graphics if heading]
+    titles = [h for h, _ in graphics if h]
     want = [title for title, _ in GRAPHICS]
     if titles != want:
         raise SystemExit("FAIL: the Graphics tab's sections are %r, not %r" % (titles, want))
     section_of, current = {}, None
-    for name, value, heading in graphics:
+    for heading, key in graphics:
         if heading:
-            current = name
-        elif current:
-            section_of[name] = current
+            current = heading
+        elif key in decls and current:
+            section_of[decls[key]["label"]] = current
     for title, members in GRAPHICS:
         for name in members:
             if section_of.get(name) != title:
                 raise SystemExit("FAIL: Graphics: %r is under %r, not %r" % (name, section_of.get(name), title))
-
-    # the heading rows are declared as headings (the menu system mod draws them as sections)
-    if "if (r.heading) return MKWVK_SETTING_HEADING;" not in function(menu, "int decl_kind(const Row& r) {"):
-        raise SystemExit("FAIL: a heading row is not declared as a HEADING")
-    print("menu sections: OK (%d headings; Graphics in %d sections)" % (sum(r[3] for r in rows), len(titles)))
+    print("menu sections: OK (%d tabs; Graphics in %d sections)" % (len(layout), len(titles)))
 
 
 if __name__ == "__main__":

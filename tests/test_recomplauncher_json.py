@@ -11,7 +11,6 @@ Run with: python -I tests/test_recomplauncher_json.py
 """
 import json
 from pathlib import Path
-import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,20 +20,13 @@ class RecompLauncherJsonTests(unittest.TestCase):
     def test_settings_are_menu_rows(self):
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["format"], 1)
-        menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-        rows = {re.sub(" ", "_", name.lower()) for name in re.findall(r'\{TAB_[A-Z]+, "([^"]+)"', menu)}
-        # (vk_menu.cpp ini_key: the rows whose key is not their name, renamed rows keeping the key an options file has:
-        # output_res, resolution, upscaling, frame_rate_cap, dlss)
-        ini_key = menu.split("const char* ini_key(const Row& r) {", 1)[1].split("\n}", 1)[0]
-        rows |= set(re.findall(r'return "([a-z_0-9]+)";', ini_key))
-        # (#1633: the rows the menu's modules describe, gpu/vk/menu/, by their keys)
-        for module in (ROOT / "gpu" / "vk" / "menu").glob("*.cpp"):
-            rows |= set(re.findall(r'\.key = "([a-z_0-9]+)"', module.read_text(encoding="utf-8")))
-        # (and the system mods' settings the menu draws from the game side, by their keys: each placed by its own
-        # declaration, game/crates/longshot-game/tests/menu_places.tsv)
-        places = ROOT / "game" / "crates" / "longshot-game" / "tests" / "menu_places.tsv"
-        rows |= {line.split("\t")[0] for line in places.read_text(encoding="utf-8").splitlines()
-                 if line and not line.startswith("#")}
+        # (#2434 f: every row of the menu is a mod's declaration, its key the setting's id)
+        import sys
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from devtools import mod_manifest
+        rows = set()
+        for folder in mod_manifest.folders(ROOT / "game" / "mods"):
+            rows |= {s["id"] for s in mod_manifest.read(folder).get("settings", [])}
         keys = {key for setting in manifest["settings"] for choice in setting["choices"] for key in choice["set"]}
         self.assertTrue(keys)
         # (keys the game reads that are no menu row: Compile shaders, which the preparation reads, vk_draw.cpp compile_all)
@@ -60,7 +52,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         for const in ('BUILDS: &str = "builds"', 'DEFAULT_BUILD: &str = "default"'):
             self.assertIn(const, code_mods)
         self.assertIn("pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD,", play)
-        for const in ('SAVES: &str = "saves"', 'SETTINGS: &str = "settings.ini"'):
+        for const in ('SAVES: &str = "saves"', 'SETTINGS_DIR: &str = "settings"', 'SETTINGS: &str = "settings.toml"'):
             self.assertIn(const, crate)
         # (Play starts the release's program for the same profile, which updates that folder and starts the game it
         # holds: play.rs)

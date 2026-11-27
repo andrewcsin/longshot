@@ -1,5 +1,5 @@
-//! The engine's own texts in the menu's language: what the game draws itself, not a mod (the start-up screen, the FPS
-//! counter, the menu frame's prompts, the fallback menu). One strings set, `game/strings/<lang>.json`, in the mods'
+//! The engine's own texts in the menu's language: what the game draws itself, not a mod (the start-up screen, the menu
+//! frame's prompts, the fallback menu; the FPS counter's are the fps-counter mod's own, #2434). One strings set, `game/strings/<lang>.json`, in the mods'
 //! format (`longshot/i18n`: keyed by the English text), built into the game. The renderer asks through
 //! `MkwVkHost.engine_text` ([`game_engine_text`]); the fallback menu with [`text`]. A text no file has is the English.
 
@@ -107,9 +107,6 @@ unsafe fn c_str<'a>(p: *const c_char) -> &'a str {
 mod tests {
     use super::*;
 
-    /// Texts that are the same in these languages, translated as they are.
-    const SAME_IN: &[(&str, &[&str])] = &[("Base %.0f, %s", &["es", "es-419", "fr", "it", "pt-BR"])];
-
     #[test]
     fn every_language_has_every_text_and_keeps_its_conversions() {
         let e = engine();
@@ -121,9 +118,7 @@ mod tests {
             for (k, v) in texts {
                 assert!(!v.is_empty(), "{code}: {k}");
                 assert_eq!(conv(k), conv(v), "{code}: {k:?} and {v:?}");
-                // (a text that is the same word in some languages: the FPS footer's Base in the Romance ones)
-                let same = SAME_IN.iter().any(|(text, langs)| text == k && langs.contains(&code.as_str()));
-                if code != "en" && k.len() > 12 && !k.starts_with('%') && !same {
+                if code != "en" && k.len() > 12 && !k.starts_with('%') {
                     assert_ne!(k, v, "{code}: {k:?} is not translated");
                 }
             }

@@ -145,7 +145,7 @@ int output_choice_of(uint32_t w, uint32_t h) {
     custom_output = {w, h};
     return custom_index();
 }
-/// output_res= (or HOS_OUTPUT_RES) to a choice: "<width>x<height>" (each side a multiple of 8, rounded down; at least 640 x 360,
+/// output_res= (or a run's, LONGSHOT_SET) to a choice: "<width>x<height>" (each side a multiple of 8, rounded down; at least 640 x 360,
 /// at most 5120 x 2880's pixels, 5:4 to 48:9), one of the sizes offered or the player's own (custom_output); the numbers saved
 /// before (0 to 5: 2048x1152, 2560x1440, 3840x2160, 1920x1080, 5120x1440, 5120x2880) as those sizes; anything else the game's
 /// own (host/nn_applet.c hos_output_parse: the same rules)

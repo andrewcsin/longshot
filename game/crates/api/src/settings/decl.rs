@@ -412,6 +412,9 @@ pub struct SettingDecl {
     pub store: Store,
     /// The old `HOS_OPT_*` number, kept only so an input movie that recorded a change of it by number replays.
     pub legacy_id: Option<u16>,
+    /// Its keys before (the declaration's `renamedFrom`, newest first): a value under one and none under its key is
+    /// read as its own, and saved under its key.
+    pub renamed_from: Vec<String>,
     /// The row is shown only while this other setting is not 0 / off: one of the mod's own by its key, or another
     /// system mod's as `system/<name>:<key>`.
     pub shown_if: Option<Cow<'static, str>>,
@@ -503,6 +506,7 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
         preset_exempt: s.preset_exempt,
         store: s.store,
         legacy_id: s.legacy_id,
+        renamed_from: s.renamed_from.clone(),
         shown_if: s.shown_if.clone().map(Cow::Owned),
         format: Format {
             unit: Cow::Owned(unit.unwrap_or("").to_owned()),
@@ -510,6 +514,42 @@ pub fn decl_of(s: &SettingSpec) -> SettingDecl {
             scale: s.display_scale,
         },
         native: s.native.clone(),
+    }
+}
+
+/// A choice's label as the player's settings file names it: lower case, each run of other characters than letters and
+/// digits one `-` (`"Auto (this PC)"`: `auto-this-pc`; `"2x"`: `2x`). The game's `settings.toml` and the mod tool's
+/// writes of it alike.
+#[must_use]
+pub fn choice_name(label: &str) -> String {
+    let mut out = String::new();
+    for c in label.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+impl SettingDecl {
+    /// A choice setting's names in the player's settings file ([`choice_name`]), `None` when it keeps a number (its
+    /// list from the PC, or names that are not each one's own: two alike, an empty one, one that reads as a number).
+    #[must_use]
+    pub fn choice_names(&self) -> Option<Vec<String>> {
+        let SettingKind::Choice { choices, .. } = &self.kind else { return None };
+        if self.native.choices_from.is_some() {
+            return None;
+        }
+        let names: Vec<String> = choices.iter().map(|c| choice_name(c)).collect();
+        let own = names.iter().enumerate().all(|(i, n)| {
+            !n.is_empty()
+                && n.parse::<i64>().is_err()
+                && !names[..i].contains(n)
+                && !matches!(n.as_str(), "true" | "false")
+        });
+        own.then_some(names)
     }
 }
 

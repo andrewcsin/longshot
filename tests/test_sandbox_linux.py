@@ -249,6 +249,21 @@ DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
     return (DWORD)snprintf(out, cap, "%s", getenv("T_EXE"));
 }
 const char *hos_options_file(void) { return getenv("T_OPTIONS") ? getenv("T_OPTIONS") : ""; }
+/* The game's settings interface, standing in for its TOML reader in this sandbox-only harness. */
+int game_options_has(const char *key) { return strcmp(key, "headset") == 0; }
+void game_options_value(const char *key, char *out, size_t cap) {
+    int graphics = 0, on = 0;
+    FILE *f = fopen(hos_options_file(), "r");
+    char line[256];
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            if (line[0] == '[') graphics = strncmp(line, "[\"system/graphics\"]", 19) == 0;
+            else if (graphics && strcmp(key, "headset") == 0 && strncmp(line, "headset = true", 14) == 0) on = 1;
+        }
+        fclose(f);
+    }
+    snprintf(out, cap, "%d", on);
+}
 void hos_log(const char *fmt, ...) { (void)fmt; }
 static int write_text(const char *path, const void *data, size_t size) {
     FILE *f = fopen(path, "wb");
@@ -391,19 +406,36 @@ static const char *at(const char *rel) {
     snprintf(p[k], sizeof p[k], "%s/%s", root, rel);
     return p[k];
 }
+/* A socket's address by its folder's descriptor (/proc/self/fd/<n>/<name>), the folder opened anew in the view the call is
+   made in: a test folder's path can pass sun_path's 108 bytes (a long TMPDIR), which cut it to another file. The folder's
+   descriptor, to close after the call; -1 when it does not open */
+static int sock_at(const char *path, struct sockaddr_un *a) {
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return -1;
+    *slash = 0;
+    const int fd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    memset(a, 0, sizeof *a);
+    a->sun_family = AF_UNIX;
+    if (fd >= 0) snprintf(a->sun_path, sizeof a->sun_path, "/proc/self/fd/%d/%s", fd, slash + 1);
+    return fd;
+}
 static int listener(const char *path) {
     const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    struct sockaddr_un a;
+    const int dir = sock_at(path, &a);
     unlink(path);
-    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) return -1;
-    return s;
+    const int bad = s < 0 || dir < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4);
+    if (dir >= 0) close(dir);
+    return bad ? -1 : s;
 }
 static int reach(const char *path) {
     const int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
-    const int ok = s >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    struct sockaddr_un a;
+    const int dir = sock_at(path, &a);
+    const int ok = s >= 0 && dir >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    if (dir >= 0) close(dir);
     if (s >= 0) close(s);
     return ok;
 }
@@ -475,6 +507,7 @@ int main(int argc, char **argv) {
 
 FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 FS_MAKE_REG, FS_MAKE_DIR, FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV, FS_RESOLVE_UNIX = 1 << 8, 1 << 7, 1 << 13, 1 << 14, 1 << 15, 1 << 16
+FS_REMOVE_FILE = 1 << 5
 X86_64, AARCH64, I386 = 0xC000003E, 0xC00000B7, 0x40000003
 SOCKET = {X86_64: 41, AARCH64: 198}
 # (the kernel's numbers: arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h)
@@ -832,12 +865,14 @@ def layout(tmp, trust=False, nup=False, headset=None):
     """A launcher's layout: ~/.local/share/longshot (the launcher's launcher/ and the game's user folder), an installed game
     folder with bin/longshot, and a profile with a mod (whatever mods are on, every run is confined). nup: the game's files
     read in place from a .nup in ~/Downloads, which the game folder's index names. trust: the profile's trust.json there
-    already, as the run before a restart made it. headset: the settings file's headset= line ("1" the Headset row on)"""
+    already, as the run before a restart made it. headset: "1" for the Headset row on, "0" for off"""
     home = tmp / "home"
     user = home / ".local/share/longshot"
     (user / "launcher/work").mkdir(parents=True, exist_ok=True)
     (user / "launcher/settings.json").write_text("{}", encoding="utf-8")
-    (user / "longshot_options.ini").write_text("fps_cap=60\n" + ("headset=%s\n" % headset if headset else ""), encoding="utf-8")
+    (profile_of(home) / "settings").mkdir(parents=True, exist_ok=True)   # (the settings' own folder: host/options_path.c)
+    (profile_of(home) / "settings/settings.toml").write_text(
+        '["system/graphics"]\n' + ("headset = %s\n" % ("true" if headset == "1" else "false") if headset else ""), encoding="utf-8")
     (home / ".cache").mkdir(parents=True, exist_ok=True)
     (home / ".ssh").mkdir(exist_ok=True)
     (home / ".ssh/id_ed25519").write_text("k", encoding="utf-8")
@@ -876,7 +911,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, no_profile=F
                                                                        "__GL_", "Steam", "STEAM_", "WAYLAND", "PULSE", "PIPEWIRE",
                                                                        "DBUS_", "T_", "XR_"))}
     env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), WAYLAND_DISPLAY="wayland-0", T_EXE=str(game / "bin/longshot"),
-               T_GAME=str(game), T_OPTIONS=str(user / "longshot_options.ini"), T_ABI=str(abi))
+               T_GAME=str(game), T_OPTIONS=str(profile_of(home) / "settings/settings.toml"), T_ABI=str(abi))
     if not no_profile:
         env["LONGSHOT_PROFILE"] = str(profile_of(home))
     if sandbox is not None:
@@ -943,7 +978,9 @@ def test_apply(cc, tmp_root):
               str(home / ".cache/longshot/shaders/spirv.pack")]
     for path in writes:
         check(allowed(rules, path) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game writes %s" % path)
-    for path in (U + "/longshot_options.ini", P + "/profile.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
+    check(allowed(rules, P + "/settings/settings.toml.part") & (W | FS_MAKE_REG | FS_REMOVE_FILE) == W | FS_MAKE_REG | FS_REMOVE_FILE,
+          "the profile's settings/ written: the file beside itself, then moved over")
+    for path in (P + "/profile.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
         check(allowed(rules, path) & W and not allowed(rules, path) & FS_MAKE_REG, "the game writes %s in place" % path)
     check((game / "language.txt").exists(), "language.txt made before its rule")
     # (the list is the profile's profile.json (the loader's), made before its rule an empty list when the profile has none;
@@ -1084,16 +1121,26 @@ def test_apply(cc, tmp_root):
     # no --user (started by itself, image.bin beside it): the user folder main() chose (hos_main.c user_dir_early, here
     # T_USER_DIR) is the one written in; the settings in the game folder, written in place; the folder itself not written
     case = fresh()
+    (case / "game/settings").mkdir(parents=True, exist_ok=True)
     rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={
-        "T_OPTIONS": str(case / "game/longshot_options.ini"), "T_USER_DIR": str(case / "home/.local/share/longshot")})
-    check(allowed(rules, str(game / "longshot_options.ini")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG and
-          not allowed(rules, str(game / "longshot_env.txt")) & W, "without --user: the settings file alone in the game folder")
+        "T_OPTIONS": str(case / "game/settings/settings.toml"), "T_USER_DIR": str(case / "home/.local/share/longshot")})
+    check(allowed(rules, str(game / "settings/settings.toml")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG and
+          not allowed(rules, str(game / "longshot_env.txt")) & W, "without --user: the settings' folder alone in the game folder")
     check(allowed(rules, str(user / "save/x")) & (W | FS_MAKE_REG) == W | FS_MAKE_REG and
           allowed(rules, str(user / "longshot_mod_items.txt")) & W and not allowed(rules, str(user / "new.txt")) & FS_MAKE_REG,
           "without --user: the user folder main() chose, its folders written, itself not")
+    # no profile: the settings in the game folder's settings/ (host/options_path.c), that folder written, so the game's
+    # settings.toml.part is made beside the file and moved over it (settings_now.rs write_whole); nothing else in the game folder
+    case = fresh()
+    (case / "game/settings").mkdir(parents=True, exist_ok=True)
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, extra={"T_OPTIONS": str(case / "game/settings/settings.toml")})
+    part = str(game / "settings/settings.toml.part")
+    check(allowed(rules, str(game / "settings")) & FS_MAKE_REG and allowed(rules, part) & (W | FS_REMOVE_FILE) == W | FS_REMOVE_FILE
+          and allowed(rules, str(game / "settings/settings.toml")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG,
+          "no profile: the game folder's settings/ written (the file written beside itself, then moved over), the game folder not")
     # (main() chose none: the game folder's user/, among the game's own folders)
     case = fresh()
-    rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/longshot_options.ini")})
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/settings/settings.toml")})
     check(allowed(rules, str(game / "user/save/x")) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "no folder chosen: the game folder's user/")
     # A launcher profile's saves/ (host/save_dir.h): its save/ and save-work/ written as the user folder's,
     # the folder itself listed and not written, nothing beside it; the user folder's own rules kept
@@ -1114,7 +1161,7 @@ def test_apply(cc, tmp_root):
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
     check(not any("the profile's saves/" in s for s in said), "no profile: no rule of its saves")
 
-    # the Headset row (headset=1 in the settings file): the active OpenXR runtime as the OpenXR loader finds it, its manifest
+    # the Headset row in settings.toml: the active OpenXR runtime as the OpenXR loader finds it, its manifest
     # read alone, its library's folder read and run, its one socket. With the row off, today's rules exactly
     def runtime(case, manifest, library, socket=None):   # (a manifest naming library, the library made, the socket's stand-in)
         manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -1397,8 +1444,8 @@ def test_source():
           plan.index("if (headset_on(options))") < plan.index("private_folders(plan.abi, &in, bus_before, 1);"),
           "the OpenXR runtime found only with the Headset row on, before the private folders and the rules")
     headset = (ROOT / "gpu/vk/vk_headset.cpp").read_text(encoding="utf-8")
-    check('!strncmp(line, "headset=", 8)' in block(headset, "bool asked() {") and
-          '!strncmp(line, "headset=", 8)' in block(plan, "static int headset_on(const char *options) {") and
+    check('options_line("headset"' in block(headset, "bool asked() {") and
+          'game_options_value("headset"' in block(plan, "static int headset_on(const char *options) {") and
           all('env_on("LONGSHOT_PREPARE_ONLY")' in b for b in (block(headset, "bool asked() {"),
                                                               block(plan, "static int headset_on(const char *options) {"))),
           "the sandbox reads the Headset row as gpu/vk/vk_headset.cpp asked does")

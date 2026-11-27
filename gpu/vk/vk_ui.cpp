@@ -6,22 +6,22 @@
 // here; the controller's D-pad, confirm and back as the menu answers them, with its repeat; the keys from the window's
 // queue, and typed text while a field is typed into, both only while the last frame said a UI window has the focus),
 // hands it over (MkwVkHost.ui_present) and keeps the frame it gets back, the host's until the next call. ui_draw
-// (menu_record, inside the overlays' ImGui frame, over the game and under the Insert menu) then draws it through ImGui's
-// draw list: no pipeline of its own (the renderer's own drawer of the contract, an SDF pass, comes with the
-// renderer's swap):
+// (menu_record, into the painter's frame list, over the game and under the Insert menu) then draws it on the painter
+// (vk_paint.h: pipelines of the renderer's own, shaders/paint.vert, paint.frag and paint_gradient.frag):
 //   1. the pages the frame drops, and its images, are given back (ui::user_texture_release: destroyed once no present in
 //      flight samples them); a fresh page gets a kept texture (Alpha8 for coverage, RGBA32 for colour glyphs), its dirty rect
 //      copied in and uploaded as only that rect; a fresh image a texture of its own. An idle frame uploads nothing;
-//   2. each batch in order, as convex polygons with ImGui's anti-aliased fringe: a shape as its rounded rect (each corner its
+//   2. each batch in order, as convex polygons with a pixel's anti-aliased fringe: a shape as its rounded rect (each corner its
 //      own radius) filled inside its border's inner edge, the border a band between the two edges (each side its own width),
-//      a shadow as a few rounded rects growing and fading (no Gaussian), a glyph as its page's part, an image (rounded), a
+//      a shadow as a few rounded rects growing and fading (no Gaussian), a radial gradient per pixel and dithered, a glyph
+//      as its page's part, an image (rounded), a
 //      mesh's triangles with their own colours. Each is cut to its clip's scissor, and to the clip's rounded rect by
 //      tessellation when it reaches one of its corners (the polygon cut by Sutherland-Hodgman, its uv and colours carried
-//      along). Colours are made ImGui's (sRGB, straight alpha), so the HDR and sRGB paths are ImGui's own.
+//      along). Colours are made the painter's (sRGB, straight alpha), so the HDR and sRGB paths are the painter's own.
 // While a field is typed into, the input method's composition comes from the host (MkwVkHost.text_compose, version 66) and its
 // windows are placed by the field's caret (text_area); a field's selection copied or cut goes on the clipboard (clipboard_put).
 // Headless (no window), the UI is ticked with no input at the shots' size and drawn into each shot by menu_record_image, as
-// the overlays are. Not done: the Colour vision mod's correction (it applies, as ImGui's vertex colours do).
+// the overlays are. Not done: the Colour vision mod's correction (it applies, as to the painter's other vertex colours).
 #include "vk_ui.h"
 
 #include <algorithm>
@@ -34,11 +34,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "imgui.h"
-#include "imgui_internal.h"   // (ImGui::ShadeVertsLinearUV: a polygon textured as AddImageRounded is)
 #include "ui_draw.h"
 #include "vk_game_font.h"   // (the game's own menu font, for the UI's fallbacks)
-#include "vk_imgui.h"       // (user_texture, user_texture_kept: the pages' and images' textures)
+#include "vk_paint.h"       // (the lists; user_texture, user_texture_kept: the pages' and images' textures)
 #include "vk_menu.h"        // (opts.menu_theme, menu_is_open)
 #include "vk_menu_hit.h"    // (to_image, to_column: the pointer in the window image's pixels, the menu column's)
 #include "vk_menu_keys.h"   // (the buttons that confirm and go back)
@@ -48,6 +46,10 @@
 
 namespace mkwvk {
 namespace {
+
+using paint::Col;
+using paint::Vec2;
+using paint::Vec4;
 
 bool usable() { return host && host->version >= 64 && host->ui_present; }
 /// The host's input method and clipboard (version 66): the composition, the caret's place, a copy
@@ -90,19 +92,19 @@ std::string debug_mod;
 
 // ---- the textures: a page's or an image's, by its id ----
 
-std::unordered_map<uint32_t, ImTextureData*> pages, images;
+std::unordered_map<uint32_t, paint::Texture*> pages, images;
 uint64_t serial_taken = 0;   // (the last frame whose textures were taken: a `same` frame changes none)
 bool took_any = false;       // (serial_taken is one: told to the host as MkwUiInput.taken, MKW_UI_IN_TAKEN)
 
-void let_go(std::unordered_map<uint32_t, ImTextureData*>& in, uint32_t id) {
+void let_go(std::unordered_map<uint32_t, paint::Texture*>& in, uint32_t id) {
     const auto it = in.find(id);
     if (it == in.end()) return;
     ui::user_texture_release(it->second);
     in.erase(it);
 }
 
-/// What the frame changed of the textures taken: drops, fresh pages and images, each page's dirty rect. Inside the ImGui
-/// frame (the textures are ImGui's, uploaded by vk_imgui.cpp's record)
+/// What the frame changed of the textures taken: drops, fresh pages and images, each page's dirty rect. Inside the painter's
+/// frame (the textures are the painter's, uploaded by vk_paint.cpp's record)
 void take_textures(const MkwUiFrame& f) {
     for (uint32_t i = 0; i < f.ndropped_pages; i++) let_go(pages, f.dropped_pages[i]);
     for (uint32_t i = 0; i < f.ndropped_images; i++) let_go(images, f.dropped_images[i]);
@@ -110,8 +112,8 @@ void take_textures(const MkwUiFrame& f) {
         const MkwUiPage& p = f.pages[i];
         if (p.fresh) {
             let_go(pages, p.id);
-            ImTextureData* t = ui::user_texture_kept((int)p.width, (int)p.height,
-                                                     p.format == MKW_UI_FORMAT_RGBA8 ? ImTextureFormat_RGBA32 : ImTextureFormat_Alpha8);
+            paint::Texture* t = ui::user_texture_kept((int)p.width, (int)p.height,
+                                                     p.format == MKW_UI_FORMAT_RGBA8 ? paint::Format::kRgba8 : paint::Format::kAlpha8);
             if (!t) {
                 if (!told_room) told_room = true, logf("vk: UI: no room for another texture (%d at most): some glyphs not drawn", ui::kUserTextures);
                 continue;
@@ -126,21 +128,21 @@ void take_textures(const MkwUiFrame& f) {
         const MkwUiImage& im = f.images[i];
         if (!im.fresh || !im.rgba) continue;
         let_go(images, im.id);
-        if (ImTextureData* t = ui::user_texture((int)im.width, (int)im.height, im.rgba)) images[im.id] = t;
+        if (paint::Texture* t = ui::user_texture((int)im.width, (int)im.height, im.rgba)) images[im.id] = t;
     }
 }
 
-ImTextureData* texture_of(uint32_t code) {
+paint::Texture* texture_of(uint32_t code) {
     if (!code) return nullptr;
     auto& in = code & MKW_UI_PAGE_BIT ? pages : images;
     const auto it = in.find(code & ~MKW_UI_PAGE_BIT);
     return it == in.end() ? nullptr : it->second;
 }
 
-// ---- drawing through ImGui ----
+// ---- drawing on the painter ----
 
-/// A linear premultiplied colour as ImGui's (sRGB-encoded, straight alpha), times k
-ImU32 col_of(const float c[4], float k = 1.0f) {
+/// A linear premultiplied colour as the painter's (sRGB-encoded, straight alpha), times k
+Col col_of(const float c[4], float k = 1.0f) {
     const float a = std::clamp(c[3] * k, 0.0f, 1.0f);
     if (a <= 0.0f) return 0;
     auto enc = [&](float v) {
@@ -148,17 +150,27 @@ ImU32 col_of(const float c[4], float k = 1.0f) {
         const float e = s <= 0.0031308f ? s * 12.92f : 1.055f * std::pow(s, 1.0f / 2.4f) - 0.055f;
         return (int)(e * 255.0f + 0.5f);
     };
-    return IM_COL32(enc(c[0]), enc(c[1]), enc(c[2]), (int)(a * 255.0f + 0.5f));
+    return paint::rgba(enc(c[0]), enc(c[1]), enc(c[2]), (int)(a * 255.0f + 0.5f));
+}
+
+/// A linear premultiplied colour sRGB-encoded with straight alpha, in full precision (a gradient's ends)
+void encoded(const float c[4], float out[4]) {
+    const float a = std::clamp(c[3], 0.0f, 1.0f);
+    for (int k = 0; k < 3; k++) {
+        const float s = a > 0.0f ? std::clamp(c[k] / c[3], 0.0f, 1.0f) : 0.0f;
+        out[k] = s <= 0.0031308f ? s * 12.92f : 1.055f * std::pow(s, 1.0f / 2.4f) - 0.055f;
+    }
+    out[3] = a;
 }
 
 /// The clip `i` of the frame pushed as a scissor (0: the whole window), over what the caller had
-void push_clip(ImDrawList* dl, const MkwUiFrame& f, uint32_t i) {
+void push_clip(paint::List* dl, const MkwUiFrame& f, uint32_t i) {
     if (i == 0 || i >= f.nclips) {
         dl->PushClipRectFullScreen();
         return;
     }
     const MkwUiClip& c = f.clips[i];
-    dl->PushClipRect(ImVec2(c.rect[0], c.rect[1]), ImVec2(c.rect[2], c.rect[3]), false);
+    dl->PushClipRect(Vec2(c.rect[0], c.rect[1]), Vec2(c.rect[2], c.rect[3]), false);
 }
 
 // ---- the geometry: rounded rects as convex polygons, cut to a clip's rounded rect by Sutherland-Hodgman ----
@@ -245,42 +257,41 @@ const Poly* rounded_clip(const MkwUiFrame& f, uint32_t i, const float box[4]) {
     return &shape;
 }
 
-ImVec2 iv(const Pt& p) { return ImVec2(p.x, p.y); }
+Vec2 iv(const Pt& p) { return Vec2(p.x, p.y); }
 
-/// A convex polygon in one colour, its edges anti-aliased by ImGui's fringe
-void fill_poly(ImDrawList* dl, const Poly& poly, ImU32 col) {
+/// A convex polygon in one colour, its edges anti-aliased by the painter's fringe
+void fill_poly(paint::List* dl, const Poly& poly, Col col) {
     if (poly.size() < 3 || !col) return;
-    static std::vector<ImVec2> pts;
+    static std::vector<Vec2> pts;
     pts.clear();
     for (const Pt& p : poly) pts.push_back(iv(p));
     dl->AddConvexPolyFilled(pts.data(), (int)pts.size(), col);
 }
 
 /// A convex polygon of the texture over `box` (its uv), in col, its edges anti-aliased (AddImageRounded's way)
-void image_poly(ImDrawList* dl, const Poly& poly, ImTextureData* tex, const float box[4], const float uv[4], ImU32 col) {
+void image_poly(paint::List* dl, const Poly& poly, paint::Texture* tex, const float box[4], const float uv[4], Col col) {
     if (poly.size() < 3 || !col) return;
-    dl->PushTexture(tex->GetTexRef());
+    dl->PushTexture(tex);
     const int first = dl->VtxBuffer.Size;
     fill_poly(dl, poly, col);
-    ImGui::ShadeVertsLinearUV(dl, first, dl->VtxBuffer.Size, ImVec2(box[0], box[1]), ImVec2(box[2], box[3]), ImVec2(uv[0], uv[1]),
-                              ImVec2(uv[2], uv[3]), true);
+    paint::shade_linear_uv(*dl, first, Vec2(box[0], box[1]), Vec2(box[2], box[3]), Vec2(uv[0], uv[1]), Vec2(uv[2], uv[3]));
     dl->PopTexture();
 }
 
-/// Triangles as they are, each vertex its own colour, on ImGui's white texel (no fringe: a mesh brings its own)
-void fan(ImDrawList* dl, const Poly& poly) {
+/// Triangles as they are, each vertex its own colour, on the white texel (no fringe: a mesh brings its own)
+void fan(paint::List* dl, const Poly& poly) {
     if (poly.size() < 3) return;
-    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    const Vec2 white = paint::white_uv();
     const int n = (int)poly.size();
     dl->PrimReserve((n - 2) * 3, n);
-    const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+    const uint32_t base = (uint32_t)dl->_VtxCurrentIdx;
     for (const Pt& p : poly) dl->PrimWriteVtx(iv(p), white, col_of(p.c));
-    for (int i = 1; i + 1 < n; i++) dl->PrimWriteIdx(base), dl->PrimWriteIdx((ImDrawIdx)(base + i)), dl->PrimWriteIdx((ImDrawIdx)(base + i + 1));
+    for (int i = 1; i + 1 < n; i++) dl->PrimWriteIdx(base), dl->PrimWriteIdx((uint32_t)(base + i)), dl->PrimWriteIdx((uint32_t)(base + i + 1));
 }
 
 /// A border's band between two rounded rects whose points pair up (outer clockwise, inner inside it): with no rounded
 /// clip, a strip with a pixel's fringe each side; cut to one, each piece of it cut alone, unfringed
-void ring(ImDrawList* dl, const Poly& outer, const Poly& inner, const float c[4], const Poly* cut) {
+void ring(paint::List* dl, const Poly& outer, const Poly& inner, const float c[4], const Poly* cut) {
     const size_t n = outer.size();
     if (n < 3 || inner.size() != n) return;
     if (cut) {
@@ -294,10 +305,10 @@ void ring(ImDrawList* dl, const Poly& outer, const Poly& inner, const float c[4]
         }
         return;
     }
-    // (each point's outward normal, its two edges' averaged: ImGui's own fringe's way)
-    auto normals = [](const Poly& p, std::vector<ImVec2>& out) {
+    // (each point's outward normal, its two edges' averaged: the painter's own fringe's way)
+    auto normals = [](const Poly& p, std::vector<Vec2>& out) {
         const size_t m = p.size();
-        out.assign(m, ImVec2(0, 0));
+        out.assign(m, Vec2(0, 0));
         auto apart = [](const Pt& u, const Pt& w) { return std::fabs(u.x - w.x) + std::fabs(u.y - w.y) > 1e-4f; };
         for (size_t i = 0; i < m; i++) {
             const Pt& b = p[i];
@@ -309,35 +320,35 @@ void ring(ImDrawList* dl, const Poly& outer, const Poly& inner, const float c[4]
             auto edge = [](const Pt& from, const Pt& to) {
                 const float x = to.y - from.y, y = from.x - to.x;   // (outward, for a clockwise polygon, y down)
                 const float l = std::sqrt(x * x + y * y);
-                return l > 1e-6f ? ImVec2(x / l, y / l) : ImVec2(0, 0);
+                return l > 1e-6f ? Vec2(x / l, y / l) : Vec2(0, 0);
             };
-            const ImVec2 e0 = edge(a, b), e1 = edge(b, d);
-            ImVec2 m2((e0.x + e1.x) * 0.5f, (e0.y + e1.y) * 0.5f);
+            const Vec2 e0 = edge(a, b), e1 = edge(b, d);
+            Vec2 m2((e0.x + e1.x) * 0.5f, (e0.y + e1.y) * 0.5f);
             const float l2 = m2.x * m2.x + m2.y * m2.y;
             if (l2 > 1e-6f) m2.x /= std::max(l2, 0.25f), m2.y /= std::max(l2, 0.25f);   // (held at sharp corners)
             out[i] = m2;
         }
     };
-    static std::vector<ImVec2> no, ni;
+    static std::vector<Vec2> no, ni;
     normals(outer, no);
     normals(inner, ni);
-    const ImU32 col = col_of(c), clear = col & ~IM_COL32_A_MASK;
-    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    const Col col = col_of(c), clear = col & ~paint::kAlphaMask;
+    const Vec2 white = paint::white_uv();
     dl->PrimReserve((int)n * 18, (int)n * 4);
-    const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+    const uint32_t base = (uint32_t)dl->_VtxCurrentIdx;
     for (size_t i = 0; i < n; i++) {   // (four a point: outer's fringe, outer's solid, inner's solid, inner's fringe)
         const Pt& o = outer[i];
         const Pt& in = inner[i];
-        dl->PrimWriteVtx(ImVec2(o.x + no[i].x * 0.5f, o.y + no[i].y * 0.5f), white, clear);
-        dl->PrimWriteVtx(ImVec2(o.x - no[i].x * 0.5f, o.y - no[i].y * 0.5f), white, col);
-        dl->PrimWriteVtx(ImVec2(in.x + ni[i].x * 0.5f, in.y + ni[i].y * 0.5f), white, col);
-        dl->PrimWriteVtx(ImVec2(in.x - ni[i].x * 0.5f, in.y - ni[i].y * 0.5f), white, clear);
+        dl->PrimWriteVtx(Vec2(o.x + no[i].x * 0.5f, o.y + no[i].y * 0.5f), white, clear);
+        dl->PrimWriteVtx(Vec2(o.x - no[i].x * 0.5f, o.y - no[i].y * 0.5f), white, col);
+        dl->PrimWriteVtx(Vec2(in.x + ni[i].x * 0.5f, in.y + ni[i].y * 0.5f), white, col);
+        dl->PrimWriteVtx(Vec2(in.x - ni[i].x * 0.5f, in.y - ni[i].y * 0.5f), white, clear);
     }
     for (size_t i = 0; i < n; i++) {
-        const ImDrawIdx a = (ImDrawIdx)(base + i * 4), b = (ImDrawIdx)(base + ((i + 1) % n) * 4);
+        const uint32_t a = (uint32_t)(base + i * 4), b = (uint32_t)(base + ((i + 1) % n) * 4);
         for (int k = 0; k < 3; k++) {   // (the three strips between this point's four and the next's)
-            dl->PrimWriteIdx((ImDrawIdx)(a + k)), dl->PrimWriteIdx((ImDrawIdx)(b + k)), dl->PrimWriteIdx((ImDrawIdx)(b + k + 1));
-            dl->PrimWriteIdx((ImDrawIdx)(a + k)), dl->PrimWriteIdx((ImDrawIdx)(b + k + 1)), dl->PrimWriteIdx((ImDrawIdx)(a + k + 1));
+            dl->PrimWriteIdx((uint32_t)(a + k)), dl->PrimWriteIdx((uint32_t)(b + k)), dl->PrimWriteIdx((uint32_t)(b + k + 1));
+            dl->PrimWriteIdx((uint32_t)(a + k)), dl->PrimWriteIdx((uint32_t)(b + k + 1)), dl->PrimWriteIdx((uint32_t)(a + k + 1));
         }
     }
 }
@@ -348,14 +359,14 @@ void box_poly(const float r[4], const float radii[4], Poly& out) {
     round_rect(r, radii ? radii : none, 0, out);
 }
 
-void draw_quad(ImDrawList* dl, const MkwUiFrame& f, const MkwUiQuad& q, ImTextureData* tex) {
+void draw_quad(paint::List* dl, const MkwUiFrame& f, const MkwUiQuad& q, paint::Texture* tex) {
     static Poly poly, inner;
     const Poly* cut = rounded_clip(f, q.clip, q.rect);
     switch (q.kind) {
-    case MKW_UI_QUAD_SHADOW: {   // (a few rounded rects growing by the blur and fading out: ImGui has no Gaussian)
+    case MKW_UI_QUAD_SHADOW: {   // (a few rounded rects growing by the blur and fading out: no Gaussian)
         const float sigma = std::max(q.blur, 0.0f);
         constexpr int kSteps = 4;
-        const ImU32 col = col_of(q.color, 1.0f / kSteps);
+        const Col col = col_of(q.color, 1.0f / kSteps);
         for (int i = kSteps; i >= 1; i--) {
             const float g = sigma * 2.0f * (float)i / kSteps;
             const float r[4] = {q.rect[0] - g, q.rect[1] - g, q.rect[2] + g, q.rect[3] + g};
@@ -369,14 +380,27 @@ void draw_quad(ImDrawList* dl, const MkwUiFrame& f, const MkwUiQuad& q, ImTextur
     case MKW_UI_QUAD_MASK:
         if (!tex) break;
         if (!cut) {   // (the common case: a glyph's texels, whole pixels, no edge)
-            dl->AddImage(tex->GetTexRef(), ImVec2(q.rect[0], q.rect[1]), ImVec2(q.rect[2], q.rect[3]), ImVec2(q.uv[0], q.uv[1]),
-                         ImVec2(q.uv[2], q.uv[3]), col_of(q.color));
+            dl->AddImage(tex, Vec2(q.rect[0], q.rect[1]), Vec2(q.rect[2], q.rect[3]), Vec2(q.uv[0], q.uv[1]),
+                         Vec2(q.uv[2], q.uv[3]), col_of(q.color));
             break;
         }
         box_poly(q.rect, nullptr, poly);
         clip_poly(poly, *cut);
         image_poly(dl, poly, tex, q.rect, q.uv, col_of(q.color));
         break;
+    case MKW_UI_QUAD_GRADIENT: {
+        box_poly(q.rect, q.radii, poly);
+        if (cut) clip_poly(poly, *cut);
+        if (poly.size() < 3) break;
+        static std::vector<Vec2> pts;
+        pts.clear();
+        for (const Pt& p : poly) pts.push_back(iv(p));
+        paint::Gradient g;
+        encoded(q.border_color, g.centre);
+        encoded(q.color, g.outer);
+        dl->AddGradient(pts.data(), (int)pts.size(), Vec2(q.uv[0], q.uv[1]), Vec2(q.uv[2], q.uv[3]), g);
+        break;
+    }
     case MKW_UI_QUAD_IMAGE:
         if (!tex) break;
         box_poly(q.rect, q.radii, poly);
@@ -417,9 +441,9 @@ void draw_quad(ImDrawList* dl, const MkwUiFrame& f, const MkwUiQuad& q, ImTextur
     }
 }
 
-/// A mesh's triangles, each with its own colours, on ImGui's white texel; each cut to the clip's rounded rect when it
+/// A mesh's triangles, each with its own colours, on the white texel; each cut to the clip's rounded rect when it
 /// reaches a corner of it
-void draw_mesh(ImDrawList* dl, const MkwUiFrame& f, const MkwUiBatch& b) {
+void draw_mesh(paint::List* dl, const MkwUiFrame& f, const MkwUiBatch& b) {
     static Poly tri;
     for (uint32_t i = 0; i + 2 < b.count; i += 3) {
         const uint32_t at = b.first + i;
@@ -477,6 +501,33 @@ bool ui_captures_input() {
 bool ui_window_focused() { return ui_captures_input(); }
 bool ui_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_TEXT) != 0; }
 
+/// The keys pressed since the last present, taken from the window's queue (so neither the menu nor the game sees them;
+/// but F1 and Insert, the menu's own, and the modifiers), into keys and as in's moves. A headless run's too: the control
+/// bridge's menu_key presses come through the same queue (l8: its headless walks never left their first tab)
+static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting) {
+    for (int vk = 0x08; vk <= 0xFE; vk++) {
+        if (vk == 0x70 || vk == 0x2D || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)) continue;
+        if (!menu_is_open() && ui_debug_vk[vk].load(std::memory_order_relaxed)) continue;   // (mods_debug_keys': it toggles the page)
+        if (!host->take_key_press(vk)) continue;
+        keys.push_back((uint16_t)vk);
+        pad_last = false;
+        switch (vk) {
+        case VK_UP: in.nav |= MKW_UI_NAV_UP; break;
+        case VK_DOWN: in.nav |= MKW_UI_NAV_DOWN; break;
+        case VK_LEFT: in.nav |= MKW_UI_NAV_LEFT; break;
+        case VK_RIGHT: in.nav |= MKW_UI_NAV_RIGHT; break;
+        case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
+        case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
+        case VK_PRIOR: in.nav |= MKW_UI_NAV_TAB_PREV; break;
+        case VK_NEXT: in.nav |= MKW_UI_NAV_TAB_NEXT; break;
+        case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
+        case 'Q': if (hosting) in.nav |= MKW_UI_NAV_TAB_PREV; break;   // (the menu's tab keys)
+        case 'E': if (hosting) in.nav |= MKW_UI_NAV_TAB_NEXT; break;
+        default: break;
+        }
+    }
+}
+
 void ui_tick() {
     if (!usable()) return;
     tell_fonts();
@@ -525,12 +576,16 @@ void ui_tick() {
         std::memcpy(in.bar_rect, host_ask.bar, sizeof in.bar_rect);
         in.host_mod = (const uint8_t*)host_ask.mod.data(), in.nhost_mod = (uint32_t)host_ask.mod.size();
         in.host_surface = host_ask.surface;
+        menu_unit_now(th, &in.menu_unit, &in.menu_safe);   // (the game side draws the menu's frame at the menu's unit)
     }
     if (!menu_is_open()) host_ask = HostAsk{};   // (asked again at the menu's next open: menu_host_ask, then its draws)
     if (dev.offscreen) {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by menu_record_image)
         if (menu_is_open()) in.flags = MKW_UI_IN_MENU_OPEN | (hosting ? MKW_UI_IN_HOSTED : 0u);
-        if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's: a headless run's only input)
+        if (hosting) in.nav = host_nav.exchange(0);   // (the menu's script's)
+        if (hosting && host->take_key_press) take_keys(in, keys, hosting);   // (and the control bridge's menu_key presses)
+        else if (const uint32_t lost = host_nav.exchange(0))
+            logf("vk: UI: the menu script's keys 0x%x not handed over: no hosted page (asked %d)", lost, asked_host ? 1 : 0);
     } else if (menu_is_open() && !hosting) {   // (the menu has every input: the UI hears that alone, and gives up its field's keyboard)
         in.flags = MKW_UI_IN_MENU_OPEN;
         if (text_on && host->take_text) {
@@ -605,26 +660,7 @@ void ui_tick() {
             } else if (host->take_key_press) {
                 // the keys: taken from the window's queue, so neither the menu nor the game sees them (but F1 and Insert,
                 // the menu's own, and the modifiers, read above)
-                for (int vk = 0x08; vk <= 0xFE; vk++) {
-                    if (vk == 0x70 || vk == 0x2D || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5)) continue;
-                    if (!host->take_key_press(vk)) continue;
-                    keys.push_back((uint16_t)vk);
-                    pad_last = false;
-                    switch (vk) {
-                    case VK_UP: in.nav |= MKW_UI_NAV_UP; break;
-                    case VK_DOWN: in.nav |= MKW_UI_NAV_DOWN; break;
-                    case VK_LEFT: in.nav |= MKW_UI_NAV_LEFT; break;
-                    case VK_RIGHT: in.nav |= MKW_UI_NAV_RIGHT; break;
-                    case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
-                    case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
-                    case VK_PRIOR: in.nav |= MKW_UI_NAV_TAB_PREV; break;
-                    case VK_NEXT: in.nav |= MKW_UI_NAV_TAB_NEXT; break;
-                    case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
-                    case 'Q': if (hosting) in.nav |= MKW_UI_NAV_TAB_PREV; break;   // (the menu's tab keys)
-                    case 'E': if (hosting) in.nav |= MKW_UI_NAV_TAB_NEXT; break;
-                    default: break;
-                    }
-                }
+                take_keys(in, keys, hosting);
             }
         }
         if (text_on && !(ours && (last & MKW_UI_OUT_TEXT)) && host->take_text) {   // (the field ended: no input method open)
@@ -697,7 +733,7 @@ void ui_shot_size(uint32_t w, uint32_t h) {
 namespace {
 
 /// Batches first to first + count drawn into dl
-void draw_batches(ImDrawList* dl, const MkwUiFrame* f, uint32_t first, uint32_t count) {
+void draw_batches(paint::List* dl, const MkwUiFrame* f, uint32_t first, uint32_t count) {
     for (uint32_t i = first; i < first + count && i < f->nbatches; i++) {
         const MkwUiBatch& b = f->batches[i];
         if (b.kind == MKW_UI_BATCH_MESH) {
@@ -706,7 +742,7 @@ void draw_batches(ImDrawList* dl, const MkwUiFrame* f, uint32_t first, uint32_t 
             dl->PopClipRect();
             continue;
         }
-        ImTextureData* tex = texture_of(b.texture);
+        paint::Texture* tex = texture_of(b.texture);
         uint32_t clip = UINT32_MAX;
         for (uint32_t k = 0; k < b.count && b.first + k < f->nquads; k++) {
             const MkwUiQuad& q = f->quads[b.first + k];
@@ -722,21 +758,21 @@ void draw_batches(ImDrawList* dl, const MkwUiFrame* f, uint32_t first, uint32_t 
 }
 
 /// What dl got from vertex v0 and command c0 on moved: each point p to to + (p - from) * k, and its alpha times a
-void transform_since(ImDrawList* dl, int v0, int c0, ImVec2 from, ImVec2 to, float k, float a) {
-    const auto at = [&](float x, float y) { return ImVec2(to.x + (x - from.x) * k, to.y + (y - from.y) * k); };
+void transform_since(paint::List* dl, int v0, int c0, Vec2 from, Vec2 to, float k, float a) {
+    const auto at = [&](float x, float y) { return Vec2(to.x + (x - from.x) * k, to.y + (y - from.y) * k); };
     if (k != 1.0f || from.x != to.x || from.y != to.y) {
         for (int v = v0; v < dl->VtxBuffer.Size; v++) dl->VtxBuffer[v].pos = at(dl->VtxBuffer[v].pos.x, dl->VtxBuffer[v].pos.y);
         for (int i = c0; i < dl->CmdBuffer.Size; i++) {   // (its own clips: what it drew stays inside them)
-            ImVec4& r = dl->CmdBuffer[i].ClipRect;
-            const ImVec2 p0 = at(r.x, r.y), p1 = at(r.z, r.w);
-            r = ImVec4(p0.x, p0.y, p1.x, p1.y);
+            Vec4& r = dl->CmdBuffer[i].ClipRect;
+            const Vec2 p0 = at(r.x, r.y), p1 = at(r.z, r.w);
+            r = Vec4(p0.x, p0.y, p1.x, p1.y);
         }
     }
     if (a < 0.999f)
         for (int v = v0; v < dl->VtxBuffer.Size; v++) {
-            ImU32& col = dl->VtxBuffer[v].col;
-            const ImU32 al = (ImU32)((float)((col >> IM_COL32_A_SHIFT) & 0xff) * a + 0.5f);
-            col = (col & ~IM_COL32_A_MASK) | (al << IM_COL32_A_SHIFT);
+            Col& col = dl->VtxBuffer[v].col;
+            const Col al = (Col)((float)((col >> paint::kAlphaShift) & 0xff) * a + 0.5f);
+            col = (col & ~paint::kAlphaMask) | (al << paint::kAlphaShift);
         }
 }
 
@@ -775,7 +811,7 @@ struct SceneLabel {
 world_layer::Atlas scene_atlas;
 std::unordered_map<uint64_t, SceneLabel> scene_labels;
 std::vector<world_layer::Label> scene_out;
-ImDrawList* scene_list = nullptr;
+paint::List* scene_list = nullptr;
 uint64_t scene_gen = 0, scene_gen_drawn = 0, scene_gen_queued = 0, scene_last = 0;
 constexpr uint64_t kSceneKeep = 600;
 bool scene_published = false;
@@ -801,7 +837,7 @@ bool scene_label(const MkwUiFrame* f, const MkwUiRoot& g, const float pic[4], co
     const float cx = (float)(L.cell.x + wl::Atlas::kPad), cy = (float)(L.cell.y + wl::Atlas::kPad);
     const int v0 = scene_list->VtxBuffer.Size, c0 = scene_list->CmdBuffer.Size;
     draw_batches(scene_list, f, g.first, g.count);
-    transform_since(scene_list, v0, c0, ImVec2(g.rect[0], g.rect[1]), ImVec2(cx, cy), 1.0f, 1.0f);
+    transform_since(scene_list, v0, c0, Vec2(g.rect[0], g.rect[1]), Vec2(cx, cy), 1.0f, 1.0f);
     wl::Label l{};
     std::memcpy(l.point, g.point, sizeof l.point);
     l.in_metres = g.metres > 0;
@@ -838,7 +874,7 @@ void occlusion_tick(const MkwUiFrame* f, bool scene_ok) {
 }
 
 /// The World group g drawn over the picture: at its point on the window's picture, scaled about it, faded
-void draw_world(ImDrawList* dl, const MkwUiFrame* f, const MkwUiRoot& g, const float pic[4], float dt) {
+void draw_world(paint::List* dl, const MkwUiFrame* f, const MkwUiRoot& g, const float pic[4], float dt) {
     float k = 1.0f;
     if (g.occlude != MKW_UI_OCCLUDE_NONE)
         if (const auto it = occlusion.find(g.key); it != occlusion.end()) {
@@ -852,13 +888,13 @@ void draw_world(ImDrawList* dl, const MkwUiFrame* f, const MkwUiRoot& g, const f
     if (a < 0.004f || !(g.scale > 0)) return;
     const int v0 = dl->VtxBuffer.Size, c0 = dl->CmdBuffer.Size;
     draw_batches(dl, f, g.first, g.count);
-    const ImVec2 to(pic[0] + g.frac[0] * pic[2], pic[1] + g.frac[1] * pic[3]);
-    transform_since(dl, v0, c0, ImVec2(g.anchor[0], g.anchor[1]), to, g.scale, a);
+    const Vec2 to(pic[0] + g.frac[0] * pic[2], pic[1] + g.frac[1] * pic[3]);
+    transform_since(dl, v0, c0, Vec2(g.anchor[0], g.anchor[1]), to, g.scale, a);
 }
 
 }  // namespace
 
-void ui_draw(ImDrawList* dl) {
+void ui_draw(paint::List* dl) {
     if (!usable() || !dl) return;
     const MkwUiFrame* f = frame;
     if (!f) return;
@@ -880,10 +916,8 @@ void ui_draw(ImDrawList* dl) {
         scene = world_labels_atlas(ui::overlay_format(), &atlas);
         if (scene) {
             if (atlas.generation != scene_gen) scene_labels.clear(), scene_atlas.clear(), scene_gen = atlas.generation;
-            if (!scene_list) scene_list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
-            scene_list->_ResetForNewFrame();
-            scene_list->PushTexture(ImGui::GetIO().Fonts->TexRef);
-            scene_list->PushClipRect(ImVec2(0, 0), ImVec2((float)atlas.w, (float)atlas.h), false);
+            if (!scene_list) scene_list = new paint::List;
+            scene_list->reset((float)atlas.w, (float)atlas.h);
             scene_out.clear();
             scene_last = presents;
         }
@@ -946,11 +980,13 @@ bool ui_hosted() {
     return false;
 }
 
-void ui_draw_hosted(ImDrawList* dl) {
+void ui_draw_hosted(paint::List* dl) {
     const MkwUiFrame* f = usable() && dl ? frame : nullptr;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)
         if (f->roots[i].kind == MKW_UI_ROOT_HOSTED) draw_batches(dl, f, f->roots[i].first, f->roots[i].count);
 }
+
+std::atomic<bool> ui_debug_vk[256];
 
 void ui_debug_toggle(const char* mod) {
     if (!mod) return;
@@ -964,7 +1000,7 @@ void ui_debug_open(const char* mod) {
     debug_mod = mod;
 }
 
-bool ui_draw_hosted_bar(ImDrawList* dl) {
+bool ui_draw_hosted_bar(paint::List* dl) {
     const MkwUiFrame* f = usable() && dl ? frame : nullptr;
     bool drawn = false;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)

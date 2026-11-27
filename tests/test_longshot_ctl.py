@@ -731,7 +731,8 @@ class Sessions(unittest.TestCase):
 
     def test_a_run_plays_a_profile_of_its_own(self):
         # (the game takes its settings, saves and start slot from a profile alone, host/longshot_profile.h: a run's copied
-        # save lands in its profile's saves/, its options in its settings.ini, never in the user folder)
+        # save lands in its profile's saves/, its options (a longshot_options.ini's lines) in its settings/settings.ini, which the game reads into
+        # settings.toml, never in the user folder)
         repo = self.root / "checkout"
         make_repo_save(repo, "kokiri-start")
         options = self.root / "options.ini"
@@ -743,7 +744,7 @@ class Sessions(unittest.TestCase):
         self.assertEqual(info["environment"]["LONGSHOT_PROFILE"], str(own))
         self.assertTrue((own / "saves" / "save" / self.m.SAVE_USER / "slot_00").is_dir(), "copied into the profile's saves")
         self.assertFalse((Path(info["user"]) / "save" / self.m.SAVE_USER).exists(), "not into the user folder's")
-        self.assertEqual((own / "settings.ini").read_text(encoding="utf-8"), "dlss=1\n")
+        self.assertEqual((own / "settings" / "settings.ini").read_text(encoding="utf-8"), "dlss=1\n")
         self.assertEqual(json.loads((own / "profile.json").read_text(encoding="utf-8")), {"v": 1, "name": session.folder.name})
         # (a profile of the caller's: played as it is, a save copied in only when its saves are empty, its settings never
         # written over)
@@ -756,10 +757,11 @@ class Sessions(unittest.TestCase):
             self.start(profile="test", repo_save="kokiri-start", repo=str(repo), env={"LONGSHOT_PROFILE": "relative"})
         with self.assertRaisesRegex(self.m.Failed, "already holds saves"):
             self.start(profile="test", repo_save="kokiri-start", repo=str(repo), env={"LONGSHOT_PROFILE": str(theirs)})
-        (theirs / "settings.ini").write_text("mine=1\n", encoding="utf-8")
+        (theirs / "settings").mkdir(exist_ok=True)
+        (theirs / "settings" / "settings.toml").write_text("[lines]\nmine = 1\n", encoding="utf-8")
         with self.assertRaisesRegex(self.m.Failed, "not written over"):
             self.start(profile="test", options=str(options), env={"LONGSHOT_PROFILE": str(theirs)})
-        self.assertEqual((theirs / "settings.ini").read_text(encoding="utf-8"), "mine=1\n")
+        self.assertEqual((theirs / "settings" / "settings.toml").read_text(encoding="utf-8"), "[lines]\nmine = 1\n")
 
     def test_repo_save_launch(self):
         repo = self.root / "checkout"

@@ -317,7 +317,7 @@ static void scan_dt(long long presents) {
    speed: walking the same 8 s at 52 and 33 fps went as far as those rates. Each present writes the rate of the last 5
    display intervals there, the rounding error carried to the next frame so that no time is lost; a step is at most
    1/15 s, as TotK Recomp's frame_rate.c (slower frames slow the game down, as on the console), at least 1/60 s (the game's
-   own limit holds it at 60). HOS_REALTIME_STEP=0: the shipping whole steps. The step is the game side's (game/game.h
+   own limit holds it at 60). The Game speed's Per frame: the shipping whole steps. The step is the game side's (game/game.h
    game_presented, game/crates/game-core's video), called from realtime_step below; the host keeps the pacing and the
    renderer's rows (the dynamic resolution, the scene format). */
 volatile int hos_fixed_resolution = 0;   /* (the hook sites dynres.* and render.fixedScale* read these: game/crates/game-core's render) */

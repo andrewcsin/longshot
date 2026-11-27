@@ -180,7 +180,10 @@ python -I scripts/dev.py queue cancel <name>   # the job and every process it st
 ```
 
 `--desc` says in a few words what a game run tests: it shows under the version in the menu (F1) and on the start-up
-screen, so a screenshot or a stream says which change it is (default: the job's name).
+screen, so a screenshot or a stream says which change it is (default: the job's name). `--set <mod id>:<key>=<value>`
+(repeatable) and `--settings <file.toml>` (a file of `settings.toml`'s form) set the game's settings for the job's runs
+alone: they join `LONGSHOT_SET`, after the environment's entries, so they win (`longshot --list-settings` names every
+setting).
 
 | Mode | For | Runs beside |
 |---|---|---|
@@ -342,7 +345,7 @@ the queue (`--mode shared`, or `--mode timing` for numbers). Ways to drive a run
   game, with no game run.
   Each run's reports, the game's log and its user folder are in the development folder's `runs/game-tests/`.
 - **Switches** in the environment, or in a test's own file named by `HOS_ENV_FILE`, with its settings in its own
-  profile's `settings.ini` (the control bridge makes one per run: `longshot_ctl.py launch --options FILE`), so the
+  profile's `settings/settings.ini` (the control bridge makes one per run: `longshot_ctl.py launch --options FILE`), so the
   player's files stay as they are. The game takes its settings, saves and start slot from a profile alone
   ([profiles](reference/profiles.md#playing-a-profile-longshot_profile)): a run of your own plays one of its own. The switches for test runs (headless, window size, build
   name, fixed time, no sound) are in [switches](reference/switches.md#switches-for-test-runs).
@@ -419,6 +422,11 @@ The checks folder holds `checks.json` (or name a file of your own); the full for
   `"gate"` is a command run before each job is queued until it exits 0, a memory check for instance.
 - Placeholders: `{checks}`, `{tree}`, `{game}` (the launch's copy), `{builder}`, `{out}` (the launch's folder),
   `{batch}`, `{group}`, `{group_out}`, `{steps}`, `{run}`.
+- `"settings"`: a settings file of `settings.toml`'s form (`["<mod id>"]` tables of settings), in the whole checks
+  file, a launch or a group, for the games it starts: passed as `LONGSHOT_SET` entries, a launch's over the file's, a
+  group's (for a `run` group's game: groups that share a launch share its game) over its launch's, and
+  `dev.py check --set <mod id>:<key>=<value>` (repeatable) over them all. A check that needs a setting says so here,
+  never in the player's profile.
 - `"known_noise"`: regexes, in a group, a launch or the whole checks file. A judge's `FAIL` line one matches is said as
   `KNOWN` and fails nothing; a crash line too, so a launch-level failure of the environment (gamescope falling back to a
   window, a missing PipeWire) goes in its launch's list. Keep each to the exact text of a failure you have understood
@@ -536,8 +544,8 @@ that went another way is seen, not taken for a result.
    action=stop` (its `path`). From the start: `HOS_INPUT_RECORD=<file>`. A recording to commit is a
    [route](reference/input.md#routes): `dev.py route record --save <name> --name <route>`. Record at the 60 cap with the
    Per frame step and `HOS_FIXED_TIME`, as a replay runs.
-2. **Play it on the change**, through the queue (`--mode shared`), with `HOS_REALTIME_STEP=0
-   HOS_FIXED_TIME=1767225600 HOS_FPS_MAX=60` as it was recorded:
+2. **Play it on the change**, through the queue (`--mode shared`), with
+   `LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 HOS_FPS_MAX=60` as it was recorded:
    - **a recording made in the game** (the menu or the bridge's `record`): in a running game, the bridge's `play
      path=<file>` or the Debug tab's Play recording page. Link is taken to the recording's age and map and put at its
      start first, so it plays from wherever the game is. Wait on `status`'s `recorder` until `mode` is `off` again;
@@ -615,7 +623,7 @@ A route that moves: `dev.py ab --route <route>` plays a route of `assets/routes/
 
 What it can't do, by hand: frame pacing on the screen (PresentMon during the same route), a profiled run first ([profile](#profile)), and an older base (build the merge base
 as a pack and compare the two packs). Run each side as `dev.py queue run NAME --mode timing -- <your run>`, with
-the settings pinned (`--options`, the run's profile's `settings.ini`) and each log's `vk: switches set` line read back.
+the settings pinned (`--options`, the run's profile's `settings/settings.ini`) and each log's `vk: switches set` line read back.
 
 ### An A/B within one run
 

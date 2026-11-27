@@ -4,7 +4,7 @@
 //! lists, the function table, the import stubs, the boot constants and the lift's runtime in `gen/rt`), the host in
 //! `host/`, and the libraries it uses (libopus, zstd's decoder, Tracy's client in a Tracy build). The renderer,
 //! `longshot_vk.so` / `longshot_vk.dll`, is a module of its own: `gpu/vk` with Eden's shader recompiler, sirit, Dear
-//! ImGui, ReShade's FX compiler and zbic's zstd.
+//! ReShade's FX compiler and zbic's zstd.
 //!
 //! Nothing is put on a command only to change an object's key: what decides an object without being a flag (a
 //! profile's content) goes in its key ([`Unit::extra`]), and the command stays what the compiler needs.
@@ -40,7 +40,7 @@ pub enum Kind {
     LiftC,
     /// A source of the tree (host/, gpu/vk's own files).
     Tree,
-    /// Third-party code (Eden's recompiler, sirit, Dear ImGui, zstd, libopus, ReShade's FX compiler, Tracy).
+    /// Third-party code (Eden's recompiler, sirit, zstd, libopus, ReShade's FX compiler, Tracy).
     ThirdParty,
     /// A file the build wrote (the fonts, the adapted preprocessor).
     Generated,
@@ -611,11 +611,6 @@ pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
 /// llvm-mingw: what NVIDIA's static library asks of Microsoft's C++ runtime.
 const NGX_MSVC_RT: &str = "vk_ngx_msvc_rt.cpp";
 
-/// The renderer's files that include Dear ImGui's headers: compiled with its include dir and defines (vk_ui.cpp: the
-/// mods' UI's drawer, through ImGui's draw list). A test checks every gpu/vk file that includes them is
-/// here.
-const IMGUI_USERS: &[&str] = &["vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp", "vk_ui.cpp"];
-
 fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[PathBuf]) -> Result<()> {
     let (o, tc, l) = (i.options, i.tc, i.layout);
     let st = &o.settings;
@@ -681,15 +676,6 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
     // no Linux library, so there the stubs say XeSS is Windows only)
     let xess_flags: Vec<String> =
         if linux { vec![] } else { vec!["-DLONGSHOT_XESS".into(), inc(&l.r("third_party/xess/inc"))] };
-    let imgui = l.r("third_party/imgui");
-    let mut imgui_flags = vec![inc(&imgui)];
-    imgui_flags.extend(s(&[
-        "-DIMGUI_IMPL_VULKAN_NO_PROTOTYPES",
-        "-DIMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS",
-        "-DIMGUI_DISABLE_WIN32_FUNCTIONS",
-        "-DIMGUI_DISABLE_DEMO_WINDOWS",
-        "-DIMGUI_DISABLE_DEBUG_TOOLS",
-    ]));
     let vu = |name: String, kind, cc: &Path, src: PathBuf, obj: String, flags: Vec<String>, tp: bool| Unit {
         name,
         module: Module::Renderer,
@@ -704,20 +690,6 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
         listed: None,
     };
     let (cc, cxx) = (&tc.cc, &tc.cxx);
-    for f in ["imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp", "backends/imgui_impl_vulkan.cpp"]
-    {
-        let name = file_name(Path::new(f));
-        let obj = format!("vk_imgui_{}.o", &name[..name.len() - 4]);
-        p.units.push(vu(
-            name,
-            Kind::ThirdParty,
-            cxx,
-            imgui.join(f),
-            obj,
-            [tpf.clone(), imgui_flags.clone()].concat(),
-            true,
-        ));
-    }
     let mut ff = tc.target.clone();
     ff.extend(pic.iter().cloned());
     ff.extend(s(&["-O0", "-g0", "-w"]));
@@ -770,9 +742,6 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String], _dirs: &[Path
             "vk_fsr4.cpp" => f.extend(fsr_flags.iter().cloned()),
             "vk_xess.cpp" => f.extend(xess_flags.iter().cloned()),
             _ => {}
-        }
-        if IMGUI_USERS.contains(&base.as_str()) {
-            f.extend(imgui_flags.iter().cloned());
         }
         let mut u = vu(base, Kind::Tree, cxx, src, format!("vk_{name}.o"), f, false);
         u.extra = pgo_extra.clone();
@@ -958,41 +927,6 @@ mod tests {
         assert_eq!(u[0].1, Listed { sha1: "s2".into(), bytes: 10, cost: 5 });
         std::fs::write(d.join("units.txt"), "../x.ll 1 1 k s 1\n").unwrap();
         assert!(lifted_units(&d).is_err());
-    }
-
-    #[test]
-    fn every_renderer_file_that_includes_imgui_gets_its_include_dir() {
-        // (vk_ui.cpp included imgui.h without being listed: the game build failed with imgui.h not found). A user
-        // includes ImGui's headers, or a header of gpu/vk that does (vk_ui_theme.h).
-        let vk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu/vk");
-        let includes = |text: &str, names: &[String]| {
-            text.lines().filter_map(|l| l.trim_start().strip_prefix("#include \"")).any(|inc| {
-                let inc = inc.split('"').next().unwrap_or("");
-                let file = inc.rsplit('/').next().unwrap_or(inc);
-                file.starts_with("imgui") || names.iter().any(|n| n == file)
-            })
-        };
-        let mut files = Vec::new();
-        for dir in [vk.clone(), vk.join("menu")] {
-            for e in std::fs::read_dir(&dir).unwrap() {
-                let p = e.unwrap().path();
-                if p.extension().is_some_and(|x| x == "cpp" || x == "h") {
-                    let name = p.file_name().unwrap().to_string_lossy().into_owned();
-                    files.push((name, std::fs::read_to_string(&p).unwrap()));
-                }
-            }
-        }
-        let headers: Vec<String> =
-            files.iter().filter(|(n, t)| n.ends_with(".h") && includes(t, &[])).map(|(n, _)| n.clone()).collect();
-        let users: Vec<&str> = files
-            .iter()
-            .filter(|(n, t)| n.ends_with(".cpp") && includes(t, &headers))
-            .map(|(n, _)| n.as_str())
-            .collect();
-        assert!(users.contains(&"vk_imgui.cpp"), "{users:?}");
-        for u in &users {
-            assert!(IMGUI_USERS.contains(u), "{u} includes ImGui's headers but is not in IMGUI_USERS");
-        }
     }
 
     #[test]

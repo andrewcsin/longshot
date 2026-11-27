@@ -2,186 +2,12 @@
 id = "system/interface"
 name = "Interface"
 version = "1.0.0"
-description = "The Insert menu's own settings and the FPS counter: the menu's size, look, language and keys, and the counter's lines."
+description = "The Insert menu's own settings: the menu's size, look, language and keys."
 author = "Longshot"
 license = "GPL-3.0-or-later"
 api = "0.1"
 permissions = []
 system = { enabled = "always", required = true }
-
-[[settings]]
-id = "fps_counter"
-type = "choice"
-options = ["Off", "FPS", "Frame time", "Graph", "Breakdown", "Dev"]
-label = "FPS counter"
-help = "Frames per second in the top right corner, and as much more as you choose."
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "gameplay", before = "bug_report", order = 100 }
-
-[[settings]]
-id = "fps_counter_position"
-type = "choice"
-options = ["Top right", "Top left", "Bottom right", "Bottom left"]
-label = "FPS counter position"
-help = "The corner the FPS counter shows in. While this menu is open it shows at the top right."
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "gameplay", before = "bug_report", order = 110 }
-
-[[settings]]
-id = "fps_counter_size"
-type = "choice"
-options = ["Auto", "Small", "Medium", "Large"]
-label = "FPS counter size"
-help = "How large the FPS counter is drawn. Auto grows with the window, as the menu does; Small, Medium and Large keep one size whatever the window, the size Auto has in a 720p, 1080p and 1440p window."
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "gameplay", before = "bug_report", order = 120 }
-
-[[settings]]
-id = "version_and_hardware_at_every_level"
-type = "toggle"
-label = "Version and hardware at every level"
-help = "The version, as this menu's banner shows it, the CPU, the GPU and its driver, and the render size and upscaler at the foot of the FPS counter at every level, not only at Dev: for screenshots and recordings. The CPU, GPU and render rows below still turn those off."
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "vram_line"
-type = "toggle"
-default = true
-label = "VRAM line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "textures_line"
-type = "toggle"
-default = true
-label = "Textures line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "draws_line"
-type = "toggle"
-default = true
-label = "Draws line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "dispatches_line"
-type = "toggle"
-default = true
-label = "Dispatches line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "render_passes_line"
-type = "toggle"
-default = true
-label = "Render passes line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "draws_skipped_line"
-type = "toggle"
-default = true
-label = "Draws skipped line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "texture_uploads_line"
-type = "toggle"
-default = true
-label = "Texture uploads line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "pipelines_built_line"
-type = "toggle"
-default = true
-label = "Pipelines built line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "gpu_slot_waits_line"
-type = "toggle"
-default = true
-label = "GPU slot waits line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "queue_submits_line"
-type = "toggle"
-default = true
-label = "Queue submits line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "write-backs_line"
-type = "toggle"
-default = true
-label = "Write-backs line"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "cpu_and_gpu_lines"
-type = "toggle"
-default = true
-label = "CPU and GPU lines"
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
-
-[[settings]]
-id = "render_lines"
-type = "toggle"
-default = true
-label = "Render lines"
-help = "Whether the FPS counter's footer shows the resolution the 3D is drawn at and what upscales it, as the last frame drew them."
-store = "options"
-presetExempt = true
-abi = ["renderer"]
-place = { tab = "fps_details" }
 
 [[settings]]
 id = "game_language"
@@ -200,7 +26,8 @@ place = { tab = "gameplay", before = "bug_report", order = 400 }
 [[settings]]
 id = "menu_language"
 type = "choice"
-options = ["Auto"]
+options = ["Auto (game's language)"]
+hints = ["Follows the game's language (language.txt in the game folder)."]
 choicesFrom = "menuLanguages"
 label = "Menu language"
 help = "The language of this menu."
@@ -213,6 +40,7 @@ place = { tab = "gameplay", before = "bug_report", order = 410 }
 id = "menu_size"
 type = "choice"
 options = ["Small", "Medium", "Large"]
+hints = ["Smaller, for a desk.", "The usual size.", "Larger, for a TV across the room."]
 default = 1
 first = 1
 label = "Menu size"
@@ -226,6 +54,7 @@ place = { tab = "gameplay", before = "bug_report", order = 200 }
 id = "menu_theme"
 type = "choice"
 options = ["Modern dark", "Classic"]
+hints = ["Slate greys with a soft blue for the selection.", "The game's own pause menu: tan and gold."]
 label = "Menu theme"
 help = "How this menu looks: Modern dark, or Classic, the game's own tan and gold."
 store = "options"

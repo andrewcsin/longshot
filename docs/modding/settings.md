@@ -76,12 +76,12 @@ At most 64 settings. Every setting has:
 
 | Field | Required | What it is |
 |---|---|---|
-| `id` | yes | A lower-case letter, then letters, digits and `_` (and `-` with a `store`), at most 64; unique in the mod. What `get` and `set` take, and with `store = "options"` its line's key in `longshot_options.ini` |
+| `id` | yes | A lower-case letter, then letters, digits and `_` (and `-` with a `store`), at most 64; unique in the mod. What `get` and `set` take, and with `store = "options"` its key in the player's `settings.toml`, under the mod's id |
 | `type` | yes | `toggle`, `choice`, `slider`, `number`, `text`, `keybind` or `color` |
 | `label` | yes | Its row's name, 1 to 128 bytes, no control character |
 | `help` | no | What the help box says when its row is selected, up to 1024 bytes |
 | `scope` | no | Where its value is kept: `global`, `profile` (the default) or `save` ([Scopes](#scopes)) |
-| `store` | no | In place of `scope`: `"options"`, kept in `longshot_options.ini` under its id, as Longshot's own settings are ([The options file](#the-options-file)); `"run"`, kept for the run alone (its default at every start) |
+| `store` | no | In place of `scope`: `"options"`, kept in the profile's `settings.toml` under its id, as Longshot's own settings are ([The options file](#the-options-file)); `"run"`, kept for the run alone (its default at every start) |
 | `restart` | no | `true`: it applies at the next start, and its row says so (the mod still reads the new value at once) |
 | `default` | no | Its value until the player changes it (each type's below) |
 | `place` | no | Its row in the Insert menu, beside Longshot's own ([Rows in the Insert menu](#rows-in-the-insert-menu)): `{"tab": "gameplay", "section": "screen", "before": "bug_report", "order": 500}` (`tab` required; `section` a heading's id, the tab's top when not given; one of `after` and `before`, a row's key; `order` a whole number, lower first among the rows at the same anchor, 0 when not given). Without one it is on the mod's page of the Mods tab alone |
@@ -90,6 +90,7 @@ At most 64 settings. Every setting has:
 | `hints` | no | (choice) a line of help an option, shown under its row in the Insert menu: as many as `options` (an empty one for none). [`setHints`](#setting-the-hints) changes them while the mod runs |
 | `defaultText` | no | (slider, number) its row's text at its default, over the number: `"100% (original)"` |
 | `displayScale` | no | (slider, number) its row shows the value times this, with as many decimals as it has (at most 4): `0.1` with `unit = "x"` shows a multiplier kept in tenths, `10`, as `1.0x`. The value kept, read and set stays the unscaled one |
+| `renamedFrom` | no | Its old id, or a list of them (newest first), after a rename: a value saved under an old id, and none under its id, is read as this setting's, then saved under its id |
 | `legacyId` | no | (Longshot's own system mods only, until input movies name settings by key) its old option number, which an input movie recorded before holds |
 | `abi`, `needs`, `choiceNeeds`, `choicesFrom`, `codec`, `first`, `shownIn`, `verb`, `confirm`, `stopsAtEnds`, `wraps`, `commitOnRelease` | no | (Longshot's own area mods only: [The engine's settings](#the-engines-settings)) a player's mod that gives one is refused |
 
@@ -110,10 +111,11 @@ A default must be one of its setting's values, or the manifest is refused and th
 
 ### The options file
 
-A setting with `store = "options"` is kept in `longshot_options.ini` as a line of its own, `<id>=<value>` (a toggle `0`
-or `1`, a choice its option's index, a number as written, a text as it is, a keybind `<key>+<pad>`), read and written
-as Longshot's own settings are: the player's file keeps it across updates, and a line already there is its value. Its
-id is the line's key, so it may hold a `-`, and it never changes once players have it. A key belongs to one mod: a mod
+A setting with `store = "options"` is kept in the profile's settings file, `settings.toml`, under the mod's id as a
+key of its own, `<id> = <value>`, read and written as Longshot's own settings are
+([the settings file](../dev/reference/profiles.md#the-settings-file)): the player's file keeps it across updates, and
+a value already there is its value. Its id is the key, so it may hold a `-`, and it never changes once players have
+it. A key belongs to one mod: a mod
 whose options key another mod's setting holds, or one of Longshot's own rows, does not start, and the Mods tab says
 why. `scope` is not given with it: the file is one for the PC.
 

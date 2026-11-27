@@ -397,7 +397,7 @@ gen/ is made from the game: like everything in the work folder, it stays on the 
 
 `build_compile::run` builds the game's executable from gen/ and `host/` (with libopus, zstd's decoder, and Tracy's
 client in a Tracy build), and the renderer, `longshot_vk.so` / `longshot_vk.dll`, from `gpu/vk` with Eden's shader
-recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run -p build-compile --example plan --
+recompiler, sirit, ReShade's FX compiler and zbic's zstd. `cargo run -p build-compile --example plan --
 --work <dir>` prints every unit it would compile and its flags.
 
 - **Levels**: lifted units at `-O1` (`LONGSHOT_IR_LEVEL`), hot units at `-O2` (`RX_HOT_OPT`), cold units (functions
@@ -435,7 +435,7 @@ recompiler, sirit, Dear ImGui, ReShade's FX compiler and zbic's zstd. `cargo run
   (1080p native, no upscaler, uncapped, RTX 3090, 3 interleaved pairs, median): Hyrule Field 124.8 against 124.7 fps,
   1 % low 104.2 against 104.6; the Market 109.7 against 109.8 fps, 1 % low 78.1 against 80.7.
 - **The prebuilt third-party objects** (`prebuilt.rs`) a release ships go into the object store by their keys, each
-  checked against its `set.json`, so a player's first build does not compile Eden, sirit, ImGui, zstd or libopus.
+  checked against its `set.json`, so a player's first build does not compile Eden, sirit, zstd or libopus.
 - **The shader stamp** (`generated/shader_stamp.rs`): a hash of the shader translator's sources (`gpu/vk/eden`,
   `gpu/vk/sirit`, `gpu/vk/compat`, `vk_shader.cpp`, `vk_bank.cpp`, `vk_state.h`; C and C++ by their tokens, so a
   comment changes nothing), compiled into the renderer. A new stamp drops the shader caches: every player translates

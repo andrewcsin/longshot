@@ -18,7 +18,7 @@ how the renderer accounts for memory and decides per PC, and the rules the code 
 | The game | [`game/`](../../../game) | Everything about the game: the hook sites (as data the lift reads) and their callbacks ([hook sites](hooks.md)), the game's features, the mods' loader, its Insert menu rows and its Rust; behind [`game/game.h`](../../../game/game.h) and [`host/game_host.h`](../../../host/game_host.h) ([the game side](#the-game-side)) |
 | The game's Rust | [`longshot-rs/`](../../../longshot-rs), [`game/crates/`](../../../game/crates) | The one staticlib the game links (`liblongshot_rs.a`): the game's crates, ported from its C one part at a time |
 | The renderer | [`gpu/vk/`](../../../gpu/vk) | The Vulkan back end: replays NVN2 command streams, translates shaders, presents, runs upscalers and frame generation |
-| Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | Eden's SM86 shader recompiler, SDL, ImGui, zstd, libopus, Tracy, the upscaler SDKs' headers. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
+| Vendored code | [`third_party/`](../../../third_party), `gpu/vk/eden`, `gpu/vk/sirit` | Eden's SM86 shader recompiler, SDL, stb_truetype, zstd, libopus, Tracy, the upscaler SDKs' headers. Each part of `third_party/` is checked against its `PROVENANCE.md`; `gpu/vk/eden` and `gpu/vk/sirit` are adapted copies kept in the tree |
 
 At run time the game is one program and one library. The lifted code and the host are linked into `longshot(.exe)`;
 the renderer is `longshot_vk.so` / `longshot_vk.dll`, which the host loads:
@@ -201,6 +201,12 @@ shaders' preparation at the build, the launcher's Play), so the shaders are prep
 - The interface between the host and the renderer is `MkwVkHost` / `MkwVkRenderer` in
   [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h). Any change to it bumps `MKWVK_API_VERSION`, and both binaries are rebuilt
   together: the renderer takes a host of its own version only, so its code never checks a host's version.
+- The overlays over the window's image (the mods' UI, the Insert menu's frame and page, the FPS counter, the ReShade
+  comparison bar) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): a pipeline (`shaders/paint.vert`,
+  `paint.frag`; another with `paint_gradient.frag` once a radial gradient is drawn) a target format, anti-aliased convex
+  shapes and stb_truetype glyphs on its lists, its textures copied in on the present's own command buffer as only the
+  rects that changed, its colours made the target's (linear for an sRGB view, HDR10 at the paper white, the Colour
+  vision mode's correction). No UI library: the menu's pages are game-ui's ([UI's draw list](ui-draw-list.md)).
 - The host publishes small samples that the renderer reads, such as the pointer (`MkwVkPointer`,
   `host/display_pointer.h`) and the frame's jitter (`MkwVkJitter`). Each sits behind a short lock of its own. The
   renderer never calls the window system for them, and no window call runs while one of those locks is held.
@@ -506,9 +512,9 @@ frame rate. `tests/test_framegen_fixed_pace.py` runs the timing functions throug
    - An app may hold only imageCount - minImageCount acquired images, so the next set's copies go out as images come
      free (`copy_up_to`), never all-or-nothing.
    - Whatever a copy reads must live through `kPresentSlotsMax` presents after it: the overlays' staging buffers and
-     old textures (`kFramesLater` in `vk_imgui.cpp`), and Dear ImGui's vertex buffers (`ImageCount`).
+     old textures (`kFramesLater` in `vk_paint.cpp`), and the painter's vertex buffers (`kRing`).
 5. **A present waits on the queue it is made on.** On the replay's graphics queue it waits behind the game's next
-   frame. A compute family's queue runs beside it and gives far more even frames (`RX_VK_PRESENT_QUEUE`,
+   frame. A compute family's queue runs beside it and gives far more even frames (the Debug tab's Present queue row, `present_queue`,
    `create_device`). It is **off by default on every PC**, because with frame generation it lost the device on
    an RTX 5080 and gave an RTX 4090 a black screen. The cause has not been found.
 6. **Under FIFO the made frames do not queue** (`fifo_catch_up` and `fifo_pick` in `vk_framegen.cpp`;
@@ -570,10 +576,11 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 Script mods describe their UI with `longshot/ui`; the game side keeps each mod's tree, checked whole at each batch
 (`game/crates/api` `services::ui`, `game/crates/ui`'s shadow). Its UI thread lays out and paints the trees into a draw
 list each present (`game/crates/ui`, `game/crates/longshot-game` `ui.rs`), and the renderer (`gpu/vk/vk_ui.cpp`) only
-uploads the atlas pages and images that changed and draws the list, through ImGui's draw list in the overlays' frame, over
-the game and under the Insert menu. The list is a contract a second renderer can implement:
-[UI's draw list](ui-draw-list.md). The channel, its caps and its elements are [game/DESIGN.md](../../../game/DESIGN.md)
-("The mods' UI in Rust"). These rules keep the threads apart and the game untouched when no mod has a UI.
+uploads the atlas pages and images that changed and draws the list on the renderer's painter (`gpu/vk/vk_paint.h`:
+pipelines of its own, `shaders/paint.vert` with `paint.frag` and `paint_gradient.frag`) in the overlays' frame, over the
+game and under the Insert menu. The list is a contract a second renderer can implement: [UI's draw
+list](ui-draw-list.md). The channel, its caps and its elements are [game/DESIGN.md](../../../game/DESIGN.md) ("The mods'
+UI in Rust"). These rules keep the threads apart and the game untouched when no mod has a UI.
 
 1. **The renderer reads one frame that never changes.** Once a present, on the thread that presents, `ui_tick` hands
    the input over and takes the frame back (`MkwVkHost.ui_present`, version 64: `game/game.h` `game_ui_present`); the
@@ -602,7 +609,7 @@ the game and under the Insert menu. The list is a contract a second renderer can
    tested here: the world layer tests each of its pixels ([the world layer](#the-world-layer), rule 7).
 6. **A mod's pictures are data the game side decodes, never work of the render thread's.** A mod's PNG is read and
    decoded by the game side on a thread of its own and capped (`services::images`, the `lsmod-images` thread); the
-   renderer copies an image into a texture once, by its id, through Dear ImGui's own texture path (`gpu/vk/vk_imgui.cpp`
+   renderer copies an image into a texture once, by its id, through the painter's texture path (`gpu/vk/vk_paint.cpp`
    `user_texture`), and gives it back when the frame drops it. With no mod image there is no decoding thread.
 
 ## Texture packs replace at upload
@@ -812,17 +819,17 @@ the shapes, the mods' glTF models (rule 8).
 5. **Data only reaches the GPU.** The quads (`world_layer.h build`: 80 bytes each, grouped by texture) are copied into the
    recording's stream (`stream_copy`, flushed with it) each frame the layer draws; a mod's image is uploaded once by its id
    through the stream (RGBA8 sRGB, sampled as linear colour; at most 32 MB a frame) and let go on the GPU timeline when no
-   list names it; texts use the bundled Libertinus Sans Bold baked once by `stb_truetype` (Dear ImGui's copy, private to
+   list names it; texts use the bundled Libertinus Sans Bold baked once by `stb_truetype` (`third_party/stb`, private to
    the file) into one R8 atlas, at the first list with a text. No shader of a mod's runs: the pipeline is the renderer's,
    one per picture format, blended where the format can be (`COLOR_ATTACHMENT_BLEND`, else not drawn, said once).
 6. **Caps.** 2,000 shapes and 16,384 primitives a mod (the game side's `LimitError`), 65,536 primitives a frame for every
    mod together and 64 images a list (`world_list.h`; the rest left out), a text 128 bytes.
 7. **World roots drawn in the scene (`occlude="depth"`) are the UI's drawing in the world layer's pass, never a wait.** The
-   thread that presents lays such a root out as any World root and draws it with Dear ImGui into its cell of one atlas
+   thread that presents lays such a root out as any World root and draws it with the painter into its cell of one atlas
    (`world_layer.h` `Atlas`: 2,048 x 1,024 texels of the overlays' own format, 64 cells, each kept while its root's size
    fits; `vk_world_layer.cpp` `world_labels_atlas` makes it at the first such root). Its list is drawn on the present's
-   own command buffer, after the frame's textures are up and before the window's pass (`vk_imgui.cpp` `offscreen`: the
-   atlas cleared whole, then the labels; the backend's vertex buffers doubled, as a frame draws twice), and the present
+   own command buffer, after the frame's textures are up and before the window's pass (`vk_paint.cpp` `offscreen`: the
+   atlas cleared whole, then the labels; the painter's vertex buffers doubled, as a frame draws twice), and the present
    publishes the labels with their points and sizes (`world_labels_publish`, under the layer's lock). The world layer
    draws each as a quad (`label_quad`: on its point, in pixels as high as the root is over the picture, or in metres),
    after the shapes, the nearest last, its texels unmultiplied, tested as rule 4 says with `hide`. The atlas is written and
@@ -887,7 +894,7 @@ reads it at the game side's start (`content::textures::recipe` checks it), befor
 Every renderer row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`,
 with the code that is theirs (state, texts, hints, actions), placed by the module itself. A row that changes the game,
 not the picture, is the game's: see [the game's rows](#the-games-rows). `gpu/vk/menu_model.h` is the model (no
-ImGui or Vulkan in it), `gpu/vk/menu_module.h` what a module includes, and `vk_menu.cpp` declares what the model builds
+drawing or Vulkan in it), `gpu/vk/menu_module.h` what a module includes, and `vk_menu.cpp` declares what the model builds
 to the menu system mod, which draws it ([settings declarations](settings-declarations.md)). The
 build compiles every `gpu/vk/menu/*.cpp`, so a new feature is a new file. A section and its rows (`gpu/vk/menu/hdr.cpp`):
 

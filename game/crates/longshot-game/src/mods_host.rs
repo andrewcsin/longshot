@@ -186,6 +186,7 @@ mod tests {
                 default_text: None,
                 display_scale: None,
                 legacy_id: None,
+                renamed_from: Vec::new(),
                 native: api::settings::NativeUse::default(),
             },
             value: value.into(),

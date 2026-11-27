@@ -504,7 +504,7 @@ for an older builder's folder that has no top-level game (a new build sweeps tha
 | `--image FILE`, `--romfs DIR`, `--user DIR` | Passed to the game as its own arguments (`--user`: its recordings and the mouse's sensitivity, never its saves or settings, which are its profile's) |
 | `--cwd DIR` | Working and cache folder; needs `--image` |
 | `--data DIR` | `XDG_DATA_HOME` for the run, so it has its own user folder (Linux) |
-| `--options FILE` | The run's settings (`longshot_options.ini`'s lines), copied as its profile's `settings.ini` |
+| `--options FILE` | The run's settings (`longshot_options.ini`'s lines), copied as its profile's `settings/settings.ini` |
 | `--headless` | `HOS_HEADLESS=1` |
 | `--env NAME=VALUE` | Any extra switch (repeatable) |
 | `--save FOLDER [--slot NN]` | Copies a save folder (or one slot, `03` or `slot_03`) into the run's profile before start. The source is only read; a destination that already has saves is refused |
@@ -516,10 +516,10 @@ for an older builder's folder that has no top-level game (a new build sweeps tha
 | `--wrapper JSON` | An argv prefix around the lifetime supervisor (for admission, such as a job queue). It must run the rest of the argv unchanged and wait for it |
 
 Every run plays a [profile](profiles.md), the one place the game takes its settings, saves and start slot from: the
-run folder's own `profile/` (`longshot_bridge.make_profile`: a `profile.json`, `settings.ini` from `--options`, and
+run folder's own `profile/` (`longshot_bridge.make_profile`: a `profile.json`, `settings/settings.ini` from `--options`, and
 `saves/` with the save copied in), given to the game as `LONGSHOT_PROFILE`. A `--env LONGSHOT_PROFILE=<folder>` (a
 whole path) plays that one instead; a save copied into it needs its saves empty, and `--options` never writes over its
-`settings.ini`. The run's manifest names it (`game_profile`).
+`settings/settings.ini`. The run's manifest names it (`game_profile`).
 
 Every run a tool starts (`launch`, `longshot_bridge.start_session`, `tours/drive.py`'s `start_game`) has the
 Discord status system mod off, `HOS_SYSTEM_MODS_OFF=discord` (`TEST_RUN_ENV`), so no test run sets a live status on the

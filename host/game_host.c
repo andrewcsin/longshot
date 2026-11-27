@@ -91,3 +91,7 @@ int hos_key_down(int vk) {
     if (vk <= 0 || vk > 255 || hos_input_taken()) return 0;
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
+int hos_key_held(int vk) {
+    if (vk <= 0 || vk > 255) return 0;
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}

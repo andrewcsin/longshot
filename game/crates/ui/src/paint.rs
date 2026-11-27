@@ -219,7 +219,26 @@ impl P<'_, '_> {
         let bw = [border[0] * s, border[2] * s, border[1] * s, border[3] * s];
         let (fill, edge) =
             (value(prop::BACKGROUND, c.visual.background), value(prop::BORDER_COLOR, c.visual.border_color));
-        self.shape(r, fade(fill, a), radii, (bw, fade(edge, a)), clip);
+        if let Some((g, centre)) = c.visual.gradient {
+            // (its fill is the gradient's outer colour: one quad, then the border alone)
+            let reach = (g.radius * s).max(1.0);
+            self.out.list.quad(
+                Quad {
+                    rect: r,
+                    uv: [r[0] + (r[2] - r[0]) * g.x, r[1] + (r[3] - r[1]) * g.y, reach, reach],
+                    color: fade(fill, a),
+                    border_color: fade(centre, a),
+                    radii,
+                    kind: quad::GRADIENT,
+                    clip,
+                    ..Quad::default()
+                },
+                Texture::None,
+            );
+            self.shape(r, [0.0; 4], radii, (bw, fade(edge, a)), clip);
+        } else {
+            self.shape(r, fade(fill, a), radii, (bw, fade(edge, a)), clip);
+        }
         let ink = fade(value(prop::COLOR, inh.color), a);
         let accent = fade(c.visual.accent, a);
         let inside = rect(r[0] + bw[0], r[1] + bw[1], r[2] - bw[2], r[3] - bw[3]);
@@ -241,6 +260,13 @@ impl P<'_, '_> {
                 props: Arc::clone(&props),
                 scrollers: scrollers.to_vec(),
             });
+        }
+        // (a control with the focus: its row's faint fill under its content, the ring over it)
+        if focused
+            && self.cx.focus.is_some_and(|(_, ring)| ring)
+            && matches!(kind, Kind::Slider | Kind::Choice | Kind::Keybind | Kind::TextInput)
+        {
+            self.shape(r, col(ColorToken::Hover), radii, ([0.0; 4], [0.0; 4]), clip);
         }
         let bar =
             self.cx.bar.filter(|b| kind == Kind::Tabs && b.0 == id).map(|b| bar_span(b.1, props.options.len(), s));
@@ -329,7 +355,7 @@ impl P<'_, '_> {
                 #[allow(clippy::cast_possible_truncation)]
                 let share = (((value - props.min) / span).clamp(0.0, 1.0)) as f32;
                 let h = r[3] - r[1];
-                let th = (h * 0.15).max(2.0);
+                let th = (h * 0.2).max(2.0);
                 let mid = (r[1] + r[3]) * 0.5;
                 let pad = h * 0.4;
                 // (its value's text at its end: its own text of the step, or the number and its unit)
@@ -339,12 +365,26 @@ impl P<'_, '_> {
                 if let Some(t) = &text {
                     let tb =
                         if rtl { rect(r[0], r[1], r[0] + room, r[3]) } else { rect(r[2] - room, r[1], r[2], r[3]) };
-                    self.label(t, tb, inh.font_size, 400.0, ink, TextAlign::Center, clip);
+                    // (its end, so the values of the rows line up on their last digit)
+                    let tb = if rtl {
+                        rect(tb[0] + pad, tb[1], tb[2], tb[3])
+                    } else {
+                        rect(tb[0], tb[1], tb[2] - pad, tb[3])
+                    };
+                    self.label(
+                        t,
+                        tb,
+                        inh.font_size,
+                        400.0,
+                        ink,
+                        if rtl { TextAlign::Start } else { TextAlign::End },
+                        clip,
+                    );
                 }
                 let track = rect(tr0, mid - th * 0.5, tr1, mid + th * 0.5);
                 let tw = track[2] - track[0];
                 let at = if rtl { track[2] - tw * share } else { track[0] + tw * share };
-                self.shape(track, col(ColorToken::SurfaceSunken), [th * 0.5; 4], ([0.0; 4], [0.0; 4]), clip);
+                self.shape(track, col(ColorToken::Border), [th * 0.5; 4], ([0.0; 4], [0.0; 4]), clip);
                 let fill =
                     if rtl { rect(at, track[1], track[2], track[3]) } else { rect(track[0], track[1], at, track[3]) };
                 self.shape(fill, accent, [th * 0.5; 4], ([0.0; 4], [0.0; 4]), clip);
@@ -359,8 +399,8 @@ impl P<'_, '_> {
                 let h = r[3] - r[1];
                 self.label(
                     "\u{2039}",
-                    rect(r[0], r[1], r[0] + h, r[3]),
-                    inh.font_size,
+                    rect(r[0], r[1] - 3.0 * s, r[0] + h, r[3] - 3.0 * s),
+                    inh.font_size * 1.4,
                     700.0,
                     accent,
                     TextAlign::Center,
@@ -368,8 +408,8 @@ impl P<'_, '_> {
                 );
                 self.label(
                     "\u{203A}",
-                    rect(r[2] - h, r[1], r[2], r[3]),
-                    inh.font_size,
+                    rect(r[2] - h, r[1] - 3.0 * s, r[2], r[3] - 3.0 * s),
+                    inh.font_size * 1.4,
                     700.0,
                     accent,
                     TextAlign::Center,
@@ -402,6 +442,7 @@ impl P<'_, '_> {
                 );
             }
             Kind::TextInput => {
+                self.shape(inside, col(ColorToken::SurfaceSunken), radii, ([0.0; 4], [0.0; 4]), clip);
                 let cut = self.out.list.clip(clip, inside, radii);
                 let pad = 12.0 * s;
                 let tr = rect(inside[0] + pad, inside[1], inside[2] - pad, inside[3]);
@@ -436,7 +477,7 @@ impl P<'_, '_> {
                         inh.font_size,
                         inh.font_weight,
                         c2,
-                        if rtl { TextAlign::End } else { TextAlign::Start },
+                        TextAlign::Center, // (editing, the caret's line starts at the start; at rest, a value is centred as a Choice's)
                         cut,
                     );
                 }

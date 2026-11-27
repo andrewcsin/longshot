@@ -63,7 +63,7 @@ pub fn hold_ms() -> i64 {
     HOLD_MS.load(Ordering::Relaxed)
 }
 
-/// The old switch's text as a hold in ms (`game_ocb_hold_ms`), for a setting kept as `HOS_OCB_HOLD_MS` was: not set or
+/// A hold's text in ms (`game_ocb_hold_ms`), written as the gone switch `HOS_OCB_HOLD_MS` took it: not set or
 /// empty, `default_ms`; a whole number of ms (at most [`HOLD_MAX_MS`]); 0, a negative whole number or `off`: 0;
 /// anything else, `default_ms`. Never below 0.
 #[must_use]

@@ -397,6 +397,13 @@ impl Services {
         Ok(())
     }
 
+    /// Whether the mod's UI asked for a flush not run yet (`mod test`'s `game.ui.pending`: its runtime asks again while a
+    /// render slice left components to render).
+    #[must_use]
+    pub fn ui_flush_pending(&self, id: &ModId) -> bool {
+        self.ui.borrow().mods.get(id).is_some_and(|u| u.flush.is_some())
+    }
+
     /// `requestFlush(fn)`: `fn` once at the end of this frame's update round.
     pub fn ui_request_flush(&self, cx: &mut CallCx<'_>, f: CallbackId) -> ApiResult<()> {
         let main = cx.main()?;

@@ -23,7 +23,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_sources  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -214,14 +215,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
-    menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
+    menu = menu_sources()   # (vk_menu.cpp and its modules' rows, #1633)
     header = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
     main_cpp = (ROOT / "gpu" / "vk" / "vk_main.cpp").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
 
-    need(menu, r'\{TAB_GRAPHICS, "V-Sync", &opts\.vsync, 0, 2, 1, tx_vsync,[^}]*hn_vsync, false, true\}',
-         "no V-Sync row on the Graphics tab (Auto, On, Off; applied at once; leaves the Quality preset alone)")
-    need(menu, r'if \(r\.value == &opts\.vsync\) return "vsync";', "the V-Sync row is not saved as vsync=")
+    # (#2434 f: the row is the graphics area mod's declaration, saved under its id; the renderer applies opts.vsync)
+    row = setting("vsync")
+    if not row or row.get("options") != ["Auto", "On", "Off"] or row.get("restart") or not row.get("presetExempt") \
+            or row.get("store") != "options" or (row.get("place") or {}).get("tab") != "graphics":
+        raise SystemExit("FAIL: no V-Sync row on the Graphics tab (Auto, On, Off; applied at once; saved as vsync=; leaves "
+                         "the Quality preset alone)")
     swap = block(main_cpp, "bool create_swapchain(")
     need(swap, r"menu_vsync\(\)", "create_swapchain does not ask the V-Sync row")
     if "RX_VK_FIFO" in swap.replace("RX_VK_FIFO=1 On", "") or 'getenv("RX_VK_IMMEDIATE")' in swap:

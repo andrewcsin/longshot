@@ -128,7 +128,9 @@ impl Node {
 
 /// Whether `text` is one JSON value by `rules`, nothing after it but white space.
 pub fn check(text: &[u8], rules: Rules) -> Result<(), JsonError> {
-    parse_bytes(text, rules).map(|_| ())
+    // (the same reading as parse's, the tree not built: no string, array or object kept but an object's keys, when
+    // the rules refuse one twice. A UI batch is checked so every flush)
+    scan(text, rules, false).map(|_| ())
 }
 
 /// The value of `text` by `rules`, with its places in the text (a byte order mark before it is skipped: the places
@@ -139,7 +141,12 @@ pub fn parse(text: &str, rules: Rules) -> Result<Node, JsonError> {
 
 /// The same over bytes that may not be UTF-8 (refused where they are not).
 pub fn parse_bytes(text: &[u8], rules: Rules) -> Result<Node, JsonError> {
-    let mut s = Scan { t: text, p: 0, rules };
+    scan(text, rules, true)
+}
+
+/// The value of `text`, its tree built when `keep` (else a node of the right places, its kind `Null`).
+fn scan(text: &[u8], rules: Rules, keep: bool) -> Result<Node, JsonError> {
+    let mut s = Scan { t: text, p: 0, rules, keep };
     if let Some(max) = rules.max_bytes
         && text.len() > max
     {
@@ -160,6 +167,8 @@ struct Scan<'a> {
     t: &'a [u8],
     p: usize,
     rules: Rules,
+    /// The tree built (parse), or only judged (check).
+    keep: bool,
 }
 
 impl Scan<'_> {
@@ -192,7 +201,10 @@ impl Scan<'_> {
         let start = self.p;
         let kind = match c {
             b'{' | b'[' => return self.container(depth),
-            b'"' => Kind::String(self.string()?),
+            b'"' => {
+                let t = self.string(self.keep)?;
+                if self.keep { Kind::String(t) } else { Kind::Null }
+            }
             b'-' | b'0'..=b'9' => Kind::Number(self.number()?),
             _ => {
                 let rest = &self.t[self.p..];
@@ -223,6 +235,10 @@ impl Scan<'_> {
         self.space();
         let mut items = Vec::new();
         let mut members = Vec::new();
+        // (when the tree is not kept: the values counted, and an object's keys kept only to find one twice)
+        let mut count = 0usize;
+        let mut keys: Vec<String> = Vec::new();
+        let want_keys = object && self.rules.refuse_duplicate_keys;
         if self.at() == Some(close) {
             self.p += 1;
         } else {
@@ -232,7 +248,7 @@ impl Scan<'_> {
                     if self.at() != Some(b'"') {
                         return Err(self.fail("an object's key that is not a string"));
                     }
-                    let k = self.string()?;
+                    let k = self.string(self.keep || want_keys)?;
                     self.space();
                     if self.at() != Some(b':') {
                         return Err(self.fail("no ':' after a key"));
@@ -243,12 +259,16 @@ impl Scan<'_> {
                     None
                 };
                 let v = self.value(depth + 1)?;
+                count += 1;
                 match key {
-                    Some(k) => members.push((k, v)),
-                    None => items.push(v),
+                    Some(k) if self.keep => members.push((k, v)),
+                    Some(k) if want_keys => keys.push(k),
+                    Some(_) => {}
+                    None if self.keep => items.push(v),
+                    None => {}
                 }
                 if let Some(cap) = self.rules.members
-                    && items.len() + members.len() > cap
+                    && count > cap
                 {
                     return Err(
                         self.fail(format!("more than {cap} values in one {}", if object { "object" } else { "array" }))
@@ -271,9 +291,13 @@ impl Scan<'_> {
                 }
             }
         }
-        if object && self.rules.refuse_duplicate_keys && members.len() > 1 {
+        if want_keys && count > 1 {
             // (sorted, not each with every earlier one: a file of a hundred thousand keys took seconds that way)
-            let mut keys: Vec<&str> = members.iter().map(|(k, _)| k.as_str()).collect();
+            let mut keys: Vec<&str> = if self.keep {
+                members.iter().map(|(k, _)| k.as_str()).collect()
+            } else {
+                keys.iter().map(String::as_str).collect()
+            };
             keys.sort_unstable();
             if let Some(w) = keys.windows(2).find(|w| w[0] == w[1]) {
                 let twice: String = w[0].chars().take(60).collect();
@@ -294,8 +318,8 @@ impl Scan<'_> {
         Some(v)
     }
 
-    /// At the opening quote: the decoded string, past its closing quote.
-    fn string(&mut self) -> Result<String, JsonError> {
+    /// At the opening quote: the decoded string (when `keep`; else only judged, "" given), past its closing quote.
+    fn string(&mut self, keep: bool) -> Result<String, JsonError> {
         self.p += 1;
         let mut out = Vec::new();
         loop {
@@ -321,15 +345,19 @@ impl Scan<'_> {
                         b'u' => self.escape()?,
                         _ => return Err(self.fail("a bad escape in a string")),
                     };
-                    let mut b = [0; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
+                    if keep {
+                        let mut b = [0; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
+                    }
                 }
                 _ => {
                     let n = utf8_len(&self.t[self.p..]);
                     if n == 0 {
                         return Err(self.fail("text that is not UTF-8"));
                     }
-                    out.extend_from_slice(&self.t[self.p..self.p + n]);
+                    if keep {
+                        out.extend_from_slice(&self.t[self.p..self.p + n]);
+                    }
                     self.p += n;
                 }
             }
@@ -525,7 +553,18 @@ mod tests {
         ];
         for t in bad {
             assert!(parse(t, Rules::MANIFEST).is_err(), "{t}");
+            // (check, which builds no tree, judges alike, at the same place)
+            assert_eq!(
+                check(t.as_bytes(), Rules::MANIFEST).unwrap_err(),
+                parse(t, Rules::MANIFEST).unwrap_err(),
+                "{t}"
+            );
         }
+        let few = Rules { members: Some(2), ..Rules::MANIFEST };
+        for t in ["[1,2,3]", "{\"a\":1,\"b\":2,\"c\":3}", "{\"k\":{\"x\":\"\\u00e9\",\"x\":1}}"] {
+            assert_eq!(check(t.as_bytes(), few).unwrap_err(), parse(t, few).unwrap_err(), "{t}");
+        }
+        assert!(check("{\"a\":[1,\"\\u00e9\",{\"b\":null}],\"c\":\"d\"}".as_bytes(), Rules::MANIFEST).is_ok());
         assert!(parse("\u{feff}{\"a\":[1,2,{\"b\":null}]}", Rules::MANIFEST).is_ok());
         assert!(parse("{\"a\":1,\"a\":2}", Rules::LIST).is_ok(), "the list keeps keys twice");
         let deep = format!("{}{}", "[".repeat(64), "]".repeat(64));

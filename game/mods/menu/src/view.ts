@@ -45,7 +45,7 @@ function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], byKey: Re
       section = e.heading;
       out.push(own("heading", e.heading, panel.key, e.heading, tr(e.label)));
     } else if ("link" in e) {
-      out.push(own("link", e.link, panel.key, section, tr(e.label), e.opens));
+      out.push(own("link", e.link, panel.key, section, tr(e.label), e.opens, e.help ? tr(e.help) : ""));
     } else {
       const o = OWN[e.own];
       out.push(own("line", e.own, panel.key, section, tr(o.label), "", o.help ? tr(o.help) : ""));
@@ -95,7 +95,8 @@ function panelLines(panel: Panel, onPage: readonly SettingsHostDecl[], byKey: Re
 /** The menu as it lays it out: its tabs and pages first, then each one's lines in order (`panelLines`), from the
  *  settings' declarations (`decls`, keyed by .ini key) and the menu's own layout (layout.ts). `tr` puts the layout's
  *  English in the menu's language. */
-export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string) => string): SettingsHostDecl[] {
+export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string) => string, only?: string | null):
+  SettingsHostDecl[] {
   const byKey = new Map(decls.map((d) => [d.key, d]));
   // (each page's declarations gathered once: every panel scanning every declaration was the first open's cost)
   const byPage = new Map<string, SettingsHostDecl[]>();
@@ -109,8 +110,16 @@ export function laidOut(decls: readonly SettingsHostDecl[], tr: (english: string
   return [
     ...TABS.map((p) => own("tab", p.key, "", "", tr(p.label))),
     ...PAGES.map((p) => own("page", p.key, "", "", tr(p.label))),
-    ...[...TABS, ...PAGES].flatMap((p) => panelLines(p, byPage.get(p.key) ?? [], byKey, tr)),
+    ...[...TABS, ...PAGES].filter((p) => only === undefined || p.key === only)
+      .flatMap((p) => panelLines(p, byPage.get(p.key) ?? [], byKey, tr)),
   ];
+}
+
+/** The row keys the layout puts on a tab or page (`settingsHost.decls` reads them with the rows whose place is there:
+ *  the page's own, a page at a time). */
+export function panelKeys(page: string): string[] {
+  const p = [...TABS, ...PAGES].find((x) => x.key === page);
+  return p ? p.entries.flatMap((e) => (typeof e === "string" ? [e] : [])) : [];
 }
 
 /** The Microphone level line's two texts, as the renderer's meter said them (keys in English and their values, for
@@ -144,18 +153,19 @@ function defaultJoin(key: string, vars: string[]): string {
 }
 
 /** The renderer's question as the menu asks it (status().question): its title, its sentence (a key and its values),
- *  the line under it, and its two buttons' words (no first, then yes); null for none. `seconds`: the preview's left;
+ *  the line under it, its two buttons' words (no first, then yes) and which is chosen first; null for none. `seconds`: the preview's left;
  *  `names`: the settings a restart applies, already in the menu's language. */
 export function questionOf(question: string, seconds: number, names: string): {
   readonly title: string; readonly text: { key: string; vars: (number | string)[] }; readonly hint: string;
-  readonly no: string; readonly yes: string;
+  readonly no: string; readonly yes: string; readonly yesDefault: boolean;
 } | null {
   if (question === "keep")
     return { title: "Keep changes?", text: { key: "Restoring in %d seconds.", vars: [seconds] }, hint: "", no: "No",
-      yes: "Yes" };
+      yes: "Yes", yesDefault: false };
   if (question === "restart")
     return { title: "Restart Needed", text: { key: "Restart to apply %s?", vars: [names] },
-      hint: "Progress since your last save is lost.", no: "Later", yes: "Restart Now" };
+      hint: "Progress since your last save is lost.", no: "Later", yes: "Restart Now",
+      yesDefault: true };
   return null;
 }
 
@@ -207,6 +217,8 @@ export interface View {
   readonly tab: number;
   readonly page: { readonly id: string; readonly label: string } | null;
   readonly asking: Asking | null;
+  /** The page Back left (its link takes the focus again), null none. */
+  readonly came?: string | null;
 }
 
 export const START: View = { tab: 0, page: null, asking: null };

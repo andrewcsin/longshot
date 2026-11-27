@@ -46,14 +46,14 @@
 #include "shaders/model_frag_spv.h"
 #include "shaders/model_vert_spv.h"
 
-// (the font's letters: stb_truetype as Dear ImGui ships it, a private copy in this file only)
+// (the font's letters: stb_truetype (third_party/stb), a private copy in this file only)
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
-#include "../../third_party/imgui/imstb_truetype.h"
+#include "../../third_party/stb/imstb_truetype.h"
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
-// (the builder's generated ui_fonts.cpp: the bundled fonts, as vk_imgui.cpp names them)
+// (the builder's generated ui_fonts.cpp: the bundled fonts, as vk_paint.cpp names them)
 extern const unsigned longshot_font_strong_size;
 extern const unsigned char longshot_font_strong[];
 
@@ -953,7 +953,7 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {
         draw(quads, *t, g.first, g.count);
     }
     // the World roots drawn in the scene, after the shapes (as the UI over them), farther ones first: the atlas the thread that
-    // presents drew them into, on an earlier submit of this queue (vk_imgui.cpp offscreen; full_barrier above), in
+    // presents drew them into, on an earlier submit of this queue (vk_paint.cpp offscreen; full_barrier above), in
     // SHADER_READ_ONLY_OPTIMAL as it leaves it
     if (!s.label_quads.empty()) draw(label_quads, s.atlas, 0, (uint32_t)s.label_quads.size());
     vkCmdEndRendering(cmd);

@@ -55,6 +55,16 @@ def T(pid, name, mode, state="waiting", t=0, prio="normal", **k):
     return dict(pid=pid, name=name, mode=mode, gpu=gpu, cpu=cpu, state=state, t=t, prio=prio, **k)
 
 
+class ScopeUnit(unittest.TestCase):
+    def test_two_jobs_of_one_name_in_one_process_get_scopes_of_their_own(self):
+        # (dev.py packs builder runs longshot-builder's compile twice in one process: the first job's scope lived on
+        # (an sccache server it started stays in it), and the second's systemd-run failed: "Unit ... was already
+        # loaded", the build with it)
+        a, b = T(4242, "longshot-builder", "build", t=100.0), T(4242, "longshot-builder", "build", t=160.5)
+        self.assertNotEqual(q.scope_unit(a), q.scope_unit(b))
+        self.assertEqual(q.scope_unit(a), q.scope_unit(dict(a)), "the same job: the same scope (cancel finds it)")
+
+
 class Rules(unittest.TestCase):
     def test_timing_and_builds_never_together(self):
         ts = [T(1, "b0", "build", "active"), T(2, "fps", "timing", t=1)]

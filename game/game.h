@@ -254,7 +254,8 @@ void game_setting_set(const char *key, int value);
 void game_setting_text(const char *key, int value, char *out, size_t cap);
 void game_setting_hint(const char *key, int value, char *out, size_t cap);
 /* (#2434 step d) The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL before
-   game_init. Valid until two more changes: read a field per use (host/game_settings.h). Any thread */
+   game_init. Each snapshot handed out stays valid for the run (never freed); read the pointer again for the values now
+   (host/game_settings.h). Any thread */
 struct LsSettings;
 const struct LsSettings *game_settings(void);
 /* The settings as this run started with them (what applies at the next start is read from it), NULL before game_init:
@@ -507,7 +508,8 @@ struct MkwUiInput;
 struct MkwUiOutput;
 /* This present's input handed to the UI thread (copied before it returns), and the newest frame it has finished: the
    renderer's until the next call (the one it held before goes back to the game side). *out what the UI asks of the
-   renderer, as of that frame. NULL while nothing shows. The thread that presents, one caller */
+   renderer, as of that frame. NULL while nothing shows. Called by one thread at a time (the renderer's presents: the
+   start-up screen's paint thread, then the game's), the frame and *out's texts read only until the next call */
 const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t width, uint32_t height,
                                            struct MkwUiOutput *out);
 /* The Menu theme the UI's tokens resolve against: 0 Modern dark, 1 Classic. Any thread */

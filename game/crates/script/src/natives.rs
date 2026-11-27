@@ -146,6 +146,7 @@ pub static NATIVES: &[NativeSpec] = &[
         rejects: false,
     },
     ui(NativeGroup::Ui, "showGameHud", 1, show_game_hud),
+    ui(NativeGroup::Ui, "sliceFibers", 0, slice_fibers),
     // (the inspector and the loader's switches, a system mod's: api::services::inspect)
     tg("inspect", 0, false, inspect),
     tg("logs", 1, false, logs),
@@ -153,6 +154,17 @@ pub static NATIVES: &[NativeSpec] = &[
     tg("setEnabled", 2, false, set_enabled),
     tg("reload", 1, false, reload),
 ];
+
+/// Components a flush renders at most under the fake host (`mod test`), 0 in the game: there a flush renders for 2 ms of
+/// the wall clock, which a busy PC (a CI runner) stretches, so a test's page would take more frames; a count makes the
+/// test's frames the same on every PC.
+pub const FAKE_SLICE_FIBERS: i64 = 24;
+
+/// UI's `sliceFibers()`: [`FAKE_SLICE_FIBERS`] under the fake host, 0 (the wall clock's slice) in the game.
+#[allow(clippy::unnecessary_wraps, reason = "a native member's call")]
+fn slice_fibers(_s: &Services, _cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
+    Ok(Value::Int(if host_sys::FAKE { FAKE_SLICE_FIBERS } else { 0 }))
+}
 
 /// UI's `commit(ops)`: a batch of the next channel (its JSON text) checked whole; `false` refused (a fault).
 fn ui_commit(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {

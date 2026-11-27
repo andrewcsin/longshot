@@ -21,6 +21,8 @@ profile-mods.workspace = true
 content.workspace = true
 script.workspace = true
 serde_json.workspace = true
+# (the player's settings file, settings.toml: src/settings_file.rs)
+toml.workspace = true
 thiserror.workspace = true
 # (the native system mods, each game/mods/<name> with a Cargo.toml: build.rs makes the registry of them, src/registry.rs;
 # tests/registry.rs holds this list to the folders)
@@ -48,6 +50,7 @@ api = { path = "../api", default-features = false }
 schema.workspace = true
 
 [dev-dependencies]
+game-ui = { workspace = true, features = ["reference"] }
 host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }

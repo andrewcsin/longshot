@@ -33,6 +33,7 @@ place = { tab = "debug", after = "save_pipeline_list", order = 10 }
 id = "robust_buffers"
 type = "choice"
 options = ["Auto", "Off", "On"]
+hints = ["On, on every card.", "Can be faster on some NVIDIA cards.", "Always on."]
 label = "Robust buffers"
 help = "Bounds-checked buffer reads: a read past a buffer's end is dropped instead of stopping the GPU. Applies after a restart."
 store = "options"
@@ -64,6 +65,12 @@ place = { tab = "debug", section = "input_recording" }
 id = "drift_correction"
 type = "choice"
 options = ["Off", "Every update", "Every second", "Every 5 s"]
+hints = [
+  "Off: a replay puts nothing back, so it shows exactly where the game first goes its own way.",
+  "Link and the camera are put back on the recording at every update while Link is within 1 m of it.",
+  "Link and the camera are put back on the recording once a second while Link is within 1 m of it.",
+  "Link and the camera are put back on the recording every 5 seconds while Link is within 1 m of it.",
+]
 default = 1
 label = "Drift correction"
 help = "How often a replay puts Link and the camera back on the recording while they are close to it. The game does not always run the same twice; Off shows where it first goes its own way."
@@ -155,6 +162,11 @@ place = { tab = "debug", after = "save_pipeline_list", order = 40 }
 id = "threaded_rendering"
 type = "choice"
 options = ["Auto", "On", "Off"]
+hints = [
+  "On with 4 or more processor cores for the game, Off with fewer or where ruled out (recorder thread alone with 6 or more when buffer pools have no mirrors).",
+  "The picture is drawn on threads of its own while the game goes on to its next frame. Still being tested: it can show flashes.",
+  "The picture is drawn on the game's own thread, as before.",
+]
 label = "Threaded rendering"
 help = "Draws the picture on threads of its own, beside the game's, on a processor with threads to spare. Applies after a restart."
 store = "options"

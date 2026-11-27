@@ -1,6 +1,7 @@
 //! A mod's tree as the main thread keeps it: enough to check a batch whole (ids, kinds, links, props, mounts, styles
-//! and every cap) and to tell the UI thread what was kept. A batch is applied to a copy, which replaces the tree only
-//! when every op held; so a refused batch changes nothing, and the UI thread never sees it.
+//! and every cap) and to tell the UI thread what was kept. A batch is applied in place, each node it touches noted as it
+//! was first (a journal: what the batch touched, not the whole tree), and undone when an op is refused; so a refused
+//! batch changes nothing, and the UI thread never sees it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -33,6 +34,7 @@ impl Grants {
             Surface::Settings | Surface::Debug => self.settings,
             Surface::World => self.world,
             Surface::Slot { .. } => self.hud || self.window || self.settings,
+            Surface::Screen => false,
         }
     }
 }
@@ -55,6 +57,14 @@ pub struct Shadow {
 }
 
 type R<T = ()> = Result<T, String>;
+
+/// What a batch changed, to undo it when one of its ops is refused: each node it touched as it was before the batch
+/// (`None`: it had none of that id), and the whole tree as a reset found it.
+#[derive(Default)]
+struct Journal {
+    nodes: HashMap<u32, Option<Node>>,
+    before_reset: Option<HashMap<u32, Node>>,
+}
 
 impl Shadow {
     /// Nodes it has.
@@ -99,14 +109,43 @@ impl Shadow {
     /// refused (nothing changed). `src` checks an Image's path.
     pub fn commit(&mut self, batch: &Value, grants: Grants, src: &dyn Fn(&str) -> R) -> Result<Vec<Change>, Refused> {
         let list = ops::parse(batch)?;
-        let mut next = self.clone();
+        let styles = self.styles.clone();
+        let mut j = Journal::default();
         let mut gone = HashSet::new();
         let mut out = Vec::with_capacity(list.len());
         for (at, op) in list.iter().enumerate() {
-            next.apply(op, grants, src, &mut gone, &mut out).map_err(|why| Refused { at, op: op.name(), why })?;
+            if let Err(why) = self.apply(op, grants, src, &mut gone, &mut out, &mut j) {
+                self.undo(j, styles);
+                return Err(Refused { at, op: op.name(), why });
+            }
         }
-        *self = next;
         Ok(out)
+    }
+
+    /// Node `id` noted in the journal as it is now, before the batch first changes it (after a reset, the tree the
+    /// reset found is noted whole).
+    fn touch(&self, j: &mut Journal, id: u32) {
+        if j.before_reset.is_none() {
+            j.nodes.entry(id).or_insert_with(|| self.nodes.get(&id).cloned());
+        }
+    }
+
+    /// The tree as it was before the batch the journal is of.
+    fn undo(&mut self, j: Journal, styles: HashSet<u32>) {
+        if let Some(all) = j.before_reset {
+            self.nodes = all;
+        }
+        for (id, was) in j.nodes {
+            match was {
+                Some(n) => {
+                    self.nodes.insert(id, n);
+                }
+                None => {
+                    self.nodes.remove(&id);
+                }
+            }
+        }
+        self.styles = styles;
     }
 
     fn get(&self, id: u32) -> R<&Node> {
@@ -152,8 +191,10 @@ impl Shadow {
         out
     }
 
-    fn unlink(&mut self, id: u32) {
+    fn unlink(&mut self, id: u32, j: &mut Journal) {
         let parent = self.nodes.get(&id).map_or(0, |n| n.parent);
+        self.touch(j, parent);
+        self.touch(j, id);
         if let Some(p) = self.nodes.get_mut(&parent) {
             p.children.retain(|c| *c != id);
         }
@@ -170,6 +211,7 @@ impl Shadow {
         src: &dyn Fn(&str) -> R,
         gone: &mut HashSet<u32>,
         out: &mut Vec<Change>,
+        j: &mut Journal,
     ) -> R {
         match *op {
             Op::Style(sid, def) => {
@@ -214,6 +256,7 @@ impl Shadow {
                     p.apply(kind, o, src)?;
                 }
                 let p = Arc::new(p);
+                self.touch(j, id);
                 self.nodes.insert(
                     id,
                     Node { kind, parent: 0, children: Vec::new(), props: Arc::clone(&p), mount: None, draw: None },
@@ -225,6 +268,7 @@ impl Shadow {
                 let mut p = (*n.props).clone();
                 p.apply(n.kind, props, src)?;
                 let p = Arc::new(p);
+                self.touch(j, id);
                 if let Some(n) = self.nodes.get_mut(&id) {
                     n.props = Arc::clone(&p);
                 }
@@ -263,7 +307,8 @@ impl Shadow {
                 if self.depth_above(parent) + self.height(id) > caps::DEPTH {
                     return Err(format!("a tree is at most {} deep", caps::DEPTH));
                 }
-                self.unlink(id);
+                self.unlink(id, j);
+                self.touch(j, parent);
                 if let Some(n) = self.nodes.get_mut(&id) {
                     n.parent = parent;
                 }
@@ -278,16 +323,23 @@ impl Shadow {
             }
             Op::Remove(id) => {
                 self.get(id)?;
-                self.unlink(id);
+                self.unlink(id, j);
                 for x in self.subtree(id) {
+                    self.touch(j, x);
                     self.nodes.remove(&x);
                     gone.insert(x);
                 }
                 out.push(Change::Remove(id));
             }
             Op::Reset => {
-                gone.extend(self.nodes.keys().copied());
-                self.nodes.clear();
+                // (everything goes at once, with no exit played (the UI thread's Change::Reset): an id is free again
+                // in the same batch, as a screen built anew after a reset reuses its own)
+                gone.clear();
+                if j.before_reset.is_none() {
+                    j.before_reset = Some(std::mem::take(&mut self.nodes));
+                } else {
+                    self.nodes.clear();
+                }
                 self.styles.clear();
                 out.push(Change::Reset);
             }
@@ -319,10 +371,12 @@ impl Shadow {
                     Surface::Debug => (1, count(&|s| s == Surface::Debug)),
                     Surface::World => (caps::WORLD_ROOTS, count(&|s| s == Surface::World)),
                     Surface::Slot { .. } => (caps::SLOT_FILLS, count(&|s| matches!(s, Surface::Slot { .. }))),
+                    Surface::Screen => (1, count(&|s| s == Surface::Screen)),
                 };
                 if many >= most {
                     return Err(format!("a mod has at most {most} {} mounted", surface_name(surface)));
                 }
+                self.touch(j, id);
                 if let Some(n) = self.nodes.get_mut(&id) {
                     n.mount = Some(surface);
                 }
@@ -332,6 +386,7 @@ impl Shadow {
                 if self.get(id)?.mount.is_none() {
                     return Err(format!("node {id} is not mounted"));
                 }
+                self.touch(j, id);
                 if let Some(n) = self.nodes.get_mut(&id) {
                     n.mount = None;
                 }
@@ -351,6 +406,7 @@ impl Shadow {
                 for s in list.images() {
                     src(s).map_err(|e| format!("an image's src: {e}"))?;
                 }
+                self.touch(j, id);
                 if let Some(n) = self.nodes.get_mut(&id) {
                     n.draw = Some(Arc::clone(&list));
                 }
@@ -369,6 +425,7 @@ fn surface_name(s: Surface) -> &'static str {
         Surface::Slot { .. } => "slot filler",
         Surface::Settings => "settings page",
         Surface::Debug => "debug page",
+        Surface::Screen => "screen",
     }
 }
 
@@ -408,6 +465,44 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_batch_undoes_every_op_before_it_a_reset_too() {
+        let mut s = Shadow::default();
+        let tree = json!([
+            ["style", 1, {"padding": 4}],
+            ["create", 1, "Box", null],
+            ["create", 2, "Text", {"style": 1}],
+            ["create", 3, "Box", null],
+            ["insert", 1, 2, 0],
+            ["insert", 1, 3, 0],
+            ["mount", 1, "hud", null]
+        ]);
+        s.commit(&tree, ALL, &ok).unwrap();
+        let seen = |s: &Shadow| {
+            let mut v: Vec<_> = s.nodes.iter().map(|(k, n)| (*k, format!("{n:?}"))).collect();
+            v.sort();
+            format!("{:?}", (v, s.styles.iter().copied().collect::<BTreeSet<_>>()))
+        };
+        let before = seen(&s);
+        // (moved, changed, made, removed, a style added: then an op refused)
+        let bad = json!([
+            ["insert", 1, 3, 2],
+            ["set", 2, {"style": null}],
+            ["style", 2, {"padding": 8}],
+            ["create", 4, "Box", null],
+            ["insert", 3, 4, 0],
+            ["remove", 2],
+            ["unmount", 1],
+            ["insert", 2, 9, 0]
+        ]);
+        assert!(s.commit(&bad, ALL, &ok).is_err());
+        assert_eq!(seen(&s), before, "every op undone");
+        let reset =
+            json!([["remove", 3], ["reset"], ["create", 1, "Box", null], ["create", 5, "Box", null], ["unstyle", 1]]);
+        assert!(s.commit(&reset, ALL, &ok).is_err());
+        assert_eq!(seen(&s), before, "a reset undone too");
+    }
+
+    #[test]
     fn cycles_mounts_and_permissions_are_refused() {
         let mut s = Shadow::default();
         s.commit(&json!([["create", 1, "Box", null], ["create", 2, "Box", null], ["insert", 1, 2, 0]]), ALL, &ok)
@@ -427,6 +522,17 @@ mod tests {
         s.commit(&json!([["remove", 1]]), ALL, &ok).unwrap();
         s.commit(&json!([["create", 1, "Box", null]]), ALL, &ok).unwrap();
         assert!(s.commit(&json!([["style", 7, {"padding": 8}]]), ALL, &ok).unwrap_err().why.contains("never changes"));
+    }
+
+    #[test]
+    fn after_a_reset_every_id_is_free_in_the_same_batch() {
+        // (a screen built anew each time, its own ids again: the engine's start-up screen, the menu frame)
+        let mut s = Shadow::default();
+        let tree = json!([["reset"], ["style", 1, {"padding": 4}], ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null]]);
+        s.commit(&tree, ALL, &ok).unwrap();
+        let again = s.commit(&tree, ALL, &ok).unwrap();
+        assert!(matches!(again.first(), Some(Change::Reset)));
+        assert_eq!(s.len(), 1);
     }
 
     #[test]

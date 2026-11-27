@@ -106,11 +106,12 @@ const s = styles({
   with `styles()` at the top of a module, and give widgets their changing numbers as props (`value`) rather than a new
   style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
-  `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`,
-  `$selected`. A length is virtual px of the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`,
-  `$text.body`, `$text.large`, `$text.title`, `$space.0` to `$space.8`, `$radius`, `$row`. Tokens are sent as tokens
-  and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic), so a mod
-  styled by tokens follows it, and a theme change costs the mod nothing.
+  `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
+  `$hover`, `$backdrop`, `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
+  the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`, `$text.body`, `$text.large`, `$text.title`,
+  `$space.0` to `$space.8`, `$radius`, `$radius.pill` (round ends in Modern dark, square in Classic), `$row`. Tokens are
+  sent as tokens and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic),
+  so a mod styled by tokens follows it, and a theme change costs the mod nothing.
 - **The keys are the libraries' own.** A resolved style is taffy's `Style` (the layout), parley's text properties and a
   small visual of UI's (fill, border colour, corners, shadow, opacity); each key is one of those fields by its own name,
   camelCase, so what taffy's and parley's documentation say of a field holds here. The sides (`padding`, `margin`,
@@ -130,8 +131,10 @@ game/DESIGN.md, "Styles"; the types say each):
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
   `wordSpacing`, `textAlign`, `textWrapMode`;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
-  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`), `opacity`, `accent`, `translate` (`{ x, y }`) and
-  `scale`, which move and scale the node as painted, its children with it, keeping its place in the layout;
+  bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`), `radialGradient` (`{ x, y, radius, color }`: a soft
+  light, `color` at `x`, `y` of the box, fractions, fading to the box's `background` `radius` virtual px away; the game
+  dithers it, so it shows no bands, where a large `boxShadow` blur does), `opacity`, `accent`, `translate` (`{ x, y }`)
+  and `scale`, which move and scale the node as painted, its children with it, keeping its place in the layout;
 - **animation** ([below](#animation)): `transition`, `enter`, `exit`.
 
 ## Animation
@@ -183,6 +186,16 @@ a control in the menu's row) and `SettingRow` (one of the mod's [declared settin
 bound to its value). The containers take `gap`, `padding`, `align`, `justify`, `wrap` and `grow` as props; every control
 takes a `style` given after its own, so a mod restyles one without copying it. The game compiles the kit the first time a
 mod imports it in a run, as it compiles a mod's own TSX.
+
+## A big tree over a few frames
+
+The reconciler renders for 2 ms of a frame at most (its clock's whole ms). A component still to render past that (one made, or one given new
+props) renders at the next frame, what it showed staying till then: a page of a few hundred nodes built whole, or a
+big tree drawn again, takes two or three frames, and no UI flush runs into the 5 ms a callback may (the batch is
+committed after the render). Each frame renders at least one component, so it always gets there. To show the top of a
+page first, put it first: components render in the order they appear. Under `mod test`'s fake game a frame renders 24
+components at most instead, the same on every PC: a test waits for a page drawn whole until `game.ui.pending` is false
+(testing.md), not a count of frames.
 
 ## Lists: only the rows that show
 

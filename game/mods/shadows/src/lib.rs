@@ -10,9 +10,8 @@
 //! **Shadow resolution** (`shadow_resolution`, the old `HOS_OPT_SHADOW_RES` 56): Auto, Game's, High (2200) or Highest
 //! (3072). The handlers read the resolved size from an atomic the main thread stores at each change.
 //!
-//! **Steady sun shadows** (`shadow_steady_fit`, new): where the steady fit of the nearest cascade runs. Its three
-//! choices are the old switch `HOS_SHADOW_STABLE`'s (unset: with Highest only; `0`: never; `1`: at every size), which
-//! is gone.
+//! **Steady sun shadows** (`shadow_steady_fit`, new): where the steady fit of the nearest cascade runs: Off, With
+//! Highest (the default) or Always. It took the place of the C's switch `HOS_SHADOW_STABLE`, which is gone.
 //!
 //! **Wide pictures** (issue 2274, [`wide`] and [`splits`]): Highest is 4096 at 16:9 and grows with a wider picture
 //! (5120 at 32:9) when the render targets' pool was given room for it at boot (host/nn_applet.c), and the sun's
@@ -50,7 +49,7 @@ pub const ID: &str = "system/shadows";
 
 /// Shadow resolution's key (the menu row's).
 pub const RESOLUTION: &str = "shadow_resolution";
-/// Steady sun shadows' key (new: the switch `HOS_SHADOW_STABLE` had no row).
+/// Steady sun shadows' key (new: the C's gone switch `HOS_SHADOW_STABLE` had no row).
 pub const STEADY: &str = "shadow_steady_fit";
 
 /// Tree shadow smoothing's key: the mask's history share in percent (0 off).
@@ -477,9 +476,9 @@ mod tests {
 
     #[test]
     fn the_steady_choices_are_the_old_switchs() {
-        assert_eq!(fit_mode(0), FitMode::from_switch(Some("0")));
-        assert_eq!(fit_mode(1), FitMode::from_switch(None));
-        assert_eq!(fit_mode(2), FitMode::from_switch(Some("1")));
+        assert_eq!(fit_mode(0), FitMode::Off);
+        assert_eq!(fit_mode(1), FitMode::Highest);
+        assert_eq!(fit_mode(2), FitMode::Always);
         assert_eq!(fit_mode(7), FitMode::Highest);
         let SettingValue::Int(d) = manifest().settings[1].default else { panic!("a choice") };
         assert_eq!(fit_mode(d), FitMode::default(), "the default is the unset switch's");

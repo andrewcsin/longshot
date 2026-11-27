@@ -52,7 +52,8 @@ pub fn package_manifest(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// A mod folder's manifest (`mod.toml` or `mod.json`, as the loader finds it) as JSON text: `None` when the folder
-/// has no manifest, `Some(None)` when it has one that cannot be read (both files, too large, not TOML or JSON).
+/// has no manifest, `Some(None)` when it has one that cannot be read (both files, too large, a `mod.toml` that is not
+/// TOML; a `mod.json`'s text is handed as it is, for the manifest's reader to judge).
 #[must_use]
 pub fn folder_manifest(dir: &Path) -> Option<Option<Vec<u8>>> {
     if !manifest::file::has(dir) {
@@ -252,7 +253,8 @@ mod tests {
         std::fs::remove_file(dir.join("mod.toml")).unwrap();
         assert_eq!(folder_manifest(&dir), Some(Some(b"{}".to_vec())), "a mod.json as it is");
         std::fs::write(dir.join("mod.json"), "{").unwrap();
-        assert_eq!(folder_manifest(&dir), Some(None), "not JSON");
+        let text = folder_manifest(&dir).expect("a mod's folder").expect("a mod.json's text, as it is");
+        assert!(manifest_net(&text, "mooki/chat", false).is_none(), "not JSON: the manifest's reader refuses it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

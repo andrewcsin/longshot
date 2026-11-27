@@ -25,15 +25,16 @@
 // TSX, compiled by the game as it loads it.
 
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useEvent,
-  useFrame, useMemo, useState } from "longshot/ui";
+  useFrame, useMemo, useRef, useState } from "longshot/ui";
 import type { Mounted, StyleRef, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "./host.ts";   // (longshot/settings-host, its texts in the menu's language)
+import { tr as t } from "./host.ts";   // (longshot/i18n's t, each text kept until the language changes)
 import type { Decl as SettingsHostDecl, Row as SettingsHostRow } from "./host.ts";
-import { t } from "longshot/i18n";
+import { lang } from "longshot/i18n";
 import log from "longshot/log";
 import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, START, askingOf, bindValue, helpOf, laidOut, listOf, micTexts,
-  pageKeys, pageLines, questionOf, swapOf, tabsOf, valuesOf } from "./view.ts";
+  pageKeys, pageLines, panelKeys, questionOf, swapOf, tabsOf, valuesOf } from "./view.ts";
 import type { SettingsHostStatus } from "longshot/settings-host";
 import type { Asking, View } from "./view.ts";
 import { CREDITS, MARKS } from "./credits.ts";
@@ -44,13 +45,17 @@ const st = styles({
   /** (as tall as the room left, and no taller: what scrolls inside it scrolls) */
   fill: { flexGrow: 1, flexDirection: "column", size: { width: "100%" }, minSize: { height: 0 } },
   /** A panel's rows, down. */
-  rows: { flexDirection: "column", gap: "$space.2", padding: { left: "$space.4", right: "$space.4", bottom: "$space.4" } },
-  /** A row's Field beside a button: the room the button leaves, and no wider than that (its control gives way). */
-  beside: { flexGrow: 1, minSize: { width: 0 } },
+  rows: {
+    flexDirection: "column", gap: "$space.2",
+    padding: { left: "$space.4", right: "$space.4", top: "$space.2", bottom: "$space.4" },
+  },
   /** A binding's label beside its inputs: its whole text first (up to half the row), the inputs the rest. */
   bindLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" } },
   /** A binding's Choice or Keybind: gives way to its label. */
   bindInput: { flexShrink: 1, minSize: { width: 0 } },
+  /** A row's input beside a button, in its Field's control: the room the button leaves (so the pair ends where the other
+   *  rows' controls do, and starts where theirs do). */
+  grow: { flexGrow: 1, minSize: { width: 0 } },
   muted: { color: "$muted" },
   danger: { color: "$danger" },
   meter: { size: { width: 540, height: 12 } },
@@ -89,21 +94,57 @@ function sameStatus(a: SettingsHostStatus, b: SettingsHostStatus): boolean {
 /** The settings a restart applies (the game's list, `status.restart`), in the menu's language: each its row's label
  *  ("the mods" for theirs), "A, B and C". */
 function restartNames(keys: readonly string[]): string {
-  const label = (k: string) => (k === "mods" ? t("the mods") : declsRead?.decls.find((d) => d.key === k)?.label ?? k);
+  // (rows of other pages too: their declarations read for their labels alone, a few keys, once a generation)
+  const missing = keys.filter((k) => k !== "mods" && !labels.has(k));
+  if (missing.length) {
+    for (const d of host.made(host.readDecls(missing, [], -1).decls ?? []))
+      labels.set(d.key, d.label);
+    for (const k of missing)
+      if (!labels.has(k))
+        labels.set(k, k);
+  }
+  const label = (k: string) => (k === "mods" ? t("the mods") : labels.get(k) ?? k);
   return listOf(keys.map(label), (k, v) => t(k, v));
 }
+
+/** The rows' labels by key, from every declaration read in this generation (the restart question names rows of other
+ *  pages). */
+const labels = new Map<string, string>();
 
 /** Game seconds between reads of the shown page's rows while nothing asks for one sooner. */
 const REREAD_S = 0.25;
 
-/** The declarations of the generation read last (host.decls is called once a generation). */
-let declsRead: { readonly generation: number; readonly decls: readonly SettingsHostDecl[] } | null = null;
+/** The shown page's declarations, laid out with the menu's tabs and pages, and the generation and page they were read
+ *  for (settingsHost.decls reads a page at a time; a read again of the same generation costs a compare). */
+let declsRead: { readonly generation: number; readonly page: string | null; readonly decls: readonly SettingsHostDecl[] }
+  | null = null;
+/** Game seconds between a declarations' read that faulted and the next. */
+const DECLS_RETRY_S = 25;
+/** A declarations' read under way: still set at the next frame, it faulted. */
+let declsAsked = false;
+/** Game seconds before the declarations may be read again (after a read that faulted). */
+let declsWait = 0;
+/** The menu's own tabs and pages alone (the layout's, in the menu's language), for the page shown before any read. */
+let index: { readonly lang: string; readonly decls: readonly SettingsHostDecl[] } | null = null;
+function tabsAndPages(): readonly SettingsHostDecl[] {
+  const l = lang();
+  if (index?.lang !== l)
+    index = { lang: l, decls: laidOut([], (english) => t(english), null) };
+  return index.decls;
+}
 /** A read wanted at the next frame: a change the menu made settled, the menu opened, the generation moved on. */
 let stale = true;
 /** Game seconds since the rows were read. */
 let since = 0;
 
 /** A row's value texts asked of the renderer (host.texts), by key and values: read again once the generation moves on. */
+/** A binding's Toggle cell's help, by its key (English, the strings' keys): Sprint's says what its toggle does. */
+export const TOGGLE_HELP: Readonly<Record<string, string>> = {
+  bind_sprint: "Toggle for Sprint: On, a press of its key or button starts Sprint and the next ends it; Off, Link "
+    + "sprints only while you hold it. A toggled sprint ends when Link stops, attacks, targets with ZL, uses an item, "
+    + "talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.",
+};
+
 const texts = new Map<string, string[]>();
 function textsCached(key: string, values: readonly number[]): string[] {
   const k = `${key}\u0000${values.join(",")}`;
@@ -164,20 +205,46 @@ function pageRead(decls: readonly SettingsHostDecl[], page: string | null): { al
  *  generation moved on (alone that frame), else the shown page's rows and the questions in one call. `before` itself
  *  when nothing changed, so an idle frame renders nothing. */
 function read(before: Data, view: View, dt: number): Data {
+  host.langNow();   // (the texts kept are of one language: another, and they are looked up again)
   since += Number.isFinite(dt) && dt > 0 ? dt : 0;
   const same = (): Data => view === before.view ? before : { ...before, view };
   const due = stale || since >= REREAD_S || !before.ready;
-  if (due && (declsRead === null || host.state().generation !== declsRead.generation)) {
-    // (the renderer moves the generation on when the menu's language changes: the texts are made again)
-    const d = host.decls();
-    declsRead = { generation: d.generation, decls: laidOut(d.decls, (english) => t(english)) };
-    texts.clear();
-    stale = true;   // (the rows next frame: the declarations' read is a frame's work of its own)
-    return before;
+  const page = shownPage(declsRead?.decls ?? tabsAndPages(), view);
+  if (declsWait > 0)
+    declsWait -= Number.isFinite(dt) && dt > 0 ? dt : 1 / 60;   // (a frame, when the game time stands still)
+  if (declsAsked) {
+    // (the last frame's read never came back: its call ran past the budget and faulted. Asked again only after
+    // DECLS_RETRY_S, not every frame: three faults in a minute would stop the menu)
+    declsAsked = false;
+    declsWait = DECLS_RETRY_S;
   }
-  const decls = declsRead?.decls ?? [];
-  const generation = declsRead?.generation ?? -1;
-  const page = shownPage(decls, view);
+  if ((due || declsRead?.page !== page) && declsWait <= 0) {
+    // (the shown page's declarations: read again when the page changed or the generation moved on (the renderer moves
+    // it when the menu's language changes too); the same generation's read answers null, a compare)
+    const known = declsRead !== null && declsRead.page === page ? declsRead.generation : -1;
+    const keys = page === null || page === MODS_TAB ? [] : panelKeys(page);
+    declsAsked = true;
+    const got = host.readDecls(keys, page === null ? [] : [page], known);
+    declsAsked = false;
+    if (got.decls !== null) {
+      // (a page's few declarations made and laid out in the read's frame, its rows read below)
+      if (got.generation !== declsRead?.generation)
+        labels.clear();
+      const made = host.made(got.decls);
+      for (const x of made)
+        labels.set(x.key, x.label);
+      declsRead = { generation: got.generation, page, decls: laidOut(made, (english) => t(english), page) };
+      texts.clear();
+      stale = true;   // (its rows read whole at the next frame)
+      // (the declarations alone in this frame, their read and their layout; the rows and the drawing at the next: the
+      //  two together were past the 2 ms frame warning on the menu's first open)
+      return before;
+    }
+  }
+  if (declsRead === null || declsRead.page !== page)
+    return before;   // (its declarations not read yet (a read that faulted, waiting): the page before till then)
+  const decls = declsRead.decls;
+  const generation = declsRead.generation;
   const switched = !before.ready || page !== before.page || generation !== before.generation;
   // (between the reads of them all, the page's live rows alone (a meter), every frame, in the same one call)
   const whole = due || switched;
@@ -218,8 +285,12 @@ interface RowProps {
   readonly s: SettingsHostRow;
   readonly ask: (a: Asking) => void;
   readonly open: (id: string, label: string) => void;
-  /** Its Field's style (`st.beside` beside a button). */
+  /** A link's: the page Back left, its link focused again (autoFocus). */
+  readonly came?: string | null;
+  /** Its Field's style. */
   readonly style?: StyleRef;
+  /** A button after its input, in the Field's control. */
+  readonly after?: UiNode;
 }
 
 /** The texts of a row's values: its own choices, else the renderer's. */
@@ -237,7 +308,13 @@ function press(d: SettingsHostDecl, ask: (a: Asking) => void) {
     settle(d.key, host.press(d.key));
 }
 
-function ChoiceRow({ d, s, style }: RowProps) {
+/** An input with a button after it, the pair filling its Field's control (the input the room the button leaves); the
+ *  input alone when there is none. */
+function Beside({ after, children }: { after?: UiNode; children?: UiNode }) {
+  return after ? <Row>{children}{after}</Row> : <>{children}</>;
+}
+
+function ChoiceRow({ d, s, style, after }: RowProps) {
   const values = valuesOf(d, CHOICES, s.value);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
@@ -246,16 +323,19 @@ function ChoiceRow({ d, s, style }: RowProps) {
     return (
       <Field label={d.label} style={style}>
         <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
-          step={Math.max(d.step, 1)} onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
+          step={Math.max(d.step, 1)}
+          onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
       </Field>
     );
   }
   const index = Math.max(values.indexOf(s.value), 0);
   return (
     <Field label={d.label} style={style}>
-      <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled} options={textsOf(d, values)} value={index}
-        onReset={() => settle(d.key, host.set(d.key, d.default))}
-        onChange={(i) => { const v = values[i]; if (v !== undefined) settle(d.key, host.set(d.key, v)); }} />
+      <Beside after={after}>
+        <Choice style={after ? st.grow : undefined} label={d.label} focusKey={d.key} help={help} disabled={disabled}
+          options={textsOf(d, values)} value={index} onReset={() => settle(d.key, host.set(d.key, d.default))}
+          onChange={(i) => { const v = values[i]; if (v !== undefined) settle(d.key, host.set(d.key, v)); }} />
+      </Beside>
     </Field>
   );
 }
@@ -290,6 +370,7 @@ function BindingRow({ d, s, ask }: RowProps) {
       ))}
       {b.toggle !== null ? (
         <Toggle label={d.label} focusKey={`${d.key}:toggle`} disabled={disabled} value={b.toggle === onText}
+          help={TOGGLE_HELP[d.key] ? t(TOGGLE_HELP[d.key]) : undefined}
           onChange={(on) => bind(BIND.toggle, on ? 1 : 0)} />
       ) : null}
       <Button label={d.label} focusKey={`${d.key}:reset`} disabled={b.isDefault} onPress={() => press(d, ask)}>
@@ -353,10 +434,8 @@ function SettingLineOf(props: RowProps): UiNode {
       if (d.verb) {
         // (a choice a press acts on: the button beside it)
         return (
-          <Row>
-            <ChoiceRow {...props} style={st.beside} />
-            <Button label={d.label} focusKey={`${d.key}:press`} onPress={() => press(d, ask)}>{d.verb}</Button>
-          </Row>
+          <ChoiceRow {...props} after={
+            <Button label={d.label} focusKey={`${d.key}:press`} onPress={() => press(d, ask)}>{d.verb}</Button>} />
         );
       }
       return <ChoiceRow {...props} />;
@@ -367,26 +446,27 @@ function SettingLineOf(props: RowProps): UiNode {
       if (unit === null && !values)
         return <ChoiceRow {...props} />;
       return (
-        <Row>
-          <Field label={d.label} style={st.beside}>
-            <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
-              step={Math.max(d.step, 1)} unit={unit ? unit : undefined} displayScale={d.displayScale ?? undefined}
-              options={values ? textsOf(d, values) : undefined}
+        <Field label={d.label}>
+          <Row>
+            <Slider style={st.grow} label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value}
+              min={d.lo} max={d.hi} step={Math.max(d.step, 1)} unit={unit ? unit : undefined}
+              displayScale={d.displayScale ?? undefined} options={values ? textsOf(d, values) : undefined}
               commitOnRelease={d.flags.commitOnRelease || undefined}
               onReset={() => settle(d.key, host.set(d.key, d.default))}
               onChange={(v) => settle(d.key, host.set(d.key, Math.round(v)))} />
-          </Field>
-          {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
-          <Button label={d.label} focusKey={`@close:${d.key}`} disabled={disabled}
-            help={t("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
-            onPress={() => tune(d)}>{t("Tune")}</Button>
-        </Row>
+            {/* (Tune: the menu closes ("@close:"), and this row alone stays over the live game) */}
+            <Button label={d.label} focusKey={`@close:${d.key}`} disabled={disabled}
+              help={t("Tune it over the game: the menu closes, this row stays at the screen's bottom.")}
+              onPress={() => tune(d)}>{t("Tune")}</Button>
+          </Row>
+        </Field>
       );
     }
     case "button":
     case "link":
       return (
         <Button label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
+          autoFocus={d.kind === "link" && !!props.came && d.opens === props.came}
           onPress={() => (d.kind === "link" ? open(d.opens, d.label) : press(d, ask))}>
           <Text>{d.kind === "link" ? `${d.label} >` : d.label}</Text>
           {d.kind === "button" && s.text ? <Text style={st.muted}>{s.text}</Text> : null}
@@ -441,8 +521,8 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
 const SettingLine = memo(SettingLineOf);
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. */
-function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a: Asking) => void;
-  open: (id: string, label: string) => void }) {
+function PageRowsOf({ data, page, ask, open, came }: { data: Data; page: string; ask: (a: Asking) => void;
+  open: (id: string, label: string) => void; came?: string | null }) {
   const out: UiNode[] = [];
   let section: UiNode[] | null = null;
   let title = "";
@@ -464,7 +544,8 @@ function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a
       continue;   // (the meter only while the test runs, as the renderer's row was)
     const line = l.row.key === "microphone_level" ? <MicLine key={l.row.key} d={l.row} status={data.status} />
       : l.row.key === "no_recordings" ? <NoRecordings key={l.row.key} d={l.row} />
-      : <SettingLine key={l.row.key} d={l.row} s={l.state} ask={ask} open={open} />;
+      : <SettingLine key={l.row.key} d={l.row} s={l.state} ask={ask} open={open}
+        came={l.row.kind === "link" ? came : undefined} />;
     if (section)
       (section as UiNode[]).push(line);
     else
@@ -473,6 +554,14 @@ function PageRows({ data, page, ask, open }: { data: Data; page: string; ask: (a
   flush();
   return <>{out}</>;
 }
+
+/** A page's rows drawn again only when what they show changed: its declarations, its rows' states, the microphone's
+ *  meter (the status, while the test runs), the page or the callbacks; a view's change alone (a question asked, the
+ *  page before kept a frame) or a status that moves nothing shown draws none of it again. */
+const PageRows = memo(PageRowsOf, (a, b) => a.page === b.page && a.ask === b.ask && a.open === b.open
+  && a.came === b.came
+  && a.data.decls === b.data.decls && a.data.rows === b.data.rows
+  && (a.data.status === b.data.status || ((a.data.status.mic.state & 1) === 0 && (b.data.status.mic.state & 1) === 0)));
 
 /** The About page's id, a page of the menu mod's own (the Debug tab's last line opens it). */
 const ABOUT = "@about";
@@ -520,11 +609,24 @@ function Menu() {
   // (a tab or page just switched to is drawn once read() has read it whole, its next frame, the page before till then:
   //  drawn with the rows of the page before, it would show a frame of only its buttons and lines)
   const data = held;
+  // (a page switched to (or the first): its rows read in one frame, drawn at the next; the read and the drawing
+  //  together were past the 2 ms frame warning on the menu's first open)
+  const readAhead = useRef<Data | null>(null);
   useFrame((f) => {
     if (!menuOpen)
       return;
+    const ahead = readAhead.current;
+    if (ahead) {
+      readAhead.current = null;
+      setData(ahead);
+      return;
+    }
     const next = read(data, view, f.dt);
-    if (next !== held)
+    if (next === held)
+      return;
+    if (!held.ready || next.page !== held.page || next.generation !== held.generation)
+      readAhead.current = next;
+    else
       setData(next);
   });
   // (the same functions every render: a line whose row did not change is not drawn again)
@@ -544,8 +646,13 @@ function Menu() {
             <Text>{t(q.text.key, [...q.text.vars])}</Text>
             {q.hint ? <Text style={st.muted}>{t(q.hint)}</Text> : null}
             <Row>
-              <Button focusKey="@no" autoFocus onPress={() => settle("@ask", host.answer(false))}>{t(q.no)}</Button>
-              <Button focusKey="@yes" onPress={() => settle("@ask", host.answer(true))}>{t(q.yes)}</Button>
+              {/* (the restart's default is Restart Now, as the renderer's question was; the preview's is No) */}
+              <Button focusKey="@no" autoFocus={!q.yesDefault} onPress={() => settle("@ask", host.answer(false))}>
+                {t(q.no)}
+              </Button>
+              <Button focusKey="@yes" autoFocus={q.yesDefault} onPress={() => settle("@ask", host.answer(true))}>
+                {t(q.yes)}
+              </Button>
             </Row>
           </Section>
         </Body>
@@ -588,7 +695,7 @@ function Menu() {
     return (
       <Page>
         <Body>
-          <Button focusKey="@back" autoFocus onPress={() => setView({ ...view, page: null })}>{`< ${p.label}`}</Button>
+          <Button focusKey="@back" autoFocus onPress={() => setView({ ...view, page: null, came: p.id })}>{`< ${p.label}`}</Button>
           <Section title={title}>
             {p.id === ABOUT ? <AboutPage /> : <PageRows data={data} page={p.id} ask={ask} open={open} />}
           </Section>
@@ -608,9 +715,9 @@ function Menu() {
         ) : (
           <Box key={tab.key} style={st.fill}>
             <Body>
-              <PageRows data={data} page={tab.key} ask={ask} open={open} />
+              <PageRows data={data} page={tab.key} ask={ask} open={open} came={view.came ?? null} />
               {tab.key === "debug" ? (
-                <Button focusKey={ABOUT} help={t("The third-party parts Longshot is built with, and their licences.")}
+                <Button focusKey={ABOUT} autoFocus={view.came === ABOUT} help={t("The third-party parts Longshot is built with, and their licences.")}
                   onPress={() => open(ABOUT, t("About"))}>
                   {`${t("About")} >`}
                 </Button>

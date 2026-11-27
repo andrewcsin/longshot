@@ -174,6 +174,45 @@ fn mul(c: [f32; 4], k: f32) -> [f32; 4] {
     [c[0] * k, c[1] * k, c[2] * k, c[3] * k]
 }
 
+fn srgb_encode(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn srgb_decode(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Interleaved gradient noise (Jimenez, 2014) at the pixel of `p`: -0.5 to 0.5.
+#[must_use]
+pub fn dither(p: [f32; 2]) -> f32 {
+    let d = p[0].floor() * 0.067_110_56 + p[1].floor() * 0.005_837_15;
+    (52.982_918 * d.fract()).fract() - 0.5
+}
+
+/// A GRADIENT quad's premultiplied colour at pixel centre `p`: its two colours mixed in sRGB encoding by
+/// `(1 - t^2)^2`, `t` the distance from the centre in radii, with half an 8-bit step of dither either way.
+#[must_use]
+pub fn gradient(q: &Quad, p: [f32; 2]) -> [f32; 4] {
+    let d = [(p[0] - q.uv[0]) / q.uv[2].max(1e-3), (p[1] - q.uv[1]) / q.uv[3].max(1e-3)];
+    let u = (1.0 - (d[0] * d[0] + d[1] * d[1])).max(0.0);
+    let w = u * u;
+    // (sRGB-encoded, still premultiplied)
+    let encoded = |c: [f32; 4]| {
+        let s = |v: f32| if c[3] > 0.0 { srgb_encode(v / c[3]) * c[3] } else { 0.0 };
+        [s(c[0]), s(c[1]), s(c[2]), c[3]]
+    };
+    let (outer, centre) = (encoded(q.color), encoded(q.border_color));
+    let m: [f32; 4] = std::array::from_fn(|i| outer[i] + (centre[i] - outer[i]) * w);
+    if m[3] <= 0.0 {
+        return [0.0; 4];
+    }
+    let n = dither(p) / 255.0;
+    let c = |v: f32| srgb_decode(v / m[3] + n) * m[3];
+    [c(m[0]), c(m[1]), c(m[2]), m[3]]
+}
+
 /// The quad's premultiplied colour at pixel centre `p` (`main` of `ui_quad.frag`), before its clip.
 fn quad_color(q: &Quad, p: [f32; 2], tex: Option<(&Tex, bool)>) -> [f32; 4] {
     let t = || {
@@ -200,6 +239,7 @@ fn quad_color(q: &Quad, p: [f32; 2], tex: Option<(&Tex, bool)>) -> [f32; 4] {
             };
             mul(q.color, a)
         }
+        quad::GRADIENT => mul(gradient(q, p), coverage(sd_round_rect(p, q.rect, q.radii))),
         quad::MASK => {
             let s = tex.map_or([1.0; 4], |(t2, _)| sample(t2, uv(t())));
             mul(q.color, s[0])
@@ -409,6 +449,34 @@ mod tests {
     use super::*;
     use crate::draw::{DrawList, Texture};
     use crate::style::rgba8;
+
+    #[test]
+    fn a_wide_faint_gradient_is_dithered_so_it_shows_no_bands() {
+        // (the start-up screen's glow: 33 8-bit steps of blue over 960 px)
+        let q = Quad {
+            rect: [0.0, 0.0, 1920.0, 2.0],
+            uv: [0.0, 1.0, 960.0, 960.0],
+            color: rgba8(8, 9, 12, 255),
+            border_color: rgba8(21, 28, 45, 255),
+            kind: quad::GRADIENT,
+            ..Quad::default()
+        };
+        let stored = |x: f32| {
+            let c = gradient(&q, [x + 0.5, 0.5]);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 to 255")]
+            let b = (srgb_encode(c[2]) * 255.0).round() as u8;
+            b
+        };
+        let row: Vec<u8> = (0..960u16).map(|x| stored(f32::from(x))).collect();
+        assert!(row[0].abs_diff(45) <= 1 && row[959].abs_diff(12) <= 1, "its centre and its edge: {row:?}");
+        // (undithered, each of the 33 steps would be one hard edge; dithered, the two sides of each mix over a width)
+        let changes = row.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(changes > 200, "{changes} changes: bands");
+        // (the dither moves a pixel by one step at most: no speckle)
+        for (i, w) in row.windows(2).enumerate() {
+            assert!(w[0].abs_diff(w[1]) <= 2, "a jump at {i}: {w:?}");
+        }
+    }
 
     #[test]
     fn each_side_of_a_border_has_its_own_width() {

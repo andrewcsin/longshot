@@ -29,7 +29,6 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_text  # noqa: E402
 from test_sprint import compiler_command  # noqa: E402
 from area_settings import HOS_SETTING_C  # noqa: E402
 
@@ -115,6 +114,7 @@ static const char *hos_options_file(void) {   /* (host/options_path.c: here, bes
     snprintf(p + n, sizeof p - n, "longshot_options.ini");
     return p;
 }
+#include "game_options_stub.h"   /* (the game's lines: tests/fixtures) */
 /* the keys held, the Insert menu (option 1), the Walk mode and Walk speed rows, the window in front */
 static int held[256], menu_open, walk_mode, walk_speed, front = 1;
 int rx_option(int id, int otherwise) {
@@ -381,7 +381,7 @@ class WalkKeyTests(unittest.TestCase):
             (tmp / "t.c").write_text(source, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
             build = subprocess.run(compiler + ["-std=gnu11", "-D_CRT_SECURE_NO_WARNINGS", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror",
-                                    "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"), str(tmp / "t.c"), "-o", str(binary)],
+                                    "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "tests" / "fixtures"), str(tmp / "t.c"), "-o", str(binary)],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             for mode, ini in INI.items():
@@ -393,13 +393,17 @@ class WalkKeyTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, mode + ": " + run.stdout + run.stderr)
 
     def test_wiring(self):
-        api, hid, menu = read("gpu", "vk", "vk_api.h"), read("host", "nn_hid.c"), menu_text(ROOT)
+        api, hid = read("gpu", "vk", "vk_api.h"), read("host", "nn_hid.c")
         rows = read("game", "mods", "sprint-walk", "src", "settings.rs")
         self.assertRegex(api, r"HOS_KEY_OC_NOTE_X, HOS_KEY_WALK, HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N \};")
-        # (the host's two copies of the names: the ini's key_walk)
-        self.assertEqual(names(hid), names(menu))
+        # (the host's names and the Controls page's bindings, system/controls' bind_<name> (#2434 f), the same names (the
+        # page has its own order): the ini's key_walk)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from devtools import mod_manifest
+        binds = [s for s in mod_manifest.read(ROOT / "game" / "mods" / "controls").get("settings", []) if s.get("type") == "binding"]
+        self.assertEqual(sorted(names(hid)), sorted(s["id"][5:] for s in binds))
         self.assertEqual(names(hid)[-3:], ["walk", "toggle_hud", "sprint"])
-        self.assertIn('{HOS_KEY_WALK, "Walk"}', menu, "the Controls page has no Walk row")
+        self.assertTrue(any(s["id"] == "bind_walk" and s["label"] == "Walk" for s in binds), "the Controls page has no Walk row")
         # (the rows are the sprint-walk mod's settings, by their keys and old numbers; the host hands the key over)
         for text in ('pub const WALK_MODE: &str = "walk_mode";', 'pub const WALK_SPEED: &str = "walk_speed";',
                      "pub const WALK_MODE: u16 = 49;", "pub const WALK_SPEED: u16 = 50;"):

@@ -2,7 +2,9 @@
 CPUs and memory, and a timed run is only worth its numbers when nothing else runs beside it (docs/dev/developing.md,
 *Share a PC: the job queue*). Python's standard library only.
 
-    dev.py queue run NAME [--mode MODE] -- CMD...   CMD when the queue lets it; exits with CMD's status
+    dev.py queue run NAME [--mode MODE] [--set MOD:KEY=VALUE]... [--settings FILE.toml]... -- CMD...
+                                                    CMD when the queue lets it; exits with CMD's status. --set and
+                                                    --settings: the game's settings for the job's runs (LONGSHOT_SET)
     dev.py queue status                             who plays, what runs, what waits and why, memory and disk
     dev.py queue history                            the last 20 jobs: waited, ran, status, a timed run's noise
     dev.py queue cancel ID|NAME                     stop a job and every process it started (Windows: by its job object)
@@ -53,7 +55,7 @@ import sys
 import threading
 import time
 
-from . import cargoenv, common, procs
+from . import cargoenv, common, procs, runset
 
 PRIO = {"high": 0, "normal": 1, "low": 2}
 AGING = 1800   # (seconds of waiting that move a ticket up one level)
@@ -291,6 +293,12 @@ def _signal(found, sig):
                 pass
 
 
+def scope_unit(t):
+    """The systemd scope a job's command runs in (run(), Linux), by its ticket: its name, its process and when it was
+    queued (two jobs of one process, one name: the first's scope can outlive it, an sccache server it started in it)"""
+    return "longshot-job-%s-%d-%d" % (safe(t.get("name") or ""), t["pid"], int((t.get("t") or 0) * 1000) % 10**9)
+
+
 def _scope(t, sig):
     """sig to every process left in the job's systemd scope (run() puts the command in one): one that dropped its
     LONGSHOT_JOB too"""
@@ -298,7 +306,7 @@ def _scope(t, sig):
         return
     try:
         subprocess.run(["systemctl", "--user", "kill", "--signal=%s" % sig,
-                        "longshot-job-%s-%d.scope" % (safe(t.get("name") or ""), t["pid"])],
+                        scope_unit(t) + ".scope"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -864,7 +872,7 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=N
         if s["LONGSHOT_QUEUE_SCOPE"] != "0" and scope_ok():
             props = ["-p", "MemorySwapMax=0"] if cpu == "quiet" and s["LONGSHOT_QUEUE_NO_SWAP"] != "0" else []
             run_cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                       "--unit=longshot-job-%s-%d" % (safe(name), me["pid"])] + props + ["--"] + run_cmd
+                       "--unit=" + scope_unit(me)] + props + ["--"] + run_cmd
             scoped = True
         stop = threading.Event()
         if common.WINDOWS:
@@ -1045,6 +1053,11 @@ def add_commands(sub):
                    "start-up screen (LONGSHOT_BUILD_NAME; default: the job's name)")
     r.add_argument("--noise", metavar="FILE", help="a timed run: append the queue's samples of how busy the PC was, every 2 s, "
                    "to FILE as JSON lines (dev.py ab judges its measured stretch by them)")
+    r.add_argument("--set", action="append", default=[], metavar="MOD:KEY=VALUE",
+                   help="a game setting for the job's runs (LONGSHOT_SET, after the environment's: it wins), repeatable")
+    r.add_argument("--settings", action="append", default=[], metavar="FILE.toml",
+                   help="a settings file of the game's form (settings.toml) for the job's runs, as --set for each of its "
+                   "settings, repeatable")
     r.set_defaults(func=cmd_run, takes_command=True)
     qs.add_parser("status", help="who plays, what runs, what waits and why").set_defaults(func=lambda a: status(settings()))
     qs.add_parser("history", help="the last 20 jobs").set_defaults(func=lambda a: history(settings()))
@@ -1059,4 +1072,11 @@ def cmd_run(a):
     if not common.WINDOWS:   # (a kill runs the clean-up: the command stopped, the ticket gone)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
-    return run(a.name, a.mode, a.command, desc=a.desc, noise_file=a.noise)
+    environ = None
+    if a.set or a.settings:   # (the run's settings: runset.py)
+        try:
+            entries = [e for f in a.settings for e in runset.from_file(f)] + [runset.check(e) for e in a.set]
+        except ValueError as e:
+            sys.exit("dev.py queue run: %s" % e)
+        environ = dict(os.environ, **{runset.SWITCH: runset.joined(os.environ.get(runset.SWITCH), entries)})
+    return run(a.name, a.mode, a.command, environ=environ, desc=a.desc, noise_file=a.noise)

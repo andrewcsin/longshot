@@ -18,13 +18,15 @@
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useEvent, useFrame, useState } from "longshot/ui";
+import { Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useEvent, useFrame, useRef, useState }
+  from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Button, Column, Field, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
-import { lang as langNow, t } from "longshot/i18n";
+import { lang as langNow } from "longshot/i18n";
+import { t, textsOf } from "./view.ts";   // (longshot/i18n's t, each text kept until the language changes)
 import { LIST, about, danger, join, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskWords, rowIdOf,
   safeLine, share, statusText, up } from "./view.ts";
 import type { Page } from "./view.ts";
@@ -605,23 +607,30 @@ function ModsTab() {
   // (the list's first drawing a part a frame, then whole)
   const [budget, setBudget] = useState(1);
   const parts = partsOf(tab);
+  // (a read's answers, drawn at the frame after it: the read and the drawing together were past the 2 ms frame warning)
+  const read = useRef<{ tab: ModsHostTab; state: typeof state } | null>(null);
   useFrame(() => {
     if (budget < parts)
       setBudget(budget + 1);
-    if (stale) {
-      setStale(false);
+    const got = read.current;
+    if (got) {
+      read.current = null;
       // (shared with the tab before: a read that changed nothing is the same object, and draws nothing)
-      const next = share(tab, host.tab());
+      const next = share(tab, got.tab);
       if (next !== tab)
         setTab(next);
-      const now = share(state, host.state());
+      const now = share(state, got.state);
       if (now !== state)
         setState(now);
+    } else if (stale) {
+      setStale(false);
+      read.current = { tab: host.tab(), state: host.state() };
     }
   });
   cur.st = st;
   cur.set = set;
   const cx: Cx = { tab, st, set, writable: state.channel, lang: langNow() };
+  textsOf(cx.lang);
   if (tab.prompt)
     return <Prompt tab={tab} />;
   const p = st.page;

@@ -201,41 +201,16 @@ pub fn set_fit_box_bounds(g: &mut GuestCtx<'_>, b: [f32; 4]) {
     }
 }
 
-/// Where the steady fit runs (the C's switch `HOS_SHADOW_STABLE`).
+/// Where the steady fit runs: Steady sun shadows' choice (`shadow_steady_fit`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FitMode {
-    /// The game's fit at every size (`HOS_SHADOW_STABLE=0`), as shipped.
+    /// Off: the game's fit at every size, as shipped.
     Off,
-    /// The steady fit on Shadow resolution Highest only (unset: the default).
+    /// With Highest: the steady fit on Shadow resolution Highest only (the default).
     #[default]
     Highest,
-    /// The steady fit at every size (`HOS_SHADOW_STABLE=1`).
+    /// Always: the steady fit at every size.
     Always,
-}
-
-impl FitMode {
-    /// The mode a value of `HOS_SHADOW_STABLE` gives: `0`, `false`, `off`, `no` the game's; `1`, `true`, `on`, `yes`
-    /// every size; anything else (unset too) Highest only.
-    #[must_use]
-    pub fn from_switch(v: Option<&str>) -> Self {
-        match v {
-            Some("0" | "false" | "off" | "no") => FitMode::Off,
-            Some("1" | "true" | "on" | "yes") => FitMode::Always,
-            _ => FitMode::Highest,
-        }
-    }
-
-    /// The line the C logged when the switch set a mode of its own (`None` for the default).
-    #[must_use]
-    pub fn log_line(self) -> Option<&'static str> {
-        match self {
-            FitMode::Off => Some("shadow: the sun's nearest cascade keeps the game's fit (HOS_SHADOW_STABLE=0)"),
-            FitMode::Always => {
-                Some("shadow: the sun's nearest cascade is kept steady at every size (HOS_SHADOW_STABLE=1)")
-            }
-            FitMode::Highest => None,
-        }
-    }
 }
 
 /// The smallest map the steady fit runs at by default: Shadow resolution Highest's.
@@ -564,14 +539,6 @@ mod tests {
         // (the far corners are on the sphere: r^2 = (far - along)^2 + far^2 k2 when the centre is inside)
         let k2 = 1.0 + 1.0 / (1.7 * 1.7);
         assert!(((10.0 - along).powi(2) + 100.0 * k2 - r * r).abs() < 1e-9);
-    }
-
-    #[test]
-    fn the_switch_reads_as_the_c_did() {
-        assert_eq!(FitMode::from_switch(None), FitMode::Highest);
-        assert_eq!(FitMode::from_switch(Some("0")), FitMode::Off);
-        assert_eq!(FitMode::from_switch(Some("yes")), FitMode::Always);
-        assert_eq!(FitMode::from_switch(Some("")), FitMode::Highest);
     }
 
     #[test]

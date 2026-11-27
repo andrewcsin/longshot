@@ -100,7 +100,10 @@ int main(void) {
     assert(!longshot_profile_saves(NULL, '/', saves, sizeof saves) && !longshot_profile_saves("", '/', saves, sizeof saves));
     assert(!longshot_profile_saves("/a/long/profile", '/', saves, 12));
     assert(longshot_profile_saves("/a", '/', saves, 9) && !longshot_profile_saves("/a", '/', saves, 8));
-    assert(longshot_profile_settings("/p/ann/", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings.ini"));
+    assert(longshot_profile_settings("/p/ann/", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings/settings.toml"));
+    assert(longshot_profile_settings("C:\\P", '\\', saves, sizeof saves) && !strcmp(saves, "C:\\P\\settings\\settings.toml"));
+    assert(longshot_profile_settings_dir("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings"));
+    assert(longshot_profile_settings_old("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/settings.ini"));
     assert(longshot_profile_file("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/profile.json"));
     /* (profile.json's start_slot, as launcher_profile's Profile::start_slot reads it) */
     for (int i = 0; slots[i].text; i++) {
@@ -154,7 +157,7 @@ def sources():
         raise SystemExit("hos_main.c: Linux's start hands over after it lays the folder out")
     if "execv(builder, v)" not in main or "CreateProcessW(wbuilder, cmd" not in main:
         raise SystemExit("hos_main.c: the hand-over starts no builder")
-    # (the profile: its saves/ the save folder, never the user folder, whatever --user names; its settings.ini the
+    # (the profile: its saves/ the save folder, never the user folder, whatever --user names; its settings.toml the
     # settings file, nothing else naming one; its start slot handed on in both starts, after longshot_env.txt, one the
     # environment brought taken away first)
     nn_fs = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
@@ -171,7 +174,7 @@ def sources():
     options = (ROOT / "host" / "options_path.c").read_text(encoding="utf-8")
     if not re.search(r"if \(longshot_profile_settings\(getenv\(LONGSHOT_PROFILE\)", options) or \
             "HOS_OPTIONS_FILE" in options or '"--user"' in options:
-        raise SystemExit("options_path.c: the settings are not the profile's settings.ini alone")
+        raise SystemExit("options_path.c: the settings are not the profile's settings.toml alone")
     profile_h = (ROOT / "host" / "longshot_profile.h").read_text(encoding="utf-8")
     crate = (ROOT / "builder" / "crates" / "launcher-profile" / "src" / "lib.rs").read_text(encoding="utf-8")
     for c, rust in (("LONGSHOT_PROFILE", "SWITCH"), ("LONGSHOT_PROFILE_FILE", "FILE"),

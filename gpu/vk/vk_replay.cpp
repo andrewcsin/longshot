@@ -4540,8 +4540,8 @@ uint64_t vk_retirement_value() {
                   why ? why
                       : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
                         "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)",
-                  dev.present_queue_supported ? ". The presents were on a queue of their own: RX_VK_PRESENT_QUEUE=0 in "
-                                                "longshot_env.txt turns that off; please report your GPU and driver" : "");
+                  dev.present_queue_supported ? ". The presents were on a queue of their own: the Debug tab's Present queue "
+                                                "row Off turns that off; please report your GPU and driver" : "");
     replay_fatal(lost);
 }
 
@@ -6628,7 +6628,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             logf("vk: present geometry: limit of %u changes reached; further geometry messages suppressed", PresentGeometryTrace::kLimit);
         }
     }
-    // (longshot) Dear ImGui's overlays, over all of it: their own palette corrected for the Colour vision mod's mode (its
+    // (longshot) The painter's overlays, over all of it: their own palette corrected for the Colour vision mod's mode (its
     // setting, menu_colour_vision_mode) while its output effect corrects the picture under them
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height,
                 fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);
@@ -8288,6 +8288,8 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.capabilities = menu_capabilities;
     t.renderer_action = menu_renderer_action;   // (version 74: the game's actions typed, #2434 f)
     t.renderer_effects = menu_renderer_effects;
+    t.startup_view = menu_startup_view;   // (version 78: the game side draws the start-up screen)
+    t.frame_stats = menu_frame_stats;     // (version 79: the FPS counter is a mod's, longshot/stats)
     t.output_preview = [](int op, uint32_t w, uint32_t h) -> int {   // (version 76: the game drives the preview, #2434 f)
         switch (op) {
         case LS_PREVIEW_REQUEST: return output_preview_request(w, h) ? 1 : 0;

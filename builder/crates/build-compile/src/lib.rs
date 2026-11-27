@@ -320,10 +320,6 @@ fn prepare(o: &Options, r: &Reporter) -> Result<Prepared> {
     let shader_stamp = if renderer {
         generated::gen_shaders::check(&o.root)?;
         generated::write(
-            &l.made.join("longshot_logo.h"),
-            generated::logo_header(&o.root.join("assets/longshot.png"))?.as_bytes(),
-        )?;
-        generated::write(
             &l.made.join("ui_fonts.cpp"),
             generated::fonts_cpp(&o.root.join("third_party/fonts/libertinus"))?.as_bytes(),
         )?;

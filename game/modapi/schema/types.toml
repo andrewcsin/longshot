@@ -2151,3 +2151,109 @@ doc = """An event skipped: data the game applies where it starts an event's time
 fields = [
   { name = "event", type = "string", doc = "The one-shot event, by the game's own name (as a sequence asks for it: `Opening_Introduction`); 1 to 79 bytes of letters, digits and `_`." },
 ]
+
+# ---- longshot/stats (#2434): the renderer's frame statistics, the FPS counter's numbers ----
+
+[[enum]]
+name = "StatsDetail"
+since = "0.1"
+doc = "How much `stats.frame` measures: each level holds the ones before it."
+values = [
+  { name = "fps", doc = "The frame rate." },
+  { name = "frameTime", doc = "And the frame time with its 1% low." },
+  { name = "graph", doc = "And the graph's columns." },
+  { name = "breakdown", doc = "And where each frame's time goes, the render thread's, the GPU's time, the shaders built and the draws left out." },
+  { name = "dev", doc = "And the renderer's own counters (`FrameStats.dev`)." },
+]
+
+[[record]]
+name = "FrameParts"
+since = "0.1"
+doc = """Where a frame's time went on the thread that presents, in ms (they add up to the frame time): the game's code, \
+the renderer's, and the waits. Means over the last half second, or one column's frame."""
+fields = [
+  { name = "game", type = "number", doc = "The game's own code." },
+  { name = "renderer", type = "number", doc = "The renderer's recording and submitting." },
+  { name = "gpuPresent", type = "number", doc = "Waits for the GPU at the present (a recording slot)." },
+  { name = "pacing", type = "number", doc = "The wait for the frame's turn: the frame rate cap, V-Sync, the game's own sleeps." },
+  { name = "renderThread", type = "number", doc = "The game's waits for work the render thread had not recorded yet." },
+  { name = "gpuFence", type = "number", doc = "The game's waits for GPU work recorded and not run yet." },
+  { name = "mainThread", type = "number", doc = "With the render thread: the present's wait for the game's main thread." },
+]
+
+[[record]]
+name = "RenderThreadParts"
+since = "0.1"
+doc = "The render thread's frame, in ms, over the same span on its own clock: in parallel with the frame, not after it."
+fields = [
+  { name = "recording", type = "number", doc = "Its recording and submitting." },
+  { name = "gpuSlot", type = "number", doc = "Its waits for a recording slot (the GPU behind)." },
+  { name = "idle", type = "number", doc = "Its waits for work." },
+]
+
+[[record]]
+name = "GraphColumn"
+since = "0.1"
+doc = "One column of the 4 s graph (`stats.graph`; 62.5 ms of it): its slowest frame."
+fields = [
+  { name = "id", type = "int", doc = "That frame's own number (its present, in ns), the same while it scrolls by; 0 for a column with no frame." },
+  { name = "ms", type = "number", doc = "That frame's time, 0 for none." },
+  { name = "parts", type = "FrameParts", doc = "That frame's parts (0 below `breakdown`)." },
+  { name = "renderThread", type = "RenderThreadParts", doc = "The render thread's (0 below `breakdown`, or without one)." },
+  { name = "marked", type = "bool", doc = "One of its frames built shaders or left draws out." },
+]
+
+[[record]]
+name = "DevStats"
+since = "0.1"
+doc = """The renderer's own counters as the FPS counter's Dev level wrote them, every half second: each a short text \
+(`"5.2 of 7.8 GB"`, `"2481"`, `"-"` before a stretch was measured)."""
+fields = [
+  { name = "vram", type = "string", doc = "The video memory used, of what the driver allows." },
+  { name = "vramOver", type = "bool", doc = "Past what the driver allows." },
+  { name = "textures", type = "string", doc = "The textures held and their memory." },
+  { name = "draws", type = "string", doc = "Draws a frame." },
+  { name = "dispatches", type = "string", doc = "Dispatches a frame." },
+  { name = "passes", type = "string", doc = "Render passes a frame." },
+  { name = "skipped", type = "string", doc = "Draws skipped a frame." },
+  { name = "uploads", type = "string", doc = "Texture uploads, in MB a second." },
+  { name = "pipelines", type = "string", doc = "Pipelines built in all." },
+  { name = "slotWaits", type = "string", doc = "The waits for a recording slot, in ms a frame." },
+  { name = "submits", type = "string", doc = "Queue submits' time, in ms a frame." },
+  { name = "writeBacks", type = "string", doc = "The GPU's results written back to the game's memory, in MB a frame." },
+]
+
+[[record]]
+name = "SystemInfo"
+since = "0.1"
+doc = """What this PC renders with (`stats.system`), as the FPS counter's footer shows it. Frozen."""
+fields = [
+  { name = "version", type = "string", doc = "Longshot's version, as the menu's banner says it." },
+  { name = "cpu", type = "string", doc = "The processor's name (\"\" not known)." },
+  { name = "gpu", type = "string", doc = "The GPU's name." },
+  { name = "driver", type = "string", doc = "The GPU's driver." },
+]
+
+[[record]]
+name = "FrameStats"
+since = "0.1"
+doc = """The renderer's frame statistics (`stats.frame`). Frozen. A field past the detail asked reads 0 or null."""
+fields = [
+  { name = "detail", type = "StatsDetail?", doc = "What was measured for these; null when nothing is yet." },
+  { name = "fps", type = "number", doc = "The frames shown a second, over the last half second." },
+  { name = "gameFps", type = "number", doc = "The game's own frames a second (with frame generation on, fewer than `fps`)." },
+  { name = "frameGeneration", type = "bool", doc = "Frame generation is on." },
+  { name = "frameGenerationBy", type = "string?", doc = "Who makes the frames (`\"DLSS FG\"`, `\"FSR 3.1 FG\"`, `\"Built-in FG\"`, `\"DLSS FG paused\"`), null none." },
+  { name = "targetMs", type = "number", doc = "The frame time the game aims for (the frame rate cap's, or V-Sync's), 0 for none (Uncapped)." },
+  { name = "frameMs", type = "number?", doc = "The mean frame time over the last half second; null with no frames in it." },
+  { name = "lowFps", type = "number", doc = "The 1% low over the last 10 s: the rate of its slowest 1% of frames; 0 for none." },
+  { name = "parts", type = "FrameParts", doc = "Where the frames' time went (`breakdown`)." },
+  { name = "renderThread", type = "RenderThreadParts?", doc = "The render thread's (`breakdown`); null without one." },
+  { name = "gpuMs", type = "number", doc = "The GPU's own time a frame (`breakdown`)." },
+  { name = "shadersBuilt", type = "int", doc = "Shaders built over the graph's 4 s (`breakdown`)." },
+  { name = "drawsLeftOut", type = "int", doc = "Draws left out over the graph's 4 s, their shader not ready (`breakdown`)." },
+  { name = "scroll", type = "number", doc = "How far into its 62.5 ms the newest column (`stats.graph`) is, 0 to 1: the graph scrolls by it." },
+  { name = "dev", type = "DevStats?", doc = "The renderer's counters (`dev`); null below it." },
+  { name = "renderSize", type = "string", doc = "The first render line, when asked: the size the 3D is drawn at, as the last frame drew it; \"\" otherwise." },
+  { name = "renderUpscale", type = "string", doc = "The second: what upscales it, with its anti-aliasing; \"\" otherwise." },
+]

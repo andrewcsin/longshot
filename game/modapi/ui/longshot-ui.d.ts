@@ -81,10 +81,11 @@ declare module "longshot/ui" {
   /** A theme token: the player's Menu theme decides its value ("$accent", "$space.2", "$text.body"). */
   export type Token = `$${string}`;
   /** "#rrggbb", "#rrggbbaa" or a colour token: $ink, $inkBright, $muted, $accent, $accentInk, $danger, $surface,
-   *  $surfaceRaised, $surfaceSunken, $border, $focus, $shade, $selected. */
+   *  $surfaceRaised, $surfaceSunken, $border, $focus, $shade, $selected, $hover, $backdrop, $backdropGlow,
+   *  $wordmark. */
   export type Color = `#${string}` | Token;
   /** Virtual px of the 1920 x 1080 screen, "n%", "auto", or a size token: $text.small ... $text.title, $space.0 ...
-   *  $space.8, $radius, $row. */
+   *  $space.8, $radius, $radius.pill, $row. */
   export type Length = number | `${number}%` | "auto" | Token;
   export interface Shadow {
     x?: number;
@@ -92,6 +93,14 @@ declare module "longshot/ui" {
     blur?: number;
     spread?: number;
     color?: Color;
+  }
+  /** `color` at (`x`, `y`), fractions of the box (left out: its middle), fading to the box's background `radius`
+   *  virtual px away; the game dithers it. */
+  export interface RadialGradient {
+    x?: number;
+    y?: number;
+    radius?: number;
+    color: Color;
   }
   /** One length for all four sides, or each (taffy's physical sides; a side left out keeps what it had). */
   export type Sides = Length | { left?: Length; right?: Length; top?: Length; bottom?: Length };
@@ -157,6 +166,7 @@ declare module "longshot/ui" {
     borderColor?: Color;
     borderRadius?: Length | { topLeft?: Length; topRight?: Length; bottomRight?: Length; bottomLeft?: Length };
     boxShadow?: Shadow | null;
+    radialGradient?: RadialGradient | null;
     /** 0 to 1: the node and what is under it. */
     opacity?: number;
     /** A widget's fill, thumb, caret and selection. */

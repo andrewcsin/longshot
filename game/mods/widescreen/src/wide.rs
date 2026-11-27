@@ -187,7 +187,7 @@ pub struct UiShape {
 
 impl UiShape {
     /// The shape for a picture of ratio `r` (0 or 16:9: the game's). `hud_moves`: the HUD layout row is not Middle
-    /// 16:9 (or `HOS_WIDE_UI` is on); `hud_max`, `hud_full`: [`HUD_MAX`] and [`HUD_FULL`] or the switches over them;
+    /// 16:9; `hud_max`, `hud_full`: [`HUD_MAX`] and [`HUD_FULL`] (others in the tests);
     /// `menus_extended`: the Ultrawide menus row is at Extended.
     #[must_use]
     pub fn of(r: f32, hud_moves: bool, hud_max: f32, hud_full: f32, menus_extended: bool) -> Self {

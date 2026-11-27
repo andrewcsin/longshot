@@ -104,7 +104,7 @@ Every run plays the same scenario (`SCENARIO` in the script, `plan` prints it), 
 
 What makes two runs comparable:
 
-- **Game time, not wall time.** Every frame is a 60th of a second of game time (the 60 cap, `HOS_REALTIME_STEP=0`:
+- **Game time, not wall time.** Every frame is a 60th of a second of game time (the 60 cap, `system/gameplay:game_speed=0` in its `LONGSHOT_SET`:
   Game speed Per frame), and every press and wait is counted in the game's frames through the
   [control bridge](control-bridge.md) (`sequence`, `wait present`). The same presses then move Link the same way on any
   PC at any frame rate. Not Uncapped: at any cap but 60 the game's rate follows the frames' own (`host/nn_vi.c`

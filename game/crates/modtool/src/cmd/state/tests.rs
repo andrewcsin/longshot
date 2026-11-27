@@ -168,7 +168,7 @@ fn installed_writes_nothing() {
     let _ = result(&b, &["resolve"]);
     let _ = result(&b, &["build-state"]);
     assert_eq!(std::fs::read(s.path().join("profile/profile.json")).unwrap(), before);
-    assert!(!s.path().join("profile/settings.ini").exists());
+    assert!(!s.path().join("profile/settings").exists());
     assert!(!s.path().join("version/builds/default/modcache").exists());
 }
 
@@ -228,8 +228,13 @@ fn settings_are_shown_and_changed_as_the_mods_tab_does() {
     assert_eq!(r["changed"], json!(["speed", "zoom"]));
     assert_eq!(r["settings"][0]["value"], 7);
     assert_eq!(r["settings"][1]["value"], true);
-    let ini = std::fs::read_to_string(s.path().join("profile/settings.ini")).unwrap();
-    assert_eq!(ini, "zoom=1\n", "an options setting is its line of the profile's settings.ini");
+    let file: toml::Table =
+        std::fs::read_to_string(s.path().join("profile/settings/settings.toml")).unwrap().parse().unwrap();
+    assert_eq!(
+        file["me/good"]["zoom"].as_integer(),
+        Some(1),
+        "an options setting is its line, under its mod, in settings.toml"
+    );
     let store = std::fs::read_dir(s.path().join("user/modstore/profile")).unwrap().next().unwrap().unwrap().path();
     let text = std::fs::read_to_string(store.join("me~good+settings.json")).unwrap();
     assert!(text.contains("\"speed\":7"), "{text}");
@@ -264,7 +269,7 @@ fn settings_refuse_what_the_game_would_not_take() {
     assert_eq!(code(&["--set", "lap=true"]), "refused");
     let (r, _) = b.run(&["settings", "me/nope"]);
     assert!(r.is_err());
-    assert!(!s.path().join("profile/settings.ini").exists(), "a refusal writes nothing");
+    assert!(!s.path().join("profile/settings").exists(), "a refusal writes nothing");
 }
 
 #[test]

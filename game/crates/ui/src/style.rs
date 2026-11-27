@@ -66,10 +66,18 @@ pub enum ColorToken {
     Shade,
     /// A selected value's fill.
     Selected,
+    /// A row under the pointer or with the focus: the accent, faint.
+    Hover,
+    /// A full screen's own ground (the start-up screen's).
+    Backdrop,
+    /// The soft light on it, at its centre.
+    BackdropGlow,
+    /// The Longshot wordmark's.
+    Wordmark,
 }
 
 impl ColorToken {
-    const ALL: [(&'static str, ColorToken); 13] = [
+    const ALL: [(&'static str, ColorToken); 17] = [
         ("ink", ColorToken::Ink),
         ("inkBright", ColorToken::InkBright),
         ("muted", ColorToken::Muted),
@@ -83,6 +91,10 @@ impl ColorToken {
         ("focus", ColorToken::Focus),
         ("shade", ColorToken::Shade),
         ("selected", ColorToken::Selected),
+        ("hover", ColorToken::Hover),
+        ("backdrop", ColorToken::Backdrop),
+        ("backdropGlow", ColorToken::BackdropGlow),
+        ("wordmark", ColorToken::Wordmark),
     ];
 
     /// By its name without the `$`.
@@ -111,6 +123,8 @@ pub enum SizeToken {
     Space(u8),
     /// A box's corners.
     Radius,
+    /// A bar's ends: round all the way, or the theme's square corners.
+    RadiusPill,
     /// An input's row.
     Row,
 }
@@ -125,6 +139,7 @@ impl SizeToken {
             "text.large" => SizeToken::TextLarge,
             "text.title" => SizeToken::TextTitle,
             "radius" => SizeToken::Radius,
+            "radius.pill" => SizeToken::RadiusPill,
             "row" => SizeToken::Row,
             _ => {
                 let n = s.strip_prefix("space.")?;
@@ -236,6 +251,19 @@ pub struct Shadow {
     pub color: Color,
 }
 
+/// A box's radial gradient: `color` at its centre fading to the box's background `radius` away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gradient {
+    /// Its centre across, a fraction of the box's width.
+    pub x: f32,
+    /// And down, of its height.
+    pub y: f32,
+    /// How far it reaches, virtual px.
+    pub radius: f32,
+    /// Its colour at the centre.
+    pub color: Color,
+}
+
 /// A grid's tracks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tracks {
@@ -321,6 +349,7 @@ pub enum Prop {
     BorderColor(Color),
     BorderRadius([Option<Length>; 4]),
     BoxShadow(Option<Shadow>),
+    RadialGradient(Option<Gradient>),
     Opacity(f32),
     Accent(Color),
     Translate([f32; 2]),
@@ -551,6 +580,28 @@ fn shadow(v: &Value, what: &str) -> R<Option<Shadow>> {
     }))
 }
 
+fn gradient(v: &Value, what: &str) -> R<Option<Gradient>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(o) = v.as_object() else {
+        return Err(format!("{what} is {{x, y, radius, color}} or null"));
+    };
+    for k in o.keys() {
+        if !["x", "y", "radius", "color"].contains(&k.as_str()) {
+            return Err(format!("{what} has no \"{k}\" (x, y, radius, color)"));
+        }
+    }
+    let n = |k: &str, d: f32, lo: f64, hi: f64| o.get(k).map_or(Ok(d), |v| num(v, &format!("{what}.{k}"), lo, hi));
+    let Some(c) = o.get("color") else { return Err(format!("{what} needs a \"color\"")) };
+    Ok(Some(Gradient {
+        x: n("x", 0.5, -4.0, 4.0)?,
+        y: n("y", 0.5, -4.0, 4.0)?,
+        radius: n("radius", 0.0, 0.0, 4096.0)?,
+        color: color(c, &format!("{what}.color"))?,
+    }))
+}
+
 /// One property read.
 #[allow(clippy::too_many_lines)]
 fn property(k: &str, v: &Value) -> R<Prop> {
@@ -711,6 +762,7 @@ fn property(k: &str, v: &Value) -> R<Prop> {
             _ => [Some(length(v, k, false)?); 4],
         }),
         "boxShadow" => Prop::BoxShadow(shadow(v, k)?),
+        "radialGradient" => Prop::RadialGradient(gradient(v, k)?),
         "opacity" => Prop::Opacity(num(v, k, 0.0, 1.0)?),
         "accent" => Prop::Accent(color(v, k)?),
         "translate" => Prop::Translate(anim::point(v, k)?),
@@ -735,7 +787,7 @@ fn block(v: &Value, what: &str, states: bool) -> R<Blocks> {
     let mut base = Vec::with_capacity(o.len());
     let mut st: [Option<Vec<Prop>>; 5] = Default::default();
     for (k, x) in o {
-        if x.is_null() && k != "boxShadow" && k != "aspectRatio" {
+        if x.is_null() && !["boxShadow", "radialGradient", "aspectRatio"].contains(&k.as_str()) {
             continue; // (null: the property not given)
         }
         if let Some(i) = state::NAMES.iter().position(|n| n == k) {
@@ -763,7 +815,7 @@ pub fn parse_def(v: &Value) -> R<StyleDef> {
 pub struct Theme {
     /// One more each time it changes.
     pub generation: u64,
-    colors: [[f32; 4]; 13],
+    colors: [[f32; 4]; 17],
     radius: f32,
 }
 
@@ -790,6 +842,10 @@ impl Theme {
                 rgba8(110, 148, 250, 255),
                 rgba8(5, 6, 9, 185),
                 rgba8(110, 148, 250, 255),
+                rgba8(138, 174, 255, 44),
+                rgba8(8, 9, 12, 255),
+                rgba8(14, 18, 29, 255),
+                rgba8(236, 240, 248, 255),
             ],
             radius: 6.0,
         }
@@ -814,6 +870,10 @@ impl Theme {
                 rgba8(222, 152, 40, 255),
                 rgba8(8, 5, 2, 185),
                 rgba8(222, 152, 40, 255),
+                rgba8(214, 170, 96, 52),
+                rgba8(14, 10, 6, 255),
+                rgba8(25, 18, 10, 255),
+                rgba8(246, 232, 204, 255),
             ],
             radius: 0.0,
         }
@@ -846,6 +906,14 @@ impl Theme {
             SizeToken::TextTitle => 36.0,
             SizeToken::Space(n) => SPACE.get(usize::from(n)).copied().unwrap_or(0.0),
             SizeToken::Radius => self.radius,
+            // (Classic's cells are square)
+            SizeToken::RadiusPill => {
+                if self.radius > 0.0 {
+                    999.0
+                } else {
+                    0.0
+                }
+            }
             SizeToken::Row => 60.0,
         }
     }
@@ -872,6 +940,8 @@ pub struct Visual {
     pub radius: [f32; 4],
     /// Its shadow and its colour.
     pub shadow: Option<(Shadow, [f32; 4])>,
+    /// Its radial gradient and that one's centre colour (linear, premultiplied).
+    pub gradient: Option<(Gradient, [f32; 4])>,
     /// 0 to 1: the node and what is under it.
     pub opacity: f32,
     /// A widget's fill, thumb, caret and selection.
@@ -1079,6 +1149,7 @@ impl Computed {
                 }
             }
             Prop::BoxShadow(sh) => self.visual.shadow = sh.map(|s| (s, theme.color(s.color))),
+            Prop::RadialGradient(g) => self.visual.gradient = g.map(|g| (g, theme.color(g.color))),
             Prop::Opacity(o) => self.visual.opacity = *o,
             Prop::Accent(c) => self.visual.accent = theme.color(*c),
             Prop::Translate(t) => self.visual.translate = *t,

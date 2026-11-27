@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x19148302f10019bcull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xe45b62778a5b759bull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -102,23 +102,6 @@ typedef struct LsSettings {
     int32_t dlss_pre_bloom;                  /* dlss_pre_bloom (graphics: renderer) */
     int32_t resolution;                      /* resolution (graphics: renderer) */
     int32_t sharpness;                       /* sharpness (graphics: renderer) */
-    int32_t fps_counter;                     /* fps_counter (interface: renderer) */
-    int32_t fps_counter_position;            /* fps_counter_position (interface: renderer) */
-    int32_t fps_counter_size;                /* fps_counter_size (interface: renderer) */
-    int32_t version_and_hardware_at_every_level; /* version_and_hardware_at_every_level (interface: renderer) */
-    int32_t vram_line;                       /* vram_line (interface: renderer) */
-    int32_t textures_line;                   /* textures_line (interface: renderer) */
-    int32_t draws_line;                      /* draws_line (interface: renderer) */
-    int32_t dispatches_line;                 /* dispatches_line (interface: renderer) */
-    int32_t render_passes_line;              /* render_passes_line (interface: renderer) */
-    int32_t draws_skipped_line;              /* draws_skipped_line (interface: renderer) */
-    int32_t texture_uploads_line;            /* texture_uploads_line (interface: renderer) */
-    int32_t pipelines_built_line;            /* pipelines_built_line (interface: renderer) */
-    int32_t gpu_slot_waits_line;             /* gpu_slot_waits_line (interface: renderer) */
-    int32_t queue_submits_line;              /* queue_submits_line (interface: renderer) */
-    int32_t write_backs_line;                /* write-backs_line (interface: renderer) */
-    int32_t cpu_and_gpu_lines;               /* cpu_and_gpu_lines (interface: renderer) */
-    int32_t render_lines;                    /* render_lines (interface: renderer) */
     int32_t game_language;                   /* game_language (interface: renderer, host, at the next start) */
     int32_t menu_language;                   /* menu_language (interface: renderer) */
     int32_t menu_size;                       /* menu_size (interface: renderer) */
@@ -199,23 +182,6 @@ typedef struct LsSettings {
     X(dlss_pre_bloom, "dlss_pre_bloom") \
     X(resolution, "resolution") \
     X(sharpness, "sharpness") \
-    X(fps_counter, "fps_counter") \
-    X(fps_counter_position, "fps_counter_position") \
-    X(fps_counter_size, "fps_counter_size") \
-    X(version_and_hardware_at_every_level, "version_and_hardware_at_every_level") \
-    X(vram_line, "vram_line") \
-    X(textures_line, "textures_line") \
-    X(draws_line, "draws_line") \
-    X(dispatches_line, "dispatches_line") \
-    X(render_passes_line, "render_passes_line") \
-    X(draws_skipped_line, "draws_skipped_line") \
-    X(texture_uploads_line, "texture_uploads_line") \
-    X(pipelines_built_line, "pipelines_built_line") \
-    X(gpu_slot_waits_line, "gpu_slot_waits_line") \
-    X(queue_submits_line, "queue_submits_line") \
-    X(write_backs_line, "write-backs_line") \
-    X(cpu_and_gpu_lines, "cpu_and_gpu_lines") \
-    X(render_lines, "render_lines") \
     X(menu_language, "menu_language") \
     X(menu_size, "menu_size") \
     X(menu_theme, "menu_theme") \

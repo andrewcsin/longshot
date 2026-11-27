@@ -15,6 +15,7 @@
 mod beside;
 mod camera;
 mod content;
+mod cpu_ref;
 mod disk;
 mod game_types;
 mod gfx;

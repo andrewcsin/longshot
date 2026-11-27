@@ -399,19 +399,13 @@ static void steam_dirs(SbxInput *in) {
     }
 }
 
-/* The Headset row (headset= in the settings file, read as gpu/vk/vk_headset.cpp asked reads it, which the Builder's shader
-   preparation never asks) */
+/* The Headset row, read from the game's settings as the renderer reads it. */
 static int headset_on(const char *options) {
     if (!options || env_on("LONGSHOT_PREPARE_ONLY")) return 0;
-    char *text = read_small(options, LIST_MAX, NULL);
-    int on = 0;
-    for (const char *line = text; line && *line; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
-        if (!strncmp(line, "headset=", 8)) {
-            on = atoi(line + 8) != 0;
-            break;
-        }
-    free(text);
-    return on;
+    char value[32];
+    if (!game_options_has("headset")) return 0;
+    game_options_value("headset", value, sizeof value);
+    return atoi(value) != 0;
 }
 /* The active OpenXR runtime, when the Headset row is on, found as the OpenXR loader finds it on Linux (its
    manifest_file.cpp): XR_RUNTIME_JSON alone when set; else the first folder of $XDG_CONFIG_HOME, each of $XDG_CONFIG_DIRS
@@ -912,13 +906,21 @@ int hos_sandbox_start(int argc, char **argv) {
     }
     if (in.xdg_data_home && is_dir(keep("%s/longshot", in.xdg_data_home))) make_dirs(keep("%s/longshot/nfc", in.xdg_data_home));
 
-    /* the files the game writes at the top of folders it may not write: the settings (host/options_path.c, the renderer's
-       writer), the profile's profile.json (the loader's list, game/crates/api/src/loader), the mods' items journal (the user folder's,
+    /* the files the game writes at the top of folders it may not write: the settings without a profile (host/options_path.c), the profile's profile.json (the loader's list, game/crates/api/src/loader), the mods' items journal (the user folder's,
        game/crates/api/src/services/items.rs), language.txt, mouse_sens.txt. Each written in place where no stand-in can be
        made beside it (host/hos_atomic_file.h), so each is made now when it is not there: a rule names a file that is */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
-    prepare_file(options, keep("%s/longshot_options.ini", game), has_settings, "");
-    writable_file(&in, options);
+    /* (settings.toml made empty: the game reads an empty one as none, and an older Longshot's file beside it into it, settings_file.rs
+       OLD_FILES; never copied over, the old file's lines are not TOML) */
+    prepare_file(options, NULL, has_settings, "");
+    /* (the settings' own folder, a profile's settings/ or the game folder's without one (host/longshot_profile.h,
+       host/options_path.c), written whole: the file beside itself then moved over, which takes the folder. Never the file
+       alone: a write in place could leave it cut short) */
+    static char settings_dir[4096];
+    if (longshot_settings_folder_of(options, settings_dir, sizeof settings_dir) && is_dir(settings_dir))
+        add_to(in.writable, SBX_LIST_MAX, settings_dir);
+    else if (options)
+        say("sandbox: the settings file %s has no folder of its own: nothing saved this run", options);
     const char *mods_list = profile_part("profile.json");
     const char *items = in.user_dirs[0] ? keep("%s/longshot_mod_items.txt", in.user_dirs[0]) : NULL;
     prepare_file(mods_list, NULL, NULL, "{\n  \"mods\": []\n}\n");
@@ -942,6 +944,12 @@ int hos_sandbox_start(int argc, char **argv) {
     dlss_dir(&in);
     mod_store_dirs(&in);
     dev_mod_dirs(&in);
+    /* (development: the built-in script mods read from their sources, game/crates/api/src/system.rs; a narrow folder only) */
+    {
+        const char *sys = whole(env("HOS_SYSTEM_MODS_DIR"), NULL);
+        if (sys && is_dir(sys) && sbx_folder_narrow(sys, in.home)) add_to(in.read_only, SBX_LIST_MAX, sys);
+        else if (sys) say("sandbox: HOS_SYSTEM_MODS_DIR=%s is not read: not a folder, or the home, the root or a system folder", sys);
+    }
     diagnostic_dirs(&in);
     /* a private /tmp of the game's own, as TMPDIR (set before any thread: setenv is not safe with others running) */
     char tmp[64];

@@ -194,7 +194,8 @@ Without mesh shaders, Longshot draws through its compute fallback, which leaves 
 2. **Watch the memory.** It can use much more graphics memory, and stalls when the card runs out. To undo it, turn the
    row off and restart.
 
-If the row can't be changed, `longshot_env.txt` sets it: remove its `RX_VK_ASTC_RGBA8=1` line.
+If the row can't be changed, the start sets it for the run (a `LONGSHOT_SET` line in `longshot_env.txt` naming
+`system/developer:astc_as_rgba8`): remove that line.
 
 [Search AMD reports](https://longshot.magicbean.dev/progress/#problem-search?q=amd)
 

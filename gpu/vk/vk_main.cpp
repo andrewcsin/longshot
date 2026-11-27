@@ -113,6 +113,14 @@ int display_refresh_mhz();   // (below, outside the unnamed namespace)
 std::vector<std::string> gpu_device_names;
 std::vector<gpu_choice::Card> gpu_device_cards;
 const MkwVkHost* host;
+bool options_line(const char* key, char* out, size_t cap) {
+    if (!cap) return false;
+    out[0] = 0;
+    if (!host || !host->game_options_has || !host->game_options_value || !host->game_options_has(key)) return false;
+    host->game_options_value(key, out, cap);
+    return true;
+}
+
 std::string options_path() {
     if (host && host->options_path) {
         const char* p = host->options_path();
@@ -410,16 +418,12 @@ bool create_device() {
     // fallback the GTX 10xx and RX 5000 cards run can be tried on any GPU. A mesh_shaders= line in longshot_options.ini
     // does not choose: it is only told of in the log)
     static const mesh_rule::Choice mesh_choice = [] {
-        if (FILE* fl = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
-            char line[80];
+        if (char t[32]; options_line("mesh_shaders", t, sizeof t)) {   // (vk_paths.h)
+            const std::string line = std::string("mesh_shaders=") + t;
             int old = 0;
-            while (fgets(line, sizeof line, fl))
-                if (mesh_rule::old_ini_choice(line, &old)) {
-                    logf("vk: mesh_shaders=%d in longshot_options.ini is no longer read (the Mesh shaders row left the menu): "
-                         "set RX_VK_MESH_SHADERS=native or compute in longshot_env.txt to choose", old);
-                    break;
-                }
-            fclose(fl);
+            if (mesh_rule::old_ini_choice(line.c_str(), &old))
+                logf("vk: mesh_shaders=%d in the settings is no longer read (the Mesh shaders row left the menu): "
+                     "set RX_VK_MESH_SHADERS=native or compute in longshot_env.txt to choose", old);
         }
         return mesh_rule::choose(getenv("RX_VK_MESH_SHADERS"), getenv("RX_VK_FORCE_MESH_FALLBACK"));
     }();
@@ -491,7 +495,7 @@ bool create_device() {
     const bool fadd_wanted = native_fadd_wanted(fadd_env, fadd_driver.driverID, dev.props.deviceID, dev.props.driverVersion, fadd_windows);
     bool atomic_float = false;
     if (fadd_wanted) optional(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME, atomic_float);
-    optional(VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME, dev.swap_mutable);   // (longshot: the overlays, vk_imgui.cpp)
+    optional(VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME, dev.swap_mutable);   // (longshot: the overlays, vk_paint.cpp)
     dlss_device_extensions(want, exts);   // (longshot: NVIDIA DLSS's, vk_dlss.cpp)
     dlss_fg_device_extensions(want, exts);   // (longshot: NVIDIA DLSS Frame Generation's through NGX, asked of NGX)
     bool fsr_descriptor_buffer = false;   // (longshot, linux: only with a Vulkan FSR 4 library beside the game, vk_fsr4.cpp)
@@ -516,8 +520,8 @@ bool create_device() {
     q.queueFamilyIndex = dev.queue_family;
     q.queueCount = 1;
     q.pQueuePriorities = &priority;
-    // (longshot) The presents on a queue of a compute family of their own, beside the replay's: RX_VK_PRESENT_QUEUE=1 (the
-    // switches' yes/no rule; off by default on every PC). On the replay's queue vkQueuePresentKHR blocks with dev.present_mu
+    // (longshot) The presents on a queue of a compute family of their own, beside the replay's: the Present queue row (off
+    // by default on every PC). On the replay's queue vkQueuePresentKHR blocks with dev.present_mu
     // held, ~0.8 ms a present with frame interpolation at 4x and up to 8, and the game's main and presentation threads wait
     // there to submit. A second queue of the graphics family takes that lock off the presents, but its presents block longer
     // (~2-4 ms: the graphics work of the two queues takes turns on the GPU) and the made frames are shown late more often.
@@ -525,22 +529,16 @@ bool create_device() {
     // evenly shown made frames. The swapchain's images are shared by both families (vk_main.cpp create_swapchain), and a
     // family that cannot present to the window leaves it off.
     // Off by default: it loses the GPU on some NVIDIA cards (RTX 4090, RTX 5080) seconds after frame generation starts, a
-    // fault never placed; RX_VK_PRESENT_QUEUE=0 stops it.
-    // The Debug tab's Present queue row chooses (present_queue= in longshot_options.ini, read here at the start as
-    // robust_buffers= below: the menu's options are not loaded yet); RX_VK_PRESENT_QUEUE over it, by the switches' yes/no rule.
+    // fault never placed; the row Off (LONGSHOT_SET=system/developer:present_queue=false for a run) stops it.
+    // The Debug tab's Present queue row chooses: the game's value as the run has it (the run's --set or LONGSHOT_SET over the
+    // file's), read here at the start through the host: the menu's options are not loaded yet.
     uint32_t compute_family = UINT32_MAX;
     {
         bool want = false;
-        if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) {
-            want = !env_value_off(e);
-        } else if (FILE* fl = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
-            char line[80];
-            while (fgets(line, sizeof line, fl))
-                if (!strncmp(line, "present_queue=", 14)) {
-                    want = atoi(line + 14) != 0;
-                    break;
-                }
-            fclose(fl);
+        if (host && host->game_setting_get) {
+            want = host->game_setting_get("present_queue") != 0;   // (game/game.h: the run's value)
+        } else if (char t[32]; options_line("present_queue", t, sizeof t)) {   // (vk_paths.h: no game, the file's)
+            want = atoi(t) != 0;
         }
         for (uint32_t i = 0; want && i < n && compute_family == UINT32_MAX; i++)
             if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
@@ -655,15 +653,7 @@ bool create_device() {
     static const bool robust = []() -> bool {
         if (const char* e = getenv("RX_VK_ROBUST")) return atoi(e) != 0;
         int v = 0;   // (Auto)
-        if (FILE* f = fopen(options_path().c_str(), "r")) {   // (vk_paths.h)
-            char line[80];
-            while (fgets(line, sizeof line, f))
-                if (!strncmp(line, "robust_buffers=", 15)) {
-                    v = atoi(line + 15);
-                    break;
-                }
-            fclose(f);   // (once: the PR closed it twice when the row said Auto)
-        }
+        if (char t[32]; options_line("robust_buffers", t, sizeof t)) v = atoi(t);   // (vk_paths.h)
         return v != 1;   // (Auto and On: on)
     }();
     const bool robust_ok = robust && robust2.robustBufferAccess2 && f.features.robustBufferAccess;
@@ -934,7 +924,7 @@ void swap_views_drop() {
         if (view) vkDestroyImageView(dev.device, view, nullptr);
     dev.swap_views.clear();
 }
-/// (longshot) A view of each of the swapchain's images, for Dear ImGui's overlays (vk_imgui.cpp), when they can be drawn into,
+/// (longshot) A view of each of the swapchain's images, for the painter's overlays (vk_paint.cpp), when they can be drawn into,
 /// in the format given (the swapchain's, or its UNORM one when the swapchain was made mutable)
 void swap_views_make(VkImageUsageFlags usage, VkFormat format) {
     swap_views_drop();
@@ -1189,7 +1179,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     // The renderer copies into swapchain images. Readback is optional and only available on surfaces that allow it.
     if (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
         ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    // (longshot) the overlays Dear ImGui draws (vk_imgui.cpp) render into it. Every surface allows it (the Vulkan spec)
+    // (longshot) the overlays the painter draws (vk_paint.cpp) render into it. Every surface allows it (the Vulkan spec)
     if (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
         ci.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.preTransform = caps.currentTransform;
@@ -1223,7 +1213,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
 #endif
     ci.oldSwapchain = dev.swapchain;
     // (longshot) an sRGB swapchain (some drivers list no UNORM format) made mutable when the driver can: the overlays draw
-    // through UNORM views, their colours as they are, as on a UNORM swapchain. Without it, vk_imgui.cpp makes them linear
+    // through UNORM views, their colours as they are, as on a UNORM swapchain. Without it, vk_paint.cpp makes them linear
     const VkFormat view_formats[2] = {fmt.format, unorm_of(fmt.format)};
     VkImageFormatListCreateInfo format_list{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
     const bool mutable_view = dev.swap_mutable && view_formats[1] != fmt.format && (ci.imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -1840,7 +1830,7 @@ static void choose_present_queue() {
         return;
     }
     dev.present_queue_supported = true;
-    logf("vk: presents on a queue of their own, of compute family %u (the Debug tab's Present queue; RX_VK_PRESENT_QUEUE=0: off)",
+    logf("vk: presents on a queue of their own, of compute family %u (the Debug tab's Present queue row)",
          dev.present_family);
 }
 

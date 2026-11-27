@@ -129,6 +129,10 @@ pub struct InputC {
     /// [`flag::TAKEN`]: the serial of the last frame whose texture changes the renderer took. Until then a frame's
     /// changes are handed over again (carried into newer frames), never dropped.
     pub taken: u64,
+    /// `host_surface` 1: the Insert menu's unit (pixels per point of a 720-line window, at its Menu size).
+    pub menu_unit: f32,
+    /// And the edge it keeps clear, pixels (the menu's frame is drawn by them: `longshot-game` `screens`).
+    pub menu_safe: f32,
 }
 
 /// `MkwUiOutput`: what the UI asks of the renderer, as of the last tick done. Its texts are UTF-8, not
@@ -249,6 +253,28 @@ pub struct Input {
 }
 
 impl Input {
+    /// This present's input over `earlier`, a present the UI did not take yet: what happened in that one (its presses,
+    /// its moves, its keys and text, its wheel, its time) is kept in this one, never lost because the UI's thread was
+    /// behind; the state (the pointer, the buttons held, the flags, the host) is this one's.
+    pub fn absorb(&mut self, earlier: Input) {
+        self.pressed |= earlier.pressed;
+        self.released |= earlier.released;
+        self.nav |= earlier.nav;
+        self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
+        self.dt += earlier.dt;
+        if !earlier.keys.is_empty() {
+            let mut keys = earlier.keys;
+            keys.append(&mut self.keys);
+            self.keys = keys;
+        }
+        if !earlier.text.is_empty() {
+            self.text.insert_str(0, &earlier.text);
+        }
+        if self.taken.is_none() {
+            self.taken = earlier.taken;
+        }
+    }
+
     /// Nothing at all happened: no tick is needed for it.
     #[must_use]
     pub fn is_idle(&self, last: &Input) -> bool {

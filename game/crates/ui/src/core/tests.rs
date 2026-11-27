@@ -391,6 +391,34 @@ fn the_hosted_pages_top_tabs_are_drawn_in_its_hosts_banner_and_clicked_there() {
     );
 }
 
+/// The menu's script in a headless run (RX_VK_MENU_SCRIPT: its TABR and TABL, the renderer's ui_host_nav) moves the
+/// hosted page's top Tabs drawn in its host's banner, as Q and E do: l8's boot walk stayed on its first tab.
+#[test]
+fn the_hosted_pages_banner_tabs_move_by_the_tab_keys() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Tabs", {"titles": ["A", "B"], "onChange": true}],
+        ["create", 3, "Pressable", {"onPress": true}], ["insert", 1, 2, 0], ["insert", 2, 3, 0],
+        ["mount", 1, "settings", null]]));
+    let bar = [0.0, 0.0, 1920.0, 80.0];
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: Some(bar),
+        fallback: None,
+    });
+    let menu = |nav| Input { flags: flag::MENU_OPEN | flag::HOSTED, nav, host: host.clone(), ..Input::default() };
+    u.tick(&menu(0));
+    u.tick(&menu(0));
+    u.core.take_events();
+    u.tick(&menu(navb::TAB_NEXT));
+    let evs = u.core.take_events();
+    assert!(
+        evs.iter().any(|e| e.node == 2 && e.kind == Ev::Change && matches!(e.payload, Payload::Number(v) if v == 1.0)),
+        "B, by the next tab's key: {evs:?}"
+    );
+}
+
 #[test]
 fn a_slider_shows_its_value_and_a_compare_moves_by_the_arrows() {
     let mut p = crate::ops::NodeProps { min: 0.0, max: 2.0, step: 1.0, ..Default::default() };
@@ -687,4 +715,101 @@ fn translate_and_scale_move_a_node_and_its_children_as_painted() {
     // (the child at 0..10 of the box, scaled 2 about the box's middle (50, 50), then 50 across)
     assert_eq!(f.list.quads[0].rect, [0.0, -50.0, 20.0, -30.0]);
     assert_eq!(u.core.layout_of(1, 2).unwrap()[..2], [0.0, 0.0], "its place in the layout kept");
+}
+
+#[test]
+fn a_click_on_a_rows_name_focuses_its_control() {
+    // (a Field: its label, then its control on the same line. The label is no control: a click on it focuses the
+    // control beside it, as an HTML label's does; the Insert menu's rows are Fields)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["style", 1, {"flexDirection": "row", "size": {"width": 600, "height": 40}}], ["style", 2, {"size": {"width": 200}}],
+        ["create", 2, "Box", {"style": 1}], ["create", 3, "Text", {"style": 2}], ["text", 3, "Sharpness"],
+        ["create", 4, "Slider", {"min": 0, "max": 10, "step": 1, "value": 5, "onChange": true, "style": 2}],
+        ["create", 5, "Pressable", {"onPress": true, "autoFocus": true}],
+        ["insert", 2, 3, 0], ["insert", 2, 4, 0], ["insert", 1, 2, 0], ["insert", 1, 5, 0],
+        ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let field = u.core.hit((1, 4)).unwrap().rect;
+    assert_eq!(u.core.focused().1, Some((1, 5)), "its autoFocus control first");
+    let p = [field[0] - 100.0, (field[1] + field[3]) * 0.5]; // (on the name, left of the slider)
+    u.tick(&Input {
+        pointer: p,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    u.tick(&Input { pointer: p, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 4)), "the name's control focused");
+    assert!(!u.core.take_events().iter().any(|e| e.node == 4 && e.kind == Ev::Change), "focused only, not changed");
+}
+
+#[test]
+fn a_control_gone_from_an_open_window_gives_the_focus_to_its_autofocus_one() {
+    // (the Insert menu's restart question: the page's rows swapped for its two buttons in the same hosted page)
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)));
+    u.commit(json!([["remove", 2], ["remove", 3], ["remove", 4],
+        ["create", 6, "Pressable", {"onPress": true}], ["create", 7, "Pressable", {"onPress": true, "autoFocus": true}],
+        ["insert", 1, 6, 0], ["insert", 1, 7, 0]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 7)), "the autoFocus control");
+    u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+    assert!(u.core.take_events().iter().any(|e| e.node == 7 && e.kind == Ev::Press), "Enter presses it");
+}
+
+#[test]
+fn a_tab_switched_from_a_row_focuses_the_new_pages_first_row() {
+    // (the Insert menu: E on a row switches the tab; the row goes with its page, and the focus lands on the new page's
+    // first row, not nowhere; on the tab strip it stays there)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Tabs", {"titles": ["Video", "Audio"], "selected": 0}],
+        ["create", 3, "Pressable", {"onPress": true, "autoFocus": true}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 3)), "a row of Video");
+    u.commit(json!([["set", 2, {"selected": 1}], ["remove", 3], ["create", 4, "Pressable", {"onPress": true}],
+        ["create", 5, "Pressable", {"onPress": true}], ["insert", 1, 4, 0], ["insert", 1, 5, 0]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 4)), "Audio's first row");
+    u.tick(&Input { nav: navb::UP, ..Input::default() });
+    assert_eq!(u.core.focused().1, Some((1, 2)), "up to the strip");
+    u.commit(json!([["set", 2, {"selected": 0}], ["remove", 4], ["remove", 5],
+        ["create", 6, "Pressable", {"onPress": true}], ["insert", 1, 6, 0]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)), "on the strip: it stays there");
+}
+
+#[test]
+fn a_trees_going_makes_a_frame_without_it() {
+    // (the start-up screen and the menu's frame end with `Msg::Gone`; with nothing else changing, the renderer was
+    // given the last frame, theirs still in it, again)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Text", null], ["insert", 1, 2, 0],
+        ["text", 2, "Hello"], ["mount", 1, "hud", {"region": "top-left"}]]));
+    let idle = Input::default();
+    assert!(!u.tick(&idle).expect("the first frame").list.batches.is_empty());
+    u.core.apply(Msg::Gone(1));
+    let f = u.tick(&idle).expect("a frame for the tree gone");
+    assert!(f.list.batches.is_empty(), "nothing of it drawn");
+    assert!(u.tick(&idle).is_none(), "then idle");
+}
+
+#[test]
+fn an_autofocus_list_drawn_after_the_window_opened_takes_the_focus() {
+    // (the mod inspector: its window's first controls drawn in one flush, its table, a List with autoFocus, in the next
+    // (a render slice cut short); the table takes the focus from the first control, as it would have had it come first)
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 2)), "the first control, none asking");
+    u.commit(json!([["style", 2, {"size": {"height": 200}}],
+        ["create", 9, "List", {"count": 3, "itemSize": 40, "style": 2, "onChange": true, "autoFocus": true}],
+        ["insert", 1, 9, 3]]));
+    u.tick(&Input::default());
+    assert_eq!(u.core.focused().1, Some((1, 9)), "the autoFocus List");
 }

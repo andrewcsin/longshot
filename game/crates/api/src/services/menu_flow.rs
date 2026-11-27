@@ -52,6 +52,10 @@ pub struct MenuFlow {
     declined: Option<Vec<String>>,
     /// Whether the renderer holds the menu's close for the restart question now.
     pub held: bool,
+    /// Auto (this PC)'s sets this run as last seen ([`Self::auto_set`]).
+    auto_seen: u32,
+    /// Auto (this PC) set its rows and the menu has not opened since: what a restart applies is its, said Later to.
+    auto_later: bool,
 }
 
 impl MenuFlow {
@@ -112,6 +116,26 @@ impl MenuFlow {
         self.kept = Some(size);
     }
 
+    /// A frame's look at Auto (this PC): `count` its sets this run, `pending` what a restart applies now, `menu_open`
+    /// whether the menu is open. Auto's rows are set before the player sees them (a first start, the hardware changed):
+    /// what a restart applies then is said Later to, so the first close of the menu does not ask for it. Until the menu
+    /// opens it follows `pending` (the rows reach the snapshot over a few frames); a change the player makes after
+    /// that is asked for as any.
+    pub fn auto_set(&mut self, count: u32, pending: &[String], menu_open: bool) {
+        if count != self.auto_seen {
+            self.auto_seen = count;
+            self.auto_later = true;
+        }
+        if !self.auto_later {
+            return;
+        }
+        if menu_open {
+            self.auto_later = false;
+        } else if !pending.is_empty() {
+            self.declined = Some(pending.to_vec());
+        }
+    }
+
     /// Whether closing the menu asks to restart: something a restart applies, not what the player said Later to.
     #[must_use]
     pub fn should_ask(&self, pending: &[String]) -> bool {
@@ -167,6 +191,24 @@ mod tests {
         assert!(f.wants_preview(PREVIEW_SIZE, PREVIEW_FROM, false, false));
         f.start(Target::Row(4), PREVIEW_SIZE);
         f
+    }
+
+    #[test]
+    fn auto_this_pcs_restart_rows_are_said_later_to_until_the_menu_opens() {
+        let rows = |k: &[&str]| k.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let mut f = MenuFlow::default();
+        f.auto_set(0, &rows(&["dlss"]), false);
+        assert!(f.should_ask(&rows(&["dlss"])), "no Auto yet: a change is asked for");
+        f.auto_set(1, &[], false);
+        f.auto_set(1, &rows(&["dlss"]), false);
+        f.auto_set(1, &rows(&["dlss", "shadow_res"]), false);
+        assert!(!f.should_ask(&rows(&["dlss", "shadow_res"])), "Auto's rows, as they reach the snapshot: Later");
+        f.auto_set(1, &rows(&["dlss", "shadow_res"]), true);
+        assert_eq!(f.question(true, &rows(&["dlss", "shadow_res"])), ("", 0), "the first close asks nothing");
+        f.auto_set(1, &rows(&["dlss", "shadow_res", "msaa"]), true);
+        assert!(f.should_ask(&rows(&["dlss", "shadow_res", "msaa"])), "the player's own change, once open: asked");
+        f.auto_set(2, &rows(&["dlss", "shadow_res", "msaa"]), false);
+        assert!(!f.should_ask(&rows(&["dlss", "shadow_res", "msaa"])), "Auto again (the hardware changed): Later");
     }
 
     #[test]

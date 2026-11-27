@@ -6,7 +6,7 @@
 //! **Fonts.** Libertinus Sans (regular and bold, `third_party/fonts/libertinus`) is built in and first. A font the host
 //! adds ([`Fonts::add`]: the game's menu font, a system font) joins the family list after it, so a letter Libertinus
 //! lacks is looked up in the next. The system's fonts for CJK, Arabic and Hebrew ([`Fonts::add_system_fallbacks`],
-//! the paths `gpu/vk/vk_imgui.cpp`'s `kScriptFonts` reads and a few more) are read once, the first time a text needs
+//! the paths `gpu/vk/vk_paint.cpp`'s `kScriptFonts` reads and a few more) are read once, the first time a text needs
 //! them, and set as fontique's fallbacks for their scripts too.
 //!
 //! **Units.** A [`TextStyle`]'s size is virtual px; a layout is shaped at `size * scale` (the target's pixels a virtual

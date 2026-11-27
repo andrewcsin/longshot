@@ -35,8 +35,8 @@ enum { HOS_OPT_SHADOW_RES = 56 };
 enum { HOS_OPT_TRANSITION_AUTOSAVE = 59 };
 /* (HOS_OPT_HUD_LAYOUT, 71: Graphics' HUD layout, the widescreen system mod: on a screen
    that is not 16:9, 0 the HUD's corners at the screen's edges, 1 the HUD in the middle 16:9 as before #95 (on a narrower
-   screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
-   member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
+   screen fitted to its width, as the menus); LONGSHOT_SET sets it for a run (the switch HOS_WIDE_UI is gone). The
+   existing option callback: no new member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71, HOS_OPT_HUD_HEALTH, HOS_OPT_HUD_BUTTONS, HOS_OPT_HUD_MINIMAP };
 /* One packed placement per group: x and y in percent of the picture (signed, biased by 16), scale in percent. */
 enum { HOS_HUD_DEFAULT_PLACEMENT = 16 | (16 << 6) | (100 << 12) };

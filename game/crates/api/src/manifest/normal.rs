@@ -85,6 +85,9 @@ pub fn setting(s: &SettingSpec) -> J {
         "defaultText": s.default_text,
         "secret": s.secret(),
     });
+    if !s.renamed_from.is_empty() {
+        o["renamedFrom"] = json!(s.renamed_from);
+    }
     match &s.kind {
         SettingType::Choice { options } => o["options"] = json!(options),
         SettingType::Slider { min, max, step, unit } => {

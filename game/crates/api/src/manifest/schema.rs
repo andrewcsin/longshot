@@ -37,8 +37,6 @@ const HOST: &str = "[a-z0-9](?:(?:[a-z0-9-]|\\.[a-z0-9-])*\\.?[a-z0-9])?";
 const NO_CONTROL: &str = "^[^\\x00-\\x1f\\x7f]*$";
 /// The permissions a mod that is `"local"` may not ask for: what it does is in everyone's world.
 const SHARED: [&str; 5] = ["state.write", "items.grant", "content.add", "actors.spawn", "actors.remove"];
-/// The permissions that read raw game data, never held with a way off the PC.
-const RAW: [&str; 2] = ["romfs.read", "memory.read"];
 
 fn id_pattern() -> String {
     format!("^{ID_HALF}/{ID_HALF}$")
@@ -275,6 +273,12 @@ fn setting() -> J {
                                    most 4): 0.1 shows a value kept in tenths, 40, as 4.0; kept and set unscaled"}),
         ),
         (
+            "renamedFrom",
+            json!({"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "uniqueItems": true}],
+                   "description": "its old id, or its old ids (newest first): a value kept under one and none under \
+                                   its id is read as this setting's once, and written back under its id"}),
+        ),
+        (
             "legacyId",
             json!({"type": "integer", "minimum": 0, "maximum": 65535, "description":
                 "(Longshot's own system mods only, until input movies name settings by key) its old HOS_OPT_* number"}),
@@ -418,6 +422,7 @@ pub fn schema() -> J {
 fn rules() -> J {
     let off_pc: Vec<&str> =
         Permission::ALL.iter().filter(|p| p.off_pc() && !p.name().contains('<')).map(|p| p.name()).collect();
+    let raw: Vec<&str> = Permission::ALL.iter().filter(|p| p.raw()).map(|p| p.name()).collect();
     let out_of_pc = json!({"anyOf": [{"enum": off_pc}, {"type": "string", "pattern": "^net:"}]});
     let lists_hold = |values: J| {
         json!({"anyOf": [
@@ -439,7 +444,7 @@ fn rules() -> J {
          "then": {"properties": {"permissions": not_shared.clone(), "optionalPermissions": not_shared}}},
         // (game data stays on the PC: raw game data and a way off the PC are never held together)
         {"not": {"allOf": [
-            lists_hold(json!({"enum": RAW})),
+            lists_hold(json!({"enum": raw})),
             {"anyOf": [lists_hold(out_of_pc), not_empty("net")]}
         ]}}
     ])

@@ -258,6 +258,9 @@ pub struct Permission {
     pub system: bool,
     /// A way off the PC (never held with raw game data).
     pub off_pc: bool,
+    /// Raw data that stays on the PC: the game's own (its files, its memory) or what identifies the PC (its hardware's
+    /// names); never held with a way off it.
+    pub raw: bool,
 }
 
 /// The limits of a structured value.

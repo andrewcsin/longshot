@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 77   /* (77, #2434 f: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 79   /* (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434 f: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -438,7 +438,7 @@ typedef struct MkwVkHost {
     uintptr_t (*vulkan_loader_proc)(void);
     /* (version 46, longshot) a whole file of the game's RomFS (host/romfs.h: the .nup's index, or a romfs folder), by its
        path there: malloc'd, *n its size; NULL when there is none or it is larger than limit. Freed with romfs_free. The
-       renderer's only way to the game's files (the overlays' menu font: gpu/vk/vk_imgui.cpp) */
+       renderer's only way to the game's files (the overlays' menu font: gpu/vk/vk_paint.cpp) */
     uint8_t *(*romfs_read)(const char *rel, size_t *n, size_t limit);
     void (*romfs_free)(void *p);
     /* (version 49, longshot) the game side (game/game.h, the game's Rust in the executable), which the renderer's module
@@ -495,7 +495,8 @@ typedef struct MkwVkHost {
     /* (version 64, longshot) UI, the mods' UI in Rust (game/game.h's game_ui_*, the frame's and
        the input's layout gpu/vk/ui_draw.h, the contract docs/dev/reference/ui-draw-list.md): ui_present hands this
        present's input to the game side's UI thread and gives the newest frame it finished, the renderer's until the next call
-       (NULL: nothing to draw), its asks in *out; on the thread that presents, one caller (gpu/vk/vk_ui.cpp). ui_theme: the
+       (NULL: nothing to draw), its asks in *out; called by one present at a time, from whichever thread makes it
+       (gpu/vk/vk_ui.cpp). ui_theme: the
        Menu theme its tokens resolve against; ui_font: a font's bytes (copied) for its fallbacks. Any thread */
     const struct MkwUiFrame *(*ui_present)(const struct MkwUiInput *in, uint32_t width, uint32_t height,
                                              struct MkwUiOutput *out);
@@ -625,6 +626,12 @@ typedef struct MkwVkRenderer {
     /* (version 76) the Output resolution's live preview, which the game drives (LS_PREVIEW_*, game/settings_caps.h):
        asked for, its seconds left, kept or put back. Any thread: the menu's lock, then the trial's */
     int (*output_preview)(int op, uint32_t width, uint32_t height);
+    /* (version 78) the start-up screen as it is now (game/settings_caps.h LsStartupView), which the game side draws on UI
+       (longshot-game screens/startup.rs): 1 filled. Any thread: the start-up screen's lock */
+    int (*startup_view)(LsStartupView *out);
+    /* (version 79) the frame statistics a mod reads (game/settings_caps.h LsFrameStats, longshot/stats): detail (LS_STATS_*)
+       is what the reader needs, measured from now while one asks within a second; 1 filled. Any thread: the stats' lock */
+    int (*frame_stats)(LsFrameStats *out, int detail);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

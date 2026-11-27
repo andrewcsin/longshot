@@ -70,7 +70,8 @@ fn setting_of(d: &J) -> Result<J, String> {
             x["min"] = json!(int(d, "lo", 0));
             x["max"] = json!(int(d, "hi", 3));
             x["step"] = json!(int(d, "step", 1).max(1));
-            x["default"] = json!(int(d, "default", 0));
+            // (a slider's default is one of its values: its lowest when the test names none)
+            x["default"] = json!(int(d, "default", int(d, "lo", 0)));
             if let Some(u) = d.get("unit").and_then(J::as_str) {
                 x["unit"] = json!(u);
             }
@@ -98,6 +99,10 @@ fn setting_of(d: &J) -> Result<J, String> {
         if let Some(v) = d.get(k).and_then(J::as_str) {
             x[k] = json!(v);
         }
+    }
+    // (a codec is how a line of the options file is written: such a setting is kept there, as the area mods' are)
+    if x.get("codec").is_some() {
+        x["store"] = json!("options");
     }
     Ok(x)
 }
@@ -400,6 +405,8 @@ pub fn reset() {
     *PREVIEW.lock().unwrap_or_else(PoisonError::into_inner) = false;
     let _ = host_sys::settings_link::fake_take_preview_ops();
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    // (the reads are counted on the thread: a test's count is its own game's, never the tests' before it)
+    api::services::settings_host::reset_reads();
 }
 
 /// The fake game's Mods tab.
@@ -597,4 +604,93 @@ pub fn put(a: &J) -> Result<J, String> {
 #[must_use]
 pub fn edits() -> J {
     json!(with(|t| std::mem::take(&mut t.edits)))
+}
+
+/// `game.frameStats(s)`: the renderer's frame statistics as longshot/stats reads them (null: none, no renderer). `s` as
+/// `FrameStats` names its fields (`detail` a level's name, "fps" to "dev"; `parts` and `renderThread` lists in their
+/// records' order; a column `{ ms, id?, parts?, renderThread?, marked? }`; `dev` the eleven counters' texts in
+/// `DevStats`' order with `vramOver` beside them); what is left out is 0, "" or none.
+pub fn stats(a: &J) -> Result<J, String> {
+    use host_sys::settings_link::{self as link, LsFrameStats, put_text};
+    if a.is_null() {
+        link::fake_stats(None);
+        return Ok(J::Null);
+    }
+    let f = |k: &str| a.get(k).and_then(J::as_f64).unwrap_or(0.0);
+    let list = |v: Option<&J>, out: &mut [f64]| {
+        for (o, x) in out.iter_mut().zip(v.and_then(J::as_array).into_iter().flatten()) {
+            *o = x.as_f64().unwrap_or(0.0);
+        }
+    };
+    const LEVELS: [&str; 5] = ["fps", "frameTime", "graph", "breakdown", "dev"];
+    let detail = match a.get("detail").and_then(J::as_str) {
+        None => 0,
+        Some(d) => {
+            LEVELS.iter().position(|l| *l == d).ok_or_else(|| format!("stats: detail {d:?} is none of {LEVELS:?}"))? + 1
+        }
+    };
+    let mut s = LsFrameStats {
+        detail: u32::try_from(detail).unwrap_or(0) | if a.get("render").is_some() { 16 } else { 0 },
+        fps: f("fps"),
+        game_fps: a.get("gameFps").and_then(J::as_f64).unwrap_or_else(|| f("fps")),
+        framegen: u32::from(a.get("frameGeneration").and_then(J::as_bool).unwrap_or(false)),
+        target_ms: f("targetMs"),
+        frame_ms: f("frameMs"),
+        low_fps: f("lowFps"),
+        gpu_ms: f("gpuMs"),
+        scroll: f("scroll"),
+        vram_over: u32::from(a.get("vramOver").and_then(J::as_bool).unwrap_or(false)),
+        render_thread: u32::from(a.get("renderThread").is_some_and(J::is_array)),
+        ..LsFrameStats::default()
+    };
+    s.frames = u32::from(s.frame_ms > 0.0) * 30;
+    #[allow(clippy::cast_possible_truncation)] // (a test's counts: small whole numbers)
+    {
+        s.shaders_built = f("shadersBuilt") as i32;
+        s.draws_left_out = f("drawsLeftOut") as i32;
+    }
+    list(a.get("parts"), &mut s.part);
+    list(a.get("renderThread"), &mut s.rt);
+    for (c, j) in s.columns.iter_mut().zip(a.get("columns").and_then(J::as_array).into_iter().flatten()) {
+        let mut p = [0.0; link::STATS_PARTS];
+        let mut r = [0.0; link::STATS_RT_PARTS];
+        list(j.get("parts"), &mut p);
+        list(j.get("renderThread"), &mut r);
+        #[allow(clippy::cast_possible_truncation)] // (a frame's ms and its parts, as the renderer keeps them: f32)
+        {
+            c.ms = j.get("ms").and_then(J::as_f64).unwrap_or(0.0) as f32;
+            for (o, x) in c.part.iter_mut().zip(p) {
+                *o = x as f32;
+            }
+            for (o, x) in c.rt.iter_mut().zip(r) {
+                *o = x as f32;
+            }
+        }
+        c.at_ns = j.get("id").and_then(J::as_i64).unwrap_or(0);
+        c.marked = u32::from(j.get("marked").and_then(J::as_bool).unwrap_or(false));
+    }
+    for (line, t) in s.dev.iter_mut().zip(a.get("dev").and_then(J::as_array).into_iter().flatten()) {
+        put_text(line, t.as_str().unwrap_or_default());
+    }
+    put_text(&mut s.framegen_by, &text(a, "frameGenerationBy"));
+    put_text(&mut s.version, &text(a, "version"));
+    put_text(&mut s.cpu, &text(a, "cpu"));
+    put_text(&mut s.gpu, &text(a, "gpu"));
+    put_text(&mut s.driver, &text(a, "driver"));
+    for (line, t) in s.render.iter_mut().zip(a.get("render").and_then(J::as_array).into_iter().flatten()) {
+        put_text(line, t.as_str().unwrap_or_default());
+    }
+    link::fake_stats(Some(s));
+    Ok(J::Null)
+}
+
+/// `game.frameStatsAsked`: the detail the mod's last `stats.frame` asked for (its name, null none), and whether it asked
+/// for the render lines; reading it forgets it, so a test sees whether the mod still asks.
+pub fn stats_asked() -> J {
+    use host_sys::settings_link as link;
+    const LEVELS: [&str; 5] = ["fps", "frameTime", "graph", "breakdown", "dev"];
+    let asked = link::fake_stats_asked();
+    link::fake_stats_forget();
+    let level = usize::try_from(asked & 15).ok().and_then(|l| l.checked_sub(1)).and_then(|l| LEVELS.get(l));
+    json!({ "detail": level, "render": asked & link::STATS_RENDER != 0 })
 }

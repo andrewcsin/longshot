@@ -157,7 +157,7 @@ struct Device {
     // (longshot) present_image's frame slots while frame generation runs, as create_swapchain made the chain for frame
     // generation's sets (present_slots_for: 3, or a slot per frame of two sets where the chain is made for two)
     std::atomic<uint32_t> swap_slots{3};
-    std::vector<VkImageView> swap_views;   // (longshot) a view of each, for Dear ImGui's overlays (VK_NULL_HANDLE: none)
+    std::vector<VkImageView> swap_views;   // (longshot) a view of each, for the painter's overlays (VK_NULL_HANDLE: none)
     VkFormat swap_view_format = VK_FORMAT_UNDEFINED;   // (their format: the UNORM one of an sRGB swapchain when it can be)
     bool swap_mutable = false;   // (VK_KHR_swapchain_mutable_format: an sRGB swapchain's images viewed as UNORM)
     std::vector<VkSemaphore> swap_rendered;   // present waits belong to acquired images, not frame slots
@@ -167,7 +167,7 @@ struct Device {
     // swapchain itself and drains every presenter, so after that there is nothing to present to and present_image must not
     // make a new chain. Only a close sets this (a window closed by the compositor's own death takes the lost-surface path)
     std::atomic<bool> closing{false};
-    // (longshot) a queue of a compute family for vkQueuePresentKHR alone (vk_main.cpp create_device; RX_VK_PRESENT_QUEUE=0 / 1).
+    // (longshot) a queue of a compute family for vkQueuePresentKHR alone (vk_main.cpp create_device).
     // VK_NULL_HANDLE: presents go on `queue` under present_mu. Its own lock: taken after present_mu, never before it
     VkQueue present_queue = VK_NULL_HANDLE;
     bool present_queue_supported = false;
@@ -185,8 +185,7 @@ extern Device dev;
 /// pipelines can freeze the PC; on a UHD, a read of address 0x170 inside igvk64 during the first scene's compiles, outside
 /// guarded_graphics). One thread enters vkCreateShaderModule and vkCreate*Pipelines.
 /// Other vendors, and Intel on other systems, are not held. The Intel shader compiles row's Side by side, its Auto on
-/// the Arc B-series (intel_compiles.h: where side by side was measured), or RX_VK_NO_INTEL_SERIAL=1 over it: side by
-/// side.
+/// the Arc B-series (intel_compiles.h: where side by side was measured): side by side.
 /// ask: a create that compiles nothing (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT), on the replay thread so a
 /// draw or dispatch never waits for a compile. It never waits here either: while a worker holds the gate, busy is set and
 /// the caller answers VK_PIPELINE_COMPILE_REQUIRED (cold) without asking the driver.
@@ -199,7 +198,7 @@ inline bool intel_gate_on() {
     static const bool on = [] {
         if (dev.props.vendorID == 0x8086 && intel_compiles_side_by_side())   // (said once: which it is shows in every log)
             logf("vk: Intel's compiler is entered side by side (Intel shader compiles row: Side by side, its Auto on the Arc "
-                 "B-series, or RX_VK_NO_INTEL_SERIAL=1)");
+                 "B-series)");
         return !intel_compiles_side_by_side() && dev.props.vendorID == 0x8086;
     }();
     return on;
@@ -241,7 +240,7 @@ struct IntelDriverGate {
         static std::mutex mu;
         static std::once_flag once;
         std::call_once(once, [] {
-            logf("vk: Intel's compiler is entered by one thread (Intel shader compiles row, RX_VK_NO_INTEL_SERIAL: side by side)");
+            logf("vk: Intel's compiler is entered by one thread (the Intel shader compiles row: Side by side)");
         });
         if (ask) {
             hold = std::unique_lock<std::mutex>(mu, std::try_to_lock);
@@ -621,8 +620,8 @@ bool present_thread_drain();   // (vk_replay.cpp: the presenter thread's present
 bool swapchain_made_ready();   // (vk_replay.cpp: the same rule, factored: drain, and say whether the chain may be let go and made again now. The resize, out-of-date and startup-retry paths retire through create_swapchain, and retire clears the very vector the presenter thread reads — a present in the making keeps its chain)
 extern std::mutex present_image_mu;   // (vk_replay.cpp: one present at a time, direct or made; held over acquire and present)
 int swapchain_framegen();   // (vk_main.cpp: frame generation's fixed multiplier as the swapchain is made for it, 0 none)
-/// (longshot) present_image's frame slots (vk_replay.cpp frames[]), at most; ImGui keeps one more vertex buffer, and the
-/// overlays keep what they let go one more present (vk_imgui.cpp ImageCount, kFramesLater)
+/// (longshot) present_image's frame slots (vk_replay.cpp frames[]), at most; the painter keeps one more vertex buffer, and the
+/// overlays keep what they let go one more present (vk_paint.cpp kRing, kFramesLater)
 constexpr int kPresentSlotsMax = 8;
 int present_slots_for(int framegen, bool two_sets);   // (vk_replay.cpp: the slots present_image uses; create_swapchain's)
 bool swapchain_dlssg();     // (vk_main.cpp: and DLSS-G makes its sets: V-Sync Auto's FIFO)

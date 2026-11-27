@@ -346,11 +346,15 @@ impl Services {
         self.holds(id, permission)
     }
 
-    /// Whether a mod's manifest holds raw game data (`memory.read` or `romfs.read`, in either list).
+    /// Whether a mod's manifest holds raw data (a permission whose `raw` is set: `memory.read`, `romfs.read`,
+    /// `stats.system`; in either list).
     #[must_use]
     pub fn raw_data(&self, id: &ModId) -> bool {
         self.manifest(id.as_str()).is_some_and(|m| {
-            m.permissions.iter().chain(&m.optional_permissions).any(|p| p == "memory.read" || p == "romfs.read")
+            m.permissions
+                .iter()
+                .chain(&m.optional_permissions)
+                .any(|p| crate::manifest::permission::info(p).is_some_and(|i| i.permission.raw()))
         })
     }
 

@@ -156,7 +156,7 @@ later their mods: [profiles](profiles.md)).
 <version>/builds/<stamp>/                  (the Mod API) the game folder of a profile's code mods, by their stamp
 <version>/profile/                         the default profile (--profile <dir> names another, anywhere)
 <profile>/profile.json                     the profile (below)
-<profile>/settings.ini                     the game's settings (longshot_options.ini's lines)
+<profile>/settings/settings.ini            the game's settings (longshot_options.ini's lines)
 <profile>/saves/                           the saves alone: save/, save-work/
 ```
 
@@ -197,7 +197,7 @@ command first, the builder plays:
    upscalers changed, the copy itself changed, the shaders to prepare again), shown to a person while it goes on with
    `--output user` ([output](#output)). An update that fails leaves the game it had, which is started.
 4. The profile's folders made and tried for writing (`build_driver::play::prepare_profile`: the profile itself, where
-   `settings.ini` goes, `mods/`, and `saves/save` and `saves/save-work`). One that can't be used is said by the builder
+   `settings/` (where `settings.ini` goes), `mods/`, and `saves/save` and `saves/save-work`). One that can't be used is said by the builder
    (`profile_unwritable`: an `error` event, and a message box with `--output user`; exit status 121), and the game is
    not started.
 5. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_PROFILE=<profile>` (absolute),
@@ -211,7 +211,7 @@ builder does for a launcher comes from the generic flags it passes (`--output js
 `--send-build-statistics`).
 
 The game takes three things from `LONGSHOT_PROFILE` (`host/longshot_profile.h`, [profiles](profiles.md#playing-a-profile-longshot_profile)):
-its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings.ini`, and the save slot it
+its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings/settings.ini`, and the save slot it
 starts on, `profile.json`'s `start_slot`. These three come from the profile alone: no switch and no command line
 names another place (a developer's or a test's run plays a throwaway profile of its own). The builder makes and tries the profile's folders before it starts the game (step 4 above); a saves folder the
 game cannot make or write after all is a plain fatal error of the game's. The
@@ -224,7 +224,7 @@ The profile and its `saves/` are made when missing. The first play of a profile 
 player's earlier saves into it, once, and keeps them where they were: `save/` of the first that has a save of an
 earlier game folder's `user/` in the version folder (`Longshot/`, `game/`, `builds/default/`), then of the per-user
 place the game moved them to on its own (`%APPDATA%\Longshot`, `~/.local/share/longshot`), and its
-`longshot_options.ini` as the profile's `settings.ini` when the profile has none. A game started without a profile (a
+`longshot_options.ini` as the profile's `settings/settings.ini` when the profile has none. A game started without a profile (a
 developer's game folder) keeps its saves as before, moved once to the per-user place; the development tools and the
 Test Farm start it with a profile of their own.
 

@@ -10,17 +10,20 @@ their Rust twins `game/crates/ui/src/draw.rs` and `input.rs` (each side tests th
 formulas below (the crate's snapshot tests and `mod test`'s `game.ui.snapshot()` draw with it): where this page and it
 disagree, say so, and fix one.
 
-**Today's drawer** (`gpu/vk/vk_ui.cpp`) draws the frame through Dear ImGui's draw list, inside the overlays' ImGui frame,
-with no pipeline of its own, as convex polygons with ImGui's anti-aliased fringe: a shape is its rounded rect (each
-corner its own radius) filled inside its border's inner edge, its border the band between the two edges (each side its
-own width), a shadow a few rounded rects growing and fading (no Gaussian), a glyph its page's part, an image a rounded
-polygon of its texture, a mesh its triangles. A clip is its scissor (`rect`), and its rounded part (`round`, `radii`) by
-tessellation: what reaches one of its corners is cut to it as a polygon (Sutherland-Hodgman, the texture's place and the
-colours carried along; a border's band piece by piece, unfringed). The colours are made ImGui's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the overlays' own. It is an approximation of
-this contract on purpose: the renderer's own drawer, one SDF shader with the formulas below, comes with the renderer's
-swap, against the same frames.
+**Today's drawer** (`gpu/vk/vk_ui.cpp`) draws the frame on the renderer's painter (`gpu/vk/vk_paint.h`, pipelines of its
+own: `shaders/paint.vert` with `paint.frag`, a vertex colour times a texel, and with `paint_gradient.frag` for a
+GRADIENT, per pixel; straight-alpha blending), inside the overlays' frame, as convex polygons with a pixel's
+anti-aliased fringe: a shape is its rounded rect (each corner its own radius) filled inside its border's inner edge, its
+border the band between the two edges (each side its own width), a shadow a few rounded rects growing and fading (no
+Gaussian), a glyph its page's part, an image a rounded polygon of its texture, a mesh its triangles. A clip is its
+scissor (`rect`), and its rounded part (`round`, `radii`) by tessellation: what reaches one of its corners is cut to it
+as a polygon (Sutherland-Hodgman, the texture's place and the colours carried along; a border's band piece by piece,
+unfringed). The colours are made the painter's (sRGB, straight alpha), so the HDR, sRGB and Colour vision paths are the
+overlays' own. A coverage page is an R8 texture seen as white with its coverage as alpha; a colour page or image an
+RGBA8 one (sRGB for an sRGB target). It is an approximation of this contract on purpose: an SDF drawer with the formulas
+below may replace the tessellation later, against the same frames.
 
-`MKW_UI_VERSION` is 6 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
+`MKW_UI_VERSION` is 8 (2: a border's width a side; 3: the output's copy, label, help, Back and close, the root groups, the hosted page's input; 4: the input's `bar_rect`, the hosted page's banner group; 5: the input's `taken`; 6: the output's `focus`; 7: the input's `menu_unit` and `menu_safe`; 8: the GRADIENT quad). It changes with any struct or rule below; a renderer draws nothing of a frame whose `version` is
 not its own.
 
 ## Getting a frame
@@ -30,7 +33,8 @@ const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *in, uint32_t w
                                            struct MkwUiOutput *out);   /* game/game.h; MkwVkHost.ui_present */
 ```
 
-- **One caller, the thread that presents, once a present.** It hands this present's input (copied before it returns) and
+- **Once a present, one call at a time.** The thread may change from one present to the next (the renderer presents
+  the start-up screen from a paint thread of its own, then the game's frames from others, under one lock). It hands this present's input (copied before it returns) and
   the target's size to the game side's UI thread, and returns the newest frame that thread has finished: usually laid
   out from the last present's input (the UI thread works beside the renderer, a present behind at most), or NULL when
   there is nothing to draw (the switch off, no mod has mounted anything).
@@ -101,9 +105,22 @@ bottom-left), `border` (the widths: left, top, right, bottom), `blur`, `kind`, `
 | `SHADOW` (1) | the rounded rect blurred by a Gaussian of sigma `blur` px, in `color`. `rect` is the shape's own: draw over `rect` grown by 3 sigma. `blur` under 0.25: drawn as a SHAPE with no border |
 | `MASK` (2) | a glyph: the texture's first channel (an R8 page's coverage) at `uv` over `rect`, times `color`. `rect` is the glyph's texels, placed on whole pixels: no edge to anti-alias |
 | `IMAGE` (3) | a picture (an image, a colour glyph): the texture's RGBA (straight alpha, sampled as linear, then premultiplied: `rgb * a`) at `uv` over `rect`, times `color` componentwise, cut to `radii` |
+| `GRADIENT` (4) | a radial gradient over the rounded rect `rect` with `radii`: `border_color` at its centre (`uv`'s first two numbers, pixels) fading to `color` at its radii (`uv`'s last two, across and down) and beyond. The two are mixed **sRGB-encoded** by `(1 - t^2)^2` (`t` the distance from the centre in radii, at most 1) and **dithered** (below), so a wide, faint one shows no bands on an 8-bit target |
 
-`uv` maps `rect`'s corners to the texture (`u0, v0` at the top-left, normalised): sample at `mix(uv.xy, uv.zw, t)`
-where `t` is the pixel's place in `rect`, from 0 to 1, clamped.
+`uv` otherwise maps `rect`'s corners to the texture (`u0, v0` at the top-left, normalised): sample at `mix(uv.xy, uv.zw,
+t)` where `t` is the pixel's place in `rect`, from 0 to 1, clamped.
+
+A GRADIENT's colour, before its clip. The noise is added to the value the target stores, so it is worked out in the
+target's own encoding and by its own step (1/255 on an 8-bit image, 1/1023 on a 10-bit one; on HDR10 after PQ; on an
+sRGB view before going back to linear, which the view encodes again):
+
+```glsl
+const float t2 = dot((p - uv.xy) / uv.zw, (p - uv.xy) / uv.zw), u = max(1.0 - t2, 0.0);
+// (outer, centre: color and border_color sRGB-encoded, still premultiplied)
+const vec4 m = mix(outer, centre, u * u);
+const float noise = fract(52.982918 * fract(dot(floor(p), vec2(0.06711056, 0.00583715)))) - 0.5;   // (Jimenez's)
+const vec3 stored = encode_for_target(m.rgb / m.a) + noise * step;
+```
 
 The reference functions (GLSL, for a GPU drawer; `reference.rs` has them in Rust):
 
@@ -206,7 +223,7 @@ game side.
   first; upload it, nothing else. A page whose dirty rect is empty is uploaded no more.
 - `dropped_pages`: pages let go since the last frame taken. An id is never given again while a renderer may hold it: a
   page let go is listed here first, and no batch of this frame samples it. Destroy its texture once no present in flight
-  samples it (`vk_ui.cpp`: ImGui's own texture release, `ui::user_texture_release`).
+  samples it (`vk_ui.cpp`: the painter's texture release, `ui::user_texture_release`, destroyed some presents later).
 
 `MkwUiImage { id, width, height, fresh, rgba }` (24 bytes): every image live. `fresh` 1: upload `rgba` (`width *
 height * 4` bytes, RGBA8, straight alpha, sRGB-encoded, rows top first); 0: known, `rgba` NULL. An image's id is never 0,
@@ -221,7 +238,7 @@ drawn with a white texel or skipped; say so in the log once.
   menu (`gpu/vk/vk_menu.cpp` `menu_record`: UI drawn first in the overlays' frame). Load the
   target, store it.
 - **Blending**: premultiplied over, `ONE, ONE_MINUS_SRC_ALPHA` for colour; keep the target's alpha (`ZERO, ONE`): the
-  window image's alpha means nothing there. (Today's drawer: ImGui's own blending, its colours made straight.)
+  window image's alpha means nothing there. (Today's drawer: the painter's straight-alpha blending, its colours made straight.)
 - **Encoding**, after the clip, from the premultiplied linear colour `c` (straight `s = c.rgb / c.a`, encoded, multiplied
   by `c.a` again):
 
@@ -229,7 +246,7 @@ drawn with a white texel or skipped; say so in the log once.
   |---|---|
   | an sRGB format (its view encodes) | `c` as it is |
   | a UNORM SDR image | `s` sRGB-encoded (the transfer function, `1.055 * s^(1/2.4) - 0.055` above 0.0031308) |
-  | HDR10 (PQ, Rec. 2020) | `s` to Rec. 2020 (the matrix of `vk_imgui.cpp` `hdr10_of`), times the paper white's nits / 10000, PQ-encoded (ST 2084) |
+  | HDR10 (PQ, Rec. 2020) | `s` to Rec. 2020 (the matrix of `vk_paint.cpp` `hdr10_of`), times the paper white's nits / 10000, PQ-encoded (ST 2084) |
   | scRGB (FP16, 1.0 = 80 nits) | `c` times the paper white's nits / 80 (no renderer of ours has one yet) |
 
   The paper white is the Insert menu's HDR white (`opts.hdr_white`, 80 to 400 nits). Blending happens in the target's
@@ -248,7 +265,7 @@ controller's face for prompts), `keys` (Windows key codes pressed), `text` (type
 `host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
 page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
 `MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
-`WM_IME_COMPOSITION`), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose texture changes the
+`WM_IME_COMPOSITION`), `menu_unit` and `menu_safe` (with `host_surface` 1: the Insert menu's unit, pixels per point of a 720-line window at its Menu size, and the edge it keeps clear; the game side lays out the menu's frame by them, an engine screen under the hosted page), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose texture changes the
 renderer took).
 
 - While the **Insert menu is open** the renderer sets `MKW_UI_IN_MENU_OPEN` and gives nothing else, unless the page it
@@ -282,7 +299,7 @@ held untaken keeps them; a newer one carries them forward (a page dirtied in bot
 
 ## A renderer's checklist
 
-1. Call `game_ui_present` once a present on the thread that presents; draw nothing when it returns NULL or a frame of
+1. Call `game_ui_present` once a present, never two at once; draw nothing when it returns NULL or a frame of
    another `version`.
 2. Drop the frame's `dropped_pages` and `dropped_images` (destroy them once no present in flight samples them).
 3. For each page: `fresh`, make its texture (R8 UNORM or RGBA8 sRGB); a non-empty `dirty` rect, copy `pixels` into it.
@@ -291,8 +308,8 @@ held untaken keeps them; a newer one carries them forward (a page dirtied in bot
 4. `same` 0: copy the quads, clips, vertices and indices where the GPU reads them (never over what a present in flight
    reads); `same` 1: draw what you copied last.
 5. One pass over the target, loading it; for each batch in order: quads instanced (a box of two triangles each, grown by
-   a pixel for SHAPE and IMAGE and by `3 * blur + 1` for SHADOW, not at all for MASK) with the batch's texture, or the
-   mesh's triangles; in the fragment: the kind's colour ([Quads](#quads)), times `clip_cover`, encoded for the target,
-   blended premultiplied over.
+   a pixel for SHAPE, IMAGE and GRADIENT and by `3 * blur + 1` for SHADOW, not at all for MASK) with the batch's
+   texture, or the mesh's triangles; in the fragment: the kind's colour ([Quads](#quads)), times `clip_cover`, encoded
+   for the target, blended premultiplied over.
 6. Hand the input over as [Input](#input-and-what-the-ui-asks) says, and follow `out`'s flags.
 7. Check it against the reference renderer's pictures (`game/crates/ui` snapshot tests, `reference.rs`) side by side: a box with a border and radii, a shadow, a line of Latin, CJK and Arabic text, a clipped scroll, a Canvas.

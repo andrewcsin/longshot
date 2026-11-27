@@ -6,6 +6,38 @@ declare module "longshot/testing" {
   import type { ActorInfo, ActorQuery, Age, ErrorName, Feature, GameState, GrantResult, ItemReason, LiftState,
     PadButton, PadButtons, Permission, PlayerState, Rotation, Stick, Value, Vec3, Version } from "longshot";
 
+  /** longshot/stats' StatsDetail. */
+  export type StatsDetail = "fps" | "frameTime" | "graph" | "breakdown" | "dev";
+  /** The frame statistics a test gives the fake renderer (FakeGame.frameStats): FrameStats' fields, the parts as lists. */
+  export interface FakeStats {
+    detail?: StatsDetail;
+    fps?: number;
+    gameFps?: number;
+    frameGeneration?: boolean;
+    frameGenerationBy?: string;
+    targetMs?: number;
+    frameMs?: number;
+    lowFps?: number;
+    /** FrameParts' seven, in its order: game, renderer, gpuPresent, pacing, renderThread, gpuFence, mainThread. */
+    parts?: readonly number[];
+    /** RenderThreadParts' three (recording, gpuSlot, idle); left out: no render thread. */
+    renderThread?: readonly number[];
+    gpuMs?: number;
+    shadersBuilt?: number;
+    drawsLeftOut?: number;
+    scroll?: number;
+    columns?: readonly { ms: number; id?: number; parts?: readonly number[]; renderThread?: readonly number[];
+      marked?: boolean }[];
+    /** DevStats' eleven texts in its order (vram, textures, draws, dispatches, passes, skipped, uploads, pipelines,
+     *  slotWaits, submits, writeBacks). */
+    dev?: readonly string[];
+    vramOver?: boolean;
+    version?: string;
+    cpu?: string;
+    gpu?: string;
+    driver?: string;
+    render?: readonly string[];
+  }
   export interface LogLine {
     readonly level: "debug" | "info" | "warn" | "error";
     readonly text: string;
@@ -209,6 +241,9 @@ declare module "longshot/testing" {
      *  close, presses no action until let go). */
     holdKey(name: string): FakeGame;
     releaseKey(name: string): FakeGame;
+    /** A key pressed and let go before the game's next frame reads it (the control bridge's presses, a quick tap): the
+     *  mod's action is pressed once all the same, and while a window of the mod's has the input it closes it. */
+    tapKey(name: string): FakeGame;
     /** The mouse moves before the next frame (a pointer capture's `moved`). */
     movePointer(dx: number, dy: number): FakeGame;
     /** What the game reads this frame: after the filters, the consumed buttons and the presses. */
@@ -662,6 +697,9 @@ declare module "longshot/testing" {
     closeDebug(): void;
     /** The batches the mod's UI committed so far, and the last one's changes ([op, id], ["text", id, text]). */
     readonly commits: number;
+    /** Whether the mod's UI has components left to render (a flush renders a slice of them; under the fake game a fixed
+     *  count, the same on every PC): a page is drawn whole once this is false and a frame commits nothing. */
+    readonly pending: boolean;
     readonly lastBatch: unknown[][] | null;
   }
 
@@ -808,9 +846,19 @@ declare module "longshot/testing" {
     /** Every text showText gave the game, and what the filters made of it ("" when one cancelled). */
     readonly texts: readonly { readonly frame: number; readonly file: string; readonly label: string; readonly text: string;
       readonly shown: string }[];
-    /** The tested mod's script CPU in each frame since it started (ms, oldest first), as its runtime counts it for the
-     *  budgets: its callbacks', its UI flush's and its collector's. On this PC's CPU: a ceiling on it is a cost check. */
+    /** The tested mod's script time in each frame since it started (ms, oldest first), as its runtime counts it for the
+     *  budgets (its callbacks', its UI flushes' (a first flush's too) and its collector's), on the OS's thread CPU clock:
+     *  the fake game's own clocks are the test's. On this PC: a ceiling on it, times cpuScale, is a cost check. */
     readonly scriptTime: { readonly frames: readonly number[]; readonly maxMs: number };
+    /** How much slower this PC runs a fixed piece of work now than the project's dev PC does quiet, at least 1 (its
+     *  least thread CPU time of several runs, once a run): a cost test's ceiling times it holds on a busy PC (a CI
+     *  runner, a build beside) and still fails a real 2x slowdown. */
+    readonly cpuScale: number;
+    /** The renderer's frame statistics as longshot/stats' frame() reads them from now on (null: none, as with no
+     *  renderer). Left out: 0, "" or none; `render` given: the render lines asked for are these. */
+    frameStats(stats: FakeStats | null): this;
+    /** What the mod's last stats.frame asked for (detail null: it has not asked since the last read of this). */
+    readonly frameStatsAsked: { readonly detail: StatsDetail | null; readonly render: boolean };
     /** Another mod holds a claim (null: no one). */
     claimHeldBy(claim: string, modId: string | null): this;
     /** (a system mod's longshot/mods inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod, over

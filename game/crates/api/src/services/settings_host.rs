@@ -33,6 +33,7 @@ use crate::script::ScriptHost;
 use crate::value::{Json, ToValue, Value};
 
 use super::Services;
+use super::renderer_lines as lines;
 
 /// The renderer's option that says the Insert menu is open (`MkwVkRenderer.option` 1).
 pub const MENU_OPEN: i32 = 1;
@@ -46,6 +47,8 @@ pub const TEXT_MAX: usize = 4096;
 #[derive(Debug, Default)]
 pub(crate) struct SettingsHostService {
     told: Option<(u64, bool)>,
+    /// The page last told to the renderer ([`tell_page`]).
+    page_told: Option<String>,
     /// The Play recording page's (the host's input recordings).
     recordings: super::recordings::Recordings,
     /// The menu's questions, the game's own: the Output resolution's preview and the restart asked at the close.
@@ -58,9 +61,9 @@ fn placed(r: &MenuRow) -> bool {
     r.section.tab != "mods"
 }
 
-/// The declarations' generation: the settings service's declarations' (a mod that started or stopped, a language),
-/// moved on by the renderer's capabilities' (a list that grew, a card chosen), so the mod reads them again when either
-/// changes.
+/// The declarations' generation: the settings service's declarations' (a mod that started or stopped), moved on by the
+/// renderer's capabilities' (a list that grew, a card chosen) and by the menu's language (the menu's texts made again
+/// in it), so the mod reads them again when any changes.
 fn generation_of(rows: &[MenuRow]) -> u64 {
     use std::hash::{Hash, Hasher};
     // (the rows' list is swapped whole when one changes: its hash kept by its address and length, worked out again only
@@ -78,8 +81,14 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     let h = kept.2;
     drop(kept);
     let caps = link::capabilities().map_or(0, |c| c.generation.wrapping_add(1));
+    // (none said, or no status yet: 0, so a status that comes or goes with no language moves nothing)
+    let lang = link::status().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        l.hash(&mut h);
+        h.finish()
+    });
     // (a whole number JavaScript holds exactly: below 2^53)
-    (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h) & ((1 << 53) - 1) | 1
+    (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h ^ lang.rotate_left(17)) & ((1 << 53) - 1) | 1
 }
 
 /// A service row's kind as `SettingsHostDecl.kind` says it.
@@ -106,6 +115,11 @@ pub fn reads() -> [u64; 3] {
     READS.with(std::cell::Cell::get)
 }
 
+/// [`READS`] back to none: a new game of the fake game's (each test counts its own reads).
+pub fn reset_reads() {
+    READS.with(|r| r.set([0; 3]));
+}
+
 fn read_count(which: usize, n: usize) {
     READS.with(|r| {
         let mut v = r.get();
@@ -115,6 +129,9 @@ fn read_count(which: usize, n: usize) {
         r.set(v);
     });
 }
+
+/// The sliders whose values' texts are words of the game's (`service_text`), not the number and its unit.
+const VALUE_TEXT_ROWS: [&str; 1] = ["pad_speaker_sync"];
 
 /// Dynamic resolution's key: a view of the Render resolution and the Upscaler, set through the options file.
 const DYNAMIC_RESOLUTION: &str = "dynamic_resolution";
@@ -187,7 +204,7 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
     match list {
         "outputSizes" => c.sizes().iter().map(size_json).collect(),
         "monitors" => c.monitors().iter().map(|n| name_json(n)).collect(),
-        "gpus" => c.gpus().iter().map(|n| name_json(n)).collect(),
+        "gpus" => c.gpus().iter().enumerate().map(|(i, n)| lines::gpu_choice(i, n)).collect(),
         "audioOutputs" => c.outputs().iter().map(|n| name_json(n)).collect(),
         "microphones" => c.mics().iter().map(|n| name_json(n)).collect(),
         "reshadePresets" => c.reshade_files().iter().map(|n| name_json(n)).collect(),
@@ -209,14 +226,66 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
     }
 }
 
-/// A row's choices, its own then its list's.
+/// The choices `list` (a row's `choicesFrom`) goes on with now, each as its English text (`"%ux%u"` with its numbers):
+/// the control bridge's rows (longshot-game's menu.rs), which name a choice by its text.
+#[must_use]
+pub fn list_choice_texts(list: &str) -> Vec<String> {
+    list_choices(list, link::capabilities().as_ref()).iter().map(plain_text).collect()
+}
+
+/// A text value (`{"key", "vars"}`) with its `%s`, `%u` and `%d` filled in from its vars, in order; `%%` a `%`.
+fn plain_text(t: &J) -> String {
+    let key = t.get("key").and_then(J::as_str).unwrap_or("");
+    let mut vars = t.get("vars").and_then(J::as_array).into_iter().flatten();
+    let mut out = String::with_capacity(key.len() + 8);
+    let mut chars = key.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.peek() {
+                Some('s' | 'u' | 'd') => {
+                    chars.next();
+                    match vars.next() {
+                        Some(J::String(s)) => out.push_str(s),
+                        Some(v) => out.push_str(&v.to_string()),
+                        None => {}
+                    }
+                    continue;
+                }
+                Some('%') => {
+                    chars.next();
+                    out.push('%');
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A row's choices, its own then its list's, then the chosen device while it is not connected (its last entry).
 fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
     let SettingKind::Choice { choices, .. } = &r.kind else { return Vec::new() };
     let mut out: Vec<J> = choices.iter().map(|c| text_json(c)).collect();
     if let Some(list) = &r.native.choices_from {
         out.extend(list_choices(list, caps));
+        if let Some(missing) = link::status().as_ref().and_then(|s| missing_choice(list, s)) {
+            out.push(missing);
+        }
     }
     out
+}
+
+/// The chosen device of `list` while it is not connected, as the old rows named it, `None` while it is.
+fn missing_choice(list: &str, s: &link::LsRendererStatus) -> Option<J> {
+    let (bit, name, fallback) = match list {
+        "audioOutputs" => (link::ROW_OUTPUT_MISSING, &s.audio_output_device_name[..], Some("Selected output")),
+        "monitors" => (link::ROW_MONITOR_MISSING, &s.fullscreen_monitor_name[..], Some("Selected monitor")),
+        "microphones" => (link::ROW_MIC_MISSING, &s.microphone_device[..], None),
+        _ => return None,
+    };
+    (s.row_bits & bit != 0).then(|| lines::not_connected(&link::c_text(name), fallback))
 }
 
 /// A row's whole number as the options file and the menu hold it.
@@ -257,8 +326,10 @@ fn numbers_of(r: &MenuRow, n: usize) -> (i64, i64, i64, i64) {
 pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
     let choices = choices_of(r, caps);
     let (lo, hi, step, default) = numbers_of(r, choices.len());
-    let hi = top_of(r).map_or(hi, |t| hi.min(t).max(lo));
+    let hi = top_in(r, caps).map_or(hi, |t| hi.min(t).max(lo));
     let unit = match &r.kind {
+        // (a row whose values' texts are the game's own words: none, so the menu asks for them, `texts`)
+        SettingKind::Slider { .. } if VALUE_TEXT_ROWS.contains(&r.key.as_str()) => None,
         SettingKind::Slider { .. } | SettingKind::Number { .. } => Some(r.format.unit.to_string()),
         _ => None,
     };
@@ -282,8 +353,14 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
 
 /// The top a row's values stop at on this PC (`"choiceTop"`), `None` for none.
 fn top_of(r: &MenuRow) -> Option<i64> {
+    r.native.choice_top.as_ref()?;
+    top_in(r, link::capabilities().as_ref())
+}
+
+/// [`top_of`] from capabilities read already (the declarations' read: one capabilities read for all its rows).
+fn top_in(r: &MenuRow, caps: Option<&LsCapabilities>) -> Option<i64> {
     let name = r.native.choice_top.as_deref()?;
-    let most = link::capabilities().map_or(0, |c| i64::from(c.dlss_fg_most));
+    let most = caps.map_or(0, |c| i64::from(c.dlss_fg_most));
     crate::settings::decl::choice_top(name, most)
 }
 
@@ -292,13 +369,77 @@ fn pickable(r: &MenuRow, v: i64) -> bool {
     !r.native.not_pickable.contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
-/// The declarations read now, as `decls` answers them: the settings service's placed rows, then the Play recording
-/// page's.
-fn read_decls(rows: &[MenuRow]) -> J {
+/// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
+/// is one of `keys` or whose page is one of `pages`, in that order, their fields at their defaults left out ([`sparse`]).
+fn read_decls(rows: &[MenuRow], keys: &[String], pages: &[String]) -> J {
+    let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
     let caps = link::capabilities();
-    let mut list: Vec<J> = rows.iter().filter(|r| placed(r)).map(|r| service_decl_json(r, caps.as_ref())).collect();
-    list.extend(super::recordings::decls());
-    json!({ "generation": generation_of(rows), "decls": list })
+    let mut list: Vec<J> = rows
+        .iter()
+        .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
+        .map(|r| sparse(service_decl_json(r, caps.as_ref())))
+        .collect();
+    list.extend(
+        super::recordings::decls()
+            .into_iter()
+            .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or("")))
+            .map(sparse),
+    );
+    J::Array(list)
+}
+
+/// A declaration with each field at its default left out, as `SettingsHostDecl` says them (`section` `""`, `lo` 0,
+/// `hi` 0, `step` 1, `default` 0, `choices` and `notPickable` empty, `opens` `""`, `unit`, `displayScale`, `after`,
+/// `before` null, `order` 0, `help`, `verb`, `confirm` the empty text, each flag false); a text's `vars` when empty.
+#[must_use]
+pub fn sparse(mut d: J) -> J {
+    fn bare_text(t: &mut J) {
+        if let Some(o) = t.as_object_mut()
+            && o.get("vars").and_then(J::as_array).is_some_and(Vec::is_empty)
+        {
+            o.remove("vars");
+        }
+    }
+    let Some(o) = d.as_object_mut() else { return d };
+    let empty_text = |v: &J| {
+        v.get("key").and_then(J::as_str) == Some("")
+            && v.get("vars").is_none_or(|x| x.as_array().is_some_and(Vec::is_empty))
+    };
+    o.retain(|k, v| match k.as_str() {
+        "section" | "opens" => v.as_str() != Some(""),
+        "lo" | "hi" | "default" | "order" => v.as_f64() != Some(0.0),
+        "step" => v.as_f64() != Some(1.0),
+        "choices" | "notPickable" => v.as_array().is_none_or(|a| !a.is_empty()),
+        "unit" | "displayScale" | "after" | "before" => !v.is_null(),
+        "help" | "verb" | "confirm" => !empty_text(v),
+        _ => true,
+    });
+    if let Some(f) = o.get_mut("flags").and_then(J::as_object_mut) {
+        f.retain(|_, v| v.as_bool() != Some(false));
+    }
+    if o.get("flags").and_then(J::as_object).is_some_and(serde_json::Map::is_empty) {
+        o.remove("flags");
+    }
+    for k in ["label", "help", "verb", "confirm"] {
+        if let Some(t) = o.get_mut(k) {
+            bare_text(t);
+        }
+    }
+    if let Some(cs) = o.get_mut("choices").and_then(J::as_array_mut) {
+        cs.iter_mut().for_each(bare_text);
+    }
+    d
+}
+
+/// A list argument of strings, at most [`KEYS_MAX`].
+fn strings_of(v: &Json, what: &str) -> ApiResult<Vec<String>> {
+    list_of(v, what)?
+        .into_iter()
+        .map(|k| match k {
+            J::String(s) => Ok(s),
+            _ => Err(ApiError::argument(format!("{what}: each a string"))),
+        })
+        .collect()
 }
 
 /// A change of a row its mod locked, refused: why, as its row says.
@@ -386,6 +527,19 @@ fn binding_json(r: Option<&MenuRow>, button: i32, face: i32) -> J {
     };
     json!({ "pad": pads, "keys": keys, "toggle": toggle.then(|| lit(if on { "On" } else { "Off" })),
         "isDefault": hb::is_default(button) && (!toggle || on == default), "inputs": inputs })
+}
+
+/// A binding's row's text: its inputs' names (its gamepad's two, then its keys), tab-separated, each a text key of
+/// its own (the menu mod looks each up), so the row's state moves on when the host's inputs do and its line is drawn
+/// again.
+fn binding_text(button: i32, face: i32) -> String {
+    let pads =
+        hb::has_pad(button).then(|| [0, 1].map(|slot| hb::pad_name(hb::binding(hb::Set::Pad, button, slot), face)));
+    let keys = [0, 1].map(|slot| match hb::binding(hb::Set::Key, button, slot) {
+        vk if vk <= 0 => "None".to_owned(),
+        vk => hb::key_name(vk).unwrap_or_else(|| format!("Key {vk}")),
+    });
+    pads.into_iter().flatten().map(str::to_owned).chain(keys).collect::<Vec<_>>().join("\t")
 }
 
 /// A binding's question before `code` goes to its slot (`"F7 is used by Jump."`: the input, then the controls that use
@@ -496,6 +650,7 @@ fn service_text(r: &MenuRow, v: i64, caps: Option<&LsCapabilities>) -> J {
             .ok()
             .and_then(|i| choices_of(r, caps).get(i).cloned())
             .unwrap_or_else(|| text_json("")),
+        SettingKind::Slider { .. } if r.key == "pad_speaker_sync" => lines::sync_text(v),
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
             text_json(&r.format.value_text(v as f64, SettingValue::Int(v) == r.default))
@@ -657,7 +812,12 @@ impl Services {
                 self.menu_effect(e);
             }
         }
-        let want = self.settings_host.borrow().flow.should_ask(&self.restart_pending());
+        let pending = self.restart_pending();
+        if let Some(at) = self.hosts().at_start {
+            let count = at.auto_count();
+            self.settings_host.borrow_mut().flow.auto_set(count, &pending, link::menu_open());
+        }
+        let want = self.settings_host.borrow().flow.should_ask(&pending);
         let mut sv = self.settings_host.borrow_mut();
         if want != sv.flow.held && link::action(link::Action::HoldClose(want)) == 1 {
             sv.flow.held = want;
@@ -675,19 +835,152 @@ impl Services {
     }
 
     /// What the game makes of a row's state beyond its setting's: Dynamic resolution's value (a view of the Render
-    /// resolution), Test vibration's cell and line (the renderer's vibration status), Save my pipeline list's cell.
+    /// resolution), Test vibration's cell and line (the renderer's vibration status), Save my pipeline list's cell, and the rows'
+    /// lines worded from the renderer's state (`renderer_lines`).
     fn game_state(&self, key: &str, j: &mut J, status: Option<&link::LsRendererStatus>) {
+        if let Some(button) = hb::button_of(key).filter(|_| self.is_binding(key)) {
+            j["text"] = text_json(&binding_text(button, self.prompt_face()));
+            return;
+        }
+        let value = int_of(&j["value"]).map_or(0, i64::from);
         match key {
             DYNAMIC_RESOLUTION => {
                 if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
                     j["value"] = json!(i64::from(on));
                     j["text"] = text_json(if on { "On" } else { "Off" });
+                    if let Some(h) = lines::toggle_hint(key, on) {
+                        j["hint"] = h;
+                    }
                 }
             }
             "test_vibration" => {
                 let s = status.map_or(0, |s| usize::from(s.vibration % 16));
                 j["text"] = text_json(VIBRATION_CELLS.get(s).copied().unwrap_or(VIBRATION_CELLS[2]));
                 j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
+            }
+            "hdr" => {
+                if let Some(h) = status.and_then(|s| lines::hdr_hint(value, s)) {
+                    j["hint"] = h;
+                }
+            }
+            "frame_generation" => {
+                if let Some(t) = status.and_then(|s| lines::framegen_text(value, s)) {
+                    j["text"] = t;
+                }
+            }
+            "frame_generation_by" => {
+                let mode = self.row_value("frame_generation").unwrap_or(0);
+                let by = value;
+                if let Some(h) = status.and_then(|s| lines::framegen_by_hint(by, mode, s)) {
+                    j["hint"] = h;
+                }
+            }
+            "scan_tag" => {
+                if let Some(h) = status.and_then(lines::nfc_scan_hint) {
+                    j["hint"] = h;
+                }
+            }
+            "weak_laptop" => {
+                if let Some(t) = status.and_then(lines::laptop_text) {
+                    j["text"] = t;
+                }
+            }
+            // (the game's own network: why DLSS, FSR 4 and XeSS are not offered)
+            "dlss" if self.service_row(key).is_some_and(|r| int_of_value(&r.value) == 0) => {
+                if let Some(c) = link::capabilities() {
+                    j["hint"] = lines::game_upscaler_hint(j["hint"].take(), &c);
+                }
+            }
+            "dlss_pre_bloom" | "frame_pacing" | "controller_in_background" | "invert_mouse_vertical" => {
+                if let Some(h) = lines::toggle_hint(key, value != 0) {
+                    j["hint"] = h;
+                }
+            }
+            "sharpness" => {
+                if let Some(h) = lines::sharpness_hint(value, self.row_value("dlss").unwrap_or(0)) {
+                    j["hint"] = h;
+                }
+            }
+            "resolution" => {
+                if let Some(h) = lines::resolution_hint(value, self.row_value("dlss").unwrap_or(0)) {
+                    j["hint"] = h;
+                }
+            }
+            "frame_generation_multiplier" => {
+                j["hint"] = lines::multiplier_hint(value, status.is_some_and(|s| s.fg_maker == 3));
+            }
+            "output_device" => {
+                j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE);
+                if status.is_some_and(|s| s.row_bits & link::ROW_OUTPUT_FORCED != 0) {
+                    j["text"] = text_json("Overridden by HOS_AUDIO_DEVICE");
+                } else {
+                    self.missing_now(key, j);
+                }
+            }
+            "fullscreen_monitor" => {
+                self.missing_now(key, j);
+            }
+            "microphone" => {
+                if self.missing_now(key, j) {
+                    j["hint"] = text_json(lines::MIC_MISSING_LINE);
+                } else if value >= 2 {
+                    j["hint"] = text_json(lines::MICROPHONE_LINE);
+                }
+            }
+            "test_microphone" => {
+                let testing = status.is_some_and(|s| s.mic_state & 1 != 0);
+                j["text"] = if link::capabilities().is_some_and(|c| !c.has("microphone")) {
+                    text_json("Unavailable")
+                } else {
+                    lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing)
+                };
+            }
+            // (a shape or a size of the list: how it compares, as the old rows said)
+            "ultrawide" if value >= 2 => {
+                let caps = link::capabilities();
+                let shape = caps
+                    .as_ref()
+                    .and_then(|c| usize::try_from(value - 2).ok().and_then(|i| c.aspects().get(i).cloned()));
+                if let Some(h) = shape.and_then(|(shape, own)| lines::aspect_hint(&shape, own)) {
+                    j["hint"] = h;
+                }
+            }
+            "output_res" if value >= 1 => {
+                if let Some(c) = link::capabilities() {
+                    let sizes = c.sizes();
+                    let native = sizes.iter().find(|z| z.native != 0);
+                    if let Some(h) = usize::try_from(value - 1)
+                        .ok()
+                        .and_then(|i| sizes.get(i))
+                        .and_then(|z| lines::output_size_hint(z, native))
+                    {
+                        j["hint"] = h;
+                    }
+                }
+            }
+            "motion_controls" => {
+                if let Some(t) = lines::gyro_text(value != 0, host_sys::input::gyro_status()) {
+                    j["text"] = t;
+                }
+            }
+            "upscaling" if status.is_some_and(|s| s.row_bits & link::ROW_FILTER_UNNEEDED != 0) => {
+                j["text"] = text_json("Not needed (window = output)");
+            }
+            "dlss_model" => {
+                let (preset, small) =
+                    status.map_or((0, false), |s| (s.dlss_env_preset, s.row_bits & link::ROW_DLSS_SMALL_VRAM != 0));
+                if let Some(t) = lines::dlss_model_text(value, preset, small) {
+                    j["text"] = t;
+                }
+                if preset == 0 && small && value == 0 {
+                    j["hint"] = text_json(lines::DLSS_CNN_LINE);
+                }
+            }
+            "pad_speaker_sync" => j["text"] = lines::sync_text(value),
+            "threaded_rendering" => {
+                if let Some(h) = lines::threaded_env_hint(|k| std::env::var_os(k).is_some()) {
+                    j["hint"] = h;
+                }
             }
             "save_pipeline_list" => {
                 let said = match status.map_or(0, |s| s.pipeline_list) {
@@ -699,6 +992,24 @@ impl Services {
             }
             _ => {}
         }
+    }
+
+    /// A device row on its chosen device while that is not connected (its last entry, [`missing_choice`]): its value
+    /// and text the entry's; true when it is.
+    fn missing_now(&self, key: &str, j: &mut J) -> bool {
+        let Some(r) = self.service_row(key) else { return false };
+        let caps = link::capabilities();
+        let Some(list) = r.native.choices_from.as_deref() else { return false };
+        let Some(entry) = link::status().as_ref().and_then(|s| missing_choice(list, s)) else { return false };
+        let n = choices_of(&r, caps.as_ref()).len();
+        j["value"] = json!(i64::try_from(n).unwrap_or(1).saturating_sub(1).saturating_add(r.native.first));
+        j["text"] = entry;
+        true
+    }
+
+    /// A placed row's value as the options file holds it (a choice's `first` plus its index), `None` for none.
+    fn row_value(&self, key: &str) -> Option<i64> {
+        self.service_row(key).map(|r| int_of_value(&r.value) + r.native.first)
     }
 
     /// Whether `key` is a binding (the Controls grid's).
@@ -775,9 +1086,17 @@ impl SettingsHostApi for Services {
         }))
     }
 
-    fn decls(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
+    fn decls(&self, _cx: &mut CallCx<'_>, keys: &Json, pages: &Json, since: i64) -> ApiResult<Json> {
+        let keys = strings_of(keys, "keys")?;
+        let pages = strings_of(pages, "pages")?;
+        let rows = self.menu_rows();
+        let generation = generation_of(&rows);
+        // (the caller's generation still the one: nothing read, nothing made)
+        if u64::try_from(since).is_ok_and(|s| s == generation) {
+            return Json::tree(json!({ "generation": generation, "decls": J::Null }));
+        }
         read_count(0, 1);
-        Json::from_value(&read_decls(&self.menu_rows()))
+        Json::tree(json!({ "generation": generation, "decls": read_decls(&rows, &keys, &pages) }))
     }
 
     fn rows(&self, _cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {
@@ -788,6 +1107,9 @@ impl SettingsHostApi for Services {
             .collect::<ApiResult<Vec<&str>>>()?;
         read_count(1, keys.len());
         let rows = self.menu_rows();
+        tell_page(&mut self.settings_host.borrow_mut().page_told, &rows, &keys, &|a| {
+            let _ = link::action(a);
+        });
         let caps = link::capabilities();
         let status = link::status();
         let pending = self.restart_pending();
@@ -991,6 +1313,18 @@ fn set_takes(binding: bool, v: i32) -> bool {
     !(binding && v & (bind::ASK | bind::SWAP) != 0)
 }
 
+/// The page the menu shows told to the renderer (`Action::Page`) when it moved: the page of the first placed row among
+/// the keys `rows` read (the menu reads a page's rows as it shows it; a key of no row, the Play recording page's, says
+/// nothing). The renderer runs the microphone test while it is Audio (menu_on_tab).
+fn tell_page(told: &mut Option<String>, rows: &[MenuRow], keys: &[&str], act: &dyn Fn(link::Action<'_>)) {
+    let page = keys.iter().find_map(|k| rows.iter().find(|r| r.key == *k && placed(r) && !r.section.tab.is_empty()));
+    let Some(page) = page.map(|r| r.section.tab.as_ref()) else { return };
+    if told.as_deref() != Some(page) {
+        act(link::Action::Page(page));
+        *told = Some(page.to_owned());
+    }
+}
+
 /// Restart now, in the old order: nothing lost. The options file written and the pipeline cache saved whole, then the
 /// renderer's Restart pressed (the window closes, the game starts again).
 fn restart_now(save_options: &dyn Fn(), act: &dyn Fn(link::Action<'_>)) {
@@ -1010,6 +1344,47 @@ mod tests {
     }
 
     #[test]
+    fn the_rows_read_tell_the_renderer_the_page_shown() {
+        use std::cell::RefCell;
+        let row = |key: &str, tab: &str| MenuRow {
+            mod_id: "system/audio".into(),
+            key: key.into(),
+            label: key.into(),
+            help: String::new(),
+            kind: SettingKind::Button,
+            section: crate::settings::Section {
+                tab: tab.to_owned().into(),
+                heading: "".into(),
+                order: 0,
+                after: None,
+                before: None,
+            },
+            restart: false,
+            preset_exempt: true,
+            value: SettingValue::None,
+            text: String::new(),
+            format: crate::settings::Format::PLAIN,
+            default: SettingValue::None,
+            shown: true,
+            locked: String::new(),
+            native: crate::settings::NativeUse::default(),
+        };
+        let rows = [row("test_microphone", "audio"), row("vsync", "graphics"), row("fov", "mods")];
+        let log = RefCell::new(Vec::new());
+        let act = |a: link::Action<'_>| log.borrow_mut().push(format!("{a:?}"));
+        let mut told = None;
+        tell_page(&mut told, &rows, &["@question", "test_microphone"], &act);
+        tell_page(&mut told, &rows, &["test_microphone"], &act);
+        tell_page(&mut told, &rows, &["fov", "recording_1"], &act);
+        tell_page(&mut told, &rows, &["vsync"], &act);
+        assert_eq!(
+            *log.borrow(),
+            ["Page(\"audio\")", "Page(\"graphics\")"],
+            "Audio told once (the mic test runs there: menu_on_tab), nothing for keys of no placed row, then Graphics"
+        );
+    }
+
+    #[test]
     fn a_negative_value_is_a_rows_and_a_slots_bits_only_a_bindings() {
         assert!(set_takes(false, -1), "the Frame rate cap's Uncapped, -1: a choice's value, not a binding's slot");
         assert!(set_takes(false, 6));
@@ -1019,6 +1394,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// `decls` leaves each field at its default out, as SettingsHostDecl says (the menu fills them, host.ts `filled`).
+    #[test]
+    fn a_declarations_fields_at_their_defaults_are_left_out() {
+        let full = json!({
+            "key": "vsync", "page": "graphics", "section": "", "kind": "toggle", "label": { "key": "VSync", "vars": [] },
+            "help": { "key": "", "vars": [] }, "lo": 0, "hi": 0, "step": 1, "default": 0, "choices": [], "opens": "",
+            "verb": { "key": "", "vars": [] }, "confirm": { "key": "", "vars": [] }, "unit": null, "displayScale": null,
+            "mod": "system/graphics", "after": null, "before": null, "order": 0, "notPickable": [],
+            "flags": { "restart": true, "presetExempt": false, "stopsAtEnds": false, "wraps": false,
+                "commitOnRelease": false, "hints": false, "game": true, "live": false },
+        });
+        assert_eq!(
+            sparse(full),
+            json!({ "key": "vsync", "page": "graphics", "kind": "toggle", "label": { "key": "VSync" },
+                "mod": "system/graphics", "flags": { "restart": true, "game": true } })
+        );
+        let kept = json!({ "key": "k", "page": "p", "kind": "slider", "label": { "key": "%d", "vars": [3] }, "lo": 5,
+            "hi": 9, "step": 2, "unit": "%", "choices": [{ "key": "Off", "vars": [] }] });
+        assert_eq!(
+            sparse(kept),
+            json!({ "key": "k", "page": "p", "kind": "slider", "label": { "key": "%d", "vars": [3] }, "lo": 5, "hi": 9,
+                "step": 2, "unit": "%", "choices": [{ "key": "Off" }] })
+        );
+    }
 
     #[test]
     fn a_binding_input_is_its_slots_code() {
@@ -1087,6 +1487,26 @@ mod tests {
     }
 
     #[test]
+    fn the_menus_language_moves_the_generation_on() {
+        use host_sys::settings_link::{LsRendererStatus, fake_set};
+        let lang = |code: &str| {
+            let mut st = LsRendererStatus::default();
+            st.menu_lang[..code.len()].copy_from_slice(code.as_bytes());
+            fake_set(None, Some(st));
+        };
+        lang("en");
+        let en = generation_of(&[]);
+        assert_eq!(generation_of(&[]), en, "the same while nothing changed");
+        lang("fr");
+        let fr = generation_of(&[]);
+        assert_ne!(fr, en, "another language: the menu's texts made again");
+        assert!(fr < 1 << 53, "a number JavaScript holds exactly");
+        lang("en");
+        assert_eq!(generation_of(&[]), en, "back to English");
+        fake_set(None, None);
+    }
+
+    #[test]
     fn a_custom_output_size_is_checked_as_its_field_did() {
         use crate::settings::output_text_line as line;
         assert_eq!(line(""), Ok("0x0".to_owned()), "emptied: the game's own");
@@ -1094,7 +1514,7 @@ mod tests {
         assert!(line("3440").is_err(), "no height");
         assert!(line("600x400").is_err(), "too small");
         assert!(line("1000x1000").is_err(), "squarer than 5:4");
-        assert!(line("7680x1080").is_ok() && line("7688x1080").is_err(), "48:9 at most");
+        assert!(line("5760x1080").is_ok() && line("5768x1080").is_err(), "48:9 at most");
     }
 
     #[test]
@@ -1190,6 +1610,7 @@ mod tests {
             { "key": "%s", "vars": [{ "key": "B", "vars": [] }] }] })
         );
         assert_eq!(binding_question(a, bind::KEY[1], Some(0x41), 0)["key"], "", "no other control uses it");
+        assert_eq!(binding_text(a, 0), "A\tNone\tF7\tNone", "the row's text: its inputs, tab-separated");
         assert_eq!(
             binding_json(None, hb::SPRINT, 0)["toggle"],
             json!({ "key": "On", "vars": [] }),

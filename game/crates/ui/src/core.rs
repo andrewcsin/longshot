@@ -205,6 +205,8 @@ pub struct Core {
     pub dropped: u64,
     images: BTreeMap<u32, Img>,
     image_drops: Vec<u32>,
+    /// A shown root went with its mod ([`Msg::Gone`]) since the last tick: a frame without it is owed.
+    roots_gone: bool,
     size: [u32; 2],
     scale: f32,
     screen: [f32; 2],
@@ -338,6 +340,7 @@ impl Core {
             dropped: 0,
             images: BTreeMap::new(),
             image_drops: Vec::new(),
+            roots_gone: false,
             size: [0, 0],
             scale: 1.0,
             screen: [1920.0, 1080.0],
@@ -662,7 +665,9 @@ impl Core {
                 self.hud_places.retain(|k, _| k.0 != s);
                 self.slot_at.retain(|k, _| k.0 != s);
                 self.slot_size.retain(|k, _| k.0 != s);
+                let shown = self.roots.len();
                 self.roots.retain(|k, _| k.0 != s);
+                self.roots_gone |= self.roots.len() != shown;
                 self.texts.retain(|k, _| k.0 != s);
                 self.z.retain(|k| k.0 != s);
                 self.widgets.forget_mod(s);
@@ -1014,6 +1019,14 @@ impl Core {
         if let Some(h) = hosted {
             order.push(h);
         }
+        // (the engine's screens over everything: the start-up screen)
+        for (s, d) in &self.mods {
+            for r in &d.roots {
+                if d.nodes.get(r).and_then(|n| n.mount) == Some(Surface::Screen) {
+                    order.push((*s, *r));
+                }
+            }
+        }
         // (each filler root's slot: a slot of its name, or a ModPage's of its mod's settings page)
         self.filler_of.clear();
         {
@@ -1074,7 +1087,7 @@ impl Core {
         let was_shown = self.roots.len();
         self.roots.retain(|k, _| order.contains(k));
         // (a root no longer shown, a HUD root hidden with the game's HUD: the frame changes though nothing is dirty)
-        let hidden = self.roots.len() != was_shown;
+        let hidden = std::mem::take(&mut self.roots_gone) || self.roots.len() != was_shown;
         for r in self.roots.values_mut() {
             r.shown = true;
         }
@@ -1147,6 +1160,16 @@ impl Core {
                     let r = self.roots.entry(*k).or_default();
                     r.at = [rect[0], rect[1]];
                     r.layout.size = [rect[2], rect[3]];
+                    r.dirty = true;
+                }
+            } else if surface == Some(Surface::Screen) {
+                // (an engine screen: the whole screen, laid out again when it changes or the screen does)
+                let r = self.roots.entry(*k).or_default();
+                if was_dirty || r.layout.size != self.screen {
+                    self.relayout_in(*k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
+                    let r = self.roots.entry(*k).or_default();
+                    r.at = [0.0, 0.0];
+                    r.layout.size = self.screen;
                     r.dirty = true;
                 }
             } else if was_dirty
@@ -1575,10 +1598,48 @@ impl Core {
         };
         let painted = paint::paint_root(&r.layout, doc, &mut cx);
         self.work.paints += 1;
+        // (a List takes the focus as the window's first does: an autoFocus table drawn a flush after the window opened)
+        let auto_of =
+            |h: &paint::Hit| h.props.auto_focus && !h.props.disabled && (h.kind.focusable() || h.kind == Kind::List);
+        let mut was_auto: Vec<u32> = Vec::new();
         if let Some(r) = self.roots.get_mut(&k) {
+            was_auto = r.painted.hits.iter().filter(|h| auto_of(h)).map(|h| h.id).collect();
             r.painted = painted;
             r.dirty = false;
             r.repaint = false;
+        }
+        // (a root that stays open: the focused control gone (a page swapped for a question in the same hosted page),
+        //  or an autoFocus control new in it while the focus is the root's (a link Back came to, a question's
+        //  default): that autoFocus control takes the focus, as it would have as the window opened)
+        let ours = match self.focus {
+            Some(f) => f.0 == k.0,
+            None => self.window_focus == Some(k) || self.hosted.is_some_and(|h| h.0 == k),
+        };
+        let lost = match self.focus {
+            Some(f) => ours && self.hit(f).is_none(),
+            None => ours,
+        };
+        if ours && !self.want_focus.iter().any(|w| w.0 == k) {
+            let auto = self.roots.get(&k).and_then(|r| {
+                let hits = &r.painted.hits;
+                hits.iter()
+                    .find(|h| auto_of(h) && !was_auto.contains(&h.id))
+                    .or_else(|| if lost { hits.iter().find(|h| auto_of(h)) } else { None })
+                    // (none asks: its first control past a tab strip, the new page's first row after a tab switch)
+                    .or_else(|| {
+                        if lost && self.focus.is_some() {
+                            hits.iter().find(|h| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs)
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|h| h.id)
+            });
+            if let Some(id) = auto
+                && self.focus != Some((k.0, id))
+            {
+                self.set_focus(Some((k.0, id)));
+            }
         }
         // (a window that asked for the focus as it opened takes it now it has controls; painted with none yet, as the
         //  menu's "Loading…" is, it takes the window's focus and keeps its ask for the first control that shows, unless
@@ -1702,6 +1763,20 @@ impl Core {
 
     fn top_hit(&self, w: Key, p: [f32; 2], pred: &dyn Fn(&Hit) -> bool) -> Option<Hit> {
         self.hits_of(w).into_iter().rev().find(|h| pred(h) && inside(h.visible, p))
+    }
+
+    /// The control a click at `p` on its row's name means: the nearest enabled focusable control to the right of `p`
+    /// on the same line (`p` within its height), within half the window's width (a Field's label and its control).
+    fn labelled_at(&self, w: Key, p: [f32; 2]) -> Option<Key> {
+        let frame = self.window_frame(w).unwrap_or_default();
+        let reach = (frame[2] - frame[0]) * 0.5;
+        self.hits_of(w)
+            .into_iter()
+            .filter(|h| h.kind.focusable() && !h.props.disabled)
+            .filter(|h| p[1] >= h.visible[1] && p[1] < h.visible[3] && h.visible[0] > p[0])
+            .filter(|h| h.visible[0] - p[0] <= reach)
+            .min_by(|a, b| a.visible[0].total_cmp(&b.visible[0]))
+            .map(|h| (h.serial, h.id))
     }
 
     fn set_focus(&mut self, to: Option<Key>) {
@@ -1978,6 +2053,9 @@ impl Core {
                                 _ => {}
                             }
                         }
+                    } else if let Some(k) = self.labelled_at(w, p) {
+                        // (a click on a row's name, a Field's label: its control takes the focus, as an HTML label's)
+                        self.set_focus(Some(k));
                     }
                 }
                 None => {
@@ -2351,6 +2429,7 @@ impl Core {
                     Some(Surface::Debug) => "debug",
                     Some(Surface::World) => "world",
                     Some(Surface::Slot { .. }) => "slot",
+                    Some(Surface::Screen) => "screen",
                     None => continue,
                 };
                 let closed =

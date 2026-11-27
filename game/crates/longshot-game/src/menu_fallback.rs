@@ -149,7 +149,7 @@ const STYLES: [(u32, &str); 7] = [
     ),
     (
         BUTTON,
-        r##"{"flexDirection":"row","alignItems":"center","justifyContent":"center","gap":"$space.2","minSize":{"height":"$row"},"padding":{"left":"$space.5","right":"$space.5","top":"$space.2","bottom":"$space.2"},"borderRadius":"$radius","background":"$surfaceRaised","border":2,"borderColor":"#00000000","color":"$ink","hover":{"background":"$selected"},"focus":{"borderColor":"$focus"},"press":{"background":"$accent","color":"$accentInk"},"alignSelf":"start"}"##,
+        r##"{"flexDirection":"row","alignItems":"center","justifyContent":"center","gap":"$space.2","minSize":{"height":"$row"},"padding":{"left":"$space.5","right":"$space.5","top":"$space.2","bottom":"$space.2"},"borderRadius":"$radius","background":"$surfaceRaised","border":2,"borderColor":"#00000000","color":"$ink","hover":{"background":"$hover"},"focus":{"borderColor":"$focus","background":"$hover"},"press":{"background":"$accent","color":"$accentInk"},"alignSelf":"start"}"##,
     ),
     (MUTED, r#"{"color":"$muted"}"#),
     (FIELD, r#"{"flexDirection":"row","alignItems":"center","gap":"$space.4","minSize":{"height":"$row"}}"#),

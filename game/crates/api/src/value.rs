@@ -36,8 +36,32 @@ pub struct CallbackId(pub u32);
 
 /// A structured value: JSON text already checked against the schema's rules (the engine checks it as it makes it;
 /// a service that makes one checks it with [`Json::parse`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Json(Arc<str>);
+///
+/// A large answer the game side makes itself (the menu's declarations) is kept as its tree ([`Json::tree`]): the
+/// engine builds the script's objects from it as they are, never writing it as text to parse it again on the script's
+/// thread. Its text is written only when something asks for it ([`Json::as_str`]).
+#[derive(Debug, Clone)]
+pub struct Json {
+    text: std::sync::OnceLock<Arc<str>>,
+    tree: Option<Arc<serde_json::Value>>,
+}
+
+impl PartialEq for Json {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.tree, &other.tree) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.as_str() == other.as_str(),
+        }
+    }
+}
+
+impl Eq for Json {}
+
+impl std::hash::Hash for Json {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
 
 impl Json {
     /// JSON text checked: one value (RFC 8259), at most [`VALUE_DEPTH`] deep and [`VALUE_BYTES`] long, numbers
@@ -54,7 +78,26 @@ impl Json {
         if depth(&v) > VALUE_DEPTH {
             return Err(ApiError::argument(format!("a value nests more than {VALUE_DEPTH} deep")));
         }
-        Ok(Self(text.into()))
+        Ok(Self::of_text(text.into()))
+    }
+
+    fn of_text(text: Arc<str>) -> Self {
+        Self { text: std::sync::OnceLock::from(text), tree: None }
+    }
+
+    /// A value the game side made itself, kept as its tree: checked for depth (at most [`VALUE_DEPTH`]), not for its
+    /// text's size, which is never written for the script ([`Json`]). For a large answer read on the script's thread.
+    pub fn tree(v: serde_json::Value) -> ApiResult<Self> {
+        if depth(&v) > VALUE_DEPTH {
+            return Err(ApiError::argument(format!("a value nests more than {VALUE_DEPTH} deep")));
+        }
+        Ok(Self { text: std::sync::OnceLock::new(), tree: Some(Arc::new(v)) })
+    }
+
+    /// Its tree, when it was made as one ([`Json::tree`]).
+    #[must_use]
+    pub fn as_tree(&self) -> Option<&serde_json::Value> {
+        self.tree.as_deref()
     }
 
     /// A value made by the game side itself, written as JSON and checked as [`Json::parse`] checks text, on the value
@@ -72,24 +115,27 @@ impl Json {
                 text.len()
             )));
         }
-        Ok(Self(text.into()))
+        Ok(Self::of_text(text.into()))
     }
 
     /// The null value.
     #[must_use]
     pub fn null() -> Self {
-        Self("null".into())
+        Self::of_text("null".into())
     }
 
-    /// The text.
+    /// The text (a tree's written now, once).
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.text.get_or_init(|| self.tree.as_deref().map_or_else(|| Arc::from("null"), |t| Arc::from(t.to_string())))
     }
 
-    /// The value, parsed.
+    /// The value, parsed (a tree's as it is).
     pub fn to_value(&self) -> ApiResult<serde_json::Value> {
-        serde_json::from_str(&self.0).map_err(|e| ApiError::host(format!("a checked value did not parse: {e}")))
+        if let Some(t) = &self.tree {
+            return Ok((**t).clone());
+        }
+        serde_json::from_str(self.as_str()).map_err(|e| ApiError::host(format!("a checked value did not parse: {e}")))
     }
 }
 

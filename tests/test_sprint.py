@@ -252,12 +252,14 @@ class SprintTests(unittest.TestCase):
         self.assertEqual((sprint_row["type"], sprint_row.get("default")), ("toggle", False), "Sprint is not off by default")
         self.assertEqual(sprint_row["legacyId"], 97)
         names = test_bound_keys.block(hid, "static const char *const bind_names[HOS_KEY_N]")
-        menu_names = test_bound_keys.block(menu, "const char* const bind_names[HOS_KEY_N]")
-        self.assertEqual(re.findall(r'"(\w+)"', names), re.findall(r'"(\w+)"', menu_names),
-                         "the menu writes other names than host/nn_hid.c reads")
+        # (#2434 f: the Controls page's bindings are system/controls' bind_<name>, the game writing their lines)
+        binds = [s for s in mod_manifest.read(ROOT / "game" / "mods" / "controls")["settings"] if s.get("type") == "binding"]
+        self.assertEqual(sorted(re.findall(r'"(\w+)"', names)), sorted(s["id"][5:] for s in binds),
+                         "the menu's bindings are other names than host/nn_hid.c reads")
         self.assertEqual(re.findall(r'"(\w+)"', names)[-1], "sprint", "Sprint's lines are not pad_sprint and key_sprint")
-        self.assertIn('{HOS_KEY_SPRINT, "Sprint"}', menu, "the Controls page has no Sprint row")
-        self.assertIn("i == HOS_KEY_SPRINT) {\n                const int alternate", menu, "the menu does not write pad_sprint")
+        sprint_bind = next((s for s in binds if s["id"] == "bind_sprint"), None)
+        self.assertTrue(sprint_bind and sprint_bind["label"] == "Sprint" and sprint_bind.get("pad") is True,
+                        "the Controls page has no Sprint row with a controller column (pad_sprint)")
         api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
         self.assertIn("HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N };", api,
                       "Sprint is not the control after the HUD shortcut")
@@ -272,13 +274,14 @@ class SprintTests(unittest.TestCase):
         code = code.replace("GetModuleFileNameA(NULL,", "GetModuleFileNameA(0,")
         module = (ROOT / "gpu" / "vk" / "menu" / "sprint.cpp").read_text(encoding="utf-8")
         layout = test_bound_keys.block(module, "void apply_sprint_layout(")
-        include = ["-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "gpu")]
+        include = ["-I", str(ROOT / "gpu" / "vk"), "-I", str(ROOT / "gpu"), "-I", str(ROOT / "tests" / "fixtures")]
         with tempfile.TemporaryDirectory(prefix="longshot-sprint-") as tmp:
             tmp = Path(tmp)
             prelude = test_bound_keys.PRELUDE
             start = prelude.index("static const char *hos_options_file(void)")
             end = prelude.index("static int held[256];", start)
-            prelude = prelude[:start] + 'static const char *hos_options_file(void) { return "longshot_options.ini"; }\n' + prelude[end:]
+            prelude = prelude[:start] + 'static const char *hos_options_file(void) { return "longshot_options.ini"; }\n' \
+                + '#include "game_options_stub.h"\n' + prelude[end:]
             (tmp / "t.c").write_text(prelude + code + MAIN, encoding="utf-8")
             (tmp / "layout.cpp").write_text(LAYOUT % layout, encoding="utf-8")
             binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
@@ -325,21 +328,18 @@ class SprintWiringTests(unittest.TestCase):
                       "Sprint does not say when its gamepad input is the left stick's press")
         for gone in ("hos_sprint_press_mask", "sprint_step(", "sprint_toggle_step(", "SPRINT_ROLL_GAP_MS"):
             self.assertNotIn(gone, hid, "the old Sprint, A held without its press, is still in host/nn_hid.c")
-        menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-        self.assertIn("|| button == HOS_KEY_SPRINT;", test_bound_keys.block(menu, "bool has_toggle(int button) {"),
-                      "the Controls page has no Toggle for Sprint")
-        self.assertIn('if (i < HOS_SW_N || i == HOS_KEY_SPRINT) appendf(o, "toggle_%s=%d\\n"', menu,
-                      "the menu does not save toggle_sprint")
+        # (#2434 f: the Controls page's Toggle column is the game's: host-sys bindings.rs has_toggle, Sprint's among
+        # them, its line toggle_sprint= kept by the game as the controls' own)
+        bindings = (ROOT / "game" / "crates" / "host-sys" / "src" / "bindings.rs").read_text(encoding="utf-8")
+        self.assertIn("|| button == SPRINT", bindings, "the Controls page has no Toggle for Sprint")
+        self.assertIn("pub const SPRINT: i32 = 31;", bindings, "host-sys's Sprint is not HOS_KEY_SPRINT")
         # (#2434 d: the game owns the file: an older one (below options_version 7) gets Sprint's Toggle on as it moves,
         # longshot-game settings_now.rs open)
         settings_now = (ROOT / "game" / "crates" / "longshot-game" / "src" / "settings_now.rs").read_text(encoding="utf-8")
         self.assertIn('doc.set("toggle_sprint", "1");', settings_now, "an older file does not get Sprint's Toggle on")
-        self.assertIn("A toggled sprint ends when Link stops, attacks, targets with ZL", menu,
-                      "the Toggle's help does not say Link's state ends a toggled sprint")
-        self.assertIn("opening Insert, pausing or losing focus does not", menu,
-                      "the Toggle's help does not say a menu, a pause or the focus lost leave a toggled sprint on")
-        replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-        self.assertIn("host->binding(HOS_BIND_SPRINT_TOGGLE, 0, 0)", replay, "the host cannot see Sprint's Toggle")
+        # (the renderer's toggle_set tells the host Sprint's Toggle, host/nn_hid.c's hos_bind keeping it)
+        menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+        self.assertIn("host->bind(HOS_BIND_SPRINT_TOGGLE, 0, 0, on);", menu, "the host cannot see Sprint's Toggle")
 
 
 if __name__ == "__main__":

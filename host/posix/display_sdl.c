@@ -203,6 +203,7 @@ static void key_press(const HosSdlEvent *e) {
     if (e->repeat || (e->mod & 0x300) || vk == VK_LMENU || vk == VK_RMENU) return;
     if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
     if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
+    if (vk && e->bridge) hos_log("input: the control bridge pressed key 0x%02x", vk);   /* (tests only: why a press went) */
     if (vk && e->bridge) hos_vk_note_bridge_key_press((unsigned)vk);
     else if (vk) hos_vk_note_key_press((unsigned)vk);
 }

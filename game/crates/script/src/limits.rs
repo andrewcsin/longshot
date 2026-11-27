@@ -4,10 +4,12 @@
 //! - **heap** 64 MB a mod, counted by our allocator over every allocation of its runtime and of its workers'. Past it
 //!   the allocation fails and the script gets an out-of-memory error it cannot catch: the callback faults.
 //! - **time** Every budget is of the user-mode CPU time of the mod's thread (`host_sys::time::thread_user_ns`: Linux
-//!   `RUSAGE_THREAD`'s `ru_utime`, Windows `GetThreadTimes`' user time), never of the wall clock nor of the kernel's
+//!   `RUSAGE_THREAD`'s `ru_utime`), never of the wall clock nor of the kernel's
 //!   time for the thread: a PC that is loaded, paging or waiting on its disk takes the thread off its core or into the
 //!   kernel (page faults, zram's decompression), and that time is not the mod's. The kernel's time is shown in the cost
-//!   line and `lastSlow` (`kernelMs`), never counted. The API's synchronous work in a call the script made is the budget's: it runs on the mod's thread, in
+//!   line and `lastSlow` (`kernelMs`), never counted. On Windows, which tells user time apart only in 15.6 ms ticks, it
+//!   is the thread's whole CPU time (its cycle count, `host/hos_thread.c`): time off its core is still not counted, the
+//!   kernel's work on the thread is, and `kernelMs` is about 0. The API's synchronous work in a call the script made is the budget's: it runs on the mod's thread, in
 //!   the frame, so a costly service is no way round the budget. What a service does off that thread (`romfs.load`'s
 //!   read, a worker's handling) is no budget's: it does not hold the frame. The API's own CPU is counted apart, by
 //!   function, in the cost line and `inspect()`'s `lastSlow` (`apiCpuMs`, each call's `cpuMs`). The wall clock is only a guard against a real

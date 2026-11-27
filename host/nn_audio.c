@@ -961,13 +961,7 @@ static int au_device_channels(void) { return hos_sdl_audio_channels(); }
    it. Read from the file, as host/nn_applet.c reads the Handheld profile: the game asks for its speakers only once,
    at its start */
 static int au_menu_output(void) {
-    FILE *f = fopen(hos_options_file(), "r");
-    if (!f) return 0;
-    char line[80];
-    int v = 0;
-    while (fgets(line, sizeof line, f))
-        if (!strncmp(line, "audio_output=", 13)) v = atoi(line + 13);
-    fclose(f);
+    const int v = hos_options_int("audio_output", 0);   /* (the game's lines: host/options_path.h) */
     return v < 1 ? 0 : v > 3 ? 3 : v;
 }
 /* The speakers the game mixes for: the Insert menu's Audio output, Stereo/Mono 2 or 5.1 6, HOS_AUDIO_CHANNELS=2 or 6 over it;

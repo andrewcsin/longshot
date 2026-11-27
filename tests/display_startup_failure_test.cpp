@@ -134,6 +134,8 @@ static int hos_sandbox_start(int, char**) {   // (host/sandbox_linux.c: confined
     return 0;
 }
 
+#include "../host/prepare_args.h"   // (hos_settings_arg: the game's --set and --settings, skipped)
+
 #include "display_startup_actual.inc"
 
 static void headless_setting(const char* value) {

@@ -64,22 +64,56 @@ fn split(text: &str) -> Vec<String> {
     out
 }
 
-fn entries() -> &'static BTreeMap<(String, String), String> {
+/// `LONGSHOT_SET`'s entries, read once (each said in the log).
+#[must_use]
+pub fn env() -> BTreeMap<(String, String), String> {
     static SET: OnceLock<BTreeMap<(String, String), String>> = OnceLock::new();
     SET.get_or_init(|| {
         let Some(text) = host_sys::paths::switch(SWITCH) else { return BTreeMap::new() };
-        let (set, bad) = parse(&text);
-        for why in bad {
-            host_sys::log::warn(&format!("{SWITCH}: {why}: left out"));
+        said(SWITCH, parse(&text))
+    })
+    .clone()
+}
+
+/// The game's command line's `--set` entries (`crate::modtool::run_settings`), the same form, read once.
+#[must_use]
+pub fn cli() -> BTreeMap<(String, String), String> {
+    static SET: OnceLock<BTreeMap<(String, String), String>> = OnceLock::new();
+    SET.get_or_init(|| {
+        let mut all = BTreeMap::new();
+        for s in crate::modtool::run_settings().0 {
+            all.extend(said("--set", parse(&s)));
         }
-        for ((id, key), value) in &set {
-            host_sys::log::info(&format!("{SWITCH}: {id}'s {key} is {value} for this run"));
-        }
-        set
+        all
+    })
+    .clone()
+}
+
+fn said(
+    from: &str,
+    (set, bad): (BTreeMap<(String, String), String>, Vec<String>),
+) -> BTreeMap<(String, String), String> {
+    for why in bad {
+        host_sys::log::warn(&format!("{from}: {why}: left out"));
+    }
+    for ((id, key), value) in &set {
+        host_sys::log::info(&format!("{from}: {id}'s {key} is {value} for this run"));
+    }
+    set
+}
+
+fn entries() -> &'static BTreeMap<(String, String), String> {
+    static SET: OnceLock<BTreeMap<(String, String), String>> = OnceLock::new();
+    // (the command line's over the environment's)
+    SET.get_or_init(|| {
+        let mut all = env();
+        all.extend(cli());
+        all
     })
 }
 
-/// The run's value of mod `id`'s setting `key`, as an options-file line, when `LONGSHOT_SET` names it.
+/// The run's value of mod `id`'s setting `key`, as an options-file line, when the game's `--set` or `LONGSHOT_SET`
+/// names it.
 #[must_use]
 pub fn get(id: &str, key: &str) -> Option<String> {
     entries().get(&(id.to_owned(), key.to_owned())).cloned()

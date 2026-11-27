@@ -1,7 +1,7 @@
 """Stepped slider mapping, commit-on-release rows, Dynamic resolution toggle, and Frame generation mode split.
 
 Checks the pure C++ helpers in gpu/vk/vk_menu_hit.h, gpu/vk/upscaler_rows.h, and gpu/vk/framegen_rows.h
-plus the menu module row declarations in gpu/vk/menu/upscaler.cpp and gpu/vk/menu/framegen.cpp.
+plus the rows' declarations (system/graphics, tests/area_settings.py).
 No game, no Vulkan device.
 
     python -I -B tests/test_menu_stepped_sliders.py [--cxx g++]
@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from menu_model_fixture import module_rows  # noqa: E402
+from area_settings import setting  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -217,32 +217,22 @@ def main():
         if not (ROOT / rel).is_file():
             raise SystemExit("FAIL: missing %s (PR B stepped-slider helpers not implemented)" % rel)
 
-    # Check menu module row declarations
-    rows = {r["key"].strip('"'): r for r in module_rows(ROOT) if "key" in r}
+    # Check the rows' declarations (#2434 f: system/graphics'): Dynamic resolution a toggle, Render resolution and the
+    # Frame generation multiplier set on release
     for key, kind, commit in (
-        ("dynamic_resolution", "menu::Kind::Toggle", None),
-        ("resolution", "menu::Kind::Slider", "true"),
-        ("frame_generation_multiplier", "menu::Kind::Slider", "true"),
+        ("dynamic_resolution", "toggle", None),
+        ("resolution", "choice", True),
+        ("frame_generation_multiplier", "slider", True),
     ):
-        row = rows.get(key)
+        row = setting(key)
         if not row:
             raise SystemExit("FAIL: missing menu row %r" % key)
-        if row.get("kind") != kind:
-            raise SystemExit("FAIL: row %r kind is %r, expected %r" % (key, row.get("kind"), kind))
-        if commit is not None and row.get("commit_on_release") != commit:
-            raise SystemExit("FAIL: row %r commit_on_release is %r, expected %r" % (key, row.get("commit_on_release"), commit))
+        if row.get("type") != kind:
+            raise SystemExit("FAIL: row %r type is %r, expected %r" % (key, row.get("type"), kind))
+        if commit is not None and row.get("commitOnRelease") is not commit:
+            raise SystemExit("FAIL: row %r commitOnRelease is %r, expected %r" % (key, row.get("commitOnRelease"), commit))
 
-    # Check vk_menu.cpp wiring regressions: slider_cell text fitting, row_sync where the rows are read
-    vk_menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-    from srccut import block  # noqa: E402
-    slider_cell_fn = block(vk_menu, "void slider_cell(", where="gpu/vk/vk_menu.cpp")
-    if "fit(" not in slider_cell_fn:
-        raise SystemExit("FAIL: slider_cell() does not call fit() (long Render resolution labels would overflow)")
-    # (the rows' drawing and dragging are the menu system mod's now: what the renderer gives it must be in sync)
-    for fn_sig in ("void bridge_fill(", "int menu_setting_set(", "int decl_state_locked("):
-        if "row_sync(" not in block(vk_menu, fn_sig, where="gpu/vk/vk_menu.cpp"):
-            raise SystemExit("FAIL: %s does not call row_sync() (UI mirror rows would be stale)" % fn_sig)
-
+    # (a slider's cell, its label fitted, is the menu mod's now: game/mods/menu, its own tests)
     with tempfile.TemporaryDirectory(prefix="menu-stepped-sliders-") as tmp:
         src = Path(tmp) / "stepped_sliders.cpp"
         exe = Path(tmp) / ("stepped_sliders.exe" if os.name == "nt" else "stepped_sliders")

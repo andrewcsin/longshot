@@ -1155,7 +1155,7 @@ mod tests {
     fn the_members_are_grouped_by_top_folder() {
         assert_eq!(group("VERSION"), "tree/files");
         assert_eq!(group("host/a.c"), "tree/host");
-        assert_eq!(group("third_party/imgui/a.h"), "tree/third_party-imgui");
+        assert_eq!(group("third_party/stb/a.h"), "tree/third_party-stb");
         assert_eq!(group("third_party/LICENSE"), "tree/third_party");
         assert_eq!(group("gpu/vk/x.cpp"), "tree/gpu-vk");
         assert_eq!(group("assets/longshot.png"), "tree/assets");

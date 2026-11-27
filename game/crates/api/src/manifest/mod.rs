@@ -604,7 +604,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     let mut held_raw = None;
     let mut held_out = None;
     for p in permissions.iter().chain(&optional_permissions) {
-        if p == "romfs.read" || p == "memory.read" {
+        if permission::info(p).is_some_and(|i| i.permission.raw()) {
             held_raw = Some(p);
         }
         if p.starts_with("net:") || permission::info(p).is_some_and(|i| i.off_pc) {
@@ -614,7 +614,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     if let (Some(raw), Some(out)) = (held_raw, held_out) {
         return bad(
             "permissions",
-            format!("{raw} cannot be held together with {out} (game data stays on the PC, spec 12.5)"),
+            format!("{raw} cannot be held together with {out} (raw data stays on the PC, spec 12.5)"),
         );
     }
     let multiplayer = match opt_str(root, "multiplayer")? {

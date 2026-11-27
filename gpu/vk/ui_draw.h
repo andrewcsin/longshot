@@ -11,13 +11,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 6u
+#define MKW_UI_VERSION 8u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
 #define MKW_UI_QUAD_SHADOW 1u   /* a rounded rect's shadow: its fill blurred by a Gaussian of sigma blur (an erf) */
 #define MKW_UI_QUAD_MASK 2u     /* a glyph: the texture's red (an R8 page's coverage) times color */
 #define MKW_UI_QUAD_IMAGE 3u    /* a picture: the texture's RGBA (premultiplied) times color, cut to the radii */
+#define MKW_UI_QUAD_GRADIENT 4u /* a radial gradient, dithered: border_color at its centre to color a radius away */
 /* a batch's kind */
 #define MKW_UI_BATCH_QUADS 0u   /* count quads from first, instanced */
 #define MKW_UI_BATCH_MESH 1u    /* count indices from first: triangles of MkwUiVertex */
@@ -72,9 +73,11 @@
 /* One quad (112 bytes) */
 typedef struct MkwUiQuad {
     float rect[4];           /* left, top, right, bottom; a shadow's is the shape's (drawn grown by 3 sigma) */
-    float uv[4];             /* u0, v0, u1, v1 of the texture over the box (MASK, IMAGE) */
-    float color[4];          /* the fill (SHAPE, SHADOW), or what the texture is multiplied by (MASK, IMAGE) */
-    float border_color[4];   /* SHAPE */
+    float uv[4];             /* u0, v0, u1, v1 of the texture over the box (MASK, IMAGE); a GRADIENT's centre x, y
+                                and radius across, down, in pixels */
+    float color[4];          /* the fill (SHAPE, SHADOW), a GRADIENT's outer colour, or what the texture is multiplied
+                                by (MASK, IMAGE) */
+    float border_color[4];   /* SHAPE; a GRADIENT's centre colour */
     float radii[4];          /* top-left, top-right, bottom-right, bottom-left */
     float border[4];         /* the border's widths inside the box: left, top, right, bottom (SHAPE; 0 none) */
     float blur;              /* sigma (SHADOW) */
@@ -186,6 +189,8 @@ typedef struct MkwUiInput {
                                  top Tabs' titles go there (MKW_UI_ROOT_HOSTED_BAR), its panels stay in host_rect */
     uint64_t taken;           /* MKW_UI_IN_TAKEN: the serial of the last frame whose texture changes were taken; until
                                  then a frame's changes are handed over again (carried into newer frames), never dropped */
+    float menu_unit;          /* host_surface 1: the Insert menu's unit (pixels per point of a 720-line window, its Menu size's) */
+    float menu_safe;          /* and the edge it keeps clear, pixels: the game side draws the menu's frame by them */
 } MkwUiInput;
 
 /* What the UI asks of the renderer, as of the last tick done (72 bytes). Its texts are UTF-8, not NUL-terminated, and live
@@ -221,7 +226,7 @@ MKW_UI_ASSERT(sizeof(MkwUiFrame) == 144 && offsetof(MkwUiFrame, quads) == 24 && 
                offsetof(MkwUiFrame, nquads) == 96 && offsetof(MkwUiFrame, roots) == 136, "MkwUiFrame: draw.rs's FrameC");
 MKW_UI_ASSERT(sizeof(MkwUiRoot) == 88 && offsetof(MkwUiRoot, key) == 16 && offsetof(MkwUiRoot, pad) == 84,
                "MkwUiRoot: draw.rs's RootGroup");
-MKW_UI_ASSERT(sizeof(MkwUiInput) == 144 && offsetof(MkwUiInput, keys) == 48 && offsetof(MkwUiInput, nkeys) == 72 &&
+MKW_UI_ASSERT(sizeof(MkwUiInput) == 152 && offsetof(MkwUiInput, menu_unit) == 144 && offsetof(MkwUiInput, keys) == 48 && offsetof(MkwUiInput, nkeys) == 72 &&
                offsetof(MkwUiInput, compose_caret) == 84 && offsetof(MkwUiInput, host_mod) == 104 &&
                offsetof(MkwUiInput, bar_rect) == 120 && offsetof(MkwUiInput, taken) == 136,
                "MkwUiInput: input.rs's InputC");

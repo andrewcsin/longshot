@@ -20,7 +20,7 @@ In these docs "profile" means this alone. A mod that keeps saves of its own play
   profile.json          which profile it is (below), and its mods
   trust.json            the code the player accepted and the unsafe permissions granted (the trust file)
   mods/                 its manual mods, a folder or package each (source mods are in the builder's mod store)
-  settings.ini          the game's settings (longshot_options.ini's lines)
+  settings/             the game's settings, a folder of their own: settings.toml (below)
   saves/                the saves alone: save/<uid>/slot_NN/, save-work/; a mod's own save folders,
                         save/.profiles/<name>/; and what mods keep for each save, modstore/save/<uid>/slot_NN/
                         (a mod's own save folder's in slot_NN/.profiles/<name>/)
@@ -85,15 +85,15 @@ the profile. The game takes from it, and from nowhere else:
 | What | From the profile |
 |---|---|
 | The saves | `<folder>/saves/`, made with its `save/` and `save-work/` (`host/save_dir.h`, `host/nn_fs.c`) |
-| The settings | `<folder>/settings.ini` (`host/options_path.c`); a game folder's `longshot_options.ini` from before is copied there once when it has none |
+| The settings | `<folder>/settings/settings.toml` (`host/options_path.c`, [The settings file](#the-settings-file)), in a folder of its own so the confined game can write it whole (beside itself, then moved over) without any other file of the profile; an older Longshot's `settings.ini` (in `settings/`, or at the profile's top, which is moved in first) is read once into it, and a game folder's `longshot_options.ini` from before is copied in as `settings/settings.ini` once when the profile has no settings |
 | The start slot | `profile.json`'s `start_slot`, handed to the game's side as `HOS_START_SLOT=<0-99>` at the start, right after `longshot_env.txt` is read, before anything reads the switches. A `HOS_START_SLOT` the environment or `longshot_env.txt` brought is taken away first. A value that is no slot, or a file it can't read, is a log line and no slot |
 
 No switch and no command line names another place for these three: a run is started with a profile, the way it
 plays. A developer's or a test's run plays a throwaway profile of its own, made per run (`scripts/longshot_bridge.py`
-`start_session`: `settings.ini` from the run's options, `saves/` from the save given, a `profile.json`; [developing](../developing.md)).
+`start_session`: `settings/settings.toml` from the run's options (a `longshot_options.ini`'s lines as `settings/settings.ini`, which the game reads into it), `saves/` from the save given, a `profile.json`; [developing](../developing.md)).
 `--user <folder>` moves only the user folder (the recordings, the mouse's sensitivity, the game's cache storage),
 never the profile's saves or settings. A game started with no profile at all (a developer's game folder) keeps its
-saves in the user folder and its settings beside the game, as before. The start's log says what it took: `fs: the
+saves in the user folder and its settings in the game folder's `settings/` (a folder of its own, as a profile's). The start's log says what it took: `fs: the
 saves are kept in <folder> (LONGSHOT_PROFILE)` and a `profile:` line for the start slot. The Mod API's Skip title mod
 presses through the title to the slot.
 
@@ -143,7 +143,7 @@ neither read nor written; its `trust.json` is read for the unsafe tier and never
 ### The sandbox
 
 The profile needs no rule of its own ([the sandbox](sandbox.md)): `mods/` is read, `saves/`'s `save/`, `save-work/` and
-`modstore/` are written (the folder listed), `settings.ini` and `profile.json` are written in place, and `trust.json`
+`modstore/` are written (the folder listed), `settings/` is written (its file replaced whole, never left cut short), `profile.json` is written in place, and `trust.json`
 is read (the broker takes a grant back in it). Each `LONGSHOT_DEV_MODS` folder is read (on Windows, up to 4). Nothing
 else of the folder is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a profile there is no
 list, trust file or mods folder to grant. The builder cache's `mods/` (the source mods' store) has no switch naming it
@@ -163,3 +163,42 @@ a game the builder started (it has its channel, `LONGSHOT_BUILDER_CHANNEL`), ask
 channel (`restart_to_apply`) and exits 0, and the builder builds and starts it again
 ([using mods](../../user/using-mods.md)). A game without a channel cannot ask: its Mods tab says a restart through the
 builder is needed.
+
+## The settings file
+
+`settings/settings.toml` holds the player's settings, written by the game alone
+(`game/crates/longshot-game/src/settings_file.rs`), one table per mod and only what differs from the defaults:
+
+```toml
+["system/graphics"]
+vsync = "on"
+sharpness = 40
+output_res = "2560x1440"
+
+["system/gameplay"]
+game_speed = "per-frame"
+
+[lines]
+pad_a = "1,2"
+memory_budget = 3
+```
+
+- **By mod id.** Each setting under the mod that declares it, by its id (its key never changes:
+  `tests/test_menu_ini_keys.py`). A script mod's under its id too; the lines no mod declares (the controls' `pad_` and
+  `key_` lines, the renderer's own: the devices' ids, Auto (this PC)'s record) under `[lines]`.
+- **Only what differs.** A setting at its default has no line, nor one at the value the Quality preset chosen sets it
+  to: a default changed in a later Longshot reaches every player who never chose it.
+- **Choices by name.** A choice is its label's name (lower case, a `-` for each run of other characters: `"Auto (this
+  PC)"` is `auto-this-pc`), a toggle `true` or `false`, a number a number. A choice whose list is the PC's (a device)
+  stays a number.
+- **Invalid is the default.** A value that is none of its setting's is left out, said in the log, and reads its
+  default; a mod or key the game does not know is kept as it is. A file that is not TOML at all is kept beside as
+  `settings.toml.unreadable` and every setting starts at its default.
+- **Written whole.** Beside itself, then moved over: a write cut short never leaves half a file, and one that fails
+  keeps the old file as it was.
+
+`longshot --list-settings` lists every setting, its values and its default. The layers, highest first: the game's
+`--set <mod id>:<key>=<value>` and `--settings <file.toml>` (a file of this form), then `LONGSHOT_SET` (the same
+entries, `,` between them; `longshot-builder play --set` sets it), then this file, then the Quality preset's rows, then
+the defaults. The run's layers are never written, and their rows show locked, "Set by the command line"; the host and
+the renderer read the settings from the game (`game_options_value`), never from the file.

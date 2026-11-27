@@ -19,7 +19,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "rules.skips",
               "rules.actorLife", "rules.prices", "rules.heals", "rules.falls", "rules.rupees", "rules.bottles", "actors",
               "world", "gfx", "gfx.world", "gfx.programs", "memory", "romfs", "hooks", "content", "content.read", "audio",
-              "files", "settingsHost", "modsHost"]
+              "files", "settingsHost", "modsHost", "stats"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -227,6 +227,10 @@ menu, a system mod (`settings.host`, which a player's mod cannot hold)."""
 name = "longshot/mods-host"
 doc = """The Mods tab's data and edits: for Longshot's own Mods tab, a system mod (`mods.host`, which a player's mod \
 cannot hold)."""
+
+[[module]]
+name = "longshot/stats"
+doc = "The renderer's frame statistics, read only (`stats.read`): the frame rate, the frame time, the graph's columns, where the time goes, the renderer's counters; and what this PC renders with (`stats.system`)."
 
 # ---- where script runs ----
 
@@ -686,19 +690,22 @@ since = "0.1"
 system = true
 
 # ---- the unsafe tier (spec 8.3, 12.4, 12.5; docs/modding/unsafe.md) ----
-# Raw game data (romfs.read, memory.read) is never held with net: (api::manifest refuses the manifest).
+# Raw data (each `raw = true`: romfs.read, memory.read, and stats.system's hardware names) is never held with net: or any
+# other way off the PC (api::manifest refuses the manifest).
 
 [[permission]]
 name = "romfs.read"
 risk = "high"
 told = "Can read the game's own files on this PC (never with the network)"
 since = "0.1"
+raw = true
 
 [[permission]]
 name = "memory.read"
 risk = "unsafe"
 told = "Can read all of the running game's memory. Full access to the running game: only for mods you trust"
 since = "0.1"
+raw = true
 
 [[permission]]
 name = "memory.write"
@@ -815,3 +822,22 @@ since = "0.1"
 host = "api::services::hooks (a filter's listener on one of the game's sites; rules and handlers that change a core site's arguments)"
 # (Rules and handlers that change a core site's vetted scalar arguments, and a serial site's filter. hooks.unsafe holds
 # it; it holds hooks.observe. Pointer field paths, a mod's own sites and captures of fields or strings stay unsafe.)
+
+[[permission]]
+name = "stats.read"
+risk = "low"
+told = "Can see how fast the game runs: its frame rate and frame times"
+since = "0.1"
+# (#2434: the FPS counter's numbers, which the system mod fps-counter draws. Added last, so no permission's number moved.
+# Read only, timings alone: the frame rate, the frame time and its parts, the graph's columns, the GPU's time, the
+# renderer's counters and the render lines. The names of this PC's hardware are stats.system's.)
+
+[[permission]]
+name = "stats.system"
+risk = "medium"
+told = "Can see what this PC is: the names of its processor, graphics card and driver, which can identify it (never with the network)"
+since = "0.1"
+raw = true
+# (#2434: the FPS counter's footer, stats.system(). After stats.read, so no permission's number moved. Medium, and raw: the
+# hardware's names with Longshot's version are a fingerprint of the PC, so a mod that holds it never holds a way off the
+# PC, as romfs.read and memory.read.)

@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 13;
+pub const CAPS_LAYOUT: u32 = 16;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -88,9 +88,24 @@ pub struct LsSize {
     pub native: u8,
     /// 1: the game's own reduced size, "(reduced)".
     pub reduced: u8,
+    /// 1: the player's own, Custom output size's.
+    pub custom: u8,
     /// (0)
-    pub reserved: [u8; 2],
+    pub reserved: u8,
 }
+
+/// `LsRendererStatus.row_bits` (`LS_ROW_*`): the chosen audio output is not connected.
+pub const ROW_OUTPUT_MISSING: u32 = 1 << 0;
+/// The chosen fullscreen monitor is not connected.
+pub const ROW_MONITOR_MISSING: u32 = 1 << 1;
+/// The chosen microphone is not connected.
+pub const ROW_MIC_MISSING: u32 = 1 << 2;
+/// `HOS_AUDIO_DEVICE` chooses the audio output for this run.
+pub const ROW_OUTPUT_FORCED: u32 = 1 << 3;
+/// The window is the Output resolution's size: no Window scaling filter.
+pub const ROW_FILTER_UNNEEDED: u32 = 1 << 4;
+/// Under 7 GB of video memory: the DLSS model's K draws as CNN (E).
+pub const ROW_DLSS_SMALL_VRAM: u32 = 1 << 5;
 
 /// `LsCapabilities` (`game/settings_caps.h`): what this PC can run.
 #[repr(C)]
@@ -323,7 +338,14 @@ pub struct LsRendererStatus {
     pub close_asked: u8,
     pub pipeline_list: u8,
     pub auto_asked: u32,
-    pub reserved3: [u8; 8],
+    pub fg_maker: u8,
+    pub fg_unavailable: u8,
+    pub fg_skip: u8,
+    pub fg_most: u8,
+    pub dlss_why: u8,
+    pub hdr_sdr_why: u8,
+    pub nfc_scan: u8,
+    pub laptop_applied: u8,
     pub auto_for: u64,
     pub auto_tuned: u64,
     pub gpu_device_id: [u8; STATUS_TEXT_BYTES],
@@ -332,6 +354,10 @@ pub struct LsRendererStatus {
     pub audio_output_device_name: [u8; STATUS_TEXT_BYTES],
     pub fullscreen_monitor_id: [u8; STATUS_TEXT_BYTES],
     pub fullscreen_monitor_name: [u8; STATUS_TEXT_BYTES],
+    pub nfc_scan_name: [u8; STATUS_TEXT_BYTES],
+    pub row_bits: u32,
+    pub dlss_env_preset: u8,
+    pub reserved4: [u8; 3],
 }
 
 /// A NUL-ended field's text.
@@ -379,7 +405,14 @@ impl Default for LsRendererStatus {
             close_asked: 0,
             pipeline_list: 0,
             auto_asked: 0,
-            reserved3: [0; 8],
+            fg_maker: 0,
+            fg_unavailable: 0,
+            fg_skip: 0,
+            fg_most: 0,
+            dlss_why: 0,
+            hdr_sdr_why: 0,
+            nfc_scan: 0,
+            laptop_applied: 0,
             auto_for: 0,
             auto_tuned: 0,
             gpu_device_id: [0; STATUS_TEXT_BYTES],
@@ -388,6 +421,10 @@ impl Default for LsRendererStatus {
             audio_output_device_name: [0; STATUS_TEXT_BYTES],
             fullscreen_monitor_id: [0; STATUS_TEXT_BYTES],
             fullscreen_monitor_name: [0; STATUS_TEXT_BYTES],
+            nfc_scan_name: [0; STATUS_TEXT_BYTES],
+            row_bits: 0,
+            dlss_env_preset: 0,
+            reserved4: [0; 3],
         }
     }
 }
@@ -446,8 +483,7 @@ pub fn menu_open() -> bool {
 pub fn now() -> Option<LsSettings> {
     #[cfg(not(feature = "fake"))]
     {
-        // SAFETY: the snapshot behind the pointer stays alive two changes past the next (settings_now.rs), long enough
-        // for this copy.
+        // SAFETY: a published snapshot is never freed in the run (settings_now.rs publish_host).
         let p = unsafe { crate::ffi::game_settings() };
         // SAFETY: non-null, a whole LsSettings.
         (!p.is_null()).then(|| unsafe { (*p).clone() })
@@ -474,6 +510,230 @@ pub fn status() -> Option<LsRendererStatus> {
     }
 }
 
+/// `LsStartupView` (`game/settings_caps.h`): the start-up screen as the renderer has it now.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsStartupView {
+    pub size: u32,
+    pub layout: u32,
+    pub on: u32,
+    pub fraction: f32,
+    pub fade: f32,
+    pub serial: u32,
+    pub version: [u8; 64],
+    pub run_name: [u8; 96],
+    pub step: [u8; 48],
+    pub title: [u8; 128],
+    pub pct: [u8; 16],
+    pub left: [u8; 128],
+    pub right: [u8; 128],
+    pub hint: [u8; 256],
+    pub menu_lang: [u8; 16],
+}
+
+const _: () = assert!(std::mem::size_of::<LsStartupView>() == 904);
+
+impl Default for LsStartupView {
+    fn default() -> Self {
+        Self {
+            size: u32::try_from(std::mem::size_of::<Self>()).unwrap_or(0),
+            layout: CAPS_LAYOUT,
+            on: 0,
+            fraction: -1.0,
+            fade: 0.0,
+            serial: 0,
+            version: [0; 64],
+            run_name: [0; 96],
+            step: [0; 48],
+            title: [0; 128],
+            pct: [0; 16],
+            left: [0; 128],
+            right: [0; 128],
+            hint: [0; 256],
+            menu_lang: [0; 16],
+        }
+    }
+}
+
+/// The start-up screen as the renderer has it now; `None` with no renderer (or one before version 78). The fake
+/// host's: the last [`fake_startup`] set.
+#[must_use]
+pub fn startup_view() -> Option<LsStartupView> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut out = LsStartupView::default();
+        // SAFETY: out is a whole LsStartupView the renderer fills.
+        let ok = unsafe { crate::ffi::rx_startup_view(&raw mut out) } == 1;
+        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::lock(&fake::STARTUP).clone()
+    }
+}
+
+/// The fake host's start-up screen (the tests').
+#[cfg(feature = "fake")]
+pub fn fake_startup(v: Option<LsStartupView>) {
+    *fake::lock(&fake::STARTUP) = v;
+}
+
+/// `LS_STATS_*` (`game/settings_caps.h`): how much [`frame_stats`] measures, each level holding the ones before it.
+pub const STATS_FPS: i32 = 1;
+/// And the frame time.
+pub const STATS_FRAME_TIME: i32 = 2;
+/// And the graph's columns.
+pub const STATS_GRAPH: i32 = 3;
+/// And the frame's parts, the GPU's time, the shaders built and the draws left out.
+pub const STATS_BREAKDOWN: i32 = 4;
+/// And the renderer's counters.
+pub const STATS_DEV: i32 = 5;
+/// A bit over the levels: and the render lines.
+pub const STATS_RENDER: i32 = 16;
+/// `LS_STATS_PARTS`.
+pub const STATS_PARTS: usize = 7;
+/// `LS_STATS_RT_PARTS`.
+pub const STATS_RT_PARTS: usize = 3;
+/// `LS_STATS_DEV_LINES`.
+pub const STATS_DEV_LINES: usize = 11;
+/// `LS_STATS_COLUMNS`.
+pub const STATS_COLUMNS: usize = 64;
+
+/// `LsStatsColumn` (`game/settings_caps.h`): one column of the 4 s graph, its slowest frame.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsStatsColumn {
+    pub at_ns: i64,
+    pub ms: f32,
+    pub part: [f32; STATS_PARTS],
+    pub rt: [f32; STATS_RT_PARTS],
+    pub marked: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<LsStatsColumn>() == 56);
+
+/// `LsFrameStats` (`game/settings_caps.h`): the frame statistics a mod reads (longshot/stats).
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsFrameStats {
+    pub size: u32,
+    pub layout: u32,
+    pub detail: u32,
+    pub frames: u32,
+    pub framegen: u32,
+    pub render_thread: u32,
+    pub vram_over: u32,
+    pub shaders_built: i32,
+    pub draws_left_out: i32,
+    pub reserved: u32,
+    pub fps: f64,
+    pub game_fps: f64,
+    pub target_ms: f64,
+    pub frame_ms: f64,
+    pub low_fps: f64,
+    pub gpu_ms: f64,
+    pub part: [f64; STATS_PARTS],
+    pub rt: [f64; STATS_RT_PARTS],
+    pub scroll: f64,
+    pub columns: [LsStatsColumn; STATS_COLUMNS],
+    pub framegen_by: [u8; 32],
+    pub dev: [[u8; 32]; STATS_DEV_LINES],
+    pub version: [u8; 64],
+    pub cpu: [u8; 96],
+    pub gpu: [u8; 96],
+    pub driver: [u8; 96],
+    pub render: [[u8; 128]; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<LsFrameStats>() == 4752);
+
+impl Default for LsFrameStats {
+    fn default() -> Self {
+        Self {
+            size: u32::try_from(std::mem::size_of::<Self>()).unwrap_or(0),
+            layout: CAPS_LAYOUT,
+            detail: 0,
+            frames: 0,
+            framegen: 0,
+            render_thread: 0,
+            vram_over: 0,
+            shaders_built: 0,
+            draws_left_out: 0,
+            reserved: 0,
+            fps: 0.0,
+            game_fps: 0.0,
+            target_ms: 0.0,
+            frame_ms: 0.0,
+            low_fps: 0.0,
+            gpu_ms: 0.0,
+            part: [0.0; STATS_PARTS],
+            rt: [0.0; STATS_RT_PARTS],
+            scroll: 0.0,
+            columns: [LsStatsColumn::default(); STATS_COLUMNS],
+            framegen_by: [0; 32],
+            dev: [[0; 32]; STATS_DEV_LINES],
+            version: [0; 64],
+            cpu: [0; 96],
+            gpu: [0; 96],
+            driver: [0; 96],
+            render: [[0; 128]; 2],
+        }
+    }
+}
+
+/// `text` into a fixed field, cut at a whole character to leave its NUL (the fake's and the tests').
+pub fn put_text(field: &mut [u8], text: &str) {
+    field.fill(0);
+    let mut n = text.len().min(field.len().saturating_sub(1));
+    while n > 0 && !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    field[..n].copy_from_slice(&text.as_bytes()[..n]);
+}
+
+/// The frame statistics now, measured from this read on at `detail` (`STATS_*`, [`STATS_RENDER`]'s bit too); `None`
+/// with no renderer (or one before version 79), and while the start-up screen shows. The fake host's: the last
+/// [`fake_stats`] set, and the detail asked (more than 0) is kept ([`fake_stats_asked`]).
+#[must_use]
+pub fn frame_stats(detail: i32) -> Option<LsFrameStats> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut out = LsFrameStats::default();
+        // SAFETY: out is a whole LsFrameStats the renderer fills.
+        let ok = unsafe { crate::ffi::rx_frame_stats(&raw mut out, detail) } == 1;
+        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+    }
+    #[cfg(feature = "fake")]
+    {
+        if detail > 0 {
+            *fake::lock(&fake::STATS_ASKED) = detail;
+        }
+        fake::lock(&fake::STATS).clone()
+    }
+}
+
+/// The fake host's frame statistics (the tests').
+#[cfg(feature = "fake")]
+pub fn fake_stats(v: Option<LsFrameStats>) {
+    *fake::lock(&fake::STATS) = v;
+}
+
+/// (the stand-in renderer) The detail the last [`frame_stats`] asked for, 0 none.
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_stats_asked() -> i32 {
+    *fake::lock(&fake::STATS_ASKED)
+}
+
+/// (the stand-in renderer) Forget the detail asked.
+#[cfg(feature = "fake")]
+pub fn fake_stats_forget() {
+    *fake::lock(&fake::STATS_ASKED) = 0;
+}
+
 /// What the game asks the renderer to do (`LS_ACTION_*`, `game/settings_caps.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action<'a> {
@@ -492,6 +752,9 @@ pub enum Action<'a> {
     },
     /// A mod's debug page opened in play (the menu closes).
     Debug(&'a str),
+    /// The page the menu shows now, by its id (a tab's, or the page a link opened): the microphone test runs while it
+    /// is Audio.
+    Page(&'a str),
     /// Closing the menu asks the game first (`close_asked`), or not.
     HoldClose(bool),
     /// The menu closed, as the player closes it.
@@ -554,6 +817,7 @@ pub fn action(a: Action<'_>) -> i32 {
         Action::HoldClose(on) => (5, "", i32::from(on), false),
         Action::Close => (6, "", 0, false),
         Action::SaveCache => (7, "", 0, false),
+        Action::Page(k) => (8, k, 0, false),
     };
     let Ok(key) = std::ffi::CString::new(key) else { return -2 };
     let raw = LsRendererAction {
@@ -688,11 +952,14 @@ pub fn fake_applied() -> Option<LsSettings> {
 mod fake {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use super::{LsCapabilities, LsEffectStatus, LsRendererStatus, LsSettings};
+    use super::{LsCapabilities, LsEffectStatus, LsFrameStats, LsRendererStatus, LsSettings, LsStartupView};
 
     pub(super) static APPLIED: Mutex<Option<LsSettings>> = Mutex::new(None);
     pub(super) static CAPS: Mutex<Option<LsCapabilities>> = Mutex::new(None);
     pub(super) static STATUS: Mutex<Option<LsRendererStatus>> = Mutex::new(None);
+    pub(super) static STARTUP: Mutex<Option<LsStartupView>> = Mutex::new(None);
+    pub(super) static STATS: Mutex<Option<LsFrameStats>> = Mutex::new(None);
+    pub(super) static STATS_ASKED: Mutex<i32> = Mutex::new(0);
     pub(super) static EFFECTS: Mutex<Vec<(String, LsEffectStatus)>> = Mutex::new(Vec::new());
     pub(super) static ACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub(super) static PREVIEW: Mutex<FakePreview> =
@@ -822,7 +1089,14 @@ mod tests {
                 "close_asked",
                 "pipeline_list",
                 "auto_asked",
-                "reserved3",
+                "fg_maker",
+                "fg_unavailable",
+                "fg_skip",
+                "fg_most",
+                "dlss_why",
+                "hdr_sdr_why",
+                "nfc_scan",
+                "laptop_applied",
                 "auto_for",
                 "auto_tuned",
                 "gpu_device_id",
@@ -830,7 +1104,11 @@ mod tests {
                 "audio_output_device_id",
                 "audio_output_device_name",
                 "fullscreen_monitor_id",
-                "fullscreen_monitor_name"
+                "fullscreen_monitor_name",
+                "nfc_scan_name",
+                "row_bits",
+                "dlss_env_preset",
+                "reserved4"
             ]
         );
         assert_eq!(std::mem::size_of::<LsSize>(), 12);
@@ -846,10 +1124,86 @@ mod tests {
                 + (2 * CAPS_LIST + 2 * CAPS_LANGS) * CAPS_NAME_BYTES,
             "no padding: a multiple of 8"
         );
-        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 112 + 6 * STATUS_TEXT_BYTES);
+        assert_eq!(std::mem::size_of::<LsRendererStatus>(), 120 + 7 * STATUS_TEXT_BYTES);
         assert!(CAPS_H.contains(&format!("#define LS_STATUS_TEXT_BYTES {STATUS_TEXT_BYTES} ")));
         assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
         assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);
+        assert_eq!(
+            names(c_fields("LsStartupView")),
+            [
+                "size",
+                "layout",
+                "on",
+                "fraction",
+                "fade",
+                "serial",
+                "version",
+                "run_name",
+                "step",
+                "title",
+                "pct",
+                "left",
+                "right",
+                "hint",
+                "menu_lang"
+            ]
+        );
+        assert_eq!(names(c_fields("LsStatsColumn")), ["at_ns", "ms", "part", "rt", "marked"]);
+        assert_eq!(
+            names(c_fields("LsFrameStats")),
+            [
+                "size",
+                "layout",
+                "detail",
+                "frames",
+                "framegen",
+                "render_thread",
+                "vram_over",
+                "shaders_built",
+                "draws_left_out",
+                "reserved",
+                "fps",
+                "game_fps",
+                "target_ms",
+                "frame_ms",
+                "low_fps",
+                "gpu_ms",
+                "part",
+                "rt",
+                "scroll",
+                "columns",
+                "framegen_by",
+                "dev",
+                "version",
+                "cpu",
+                "gpu",
+                "driver",
+                "render"
+            ]
+        );
+        // and the sizes the header's own asserts hold it to
+        for (name, size) in [
+            ("LsSize", std::mem::size_of::<LsSize>()),
+            ("LsCapabilities", std::mem::size_of::<LsCapabilities>()),
+            ("LsRendererStatus", std::mem::size_of::<LsRendererStatus>()),
+            ("LsEffectStatus", std::mem::size_of::<LsEffectStatus>()),
+            ("LsStartupView", std::mem::size_of::<LsStartupView>()),
+            ("LsStatsColumn", std::mem::size_of::<LsStatsColumn>()),
+            ("LsFrameStats", std::mem::size_of::<LsFrameStats>()),
+        ] {
+            assert!(CAPS_H.contains(&format!("sizeof({name}) == {size},")), "{name}: settings_caps.h asserts {size}");
+        }
+        for (name, bit) in [
+            ("LS_ROW_OUTPUT_MISSING", ROW_OUTPUT_MISSING),
+            ("LS_ROW_MONITOR_MISSING", ROW_MONITOR_MISSING),
+            ("LS_ROW_MIC_MISSING", ROW_MIC_MISSING),
+            ("LS_ROW_OUTPUT_FORCED", ROW_OUTPUT_FORCED),
+            ("LS_ROW_FILTER_UNNEEDED", ROW_FILTER_UNNEEDED),
+            ("LS_ROW_DLSS_SMALL_VRAM", ROW_DLSS_SMALL_VRAM),
+        ] {
+            assert!(CAPS_H.contains(&format!("{name} = 1u << {}", bit.trailing_zeros())), "{name}: the header's bit");
+        }
+        assert!(CAPS_H.contains("uint8_t custom; "), "LsSize's custom");
         assert_eq!(std::mem::size_of::<LsEffectStatus>(), 8 + FX_WHY_BYTES);
         assert!(CAPS_H.contains(&format!("#define LS_FX_WHY_BYTES {FX_WHY_BYTES}")));
         assert!(CAPS_H.contains(&format!("#define LS_CAPS_LAYOUT {CAPS_LAYOUT}u")));
@@ -873,5 +1227,71 @@ mod tests {
         caps.n_gpus = 1;
         caps.gpus[0][..3].copy_from_slice(b"RTX");
         assert_eq!(caps.gpus(), ["RTX"]);
+    }
+
+    #[test]
+    fn the_frame_stats_mirror_the_header() {
+        let names = |v: Vec<(String, String)>| v.into_iter().map(|(_, n)| n).collect::<Vec<_>>();
+        assert_eq!(names(c_fields("LsStatsColumn")), ["at_ns", "ms", "part", "rt", "marked"]);
+        assert_eq!(
+            names(c_fields("LsFrameStats")),
+            [
+                "size",
+                "layout",
+                "detail",
+                "frames",
+                "framegen",
+                "render_thread",
+                "vram_over",
+                "shaders_built",
+                "draws_left_out",
+                "reserved",
+                "fps",
+                "game_fps",
+                "target_ms",
+                "frame_ms",
+                "low_fps",
+                "gpu_ms",
+                "part",
+                "rt",
+                "scroll",
+                "columns",
+                "framegen_by",
+                "dev",
+                "version",
+                "cpu",
+                "gpu",
+                "driver",
+                "render"
+            ]
+        );
+        for (name, n) in [
+            ("LS_STATS_FPS", STATS_FPS),
+            ("LS_STATS_FRAME_TIME", STATS_FRAME_TIME),
+            ("LS_STATS_GRAPH", STATS_GRAPH),
+            ("LS_STATS_BREAKDOWN", STATS_BREAKDOWN),
+            ("LS_STATS_DEV", STATS_DEV),
+            ("LS_STATS_RENDER", STATS_RENDER),
+        ] {
+            assert!(CAPS_H.contains(&format!("#define {name} {n} ")), "{name}");
+        }
+        for (name, n) in [
+            ("LS_STATS_PARTS", STATS_PARTS),
+            ("LS_STATS_RT_PARTS", STATS_RT_PARTS),
+            ("LS_STATS_DEV_LINES", STATS_DEV_LINES),
+            ("LS_STATS_COLUMNS", STATS_COLUMNS),
+        ] {
+            assert!(CAPS_H.contains(&format!("#define {name} {n} ")), "{name}");
+        }
+    }
+
+    #[test]
+    fn put_text_cuts_at_a_whole_character_and_ends_with_its_nul() {
+        let mut f = [0xffu8; 6];
+        put_text(&mut f, "ab\u{e9}cd");
+        assert_eq!(c_text(&f), "ab\u{e9}c");
+        put_text(&mut f, "a\u{e9}\u{e9}\u{e9}");
+        assert_eq!(c_text(&f), "a\u{e9}\u{e9}", "the third é left out whole");
+        assert_eq!(f[5], 0);
     }
 }

@@ -1,6 +1,6 @@
-// The Insert menu's frame and its settings. Drawn with Dear ImGui over the window's image at the last step of a present
-// (menu_record; vk_imgui.h, in the game's style: vk_ui_theme.h), so it costs nothing while closed and it never touches the game's
-// picture, nor what frame interpolation sees. The FPS counter and the start-up screen are drawn the same way. F1 always
+// The Insert menu's frame and its settings. Drawn on the renderer's painter over the window's image at the last step of a
+// present (menu_record; vk_paint.h), so it costs nothing while closed and it never touches the game's picture, nor what
+// frame interpolation sees. The FPS counter is drawn the same way (in the game's style: vk_ui_theme.h). F1 always
 // opens and closes it, Insert too by default; the game gets no keyboard or gamepad input while it is open.
 // (longshot) Its body is the menu system mod's settings page (game/mods/menu, TypeScript, the Mods tab system mod's in its
 // Mods slot), drawn with the mods' UI: this file draws no row. It keeps the frame (the dimmed game, the banner, the help
@@ -12,6 +12,7 @@
 // their values from the game's snapshot, each module its own (gpu/vk/menu/*.cpp: MENU_SETTINGS, menu/settings_apply.h),
 // says what this PC has (menu_capabilities) and what it does now (menu_renderer_status), and acts on the game's typed
 // actions (menu_renderer_action: MENU_PRESS). What it changes itself goes back to the game as its line (hand_line).
+#include "menu/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -41,12 +42,12 @@
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "../../game/game.h"   // (the game's: the Debug tab's inventory items, GAME_CHEAT_ITEMS)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
-#include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
+#include "vk_paint.h"   // (the renderer's side of the overlay: begin, fonts, record)
 #include "ui_draw.h"   // ((longshot) MKW_UI_OUT_*: what the hosted page asks
 #include "vk_ui.h"     // ((longshot) UI, the mods' UI in Rust: under the menu)
 #include "vk_effects.h"   // (the mods' screen effects: a mod's page lists them, each with the player's switch)
 #include "vk_ui_theme.h"
-#include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
+#include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
@@ -178,7 +179,6 @@ bool held_now(const int* value) {
 // (longshot) Menu size: how large the overlays are drawn (vk_ui_theme.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
 // the input that opened it, and the version in its banner no longer fitted. An options file's menu_size=0 (that Auto): Medium
-constexpr float kVersionMinPt = 10;   // (the banner's version at Small and Medium: shrunk to fit, no smaller than this, in points)
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
 int pad_confirm = 0, pad_back = 1;   // (the face buttons that confirm and go back, HOS_PAD_*: menu_keys::confirm_back, each tick)
 int pad_paste = 3;   // (longshot: the one that pastes into a text field while it has the keyboard: menu_keys::paste)
@@ -204,7 +204,7 @@ void sync_transition_autosave() {
 }
 int ultrawide_read = 1;   // (ultrawide= as read: the Aspect ratio the Output resolution read with)
 /// (longshot) The Aspect ratio and Output resolution rows' ends from the screen's sizes and the player's own (known once the
-/// options and HOS_OUTPUT_RES are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
+/// options are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
 /// a 16:9 one is the monitor's shape or 16:9, as ultrawide= says (menu_init, before restart_init: what the run starts with)
 void outputs_sync() {
     const std::vector<dm::Shape> shapes = output_shapes();
@@ -224,7 +224,6 @@ std::atomic<bool> open_now{false};
 bool menu_refresh = false;
 // (a value too long for its row, a GPU's name: the selected row's slides through it, a character a step, resting at
 // each end; the other rows end it with "...". The drawing (fit) says how far it can slide, menu_tick moves it)
-int marquee_pos = 0, marquee_max = 0;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
 std::atomic<bool> menu_inited{false};   // (menu_init ran: a snapshot is applied to the options from then on)
 LsSettings first_now{}, first_at_start{};   // (the snapshot handed over before menu_init: the start pass's)
@@ -339,7 +338,7 @@ int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 
 
 
 
-// ---- what is drawn: Dear ImGui over the window's image (vk_imgui.h) in the game's own style (vk_ui_theme.h). Built anew at each
+// ---- what is drawn: the painter's lists over the window's image (vk_paint.h) in the game's own style (vk_ui_theme.h). Built anew at each
 // present while something shows, from the menu's state (menu_tick and menu_record run on the presenting thread, one at a time:
 // present_image's lock); nothing at all while nothing shows ----
 std::mutex startup_mu;   // (the start-up screen's view, set from its own thread)
@@ -347,21 +346,11 @@ StartupView startup;
 std::atomic<bool> startup_on{false};
 std::atomic<float> startup_fade{0};   // (the start-up screen's fade to black at its end, 0 to 1: startup_fade_to)
 std::atomic<int64_t> game_frames{0}, shown_frames{0};
-char fps_text[48] = "";
-char fps_sub[96] = "";   // (UTF-8: a translation's line can be three bytes a character)
-// (the FPS counter's levels past the number, written every half second by menu_tick: the frame time and its 1% low; the
-// Breakdown's parts, the GPU's time, the shaders built and draws left out over the graph's 4 s)
-char fps_ms_text[24] = "", fps_low_text[24] = "";
-double fps_ms_now = 0;   // (the frame time, for its colour)
-double fps_rate_now = 0;   // (the number's rate, the game's own with frame generation: its colour)
-char fps_part_text[fps_stats::kParts][24];
-char fps_gpu_text[24] = "";
-char fps_rt_text[fps_stats::kRtParts][24];   // (the render thread's parts, fps_texts)
-char fps_gpu_busy_text[24] = "";              // (the GPU's share of the frame)
-bool fps_rt_on = false;                       // (a render thread was measured)
-char fps_built_text[16] = "", fps_left_text[16] = "";
-char fps_dev_text[fps_stats::kDevLines][32];   // (the Dev level's values, fps_texts)
-bool fps_vram_over = false;                    // (the VRAM line in red: past what the driver allows)
+// (#2434) The FPS counter is the system mod fps-counter's (game/mods/fps-counter), drawn on the mods' UI from longshot/stats:
+// menu_tick writes what a mod asked for into stats_now (stats_fill), menu_frame_stats hands a copy to the game's thread
+std::mutex stats_mu;
+LsFrameStats stats_now{};
+std::atomic<int> stats_asked{0};   // (the most detail asked since the last second began: LS_STATS_*, LS_STATS_RENDER's bit)
 /// The FPS counter's target frame time, ms: the Game frame rate cap row's (HOS_FPS_MAX over it, as host/nn_vi.c, which follows
 /// the row in play), or the display's refresh with V-Sync On and no frame generation when that is slower; 0 for none (Uncapped
 /// without V-Sync)
@@ -378,7 +367,7 @@ double fps_target_ms() {
 menu_hit::Map hits;      // (the menu's controls as last drawn: the mouse's, menu_tick)
 
 ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
-    ui::Ctx c{ImGui::GetForegroundDrawList(), ui::fonts(), 1, (float)w, (float)h, 0, pad_last};
+    ui::Ctx c{ui::frame_list(), ui::fonts(), 1, (float)w, (float)h, 0, pad_last};
     c.confirm_dot = menu_keys::dot(pad_confirm), c.back_dot = menu_keys::dot(pad_back);
     c.paste_dot = menu_keys::dot(pad_paste);   // (longshot: a text field's Paste)
     c.s = ui::unit((float)h, opts.menu_size, &c.safe);
@@ -388,116 +377,6 @@ ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
 /// The banner's height
 float banner_h(const ui::Ctx& c) { return std::max(52 * c.s, c.safe + 36 * c.s); }
 
-std::string mic_help_text(const char* help) {
-    // Whole-string lookup: translate each complete paragraph before joining the shared explanation.
-    return std::string(help ? i18n::tr(help) : "") + "\n\n" + i18n::tr(kMicLevelHelp);
-}
-std::string mic_meter_label(int state, int incoming, int adjusted) {
-    if (!(state & 1)) return i18n::tr("Test stopped");
-    char text[64];
-    snprintf(text, sizeof text, "Testing: %d%% -> %d%%", std::clamp(incoming, 0, 1000) / 10, std::clamp(adjusted, 0, 1000) / 10);
-    return i18n::tr(text);
-}
-std::string mic_meter_status(int state) {
-    if (!(state & 1)) return i18n::tr("Test stopped");
-    std::string text = i18n::tr(!(state & 2) ? "Microphone unavailable" : !(state & 8) ? "Waiting for samples" :
-                              (state & 16) ? "Clipping" : "");
-    if (state & 4) text += i18n::tr(text.empty() ? "Default fallback" : " (Default fallback)");
-    return text;
-}
-float mic_meter_height(ui::Ctx& c, float width) {
-    float status = 0;
-    for (int state : {0, 1, 5, 3, 7, 11, 15, 27, 31})
-        status = std::max(status, ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, mic_meter_status(state).c_str(), width, false));
-    return 42 * c.s + 8 * c.s + status + 14 * c.s;
-}
-void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b);
-/// label in room pixels: as it is when it fits; the selected row's slides through it (marquee_pos, marquee_max for menu_tick);
-/// another's ends with "..."
-/// (UTF-8: the byte offsets where its characters start, and the end; labels are cut and slid a character at a time, never
-/// inside one: a microphone's name can be in any script)
-std::vector<size_t> char_starts(const std::string& t) {
-    std::vector<size_t> at;
-    for (size_t i = 0; i < t.size(); i++)
-        if (((unsigned char)t[i] & 0xC0) != 0x80) at.push_back(i);
-    at.push_back(t.size());
-    return at;
-}
-std::string fit(ui::Ctx& c, ImFont* f, float px, float room, const std::string& label, bool sel) {
-    auto width = [&](const std::string& t) { return ui::size_of(f, px, t.c_str()).x; };
-    if (width(label) <= room) return label;
-    const std::vector<size_t> at = char_starts(label);
-    const int chars = (int)at.size() - 1;
-    if (sel) {   // (marquee_pos and marquee_max count characters)
-        int start = chars;   // (the last start that still shows the label's end)
-        while (start > 0 && width(label.substr(at[start - 1])) <= room) start--;
-        marquee_max = start;
-        const int from = std::min(marquee_pos, marquee_max);
-        int end = chars;
-        while (end > from + 1 && width(label.substr(at[from], at[end] - at[from])) > room) end--;
-        return label.substr(at[from], at[end] - at[from]);
-    }
-    int end = chars;
-    while (end > 1 && width(label.substr(0, at[end]) + "...") > room) end--;
-    std::string t = label.substr(0, at[end]);
-    while (!t.empty() && t.back() == ' ') t.pop_back();
-    return t + "...";
-}
-/// Keep translated microphone explanations readable in the available help area. Other help keeps its normal size.
-float mic_help_font_size(ui::Ctx& c, const char* help, float width, float height) {
-    for (float px = 18; px > 14; px -= 0.5f)
-        if (!help || ui::para(c, c.f.body, px * c.s, ImVec2(), 0, help, width, false) <= height) return px * c.s;
-    return 14 * c.s;
-}
-/// The help box from (x0, y0) to x1: a title, the help, a line set off by a bar, a gold line at its foot. min_h: its height at
-/// least (the tallest help the page can have, so it does not jump)
-constexpr float kHelpCentre = -1;   // (help_box's y0: the box centred in its room)
-void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const char* help, const char* hint, const char* gold_line,
-              float min_h = 0, bool after_restart = false, float y_min = 0, float y_max = FLT_MAX, bool microphone = false) {
-    // (y_max: the box ends above it, the prompt strip's top: moved up as far as y_min (under the banner) when it is taller than
-    // the room below y0, its reserved height (min_h) given up first, its text cut at its foot only if it still does not fit)
-    const float s = c.s, w = x1 - x0 - 48 * s;
-    const std::string explanation = microphone ? mic_help_text(help) : "";
-    if (microphone) help = explanation.c_str();
-    const float meter_h = microphone ? mic_meter_height(c, w) : 0;
-    const float hh = hint ? ui::para(c, c.f.body, 16 * s, ImVec2(), 0, hint, w - 18 * s, false) : 0;
-    const float note = after_restart ? 30 * s : 0;
-    const float fixed = 22 * s + (title ? 32 * s : 0) + note + (gold_line ? 52 * s : 0) + 22 * s;
-    const float help_px = microphone ? mic_help_font_size(c, help, w, y_max - y_min - fixed - meter_h - (hint ? 14 * s + hh : 0)) : 18 * s;
-    const float th = help ? ui::para(c, c.f.body, help_px, ImVec2(), 0, help, w, false) : 0;
-    const float text_h = th + (hint ? 14 * s + hh : 0) + meter_h;
-    float body = std::max(min_h, text_h);
-    if (y0 < 0) y0 = std::max(y_min, (y_min + y_max - fixed - body) * 0.5f);   // (kHelpCentre: centred between y_min and y_max)
-    if (y0 + fixed + body > y_max) y0 = std::max(y_min, y_max - fixed - body);
-    if (y0 + fixed + body > y_max) body = std::max(text_h, y_max - y0 - fixed);
-    const float y1 = std::min(y0 + fixed + body, y_max);
-    ui::box(c, ImVec2(x0, y0), ImVec2(x1, y1));
-    c.d->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
-    float y = y0 + 22 * s;
-    if (title) ui::text(c, c.f.heading, 21 * s, ImVec2(x0 + 24 * s, y), ui::kInk, title), y += 32 * s;
-    if (after_restart) {   // (this row's change applies at the next start: said here, not in the row, where it would cut the name)
-        ui::diamond(c, ImVec2(x0 + 29 * s, y + 10 * s), 4 * s, ui::kGoldHi);
-        ui::text_mid(c, c.f.strong, 16 * s, x0 + 42 * s, y + 10 * s, ui::kGoldHi, "Takes effect after a restart");
-        y += note;
-    }
-    if (microphone && mic_testing) {
-        mic_help_meter(c, ImVec2(x0 + 24 * s, y), ImVec2(x1 - 24 * s, y + 42 * s));
-        y += meter_h;
-    }
-    if (help) ui::para(c, c.f.body, help_px, ImVec2(x0 + 24 * s, y), ui::kInk, help, w);
-    if (hint) {
-        const float hy = y + th + 14 * s;
-        c.d->AddRectFilled(ImVec2(x0 + 24 * s, hy + 2 * s), ImVec2(x0 + 26.5f * s, hy + hh - 2 * s), ui::kAccent, s);
-        ui::para(c, c.f.body, 16 * s, ImVec2(x0 + 40 * s, hy), ui::kSoft, hint, w - 18 * s);
-    }
-    if (gold_line) {
-        y = y0 + 22 * s + (title ? 32 * s : 0) + note + body + 20 * s;
-        c.d->AddLine(ImVec2(x0 + 24 * s, y), ImVec2(x1 - 24 * s, y), ui::alpha(ui::kEdge, 0.8f), std::max(1.0f, s));
-        ui::diamond(c, ImVec2(x0 + 29 * s, y + 20 * s), 4 * s, ui::kGoldHi);
-        ui::text_mid(c, c.f.strong, 16 * s, x0 + 42 * s, y + 20 * s, ui::kGoldHi, gold_line);
-    }
-    c.d->PopClipRect();
-}
 /// The menu's column: from the safe margin to about 58% of the width (wide enough for a row at any unit); the help box beside it,
 /// or, on a narrow window, over the column's foot (*narrow)
 void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, bool* narrow) {
@@ -508,78 +387,6 @@ void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, boo
     *narrow = *hx1 - *hx0 < 260 * s;
     if (*narrow) *hx0 = *x0 + 20 * s, *hx1 = *x1 - 20 * s;
 }
-void column(ui::Ctx& c, float x0, float x1, float top) {
-    const float s = c.s;
-    c.d->AddRectFilled(ImVec2(x0, top), ImVec2(x1, c.h), ui::kColumn);
-    c.d->AddLine(ImVec2(x0, top), ImVec2(x0, c.h), ui::alpha(ui::kEdge, 1), 2 * s);
-    c.d->AddLine(ImVec2(x1, top), ImVec2(x1, c.h), ui::alpha(ui::kEdge, 1), 2 * s);
-}
-ImVec2 name_end(-1, -1);   // (the last name cell's top right: a value cell starting there joins it, in Modern dark one box)
-/// (Modern dark) One half of a row's box, the name's (left) or the value's: drawn whole, rounded, past the seam, and cut at it on
-/// a whole pixel, so neither half's anti-aliased fringe or edge falls on the seam (no line where the two meet)
-void half_box(ui::Ctx& c, ImVec2 a, ImVec2 b, ImU32 fill, bool left) {
-    const float s = c.s, r = ui::kRound * s, ext = r + 4 * s;
-    const float seam = std::floor((left ? b.x : a.x) + 0.5f);
-    if (left) c.d->PushClipRect(ImVec2(std::floor(a.x) - 2, a.y - 2), ImVec2(seam, b.y + 2), true);
-    else c.d->PushClipRect(ImVec2(seam, a.y - 2), ImVec2(std::ceil(b.x) + 2, b.y + 2), true);
-    const ImVec2 p = left ? a : ImVec2(seam - ext, a.y), q = left ? ImVec2(seam + ext, b.y) : b;
-    c.d->AddRectFilled(p, q, fill, r);
-    c.d->AddRect(p, q, ui::kEdge, r, 0, std::max(1.0f, s));
-    c.d->PopClipRect();
-}
-/// A value cell's frame. Classic: a dark cell with a fine edge. Modern dark: next to its row's name cell (name_end), the name's
-/// box carried on over it (its seam covered), the value in a dark well inset in it; on its own, a rounded dark cell
-void value_frame(ui::Ctx& c, ImVec2 a, ImVec2 b, bool sel) {
-    const float s = c.s, r = ui::kRound * s, in = 4 * s;
-    if (r <= 0) {
-        c.d->AddRectFilled(a, b, ui::kCellDark);
-        c.d->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
-        return;
-    }
-    if (std::fabs(a.x - name_end.x) < 1 && std::fabs(a.y - name_end.y) < 1) {
-        half_box(c, a, b, sel ? ui::kCellNameSel : ui::kCellName, false);
-        c.d->AddRectFilled(a + ImVec2(in, in), b - ImVec2(in, in), ui::kCellDark, std::max(0.0f, r - s));
-    } else {
-        c.d->AddRectFilled(a, b, ui::kCellDark, r);
-        c.d->AddRect(a, b, ui::kEdge, r, 0, std::max(1.0f, s));
-    }
-}
-/// A value cell's selection: Classic, the ring around the cell; Modern dark, a crisp ring on its inner well
-void value_glow(ui::Ctx& c, ImVec2 a, ImVec2 b) {
-    const float s = c.s;
-    if (ui::kRound <= 0) return ui::glow(c, a, b);
-    c.d->AddRect(a + ImVec2(4 * s, 4 * s), b - ImVec2(4 * s, 4 * s), ui::kOutline, std::max(0.0f, (ui::kRound - 1) * s), 0, std::max(1.0f, 1.75f * s));
-}
-/// A slider's value cell; a display-only meter omits adjustment arrows and mouse track bounds.
-void slider_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* value, int permille, bool sel, float* t0, float* t1, bool adjustable = true) {
-    const float s = c.s, mid = (a.y + b.y) * 0.5f, in = 4 * s, px = 18 * s;
-    const bool lit = sel && adjustable;
-    value_frame(c, a, b, sel);
-    if (lit) ui::gold(c, a + ImVec2(in, in), b - ImVec2(in, in));
-    const float x0 = a.x + in + 24 * s, x1 = b.x - in - 24 * s, xv = x0 + (x1 - x0) * permille / 1000.0f, ty = b.y - in - 5.5f * s;
-    const ImU32 track = lit ? ui::kTrackSel : ui::rgba(255, 255, 255, 40), done = lit ? ui::kGoldInk : ui::kAccent;
-    const ImU32 ink = lit ? ui::kGoldInk : (sel && !adjustable) ? ui::kDim : ui::kInk;
-    c.d->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(x1, ty + 1.5f * s), track, 1.5f * s);
-    c.d->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(xv, ty + 1.5f * s), done, 1.5f * s);
-    ui::diamond(c, ImVec2(xv, ty), 4.5f * s, done);
-    const std::string shown = fit(c, c.f.strong, px, b.x - a.x - 2 * in - (adjustable ? 48 : 16) * s, value, sel);
-    ui::text_mid_centre(c, c.f.strong, px, (a.x + b.x) * 0.5f, mid - 3 * s, ink, shown.c_str());
-    if (adjustable) {
-        const ImU32 arrow = lit ? ui::kGoldInk : ui::kDim;
-        ui::triangle(c, ImVec2(a.x + in + 11 * s, mid), 9 * s, 0, arrow), ui::triangle(c, ImVec2(b.x - in - 11 * s, mid), 9 * s, 1, arrow);
-    }
-    if (sel) value_glow(c, a, b);
-    *t0 = adjustable ? x0 : 0, *t1 = adjustable ? x1 : 0;
-}
-/// Read-only live meter in help, with no mouse-hit registration or adjustment arrows.
-void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b) {
-    const std::string label = mic_meter_label(mic_test_state, mic_levels[0], mic_levels[1]);
-    const std::string status = mic_meter_status(mic_test_state);
-    float unused0 = 0, unused1 = 0;
-    slider_cell(c, a, b, label.c_str(), std::clamp(mic_levels[1], 0, 1000), false, &unused0, &unused1, false);
-    if (!status.empty()) ui::para(c, c.f.body, 16 * c.s, ImVec2(a.x, b.y + 8 * c.s), ui::kSoft, status.c_str(), b.x - a.x);
-}
-
 // A report cannot format Options{} as a live list index, or format a hypothetical
 /// (the report's picture: the control bridge's kind of shot, of the next present, vk_replay.cpp shot_ask_next: an image and a
 /// buffer of its own, 1280x720, copied from the game's frame, which the menu is never drawn into, read back once the GPU is past it)
@@ -615,9 +422,9 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 // (game/mods/mods-tab): each mod's keys (game.h game_mod_keys: a debug page's key opens it, a mod's keys close its focused
 // window) and the permission prompt, which opens the menu for the hosted tree to show (game_mod_prompt) ----
 int64_t mods_now_ns() { return prof_now(); }
-/// The page whose rows the menu system mod read last, and when (mods_now_ns): it reads a page's rows only while it shows the
-/// page, so this is the page on screen (menu_on_tab)
-std::atomic<int64_t> page_read_ns{0};
+/// The page the menu system mod shows, as the game told it (LS_ACTION_PAGE: the page of the rows it read last; it reads a
+/// page's rows as it shows it, and only then): menu_on_tab's. (It was the rows' reads themselves, timed, until MKWVK 77
+/// took the rows off the API: never told since, so the microphone test stopped at once)
 std::mutex page_read_mu;
 std::string page_read;
 /// A Keybind's name of a virtual key ("A", "F5", "Num3", "LShift", ...), nullptr for one it does not name
@@ -715,9 +522,13 @@ void mods_debug_keys() {
     if ((was_open && !open) || first) {
         // (every mod's key set: UI hosts that mod's debug page, if it mounted one)
         keys.clear(), first = false;
+        for (std::atomic<bool>& b : ui_debug_vk) b.store(false, std::memory_order_relaxed);
         for (const std::vector<std::string>& l : mod_key_lines())
             if (l.size() >= 2)
-                if (const int vk = mod_key_code(l[1].c_str())) keys.push_back({l[0], vk});
+                if (const int vk = mod_key_code(l[1].c_str())) {
+                    keys.push_back({l[0], vk});
+                    if (vk > 0 && vk < 256) ui_debug_vk[vk].store(true, std::memory_order_relaxed);
+                }
     }
     was_open = open;
     if (open || keys.empty() || !host->take_key_press || ui_owns_text()) return;
@@ -800,130 +611,24 @@ int menu_control_state(char* out, size_t cap) {
     return (int)j.size();
 }
 namespace {   // (the anonymous namespace again)
-void menu_host_draw(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
-    const float s = c.s, bar_top = ui::prompt_bar_top(c);
-    // ((longshot) UI: system/menu's settings page laid out by the game side into the body's rect, from the next present;
-    // once it shows, the page is UI's and so is the menu's input: vk_ui.cpp ui_tick)
+/// The menu's page: the hosted tree (system/menu's, or the engine's fallback page) in the menu's column and its top Tabs'
+/// titles in the banner. Its frame (the game dimmed, the column, the banner, the help box, the prompts) is the game
+/// side's, drawn on UI under it (longshot-game screens/menu_frame.rs)
+void draw_options(ui::Ctx& c) {
     float body[4], bar[4];
     host_rects(c, body, bar);
-    const float top = body[1], bottom = body[3];
-    ui_host(body, bar, kHostedMod, 1);
-    if (ui_hosted()) {
-        c.d->PushClipRect(ImVec2(cx0, top), ImVec2(cx1, bottom), true);
-        ui_draw_hosted(c.d);
-        c.d->PopClipRect();
-        ui_draw_hosted_bar(c.d);
-        const std::string& t2 = ui_help_label();
-        const std::string& h2 = ui_help_text();
-        const char* hint2 = ui_owns_text() ? "Type it: Enter sets it, Esc puts it back." : nullptr;
-        const char* tt = t2.empty() ? nullptr : t2.c_str();
-        const char* ht = h2.empty() ? nullptr : h2.c_str();
-        if ((tt || ht || hint2) && narrow)
-            help_box(c, hx0, hx1, bottom + 8 * s, tt, ht, hint2, nullptr, 0, false, bottom + 8 * s, bar_top - 10 * s);
-        else if (tt || ht || hint2)
-            help_box(c, hx0, hx1, kHelpCentre, tt, ht, hint2, nullptr, 0, false, hh + 18 * s, bar_top - 12 * s);
-        const ui::Prompt typing_list[] = {{ui::kConfirm, "Set"}, {ui::kBack, "Put back"}};
-        const ui::Prompt prompt_list[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kConfirm, "Select"},
-                                          {ui::kTabs, "Tabs"}, {ui::kBack, "Back"}};
-        if (ui_owns_text()) ui::prompt_bar(c, typing_list, 2);   // (the text field's prompt bar)
-        else ui::prompt_bar(c, prompt_list, 5);
-    }
-}
-
-void draw_options(ui::Ctx& c) {
-    const float s = c.s, hh = banner_h(c);
-    ui::banner(c, hh);
-    const float ty = hh * 0.5f + s;
-    // (the hosted tree's Tabs are drawn on the banner, centred: the logo and the version keep to the sides beside them)
-    const float room_each = banner_side(c);
-    {   // (the banner's left: the Longshot logo and its name, a little larger than the tabs' ink; at Small and Medium smaller
-        // until it fits, at Large at its size or not at all, as the version)
-        const float room = room_each - 60 * s - c.safe, px = 24 * s;
-        float aspect = 1;
-        ImTextureData* logo = ui::logo(&aspect);
-        const auto width = [&](float p) {
-            return (logo ? p * 1.25f * aspect + 10 * s : 0) + ui::size_of(c.f.heading, p, "Longshot").x;
-        };
-        const float fit = ui::fit_px(px, opts.menu_size == 3 ? px : 14 * s, 0.5f * s, room, width);
-        if (fit > 0) {
-            float lx = c.safe;
-            if (logo) {
-                const float lh = fit * 1.25f;
-                c.d->AddImage(logo->GetTexRef(), ImVec2(lx, ty - lh * 0.5f), ImVec2(lx + lh * aspect, ty + lh * 0.5f));
-                lx += lh * aspect + 10 * s;
-            }
-            ui::text_mid(c, c.f.heading, fit, lx, ty, ui::kBannerInk, "Longshot");
-        }
-    }
-    {   // (which build, at the banner's right, so a report can say it without opening the log: as players see it, version_text,
-        // "v3.0.0-rc.1" or "Nightly 46 · 434712bb"; the log and the bug report keep the whole name. Under it, a development
-        // run's own name for what it tests, LONGSHOT_BUILD_NAME (dev.py queue run --desc), when the run sets one; draw_startup shows it too)
-        const std::string ver = version_text(LONGSHOT_VERSION);
-        const char* named = getenv("LONGSHOT_BUILD_NAME");
-        const std::string name = named ? named : "";
-        const float room = room_each - 60 * s - c.safe, px = 15 * s, right = c.w - c.safe;
-        const auto width = [&](float p) { return ui::size_of(c.f.body, p, ver.c_str()).x; };
-        // (still too long, as a source build's "v2.0.11-821-g7b81752-dirty": at Small and Medium smaller
-        // until it fits, on half-point steps, 10 points at the least; at Large, the size for a TV across the room, at its size
-        // or not at all)
-        const float fit = ui::fit_px(px, opts.menu_size == 3 ? px : kVersionMinPt * s, 0.5f * s, room, width);
-        const auto name_width = [&](float p) { return ui::size_of(c.f.body, p, name.c_str()).x; };
-        const float name_fit = name.empty() ? 0 : ui::fit_px(13 * s, opts.menu_size == 3 ? 13 * s : kVersionMinPt * s, 0.5f * s, room, name_width);
-        const float vy = name_fit > 0 ? ty - 8 * s : ty;
-        if (fit > 0) ui::text_mid_right(c, c.f.body, fit, right, vy, ui::kBannerInk, ver.c_str());
-        if (name_fit > 0) ui::text_mid_right(c, c.f.body, name_fit, right, ty + 9 * s, ui::alpha(ui::kBannerInk, 0.8f), name.c_str());
-    }
+    ui_host(body, bar, kHostedMod, 1);   // ((longshot) UI's page asked for, at the rects it shows in)
+    if (!ui_hosted()) return;
     float cx0, cx1, hx0, hx1;
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
-    column(c, cx0, cx1, hh);
-    if (ui_hosted()) {
-        menu_host_draw(c, cx0, cx1, hx0, hx1, narrow, hh);
-        return;
-    }
-    {   // ((longshot) UI's page asked for before it first shows, at the rects it shows in)
-        float body[4], bar[4];
-        host_rects(c, body, bar);
-        ui_host(body, bar, kHostedMod, 1);
-    }
-    // (no tree yet: the engine mounts the fallback's as soon as the menu's system mods are found not to run)
-    ui::text_mid(c, c.f.body, 18 * s, cx0 + 44 * s, hh + 60 * s, ui::kSoft, i18n::engine("The menu is starting."));
-    const ui::Prompt prompt_list[] = {{ui::kBack, i18n::engine("Close")}};
-    ui::prompt_bar(c, prompt_list, 1);
+    c.d->PushClipRect(ui::Vec2(cx0, body[1]), ui::Vec2(cx1, body[3]), true);
+    ui_draw_hosted(c.d);
+    c.d->PopClipRect();
+    ui_draw_hosted_bar(c.d);
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 void draw_menu(ui::Ctx& c);
-/// The menu's text sizes at this window's unit, baked ahead by vk_imgui.cpp a few a frame: the first open then draws with no
-/// glyphs to make (it took 2.6 ms at 1080p)
-float prebaked[2] = {0, 0};   // (the unit and the width prebake last did)
-/// The menu's unit now for a window w x h: whether prebake has not done it yet
-bool prebake_needed(uint32_t w, uint32_t h) {
-    float m = 0;
-    return ui::unit((float)h, opts.menu_size, &m) != prebaked[0] || (float)w != prebaked[1];
-}
-void prebake(const ui::Ctx& c) {
-    if (c.s == prebaked[0] && c.w == prebaked[1]) return;
-    prebaked[0] = c.s, prebaked[1] = c.w;
-    static const float points[] = {12, 12.5f, 13, 13.6f, 14, 14.28f, 14.5f, 15, 15.5f, 16, 16.5f, 17, 18, 18.5f, 19, 20, 21, 23, 24};
-    constexpr int n = sizeof points / sizeof points[0];
-    float px[n];
-    for (int i = 0; i < n; i++) px[i] = points[i] * c.s;
-    ui::prebake(px, n);
-}
-
 float menu_ox = 0;   // (the menu's column's left edge in the window: more than 0 only on a window wider than 16:9)
 /// The menu: the game dimmed across the whole window, the pages in a column as wide as a 16:9 screen of this height, in the
 /// middle (a window of 16:9 or narrower: the whole of it). The pages draw from 0 as on 16:9; their vertices and clip
@@ -934,8 +639,7 @@ void draw_menu(ui::Ctx& c) {
         reshade_menu::draw_comparison(c, hits);
         return;
     }
-    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::kShade);   // (the game behind, dimmed)
-    ui::Ctx k = c;
+    ui::Ctx k = c;   // (the game behind dimmed: the menu's frame, the game side's)
     const menu_hit::Column col = menu_hit::column_of(c.w, c.h);   // (the mouse's too: menu_tick's and ui_tick's to_column)
     k.w = col.w, menu_ox = col.ox;
     const int vtx0 = c.d->VtxBuffer.Size, cmd0 = c.d->CmdBuffer.Size;
@@ -946,56 +650,13 @@ void draw_menu(ui::Ctx& c) {
     // (a clip rectangle of the column's: moved with it; the whole window's (the dim's, and the draw list's own) stays, as it
     // holds the column wherever it is)
     for (int i = std::max(0, cmd0 - 1); i < c.d->CmdBuffer.Size; i++) {
-        ImVec4& r = c.d->CmdBuffer[i].ClipRect;
+        paint::Vec4& r = c.d->CmdBuffer[i].ClipRect;
         if (r.x <= 0 && r.z >= c.w) continue;
         r.x += menu_ox, r.z += menu_ox;
     }
     // (the draw list's current header, for whatever is drawn next: the window's again after the pages' pops)
 }
 
-
-/// (the FPS counter's lines past the number) Text with a soft shadow: a thin dark outline, lighter than the number's, and a
-/// darker copy a step down, so it reads over sand and sky as over a dungeon. Digits on even steps (tabular: the widest
-/// digit's advance), so a changing value does not shift
-struct Tab {
-    ImFont* font;
-    float px, digit;
-    Tab(ImFont* f, float size) : font(f), px(size), digit(0) {
-        char d[2] = {0, 0};
-        for (char k = '0'; k <= '9'; k++) d[0] = k, digit = std::max(digit, ui::size_of(f, size, d).x);
-    }
-    static bool dig(char c) { return c >= '0' && c <= '9'; }
-    /// Each piece of t: a digit alone (in its even cell), or a run of what is not one (drawn whole). fn(begin, end, x, width)
-    template <class Fn>
-    float pieces(const char* t, float x, Fn fn) const {
-        const float x0 = x;
-        for (const char* q = t; *q;) {
-            const char* e = q + 1;
-            if (!dig(*q))
-                while (*e && !dig(*e)) e++;
-            const float w = dig(*q) ? digit : font->CalcTextSizeA(px, FLT_MAX, 0, q, e).x;
-            fn(q, e, x, w);
-            x += w, q = e;
-        }
-        return x - x0;
-    }
-    float width(const char* t) const { return pieces(t, 0, [](const char*, const char*, float, float) {}); }
-    /// Each piece five times under itself (a faint copy at each diagonal step, a darker one a step down) and once in col: a
-    /// dozen strings make a few hundred quads' worth of glyphs, not a glyph each ten times
-    void draw(ImDrawList* d, float x, float y, ImU32 col, const char* t, float s) const {
-        const float o = std::max(1.0f, s);
-        const int a = std::max(200, (int)((col >> IM_COL32_A_SHIFT) & 0xff));
-        const ImU32 shade = ui::rgba(0, 0, 0, a * 210 / 255), faint = ui::rgba(0, 0, 0, a * 160 / 255);
-        pieces(t, x, [&](const char* q, const char* e, float px0, float w) {
-            if (*q == ' ' && e == q + 1) return;
-            const float gx = px0 + (dig(*q) ? (w - font->CalcTextSizeA(px, FLT_MAX, 0, q, e).x) * 0.5f : 0);
-            static const float dx[4] = {-1, 1, -1, 1}, dy[4] = {-1, -1, 1, 1};
-            for (int k = 0; k < 4; k++) d->AddText(font, px, ImVec2(gx + dx[k] * o * 0.8f, y + dy[k] * o * 0.8f), faint, q, e);
-            d->AddText(font, px, ImVec2(gx, y + o), shade, q, e);
-            d->AddText(font, px, ImVec2(gx, y), col, q, e);
-        });
-    }
-};
 
 /// The processor's name without its marks, clock and core count: "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz" is "Intel Core
 /// i7-8700K", "AMD Ryzen 5 5600X 6-Core Processor" is "AMD Ryzen 5 5600X"
@@ -1028,11 +689,6 @@ static std::string hardware_gpu_name(std::string t) {
     return t;
 }
 
-static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats::kDevLines + 2,
-              "a details page toggle for each Dev line and the footer's CPU, GPU and driver, and render lines");
-
-/// Whether the FPS counter's footer shows its render lines (Dev, or the version and hardware at every level, with the Render
-/// lines row on): vk_temporal.cpp and vk_draw.cpp note the gameplay upscale's sizes only then
 /// The FPS counter's footer lines under the driver: the gameplay upscale as it was last drawn (upscale_route.h, published by
 /// whichever path drew it, within the last half second), with the Upscaler and Render resolution rows for what was asked for
 static void fps_render_lines(std::string out[2]) {
@@ -1041,487 +697,11 @@ static void fps_render_lines(std::string out[2]) {
     upscale_route::footer_lines(drawn ? &r : nullptr, std::clamp(upscaler(), 0, ur::kUpscalers - 1), opts.resolution, out);
 }
 
-/// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
-/// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
-float fps_scale(const ui::Ctx& c) {
-    if (opts.fps_size < 1 || opts.fps_size > 3) return c.s;
-    static const float fixed[] = {1.0f, 1.5f, 2.0f};
-    return std::min(fixed[opts.fps_size - 1], c.h / 720.0f * 1.3f);
-}
-
-/// The FPS counter, in the corner the FPS counter position row chooses (the safe area's; under the banner at the top right
-/// while the menu is open, unless it fits beside the menu's column on a very wide window). The number as it always looked:
-/// green outlined bold, "FPS" small beside it, the frame generation line under them, no plate.
-/// Past FPS (the row's levels, fps_stats.h), a tidy column under it, aligned to the same edge, with the same soft-shadowed
-/// text and no plate either: the frame time (green, amber or red against the cap's) and the 1% low; the graph of the last
-/// 4 s, a thin line over a soft fill, one column a frame span with its slowest frame (a stutter never falls between two), a
-/// faint dashed line at the cap's frame time, red ticks over frames past twice it; the Breakdown, where the time goes
-/// stacked in the graph's columns, its legend with the values, the GPU's time and the stutters' causes (their columns get a
-/// red tick too). Dev adds the renderer's own numbers, and at the foot the version, the CPU, GPU and driver.
-void draw_fps(ui::Ctx& c, bool under_banner) {
-    namespace fs = fps_stats;
-    int level = fs::level_of(opts.show_fps);
-    const float s = fps_scale(c), big = 28 * s, small = 13 * s, label = 12 * s;
-    const ImU32 green = ui::rgba(72, 255, 110), ink = ui::kInkBright, dim = ui::kSoft, soft = ui::kInk;
-    const Tab num(c.f.strong, big), tab(c.f.strong, small), lab(c.f.strong, label);
-    const float nw = num.width(fps_text), lw = ui::size_of(c.f.strong, small, "FPS").x;
-    const float sw = fps_sub[0] ? tab.width(fps_sub) : 0;
-    const float gw = (fs::level_of(opts.show_fps) >= fs::kBreakdown ? 280 : 208) * s;   // (the column's width from the graph on; wider with the lanes)
-    // (while the menu is open: the top right under the banner, the number and the frame time only, unless the window is so much
-    // wider than 16:9 that the column fits beside the menu's, in its own corner)
-    const bool beside = menu_ox >= (level >= fs::kGraph ? gw : nw + lw) + 2 * c.safe + 8 * s;
-    int corner = std::clamp(opts.fps_corner, 0, 3);
-    if (under_banner && !beside) corner = 0, level = std::min(level, (int)fs::kFrameTime);
-    const bool left = corner & 1, bottom = corner >= 2;
-    // (the column's height, to anchor it at the bottom)
-    const float row = 17 * s, gh = 50 * s, lh = 16 * s;
-    float h = 32 * s + (fps_sub[0] ? row : 0);
-    if (level >= fs::kFrameTime && fps_ms_text[0]) h += row;
-    if (level >= fs::kGraph) h += 8 * s + gh + 4 * s;
-    const bool rt_lane = fps_render_thread_on();   // (no render thread, threaded rendering off: no lane, no legend section)
-    if (level >= fs::kBreakdown) h += (rt_lane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;   // (the render lane, the legend's rows)
-    // (the Dev lines the details page leaves on, laid out by their width: VRAM on a row of its own, the rest two to a row while the
-    // name and the value fit in half the column, a row of their own when not ("2089, 3.9 GB"). A line that went wide stays wide
-    // until it fits with room to spare: its value changes every half second, and it would jump between the two)
-    struct DevRow { int a, b; };   // (b: the right half's line; -1 a row of its own, -2 the left half alone)
-    static DevRow dev_layout[fs::kDevLines];
-    static bool dev_wide[fs::kDevLines];
-    int dev_shown = 0, dev_rows = 0;
-    if (level >= fs::kDev) {
-        const float room = gw * 0.5f - 8 * s;
-        int pending = -1;
-        for (int i = 0; i < fs::kDevLines; i++) dev_shown += opts.fps_dev_show[i] != 0;
-        if (opts.fps_dev_show[fs::kVram]) dev_layout[dev_rows++] = {fs::kVram, -1};
-        for (int g : fs::kDevGrid) {
-            if (!opts.fps_dev_show[g]) continue;
-            const float need = lab.width(fs::dev_short(g)) + tab.width(fps_dev_text[g]) + 8 * s;
-            dev_wide[g] = need > room || (dev_wide[g] && need > room * 0.85f);
-            if (dev_wide[g]) dev_layout[dev_rows++] = {g, -1};
-            else if (pending < 0) pending = g;
-            else dev_layout[dev_rows++] = {pending, g}, pending = -1;
-        }
-        if (pending >= 0) dev_layout[dev_rows++] = {pending, -2};
-    }
-    if (level >= fs::kDev && dev_shown) h += 6 * s + dev_rows * lh;
-    // (the footer, under everything: the version, the CPU, the GPU and its driver, what the counter ran on: at Dev, or at every
-    // level with Version and hardware at every level; the CPU, GPU and driver, and render rows turn theirs off)
-    const bool footer = level >= fs::kDev || opts.fps_version_always;
-    // (the footer's lines, by their toggles: 0 the version, 1 the CPU, 2-3 the GPU and its driver, 4-5 the render size and the
-    // upscaler (fps_render_lines))
-    int foot_lines[6], foot = 0;
-    if (footer) {
-        foot_lines[foot++] = 0;
-        if (opts.fps_dev_show[fs::kDevLines]) foot_lines[foot++] = 1, foot_lines[foot++] = 2, foot_lines[foot++] = 3;
-        if (opts.fps_dev_show[fs::kDevLines + 1]) foot_lines[foot++] = 4, foot_lines[foot++] = 5;
-    }
-    if (foot) h += 6 * s + foot * lh;
-    // (a column taller than the window gives up the footer's last lines first, the render lines, then the hardware's: the
-    // counter's own numbers keep their place at either anchor)
-    while (foot > 1 && h > c.h - 2 * c.safe) foot--, h -= lh;
-    const bool render_lines = std::find(foot_lines, foot_lines + foot, 4) != foot_lines + foot;
-    const float edge = left ? c.safe : c.w - c.safe;
-    const float top = bottom ? c.h - c.safe - h : under_banner && page != 5 && !beside ? banner_h(c) + 10 * s : c.safe;
-    // (x for a width at the column's edge)
-    const auto at = [&](float w) { return left ? edge : edge - w; };
-    // (the number's colour: at FPS the classic green whatever the rate, the counter as it always was; from Frame time on
-    // green at the cap's rate, amber under it, red under two thirds of it, as the frame time beside it)
-    const double target = fps_target_ms();   // (0: none, Uncapped: the colours against the console's 60, no line)
-    const ImU32 grade_col[3] = {green, ui::rgba(255, 200, 60), ui::rgba(255, 95, 80)};
-    const ImU32 num_col = level >= fs::kFrameTime && fps_rate_now > 0 ? grade_col[fs::rate_grade(fps_rate_now, target)] : green;
-    {   // (the number and "FPS", as they always looked: outlined, the number's digits on even steps)
-        const float x = at(nw + 4 * s + lw), o = std::max(1.0f, s);
-        for (int dy = -1; dy <= 1; dy++)
-            for (int dx = -1; dx <= 1; dx++)
-                if (dx || dy) {
-                    float gx = x;
-                    char one[2] = {0, 0};
-                    for (const char* q = fps_text; *q; q++) {
-                        one[0] = *q;
-                        const float adv = ui::size_of(c.f.strong, big, one).x;
-                        c.d->AddText(c.f.strong, big, ImVec2(gx + (num.digit - adv) * 0.5f + dx * o, top + dy * o), ui::rgba(0, 0, 0, 230), one);
-                        gx += num.digit;
-                    }
-                    c.d->AddText(c.f.strong, small, ImVec2(x + nw + 4 * s + dx * o, top + 14 * s + dy * o), ui::rgba(0, 0, 0, 230), "FPS");
-                }
-        float gx = x;
-        char one[2] = {0, 0};
-        for (const char* q = fps_text; *q; q++) {
-            one[0] = *q;
-            const float adv = ui::size_of(c.f.strong, big, one).x;
-            c.d->AddText(c.f.strong, big, ImVec2(gx + (num.digit - adv) * 0.5f, top), num_col, one);
-            gx += num.digit;
-        }
-        c.d->AddText(c.f.strong, small, ImVec2(x + nw + 4 * s, top + 14 * s), num_col, "FPS");
-    }
-    float y = top + 32 * s;
-    if (fps_sub[0]) tab.draw(c.d, at(sw), y, soft, fps_sub, s), y += row;
-    if (level >= fs::kFrameTime && fps_ms_text[0]) {   // ("16.7 ms" coloured by its distance from the cap's frame time, "1% low 20.1 ms" beside it)
-        const ImU32 ms_col = grade_col[fps_ms_now > 0 ? fs::rate_grade(1000.0 / fps_ms_now, target) : 0];
-        const float mw = tab.width(fps_ms_text), gap = 10 * s, low_w = tab.width(fps_low_text);
-        const float x = at(mw + gap + low_w);
-        tab.draw(c.d, x, y, ms_col, fps_ms_text, s);
-        tab.draw(c.d, x + mw + gap, y, soft, fps_low_text, s);
-        y += row;
-    }
-    if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver. A line
-        // too long for the column's width loses its end)
-        static std::string cpu, gpu, drv, fit[6], fit_lines[2];
-        static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
-        static float fit_w = 0;
-        if (gpu.empty()) cpu = hardware_cpu_name(bug_report::cpu_name()), gpu = hardware_gpu_name(device_name_text()), drv = driver_text(), fit_w = 0;
-        const auto shorten = [&](std::string t, float room) {
-            if (lab.width(t.c_str()) <= room) return t;
-            while (!t.empty() && lab.width((t + "...").c_str()) > room) {
-                t.pop_back();
-                while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
-            }
-            while (!t.empty() && t.back() == ' ') t.pop_back();
-            return t + "...";
-        };
-        if (fit_w != gw) {
-            fit_w = gw;
-            fit[0] = shorten(ver, gw);
-            fit[1] = shorten(cpu.empty() ? "-" : cpu, gw);
-            fit[2] = shorten(gpu.empty() ? "-" : gpu, gw);
-            fit[3] = shorten(drv.empty() ? "-" : drv, gw);
-            fit[4] = shorten(fit_lines[0], gw), fit[5] = shorten(fit_lines[1], gw);
-        }
-        if (render_lines) {   // (the render size and the upscaler change in play: made again when their text does)
-            upscale_route::want();   // (the drawing paths publish what they drew while this shows)
-            static int64_t render_at = 0;
-            const int64_t now_at = fps_clock();
-            if (!render_at || now_at < render_at || now_at - render_at >= fs::kSecond / 4) {
-                render_at = now_at;
-                std::string now[2];
-                fps_render_lines(now);
-                if (now[0] != fit_lines[0] || now[1] != fit_lines[1])
-                    fit_lines[0] = now[0], fit_lines[1] = now[1], fit[4] = shorten(now[0], gw), fit[5] = shorten(now[1], gw);
-            }
-        }
-        float fy = top + h - foot * lh;
-        for (int i = 0; i < foot; i++) {
-            const std::string& t = fit[foot_lines[i]];
-            lab.draw(c.d, at(lab.width(t.c_str())), fy + 1 * s, soft, t.c_str(), s), fy += lh;
-        }
-    }
-    if (level < fs::kGraph) return;
-    // (the graph)
-    constexpr int kCols = 64;   // (wider columns, the lanes' parts readable)
-    static fs::Frame col[kCols];
-    static bool mark[kCols];
-    // (the columns from the ring at most 60 times a second: at the cap Uncapped's 1000 fps, 4 s of frames each present cost
-    // more than the drawing; a 4 s graph moves a column every 40 ms)
-    static double topms = 0, scroll = 0;
-    static int64_t graph_at = 0;
-    if (const int64_t now = fps_clock(); now - graph_at >= fs::kSecond / 60 || now < graph_at) {
-        graph_at = now;
-        (void)fps_graph(now, kCols, col, mark, &scroll);   // (fixed slots, scrolled by how far into the newest one now is)
-        static float ms[kCols];   // (the scale from the usual frame, not the slowest: a spike past the top is drawn at it, and marked)
-        int k = 0;
-        for (int i = 0; i < kCols; i++)
-            if (col[i].ms > 0) ms[k++] = col[i].ms;
-        // (up at once, down slowly, so the whole graph does not rescale with each frame that scrolls out: 0.5% a 60th of a second,
-        // whatever the frame rate the counter is drawn at)
-        const double want = fs::graph_top(target, fs::typical_ms(ms, k));
-        static int64_t decayed_at = 0;
-        const double ticks = decayed_at && now > decayed_at ? std::min(60.0, (now - decayed_at) / (fs::kSecond / 60.0)) : 1.0;
-        decayed_at = now;
-        topms = want >= topms ? want : std::max(want, topms * std::pow(0.995, ticks));
-    }
-    const bool parts = level >= fs::kBreakdown;
-    const float x0 = at(gw), x1 = x0 + gw, gy0 = y + 8 * s, gy1 = gy0 + gh;
-    const float cw = gw / kCols, py = (float)(gh / topms);
-    const float thin = std::max(1.0f, 1.75f * s);
-    const ImU32 line_col = ui::rgba(130, 240, 150), fill_top = ui::rgba(120, 225, 140, 80), fill_bot = ui::rgba(120, 225, 140, 0);
-    // (the floor: a faint line; the cap's frame time: a dashed one, its value at the inner end. The dashes are drawn last, over
-    // the columns and the line, with a dark line under them: in view over any part's colour)
-    c.d->AddLine(ImVec2(x0, std::floor(gy1) + 0.5f), ImVec2(x1, std::floor(gy1) + 0.5f), ui::rgba(255, 255, 255, 60), std::max(1.0f, s));
-    const auto cap_line = [&](float ty) {
-        const float dash = 4 * s, gap = 3 * s, w = std::max(1.0f, 1.25f * s);
-        c.d->AddLine(ImVec2(x0, ty + w), ImVec2(x1, ty + w), ui::rgba(0, 0, 0, 140), w);
-        for (float x = x0; x < x1; x += dash + gap)
-            c.d->AddLine(ImVec2(x, ty), ImVec2(std::min(x + dash, x1), ty), ui::rgba(255, 255, 255, 230), w);
-    };
-    const float cap_y = target > 0 ? std::floor(gy1 - (float)target * py) + 0.5f : -1;   // (Uncapped without V-Sync: no line)
-    {
-        // (the scale's two values outside the graph, on its inner side: the cap's frame time at its line, the top at the top)
-        char t[16];
-        if (target > 0) {
-            const float ty = cap_y;
-            snprintf(t, sizeof t, "%.1f", target);
-            lab.draw(c.d, left ? x1 + 5 * s : x0 - 5 * s - lab.width(t), ty - label * 0.55f, ui::rgba(235, 235, 235), t, s);
-        }
-        snprintf(t, sizeof t, topms < 10 ? "%.1f" : "%.0f", topms);
-        lab.draw(c.d, left ? x1 + 5 * s : x0 - 5 * s - lab.width(t), gy0 - label * 0.55f, ui::rgba(200, 200, 200), t, s);
-    }
-    // (the soft fill: a column each, fading down; then the line over it, broken where a column had no frame, a faint dark line
-    // under it for the bright scenes. with the Breakdown, each column its frame's parts stacked instead of the fill, and
-    // with a render thread a lane under the graph on the same time axis, the render thread's frame)
-    static ImVec2 pts[kCols];
-    const auto yv = [&](float ms) { return std::max(gy0, gy1 - ms * py); };
-    const auto cx_of = [&](int i) { return x0 + (i + 0.5f - (float)scroll) * cw; };   // (scrolled smoothly)
-    // (the parts' colours, one meaning in every lane: blue the game's work, red the waits for the GPU, purple the render thread,
-    // grey the pacing and idle; the lighter shade of a family its smaller part)
-    static const ImU32 part_col[fs::kParts] = {ui::rgba(96, 160, 232), ui::rgba(160, 200, 245), ui::rgba(246, 150, 130),
-                                                ui::rgba(120, 120, 120), ui::rgba(168, 132, 230), ui::rgba(232, 72, 60),
-                                                ui::rgba(56, 108, 196)};
-    static const char* const names[fs::kParts] = {"Game", "Renderer", "GPU present", "Pacing", "Render thread", "GPU fence",
-                                                  "Game's main thread"};
-    static const bool part_waits[fs::kParts] = {false, false, true, false, true, true, true};   // (under the legend's "Waiting on")
-    static const int order[fs::kParts] = {fs::kGame, fs::kRender, fs::kWaitMain, fs::kWaitRender, fs::kWaitGpu, fs::kGpuWait,
-                                          fs::kPace};
-    static const ImU32 rt_col[fs::kRtParts] = {ui::rgba(168, 132, 230), ui::rgba(232, 72, 60), ui::rgba(110, 110, 110)};
-    static const char* const rt_names[fs::kRtParts] = {"Recording", "GPU slot", "Idle"};
-    const auto alpha = [](ImU32 c, int a) { return (c & 0x00FFFFFF) | ((ImU32)a << 24); };
-    c.d->PushClipRect(ImVec2(x0, gy0 - 8 * s), ImVec2(x1, gy1 + 1), true);
-    if (parts)
-        for (int i = 0; i < kCols; i++) {
-            if (col[i].ms <= 0) continue;
-            const float l = cx_of(i) - cw * 0.5f + 0.5f, r = l + cw - 0.5f;   // (a hairline between columns)
-            float yb = gy1;
-            for (int o = 0; o < fs::kParts && yb > gy0; o++) {
-                const float hgt = col[i].part[order[o]] * py;
-                if (hgt <= 0) continue;
-                const float yt = std::max(gy0, yb - hgt);
-                c.d->AddRectFilled(ImVec2(l, yt), ImVec2(r, yb), alpha(part_col[order[o]], 190));
-                yb = yt;
-            }
-        }
-    // (the columns with a frame, joined across those without: a slow stretch has fewer frames than columns)
-    int n = 0;
-    for (int i = 0; i < kCols; i++)
-        if (col[i].ms > 0) pts[n++] = ImVec2(cx_of(i), yv(col[i].ms));
-    if (n >= 2 && !parts) {   // (the fill: a quad under each segment, its colour at the line fading to nothing at the floor)
-        const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
-        c.d->PrimReserve((n - 1) * 6, (n - 1) * 4);
-        for (int k = 0; k + 1 < n; k++) {
-            const ImDrawIdx i0 = (ImDrawIdx)c.d->_VtxCurrentIdx;
-            c.d->PrimWriteVtx(pts[k], uv, fill_top);
-            c.d->PrimWriteVtx(pts[k + 1], uv, fill_top);
-            c.d->PrimWriteVtx(ImVec2(pts[k + 1].x, gy1), uv, fill_bot);
-            c.d->PrimWriteVtx(ImVec2(pts[k].x, gy1), uv, fill_bot);
-            c.d->PrimWriteIdx(i0), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 1)), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 2));
-            c.d->PrimWriteIdx(i0), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 2)), c.d->PrimWriteIdx((ImDrawIdx)(i0 + 3));
-        }
-    }
-    if (n == 1) pts[n++] = ImVec2(pts[0].x + 1, pts[0].y);
-    if (n >= 2) {
-        static ImVec2 under[kCols];
-        for (int k = 0; k < n; k++) under[k] = ImVec2(pts[k].x, pts[k].y + std::max(1.0f, s));
-        c.d->AddPolyline(under, n, ui::rgba(0, 0, 0, 150), ImDrawFlags_None, thin + std::max(1.0f, s));
-        c.d->AddPolyline(pts, n, line_col, ImDrawFlags_None, thin);
-    }
-    if (cap_y > gy0) cap_line(cap_y);
-    // (red ticks: spikes, frames past twice the cap's and half again the graph's usual (a steady slow stretch is not a row of
-    // them), and with the Breakdown the frames that built shaders or left draws out. A frame's tick is decided once, the first
-    // time a column shows it, and kept while it scrolls by: decided again at every drawing from the columns on screen, a frame
-    // near the line went on and off as others scrolled in and out and the scale settled)
-    float usual = 0;
-    {
-        int k = 0;
-        for (int i = 0; i < kCols; i++)
-            if (col[i].ms > 0) usual += col[i].ms, k++;
-        usual = k ? usual / k : 0;
-    }
-    static std::unordered_map<int64_t, bool> spike_of;   // (a frame's at_ns: its tick)
-    if (spike_of.size() > 4 * kCols) {   // (the frames past the window's left end)
-        int64_t oldest = INT64_MAX;
-        for (int i = 0; i < kCols; i++)
-            if (col[i].ms > 0) oldest = std::min(oldest, col[i].at_ns);
-        for (auto it = spike_of.begin(); it != spike_of.end();) it = it->first < oldest ? spike_of.erase(it) : std::next(it);
-    }
-    for (int i = 0; i < kCols; i++) {
-        if (col[i].ms <= 0) continue;
-        auto [it, fresh] = spike_of.try_emplace(col[i].at_ns, false);
-        if (fresh)   // (no target: past half again the usual)
-            it->second = (col[i].ms > 2 * target && col[i].ms > 1.5f * usual) || col[i].ms > topms;
-        if (it->second || (parts && mark[i])) {
-            const float cx = cx_of(i);
-            c.d->AddCircleFilled(ImVec2(cx, gy0 - 3 * s), 2.2f * s, ui::rgba(0, 0, 0, 120));
-            c.d->AddCircleFilled(ImVec2(cx, gy0 - 3 * s), 1.6f * s, ui::rgba(240, 100, 85));
-        }
-    }
-    c.d->PopClipRect();
-    if (!parts) return;
-    // (longshot) the render thread's lane: its frame in ms on the frame graph's scale (its own height), the work and the waits
-    // stacked and idle left empty, so a column's height is what the render thread spent of the frame; the cap's line and the
-    // top's value beside it, as the frame graph's
-    const float lane_gap = 6 * s, rh = rt_lane ? 30 * s : 0;
-    const float ry0 = gy1 + (rt_lane ? lane_gap : 0), ry1 = ry0 + rh, rpy = (float)(rh / topms);
-    if (rt_lane) {
-        const auto scale_label = [&](const char* t, float ty, ImU32 col_) {
-            lab.draw(c.d, left ? x1 + 5 * s : x0 - 5 * s - lab.width(t), ty - label * 0.55f, col_, t, s);
-        };
-        c.d->AddLine(ImVec2(x0, std::floor(ry1) + 0.5f), ImVec2(x1, std::floor(ry1) + 0.5f), ui::rgba(255, 255, 255, 60), std::max(1.0f, s));
-        {
-            char t[16];
-            if (target > 0) {
-                const float ty = std::floor(ry1 - (float)target * rpy) + 0.5f;
-                snprintf(t, sizeof t, "%.1f", target);
-                scale_label(t, ty, ui::rgba(235, 235, 235));
-            }
-            snprintf(t, sizeof t, topms < 10 ? "%.1f" : "%.0f", topms);
-            scale_label(t, ry0, ui::rgba(200, 200, 200));
-        }
-        c.d->PushClipRect(ImVec2(x0, ry0), ImVec2(x1, ry1 + 1), true);
-        for (int i = 0; i < kCols && fps_rt_on; i++) {
-            if (col[i].ms <= 0) continue;
-            const float l = cx_of(i) - cw * 0.5f + 0.5f, r = l + cw - 0.5f;
-            float yb = ry1;
-            for (int k = 0; k < fs::kRtParts && yb > ry0; k++) {
-                if (k == fs::kRtIdle) continue;   // (idle: the space above)
-                const float hgt = col[i].rt[k] * rpy;
-                if (hgt <= 0) continue;
-                const float yt = std::max(ry0, yb - hgt);
-                c.d->AddRectFilled(ImVec2(l, yt), ImVec2(r, yb), alpha(rt_col[k], 190));
-                yb = yt;
-            }
-        }
-        if (target > 0) {   // (over the lane's columns, as the frame graph's)
-            const float ty = std::floor(ry1 - (float)target * rpy) + 0.5f;
-            if (ty > ry0) cap_line(ty);
-        }
-        c.d->PopClipRect();
-    }
-    // (the legend: the frame's parts first, adding up to the frame time shown under the number, then the render thread's to the same
-    // span on its own clock, the GPU's beside them; the render thread and the GPU run in parallel with the frame, not after it.
-    // The waits under a "Waiting on" sub-heading of their own, which has no value)
-    float by = ry1 + 10 * s;
-    const float half_w = gw * 0.5f;
-    const auto swatch = [&](float sx, ImU32 col) {
-        c.d->AddRectFilled(ImVec2(sx, by + lh * 0.5f - 3 * s), ImVec2(sx + 6 * s, by + lh * 0.5f + 3 * s), col, 1.5f * s);
-    };
-    const auto cell = [&](int column, ImU32 dot, bool indent, const char* name, const char* value, ImU32 value_col) {
-        const float cx0 = column < 0 ? x0 : x0 + column * half_w, cx1 = column < 0 ? x1 : cx0 + half_w - (column ? 0 : 8 * s);   // (-1: the whole width)
-        float nx = cx0 + (indent ? 10 * s : 0);   // (indent: a part under "Waiting on")
-        if (dot) swatch(nx, dot), nx += 10 * s;
-        lab.draw(c.d, nx, by + 1 * s, soft, i18n::engine(name), s);
-        tab.draw(c.d, cx1 - tab.width(value), by, value_col, value, s);
-    };
-    const auto header = [&](const char* t, const char* value, ImU32 value_col) {
-        lab.draw(c.d, x0, by + 1 * s, ui::rgba(255, 255, 255, 200), i18n::engine(t), s);
-        if (value) tab.draw(c.d, x1 - tab.width(value), by, value_col, i18n::engine(value), s);
-        by += lh;
-    };
-    // (a sub-heading over the waits, without a value of its own: the values in the column are the parts, and they add up)
-    const auto waiting_on = [&] {
-        lab.draw(c.d, x0, by + 1 * s, soft, i18n::engine("Waiting on"), s);
-        by += lh;
-    };
-    for (int o = 0; o < fs::kParts; o++) {   // (the work first, then the waits under their sub-heading, then the pacing)
-        if (part_waits[order[o]] && (o == 0 || !part_waits[order[o - 1]])) waiting_on();
-        cell(-1, part_col[order[o]], part_waits[order[o]], names[order[o]], fps_part_text[order[o]], ink);
-        by += lh;
-    }
-    if (rt_lane) {
-        header("Render thread", "in parallel", dim);
-        for (int k = 0; k < fs::kRtParts; k++) {
-            const bool waits = k == fs::kRtGpu;
-            if (k == fs::kRtGpu) waiting_on();
-            cell(-1, rt_col[k], waits, rt_names[k], fps_rt_text[k], ink);
-            by += lh;
-        }
-    }
-    header("GPU", "in parallel", dim);
-    {
-        char busy[48];
-        snprintf(busy, sizeof busy, "%s  %s", fps_gpu_text, fps_gpu_busy_text);
-        cell(-1, 0, false, "GPU time", busy, ink);
-        by += lh;
-    }
-    c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
-    by += 6 * s;
-    const ImU32 red = ui::rgba(240, 100, 85);
-    cell(0, 0, false, "Shaders built", fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
-    cell(1, 0, false, "Draws left out", fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
-    by += lh;
-    if (level < fs::kDev || !dev_shown) return;
-    // (Dev: the renderer's own numbers, for debugging; those the details page leaves on)
-    c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
-    by += 6 * s;
-    const auto dev_cell = [&](int column, int i) {
-        const bool alarm = (i == fs::kVram && fps_vram_over) || (i == fs::kSkipped && strcmp(fps_dev_text[i], "0") && strcmp(fps_dev_text[i], "-"));
-        cell(column, 0, false, fs::dev_short(i), fps_dev_text[i], alarm ? red : ink);
-    };
-    for (int r = 0; r < dev_rows; r++) {   // (as laid out with the column's height, above)
-        const DevRow& d = dev_layout[r];
-        dev_cell(d.b == -1 ? -1 : 0, d.a);
-        if (d.b >= 0) dev_cell(1, d.b);
-        by += lh;
-    }
-}
-
-/// The start-up screen: the logo, the wordmark, what the start is doing, a bar, on the Menu theme's dark. A little below the middle; what
-/// is under the logo at 0.86 of the logo's scale. startup_fade, 0 to 1, darkens it all to black as it ends
 /// A start-up screen's text in the menu's language (i18n::engine): its key's translation, filled with its values once
 /// (vk_progress.h ProgressText: "%s / %s pipelines" with its counts, "about %d s left" with its seconds)
 std::string startup_text(const ProgressText& t) {
     if (t.empty()) return "";
     return fill_format(i18n::engine(t.key.c_str()), t.vars);
-}
-void draw_startup(ui::Ctx& c) {
-    StartupView v;
-    {
-        std::lock_guard lk(startup_mu);
-        v = startup;
-    }
-    // (in the menu's language: the engine's strings, game/strings)
-    const std::string left = startup_text(v.left), right = startup_text(v.right);
-    v.title = startup_text(v.title), v.hint = startup_text(v.hint);
-    const float s = c.s, w = c.w, h = c.h, cx = w * 0.5f, k = s * 0.86f;   // (k: the scale of what is under the logo)
-    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::kStartBg);
-    const float lh = 112 * s, top = h * 0.5f - 176 * s;
-    for (int i = 40; i >= 1; i--) c.d->AddCircleFilled(ImVec2(cx, top + lh * 0.5f + 70 * s), h * 0.021f * i, ui::kStartGlow, 128);
-    float aspect = 1;
-    ImTextureData* logo = ui::logo(&aspect);
-    if (logo) c.d->AddImage(logo->GetTexRef(), ImVec2(cx - lh * aspect * 0.5f, top), ImVec2(cx + lh * aspect * 0.5f, top + lh));
-    float y = top + lh + 16 * s;
-    ui::spaced(c, c.f.heading, 42 * k, ImVec2(cx, y), ui::kWordmark, "LONGSHOT", 6 * k);
-    ui::text_centre(c, c.f.body, 14.5f * k, ImVec2(cx, y + 64 * k), ui::kDim, v.version.c_str());
-    {   // (under it, as under the menu's version: a development run's name for what it tests, LONGSHOT_BUILD_NAME, so a
-        // screenshot or a stream of the first start says which change it is)
-        static const std::string run_name = getenv("LONGSHOT_BUILD_NAME") ? getenv("LONGSHOT_BUILD_NAME") : "";
-        if (!run_name.empty())
-            ui::text_centre(c, c.f.body, 13 * k, ImVec2(cx, y + 82 * k), ui::alpha(ui::kDim, 0.8f), run_name.c_str());
-    }
-    if (!v.title.empty()) {
-        y += 120 * k;
-        if (!v.step.empty()) {   // ("STEP 2 OF 2" as "Step 2 of 2")
-            std::string step = v.step;
-            for (size_t i = 1; i < step.size(); i++) step[i] = (char)tolower((unsigned char)step[i]);
-            step = i18n::engine(step.c_str());
-            ui::text_centre(c, c.f.body, 15 * k, ImVec2(cx, y), ui::kAccent, step.c_str());
-        }
-        ui::text_centre(c, c.f.heading, 24 * k, ImVec2(cx, y + 20 * k), ui::kInk, v.title.c_str());
-        const float x0 = cx - 270 * k, x1 = cx + 270 * k, by = y + 64 * k;
-        float under = by;
-        if (v.fraction >= 0) {   // (the bar as a value cell: a dark cell, gold inside, the percentage on it)
-            const float bh = 26 * k, in = 4 * k, fx = x0 + in + (x1 - x0 - 2 * in) * (float)std::min(v.fraction, 1.0);
-            // (its corners: square in Classic; in Modern dark rounded around the fill's, ui::gold's, the same gap all round)
-            const float r = ui::kRound > 0 ? ui::kRound * s + in : 0;
-            c.d->AddRectFilled(ImVec2(x0, by), ImVec2(x1, by + bh), ui::kCellDark, r);
-            c.d->AddRect(ImVec2(x0, by), ImVec2(x1, by + bh), ui::kEdge, r, 0, std::max(1.0f, s));
-            if (fx > x0 + in) ui::gold(c, ImVec2(x0 + in, by + in), ImVec2(fx, by + bh - in));
-            // (the percentage in the middle of the whole bar, drawn twice: dark ink where the gold is under it, light where the
-            // empty bar is, each clipped to its part, so every letter keeps its contrast as the edge passes through it)
-            const float split = std::max(fx, x0 + in);
-            c.d->PushClipRect(ImVec2(x0, by), ImVec2(split, by + bh), true);
-            ui::text_mid_centre(c, c.f.strong, 15 * k, cx, by + bh * 0.5f, ui::kGoldInk, v.pct.c_str());
-            c.d->PopClipRect();
-            c.d->PushClipRect(ImVec2(split, by), ImVec2(x1, by + bh), true);
-            ui::text_mid_centre(c, c.f.strong, 15 * k, cx, by + bh * 0.5f, ui::kInk, v.pct.c_str());
-            c.d->PopClipRect();
-            under = by + bh;
-        }
-        const float px = 16.5f * k;
-        ui::text(c, c.f.body, px, ImVec2(v.fraction >= 0 ? x0 : cx - ui::size_of(c.f.body, px, left.c_str()).x * 0.5f, under + 12 * k),
-                 ui::kSoft, left.c_str());
-        if (!right.empty())
-            ui::text(c, c.f.body, px, ImVec2(x1 - ui::size_of(c.f.body, px, right.c_str()).x, under + 12 * k), ui::kSoft, right.c_str());
-        if (!v.hint.empty()) ui::text_centre(c, c.f.body, 15.5f * k, ImVec2(cx, by + 92 * k), ui::kDim, v.hint.c_str());
-    }
-    if (const float f = startup_fade.load(std::memory_order_relaxed); f > 0)   // (the end: to black, the game's first frame next)
-        c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::rgba(0, 0, 0, (int)(std::min(f, 1.0f) * 255 + 0.5f)));
 }
 
 } // namespace
@@ -1543,8 +723,8 @@ void menu_quit_game() {
     if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
 }
 bool menu_on_tab(const char* tab) {
-    // (the menu system mod's page on screen: the one whose rows it read in the last half second)
-    if (!open_now.load() || page != 0 || mods_now_ns() - page_read_ns.load() > 500000000LL) return false;
+    // (the menu system mod's page on screen, as the game told it: LS_ACTION_PAGE)
+    if (!open_now.load() || page != 0) return false;
     std::lock_guard lk(page_read_mu);
     return page_read == tab;
 }
@@ -1642,6 +822,62 @@ static void probe_upscalers_soon() {
 
 void upscalers_probe_start() { probe_upscalers_soon(); }
 
+/// (version 78) The start-up screen as it is now, for the game side, which draws it on UI (longshot-game
+/// screens/startup.rs): its texts in the menu's language, its serial moved on whenever they or the bar or the fade change
+void menu_unit_now(uint32_t h, float* unit, float* safe) {
+    float m = 0;
+    *unit = ui::unit((float)h, opts.menu_size, &m);
+    *safe = m;
+}
+int menu_startup_view(LsStartupView* out) {
+    if (!out) return 0;
+    *out = LsStartupView{};
+    out->size = sizeof(LsStartupView);
+    out->layout = LS_CAPS_LAYOUT;
+    static const std::string run_name = getenv("LONGSHOT_BUILD_NAME") ? getenv("LONGSHOT_BUILD_NAME") : "";
+    static const std::string version = version_text(LONGSHOT_VERSION);
+    const auto put = [](char* to, size_t cap, const std::string& t) {
+        // (cut at a character, never inside one: UTF-8)
+        size_t n = std::min(t.size(), cap - 1);
+        while (n > 0 && n < t.size() && ((unsigned char)t[n] & 0xc0) == 0x80) n--;
+        memcpy(to, t.data(), n), to[n] = 0;
+    };
+    // (the build's name and a run's, always: the menu's banner shows them too)
+    put(out->version, sizeof out->version, version);
+    put(out->run_name, sizeof out->run_name, run_name);
+    put(out->menu_lang, sizeof out->menu_lang, i18n::lang_code());
+    if (!startup_on.load(std::memory_order_acquire)) return 1;
+    StartupView v;
+    {
+        std::lock_guard lk(startup_mu);
+        v = startup;
+    }
+    out->on = 1;
+    out->fraction = v.fraction >= 0 ? (float)std::min(v.fraction, 1.0) : -1.0f;
+    out->fade = std::clamp(startup_fade.load(std::memory_order_relaxed), 0.0f, 1.0f);
+    if (!v.version.empty()) put(out->version, sizeof out->version, v.version);
+    if (!v.step.empty()) {   // ("STEP 2 OF 2" as "Step 2 of 2", in the menu's language)
+        std::string step = v.step;
+        for (size_t i = 1; i < step.size(); i++) step[i] = (char)tolower((unsigned char)step[i]);
+        put(out->step, sizeof out->step, i18n::engine(step.c_str()));
+    }
+    put(out->title, sizeof out->title, startup_text(v.title));
+    put(out->pct, sizeof out->pct, v.pct);
+    put(out->left, sizeof out->left, startup_text(v.left));
+    put(out->right, sizeof out->right, startup_text(v.right));
+    put(out->hint, sizeof out->hint, startup_text(v.hint));
+    // (the serial: a hash of what is shown, so the game side builds again only on a change)
+    uint32_t h = 2166136261u;
+    for (const unsigned char ch : std::string_view((const char*)out + 24, sizeof *out - 24)) h = (h ^ ch) * 16777619u;
+    for (const float f : {out->fraction, out->fade}) {
+        uint32_t bits;
+        memcpy(&bits, &f, 4);
+        h = (h ^ bits) * 16777619u;
+    }
+    out->serial = h | 1u;
+    return 1;
+}
+
 void startup_screen(const StartupView* view) {
     if (!view) {
         startup_on.store(false, std::memory_order_release);
@@ -1661,7 +897,7 @@ void startup_screen(const StartupView* view) {
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
 static bool start_pass = false;   // (menu::starting: apply_first_snapshot's pass over the appliers)
 /// (#2434 d, f) The snapshot the host handed over before the start, over the lines read: the environment's values the game
-/// holds for this run (HOS_REALTIME_STEP, RX_VK_PACE, HOS_OUTPUT_RES...). A start pass over the modules' appliers, which
+/// holds for this run (LONGSHOT_SET, the game's --set). A start pass over the modules' appliers, which
 /// take their fields and run no effect (menu_init's own steps follow); the rows no applier takes as a line read sets them.
 /// A field that takes a restart: the start's value
 static void apply_first_snapshot() {
@@ -1738,7 +974,7 @@ void menu_init() {
     if (!has_output && !(handheld_env ? !env_value_off(handheld_env) : opts.handheld != 0)) {
         // (none chosen, a new install: the size host/nn_applet.c took at boot, the game's 2560x1440 or the main screen's where
         // it has fewer pixels (a Steam Deck's 1280x800), hos_output_default. Saved from now on, so the two never part.
-        // HOS_OUTPUT_RES, below, is over it, as over a chosen one)
+        // a run's output_res (LONGSHOT_SET) is over it, as over a chosen one)
         uint32_t sw = 0, sh = 0, w = 0, h = 0;
         host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
         hos_output_default(sw, sh, &w, &h);
@@ -1763,7 +999,6 @@ void menu_init() {
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
-    fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as the snapshot has it)
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
@@ -1919,27 +1154,35 @@ void fullscreen_tick() {
     }
 }
 
-/// The FPS counter's lines past the number, four times a second: the game's frame time over the last half second and
-/// the 1% low over 10 s; the Breakdown's parts and the GPU's time over the half second, the shaders built and the draws left
-/// out over the graph's 4 s
-void fps_texts(int64_t now) {
+/// A text into a fixed field of LsFrameStats, cut at a whole UTF-8 character
+static void stats_put(char* out, size_t n, const std::string& t) {
+    size_t k = std::min(t.size(), n - 1);
+    while (k > 0 && k < t.size() && ((unsigned char)t[k] & 0xC0) == 0x80) k--;
+    std::memcpy(out, t.data(), k);
+    out[k] = 0;
+}
+
+/// The numbers longshot/stats hands a mod (LsFrameStats), four times a second at the detail asked (fps_stats.h Level): the
+/// game's frame time over the last half second and the 1% low over 10 s; the Breakdown's parts and the GPU's time over the
+/// half second, the shaders built and the draws left out over the graph's 4 s; at Dev the renderer's counters every half
+/// second, by the frames presented in that time
+static void fps_texts(int64_t now, int level, LsFrameStats& out) {
     namespace fs = fps_stats;
-    const int level = fs::level_of(opts.show_fps);
+    out.target_ms = fps_target_ms();
     if (level < fs::kFrameTime) return;
     const fs::Summary half = fps_summary(now, fs::kSecond / 2, fs::kLowWindow);
-    fs::frame_time_text(fps_ms_text, sizeof fps_ms_text, half.avg_ms);
-    fs::low_text(fps_low_text, sizeof fps_low_text, half.low_fps);
-    if (!half.frames) fps_ms_text[0] = 0;
-    fps_ms_now = half.avg_ms;
+    out.frames = (uint32_t)half.frames;
+    out.frame_ms = half.frames ? half.avg_ms : 0;
+    out.low_fps = half.low_fps;
     if (level < fs::kBreakdown) return;
-    for (int p = 0; p < fs::kParts; p++) fs::frame_time_text(fps_part_text[p], sizeof fps_part_text[p], half.part[p]);
-    fs::frame_time_text(fps_gpu_text, sizeof fps_gpu_text, half.gpu_ms);
-    for (int k = 0; k < fs::kRtParts; k++) fs::frame_time_text(fps_rt_text[k], sizeof fps_rt_text[k], half.rt[k]);
-    fps_rt_on = half.rt[fs::kRtWork] + half.rt[fs::kRtGpu] + half.rt[fs::kRtIdle] > 0;
-    snprintf(fps_gpu_busy_text, sizeof fps_gpu_busy_text, "%.0f%%", half.avg_ms > 0 ? std::min(100.0, 100.0 * half.gpu_ms / half.avg_ms) : 0.0);
+    static_assert(LS_STATS_PARTS == fs::kParts && LS_STATS_RT_PARTS == fs::kRtParts && LS_STATS_DEV_LINES == fs::kDevLines);
+    for (int p = 0; p < fs::kParts; p++) out.part[p] = half.part[p];
+    out.gpu_ms = half.gpu_ms;
+    for (int k = 0; k < fs::kRtParts; k++) out.rt[k] = half.rt[k];
+    out.render_thread = half.rt[fs::kRtWork] + half.rt[fs::kRtGpu] + half.rt[fs::kRtIdle] > 0;
     const fs::Summary graph = fps_summary(now, fs::kGraphWindow, 0);
-    snprintf(fps_built_text, sizeof fps_built_text, "%d", graph.pipelines);
-    snprintf(fps_left_text, sizeof fps_left_text, "%d", graph.left_out);
+    out.shaders_built = graph.pipelines;
+    out.draws_left_out = graph.left_out;
     if (level < fs::kDev) return;
     // (Dev: the renderer's counters since the last time, every half second, by the frames presented in that time)
     static int64_t at = 0, last[8] = {};
@@ -1958,24 +1201,125 @@ void fps_texts(int64_t now) {
     const int frames = first ? 0 : fps_summary(now, now - at, 0).frames;
     uint64_t used = 0, allowed = 0;
     const bool known = vram_usage(&used, &allowed) && dev.memory_budget;   // (the status line asks the driver anew: vram_usage_now)
-    fps_vram_over = known && allowed && used > allowed;
-    fs::vram_line(fps_dev_text[fs::kVram], sizeof fps_dev_text[0], used, allowed, known);
-    fs::textures_line(fps_dev_text[fs::kTextures], sizeof fps_dev_text[0], texture_count(), texture_bytes());
-    fs::per_frame_line(fps_dev_text[fs::kDraws], sizeof fps_dev_text[0], counts[0] - last[0], frames);
-    fs::per_frame_line(fps_dev_text[fs::kDispatches], sizeof fps_dev_text[0], counts[1] - last[1], frames);
-    fs::per_frame_line(fps_dev_text[fs::kPasses], sizeof fps_dev_text[0], counts[2] - last[2], frames);
-    fs::per_frame_line(fps_dev_text[fs::kSkipped], sizeof fps_dev_text[0], counts[3] - last[3], frames);
-    fs::rate_line(fps_dev_text[fs::kUploads], sizeof fps_dev_text[0], counts[4] - last[4], seconds);
-    snprintf(fps_dev_text[fs::kPipelines], sizeof fps_dev_text[0], "%lld", (long long)pipelines);
+    out.vram_over = known && allowed && used > allowed;
+    char (*t)[32] = out.dev;
+    fs::vram_line(t[fs::kVram], sizeof t[0], used, allowed, known);
+    fs::textures_line(t[fs::kTextures], sizeof t[0], texture_count(), texture_bytes());
+    fs::per_frame_line(t[fs::kDraws], sizeof t[0], counts[0] - last[0], frames);
+    fs::per_frame_line(t[fs::kDispatches], sizeof t[0], counts[1] - last[1], frames);
+    fs::per_frame_line(t[fs::kPasses], sizeof t[0], counts[2] - last[2], frames);
+    fs::per_frame_line(t[fs::kSkipped], sizeof t[0], counts[3] - last[3], frames);
+    fs::rate_line(t[fs::kUploads], sizeof t[0], counts[4] - last[4], seconds);
+    snprintf(t[fs::kPipelines], sizeof t[0], "%lld", (long long)pipelines);
     const auto per_frame = [&](int line, int64_t d, double unit, const char* fmt) {   // (ms or MB a frame; "-" with no frames yet)
-        if (frames > 0) snprintf(fps_dev_text[line], sizeof fps_dev_text[0], fmt, d / unit / frames);
-        else snprintf(fps_dev_text[line], sizeof fps_dev_text[0], "-");
+        if (frames > 0) snprintf(t[line], sizeof t[0], fmt, d / unit / frames);
+        else snprintf(t[line], sizeof t[0], "-");
     };
     per_frame(fs::kSlotWait, counts[5] - last[5], 1e6, "%.2f ms");
     per_frame(fs::kQueueSubmit, counts[6] - last[6], 1e6, "%.2f ms");
     per_frame(fs::kWriteBack, counts[7] - last[7], 1048576.0, "%.1f MB");
     at = now;
     std::memcpy(last, counts, sizeof last);
+}
+
+/// The footer's lines (LsFrameStats version, cpu, gpu, driver, render): the version and the hardware once, the render lines
+/// (the render size, the upscaler and its anti-aliasing as the last frame drew them) while asked
+static void stats_footer(bool render, LsFrameStats& out) {
+    if (!out.version[0]) {
+        stats_put(out.version, sizeof out.version, std::string("Longshot ") + version_text(LONGSHOT_VERSION));
+        stats_put(out.cpu, sizeof out.cpu, hardware_cpu_name(bug_report::cpu_name()));
+        stats_put(out.gpu, sizeof out.gpu, hardware_gpu_name(device_name_text()));
+        stats_put(out.driver, sizeof out.driver, driver_text());
+    }
+    if (!render) {
+        out.render[0][0] = out.render[1][0] = 0;
+        return;
+    }
+    std::string now[2];
+    fps_render_lines(now);
+    for (int i = 0; i < 2; i++) stats_put(out.render[i], sizeof out.render[i], now[i]);
+}
+
+int menu_frame_stats(LsFrameStats* out, int detail) {
+    if (!out) return 0;
+    if (detail > 0) {   // (the most detail any reader asked this second, and the render lines if one did)
+        int was = stats_asked.load(std::memory_order_relaxed), want;
+        do want = std::max(was & 15, detail & 15) | ((was | detail) & LS_STATS_RENDER);
+        while (want != was && !stats_asked.compare_exchange_weak(was, want, std::memory_order_relaxed));
+        if (detail & LS_STATS_RENDER) upscale_route::want();   // (the drawing paths publish what they drew while it is read)
+    }
+    if (startup_on.load(std::memory_order_acquire)) return 0;   // (no game frames yet: not "0 FPS" over the start-up screen)
+    {
+        std::lock_guard<std::mutex> lk(stats_mu);
+        *out = stats_now;
+    }
+    out->size = sizeof *out;
+    out->layout = LS_CAPS_LAYOUT;
+    return 1;
+}
+
+/// (menu_tick, the present's thread) The statistics a mod reads, measured at the most detail asked within the last second
+/// (vk_fps.cpp measures nothing while none asks): the rates every half second, the lines four times a second, the graph's
+/// columns sixty times
+bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* last_shown, int64_t* last_game,
+              double* shown_rate, double* game_rate);
+static void stats_tick() {
+    namespace fs = fps_stats;
+    static int64_t window_at = 0;
+    static int held = 0;   // (what the last second asked)
+    const int64_t clock = fps_clock();
+    if (clock - window_at >= fs::kSecond || clock < window_at) window_at = clock, held = stats_asked.exchange(0, std::memory_order_relaxed);
+    const int asked = stats_asked.load(std::memory_order_relaxed);
+    const int want = std::max(held & 15, asked & 15) | ((held | asked) & LS_STATS_RENDER);
+    const int level = fs::level_of(want & 15);
+    fps_level_now.store(level, std::memory_order_relaxed);   // (what vk_fps.cpp measures)
+    static LsFrameStats work{};
+    static int64_t next = 0, last_game = 0, last_shown = 0, texts_next = 0, graph_at = 0;
+    if (!level) {
+        if (work.detail) {
+            work = LsFrameStats{}, next = texts_next = graph_at = 0;
+            std::lock_guard<std::mutex> lk(stats_mu);
+            stats_now = work;
+        }
+        return;
+    }
+    bool changed = (int)work.detail != (level | (want & LS_STATS_RENDER));
+    work.detail = level | (want & LS_STATS_RENDER);
+    const int64_t now = prof_now();
+    double shown = 0, game = 0;
+    if (fps_take(now, shown_frames.load(), game_frames.load(), &next, &last_shown, &last_game, &shown, &game)) {
+        work.fps = shown;
+        work.framegen = opts.framegen >= 1;
+        work.game_fps = work.framegen ? game : shown;   // (the game's own against its cap, with frame generation too)
+        const char* who = work.framegen ? framegen_maker_name() : nullptr;   // (DLSS FG, FSR 3.1 FG or Built-in FG, or DLSS FG paused)
+        stats_put(work.framegen_by, sizeof work.framegen_by, who ? who : "");
+        changed = true;
+    }
+    if (now >= texts_next) {   // (the lines past the number: four times a second, each over the last half second)
+        texts_next = now + fs::kSecond / 4;
+        fps_texts(clock, level, work);
+        stats_footer((want & LS_STATS_RENDER) != 0, work);
+        changed = true;
+    }
+    // (the columns from the ring at most 60 times a second: at the cap Uncapped's 1000 fps, 4 s of frames each present cost
+    // more than the reading; a 4 s graph moves a column every 62.5 ms)
+    if (level >= fs::kGraph && (clock - graph_at >= fs::kSecond / 60 || clock < graph_at)) {
+        graph_at = clock;
+        static fs::Frame col[LS_STATS_COLUMNS];
+        static bool mark[LS_STATS_COLUMNS];
+        (void)fps_graph(clock, LS_STATS_COLUMNS, col, mark, &work.scroll);   // (fixed slots, scrolled by how far into the newest one now is)
+        for (int i = 0; i < LS_STATS_COLUMNS; i++) {
+            LsStatsColumn& c = work.columns[i];
+            c.at_ns = col[i].ms > 0 ? col[i].at_ns : 0, c.ms = col[i].ms, c.marked = mark[i];
+            for (int p = 0; p < fs::kParts; p++) c.part[p] = col[i].part[p];
+            for (int k = 0; k < fs::kRtParts; k++) c.rt[k] = col[i].rt[k];
+        }
+        changed = true;
+    }
+    if (changed) {
+        std::lock_guard<std::mutex> lk(stats_mu);
+        stats_now = work;
+    }
 }
 
 /// A rate over the half-second that just ended. The first call only starts that interval: the frames since launch,
@@ -2122,7 +1466,10 @@ void presses_tick() {
     std::vector<std::string> asked;
     asked.swap(presses_asked);
     for (const std::string& k : asked)
-        if (const menu::Press* p = menu::find_press(k.c_str())) p->press();
+        if (const menu::Press* p = menu::find_press(k.c_str())) {
+            logf("menu: the button %s pressed", k.c_str());   // (a press is rare: a test's proof that this key's acted)
+            p->press();
+        }
 }
 } // namespace
 
@@ -2158,6 +1505,11 @@ int menu_renderer_action(const LsRendererAction* a) {
     case LS_ACTION_SAVE_CACHE:
         pipeline_cache_save(true);
         return 1;
+    case LS_ACTION_PAGE: {
+        std::lock_guard lk(page_read_mu);
+        page_read = key;
+        return 1;
+    }
     case LS_ACTION_CLOSE:
         close_asked.store(false, std::memory_order_release);
         close_wanted.store(true, std::memory_order_release);
@@ -2329,6 +1681,9 @@ void menu_tick() {
         if (next && start && sscanf(next, "%lf:%7[A-Z]%n", &at, key, &n) == 2 && (prof_now() - start) / 1e9 >= at) {
             static const char* names[] = {"INS", "UP", "DOWN", "LEFT", "RIGHT", "ESC", "", "ENTER", "", "", "TABL", "TABR"};
             for (int i = 0; i < 12; i++) press[i] |= *names[i] && !strcmp(key, names[i]);
+            // (each scripted key in the log, and where it went: a test's walk read back against its shots)
+            logf("vk: menu script: %s at %.1f s (%s)", key, (prof_now() - start) / 1e9,
+                 ui_hosted() ? "to the hosted page" : open_now.load() ? "the menu open, no hosted page yet" : "the menu closed");
             if (ui_hosted()) {   // ((longshot) UI's hosted page takes its input itself: the script's keys handed to it)
                 static const struct { const char* name; uint32_t nav; } navs[] = {
                     {"UP", MKW_UI_NAV_UP}, {"DOWN", MKW_UI_NAV_DOWN}, {"LEFT", MKW_UI_NAV_LEFT}, {"RIGHT", MKW_UI_NAV_RIGHT},
@@ -2458,29 +1813,7 @@ void menu_tick() {
             PostMessageA(app_window(), WM_APP + 8, (WPARAM)free_mouse, (LPARAM)(now_open && esc_opens));
         }
     }
-    fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
-    if (opts.show_fps) {
-        static int64_t next = 0, last_game = 0, last_shown = 0;
-        const int64_t now = prof_now();
-        double shown = 0, game = 0;
-        if (fps_take(now, shown_frames.load(), game_frames.load(), &next, &last_shown, &last_game, &shown, &game)) {
-            snprintf(fps_text, sizeof fps_text, "%.0f", shown);
-            fps_rate_now = opts.framegen >= 1 ? game : shown;   // (the game's own against its cap, with frame generation too)
-            // (the game's own rate, "Base", and who makes the frames: DLSS FG, FSR 3.1 FG or Built-in FG, or DLSS FG paused)
-            const char* who = framegen_maker_name();
-            // (in the menu's language: the engine's strings, game/strings, its key's translation filled once, as the
-            // start-up screen's: the counter draws with Tab, past ui::'s translation)
-            if (opts.framegen >= 1) {
-                const ProgressText sub = who ? ProgressText{"Base %.0f, %s", {std::to_string(std::lround(game)), who}}
-                                             : ProgressText{"Base %.0f", {std::to_string(std::lround(game))}};
-                snprintf(fps_sub, sizeof fps_sub, "%s", fill_format(i18n::engine(sub.key.c_str()), sub.vars).c_str());
-            } else {
-                fps_sub[0] = 0;
-            }
-        }
-        static int64_t texts_next = 0;   // (the lines past the number: four times a second, each over the last half second)
-        if (now >= texts_next) texts_next = now + fps_stats::kSecond / 4, fps_texts(now);
-    }
+    stats_tick();   // (#2434: the frame statistics a mod reads, longshot/stats; the FPS counter is the fps-counter mod's)
 }
 
 /// (longshot) Once a present: the Vibration strength row changed with the menu open, and the new strength is felt at once,
@@ -2492,45 +1825,30 @@ void menu_rumble_tick() {
 }
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {
     const bool start = startup_on.load(std::memory_order_acquire);
-    const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool ui = ui_shown();      // ((longshot) UI's frame: something to draw, or textures to take)
-    if (!start && !fps && !open && !ui) {   // (nothing shows: no ImGui frame, no render pass)
-        // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
-        // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
-        if (prebake_needed(w, h) && ui::begin(w, h)) {
-            ui::Ctx c = ui_ctx(w, h);
-            prebake(c);
-            ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
-            ui::record(cmd, index, w, h, colour_vision);
-            return;
-        }
+    if (!start && !open && !ui) {   // (nothing shows: no painter's frame, no render pass)
         ui::idle();
         return;
     }
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
-    prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
-    if (start) draw_startup(c);   // (under the menu)
     if (ui) ui_draw(c.d);   // ((longshot) UI: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
-    if (fps) draw_fps(c, open);
-    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }
 
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
-    const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
     ui_shot_size(w, h);
     const bool ui = ui_shown();   // ((longshot) UI's frame, laid out at this size)
-    if (!open && !fps && !ui) return;
+    if (!open && !ui) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (ui) ui_draw(c.d);
     if (open) draw_menu(c);
-    if (fps) draw_fps(c, open);
-    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }
 
@@ -2607,12 +1925,17 @@ MENU_SETTINGS(toggles, "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r
     }
 }
 // (#2434 f: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
-// play it changes through the game's preview, LS_PREVIEW_*)
+// play it changes through the game's preview, LS_PREVIEW_*. Taken once: in menu_init's start pass, or at the first snapshot
+// when the game's came after menu_init, which has no start pass; else a size of the player's own (custom_output) is never
+// listed and the game reads the size running as the game's own)
 MENU_SETTINGS(output_size, "output_res") {
-    if (!menu::starting() || at_start.output_res_w <= 0 || at_start.output_res_h <= 0) return;
+    static bool taken = false;
+    if ((taken && !menu::starting()) || at_start.output_res_w <= 0 || at_start.output_res_h <= 0) return;
+    taken = true;
     char size[32];
     snprintf(size, sizeof size, "%dx%d", at_start.output_res_w, at_start.output_res_h);
     opts.output_res = parse_output(size);
+    if (!menu::starting()) outputs_sync();   // (after menu_init: the size the run started with and its shape, as menu_init's)
 }
 MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "anisotropic_filtering",
               "quality_preset", "autosave:", "button_prompts") {
@@ -2639,13 +1962,8 @@ void hand_back_lines() { save(); }
 bool snapshot_ok(const LsSettings* s) {
     return s && s->size == sizeof(LsSettings) && s->layout == LS_SETTINGS_LAYOUT;
 }
-/// A name copied into a fixed field, NUL-ended, cut at a character's end
-void put_name(char* out, size_t cap, const std::string& name) {
-    size_t n = std::min(name.size(), cap - 1);
-    while (n > 0 && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80) n--;
-    memcpy(out, name.data(), n);
-    out[n] = 0;
-}
+/// A name copied into a fixed field, NUL-ended, cut at a character's end (caps_name)
+void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, cap, name.c_str()); }
 } // namespace
 
 int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
@@ -2709,6 +2027,14 @@ int menu_capabilities(LsCapabilities* out) {
         z.native = native ? 1 : 0;
         z.reduced = 0;   // (the game's own reduced size is outputs()[0], the setting's own choice, not listed here)
     }
+    // (the player's own size, Custom output size's, after them when it is not one of them)
+    if (custom_output.w && out->n_sizes < LS_CAPS_SIZES &&
+        std::none_of(sizes.begin(), sizes.end(), [](const Out& o) { return o.w == custom_output.w && o.h == custom_output.h; })) {
+        LsSize& z = out->sizes[out->n_sizes++];
+        z.w = z.picture_w = (uint16_t)std::min<uint32_t>(custom_output.w, UINT16_MAX);
+        z.h = z.picture_h = (uint16_t)std::min<uint32_t>(custom_output.h, UINT16_MAX);
+        z.custom = 1;
+    }
     for (size_t i = 0; i < fullscreen_monitors.size() && out->n_monitors < LS_CAPS_NAMES; i++)
         put_name(out->monitors[out->n_monitors++], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].name);
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++)
@@ -2721,9 +2047,9 @@ int menu_capabilities(LsCapabilities* out) {
     menu_caps_output(out), menu_caps_nfc(out);
     out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)
     for (int i = 0; i < i18n::lang_count() && out->n_menu_langs < LS_CAPS_LANGS; i++)
-        snprintf(out->menu_langs[out->n_menu_langs++], LS_CAPS_NAME_BYTES, "%s", i18n::lang_name(i));
+        caps_name(out->menu_langs[out->n_menu_langs++], LS_CAPS_NAME_BYTES, i18n::lang_name(i));
     for (int i = 0; i < i18n::game_lang_count() && out->n_game_langs < LS_CAPS_LANGS; i++)
-        snprintf(out->game_langs[out->n_game_langs++], LS_CAPS_NAME_BYTES, "%s", i18n::game_lang_name(i));
+        caps_name(out->game_langs[out->n_game_langs++], LS_CAPS_NAME_BYTES, i18n::game_lang_name(i));
     menu_caps_upscaler(out);
     // (the settings locked now and why: the modules' lock functions, MENU_LOCK, apart from the rows)
     for (const menu::Lock& lock : menu::locks()) {
@@ -2769,6 +2095,25 @@ int menu_renderer_status(LsRendererStatus* out) {
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
     out->pipeline_list = (uint8_t)menu_pipeline_list_state();
+    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's, the NFC scan's, the weak laptop's)
+        unsigned most = 0;
+        out->fg_maker = (uint8_t)framegen_maker();
+        out->fg_unavailable = (uint8_t)((dlss_fg_unavailable() & 0x7f) | (dlss_fg_forced() ? 0x80 : 0));
+        out->fg_skip = (uint8_t)std::clamp(dlss_fg_skip(&most), 0, 255);
+        out->fg_most = (uint8_t)std::min(most, 255u);
+        out->dlss_why = (uint8_t)dlss_why();
+        out->hdr_sdr_why = (uint8_t)dev.hdr_sdr_why;
+        out->nfc_scan = (uint8_t)std::clamp(host && host->nfc_scan ? host->nfc_scan(0) : 0, 0, 255);
+        caps_name(out->nfc_scan_name, sizeof out->nfc_scan_name,
+                  out->nfc_scan == 2 && host && host->nfc_scan_name ? host->nfc_scan_name() : "");
+        out->laptop_applied = laptop_applied ? 1 : 0;
+        out->row_bits = (output_missing ? LS_ROW_OUTPUT_MISSING : 0u) | (monitor_missing ? LS_ROW_MONITOR_MISSING : 0u) |
+                        (mic_missing ? LS_ROW_MIC_MISSING : 0u) | (output_forced() ? LS_ROW_OUTPUT_FORCED : 0u) |
+                        (filter_needed() ? 0u : LS_ROW_FILTER_UNNEEDED) |
+                        (ur::cnn_for_vram(ur::MODEL_K, device_vram_bytes()) ? LS_ROW_DLSS_SMALL_VRAM : 0u);
+        if (const char* e = dlss_preset_env())
+            out->dlss_env_preset = (uint8_t)ur::preset_letter(ur::dlss_preset(opts.dlss_model, e));
+    }
     {   // (the options file's lines that are the renderer's own: the game writes them)
         std::lock_guard ol(own_lines_mu);
         out->lines_known = own_lines.known ? 1 : 0;
@@ -2786,6 +2131,13 @@ int menu_renderer_status(LsRendererStatus* out) {
     }
     return 1;
 }
+
+// (the Window scaling filter while the window is the Output resolution's size: nothing to scale, its choice kept)
+static const char* lock_upscaling() {
+    return filter_needed() ? nullptr
+                           : "The window is the Output resolution's size: nothing to scale. The choice is kept for another size.";
+}
+MENU_LOCK(lock_upscaling, "upscaling")
 
 // (#2434 f: the Controls page's Reset to defaults, by its key apart from the rows)
 MENU_PRESS(bindings_reset, "bindings_reset", false) { bindings_reset_all(); }

@@ -94,10 +94,14 @@ controller, and wait for the game to answer.
 | `game.logs`, `game.faults` | your mod's log and faults | your mod's log and faults from its start (the test mode keeps the last 4000 lines) |
 | `await game.frames(n)`, `await game.start()` | steps the fake game | waits `n` frames; `start()` waits for play |
 
-The fake game alone also gives `game.scriptTime`: your mod's script CPU in each frame since it started, `{ frames: [ms,
-...], maxMs }`, as the runtime counts it for the [budgets](scripting.md) (its callbacks', its UI flush's and its
-collector's). It is this PC's CPU, so a ceiling on it is a cost check with room to spare, not an exact budget:
-system/menu's test holds a frame of its open page under 1 ms and a tab or page switched to under 3 ms.
+The fake game alone also gives `game.scriptTime`: your mod's script time in each frame since it started, `{ frames: [ms,
+...], maxMs }`, as the runtime counts it for the [budgets](scripting.md) (its callbacks', its UI flushes' and its
+collector's), on the OS's CPU clock for the script's thread (the fake game's own clocks are the test's, and never run
+out a budget): CPU time, not the wall's, so a busy PC's wait for a core is not in it. A ceiling on it is multiplied by
+`game.cpuScale`, how much slower this PC runs a fixed piece of work now than the project's dev PC quiet (at least 1), so
+a busy PC moves the ceiling with the mod's time and a real 2x slowdown still fails. It is this PC's time, so a ceiling on it is a cost check with room to spare, not an exact budget: system/menu's test holds a frame
+of its open page under 1 ms and a tab or page switched to under 3 ms. `mod test --echo` prints what a test file logs
+too, as `[test info]` lines: a cost test's numbers.
 
 ### The fake game is strict: a fault fails `frames()`
 

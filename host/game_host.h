@@ -59,6 +59,8 @@ int rx_renderer_action(const LsRendererAction *action);
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 /* (version 76) the Output resolution's live preview, the game's op (LS_PREVIEW_*: game/settings_caps.h) */
 int rx_output_preview(int op, uint32_t width, uint32_t height);
+int rx_startup_view(LsStartupView *out);   /* (version 78: the start-up screen the game side draws) */
+int rx_frame_stats(LsFrameStats *out, int detail);   /* (version 79: the frame statistics longshot/stats reads) */
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]);   /* the temporal upscalers' jitter, in the game's projection */
 
 /* ---- the frame's clock and the picture (host/nn_vi.c, host/display.c, host/hos_main.c, host/hos_thread.c) */
@@ -179,13 +181,13 @@ const char *const *hos_locations_resolved(const uint64_t **at);
    the module's table (host/game_module.c). */
 uint64_t hos_site_callee_get(void);
 void hos_site_callee_set(uint64_t callee);
-/* (host/hos_thread.c) The calling thread's CPU time in ns (Windows: in the scheduler's ticks; the wall clock where the
+/* (host/hos_thread.c) The calling thread's CPU time in ns (Windows: from its cycle count; the monotonic clock where the
    system answers neither), and its page faults that waited for the disk so far, -1 where they are not counted */
 int64_t hos_thread_cpu_ns(void);
 int64_t hos_thread_major_faults(void);
 /* (host/hos_thread.c) The calling thread's user-mode CPU time in ns, what the mods' budgets count: Linux RUSAGE_THREAD's
-   ru_utime (its page faults and the kernel's zram work are system time, left out), Windows GetThreadTimes' user time;
-   elsewhere its whole CPU time (hos_thread_cpu_ns) */
+   ru_utime (its page faults and the kernel's zram work are system time, left out); elsewhere, Windows too, its whole CPU
+   time (hos_thread_cpu_ns): Windows tells user time apart only in the scheduler's 15.6 ms ticks */
 int64_t hos_thread_user_ns(void);
 /* The game's folders, UTF-8: the game folder with its separator at the end, "" when not known (host/game_host.c); the RomFS
    folder the game is served from, NULL for a .nup, and the user folder (the saves' and the player's settings), both set
@@ -215,6 +217,12 @@ void hos_options_save(void);
    whether the key of a Windows key code (VK_*, 1 to 255) is down for the game now: never while the input is not its */
 int hos_input_taken(void);
 int hos_key_down(int vk);
+/* (host/game_host.c, host/rx_backend.c) The key's own state, the input the game's or not (an action's key closing its
+   mod's focused window, closeOn); and every key's presses since the last take, all taken at once (out's bit vk: a press of
+   it, held or let go since: a tap shorter than a game frame, the control bridge's presses). The game side takes them once
+   a frame, every frame, so a press is never kept for a later reader */
+int hos_key_held(int vk);
+void hos_key_take_presses(uint8_t out[32]);
 /* (host/rx_backend.c) Level 0 of a texture of the game's BNTX files (format the BRTI's, width x height pixels, the Switch 2's
    block-linear layout with 2^block_height_log2 GOBs a block, size bytes at data) made RGBA8 into rgba (width * height * 4
    bytes, the values as stored) by the renderer's CPU decoder, for an upscale recipe's job: 1 done, 0 a format it does not
@@ -256,6 +264,9 @@ void hos_rumble_mod(double strength, int ms);
    player, z out of the face), after the player's Motion rows; 0 while the game is handed a controller lying still
    (Motion controls off, no controller with a gyroscope, the window behind another). Any thread */
 int hos_pad_motion(float accel[3], float gyro[3]);
+/* (host/pad_sdl.c) Whether a controller with a gyroscope is connected, for the Motion controls row's text: 2 one is, 1 the
+   connected one has none, 0 no controller. Any thread */
+int hos_sdl_gyro_status(void);
 /* (host/prompts.c) The kind of controller the player plays with, as Auto's button prompts tell it (HOS_PROMPT_*: 0 Switch,
    1 Xbox, 2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard): the first controller's, an XInput pad's the
    Xbox's, else the keyboard's. Whatever the player's Button prompts row shows. Any thread */

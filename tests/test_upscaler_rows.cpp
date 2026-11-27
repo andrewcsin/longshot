@@ -244,10 +244,8 @@ int main() {
     CHECK("FSR 4 model values", ur::FSR4_MODEL_AUTO == 0 && ur::FSR4_MODEL_LITE == 1 && ur::kFsr4Models == 2);
     CHECK("FSR 4 model row shown only with FSR 4 and Lite", ur::fsr4_model_shown(true, true) && !ur::fsr4_model_shown(true, false) &&
                                                                !ur::fsr4_model_shown(false, true));
-    CHECK("FSR 4 model row fixed with another upscaler or the switch", !ur::fsr4_model_fixed(ur::FSR4, false) &&
-                                                                          !ur::fsr4_model_fixed(ur::FSR4_AA, false) &&
-                                                                          ur::fsr4_model_fixed(ur::DLSS, false) &&
-                                                                          ur::fsr4_model_fixed(ur::FSR4, true));
+    CHECK("FSR 4 model row fixed with another upscaler", !ur::fsr4_model_fixed(ur::FSR4) && !ur::fsr4_model_fixed(ur::FSR4_AA) &&
+                                                             ur::fsr4_model_fixed(ur::DLSS));
 
     // Native under its engine: the Upscaler row by engine, DLAA / FSR 4's native AA as the Render
     // resolution row's Native (Auto, Native, then the modes)

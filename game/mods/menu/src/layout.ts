@@ -10,7 +10,7 @@
 export type Entry =
   | string
   | { readonly heading: string; readonly label: string }
-  | { readonly link: string; readonly opens: string; readonly label: string }
+  | { readonly link: string; readonly opens: string; readonly label: string; readonly help?: string }
   | { readonly own: "microphone_level" | "no_recordings" };
 
 /** A tab of the strip, or a page a link opens: its id, its title (a key in English), its lines. */
@@ -71,7 +71,8 @@ export const TABS: readonly Panel[] = [
     "mute_in_background",
     "output_device",
     "audio_output",
-    { link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker" },
+    { link: "controller_speaker", opens: "controller_speaker", label: "Controller speaker",
+      help: "Plays Navi and other game sounds on a DualSense's own speaker, or on headphones in its jack: which sounds, and how loud. The controller must be on a USB cable. Wireless: works with a Pico 2 W dongle running DS5Dongle (awalol)." },
     "microphone",
     "microphone_gain",
     "test_microphone",
@@ -81,7 +82,8 @@ export const TABS: readonly Panel[] = [
     "fps_counter",
     "fps_counter_position",
     "fps_counter_size",
-    { link: "fps_details", opens: "fps_details", label: "FPS counter details" },
+    { link: "fps_details", opens: "fps_details", label: "FPS counter details",
+      help: "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level." },
     "menu_size",
     "menu_theme",
     "game_speed",
@@ -106,8 +108,10 @@ export const TABS: readonly Panel[] = [
     "rumble_strength",
     "test_vibration",
     "dualsense_hd_haptics",
-    { link: "motion", opens: "motion", label: "Motion" },
-    { link: "controls_page", opens: "controls_page", label: "Controls" },
+    { link: "motion", opens: "motion", label: "Motion",
+      help: "Motion controls: aiming with the controller's gyroscope, its sensitivity and its inverts." },
+    { link: "controls_page", opens: "controls_page", label: "Controls",
+      help: "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's buttons." },
     "menu_shortcut",
     "controller_menu_button",
     "compact_menu_key",
@@ -261,7 +265,10 @@ export const PAGES: readonly Panel[] = [
 
 /** The menu's own lines' labels and help (keys in English). */
 export const OWN = {
-  microphone_level: { label: "Microphone level", help: "" },
+  microphone_level: { label: "Microphone level", help: "Shows microphone signal strength, not note recognition.\n\n"
+    + "- First percentage: incoming peak before gain.\n"
+    + "- Second percentage: peak after Microphone gain, also shown by the bar.\n\n"
+    + "At 100% gain they match. Increasing gain also raises noise and can clip the signal." },
   no_recordings: {
     label: "No recordings yet",
     help: "Record input, on the Debug tab, records what you do from Link's next update until you press it again (here too: "

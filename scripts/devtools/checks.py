@@ -3,6 +3,7 @@ as the change allows: `dev.py check`. The groups themselves (what to play, what 
 in a folder or a file you name with --checks; this runs them. docs/dev/developing.md, *Run your own in-game checks*.
 
     dev.py check --checks DIR|FILE [GROUP...] [--only-failed | --milestone] [--build auto|none|pack|full] [--dry-run]
+                 [--set MOD:KEY=VALUE]...
     dev.py check --checks DIR|FILE --status
 
 What it does, each time:
@@ -25,6 +26,9 @@ The checks file (DIR/checks.json, or the FILE named), JSON:
   {
     "name": "mine",                 the state's name (default: the folder's or file's name)
     "env": {"K": "V"},              for every command of every launch
+    "settings": FILE.toml,          the game's settings for every launch (settings.toml's form: ["<mod id>"] tables),
+                                    passed as LONGSHOT_SET entries; a launch's and a group's "settings" go over it, and
+                                    dev.py check --set MOD:KEY=VALUE over them all
     "gate": [CMD],                  run before each job is queued, until it exits 0 (60 s apart): a memory gate, say
     "driver": [CMD],                runs a launch's merged bridge steps ({batch}/cmd.txt); default none (only "run" groups)
     "timeout": 3600,                a launch's driver, in seconds
@@ -33,7 +37,7 @@ The checks file (DIR/checks.json, or the FILE named), JSON:
     "seed_game": DIR,               a game folder whose shader caches the first whole build starts from
     "warm_up": true,                the first launch starts alone until its game wrote its caches (WARM_S at most),
                                     which the others then start from
-    "launches": {"NAME": {"env": {}, "setup": [CMD], "teardown": [CMD], "mem_gb": 2}},
+    "launches": {"NAME": {"env": {}, "settings": FILE.toml, "setup": [CMD], "teardown": [CMD], "mem_gb": 2}},
                                     mem_gb: the launch's expected memory; it is queued once MemAvailable holds it and
                                     2 GB more (and the gate passes), at most --jobs (3) launches at once
     "groups": {
@@ -47,7 +51,9 @@ The checks file (DIR/checks.json, or the FILE named), JSON:
                                     file changed since matches one (default: any file a build reads)
         "known_noise": [REGEX],     a FAIL line one matches is said as KNOWN and fails nothing (also the checks
                                     file's and a launch's "known_noise": a launch-level failure such as a fallback)
-        "env": {"K": "V"}
+        "env": {"K": "V"},
+        "settings": FILE.toml       its own settings, over the launch's: for a "run" group's game (groups that share a
+                                    launch share its game and its settings)
       }
     }
   }
@@ -70,7 +76,7 @@ import subprocess
 import sys
 import time
 
-from . import common, mod_manifest, packs, vcs
+from . import common, mod_manifest, packs, runset, vcs
 
 ROOT = common.ROOT
 WHO = "dev.py check"
@@ -559,7 +565,28 @@ def launch_env(plan, spec, launch, ph):
     env.update({k: str(v) for k, v in fill(spec.get("env") or {}, ph).items()})
     env.update(plan.get("env") or {})
     env.update({k: str(v) for k, v in fill((spec.get("launches") or {}).get(launch, {}).get("env") or {}, ph).items()})
-    return env
+    # (the game's settings for the run: the checks file's "settings", the launch's, then dev.py check --set over them)
+    files = [spec.get("settings"), (spec.get("launches") or {}).get(launch, {}).get("settings")]
+    return with_settings(env, [fill(f, ph) for f in files if f], plan.get("set") or [])
+
+
+def with_settings(env, files, sets):
+    """env with LONGSHOT_SET's entries after its own: each settings file's (settings.toml's form, runset.py), then sets
+    (dev.py check --set), the last a setting's winning"""
+    if not files and not sets:
+        return env
+    try:
+        entries = [e for f in files for e in runset.from_file(f)] + list(sets)
+    except ValueError as e:
+        raise SystemExit("%s: %s" % (WHO, e)) from e
+    return dict(env, **{runset.SWITCH: runset.joined(env.get(runset.SWITCH), entries)})
+
+
+def group_env(spec, s, env, gph):
+    """A group's commands' environment: the launch's, the group's "env", its "settings" file over the launch's (a "run"
+    group's game takes them; groups that share a launch share its game, whose settings are the launch's), --set over all"""
+    genv = dict(env, **{k: str(v) for k, v in fill(s.get("env") or {}, gph).items()})
+    return with_settings(genv, [fill(s["settings"], gph)] if s.get("settings") else [], spec.get("_set") or [])
 
 
 def run_launch(run_dir, launch):
@@ -575,6 +602,7 @@ def run_launch(run_dir, launch):
     copy = os.path.join(out, "game")
     packs.copy_build(plan["game"], copy)
     ph = {"checks": plan["checks"], "tree": ROOT, "game": copy, "builder": plan["builder"], "out": out, "run": run_dir}
+    spec["_set"] = plan.get("set") or []   # (dev.py check --set: over a group's settings too, group_env)
     env = launch_env(plan, spec, launch, ph)
     ls = (spec.get("launches") or {}).get(launch, {})
     results = {}
@@ -614,7 +642,7 @@ def group_ph(ph, g, out, batch=None):
 def judge(spec, g, gph, env, text, crashed=None):
     """A group's result: its judge's lines (or text, a command's own output, when it has no judge)"""
     s = spec["groups"][g]
-    genv = dict(env, **{k: str(v) for k, v in fill(s.get("env") or {}, gph).items()})
+    genv = group_env(spec, s, env, gph)
     rc = 0
     if s.get("judge"):
         rc, text = run_cmd(fill(s["judge"], gph), genv, os.path.join(gph["group_out"], "judge.log"))
@@ -633,7 +661,7 @@ def run_group(spec, g, ph, env, out):
     """A group that plays the game itself (its "run"), then its judge"""
     s = spec["groups"][g]
     gph = group_ph(ph, g, out, os.path.join(out, g))
-    genv = dict(env, **{k: str(v) for k, v in fill(s.get("env") or {}, gph).items()})
+    genv = group_env(spec, s, env, gph)
     if s.get("prepare"):
         run_cmd(fill(s["prepare"], gph), genv, os.path.join(gph["group_out"], "prepare.log"))
     rc, text = run_cmd(fill(s["run"], gph), genv, os.path.join(gph["group_out"], "run.log"),
@@ -652,7 +680,7 @@ def make_steps(spec, groups, ph, env, out, batch):
     for g in groups:
         s = spec["groups"][g]
         gph = group_ph(ph, g, out, batch)
-        genv = dict(env, **{k: str(v) for k, v in fill(s.get("env") or {}, gph).items()})
+        genv = group_env(spec, s, env, gph)
         if s.get("prepare"):
             rc, text = run_cmd(fill(s["prepare"], gph), genv, os.path.join(gph["group_out"], "prepare.log"))
             if rc:
@@ -733,6 +761,10 @@ def cmd_check(a):
         print("build: %s at %s, %s" % (b.get("kind", "none yet"), (b.get("rev") or "-")[:12], b.get("game", "-")))
         print("\n".join(summary(spec, state, list(spec["groups"]))))
         return 0
+    try:
+        sets = [runset.check(e) for e in a.set]
+    except ValueError as e:
+        raise SystemExit("%s: %s" % (WHO, e)) from e
     rev = current_rev(ROOT)
     kind, why, since = plan_build(state, a.build)
     seen = {}
@@ -776,7 +808,8 @@ def cmd_check(a):
         env["HOS_SYSTEM_MODS_DIR"] = mods
     with open(os.path.join(run_dir, "plan.json"), "w", encoding="utf-8") as f:
         json.dump({"checks": os.path.abspath(os.path.expanduser(a.checks)), "rev": rev,
-                   "game": b["game"], "builder": b.get("builder"), "kind": kind, "env": env, "launches": launches}, f,
+                   "game": b["game"], "builder": b.get("builder"), "kind": kind, "env": env, "launches": launches,
+                   "set": sets}, f,
                   indent=1)
     logs = []
 
@@ -841,6 +874,8 @@ def add_commands(sub):
                    "its memory: its \"mem_gb\" (default %g) and %g GB spare free" % (JOBS, MEM_GB, MEM_SPARE_GB))
     p.add_argument("--dry-run", action="store_true", help="say what it would build and run, and stop")
     p.add_argument("--status", action="store_true", help="the last build and each group's last result")
+    p.add_argument("--set", action="append", default=[], metavar="MOD:KEY=VALUE",
+                   help="a game setting for every launch (LONGSHOT_SET, over the checks' settings files), repeatable")
     p.set_defaults(func=cmd_check)
     p = sub.add_parser("check-launch", help=argparse.SUPPRESS)
     p.add_argument("run_dir")

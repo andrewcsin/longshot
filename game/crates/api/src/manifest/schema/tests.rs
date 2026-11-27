@@ -115,6 +115,9 @@ fn more_refusals_the_schema_says() {
         with(&script, json!({"permissions": ["ipc"]})),
         with(&script, json!({"ipc": ["pipe:x"]})),
         with(&script, json!({"permissions": ["net:https://Example.org"]})),
+        // (the hardware's names identify the PC: raw data, never with a way off it)
+        with(&script, json!({"permissions": ["stats.system"], "optionalPermissions": ["net:https://example.org"]})),
+        with(&script, json!({"permissions": ["stats.system", "discord.status"]})),
         with(&script, json!({"net": ["https://a..b"]})),
         with(&script, json!({"net": ["https://a.b:0"]})),
         with(&base, json!({"dependencies": ["a/c >= 1.0.0 x"]})),

@@ -17,7 +17,7 @@ const s = styles({
   stack: { position: "relative" },
   over: { position: "absolute", inset: 0 },
   grow: { flexGrow: 1 },
-  divider: { size: { height: 2 }, alignSelf: "stretch", background: "$border", margin: { top: "$space.1", bottom: "$space.1" } },
+  divider: { size: { height: 2 }, alignSelf: "stretch", background: "$border", margin: { bottom: "$space.1" } },
   dividerAcross: {
     size: { width: 2 }, alignSelf: "stretch", background: "$border", margin: { left: "$space.1", right: "$space.1" },
   },
@@ -25,8 +25,9 @@ const s = styles({
     flexDirection: "column", gap: "$space.3", padding: "$space.4", background: "$surfaceRaised", borderRadius: "$radius",
     boxShadow: { x: 0, y: 4, blur: 12, spread: 0, color: "#00000060" },
   },
-  section: { flexDirection: "column", gap: "$space.2" },
-  sectionTitle: { color: "$accent", fontSize: "$text.large", fontWeight: "bold" },
+  // (room before a heading, a little after it; its title starts where the rows' labels do: a row's border and padding)
+  section: { flexDirection: "column", gap: "$space.2", margin: { top: "$space.4" } },
+  sectionTitle: { color: "$accent", fontSize: "$text.large", fontWeight: "bold", padding: { left: 14 } },
   badge: {
     flexDirection: "row", alignItems: "center", borderRadius: 999, background: "$surfaceSunken",
     padding: { left: "$space.2", right: "$space.2", top: "$space.1", bottom: "$space.1" },
@@ -41,8 +42,8 @@ const s = styles({
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: "$space.2", minSize: { height: "$row" },
     padding: { left: "$space.5", right: "$space.5", top: "$space.2", bottom: "$space.2" }, borderRadius: "$radius",
     background: "$surfaceRaised", border: 2, borderColor: "#00000000", color: "$ink",
-    hover: { background: "$selected" },
-    focus: { borderColor: "$focus" },
+    hover: { background: "$hover" },
+    focus: { borderColor: "$focus", background: "$hover" },
     press: { background: "$accent", color: "$accentInk" },
     disabled: { opacity: 0.45 },
   },
@@ -50,8 +51,8 @@ const s = styles({
   toggle: {
     flexDirection: "row", alignItems: "center", gap: "$space.3", minSize: { height: "$row" },
     padding: { left: "$space.3", right: "$space.3" }, borderRadius: "$radius", border: 2, borderColor: "#00000000",
-    hover: { background: "$selected" },
-    focus: { borderColor: "$focus" },
+    hover: { background: "$hover" },
+    focus: { borderColor: "$focus", background: "$hover" },
     disabled: { opacity: 0.45 },
   },
   switchTrack: {
@@ -60,13 +61,18 @@ const s = styles({
     selected: { justifyContent: "end", background: "$accent" },
   },
   switchKnob: { size: { width: 24, height: 24 }, borderRadius: 12, background: "$inkBright" },
-  field: { flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" } },
+  // (a Toggle's border and padding too, so a row's label and control start and end where its neighbours' do)
+  field: {
+    flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" },
+    padding: { left: "$space.3", right: "$space.3" }, border: 2, borderColor: "#00000000",
+  },
   // (a Toggle's: all the room its small switch leaves)
   toggleLabel: { flexGrow: 1, color: "$ink" },
-  // (a Field's: its whole text first, up to half the row: its control gives way before it wraps a word a line)
-  fieldLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" }, color: "$ink" },
+  // (a Field's: its whole text first, up to half the row: its control gives way before it wraps a word a line, and is
+  //  at the row's end)
+  fieldLabel: { flexShrink: 0, maxSize: { width: "50%" }, color: "$ink" },
   // (540 wide when there is room; narrower, its control across it all, when its Field is given less)
-  fieldControl: { flexDirection: "column", size: { width: 540 }, minSize: { width: 0 } },
+  fieldControl: { flexDirection: "column", size: { width: 540 }, minSize: { width: 0 }, margin: { left: "auto" } },
 });
 
 /** A style ref given after the kit's own, as an array the host takes: the kit's first, the mod's winning */
@@ -87,6 +93,23 @@ export interface FlexProps {
   children?: UiNode;
 }
 
+/** Frozen style objects by their text: made once, so the reconciler does not write the same definition again each render
+ *  (a frozen definition's text is kept by the object) */
+const made = new Map<string, StyleRef>();
+function once(o: Record<string, unknown>): StyleRef {
+  const k = JSON.stringify(o);
+  let v = made.get(k);
+  if (v === undefined) {
+    for (const [name, x] of Object.entries(o))   // (a copy of a mod's array or object: theirs is left as it is)
+      if (x !== null && typeof x === "object")
+        o[name] = Object.freeze(Array.isArray(x) ? [...x] : { ...x });
+    v = Object.freeze(o) as StyleRef;
+    if (made.size < 512)
+      made.set(k, v);
+  }
+  return v;
+}
+
 /** The props of a container as one style object (interned by its values: the same values are the same style) */
 function flex(p: FlexProps): StyleRef | undefined {
   const o: Record<string, unknown> = {};
@@ -98,7 +121,7 @@ function flex(p: FlexProps): StyleRef | undefined {
       ?? p.justify;
   if (p.wrap !== undefined) o.flexWrap = p.wrap ? "wrap" : "noWrap";
   if (p.grow !== undefined) o.flexGrow = p.grow;
-  return Object.keys(o).length ? (o as StyleRef) : undefined;
+  return Object.keys(o).length ? once(o) : undefined;
 }
 
 /** Children along the line, in the text's direction (right to left in an RTL page) */
@@ -124,7 +147,7 @@ export function Stack(p: FlexProps): UiNode {
 /** Cells of `columns` equal tracks (or the tracks given), rows as tall as their tallest */
 export function Grid(p: FlexProps & { columns?: number | readonly (number | string)[] }): UiNode {
   return (
-    <Box style={[{ display: "grid", gridTemplateColumns: p.columns ?? 2, gap: p.gap ?? "$space.3" }, flex(p), p.style]}
+    <Box style={[once({ display: "grid", gridTemplateColumns: p.columns ?? 2, gap: p.gap ?? "$space.3" }), flex(p), p.style]}
       onLayout={p.onLayout}>
       {p.children}
     </Box>
@@ -133,7 +156,7 @@ export function Grid(p: FlexProps & { columns?: number | readonly (number | stri
 
 /** Room: `size` virtual px along its parent, or all the free room there is */
 export function Spacer(p: { size?: number }): UiNode {
-  return <Box style={p.size === undefined ? s.grow : { size: { width: p.size, height: p.size }, flexShrink: 0 }} />;
+  return <Box style={p.size === undefined ? s.grow : once({ size: { width: p.size, height: p.size }, flexShrink: 0 })} />;
 }
 
 /** A fine line across its parent (`vertical`: down a Row) */
@@ -167,7 +190,7 @@ export function Badge(p: { tone?: "plain" | "accent" | "danger"; style?: StyleRe
 export function Progress(p: { value: number; max?: number; tone?: "accent" | "danger"; style?: StyleRef }): UiNode {
   const max = p.max ?? 1;
   const share = max > 0 ? Math.round(Math.min(1, Math.max(0, p.value / max)) * 100) : 0;
-  const fill = [s.fill, p.tone === "danger" ? s.fillDanger : null, { size: { width: share + "%", height: "100%" } }];
+  const fill = [s.fill, p.tone === "danger" ? s.fillDanger : null, once({ size: { width: share + "%", height: "100%" } })];
   return <Box style={withStyle(s.track, p.style)}><Box style={fill} /></Box>;
 }
 

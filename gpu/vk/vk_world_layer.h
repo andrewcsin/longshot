@@ -30,7 +30,7 @@ bool world_layer_run(VkCommandBuffer cmd, Texture* picture);
 
 // ---- World roots drawn in the scene (a <World occlude="depth">, vk_ui.cpp): docs/dev/reference/architecture.md, the world
 // layer, rule 7. The thread that presents draws their labels into one atlas (world_layer::Atlas's cells) on the present's command
-// buffer (vk_imgui.h offscreen), and publishes them; the world layer draws each as a quad of the scene from then on, until the
+// buffer (vk_paint.h offscreen), and publishes them; the world layer draws each as a quad of the scene from then on, until the
 // next publish. Nothing of it is made before the first such root: world_layer_any() stays one relaxed load ----
 
 /// The labels' atlas, as the thread that presents draws into it
@@ -42,7 +42,7 @@ struct WorldLabelAtlas {
     bool srgb = false;                   // (its format is sRGB: sampled as linear colour)
 };
 /// The thread that presents, inside a frame of the overlays (vk_ui.cpp ui_draw): the atlas, made at the first call
-/// (world_layer::Atlas::kW x kH of format: the overlays', vk_imgui.h overlay_format) and made again for another format, the
+/// (world_layer::Atlas::kW x kH of format: the overlays', vk_paint.h overlay_format) and made again for another format, the
 /// one before let go once nothing can use it. False when the world layer cannot draw labels here (the root is then drawn over
 /// the picture, tested at its point as "hide"): RX_VK_WORLD=0, no push descriptors, a format it does not take (an HDR window's,
 /// a 10-bit one with 2 bits of alpha), or the image could not be made (said once)

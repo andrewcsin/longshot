@@ -31,7 +31,7 @@
 //    feature made for HDR colour with its own exposure, its picture written back into the scene. The bloom, the tone map and
 //    the passes after them then take the anti-aliased scene, and the network's dispatch becomes a copy, as with the Upscaler's
 //    Off at 100%. A frame with no learned place runs it at the network as before. Only with the Upscaler's DLAA before the
-//    bloom row on (off by default; RX_VK_DLSS_PRE_BLOOM over it for a run).
+//    bloom row on (off by default for a run).
 // Anything unexpected (no camera this frame, other sizes, the engine not there or failing) leaves the network to run, the
 // reason in the log when it changes.
 // Also takes the RGBA16F scene's input/output (a mod's, vk_menu.h scene_rgba16f) with the supported HDR engines
@@ -146,7 +146,7 @@ bool temporal_full_scale() { return ur::full_scale(temporal_mode()); }
 
 namespace {
 /// (longshot) DLAA before the game's bloom and tone map (temporal_pre_bloom) now, the mode being DLAA: the Upscaler's DLAA
-/// before the bloom row (opts.dlss_pre_bloom, off by default; RX_VK_DLSS_PRE_BLOOM over it for a run, vk_menu.cpp). Read at
+/// before the bloom row (opts.dlss_pre_bloom, off by default for a run, vk_menu.cpp). Read at
 /// each call, the row changing at once; a change is logged
 bool pre_bloom_wanted(int mode) {
     const bool asked = opts.dlss_pre_bloom != 0;

@@ -110,8 +110,9 @@ pub struct Game {
     /// Every voice the mod started (`game.audio.plays`), and the voices seen so far.
     pub plays: Vec<serde_json::Value>,
     pub voices_seen: BTreeSet<u64>,
-    /// The tested mod's script CPU time in each frame since it started, ns (`game.scriptTime`): the runtime's own
-    /// count, as the real game's budgets read it (its callbacks', its UI flush's and its collector's).
+    /// The tested mod's script time in each frame since it started, ns (`game.scriptTime`): the runtime's own count of
+    /// its callbacks', its UI flushes' and its collector's CPU time, on the OS's thread CPU clock (the fake host's clocks are
+    /// the test's).
     pub script_ns: Vec<i64>,
     /// The game's disk (the mods' stores in memory).
     pub disk: Arc<TestDisk>,
@@ -228,8 +229,10 @@ pub struct Session {
     services: Services,
     game: Rc<RefCell<Game>>,
     rings: LogRings,
-    /// The mod's log lines told so far (`--echo`).
+    /// The mod's log lines told so far (`--echo`), and its test files' own (`tests:<id>`: what a test logs, a cost
+    /// test's numbers).
     echoed: u64,
+    echoed_tests: u64,
 }
 
 impl Session {
@@ -369,7 +372,7 @@ impl Session {
             controls: Vec::new(),
             answers: Vec::new(),
         };
-        Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0 }
+        Self { main, services, scripts, game: Rc::new(RefCell::new(game)), rings, echoed: 0, echoed_tests: 0 }
     }
 
     /// Runs the test numbered `k` of `files` (the filter's): its report, or why the runner gave none. `echo` gets the
@@ -874,10 +877,12 @@ impl Session {
         }
         self.audio_frame(n);
         {
-            // (the tested mod's time this frame, as its runtime counted it)
+            // (the tested mod's time this frame on the OS's thread CPU clock, as its runtime counted it: the fake host's
+            // CPU clocks are the test's, so its budgets' count would say nothing of what the mod costs; CPU, not the
+            // wall's, so a busy PC (a CI runner, a build beside) does not fail a cost check)
             let id = ModId::new(self.game.borrow().id.as_str());
             if let Some(st) = self.scripts.stats(&id) {
-                self.game.borrow_mut().script_ns.push(st.frame_ns);
+                self.game.borrow_mut().script_ns.push(st.frame_os_cpu_ns);
             }
         }
         self.reap();
@@ -912,12 +917,18 @@ impl Session {
         }
     }
 
-    /// The mod's log lines written since the last call, to `echo`.
+    /// The mod's log lines written since the last call, and its test files' (`tests:<id>`, marked "test"), to `echo`.
     fn echo(&mut self, id: &ModId, echo: &mut dyn FnMut(&str)) {
         let lines = self.rings.lines_since(id, self.echoed);
         self.echoed += lines.len() as u64;
         for l in lines {
             echo(&format!("    [{}] {}", level_name(l.level), l.text));
+        }
+        let tests = ModId::new(format!("tests:{}", id.as_str()));
+        let lines = self.rings.lines_since(&tests, self.echoed_tests);
+        self.echoed_tests += lines.len() as u64;
+        for l in lines {
+            echo(&format!("    [test {}] {}", level_name(l.level), l.text));
         }
     }
 }

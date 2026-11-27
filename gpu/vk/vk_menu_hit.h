@@ -1,6 +1,6 @@
 // The Insert menu's mouse: what a point over it is on. The menu records each control's rectangle as it draws it (Map::add, in
 // the window image's pixels), and the next frame's mouse is tested against them (Map::at): the picture and the hit-test cannot
-// drift apart, at any size. Plain arithmetic, no Vulkan or ImGui: tests/test_menu_hit.cpp checks it.
+// drift apart, at any size. Plain arithmetic, no Vulkan or drawing: tests/test_menu_hit.cpp checks it.
 #pragma once
 
 #include <algorithm>

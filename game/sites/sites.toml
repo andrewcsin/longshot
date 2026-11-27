@@ -1568,7 +1568,7 @@ signature = "5e21d800 1e201820 bd000100"   # (scvtf s0, s0; fdiv s0, s1, s0; str
 builds.e0f3ccfa = { fn = "f_83b6ea90", offset = 0x68 }
 
 # The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
-# (game_core::fixes::ocb_hold has why, the rule and HOS_OCB_HOLD_MS).
+# (game_core::fixes::ocb_hold has why, the rule and the hold).
 [[site]]
 name = "preload.choice"
 engine = "hos_site_preload_choice"
@@ -1578,7 +1578,7 @@ shape = "data"
 thread = "worker"
 args = ["x19:ptr:manager", "w21:u32:unit"]
 # e0f3ccfa: The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
-# (game_core::fixes::ocb_hold has why, the rule and HOS_OCB_HOLD_MS). f_832b9880 is the preload manager's update: at +0x548
+# (game_core::fixes::ocb_hold has why, the rule and the hold). f_832b9880 is the preload manager's update: at +0x548
 # the unit it chose is in w21 (bit 31: none) and the manager in x19; from there it asks for that unit and lets the
 # others go. The site runs on every way into that instruction (after its label, as the text patch it replaced did), and
 # its callback puts the host's choice in x21 before the game tests it.
@@ -1586,7 +1586,7 @@ signature_offset = 0x548
 signature = "37f80015/fff8001f 52802508 710042bf aa1303e0"   # (tbnz w21, #31, *; mov w8, #0x128; cmp w21, #0x10; mov x0, x19)
 builds.e0f3ccfa = { fn = "f_832b9880", offset = 0x548 }
 
-# A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, game_core::fixes::high_fps).
+# A jump's takeoff above 60 fps (game_core::fixes::high_fps).
 [[site]]
 name = "jump.takeoffSpeed"
 engine = "hos_site_jump_takeoff_speed"
@@ -1595,7 +1595,7 @@ at = "after"
 shape = "event"
 thread = "worker"
 args = ["x19:ptr:velocity"]
-# e0f3ccfa: A jump's takeoff above 60 fps (HOS_FPS_TAKEOFF, game_core::fixes::high_fps). f_80b97d10 writes a jump's takeoff speed
+# e0f3ccfa: A jump's takeoff above 60 fps (game_core::fixes::high_fps). f_80b97d10 writes a jump's takeoff speed
 # (sqrt(2 g h) - g dt / 2 along the character's up) to the vector in x19; after its last store the host keeps it
 # (hos_game_jump_speed). f_804f5030 hands Havok a body's velocity with the world's set-velocity call (its vtable +0x190:
 # x2 the linear velocity, x19 the body's object); before that call the host gives a body handed the takeoff's speed the

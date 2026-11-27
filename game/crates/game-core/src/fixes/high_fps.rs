@@ -465,7 +465,7 @@ pub fn drive_carry(st: &mut DriveCarry, body: u64, update: u32, driven: bool, at
 
 /// The cloth's time (`game_cloth_seconds`): the step context's time, times the game's frame step below 60 fps (floats'
 /// bits). A step of 1 or less, or not a number, 0, below 0 or over 8 (the host's longest step is 4), and `on` false
-/// (`HOS_FPS_CLOTH=0`), keep the game's.
+/// (the tests'; the game always passes true since the C's A/B switch went), keep the game's.
 #[must_use]
 pub fn cloth_seconds_rule(seconds_bits: u32, step_bits: u32, on: bool) -> u32 {
     let step = float(step_bits);

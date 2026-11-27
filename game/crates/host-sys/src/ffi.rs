@@ -234,13 +234,13 @@ unsafe extern "C" {
     pub fn hos_log_at(level: c_int, fmt: *const c_char, ...);
     /// The host's monotonic clock in nanoseconds.
     pub fn hos_now_ns() -> i64;
-    /// The calling thread's CPU time in nanoseconds (Windows: in the scheduler's ticks), the wall clock where the
+    /// The calling thread's CPU time in nanoseconds (Windows: from its cycle count), the monotonic clock where the
     /// system answers neither.
     pub fn hos_thread_cpu_ns() -> i64;
     /// The calling thread's page faults that waited for the disk so far, -1 where they are not counted.
     pub fn hos_thread_major_faults() -> i64;
-    /// The calling thread's user-mode CPU time in nanoseconds (Linux `ru_utime`, Windows `GetThreadTimes`' user time),
-    /// its whole CPU time where the system tells them not apart.
+    /// The calling thread's user-mode CPU time in nanoseconds (Linux `ru_utime`), its whole CPU time where the system
+    /// tells them not apart finely (Windows).
     pub fn hos_thread_user_ns() -> i64;
     /// The game's presents so far (a `volatile int64_t`): the log's frame number.
     pub static hos_present_count: AtomicI64;
@@ -329,6 +329,10 @@ unsafe extern "C" {
     pub fn rx_renderer_action(action: *const crate::settings_link::LsRendererAction) -> c_int;
     /// The Output resolution's live preview, the game's op (version 76, `LS_PREVIEW_*`).
     pub fn rx_output_preview(op: c_int, width: u32, height: u32) -> c_int;
+    /// The start-up screen as the renderer has it now (version 78): 1 filled.
+    pub fn rx_startup_view(out: *mut crate::settings_link::LsStartupView) -> c_int;
+    /// The frame statistics a mod reads (version 79), measured from now at `detail` (`LS_STATS_*`): 1 filled.
+    pub fn rx_frame_stats(out: *mut crate::settings_link::LsFrameStats, detail: c_int) -> c_int;
     /// A mod's screen effects (version 74): their count, `out` filled up to `cap` of them.
     pub fn rx_renderer_effects(
         mod_id: *const std::ffi::c_char,
@@ -344,6 +348,10 @@ unsafe extern "C" {
     pub fn hos_input_taken() -> c_int;
     /// 1 while the key of this Windows key code (1 to 255) is down for the game; 0 while the input is not the game's.
     pub fn hos_key_down(vk: c_int) -> c_int;
+    /// 1 while the key is down, the input the game's or not.
+    pub fn hos_key_held(vk: c_int) -> c_int;
+    /// Every key's presses since the last take, all taken (bit `vk` of `out`; a tap between two reads too).
+    pub fn hos_key_take_presses(out: *mut u8);
     /// The Debug tools' flight input, the axes as 16-bit fields (right, forward, up from bit 0).
     pub fn hos_flight_input() -> u64;
     /// The free camera's input, its axes as 16-bit fields, and its height key in `*height`.
@@ -563,6 +571,9 @@ unsafe extern "C" {
     /// (host/nn_hid.c, any thread) The motion the game is handed now: 1 with the acceleration (G) and the angular
     /// velocity (turns a second) in the Switch's frame, 0 while the game is handed a controller lying still.
     pub fn hos_pad_motion(accel: *mut f32, gyro: *mut f32) -> c_int;
+    /// (host/pad_sdl.c, any thread) Whether a controller with a gyroscope is connected, for the Motion controls row:
+    /// 2 one is, 1 the connected one has none, 0 no controller, -1 not known.
+    pub fn hos_sdl_gyro_status() -> c_int;
     /// (host/prompts.c, any thread) The kind of controller the player plays with, `HOS_PROMPT_*`: 0 Switch, 1 Xbox,
     /// 2 PlayStation 4, 3 PlayStation 5, 4 Steam Deck, 5 keyboard.
     pub fn hos_pad_device() -> c_int;

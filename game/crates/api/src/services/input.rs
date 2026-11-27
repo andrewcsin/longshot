@@ -309,6 +309,8 @@ impl Services {
     /// The input's frame, after `update`: actions' pressed and released, the pointer's moves, then the filters on a
     /// draft of the controller.
     pub(crate) fn input_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        // (the host's key presses taken every frame, actions or none: a press is never kept for an action made later)
+        let presses = host_sys::input::key_take_presses();
         let filters = scripts.filter_subscribed(FilterId::InputPadIntercept as u16);
         self.input_settle(filters);
         self.hud_step(main);
@@ -335,37 +337,52 @@ impl Services {
         let mut close_on: Vec<(ModId, String)> = Vec::new();
         for (h, owner, a) in self.input.get_mut().actions.iter_mut() {
             // (taken: a press of its key or chord goes to the UI thread, which closes the mod's focused Window if
-            // that Window's closeOn names this action; the action itself waits until it is let go)
-            let down =
-                (!a.key.is_empty() && host_sys::input::key_down(&a.key) == Some(true) && !(a.key == "F8" && shift))
-                    || (a.chord != 0 && buttons & a.chord == a.chord);
-            if taken && down && !a.down {
+            // that Window's closeOn names this action; the action itself waits until it is let go. The key read as
+            // it is (key_held: key_down reads every key up while the input is taken), and a press latched by the host
+            // (a tap between two frames, the control bridge's) counts as one)
+            let f8_shifted = a.key == "F8" && shift;
+            let tapped = !a.key.is_empty() && presses.has(&a.key) && !f8_shifted;
+            let held_key = !a.key.is_empty() && host_sys::input::key_held(&a.key) == Some(true) && !f8_shifted;
+            let down = held_key || (a.chord != 0 && buttons & a.chord == a.chord);
+            if (tapped || held_key) && !a.down {
+                host_sys::log::info(&format!(
+                    "mods: {owner}: action {}'s key {} seen (a tap {tapped}, held {held_key}, the input taken {taken}; \
+                     the action held {}, waiting for a let-go {})",
+                    a.setting, a.key, a.held, a.wait_up
+                ));
+            }
+            if taken && ((down && !a.down) || (tapped && !a.down)) {
+                host_sys::log::info(&format!(
+                    "mods: {owner}: action {} pressed while the input is taken: its window's closeOn asked",
+                    a.setting
+                ));
                 close_on.push((owner.clone(), a.setting.clone()));
             }
             a.down = down;
-            let by_key = !taken
-                && !a.key.is_empty()
-                && host_sys::input::key_down(&a.key) == Some(true)
-                && !(a.key == "F8" && shift);
+            let by_key = !taken && held_key;
             let by_pad = !taken && a.chord != 0 && buttons & a.chord == a.chord;
-            if taken {
+            // (only a key or chord held while taken waits for its let-go: a scripted run's unfocused window reads
+            // taken at every frame no bridge key is held, and an action whose key was up all that while fires at once)
+            if taken && down {
                 a.wait_up = true;
-            } else if a.wait_up && !by_key && !by_pad {
+            } else if !taken && a.wait_up && !by_key && !by_pad {
                 a.wait_up = false;
             }
             a.by_pad = by_pad && !a.wait_up;
             let held = (by_key && !a.wait_up) || a.by_pad;
+            // (a tap no frame saw held: pressed and released at once, both this frame)
+            if !taken && tapped && !held && !a.held && !a.wait_up {
+                log_first(a, owner, true);
+                fired.push((EventId::ActionPressed, h));
+                fired.push((EventId::ActionReleased, h));
+                continue;
+            }
             if held == a.held {
                 continue;
             }
             a.held = held;
-            if held && !a.pressed_once {
-                a.pressed_once = true;
-                host_sys::log::info(&format!(
-                    "mods: {owner}: action {} pressed, its first time (by {})",
-                    a.setting,
-                    if by_key { format!("key {}", a.key) } else { "its pad chord".into() }
-                ));
+            if held {
+                log_first(a, owner, by_key);
             }
             fired.push((if held { EventId::ActionPressed } else { EventId::ActionReleased }, h));
         }
@@ -663,6 +680,19 @@ impl PointerCaptureApi for Services {
     }
 }
 
+/// The action's first press this run, said once.
+fn log_first(a: &mut Action, owner: &ModId, by_key: bool) {
+    if a.pressed_once {
+        return;
+    }
+    a.pressed_once = true;
+    host_sys::log::info(&format!(
+        "mods: {owner}: action {} pressed, its first time (by {})",
+        a.setting,
+        if by_key { format!("key {}", a.key) } else { "its pad chord".into() }
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,6 +810,140 @@ mod tests {
         let i = s.input.borrow();
         assert_eq!(i.presses.len(), 1);
         assert!(i.rumble.is_none());
+    }
+
+    /// The engine's side of an action's frame: the handles' events fired, in order.
+    #[derive(Default)]
+    struct Fired(Vec<(u16, Handle)>);
+
+    impl ScriptHost for Fired {
+        fn start(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &crate::script::ScriptMod,
+        ) -> Result<(), crate::script::StartError> {
+            Ok(())
+        }
+        fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+        fn fire(&mut self, _: &MainThread, _: &mut Services, _: u16, _: &crate::value::Value, _: Option<&ModId>) {}
+        fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+        fn frame_end(&mut self, _: &MainThread) {}
+        fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+        fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
+            Vec::new()
+        }
+        fn fire_handle(&mut self, _: &MainThread, _: &mut Services, event: u16, handle: Handle, _: &crate::value::Value) {
+            self.0.push((event, handle));
+        }
+    }
+
+    #[test]
+    fn a_key_pressed_after_the_input_was_taken_with_the_key_up_fires_its_action() {
+        // (a scripted run's window has no focus: the input reads taken at every frame the control bridge holds no key,
+        // so the action's key, up all that while, must not wait for a let-go when the bridge presses it)
+        use host_sys::fake;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        let h = s
+            .input
+            .get_mut()
+            .actions
+            .insert(
+                &ModId::new("system/mod-inspector"),
+                Action {
+                    key: "F8".into(),
+                    chord: 0,
+                    consume: false,
+                    held: false,
+                    by_pad: false,
+                    wait_up: false,
+                    pressed_once: false,
+                    down: false,
+                    setting: "open".into(),
+                    live: LiveKey::default(),
+                },
+            )
+            .expect("an action");
+        let mut e = Fired::default();
+        fake::set_key("F8", false);
+        fake::set_input_taken(true);
+        s.input_step(&main, &mut e);
+        s.input_step(&main, &mut e);
+        assert!(e.0.is_empty());
+        // (the bridge presses F8: held, a tap latched, the input the game's while it is held)
+        fake::set_input_taken(false);
+        fake::set_key("F8", true);
+        fake::tap_key("F8");
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0, [(EventId::ActionPressed as u16, h)], "pressed");
+        fake::set_key("F8", false);
+        fake::set_input_taken(true);
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0.len(), 2, "let go");
+        // (a key held while the input was taken still waits for its let-go)
+        fake::set_key("F8", true);
+        s.input_step(&main, &mut e);
+        fake::set_input_taken(false);
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0.len(), 2, "held from while taken: no press");
+        fake::set_key("F8", false);
+        s.input_step(&main, &mut e);
+        fake::set_key("F8", true);
+        s.input_step(&main, &mut e);
+        assert_eq!(e.0.len(), 3, "pressed again after its let-go");
+    }
+
+    /// An action on `key` of `owner`, as `input.action` makes one.
+    fn action_on(s: &mut Services, owner: &str, setting: &str, key: &str) -> Handle {
+        s.input
+            .get_mut()
+            .actions
+            .insert(
+                &ModId::new(owner),
+                Action {
+                    key: key.into(),
+                    chord: 0,
+                    consume: false,
+                    held: false,
+                    by_pad: false,
+                    wait_up: false,
+                    pressed_once: false,
+                    down: false,
+                    setting: setting.into(),
+                    live: LiveKey::default(),
+                },
+            )
+            .expect("an action")
+    }
+
+    #[test]
+    fn a_press_from_before_an_action_was_made_does_not_fire_it() {
+        // (an F typed minutes ago, into a text field, with no action on it: the host's latch must not keep it)
+        use host_sys::fake;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        let mut e = Fired::default();
+        fake::tap_key("F");
+        s.input_step(&main, &mut e);
+        s.input_step(&main, &mut e);
+        action_on(&mut s, "a/b", "go", "F");
+        s.input_step(&main, &mut e);
+        assert!(e.0.is_empty(), "no press of its own: {:?}", e.0);
+    }
+
+    #[test]
+    fn one_press_of_a_key_fires_every_action_on_it() {
+        use host_sys::fake;
+        let main = MainThread::for_tests();
+        let mut s = services();
+        let a = action_on(&mut s, "a/one", "go", "F");
+        let b = action_on(&mut s, "a/two", "go", "F");
+        let mut e = Fired::default();
+        fake::tap_key("F");
+        s.input_step(&main, &mut e);
+        let pressed = EventId::ActionPressed as u16;
+        assert!(e.0.contains(&(pressed, a)) && e.0.contains(&(pressed, b)), "both pressed: {:?}", e.0);
     }
 
     #[test]

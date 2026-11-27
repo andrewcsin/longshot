@@ -66,10 +66,12 @@ pub enum ColorToken {
     Shade,
     /// A selected value's fill.
     Selected,
+    /// A row under the pointer or with the focus: the accent, faint.
+    Hover,
 }
 
 impl ColorToken {
-    const ALL: [(&'static str, ColorToken); 13] = [
+    const ALL: [(&'static str, ColorToken); 14] = [
         ("ink", ColorToken::Ink),
         ("inkBright", ColorToken::InkBright),
         ("muted", ColorToken::Muted),
@@ -83,6 +85,7 @@ impl ColorToken {
         ("focus", ColorToken::Focus),
         ("shade", ColorToken::Shade),
         ("selected", ColorToken::Selected),
+        ("hover", ColorToken::Hover),
     ];
 
     /// By its name without the `$`.
@@ -763,7 +766,7 @@ pub fn parse_def(v: &Value) -> R<StyleDef> {
 pub struct Theme {
     /// One more each time it changes.
     pub generation: u64,
-    colors: [[f32; 4]; 13],
+    colors: [[f32; 4]; 14],
     radius: f32,
 }
 
@@ -790,6 +793,7 @@ impl Theme {
                 rgba8(110, 148, 250, 255),
                 rgba8(5, 6, 9, 185),
                 rgba8(110, 148, 250, 255),
+                rgba8(138, 174, 255, 44),
             ],
             radius: 6.0,
         }
@@ -814,6 +818,7 @@ impl Theme {
                 rgba8(222, 152, 40, 255),
                 rgba8(8, 5, 2, 185),
                 rgba8(222, 152, 40, 255),
+                rgba8(214, 170, 96, 52),
             ],
             radius: 0.0,
         }

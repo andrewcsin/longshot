@@ -107,7 +107,7 @@ const s = styles({
   style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
   `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`,
-  `$selected`. A length is virtual px of the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`,
+  `$selected`, `$hover`. A length is virtual px of the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`,
   `$text.body`, `$text.large`, `$text.title`, `$space.0` to `$space.8`, `$radius`, `$row`. Tokens are sent as tokens
   and resolved by the game against the theme the player chose (the Menu theme: Modern dark or Classic), so a mod
   styled by tokens follows it, and a theme change costs the mod nothing.

@@ -121,9 +121,11 @@ pub fn build(f: &FrameIn) -> (String, u32) {
         root,
         "Box",
         &format!(
-            "{},\"background\":\"$surface\",\"border\":{{\"left\":{b:.1},\"right\":{b:.1}}},\"borderColor\":\"$border\"",
+            "{},\"background\":\"$surface\",\"border\":{{\"left\":{b:.1},\"right\":{b:.1}}},\"borderColor\":\"$border\",\"boxShadow\":{{\"x\":{sx:.1},\"y\":0,\"blur\":{sb:.1},\"color\":\"$shade\"}}",
             place([v(ox + x0), v(hh), v(x1 - x0), v(f.h - hh)]),
-            b = v(2.0 * s).max(1.0)
+            b = v(2.0 * s).max(1.0),
+            sx = v(6.0 * s),
+            sb = v(28.0 * s)
         ),
         "",
     );
@@ -237,7 +239,7 @@ pub fn build(f: &FrameIn) -> (String, u32) {
             );
         }
     }
-    // (the prompts at the bottom right, on a solid strip: the label before its button, as the game's own)
+    // (the prompts at the bottom right, on a solid strip across the page's width, under the column and the help box: the label before its button, as the game's own)
     let prompts: Vec<(&str, String)> = if !f.hosted {
         vec![("back", tr("Close"))]
     } else if f.typing {
@@ -255,8 +257,8 @@ pub fn build(f: &FrameIn) -> (String, u32) {
         root,
         "Box",
         &format!(
-            "\"position\":\"absolute\",\"inset\":{{\"right\":{:.1},\"bottom\":0}},\"maxSize\":{{\"width\":{:.1}}},\"flexDirection\":\"row\",\"alignItems\":\"center\",\"gap\":{:.1},\"padding\":{{\"left\":{:.1},\"right\":{:.1},\"top\":{:.1},\"bottom\":{:.1}}},\"background\":\"$surface\",\"border\":{{\"top\":{:.1}}},\"borderColor\":\"$border\"",
-            v(f.w - ox - cw),
+            "\"position\":\"absolute\",\"inset\":{{\"left\":{:.1},\"bottom\":0}},\"size\":{{\"width\":{:.1}}},\"flexDirection\":\"row\",\"alignItems\":\"center\",\"justifyContent\":\"end\",\"gap\":{:.1},\"padding\":{{\"left\":{:.1},\"right\":{:.1},\"top\":{:.1},\"bottom\":{:.1}}},\"background\":\"$surface\",\"border\":{{\"top\":{:.1}}},\"borderColor\":\"$border\"",
+            v(ox),
             v(cw),
             v(26.0 * s),
             v(24.0 * s),

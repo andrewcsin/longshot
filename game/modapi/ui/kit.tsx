@@ -17,7 +17,7 @@ const s = styles({
   stack: { position: "relative" },
   over: { position: "absolute", inset: 0 },
   grow: { flexGrow: 1 },
-  divider: { size: { height: 2 }, alignSelf: "stretch", background: "$border", margin: { top: "$space.1", bottom: "$space.1" } },
+  divider: { size: { height: 2 }, alignSelf: "stretch", background: "$border", margin: { bottom: "$space.1" } },
   dividerAcross: {
     size: { width: 2 }, alignSelf: "stretch", background: "$border", margin: { left: "$space.1", right: "$space.1" },
   },
@@ -25,8 +25,9 @@ const s = styles({
     flexDirection: "column", gap: "$space.3", padding: "$space.4", background: "$surfaceRaised", borderRadius: "$radius",
     boxShadow: { x: 0, y: 4, blur: 12, spread: 0, color: "#00000060" },
   },
-  section: { flexDirection: "column", gap: "$space.2" },
-  sectionTitle: { color: "$accent", fontSize: "$text.large", fontWeight: "bold" },
+  // (room before a heading, a little after it; its title starts where the rows' labels do: a row's border and padding)
+  section: { flexDirection: "column", gap: "$space.2", margin: { top: "$space.4" } },
+  sectionTitle: { color: "$accent", fontSize: "$text.large", fontWeight: "bold", padding: { left: 14 } },
   badge: {
     flexDirection: "row", alignItems: "center", borderRadius: 999, background: "$surfaceSunken",
     padding: { left: "$space.2", right: "$space.2", top: "$space.1", bottom: "$space.1" },
@@ -41,8 +42,8 @@ const s = styles({
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: "$space.2", minSize: { height: "$row" },
     padding: { left: "$space.5", right: "$space.5", top: "$space.2", bottom: "$space.2" }, borderRadius: "$radius",
     background: "$surfaceRaised", border: 2, borderColor: "#00000000", color: "$ink",
-    hover: { background: "$selected" },
-    focus: { borderColor: "$focus" },
+    hover: { background: "$hover" },
+    focus: { borderColor: "$focus", background: "$hover" },
     press: { background: "$accent", color: "$accentInk" },
     disabled: { opacity: 0.45 },
   },
@@ -50,8 +51,8 @@ const s = styles({
   toggle: {
     flexDirection: "row", alignItems: "center", gap: "$space.3", minSize: { height: "$row" },
     padding: { left: "$space.3", right: "$space.3" }, borderRadius: "$radius", border: 2, borderColor: "#00000000",
-    hover: { background: "$selected" },
-    focus: { borderColor: "$focus" },
+    hover: { background: "$hover" },
+    focus: { borderColor: "$focus", background: "$hover" },
     disabled: { opacity: 0.45 },
   },
   switchTrack: {
@@ -60,13 +61,18 @@ const s = styles({
     selected: { justifyContent: "end", background: "$accent" },
   },
   switchKnob: { size: { width: 24, height: 24 }, borderRadius: 12, background: "$inkBright" },
-  field: { flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" } },
+  // (a Toggle's border and padding too, so a row's label and control start and end where its neighbours' do)
+  field: {
+    flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" },
+    padding: { left: "$space.3", right: "$space.3" }, border: 2, borderColor: "#00000000",
+  },
   // (a Toggle's: all the room its small switch leaves)
   toggleLabel: { flexGrow: 1, color: "$ink" },
-  // (a Field's: its whole text first, up to half the row: its control gives way before it wraps a word a line)
-  fieldLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" }, color: "$ink" },
+  // (a Field's: its whole text first, up to half the row: its control gives way before it wraps a word a line, and is
+  //  at the row's end)
+  fieldLabel: { flexShrink: 0, maxSize: { width: "50%" }, color: "$ink" },
   // (540 wide when there is room; narrower, its control across it all, when its Field is given less)
-  fieldControl: { flexDirection: "column", size: { width: 540 }, minSize: { width: 0 } },
+  fieldControl: { flexDirection: "column", size: { width: 540 }, minSize: { width: 0 }, margin: { left: "auto" } },
 });
 
 /** A style ref given after the kit's own, as an array the host takes: the kit's first, the mod's winning */

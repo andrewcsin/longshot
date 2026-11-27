@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 8;
+pub const CAPS_LAYOUT: u32 = 9;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -182,7 +182,8 @@ pub struct LsRendererStatus {
     pub auto_went_down: u8,
     pub lines_known: u8,
     pub close_asked: u8,
-    pub reserved3: [u8; 13],
+    pub pipeline_list: u8,
+    pub reserved3: [u8; 12],
     pub auto_for: u64,
     pub auto_tuned: u64,
     pub gpu_device_id: [u8; STATUS_TEXT_BYTES],
@@ -236,7 +237,8 @@ impl Default for LsRendererStatus {
             auto_went_down: 0,
             lines_known: 0,
             close_asked: 0,
-            reserved3: [0; 13],
+            pipeline_list: 0,
+            reserved3: [0; 12],
             auto_for: 0,
             auto_tuned: 0,
             gpu_device_id: [0; STATUS_TEXT_BYTES],
@@ -646,6 +648,7 @@ mod tests {
                 "auto_went_down",
                 "lines_known",
                 "close_asked",
+                "pipeline_list",
                 "reserved3",
                 "auto_for",
                 "auto_tuned",

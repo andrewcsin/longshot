@@ -339,4 +339,9 @@ MENU_SETTINGS(audio, "output_device", "audio_output", "microphone", "microphone_
 }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(test_microphone, "test_microphone", false) { mic_test_press(); }
+#endif
+
 } // namespace mkwvk

@@ -3723,8 +3723,13 @@ void settings_decl_tick() {
     std::vector<DeclAsk> asks;
     asks.swap(decl_asks);
     for (const DeclAsk& a : asks) {
-        const DeclTarget to = decl_target(a.key.c_str());
         menu_refresh = true;
+        if (const menu::Press* p = a.typed ? nullptr : menu::find_press(a.key.c_str())) {
+            if (p->confirm) save(), pipeline_cache_save(true);   // (Restart, Quit: as the menu's second press, saved first)
+            p->press();
+            continue;
+        }
+        const DeclTarget to = decl_target(a.key.c_str());
         if (to.what == DeclTarget::Binding) {
             if (!binding_reset(to.index)) logf("menu: %s: another control holds an input its defaults need", a.key.c_str());
             continue;
@@ -3929,7 +3934,8 @@ int menu_decl_set(const char* key, int value) {
 }
 int menu_decl_press(const char* key) {
     std::lock_guard lk(menu_mu);
-    if (!decl_presses(decl_target(key))) return 0;
+    // (#2434 f: a module's button by its key, apart from the rows; else a row's, the bindings' Reset)
+    if (!menu::find_press(key) && !decl_presses(decl_target(key))) return 0;
     decl_asks.push_back({key, "", false});
     return 1;
 }
@@ -4422,7 +4428,8 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 }
 
 
-bool intel_compiler_row();   // (menu/intel.cpp: Intel graphics on Windows, the Intel rows')
+bool intel_compiler_row();
+int menu_pipeline_list_state();   // (menu/pipeline_list.cpp: Save my pipeline list's press, as the status says it)   // (menu/intel.cpp: Intel graphics on Windows, the Intel rows')
 // ---- (longshot, #2434 step c) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
 // owns every setting; until the renderer's rows go (#2434 step f) the rows are still the menu's, and a snapshot sets them as
@@ -4441,6 +4448,21 @@ int add_settings_applier(const char* name, std::initializer_list<const char*> ke
 }
 const std::vector<SettingsApplier>& settings_appliers() { return appliers(); }
 const LsSettings* first_snapshot() { return have_first ? &first_now : nullptr; }
+namespace {
+std::vector<Press>& presses() {
+    static std::vector<Press> all;
+    return all;
+}
+} // namespace
+int add_press(const char* key, void (*press)(), bool confirm) {
+    presses().push_back({key, press, confirm});
+    return static_cast<int>(presses().size());
+}
+const Press* find_press(const char* key) {
+    for (const Press& p : presses())
+        if (key && !strcmp(p.key, key)) return &p;
+    return nullptr;
+}
 bool settings_applier_owns(const char* key) {
     for (const SettingsApplier& a : appliers())
         for (const char* k : a.keys)
@@ -4607,6 +4629,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
+    out->pipeline_list = (uint8_t)menu_pipeline_list_state();
     {   // (the options file's lines that are the renderer's own: the game writes them)
         std::lock_guard ol(own_lines_mu);
         out->lines_known = own_lines.known ? 1 : 0;
@@ -4623,5 +4646,8 @@ int menu_renderer_status(LsRendererStatus* out) {
     }
     return 1;
 }
+
+// (#2434 f: the Controls page's Reset to defaults, by its key apart from the rows)
+MENU_PRESS(bindings_reset, "bindings_reset", false) { bindings_reset_all(); }
 
 } // namespace mkwvk

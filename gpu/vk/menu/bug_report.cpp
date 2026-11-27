@@ -5,6 +5,7 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
 #include "vk_bug_report.h"
 #endif
 
@@ -66,5 +67,10 @@ MENU_MODULE(bug_report) {
               .on_activate = MENU_HOOK(bug_report_save),
               .verb = "Save"}, menu::last());
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(bug_report, "bug_report", false) { bug_report_save(); }
+#endif
 
 } // namespace mkwvk

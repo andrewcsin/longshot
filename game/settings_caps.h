@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 8u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 9u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -100,7 +100,8 @@ typedef struct LsRendererStatus {
     uint8_t lines_known;      /* 1: the fields below and above are the renderer's (0 before its first save) */
     uint8_t close_asked;      /* the player closed the menu while the game holds its close (LS_ACTION_HOLD_CLOSE): it is
                                  still open, the game's question next */
-    uint8_t reserved3[13];    /* (to auto_for's 8: no padding the mirror must guess) */
+    uint8_t pipeline_list;    /* Save my pipeline list: 0 not saved this run, 1 saving, 2 saved, 3 not saved (its press) */
+    uint8_t reserved3[12];    /* (to auto_for's 8: no padding the mirror must guess) */
     uint64_t auto_for;        /* auto_for=%016llx: the hardware Auto (this PC) chose for, 0 none */
     uint64_t auto_tuned;      /* auto_tuned=%016llx: and measured in play for, 0 none */
     char gpu_device_id[LS_STATUS_TEXT_BYTES];            /* gpu_device_id=: the GPU device row's card, "" none */

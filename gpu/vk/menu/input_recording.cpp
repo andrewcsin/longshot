@@ -214,4 +214,12 @@ MENU_SETTINGS(input_recording_rows, "drift_correction") {
 }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(record_input, "record_input", false) { record_press(); }
+MENU_PRESS(stop_playback, "stop_playback", false) { menu_input_play(0); }
+MENU_PRESS(last_recording, "last_recording", false) { play_or_stop(-1); }
+MENU_PRESS(no_recordings, "no_recordings", false) { menu_input_record(menu_input_status().mode != 1); }
+#endif
+
 } // namespace mkwvk

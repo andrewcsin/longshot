@@ -5,6 +5,7 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
 #include "vk_internal.h"   // (dev: the GPU's type)
 #endif
 
@@ -31,5 +32,10 @@ MENU_MODULE(laptop) {
               .text = MENU_HOOK([](int) { return std::string(laptop_applied ? "Applied" : "Apply"); }),
               .on_activate = MENU_HOOK(weak_laptop_apply)}, menu::after("save_pipeline_list").order(100));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(weak_laptop, "weak_laptop", false) { weak_laptop_apply(); }
+#endif
 
 } // namespace mkwvk

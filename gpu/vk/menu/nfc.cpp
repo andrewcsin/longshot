@@ -158,4 +158,11 @@ MENU_MODULE(nfc) {
 MENU_SETTINGS(nfc, "nfc_tag") { take_setting(nfc_choice, now.nfc_tag, 0, std::max(0, nfc_listed - 1)); }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(tap_tag, "tap_tag", false) { nfc_press(true); }
+MENU_PRESS(remove_tag, "remove_tag", false) { nfc_press(false); }
+MENU_PRESS(scan_tag, "scan_tag", false) { nfc_scan_start(); }
+#endif
+
 } // namespace mkwvk

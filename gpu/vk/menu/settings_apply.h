@@ -28,6 +28,18 @@ bool settings_applier_owns(const char* key);
 /// The snapshot handed over before menu_init, the values this run started from; nullptr when there was none
 const LsSettings* first_snapshot();
 
+/// A button of the renderer's, pressed by its key (#2434 f: LS_ACTION_PRESS, the game's typed press), apart from the
+/// rows: what it does, and whether it asks first (Restart, Quit: the options and the pipeline cache saved before it)
+struct Press {
+    const char* key;
+    void (*press)();
+    bool confirm;
+};
+/// Registers a button (MENU_PRESS does)
+int add_press(const char* key, void (*press)(), bool confirm);
+/// The button of that key, nullptr none
+const Press* find_press(const char* key);
+
 } // namespace mkwvk::menu
 
 namespace mkwvk {
@@ -49,3 +61,11 @@ inline bool take_setting(int& held, int v, int lo, int hi) {
     [[maybe_unused]] static const int menu_settings_registered_##name =                                                     \
         ::mkwvk::menu::add_settings_applier(#name, {__VA_ARGS__}, menu_settings_##name);                                     \
     static void menu_settings_##name([[maybe_unused]] const LsSettings& now, [[maybe_unused]] const LsSettings& at_start)
+
+/// MENU_PRESS(name, "key", confirm) { ... }: a module's button, pressed by its key (renderer code: under
+/// #ifndef MENU_LAYOUT_ONLY)
+#define MENU_PRESS(name, key, confirm)                                                                                       \
+    static void menu_press_##name();                                                                                         \
+    [[maybe_unused]] static const int menu_press_registered_##name =                                                        \
+        ::mkwvk::menu::add_press(key, menu_press_##name, confirm);                                                           \
+    static void menu_press_##name()

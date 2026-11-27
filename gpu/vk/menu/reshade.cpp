@@ -247,4 +247,10 @@ MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
 }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(reshade_compare, "reshade_compare", false) { start_comparison(); }
+MENU_PRESS(reshade_rescan, "reshade_rescan", false) { scan_presets(); }
+#endif
+
 }  // namespace mkwvk

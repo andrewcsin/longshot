@@ -4,6 +4,10 @@
 // starts again or closes (menu_restart_game, menu_quit_game: vk_menu.cpp's, menu_module.h).
 #include "menu_module.h"
 
+#ifndef MENU_LAYOUT_ONLY
+#include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
+#endif
+
 namespace mkwvk {
 
 MENU_MODULE(session) {
@@ -21,5 +25,11 @@ MENU_MODULE(session) {
               .on_activate = MENU_HOOK(menu_quit_game),
               .confirm = "Quit the game now? Unsaved progress is lost."}, menu::after("bug_report").order(20));
 }
+
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(restart, "restart", true) { menu_restart_game(); }
+MENU_PRESS(quit, "quit", true) { menu_quit_game(); }
+#endif
 
 } // namespace mkwvk

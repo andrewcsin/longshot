@@ -132,4 +132,9 @@ MENU_SETTINGS(controller_rows, "controller_in_background", "stick_dead_zone", "v
 }
 #endif
 
+#ifndef MENU_LAYOUT_ONLY
+// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+MENU_PRESS(test_vibration, "test_vibration", false) { menu_rumble_test(); }
+#endif
+
 } // namespace mkwvk

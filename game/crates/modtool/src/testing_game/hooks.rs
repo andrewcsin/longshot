@@ -442,7 +442,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "flag" => {
-            let name = flag_name(g, str_of(a, "flag(name): the name")?, "flag")?;
+            let given = str_of(a, "flag(name): the name")?;
+            let Some(name) = api::services::game::flag_name(&ModId::new(g.id.as_str()), given) else {
+                return Ok(J::Null);
+            };
             Ok(match g.world.flag(&name) {
                 None => J::Null,
                 // (a switch reads 0 or 1, as flags.get gives it)

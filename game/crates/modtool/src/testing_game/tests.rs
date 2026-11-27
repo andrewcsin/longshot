@@ -289,7 +289,7 @@ update.on(() => {
     assert.match(said("changed ")[0], /^changed M[0-9a-f]{8}\.Seen 0 -> 1$/);
     assert.equal(game.flag(":Seen"), 1);
     assert.equal(game.flag(said("changed ")[0].split(" ")[1]), 1, "the same flag by its game name");
-    assert.throws(() => game.flag(":9Seen"), /no flag of a mod's by that id/);
+    assert.equal(game.flag(":9Seen"), undefined);
   },
 };"#,
     );

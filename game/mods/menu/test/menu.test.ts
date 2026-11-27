@@ -147,7 +147,8 @@ async function started(game: Game, decls: readonly Record<string, unknown>[]) {
 const REREAD_S = 0.25;
 
 /** Frames enough for the menu to read its rows again by itself (a change it did not make: the renderer's own). */
-const reread = (game: Game) => game.frames(2, { dt: REREAD_S });
+// (three frames: the declarations read, laid out (a frame each since a5e009c8), then the rows)
+const reread = (game: Game) => game.frames(3, { dt: REREAD_S });
 
 /** The layout's tab `key` shown (the menu opens on its first, Graphics). */
 const showTabOf = (game: Game, key: string) => showTab(game, TABS.findIndex((t) => t.key === key));
@@ -573,13 +574,13 @@ export default {
     game.ui.change(input(game, "output_res"), 1);
     await game.frames(2);
     game.menu.preview({ take: true, seconds: 9, keep: true });
-    await game.frames(2);
+    await game.frames(3);   // (a new generation: the declarations read, laid out, then the rows)
     assert.ok(shows(game, "Keep changes?"), "its title");
     assert.ok(shows(game, "Restoring in 9 seconds."), "the seconds left");
     assert.equal(input(game, "@no").props.autoFocus, true, "going back is chosen first");
     assert.equal(drawnKeys(game).includes("output_res"), false, "over the page");
     game.menu.preview({ take: true, seconds: 8, keep: true });
-    await game.frames(2);
+    await game.frames(3);
     assert.ok(shows(game, "Restoring in 8 seconds."), "a second later");
     game.menu.setLang("fr");
     await reread(game);
@@ -634,7 +635,7 @@ export default {
     assert.deepEqual(game.menu.reads, closed, "closed: nothing read");
     game.menu.open(true);
     game.ui.host(MENU);
-    await game.frames(3);
+    await game.frames(4);   // (the declarations read, laid out, the rows read, drawn)
     assert.equal(input(game, "vsync").props.selected, true, "open: read again");
   },
 
@@ -651,7 +652,7 @@ export default {
     assert.deepEqual(game.menu.reads, closed, "closed: no read at all");
     assert.equal(closed.decls, 0, `the declarations are read when the menu opens, not at the start: ${JSON.stringify(closed)}`);
     game.menu.open(true);
-    await game.frames(3);
+    await game.frames(4);   // (as above: the open's reads all done before the idle frames)
     const open = game.menu.reads;
     await game.frames(10);
     const steady = game.menu.reads;

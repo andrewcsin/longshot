@@ -287,7 +287,9 @@ impl Shadow {
                 out.push(Change::Remove(id));
             }
             Op::Reset => {
-                gone.extend(self.nodes.keys().copied());
+                // (everything goes at once, with no exit played (the UI thread's Change::Reset): an id is free again
+                // in the same batch, as a screen built anew after a reset reuses its own)
+                gone.clear();
                 self.nodes.clear();
                 self.styles.clear();
                 out.push(Change::Reset);
@@ -430,6 +432,17 @@ mod tests {
         s.commit(&json!([["remove", 1]]), ALL, &ok).unwrap();
         s.commit(&json!([["create", 1, "Box", null]]), ALL, &ok).unwrap();
         assert!(s.commit(&json!([["style", 7, {"padding": 8}]]), ALL, &ok).unwrap_err().why.contains("never changes"));
+    }
+
+    #[test]
+    fn after_a_reset_every_id_is_free_in_the_same_batch() {
+        // (a screen built anew each time, its own ids again: the engine's start-up screen, the menu frame)
+        let mut s = Shadow::default();
+        let tree = json!([["reset"], ["style", 1, {"padding": 4}], ["create", 1, "Box", {"style": 1}], ["mount", 1, "hud", null]]);
+        s.commit(&tree, ALL, &ok).unwrap();
+        let again = s.commit(&tree, ALL, &ok).unwrap();
+        assert!(matches!(again.first(), Some(Change::Reset)));
+        assert_eq!(s.len(), 1);
     }
 
     #[test]

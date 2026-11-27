@@ -766,6 +766,7 @@ SW(RX_VK_TEST_PREPARE_FAULT, diag, string, "off", "crash:<n> or hang:<n>: a jour
 SW(RX_VK_TEST_SLOW_MS, diag, int, "off (no hold)", "Holds each full pipeline build this many ms (at most 60000), to imitate a slow driver compiler.")
 SW(RX_VK_TEST_SUBMIT_REFUSE, diag, int, "off: the driver's answers", "Answers the first try of every n-th submit with VK_ERROR_OUT_OF_DEVICE_MEMORY without making it, as AMD's Windows driver answered a Legion Go short of memory, so any card plays a refused submit and RX_VK_SUBMIT_RETRY's recovery.")
 SW(RX_VK_TEST_VRAM_MB, diag, int, "the card's real VRAM", "Treats the card's VRAM as at most n MB wherever the renderer sizes something by it, to play a smaller card.")
+SW(RX_VK_TEXELS_NO_WAIT, kill, bool, "on: with the render thread, a WriteTexels writes the game's memory at once and the render thread does its bookkeeping in order with the submits", "=0 waits for all GPU work first (finish), as without the render thread.")
 SW(RX_VK_TEX_AHEAD, attempt, bool, "off: a texture is made and uploaded at the first draw that samples it", "=1 makes and uploads in light frames, before their first draw, the block-compressed textures an earlier load drew (listed in cache/longshot_textures_drawn.bin).")
 SW(RX_VK_TEX_AHEAD_MS, tune, float, "12 ms", "<n>: the time in ms a light frame may spend preparing textures ahead of their first draw, with RX_VK_TEX_AHEAD=1.")
 SW(RX_VK_TEX_CAPTURE, kill, bool, "on, when the capture is on", "0 keeps the storage of textures uploaded from guest memory out of the submit-time capture.")

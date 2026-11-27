@@ -1,22 +1,18 @@
-"""The Insert menu's lines in longshot_options.ini (#1633, step 1): every saved row's key is written down in ini_key's table,
-by the row's label, and the keys players' files hold stay as they are.
+"""The Insert menu's lines in longshot_options.ini (#1633, step 1; #2434 f): every saved setting's key is its
+declaration's id (game/mods/<mod>/mod.toml or mod.json), and the keys players' files hold stay as they are.
 
 A key was made from the row's label, so renaming a row moved its setting to a new line and the player's value was lost (and a
-control bridge script asking for the old name got nothing). Now ini_key looks the label up in its table. This check fails when
-a saved row has no entry (a row added, or renamed without its entry following), when an entry names a label no row has, when two
-rows share a key, when one of FROZEN's keys is gone or changed, when a key is new (add it to FROZEN on purpose), and when one of
-ini_key's own cases by value gives another key than the table. FROZEN holds each key with the value its row saves: a key
-that moves to another row (two rows' keys swapped) fails too, and so does an ini_key that stops giving a module row's own
-key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives its key itself, .key: those count with the table's. A
-row that moved into a system mod is a setting the mod declares with the same key (game/DESIGN.md "Settings"), in the place
-its declaration gives (game/crates/longshot-game/tests/menu_places.tsv, which cargo test -p longshot-game checks against the
-declarations): those count too, their value the owning
-mod's ("game:<owner>"), and a key moved there keeps its old value's place in FROZEN (MOVED). A key nothing reads since
-the clean break (RETIRED: Discord's discord_status) still counts, so no row takes it again. No game, no compiler.
+control bridge script asking for the old name got nothing). Now each setting's key is its id, whatever its label. This check
+fails when one of FROZEN's keys is no mod's saved setting (gone or renamed), when a saved key is new (add it to FROZEN on
+purpose), when two mods declare one key, and when a key moved to another owner: FROZEN holds each key with the value its
+row saved, a renderer row's ("&opts.x", an area mod's setting since the cutover) or a system mod's ("game:<owner>", the
+mod's folder upper-cased, and MOVED for a row that moved into one), so two keys swapped fail too. The places in
+game/crates/longshot-game/tests/menu_places.tsv (which cargo test -p longshot-game checks against the declarations) agree
+with the owners. A key nothing reads since the clean break (RETIRED: Discord's discord_status) still counts, so no
+setting takes it again. No game, no compiler.
 
     python -I -B tests/test_menu_ini_keys.py
 """
-import re
 import sys
 from pathlib import Path
 
@@ -254,21 +250,24 @@ def fail(message):
     sys.exit(1)
 
 
-def module_saved():
-    """[(key, value expression)] of the saved rows modules describe: each row with a .key and a .value (a game row of
-    game/menu/, from before the system mods, is left out: menu_places.tsv has it)"""
-    sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
-    from menu_model_fixture import module_rows
-    return [(r["key"].strip('"'), r["value"]) for r in module_rows(ROOT) if "key" in r and "value" in r and "game" not in r]
+def declarations():
+    """{key: (mod folder, declaration)} of every mod's settings (game/mods/*/mod.toml or mod.json)"""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from devtools import mod_manifest
+    out = {}
+    for folder in sorted((ROOT / "game" / "mods").iterdir()):
+        if (folder / "mod.toml").exists() or (folder / "mod.json").exists():
+            for s in mod_manifest.read(folder).get("settings", []):
+                if s["id"] in out:
+                    fail("two mods declare %s: %s and %s" % (s["id"], out[s["id"]][0], folder.name))
+                out[s["id"]] = (folder.name, s)
+    return out
 
 
-def game_saved(renderer_keys):
-    """[(key, "game:<owner>")] of the saved settings the system mods declare in the menu's place (menu_places.tsv), but
-    those the renderer still draws itself (renderer_keys) and those that save no line"""
-    out = game_places()
-    if not out:
-        fail("game/crates/longshot-game/tests/menu_places.tsv: no rows")
-    return [(key, "game:" + owner) for key, owner in out if key not in renderer_keys and key not in GAME_NOT_SAVED]
+# (the area mods: the renderer's rows' settings since the cutover, #2434 f; their keys' values in FROZEN are "&opts.x")
+AREAS = {"audio", "controls", "developer", "gameplay", "graphics", "interface"}
+# (a saved setting that is no line of its own: Custom output size is a text view of output_res's line (codec outputText))
+VIEWS_OF_A_LINE = {"custom_output_size"}
 
 
 def game_places():
@@ -278,63 +277,37 @@ def game_places():
     return [(r[0], r[1].removeprefix("system/").replace("-", "_").upper()) for r in rows]
 
 
-def module_keys():
-    """The keys of the saved rows modules describe"""
-    return [key for key, _ in module_saved()]
-
-
 def main():
-    src = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-    start = src.index("Row rows[] = {")
-    table = re.sub(r"//[^\n]*", "", src[start:src.index("\n};", start)])
-    rows = re.findall(r'\{\s*(TAB_\w+)\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*(&[\w.]+|nullptr)', table)
-    saved = [(label, value) for _, label, value in rows if value != "nullptr"]
-    fn = src[src.index("const char* ini_key(const Row& r) {"):]
-    fn = fn[:fn.index("\n}\n")]
-    # (ini_key's table of labels, while the table had saved rows: none now, every saved row a module's with its own key)
-    entries = re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")]) if "};" in fn else []
-    by_value = dict(re.findall(r'if \(r\.value == (&[\w.]+)\) return "([^"]+)";', fn))
-    if (saved or entries) and not (saved and entries) or not module_keys():
-        fail("vk_menu.cpp: the rows table or ini_key's table was not found")
-    labels = {label for label, _ in saved}
-    table_labels = [label for label, _ in entries]
-    missing = [label for label, value in saved if label not in table_labels]
-    if missing:
-        fail("saved rows with no key in ini_key's table (a row added, or renamed: keep its old key under the new label): %s" % missing)
-    stale = [label for label in table_labels if label not in labels]
-    if stale:
-        fail("ini_key's table names labels no row has: %s" % stale)
-    game = game_saved(set(module_keys()))
-    placed = {key for key, _ in game}
-    game += [(key, value) for key, value in RETIRED.items() if key not in placed]
-    keys = [key for _, key in entries] + module_keys() + [key for key, _ in game]
-    doubled = sorted({key for key in keys if keys.count(key) > 1})
-    if doubled:
-        fail("two rows share a key: %s" % doubled)
-    gone = sorted(set(FROZEN) - set(keys))
+    decls = declarations()
+    # (every saved key is a declaration's (#2434 f): a setting kept in the options file, or one kept for the run that
+    # FROZEN holds (Dynamic resolution, a view of the Render resolution); a binding's lines are the Controls page's own)
+    saved = {k: v for k, v in decls.items()
+             if v[1].get("type") != "binding" and k not in GAME_NOT_SAVED and k not in VIEWS_OF_A_LINE and
+             (v[1].get("store") == "options" or (v[1].get("store") == "run" and k in FROZEN))}
+    if len(saved) < 100:
+        fail("read only %d saved settings from the mods' declarations" % len(saved))
+    keys = set(saved) | set(RETIRED)
+    gone = sorted(set(FROZEN) - keys)
     if gone:
         fail("keys players' files hold are gone or changed (their values would be lost): %s" % gone)
-    new = sorted(set(keys) - set(FROZEN))
+    new = sorted(keys - set(FROZEN))
     if new:
         fail("new keys: add them to FROZEN in this file, on purpose: %s" % new)
-    # (#1774's review: a key stays with its row's value, so a swap of two rows' keys moves no player's setting; ini_key
-    # gives a module row's own key before anything made from its label; its cases by value agree with the modules)
-    for key, value in module_saved() + game:
-        held = FROZEN.get(key, value)
-        if MOVED.get(held, held) != value:
-            fail("%s: its row saves %s, where players' files hold %s under it" % (key, value, FROZEN[key]))
-    body = fn[fn.index("{") + 1:].lstrip()
-    if not body.startswith("if (r.setting && r.setting->key) return r.setting->key;"):
-        fail("ini_key: a module row's own key is not what it gives first (a renamed row would move its setting)")
-    for key, value in module_saved():
-        if value in by_value and by_value[value] != key:
-            fail("%s: ini_key gives %s by its value, its module %s" % (value, by_value[value], key))
-    table_of = dict(entries)
-    for label, value in saved:
-        if value in by_value and label in table_of and table_of[label] != by_value[value]:
-            fail("%s: ini_key gives %s by its value and %s by its table" % (label, by_value[value], table_of[label]))
-    print("PASS: %d saved rows, each with its key (%d of them system mods' settings); %d keys as players' files hold them"
-          % (len(saved) + len(module_keys()) + len(game), len(game), len(FROZEN)))
+    # (a key stays with its value's owner, so a swap of two rows' keys moves no player's setting: a renderer row's key an
+    # area mod's, a moved row's the system mod MOVED names)
+    for key, (folder, s) in sorted(saved.items()):
+        held = MOVED.get(FROZEN[key], FROZEN[key])
+        owner = folder.replace("-", "_").upper()
+        if held.startswith("game:"):
+            if held != "game:" + owner:
+                fail("%s: declared by %s, where players' files hold it as %s's" % (key, folder, held[5:]))
+        elif folder not in AREAS:
+            fail("%s: declared by %s, where players' files hold the renderer's %s (an area mod's now)" % (key, folder, held))
+    places = dict(game_places())
+    for key, owner in places.items():
+        if key in saved and saved[key][0].replace("-", "_").upper() != owner:
+            fail("%s: menu_places.tsv gives it to %s, its declaration to %s" % (key, owner, saved[key][0]))
+    print("PASS: %d saved settings, each with its key; %d keys as players' files hold them" % (len(saved), len(FROZEN)))
     return 0
 
 

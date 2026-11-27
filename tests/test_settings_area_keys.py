@@ -21,13 +21,13 @@ from devtools import mod_manifest  # noqa: E402
 import test_menu_ini_keys as ini   # noqa: E402
 
 AREAS = ["audio", "controls", "developer", "gameplay", "graphics", "interface"]
-CODECS = {"int", "size", "device", "monitor", "mic", "gpu", "aspect", "view", "language"}
+CODECS = {"int", "size", "device", "monitor", "mic", "gpu", "aspect", "view", "language", "outputText"}
 # (the Controls page's controls, host/nn_hid.c bind_names: each a "binding" bind_<name>, its Toggle saved as toggle_<name>)
 BINDINGS = ["a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus", "minus", "left", "up", "right", "down",
             "move_up", "move_down", "move_left", "move_right", "cam_up", "cam_down", "cam_left", "cam_right", "note_l",
             "note_r", "note_a", "note_y", "note_x", "walk", "toggle_hud", "sprint"]
 # (keys of FROZEN that are views of another row's value, never a line of their own: kept as the run's)
-VIEWS = {"dynamic_resolution", "frame_generation_multiplier"}
+VIEWS = {"dynamic_resolution"}   # (frame_generation_multiplier is a line of its own since OPTIONS_VERSION 9)
 
 
 def fail(message):
@@ -71,7 +71,7 @@ def main():
             if key[5:] not in BINDINGS or not key.startswith("bind_") or area != "controls" or "codec" in s:
                 fail(f"{key} (system/{area}): a binding is system/controls' bind_<one of host/nn_hid.c's bind_names>")
             continue
-        if s.get("store") == "options" and key not in renderer_keys:
+        if s.get("store") == "options" and key not in renderer_keys and key not in ini.VIEWS_OF_A_LINE:
             fail(f"{key} (system/{area}): a saved key FROZEN does not hold (add it to FROZEN on purpose)")
         for r in s.get("abi", []):
             if r not in ("renderer", "host"):

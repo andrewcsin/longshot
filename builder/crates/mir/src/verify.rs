@@ -374,6 +374,17 @@ pub(crate) fn verify(f: &Function) -> Result<(), VerifyError> {
     for (_, h) in f.helpers() {
         verify_helper(h).map_err(|e| VerifyError { function: format!("{} (helper {})", f.name(), e.function), ..e })?;
     }
+    // (a module writes each name once: within the function, one name is one body, the middle paths' helpers too)
+    let mut named: HashMap<&str, &Helper> = HashMap::new();
+    for (_, h) in f.helpers() {
+        for m in h.mid.iter().flat_map(|m| [&m.test, &m.value]).chain([h]) {
+            let seen = *named.entry(m.name.as_str()).or_insert(m);
+            if seen.params != m.params || seen.body != m.body || seen.result != m.result {
+                let what = format!("two helpers named {} compute differently", m.name);
+                return Err(VerifyError { function: f.name(), block: f.start, what });
+            }
+        }
+    }
     Ok(())
 }
 
@@ -702,6 +713,19 @@ mod tests {
         impure.body.terminate(impure.body.start, Term::Return);
         impure.result = p;
         assert!(with(test(), impure).unwrap_err().what.contains("whose ops are pure"));
+        // (two middle paths whose tests share a name but not a body: one would be written for both, so refused)
+        let mut g = Function::new(0x1000);
+        for (name, k) in [("lifter.fp.add.f32.f32.i64", 0), ("lifter.fp.sub.f32.f32.i64", 1)] {
+            let mut h = helper_of(name, &[f, f, i64t], f, Some(0));
+            let mut t = helper_of("lifter.fp.mid.subnormal.f32.f32.f32", &[f, f, f], i1, None);
+            let one = t.body.push(t.body.start, Op::Const { ty: i1, value: k });
+            t.result = one;
+            let v = helper_of(&format!("lifter.fp.mid.{name}"), &[f, f, i64t], f, Some(1));
+            h.mid = Some(Box::new(Mid { test: t, value: v }));
+            g.add_helper(h);
+        }
+        g.terminate(g.start, Term::Return);
+        assert!(g.verify().unwrap_err().what.contains("compute differently"));
         // (the test and the value of one name: one helper in a module, so refused)
         let same = helper_of("lifter.fp.mid.add.f32.f32.i64", &[f, f, f], i1, None);
         assert!(with(same, value()).unwrap_err().what.contains("both named"));

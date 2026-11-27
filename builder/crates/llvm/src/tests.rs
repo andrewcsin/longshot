@@ -442,6 +442,25 @@ fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
         let carrier = if ty == Type::F32 { "float" } else { "double" };
         assert_eq!(text.matches(&format!("= call {carrier} asm \"\", \"=x,0\"({carrier} ")).count(), 6, "{text}");
         // (three ways into the join with the middle path, two without)
+        // (in each function with it: the test, then the branch to the full path or the middle one; the middle one's
+        // value and then the join, with no call of the helper on the way; the helper only on the full path)
+        for entry in ["80005000", "80006000"] {
+            let body = text.split(&format!("@f_{entry}(")).nth(1).unwrap().split("\n}").next().unwrap();
+            let at = |what: &str| body.find(what).unwrap_or_else(|| panic!("{what} in f_{entry}:\n{body}"));
+            let (test_at, value_at, full_at) =
+                (at(&format!("call i1 {test}(")), at(&format!("call {t} {value}(")), at(&format!("call {t} {full}(")));
+            assert!(test_at < value_at && value_at < full_at, "{body}");
+            let mid_block = &body[test_at..full_at];
+            let (branch, rest) = mid_block.split_once("\n  br i1 ").unwrap();
+            assert!(!branch.contains(&full) && !rest.contains(&full), "{body}");
+            let mid_label = rest.split(", label %").nth(1).unwrap().split(',').next().unwrap();
+            let mid_code = rest.split(&format!("\n{mid_label}:\n")).nth(1).unwrap();
+            let mid_code = mid_code.split("\n  br label %").next().unwrap();
+            assert!(mid_code.contains(&format!("call {t} {value}(")) && !mid_code.contains(&full), "{mid_code}");
+            let full_label = rest.split("label %").nth(1).unwrap().split(',').next().unwrap();
+            let full_code = body.split(&format!("\n{full_label}:\n")).nth(1).unwrap();
+            assert!(full_code.split("\n  br label %").next().unwrap().contains(&format!("call {t} {full}(")), "{body}");
+        }
         let phis: Vec<&str> = text.lines().filter(|l| l.contains(&format!("= phi {t} "))).collect();
         assert_eq!(phis.len(), 3, "{text}");
         assert_eq!(phis.iter().filter(|l| l.matches("], [").count() == 2).count(), 2, "{phis:?}");

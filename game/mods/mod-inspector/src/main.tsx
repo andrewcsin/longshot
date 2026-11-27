@@ -227,11 +227,14 @@ function Line({ style, children }: { style?: StyleRef; children: string }): UiNo
   return <Text maxLines={1} style={style}>{children}</Text>;
 }
 
+/** A bar's fill widths, a whole percent each: made once and frozen, so a bar drawn again names the same definition */
+const BAR_WIDTH: StyleRef[] = Array.from({ length: 101 }, (_v, i) =>
+  Object.freeze({ size: Object.freeze({ width: `${i}%` as `${number}%` }) }));
+
 /** A bar: `value` (0 to 1) of its track filled, in its tone; `style` its track's width */
 function Bar({ value, tone, style }: { value: number; tone: Tone; style?: StyleRef }): UiNode {
   const share = Math.round(Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0)) * 100);
-  const width = `${share}%` as `${number}%`;
-  return <Box style={[s.track, style]}><Box style={[s.barFill, FILL[tone], { size: { width } }]} /></Box>;
+  return <Box style={[s.track, style]}><Box style={[s.barFill, FILL[tone], BAR_WIDTH[share]]} /></Box>;
 }
 
 /** Each mod by its id as the player reads it: its name (its manifest's, the id when it names none), followed by its id,
@@ -489,17 +492,45 @@ export interface LogRow {
 
 /** Every mod's last lines in one list, oldest first, the newest LOG_LINES. modId "": every mod's; minLevel: LEVEL_RANK's */
 export function mergeLogs(snap: ModsSnapshot, modId: string, minLevel: number): LogRow[] {
-  const out: LogRow[] = [];
   const shown = shownNames(snap.mods);
+  // (each mod's lines of the level, oldest first; a row made only for the LOG_LINES kept, the newest taken from the
+  // lists' ends: the same lines, in the order a stable sort by frame gives, without a row and a sort for each line)
+  const lists: { m: InspectedMod; lines: ModLogLine[] }[] = [];
+  let ordered = true;
   for (const m of snap.mods) {
     if (modId && m.id !== modId)
       continue;
-    for (const l of logs(m.id))
-      if (LEVEL_RANK[l.level] >= minLevel)
-        out.push({ mod: m.id, name: shown.get(m.id) ?? m.name, frame: l.frame, level: l.level, text: l.text });
+    const lines = logs(m.id).filter((l) => LEVEL_RANK[l.level] >= minLevel);
+    for (let k = 1; k < lines.length && ordered; k++)
+      ordered = (lines[k - 1] as ModLogLine).frame <= (lines[k] as ModLogLine).frame;
+    lists.push({ m, lines });
   }
-  out.sort((a, b) => a.frame - b.frame);   // (stable: one mod's lines keep their order)
-  return out.length > LOG_LINES ? out.slice(out.length - LOG_LINES) : out;
+  const row = (m: InspectedMod, l: ModLogLine): LogRow =>
+    ({ mod: m.id, name: shown.get(m.id) ?? m.name, frame: l.frame, level: l.level, text: l.text });
+  if (!ordered) {   // (a log out of frame order: the sort itself)
+    const out = lists.flatMap(({ m, lines }) => lines.map((l) => row(m, l)));
+    out.sort((a, b) => a.frame - b.frame);   // (stable: one mod's lines keep their order)
+    return out.length > LOG_LINES ? out.slice(out.length - LOG_LINES) : out;
+  }
+  const at = lists.map((x) => x.lines.length);
+  const out: LogRow[] = [];
+  while (out.length < LOG_LINES) {
+    // (the newest line left: the latest frame, and of a frame's, the last mod's; a mod's own lines from its end)
+    let best = -1;
+    for (let i = 0; i < lists.length; i++) {
+      const k = at[i] as number;
+      if (k > 0 && (best < 0 || ((lists[i] as { lines: ModLogLine[] }).lines[k - 1] as ModLogLine).frame
+        >= ((lists[best] as { lines: ModLogLine[] }).lines[(at[best] as number) - 1] as ModLogLine).frame))
+        best = i;
+    }
+    if (best < 0)
+      break;
+    const x = lists[best] as { m: InspectedMod; lines: ModLogLine[] };
+    const k = (at[best] as number) - 1;
+    at[best] = k;
+    out.push(row(x.m, x.lines[k] as ModLogLine));
+  }
+  return out.reverse();
 }
 
 /** Each line's key, the same while it stays in the list (its mod, frame and place among that mod's lines of the frame), so a

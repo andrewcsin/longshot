@@ -678,19 +678,25 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             }
         };
         collect(ns, &mut names);
-        if let Some(ts) = &ns.ts_types {
-            shared(&strip_block_comments(ts), &mut names);
-        }
         let children: Vec<&Namespace> =
             s.namespaces.iter().filter(|n| n.parent.as_deref() == Some(ns.name.as_str())).collect();
         // (a namespace nested in a child, storage.save.flags: a member of its parent's type, bound() below)
         let grandchildren = |c: &Namespace| -> Vec<&Namespace> {
             s.namespaces.iter().filter(|n| n.parent.as_deref() == Some(c.name.as_str())).collect()
         };
+        // the module's namespace and every one nested in it, whose own types (ts_types) the module declares
+        let mut nested: Vec<&Namespace> = vec![ns];
         for c in &children {
             collect(c, &mut names);
+            nested.push(c);
             for g in grandchildren(c) {
                 collect(g, &mut names);
+                nested.push(g);
+            }
+        }
+        for n in &nested {
+            if let Some(ts) = &n.ts_types {
+                shared(&strip_block_comments(ts), &mut names);
             }
         }
         let mut lines = wrap(&ns.doc, 108);
@@ -703,7 +709,7 @@ pub fn dts(s: &Schema) -> Result<String, SchemaError> {
             let list: Vec<&str> = names.iter().map(String::as_str).collect();
             o += &format!("{ind}import type {{ {} }} from \"longshot\";\n\n", list.join(", "));
         }
-        if let Some(ts) = &ns.ts_types {
+        for ts in nested.iter().filter_map(|n| n.ts_types.as_ref()) {
             for line in ts.trim_matches('\n').split('\n') {
                 if line.is_empty() {
                     o += "\n";

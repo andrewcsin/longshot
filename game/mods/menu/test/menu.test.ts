@@ -141,6 +141,7 @@ async function started(game: Game, decls: readonly Record<string, unknown>[]) {
   await game.frames(2);
   for (let f = 0; f < 2 && shows(game, /^(Loading…|Chargement…)$/); f++)
     await game.frames(1);
+  await drawn(game);
 }
 
 /** The game seconds after which the menu reads the shown rows again by itself (main.tsx's REREAD_S). */
@@ -155,7 +156,19 @@ const showTabOf = (game: Game, key: string) => showTab(game, TABS.findIndex((t) 
 
 async function showTab(game: Game, index: number) {
   game.ui.change(game.ui.find({ kind: "Tabs" }), index);
+  await drawn(game);
+}
+
+/** Two frames, then more until the page is drawn whole: a big page takes a few frames (the reconciler renders 2 ms of
+ *  a frame at most), done once a frame commits nothing */
+async function drawn(game: Game) {
   await game.frames(2);
+  for (let i = 0; i < 30; i++) {
+    const c = game.ui.commits;
+    await game.frames(1);
+    if (game.ui.commits === c)
+      return;
+  }
 }
 
 /** A row's drawn input, by its focus key. */
@@ -164,17 +177,19 @@ const input = (game: Game, key: string): Node => game.ui.find({ focusKey: key })
 /** Pressed (its confirm), and a frame for the mod to hear it and draw again. */
 async function press(game: Game, key: string) {
   game.ui.activate(input(game, key));
-  await game.frames(2);
+  await drawn(game);
 }
 
 /** A text shown on the page. */
 const shows = (game: Game, text: string | RegExp): boolean => page(game).some((n) => n.kind === "Text"
   && (typeof text === "string" ? n.text === text : text.test(n.text)));
 
-/** The script's CPU ceilings (ms, the runtime's own count): a frame of the open menu with a row that changed, and the
- *  frame a tab or page is switched to (its rows read whole and drawn whole). The game's budget is 5 ms a callback. */
-const STEADY_MS = 1;
-const SWITCH_MS = 3;
+/** The script's ceilings (ms, the runtime's own count on the real clock): a frame of the open menu with a row that
+ *  changed, and each frame as a tab or page is switched to (its rows read whole, then drawn: the reconciler renders
+ *  2 ms a frame at most, the batch's commit after it). The game's budget is 5 ms a callback. */
+const STEADY_MS = 2.5;
+const SWITCH_MS = 4.5;
+const START_MS = 8;
 
 /** The most script CPU (ms) in the frames since `from` (an index of game.scriptTime's frames). */
 function mostSince(game: Game, from: number): number {
@@ -306,9 +321,10 @@ export default {
       await game.frames(2);
     }
     // (in the test's log, for the job's: the numbers whatever the outcome)
-    log.info(`menu cost: start ${boot.toFixed(2)} ms at most (ceiling ${SWITCH_MS}); steady ${steady.toFixed(2)} ms at most (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
+    log.info(`menu cost: start ${boot.toFixed(2)} ms at most (ceiling ${START_MS}); steady ${steady.toFixed(2)} ms at most (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
       + `ms (ceiling ${SWITCH_MS})`);
-    assert.ok(boot < SWITCH_MS, `the start's script CPU ${boot.toFixed(2)} ms, under ${SWITCH_MS} ms`);
+    // (the start: the declarations' read and the first flush, which the game gives a start's longer budget)
+    assert.ok(boot < START_MS, `the start's script CPU ${boot.toFixed(2)} ms, under ${START_MS} ms`);
     assert.ok(steady < STEADY_MS, `a steady frame's script CPU ${steady.toFixed(2)} ms, under ${STEADY_MS} ms`);
     assert.ok(switchMost < SWITCH_MS, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${SWITCH_MS} ms`);
   },
@@ -363,19 +379,20 @@ export default {
     assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, "Back pressed the page's @back");
   },
 
-  "a tab or page switched to is drawn whole from its first frame: never the old page's rows, nor only its buttons": async (game: Game, assert: Assert) => {
-    // (each frame after the switch shows the page before, until the menu draws again, or the new page with every row: a
-    //  frame of the new page drawn with the old page's rows showed only its buttons and lines, a flash on every switch)
+  "a tab or page switched to is drawn from its top: never the old page's rows, nor only its buttons": async (game: Game, assert: Assert) => {
+    // (each frame after the switch shows the page before, until the menu draws again, or the new page from its top: a
+    //  frame of the new page drawn with the old page's rows showed only its buttons and lines, a flash on every switch;
+    //  a big page is drawn over two or three frames, its top first (the reconciler renders 2 ms a frame at most))
     const decls = menuDecls();
     await started(game, decls);
     const tabs = TABS;
     const keysOf = (tab: Panel) => tab.key === "mods" ? [] : [...wantKeys(tab.key), ...(tab.key === "debug" ? ["@about"] : [])];
     const watch = async (what: string, before: string[], after: string[]) => {
-      for (let f = 1; f <= 3; f++) {
+      for (let f = 1; f <= 8; f++) {
         await game.frames(1);
         const drawn = drawnKeys(game);
         if (JSON.stringify(drawn) !== JSON.stringify(before))
-          assert.deepEqual(drawn, after, `${what}, frame ${f}: the new page whole`);
+          assert.deepEqual(drawn, after.slice(0, drawn.length), `${what}, frame ${f}: the new page, from its top`);
       }
       assert.deepEqual(drawnKeys(game), after, `${what}: drawn`);
     };

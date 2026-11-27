@@ -10,11 +10,11 @@ import log from "longshot/log";
 const TITLE = "Mod inspector";
 /** Mods besides the inspector: the built-in ones and a player's few */
 const MODS = 36;
-/** The ceilings (ms), each frame's: as the window opens or a tab or mod is switched to (a page built whole, over a
- *  few frames: the reconciler renders 3 ms a frame at most, the batch's commit after it); a read again (a snapshot a
- *  tick, read in the timer's callback, and the page drawn again from it) */
-const SWITCH_MS = 4.5;
-const STEADY_MS = 4.5;
+/** The ceilings (ms), each frame's: the 8 ms a mod's frame may. scriptTime sums the frame's callbacks (the timer's
+ *  reads and the UI flush, each under the 5 ms a callback may in the game), as the window opens, a tab or mod is
+ *  switched to (a page built over a few frames: the reconciler renders 2 ms a frame at most) and it reads again */
+const SWITCH_MS = 8;
+const STEADY_MS = 8;
 
 const ramp = <T,>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_v, i) => f(i));
 

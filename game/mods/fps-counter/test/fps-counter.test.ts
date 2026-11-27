@@ -153,7 +153,13 @@ export default {
   "well under the script budget at Dev": async (game, assert) => {
     game.frameStats(STATS);
     game.setSetting("fps_counter", 5);
+    const from = game.scriptTime.frames.length;
     await game.frames(120);
-    assert.ok(game.scriptTime.maxMs < 2, "the most in a frame: " + game.scriptTime.maxMs + " ms");
+    // (scriptTime is the real clock's, this PC's: the frames it starts drawing in under a callback's 5 ms, the rest
+    //  under 4: the fake game's clocks said 0 before, so this was never a check of its time)
+    const frames = game.scriptTime.frames.slice(from);
+    const first = Math.max(0, ...frames.slice(0, 5)), steady = Math.max(0, ...frames.slice(5));
+    assert.ok(first < 5, `its first frames at Dev: ${first} ms at most`);
+    assert.ok(steady < 4, `a frame at Dev after them: ${steady} ms at most`);
   },
 } satisfies Tests;

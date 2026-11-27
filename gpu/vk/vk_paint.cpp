@@ -812,8 +812,27 @@ void pixels(const Texture& tex, int x, int y, int w, int h, unsigned char* dst) 
     }
 }
 /// tex made on the GPU (its whole) or its changed rects copied in, on cmd. False: it could not be (nothing recorded)
+/// tex's descriptor set, made and written; false: none to be had now (the pool spent, as by sets of released textures
+/// that still wait their kFramesLater presents): its draws are left out, the others drawn, and it is asked again next frame
+bool give_set(Texture& tex) {
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool, ai.descriptorSetCount = 1, ai.pSetLayouts = &set_layout;
+    if (vkAllocateDescriptorSets(dev.device, &ai, &tex.set) != VK_SUCCESS) {
+        tex.set = VK_NULL_HANDLE;
+        static bool told = false;
+        if (!told) told = true, logf("vk: paint: no descriptor set for a texture (the pool is spent): its draws wait for one");
+        return false;
+    }
+    VkDescriptorImageInfo ii{sampler, tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = tex.set, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &ii;
+    vkUpdateDescriptorSets(dev.device, 1, &w, 0, nullptr);
+    return true;
+}
+
 bool upload(VkCommandBuffer cmd, Texture& tex) {
     const bool create = !tex.up;
+    if (!create && tex.image && !tex.set) give_set(tex);   // (none at its creation: tried again)
     if (!create && tex.updates.empty()) return true;
     std::vector<Texture::Rect> rects;
     if (create) rects.push_back({0, 0, tex.w, tex.h});
@@ -852,19 +871,8 @@ bool upload(VkCommandBuffer cmd, Texture& tex) {
             vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             ok = vkCreateImageView(dev.device, &vi, nullptr, &tex.view) == VK_SUCCESS;
         }
-        if (ok) {
-            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            ai.descriptorPool = pool, ai.descriptorSetCount = 1, ai.pSetLayouts = &set_layout;
-            ok = vkAllocateDescriptorSets(dev.device, &ai, &tex.set) == VK_SUCCESS;
-        }
-        if (ok) {
-            VkDescriptorImageInfo ii{sampler, tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet = tex.set, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &ii;
-            vkUpdateDescriptorSets(dev.device, 1, &w, 0, nullptr);
-        }
+        if (ok) give_set(tex);   // (none: the image is still uploaded, only its draws wait)
         if (!ok) {   // (nothing recorded uses them yet)
-            if (tex.set) vkFreeDescriptorSets(dev.device, pool, 1, &tex.set);
             if (tex.view) vkDestroyImageView(dev.device, tex.view, nullptr);
             if (tex.image) destroy_image(tex.image, tex.alloc);
             tex.set = VK_NULL_HANDLE, tex.view = VK_NULL_HANDLE, tex.image = VK_NULL_HANDLE, tex.alloc = nullptr;
@@ -957,6 +965,7 @@ struct Ring {
     VmaAllocation alloc = nullptr;
     void* map = nullptr;
     uint64_t size = 0;
+    uint64_t value = 0;   // (with no window: the timeline value past its last use, retired_value)
 } ring[kRing];
 int ring_next = 0;
 
@@ -969,10 +978,14 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
     Ring& r = ring[ring_next];
     ring_next = (ring_next + 1) % kRing;
     const uint64_t vbytes = (uint64_t)list.VtxBuffer.Size * sizeof(Vertex), ibytes = (uint64_t)list.IdxBuffer.Size * 4;
-    if (r.size < vbytes + ibytes) {
+    // (with no window nothing paces the ring by presents: a buffer the GPU may still read, by the timeline, is let go as
+    // the Dead list's are and a new one made, never written over)
+    const bool busy = dev.offscreen && r.buf && r.value && vk_timeline_completed() < r.value;
+    if (busy || r.size < vbytes + ibytes) {
         if (r.buf) {
             Dead d{presents};
             d.buf = r.buf, d.buf_alloc = r.alloc;
+            if (r.value) d.value = std::max(d.value, r.value);
             dead.push_back(d);
         }
         r = Ring{};
@@ -988,6 +1001,7 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
     }
     memcpy((char*)r.map + vbytes, list.IdxBuffer.v.data(), ibytes);
     flush_mapped(r.alloc, vbytes + ibytes);
+    r.value = retired_value();
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &r.buf, &zero);
@@ -1019,10 +1033,13 @@ bool init() {
         logf("vk: paint: no views of the window's images (the surface does not allow drawing into them): no overlays");
         return false;
     }
-    const VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (uint32_t)(16 + kUserTextures)};
+    // (the live textures' sets, and as many again for each present a released one's set waits, kFramesLater: a mod that
+    // swaps all its textures every frame still finds one. Past that, give_set leaves out only that texture's draws)
+    constexpr uint32_t kSets = (uint32_t)((16 + kUserTextures) * (1 + kFramesLater));
+    const VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    pi.maxSets = 16 + kUserTextures, pi.poolSizeCount = 1, pi.pPoolSizes = &ps;
+    pi.maxSets = kSets, pi.poolSizeCount = 1, pi.pPoolSizes = &ps;
     const VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 1, li.pBindings = &b;

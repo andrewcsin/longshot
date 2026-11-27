@@ -77,12 +77,19 @@ function keysOfRow(d: Decl): string[] {
   return [key];
 }
 
+/** The Play recording page's rows: the host's recordings, none in the fake (its empty line shown instead). */
+const isRecording = (k: string) => k === "stop_playback" || k === "last_recording" || /^recording_\d+$/.test(k);
+
 /** The focus keys a tab or page of the layout should have, in its order: its rows (each one the renderer has), its
- *  links; the empty recordings line is hidden while the recordings' rows are shown (the fake shows every row). */
+ *  links; the empty recordings line while the fake host has no recordings. */
 function wantKeys(page: string): string[] {
   const out: string[] = [];
   for (const e of panelOf(page).entries as readonly Entry[]) {
-    if (typeof e === "string") {
+    if (typeof e === "string" && isRecording(e)) {
+      continue;
+    } else if (typeof e !== "string" && "own" in e && e.own === "no_recordings") {
+      out.push(e.own);
+    } else if (typeof e === "string") {
       const d = declOf(e);
       if (d)
         out.push(...keysOfRow(d));
@@ -312,24 +319,24 @@ export default {
 
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,
     assert: Assert) => {
-    await started(game, [
-      { page: "debug", kind: "button", key: "record_input", label: "Record input", opens: "" },
-      { page: "recordings", kind: "button", key: "stop_playback", label: "Stop playback", opens: "" },
-      { page: "recordings", kind: "button", key: "last_recording", label: "Last recording", opens: "" },
-      { page: "recordings", kind: "button", key: "recording_1", label: "Recording", opens: "" },
-    ]);
-    for (const k of ["stop_playback", "last_recording", "recording_1"])
-      game.menu.setRow(k, { shown: false });
+    // (the page's rows are the host's recordings: none yet)
+    await started(game, [{ page: "debug", kind: "button", key: "record_input", label: "Record input", opens: "" }]);
     await showTab(game, TABS.findIndex((t) => t.key === "debug"));
     await press(game, "play_recording");
     await reread(game);
     assert.deepEqual(drawnKeys(game), ["@back", "no_recordings"], "only the empty line");
     assert.ok(shows(game, "No recordings yet"));
     await press(game, "no_recordings");
-    assert.deepEqual(game.menu.asked, ["press record_input"], "Record input's press");
-    game.menu.setRow("recording_1", { shown: true, text: "21 Nov 13:13" });
+    assert.deepEqual(game.menu.asked, ["record 1"], "Record input's press: a recording started");
+    game.menu.setRecordings({ files: ["recordings/20261121-131333-HyruleField_Child.jsonl"] });
     await reread(game);
     assert.deepEqual(drawnKeys(game), ["@back", "recording_1"], "a recording: the empty line goes");
+    assert.ok(shows(game, "21 Nov 13:13 \u00b7 HyruleField Child"), "named by its date and map");
+    game.menu.setRecordings({ files: ["recordings/20261121-131333-HyruleField_Child.jsonl"], playAnswer: -2 });
+    await press(game, "recording_1");
+    await reread(game);
+    assert.deepEqual(game.menu.asked.slice(1), ["play recordings/20261121-131333-HyruleField_Child.jsonl 1"],
+      "played with Drift correction's default, every update");
   },
 
   "Back on a page is its @back control's; on the tabs it is the menu's own": async (game: Game, assert: Assert) => {

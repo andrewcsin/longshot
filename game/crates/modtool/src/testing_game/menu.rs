@@ -117,6 +117,35 @@ pub fn set_text(a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
+/// `game.menu.setRecordings({ files?, mode?, started?, held?, diverged?, frame?, end?, syncs?, largest?, path?, why?,
+/// playAnswer? })`: the host's input recordings (`host_sys::movies`).
+pub fn set_recordings(a: &J) -> Result<J, String> {
+    use host_sys::movies::{Status, fake};
+    let n = |k: &str| a.get(k).and_then(J::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+    let b = |k: &str| a.get(k).and_then(J::as_bool).unwrap_or(false);
+    fake::set_files(
+        a.get("files")
+            .and_then(J::as_array)
+            .map(|l| l.iter().filter_map(J::as_str).map(str::to_owned).collect())
+            .unwrap_or_default(),
+    );
+    #[allow(clippy::cast_possible_truncation, reason = "a test's metres, far within f32")]
+    fake::set_status(Status {
+        mode: int(a, "mode", 0),
+        started: b("started"),
+        held: b("held"),
+        diverged: b("diverged"),
+        frame: n("frame"),
+        end: n("end"),
+        syncs: n("syncs"),
+        largest: a.get("largest").and_then(J::as_f64).unwrap_or(0.0) as f32,
+        path: text(a, "path"),
+        why: text(a, "why"),
+    });
+    fake::set_play_answer(int(a, "playAnswer", 1));
+    Ok(J::Null)
+}
+
 /// `game.menu.setBinding(key, { pad?: [code, code], keys?: [vk, vk], isDefault? })`: a control's inputs as the host
 /// holds them (`host_sys::bindings`).
 pub fn set_binding(a: &J) -> Result<J, String> {
@@ -188,6 +217,8 @@ pub fn status(a: &J) -> Result<J, String> {
 
 /// The renderer's question's answers the mod gave (`settingsHost.answer`), in order: `"answer 0"`, `"answer 1"`.
 static ANSWERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What the mod asked of the host's recordings, in order.
+static MOVIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// What the mod asked of the renderer, in order (`"set <key> <value>"`, `"press <key>"`, `"text <key> <text>"`), then
 /// its question's answers (`"answer <0|1>"`).
@@ -201,6 +232,10 @@ pub fn asked() -> J {
     }
     let mut out = host_sys::fake::settings::asked();
     out.extend(answers.iter().cloned());
+    // (what the Play recording page asked of the host's recordings: `record 1`, `play <path> <sync>`, `stop`)
+    let mut movies = MOVIES.lock().unwrap_or_else(PoisonError::into_inner);
+    movies.extend(host_sys::movies::fake::take_asked());
+    out.extend(movies.iter().cloned());
     json!(out)
 }
 
@@ -234,6 +269,7 @@ pub fn reset() {
     let _ = host_sys::settings_link::fake_take_actions();
     RESTART.lock().unwrap_or_else(PoisonError::into_inner).clear();
     ANSWERS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    MOVIES.lock().unwrap_or_else(PoisonError::into_inner).clear();
     *TAB.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 

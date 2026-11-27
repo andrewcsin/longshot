@@ -66,6 +66,7 @@ pub mod native;
 pub mod net;
 pub mod ogg;
 pub mod pad_routes;
+pub mod recordings;
 pub mod reload;
 pub mod rules;
 pub mod settings_host;

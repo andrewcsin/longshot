@@ -51,6 +51,8 @@ pub(crate) struct SettingsHostService {
     building: Option<std::sync::mpsc::Receiver<(u64, Answer)>>,
     /// The settings service's rows the read under way reads (the fake game's, read at its next step).
     rows: Arc<Vec<MenuRow>>,
+    /// The Play recording page's (the host's input recordings).
+    recordings: super::recordings::Recordings,
 }
 
 /// `decls`'s answer, written; or why it could not be.
@@ -204,6 +206,10 @@ fn read_decls(rows: &[MenuRow]) -> (u64, Answer) {
         ours.insert(renderer_key(&r.key));
         list.push(service_decl_json(r, theirs.get(renderer_key(&r.key)).copied()));
     }
+    // (the Play recording page's rows: the host's recordings, never the renderer's)
+    let recordings = super::recordings::keys();
+    ours.extend(recordings.iter().map(String::as_str));
+    list.extend(super::recordings::decls());
     for d in decls.iter().filter(|d| !menu_own(d) && !ours.contains(d.key.as_str())) {
         let mut j = decl_json(d);
         j["key"] = J::from(menu_key(&d.key));
@@ -670,6 +676,9 @@ impl SettingsHostApi for Services {
             .iter()
             .zip(&states)
             .map(|(k, st)| match st {
+                _ if super::recordings::owns(k) => {
+                    self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null)
+                }
                 Some(st) => {
                     let mut j = state_json(st);
                     // (a game row the renderer mirrors: locked as its mod says, over the mirror's)
@@ -749,6 +758,13 @@ impl SettingsHostApi for Services {
             promise.reject(closed());
         } else if let Some(row) = lock {
             promise.reject(locked(&row));
+        } else if super::recordings::owns(key) {
+            let drift = self.service_row("drift_correction").map_or(1, |r| match r.value {
+                SettingValue::Int(i) => i,
+                _ => 1,
+            });
+            self.settings_host.borrow_mut().recordings.press(key, super::recordings::sync_of(drift));
+            promise.resolve(Value::Bool(true));
         } else if rs::press(renderer_key(key)) {
             promise.resolve(Value::Bool(true));
         } else if let Some(row) = self.service_row(key).filter(|r| r.kind == SettingKind::Button) {

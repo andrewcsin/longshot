@@ -112,6 +112,7 @@ pub fn reset() {
     net::reset();
     run::reset();
     settings::reset();
+    crate::movies::fake::reset();
     crate::bindings::fake::reset();
 }
 

@@ -687,6 +687,9 @@
       /** A control's inputs as the host holds them (bind_a, bind_sprint): { pad: [code, code] (-1 none), keys:
        *  [vk, vk] (0 none), isDefault } */
       setBinding(key, b) { call("menuSetBinding", { key, binding: b ?? {} }); return menu; },
+      /** The host's input recordings: { files: [path, ...] (newest first), mode: 0 | 1 (recording) | 2 (playing),
+       *  started, held, diverged, frame, end, syncs, largest, path, why, playAnswer: what a playback's start answers } */
+      setRecordings(r) { call("menuSetRecordings", r ?? {}); return menu; },
       /** What the renderer does now (settingsHost.status): { question: "restart" | "keep" | "", previewSeconds,
        *  restart: [keys] (the settings a restart applies; "mods" the mods), micState, micLevels: [in, out] }; null: none */
       status(st) { call("menuStatus", st ?? null); return menu; },

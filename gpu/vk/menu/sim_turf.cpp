@@ -11,13 +11,15 @@ constexpr char sim_turf_about[] =
     "ripples around Link. Grass distance controls separate short decorative blades.";
 } // namespace
 
+// (after Anisotropic filtering: the renderer's own list holds no mod's row to follow; the menu mod's layout puts it
+// after Grass distance, game/mods/menu/src/layout.ts)
 MENU_MODULE(sim_turf) {
     menu::tab("graphics")
         .row({.key = "@Simulated turf",
               .label = "Simulated turf",
               .help = sim_turf_about,
               .kind = menu::Kind::Page,
-              .opens = "sim_turf_settings"}, menu::after("grass_distance"));
+              .opens = "sim_turf_settings"}, menu::after("anisotropic_filtering"));
 }
 
 } // namespace mkwvk

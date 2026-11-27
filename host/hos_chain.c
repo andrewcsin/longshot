@@ -85,7 +85,8 @@ static void chain_write(const char *path) {
     if (n > chain_cap) n = chain_cap;
     FILE *f = fopen(path, "wb");
     if (!f) { hos_log("chain: cannot write %s", path); return; }
-    const int nt = nthreads < CHAIN_THREADS ? (int)nthreads : CHAIN_THREADS;
+    const LONG seen = nthreads;   /* (read once: a late note may still take an index) */
+    const int nt = seen < CHAIN_THREADS ? (int)seen : CHAIN_THREADS;
     fprintf(f, "HOSCHAIN1\n");
     for (int i = 0; i < nt; i++) {
         char name[64];
@@ -166,5 +167,6 @@ void hos_chain_start(void) {
         else hos_log("chain: HOS_CHAIN_RECORDS=%s is not a number of records from %d to %d; %d instead", v,
                      CHAIN_CAP_MIN, CHAIN_CAP_MAX, CHAIN_CAP_DEFAULT);
     }
-    CreateThread(NULL, 0, chain_thread, (void *)path, 0, NULL);
+    HANDLE t = CreateThread(NULL, 0, chain_thread, (void *)path, 0, NULL);
+    if (t) CloseHandle(t);   /* (the thread ends after its one recording) */
 }

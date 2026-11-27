@@ -19,7 +19,8 @@ fail above a size.
 - HOS_CHAIN unset: HOS_CHAIN_RECORDS is not read (getenv is counted).
 - Broken variants that must fail: the writer's clamp, or the recorder's full test, left at the default size;
   HOS_CHAIN_RECORDS read before the HOS_CHAIN test; the write's count, or the stream's error flag, not checked;
-  another stream's error flag checked in its place; the stop not waiting for notes under way; the records never freed.
+  another stream's error flag checked in its place; the stop not waiting for notes under way, or its wait loop alone
+  dropped; the records never freed; the recorder polling on after its write.
 The fixture runs on one thread: the ordering between notes and the stop is argued in hos_chain.c (chain_writers), not
 raced here.
 
@@ -106,6 +107,8 @@ static void test_free(void *p) {
 }
 static void Sleep(DWORD ms);
 static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *arg, DWORD flags, DWORD *id);
+typedef int BOOL;
+static BOOL CloseHandle(HANDLE h);
 #define calloc test_calloc
 #define free test_free
 #define getenv test_getenv
@@ -147,8 +150,9 @@ static void verify(void) {
     printf("FILE: records %lld, %lld in the file, first out of order %lld\n", n, got, bad);
 }
 
+static int short_sleeps;   /* (Sleep calls other than the recorder's 100 ms poll: the stop's wait) */
 static void Sleep(DWORD ms) {
-    if (ms != 100) return;   /* (the writer's 50 ms for notes under way) */
+    if (ms != 100) { short_sleeps++; return; }
     stage++;
     if (stage == 1) {   /* the window opens */
         FILE *g = fopen(go, "wb");
@@ -170,16 +174,21 @@ static void Sleep(DWORD ms) {
         if (hos_chain_on) remove(go);   /* (the window ends before the buffer is full) */
         return;
     }
+    printf("POLLED AGAIN\n");   /* (main's recorder: it never returns) */
     remove(go);
     verify();
     exit(0);
 }
+
+__attribute__((unused))   /* (main's hos_chain_start drops the handle) */
+static BOOL CloseHandle(HANDLE h) { (void)h; return 1; }
 
 static HANDLE CreateThread(void *attr, size_t stack, DWORD (*fn)(void *), void *arg, DWORD flags, DWORD *id) {
     (void)attr; (void)stack; (void)flags; (void)id;
     printf("THREAD\n");
     fn(arg);   /* (returns when there is no memory for the records, or once they are written) */
     if (stage >= 2) {   /* (written: the file read back) */
+        printf("SHORT SLEEPS: %d\n", short_sleeps);
         remove(go);
         verify();
         exit(0);
@@ -210,8 +219,8 @@ int main(int argc, char **argv) {
 BROKEN = [
     ("the writer's clamp left at the default size", "if (n > chain_cap) n = chain_cap;",
      "if (n > CHAIN_CAP_DEFAULT) n = CHAIN_CAP_DEFAULT;"),
-    ("the recorder's full test left at the default size", "if (i >= chain_cap) { hos_chain_on = 0; return; }",
-     "if (i >= CHAIN_CAP_DEFAULT) { hos_chain_on = 0; return; }"),
+    ("the recorder's full test left at the default size", "    if (i >= chain_cap) {\n",
+     "    if (i >= CHAIN_CAP_DEFAULT) {\n"),
     ("HOS_CHAIN_RECORDS read before the HOS_CHAIN test",
      '    if (!path || !*path) return;\n    const char *v = getenv("HOS_CHAIN_RECORDS");',
      '    const char *v = getenv("HOS_CHAIN_RECORDS");\n    if (!path || !*path) return;'),
@@ -224,6 +233,10 @@ BROKEN = [
      "            const int quiet = __atomic_load_n(&chain_writers, __ATOMIC_SEQ_CST) == 0;",
      "            const int quiet = 1;"),
     ("the records never freed", "                free(recs);\n", ""),
+    ("the stop's wait loop dropped",
+     "            while (__atomic_load_n(&chain_writers, __ATOMIC_SEQ_CST) && waited++ < 100) Sleep(10);\n",
+     "            (void)waited;\n"),
+    ("the recorder polling on after its write", "            return 0;   /* (one recording a run) */\n", ""),
 ]
 
 
@@ -293,6 +306,8 @@ def full(exe, folder, records, cap, label):
     check_size(path, cap, out)
     expect("LOG: chain: recording (%s, at most %d records)" % (path, cap) in out,
            "%s: the recording does not say %d records at most" % (label, cap), out)
+    expect("POLLED AGAIN\n" not in out and "SHORT SLEEPS: 0\n" in out,
+           "%s: the recorder waited with no note under way, or polled again after its write" % label, out)
     written = "LOG: chain: %d records of 1 threads written to" % cap
     expect(out.count("FREE\n") == 1 and written in out and out.index(written) < out.index("FREE\n"),
            "%s: the records are not freed once, after the write" % label, out)
@@ -338,7 +353,8 @@ def cases(exe, folder):
     # a note still under way when the window ends: the stop waits for it, then writes and keeps the buffer
     out, path = run(exe, folder, "fill", 1000, "2500000", stuck=True)
     expect("LOG: chain: a note was still being written after about 1 s; the records are written as they are\n" in out
-           and "LOG: chain: 1000 records of 1 threads written to" in out and "FREE\n" not in out,
+           and "LOG: chain: 1000 records of 1 threads written to" in out and "FREE\n" not in out
+           and "SHORT SLEEPS: 100\n" in out,
            "a note under way at the stop: the recorder did not wait for it, or freed the records under it", out)
     path.unlink()
     # a short write (a full disk): logged as failed, never as written

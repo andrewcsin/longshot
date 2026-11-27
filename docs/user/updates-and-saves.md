@@ -57,8 +57,7 @@ Longshot's own folder (RecompLauncher's, or any folder you put a release's progr
 you can move or delete the whole folder. Your copy of the game, your settings and your saves are in your **profile**:
 `profile/`
 beside the program unless something starts it with `--profile <folder>` (RecompLauncher uses `%APPDATA%\Longshot`, or
-`~/.config/Longshot` on Linux). The first time, start the program with your copy, `Longshot.exe --game "D:\Games\Ocarina
-of Time.nup"` (RecompLauncher's Easy Setup does it for you); it builds the game (10 to 20
+`~/.config/Longshot` on Linux). The first time, start the program with your copy, `Longshot.exe --game "D:\Games\game.nup"` (RecompLauncher's Easy Setup does it for you); it builds the game (10 to 20
 minutes) and starts it. After that it starts the game at once, unless a new release, a new graphics driver or a moved
 copy of the game needs a build first. Starting `builds/default/longshot.exe` yourself does the same: it hands over to
 `Longshot.exe`. Your saves from before (the game folder's `user` folder, or `%APPDATA%\Longshot\save`,

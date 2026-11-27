@@ -1,6 +1,7 @@
 // The Insert menu (vk_menu.cpp): options that apply while the game runs, kept in longshot_options.ini in the user folder
 // (vk_paths.h options_path, host/options_path.c).
 #pragma once
+#include <atomic>
 #include "auto_settings.h"
 
 #include "vk_internal.h"
@@ -174,6 +175,9 @@ struct Options {
     int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 Warm, 2 Cool, 3 User (its file in reshade/selected.txt), 4.. the others (reshade/fx_builtin.h)
 };
 extern Options opts;
+// (longshot, issue #1563) the Keyboard row published for the window thread's reads (vk_replay.cpp's option callback): the
+// menu writes opts.keyboard on its own thread, so its value crosses to the reader through this atomic, never bare
+extern std::atomic<int> keyboard_policy;
 // (the game's rows of the menu keep their values apart, by option id: Field of view, Text speed and size, Skip title screen,
 // Skip opening, Discord status, Ultrawide menus. game/menu/, gpu/vk/menu/game_rows.cpp)
 int* menu_game_value(int id);   // (the value of the game's row with this option id, game/options.h; nullptr: no such row)

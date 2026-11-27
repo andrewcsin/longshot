@@ -37,7 +37,7 @@ def check(api, backend, when=""):
         raise AssertionError("hos_keyboard_counts must follow hos_binding_is_default in vk_host" + when)
     # the version this field landed in, and that it is the struct's last field at this head
     version = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
-    if version != 46:
+    if version != 49:
         raise AssertionError("MKWVK_API_VERSION moved: the row's ladder rung must be rechecked" + when)
     tail = api[api.index("int (*keyboard_counts)(int key);"):]
     if not re.match(r"int \(\*keyboard_counts\)\(int key\);\s*\} MkwVkHost;", tail):
@@ -71,7 +71,7 @@ def main():
             pass
         else:
             raise AssertionError("miswired table accepted: " + why)
-    print("PASS: the row follows main's callbacks, is the struct's last field at 46, and a later append is tolerated")
+    print("PASS: the row follows main's callbacks, is the struct's last field at 49, and a later append is tolerated")
 
 
 if __name__ == "__main__":

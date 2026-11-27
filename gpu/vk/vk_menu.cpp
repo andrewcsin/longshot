@@ -109,6 +109,7 @@ HWND app_window();
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR, bypassing the SDR CRT filters)
 
 Options opts;
+std::atomic<int> keyboard_policy{1};   // (the row's value, for the window thread: see vk_menu.h)
 
 namespace {
 enum MenuTab {
@@ -5070,6 +5071,9 @@ void outputs_follow_screen() {
 }
 
 void menu_tick() {
+    // (longshot, issue #1563) the row may be changed by this frame's UI or its bindings; publish it once, atomically,
+    // for the window thread that reads it through vk_replay.cpp's option callback
+    keyboard_policy.store(opts.keyboard, std::memory_order_relaxed);
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
@@ -5101,6 +5105,7 @@ void menu_tick() {
     }
     enum { K_N = 18 };
     static bool held[K_N];
+    static bool held_ok[K_N];   // (its press was accepted: repeats follow an accepted hold, never a policy flip)
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
@@ -5131,6 +5136,9 @@ void menu_tick() {
         press[i] = host && host->take_key_press
                        ? mine && queued && (keys[i] != VK_INSERT || opts.menu_shortcut != 1)
                        : keyboard_enabled[i] && down && !held[i];
+        // (issue #1563) whether this hold was accepted when it went down: a press refused then must not start repeating
+        // because a controller disconnected while the key stayed down (Auto's policy flipped under the hold)
+        if (down && !held[i]) held_ok[i] = press[i] || keyboard_enabled[i];
         held[i] = down;
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }
@@ -5188,7 +5196,7 @@ void menu_tick() {
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
-            const bool down = (keyboard_enabled[i] && held[i]) || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
+            const bool down = (keyboard_enabled[i] && held[i] && held_ok[i]) || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {

@@ -83,7 +83,7 @@ def main():
         raise SystemExit("HOS_OPT_KEYBOARD is not declared")
     option = replay[replay.index("t.option = "):]
     option = option[:option.index("};") + 2]
-    if "id == HOS_OPT_KEYBOARD) return opts.keyboard" not in option:
+    if "id == HOS_OPT_KEYBOARD) return keyboard_policy.load(std::memory_order_relaxed)" not in option:
         raise SystemExit("the host cannot see the Keyboard row")
     if "ini_key" in menu and re.search(r'if \(r\.value == &opts\.keyboard\) return', menu):
         raise SystemExit("the Keyboard row's key should be its name's: keyboard")

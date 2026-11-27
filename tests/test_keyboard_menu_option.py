@@ -5,10 +5,13 @@ The press is judged where it happens (host/display.c at the window event, the SD
 a controller hot-plugged or unplugged between the press and the menu's next frame must not lose a
 press the player was allowed, nor replay one that was refused. No game, controller or desktop.
 """
+import argparse
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,8 +27,12 @@ def block(text, marker):
 
 
 def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cxx", default="g++")
+    a = p.parse_args()
     menu = (ROOT / 'gpu/vk/vk_menu.cpp').read_text()
     tick = menu[menu.index('void menu_tick() {'):]
+    repeat = tick[tick.index('    {   // holding an arrow or the D-pad repeats it'):tick.index('    const bool can_clear_control')]
     poll = tick[tick.index('    enum { K_N ='):tick.index('    // (longshot) the gamepads')]
     disp = (ROOT / 'host/display.c').read_text()
     hid = (ROOT / 'host/nn_hid.c').read_text()
@@ -36,13 +43,16 @@ def main():
     assert 'int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }' in hid
     assert 'hos_keyboard_counts,' in backend, 'the host table must wire the policy'
     assert backend.index('hos_binding_is_default,') < backend.index('hos_keyboard_counts,')
-    assert '(keyboard_enabled[i] && held[i])' in tick, 'suppressed arrows must not repeat'
+    assert '(keyboard_enabled[i] && held[i] && held_ok[i])' in tick, 'suppressed arrows must not repeat'
+    assert 'if (down && !held[i]) held_ok[i] = press[i] || keyboard_enabled[i];' in tick, 'a hold\'s acceptance is taken at its press'
     # the window records a press only when the row allowed it at that moment (the race fix this test runs)
     win = disp[disp.index('case WM_KEYDOWN: {'):disp.index('case WM_SYSKEYDOWN:')]
     assert 'if (first && (counts || way_out)) hos_vk_note_key_press((unsigned)wp);' in win, \
         'the window must record presses under the policy of their own moment'
     source = r'''
 #include <cstdio>
+#include <cstdint>
+#include <atomic>
 #include <cstdlib>
 #include <initializer_list>
 using LONG = int;
@@ -53,8 +63,13 @@ enum { VK_INSERT=45, VK_UP=38, VK_DOWN=40, VK_LEFT=37, VK_RIGHT=39,
        VK_TAB=9, VK_PRIOR=33, VK_NEXT=34, VK_HOME=36, VK_END=35, VK_F10=121,
        HOS_OPT_KEYBOARD=54 };
 static LONG pad_count_now;
+enum { HOS_PAD_UP=11, HOS_PAD_DOWN=12, HOS_PAD_LEFT=13, HOS_PAD_RIGHT=14 };
+
 static int mode, current_key, pending_key, want_key;
 static bool focused=true, pad_last;
+static std::atomic<bool> open_now{true};
+static int listening=0; static uint64_t raw=0;
+static int64_t fake_t=1000000000LL; static int64_t prof_now() { return fake_t; }   // (never 0: held_since's sentinel)
 static int rx_option(int id, int fallback) { return id==HOS_OPT_KEYBOARD ? mode : fallback; }
 // POLICY
 static void mic_test_tick(bool) {}   // (menu_tick's MicTick guard)
@@ -82,6 +97,7 @@ static bool polled(int key) {
     current_key=key; pending_key=0;
     h.take_key_press=nullptr; h.keyboard_counts=keyboard_counts;
     // POLL
+    // REPEAT
     return ACCEPTED();
 }
 // The Windows path: the press was recorded at its own moment; this is the menu's next frame,
@@ -90,6 +106,7 @@ static bool drained() {
     current_key=0;
     h.take_key_press=take_key_press; h.keyboard_counts=keyboard_counts;
     // POLL
+    // REPEAT
     if (pending_key) { std::fputs("FAIL: a queued press the menu declined was not consumed\n",stderr); std::exit(1); }
     return ACCEPTED();
 }
@@ -137,6 +154,19 @@ int main() {
     opts.menu_shortcut=1; want_key=VK_INSERT; mode=2; pad_count_now=1; win_keydown(VK_INSERT);
     if (drained()) fail("Insert accepted with its shortcut row off",VK_INSERT);
     opts.menu_shortcut=2;
+    // (issue #1563) an arrow held while Auto refused it must not start repeating when the controller goes away
+    want_key=VK_UP; fake_t=1000000000LL; mode=0; pad_count_now=1; current_key=VK_UP;
+    polled(VK_UP);                                  // refused: the pad is there
+    fake_t += 400000000LL; pad_count_now=0;          // 0.4 s on, the pad goes away, the key is still held
+    if (polled(VK_UP)) fail("a refused hold repeated after the controller left",VK_UP);
+    fake_t += 800000000LL;                           // and 0.8 s after the flip
+    if (polled(VK_UP)) fail("a refused hold repeated once the repeat delay passed",VK_UP);
+    // ...and an accepted hold still repeats
+    current_key=0; polled(0);                        // released
+    fake_t=1000000000LL; mode=1; pad_count_now=1; current_key=VK_UP;
+    if (!polled(VK_UP)) fail("On refused the arrow",VK_UP);
+    fake_t += 400000000LL;
+    if (!polled(VK_UP)) fail("an accepted hold did not repeat",VK_UP);
     want_key=VK_F1; focused=false; win_keydown(VK_F1);
     if (drained()) fail("unfocused window accepted shortcut (queued)",VK_F1);
     focused=true;
@@ -144,12 +174,12 @@ int main() {
               "neither loses an allowed press nor replays a refused one; queued declines are consumed; "
               "emergency shortcuts remain");
 }
-'''.replace('// POLICY', policy).replace('    // POLL', poll)
+'''.replace('// POLICY', policy).replace('    // POLL', poll).replace('    // REPEAT', repeat)
     with tempfile.TemporaryDirectory(prefix='keyboard-menu-', dir=os.environ.get('TMPDIR')) as folder:
         src = Path(folder) / 'fixture.cpp'
         exe = Path(folder) / 'fixture'
         src.write_text(source)
-        subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(exe)], check=True)
+        subprocess.run([a.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

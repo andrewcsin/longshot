@@ -571,7 +571,7 @@ def main():
     reset_start = tick.index("                        host->bind(HOS_BIND_PAD, -1, 0, 0);")
     reset_controls = tick[reset_start:tick.index("\n                    }", reset_start)]
     keyboard = (KEYBOARD.replace("// OPTIONS", options.group(0)).replace("// TX_MENU_SHORTCUT", tx)
-                .replace("    // KEY_POLL", key_poll).replace("    // ESC_BLOCK", esc_block)
+                .replace("    // KEY_POLL", key_poll + "\n    (void)held_ok;").replace("    // ESC_BLOCK", esc_block)
                 .replace("// INI_KEY", ini_key).replace("// BIND_NAMES", bind_names)
                 .replace("// TOGGLE_HELPERS", menu[menu.index("bool has_toggle(int button) {"):menu.index("// a pad input's name")])
                 .replace("// SAVE", block(menu, "void save()"))

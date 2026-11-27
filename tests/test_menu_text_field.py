@@ -186,7 +186,7 @@ uint32_t pad_raw_now = 0;
 @@PAD_RAW@@
 void routed_tick() {
     const bool mine = true;
-    bool pad_last = false, held[5] = {};
+    bool pad_last = false, held[5] = {}, held_ok[5] = {true, true, true, true, true};
     const int listening = 0;
     std::fill(std::begin(press), std::end(press), false);
     @@PAD_POLL@@

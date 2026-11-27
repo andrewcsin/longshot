@@ -76,7 +76,7 @@ static volatile LONG keyboard_dropped_noted;   /* (Auto's note said once a run) 
 static int keyboard_counts(int vk) {
     if (vk >= 0x01 && vk <= 0x06 && vk != 0x03) return 1;   /* (VK_LBUTTON to VK_XBUTTON2 but VK_CANCEL: the mouse's buttons) */
     const int mode = rx_option(HOS_OPT_KEYBOARD, 1);   /* (On when the renderer cannot answer: the row's default) */
-    const int no_pad = pad_count_now == 0;
+    const int no_pad = __atomic_load_n(&pad_count_now, __ATOMIC_ACQUIRE) == 0;   /* (pads_read stores it atomically) */
     /* (no controller and the menu open: the keyboard drives the menu whatever the row says, or Off would leave a player
        without a mouse unable to set it back to On. Gameplay's key() refuses the keyboard while the menu is open, so this
        is the menu's input alone.) */
@@ -1021,15 +1021,15 @@ void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
     out[1] = active ? b : 0;
 }
 
-static volatile int xinput_pads_now;   /* (xinput_poll: the controllers XInput has, while it is polled) */
-int hos_xinput_pads(void) { return xinput_pads_now; }   /* (host/prompts.c: Auto's face) */
+static volatile LONG xinput_pads_now;   /* (xinput_poll: the controllers XInput has, while it is polled) */
+int hos_xinput_pads(void) { return (int)__atomic_load_n(&xinput_pads_now, __ATOMIC_ACQUIRE); }   /* (host/prompts.c: Auto's face) */
 
 /* (longshot) XInput's controllers, read on a thread of their own (xinput_main), never on the game's: XInputGetState on
    a slot with no controller in it is slow (it looks for the device again, a millisecond or more, longer with Bluetooth
    or a virtual pad's driver installed), and with no controller SDL reads, the game's input read asked all four empty
    slots each second, in one read. Players on a keyboard and mouse got that hitch every second, and a controller
    plugged in "raised the frame rate". pads_read now takes the thread's last reading. */
-static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
+static int xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
     static int64_t retry[XUSER_MAX_COUNT];
     static int was_connected[XUSER_MAX_COUNT];
     uint64_t raw = 0;
@@ -1064,15 +1064,11 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         if (xinput_get((DWORD)p, &xs) != ERROR_SUCCESS) {
             if (was_connected[p]) hos_log("hid: controller %d disconnected", p);
             was_connected[p] = 0;
-            int any = 0;
-            for (int q = 0; q < XUSER_MAX_COUNT; q++) any |= was_connected[q];
-            xinput_pads_now = any;
             retry[p] = now + 1000000000LL;
             continue;
         }
         if (!was_connected[p]) hos_log("hid: controller %d connected", p);
         was_connected[p] = 1;
-        xinput_pads_now = 1;
         const WORD w = xs.Gamepad.wButtons;
         for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
             if (w & map[i].x) raw |= 1ULL << map[i].b;
@@ -1088,7 +1084,11 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         if (rx_option(17, 0)) v[3] = -v[3];
         stick_max(s, v);
     }
+    int live = 0;
+    for (int q = 0; q < XUSER_MAX_COUNT; q++) live += was_connected[q] != 0;
+    __atomic_store_n(&xinput_pads_now, (LONG)live, __ATOMIC_RELEASE);
     *out_raw |= raw;
+    return live;
 }
 
 static SRWLOCK xinput_lock = SRWLOCK_INIT;
@@ -1097,10 +1097,12 @@ static int32_t xinput_stick[4];
 static volatile int64_t xinput_wanted_ns;   /* (pads_read wanted XInput's pads then: SDL had none, or HOS_XINPUT=1) */
 #define XINPUT_WANTED_NS 100000000LL        /* (wanted this recently: the thread reads) */
 
-static void xinput_publish(uint64_t raw, const int32_t s[4]) {
+static int xinput_connected;   /* (the controllers XInput has, published with its readings) */
+static void xinput_publish(uint64_t raw, const int32_t s[4], int connected) {
     AcquireSRWLockExclusive(&xinput_lock);
     xinput_raw = raw;
     memcpy(xinput_stick, s, sizeof xinput_stick);
+    xinput_connected = connected;
     ReleaseSRWLockExclusive(&xinput_lock);
 }
 
@@ -1114,20 +1116,24 @@ static DWORD WINAPI xinput_main(void *arg) {
         const int64_t now = hos_now_ns();
         uint64_t raw = 0;
         int32_t s[4] = {0};
+        static int last_live;
         const int wanted = now - __atomic_load_n(&xinput_wanted_ns, __ATOMIC_RELAXED) < XINPUT_WANTED_NS;
-        if (wanted) xinput_poll(now, &raw, s);
-        xinput_publish(raw, s);   /* (not wanted: nothing held, so a reading from before SDL took over never comes back) */
-        Sleep(wanted && xinput_pads_now ? 2 : 100);
+        const int live = wanted ? xinput_poll(now, &raw, s) : last_live;
+        if (wanted) last_live = live;
+        xinput_publish(raw, s, live);   /* (not wanted: nothing held, so a reading from before SDL took over never
+                                           comes back; the count is the last one read, so it does not flap to none
+                                           while nothing is asking) */
+        Sleep(wanted && __atomic_load_n(&xinput_pads_now, __ATOMIC_RELAXED) ? 2 : 100);
     }
     return 0;
 }
 
 /* XInput's pads into raw and s: the thread's last reading (started at the first ask), or read here where there are
    no threads */
-static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4]) {
+static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4], int *pads) {
     __atomic_store_n(&xinput_wanted_ns, now, __ATOMIC_RELAXED);
 #ifdef __EMSCRIPTEN__
-    xinput_poll(now, raw, s);
+    *pads = xinput_poll(now, raw, s);
 #else
     static volatile LONG started;
     if (!started && !InterlockedExchange(&started, 1)) {
@@ -1138,6 +1144,7 @@ static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4]) {
     AcquireSRWLockShared(&xinput_lock);
     *raw |= xinput_raw;
     memcpy(v, xinput_stick, sizeof v);
+    *pads = xinput_connected;
     ReleaseSRWLockShared(&xinput_lock);
     stick_max(s, v);
 #endif
@@ -1177,9 +1184,11 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
        Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested. */
     static int poll_xinput_env = -1;
     if (poll_xinput_env < 0) poll_xinput_env = env_on("HOS_XINPUT");
-    if (!sdl_pads || poll_xinput_env) xinput_read(now, &raw, s);
+    int xinput_pads = 0;
+    if (!sdl_pads || poll_xinput_env) xinput_read(now, &raw, s, &xinput_pads);
+    if (!sdl_pads && xinput_pads > 0) controlled = xinput_pads;   /* (XInput-only: no SDL pad to count it) */
     InterlockedExchange(&pad_raw_now, (LONG)raw);
-    InterlockedExchange(&pad_count_now, (LONG)controlled);
+    __atomic_store_n(&pad_count_now, (LONG)controlled, __ATOMIC_RELEASE);
     /* Back and Start together open the Insert menu (gpu/vk/vk_menu.cpp, for pads whose Home button the system
        keeps): they reach the game only one at a time */
     const uint64_t chord = 1ULL << HOS_PAD_BACK | 1ULL << HOS_PAD_START;

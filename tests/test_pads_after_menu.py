@@ -175,7 +175,7 @@ def main():
         block(hid, "static int pad_sprint_down("),
         block(hid, "void hos_filter_stick("),
         # (the XInput code before pads_read: its thread and its reading; never started here, SDL has the pads)
-        hid[hid.index("static volatile int xinput_pads_now;"):hid.index("static void pads_read(")],
+        hid[hid.index("static volatile LONG xinput_pads_now;"):hid.index("static void pads_read(")],
         block(hid, "static void pads_read("),
         # (read_input's `down`, the buttons down at this read, which the cut block fills for the player's input check below it;
         #  deck_builtin_input is read_input's local the cut block passes to pads_read)

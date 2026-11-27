@@ -401,6 +401,25 @@ export default {
     await reread(game);
     assert.deepEqual(game.menu.asked.slice(1), ["play recordings/20261121-131333-HyruleField_Child.jsonl 1"],
       "played with Drift correction's default, every update");
+    // (a playback started: the press closes the menu, which opens again on the page it kept)
+    game.menu.setRecordings({ files: ["recordings/20261121-131333-HyruleField_Child.jsonl"] });
+    await press(game, "recording_1");
+    game.menu.open(false);
+    await reread(game);
+    game.menu.setRecordings({ files: ["recordings/20261121-131333-HyruleField_Child.jsonl"], mode: 2, started: true,
+      frame: 60, end: 600, path: "recordings/20261121-131333-HyruleField_Child.jsonl" });
+    await reread(game);
+    game.menu.open(true);
+    await reread(game);
+    assert.deepEqual(drawnKeys(game), ["@back", "stop_playback", "last_recording", "recording_1"],
+      "opened again while it plays: Stop playback shown");
+    // (while it plays: Stop playback first, then the last recording (the one playing) and the folder's)
+    game.menu.setRecordings({ files: ["recordings/20261121-131333-HyruleField_Child.jsonl"], mode: 2, started: true,
+      frame: 60, end: 600, path: "recordings/20261121-131333-HyruleField_Child.jsonl" });
+    await reread(game);
+    assert.deepEqual(drawnKeys(game), ["@back", "stop_playback", "last_recording", "recording_1"],
+      "Stop playback shown while one plays");
+    assert.ok(shows(game, "Stop playback"));
   },
 
   "Back on a page is its @back control's; on the tabs it is the menu's own": async (game: Game, assert: Assert) => {

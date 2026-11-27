@@ -430,6 +430,10 @@ impl Core {
 
     /// Root `k`'s exit started at `start` (on the clock), from its last list.
     fn ghost(&mut self, k: Key, start: f64) {
+        // (one exit a root: an unmount and a remove in one commit both end it, and it leaves once)
+        if self.ghosts.iter().any(|g| g.key == k) {
+            return;
+        }
         let Some(r) = self.roots.get(&k).filter(|r| r.shown && !r.painted.list.is_empty()) else { return };
         let hud = match r.surface {
             Some(Surface::Hud { .. }) => true,

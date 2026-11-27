@@ -217,6 +217,8 @@ export interface View {
   readonly tab: number;
   readonly page: { readonly id: string; readonly label: string } | null;
   readonly asking: Asking | null;
+  /** The page Back left (its link takes the focus again), null none. */
+  readonly came?: string | null;
 }
 
 export const START: View = { tab: 0, page: null, asking: null };

@@ -1593,26 +1593,36 @@ impl Core {
         };
         let painted = paint::paint_root(&r.layout, doc, &mut cx);
         self.work.paints += 1;
+        let auto_of = |h: &paint::Hit| h.props.auto_focus && !h.props.disabled && h.kind.focusable();
+        let mut was_auto: Vec<u32> = Vec::new();
         if let Some(r) = self.roots.get_mut(&k) {
+            was_auto = r.painted.hits.iter().filter(|h| auto_of(h)).map(|h| h.id).collect();
             r.painted = painted;
             r.dirty = false;
             r.repaint = false;
         }
-        // (the focused control gone from a root that stays (a page swapped for a question in the same hosted page): the
-        //  root's autoFocus control takes the focus, as it would have as the window opened)
-        let lost = match self.focus {
-            Some(f) => f.0 == k.0 && self.hit(f).is_none(),
-            None => self.window_focus == Some(k),
+        // (a root that stays open: the focused control gone (a page swapped for a question in the same hosted page),
+        //  or an autoFocus control new in it while the focus is the root's (a link Back came to, a question's
+        //  default): that autoFocus control takes the focus, as it would have as the window opened)
+        let ours = match self.focus {
+            Some(f) => f.0 == k.0,
+            None => self.window_focus == Some(k) || self.hosted.is_some_and(|h| h.0 == k),
         };
-        if lost && !self.want_focus.iter().any(|w| w.0 == k) {
+        let lost = match self.focus {
+            Some(f) => ours && self.hit(f).is_none(),
+            None => ours,
+        };
+        if ours && !self.want_focus.iter().any(|w| w.0 == k) {
             let auto = self.roots.get(&k).and_then(|r| {
-                r.painted
-                    .hits
-                    .iter()
-                    .find(|h| h.props.auto_focus && !h.props.disabled && h.kind.focusable())
+                let hits = &r.painted.hits;
+                hits.iter()
+                    .find(|h| auto_of(h) && !was_auto.contains(&h.id))
+                    .or_else(|| if lost { hits.iter().find(|h| auto_of(h)) } else { None })
                     .map(|h| h.id)
             });
-            if let Some(id) = auto {
+            if let Some(id) = auto
+                && self.focus != Some((k.0, id))
+            {
                 self.set_focus(Some((k.0, id)));
             }
         }

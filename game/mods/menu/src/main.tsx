@@ -281,6 +281,8 @@ interface RowProps {
   readonly s: SettingsHostRow;
   readonly ask: (a: Asking) => void;
   readonly open: (id: string, label: string) => void;
+  /** A link's: the page Back left, its link focused again (autoFocus). */
+  readonly came?: string | null;
   /** Its Field's style (`st.beside` beside a button). */
   readonly style?: StyleRef;
 }
@@ -451,6 +453,7 @@ function SettingLineOf(props: RowProps): UiNode {
     case "link":
       return (
         <Button label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
+          autoFocus={d.kind === "link" && !!props.came && d.opens === props.came}
           onPress={() => (d.kind === "link" ? open(d.opens, d.label) : press(d, ask))}>
           <Text>{d.kind === "link" ? `${d.label} >` : d.label}</Text>
           {d.kind === "button" && s.text ? <Text style={st.muted}>{s.text}</Text> : null}
@@ -505,8 +508,8 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
 const SettingLine = memo(SettingLineOf);
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. */
-function PageRowsOf({ data, page, ask, open }: { data: Data; page: string; ask: (a: Asking) => void;
-  open: (id: string, label: string) => void }) {
+function PageRowsOf({ data, page, ask, open, came }: { data: Data; page: string; ask: (a: Asking) => void;
+  open: (id: string, label: string) => void; came?: string | null }) {
   const out: UiNode[] = [];
   let section: UiNode[] | null = null;
   let title = "";
@@ -528,7 +531,8 @@ function PageRowsOf({ data, page, ask, open }: { data: Data; page: string; ask: 
       continue;   // (the meter only while the test runs, as the renderer's row was)
     const line = l.row.key === "microphone_level" ? <MicLine key={l.row.key} d={l.row} status={data.status} />
       : l.row.key === "no_recordings" ? <NoRecordings key={l.row.key} d={l.row} />
-      : <SettingLine key={l.row.key} d={l.row} s={l.state} ask={ask} open={open} />;
+      : <SettingLine key={l.row.key} d={l.row} s={l.state} ask={ask} open={open}
+        came={l.row.kind === "link" ? came : undefined} />;
     if (section)
       (section as UiNode[]).push(line);
     else
@@ -542,6 +546,7 @@ function PageRowsOf({ data, page, ask, open }: { data: Data; page: string; ask: 
  *  meter (the status, while the test runs), the page or the callbacks; a view's change alone (a question asked, the
  *  page before kept a frame) or a status that moves nothing shown draws none of it again. */
 const PageRows = memo(PageRowsOf, (a, b) => a.page === b.page && a.ask === b.ask && a.open === b.open
+  && a.came === b.came
   && a.data.decls === b.data.decls && a.data.rows === b.data.rows
   && (a.data.status === b.data.status || ((a.data.status.mic.state & 1) === 0 && (b.data.status.mic.state & 1) === 0)));
 
@@ -677,7 +682,7 @@ function Menu() {
     return (
       <Page>
         <Body>
-          <Button focusKey="@back" autoFocus onPress={() => setView({ ...view, page: null })}>{`< ${p.label}`}</Button>
+          <Button focusKey="@back" autoFocus onPress={() => setView({ ...view, page: null, came: p.id })}>{`< ${p.label}`}</Button>
           <Section title={title}>
             {p.id === ABOUT ? <AboutPage /> : <PageRows data={data} page={p.id} ask={ask} open={open} />}
           </Section>
@@ -697,9 +702,9 @@ function Menu() {
         ) : (
           <Box key={tab.key} style={st.fill}>
             <Body>
-              <PageRows data={data} page={tab.key} ask={ask} open={open} />
+              <PageRows data={data} page={tab.key} ask={ask} open={open} came={view.came ?? null} />
               {tab.key === "debug" ? (
-                <Button focusKey={ABOUT} help={t("The third-party parts Longshot is built with, and their licences.")}
+                <Button focusKey={ABOUT} autoFocus={view.came === ABOUT} help={t("The third-party parts Longshot is built with, and their licences.")}
                   onPress={() => open(ABOUT, t("About"))}>
                   {`${t("About")} >`}
                 </Button>

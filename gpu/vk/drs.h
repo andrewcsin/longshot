@@ -9,7 +9,8 @@
 // - Fast step-down: 3 consecutive ~1 s play windows of GPU overload (>92% budget and native FPS <90% target).
 // - CPU-bound guard: never steps down when GPU time is <75% of budget, even if native FPS is below target.
 // - Slow conservative step-up (zero seesaw): only after post-step-down cooldown elapses AND 10 consecutive ~1 s
-//   play windows of clear headroom (<68% budget, projected next-stop GPU time <85% budget, native FPS >=95% target).
+//   play windows of clear GPU headroom (<68% budget and projected next-stop GPU time <85% budget). Not gated on
+//   native FPS so CPU-bound iGPUs starting at 67% recover resolution cleanly when the GPU has ample headroom.
 //   Step-down right after a recent step-up doubles the cooldown (up to kMaxCooldownWindows) to prevent oscillation.
 #pragma once
 
@@ -24,7 +25,6 @@ constexpr float kCpuBoundGpuShare = 0.75f;
 constexpr float kStepDownGpuShare = 0.92f;
 constexpr float kStepDownFpsShare = 0.90f;
 constexpr float kStepUpGpuShare = 0.68f;
-constexpr float kStepUpFpsShare = 0.95f;
 constexpr float kProjectedStepUpCap = 0.85f;
 constexpr int kStepDownWindows = 3;
 constexpr int kStepUpWindows = 10;
@@ -133,16 +133,16 @@ inline int initial_stop(int upscaler, bool integrated_gpu) {
     return best;
 }
 
-/// Native target frame rate (never FG-multiplied): honors caps <= 60 (e.g. 30, 40, 60); when uncapped (0) or > 60,
-/// targets min(60, display_hz) native FPS. Under FIFO V-Sync with a fixed frame-generation multiplier (e.g. 2x on a
-/// 60 Hz display), FIFO caps native output to display_hz / fg_fixed_mult (30 FPS on 60 Hz @ 2x), so the native budget
-/// follows that physical ceiling instead of falsely treating 30 FPS as overload.
+/// Native target frame rate (never FG-multiplied): honors positive caps (including > 60 such as 90, 120, 144);
+/// when uncapped (0), targets 60 native FPS. Under FIFO V-Sync (`fifo_vsync == true`), clamps to `display_hz`
+/// — or `display_hz / fg_fixed_mult` with a fixed frame-generation multiplier (e.g. 30 FPS on 60 Hz @ 2x) —
+/// so the native budget follows the physical FIFO ceiling without clamping V-Sync-off / Mailbox runs.
 inline float target_fps(int cap_fps, int display_hz, bool framegen_active,
                         bool fifo_vsync = false, int fg_fixed_mult = 0) {
-    float t = (cap_fps > 0 && cap_fps <= 60) ? (float)cap_fps : 60.0f;
-    if (display_hz > 0) {
+    float t = cap_fps > 0 ? (float)cap_fps : 60.0f;
+    if (fifo_vsync && display_hz > 0) {
         float hz_cap = (float)display_hz;
-        if (framegen_active && fifo_vsync && fg_fixed_mult >= 2)
+        if (framegen_active && fg_fixed_mult >= 2)
             hz_cap = std::max(15.0f, hz_cap / (float)fg_fixed_mult);
         if (hz_cap < t) t = hz_cap;
     }
@@ -253,16 +253,16 @@ inline Result update(State& st, const Sample& s) {
 
     st.over_windows = 0;
 
-    // Conservative step-up: only after cooldown has elapsed, with clear GPU headroom, projected next-stop GPU time
-    // safely inside budget (preventing seesaw on coarse steps like 75% -> 100%), and native FPS holding target.
+    // Conservative step-up: only after cooldown has elapsed, with clear GPU headroom and projected next-stop GPU time
+    // safely inside budget (preventing seesaw on coarse steps like 75% -> 100%). Not gated on native FPS so CPU-bound
+    // iGPUs starting at 67% recover resolution cleanly when GPU headroom permits.
     if (idx + 1 < count && !cooling) {
         const int next_id = stops[idx + 1];
         const int next_pct = ur::percent(next_id);
         const float scale = (float)next_pct / (float)cur_pct;
         const float projected_gpu = s.gpu_ms * (0.35f + 0.65f * scale * scale);
         const bool clear_headroom = s.gpu_ms < kStepUpGpuShare * budget &&
-                                    projected_gpu < kProjectedStepUpCap * budget &&
-                                    s.native_fps >= kStepUpFpsShare * target;
+                                    projected_gpu < kProjectedStepUpCap * budget;
         if (clear_headroom) {
             if (++st.under_windows >= kStepUpWindows) {
                 st.resolution_id = next_id;

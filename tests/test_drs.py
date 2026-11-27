@@ -128,19 +128,28 @@ static void test_target_budgets_and_framegen() {
     CHECK(approx(drs::target_fps(60, 120, false), 60.0f));
     CHECK(approx(drs::target_budget_ms(60, 120, false), 16.667f));
     CHECK(approx(drs::target_fps(60, 120, true), 60.0f));
-    // Uncapped or >60 targets min(60, display_hz) native FPS
+    // Uncapped (0) defaults to 60 native FPS; positive caps > 60 (90, 120, 144) are honored directly
     CHECK(approx(drs::target_fps(0, 120, false), 60.0f));
-    CHECK(approx(drs::target_fps(120, 120, false), 60.0f));
     CHECK(approx(drs::target_fps(0, 120, true), 60.0f));
-    CHECK(approx(drs::target_fps(144, 144, true), 60.0f));
-    CHECK(approx(drs::target_fps(0, 48, true), 48.0f));
-    CHECK(approx(drs::target_budget_ms(0, 48, true), 1000.0f / 48.0f));
+    CHECK(approx(drs::target_fps(90, 120, false), 90.0f));
+    CHECK(approx(drs::target_fps(120, 120, false), 120.0f));
+    CHECK(approx(drs::target_budget_ms(120, 120, false), 1000.0f / 120.0f));
+    CHECK(approx(drs::target_fps(144, 144, true), 144.0f));
     CHECK(approx(drs::target_fps(60, 0, true), 60.0f));
-    // 60 Hz display + FIFO V-Sync + fixed 2x FG caps native frames at 30 FPS (33.33 ms budget, no false overload)
+    // V-Sync off / Mailbox (fifo_vsync == false) must NOT clamp target to display_hz
+    CHECK(approx(drs::target_fps(0, 48, true, false), 60.0f));
+    CHECK(approx(drs::target_fps(90, 60, false, false), 90.0f));
+    CHECK(approx(drs::target_fps(120, 60, true, false, 2), 120.0f));
+    CHECK(approx(drs::target_fps(60, 60, true, false, 2), 60.0f));
+    // FIFO V-Sync (fifo_vsync == true) clamps normal and fixed-FG targets to display_hz / fg_fixed_mult
+    CHECK(approx(drs::target_fps(0, 48, true, true), 48.0f));
+    CHECK(approx(drs::target_budget_ms(0, 48, true, true), 1000.0f / 48.0f));
+    CHECK(approx(drs::target_fps(90, 60, false, true), 60.0f));
+    CHECK(approx(drs::target_fps(120, 60, false, true), 60.0f));
     CHECK(approx(drs::target_fps(60, 60, true, true, 2), 30.0f));
     CHECK(approx(drs::target_budget_ms(60, 60, true, true, 2), 33.333f));
+    CHECK(approx(drs::target_fps(120, 120, true, true, 2), 60.0f));
     CHECK(approx(drs::target_fps(60, 120, true, true, 2), 60.0f));
-    CHECK(approx(drs::target_fps(60, 60, true, false, 2), 60.0f));
     CHECK(approx(drs::target_fps(60, 60, true, true, 0), 60.0f));
 
     // Active while Frame Generation is enabled (native FPS fed, not multiplied display FPS)
@@ -154,6 +163,22 @@ static void test_target_budgets_and_framegen() {
     r = drs::update(st, make_sample(32.0f, 900.0f, 25.0f, ur::FSR3, 30, 120, true, true));
     CHECK(r.action == drs::Action::StepDown && r.old_percent == 67 && r.new_percent == 58);
     CHECK(approx(r.budget_ms, 33.333f));
+
+    // 120 FPS cap (8.333 ms native budget): discrete GPU steps down at 8.0 ms / 95 fps and recovers at 5.0 ms
+    drs::State hi{};
+    for (int i = 0; i < drs::kStepDownWindows - 1; i++) {
+        r = drs::update(hi, make_sample(8.0f, 1000.0f, 95.0f, ur::FSR3, 120, 120, false, false));
+        CHECK(r.action == drs::Action::Hold);
+    }
+    r = drs::update(hi, make_sample(8.0f, 1000.0f, 95.0f, ur::FSR3, 120, 120, false, false));
+    CHECK(r.action == drs::Action::StepDown && r.old_percent == 100 && r.new_percent == 92);
+    CHECK(approx(r.budget_ms, 1000.0f / 120.0f));
+    bool hi_recovered = false;
+    for (int i = 0; i < drs::kStepDownCooldownWindows + drs::kStepUpWindows + 2; i++) {
+        r = drs::update(hi, make_sample(5.0f, 1000.0f, 120.0f, ur::FSR3, 120, 120, false, false));
+        if (r.action == drs::Action::StepUp && r.new_percent == 100) hi_recovered = true;
+    }
+    CHECK(hi_recovered && ur::percent(hi.resolution_id) == 100);
 }
 
 static void test_overload_stepdown_and_floor() {
@@ -188,11 +213,45 @@ static void test_cpu_bound_guard() {
         const auto r = drs::update(st, make_sample(10.5f, 1400.0f, 38.0f, ur::FSR3, 60, 120, false, false));
         CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 100);
     }
-    // Also test on iGPU starting at 67%: CPU-bound must neither step down nor step up while FPS is below target
+    // iGPU starting at 67% with GPU at 12.0 ms (72% of budget: below 75% CPU-bound guard, above 68% step-up) holds 67%
     drs::State st2{};
     for (int w = 0; w < 30; w++) {
-        const auto r = drs::update(st2, make_sample(9.0f, 1400.0f, 40.0f, ur::FSR3, 60, 120, false, true));
+        const auto r = drs::update(st2, make_sample(12.0f, 1400.0f, 40.0f, ur::FSR3, 60, 120, false, true));
         CHECK(r.action == drs::Action::Hold && ur::percent(st2.resolution_id) == 67);
+    }
+}
+
+static void test_cpu_bound_recovery() {
+    // 1. iGPU starting at 67%, CPU-limited at 40 FPS with GPU time scaling mildly from 7.5 ms at 67%:
+    //    never steps down and climbs cleanly to 92% (where GPU = 11.5 ms > 68% budget) without seesawing.
+    {
+        drs::State st{};
+        int downs = 0, ups = 0;
+        for (int w = 0; w < 150; w++) {
+            const int pct = ur::percent(drs::effective_resolution(st, 0, ur::FSR3, true, true));
+            const float scale = (float)pct / 67.0f;
+            const float gpu = 3.0f + 4.5f * scale * scale;   // 67% -> 7.5 ms, 75% -> 8.6 ms, 83% -> 9.9 ms, 92% -> 11.5 ms
+            const auto r = drs::update(st, make_sample(gpu, 1400.0f, 40.0f, ur::FSR3, 60, 120, false, true));
+            if (r.action == drs::Action::StepDown) downs++;
+            if (r.action == drs::Action::StepUp) ups++;
+        }
+        CHECK(downs == 0);
+        CHECK(ups == 3);
+        CHECK(ur::percent(st.resolution_id) == 92);
+    }
+
+    // 2. iGPU starting at 67%, CPU-limited at 40 FPS with very low GPU time (6.5 ms) recovers all the way to 100%
+    {
+        drs::State st{};
+        int downs = 0, ups = 0;
+        for (int w = 0; w < 80; w++) {
+            const auto r = drs::update(st, make_sample(6.5f, 1400.0f, 40.0f, ur::FSR3, 60, 120, false, true));
+            if (r.action == drs::Action::StepDown) downs++;
+            if (r.action == drs::Action::StepUp) ups++;
+        }
+        CHECK(downs == 0);
+        CHECK(ups == 4);   // 67 -> 75 -> 83 -> 92 -> 100
+        CHECK(ur::percent(st.resolution_id) == 100);
     }
 }
 
@@ -345,6 +404,7 @@ int main() {
     test_target_budgets_and_framegen();
     test_overload_stepdown_and_floor();
     test_cpu_bound_guard();
+    test_cpu_bound_recovery();
     test_low_draw_menu_pause();
     test_stepup_hysteresis_and_zero_seesaw();
     test_switch_bypass_and_saved_resolution();
@@ -596,17 +656,42 @@ def check_wiring():
 
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     need("gpu/vk/vk_menu.cpp", menu, 'env_on_or("RX_VK_DRS", 1)')
+    need("gpu/vk/vk_menu.cpp", menu, "std::atomic<uint32_t> drs_snapshot")
+    need("gpu/vk/vk_menu.cpp", menu, "std::atomic<bool> drs_probe_dirty")
+    need("gpu/vk/vk_menu.cpp", menu, "void drs_publish_snapshot()")
+    if "static void probe_upscalers_soon(" in menu:
+        probe = block(menu, "static void probe_upscalers_soon(")
+        if "drs_publish_snapshot(" in probe:
+            print("FAIL: detached probe_upscalers_soon must not call drs_publish_snapshot (locks menu_mu)", file=sys.stderr)
+            ok = False
+        need("vk_menu.cpp probe_upscalers_soon", probe, "drs_probe_dirty.store(true")
     need("gpu/vk/vk_menu.cpp", menu, "bool menu_drs_enabled()")
     need("gpu/vk/vk_menu.cpp", menu, "void menu_drs_tick(")
     need("gpu/vk/vk_menu.cpp", menu, "bool effective_resolution_auto()")
     need("gpu/vk/vk_menu.cpp", menu, "int effective_resolution_scale()")
     need("gpu/vk/vk_menu.cpp", menu, "vk: drs:")
+    if "bool effective_resolution_auto()" in menu:
+        era = block(menu, "bool effective_resolution_auto()")
+        need("vk_menu.cpp effective_resolution_auto", era, "drs_load_snapshot()")
+        if "opts.resolution" in era or "upscaler()" in era:
+            print("FAIL: effective_resolution_auto must read only the atomic snapshot", file=sys.stderr)
+            ok = False
+    if "int effective_resolution_scale()" in menu:
+        ers = block(menu, "int effective_resolution_scale()")
+        need("vk_menu.cpp effective_resolution_scale", ers, "drs_load_snapshot()")
+        if "opts.resolution" in ers or "upscaler()" in ers:
+            print("FAIL: effective_resolution_scale must read only the atomic snapshot", file=sys.stderr)
+            ok = False
     if "void set_row(" in menu:
         sr = block(menu, "void set_row(")
         need("vk_menu.cpp set_row", sr, "drs_reset();")
     if "void menu_drs_tick(" in menu:
         tick = block(menu, "void menu_drs_tick(")
         need("vk_menu.cpp menu_drs_tick", tick, "if (!drs_enabled()) return;")
+        need("vk_menu.cpp menu_drs_tick", tick, "VK_PRESENT_MODE_FIFO_KHR")
+        need("vk_menu.cpp menu_drs_tick", tick, "VK_PRESENT_MODE_FIFO_RELAXED_KHR")
+        need("vk_menu.cpp menu_drs_tick", tick, "framegen_now()")
+        need("vk_menu.cpp menu_drs_tick", tick, "drs_publish_snapshot();")
         if "if (!drs_enabled()) return;" in tick and "std::lock_guard" in tick:
             if tick.index("if (!drs_enabled()) return;") > tick.index("std::lock_guard"):
                 print("FAIL: menu_drs_tick must short-circuit before locking menu_mu", file=sys.stderr)
@@ -614,6 +699,8 @@ def check_wiring():
         if "opts.resolution =" in tick or "save();" in tick:
             print("FAIL: menu_drs_tick must never mutate opts.resolution or call save()", file=sys.stderr)
             ok = False
+    preset = (ROOT / "gpu/vk/menu/preset.cpp").read_text(encoding="utf-8")
+    need("gpu/vk/menu/preset.cpp", preset, "drs_publish_snapshot();")
 
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     need("gpu/vk/vk_replay.cpp", replay, "if (menu_drs_enabled())")

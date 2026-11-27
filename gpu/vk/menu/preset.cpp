@@ -63,6 +63,7 @@ void apply_preset(int p) {
     // its resolution is DLSS's nearest mode)
     if (p > 0) opts.resolution = ur::snap_render(upscaler(), opts.resolution);   // (a slider stop kept)
     opts.budget = p;   // (Custom chosen on this row: none, as before)
+    drs_publish_snapshot();
 }
 /// (#2434 f) Auto (this PC) chosen (on the row, a first start, the hardware changed): the renderer's part, its tier's mip
 /// trimming and its tuning begun again. The rows are the game's (engine_rules preset_lines)
@@ -86,6 +87,7 @@ void apply_auto() {
     auto_tuning = {};
     opts.preset = kAutoPreset;   // (apply_preset set the tier's number)
     auto_for = auto_fp;          // (chosen for this PC, whether at a start or on the menu's row)
+    drs_publish_snapshot();
 }
 #endif
 

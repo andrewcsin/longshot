@@ -1479,7 +1479,7 @@ impl HooksApi for Services {
         };
         let mut h = self.hooks.borrow_mut();
         let Some(s) = h.snaps.get_mut(cx.mod_id) else {
-            return Err(ApiError::argument("the mod's mod.json declares no snapshot (\"snapshot\": names and types)"));
+            return Err(ApiError::argument("its manifest (mod.toml) declares no snapshot (snapshot: names and types)"));
         };
         let mut words = s.words.clone();
         for (name, v) in &o {

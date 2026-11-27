@@ -12,7 +12,7 @@
 //           and when the host has them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
 //           ({get(id), set(id, value), onChange(fn), spec(id)}: longshot/settings' get and set, fn subscribed to its
 //           changed event, called with its payload { id, by } or, from an older host, the id, and a declared setting's
-//           description as JSON text for <SettingRow>, "null" for an id mod.json does not declare); without requestFlush a batch is
+//           description as JSON text for <SettingRow>, "null" for an id its manifest does not declare); without requestFlush a batch is
 //           committed from a promise job; project(x, y, z) -> { x, y, visible, depth } or null (ui.project's: the host's
 //           projection of this frame's view) and actorRef(v) -> [id, generation] or null (an Actor handle's, for a World's at)
 //   api     { game, longshot, permissions }: the mod's own (frozen) objects of the modules "longshot/game", "longshot"
@@ -1168,7 +1168,7 @@
     }
   }
 
-  /** [value, set] of one of the mod's declared settings (mod.json "settings", spec 11.5) */
+  /** [value, set] of one of the mod's declared settings (its manifest's "settings", spec 11.5) */
   function useSetting(id) {
     const [hk, first] = hook("useSetting", "useSetting");
     const s = hasOwn.call(native, "settings") ? native.settings : undefined;   // (its own, never one inherited)
@@ -1248,7 +1248,7 @@
     const need = PERMISSION_OF[surface];
     if (need ? !P.has(need) : !UI_PERMISSIONS.some((p) => P.has(p)))
       throw new L.PermissionError("longshot/ui: " + (need ? "a " + host + " needs the permission \"" + need + "\""
-        : "filling a slot needs ui.hud, ui.window or ui.settings") + ": mod.json's \"permissions\" must ask for it, "
+        : "filling a slot needs ui.hud, ui.window or ui.settings") + ": its manifest's (mod.toml) \"permissions\" must ask for it, "
         + "and the player must grant it", { permission: need || "ui.hud" });
   }
 
@@ -1781,7 +1781,7 @@
   internal(VirtualList, "List");
 
   /** settingSpec(id): one of the mod's declared settings as its row takes it ({ id, type, label, help, options, min, max,
-   *  step, unit, maxLength, secret, restart }), null for an id mod.json does not declare: the kit's SettingRow reads it */
+   *  step, unit, maxLength, secret, restart }), null for an id its manifest does not declare: the kit's SettingRow reads it */
   function settingSpec(id) {
     const s = hasOwn.call(native, "settings") ? native.settings : undefined;
     if (!s || typeof s.spec !== "function")
@@ -2103,7 +2103,7 @@
    *  when there is no gameplay view (the title screen, a load). Needs state.read */
   function project(position) {
     if (P && typeof P.has === "function" && !P.has("state.read"))
-      throw new L.PermissionError("longshot/ui project(): needs the permission \"state.read\": mod.json's "
+      throw new L.PermissionError("longshot/ui project(): needs the permission \"state.read\": its manifest's (mod.toml) "
         + "\"permissions\" must ask for it, and the player must grant it", { permission: "state.read" });
     const v = vec3(position, "project()'s position");
     if (typeof native.project !== "function")

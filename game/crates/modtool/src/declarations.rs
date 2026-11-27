@@ -1,5 +1,5 @@
 //! A library mod's published declarations, `mod.d.ts` (spec 9.8; docs/modding/mods-together.md): what a dependent's
-//! TypeScript sees of `import { f } from "mod:owner/name"`. Every name in `mod.json`'s `exports` is a function the
+//! TypeScript sees of `import { f } from "mod:owner/name"`. Every name in the manifest's `exports` is a function the
 //! entry module exports; a call to it crosses between mods through the host, so it is asynchronous: each return type
 //! `R` becomes `Promise<Awaited<R>>`.
 //!
@@ -31,7 +31,7 @@ use oxc_span::{GetSpan, Span};
 use crate::error::{Error, Result};
 use crate::report::Pos;
 
-/// The file, beside `mod.json`.
+/// The file, beside the manifest (`mod.toml`).
 pub(crate) const FILE: &str = "mod.d.ts";
 
 /// A module read: no deeper re-exports than this.
@@ -380,7 +380,7 @@ impl Reader<'_> {
 pub(crate) fn of_mod(dir: &Path, m: &ModManifest) -> Result<std::result::Result<String, Vec<String>>> {
     if m.exports.is_empty() {
         return Err(Error::Failed(
-            "mod.json has no \"exports\": only a library (a mod whose functions other mods call) has a mod.d.ts".into(),
+            "its manifest (mod.toml) has no \"exports\": only a library (a mod whose functions other mods call) has a mod.d.ts".into(),
         ));
     }
     let entry = m.entry.as_deref().unwrap_or_default().trim_start_matches("./");
@@ -397,8 +397,9 @@ pub(crate) fn of_mod(dir: &Path, m: &ModManifest) -> Result<std::result::Result<
         let found = r.exported(entry, name, &mut BTreeSet::new());
         problems.append(&mut r.faults);
         let Some(f) = found else {
-            problems
-                .push(format!("mod.json's \"exports\" names {name}, which the entry module ({entry}) does not export"));
+            problems.push(format!(
+                "its manifest's (mod.toml) \"exports\" names {name}, which the entry module ({entry}) does not export"
+            ));
             continue;
         };
         if !f.problems.is_empty() {
@@ -407,7 +408,7 @@ pub(crate) fn of_mod(dir: &Path, m: &ModManifest) -> Result<std::result::Result<
         }
         if f.sigs.is_empty() {
             problems.push(format!(
-                "mod.json's \"exports\" names {name}, which is not a function (another mod calls an export)"
+                "its manifest's (mod.toml) \"exports\" names {name}, which is not a function (another mod calls an export)"
             ));
             continue;
         }
@@ -428,7 +429,7 @@ pub(crate) fn of_mod(dir: &Path, m: &ModManifest) -> Result<std::result::Result<
         body.push('\n');
     }
     Ok(Ok(format!(
-        "// The published declarations of {} {}, written by Longshot.exe mod types --lib from mod.json's \"exports\".\n\
+        "// The published declarations of {} {}, written by Longshot.exe mod types --lib from its manifest's \"exports\".\n\
          // A call to another mod is asynchronous: each export returns a Promise (docs/modding/mods-together.md).\n\
          declare module \"mod:{}\" {{\n{body}}}\n",
         m.id, m.version, m.id

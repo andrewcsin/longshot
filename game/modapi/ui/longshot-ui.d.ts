@@ -369,7 +369,7 @@ declare module "longshot/ui" {
   export function mount(element: UiElement, options?: MountOptions): Mounted;
   export function hideGameHud(): Handle;
   export function project(position: WorldPoint): Projected | null;
-  /** A declared setting as its row takes it (null: mod.json declares none of that id): the kit's SettingRow's. */
+  /** A declared setting as its row takes it (null: its manifest declares none of that id): the kit's SettingRow's. */
   export function settingSpec(id: string): {
     readonly id: string; readonly type: "toggle" | "choice" | "slider" | "number" | "text" | "keybind" | "color";
     readonly label: string; readonly help: string | null; readonly options: readonly string[] | null;

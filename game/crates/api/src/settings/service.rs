@@ -1,6 +1,6 @@
 //! The settings service (`longshot/settings`, spec 11.5): every mod's declared settings, their values, and
 //! `settings.changed`; and the menu's rows of them. A native mod's settings are declared at its registration
-//! ([`Settings::declare_native`]), a script mod's at its start ([`Settings::attach`]) from the same `mod.json` fields:
+//! ([`Settings::declare_native`]), a script mod's at its start ([`Settings::attach`]) from the same manifest fields (`mod.toml`):
 //! a setting is kept and shown the same whichever kind of mod declares it.
 //!
 //! Where a value is kept (its [`Store`]):
@@ -1471,7 +1471,7 @@ pub fn value_text(s: &SettingSpec, v: &J) -> String {
 
 fn unknown(key: &str) -> ApiError {
     let k: String = key.chars().take(64).collect();
-    ApiError::new(ErrorClass::UnknownName, format!("mod.json declares no setting \"{k}\""))
+    ApiError::new(ErrorClass::UnknownName, format!("its manifest (mod.toml) declares no setting \"{k}\""))
 }
 
 #[cfg(test)]

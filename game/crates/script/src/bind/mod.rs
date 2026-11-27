@@ -172,7 +172,7 @@ pub(crate) fn throw_api(m: &ModState, what: &str, e: &ApiError) -> Thrown {
         ErrorClass::Permission => {
             if let Some(p) = f0.as_deref().filter(|p| e.message == ApiError::permission(p).message) {
                 let msg = format!(
-                    "{what} needs the permission \"{p}\": the mod's mod.json must ask for it in \"permissions\", and the \
+                    "{what} needs the permission \"{p}\": its manifest (mod.toml) must ask for it in \"permissions\", and the \
                      player must grant it"
                 );
                 return throw_error(m, e.class, &msg, &[Some(p.to_string())]);
@@ -228,7 +228,7 @@ fn sub_enter(
     if let Some(p) = permission.filter(|_| !granted(m, permission)) {
         let name = p.name();
         let msg = format!(
-            "{what} needs the permission \"{name}\": the mod's mod.json must ask for it in \"permissions\", and the \
+            "{what} needs the permission \"{name}\": its manifest (mod.toml) must ask for it in \"permissions\", and the \
              player must grant it"
         );
         return Err(throw_error(m, ErrorClass::Permission, &msg, &[Some(name.to_string())]));

@@ -43,7 +43,7 @@ pub(crate) fn env_types(m: &ModManifest) -> String {
     features.sort_unstable();
     features.dedup();
     let mut s = format!(
-        "// Written by Longshot.exe mod types (and mod check --types) from mod.json's \"requires\" and \"settings\": do\n\
+        "// Written by Longshot.exe mod types (and mod check --types) from its manifest's \"requires\" and \"settings\": do\n\
          // not edit; it is written again each time. The features the mod cannot run without (API {}): the types drop\n\
          // their null. Its settings: each id with its value's type.\n\
          export {{}};\n\

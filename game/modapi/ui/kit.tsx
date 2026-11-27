@@ -217,7 +217,7 @@ export function Field(p: { label: string; style?: StyleRef; children?: UiNode })
 /** A declared setting's value as it is kept (longshot/settings): a keybind's is an object */
 type Kept = boolean | number | string | { key: string | null; pad: string | null } | null;
 
-/** One of the mod's declared settings (mod.json "settings", by id) as its standard row, bound to its value as
+/** One of the mod's declared settings (its manifest's "settings", by id) as its standard row, bound to its value as
  *  useSetting binds it: a toggle a Toggle, a choice a Choice, a slider a Slider, a keybind a Keybind; a number, a text
  *  and a colour a TextInput whose Enter sets it */
 export function SettingRow(p: { id: string; style?: StyleRef }): UiNode {
@@ -225,7 +225,7 @@ export function SettingRow(p: { id: string; style?: StyleRef }): UiNode {
   const [value, set] = useSetting(p.id) as [Kept, (v: Kept) => void];
   const [draft, setDraft] = useState<string | null>(null);
   if (spec === null)
-    throw new TypeError(`<SettingRow id="${p.id}">: mod.json declares no setting "${p.id}"`);
+    throw new TypeError(`<SettingRow id="${p.id}">: its manifest (mod.toml) declares no setting "${p.id}"`);
   const help = spec.help ?? undefined;
   const typed = (parse: (t: string) => Kept | undefined, hidden: boolean) => (
     <Field label={spec.label} style={p.style}>

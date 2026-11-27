@@ -8,6 +8,8 @@ the renderer to the game side, game-free, in the source:
     snapshot of another layout and walks LS_SETTINGS_INTS, a restart's row from at_start;
   - host/rx_backend.c wraps each (rx_settings_apply, rx_capabilities, rx_renderer_status), asking for version 71;
     game_host.h and host-sys's ffi.rs declare them;
+  - version 74's renderer_action and renderer_effects (the game's actions typed, a mod's screen effects) follow them, set,
+    guarded and wrapped the same way (rx_renderer_action, rx_renderer_effects, asking for version 74);
   - game/settings_abi.h is schema-gen's (its first line names the generator), with LS_SETTINGS_LAYOUT.
 
     python -I -B tests/test_settings_link.py
@@ -23,9 +25,12 @@ from vk_host_members import api_version, in_order, renderer_members, renderer_ta
 ROOT = Path(__file__).resolve().parents[1]
 V69 = ["control_state"]
 V71 = ["settings_apply", "capabilities", "renderer_status"]
+V74 = ["renderer_action", "renderer_effects"]
 WRAPS = {"settings_apply": "int rx_settings_apply(const LsSettings *now, const LsSettings *at_start)",
          "capabilities": "int rx_capabilities(LsCapabilities *out)",
          "renderer_status": "int rx_renderer_status(LsRendererStatus *out)"}
+WRAPS74 = {"renderer_action": "int rx_renderer_action(const LsRendererAction *action)",
+           "renderer_effects": "int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap)"}
 
 
 def read(path):
@@ -42,7 +47,9 @@ def main():
     api = read("gpu/vk/vk_api.h")
     true("vk_api.h: MKWVK_API_VERSION 71 or later", api_version(api) >= 71)
     members = renderer_members(api)
-    true("vk_api.h: the version-71 members right after control_state", in_order(members, V69 + V71), members[-6:])
+    true("vk_api.h: the version-71 members right after control_state, then version 74's", in_order(members, V69 + V71 + V74),
+         members[-8:])
+    true("vk_api.h: MKWVK_API_VERSION 74 or later (renderer_action, renderer_effects)", api_version(api) >= 74)
     game_h = read("game/game.h")
     true("game/game.h (the one game header vk_api.h includes) includes the snapshot's and the capabilities' headers",
          '#include "settings_abi.h"' in game_h and '#include "settings_caps.h"' in game_h and
@@ -50,7 +57,7 @@ def main():
     replay = read("gpu/vk/vk_replay.cpp")
     set_ = renderer_table(replay)
     guard = read("gpu/vk/renderer_guard.h")
-    for m in V71:
+    for m in V71 + V74:
         true("vk_replay.cpp: mkwvk_init sets " + m, m in set_)
         true("renderer_guard.h: guard_renderer guards " + m, "MKWVK_GUARD(%s);" % m in guard)
     menu = read("gpu/vk/vk_menu.cpp")
@@ -67,6 +74,13 @@ def main():
         wrap = block(backend, sig + " {")
         true("rx_backend.c: %s asks for version 71 and calls %s" % (sig.split("(")[0], m),
              "vk->version >= 71" in wrap and ("vk->%s(" % m) in wrap, wrap)
+        true("game_host.h declares " + sig, sig + ";" in host_h)
+        name = sig.split("(")[0].split()[-1]
+        true("host-sys ffi.rs declares " + name, ("pub fn %s(" % name) in ffi)
+    for m, sig in WRAPS74.items():
+        wrap = block(backend, sig + " {")
+        true("rx_backend.c: %s asks for version 74 and calls %s" % (sig.split("(")[0], m),
+             "vk->version >= 74" in wrap and ("vk->%s(" % m) in wrap, wrap)
         true("game_host.h declares " + sig, sig + ";" in host_h)
         name = sig.split("(")[0].split()[-1]
         true("host-sys ffi.rs declares " + name, ("pub fn %s(" % name) in ffi)

@@ -8333,6 +8333,8 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.control_state = menu_control_state;
     t.settings_apply = menu_settings_apply;   // (version 71: the game's settings, #2434)
     t.capabilities = menu_capabilities;
+    t.renderer_action = menu_renderer_action;   // (version 74: the game's actions typed, #2434 f)
+    t.renderer_effects = menu_renderer_effects;
     t.renderer_status = [](LsRendererStatus* out) -> int {   // (the menu's, and what the frame's code alone knows)
         if (!menu_renderer_status(out)) return 0;
         out->input_held = menu_is_open() || ui_captures_input();

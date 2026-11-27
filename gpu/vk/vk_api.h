@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 73   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 74   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -50,7 +50,9 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
                                   GAME_PASS_AFTER_DRAW: game/game.h; 73: scene_rgba16f, last, the scene buffer as
                                   the host picks it, the program hooks' CURVE in FRAGMENT's place, GAME_HOOK_HISTORY
                                   with GameProgramHook's history_* fields after the CONSTANT ones, and wide_sides in
-                                  wide_menus' place, the menu sides and worldDrawn told by the game side) */
+                                  wide_menus' place, the menu sides and worldDrawn told by the game side; 74: the game's
+                                  actions typed, renderer_action, and a mod's screen effects listed, renderer_effects, last:
+                                  game/settings_caps.h's LsRendererAction and LsEffectStatus) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -732,6 +734,13 @@ typedef struct MkwVkRenderer {
     int (*capabilities)(LsCapabilities *out);
     /* (version 71) what the renderer does now: 1 filled. Any thread */
     int (*renderer_status)(LsRendererStatus *out);
+    /* (version 74) what the game asks the renderer to do (game/settings_caps.h LsRendererAction, #2434 f): a button pressed,
+       the menu's question answered, a mod's screen effect's player switch, a mod's debug page opened. 1 done, 0 no such
+       button, mod or question, -2 refused (a value out of its range, an action of another layout). Any thread */
+    int (*renderer_action)(const LsRendererAction *action);
+    /* (version 74) a mod's screen effects as the renderer runs them, in the order they run: the count (out filled up to cap
+       of them; NULL with cap 0 asks the count alone). The menu's thread or any: the effects' lock */
+    int (*renderer_effects)(const char *mod_id, LsEffectStatus *out, int cap);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

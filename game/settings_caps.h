@@ -1,13 +1,14 @@
 /* What the renderer alone knows, for the game's settings (#2434): its capabilities (what this PC can run, which the area
    mods' declarations name in "needs" and "choiceNeeds", and the lists "choicesFrom" names) and its status (what it does
    now). The game owns every setting and their values (game/settings_abi.h, LsSettings); the renderer reports these
-   through MkwVkRenderer.capabilities and .renderer_status (gpu/vk/vk_api.h, version 71), and the game reads them through
+   through MkwVkRenderer.capabilities and .renderer_status (gpu/vk/vk_api.h, version 71), takes the game's actions through
+   .renderer_action and lists a mod's screen effects through .renderer_effects (version 74), and the game reads them through
    host_sys::settings_link. Hand-written: host-sys's settings_link.rs mirrors it, and its tests hold the two together
    and LS_CAP_*'s order to api::settings::decl::CAPABILITIES. */
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 3u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 4u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -88,3 +89,31 @@ typedef struct LsRendererStatus {
     int32_t mic_state;        /* the microphone test: 0 off, then the host's states */
     int32_t mic_levels[2];    /* its incoming and adjusted levels, 0 to 1000 */
 } LsRendererStatus;
+
+/* (LsRendererAction.kind) what the game asks the renderer to do (#2434 f): typed, never a key with a prefix */
+enum {
+    LS_ACTION_PRESS = 1,    /* a button of the renderer's by its key (Restart now, Test microphone, Save my pipeline list...) */
+    LS_ACTION_ANSWER = 2,   /* the menu's question (LsRendererStatus.question) answered: value 0 the one Back gives, 1 yes */
+    LS_ACTION_EFFECT = 3,   /* a mod's screen effect's player switch: key the mod's id, value the effect's index, on */
+    LS_ACTION_DEBUG = 4     /* a mod's debug page opened in play: key the mod's id; the menu closes */
+};
+typedef struct LsRendererAction {
+    uint32_t size;      /* sizeof(LsRendererAction) */
+    uint32_t layout;    /* LS_CAPS_LAYOUT */
+    uint32_t kind;      /* LS_ACTION_* */
+    int32_t value;
+    int32_t on;
+    int32_t reserved;
+    const char *key;    /* UTF-8, NUL-ended; valid during the call alone */
+} LsRendererAction;
+
+#define LS_FX_WHY_BYTES 128
+/* One of a mod's screen effects as the renderer runs it, in the order they run */
+typedef struct LsEffectStatus {
+    uint8_t point;        /* where it runs: gpu/vk/mod_gfx.h MKWVK_FX_BEFORE_UPSCALE ... */
+    uint8_t on;           /* the mod's switch */
+    uint8_t player_on;    /* the player's switch */
+    uint8_t state;        /* MKWVK_FX_WAITING, _RUNNING, _STOPPED, _UNSUPPORTED (mod_gfx.h) */
+    uint32_t gpu_us;      /* its GPU time a frame, in microseconds, 0 not measured */
+    char why[LS_FX_WHY_BYTES];   /* why it is stopped or not drawn, "" none (English, cut to fit) */
+} LsEffectStatus;

@@ -61,6 +61,10 @@ int rx_setting_states(const char *const *keys, int n, MkwVkSettingState *out, in
 int rx_settings_apply(const LsSettings *now, const LsSettings *at_start);
 int rx_capabilities(LsCapabilities *out);
 int rx_renderer_status(LsRendererStatus *out);
+/* (version 74, #2434 f) the game's actions, typed (LsRendererAction: 1 done, 0 none, -2 refused), and a mod's screen effects
+   (LsEffectStatus, their count: out filled up to cap) */
+int rx_renderer_action(const LsRendererAction *action);
+int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 void rx_setting_text(const char *key, int value, char *out, size_t cap);
 int rx_setting_set(const char *key, int value);
 int rx_setting_press(const char *key);

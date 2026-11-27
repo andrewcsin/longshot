@@ -43,6 +43,16 @@ the upscaler running, the memory tier, the threads, the microphone test's levels
 `rx_settings_apply`, `rx_capabilities` and `rx_renderer_status`, the game side reads them through
 `host_sys::settings_link`. The members below go when the renderer's rows do (#2434 step f).
 
+**Version 74 (#2434 f): the game's actions, typed.** Two members follow `renderer_status`: `renderer_action(action)`
+(`LsRendererAction`, `game/settings_caps.h`) presses a button of the renderer's by its key (`LS_ACTION_PRESS`: Restart
+now, Test microphone...), answers the menu's question (`LS_ACTION_ANSWER`, the one `LsRendererStatus.question` names),
+sets a mod's screen effect's player switch (`LS_ACTION_EFFECT`: the mod's id, the effect's index, on) or opens a mod's
+debug page in play (`LS_ACTION_DEBUG`); and `renderer_effects(mod_id, out, cap)` lists a mod's screen effects as the
+renderer runs them (`LsEffectStatus`: where, the two switches, the state, the GPU time, why). They replace the `@fx:` and
+`@debug:` keys. The host wraps them as `rx_renderer_action` and `rx_renderer_effects`, the game side calls them through
+`host_sys::settings_link::action` and `effects`. A module's settings apply from the snapshot in its own applier
+(`gpu/vk/menu/settings_apply.h`, `MENU_SETTINGS`), not from its rows.
+
 ## A declaration
 
 One flat list. Each tab and page comes first (`TAB`, then `PAGE`), then every page's headings and rows in the order the
@@ -211,10 +221,10 @@ did not change keeps its objects, so a read that changed nothing draws nothing a
 only when its own row changed. Its words are looked up once a language.
 
 - **A mod's page** also shows, when the mod draws its own settings page, that page in place (`ModPage`), and its
-  **screen effects**, each a `Toggle` of the player's switch: the renderer's `@fx:<mod id>` row, read-only but for that
-  switch (no declaration: they come and go as the mod runs; its state's text a line an effect: its point, the mod's switch,
-  the player's, its state, its GPU microseconds a frame; its hint each one's why; `renderer_setting_set(key, i * 2 + on)`
-  the player's switch), which `longshot/mods-host` gives as the page's `effects` and `edit("effect", ...)` sets.
+  **screen effects**, each a `Toggle` of the player's switch: the renderer's `renderer_effects(mod id)`, read-only but
+  for that switch (no declaration: they come and go as the mod runs; each its point, the mod's switch, the player's, its
+  state, its GPU microseconds a frame and why; `renderer_action` `LS_ACTION_EFFECT` the player's switch), which
+  `longshot/mods-host` gives as the page's `effects` and `edit("effect", ...)` sets.
 
 Not on it yet: a mod's debug page opened from the tab (its key in play opens it).
 

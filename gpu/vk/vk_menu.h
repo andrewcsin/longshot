@@ -203,6 +203,10 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start);
 int menu_capabilities(LsCapabilities* out);
 /// (version 71) What the renderer does now: 1 filled. Any thread
 int menu_renderer_status(LsRendererStatus* out);
+/// (version 74, #2434 f) The game's action, typed: 1 done, 0 none, -2 refused. Any thread
+int menu_renderer_action(const LsRendererAction* action);
+/// (version 74) A mod's screen effects: their count, out filled up to cap. Any thread
+int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap);
 /// The memory tier the settings go by (1 Minimum ... 5 Ultra): the preset Custom came from (memory_budget), else the preset's,
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s
 /// tier for this PC; 0 before the card is known

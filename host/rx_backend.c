@@ -836,6 +836,12 @@ int rx_capabilities(LsCapabilities *out) {
 int rx_renderer_status(LsRendererStatus *out) {
     return vk && vk->version >= 71 && vk->renderer_status ? vk->renderer_status(out) : 0;
 }
+int rx_renderer_action(const LsRendererAction *action) {
+    return vk && vk->version >= 74 && vk->renderer_action ? vk->renderer_action(action) : 0;
+}
+int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap) {
+    return vk && vk->version >= 74 && vk->renderer_effects ? vk->renderer_effects(mod_id, out, cap) : 0;
+}
 
 /* (#2434 e) The renderer's status as the host's reads take it per use (the menu holding input, HDR, dynamic resolution,
    the zstd answer, the render thread): asked at most once a millisecond on each thread, NULL with no renderer status */

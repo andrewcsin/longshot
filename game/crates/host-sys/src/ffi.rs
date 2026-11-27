@@ -389,6 +389,14 @@ unsafe extern "C" {
     pub fn rx_capabilities(out: *mut crate::settings_link::LsCapabilities) -> c_int;
     /// What the renderer does now: 1 filled.
     pub fn rx_renderer_status(out: *mut crate::settings_link::LsRendererStatus) -> c_int;
+    /// The game's action, typed (version 74): 1 done, 0 none, -2 refused.
+    pub fn rx_renderer_action(action: *const crate::settings_link::LsRendererAction) -> c_int;
+    /// A mod's screen effects (version 74): their count, `out` filled up to `cap` of them.
+    pub fn rx_renderer_effects(
+        mod_id: *const std::ffi::c_char,
+        out: *mut crate::settings_link::LsEffectStatus,
+        cap: c_int,
+    ) -> c_int;
 
     // ---- input (host/nn_hid.c, host/game_host.c) ----
 

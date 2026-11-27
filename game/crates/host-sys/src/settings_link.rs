@@ -1,6 +1,7 @@
 //! The game's settings and the renderer, #2434 (`MkwVkRenderer` version 71, `host/rx_backend.c`): the typed snapshot
 //! the game hands over ([`apply`], `game/settings_abi.h`, [`crate::settings_abi`]) and what only the renderer knows,
-//! its capabilities ([`capabilities`]) and its status ([`status`]), `game/settings_caps.h` mirrored here.
+//! its capabilities ([`capabilities`]) and its status ([`status`]), `game/settings_caps.h` mirrored here; and, from
+//! version 74, the game's actions ([`action`]) and a mod's screen effects ([`effects`]), typed.
 //!
 //! With the feature `fake` the renderer is a stand-in: [`apply`] keeps the last snapshot ([`fake_applied`]), and the
 //! capabilities and the status are a test's ([`fake_set`]).
@@ -8,13 +9,15 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 3;
+pub const CAPS_LAYOUT: u32 = 4;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
 pub const CAPS_NAMES: usize = 8;
 /// `LS_CAPS_NAME_BYTES`: a name's bytes, its NUL included.
 pub const CAPS_NAME_BYTES: usize = 128;
+/// `LS_FX_WHY_BYTES`: an effect's reason's bytes, its NUL included.
+pub const FX_WHY_BYTES: usize = 128;
 
 /// The capabilities' bits, `LS_CAP_*`, by name: the names `api::settings::decl::CAPABILITIES` lists, in its order.
 pub const CAP_NAMES: [&str; 20] = [
@@ -257,6 +260,136 @@ pub fn status() -> Option<LsRendererStatus> {
     }
 }
 
+/// What the game asks the renderer to do (`LS_ACTION_*`, `game/settings_caps.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action<'a> {
+    /// A button of the renderer's, by its key.
+    Press(&'a str),
+    /// The menu's question answered: 0 the one Back gives, 1 yes.
+    Answer(i32),
+    /// A mod's screen effect's player switch: the mod's id, the effect's index among the mod's, on.
+    Effect {
+        /// The mod's id.
+        mod_id: &'a str,
+        /// The effect's index.
+        index: i32,
+        /// The player's switch.
+        on: bool,
+    },
+    /// A mod's debug page opened in play (the menu closes).
+    Debug(&'a str),
+}
+
+/// `LsRendererAction` (`game/settings_caps.h`).
+#[repr(C)]
+#[derive(Debug)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsRendererAction {
+    pub size: u32,
+    pub layout: u32,
+    pub kind: u32,
+    pub value: i32,
+    pub on: i32,
+    pub reserved: i32,
+    pub key: *const std::ffi::c_char,
+}
+
+/// `LsEffectStatus` (`game/settings_caps.h`): one of a mod's screen effects as the renderer runs it.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs, reason = "each field is game/settings_caps.h's, which says what it holds")]
+pub struct LsEffectStatus {
+    pub point: u8,
+    pub on: u8,
+    pub player_on: u8,
+    pub state: u8,
+    pub gpu_us: u32,
+    pub why: [u8; FX_WHY_BYTES],
+}
+
+impl Default for LsEffectStatus {
+    fn default() -> Self {
+        Self { point: 0, on: 0, player_on: 0, state: 0, gpu_us: 0, why: [0; FX_WHY_BYTES] }
+    }
+}
+
+impl LsEffectStatus {
+    /// Why it is stopped or not drawn, `""` none.
+    #[must_use]
+    pub fn why(&self) -> String {
+        let end = self.why.iter().position(|&b| b == 0).unwrap_or(self.why.len());
+        String::from_utf8_lossy(&self.why[..end]).into_owned()
+    }
+}
+
+/// The renderer's answer to an [`Action`]: 1 done, 0 no such button, mod or question, -2 refused (also a key with a
+/// NUL in it); 0 with no renderer or one before version 74.
+#[must_use]
+pub fn action(a: Action<'_>) -> i32 {
+    let (kind, key, value, on) = match a {
+        Action::Press(k) => (1, k, 0, false),
+        Action::Answer(v) => (2, "", v, false),
+        Action::Effect { mod_id, index, on } => (3, mod_id, index, on),
+        Action::Debug(k) => (4, k, 0, false),
+    };
+    let Ok(key) = std::ffi::CString::new(key) else { return -2 };
+    let raw = LsRendererAction {
+        size: u32::try_from(std::mem::size_of::<LsRendererAction>()).unwrap_or(u32::MAX),
+        layout: CAPS_LAYOUT,
+        kind,
+        value,
+        on: i32::from(on),
+        reserved: 0,
+        key: key.as_ptr(),
+    };
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: raw and its key live for the call; the renderer reads them during it alone.
+        unsafe { crate::ffi::rx_renderer_action(&raw const raw) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = raw;
+        fake::lock(&fake::ACTIONS).push(format!("{a:?}"));
+        1
+    }
+}
+
+/// A mod's screen effects as the renderer runs them, in the order they run; none with no renderer.
+#[must_use]
+pub fn effects(mod_id: &str) -> Vec<LsEffectStatus> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let Ok(id) = std::ffi::CString::new(mod_id) else { return Vec::new() };
+        // SAFETY: a count alone (no out).
+        let n = unsafe { crate::ffi::rx_renderer_effects(id.as_ptr(), std::ptr::null_mut(), 0) };
+        let Ok(n) = usize::try_from(n) else { return Vec::new() };
+        let mut out = vec![LsEffectStatus::default(); n];
+        let cap = i32::try_from(n).unwrap_or(i32::MAX);
+        // SAFETY: out holds cap whole entries the renderer fills.
+        let got = unsafe { crate::ffi::rx_renderer_effects(id.as_ptr(), out.as_mut_ptr(), cap) };
+        out.truncate(usize::try_from(got).unwrap_or(0).min(n));
+        out
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::lock(&fake::EFFECTS).iter().filter(|(m, _)| m == mod_id).map(|(_, e)| e.clone()).collect()
+    }
+}
+
+/// (the stand-in renderer) The effects [`effects`] gives, by mod id, in order.
+#[cfg(feature = "fake")]
+pub fn fake_set_effects(effects: Vec<(String, LsEffectStatus)>) {
+    *fake::lock(&fake::EFFECTS) = effects;
+}
+
+/// (the stand-in renderer) The actions [`action`] was handed, as `{:?}` of each, taken.
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_take_actions() -> Vec<String> {
+    std::mem::take(&mut *fake::lock(&fake::ACTIONS))
+}
+
 /// (the stand-in renderer: a test sets what it reports) The capabilities and the status [`capabilities`] and
 /// [`status`] give.
 #[cfg(feature = "fake")]
@@ -276,11 +409,13 @@ pub fn fake_applied() -> Option<LsSettings> {
 mod fake {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use super::{LsCapabilities, LsRendererStatus, LsSettings};
+    use super::{LsCapabilities, LsEffectStatus, LsRendererStatus, LsSettings};
 
     pub(super) static APPLIED: Mutex<Option<LsSettings>> = Mutex::new(None);
     pub(super) static CAPS: Mutex<Option<LsCapabilities>> = Mutex::new(None);
     pub(super) static STATUS: Mutex<Option<LsRendererStatus>> = Mutex::new(None);
+    pub(super) static EFFECTS: Mutex<Vec<(String, LsEffectStatus)>> = Mutex::new(Vec::new());
+    pub(super) static ACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -302,7 +437,8 @@ mod tests {
             let code = line.split("/*").next().unwrap_or("").trim().trim_end_matches(';');
             let Some((ty, names)) = code.split_once(' ') else { continue };
             for n in names.split(',') {
-                let n = n.trim();
+                // (a pointer's name: its last word, its star dropped: "const char *key")
+                let n = n.trim().rsplit(' ').next().unwrap_or("").trim_start_matches('*');
                 let n = n.split('[').next().unwrap_or(n);
                 out.push((ty.to_owned(), n.to_owned()));
             }
@@ -367,6 +503,10 @@ mod tests {
             "C's padding to 8"
         );
         assert_eq!(std::mem::size_of::<LsRendererStatus>(), 60);
+        assert_eq!(names(c_fields("LsRendererAction")), ["size", "layout", "kind", "value", "on", "reserved", "key"]);
+        assert_eq!(names(c_fields("LsEffectStatus")), ["point", "on", "player_on", "state", "gpu_us", "why"]);
+        assert_eq!(std::mem::size_of::<LsEffectStatus>(), 8 + FX_WHY_BYTES);
+        assert!(CAPS_H.contains(&format!("#define LS_FX_WHY_BYTES {FX_WHY_BYTES}")));
         assert!(CAPS_H.contains(&format!("#define LS_CAPS_LAYOUT {CAPS_LAYOUT}u")));
         assert!(CAPS_H.contains(&format!("#define LS_CAPS_SIZES {CAPS_SIZES} ")));
     }

@@ -236,51 +236,36 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, cheats: &[CheatL
     })
 }
 
-/// A mod's screen effects as the renderer runs them (its `@fx:<id>` row: read-only but for the player's switch), each
+/// A mod's screen effects as the renderer runs them (`host_sys::settings_link::effects`), each
 /// `{ index, point, on, playerOn, state, gpuMs, why }`; none with no renderer.
 #[must_use]
 pub fn effects_of(mod_id: &str) -> Vec<J> {
-    effects_in(host_sys::renderer_settings::state(&format!("@fx:{mod_id}")).as_ref())
+    effects_in(&host_sys::settings_link::effects(mod_id))
 }
 
-/// The screen effects of every page (a mod's manifest id, `None` none), in one call to the renderer (one hold of its
-/// menu's lock, not one a mod: the tab's read is a frame's work, the list's first read most of all).
+/// The screen effects of every page (a mod's manifest id, `None` none), in order.
 fn effects_all(pages: &[Option<String>]) -> Vec<Vec<J>> {
-    let keys: Vec<String> = pages.iter().flatten().map(|id| format!("@fx:{id}")).collect();
-    if keys.is_empty() {
-        return vec![Vec::new(); pages.len()];
-    }
-    let mut got = host_sys::renderer_settings::states(&keys.iter().map(String::as_str).collect::<Vec<_>>()).into_iter();
-    pages.iter().map(|p| if p.is_some() { effects_in(got.next().flatten().as_ref()) } else { Vec::new() }).collect()
+    pages.iter().map(|p| p.as_deref().map_or_else(Vec::new, effects_of)).collect()
 }
 
-/// The effects an `@fx:` row's state says.
-fn effects_in(s: Option<&host_sys::renderer_settings::State>) -> Vec<J> {
-    let Some(s) = s else { return Vec::new() };
-    let whys: Vec<&str> = s.hint.split('\n').collect();
-    s.text
-        .lines()
+/// The effects the renderer lists, as the tab's JSON.
+fn effects_in(list: &[host_sys::settings_link::LsEffectStatus]) -> Vec<J> {
+    list.iter()
         .enumerate()
-        .filter_map(|(i, l)| {
-            let f: Vec<i64> = l.split('\t').map(|x| x.parse().unwrap_or(0)).collect();
-            let at = |k: usize| f.get(k).copied().unwrap_or(0);
-            let point = match at(0) {
+        .map(|(i, e)| {
+            let point = match e.point {
                 0 => "beforeUpscale",
                 1 => "afterUpscale",
                 _ => "beforeHud",
             };
-            let state = match at(3) {
+            let state = match e.state {
                 1 => "running",
                 2 => "stopped",
                 3 => "unsupported",
                 _ => "waiting",
             };
-            #[allow(clippy::cast_precision_loss)]
-            let ms = at(4) as f64 / 1000.0;
-            (f.len() >= 4).then(|| {
-                json!({ "index": i, "point": point, "on": at(1) != 0, "playerOn": at(2) != 0, "state": state,
-                    "gpuMs": ms, "why": whys.get(i).copied().unwrap_or("") })
-            })
+            json!({ "index": i, "point": point, "on": e.on != 0, "playerOn": e.player_on != 0, "state": state,
+                "gpuMs": f64::from(e.gpu_us) / 1000.0, "why": e.why() })
         })
         .collect()
 }
@@ -567,9 +552,13 @@ impl ModsHostApi for Services {
                 let index = field(&a, "index", op).ok().and_then(J::as_u64).and_then(|i| i32::try_from(i).ok());
                 let on = bool_field(&a, "on", op);
                 let set = match (id, index, on) {
-                    (Ok(id), Some(i), Ok(on)) => i
-                        .checked_mul(2)
-                        .map(|v| host_sys::renderer_settings::set(&format!("@fx:{id}"), v + i32::from(on)) == 1),
+                    (Ok(id), Some(index), Ok(on)) => Some(
+                        host_sys::settings_link::action(host_sys::settings_link::Action::Effect {
+                            mod_id: id.as_str(),
+                            index,
+                            on,
+                        }) == 1,
+                    ),
                     _ => None,
                 };
                 if set != Some(true) {
@@ -582,7 +571,9 @@ impl ModsHostApi for Services {
                 let opened = text_field(&a, "id", op)
                     .ok()
                     .filter(|id| self.ui_has_debug(&crate::call::ModId::new(id.as_str())))
-                    .is_some_and(|id| host_sys::renderer_settings::set(&format!("@debug:{id}"), 1) == 1);
+                    .is_some_and(|id| {
+                        host_sys::settings_link::action(host_sys::settings_link::Action::Debug(id.as_str())) == 1
+                    });
                 if !opened {
                     promise.reject(ApiError::mods_host("refused", "No debug page of that mod can be opened now."));
                     return Ok(());
@@ -632,13 +623,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_pages_effects_are_read_together_each_by_its_mod() {
-        use host_sys::fake::settings;
-        use host_sys::renderer_settings::State;
+    fn every_pages_effects_are_read_each_by_its_mod() {
+        use host_sys::settings_link::{LsEffectStatus, fake_set_effects};
         host_sys::fake::reset();
-        let fx = |text: &str, hint: &str| State { text: text.into(), hint: hint.into(), ..State::default() };
-        settings::put_state("@fx:a", fx("0\t1\t1\t1\t1500", ""));
-        settings::put_state("@fx:b", fx("2\t0\t1\t3\t0\n1\t1\t1\t2\t0", "no compute\nfaulted"));
+        let fx = |point: u8, on: u8, state: u8, gpu_us: u32, why: &str| {
+            let mut e = LsEffectStatus { point, on, player_on: 1, state, gpu_us, ..LsEffectStatus::default() };
+            e.why[..why.len()].copy_from_slice(why.as_bytes());
+            e
+        };
+        fake_set_effects(vec![
+            ("a".into(), fx(0, 1, 1, 1500, "")),
+            ("b".into(), fx(2, 0, 3, 0, "no compute")),
+            ("b".into(), fx(1, 1, 2, 0, "faulted")),
+        ]);
         let pages = [Some("a".to_owned()), None, Some("missing".to_owned()), Some("b".to_owned())];
         let got = effects_all(&pages);
         assert_eq!(got.len(), 4, "one list a page, in order");
@@ -647,16 +644,12 @@ mod tests {
             vec![json!({ "index": 0, "point": "beforeUpscale", "on": true, "playerOn": true,
             "state": "running", "gpuMs": 1.5, "why": "" })]
         );
-        assert!(got[1].is_empty() && got[2].is_empty(), "no page, and a mod the renderer has no row of");
+        assert!(got[1].is_empty() && got[2].is_empty(), "no page, and a mod the renderer has no effect of");
         assert_eq!(got[3].len(), 2);
         assert_eq!(got[3][0]["state"], "unsupported");
         assert_eq!(got[3][1]["why"], "faulted");
-        assert_eq!(
-            got.iter().map(|e| e.len()).collect::<Vec<_>>(),
-            pages.iter().map(|p| p.as_deref().map_or(0, |id| effects_of(id).len())).collect::<Vec<_>>(),
-            "the same as each read alone"
-        );
         assert!(effects_all(&[None, None]).iter().all(Vec::is_empty), "no read with no page");
+        fake_set_effects(Vec::new());
     }
 
     #[test]

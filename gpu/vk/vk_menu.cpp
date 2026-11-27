@@ -4087,6 +4087,55 @@ int menu_decl_put_text(const char* key, const char* utf8) {
     decl_asks.push_back({key, utf8 ? utf8 : "", true});
     return 1;
 }
+/// (version 74, #2434 f) The game's actions, typed: a button by its key, the menu's question answered, a mod's effect's
+/// player switch, a mod's debug page opened in play
+int menu_renderer_action(const LsRendererAction* a) {
+    if (!a || a->size != sizeof(LsRendererAction) || a->layout != LS_CAPS_LAYOUT) return -2;
+    const char* key = a->key ? a->key : "";
+    switch (a->kind) {
+    case LS_ACTION_PRESS: return *key ? menu_decl_press(key) : 0;
+    case LS_ACTION_ANSWER: {
+        std::lock_guard lk(menu_mu);
+        if (page != 5) return 0;   // (no question asked now)
+        if (a->value < 0 || a->value > 1) return -2;
+        decl_answer = a->value;
+        menu_refresh = true;
+        return 1;
+    }
+    case LS_ACTION_EFFECT: {
+        if (!*key) return 0;
+        const std::vector<FxSummary> all = fx_effects_of(key);
+        if (a->value < 0 || a->value >= (int)all.size()) return -2;
+        fx_player_set(all[(size_t)a->value].id, a->on != 0);
+        return 1;
+    }
+    case LS_ACTION_DEBUG:
+        if (!*key) return 0;
+        ui_debug_open(key);
+        close_for_debug = true;
+        return 1;
+    default: return -2;
+    }
+}
+/// (version 74) A mod's screen effects, as the renderer runs them
+int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap) {
+    if (!mod_id || !*mod_id) return 0;
+    const std::vector<FxSummary> all = fx_effects_of(mod_id);
+    for (int i = 0; out && i < cap && i < (int)all.size(); i++) {
+        const FxSummary& f = all[(size_t)i];
+        LsEffectStatus& e = out[i];
+        e = LsEffectStatus{};
+        e.point = (uint8_t)std::clamp(f.point, 0, 255);
+        e.on = f.on ? 1 : 0;
+        e.player_on = f.player_on ? 1 : 0;
+        e.state = (uint8_t)std::clamp(f.state, 0, 255);
+        e.gpu_us = (uint32_t)std::clamp<long long>(std::llround(f.gpu_ms * 1000.0), 0, UINT32_MAX);
+        size_t n = std::min(f.why.size(), sizeof e.why - 1);   // (cut at a character's end)
+        while (n > 0 && (static_cast<unsigned char>(f.why[n]) & 0xC0) == 0x80) n--;
+        memcpy(e.why, f.why.data(), n);
+    }
+    return (int)all.size();
+}
 
 
 /// (longshot) The Game language row's choice written to language.txt once the player leaves the row (another row, page or

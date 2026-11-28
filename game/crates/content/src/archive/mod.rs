@@ -662,7 +662,9 @@ impl Archive {
     }
 
     /// Every entry unpacked into `<cache>/<sha256>` (`cache`: an existing folder): that folder's path, holding the
-    /// package (unpacked now, or before). On an error nothing is left behind.
+    /// package (unpacked now, or before). A folder unpacked before is checked against the package at each call, byte
+    /// for byte, and holds no other file: the game may write `modcache/`, so one changed since (a script, a file of its
+    /// RomFS) is removed and unpacked again. On an error nothing is left behind.
     pub fn unpack(&self, cache: &Path) -> Result<PathBuf, ArchiveError> {
         let hex = self.sha256()?;
         if cache.as_os_str().is_empty() {
@@ -675,8 +677,14 @@ impl Archive {
         }
         let done = cache.join(&hex);
         if let Ok(m) = fs::symlink_metadata(&done) {
-            // (unpacked before: the same bytes)
-            return if m.is_dir() { Ok(done) } else { Err(ArchiveError::CacheNotFolder { hex }) };
+            if !m.is_dir() {
+                return Err(ArchiveError::CacheNotFolder { hex });
+            }
+            // (unpacked before: used when it still holds the package's bytes and nothing else)
+            if self.holds(&done) {
+                return Ok(done);
+            }
+            fs::remove_dir_all(&done).map_err(|e| ArchiveError::NotPlaced { reason: e.to_string() })?;
         }
         let fresh = fresh_folder(cache, &hex)?;
         let filled = self.entries.iter().try_for_each(|e| self.unpack_entry(e, &fresh)).and_then(|()| sync_dir(&fresh));
@@ -700,6 +708,40 @@ impl Archive {
 
     /// One entry into the fresh folder: the folders on its way made (or found made by an earlier entry, and then
     /// real folders, not links), then the file created new.
+    /// Whether `root` holds exactly the package's files, each with its bytes (no link, no other file).
+    fn holds(&self, root: &Path) -> bool {
+        let mut found = Vec::new();
+        if !walk_files(root, String::new(), &mut found) {
+            return false;
+        }
+        let mut want: Vec<&str> = self.entries.iter().filter(|e| !e.folder).map(|e| e.name.as_str()).collect();
+        found.sort_unstable();
+        want.sort_unstable();
+        if found.iter().map(String::as_str).ne(want.iter().copied()) {
+            return false;
+        }
+        self.entries.iter().filter(|e| !e.folder).all(|e| {
+            let Ok(mut file) = fs::File::open(root.join(&e.name)) else { return false };
+            if !file.metadata().is_ok_and(|m| m.len() == e.size) {
+                return false;
+            }
+            let mut have = vec![0u8; 65536];
+            let same = zip::extract(&self.src, self.length, e, &mut |chunk| {
+                let mut at = 0;
+                while at < chunk.len() {
+                    let n = (chunk.len() - at).min(have.len());
+                    io::Read::read_exact(&mut file, &mut have[..n])?;
+                    if have[..n] != chunk[at..at + n] {
+                        return Err(io::Error::other("changed"));
+                    }
+                    at += n;
+                }
+                Ok(())
+            });
+            same.is_ok()
+        })
+    }
+
     fn unpack_entry(&self, e: &Entry, root: &Path) -> Result<(), ArchiveError> {
         let parts: Vec<&str> = e.name.split('/').collect();
         let mut dir = root.to_path_buf();
@@ -724,6 +766,27 @@ impl Archive {
         zip::extract(&self.src, self.length, e, &mut |chunk| file.write_all(chunk))?;
         file.sync_all().map_err(|err| ArchiveError::NotWritten { name: e.name.clone(), reason: err.to_string() })
     }
+}
+
+/// The files under `dir`, as '/'-joined names after `prefix`, into `out`: `false` at a link or anything not a file or a
+/// folder, or a name that is not Unicode.
+fn walk_files(dir: &Path, prefix: String, out: &mut Vec<String>) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else { return false };
+    for e in rd {
+        let Ok(e) = e else { return false };
+        let Ok(t) = e.file_type() else { return false };
+        let Some(name) = e.file_name().to_str().map(|n| format!("{prefix}{n}")) else { return false };
+        if t.is_dir() {
+            if !walk_files(&e.path(), format!("{name}/"), out) {
+                return false;
+            }
+        } else if t.is_file() {
+            out.push(name);
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 /// A folder made new (0755 on Unix).
@@ -1044,6 +1107,16 @@ mod tests {
         assert_eq!(done, base.join(a.sha256().unwrap()));
         assert_eq!(fs::read(done.join("romfs/a/b.txt")).unwrap(), b"bee");
         assert_eq!(a.unpack(&base).unwrap(), done, "found unpacked before");
+        // (changed since, or a file added: unpacked again, as the package has it)
+        fs::write(done.join("romfs/a/b.txt"), b"wasp").unwrap();
+        assert_eq!(a.unpack(&base).unwrap(), done);
+        assert_eq!(fs::read(done.join("romfs/a/b.txt")).unwrap(), b"bee", "its bytes again");
+        fs::write(done.join("romfs/a/b.txt"), b"bed").unwrap();
+        assert_eq!(a.unpack(&base).unwrap(), done);
+        assert_eq!(fs::read(done.join("romfs/a/b.txt")).unwrap(), b"bee", "the same size, other bytes");
+        fs::write(done.join("main.js"), b"evil()").unwrap();
+        assert_eq!(a.unpack(&base).unwrap(), done);
+        assert!(!done.join("main.js").exists(), "no file the package has not");
         assert!(fs::read_dir(&base).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')));
         fs::create_dir(base.join(".unpack-old")).unwrap();
         assert_eq!(sweep(&base, Duration::from_secs(3600)), 0, "too young");

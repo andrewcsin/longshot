@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
-pub use sha256::{Sha256, sha256_hex};
+pub use sha256::{Digest, Sha256, sha256_hex};
 
 use zip::{Entry, Source};
 
@@ -658,7 +658,7 @@ impl Archive {
             s.update(&buf[..n]);
             at += n as u64;
         }
-        Ok(s.hex())
+        Ok(format!("{:x}", s.finalize()))
     }
 
     /// Every entry unpacked into `<cache>/<sha256>` (`cache`: an existing folder): that folder's path, holding the

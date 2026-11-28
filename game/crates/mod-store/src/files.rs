@@ -250,9 +250,7 @@ impl PackageFiles {
             let Some(name) = archive.name(i) else { continue };
             check(name)?;
             let data = archive.read(i, max)?;
-            let mut h = content::archive::Sha256::new();
-            h.update(&data);
-            each.push((name.to_owned(), data.len() as u64, h.hex(), i));
+            each.push((name.to_owned(), data.len() as u64, content::archive::sha256_hex(&data), i));
         }
         if each.is_empty() {
             return Err(Error::Shape(format!("{}: no files", path.display())));
@@ -317,6 +315,7 @@ impl ModFiles for PackageFiles {
 /// A file's SHA-256 (hex) and size, read in parts.
 fn hash_file(path: &Path) -> Result<(String, u64)> {
     let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    use content::archive::Digest as _;
     let mut h = content::archive::Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     let mut size = 0u64;
@@ -333,7 +332,7 @@ fn hash_file(path: &Path) -> Result<(String, u64)> {
         }
         h.update(&buf[..n]);
     }
-    Ok((h.hex(), size))
+    Ok((format!("{:x}", h.finalize()), size))
 }
 
 fn walk(dir: &Path, rel: &str, depth: usize, keep: &dyn Fn(&str) -> bool, out: &mut Vec<String>) -> Result<()> {

@@ -11,7 +11,7 @@ use crate::error::{SchemaError, fail};
 use crate::json::{self, J};
 use crate::model::Schema;
 use crate::paths;
-use crate::sha256::Sha256;
+use crate::sha256::{Digest, Sha256};
 
 /// What a system mod's folder holds at its top that is not shipped (its tests, its tools' files, the types
 /// the old mod tools wrote for its type check); anything hidden is left out at every level.
@@ -234,7 +234,7 @@ fn hash_files(files: &[(String, PathBuf)]) -> Result<String, SchemaError> {
     for (rel, file) in files {
         h.update(format!("{rel}\n{}\n", file_sha256(file)?).as_bytes());
     }
-    Ok(h.hex())
+    Ok(format!("{:x}", h.finalize()))
 }
 
 /// The files the build installs for the system mod `f`, as (path in its installed folder, file), sorted by path: its
@@ -429,7 +429,7 @@ mod tests {
             let body: &[u8] = if rel == "mod.json" { b"{}" } else { b"x" };
             want.update(format!("{rel}\n{}\n", crate::sha256::hex(body)).as_bytes());
         }
-        assert_eq!(tree_hash(&dir).unwrap(), want.hex());
+        assert_eq!(tree_hash(&dir).unwrap(), format!("{:x}", want.finalize()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

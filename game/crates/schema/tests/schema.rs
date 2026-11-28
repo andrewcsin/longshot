@@ -293,6 +293,7 @@ fn the_hash_is_over_each_files_name_and_text_with_crlf_made_lf() {
     let s = repo.load().unwrap();
     let mut files = vec![("api.toml", API), ("game.toml", GAME), ("longshot.toml", LONGSHOT), ("types.toml", TYPES)];
     files.sort_unstable();
+    use sha256::Digest as _;
     let mut h = sha256::Sha256::new();
     for (name, text) in files {
         h.update(name.as_bytes());
@@ -300,7 +301,7 @@ fn the_hash_is_over_each_files_name_and_text_with_crlf_made_lf() {
         h.update(text.as_bytes());
         h.update(b"\0");
     }
-    assert_eq!(s.hash, h.hex());
+    assert_eq!(s.hash, format!("{:x}", h.finalize()));
     assert_eq!(schema::schema_hash(&[("a.toml".to_owned(), b"x\r\ny\r".to_vec())]), sha256::hex(b"a.toml\0x\ny\r\0"));
 }
 

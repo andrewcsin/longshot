@@ -267,7 +267,8 @@ std::string store_record_line() {
         fclose(f);
         if (n < sizeof buf) s.assign(buf, n);
     }
-    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    if (!s.empty() && s.back() == '\n') s.pop_back();   // (one line end, as write_store_record writes it; a CR before it too)
+    if (!s.empty() && s.back() == '\r') s.pop_back();
     return s.find_first_of("\r\n") == std::string::npos ? s : std::string();
 }
 struct StoreRecord {
@@ -278,8 +279,8 @@ StoreRecord store_record() {
     StoreRecord r;
     const std::string s = store_record_line();
     if (s.size() < 10 || s[8] != ' ') return r;
-    for (const char ch : s)   // (a control character, a NUL among them, is no part of a folder this writes)
-        if ((unsigned char)ch < 0x20) return r;
+    for (const char ch : s)   // (a control character, a NUL or a DEL among them, is no part of a folder this writes)
+        if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return r;
     uint32_t id = 0;
     for (int i = 0; i < 8; i++) {
         const char c = s[i];
@@ -310,34 +311,42 @@ std::string record_form(std::string folder) {
 #endif
     return folder;
 }
-void write_store_record(uint32_t id, const std::string& folder) {
-    std::string where;
-    try {   // (a folder the file system's names can't hold, or no working folder to make it absolute: no record)
-        std::error_code ec;
-        std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(record_form(folder)), ec);
-        if (ec || !p.is_absolute()) return;   // (a drive-relative D:x stays relative: no record)
+/// A store's folder as the record keeps it: absolute, and on Linux canonical (its links followed, its . and .. gone: a
+/// spelling through a folder removed later would not resolve at the next start; not on Windows, where the system's answer
+/// is an extended \\?\ path). "" when it has none: a folder the file system's names can't hold, a drive-relative D:x,
+/// or (Linux) a name ending in a backslash, which Store::open takes for its separator, so its files are not in the folder
+/// the name says (looked at before any link is followed)
+std::string recorded_form(const std::string& folder) {
+    try {
+        const std::string given = record_form(folder);
 #ifndef _WIN32
-        // (the folder as it is now, its links followed and its . and .. gone: a spelling through a folder removed later
-        // would not resolve at the next start. Not on Windows, where the system's answer is an extended \\?\ path)
+        if (!given.empty() && given.back() == '\\') return std::string();
+#endif
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(given), ec);
+        if (ec || !p.is_absolute()) return std::string();
+#ifndef _WIN32
         std::error_code real;
         if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;
 #endif
-        where = record_form(p.string());
+        const std::string where = record_form(p.string());
 #ifndef _WIN32
-        // (a folder whose name ends in a backslash: Store::open takes that backslash for its separator, so where its files
-        // are is not the folder the name says; no record, and such a folder starts as before the record existed)
-        if (!where.empty() && where.back() == '\\') return;
+        if (!where.empty() && where.back() == '\\') return std::string();
 #endif
+        return where;
     } catch (const std::exception&) {
-        return;
+        return std::string();
     }
+}
+void write_store_record(uint32_t id, const std::string& folder) {
+    const std::string where = recorded_form(folder);
     char head[16];
     snprintf(head, sizeof head, "%08x ", (unsigned)id);
     const std::string line = head + where;
     // (no longer than store_record_line reads: a record cut there would be taken as none)
     if (!id || where.empty() || line.size() + 1 >= 4096 || store_record_line() == line) return;
-    for (const char ch : line)   // (what store_record refuses: a control character, a tab among them; no record then)
-        if ((unsigned char)ch < 0x20) return;
+    for (const char ch : line)   // (what store_record refuses: a control character, a tab or a DEL among them; no record)
+        if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return;
     const std::string to = store_record_path(), fresh = fresh_name(to);
     FILE* f = fopen(fresh.c_str(), "wb");
     if (!f) return;
@@ -467,18 +476,33 @@ void disk_init() {
         // so the store is chosen as before the record existed: the default, with its copy of a prepared cache)
         const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;
         bool from_record = false, record_unknown = false;   // (unknown: the recorded store's state can't be read this run)
+        // (the record of the default store itself: nothing is probed, the default is opened as main opens it below. Its files
+        // deleted (the launcher's Free up space, or by hand) mean it is gone: made again there, and the cache starts over,
+        // warm again from the next start. The out-of-reach rule is only for a store outside the default folder)
+        bool recorded_default = false;
         if (rec_ok) {
+            std::error_code ec;
+            try {
+                const std::string def = spirv_pack::default_dir();
+                recorded_default = !def.empty() && (recorded_form(def) == rec.folder ||
+                                                    (std::filesystem::equivalent(std::filesystem::path(rec.folder),
+                                                                                 std::filesystem::path(def), ec) && !ec));
+            } catch (const std::exception&) {
+            }
+        }
+        if (rec_ok && !recorded_default) {
             const RecordedStore at = open_recorded(rec);
             store_on = from_record = at == RecordedStore::opened;
             record_unknown = at == RecordedStore::unknown;
         }
-        // (the recorded store out of reach this run, not known to be gone: no store at all, not even the default (which,
-        // when it is the recorded one, would be made again under a mount point left empty). The file is then kept below, as
-        // for a store that did not open, for the start that reaches the store again)
+        // (a recorded store outside the default folder out of reach this run, not known to be gone: no store at all, not even
+        // the default. The file is then kept below, as for a store that did not open, for the start that reaches the store
+        // again)
         if (record_unknown)
             logf("vk: program cache %s: the shader store its longshot_shader_store.txt names (%08x, %s) is out of reach this "
                  "run: no store, the cache kept for the next", path.c_str(), rec.id, rec.folder.c_str());
         if (!disk_zstd && !store_on && !record_unknown) store_on = store.open(spirv_pack::default_dir());
+        from_record = from_record || (recorded_default && store_on);
         const uint32_t store_id = store_on ? store.id() : 0;
         uint32_t file_store = 0;   // (the store the file's records name: 0 none)
         // (longshot_programs.idx: the records' heads, 20 bytes each, in the file's order. The records follow one another in the
@@ -611,6 +635,13 @@ void disk_init() {
                     logf("vk: program cache index: %zu records from it, %zu more read from the cache", idx_n, scanned);
             }
             fclose(f);
+        }
+        // (the recorded store out of reach and the file not read as a cache of it now (it could not be opened again, or
+        // changed): nothing is written, this run goes without the cache)
+        if (record_unknown) {
+            logf("vk: program cache %s: not read again while its store is out of reach: this run without it", path.c_str());
+            let_lock_go();
+            return;
         }
         if (good) {
             if (good != whole) {   // (a record cut short: without it)

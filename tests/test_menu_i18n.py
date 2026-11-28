@@ -221,11 +221,13 @@ class MenuI18nTests(unittest.TestCase):
             "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
             "the scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames.",
             "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
-            "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under the display's refresh (116 "
-            "FPS at 120 Hz).",
-            "Through NVIDIA Streamline: the driver paces the frames for less latency.",
-            "Through NVIDIA Streamline, the GPU's clocks kept up. With V-Sync On or Auto, the frames shown stay just under the "
+            "NVIDIA Streamline keeps Reflex on: Off is On here. With this menu closed and V-Sync On or Auto, the frames shown "
+            "stay just under the display's refresh (116 FPS at 120 Hz).",
+            "Through NVIDIA Streamline. With this menu closed and V-Sync On or Auto, the frames shown stay just under the "
             "display's refresh (116 FPS at 120 Hz).",
+            "Through NVIDIA Streamline: the driver paces the frames for less latency.",
+            "Through NVIDIA Streamline, the GPU's clocks kept up. With this menu closed and V-Sync On or Auto, the frames shown "
+            "stay just under the display's refresh (116 FPS at 120 Hz).",
             "Through NVIDIA Streamline: the driver paces the frames for less latency, and the GPU's clocks are kept up.",
         )
         self.assertEqual(len(self.tables), 13)

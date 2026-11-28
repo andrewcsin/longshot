@@ -25,7 +25,9 @@ framegen_maker_name, the options file's loading loop and ini_key) and vk_dlss.cp
   longer than DLSS FG paused (the counter, under the banner while the menu is open, reaches the help box's title at
   Large in a 16:9 window);
 - NVIDIA Reflex under NVIDIA Streamline: Off said to be On; On and On + Boost through Streamline, Boost's clocks said, and
-  Reflex's frame limit said only while DLSS-G makes frames (none with Frame generation Off, or paused in the game's menus);
+  Reflex's frame limit said at Off, On and On + Boost only while DLSS-G makes frames (none with Frame generation Off, or
+  paused in the game's menus), for this menu closed (DLSS-G is off while it is open);
+- under Streamline before any frame is made, the choice reads DLSS FG (Streamline) and its line is the choice's own;
 - NGX is asked at the start-up screen and when the menu opens, and fg_start tells the menu's thread once it has answered;
 - every translation table has the new texts.
 
@@ -63,11 +65,13 @@ STREAMLINE_TEXTS = (
     "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for the "
     "scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames.",
     "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
-    "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under the display's refresh (116 FPS at "
-    "120 Hz).",
+    "NVIDIA Streamline keeps Reflex on: Off is On here. With this menu closed and V-Sync On or Auto, the frames shown stay "
+    "just under the display's refresh (116 FPS at 120 Hz).",
+    "Through NVIDIA Streamline. With this menu closed and V-Sync On or Auto, the frames shown stay just under the display's "
+    "refresh (116 FPS at 120 Hz).",
     "Through NVIDIA Streamline: the driver paces the frames for less latency.",
-    "Through NVIDIA Streamline, the GPU's clocks kept up. With V-Sync On or Auto, the frames shown stay just under the "
-    "display's refresh (116 FPS at 120 Hz).",
+    "Through NVIDIA Streamline, the GPU's clocks kept up. With this menu closed and V-Sync On or Auto, the frames shown stay "
+    "just under the display's refresh (116 FPS at 120 Hz).",
     "Through NVIDIA Streamline: the driver paces the frames for less latency, and the GPU's clocks are kept up.",
 )
 
@@ -252,6 +256,13 @@ int main() {
         CHECK(std::strcmp(r.text(v), v == 0 ? "DLSS FG" : v == 1 ? "Built-in FG" : "FSR 3.1 FG") == 0,
               "NGX making the frames: DLSS FG is not named DLSS FG");
     }
+    // (Streamline running, no frames made yet (just after the start: framegen_maker() is None): the choice already reads
+    // DLSS FG (Streamline), and its line is the choice's own, not Streamline's, which says frames are made)
+    reset_run();
+    streamline = true, maker = FgMaker::None, opts.framegen_by = 0;
+    CHECK(std::strcmp(r.text(0), "DLSS FG (Streamline)") == 0, "Streamline, no frames made yet: not named DLSS FG (Streamline)");
+    CHECK(starts(line(0), "NVIDIA DLSS Frame Generation (RTX 40 and newer)"),
+          "Streamline, no frames made yet: not the choice's own line");
     opts.framegen_by = 0;
     // (the FPS counter: who makes the frames, DLSS FG under Streamline too, paused the same. It is drawn under the banner
     // while the menu is open, over the end of the help box's title at Large in a 16:9 window: no name of it longer than
@@ -304,14 +315,21 @@ int main() {
                 const bool limit = std::strstr(t, "the frames shown stay just under the display's refresh");
                 const bool boost = std::strstr(t, "clocks");
                 if (!sl) CHECK(!std::strstr(t, "Streamline"), "NVIDIA Reflex names Streamline without it");
-                else if (v == 0)
-                    CHECK(std::strcmp(t, "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.") == 0,
-                          "NVIDIA Reflex Off under Streamline: not said that it is On");
                 else {
-                    CHECK(starts(t, "Through NVIDIA Streamline"), "NVIDIA Reflex On under Streamline: Streamline not said");
-                    if (m == FgMaker::Dlss) CHECK(limit, "NVIDIA Reflex On under Streamline, DLSS-G making frames: its frame limit not said");
-                    else CHECK(!limit, "NVIDIA Reflex On under Streamline, DLSS-G making none: a frame limit said, none applies");
+                    // (Off is On under Streamline, and its frame limit is not the row's: apply_reflex asks for at least
+                    // On, frame_limit_us reads DLSS-G's mode alone. So at Off as at On, the limit while frames are made)
+                    if (v == 0)
+                        CHECK(starts(t, "NVIDIA Streamline keeps Reflex on") && std::strstr(t, "Off is On here."),
+                              "NVIDIA Reflex Off under Streamline: not said that it is On");
+                    else CHECK(starts(t, "Through NVIDIA Streamline"), "NVIDIA Reflex On under Streamline: Streamline not said");
+                    if (m == FgMaker::Dlss) CHECK(limit, "NVIDIA Reflex under Streamline, DLSS-G making frames: its frame limit not said");
+                    else CHECK(!limit, "NVIDIA Reflex under Streamline, DLSS-G making none: a frame limit said, none applies");
                 }
+                // (the line is read with this menu open, where DLSS-G is off (vk_dlssg.cpp dlssg_before_present: "the
+                // Insert menu is open") and so is the limit, dlssg_making() keeping its value: the limit is said for the
+                // menu closed)
+                if (limit) CHECK(std::strstr(t, "With this menu closed and V-Sync On or Auto"),
+                                 "NVIDIA Reflex's frame limit said as if it applied with the menu open, where DLSS-G is off");
                 if (v == 2) CHECK(boost, "NVIDIA Reflex On + Boost: the GPU's clocks kept up not said");
                 else CHECK(!boost, "NVIDIA Reflex Off or On: the GPU's clocks said kept up");
             }

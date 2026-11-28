@@ -1079,7 +1079,10 @@ static int game_main(int argc, char **argv) {
        build_core::sandbox_windows::plan) */
     {
         user_dir_early(argc, argv);    /* (the saves' folder: the builder's choice inside the container, LONGSHOT_SANDBOX_USER) */
-        (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
+        /* (the save folder made before its rule: game_main refuses an unusable one. Only outside the container: inside it
+           the player's folders are reached through the builder's file service, whose file hooks hos_sandbox_start installs,
+           and nn_fs.c keeps its first choice, so a refusal made here would be the real check's after the sandbox too) */
+        if (!hos_sandbox_in_container()) (void)hos_save_dir_choose();
         const int sandbox = hos_sandbox_start(argc, argv);
         if (sandbox < 0) return 1;
     }

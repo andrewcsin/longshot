@@ -1,5 +1,9 @@
 """Check exact 4 KiB discard ranges and host-page VirtualProtect rounding on Linux.
 
+Also, built with ThreadSanitizer (clang's, or the --cc compiler's when it has the runtime): several threads making
+their first guest discard and VirtualProtect at once, as guest threads do, race on nothing. The host's page size was
+cached in a static filled in on first use, a data race there.
+
 Run with: python -I -B tests/test_guest_discard_pages.py --cc clang
 """
 import argparse
@@ -132,6 +136,34 @@ static void check_mapping(int fd, size_t real_page) {
     require(munmap(mapping, length) == 0, "munmap");
 }
 
+#ifdef RACE
+#include <pthread.h>
+enum { THREADS = 8 };
+static unsigned char *race_area;
+static pthread_barrier_t race_start;
+static void *race_thread(void *arg) {
+    const size_t i = (size_t)arg, page = test_page;
+    unsigned char *p = race_area + i * 4 * page;   // (each thread its own pages: only the cut code is shared)
+    pthread_barrier_wait(&race_start);
+    require(hos_posix_guest_discard(p + GUEST_PAGE, page) == 0, "discard");
+    require(VirtualProtect(p + 2 * page, page, PAGE_READONLY, NULL), "protect");
+    return NULL;
+}
+int main(void) {
+    test_page = sysconf(_SC_PAGESIZE);
+    require(test_page > 0, "sysconf");
+    const size_t length = THREADS * 4 * (size_t)test_page;
+    race_area = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(race_area != MAP_FAILED, "mmap");
+    pthread_t threads[THREADS];
+    require(pthread_barrier_init(&race_start, NULL, THREADS) == 0, "barrier");
+    for (size_t i = 0; i < THREADS; i++) require(pthread_create(&threads[i], NULL, race_thread, (void *)i) == 0, "thread");
+    for (size_t i = 0; i < THREADS; i++) pthread_join(threads[i], NULL);
+    printf("PASS: %d threads' first guest discards and VirtualProtect calls at once race on nothing (ThreadSanitizer)\n",
+           THREADS);
+    return 0;
+}
+#else
 int main(int argc, char **argv) {
     (void)argv;
     long real_page = sysconf(_SC_PAGESIZE);
@@ -148,7 +180,24 @@ int main(int argc, char **argv) {
            "VirtualProtect rounds to %ld-byte pages (kernel page: %ld)\n", test_page, real_page);
     return 0;
 }
+#endif
 """
+
+
+def tsan_compiler(cc):
+    """A compiler that builds and runs a ThreadSanitizer program here (--cc's first, then clang), or None"""
+    with tempfile.TemporaryDirectory(prefix="guest-discard-tsan-probe-") as temporary:
+        source, exe = Path(temporary) / "probe.c", Path(temporary) / "probe"
+        source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+        for candidate in dict.fromkeys((cc, "clang")):
+            try:
+                built = subprocess.run([candidate, "-fsanitize=thread", str(source), "-o", str(exe)],
+                                       capture_output=True, timeout=60)
+                if built.returncode == 0 and subprocess.run([str(exe)], capture_output=True, timeout=30).returncode == 0:
+                    return candidate
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    return None
 
 
 def main():
@@ -173,6 +222,16 @@ def main():
         subprocess.run([str(exe)], check=True, timeout=10)
         if os.sysconf("SC_PAGESIZE") == 4096:
             subprocess.run([str(exe), "simulate-larger-page"], check=True, timeout=10)
+        tsan = tsan_compiler(args.cc)
+        if not tsan:
+            print("note: no compiler here builds with ThreadSanitizer: the first-use race check did not run")
+            return
+        race = folder / "race"
+        subprocess.run([tsan, "-std=gnu11", "-O1", "-g", "-fsanitize=thread", "-DRACE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                        "-I", str(posix), "-rdynamic", str(source), "-ldl", "-lpthread", "-o", str(race)],
+                       check=True, timeout=60)
+        env = dict(os.environ, TSAN_OPTIONS="halt_on_error=1 exitcode=66")
+        subprocess.run([str(race)], check=True, timeout=60, env=env)
 
 
 if __name__ == "__main__":

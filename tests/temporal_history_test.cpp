@@ -13,6 +13,7 @@
 namespace dlss_math = mkwvk::dlss_math;
 struct State {
     uint64_t last_frame = 99;
+    uint64_t moved = 0;   // (draw_engine's: the engine's frame before, kept across a change of DLAA's place)
     int last_format = 122; bool last_psycho = false;
     float last_vp[16]{}, last_jitter[2]{};
     struct { unsigned width = 1920, height = 1080; } frame;
@@ -20,20 +21,25 @@ struct State {
 struct Camera { float current[16]{}; };
 struct Decision { bool reset, motion; };
 
-Decision temporal(State& s, const Camera& cam, uint64_t now, bool fsr4_engine) {
+enum Engine { DLSS, FSR4, XESS };
+Decision temporal(State& s, const Camera& cam, uint64_t now, Engine engine) {
     const uint64_t last = s.last_frame;
+    const uint64_t moved = s.moved;
     /* CHAIN_POLICY */
-    (void)show_motion;
+    (void)show_motion; (void)moved;
     struct { bool reset; } f{};
     /* CHAIN_SINK */
     struct { unsigned InReset; } ep{};
     struct { bool reset; } d{};
+    struct { unsigned resetHistory; } p{};
     /* DLSS_SINK */
     /* FSR4_SINK */
-    return {fsr4_engine ? d.reset : ep.InReset != 0, motion};
+    /* XESS_SINK */
+    return {engine == FSR4 ? d.reset : engine == XESS ? p.resetHistory != 0 : ep.InReset != 0, motion};
 }
-Decision dlss(State& s, const Camera& cam, uint64_t now = 100) { return temporal(s, cam, now, false); }
-Decision fsr4(State& s, const Camera& cam, uint64_t now = 100) { return temporal(s, cam, now, true); }
+Decision dlss(State& s, const Camera& cam, uint64_t now = 100) { return temporal(s, cam, now, DLSS); }
+Decision fsr4(State& s, const Camera& cam, uint64_t now = 100) { return temporal(s, cam, now, FSR4); }
+Decision xess(State& s, const Camera& cam, uint64_t now = 100) { return temporal(s, cam, now, XESS); }
 
 Decision fsr_format(State& s, const Camera& cam, uint64_t now = 100, int format = 122, bool psycho = false) {
     struct { int format; } input{format}; auto* in = &input;
@@ -52,7 +58,7 @@ void check(bool value, const char* why) {
 }
 void identity(float* p) { for (int i = 0; i < 16; ++i) p[i] = i % 5 == 0 ? 1.0f : 0.0f; }
 void policies(State& s, const Camera& camera, bool reset, uint64_t now = 100) {
-    for (auto call : {dlss, fsr4, fsr}) {
+    for (auto call : {dlss, fsr4, xess, fsr}) {
         const Decision d = call(s, camera, now);
         check(d.reset == reset, "wrong reset delivered to an upscaler");
         check(d.motion == !reset, "wrong motion eligibility");
@@ -120,6 +126,21 @@ int main() {
             for (float v : out) check(std::isfinite(v), "accepted non-finite shader coefficient");
         }
     }
+    // (longshot) DLAA before the bloom changing place: the engine's history restarts (last_frame 0), and the motion
+    // stays, the engine having drawn the frame before at the other place (moved); not after a gap, nor with no frame
+    // before
+    identity(s.last_vp); identity(camera.current);
+    s.last_frame = 0;
+    for (uint64_t moved : {99, 98, 97, 0}) {
+        s.moved = moved;
+        for (auto call : {dlss, fsr4, xess}) {
+            const Decision d = call(s, camera, 100);
+            check(d.reset, "a change of place kept the engine's history");
+            check(d.motion == (moved >= 98), moved >= 98 ? "a change of place lost the motion"
+                                                         : "a change of place after a gap kept the motion");
+        }
+    }
+    s.moved = 0;
     identity(s.last_vp); identity(camera.current);
     s.last_frame=99;s.last_format=122;s.last_psycho=false;
     check(fsr_format(s,camera,100,97,true).reset,"FSR kept history across Psycho/format change");

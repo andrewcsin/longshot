@@ -17,6 +17,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "g++", "--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from menu_model_fixture import menu_text  # noqa: E402
 
 RELAUNCH_TEST = r"""
 #include "hos_relaunch.h"
@@ -96,14 +98,17 @@ def function(source, start):
 
 
 def sources():
-    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    # (vk_menu.cpp and its modules' rows as table lines, #1633: GPU device is gpu/vk/menu/gpu.cpp's)
+    menu = menu_text(ROOT)
     for row in ('"GPU device", &opts.gpu_device', '"Output resolution", &opts.output_res', '"Profile", &opts.handheld',
                 '"Aspect ratio", &opts.ultrawide', '"Robust buffers", &opts.robust'):
         at = menu.find(row)
         if at < 0:
             raise SystemExit("vk_menu.cpp: a row that takes a restart is missing: " + row)
         entry = menu[at:menu.index("},", at)]
-        if not re.search(r",\s*true$", entry):
+        # (the restart flag: the ninth field from the name, strings and comments out; a module's row, a table line, has preset_exempt after it)
+        fields = [f.strip() for f in re.sub(r'"(?:[^"\\]|\\.)*"|//[^\n]*', '""', entry).split(",")]
+        if len(fields) < 9 or fields[8] != "true":
             raise SystemExit("vk_menu.cpp: %s is not marked as taking a restart" % row.split(",")[0])
     # (the Profile row was "Handheld profile": its key stays the one host/nn_applet.c reads, and its values say Docked and Handheld)
     if not re.search(r'&opts\.handheld\)\s*return\s*"handheld_profile"', function(menu, "const char* ini_key(const Row& r) {")):
@@ -144,8 +149,10 @@ def sources():
         raise SystemExit("display_sdl.c: no WM_APP + 9")
     relaunch = (ROOT / "host" / "hos_relaunch.c").read_text(encoding="utf-8")
     end = function(relaunch, "void hos_window_closed_exit(void) {")
-    if end.index("hos_log_flush();") > end.index("relaunch();") or end.index("relaunch();") > end.index("ExitProcess(0);"):
-        raise SystemExit("hos_relaunch.c: the restart is not the last step before the exit (after the log)")
+    finish = function(relaunch, "void hos_close_finish(void) {")
+    if "hos_log_flush();" not in finish or end.index("hos_close_finish();") > end.index("relaunch();") or \
+            end.index("relaunch();") > end.index("ExitProcess(0);"):
+        raise SystemExit("hos_relaunch.c: the restart is not the last step before the exit (after the shared log flush)")
     for need in ("GetModuleFileNameW(", "GetCommandLineW()", "CreateProcessW(", '"/proc/self/cmdline"', '"/proc/self/environ"',
                  'execve("/proc/self/exe"'):
         if need not in relaunch:
@@ -156,6 +163,13 @@ def sources():
     if not re.search(r"CreateProcessW\([^;]*CREATE_UNICODE_ENVIRONMENT[^;]*, env,", windows) or \
             "hos_relaunch_env_block(start_env, L\"HOS_RESTART_OF\"" not in windows:
         raise SystemExit("hos_relaunch.c: Windows' restart does not start the game with the environment it started with")
+    # (Windows: a game given its standard handles (a longshot_ctl.py run's log.txt) passes them on, and only them: else the
+    # new game logs nowhere the run reads, and an open file of this one (its longshot_log.txt) stops the new run moving it)
+    for need in ("STARTF_USESTDHANDLES", "PROC_THREAD_ATTRIBUTE_HANDLE_LIST", "EXTENDED_STARTUPINFO_PRESENT"):
+        if need not in windows:
+            raise SystemExit("hos_relaunch.c: Windows' restart does not pass on only its standard handles (no %s)" % need)
+    if "GetStdHandle(STD_ERROR_HANDLE)" not in function(relaunch, "void hos_relaunch_keep_env(void) {"):
+        raise SystemExit("hos_relaunch.c: hos_relaunch_keep_env does not keep the standard handles the game was given")
     if "GetEnvironmentStringsW()" not in function(relaunch, "void hos_relaunch_keep_env(void) {"):
         raise SystemExit("hos_relaunch.c: hos_relaunch_keep_env does not keep the environment block")
     hos_main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")

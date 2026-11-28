@@ -10,18 +10,11 @@ import argparse
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def case(text, label):
@@ -82,7 +75,8 @@ def main():
     check_linux()
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     fn = block(hid, "static int kmap_down(")
-    if "kmap_down(key_bind[i][k], key)" not in hid:
+    bound = block(hid, "static int bound_down(")
+    if "const int vk = sampled_key(i, k);" not in bound or "kmap_down(vk, key)" not in bound:
         raise SystemExit("nn_hid.c: the bound keys no longer go through kmap_down")
     with tempfile.TemporaryDirectory(prefix="alt-enter-") as tmp:
         c = Path(tmp) / "fixture.c"

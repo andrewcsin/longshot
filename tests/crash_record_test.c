@@ -138,12 +138,20 @@ static int log_queue(const char *line) { (void)line; return 0; }
 volatile int hos_control_on;
 void hos_control_log(const char *line) { (void)line; }
 void hos_log_flush(void) {}
+static void hos_ab_end(void) {}   /* (host/hos_ab.c: no A/B here) */
+void hos_pad_speaker_shutdown(void) {}
+void hos_sdl_vibration_shutdown(void) {}
 static void log_flush(void) {}
 void hos_backtrace(void) {}
 void hos_hostcall_stats(void) {}
+/* (host/log_redact.c's, as it is for a run with no home folder in its lines) */
+static size_t hos_log_redact(char *out, size_t cap, const char *line) { snprintf(out, cap, "%s", line); return strlen(out); }
 /* HOS_LOG */
 /* HOS_FATAL */
 void rx_close_asked(void) {}
+void hos_fs_wait_writes(void) {}
+void hos_input_movie_close(void) {}   /* (host/input_movie.c: no recording here) */
+/* CLOSE_FINISH */
 /* CONTROL_QUIT */
 static int relaunch_asked = 1;
 static void relaunch(void) { assert(marker == NO_FILE && !ready); }
@@ -250,6 +258,11 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "return")) return 0;
     if (!strcmp(mode, "control")) { game_quit(); return 90; }
     if (!strcmp(mode, "restart")) { hos_window_closed_exit(); return 90; }
+    if (!strcmp(mode, "windowless-finish")) {
+        hos_close_finish();
+        assert(marker == NO_FILE && !ready); /* removed before a worker can terminate without atexit */
+        return 0;
+    }
     if (!strcmp(mode, "game-return")) { game_thread(NULL); return 90; }
     if (!strcmp(mode, "fatal")) { hos_fatal(NULL, "private-user /home/private-user secret"); return 90; }
     if (!strcmp(mode, "device-lost-tagged") || !strcmp(mode, "device-early-tagged")) {

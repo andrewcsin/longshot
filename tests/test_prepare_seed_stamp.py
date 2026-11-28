@@ -1,7 +1,7 @@
 """The shaders are prepared again when the seed changes, not only when the translator does.
 
 prepare_run (gpu/vk/vk_draw.cpp) prepared once per translator: longshot_prepared.bin held program_cache_stamp() and nothing
-else. The seed (longshot_shaders.bin, nx2/shader_census.py) grows apart from the translator (4221050d added 19 compute
+else. The seed (longshot_shaders.bin, builder/crates/build-assets/src/census.rs) grows apart from the translator (4221050d added 19 compute
 programs), and a folder prepared before such an update never prepared the new programs: each was translated in play when
 first met. The record now also holds the seed's hash, size and write time; prepare_check hashes the seed only when its size
 or time is not the recorded one. This builds the record's helpers as they are in the source and checks, on files in a
@@ -17,21 +17,14 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
 DRAW = ROOT / "gpu" / "vk" / "vk_draw.cpp"
-
-
-def block(text, marker):
-    start = text.index(marker)
-    at = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[at] == "{") - (text[at] == "}")
-        at += 1
-    return text[start:at]
 
 
 def main():

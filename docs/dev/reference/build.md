@@ -770,7 +770,8 @@ no mark, at once. The choice is in the profile's key only when it is wanted, so 
 earlier builder wrote: no update for it. Two limits: `longshot-builder build --profile` and `update --profile` have no
 installation (a launcher's Rebuild runs `build`), so they build without Streamline's runtime and the installation's next
 play updates again, from the cache while it keeps the files; and `info --profile` reads the profile alone, so for an
-installation that takes Streamline it says `stale` (the profile's upscalers) where play finds the folder up to date. A
+installation that takes Streamline it says `stale` ("the profile's game files, upscalers or Streamline choice
+changed") where play finds the folder up to date. A
 launcher reads the record's `streamline` instead.
 
 | `--upscaler` | Vendor | What the game folder gets |

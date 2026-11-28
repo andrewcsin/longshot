@@ -1,4 +1,4 @@
-# The namespace gfx.programs: the mod's hooks on the game's own graphics programs (#2434 step 0), each by the program's
+# The namespace gfx.programs: the mod's hooks on the game's own graphics programs, each by the program's
 # key, which the renderer's log and dumps give (16 hex digits). The renderer knows a program only by its key and nothing of
 # what it draws: what a key is (the grass, a shadow map, a tone map) is the mod's. The game side's half is
 # api::services::gfx_programs (published through longshot-game::programs' game_program_hooks), the renderer's

@@ -5,7 +5,7 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
+#include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 #include "vk_bug_report.h"
 #endif
 
@@ -20,7 +20,7 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(bug_report, "bug_report", false) { bug_report_save(); }
 #endif
 

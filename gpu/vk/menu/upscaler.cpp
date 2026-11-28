@@ -213,39 +213,39 @@ const char* fixed_by_line(bool fixed, const char* line) { return fixed ? (line ?
 } // namespace
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f) Why dlss cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+/// Why dlss cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_dlss() { return fixed_by_line(ur::upscaler_fixed(upscalers_available()), hn_upscaler(opts.dlss, -1)); }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f) Why dlss_model cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+/// Why dlss_model cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_dlss_model() {
     return fixed_by_line(ur::model_fixed(upscaler(), dlss_preset_env() != nullptr), hn_dlss_model(opts.dlss_model, -1));
 }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f) Why fsr4_model cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+/// Why fsr4_model cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_fsr4_model() {
     return fixed_by_line(ur::fsr4_model_fixed(upscaler()), hn_fsr4_model(opts.fsr4_model, -1));
 }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f) Why dlss_pre_bloom cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+/// Why dlss_pre_bloom cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_dlss_pre_bloom() {
     return fixed_by_line(ur::pre_bloom_fixed(upscaler()), hn_dlss_pre_bloom(opts.dlss_pre_bloom, -1));
 }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f) Why resolution cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+/// Why resolution cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_resolution() { return fixed_by_line(ur::render_fixed(upscaler()), hn_resolution(opts.resolution, -1)); }
 #endif
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: from the game's snapshot. The FSR 4 network chosen again; a Render resolution kept as the last fixed one, the
+// (#2434: from the game's snapshot. The FSR 4 network chosen again; a Render resolution kept as the last fixed one, the
 // samplers' LOD bias made again and the temporal upscaler's failure forgotten, as a change from the menu makes them)
 MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
     if (take_setting(opts.dlss, now.dlss, 0, ur::kUpscalers - 1, lock_dlss)) {
@@ -266,7 +266,7 @@ MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "sharpness") {
     take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, 0, 1, lock_dlss_pre_bloom);
     take_setting(opts.sharpness, now.sharpness, 0, 100);
@@ -274,7 +274,7 @@ MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "sharpness") {
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f, 4b-2) Why DLSS, FSR and XeSS are not offered here, as the Upscaler's line says it: each a text key, "" when
+/// Why DLSS, FSR and XeSS are not offered here, as the Upscaler's line says it: each a text key, "" when
 /// it runs (or is not in the build, where the line says nothing of it)
 void menu_caps_upscaler(LsCapabilities* out) {
     const int d = (int)dlss_why(), f = (int)fsr4_why(), x = (int)xess_why();
@@ -285,7 +285,7 @@ void menu_caps_upscaler(LsCapabilities* out) {
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the locks above, by their keys, for the capabilities' locked list apart from the rows)
+// (#2434: the locks above, by their keys, for the capabilities' locked list apart from the rows)
 MENU_LOCK(lock_dlss, "dlss")
 MENU_LOCK(lock_dlss_model, "dlss_model")
 MENU_LOCK(lock_fsr4_model, "fsr4_model")

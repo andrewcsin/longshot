@@ -65,7 +65,7 @@ void apply_preset(int p) {
     opts.budget = p;   // (Custom chosen on this row: none, as before)
     drs_publish_snapshot();
 }
-/// (#2434 f) Auto (this PC) chosen (on the row, a first start, the hardware changed): the renderer's part, its tier's mip
+/// Auto (this PC) chosen (on the row, a first start, the hardware changed): the renderer's part, its tier's mip
 /// trimming and its tuning begun again. The rows are the game's (engine_rules preset_lines)
 void auto_chosen() {
     if (auto_choice.tier >= 1) opts.budget = auto_choice.tier;

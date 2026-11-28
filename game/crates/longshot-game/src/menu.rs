@@ -88,7 +88,7 @@ struct Lists {
 
 static HANDLE: OnceLock<MenuHandle> = OnceLock::new();
 static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
-/// The control bridge's list: every setting, the area mods' too (#2434 f: the bridge sets them through the settings
+/// The control bridge's list: every setting, the area mods' too (#2434: the bridge sets them through the settings
 /// service, not the renderer's rows).
 static CONTROL_LISTS: Mutex<Option<Lists>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -194,7 +194,8 @@ fn build(generation: u64, from: Arc<Vec<MenuRow>>, every: bool) -> Arc<Built> {
         p
     };
     let mut rows = Vec::with_capacity(from.len());
-    // (the area mods' settings are the renderer's own rows until the menu mod lays them out, #2434 step e: not twice)
+    // (without `every`, the area mods' settings are left out: the renderer asks this list only for other mods'
+    // settings by key, menu_game_setting)
     for r in from.iter().filter(|r| every || !api::settings::AREA_MODS.contains(&r.mod_id.as_str())) {
         let (k, lo, mut hi, step) = kind_of(&r.kind);
         let (choice_ptrs, n) = match &r.kind {
@@ -422,7 +423,7 @@ pub unsafe extern "C" fn game_setting_text(key: *const c_char, value: c_int, out
     unsafe { put_text(&text, out, cap) };
 }
 
-/// The settings not at their defaults, as a bug report says them (#2434 f: the game's, every mod's): a line each,
+/// The settings not at their defaults, as a bug report says them (#2434: the game's, every mod's): a line each,
 /// `<label>: <value> (default: <value>)`.
 #[must_use]
 pub fn changed_text(rows: &[MenuRow]) -> String {

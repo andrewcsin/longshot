@@ -251,7 +251,7 @@ typedef struct GameSettingRow {
 uint64_t game_settings_generation(void);
 int game_setting_count(void);
 const GameSettingRow *game_setting_row(int i);   /* NULL past the last */
-/* (#2434 f) the control bridge's settings: every one, the area mods' too, as game_setting_row's (the menu's list leaves
+/* the control bridge's settings: every one, the area mods' too, as game_setting_row's (the menu's list leaves
    those to the renderer's rows) */
 int game_control_setting_count(void);
 const GameSettingRow *game_control_setting_row(int i);
@@ -261,7 +261,7 @@ void game_setting_set(const char *key, int value);
 /* (into out, cap bytes; "" none) */
 void game_setting_text(const char *key, int value, char *out, size_t cap);
 void game_setting_hint(const char *key, int value, char *out, size_t cap);
-/* (#2434 step d) The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL before
+/* The game's settings as the native sides read them (game/settings_abi.h): the latest snapshot, NULL before
    game_init. Each snapshot handed out stays valid for the run (never freed); read the pointer again for the values now
    (host/game_settings.h). Any thread */
 struct LsSettings;
@@ -276,7 +276,7 @@ const struct LsSettings *game_settings_at_start(void);
 void game_options_load(const char *key, const char *value);
 const char *game_options_key(int i);
 void game_options_value(const char *key, char *out, size_t cap);
-/* (#2434 f) the settings not at their defaults, a line each "<label>: <value> (default: <value>)", NUL-ended: the bug report's */
+/* the settings not at their defaults, a line each "<label>: <value> (default: <value>)", NUL-ended: the bug report's */
 void game_settings_changed(char *out, size_t cap);
 int game_options_has(const char *key);
 

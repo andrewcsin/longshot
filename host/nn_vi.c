@@ -12,7 +12,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
-#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "game_settings.h"   /* the game's settings snapshot */
 
 void hos_system_event_init(uint64_t key, int autoclear);   /* nn_os_sync.c */
 void hos_system_event_signal(uint64_t key);
@@ -102,7 +102,7 @@ HLE(_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE) {
 /* (longshot) the Insert menu's HDR set to Native on an HDR10 swapchain: an HDR10 display (format 1, which makes the game present PQ
    codes in 10 bits) of the menu's peak; otherwise SDR, as a desktop window is */
 HLE(_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE) {
-    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; SDR with none) */
+    const LsRendererStatus *st = rx_status();   /* (#2434: the renderer's status; SDR with none) */
     const int native = st ? st->hdr_native : 0;
     *(uint8_t *)GP(ARG(0)) = (uint8_t)native;
     if (ARG(1)) G32(ARG(1)) = native ? 1 : 0;
@@ -336,7 +336,7 @@ static void realtime_step(int64_t now) {
     fps_refresh();   /* (the menu's Game frame rate cap, in play: this present and the pacing after it run at it) */
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
        unset and the 3D came out black. The dynamic path runs a few frames first, as when the menu turns it on in game) */
-    const LsRendererStatus *st = rx_status();   /* (#2434 e: the renderer's status; with none, dynamic and SDR) */
+    const LsRendererStatus *st = rx_status();   /* (#2434: the renderer's status; with none, dynamic and SDR) */
     hos_fixed_resolution = !(st ? st->dynres : 1) && hos_dynres_runs >= 30;
     hos_scene_rgba16f = hos_scene_rgba16f_wanted && st && st->hdr_native;
     {   /* (the Insert menu's Resolution: the fixed path's scale in 1/10000, live; HOS_RES_SCALE

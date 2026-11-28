@@ -49,7 +49,7 @@ _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motio
 #endif
 #include "../game/game.h"   /* (the game's hooks this file calls) */
 #include "pad_mods.h"   /* (the mods' controller: hos_pad_hook, hos_pointer_held) */
-#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "game_settings.h"   /* the game's settings snapshot */
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
 /* (a script's or the control bridge's SPRINT, host/control.c: Sprint's key held, for test runs; npad_states takes it out

@@ -68,7 +68,7 @@
 #ifndef _WIN32
 #include <sys/stat.h>   /* (movie_same_file) */
 #endif
-#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "game_settings.h"   /* the game's settings snapshot */
 
 extern volatile LONG64 hos_present_count;          /* (host/nvn_native.c: the game's presents) */
 extern volatile uint32_t hos_frame_seconds_bits;   /* (host/nn_vi.c: 0 while the step is the game's own) */

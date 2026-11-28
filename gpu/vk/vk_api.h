@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 79   /* (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434 f: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 79   /* (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -525,7 +525,7 @@ typedef struct MkwVkHost {
        hos_scene_rgba16f, the hook site render.sceneFormat): a mod asks for it, and the host takes it with Native HDR
        alone (HOS_OPT_HDR_NATIVE). The upscalers take that scene then. Any thread */
     int (*scene_rgba16f)(void);
-    /* (version 77, #2434 f) the game's settings not at their defaults, a line each, into out (cap bytes, NUL-ended): the bug
+    /* (version 77, #2434) the game's settings not at their defaults, a line each, into out (cap bytes, NUL-ended): the bug
        report's "Changes from the defaults" (game/game.h game_settings_changed) */
     void (*game_settings_changed)(char *out, size_t cap);
 } MkwVkHost;
@@ -616,7 +616,7 @@ typedef struct MkwVkRenderer {
     int (*capabilities)(LsCapabilities *out);
     /* (version 71) what the renderer does now: 1 filled. Any thread */
     int (*renderer_status)(LsRendererStatus *out);
-    /* (version 74) what the game asks the renderer to do (game/settings_caps.h LsRendererAction, #2434 f): a button pressed,
+    /* (version 74) what the game asks the renderer to do (game/settings_caps.h LsRendererAction, #2434): a button pressed,
        the menu's question answered, a mod's screen effect's player switch, a mod's debug page opened. 1 done, 0 no such
        button, mod or question, -2 refused (a value out of its range, an action of another layout). Any thread */
     int (*renderer_action)(const LsRendererAction *action);

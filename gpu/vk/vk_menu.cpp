@@ -8,7 +8,7 @@
 // bound to confirm and go back) and the mouse's (UI's: vk_ui.cpp ui_tick; the window lets the mouse go while it is open: WM_APP + 8,
 // host/display.c and host/posix/display_sdl.c). When the menu mod does not run, the engine's fallback page is hosted
 // (longshot-game menu_fallback.rs).
-// (#2434 f) The settings are the game's (game/mods/*/mod.json, its settings service and options file): the renderer takes
+// The settings are the game's (game/mods/*/mod.json, its settings service and options file): the renderer takes
 // their values from the game's snapshot, each module its own (gpu/vk/menu/*.cpp: MENU_SETTINGS, menu/settings_apply.h),
 // says what this PC has (menu_capabilities) and what it does now (menu_renderer_status), and acts on the game's typed
 // actions (menu_renderer_action: MENU_PRESS). What it changes itself goes back to the game as its line (hand_line).
@@ -34,7 +34,7 @@
 
 #include "vk_paths.h"
 #include "vk_menu.h"
-#include "menu/settings_apply.h"   // (#2434 f: the modules' appliers, run by menu_settings_apply)
+#include "menu/settings_apply.h"   // (#2434: the modules' appliers, run by menu_settings_apply)
 #include "../../host/hos_atomic_file.h"
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
@@ -170,11 +170,11 @@ constexpr const char* kMicLevelHelp =
     "- Second percentage: peak after Microphone gain, also shown by the bar.\n\n"
     "At 100% gain they match. Increasing gain also raises noise and can clip the signal.";
 namespace dm = display_modes;
-/// (#2434 f) The Output resolution's live preview under way: the game asked the renderer for it (MkwVkRenderer.
+/// The Output resolution's live preview under way: the game asked the renderer for it (MkwVkRenderer.
 /// output_preview) and has not answered or seen it end. The rows that change the output's shape or the preview's path
 /// wait for it (row_fixed)
 bool preview_busy() { return output_preview_seconds() != 0; }
-/// (#2434 f) A value the renderer holds now apart from any row's lock: the output's shape and the preview's path while a
+/// A value the renderer holds now apart from any row's lock: the output's shape and the preview's path while a
 /// preview is under way, the window filter where nothing is scaled, Frame generation by with nothing to choose. The
 /// appliers ask it (menu_value_held), each with its module's own lock besides (take_setting)
 bool held_now(const int* value) {
@@ -243,7 +243,7 @@ bool toggle_on(int button);   // (the Controls page's Toggle column: below, with
 // (longshot) the game side's lines of the options file (game/game.h game_options_*; game/crates/longshot-game/src/options.rs):
 // every line is handed over as it is read, and the lines the game side read or set are written back from it, not kept
 // from the file
-/// (#2434 f) The options file's lines that are the renderer's own, as save() last made them: the game writes them from
+/// The options file's lines that are the renderer's own, as save() last made them: the game writes them from
 /// the renderer's status (menu_renderer_status), in their old format. Their own lock: the status is read from any thread,
 /// and save() runs under the menu's
 struct OwnLines {
@@ -259,7 +259,7 @@ std::atomic<uint32_t> auto_asked{0};   // (LsRendererStatus.auto_asked: each ask
 void save() {
     // (one writer at a time: the present's thread and the game's, menu_option_set)
     std::lock_guard lk(options_save_mu);
-    // (#2434 d: the game owns the file. Each line is handed to it as made here, and the game writes the file: its own lines
+    // (#2434: the game owns the file. Each line is handed to it as made here, and the game writes the file: its own lines
     // and a mod's are the game's, the environment's values are its layer and never a line)
     {
         {   // (the renderer's own lines, for the status the game writes them from: before the lines, whose options_version
@@ -275,7 +275,7 @@ void save() {
             own_lines.output_id = output_want, own_lines.output_name = output_want.empty() ? "" : output_saved_name;
             own_lines.monitor_id = monitor_want, own_lines.monitor_name = monitor_want.empty() ? "" : monitor_saved_name;
         }
-        // (#2434 f: the settings are the game's: what the renderer changes itself goes through hand_line. This line is the
+        // (#2434: the settings are the game's: what the renderer changes itself goes through hand_line. This line is the
         // game's cue to take the renderer's own lines from the status, and the controls' from the host)
         if (host && host->game_options_load) host->game_options_load("options_version", "9");
     }
@@ -291,7 +291,7 @@ void save() {
 // lighter still. An i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB shared) ran Kokiri Forest and the Deku Tree at 3-6 fps
 // with 120-200 ms of GPU time a frame on the game's own dynamic resolution, docked at 2048 x 1152
 } // namespace   // (#1633: asked by the modules too, menu_module.h's "what modules ask the renderer")
-/// (#2434 f) A setting the renderer changed itself (Auto (this PC)'s steps, Set up for a weak laptop, a first start's
+/// A setting the renderer changed itself (Auto (this PC)'s steps, Set up for a weak laptop, a first start's
 /// Output resolution and RX_VK_LOW_SPEC's rows), handed to the game as its options file's line: the game keeps it as it
 /// is (from_renderer: no rule of its own runs, nothing is sent back), the renderer having made its effect already
 void hand_line(const char* key, const char* text) {
@@ -316,7 +316,7 @@ void weak_laptop_apply() {
     opts.preset = 0;   // (Custom, Minimum's mip trimming kept: opts.budget)
     drs_reset();
     samplers_changed();   // (the upscalers' texture LOD bias follows the 3D's share)
-    // (#2434 f: the game's settings, as the player would set them)
+    // (#2434: the game's settings, as the player would set them)
     const std::pair<const char*, int> lines[] = {
         {"frame_pacing", opts.pace},           {"game_speed", opts.realtime},          {"handheld_profile", opts.handheld},
         {"dlss", opts.dlss},                   {"resolution", opts.resolution},        {"upscaling", opts.upscale},
@@ -419,7 +419,7 @@ void bug_report_save() {
     bug_report::fill_here(in);
     in.version = LONGSHOT_VERSION;
     in.gpu = device_report_text();
-    if (host && host->game_settings_changed) {   // (#2434 f: the game's settings, every mod's: the game says which changed)
+    if (host && host->game_settings_changed) {   // (#2434: the game's settings, every mod's: the game says which changed)
         static char changed[16384];
         host->game_settings_changed(changed, sizeof changed);
         in.options = changed;
@@ -554,7 +554,7 @@ void mods_debug_keys() {
 /// (longshot) The Mods tab's Open debug page line (mods-tab's edit "debug": renderer_setting_set("@debug:<mod id>", 1)):
 /// the menu closes, and UI hosts that mod's debug page in play
 std::atomic<bool> close_for_debug{false};
-/// (#2434 f) The game holds the menu's close for its question (the restart's): a close the player makes sets close_asked
+/// The game holds the menu's close for its question (the restart's): a close the player makes sets close_asked
 /// and leaves the menu open; the game's LS_ACTION_CLOSE then closes it (close_wanted, menu_tick)
 std::atomic<bool> close_held{false}, close_asked{false}, close_wanted{false};
 
@@ -913,7 +913,7 @@ void startup_screen(const StartupView* view) {
 
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
 static bool start_pass = false;   // (menu::starting: apply_first_snapshot's pass over the appliers)
-/// (#2434 d, f) The snapshot the host handed over before the start, over the lines read: the environment's values the game
+/// The snapshot the host handed over before the start, over the lines read: the environment's values the game
 /// holds for this run (LONGSHOT_SET, the game's --set). A start pass over the modules' appliers, which
 /// take their fields and run no effect (menu_init's own steps follow); the rows no applier takes as a line read sets them.
 /// A field that takes a restart: the start's value
@@ -929,7 +929,7 @@ void menu_init() {
     bool has_options = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
-    // (#2434 d: the game owns the file, read at its start and moved from older versions there: its lines are read here as
+    // (#2434: the game owns the file, read at its start and moved from older versions there: its lines are read here as
     // they were from the file. Else the file's own, each line whole: a line too long for the buffer is left out)
     std::vector<std::string> file_lines;
     bool has_file = false;
@@ -951,7 +951,7 @@ void menu_init() {
             // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-builder writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
             has_options |= strcmp(line, "compile_shaders") != 0;
-            // (#2434 f: the settings' lines are the game's, its snapshot's in the start pass: only the renderer's own here)
+            // (#2434: the settings' lines are the game's, its snapshot's in the start pass: only the renderer's own here)
             has_output |= !strcmp(line, "output_res");
             if (!strcmp(line, "auto_for")) auto_for = strtoull(eq + 1, nullptr, 16);
             if (!strcmp(line, "gpu_device_id")) gpu_saved_card.assign(eq + 1, strcspn(eq + 1, " \t\r\n"));   // (menu_set_gpu_count)
@@ -982,7 +982,7 @@ void menu_init() {
             mic_tell_host();
         }
     }
-    // (#2434 d, f: the game's settings, its snapshot's, every option's value: the start pass over the appliers. The first
+    // (#2434: the game's settings, its snapshot's, every option's value: the start pass over the appliers. The first
     // start's defaults below go on them)
     if (have_first) apply_first_snapshot();
     first_start = !has_options;
@@ -998,12 +998,12 @@ void menu_init() {
         opts.output_res = output_choice_of(w, h);
         char size[32];
         snprintf(size, sizeof size, "%ux%u", w, h);
-        hand_line("output_res", size);   // (#2434 f: the game's line from now on)
+        hand_line("output_res", size);   // (#2434: the game's line from now on)
         logf("vk: the Output resolution: none chosen, %ux%u (the game's 2560x1440, or the screen's where smaller)", w, h);
     }
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first.
-    // (#2434 f: Minimum's rows here at once, then the plain scale, each handed to the game as its line: the game's preset
+    // (#2434: Minimum's rows here at once, then the plain scale, each handed to the game as its line: the game's preset
     // rules are not run, so the preset stays as it is and keeps Minimum's mip trimming, as apply_preset(1) did)
     if (!has_options && env_on("RX_VK_LOW_SPEC")) {
         opts.resolution = ur::snap_render(upscaler(), 4), opts.pace = 1, opts.realtime = 1, opts.handheld = 1;
@@ -1060,7 +1060,7 @@ void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings:
     }
     auto_chosen();   // (the hardware changed: the renderer's part here, the rows the game's)
     opts.preset = kAutoPreset;
-    auto_asked.fetch_add(1, std::memory_order_acq_rel);   // (#2434 f: the game sets the Quality preset Auto and its rows at the save below, engine_rules preset_lines)
+    auto_asked.fetch_add(1, std::memory_order_acq_rel);   // (#2434: the game sets the Quality preset Auto and its rows at the save below, engine_rules preset_lines)
     save();   // (for the next start: host/nn_applet.c read handheld_profile and output_res once, at boot in host/hos_main.c, before this)
     logf("vk: Auto (this PC): %s: %s (%s)", first ? "first start" : "the hardware changed", auto_choice.why, hw_line);
 }
@@ -1478,7 +1478,7 @@ void menu_auto_tune(double gpu_ms, double draws, double fps) {
         const int to = ::auto_settings::resolution_for(c, ur::engine(u), v, c.resolution ? ur::snap_render(c.upscaler, c.resolution) : 0);
         if (to && ur::snap_render(u, to) != v) {
             opts.resolution = ur::snap_render(u, to);
-            hand_line("resolution", opts.resolution);   // (#2434 f: the game's setting)
+            hand_line("resolution", opts.resolution);   // (#2434: the game's setting)
             drs_reset();
             samplers_changed();
             menu_refresh = true;
@@ -1509,7 +1509,7 @@ void menu_auto_tune(double gpu_ms, double draws, double fps) {
     if (verdict == ::auto_settings::WAIT) return;
     if (verdict == ::auto_settings::LIGHTER || verdict == ::auto_settings::HEAVIER) {
         opts.resolution = verdict == ::auto_settings::LIGHTER ? lighter : heavier;
-        hand_line("resolution", opts.resolution);   // (#2434 f: the game's setting)
+        hand_line("resolution", opts.resolution);   // (#2434: the game's setting)
         drs_reset();
         samplers_changed();   // (the upscalers' texture LOD bias follows the 3D's share, as when the row is set)
         menu_refresh = true;
@@ -1566,7 +1566,7 @@ void bindings_reset_all() {
     opts.pad_layout = 0;
     opts.hold_toggle = 0;
     toggle_set(HOS_KEY_SPRINT, toggle_default(HOS_KEY_SPRINT));
-    // (#2434 f: the Toggle column is the game's binding settings: each back to its default, Sprint's on, the buttons' off)
+    // (#2434: the Toggle column is the game's binding settings: each back to its default, Sprint's on, the buttons' off)
     for (const char* k : {"bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r", "bind_zl", "bind_zr", "bind_ls", "bind_rs",
                           "bind_up", "bind_down", "bind_left", "bind_right"})
         menu_game_set(k, 0);
@@ -1574,7 +1574,7 @@ void bindings_reset_all() {
     if (int sprint = 0; menu_game_setting("sprint", &sprint) && sprint) apply_sprint_layout(true);
     save();
 }
-/// (#2434 f) The buttons the game pressed, by key (LS_ACTION_PRESS), pressed at the next menu_tick on the present's
+/// The buttons the game pressed, by key (LS_ACTION_PRESS), pressed at the next menu_tick on the present's
 /// thread, as the menu's own presses were
 std::vector<std::string> presses_asked;
 void presses_tick() {
@@ -1588,7 +1588,7 @@ void presses_tick() {
 }
 } // namespace
 
-/// (version 74, #2434 f) The game's actions, typed: a button by its key, the menu's question answered, a mod's effect's
+/// (version 74, #2434) The game's actions, typed: a button by its key, the menu's question answered, a mod's effect's
 /// player switch, a mod's debug page opened in play
 int menu_renderer_action(const LsRendererAction* a) {
     if (!a || a->size != sizeof(LsRendererAction) || a->layout != LS_CAPS_LAYOUT) return -2;
@@ -1600,7 +1600,7 @@ int menu_renderer_action(const LsRendererAction* a) {
         presses_asked.emplace_back(key);
         return 1;
     }
-    case LS_ACTION_ANSWER: return 0;   // (#2434 f: the menu's questions are the game's: none waits here)
+    case LS_ACTION_ANSWER: return 0;   // (#2434: the menu's questions are the game's: none waits here)
     case LS_ACTION_EFFECT: {
         if (!*key) return 0;
         const std::vector<FxSummary> all = fx_effects_of(key);
@@ -1861,7 +1861,7 @@ void menu_tick() {
     // (Menu shortcut "Insert, F1 or Esc", the default: Esc on a closed menu opens it, the keyboard's and RX_VK_MENU_SCRIPT's
     // ESC alone (the gamepad's back is Esc only while it is open, above). The press that opened it does not go back a page
     // below. No control can be bound to Esc, so nothing in play changes; the window gives the captured mouse back on the close)
-    // (#2434 f: the game's question answered: the menu closes as the player closed it)
+    // (#2434: the game's question answered: the menu closes as the player closed it)
     if (close_wanted.exchange(false, std::memory_order_acq_rel) && open_now.load()) open_now = false, page = 0, changed = true;
     const bool esc_opens = opts.menu_shortcut == 2 && press[5] && !open_now.load();
     if (esc_opens) press[5] = false;
@@ -1870,7 +1870,7 @@ void menu_tick() {
         press[5] = true;
         press[0] = press[6] = press[17] = false;
     }
-    // (#2434 f: closing while the game holds the close (its restart question): the game asks it, the menu stays open)
+    // (#2434: closing while the game holds the close (its restart question): the game asks it, the menu stays open)
     if ((press[0] || press[6]) && open_now.load() && close_held.load(std::memory_order_acquire)) {
         close_asked.store(true, std::memory_order_release);
         changed = true;
@@ -1895,7 +1895,7 @@ void menu_tick() {
         changed |= reshade_menu::update_comparison(horizontal, vertical, press[7], cancel, click);
     } else if (open_now.load()) {
         // (the body drawn by the mods' UI: its keys are the page's; the restart question is its "@ask", whose
-        // answer is the game's, #2434 f)
+        // answer is the game's, #2434)
         if (ui_hosted()) {
             // ((longshot) UI's page has the input (vk_ui.cpp took it): Back is the menu's only when the page did not
             // take it, or a "@close" control closes the menu)
@@ -1971,14 +1971,14 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 
 bool intel_compiler_row();
 int menu_pipeline_list_state();
-void menu_caps_reshade(LsCapabilities* out);    // (menu/reshade.cpp, menu/audio.cpp, menu/upscaler.cpp: #2434 f, 4b-2)
+void menu_caps_reshade(LsCapabilities* out);    // (menu/reshade.cpp, menu/audio.cpp, menu/upscaler.cpp: #2434)
 void menu_caps_audio(LsCapabilities* out);
 void menu_caps_output(LsCapabilities* out);   // (menu/output.cpp: the Aspect ratio's values)
 void menu_caps_nfc(LsCapabilities* out);      // (menu/nfc.cpp: the NFC folder's tags)
 void menu_caps_upscaler(LsCapabilities* out);   // (menu/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
-// ---- (longshot, #2434 step c) the game's settings as a typed snapshot, and what the renderer alone knows ----
+// ---- (longshot, #2434) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
-// owns every setting (#2434 f): each module's applier takes its fields from a snapshot (MENU_SETTINGS) and runs its effect,
+// owns every setting: each module's applier takes its fields from a snapshot (MENU_SETTINGS) and runs its effect,
 // nothing saved (the game writes the file), no Quality preset made Custom (the game's preset set its rows already), no
 // restart question (the game's own).
 namespace menu {
@@ -2021,11 +2021,11 @@ const Press* find_press(const char* key) {
 }
 } // namespace menu
 bool menu_value_held(const int* value) { return held_now(value); }
-// (#2434 f) The core's settings from the game's snapshot: the HDR values the renderer presents with (the hdr system mod's,
+// The core's settings from the game's snapshot: the HDR values the renderer presents with (the hdr system mod's,
 // which has no row of the renderer's), and the rows whose effects are the core's own: the samplers made again for the
 // filtering and the preset, the transition autosave told to the host, the Button prompts' restart value when the host
 // takes them live (a restart row: the start's)
-// (#2434 f: the controls' Toggle column from the game's binding settings, each its toggle_<name> line)
+// (#2434: the controls' Toggle column from the game's binding settings, each its toggle_<name> line)
 MENU_SETTINGS(toggles, "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r", "bind_zl", "bind_zr", "bind_ls", "bind_rs",
               "bind_up", "bind_down", "bind_left", "bind_right", "bind_sprint") {
     const std::pair<int, int> on[] = {
@@ -2040,7 +2040,7 @@ MENU_SETTINGS(toggles, "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r
         else toggle_set(button, v != 0);
     }
 }
-// (#2434 f: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
+// (#2434: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
 // play it changes through the game's preview, LS_PREVIEW_*. Taken once: in menu_init's start pass, or at the first snapshot
 // when the game's came after menu_init, which has no start pass; else a size of the player's own (custom_output) is never
 // listed and the game reads the size running as the game's own)
@@ -2072,7 +2072,7 @@ MENU_SETTINGS(core, "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contra
     take_setting(opts.prompts, prompts_live ? now.button_prompts : at_start.button_prompts, 0, 6);
 }
 namespace {
-/// The renderer's own lines handed to the game, which owns the options file (#2434 d, f): save() fills them, and cues the
+/// The renderer's own lines handed to the game, which owns the options file: save() fills them, and cues the
 /// game to take them and the host's controls
 void hand_back_lines() { save(); }
 /// A snapshot of this layout: the one game/settings_abi.h was made with
@@ -2085,7 +2085,7 @@ void put_name(char* out, size_t cap, const std::string& name) { caps_name(out, c
 
 int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
     if (!snapshot_ok(now) || !snapshot_ok(at_start)) return 0;
-    // (#2434 d: the game owns the options file from its first snapshot on. One before menu_init is kept for it: its rows
+    // (#2434: the game owns the options file from its first snapshot on. One before menu_init is kept for it: its rows
     // read their lines from the game's then, with this over them)
     if (!menu_inited.load(std::memory_order_acquire)) {
         std::lock_guard lk(menu_mu);
@@ -2094,7 +2094,7 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
     }
     probe_upscalers_first();
     std::lock_guard lk(menu_mu);
-    // (#2434 f: the modules' own appliers, which read their fields from the snapshot and run their effects themselves)
+    // (#2434: the modules' own appliers, which read their fields from the snapshot and run their effects themselves)
     const int prev_dlss = opts.dlss, prev_res = opts.resolution, prev_preset = opts.preset;
     for (const menu::SettingsApplier& a : menu::settings_appliers()) a.apply(*now, *at_start);
     if (opts.dlss != prev_dlss || opts.resolution != prev_res || opts.preset != prev_preset) {
@@ -2104,7 +2104,7 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
     menu_refresh = true;
     // (what the rows made of it goes back to the game: a value held to what runs here, a layout preset's bindings and
     // prompts, the host's controls; the game takes only what differs, and writes the file itself)
-    // (#2434 f: every snapshot taken is a save too, own_lines and the cue: a few dozen bytes, the game takes what differs)
+    // (#2434: every snapshot taken is a save too, own_lines and the cue: a few dozen bytes, the game takes what differs)
     hand_back_lines();
     return 1;
 }
@@ -2135,7 +2135,7 @@ int menu_capabilities(LsCapabilities* out) {
     out->vendor = dev.props.vendorID;
     out->framegen_most = 8;   // (Frame generation's 8x: DLSS FG's own most is the row's line, framegen_capped)
     out->auto_tier = (uint8_t)std::clamp(auto_choice.tier, 0, 5);
-    out->auto_upscaler = (uint8_t)std::clamp(auto_choice.upscaler, 0, (int)ur::kUpscalers - 1);   // (the game's Auto, #2434 d)
+    out->auto_upscaler = (uint8_t)std::clamp(auto_choice.upscaler, 0, (int)ur::kUpscalers - 1);   // (the game's Auto, #2434)
     out->auto_resolution = (uint8_t)std::clamp(auto_choice.resolution, 0, ur::kValues - 1);
     std::lock_guard lk(menu_mu);
     const std::vector<Out>& sizes = outputs();
@@ -2163,7 +2163,7 @@ int menu_capabilities(LsCapabilities* out) {
         put_name(out->monitors[out->n_monitors++], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].name);
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++)
         put_name(out->gpus[out->n_gpus++], LS_CAPS_NAME_BYTES, gpu_device_names[i]);
-    // (#2434 f, 4b-2: what the rows knew alone: the lists, the reasons, Frame generation's ends)
+    // (#2434: what the rows knew alone: the lists, the reasons, Frame generation's ends)
     out->dlss_fg_most = (uint8_t)std::clamp(dlss_fg_most(), 0, 255);
     out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;
     menu_caps_reshade(out);
@@ -2211,8 +2211,8 @@ int menu_renderer_status(LsRendererStatus* out) {
     // (hdr_native, the rest: vk_replay.cpp renderer_status)
     out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);
     out->menu_open = menu_is_open() ? 1 : 0;
-    // (the menu mod's questions: the renderer still waits on them, the menu mod asks them in its words, #2434 e)
-    // (preview_seconds and question: the game's now, settings-host's status, #2434 f)
+    // (the menu mod's questions: the renderer still waits on them, the menu mod asks them in its words, #2434)
+    // (preview_seconds and question: the game's now, settings-host's status, #2434)
     out->mic_state = mic_test_state;
     out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
     out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);
@@ -2263,7 +2263,7 @@ static const char* lock_upscaling() {
 }
 MENU_LOCK(lock_upscaling, "upscaling")
 
-// (#2434 f: the Controls page's Reset to defaults, by its key apart from the rows)
+// (#2434: the Controls page's Reset to defaults, by its key apart from the rows)
 MENU_PRESS(bindings_reset, "bindings_reset", false) { bindings_reset_all(); }
 
 // ---- (longshot) the game side, through MkwVkHost (vk_api.h, version 49): its settings by key, the colour vision mode the

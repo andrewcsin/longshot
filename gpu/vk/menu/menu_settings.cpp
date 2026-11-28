@@ -5,7 +5,7 @@
 #include <string>
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #endif
 
 namespace mkwvk {
@@ -15,7 +15,7 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(menu_settings_rows, "menu_size", "menu_theme", "menu_shortcut", "controller_menu_button", "compact_menu_key", "command_palette_key") {
     take_setting(opts.menu_size, now.menu_size, 1, 3);
     take_setting(opts.menu_theme, now.menu_theme, 0, 1);

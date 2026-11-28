@@ -30,7 +30,7 @@ void hos_input_clear_toggles(void);
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../../gpu/vk/compat/longshot_env.h"
 #endif
-#include "../game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "../game_settings.h"   /* the game's settings snapshot */
 
 int rx_start(void *hwnd);
 void rx_resize(int width, int height);

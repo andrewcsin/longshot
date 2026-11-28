@@ -119,7 +119,7 @@ mod pad {
 /// The Switch's buttons on a Switch pad's own, in `HOS_SW_*`'s order (`gpu/vk/menu/bindings.cpp` `kPadOwn`).
 const PAD_OWN: [i32; 16] = [1, 0, 3, 2, 7, 8, 9, 10, 15, 16, 6, 4, 13, 11, 14, 12];
 
-/// The Layout preset the face buttons' inputs make (#2434 f: the game's, read back after the host's bindings change):
+/// The Layout preset the face buttons' inputs make (#2434: the game's, read back after the host's bindings change):
 /// 0 Nintendo, 1 Xbox / PC, 2 Swap Face, 3 Switch 2 Pro (every button the pad's own, the Switch's prompts, a preset
 /// other than Nintendo chosen: `now`), 4 Custom. `prompts` the Button prompts setting (1 Switch).
 #[must_use]

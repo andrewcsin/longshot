@@ -47,7 +47,7 @@
 #include "hd_rumble.h"   /* (hd_rumble_kind: SDL's types of the Switch's controllers) */
 #include "restbl.h"   /* (the game's size table, its font entry raised: own_sizes) */
 #include "../game/game.h"   /* (the game's hooks this file calls; the prompts' bases, patch and live writes: game_prompts_*) */
-#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "game_settings.h"   /* the game's settings snapshot */
 
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
 uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);

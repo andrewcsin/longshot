@@ -208,7 +208,7 @@ void draw_comparison(ui::Ctx& c, menu_hit::Map& hits) {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the preset, then the user's file, from the game's snapshot, in that order as the rows had them)
+// (#2434: the preset, then the user's file, from the game's snapshot, in that order as the rows had them)
 MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
     if (take_setting(opts.reshade, now.reshade_preset, 0, reshade::last_builtin_preset)) reshade::select(opts.reshade);
     if (take_setting(user_pick, now.reshade_user_pick, 0, static_cast<int>(user_names.size()))) user_picked(user_pick);
@@ -216,13 +216,13 @@ MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(reshade_compare, "reshade_compare", false) { start_comparison(); }
 MENU_PRESS(reshade_rescan, "reshade_rescan", false) { scan_presets(); }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f, 4b-2) The User preset file's files, in its order, for the capabilities
+/// The User preset file's files, in its order, for the capabilities
 void menu_caps_reshade(LsCapabilities* out) {
     if (!user_listed) list_user_presets();
     out->n_reshade_files = 0;

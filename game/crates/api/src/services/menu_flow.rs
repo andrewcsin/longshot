@@ -1,4 +1,4 @@
-//! The Insert menu's two questions, the game's own (#2434 f): the Output resolution's live preview (asked of the
+//! The Insert menu's two questions, the game's own: the Output resolution's live preview (asked of the
 //! renderer, which stages it and keeps its clock; kept, put back, or refused before it showed, then set as any change
 //! that waits for a restart) and the restart question asked when the player closes the menu with settings a restart
 //! applies (Later keeps them for the next start and is not asked again until they change). `longshot/settings-host`

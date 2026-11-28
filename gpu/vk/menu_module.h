@@ -1,4 +1,4 @@
-// What a module of gpu/vk/menu/ includes (#1633, #2434 f): the options it acts on (vk_menu.h's Options, opts) and what it
+// What a module of gpu/vk/menu/ includes (#1633, #2434): the options it acts on (vk_menu.h's Options, opts) and what it
 // asks the renderer. A module is one feature's part of the renderer: its applier (MENU_SETTINGS: the game's snapshot's
 // fields it takes, menu/settings_apply.h), its buttons (MENU_PRESS), its locks (MENU_LOCK) and the capabilities it reports.
 // The settings themselves are the game's (game/mods/*/mod.json), drawn by the menu system mod.
@@ -33,7 +33,7 @@ int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Up
 bool upscaler_waits();   // (the Upscaler row's value waits for the restart: vk_temporal.h temporal_row runs another)
 int upscaler_row();   // (what the Upscaler row shows and steps from: upscaler(), or the value that waits for the restart)
 unsigned upscalers_available();   // (one bit per upscaler that runs here: upscaler_rows.h bit)
-/// (#2434 f) A setting the renderer changed itself, handed to the game as its options file's line: the game keeps it as
+/// A setting the renderer changed itself, handed to the game as its options file's line: the game keeps it as
 /// it is, the renderer having made its effect already (vk_menu.cpp)
 void hand_line(const char* key, const char* text);
 void hand_line(const char* key, int value);

@@ -53,14 +53,14 @@ std::atomic<int> framegen_target_now{0}; // (synchronized Visual FPS target snap
 } // namespace
 
 #ifndef MENU_LAYOUT_ONLY
-/// (#2434 f) Why frame_generation_multiplier cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
+/// Why frame_generation_multiplier cannot change here now (a text key), nullptr when it can: its row's locked() and the capabilities'
 static const char* lock_frame_generation_multiplier() { return fgr::fixed_top(dlss_fg_most()) <= 2 ? "DLSS Frame Generation runs at 2x on this GPU." : nullptr; }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
 int menu_framegen_target() { return framegen_target_now.load(std::memory_order_relaxed); }
 void sync_framegen_target() { framegen_target_now.store(std::clamp(opts.framegen_target, 0, 4), std::memory_order_relaxed); }
-// (#2434 f: Frame generation from the game's snapshot: Off, Auto, or Fixed at its own multiplier's line)
+// (#2434: Frame generation from the game's snapshot: Off, Auto, or Fixed at its own multiplier's line)
 MENU_SETTINGS(framegen, "frame_generation", "frame_generation_multiplier") {
     const int mode = std::clamp(now.frame_generation, 0, 2);
     const int v = mode < 2 ? mode : std::clamp(now.frame_generation_multiplier, 2, fgr::fixed_top(dlss_fg_most()));
@@ -69,7 +69,7 @@ MENU_SETTINGS(framegen, "frame_generation", "frame_generation_multiplier") {
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(framegen_rows, "frame_generation_target", "frame_generation_by", "frame_rate_cap", "nvidia_reflex", "amd_anti-lag_2", "frame_pacing") {
     take_setting(opts.framegen_target, now.frame_generation_target, 0, 4);
     framegen_target_now.store(opts.framegen_target, std::memory_order_relaxed);
@@ -83,7 +83,7 @@ MENU_SETTINGS(framegen_rows, "frame_generation_target", "frame_generation_by", "
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the locks above, by their keys, for the capabilities' locked list apart from the rows)
+// (#2434: the locks above, by their keys, for the capabilities' locked list apart from the rows)
 MENU_LOCK(lock_frame_generation_multiplier, "frame_generation_multiplier")
 #endif
 

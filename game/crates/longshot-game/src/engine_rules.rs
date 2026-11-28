@@ -1,4 +1,4 @@
-//! What the engine's settings do to each other, the game's now that it owns them (#2434 step d): the Quality preset's
+//! What the engine's settings do to each other, the game's now that it owns them: the Quality preset's
 //! tables and Auto (this PC), the Render resolution held to the Upscaler's stops, and the run's environment switches
 //! over the saved values. Each was the renderer's (`gpu/vk/menu/preset.cpp` `apply_preset` and `apply_auto`,
 //! `gpu/vk/upscaler_rows.h` `snap_render`, `gpu/vk/vk_menu.cpp` `menu_init`'s `env_override`s); the tests below hold

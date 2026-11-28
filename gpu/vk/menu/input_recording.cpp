@@ -13,7 +13,7 @@
 #include <string>
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #endif
 
 namespace mkwvk {
@@ -41,14 +41,14 @@ void record_press() { menu_input_record(menu_input_status().mode != 1); }
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
+// (#2434: these rows' values from the game's snapshot; they have no effect of their own, the renderer reads them where it uses them)
 MENU_SETTINGS(input_recording_rows, "drift_correction") {
     take_setting(opts.input_replay_sync, now.drift_correction, 0, 3);
 }
 #endif
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(record_input, "record_input", false) { record_press(); }
 MENU_PRESS(stop_playback, "stop_playback", false) { menu_input_play(0); }
 MENU_PRESS(last_recording, "last_recording", false) { play_or_stop(-1); }

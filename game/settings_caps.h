@@ -86,7 +86,7 @@ typedef struct LsCapabilities {
     LsSize sizes[LS_CAPS_SIZES];
     char monitors[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];   /* names as the system gives them: data, never a sentence */
     char gpus[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
-    /* (#2434 f, 4b-2) what the renderer's rows knew alone, as data the game formats */
+    /* what the renderer's rows knew alone, as data the game formats */
     uint8_t dlss_fg_most;     /* the most frames DLSS Frame Generation makes a frame here (2x on an RTX 40), 0 none */
     uint8_t framegen_by_fixed;   /* 1: Frame generation by has nothing to choose (RX_VK_DLSS_FG=1 chose DLSS FG) */
     uint16_t n_reshade_files; /* the ReShade user presets' files (reshade/presets), in the User preset file's order */
@@ -99,7 +99,7 @@ typedef struct LsCapabilities {
     char mics[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
     char upscaler_why[3][LS_CAPS_WHY_BYTES];   /* why DLSS, FSR and XeSS are not offered ("" offered): text keys */
     LsLocked locked[LS_CAPS_LOCKS];            /* the settings locked now, and why */
-    /* (#2434 f) the choice lists the rows made alone: the choices' own data, which the game names */
+    /* the choice lists the rows made alone: the choices' own data, which the game names */
     uint16_t n_aspects;       /* the Aspect ratio's values, in its order */
     uint16_t aspect_monitors; /* a bit a value: that aspect is the monitor's own shape */
     uint16_t n_menu_langs;    /* the Menu language's languages, after its Auto */
@@ -136,7 +136,7 @@ typedef struct LsRendererStatus {
     int32_t mic_state;        /* the microphone test: 0 off, then the host's states */
     int32_t mic_levels[2];    /* its incoming and adjusted levels, 0 to 1000 */
     char menu_lang[16];       /* the menu's language now, its BCP-47 code (Auto worked out to the game's), NUL-ended */
-    /* (#2434 f) the options file's lines that are the renderer's own and no setting declares, which the game writes in
+    /* the options file's lines that are the renderer's own and no setting declares, which the game writes in
        their old format (longshot-game settings_now.rs renderer_lines): known once the renderer has made them */
     int32_t memory_budget;    /* memory_budget=: the preset Custom came from, whose mip trimming it keeps */
     int32_t auto_steps;       /* auto_steps=<steps>,<went_down>: Auto (this PC)'s tuning steps so far, 0 none */
@@ -147,7 +147,7 @@ typedef struct LsRendererStatus {
     uint8_t pipeline_list;    /* Save my pipeline list: 0 not saved this run, 1 saving, 2 saved, 3 not saved (its press) */
     uint32_t auto_asked;      /* moves on each time the renderer asks the game for Auto (this PC)'s settings (a first start, the
                                  hardware changed): the game sets the Quality preset Auto and its rows (engine_rules) */
-    /* (the rows' lines the game words, #2434 f: the renderer's state, each by its own enum) */
+    /* (the rows' lines the game words, #2434: the renderer's state, each by its own enum) */
     uint8_t fg_maker;         /* who makes the frames now: vk_framegen.h FgMaker (0 none, 1 built-in, 2 DLSS, 3 FSR 3.1,
                                  4 DLSS paused) */
     uint8_t fg_unavailable;   /* why DLSS FG cannot run this run: vk_dlss.h FG_SKIP_* (0 it can), bit 7 RX_VK_DLSS_FG=1 chooses */
@@ -180,13 +180,13 @@ enum {
     LS_ROW_DLSS_SMALL_VRAM = 1u << 5    /* under 7 GB of video memory: the DLSS model's K draws as CNN (E) */
 };
 
-/* (LsRendererAction.kind) what the game asks the renderer to do (#2434 f): typed, never a key with a prefix */
+/* (LsRendererAction.kind) what the game asks the renderer to do: typed, never a key with a prefix */
 enum {
     LS_ACTION_PRESS = 1,    /* a button of the renderer's by its key (Restart now, Test microphone, Save my pipeline list...) */
     LS_ACTION_ANSWER = 2,   /* the menu's question (LsRendererStatus.question) answered: value 0 the one Back gives, 1 yes */
     LS_ACTION_EFFECT = 3,   /* a mod's screen effect's player switch: key the mod's id, value the effect's index, on */
     LS_ACTION_DEBUG = 4,    /* a mod's debug page opened in play: key the mod's id; the menu closes */
-    LS_ACTION_HOLD_CLOSE = 5,   /* value 1: closing the menu asks the game first (close_asked), 0: it closes (#2434 f) */
+    LS_ACTION_HOLD_CLOSE = 5,   /* value 1: closing the menu asks the game first (close_asked), 0: it closes */
     LS_ACTION_CLOSE = 6,    /* the menu closed, as the player closes it (its question answered) */
     LS_ACTION_SAVE_CACHE = 7,  /* the pipeline cache saved now, whole (Restart now: before the window closes) */
     LS_ACTION_PAGE = 8         /* the page the menu shows now: key its id (a tab's or a link's page); the mic test's */

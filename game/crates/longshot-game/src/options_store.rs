@@ -1,6 +1,5 @@
-//! `longshot_options.ini` read and written by the game (#2434 step b): the file the renderer kept until now, as one
-//! document of lines, and the values of the area mods' settings (`game/mods/<area>`, [`api::settings::AREA_MODS`]) in
-//! it, each by its declaration's [`Codec`].
+//! `longshot_options.ini` read and written by the game as one document of lines, and the values of the area mods'
+//! settings (`game/mods/<area>`, [`api::settings::AREA_MODS`]) in it, each by its declaration's [`Codec`].
 //!
 //! The file reads the same as the renderer's did, so a player's file keeps its meaning and its keys
 //! (`tests/test_menu_ini_keys.py`'s FROZEN):
@@ -12,7 +11,7 @@
 //!   up to the first other byte; none is 0), then held to the setting's range, as `vk_menu.cpp` `menu_init` did.
 //! - **The old files' moves** ([`migrate`]): what the renderer's `options_version` 2 to 7 changed in an older file.
 //!
-//! The game owns the file (#2434 step d): `crate::settings_now` reads it at the start, keeps it as one document and
+//! The game owns the file : `crate::settings_now` reads it at the start, keeps it as one document and
 //! writes it back; the renderer reads its lines from there and hands its own back.
 
 use std::collections::BTreeMap;

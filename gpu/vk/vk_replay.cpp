@@ -8852,11 +8852,11 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.control_state = menu_control_state;
     t.settings_apply = menu_settings_apply;   // (version 71: the game's settings, #2434)
     t.capabilities = menu_capabilities;
-    t.renderer_action = menu_renderer_action;   // (version 74: the game's actions typed, #2434 f)
+    t.renderer_action = menu_renderer_action;   // (version 74: the game's actions typed, #2434)
     t.renderer_effects = menu_renderer_effects;
     t.startup_view = menu_startup_view;   // (version 78: the game side draws the start-up screen)
     t.frame_stats = menu_frame_stats;     // (version 79: the FPS counter is a mod's, longshot/stats)
-    t.output_preview = [](int op, uint32_t w, uint32_t h) -> int {   // (version 76: the game drives the preview, #2434 f)
+    t.output_preview = [](int op, uint32_t w, uint32_t h) -> int {   // (version 76: the game drives the preview, #2434)
         switch (op) {
         case LS_PREVIEW_REQUEST: return output_preview_request(w, h) ? 1 : 0;
         case LS_PREVIEW_SECONDS: return output_preview_seconds();

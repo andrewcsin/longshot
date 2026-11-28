@@ -53,7 +53,7 @@ void rx_option_set(int id, int value);  /* the game's change of one, which the m
 int rx_settings_apply(const LsSettings *now, const LsSettings *at_start);
 int rx_capabilities(LsCapabilities *out);
 int rx_renderer_status(LsRendererStatus *out);
-/* (version 74, #2434 f) the game's actions, typed (LsRendererAction: 1 done, 0 none, -2 refused), and a mod's screen effects
+/* (version 74, #2434) the game's actions, typed (LsRendererAction: 1 done, 0 none, -2 refused), and a mod's screen effects
    (LsEffectStatus, their count: out filled up to cap) */
 int rx_renderer_action(const LsRendererAction *action);
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);

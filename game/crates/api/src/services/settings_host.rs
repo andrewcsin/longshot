@@ -4,7 +4,7 @@
 //! microphone test's levels). Data only: the mod draws everything. Its permission, `settings.host`, is a system mod's
 //! alone (`docs/dev/reference/settings-declarations.md`).
 //!
-//! #2434 step f: every declaration, row state, text and change is the settings service's (every setting with a place:
+//! #2434: every declaration, row state, text and change is the settings service's (every setting with a place:
 //! Longshot's own area mods' and any mod's). What only this PC knows comes from the renderer's capabilities
 //! (`host_sys::settings_link`): the lists a choice goes on with (`choicesFrom`), a row a capability hides (`needs`), the
 //! settings locked here and why, an upscaler's reason. The renderer's buttons are pressed through its typed action; the

@@ -3,13 +3,13 @@
 // runtime asks for, so the renderer holds the start's value.
 #include "menu_module.h"
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_SETTINGS)
+#include "menu/settings_apply.h"   // (#2434: MENU_SETTINGS)
 #endif
 
 namespace mkwvk {
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: the row's value from the start's snapshot, a restart row's; it has no effect of its own)
+// (#2434: the row's value from the start's snapshot, a restart row's; it has no effect of its own)
 MENU_SETTINGS(headset_rows, "headset") { take_setting(opts.headset, at_start.headset, 0, 1); }
 #endif
 

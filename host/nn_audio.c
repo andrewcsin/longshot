@@ -41,7 +41,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
-#include "game_settings.h"   /* (#2434 step d) the game's settings snapshot */
+#include "game_settings.h"   /* the game's settings snapshot */
 
 void hos_audio_source_load_async(void);                   /* (audio_source.c) read the player's archives on a worker */
 int hos_audio_source_ready(void);

@@ -624,7 +624,7 @@ static const MkwVkHost vk_host = {
     host_text_compose, host_text_area, host_clipboard_put,   /* (version 66, longshot: UI's input method and clipboard) */
     game_program_hooks, game_programs_seen,   /* (version 72, longshot: the mods' program hooks, game/game.h) */
     host_scene_rgba16f,                       /* (version 73, longshot: the scene buffer RGBA16F, host/nn_vi.c) */
-    game_settings_changed,                    /* (version 77, #2434 f: the bug report's changed settings, game/game.h) */
+    game_settings_changed,                    /* (version 77, #2434: the bug report's changed settings, game/game.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -735,7 +735,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         hos_log("rx: mkwvk_init version mismatch (%u vs %u): nothing is drawn", r->version, MKWVK_API_VERSION);
         return NULL;
     }
-    /* (#2434 d: the game owns the options file, read at game_init: the renderer is handed its settings before its start,
+    /* (#2434: the game owns the options file, read at game_init: the renderer is handed its settings before its start,
        which reads its rows' lines from the game's and their values from this) */
     if (r->settings_apply && game_settings() && game_settings_at_start())
         (void)r->settings_apply(game_settings(), game_settings_at_start());
@@ -866,7 +866,7 @@ int rx_frame_stats(LsFrameStats *out, int detail) {
     return vk && vk->version >= 79 && vk->frame_stats ? vk->frame_stats(out, detail) : 0;
 }
 
-/* (#2434 e) The renderer's status as the host's reads take it per use (the menu holding input, HDR, dynamic resolution,
+/* The renderer's status as the host's reads take it per use (the menu holding input, HDR, dynamic resolution,
    the zstd answer, the render thread): asked at most once a millisecond on each thread, NULL with no renderer status */
 const LsRendererStatus *rx_status(void) {
     static _Thread_local LsRendererStatus kept;

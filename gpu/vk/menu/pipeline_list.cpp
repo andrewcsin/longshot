@@ -10,7 +10,7 @@
 #include "menu/pipeline_list.h"
 
 #ifndef MENU_LAYOUT_ONLY
-#include "menu/settings_apply.h"   // (#2434 f: MENU_PRESS)
+#include "menu/settings_apply.h"   // (#2434: MENU_PRESS)
 #include "menu/output.h"     // (the template's output)
 #include "menu/upscaler.h"
 #include "upscaler_rows.h"   // (the template's upscaler and the 3D's size)
@@ -480,9 +480,9 @@ namespace {
 
 
 #ifndef MENU_LAYOUT_ONLY
-// (#2434 f: its buttons by their keys, apart from the rows: the game's typed press)
+// (#2434: its buttons by their keys, apart from the rows: the game's typed press)
 MENU_PRESS(save_pipeline_list, "save_pipeline_list", false) { share_pipeline_list(); }
-/// (#2434 f: its press's result for the renderer's status: 0 none this run, 1 saving, 2 saved, 3 not saved)
+/// (#2434: its press's result for the renderer's status: 0 none this run, 1 saving, 2 saved, 3 not saved)
 int menu_pipeline_list_state() {
     if (share_busy.load(std::memory_order_acquire)) return 1;
     return share_value.empty() ? 0 : share_value == "Saved" ? 2 : 3;

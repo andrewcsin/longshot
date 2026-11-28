@@ -364,7 +364,7 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
                 let caps = host_sys::settings_link::capabilities()?;
                 J::from(caps.monitors().iter().position(|m| *m == name.trim_end())? + 1)
             } else {
-                return None; // (the host's list of audio outputs is not the game's yet: #2434 step e)
+                return None; // (the audio outputs' list is the host's, not in the capabilities)
             }
         }
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {

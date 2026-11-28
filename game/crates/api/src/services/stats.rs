@@ -81,6 +81,8 @@ pub(crate) fn frame_stats_of(s: &LsFrameStats) -> FrameStats {
     let by = c_text(&s.framegen_by);
     let dev = at_least(link::STATS_DEV).then(|| {
         let d = |i: usize| c_text(&s.dev[i]);
+        // (DLSS 5's lines: "" while it does not run)
+        let nr = |i: usize| Some(c_text(&s.nr[i])).filter(|t| !t.is_empty());
         DevStats {
             vram: d(0),
             vram_over: s.vram_over != 0,
@@ -94,6 +96,8 @@ pub(crate) fn frame_stats_of(s: &LsFrameStats) -> FrameStats {
             slot_waits: d(8),
             submits: d(9),
             write_backs: d(10),
+            nr_time: nr(0),
+            nr_vram: nr(1),
         }
     });
     let breakdown = at_least(link::STATS_BREAKDOWN);
@@ -219,6 +223,26 @@ mod tests {
         let d = dev.dev.expect("the counters at dev");
         assert_eq!((d.vram.as_str(), d.vram_over, d.write_backs.as_str()), ("5.2 of 7.8 GB", true, "1.5 MB"));
         assert_eq!((dev.render_size.as_str(), dev.render_upscale.as_str()), ("Render 2560x1440", ""));
+        assert_eq!((d.nr_time, d.nr_vram), (None, None), "no DLSS 5 lines while it does not run");
+    }
+
+    #[test]
+    fn dlss5_lines_at_dev_while_it_runs() {
+        let mut s = measured(5);
+        put_text(&mut s.nr[0], "1.8 ms");
+        put_text(&mut s.nr[1], "0.42 GB");
+        let d = frame_stats_of(&s).dev.expect("the counters at dev");
+        assert_eq!((d.nr_time.as_deref(), d.nr_vram.as_deref()), (Some("1.8 ms"), Some("0.42 GB")));
+        assert!(
+            frame_stats_of(&{
+                let mut b = s.clone();
+                b.detail = 4;
+                b
+            })
+            .dev
+            .is_none(),
+            "only at dev"
+        );
     }
 
     #[test]

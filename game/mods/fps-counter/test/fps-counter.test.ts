@@ -117,6 +117,30 @@ export default {
     assert.equal(game.optionsLine("draws_line"), "0");
   },
 
+  "Dev with DLSS 5 running: NR time under GPU time, NR VRAM under the VRAM line; none without it": async (game, assert) => {
+    game.frameStats({ ...STATS, nr: ["1.8 ms", "0.42 GB"] });
+    game.setSetting("fps_counter", 5);
+    await game.frames(2);
+    let t = texts(game);
+    for (const want of ["NR time", "1.8 ms", "NR VRAM", "0.42 GB"])
+      assert.ok(t.includes(want), want + ": " + JSON.stringify(t));
+    assert.ok(t.indexOf("GPU time") < t.indexOf("NR time") && t.indexOf("VRAM") < t.indexOf("NR VRAM"), JSON.stringify(t));
+    game.setSetting("vram_line", false);
+    await game.frames(2);
+    t = texts(game);
+    assert.ok(t.includes("NR time") && !t.includes("NR VRAM"), "the VRAM line off: its DLSS 5 line too");
+    game.frameStats({ ...STATS, nr: ["1.8 ms", "0.42 GB"], detail: "breakdown" });
+    game.setSetting("fps_counter", 4);
+    await game.frames(2);
+    assert.ok(!texts(game).includes("NR time"), "below Dev: none");
+    game.frameStats(STATS);
+    game.setSetting("fps_counter", 5);
+    game.setSetting("vram_line", true);
+    await game.frames(2);
+    t = texts(game);
+    assert.ok(t.includes("VRAM") && !t.includes("NR time") && !t.includes("NR VRAM"), "DLSS 5 not running: none");
+  },
+
   "the version and hardware at every level, the CPU and GPU lines off": async (game, assert) => {
     game.frameStats({ ...STATS, detail: "fps" });
     game.setSetting("fps_counter", 1);

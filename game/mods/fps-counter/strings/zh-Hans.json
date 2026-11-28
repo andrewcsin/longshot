@@ -16,5 +16,7 @@
  "Shaders built": "着色器构建",
  "Draws left out": "省略的绘制",
  "Base %.0f": "基础 %.0f",
- "Base %.0f, %s": "基础 %.0f, %s"
+ "Base %.0f, %s": "基础 %.0f, %s",
+ "NR time": "NR耗时",
+ "NR VRAM": "NR VRAM"
 }

@@ -47,6 +47,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "dispatches_line": "&opts.fps_dev_show[3]",
     "dlss": "&opts.dlss",
     "dlss5": "&opts.dlss5",
+    "dlss5_preset": "&preset_ui",   # (main's DLSS 5 preset row: its setting, saved since #2434)
+    "dlss5_custom": "&opts.dlss5_custom",   # (main's dlss5_custom= line: the player's Custom set, the graphics mod's)
     "dlss5_resolution": "&opts.dlss5_resolution",
     "dlss5_detail": "&opts.dlss5_detail",
     "dlss5_colour": "&opts.dlss5_colour",

@@ -16,5 +16,7 @@
  "Shaders built": "Shader compilati",
  "Draws left out": "Draw omessi",
  "Base %.0f": "Base %.0f",
- "Base %.0f, %s": "Base %.0f, %s"
+ "Base %.0f, %s": "Base %.0f, %s",
+ "NR time": "Tempo NR",
+ "NR VRAM": "NR VRAM"
 }

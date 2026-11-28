@@ -10,7 +10,9 @@
 export type Entry =
   | string
   | { readonly heading: string; readonly label: string }
-  | { readonly link: string; readonly opens: string; readonly label: string; readonly help?: string }
+  | { readonly link: string; readonly opens: string; readonly label: string; readonly help?: string;
+      /** A row's key: the link shows only while that row is shown and on (DLSS 5 settings, while DLSS 5 is). */
+      readonly shownWith?: string }
   | { readonly own: "microphone_level" | "no_recordings" };
 
 /** A tab of the strip, or a page a link opens: its id, its title (a key in English), its lines. */
@@ -37,18 +39,8 @@ export const TABS: readonly Panel[] = [
     "resolution",
     "sharpness",
     "dlss5",
-    "dlss5_resolution",
-    "dlss5_detail",
-    "dlss5_colour",
-    "dlss5_style",
-    "dlss5_strengths",
-    "dlss5_intensity",
-    "dlss5_local_structure",
-    "dlss5_local_tone",
-    "dlss5_skin",
-    "dlss5_auto_mask",
-    "dlss5_highlight",
-    "dlss5_model",
+    { link: "dlss5_settings", opens: "dlss5_settings", label: "DLSS 5 settings", shownWith: "dlss5",
+      help: "[EXPERIMENTAL] Opens the DLSS 5 page: the DLSS 5 preset, model resolution, detail and colour strength, style, the model's strengths, the skin mask, the highlight guard and, on an RTX 50 card with both files, the DLSS 5 model." },
     { heading: "framegen", label: "Frame generation and latency" },
     "frame_generation",
     "frame_generation_multiplier",
@@ -203,6 +195,21 @@ export const PAGES: readonly Panel[] = [
     "write-backs_line",
     "cpu_and_gpu_lines",
     "render_lines",
+  ] },
+  { key: "dlss5_settings", label: "DLSS 5 settings", entries: [
+    "dlss5_preset",
+    "dlss5_resolution",
+    "dlss5_detail",
+    "dlss5_colour",
+    "dlss5_style",
+    "dlss5_strengths",
+    "dlss5_intensity",
+    "dlss5_local_structure",
+    "dlss5_local_tone",
+    "dlss5_skin",
+    "dlss5_auto_mask",
+    "dlss5_highlight",
+    "dlss5_model",
   ] },
   { key: "recordings", label: "Play recording", entries: [
     "stop_playback",

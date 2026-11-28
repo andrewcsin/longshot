@@ -439,18 +439,44 @@ place = { tab = "graphics", section = "resolution", after = "output_res", order 
 # ---- DLSS 5 (#2503, #2513, #2582): NVIDIA's neural rendering model over the upscaler's picture, before the HUD
 # (gpu/vk/vk_dlss.cpp dlss_nr_chain, gpu/vk/menu/dlss5.cpp). Offered only where it can run ("dlss5": NVIDIA's
 # nvngx_dlssnr.dll in a folder NGX searches, or on Windows its community FP16 conversion, an NVIDIA GPU, a build with
-# DLSS); it runs behind a temporal Upscaler (DLSS, DLAA or FSR). The defaults are the Default preset's (menu/dlss5.h).
+# DLSS) behind a temporal Upscaler (DLSS, DLAA or FSR: settings_host hides the rows with another). DLSS 5 is on the
+# Graphics tab after Sharpness; the menu's DLSS 5 settings link (game/mods/menu/src/layout.ts, shown while DLSS 5 is On)
+# opens the page of the rest: the DLSS 5 preset, the Bloodborne PC port's tuning rows, the DLSS 5 model. The defaults
+# are the Default preset's (game/crates/api/src/settings/dlss5.rs, which keeps the preset's rules and the Custom set).
 
 [[settings]]
 id = "dlss5"
 type = "toggle"
 label = "DLSS 5"
-help = "[EXPERIMENTAL] NVIDIA's neural rendering model over the upscaled picture, before the HUD. Needs NVIDIA's nvngx_dlssnr.dll in the game's ngx folder (Longshot neither ships nor downloads it) and a temporal Upscaler (DLSS, DLAA or FSR). Changes at once."
+help = "[EXPERIMENTAL] NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD. Costs a lot of GPU time. Needs NVIDIA's nvngx_dlssnr.dll in the game's ngx folder (RTX 50), or the community FP16 one in its fp16 folder (RTX 20, 30, 40 and 50): Longshot does not include or download them. Applies at once."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 abi = ["renderer"]
 place = { tab = "graphics", after = "sharpness", order = 55 }
+
+[[settings]]
+id = "dlss5_preset"
+type = "choice"
+options = ["Default", "Custom"]
+default = 0
+label = "DLSS 5 preset"
+help = "[EXPERIMENTAL] Default: our settings for the rows below, tuned in the game. Custom: the values you last set below, kept while you try Default. Change a row below to make your Custom set."
+store = "options"
+presetExempt = true
+needs = "dlss5"
+shownIf = "dlss5"
+place = { tab = "dlss5_settings", order = 5 }
+
+[[settings]]
+id = "dlss5_custom"
+type = "text"
+maxLength = 256
+default = ""
+label = "DLSS 5 Custom set"
+help = "The DLSS 5 rows as you last set them, which the DLSS 5 preset's Custom gives back (the game keeps it: no row)."
+store = "options"
+presetExempt = true
 
 [[settings]]
 id = "dlss5_resolution"
@@ -460,14 +486,15 @@ max = 100
 step = 5
 default = 65
 unit = "%"
-label = "DLSS 5 resolution"
-help = "The model's working size, as a share of the picture. Lower is faster and softer."
+label = "Model resolution"
+help = "[EXPERIMENTAL] The size the model works at, as a share of the picture. Lower is much faster: the model sees an averaged copy of the picture and only its edit is scaled back up, so the picture keeps its own sharpness while the model's fine detail softens. 100% is the whole picture. Makes the model again (a moment)."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
+commitOnRelease = true
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 56 }
+place = { tab = "dlss5_settings", order = 10 }
 
 [[settings]]
 id = "dlss5_detail"
@@ -477,14 +504,14 @@ max = 200
 step = 2
 default = 164
 displayScale = 0.01
-label = "DLSS 5 detail"
-help = "How far the picture moves toward the model's."
+label = "Detail strength"
+help = "[EXPERIMENTAL] How far the picture moves toward the model's: 0 is the upscaler's alone, 1 the model's picture, above 1 further still. Applies at once."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 57 }
+place = { tab = "dlss5_settings", order = 20 }
 
 [[settings]]
 id = "dlss5_colour"
@@ -494,42 +521,42 @@ max = 200
 step = 2
 default = 126
 displayScale = 0.01
-label = "DLSS 5 colour"
-help = "How much of the model's colour comes with it."
+label = "Colour strength"
+help = "[EXPERIMENTAL] 0 keeps the game's own colour and takes only the model's light; 1 takes its colour too; above 1 more saturated (it can flicker). Applies at once."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 58 }
+place = { tab = "dlss5_settings", order = 30 }
 
 [[settings]]
 id = "dlss5_style"
 type = "choice"
 options = ["Standard", "Natural", "Cinematic"]
 default = 2
-label = "DLSS 5 style"
-help = "The model's look."
+label = "Style"
+help = "[EXPERIMENTAL] Standard: the strongest, it can look stylised. Natural: gentler, closer to the game's skin tones. Cinematic: less shine, a film-like look. Makes the model again (a moment)."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 59 }
+place = { tab = "dlss5_settings", order = 40 }
 
 [[settings]]
 id = "dlss5_strengths"
 type = "choice"
 options = ["As in OptiScaler", "Model defaults", "Applied"]
 default = 2
-label = "DLSS 5 model strengths"
-help = "Applied sends the four strengths below to the model; the others leave them to it."
+label = "Model strengths"
+help = "[EXPERIMENTAL] Whether the intensity, local structure, local tone and skin structure below reach the model. As in OptiScaler: as the OptiScaler DLSS-NR fork gave them on Vulkan, which was not at all, so the model's own. Model defaults: NVIDIA's own values. Applied: the values below. Makes the model again."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 60 }
+place = { tab = "dlss5_settings", order = 50 }
 
 [[settings]]
 id = "dlss5_intensity"
@@ -539,14 +566,15 @@ max = 200
 step = 2
 default = 162
 displayScale = 0.01
-label = "DLSS 5 intensity"
-help = "The model's own strength (sent with Model strengths at Applied)."
+label = "Intensity"
+help = "[EXPERIMENTAL] The model's own strength (NVIDIA's default 1). Makes the model again."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
+commitOnRelease = true
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 61 }
+place = { tab = "dlss5_settings", order = 60 }
 
 [[settings]]
 id = "dlss5_local_structure"
@@ -556,14 +584,15 @@ max = 200
 step = 2
 default = 122
 displayScale = 0.01
-label = "DLSS 5 local structure"
-help = "Sent with Model strengths at Applied."
+label = "Local structure"
+help = "[EXPERIMENTAL] Fine structure the model adds (NVIDIA's default 1). Makes the model again."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
+commitOnRelease = true
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 62 }
+place = { tab = "dlss5_settings", order = 70 }
 
 [[settings]]
 id = "dlss5_local_tone"
@@ -573,45 +602,48 @@ max = 200
 step = 2
 default = 114
 displayScale = 0.01
-label = "DLSS 5 local tone"
-help = "Sent with Model strengths at Applied."
+label = "Local tone"
+help = "[EXPERIMENTAL] Local contrast and shading the model adds (NVIDIA's default 1). Makes the model again."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
+commitOnRelease = true
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 63 }
+place = { tab = "dlss5_settings", order = 80 }
 
+# (Skin structure: its lowest value, -2, is Follows local structure (settings_host dlss5_skin_text; the renderer reads
+# any value below 0 so, as main's -100), then 0 to 2 in hundredths)
 [[settings]]
 id = "dlss5_skin"
 type = "slider"
-min = 0
+min = -2
 max = 200
 step = 2
 default = 74
-displayScale = 0.01
-label = "DLSS 5 skin"
-help = "How strongly the model treats skin (sent with Model strengths at Applied)."
+label = "Skin structure"
+help = "[EXPERIMENTAL] Structure on skin: Follows local structure, or 0 and above to set skin on its own. Makes the model again."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
+commitOnRelease = true
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 64 }
+place = { tab = "dlss5_settings", order = 90 }
 
 [[settings]]
 id = "dlss5_auto_mask"
 type = "choice"
 options = ["Off", "On"]
 default = 1
-label = "DLSS 5 automatic skin mask"
-help = "The model's own skin mask."
+label = "Automatic skin mask"
+help = "[EXPERIMENTAL] The model finds skin by itself to treat it apart. Makes the model again."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 65 }
+place = { tab = "dlss5_settings", order = 100 }
 
 [[settings]]
 id = "dlss5_highlight"
@@ -622,14 +654,14 @@ step = 1
 default = 17
 unit = "x"
 displayScale = 0.1
-label = "DLSS 5 highlight guard"
-help = "The most the model may brighten or darken a pixel."
+label = "Highlight guard"
+help = "[EXPERIMENTAL] The most the model may brighten or darken a pixel, as a multiple: keeps bright lights from breaking up. Applies at once."
 store = "options"
 presetExempt = true
 needs = "dlss5"
 shownIf = "dlss5"
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 66 }
+place = { tab = "dlss5_settings", order = 110 }
 
 [[settings]]
 id = "dlss5_model"
@@ -644,4 +676,4 @@ needs = "dlss5Model"
 shownIf = "dlss5"
 restart = true
 abi = ["renderer"]
-place = { tab = "graphics", after = "sharpness", order = 67 }
+place = { tab = "dlss5_settings", order = 120 }

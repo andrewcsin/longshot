@@ -2,6 +2,7 @@
 //! (game/DESIGN.md, "Settings").
 
 pub mod decl;
+pub mod dlss5;
 #[cfg(feature = "runtime")]
 pub mod options;
 #[cfg(feature = "runtime")]

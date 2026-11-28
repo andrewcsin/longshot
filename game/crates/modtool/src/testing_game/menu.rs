@@ -609,7 +609,7 @@ pub fn edits() -> J {
 /// `game.frameStats(s)`: the renderer's frame statistics as longshot/stats reads them (null: none, no renderer). `s` as
 /// `FrameStats` names its fields (`detail` a level's name, "fps" to "dev"; `parts` and `renderThread` lists in their
 /// records' order; a column `{ ms, id?, parts?, renderThread?, marked? }`; `dev` the eleven counters' texts in
-/// `DevStats`' order with `vramOver` beside them); what is left out is 0, "" or none.
+/// `DevStats`' order with `vramOver` beside them, `nr` DLSS 5's two while it runs); what is left out is 0, "" or none.
 pub fn stats(a: &J) -> Result<J, String> {
     use host_sys::settings_link::{self as link, LsFrameStats, put_text};
     if a.is_null() {
@@ -678,6 +678,9 @@ pub fn stats(a: &J) -> Result<J, String> {
     put_text(&mut s.gpu, &text(a, "gpu"));
     put_text(&mut s.driver, &text(a, "driver"));
     for (line, t) in s.render.iter_mut().zip(a.get("render").and_then(J::as_array).into_iter().flatten()) {
+        put_text(line, t.as_str().unwrap_or_default());
+    }
+    for (line, t) in s.nr.iter_mut().zip(a.get("nr").and_then(J::as_array).into_iter().flatten()) {
         put_text(line, t.as_str().unwrap_or_default());
     }
     link::fake_stats(Some(s));

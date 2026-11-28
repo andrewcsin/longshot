@@ -14,6 +14,10 @@ export const MENU_OWN = "@menu";
 export const LAID_OUT: ReadonlySet<string> = new Set([...TABS, ...PAGES].flatMap((p) =>
   p.entries.flatMap((e) => (typeof e === "string" ? [e] : []))));
 
+/** The links that show only while a row is shown and on (layout.ts `shownWith`), by the link's key. */
+const SHOWN_WITH: ReadonlyMap<string, string> = new Map([...TABS, ...PAGES].flatMap((p) =>
+  p.entries.flatMap((e) => (typeof e !== "string" && "link" in e && e.shownWith ? [[e.link, e.shownWith] as const] : []))));
+
 /** A declaration of the menu's own: a tab, a page, a heading, a link or a line, its label in the menu's language. */
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = ""): SettingsHostDecl {
@@ -285,6 +289,12 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
     const s = rowState(d, stateOf(d.key));
     if (!s || !s.shown)
       continue;
+    const withKey = d.kind === "link" ? SHOWN_WITH.get(d.key) : undefined;
+    if (withKey !== undefined) {
+      const w = stateOf(withKey);
+      if (!w || !w.shown || w.value === 0)
+        continue;
+    }
     if (pending) {
       out.push({ heading: pending });
       pending = null;

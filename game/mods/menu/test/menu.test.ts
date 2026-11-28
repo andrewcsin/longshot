@@ -103,7 +103,7 @@ function wantKeys(page: string): string[] {
       const d = declOf(e);
       if (d)
         out.push(...keysOfRow(d));
-    } else if ("link" in e) {
+    } else if ("link" in e && !e.shownWith) {   // (a link shown with a row: its own test, DLSS 5's)
       out.push(e.link);
     }
   }
@@ -129,8 +129,9 @@ function wantSections(page: string): string[] {
 
 /** The links of the layout: (the tab or page it is on, the link). */
 function links(): { from: string; link: string; opens: string; label: string }[] {
+  // (a link shown only with a row on, DLSS 5 settings: its own test)
   return [...TABS, ...PAGES].flatMap((p) => (p.entries as readonly Entry[]).flatMap((e) =>
-    typeof e !== "string" && "link" in e ? [{ from: p.key, link: e.link, opens: e.opens, label: e.label }] : []));
+    typeof e !== "string" && "link" in e && !e.shownWith ? [{ from: p.key, link: e.link, opens: e.opens, label: e.label }] : []));
 }
 
 /** The renderer's declarations given (a text a literal, or `{ key, vars }`: made from a format), the menu open on them. */
@@ -278,7 +279,7 @@ export default {
     const keys = (page: string) => out.filter((d) => d.page === page).map((d) => d.key);
     assert.deepEqual(keys("controls"), ["invert_camera_y", "motion", "walk_mode", "sprint", "controls_page",
       "menu_shortcut"], "before the link, each in its order");
-    assert.deepEqual(keys("graphics"), ["resolution", "framegen", "screen", "vsync", "crt_filter", "hdr", "hdr",
+    assert.deepEqual(keys("graphics"), ["resolution", "dlss5_settings", "framegen", "screen", "vsync", "crt_filter", "hdr", "hdr",
       "post_processing", "detail", "sim_turf_settings", "gpu"], "at its section's end (the headings are the layout's)");
     assert.equal(out.find((d) => d.key === "crt_filter")?.section, "screen", "in that section");
     assert.deepEqual(keys("gameplay").slice(-2), ["fps_details", "area_name_banner"], "at its tab's end");
@@ -381,6 +382,52 @@ export default {
       await press(game, "@back");
       assert.equal(game.ui.findAll({ kind: "Tabs" }).length, 1, `Back from ${p.key}: the tabs again`);
     }
+  },
+
+  "DLSS 5: its settings link shows while DLSS 5 is shown and On, and opens its page, the preset at the top": async (
+    game: Game, assert: Assert) => {
+    // (main's gpu/vk/menu/dlss5.cpp rows, the graphics mod's settings now: DLSS 5 on the Graphics tab after Sharpness,
+    // the rest on the DLSS 5 settings page; settings_host hides them where DLSS 5 cannot run, and locks the preset
+    // while there is no Custom set and the strengths away from Applied)
+    const decls = [
+      { page: "graphics", kind: "choice", key: "dlss", label: "Upscaler", opens: "", default: 2,
+        choices: ["Game's", "DLSS", "DLAA", "FSR 3.1", "FSR 4", "FSR 4 AA", "Off"] },
+      { page: "graphics", kind: "slider", key: "sharpness", label: "Sharpness", opens: "", lo: 0, hi: 100, step: 10, unit: "%" },
+      { page: "graphics", kind: "toggle", key: "dlss5", label: "DLSS 5", opens: "" },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "V-Sync", opens: "" },
+      ...["dlss5_preset", "dlss5_resolution", "dlss5_detail", "dlss5_style", "dlss5_strengths", "dlss5_intensity",
+        "dlss5_skin", "dlss5_model"]
+        .map((key) => ({ page: "dlss5_settings", kind: /preset|style|strengths|model/.test(key) ? "choice" : "slider", key,
+          label: key, opens: "", lo: 0, hi: 2, step: 1, choices: key === "dlss5_preset" ? ["Default", "Custom"] : [] })),
+    ];
+    await started(game, decls);
+    const graphics = () => drawnKeys(game).filter((k) => !k.startsWith("@close:"));
+    assert.ok(inOrder(graphics(), ["sharpness", "dlss5", "vsync"]), "DLSS 5 after Sharpness");
+    assert.ok(!graphics().includes("dlss5_settings"), "DLSS 5 Off: no link to its page");
+    game.menu.setRow("dlss5", { value: 1 });
+    await reread(game);
+    assert.ok(inOrder(graphics(), ["dlss5", "dlss5_settings", "vsync"]), `On: its link right after it: ${graphics()}`);
+    assert.equal(game.ui.text(input(game, "dlss5_settings")), "DLSS 5 settings >", "a link, its page's title");
+    game.menu.setRow("dlss5_preset", { value: 0, locked: "Change a row below to make your Custom set." });
+    await press(game, "dlss5_settings");
+    assert.ok(shows(game, "DLSS 5 settings"), "the page's title");
+    assert.deepEqual(drawnKeys(game).filter((k) => !k.startsWith("@close:")), ["@back", "dlss5_preset", "dlss5_resolution",
+      "dlss5_detail", "dlss5_style", "dlss5_strengths", "dlss5_intensity", "dlss5_skin", "dlss5_model"],
+      "the preset first, the model last");
+    assert.equal(input(game, "dlss5_preset").props.disabled, true, "no Custom set: the preset waits");
+    assert.equal(input(game, "dlss5_intensity").props.disabled, true,
+      "Model strengths away from Applied (the game's lock): the strengths wait");
+    assert.notEqual(input(game, "dlss5_detail").props.disabled, true);
+    await press(game, "@back");
+    game.menu.setRow("dlss5_strengths", { value: 2 });
+    await reread(game);
+    await press(game, "dlss5_settings");
+    assert.notEqual(input(game, "dlss5_intensity").props.disabled, true, "at Applied: sent");
+    await press(game, "@back");
+    game.menu.setRow("dlss", { value: 6 });
+    await reread(game);
+    assert.ok(!graphics().includes("dlss5") && !graphics().includes("dlss5_settings"),
+      "an Upscaler DLSS 5 does not run behind (Off): neither its row nor its link");
   },
 
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,

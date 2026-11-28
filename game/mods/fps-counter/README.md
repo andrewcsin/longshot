@@ -6,7 +6,8 @@ rows away).
 The frame rate in a corner of the screen, and as much more as the player chooses, as the renderer's own counter drew it
 until #2434: the frame time with its 1% low, a graph of the last 4 seconds, where each frame's time goes (the game, the
 renderer, its waits, pacing; the render thread's lane; the GPU's time; shaders built and draws left out), and at Dev the
-renderer's own counters. At the foot, at Dev or at every level when asked: the version, the CPU, the GPU and its driver,
+renderer's own counters, with DLSS 5's GPU time (NR time, under GPU time) and memory (NR VRAM, under the VRAM line)
+while it runs (`DevStats` `nrTime`, `nrVram`). At the foot, at Dev or at every level when asked: the version, the CPU, the GPU and its driver,
 and the render lines (the size the 3D is drawn at, and what upscales it).
 
 One HUD root of one Canvas (`src/counter.ts` draws it). Nothing runs while the counter is Off, and the renderer then

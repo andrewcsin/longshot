@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use api::settings::{OptionsFile, SettingDecl, Store};
+use api::settings::{OptionsFile, SettingDecl, Store, dlss5};
 use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
@@ -446,6 +446,15 @@ impl DocOptions {
             if tier {
                 let (k, v) = engine_rules::SHADOW_RESOLUTION;
                 crate::menu::set(k, v);
+            }
+            return;
+        }
+        // (DLSS 5's preset and the player's Custom set: api::settings::dlss5)
+        if key == dlss5::PRESET || dlss5::is_preset_row(key) {
+            let custom = self.line(dlss5::CUSTOM).unwrap_or_default();
+            let lines = dlss5::after(key, |k| self.line(k).map(|t| options_store::atoi(&t)), &custom);
+            for (k, v) in lines {
+                self.put(k, &v);
             }
             return;
         }
@@ -1359,6 +1368,20 @@ mod tests {
         assert!(has_line(&d, "game_speed=0"), "now the player's");
         assert_eq!(d.snapshot().output_res_w, 1920, "the other switches still hold");
         assert!(has_line(&d, "output_res=3840x2160"));
+    }
+
+    #[test]
+    fn the_dlss5_preset_keeps_the_custom_set_and_leaves_the_quality_preset_alone() {
+        let d = doc("quality_preset=3\n", &[]);
+        d.set_line("dlss5_detail", "100");
+        assert!(has_line(&d, "dlss5_preset=1"), "Custom: {}", d.text());
+        assert!(d.line("dlss5_custom").is_some_and(|t| t.contains("detail:100")), "{}", d.text());
+        assert!(has_line(&d, "quality_preset=3"), "a DLSS 5 row is no Quality preset's");
+        d.set_line("dlss5_preset", "0");
+        assert_eq!(d.line("dlss5_detail").as_deref().map(options_store::atoi), Some(164), "Default's value");
+        assert_eq!(d.snapshot().dlss5_detail, 164, "the renderer given it");
+        d.set_line("dlss5_preset", "1");
+        assert_eq!(d.snapshot().dlss5_detail, 100, "Custom gives the set back");
     }
 
     #[test]

@@ -24,11 +24,13 @@ export const DETAIL = [null, "fps", "frameTime", "graph", "breakdown", "dev"] as
 export const DEV_KEYS = ["vram_line", "textures_line", "draws_line", "dispatches_line", "render_passes_line",
   "draws_skipped_line", "texture_uploads_line", "pipelines_built_line", "gpu_slot_waits_line", "queue_submits_line",
   "write-backs_line"] as const;
-const DEV_FIELDS: readonly (keyof Omit<DevStats, "vramOver">)[] = ["vram", "textures", "draws", "dispatches", "passes",
+const DEV_FIELDS: readonly (keyof Omit<DevStats, "vramOver" | "nrTime" | "nrVram">)[] = ["vram", "textures", "draws", "dispatches", "passes",
   "skipped", "uploads", "pipelines", "slotWaits", "submits", "writeBacks"];
 /** Their names in the grid, short (the details page's rows have the full ones). */
 const DEV_SHORT = ["VRAM", "Textures", "Draws", "Dispatches", "Passes", "Skipped", "Uploads", "Pipelines", "Slot waits",
   "Submits", "Write-backs"];
+/** The Dev grid's row of DLSS 5's VRAM, under the VRAM line while DLSS 5 runs (DevStats nrVram). */
+const NR_VRAM = -3;
 /** The grid's order after VRAM, which has a row of its own: pairs that read together. */
 const DEV_GRID = [1, 6, 2, 3, 4, 5, 8, 9, 10, 7];
 
@@ -174,7 +176,7 @@ export interface Plan {
   /** The graph's width (the column's from the graph on). */
   gw: number;
   footer: string[];
-  /** The Dev grid's rows: [a, b], b -1 a row of its own, -2 the left half alone. */
+  /** The Dev grid's rows: [a, b], b -1 a row of its own, -2 the left half alone; a -3 DLSS 5's VRAM (NR_VRAM). */
   devRows: [number, number][];
   rtLane: boolean;
 }
@@ -195,12 +197,19 @@ export function plan(st: FrameStats, sys: SystemInfo | null, look: Look, measure
   const rtLane = level >= BREAKDOWN && st.renderThread !== null;
   if (level >= BREAKDOWN)
     h += (rtLane ? 36 * s + 6 * lh : 0) + 10 * s + 11 * lh + 12 * s;
+  // (DLSS 5 evaluating, at Dev: its GPU time under the GPU's, its VRAM under the VRAM line)
+  const nr = level >= DEV ? st.dev?.nrTime ?? null : null;
+  if (nr !== null)
+    h += lh;
   const devRows: [number, number][] = [];
   if (level >= DEV && st.dev) {
     const room = gw / 2 - 8 * s;
     let pending = -1;
-    if (look.dev[0])
+    if (look.dev[0]) {
       devRows.push([0, -1]);
+      if (st.dev.nrVram !== null)
+        devRows.push([NR_VRAM, -1]);
+    }
     for (const g of DEV_GRID) {
       if (!look.dev[g])
         continue;
@@ -412,6 +421,11 @@ export function draw(d: Draw, st: FrameStats, cols: readonly GraphColumn[], look
   const busy = st.frameMs ? Math.min(100, 100 * st.gpuMs / st.frameMs) : 0;
   cell(-1, null, false, "GPU time", msText(st.gpuMs) + "  " + busy.toFixed(0) + "%", INK);
   by += lh;
+  const nrTime = level >= DEV ? st.dev?.nrTime ?? null : null;
+  if (nrTime !== null) {
+    cell(-1, null, false, "NR time", nrTime, INK);
+    by += lh;
+  }
   const rule = () => {
     d.line({ x1: x0, y1: by + 3 * s, x2: x1, y2: by + 3 * s, color: "#ffffff28", lineWidth: Math.max(1, s) });
     by += 6 * s;
@@ -426,6 +440,10 @@ export function draw(d: Draw, st: FrameStats, cols: readonly GraphColumn[], look
   const dev = st.dev;
   rule();
   const devCell = (column: number, i: number) => {
+    if (i === NR_VRAM) {
+      cell(column, null, false, "NR VRAM", dev.nrVram ?? "-", INK);
+      return;
+    }
     const value = dev[DEV_FIELDS[i]];
     const alarm = (i === 0 && dev.vramOver) || (i === 5 && value !== "0" && value !== "-");
     cell(column, null, false, DEV_SHORT[i], value, alarm ? RED : INK);

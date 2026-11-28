@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 16u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 17u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -288,6 +288,8 @@ typedef struct LsFrameStats {
     char gpu[96];
     char driver[96];
     char render[2][128];      /* the render size, and the upscaler and anti-aliasing, as the last frame drew them */
+    char nr[2][32];           /* at Dev while DLSS 5 evaluates: its GPU time a frame ("1.84 ms", "-" not measured) and its
+                                 VRAM ("0.42 GB"); "" otherwise */
 } LsFrameStats;
 
 /* Each struct's size and a few offsets, as host-sys's settings_link.rs mirrors them (its tests compare the fields by name
@@ -316,7 +318,7 @@ LS_CAPS_ASSERT(offsetof(LsStartupView, menu_lang) == 888, "LsStartupView.menu_la
 LS_CAPS_ASSERT(sizeof(LsStatsColumn) == 56, "LsStatsColumn");
 LS_CAPS_ASSERT(offsetof(LsStatsColumn, part) == 12, "LsStatsColumn.part");
 LS_CAPS_ASSERT(offsetof(LsStatsColumn, marked) == 52, "LsStatsColumn.marked");
-LS_CAPS_ASSERT(sizeof(LsFrameStats) == 4752, "LsFrameStats");
+LS_CAPS_ASSERT(sizeof(LsFrameStats) == 4816, "LsFrameStats");
 LS_CAPS_ASSERT(offsetof(LsFrameStats, fps) == 40, "LsFrameStats.fps");
 LS_CAPS_ASSERT(offsetof(LsFrameStats, columns) == 176, "LsFrameStats.columns");
 LS_CAPS_ASSERT(offsetof(LsFrameStats, framegen_by) == 3760, "LsFrameStats.framegen_by");

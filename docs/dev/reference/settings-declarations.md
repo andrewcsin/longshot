@@ -174,6 +174,7 @@ given are the settings service's (`settingsHost.decls`, one for every setting wi
 mod's), with what only the renderer's row of the same key knows taken from it until step f (a slider's unit, the end of
 a list the renderer fills, the old dialogs' words), and the renderer's rows the settings do not declare (the
 recordings' buttons) as they are; the renderer's tabs, pages, headings, links and question are no declarations of it.
+A link may show only with a row (`shownWith`: DLSS 5 settings, while DLSS 5 is shown and On).
 Its own lines: the Microphone level meter (the status's `mic`, its texts the mod's, shown while the test runs) and the
 empty Play recording page's line. It reads the shown page's declarations (`view.ts` `panelKeys` and the page) when the page or the generation changes,
 laying them out the frame after the read, in a frame of their own, the renderer's

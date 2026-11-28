@@ -131,7 +131,7 @@ fn read_count(which: usize, n: usize) {
 }
 
 /// The sliders whose values' texts are words of the game's (`service_text`), not the number and its unit.
-const VALUE_TEXT_ROWS: [&str; 1] = ["pad_speaker_sync"];
+const VALUE_TEXT_ROWS: [&str; 2] = ["pad_speaker_sync", "dlss5_skin"];
 
 /// Dynamic resolution's key: a view of the Render resolution and the Upscaler, set through the options file.
 const DYNAMIC_RESOLUTION: &str = "dynamic_resolution";
@@ -651,6 +651,7 @@ fn service_text(r: &MenuRow, v: i64, caps: Option<&LsCapabilities>) -> J {
             .and_then(|i| choices_of(r, caps).get(i).cloned())
             .unwrap_or_else(|| text_json("")),
         SettingKind::Slider { .. } if r.key == "pad_speaker_sync" => lines::sync_text(v),
+        SettingKind::Slider { .. } if r.key == "dlss5_skin" => lines::dlss5_skin_text(v),
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
             text_json(&r.format.value_text(v as f64, SettingValue::Int(v) == r.default))
@@ -843,6 +844,9 @@ impl Services {
             return;
         }
         let value = int_of(&j["value"]).map_or(0, i64::from);
+        if key.starts_with("dlss5") {
+            self.dlss5_state(key, value, j);
+        }
         match key {
             DYNAMIC_RESOLUTION => {
                 if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
@@ -989,6 +993,46 @@ impl Services {
                     _ => "Save",
                 };
                 j["text"] = text_json(said);
+            }
+            _ => {}
+        }
+    }
+
+    /// DLSS 5's rows beyond their settings' (main's gpu/vk/menu/dlss5.cpp): none shows behind an Upscaler it does not run
+    /// behind; the preset row says Default or Custom from the rows it sets and waits (locked) while there is no Custom
+    /// set; the four strengths wait for Model strengths at Applied; Skin structure's value in words.
+    fn dlss5_state(&self, key: &str, value: i64, j: &mut J) {
+        use crate::settings::dlss5;
+        if !lines::dlss5_upscaler(self.row_value("dlss").unwrap_or(0)) {
+            j["shown"] = json!(false);
+        }
+        match key {
+            dlss5::PRESET => {
+                let rows = dlss5::values(|k| self.row_value(k));
+                // (the Custom set's line: the graphics mod's, placed nowhere)
+                let rows_now = self.menu_rows();
+                let custom = rows_now
+                    .iter()
+                    .find(|r| r.key == dlss5::CUSTOM && r.mod_id == "system/graphics")
+                    .and_then(|r| match &r.value {
+                        SettingValue::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or("");
+                let preset = dlss5::preset_of(&rows);
+                j["value"] = json!(preset);
+                j["text"] = text_json(if preset == 0 { "Default" } else { "Custom" });
+                if let Some(why) = dlss5::no_custom(&rows, custom) {
+                    j["locked"] = text_json(why);
+                }
+            }
+            k if dlss5::STRENGTH_ROWS.contains(&k) => {
+                if self.row_value("dlss5_strengths").unwrap_or(dlss5::APPLIED) != dlss5::APPLIED {
+                    j["locked"] = text_json(dlss5::STRENGTHS_LOCKED);
+                }
+                if k == "dlss5_skin" {
+                    j["text"] = lines::dlss5_skin_text(value);
+                }
             }
             _ => {}
         }

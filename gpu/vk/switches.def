@@ -981,6 +981,8 @@ GONE(HOS_DYNRES, "2026-11-27", "nothing: LONGSHOT_SET=system/graphics:resolution
 GONE(RX_VK_COMPUTE_QUICK_FIRST, "2026-11-27", "nothing: LONGSHOT_SET=system/developer:intel_quick_compute_builds=<0 or 1> sets the Intel quick compute builds row for a run")
 GONE(HOS_OUTPUT_RES, "2026-11-27", "nothing: LONGSHOT_SET=system/graphics:output_res=<width>x<height> sets the Output resolution for a run")
 GONE(RX_VK_DLSS_PRE_BLOOM, "2026-11-27", "nothing: LONGSHOT_SET=system/graphics:dlss_pre_bloom=<true or false> sets the DLAA before the bloom row for a run")
+GONE(RX_VK_DLSS_NR, "2026-11-27", "nothing: LONGSHOT_SET=system/graphics:dlss5=<true or false> turns DLSS 5 on or off for a run")
+GONE(RX_VK_DLSS_NR_MODEL, "2026-11-27", "nothing: LONGSHOT_SET=system/graphics:dlss5_model=<auto, nvidia or fp16> chooses the DLSS 5 file for a run")
 GONE(RX_VK_ASTC_RGBA8, "2026-11-27", "nothing: LONGSHOT_SET=system/developer:astc_as_rgba8=<true or false> sets the ASTC as RGBA8 row for a run")
 GONE(RX_VK_PRESENT_QUEUE, "2026-11-27", "nothing: LONGSHOT_SET=system/developer:present_queue=<true or false> sets the Present queue row for a run")
 GONE(RX_VK_NO_INTEL_SERIAL, "2026-11-27", "nothing: LONGSHOT_SET=system/developer:intel_shader_compiles=side-by-side (was =1) or one-at-a-time (was =0) sets the Intel shader compiles row for a run")

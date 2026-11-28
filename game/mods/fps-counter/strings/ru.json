@@ -16,5 +16,7 @@
  "Shaders built": "Собрано шейдеров",
  "Draws left out": "Пропущено отрисовок",
  "Base %.0f": "База %.0f",
- "Base %.0f, %s": "База %.0f, %s"
+ "Base %.0f, %s": "База %.0f, %s",
+ "NR time": "Время NR",
+ "NR VRAM": "NR VRAM"
 }

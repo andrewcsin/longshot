@@ -16,5 +16,7 @@
  "Shaders built": "셰이더 빌드",
  "Draws left out": "생략된 드로우",
  "Base %.0f": "기본 %.0f",
- "Base %.0f, %s": "기본 %.0f, %s"
+ "Base %.0f, %s": "기본 %.0f, %s",
+ "NR time": "NR 시간",
+ "NR VRAM": "NR VRAM"
 }

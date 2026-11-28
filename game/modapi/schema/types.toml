@@ -2270,6 +2270,8 @@ fields = [
   { name = "slotWaits", type = "string", doc = "The waits for a recording slot, in ms a frame." },
   { name = "submits", type = "string", doc = "Queue submits' time, in ms a frame." },
   { name = "writeBacks", type = "string", doc = "The GPU's results written back to the game's memory, in MB a frame." },
+  { name = "nrTime", type = "string?", doc = "DLSS 5's GPU time a frame (`\"1.8 ms\"`, `\"-\"` before it was measured); null while DLSS 5 does not run." },
+  { name = "nrVram", type = "string?", doc = "The video memory DLSS 5 holds (`\"0.42 GB\"`); null while DLSS 5 does not run." },
 ]
 
 [[record]]

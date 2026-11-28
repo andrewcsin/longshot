@@ -33,6 +33,8 @@ declare module "longshot/testing" {
      *  slotWaits, submits, writeBacks). */
     dev?: readonly string[];
     vramOver?: boolean;
+    /** DLSS 5's two Dev lines while it runs (nrTime, nrVram); left out: it does not run. */
+    nr?: readonly string[];
     version?: string;
     cpu?: string;
     gpu?: string;

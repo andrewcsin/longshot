@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 16;
+pub const CAPS_LAYOUT: u32 = 17;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -648,9 +648,10 @@ pub struct LsFrameStats {
     pub gpu: [u8; 96],
     pub driver: [u8; 96],
     pub render: [[u8; 128]; 2],
+    pub nr: [[u8; 32]; 2],
 }
 
-const _: () = assert!(std::mem::size_of::<LsFrameStats>() == 4752);
+const _: () = assert!(std::mem::size_of::<LsFrameStats>() == 4816);
 
 impl Default for LsFrameStats {
     fn default() -> Self {
@@ -682,6 +683,7 @@ impl Default for LsFrameStats {
             gpu: [0; 96],
             driver: [0; 96],
             render: [[0; 128]; 2],
+            nr: [[0; 32]; 2],
         }
     }
 }
@@ -1180,7 +1182,8 @@ mod tests {
                 "cpu",
                 "gpu",
                 "driver",
-                "render"
+                "render",
+                "nr"
             ]
         );
         // and the sizes the header's own asserts hold it to
@@ -1264,7 +1267,8 @@ mod tests {
                 "cpu",
                 "gpu",
                 "driver",
-                "render"
+                "render",
+                "nr"
             ]
         );
         for (name, n) in [

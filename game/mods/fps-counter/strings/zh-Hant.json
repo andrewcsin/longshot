@@ -16,5 +16,7 @@
  "Shaders built": "著色器建置",
  "Draws left out": "省略的繪製",
  "Base %.0f": "基礎 %.0f",
- "Base %.0f, %s": "基礎 %.0f, %s"
+ "Base %.0f, %s": "基礎 %.0f, %s",
+ "NR time": "NR耗時",
+ "NR VRAM": "NR VRAM"
 }

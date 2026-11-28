@@ -1246,7 +1246,10 @@ static void fps_texts(int64_t now, int level, LsFrameStats& out) {
     const fs::Summary graph = fps_summary(now, fs::kGraphWindow, 0);
     out.shaders_built = graph.pipelines;
     out.draws_left_out = graph.left_out;
-    if (level < fs::kDev) return;
+    if (level < fs::kDev) {
+        out.nr[0][0] = out.nr[1][0] = 0;   // (DLSS 5's lines are the Dev level's)
+        return;
+    }
     // (Dev: the renderer's counters since the last time, every half second, by the frames presented in that time)
     static int64_t at = 0, last[8] = {};
     if (at && now - at < fs::kSecond / 2 && now >= at) return;
@@ -1281,6 +1284,21 @@ static void fps_texts(int64_t now, int level, LsFrameStats& out) {
     per_frame(fs::kSlotWait, counts[5] - last[5], 1e6, "%.2f ms");
     per_frame(fs::kQueueSubmit, counts[6] - last[6], 1e6, "%.2f ms");
     per_frame(fs::kWriteBack, counts[7] - last[7], 1048576.0, "%.1f MB");
+    // (DLSS 5 evaluating: its GPU time a frame over the stretch, "-" before one was measured all through it, and the
+    // memory it holds; "" while it does not run, and the fps-counter mod shows no line)
+    static uint64_t nr_ns = 0, nr_samples = 0;
+    static bool nr_was_active = false;
+    const dlss_nr::MetricsView nr = dlss_nr_metrics();
+    if (nr.active) {
+        const bool measured = nr.timing_valid && nr_was_active && !first && nr.samples > nr_samples && nr.gpu_ns >= nr_ns;
+        if (measured) fs::frame_time_text(out.nr[0], sizeof out.nr[0], double(nr.gpu_ns - nr_ns) / double(nr.samples - nr_samples) / 1e6);
+        else snprintf(out.nr[0], sizeof out.nr[0], "-");
+        snprintf(out.nr[1], sizeof out.nr[1], "%.2f GB", fs::dev_gb(nr.owned_bytes));
+    } else {
+        out.nr[0][0] = out.nr[1][0] = 0;
+    }
+    if (nr.timing_valid) nr_ns = nr.gpu_ns, nr_samples = nr.samples;
+    nr_was_active = nr.active;
     at = now;
     std::memcpy(last, counts, sizeof last);
 }

@@ -416,6 +416,18 @@ pub(super) fn sync_text(ms: i64) -> J {
     }
 }
 
+/// DLSS 5's Skin structure's value (`dlss5_skin`): Follows local structure below 0, else hundredths of 0 to 2 (`"0.74"`), as
+/// main's row showed it.
+pub(super) fn dlss5_skin_text(v: i64) -> J {
+    if v < 0 { text_json("Follows local structure") } else { with("%d.%02d", vec![json!(v / 100), json!(v % 100)]) }
+}
+
+/// The Upscaler values DLSS 5 runs behind (`gpu/vk/upscaler_rows.h` `supports_nr`): DLSS, DLAA, FSR 3.1, FSR 4 and its
+/// native AA. XeSS is left out until its inputs are checked.
+pub(super) fn dlss5_upscaler(upscaler: i64) -> bool {
+    matches!(upscaler, 1..=5)
+}
+
 /// A GPU of the list by its index and name (`"0: NVIDIA GeForce RTX 3090"`), `Device N` when it has none.
 pub(super) fn gpu_choice(i: usize, name: &str) -> J {
     if name.is_empty() {

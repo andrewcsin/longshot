@@ -477,7 +477,11 @@ bool create_device() {
     }
     int mesh_mode_used = mesh_mode;
     if (mesh_mode_used == 0 && fadd_driver.driverID == VK_DRIVER_ID_MESA_RADV) mesh_mode_used = 2;
-    const bool radv_compute = mesh_mode == 0 && mesh_mode_used == 2;
+    // (Borealis, Mesa's Honeykrisp fork for Apple's GPUs: its native mesh path lost the device in the first shadow passes,
+    // mesh_mode.h borealis. By its driverInfo: its driver ID is its own. device_policy.h mesh_mode says the same)
+    const bool borealis_compute = mesh_mode_used == 0 && mesh_rule::borealis(fadd_driver.driverInfo);
+    if (borealis_compute) mesh_mode_used = 2;
+    const bool radv_compute = mesh_mode == 0 && mesh_mode_used == 2 && !borealis_compute;
     if (mesh_mode_used == 2) dev.mesh_shader = false;
     else optional(VK_EXT_MESH_SHADER_EXTENSION_NAME, dev.mesh_shader);
     optional(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, dev.external_memory_host);
@@ -820,10 +824,11 @@ bool create_device() {
     logf("vk: mesh shaders: %s, from %s: %s", mesh_mode == 2 ? "Compute" : mesh_mode == 1 ? "Native" : "Automatic",
          mesh_choice.why, dev.mesh_shader ? (dev.mesh_only_fallback ? "mesh-only and task + mesh draws on the compute path"
                             : dev.task_mesh_fallback ? "native, task + mesh draws on the compute path" : "native")
-                         : dev.mesh_fallback ? (radv_compute ? "the compute path (RADV's own can hang the GPU, issue 2245)"
-                                                            : "the compute path")
+                         : dev.mesh_fallback ? (radv_compute       ? "the compute path (RADV's own can hang the GPU, issue 2245)"
+                                                : borealis_compute ? "the compute path (Borealis's own lost the device, mesh_mode.h)"
+                                                                   : "the compute path")
                                              : "none");
-    mesh_note = mesh_rule::device_note(dev.mesh_capable, dev.mesh_shader, mesh_mode, radv_compute);
+    mesh_note = mesh_rule::device_note(dev.mesh_capable, dev.mesh_shader, mesh_mode, radv_compute, borealis_compute);
     if (robust) logf("vk: robust buffer access %s", robust_ok ? "on" : "not supported");
     f.features.robustBufferAccess = robust_ok ? VK_TRUE : VK_FALSE;   // (off by default: the game's accesses stay in their buffers)
     dev.features = f.features;

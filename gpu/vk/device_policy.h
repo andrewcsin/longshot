@@ -764,7 +764,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.mesh_no_optimizer = f.amd() && !f.radv();
     // (corrected: the driver the deadlock is in, RADV, and not "AMD off Windows", which also took AMDVLK. To go back:
     // !f.windows && f.amd(), here and in create_device)
-    p.mesh_mode = f.radv() ? 2 : 0;
+    p.mesh_mode = f.radv() || mesh_rule::borealis(f.driver_info) ? 2 : 0;   // (Borealis: mesh_mode.h borealis)
     p.task_mesh_fallback = f.windows && mesh_rule::task_mesh_fallback_default(f.vendor_id, f.device_id) && f.mesh_shader &&
                            f.buffer_device_address;
     p.amd_retry_no_optimizer = f.amd() && p.task_mesh_fallback;

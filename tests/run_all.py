@@ -23,6 +23,7 @@ docstring and imports). The runner reads them with ast and never imports the tes
 no arguments and its own defaults.
 
     RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # its command-line arguments
+    RUN_ALL_ARGS = {"linux": ["--cc", "gcc"], "windows": ["--cargo", "{cargo}"]}  # or per OS
     RUN_ALL_MODULES = ["zstandard"]                                       # Python packages it imports
     RUN_ALL_SKIP = {"windows": "needs spirv-val: checked on Linux"}       # OS ("linux", "windows") -> why it is skipped
     RUN_ALL_ALONE = True                                                  # it measures time or CPU: run alone, after
@@ -260,14 +261,27 @@ def read_declarations(path, rel, tools):
                 raise bad(node, "RUN_ALL_ALONE must be True (or not set)")
             found["alone"] = True
             continue
-        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        if name == "RUN_ALL_ARGS" and isinstance(v, dict):
+            if not all(isinstance(k, str) and isinstance(a, list) and all(isinstance(x, str) for x in a)
+                       for k, a in v.items()):
+                raise bad(node, "RUN_ALL_ARGS must be a dict of OS -> list of strings")
+            unknown = sorted(k for k in v if k not in OSES)
+            if unknown:
+                raise bad(node, "RUN_ALL_ARGS names an unknown OS %s (known: %s)" % (", ".join(map(repr, unknown)),
+                                                                                    ", ".join(OSES)))
+            arg_lists = list(v.values())
+            selected = v.get(OS, [])
+        else:
+            arg_lists = [v]
+            selected = v
+        if not all(isinstance(a, list) and all(isinstance(x, str) for x in a) for a in arg_lists):
             raise bad(node, "%s must be a list of strings" % name)
         if name == "RUN_ALL_ARGS":
-            unknown = sorted({x.strip("{}") for x in v if x.startswith("{")} - set(tools))
+            unknown = sorted({x.strip("{}") for a in arg_lists for x in a if x.startswith("{")} - set(tools))
             if unknown:
                 raise bad(node, "RUN_ALL_ARGS names an unknown placeholder %s (known: %s)"
                           % (", ".join("{%s}" % u for u in unknown), ", ".join(sorted(tools))))
-            found["args"] = list(v)
+            found["args"] = list(selected)
         else:
             found["modules"] = list(v)
     return found

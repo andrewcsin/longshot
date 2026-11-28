@@ -12,7 +12,7 @@ from before left its caches and logs in, loose beside the game, started once. No
 - a folder the builder organized (data/image.bin) with no diagnostics/ (a runtime copied without it, or one the player
   deleted): diagnostics/ and its logs/ are made and the loose log goes there, the game beside the folder or in its bin/.
 
-python -I -B tests/test_game_layout.py [--cc gcc]
+python -I -B tests/test_game_layout.py [--cc gcc] [--cargo cargo] [--windres windres]
 """
 import argparse
 import os
@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = {"linux": ["--cc", "gcc"], "windows": ["--cc", "gcc", "--cargo", "{cargo}"]}
 ROOT = Path(__file__).resolve().parents[1]
 EXE = "longshot.exe" if os.name == "nt" else "longshot"
 
@@ -87,6 +87,8 @@ def check(game, out):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
+    p.add_argument("--cargo", default="cargo", help="for the game's manifest on Windows")
+    p.add_argument("--windres", default="windres", help="Windows resource compiler")
     a = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="longshot-game-layout-") as tmp:
         tmp = Path(tmp)
@@ -102,13 +104,25 @@ def main():
                        check=True)
         shim = [] if os.name == "nt" else [str(ROOT / "host" / "posix" / "win32_posix.c")]
         libs = [] if os.name == "nt" else ["-lpthread", "-ldl"]
-        subprocess.run([a.cc, *inc, str(layout_o), *shim, str(tmp / "main.c"), "-o", str(built), *libs], check=True)
+        resources = []
+        if os.name == "nt":
+            res = tmp / "longshot_manifest.res"
+            obj = tmp / "longshot_manifest.o"
+            subprocess.run([a.cargo, "run", "-q", "-p", "build-compile", "--example", "manifest_res", "--", str(res)],
+                           cwd=ROOT / "builder", check=True, timeout=1800)
+            subprocess.run([a.windres, "-J", "res", "-O", "coff", "-i", str(res), "-o", str(obj)], check=True)
+            resources = [str(obj)]
+        subprocess.run([a.cc, *inc, str(layout_o), *shim, str(tmp / "main.c"), *resources, "-o", str(built), *libs], check=True)
+
+        # The executable's path must exercise UTF-8 even when the system's ANSI code page is not UTF-8.
+        fixtures = tmp / "ゲーム Zélda 🎮"
+        fixtures.mkdir()
 
         def run(exe):
-            return subprocess.run([str(exe)], cwd=tmp, check=True, capture_output=True, text=True, timeout=60).stdout
+            return subprocess.run([str(exe)], cwd=tmp, check=True, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
 
         # a game folder from before: moved, renamed, deleted, kept, as the docstring says; a second start changes nothing
-        game = tmp / "a" / "game"
+        game = fixtures / "a" / "game"
         exe = game_folder(game, built)
         check(game, run(exe))
         out = run(exe)
@@ -116,7 +130,7 @@ def main():
         check(game, "%d logs and shader caches moved" % (len(LOGS) + len(CACHES) + len(RENAMED)))
 
         # a file already in cache/ or logs/ is never written over: the loose one stays, and the log names it
-        game = tmp / "b" / "game"
+        game = fixtures / "b" / "game"
         exe = game_folder(game, built)
         (game / "cache").mkdir()
         (game / "cache" / "longshot_programs.bin").write_text("newer")
@@ -130,7 +144,7 @@ def main():
         assert not (game / "diagnostics").exists()
 
         # the game in bin/ beside image.bin: the folder above bin/ is the game folder, nothing goes into bin/
-        game = tmp / "c" / "game"
+        game = fixtures / "c" / "game"
         exe = game_folder(game, built, in_bin=True)
         check(game, run(exe))
         assert not (game / "bin" / "cache").exists() and not (game / "bin" / "logs").exists()
@@ -139,7 +153,7 @@ def main():
         # (builder/crates/build-driver/src/build.rs), a runtime copied without it or a player's delete does not. Its logs/
         # is diagnostics/logs/, and the folder above it is made first: the log goes there, never beside the game
         for in_bin in (False, True):
-            game = tmp / ("d-bin" if in_bin else "d") / "game"
+            game = fixtures / ("d-bin" if in_bin else "d") / "game"
             (game / "data").mkdir(parents=True)
             (game / "data" / "image.bin").write_text("image.bin")
             (game / "longshot_log.txt").write_text("longshot_log.txt")

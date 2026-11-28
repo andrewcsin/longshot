@@ -72,6 +72,22 @@ class Reader(unittest.TestCase):
         d = self.read('RUN_ALL_SKIP: dict = {"windows": "a long reason"\n                               " in two parts"}\n')
         self.assertEqual(d["skip"], {"windows": "a long reason in two parts"})
 
+    def test_os_specific_args(self):
+        source = 'RUN_ALL_ARGS = {"linux": ["--cc", "gcc"], "windows": ["--cargo", "{cargo}"]}\n'
+        with mock.patch.object(run_all, "OS", "linux"):
+            d = self.read(source)
+            self.assertEqual(d["args"], ["--cc", "gcc"])
+            _, missing = run_all.python_check("tests/test_game_layout.py", d, TOOLS, 10)
+            self.assertNotIn("cargo", missing)
+        with mock.patch.object(run_all, "OS", "windows"):
+            d = self.read(source)
+            self.assertEqual(d["args"], ["--cargo", "{cargo}"])
+            _, missing = run_all.python_check("tests/test_game_layout.py", d, TOOLS, 10)
+            self.assertEqual(missing, ["cargo"])
+        self.bad('RUN_ALL_ARGS = {"win32": []}\n', "unknown OS")
+        self.bad('RUN_ALL_ARGS = {"windows": "cargo"}\n', "dict of OS -> list of strings")
+        self.bad('RUN_ALL_ARGS = {"windows": ["{unknown}"]}\n', "unknown placeholder")
+
     def test_syntax_error_declares_nothing(self):
         # (the runner does not stop for it: the check fails, with why, on every OS)
         d = self.read('RUN_ALL_ARGS = ["--cxx"\n')

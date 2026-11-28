@@ -249,6 +249,7 @@ static const char* lock_resolution() { return fixed_by_line(ur::render_fixed(ups
 // samplers' LOD bias made again and the temporal upscaler's failure forgotten, as a change from the menu makes them)
 MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
     if (take_setting(opts.dlss, now.dlss, 0, ur::kUpscalers - 1, lock_dlss)) {
+        drs_reset();
         samplers_changed();
         temporal_reset_failure();
     }
@@ -257,6 +258,7 @@ MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
         fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     if (take_setting(opts.resolution, now.resolution, 0, ur::kValues - 1, lock_resolution)) {
         if (ur::percent(opts.resolution)) last_fixed_resolution = opts.resolution;
+        drs_reset();
         samplers_changed();
         temporal_reset_failure();
     }

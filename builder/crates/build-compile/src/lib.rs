@@ -265,7 +265,7 @@ mod prepare_tests {
         std::fs::write(&host.object, "").unwrap();
         let p = plan::Plan { units: vec![host], link_game: true, ..Default::default() };
         let r = build_core::report::Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
-        let driver = link_prepare(&o, &r, &tc, &l, &p, "cc", 2).unwrap();
+        let driver = link_prepare(&o, &r, &tc, &l, &p, "cc", 2, &RustLink::default()).unwrap();
         assert!(driver.is_some(), "the driver is linked");
         let asked = std::fs::read_to_string(&asked).unwrap();
         assert!(
@@ -523,17 +523,23 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
     // own while the game's units compile, the driver told then: o.early)
     let tell = o.early.as_ref().filter(|_| p.link_game && units.iter().any(|u| u.module == Module::Renderer));
     let wanted = |u: &Unit| u.module == Module::Renderer || in_prepare(u);
+    // (the game's Rust, cargo's build of it a minute cold, on a thread of its own beside the C: the links take it)
+    let rust = RustLink::default();
     let c = std::thread::scope(|sc| {
+        if p.link_game && !matches!(o.mode, Mode::ThirdPartySet(_)) {
+            let (tc, l, rust) = (&tc, &l, &rust);
+            sc.spawn(move || rust.start(o, r, tc, l));
+        }
         let then = || {
             let Some(tell) = tell else { return };
-            let (tc, l, p, cc_id) = (&tc, &l, &p, &cc_id);
+            let (tc, l, p, cc_id, rust) = (&tc, &l, &p, &cc_id, &rust);
             sc.spawn(move || {
                 let t = Instant::now();
                 let module = match link_renderer(o, r, tc, l, p, cc_id, jobs) {
                     Ok(Ok(Some(m))) => m,
                     _ => return, // (the link after the compile says why)
                 };
-                match link_prepare(o, r, tc, l, p, cc_id, jobs) {
+                match link_prepare(o, r, tc, l, p, cc_id, jobs, rust) {
                     Ok(Some(driver)) => {
                         r.log(format!(
                             "the renderer and the shader preparation's driver linked early ({:.1}s): the preparation starts",
@@ -575,7 +581,7 @@ pub fn run(o: &Options, r: &Reporter) -> Result<Outcome> {
     }
 
     // ---- the links
-    let linked = links(o, r, &tc, &l, &p, &cc_id, jobs)?;
+    let linked = links(o, r, &tc, &l, &p, &cc_id, jobs, &rust)?;
     let _ = state.save();
     match linked {
         Err(mut f) => {
@@ -966,6 +972,7 @@ fn link_failure(stopped: Stopped, text: String) -> Links {
 }
 
 /// The game's executable and the renderer's module, linked (or found as the last links left them).
+#[allow(clippy::too_many_arguments)]
 fn links(
     o: &Options,
     r: &Reporter,
@@ -974,6 +981,7 @@ fn links(
     p: &plan::Plan,
     cc_id: &str,
     jobs: usize,
+    rust: &RustLink,
 ) -> Result<Links> {
     let s = &o.settings;
     let linux = !tc.windows;
@@ -1022,7 +1030,7 @@ fn links(
         let exe = l.out.join(game_exe_name(linux));
         let rsp = l.out.join("objs.rsp");
         link::response_file(&rsp, &objs(Module::Game))?;
-        let rust_link = rust_link(o, r, tc, l)?;
+        let rust_link = rust.get(o, r, tc, l)?;
         let mut cmd: Vec<String>;
         if linux {
             // (Tracy's client is C++: the C++ driver links, its runtime inside, its C API exported for the renderer)
@@ -1378,6 +1386,31 @@ pub fn in_prepare(u: &Unit) -> bool {
         }
 }
 
+/// The game's Rust on the links' commands ([`rust_link`]), worked out once for all of them: [`run`] starts it as the
+/// compile starts, so cargo's build of longshot-rs runs beside the C rather than after it, and each link waits for it.
+#[derive(Default)]
+pub struct RustLink(std::sync::OnceLock<std::result::Result<Vec<String>, std::sync::Mutex<Option<Error>>>>);
+
+impl RustLink {
+    /// Works it out now, unless it is already (or being, on another thread: then this waits).
+    fn start(&self, o: &Options, r: &Reporter, tc: &toolchain::Toolchain, l: &Layout) {
+        self.0.get_or_init(|| rust_link(o, r, tc, l).map_err(|e| std::sync::Mutex::new(Some(e))));
+    }
+
+    /// The link arguments; a failure is given once as it was, and to a later link by working it out again.
+    fn get(&self, o: &Options, r: &Reporter, tc: &toolchain::Toolchain, l: &Layout) -> Result<Vec<String>> {
+        self.start(o, r, tc, l);
+        match self.0.get() {
+            Some(Ok(v)) => Ok(v.clone()),
+            Some(Err(e)) => match e.lock().ok().and_then(|mut e| e.take()) {
+                Some(e) => Err(e),
+                None => rust_link(o, r, tc, l),
+            },
+            None => rust_link(o, r, tc, l),
+        }
+    }
+}
+
 /// The game's Rust on a link's command (longshot-rs: the library the program carries for this tree, else cargo's
 /// build, rust.rs) and the system libraries its standard library needs; nothing for a tree without Rust.
 fn rust_link(o: &Options, r: &Reporter, tc: &toolchain::Toolchain, l: &Layout) -> Result<Vec<String>> {
@@ -1425,6 +1458,7 @@ fn stand_ins_c(names: &[String]) -> String {
 /// game's Rust is linked in as the game's link has it ([`rust_link`]); the lifted game's symbols the host still names
 /// (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for now (`None` elsewhere, and when it does not
 /// link, said in the log: the preparation then runs after the finish).
+#[allow(clippy::too_many_arguments)]
 pub fn link_prepare(
     o: &Options,
     r: &Reporter,
@@ -1433,6 +1467,7 @@ pub fn link_prepare(
     p: &plan::Plan,
     cc_id: &str,
     jobs: usize,
+    rust: &RustLink,
 ) -> Result<Option<PathBuf>> {
     if tc.windows || !p.link_game || o.settings.tracy {
         return Ok(None);
@@ -1446,7 +1481,7 @@ pub fn link_prepare(
     let (stand_c, stand_o) = (dir.join("lifted_stand_ins.c"), dir.join("lifted_stand_ins.o"));
     // (the game's Rust as the game's link has it: without it every function of it the host calls would be a stand-in,
     // data, and the driver's first call into it, before its first line of log, a SIGSEGV)
-    let rust = rust_link(o, r, tc, l)?;
+    let rust = rust.get(o, r, tc, l)?;
     let cmd = |with_stand_ins: bool| -> Result<Vec<String>> {
         let mut all = objs.clone();
         if with_stand_ins {

@@ -96,8 +96,7 @@ pub fn configure_store(cmd: &mut Command) {
     let _ = cmd;
 }
 
-#[cfg(any(target_os = "linux", windows))]
-fn shader_store(windows: bool, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+pub(crate) fn shader_store(windows: bool, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     if let Some(selected) = get("LONGSHOT_SHADER_STORE").filter(|s| !s.is_empty()) {
         return PathBuf::from(selected);
     }
@@ -945,23 +944,15 @@ pub fn driver_id(get: impl Fn(&str) -> Option<String>) -> Option<String> {
     }
 }
 
-/// Linux: each driver manifest of the loader's folders with its library's size and write time, NVIDIA's version, each
-/// GPU's vendor and device, and the switches that choose the manifests or move the caches.
+/// Linux: what the PC has, not what one environment points the loader at: each driver manifest of the system's
+/// folders (and the player's own) with its library's size and write time, NVIDIA's version, and each GPU's vendor,
+/// device and kernel driver (with its module's version). No VK_DRIVER_FILES, VK_ICD_FILENAMES, VK_ADD_DRIVER_FILES or
+/// XDG_DATA_DIRS: an AppImage, Flatpak or Steam runtime that sets them gave another id, so starts from two of them
+/// prepared in turn.
 fn linux_drivers(get: &impl Fn(&str) -> Option<String>) -> String {
     let mut id = String::new();
-    for var in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"] {
-        if let Some(v) = get(var) {
-            id.push_str(&format!("{var}={v}\n"));
-        }
-    }
-    let absolute = |k| get(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    let data_home = absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|p| p.join(".local/share")));
-    let data_dirs =
-        get("XDG_DATA_DIRS").filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let dirs = [PathBuf::from("/etc")]
-        .into_iter()
-        .chain(data_dirs.split(':').map(PathBuf::from).filter(|p| p.is_absolute()))
-        .chain(data_home);
+    let data_home = get("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|p| p.join(".local/share"));
+    let dirs = ["/etc", "/usr/local/share", "/usr/share"].into_iter().map(PathBuf::from).chain(data_home);
     let search: Vec<PathBuf> =
         ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/local/lib"]
             .iter()
@@ -988,7 +979,14 @@ fn linux_drivers(get: &impl Fn(&str) -> Option<String>) -> String {
             .filter_map(|e| {
                 let dev = e.path().join("device");
                 let read = |f: &str| std::fs::read_to_string(dev.join(f)).map(|s| s.trim().to_string()).ok();
-                Some(format!("{}:{}", read("vendor")?, read("device")?))
+                let driver = std::fs::read_link(dev.join("driver"))
+                    .ok()
+                    .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                let version = std::fs::read_to_string(format!("/sys/module/{driver}/version"))
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_default();
+                Some(format!("{}:{}:{driver}:{version}", read("vendor")?, read("device")?))
             })
             .collect();
         gpus.sort();
@@ -1607,9 +1605,16 @@ mod tests {
         if let Some(id) = id
             && cfg!(target_os = "linux")
         {
-            for var in
-                ["__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "XDG_CACHE_HOME", "LONGSHOT_SHADER_STORE"]
-            {
+            for var in [
+                "__GL_SHADER_DISK_CACHE_PATH",
+                "MESA_SHADER_CACHE_DIR",
+                "XDG_CACHE_HOME",
+                "LONGSHOT_SHADER_STORE",
+                "VK_DRIVER_FILES",
+                "VK_ICD_FILENAMES",
+                "VK_ADD_DRIVER_FILES",
+                "XDG_DATA_DIRS",
+            ] {
                 assert_eq!(driver_id(|k| (k == var).then(|| "/elsewhere".into())).unwrap(), id, "{var}");
             }
             assert_ne!(driver_id(|k| (k == "LONGSHOT_SHADER_STORE").then(|| "0".into())).unwrap(), id);

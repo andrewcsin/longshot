@@ -57,7 +57,9 @@ enum {
                                   and an unsafe grant added are refused (game/game.h game_trust_record, the game side's
                                   api::loader::trust::record, audit N7) */
     BROKER_PADS = 12,         /* Windows only: bounded controller snapshot and motor commands (pad_broker.h) */
-    BROKER_TYPE_LAST = BROKER_PADS,
+    BROKER_FILE = 13,         /* Windows only: a file of the sandbox's roots opened, listed, made, removed or renamed for the
+                                 confined game, a handle duplicated into it (host/broker_files.h) */
+    BROKER_TYPE_LAST = BROKER_FILE,
 };
 enum {
     BROKER_OK = 0,

@@ -18,7 +18,8 @@ const char *hos_sdl_error(void);
 void hos_sdl_identity(const char *name, const char *app_id);
 
 /* ---- the window: centred, resizable, at the display's pixel density, for Vulkan ---- */
-void *hos_sdl_window(const char *title, int width, int height);
+void *hos_sdl_window(const char *title, int width, int height, int hidden);
+int hos_sdl_show_window(void *window);
 void hos_sdl_fullscreen(void *window, int on);   /* (the desktop's mode, borderless) */
 struct MkwVkMonitor;
 int hos_sdl_monitor_list(void *window, struct MkwVkMonitor *out, uint32_t *tokens, int cap);
@@ -104,6 +105,7 @@ void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
    SDL_GameControllerSendEffect): 1 when SDL took it */
 int hos_sdl_pad_type(void *pad);
 int hos_sdl_pad_has_effect(void);
+int hos_sdl_pad_virtual(int32_t id, int open_index);
 int hos_sdl_pad_effect(void *pad, const void *data, int size);
 /* motion sensors (SDL_SENSOR_ACCEL m/s^2, SDL_SENSOR_GYRO rad/s, three values each): 0 when the pad or the SDL has none */
 enum { HOS_SDL_SENSOR_ACCEL = 1, HOS_SDL_SENSOR_GYRO = 2 };

@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x5427a4decb13b1c4;
+pub const LAYOUT: u64 = 0xff24bcae35e14d72;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 128;
 
@@ -86,6 +86,7 @@ pub struct LsSettings {
     pub upscaling: i32,
     pub frame_generation: i32,
     pub frame_generation_multiplier: i32,
+    pub frame_generation_target: i32,
     pub frame_generation_by: i32,
     pub frame_rate_cap: i32,
     pub nvidia_reflex: i32,
@@ -135,7 +136,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 109] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 110] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -201,6 +202,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 109] = [
     ("upscaling", "int", &["renderer"], false),
     ("frame_generation", "int", &["renderer"], false),
     ("frame_generation_multiplier", "int", &["renderer"], false),
+    ("frame_generation_target", "int", &["renderer"], false),
     ("frame_generation_by", "int", &["renderer"], false),
     ("frame_rate_cap", "int", &["renderer", "host"], false),
     ("nvidia_reflex", "int", &["renderer"], false),
@@ -324,6 +326,7 @@ impl LsSettings {
             upscaling: 0,
             frame_generation: 0,
             frame_generation_multiplier: 0,
+            frame_generation_target: 0,
             frame_generation_by: 0,
             frame_rate_cap: 0,
             nvidia_reflex: 0,
@@ -442,6 +445,7 @@ impl LsSettings {
             "upscaling" => self.upscaling = v,
             "frame_generation" => self.frame_generation = v,
             "frame_generation_multiplier" => self.frame_generation_multiplier = v,
+            "frame_generation_target" => self.frame_generation_target = v,
             "frame_generation_by" => self.frame_generation_by = v,
             "frame_rate_cap" => self.frame_rate_cap = v,
             "nvidia_reflex" => self.nvidia_reflex = v,
@@ -559,6 +563,7 @@ impl LsSettings {
             "upscaling" => self.upscaling,
             "frame_generation" => self.frame_generation,
             "frame_generation_multiplier" => self.frame_generation_multiplier,
+            "frame_generation_target" => self.frame_generation_target,
             "frame_generation_by" => self.frame_generation_by,
             "frame_rate_cap" => self.frame_rate_cap,
             "nvidia_reflex" => self.nvidia_reflex,

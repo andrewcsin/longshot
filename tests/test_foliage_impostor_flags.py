@@ -1,17 +1,18 @@
 """The performance foliage path must keep the scene's impostor fade/reset choice."""
 import argparse
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sitecheck import callback, engine_fn, run, site  # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "{clang}"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--cc", default=os.environ.get("CC") or "cc")
     args = parser.parse_args()
     flags = site("foliage.impostorFlags", "f_80587c80", "after", 0x390)
     fn = engine_fn(flags)

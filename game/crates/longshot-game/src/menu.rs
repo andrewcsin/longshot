@@ -112,10 +112,7 @@ fn startup_rows() -> Arc<Vec<MenuRow>> {
     Arc::clone(ROWS.get_or_init(|| {
         // (the run's values over the file's: the renderer reads its start's rows here before the first publish,
         // game_setting_get)
-        let options: std::sync::Arc<dyn api::settings::OptionsFile> = match crate::options::early_doc() {
-            Some(doc) => doc,
-            None => crate::options::options(),
-        };
+        let options: std::sync::Arc<dyn api::settings::OptionsFile> = crate::options::early_doc();
         let mut rows: Vec<MenuRow> = Vec::new();
         for man in crate::registry::NATIVE_MODS.iter().map(api::mods::NativeMod::manifest) {
             for d in man.settings.iter() {

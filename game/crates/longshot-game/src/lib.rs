@@ -116,13 +116,9 @@ pub extern "C" fn game_init() -> c_int {
     game_sites::chain::set_clash_handler(Some(hosts::log_clash));
     let game_dir = host_sys::paths::dir(host_sys::paths::Dir::Game).unwrap_or_else(|| std::path::PathBuf::from("."));
     let hosts = hosts::hosts();
-    // (#2434 step d: the game owns the options file, read here before the renderer starts: the host hands the renderer
+    // (the game owns the options file, read here before the renderer starts: the host hands the renderer
     // the first snapshot when it loads it, and the renderer reads its lines from the game's)
-    if api::settings::AREA_SETTINGS_LIVE {
-        settings_now::open();
-    } else if let Some(path) = host_sys::paths::options_file() {
-        options::preload(&path);
-    }
+    settings_now::open();
     let mut loader = api::loader::Loader::new(runtime::loader_config(&game_dir, &hosts));
     // (the builder's channel, held for the run: with it the Mods tab's switches and order are its set_mods)
     if builder_link::start().is_some() {

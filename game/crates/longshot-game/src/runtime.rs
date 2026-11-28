@@ -113,10 +113,7 @@ pub fn choose_saves(loader: &Loader) -> profiles::Run {
 /// mod's `system.titleSkip` toggle is on for this start (the run's own value, else its options line, else its
 /// default), or the launcher chose a slot.
 pub fn arm_title_skip(loader: &Loader) {
-    let options: Arc<dyn api::settings::OptionsFile> = match crate::settings_now::opened() {
-        Some(doc) => doc,
-        None => crate::options::options(),
-    };
+    let options: Arc<dyn api::settings::OptionsFile> = crate::options::early_doc();
     let on = loader.rows().iter().filter(|r| r.system && loader.loads(&r.id)).any(|r| {
         let Some(m) = loader.manifest(&r.id) else { return false };
         let Some(key) = m.system.as_ref().and_then(|s| s.title_skip.clone()) else { return false };
@@ -322,10 +319,7 @@ fn services_config() -> ServicesConfig {
         save_profile: chosen().and_then(|r| r.profile.folder),
         mods_list: profile_dir().map(|p| p.join(profile_mods::FILE).to_string_lossy().into_owned()),
         save_user: Box::new(crate::host::save_user),
-        options: match crate::settings_now::opened() {
-            Some(doc) => doc as Arc<dyn api::settings::OptionsFile>,
-            None => crate::options::options() as Arc<dyn api::settings::OptionsFile>,
-        },
+        options: crate::options::early_doc(),
         setting_switch: Box::new(|id, setting| {
             crate::mod_tests::setting_switch(id, setting).or_else(|| crate::run_set::get(id, setting))
         }),

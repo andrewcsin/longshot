@@ -37,27 +37,23 @@
 #include "romfs.h"
 #include "hos_paths.h"
 #include "options_path.h"
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "../gpu/vk/vk_api.h"   /* (HOS_SW_*, HOS_PAD_*, HOS_BIND_PAD) */
-#include "hd_rumble.h"   /* (hd_rumble_kind: SDL's types of the Switch's controllers) */
+#include "prompts_parts.h"   /* (the parts a check compiles on their own: prompts_face.c, _binds.c, _sizes.c, _cache.c) */
 #include "restbl.h"   /* (the game's size table, its font entry raised: own_sizes) */
 #include "../game/game.h"   /* (the game's hooks this file calls; the prompts' bases, patch and live writes: game_prompts_*) */
 #include "game_settings.h"   /* the game's settings snapshot */
 
 uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c */
 uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);
-uint64_t hos_zs_romfs_content_size(const char *rel);
 int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *piece, size_t n), void *arg);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
-int hos_binding(int set, int button, int slot);   /* nn_hid.c */
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);   /* pad_sdl.c */
 void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl);
-int hos_xinput_pads(void);   /* nn_hid.c */
 
 #define FONT_PATH "font2/scalable/external.nin_ounce_nvn2.bfotf.zs"   /* (as hos_mods_romfs's keys: lower case) */
 #define TEXTURES_PATH "ui/layout2archive/common.product.100.nin_ounce_nvn2.bntx.zs"
@@ -68,17 +64,7 @@ int hos_xinput_pads(void);   /* nn_hid.c */
 #define TEXTURES_ROMFS "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"
 #define LAYOUTS_ROMFS "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs"
 #define MAGIC 0x18029a7fu
-/* what the prompts follow (current_binds): each Switch button's pad input, then its first key (BUTTON_BINDS: all the textures
-   and the layouts follow), then the first key of each way the keys move (HOS_KEY_MOVE_*'s order: the sticks' icons in texts) */
-#define BUTTON_BINDS (2 * HOS_SW_N)
-#define BINDS (BUTTON_BINDS + 4)
-_Static_assert(BINDS == GAME_PROMPTS_BINDS, "game.h's controls for the prompts are these");
-static const char *const faces[HOS_PROMPT_N] = {"switch", "xbox", "ps4", "ps5", "steamdeck", "keyboard"};
-/* the pad input whose icon an unbound Switch button shows (builder/crates/build-assets/src/prompts DEFAULT: host/nn_hid.c's default controls) */
-static const unsigned char switch_pad[HOS_SW_N] = {
-    HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
-    HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
-    HOS_PAD_RIGHT, HOS_PAD_DOWN};
+static const char *const *const faces = hos_prompt_faces;   /* (HOS_PROMPT_*: prompts_face.c) */
 
 static int game_dir(char *out, size_t cap) {   /* the game folder, with its separator */
     char path[MAX_PATH];
@@ -114,69 +100,10 @@ static int made_dir(char *out, size_t cap) {
     return n + 1 < cap && (out[n] = '/', out[n + 1] = 0, 1);
 }
 
-static int contains(const char *text, const char *word) {   /* (any case) */
-    for (; *text; text++) {
-        size_t i = 0;
-        while (word[i] && tolower((unsigned char)text[i]) == word[i]) i++;
-        if (!word[i]) return 1;
-    }
-    return 0;
-}
-
-/* the face of a controller by the type SDL gives it (sdl: the SDL it came from, 3 or 2; type: SDL_GetGamepadType's or
-   SDL_GameControllerGetType's number), HOS_PROMPT_*; -1 a type that names no face (unknown, standard, virtual, the others):
-   its name says then. SDL knows the type from the pad's USB ids, where names vary ("Wireless Controller" is a DualShock 4 or a
-   DualSense on some systems), and through Steam Input from the pad behind the stand-in */
-static int face_of_type(int sdl, int type) {
-    if (hd_rumble_kind(sdl, type) != HD_RUMBLE_NONE) return HOS_PROMPT_SWITCH;   /* (a Pro Controller, Joy-Cons) */
-    if (sdl == 3) {   /* (SDL_GAMEPAD_TYPE_XBOX360 2, XBOXONE 3, PS3 4, PS4 5, PS5 6) */
-        if (type == 2 || type == 3) return HOS_PROMPT_XBOX;
-        if (type == 4 || type == 5) return HOS_PROMPT_PS4;
-        if (type == 6) return HOS_PROMPT_PS5;
-    } else if (sdl == 2) {   /* (SDL_CONTROLLER_TYPE_XBOX360 1, XBOXONE 2, PS3 3, PS4 4, PS5 7) */
-        if (type == 1 || type == 2) return HOS_PROMPT_XBOX;
-        if (type == 3 || type == 4) return HOS_PROMPT_PS4;
-        if (type == 7) return HOS_PROMPT_PS5;
-    }
-    return -1;
-}
-
-/* the face of a controller by its name (SDL's) and type (face_of_type), HOS_PROMPT_*: "" no controller, the Switch's (the
-   keyboard, the game's own icons; or XInput without SDL). A name that says the maker's buttons wins, then the type (a name
-   that says none of them: "Wireless Controller", Steam Input's "Steam Virtual Gamepad"), else the Xbox's */
-static int face_of_pad(const char *name, int sdl, int type) {
-    if (!name[0]) return HOS_PROMPT_SWITCH;
-    /* (a Steam Controller names its buttons as the Deck does: L1/R1, View, Menu, Steam. SDL3 calls it "Steam Controller";
-       SDL has no type for either, and Steam Input's stand-in for one says Xbox) */
-    if (contains(name, "steam deck") || contains(name, "steam controller")) return HOS_PROMPT_STEAMDECK;
-    if (contains(name, "dualsense") || contains(name, "ps5")) return HOS_PROMPT_PS5;
-    if (contains(name, "dualshock") || contains(name, "ps4") || contains(name, "playstation")) return HOS_PROMPT_PS4;
-    if (contains(name, "nintendo") || contains(name, "switch") || contains(name, "joy-con")) return HOS_PROMPT_SWITCH;
-    const int by_type = face_of_type(sdl, type);
-    return by_type >= 0 ? by_type : HOS_PROMPT_XBOX;   /* (Xbox pads, and the many that copy their layout) */
-}
-
-/* the first key bound to Switch button b (a Windows key code, the second slot's when the first is clear), 0 none */
-static int first_key(int b) {
-    int k = hos_binding(HOS_BIND_KEY, b, 0);
-    if (k <= 0 || k > 0xFF) k = hos_binding(HOS_BIND_KEY, b, 1);
-    return k > 0 && k <= 0xFF ? k : 0;
-}
-
-/* the controls now (BINDS: hos_binding's, as the Controls page sets them): the pad input bound to each Switch button, then its
-   first key, then the first key of each way the keys move */
-static void current_binds(int *bind) {
-    for (int b = 0; b < HOS_SW_N; b++) bind[b] = hos_binding(HOS_BIND_PAD, b, 0), bind[HOS_SW_N + b] = first_key(b);
-    for (int m = 0; m < 4; m++) bind[BUTTON_BINDS + m] = first_key(HOS_KEY_MOVE_UP + m);
-}
-
 static int keyboard_built;   /* (the build made the keyboard face: prompts/keyboard/; choose_face) */
 
-/* Auto's face: the first controller's (by SDL's name and type: sdl, the SDL it came from); with none, and none through XInput
-   either, the keyboard's */
-static int auto_face(const char *name, int sdl, int type) {
-    return !name[0] && keyboard_built && !hos_xinput_pads() ? HOS_PROMPT_KEYBOARD : face_of_pad(name, sdl, type);
-}
+/* Auto's face (prompts_face.c), with the keyboard's when the build made it */
+static int auto_face(const char *name, int sdl, int type) { return hos_prompts_auto_face(name, sdl, type, keyboard_built); }
 
 /* (game_host.h: the mods' pad state's device) the kind of controller the player plays with: Auto's face of the first
    controller, an XInput pad's the Xbox's, none the keyboard's (whether the build drew the keyboard's face or not, and
@@ -185,7 +112,7 @@ int hos_pad_device(void) {
     char name[256];
     int type = 0, sdl = 0;
     hos_sdl_pad_first(name, sizeof name, &type, &sdl);
-    if (name[0]) return face_of_pad(name, sdl, type);
+    if (name[0]) return hos_prompts_face_of_pad(name, sdl, type);
     return hos_xinput_pads() ? HOS_PROMPT_XBOX : HOS_PROMPT_KEYBOARD;
 }
 
@@ -213,8 +140,6 @@ static int choose_face(const char *dir) {
     return face;
 }
 
-static uint32_t rd32le(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
-static void wr32le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24); }
 static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (the whole file, if it starts with magic: NULL any) */
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -228,60 +153,6 @@ static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (t
         free(t);
         return NULL;
     }
-    return t;
-}
-
-/* the resource size table, decompressed (builder/crates/build-assets/src/prompts size_table): "RESTBL", u32 version, u32 name field's size, u32
-   hashed entries, u32 named entries; each hashed one u32 CRC-32 of a file's path and u32 size, by CRC; each named one (a path
-   whose CRC-32 another path has too) the path in the name field and u32 size, by name. 1 when t (n bytes) is one */
-static int restbl_head(const uint8_t *t, size_t n, uint32_t *name, uint32_t *hashed, uint32_t *named) {
-    if (n < 22 || memcmp(t, "RESTBL", 6)) return 0;
-    *name = rd32le(t + 10), *hashed = rd32le(t + 14), *named = rd32le(t + 18);
-    return *name && *name <= 1024 && 22 + 8 * (uint64_t)*hashed + (*name + 4ull) * *named == n;
-}
-
-static int restbl_cmp(const uint8_t *x, const uint8_t *y, size_t key) {   /* (a hashed entry's CRC, a named entry's path) */
-    if (key == 4) return (rd32le(x) > rd32le(y)) - (rd32le(x) < rd32le(y));
-    return strncmp((const char *)x, (const char *)y, key);
-}
-
-/* the entries of a part of two tables (a: na of them, b: nb; each a key of key bytes and its u32 size) into out, in order: a's,
-   with b's size where it is larger, and b's that a lacks; how many, -1 when a part is out of order. *raised: b's that went in */
-static long restbl_part(const uint8_t *a, uint32_t na, const uint8_t *b, uint32_t nb, size_t key, uint8_t *out, int *raised) {
-    const size_t es = key + 4;
-    long n = 0;
-    for (uint32_t i = 0, j = 0; i < na || j < nb; n++) {
-        const uint8_t *x = i < na ? a + es * i : NULL, *y = j < nb ? b + es * j : NULL;
-        if ((x && i && restbl_cmp(x - es, x, key) >= 0) || (y && j && restbl_cmp(y - es, y, key) >= 0)) return -1;
-        const int c = !x ? 1 : !y ? -1 : restbl_cmp(x, y, key);
-        memcpy(out + es * n, c <= 0 ? x : y, es);
-        if (c > 0 || (c == 0 && rd32le(y + key) > rd32le(x + key))) {
-            wr32le(out + es * n + key, rd32le(y + key));
-            (*raised)++;
-        }
-        i += c <= 0, j += c >= 0;
-    }
-    return n;
-}
-
-/* a mod's size table (a, an bytes) with ours (b) merged in: each file the larger of the two entries, sorted as the game's
-   (restbl_head). The bytes (malloc, *n), *raised how many of ours went in; NULL when either is no table, their name fields
-   differ or one's entries are out of order */
-static uint8_t *merge_restbl(const uint8_t *a, size_t an, const uint8_t *b, size_t bn, size_t *n, int *raised) {
-    uint32_t name, hashed, named, bname, bhashed, bnamed;
-    if (!restbl_head(a, an, &name, &hashed, &named) || !restbl_head(b, bn, &bname, &bhashed, &bnamed) || name != bname) return NULL;
-    uint8_t *t = (uint8_t *)malloc(22 + 8 * ((size_t)hashed + bhashed) + (name + (size_t)4) * ((size_t)named + bnamed));
-    *raised = 0;
-    const long h = t ? restbl_part(a + 22, hashed, b + 22, bhashed, 4, t + 22, raised) : -1;
-    const long m = h < 0 ? -1 : restbl_part(a + 22 + 8 * (size_t)hashed, named, b + 22 + 8 * (size_t)bhashed, bnamed, name,
-                                            t + 22 + 8 * (size_t)h, raised);
-    if (m < 0) {
-        free(t);
-        return NULL;
-    }
-    memcpy(t, a, 14);   /* (the mod's version and name field) */
-    wr32le(t + 14, (uint32_t)h), wr32le(t + 18, (uint32_t)m);
-    *n = 22 + 8 * (size_t)h + (name + (size_t)4) * (size_t)m;
     return t;
 }
 
@@ -309,20 +180,10 @@ static int game_table(const char *key, char *out, size_t cap) {
    the game's font is `entry`: its size with the allowance the game's entry gives the RomFS's font (decompressed) over its
    size (builder/crates/build-assets/src/prompts's font is the game's own redrawn, so it is read as the game reads its own). `entry` when that
    fits; 0 when the game folder has no prompts' font or the RomFS no font of its own (then no font is served) */
-uint32_t hos_prompts_font_entry(uint32_t entry) {
-    char dir[MAX_PATH], path[MAX_PATH];
+uint32_t hos_prompts_font_entry(uint32_t entry) {   /* (prompts_sizes.c: hos_prompts_font_need) */
+    char dir[MAX_PATH];
     if (!asset_dir(dir, sizeof dir) || !hos_romfs_ready()) return 0;
-    snprintf(path, sizeof path, "%sprompts/External.bfotf", dir);
-    FILE *f = fopen(path, "rb");
-    long ours = -1;
-    if (f) {
-        if (!fseek(f, 0, SEEK_END)) ours = ftell(f);
-        fclose(f);
-    }
-    const uint64_t game = hos_zs_romfs_content_size(FONT_ROMFS);
-    if (ours < 16 || !game) return 0;
-    const uint64_t need = (uint64_t)ours + entry > game ? (uint64_t)ours + entry - game : 0;
-    return need > entry ? (need > 0xFFFFFFF0u ? 0 : (uint32_t)need) : entry;
+    return hos_prompts_font_need(dir, entry);
 }
 
 /* the size table served in the place of the one the game opens (key: its path, lower case): the RomFS's own table of that
@@ -404,7 +265,7 @@ static int sizes(const char *key, const char *mod, char *out, size_t cap) {
             uint8_t *ours = read_all(path, NULL, &on), *theirs = read_all(file, NULL, &mn);
             uint8_t *b = ours ? hos_zs_decode(ours, (size_t)on, &bn, 64u << 20) : NULL,
                     *a = theirs ? hos_zs_decode(theirs, (size_t)mn, &an, 64u << 20) : NULL;
-            uint8_t *t = a && b ? merge_restbl(a, an, b, bn, &n, &raised) : NULL;
+            uint8_t *t = a && b ? hos_prompts_merge_restbl(a, an, b, bn, &n, &raised) : NULL;
             char made[MAX_PATH];
             const int have = made_dir(made, sizeof made);
             snprintf(path, sizeof path, "%srsizetable.mod.zs", made);
@@ -454,12 +315,6 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     return h;
 }
 
-typedef GamePromptsRun Run;   /* (idx: its place in textures.bin) */
-static int run_cmp(const void *a, const void *b) {
-    const Run *x = (const Run *)a, *y = (const Run *)b;
-    return x->off != y->off ? (x->off < y->off ? -1 : 1) : (x->idx > y->idx) - (x->idx < y->idx);
-}
-
 static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32_t len, const uint8_t *data) {
     if (*nruns == *cap) {   /* (no memory for more: the run is left out, said once) */
         const size_t more = *cap ? *cap * 2 : 64;
@@ -479,37 +334,6 @@ static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32
    prompts/<face>/textures.bin that this pad's controls choose (builder/crates/build-assets/src/prompts, build-assets: "HPTX", u32 count;
    each: u8 Switch button (0xff: always), u8 pad input, u16, u32 runs; each run: u32 offset, u32 length, the bytes; a later
    entry over an earlier). Written again only when the face, the controls or the blocks changed (cache/prompts/Common.key) */
-/* out: the game's file (rel in the RomFS; base: what the build kept of it) with the runs written over it (a later one over
-   an earlier where they meet), as raw zstd blocks; written again only when its key (keypath: the hash h of what chose the
-   runs) changed. Written beside it first (out.tmp), and moved over it with the key removed until then: a failed write
-   leaves the last good file and its key, a stop between the steps leaves no key (written again at the next start) */
-static int write_patched(const char *rel, const void *base, const char *out, const char *keypath, uint64_t h,
-                         Run *runs, size_t nruns) {
-    qsort(runs, nruns, sizeof *runs, run_cmp);
-    char keyline[32] = "", want[32];
-    FILE *f;
-    if ((f = fopen(keypath, "r"))) {
-        if (!fgets(keyline, sizeof keyline, f)) keyline[0] = 0;
-        fclose(f);
-    }
-    snprintf(want, sizeof want, "%016llx", (unsigned long long)h);
-    int ok = !strcmp(keyline, want) && GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
-    if (!ok) {   /* the game's file as it streams out of the RomFS, the chosen runs written over it, out as raw zstd blocks */
-        char tmp[MAX_PATH + 8];
-        snprintf(tmp, sizeof tmp, "%s.tmp", out);
-        ok = game_prompts_patch(rel, base, runs, nruns, tmp);
-        if (!ok) hos_log("prompts: %s did not stream as the build kept it: the game's own", rel);
-        ok = ok && (GetFileAttributesA(keypath) == INVALID_FILE_ATTRIBUTES || DeleteFileA(keypath)) &&
-             MoveFileExA(tmp, out, MOVEFILE_REPLACE_EXISTING);
-        if (!ok) DeleteFileA(tmp);
-        if (ok && (f = fopen(keypath, "w"))) {
-            fputs(want, f);
-            fclose(f);
-        }
-    }
-    return ok;
-}
-
 /* the runs of a face's textures.bin (t, tn bytes) that the controls (bind: each Switch button's pad input) choose, in the
    file's order; *nruns of them */
 static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nruns) {
@@ -537,7 +361,7 @@ static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nru
 static int texture_face(int face) { return face == HOS_PROMPT_KEYBOARD ? HOS_PROMPT_SWITCH : face; }
 static const int *texture_bind(int face, const int *bind, int *own) {
     if (face != HOS_PROMPT_KEYBOARD) return bind;
-    for (int b = 0; b < HOS_SW_N; b++) own[b] = switch_pad[b];
+    for (int b = 0; b < HOS_SW_N; b++) own[b] = hos_prompt_switch_pad[b];
     return own;
 }
 
@@ -585,7 +409,7 @@ static int build_textures(char *out, size_t cap) {
         return 0;
     }
     int bind[BINDS], own[HOS_SW_N];
-    current_binds(bind);
+    hos_prompts_current_binds(bind);
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind), t, (size_t)tn);
     size_t nruns;
     Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns);
@@ -594,7 +418,7 @@ static int build_textures(char *out, size_t cap) {
     const int have = made_dir(made, sizeof made);
     snprintf(out, cap, "%sCommon.bntx.zs", made);
     snprintf(keypath, sizeof keypath, "%sCommon.key", made);
-    const int ok = have && write_patched(TEXTURES_ROMFS, tex_base, out, keypath, h, runs, nruns);
+    const int ok = have && hos_prompts_write_patched(TEXTURES_ROMFS, tex_base, out, keypath, h, runs, nruns);
     hos_log("prompts: %s textures, %zu runs for this pad's controls%s", faces[face], nruns,
             ok ? "" : ": could not be written");
     if (ok) part_served(PART_TEXTURES, face, bind);
@@ -796,7 +620,7 @@ static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, in
     *key = rd32le(b) ^ MAGIC;
     for (long i = 8; i < *n; i += 4) wr32le(b + i, rd32le(b + i) ^ *key);
     int bind[BINDS];
-    current_binds(bind);
+    hos_prompts_current_binds(bind);
     *bound = game_prompts_font_bind(b + 8, (size_t)*n - 8, face, bind);
     return b;
 }
@@ -844,7 +668,7 @@ void hos_prompts_live(void) {
         last = now;
         find_layouts();
         int bind[BINDS];
-        current_binds(bind);
+        hos_prompts_current_binds(bind);
         const int face = live_face();
         if ((hos_prompts_live_parts() & HOS_PROMPTS_LIVE_ALL) != HOS_PROMPTS_LIVE_ALL) {   /* (the menu asks for a restart then:
             nothing changes before, no part on another face than the rest) */
@@ -938,7 +762,7 @@ static int build_layouts(char *out, size_t cap) {
     int face;
     if (!setup(dir, sizeof dir, &face)) return 0;
     int bind[BINDS];
-    current_binds(bind);
+    hos_prompts_current_binds(bind);
     Layout o;
     if (!layout_runs(dir, face, bind, &o)) return 0;
     if (!game_base(dir, "Common.blarc", LAYOUTS_ROMFS, &lay_base)) {
@@ -950,7 +774,7 @@ static int build_layouts(char *out, size_t cap) {
     snprintf(out, cap, "%sCommon.blarc.zs", made);
     snprintf(keypath, sizeof keypath, "%sCommon.blarc.key", made);
     const int headed = game_prompts_base_at(lay_base, 0, lay_head, sizeof lay_head) && !in_runs(0, sizeof lay_head, o.runs, o.n);
-    const int ok = have && write_patched(LAYOUTS_ROMFS, lay_base, out, keypath, o.h, o.runs, o.n);
+    const int ok = have && hos_prompts_write_patched(LAYOUTS_ROMFS, lay_base, out, keypath, o.h, o.runs, o.n);
     hos_log("prompts: the Talk ring's A B X Y at places %d %d %d %d, the ocarina hint %s%s", o.place[0], o.place[1],
             o.place[2], o.place[3], o.spread ? "spread" : "as is", ok ? "" : ": could not be written");
     if (ok) part_served(PART_LAYOUTS, face, bind);
@@ -1068,7 +892,7 @@ static int build(char *out, size_t cap) {
     const int ok = have && hos_zs_write(out, b, (size_t)n);
     if (ok) {
         int bind[BINDS];
-        current_binds(bind);
+        hos_prompts_current_binds(bind);
         part_served(PART_FONT, face, bind);
         if (n >= 8 + 64) game_prompts_font_served((uint32_t)n, head);   /* (font.glyphRender looks for it from now on) */
     }

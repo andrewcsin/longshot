@@ -37,7 +37,7 @@ fn crash_record(game: &Path, pid: u32, started: i64) -> String {
     let name = format!("crash-{}.txt", names::utc(started + 5));
     let text = format!(
         "Longshot crash record 1\nversion: v3.1.0\nrun_id: {RUN}\nwhen: {}\nuptime_s: 5\nreason: unhandled exception\n\
-         module_offset: longshot+0x10\npid: {pid}\nstarted: {}\nexception: 0xc0000005\nrecord_complete: yes\n",
+         module_offset: longshot-game-process+0x10\npid: {pid}\nstarted: {}\nexception: 0xc0000005\nrecord_complete: yes\n",
         names::utc(started + 5),
         names::utc(started)
     );
@@ -94,7 +94,7 @@ fn a_crash_is_shown_reported_and_sent_once() {
     log(
         &game,
         &[
-            "[hos Main] CRASH: exception 0xc0000005 (read 0x8) at /home/someone/longshot+0x10",
+            "[hos Main] CRASH: exception 0xc0000005 (read 0x8) at /home/someone/longshot-game-process+0x10",
             "[hos Main] CRASH:   x0 0000000000000001",
         ],
     );
@@ -113,7 +113,7 @@ fn a_crash_is_shown_reported_and_sent_once() {
     assert!(
         json.contains("\"client\": \"Longshot\"")
             && json.contains("\"release\": true")
-            && json.contains("at longshot+0x10")
+            && json.contains("at longshot-game-process+0x10")
     );
     assert!(!json.contains("x0 0000") && !json.contains("someone"), "no memory rows, no home: {json}");
     assert!(shown.contains("Map: Kokiri Forest"));
@@ -140,7 +140,7 @@ fn a_crash_is_shown_reported_and_sent_once() {
 fn send_1_sends_with_no_window() {
     let game = folder("send1");
     let started = store::now() - 60;
-    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot+0x10"]);
+    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot-game-process+0x10"]);
     std::fs::write(game.join("longshot_version.txt"), "crash_reports=https://d.example/c\n").unwrap();
     std::fs::write(game.join("longshot_crash.ini"), "send=1\n").unwrap();
     let name = crash_record(&game, 7, started);
@@ -158,7 +158,7 @@ fn send_1_sends_with_no_window() {
     );
     // (a report that can't be sent shows the window after all)
     let game = folder("send1-fails");
-    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot+0x10"]);
+    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot-game-process+0x10"]);
     std::fs::write(game.join("longshot_version.txt"), "crash_reports=https://d.example/c\n").unwrap();
     std::fs::write(game.join("longshot_crash.ini"), "send=1\n").unwrap();
     crash_record(&game, 7, started);
@@ -221,7 +221,7 @@ fn a_normal_exit_says_nothing() {
 fn a_crash_nobody_showed_is_shown_at_the_next_start() {
     let game = folder("at-start");
     let paths = Paths::of_game(&game);
-    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot+0x10"]);
+    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot-game-process+0x10"]);
     let old = crash_record(&game, 5, store::now() - 7200);
     assert!(crash::at_start(&paths).is_none(), "the first start with a ledger: what was pending is not news");
     assert!(store::ledger_add(&paths, None, false));
@@ -238,7 +238,7 @@ fn a_crash_nobody_showed_is_shown_at_the_next_start() {
 fn report_manually_saves_and_says_so() {
     let game = folder("manual");
     let started = store::now() - 60;
-    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot+0x10"]);
+    log(&game, &["[hos Main] CRASH: exception 0xc0000005 (read 0x8) at longshot-game-process+0x10"]);
     std::fs::write(
         game.join("settings.toml"),
         "# a comment\n[\"system/graphics\"]\nultrawide = 1\n\n[lines]\nkey_a = 30\nmicrophone_device = \"My Mic\"\n",

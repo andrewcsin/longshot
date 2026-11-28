@@ -1419,7 +1419,7 @@ fn stand_ins_c(names: &[String]) -> String {
 
 /// The shader preparation's driver, linked: the game's executable without the lifted game ([`in_prepare`]), so
 /// `--prepare-shaders` runs the game's own code for it (it returns before the image and the OS layer) while the
-/// game's units still compile. Named as the game is, in a folder of its own (`prepare/longshot`): NVIDIA's driver files
+/// game's units still compile. Named as the game is, in a folder of its own (`prepare/longshot-game-process`): NVIDIA's driver files
 /// its shader cache by the program's file name (host/hos_main.c driver_cache_folder), so play finds what it made. The
 /// game's Rust is linked in as the game's link has it ([`rust_link`]); the lifted game's symbols the host still names
 /// (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for now (`None` elsewhere, and when it does not

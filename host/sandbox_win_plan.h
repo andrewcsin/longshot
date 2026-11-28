@@ -323,7 +323,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
    The outer process writes the grants it added (not the ones that were there already) to sandbox_grants.txt in
    %LOCALAPPDATA%\Longshot\sandbox (sbxw_record_dir): a folder of this PC's, as the ACLs are (not %APPDATA%, which may
    roam), that no plan grants, nor anything above it (SbxwInput.record_dir), so the container can neither change nor
-   remove the record. One record serves every user folder and game folder of the player's. `longshot --sandbox-revoke`
+   remove the record. One record serves every user folder and game folder of the player's. `longshot-game-process --sandbox-revoke`
    (the launcher's, at uninstall or when the player turns the sandbox off) takes each grant back and removes the file:
      # longshot sandbox grants 2
      grant<TAB><access name><TAB><path>

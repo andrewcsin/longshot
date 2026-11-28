@@ -28,7 +28,7 @@ the `busy` sent to a client over the limit).
 | `HOS_CONTROL_PEER_SID` | Windows only: one more user account allowed into the pipe. Environment only, never from `longshot_env.txt` |
 
 ```sh
-HOS_CONTROL=$XDG_RUNTIME_DIR/longshot/control.sock ./longshot
+HOS_CONTROL=$XDG_RUNTIME_DIR/longshot/control.sock ./Longshot.x86_64
 ```
 
 The log says `control: listening on <path> (...)` once it serves, or `control: off (...)` and why it could not. The
@@ -495,8 +495,8 @@ $CTL quit
 ### Launching
 
 `launch GAME_DIR` starts the game with the bridge on, waits for it, and prints the socket path. It runs
-the game folder's own `longshot` (`longshot.exe` on Windows), where today's builder puts it, and `bin/longshot` only
-for an older builder's folder that has no top-level game (a new build sweeps that `bin/` away). Each launch also creates a run folder (see [Runs](#runs)).
+the game folder's own `longshot-game-process` (`longshot-game-process.exe` on Windows), where the builder puts it
+(`longshot_bridge.GAME_EXE`). Each launch also creates a run folder (see [Runs](#runs)).
 
 | Option | Effect |
 |---|---|

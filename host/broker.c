@@ -1,5 +1,5 @@
 /* (longshot) The network broker (broker.h, docs/dev/reference/sandbox.md#the-broker): a process of its own that the game starts before it
-   confines itself (host/sandbox_linux.c), the same executable started as `longshot --broker <fd> <game folder>`, which main()
+   confines itself (host/sandbox_linux.c), the same executable started as `longshot-game-process --broker <fd> <game folder>`, which main()
    hands here first thing so it starts nothing of the game. It holds what the confined game may not: the network (a performance summary, sent with the system's curl), and the desktop (xdg-open for a link or a folder). It answers
    over SOCK_SEQPACKET channels (broker_frame.h): the game's, given at its start, and its side channel, asked for at the first
    send. It ends when every channel it serves has closed: after the game is gone. It is not confined itself yet (a Landlock of

@@ -51,7 +51,7 @@ def main():
         profile = tmp / "profile"
         profile.mkdir()
         (profile / "longshot_env.txt").write_text("HOS_T_SHARED=profile\n", encoding="utf-8")
-        exe = str(game / "longshot").replace("\\", "\\\\")
+        exe = str(game / "longshot-game-process").replace("\\", "\\\\")
         fixture = r'''#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

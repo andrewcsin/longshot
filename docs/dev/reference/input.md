@@ -170,8 +170,8 @@ in the replay (the game side answers those rows with the recording's), nor the r
 - **From the start, with the switches:**
 
 ```
-HOS_INPUT_RECORD=run.jsonl LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./longshot      # play, then quit
-HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./longshot      # the same input again
+HOS_INPUT_RECORD=run.jsonl LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./Longshot.x86_64   # play, then quit
+HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./Longshot.x86_64   # the same input again
 ```
 
 ### How a replay holds to its recording

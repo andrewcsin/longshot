@@ -816,7 +816,7 @@ def main():
 
         # the NVIDIA app's DLSS override: said once, as what it changes, NGX's side (DLSS's and DLSS-G's models from NVIDIA's
         # folder, with the presets the app sets); of Streamline's plugins, only what Streamline decided, once it has: kept
-        # beside longshot.exe when it found no NVIDIA version of one. Streamline's warnings still go to the log
+        # beside longshot-game-process.exe when it found no NVIDIA version of one. Streamline's warnings still go to the log
         cpp = Path(tmp) / "sl_log.cpp"
         exe = Path(tmp) / "sl_log"
         cpp.write_text(SL_LOG_FIXTURE.replace("/* SL_LOG */", block(sl, "void sl_log(sl::LogType type, const char* msg) {")),
@@ -832,7 +832,7 @@ def main():
             for fact in ("NGX", "NGX\\models", "preset", "nvngx_dlss.dll", "nvngx_dlssg.dll"):
                 need(fact in told[0], "sl_log (%s): the override's line does not say what NGX takes (%s): %s" % (mode, fact, told[0]))
         kept = [s for s in said["kept"] if "plugins" in s]
-        need(len(kept) == 1 and "keeps" in kept[0] and "beside longshot.exe" in kept[0],
+        need(len(kept) == 1 and "keeps" in kept[0] and "beside longshot-game-process.exe" in kept[0],
              "sl_log: Streamline keeping its own plugins is not said once: %s" % said["kept"])
         need(any(s.startswith("vk: Streamline warning: ") and "Could not find version matching" in s for s in said["kept"]),
              "sl_log: Streamline's warning is not passed on")

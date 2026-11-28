@@ -89,7 +89,7 @@ themselves in this checkout.
 
 ## 3. Set up the compiler
 
-The build makes two modules: the game (`longshot.exe`, `longshot` on Linux) and the Vulkan renderer (`longshot_vk.dll`,
+The build makes two modules: the game (`longshot-game-process.exe`, `longshot-game-process` on Linux) and the Vulkan renderer (`longshot_vk.dll`,
 `longshot_vk.so`). Every build compiles the renderer, so its headers and clang++ are always needed. The builder itself,
 `longshot-builder`, is Rust 1.99.1, which `mise install` puts in (pinned in `mise.toml`, with rustfmt, clippy and the Windows
 target, `x86_64-pc-windows-gnullvm`, for `cargo clippy --target`). Compiling it (and the game's Rust) also needs CMake and Ninja (the
@@ -176,7 +176,7 @@ checks every file's SHA-256, and asks you to accept the vendor's license first (
 | `python -I scripts/fetch.py dlss [--platform linux\|windows]` | NVIDIA's DLSS SDK, in your development folder's `sdk/ngx-<platform>`, where `dev.py`'s builds take it; for other builds, `LONGSHOT_NGX_SDK=<sdk folder>` |
 | `python -I scripts/fetch.py fsr [--game <game folder>]` | AMD's FSR 4 runtime (Windows); build with `--upscaler fsr4` |
 | `python -I scripts/fetch.py xess [--game <game folder>]` | Intel's `libxess.dll` (Windows) |
-| `python -I scripts/fetch.py streamline [--game <game folder>]` | NVIDIA Streamline's SDK (Windows), for DLSS Frame Generation through Streamline, in your development folder's `sdk/sl`; build with `LONGSHOT_SL_SDK=<sdk folder>` (no build takes it by itself). `--game` copies its runtime beside that folder's `longshot.exe`, unless a runtime file of another release is there: that one is left alone, nothing is copied, and the output says which |
+| `python -I scripts/fetch.py streamline [--game <game folder>]` | NVIDIA Streamline's SDK (Windows), for DLSS Frame Generation through Streamline, in your development folder's `sdk/sl`; build with `LONGSHOT_SL_SDK=<sdk folder>` (no build takes it by itself). `--game` copies its runtime beside that folder's `longshot-game-process.exe`, unless a runtime file of another release is there: that one is left alone, nothing is copied, and the output says which |
 
 Each takes another folder as its last argument. A player's build needs none of this: `longshot-builder --upscaler ...
 --accept-licenses ...` downloads the same pinned files itself ([the upscalers' runtimes](reference/build.md#the-upscalers-runtimes)).

@@ -94,7 +94,8 @@ class Names:
     def __init__(self, maps_dir, readobj=None, game_detail=False):
         self.game_detail = game_detail   # (False: every lifted function is one row, LIFTED; no guest address is printed)
         self.syms = {}
-        for mod, mp in (("longshot.exe", "longshot.map"), ("longshot_vk.dll", "longshot_vk.map")):
+        for mod, mp in (("longshot-game-process.exe", "longshot-game-process.map"), ("longshot.exe", "longshot.map"),
+                        ("longshot_vk.dll", "longshot_vk.map")):
             p = os.path.join(maps_dir, mp)
             if os.path.exists(p):
                 self.syms[mod] = load_map(p)
@@ -116,7 +117,7 @@ class Names:
         r = self.cache.get(frame)
         if r is None:
             mod, _, off = frame.rpartition("+")
-            if mod in ("longshot", "longshot_vk.so"):   # (a Linux capture: its ELF maps are not read, so do not mislabel it)
+            if mod in ("longshot-game-process", "longshot", "longshot_vk.so"):   # (a Linux capture: its ELF maps are not read, so do not mislabel it)
                 raise SystemExit("a Linux capture (%s): `perf.py cpu` reads Windows captures with lld-link maps only" % mod)
             if mod not in self.syms and self.system.search(mod):
                 local = os.path.join(self.maps_dir, mod + ".map")
@@ -977,7 +978,7 @@ def run(a):
     if not runs:
         raise SystemExit("no runs")
     if not any(m in names.syms and names.syms[m][0] for m in OUR_MODULES):
-        raise SystemExit("no linker map of longshot.exe or longshot_vk.dll in --maps: `perf.py cpu` reads Windows captures "
+        raise SystemExit("no linker map of longshot-game-process.exe or longshot_vk.dll in --maps: `perf.py cpu` reads Windows captures "
                          "with lld-link maps only")
     calls = read_calls(a.calls, names) if a.calls else None
     page = Page(runs, names, a)

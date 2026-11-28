@@ -60,8 +60,8 @@ The launcher has no macOS build. Some setups move the data folder, and the versi
 
 In a version's folder, `Longshot.exe` (`Longshot.x86_64` on Linux) is Longshot's program, the builder (`longshot-builder`
 in Longshot's repository): it builds and starts the game, and it is the program to run `mod` commands and `mod test`
-with. The game it built is in `builds/default/`, as `longshot.exe` (`longshot` on Linux); mods never need that
-one.
+with. The game it built is in `builds/default/`, as `longshot-game-process.exe` (`longshot-game-process` on Linux),
+which only `Longshot.exe` starts; mods never need that one.
 
 - **Which version:** the folder is named for the version (a release's or a nightly's), and each version has its own.
   Use the one you play: Home's **Version** picker names it, and the Versions tab shows the default. A version's game and
@@ -300,11 +300,11 @@ Every call of the fake game is in [testing](testing.md).
 ### In the game (optional)
 
 The same tests also run in the real game, in its test mode: the game starts with the mod's folder, loads your newest
-save, runs each test as Link plays, writes the results and quits. Start it yourself, with the game's own exe (in the
-game folder, `longshot` on Linux, `longshot.exe` on Windows):
+save, runs each test as Link plays, writes the results and quits. Start it yourself, with Longshot's own program
+(`Longshot.x86_64` on Linux, `Longshot.exe` on Windows), the game's arguments after `--`:
 
 ```sh
-./longshot --mod-tests ~/mods/first-mod
+./Longshot.x86_64 -- --mod-tests ~/mods/first-mod
 ```
 
 - A test plays the game for real: it uses your newest save, so use one you can lose. `HOS_HEADLESS=1` runs it with no

@@ -18,12 +18,10 @@ use crate::cx::BuilderCx;
 use crate::error::{Error, Result};
 use crate::out::Out;
 
-/// The game's program in a version folder: `bin/`'s in a builder's folder, else the folder's own.
+/// The game's program in a version folder (build_core::game_layout::program_name), which the builder starts.
 #[must_use]
 pub(crate) fn exe_of(version_dir: &Path) -> PathBuf {
-    let name = if cfg!(windows) { "longshot.exe" } else { "longshot" };
-    let nested = version_dir.join("bin");
-    if nested.is_dir() { nested.join(name) } else { version_dir.join(name) }
+    version_dir.join(build_core::game_layout::program_name_here())
 }
 
 /// What `where` reports.
@@ -157,7 +155,7 @@ mod tests {
         let (r, text) = b.run(&["doctor", "--socket", &none]);
         assert!(matches!(r, Err(crate::Error::Failed(_))), "{text}");
         assert!(text.contains("missing the built game") && text.contains("note    a running game"), "{text}");
-        s.write("game/bin/longshot", "");
+        s.write(&format!("game/{}", build_core::game_layout::program_name_here()), "");
         std::fs::create_dir_all(s.path().join("profile")).expect("profile");
         b.version_dir = Some(s.path().join("game"));
         b.profile_dir = Some(s.path().join("profile"));

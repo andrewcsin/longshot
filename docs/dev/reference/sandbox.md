@@ -352,14 +352,14 @@ Or a kernel 7.1 or newer, where Landlock closes the sockets without a namespace.
 unconfined, the player's own choice. No switch turns the private folders off on their own: where they can be made they
 are, every run below ABI 9.
 
-The AppArmor profile, in `/etc/apparmor.d/longshot` (with the path of your `longshot` executable; the log's line names it),
+The AppArmor profile, in `/etc/apparmor.d/longshot` (with the path of your `longshot-game-process` executable; the log's line names it),
 then `sudo apparmor_parser -r /etc/apparmor.d/longshot`:
 
 ```
 abi <abi/4.0>,
 include <tunables/global>
 
-profile longshot /home/you/Games/Longshot/longshot flags=(unconfined) {
+profile longshot /home/you/Games/Longshot/longshot-game-process flags=(unconfined) {
   userns,
 }
 ```
@@ -439,7 +439,7 @@ ProgramData, a drive's root), and nothing on a network share. A grant added is w
 `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`, one record for the PC; no grant reaches that folder or one above it,
 so the container can neither change the record nor remove it. A grant an older start made on the player's folders (the
 game folder, the user folder, a profile's: before the broker served them) is taken back at the next start and dropped
-from the record (`sandbox: N grants of an older start taken back`). `longshot.exe --sandbox-revoke` takes back every grant
+from the record (`sandbox: N grants of an older start taken back`). `longshot-game-process.exe --sandbox-revoke` takes back every grant
 the record lists and deletes the container's profile: the launcher runs it at uninstall, or when the player turns the
 sandbox off. It takes back only the container's own ACEs (its SID comes from its name, `Longshot.Game`, never from the
 record) and never touches a path at or above the folders above.

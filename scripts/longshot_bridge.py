@@ -29,6 +29,8 @@ import uuid
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
+# (the game's program in a game folder, build_core::game_layout::program_name; scripts/devtools/common.py GAME_EXE)
+GAME_EXE = "longshot-game-process.exe" if WINDOWS else "longshot-game-process"
 CLIENT_VERSION = "1"
 MANIFEST_VERSION = 1
 LOG_LIMIT = 1024 * 1024
@@ -297,13 +299,11 @@ def test_run_env(env):
 
 
 def game_exe(game, exe=None):
-    """The game folder's own `longshot` (`longshot.exe` on Windows), as today's builder puts it; an older builder's
-    folder kept it in `bin/` (build-driver's game_program, which a new build's sweep_old_builders tidies away)"""
+    """The game folder's own GAME_EXE, `longshot-game-process` (`.exe` on Windows), where the builder puts it
+    (build-driver's game_program)"""
     if exe:
         return os.path.abspath(exe)
-    name = "longshot.exe" if WINDOWS else "longshot"
-    top, nested = os.path.join(game, name), os.path.join(game, "bin", name)
-    return nested if not os.path.isfile(top) and os.path.isfile(nested) else top
+    return os.path.join(game, GAME_EXE)
 
 
 def hos_steps(script):
@@ -1154,12 +1154,12 @@ MEASURED_MODES = ("timing", "timing-cpu", "profile")
 
 
 def real_game(command):
-    """True when command starts a built game: its program is named longshot (longshot.exe) and is a native executable
+    """True when command starts a built game: its program is named GAME_EXE (longshot-game-process) and is a native executable
     (ELF), not a script or an interpreter. A test's fake game never is, whatever its environment"""
     if not command:
         return False
     program = command[0]
-    if os.path.basename(program) != ("longshot.exe" if WINDOWS else "longshot") or not os.path.isfile(program):
+    if os.path.basename(program) != GAME_EXE or not os.path.isfile(program):
         return False
     try:
         with open(program, "rb") as f:

@@ -32,7 +32,7 @@ import tempfile
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
-EXE = "longshot.exe" if WINDOWS else "longshot"
+EXE = "longshot-game-process.exe" if WINDOWS else "longshot-game-process"
 
 MAIN = r'''
 #include <stdarg.h>

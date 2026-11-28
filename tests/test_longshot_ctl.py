@@ -289,8 +289,8 @@ class GamescopeAndFaults(unittest.TestCase):
     run never; no gamescope, or one that shows nothing, runs windowed; a fault in the log ends the start's wait"""
 
     def real_game(self, d):
-        """A stand-in for a built game folder's executable: named longshot, an ELF header (never run)"""
-        exe = Path(d) / "bin" / "longshot"
+        """A stand-in for a built game folder's executable: named longshot-game-process, an ELF header (never run)"""
+        exe = Path(d) / "game" / "longshot-game-process"
         exe.parent.mkdir()
         exe.write_bytes(b"\x7fELF" + bytes(60))
         return [str(exe), "--romfs", "romfs"]
@@ -321,9 +321,9 @@ class GamescopeAndFaults(unittest.TestCase):
         have = lambda name: "/usr/bin/" + name  # noqa: E731
         asked = {"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE": "1"}
         with tempfile.TemporaryDirectory() as d:
-            script = Path(d) / "longshot"   # (named as the game, but a script)
+            script = Path(d) / "longshot-game-process"   # (named as the game, but a script)
             script.write_text("#!/bin/sh\n")
-            for command in ([sys.executable, "-I", "fake.py"], [str(script)], [str(Path(d) / "none" / "longshot")], []):
+            for command in ([sys.executable, "-I", "fake.py"], [str(script)], [str(Path(d) / "none" / "longshot-game-process")], []):
                 self.assertEqual(b.gamescope_plan(False, command, asked, have), ([], None), command)
 
     def test_no_gamescope_runs_windowed_with_one_note(self):
@@ -464,14 +464,14 @@ class GamePaths(unittest.TestCase):
         m = client_module()
         with tempfile.TemporaryDirectory() as tmp:
             game = Path(tmp)
-            name = "longshot.exe" if WINDOWS else "longshot"
+            name = "longshot-game-process.exe" if WINDOWS else "longshot-game-process"
+            self.assertEqual(m.GAME_EXE, name)
             (game / name).touch()
             self.assertEqual(m.game_exe(tmp), str(game / name))
             (game / "bin").mkdir()
             (game / "bin" / name).touch()
-            self.assertEqual(m.game_exe(tmp), str(game / name), "the folder's own game first")
             (game / name).unlink()
-            self.assertEqual(m.game_exe(tmp), str(game / "bin" / name), "an older builder's bin/ when it has no other")
+            self.assertEqual(m.game_exe(tmp), str(game / name), "never an old builder's bin/")
             self.assertEqual(m.game_exe(tmp, str(game / "custom")), str(game / "custom"))
 
 
@@ -1316,7 +1316,7 @@ class LongshotCtl(unittest.TestCase):
             f.write(b"\x04\x03\x02\x01" + bytes(1392) + b"\xff\xd8\xff\xd9")
         os.environ["FAKE_SAVES"] = cls.saves
         if WINDOWS:
-            # (launch starts a game folder's longshot.exe, which a script cannot stand in for: the stand-in is started
+            # (launch starts a game folder's longshot-game-process.exe, which a script cannot stand in for: the stand-in is started
             # here, on a pipe of its own; launch is tested on Linux)
             fake = os.path.join(cls.dir, "fake.py")
             with open(fake, "w") as f:
@@ -1331,7 +1331,7 @@ class LongshotCtl(unittest.TestCase):
         else:
             cls.game = os.path.join(cls.dir, "game")
             os.mkdir(cls.game)
-            exe = os.path.join(cls.game, "longshot")
+            exe = os.path.join(cls.game, "longshot-game-process")
             with open(exe, "w") as f:
                 f.write("#!%s -I\n%s" % (sys.executable, FAKE))
             os.chmod(exe, 0o755)
@@ -1359,7 +1359,7 @@ class LongshotCtl(unittest.TestCase):
             reqs = [json.loads(line) for line in f]
         return [r for r in reqs if r["cmd"] == cmd][-1]
 
-    @unittest.skipIf(WINDOWS, "launch starts a game folder's longshot.exe")
+    @unittest.skipIf(WINDOWS, "launch starts a game folder's longshot-game-process.exe")
     def test_launch(self):
         self.assertLess(len(os.fsencode(self.sock)), 108)
         self.assertEqual(os.stat(os.path.dirname(self.sock)).st_mode & 0o777, 0o700)

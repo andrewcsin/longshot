@@ -96,9 +96,9 @@ SEED = "longshot_shaders.bin"   # (the shader list the prepare goes through: a n
 # (module, its map, its link list in the work folder's build/, the object that holds the version: build-compile's
 # generated/version.rs gives host/version.c and gpu/vk/vk_version.cpp a fingerprint of every source, so those two objects
 # differ in every build of another tree; STAMPED_SOURCES are their sources, in the same order)
-MODULES = ((("longshot.exe", "longshot.map", "objs.rsp", "host_version.o"),
+MODULES = ((("longshot-game-process.exe", "longshot-game-process.map", "objs.rsp", "host_version.o"),
             ("longshot_vk.dll", "longshot_vk.map", "vk_objs.rsp", "vk_vk_version.o")) if TARGET_WINDOWS else
-           (("longshot", None, "objs.rsp", "host_version.o"), ("longshot_vk.so", None, "vk_objs.rsp", "vk_vk_version.o")))
+           (("longshot-game-process", None, "objs.rsp", "host_version.o"), ("longshot_vk.so", None, "vk_objs.rsp", "vk_vk_version.o")))
 GAME, RENDERER = MODULES[0][0], MODULES[1][0]
 STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
 # (what a build reads: longshot-builder's sources and the Rust workspace's (Cargo.toml, Cargo.lock, longshot-rs/, the

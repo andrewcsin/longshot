@@ -13,7 +13,7 @@
 /* (the game, before the sandbox) the broker started, or the one a restart handed down adopted (LONGSHOT_BROKER_FD): 1 running.
    game_dir: the game folder, with or without its separator; the broker reads its longshot_version.txt itself */
 int hos_broker_launch(const char *game_dir);
-/* main()'s first call: the broker's own work and its exit code (`longshot --broker <fd> <game folder>`), -1 for anything else */
+/* main()'s first call: the broker's own work and its exit code (`longshot-game-process --broker <fd> <game folder>`), -1 for anything else */
 int hos_broker_main(int argc, char **argv);
 /* whether this process holds a channel to a broker; whether that broker is a restart's (this process is confined already) */
 int hos_broker_running(void);

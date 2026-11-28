@@ -7,7 +7,7 @@
 #include <string.h>
 
 /* The game folder, UTF-8, with its separator at the end ("" when it cannot be found): the executable's folder, or the
-   folder above when the game is bin/longshot(.exe) beside image.bin (hos_paths.h's hos_game_path_*). Worked out once */
+   folder above when the game is an older builder's bin/longshot(.exe) beside image.bin (hos_paths.h's hos_game_path_*). Worked out once */
 const char *hos_game_folder(void) {
     static char folder[MAX_PATH * 3];
     static volatile LONG state;   /* (0 not yet, 1 being worked out, 2 done) */

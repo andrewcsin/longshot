@@ -116,12 +116,17 @@ static inline int hos_save_dir_check_from(const char *value, const char *label, 
     char probe[SAVE_DIR_MAX];
     snprintf(probe, sizeof probe, "%s" SAVE_DIR_SEP "save" SAVE_DIR_SEP ".longshot-write-test", out);
     HANDLE h = CreateFileA(probe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    const DWORD open_err = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
     DWORD put = 0;
     const int wrote = h != INVALID_HANDLE_VALUE && WriteFile(h, "ok", 2, &put, NULL) && put == 2;
+    const DWORD write_err = h != INVALID_HANDLE_VALUE && !wrote ? GetLastError() : 0;
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     DeleteFileA(probe);
-    if (!wrote) {
-        snprintf(why, why_cap, "%s%s: the game cannot write there", label, out);
+    if (!wrote) {   /* (Windows' error, for a report: opening the test file, or writing it) */
+        if (open_err) snprintf(why, why_cap, "%s%s: the game cannot write there (Windows error %lu opening a file in it)", label, out,
+                               (unsigned long)open_err);
+        else snprintf(why, why_cap, "%s%s: the game cannot write there (Windows error %lu writing a file in it)", label, out,
+                      (unsigned long)write_err);
         return 0;
     }
     return 1;

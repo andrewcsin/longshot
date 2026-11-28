@@ -189,6 +189,7 @@ int menu_control_state(char* out, size_t cap);
 /// (longshot) The scene buffer is RGBA16F now, not the game's R11G11B10F: a mod asked for it with Native HDR (the host's
 /// hos_scene_rgba16f, the hook site render.sceneFormat; MkwVkHost.scene_rgba16f, version 73). The upscalers take it then
 bool scene_rgba16f();
+int menu_framegen_target();   // renderer's atomic snapshot of the Visual FPS target row
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 bool effective_resolution_auto();   // (runtime resolution Auto after host DRS, RX_VK_DRS=0 restores resolution_auto())

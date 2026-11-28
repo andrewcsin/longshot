@@ -18,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <string>
 
@@ -37,6 +38,7 @@ bool framegen_by_fixed() { return dlss_fg_forced(); }
 namespace {
 #ifndef MENU_LAYOUT_ONLY
 int fg_last_fixed = 2; // (remembered fixed multiplier across Off/Auto/Fixed mode switches)
+std::atomic<int> framegen_target_now{0}; // (synchronized Visual FPS target snapshot for vk_framegen.cpp)
 #endif
 } // namespace
 
@@ -45,8 +47,9 @@ int fg_last_fixed = 2; // (remembered fixed multiplier across Off/Auto/Fixed mod
 static const char* lock_frame_generation_multiplier() { return fgr::fixed_top(dlss_fg_most()) <= 2 ? "DLSS Frame Generation runs at 2x on this GPU." : nullptr; }
 #endif
 
-
 #ifndef MENU_LAYOUT_ONLY
+int menu_framegen_target() { return framegen_target_now.load(std::memory_order_relaxed); }
+void sync_framegen_target() { framegen_target_now.store(std::clamp(opts.framegen_target, 0, 4), std::memory_order_relaxed); }
 // (#2434 f: Frame generation from the game's snapshot: Off, Auto, or Fixed at its own multiplier's line)
 MENU_SETTINGS(framegen, "frame_generation", "frame_generation_multiplier") {
     const int mode = std::clamp(now.frame_generation, 0, 2);

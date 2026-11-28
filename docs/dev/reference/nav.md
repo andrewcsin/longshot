@@ -40,7 +40,8 @@ main thread (`game_core::nav::ask`), made at the update's return on the update's
 `f_80781b00`'s return; its signature the step's call at `+0x104`), with every lock released, and taken at a later
 serial point (`take`). The game's own readers (the AI's query nodes, the movement code) take the same lock shared from
 their own threads all the while. The hand-over is the rays' (`game_core::rays`): fixed slots, no lock; with nothing
-asked the site is off.
+asked the site is off. Each update makes at most 32 queries across all mods, starting at a rotating slot; the rest wait
+for a later update, subject to the service's four-frame timeout.
 
 ## Runs
 

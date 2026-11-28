@@ -10,7 +10,7 @@
 //! movement code) take the same lock shared at the same time, as they always do.
 //!
 //! The hand-over is the rays' ([`crate::rays`]): a fixed array of slots, no lock: the main thread writes a slot's ask and
-//! makes it asked (a release store); the update takes each asked slot (a compare-and-swap to querying), queries, writes
+//! makes it asked (a release store); the update takes asked slots (a compare-and-swap to querying), queries, writes
 //! the answer and makes it done; the main thread reads a done slot's answer (an acquire load) and frees it. An asker
 //! that gives up ([`cancel`]) frees an asked slot at once, or marks a querying one dropped for the update to free. With
 //! nothing asked the site is off; while it is on, an update with nothing asked reads one word.
@@ -19,7 +19,7 @@
 //! the position, how far to look, the game's default face filter, no navmesh object of the asker's, no flags. A mod has
 //! no actor asking, so its character type is the map's first (0), and no cut of its own is passed over.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use game_sites::chain::{self, Handler};
@@ -33,6 +33,9 @@ use crate::mem;
 
 /// Queries waiting or being made at once, every asker's together.
 pub const QUERIES: usize = 128;
+
+/// Most queries made by one update; the remainder wait for a later update.
+const QUERIES_PER_UPDATE: usize = 32;
 
 /// The site the queries are made at.
 const SITE: &str = "nav.updated";
@@ -150,6 +153,7 @@ impl Slot {
 struct Queries {
     slots: [Slot; QUERIES],
     waiting: AtomicU32,
+    next: AtomicUsize,
     /// (the main thread's: whether the site is on)
     site_on: AtomicBool,
 }
@@ -158,7 +162,12 @@ static QUERIES_NOW: Queries = Queries::new();
 
 impl Queries {
     const fn new() -> Self {
-        Self { slots: [const { Slot::new() }; QUERIES], waiting: AtomicU32::new(0), site_on: AtomicBool::new(false) }
+        Self {
+            slots: [const { Slot::new() }; QUERIES],
+            waiting: AtomicU32::new(0),
+            next: AtomicUsize::new(0),
+            site_on: AtomicBool::new(false),
+        }
     }
 
     /// The main thread: a free slot asked, its number; `None` when every slot is taken.
@@ -170,12 +179,15 @@ impl Queries {
         Some(i)
     }
 
-    /// The update's thread: every asked slot taken, queried and made done (or freed, when its asker gave it up).
+    /// The update's thread: a bounded batch, starting at a rotating slot so waiting slots get a turn.
     fn update(&self, g: &mut GuestCtx<'_>, mut query: impl FnMut(&mut GuestCtx<'_>, &Ask) -> Option<Answer>) {
         if self.waiting.load(Ordering::Acquire) == 0 {
             return;
         }
-        for slot in &self.slots {
+        let start = self.next.fetch_add(QUERIES_PER_UPDATE, Ordering::Relaxed) % QUERIES;
+        let mut made = 0;
+        for offset in 0..QUERIES {
+            let slot = &self.slots[(start + offset) % QUERIES];
             if slot.state.compare_exchange(ASKED, QUERYING, Ordering::AcqRel, Ordering::Acquire).is_err() {
                 continue;
             }
@@ -184,6 +196,10 @@ impl Queries {
             if slot.state.compare_exchange(QUERYING, DONE, Ordering::Release, Ordering::Acquire).is_err() {
                 // (dropped: its asker gave up)
                 slot.state.store(FREE, Ordering::Release);
+            }
+            made += 1;
+            if made == QUERIES_PER_UPDATE {
+                break;
             }
         }
     }
@@ -271,7 +287,7 @@ pub fn idle(_main: &MainThread) {
     site(false);
 }
 
-/// `nav.updated`, while queries are asked: every query asked, made on the update's thread (every register kept).
+/// `nav.updated`, while queries are asked: a batch made on the update's thread (every register kept).
 pub(crate) fn on_nav_updated(cx: &mut SiteCx<'_, '_>) -> i32 {
     QUERIES_NOW.update(cx.guest(), closest);
     0
@@ -342,6 +358,27 @@ mod tests {
             assert!(q.ask(&ASK).is_some());
         }
         assert_eq!(q.ask(&ASK), None);
+    }
+
+    #[test]
+    fn updates_bound_batches_and_give_later_slots_a_turn() {
+        let q = Queries::new();
+        let slots: Vec<_> = (0..QUERIES).map(|_| q.ask(&ASK).unwrap()).collect();
+        let mut raw = ctx();
+        let mut g = GuestCtx::new(&mut raw);
+        for batch in 0..QUERIES / QUERIES_PER_UPDATE {
+            let mut made = 0;
+            q.update(&mut g, |_, _| {
+                made += 1;
+                Some(Answer::Nothing)
+            });
+            assert_eq!(made, QUERIES_PER_UPDATE);
+            for &i in &slots[batch * QUERIES_PER_UPDATE..(batch + 1) * QUERIES_PER_UPDATE] {
+                assert_eq!(q.take(i), Some(Answer::Nothing));
+                // Refill earlier slots; they must not starve the later ones.
+                assert_eq!(q.ask(&ASK), Some(i));
+            }
+        }
     }
 
     /// A made-up navmesh manager whose query finds the floor 1.5 m below a position within 2 m, and records each

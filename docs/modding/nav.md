@@ -21,10 +21,10 @@ const ground = await nav.closest({ ...here, y: here.y + 5 }, { radius: 8 });   /
   `radius` metres of it (along the ground and up and down alike: more than 0, at most 50; left out, 2), as a
   `NavPoint`: the point and its distance from `position`.
 - Null when no navmesh is within the radius, when the game has none now (the title screen, a load, a map with no
-  navmesh), or when no navmesh update made it within 4 frames (a pause, a load).
+  navmesh), or when it was not made within 4 frames (a pause, a load, or a backlog of queries).
 - It needs `state.read`. At most 64 queries a frame a mod.
-- It settles at a later frame, the next one as a rule: the game answers it after its next navmesh update, on that
-  update's own thread, as it answers its own AI.
+- It settles at a later frame: up to 32 queries across all mods are made per navmesh update, on that update's own
+  thread, as the game answers its own AI. Others wait for a later update.
 - The navmesh asked is the one for the map's first kind of character, with every cut the game has made in it.
 
 Uses: put an actor you spawn where a character could stand (`actors.spawn` at the point), check that a spot is on

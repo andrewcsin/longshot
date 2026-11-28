@@ -36,6 +36,22 @@ pub(crate) struct NavService {
     queries: Vec<Query>,
 }
 
+impl NavService {
+    fn gone(&mut self, id: &ModId, mut cancel: impl FnMut(usize), idle: impl FnOnce()) {
+        self.queries.retain(|q| {
+            if &q.owner == id {
+                cancel(q.slot);
+                false
+            } else {
+                true
+            }
+        });
+        if self.queries.is_empty() {
+            idle();
+        }
+    }
+}
+
 /// A point as a NavPoint: the point and its distance from the position asked about; null when it is no number.
 fn point_json(point: [f32; 3], from: [f32; 3]) -> Json {
     if !point.iter().all(|v| v.is_finite()) {
@@ -89,14 +105,7 @@ impl Services {
 
     /// A stopped mod's queries let go.
     pub(crate) fn nav_gone(&self, main: &MainThread, id: &ModId) {
-        self.nav.borrow_mut().queries.retain(|q| {
-            if &q.owner == id {
-                game_core::nav::cancel(main, q.slot);
-                false
-            } else {
-                true
-            }
-        });
+        self.nav.borrow_mut().gone(id, |slot| game_core::nav::cancel(main, slot), || game_core::nav::idle(main));
     }
 }
 
@@ -147,5 +156,35 @@ mod tests {
         for bad in [0.0, -1.0, 50.5, f64::NAN, f64::INFINITY] {
             assert!(radius_of(&NavOptions { radius: Some(bad) }).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn stopping_mods_cancels_their_queries_and_idles_after_the_last() {
+        use std::cell::Cell;
+        use std::sync::Arc;
+
+        let settlements = Arc::new(crate::call::Settlements::default());
+        let a = ModId::new("a/mod");
+        let b = ModId::new("b/mod");
+        let mut nav = NavService::default();
+        for (slot, owner) in [(0, &a), (1, &b)] {
+            nav.queries.push(Query {
+                owner: owner.clone(),
+                promise: settlements.promise(slot as u64),
+                slot,
+                frame: 0,
+                position: [0.0; 3],
+            });
+        }
+        let mut cancelled = Vec::new();
+        let idled = Cell::new(false);
+        nav.gone(&a, |slot| cancelled.push(slot), || idled.set(true));
+        assert_eq!(cancelled, [0]);
+        assert!(!idled.get());
+        assert_eq!(nav.queries.len(), 1);
+        nav.gone(&b, |slot| cancelled.push(slot), || idled.set(true));
+        assert_eq!(cancelled, [0, 1]);
+        assert!(nav.queries.is_empty());
+        assert!(idled.get());
     }
 }

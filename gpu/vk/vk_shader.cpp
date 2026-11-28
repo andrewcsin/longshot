@@ -771,6 +771,7 @@ constexpr size_t kSparePoolBytes = 8u << 20;
 struct Translation {
     std::unique_ptr<Pools> pools;
     Shader::IR::Program program;
+    bool lens_eye = false;   // (longshot: the Lens of Truth's eye, lens_eye_pass.h: its vertex program's ring follows)
     Translation() {
         auto& spare = spare_pools();
         if (spare.empty()) {
@@ -800,10 +801,7 @@ std::unique_ptr<Translation> translate(Env& env, bool graphics, bool one_exit = 
                                    one_exit};
     t->program = Shader::Maxwell::TranslateProgram(t->pools->insts, t->pools->blocks, env, cfg, host_info());
     // (longshot) the Lens of Truth's eye at the picture's shape (lens_eye_pass.h): its fragment program, whichever pipeline draws it
-    if (graphics && t->program.stage == Shader::Stage::Fragment && !Shader::Optimization::LensEyePass(t->program)) {
-        static std::atomic<int> told{0};
-        if (told++ < 4) logf("vk: the Lens of Truth's eye takes the picture's shape (fragment program at %#x)", env.StartAddress());
-    }
+    if (graphics && t->program.stage == Shader::Stage::Fragment && !Shader::Optimization::LensEyePass(t->program)) t->lens_eye = true;
     return t;
 }
 
@@ -1704,6 +1702,13 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 Env fs_env{s, *fsc, Shader::Stage::Fragment};
                 fs = translate(fs_env, true);
                 questions += fs_env.texture_questions;
+            }
+            if (fs && fs->lens_eye) {   // (the eye's ring narrowed with it: lens_eye_pass.h)
+                const char* why = Shader::Optimization::LensEyeVertexPass(vs->program);
+                static std::atomic<int> told{0};
+                if (told++ < 4)
+                    logf("vk: program %016llx: the Lens of Truth's eye at the picture's shape%s%s", (unsigned long long)p.key,
+                         why ? ", its ring left as the game's: " : ", its ring with it", why ? why : "");
             }
             Shader::RuntimeInfo vrt{};
             Shader::RuntimeInfo frt{};

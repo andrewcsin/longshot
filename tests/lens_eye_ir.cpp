@@ -64,7 +64,7 @@ void build(Built& b, Shape shape) {
 }
 
 struct Eval {
-    float x, y, px, py, u = 0.0f;
+    float x, y, px, py, u = 0.0f, open = 1.0f;
     std::unordered_map<const IR::Inst*, double> memo;
     double operator()(const IR::Value& v) {
         if (v.IsImmediate()) {
@@ -84,8 +84,9 @@ struct Eval {
             break;
         }
         case IR::Opcode::GetCbufF32: {
-            if (n->Arg(0).U32() != 13) throw std::runtime_error("bank");
             const u32 at = n->Arg(1).U32();
+            if (n->Arg(0).U32() == 16 && at == 8) { r = open; break; }
+            if (n->Arg(0).U32() != 13) throw std::runtime_error("bank");
             r = at == 0x80 ? px : at == 0x94 ? py : throw std::runtime_error("cbuf");
             break;
         }
@@ -128,6 +129,31 @@ float half_width(Built& b, float px, float py) {
         (e(IR::Value{b.edge}) > 0.0 ? lo : hi) = mid;
     }
     return lo * (py / px);
+}
+
+/// The eye's vertex program as the game's has it: a ring at its UV (x and y from -1 to 1), y times the opening's weight
+/// (1 - w) c16[2] + w, w attribute 1's x here; the x used once after
+struct Ring {
+    ObjectPool<IR::Inst> insts{64};
+    ObjectPool<IR::Block> blocks{2};
+    IR::Program program;
+    IR::Inst* use{};
+    IR::Inst* across{};
+};
+void build_ring(Ring& b, bool camera_bank, Stage stage = Stage::VertexB) {
+    IR::Block* block = b.blocks.Create(b.insts);
+    b.program.blocks.push_back(block);
+    b.program.post_order_blocks.push_back(block);
+    b.program.stage = stage;
+    if (camera_bank) b.program.info.constant_buffer_mask |= 1u << 13, b.program.info.constant_buffer_used_sizes[13] = 0x1c0;
+    IR::IREmitter ir{*block};
+    const IR::F32 w = ir.GetAttribute(IR::Attribute::Generic1X);
+    const IR::F32 open = ir.GetFloatCbuf(ir.Imm32(16u), ir.Imm32(8u));
+    const IR::F32 weight = ir.FPFma(IR::F32{ir.FPAdd(IR::F32{ir.FPNeg(w)}, ir.Imm32(1.0f))}, open, w);
+    const IR::F32 y = ir.FPMul(IR::F32{ir.FPFma(ir.GetAttribute(IR::Attribute::Generic0Y), ir.Imm32(2.0f), ir.Imm32(-1.0f))}, weight);
+    const IR::F32 x = ir.FPFma(ir.GetAttribute(IR::Attribute::Generic0X), ir.Imm32(2.0f), ir.Imm32(-1.0f));
+    const IR::F32 use = ir.FPAdd(x, y);
+    b.use = use.InstRecursive(), b.across = x.InstRecursive();
 }
 
 int main() {
@@ -177,6 +203,33 @@ int main() {
         CHECK(b.program.blocks.front()->Instructions().size() == before);
         CHECK(b.scale->Arg(1).IsImmediate());
         CHECK(b.across->Arg(1).IsImmediate() && b.across->Arg(2).IsImmediate());
+    }
+    {   // (the ring: its hole narrowed with the eye, x times 16:9 over the shape on the hole's edge, 1 at the picture's)
+        Ring b;
+        build_ring(b, true);
+        const char* why = Optimization::LensEyeVertexPass(b.program);
+        if (why) std::fprintf(stderr, "the ring refused: %s\n", why);
+        CHECK(why == nullptr);
+        CHECK(defined_before_use(*b.program.blocks.front()));
+        CHECK(b.program.info.constant_buffer_used_sizes[13] >= 0x98);
+        for (const float shape : {16.0f / 9.0f, 2.37037037f, 32.0f / 9.0f}) {
+            for (const float w : {0.0f, 0.5f, 1.0f}) {
+                // (x 0.8 at the UV, y 0: the use reads the x alone)
+                Eval e{0.9f, 0.5f, py / shape, py, w, 1.0f};
+                const float x = float(e(b.use->Arg(0)));
+                const float want = 0.8f * ((1.0f - w) * (16.0f / 9.0f) / shape + w);
+                if (std::fabs(x - want) > 1e-5f) std::fprintf(stderr, "shape %g weight %g: x %g, not %g\n", shape, w, x, want);
+                CHECK(std::fabs(x - want) <= 1e-5f);
+            }
+        }
+        Eval none{0.9f, 0.5f, 0.0f, py, 0.0f, 1.0f};   // (no sane projection: the game's x)
+        CHECK(std::fabs(float(none(b.use->Arg(0))) - 0.8f) <= 1e-6f);
+    }
+    for (const bool camera_bank : {false, true}) {   // (the shapes it must not take: no camera bank; a fragment program)
+        Ring b;
+        build_ring(b, camera_bank, camera_bank ? Stage::Fragment : Stage::VertexB);
+        CHECK(Optimization::LensEyeVertexPass(b.program) != nullptr);
+        CHECK(b.use->Arg(0).InstRecursive() == b.across);
     }
     std::printf("PASS: the Lens of Truth eye pass\n");
     return 0;

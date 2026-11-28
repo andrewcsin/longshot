@@ -10,10 +10,19 @@
 // bank (13) holds at 0x80 (x) and 0x94 (y): the eye's constant that shape over 1.4, its 16:9s that shape. 16:9 gives the
 // game's constants again, 2.37 (5120x2160) an eye 1.4 half heights wide that meets the reveal. A projection that gives no
 // sane shape keeps the game's constants.
+//
+// The eye is drawn on a ring of the picture: its vertex program places each vertex at its UV, x and y from -1 to 1, its inner
+// edge a hole inside the eye that the fragment program then has nothing to draw in. A weight in the vertex (attribute 0's x:
+// 0 on the hole's edge, 1 at the picture's) has y take the eye's opening, c16[2], on the hole and 1 at the picture's edge. The
+// hole's x stayed 16:9's on a wider picture: wider than the eye at its own shape, it left the eye's sides undrawn, a sliver
+// neither the eye's tint nor the reveal. LensEyeVertexPass, for the eye's own vertex program, has x take 16:9 over the
+// picture's shape the same way: the hole narrows with the eye, the picture's edge stays where it is.
 
 #pragma once
 
+#include <algorithm>
 #include <bit>
+#include <iterator>
 #include <unordered_map>
 #include <vector>
 
@@ -103,6 +112,95 @@ inline const char* LensEyePass(IR::Program& program) {
         }
     }
     // (the bank's binding covers what it reads: only up to the words the game's program read before)
+    u32& used{program.info.constant_buffer_used_sizes[kCameraBank]};
+    used = std::max<u32>(used, (kProjectionY + 4 + 15) & ~15u);
+    program.info.used_constant_buffer_types |= IR::Type::F32;
+    return nullptr;
+}
+
+/// For the eye's vertex program (its fragment program's LensEyePass made): the ring's hole narrowed with the eye, x times
+/// 16:9 over the picture's shape on the hole's edge, 1 at the picture's. nullptr when made, else why it was left
+inline const char* LensEyeVertexPass(IR::Program& program) {
+    using namespace lens_eye_detail;
+    if (program.stage != Stage::VertexB) return "not a vertex program";
+    if (!((program.info.constant_buffer_mask >> kCameraBank) & 1)) return "no camera bank";
+    const auto attribute = [](const IR::Value& v, IR::Attribute& out) {
+        if (v.IsImmediate()) return false;
+        const IR::Inst* i{v.InstRecursive()};
+        if (i->GetOpcode() != IR::Opcode::GetAttribute || !i->Arg(0).IsImmediate()) return false;
+        out = i->Arg(0).Attribute();
+        return true;
+    };
+    const auto to_unit = [&](const IR::Inst& inst, IR::Attribute& from) {   // (u * 2 - 1)
+        return inst.GetOpcode() == IR::Opcode::FPFma32 && attribute(inst.Arg(0), from) && IsImm(inst.Arg(1), 2.0f) &&
+               IsImm(inst.Arg(2), -1.0f);
+    };
+    std::unordered_map<const IR::Inst*, std::vector<IR::Inst*>> users;
+    std::vector<IR::Inst*> units;
+    std::unordered_map<const IR::Inst*, IR::Block*> block_of;
+    for (IR::Block* block : program.blocks) {
+        for (IR::Inst& inst : block->Instructions()) {
+            block_of[&inst] = block;
+            for (size_t i = 0; i < inst.NumArgs(); i++)
+                if (!inst.Arg(i).IsImmediate()) users[inst.Arg(i).InstRecursive()].push_back(&inst);
+            IR::Attribute a;
+            if (to_unit(inst, a)) units.push_back(&inst);
+        }
+    }
+    // (y: its unit times the opening's weight, (1 - w) c16[2] + w; x: the same UV's other unit)
+    IR::Inst *across = nullptr, *weight = nullptr;
+    for (IR::Inst* y : units) {
+        IR::Attribute ya;
+        to_unit(*y, ya);
+        const int yi{int(ya) - int(IR::Attribute::Generic0X)};
+        if (yi < 0 || yi >= 32 * 4 || yi % 4 != 1) continue;
+        for (IR::Inst* mul : users[y]) {
+            if (mul->GetOpcode() != IR::Opcode::FPMul32) continue;
+            const IR::Value other{mul->Arg(0).IsImmediate() || mul->Arg(0).InstRecursive() != y ? mul->Arg(0) : mul->Arg(1)};
+            if (other.IsImmediate()) continue;
+            IR::Inst* lerp{other.InstRecursive()};
+            IR::Attribute wa;
+            if (lerp->GetOpcode() != IR::Opcode::FPFma32 || lerp->Arg(1).IsImmediate() || !attribute(lerp->Arg(2), wa)) continue;
+            const IR::Inst* open{lerp->Arg(1).InstRecursive()};
+            if (open->GetOpcode() != IR::Opcode::GetCbufF32 || !open->Arg(0).IsImmediate() || open->Arg(0).U32() != 16 ||
+                !open->Arg(1).IsImmediate() || open->Arg(1).U32() != 8)
+                continue;
+            for (IR::Inst* x : units) {
+                IR::Attribute xa;
+                to_unit(*x, xa);
+                if (int(xa) != int(ya) - 1) continue;
+                if ((across && across != x) || (weight && weight != lerp)) return "two rings";
+                across = x, weight = lerp;
+            }
+        }
+    }
+    if (!across) return "no ring";
+    IR::Block* const block{block_of[across]};
+    if (block_of[weight] != block) return "the ring's x and its weight apart";
+    // (after both, the weight's parts and the x made by then; every use of the x after it, in its block)
+    auto& list{block->Instructions()};
+    std::unordered_map<const IR::Inst*, size_t> order;
+    size_t n{};
+    for (IR::Inst& inst : list) order[&inst] = n++;
+    IR::Inst* const later{order[across] > order[weight] ? across : weight};
+    for (IR::Inst* user : users[across])
+        if (block_of[user] != block || order[user] <= order[later]) return "the ring's x used before its weight";
+    IR::IREmitter ir{*block, std::next(list.iterator_to(*later))};
+    const IR::F32 px{ir.GetFloatCbuf(ir.Imm32(kCameraBank), ir.Imm32(kProjectionX))};
+    const IR::F32 py{ir.GetFloatCbuf(ir.Imm32(kCameraBank), ir.Imm32(kProjectionY))};
+    const IR::F32 measured{ir.FPMul(py, IR::F32{ir.FPRecip(px)})};
+    const IR::U1 sane{ir.LogicalAnd(ir.FPGreaterThan(measured, ir.Imm32(0.5f)), ir.FPLessThan(measured, ir.Imm32(10.0f)))};
+    const IR::F32 narrow{ir.Select(sane, ir.FPMul(ir.Imm32(kWide), IR::F32{ir.FPRecip(measured)}), ir.Imm32(1.0f))};
+    // ((1 - w) narrow + w, as the opening's weight is (1 - w) c16[2] + w)
+    const IR::F32 w{weight->Arg(2)};
+    const IR::F32 scale{ir.FPFma(IR::F32{ir.FPAdd(IR::F32{ir.FPNeg(w)}, ir.Imm32(1.0f))}, narrow, w)};
+    const IR::F32 narrowed{ir.FPMul(IR::F32{IR::Value{across}}, scale)};
+    IR::Inst* const made{narrowed.InstRecursive()};
+    for (IR::Inst* user : users[across]) {
+        if (user == made) continue;
+        for (size_t i = 0; i < user->NumArgs(); i++)
+            if (!user->Arg(i).IsImmediate() && user->Arg(i).InstRecursive() == across) user->SetArg(i, narrowed);
+    }
     u32& used{program.info.constant_buffer_used_sizes[kCameraBank]};
     used = std::max<u32>(used, (kProjectionY + 4 + 15) & ~15u);
     program.info.used_constant_buffer_types |= IR::Type::F32;

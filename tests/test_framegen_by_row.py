@@ -36,12 +36,31 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
-from menu_model_fixture import menu_model_prelude  , menu_text# noqa: E402
+from menu_model_fixture import menu_model_prelude, menu_text, module_rows  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
+
+
+# (the texts NVIDIA Streamline's lines add, each translated in every table: tests/test_menu_i18n.py)
+STREAMLINE_TEXTS = (
+    "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times. Until then, NVIDIA's NGX "
+    "makes them.",
+    "NVIDIA Streamline makes DLSS FG's frames until the game restarts: no other maker can run beside it. This choice "
+    "applies after a restart.",
+    "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's depth and motion, and shown at even "
+    "times.",
+    "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even pacing: choose NVIDIA DLSS or DLAA "
+    "for it.",
+    "Frame generation (Streamline)",
+    "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for the "
+    "scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames.",
+    "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
+    "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under the display's refresh (116 FPS at "
+    "120 Hz).",
+)
 
 
 def fail(why):
@@ -90,8 +109,10 @@ int dlss_fg_skip(unsigned* most) {
 }
 bool streamline = false;   // (vk_dlssg.cpp dlssg_active: NVIDIA Streamline makes DLSS FG's frames in this "run")
 bool restart_needed = false;   // (dlssg_restart_needed: the rows as they are start or stop it at the next run)
+bool keeps_out = false;   // (dlssg_upscaler_keeps_out: Streamline could start, but the Upscaler row is not DLSS or DLAA)
 bool dlssg_active() { return streamline; }
 int dlssg_restart_needed() { return restart_needed; }
+bool dlssg_upscaler_keeps_out() { return keeps_out; }
 /* ENV */
 /* POSSIBLE */
 /* CHOSEN */
@@ -103,9 +124,11 @@ int dlssg_restart_needed() { return restart_needed; }
 /* FIXED */
 /* WHYTEXT */
 /* SKIPTEXT */
+/* DLSSNAME */
 /* MAKERNAME */
 /* TEXT */
 /* HINT */
+/* REFLEX */
 Row rows[] = {
 /* ROWLINE */
 };
@@ -124,7 +147,7 @@ int failures = 0;
 bool starts(const char* s, const char* with) { return s && !std::strncmp(s, with, std::strlen(with)); }
 void reset_run() {
     unavailable = FG_SKIP_NONE, why_dlss = DLSS_OK, forced = false, maker = FgMaker::None, skip_now = FG_SKIP_NONE;
-    streamline = false, restart_needed = false;
+    streamline = false, restart_needed = false, keeps_out = false;
 }
 int main() {
     const Row& r = rows[0];
@@ -201,18 +224,71 @@ int main() {
     for (int v = r.lo; v <= r.hi; v++) {
         opts.framegen_by = v;
         restart_needed = true, streamline = false;
-        CHECK(starts(line(v), "After a restart NVIDIA Streamline makes DLSS FG's frames"), "Streamline starting at the next "
-              "run is not said");
+        CHECK(starts(line(v), "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times."),
+              "Streamline starting at the next run is not said");
         CHECK(fg_asked() == (v == 0), "NGX's DLSS-G is not asked for at DLSS FG while Streamline has not started");
         streamline = true;
-        CHECK(starts(line(v), "NVIDIA Streamline makes DLSS FG's frames in this run"), "Streamline stopping at the next run "
-              "is not said");
+        CHECK(starts(line(v), "NVIDIA Streamline makes DLSS FG's frames until the game restarts"), "Streamline stopping at "
+              "the next run is not said");
         CHECK(!fg_asked(), "NGX's DLSS-G is asked for while Streamline makes DLSS FG's frames");
-        restart_needed = false;   // (Streamline running, the rows as it started with: the choice's own line)
-        CHECK(starts(line(v), v == 0 ? "NVIDIA DLSS Frame Generation (RTX 40" : v == 1 ? "The renderer's own" : "AMD FSR 3.1"),
-              "Streamline making the frames: not the choice's own line");
+        // (Streamline running, the rows as it started with: the choice's own line, Streamline's at DLSS FG)
+        restart_needed = false;
+        CHECK(starts(line(v), v == 0 ? "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's" :
+                              v == 1 ? "The renderer's own" : "AMD FSR 3.1"),
+              "Streamline making the frames: not the choice's own line, through NVIDIA Streamline at DLSS FG");
+        // (the choice's name says Streamline where it makes DLSS FG's frames in this run, as Auto's names its maker)
+        CHECK(std::strcmp(r.text(v), v == 0 ? "DLSS FG (Streamline)" : v == 1 ? "Built-in FG" : "FSR 3.1 FG") == 0,
+              "Streamline making the frames: DLSS FG is not named DLSS FG (Streamline)");
+        streamline = false;
+        CHECK(std::strcmp(r.text(v), v == 0 ? "DLSS FG" : v == 1 ? "Built-in FG" : "FSR 3.1 FG") == 0,
+              "NGX making the frames: DLSS FG is not named DLSS FG");
     }
     opts.framegen_by = 0;
+    // (the FPS counter and the bug report: who makes the frames, DLSS FG (Streamline) under Streamline, paused the same)
+    reset_run();
+    maker = FgMaker::Dlss, streamline = true;
+    CHECK(std::strcmp(framegen_maker_name(), "DLSS FG (Streamline)") == 0, "the FPS counter does not name Streamline");
+    maker = FgMaker::DlssPaused;
+    CHECK(std::strcmp(framegen_maker_name(), "DLSS FG paused") == 0, "the FPS counter does not say DLSS FG is paused");
+    CHECK(starts(line(0), "DLSS FG paused: the game's own menus"), "DLSS FG paused under Streamline is not said");
+    maker = FgMaker::Dlss, streamline = false;
+    CHECK(std::strcmp(framegen_maker_name(), "DLSS FG") == 0, "the FPS counter names Streamline where NGX makes the frames");
+    // (NGX making DLSS FG's frames where Streamline could, but for the Upscaler: the line says so, and what brings it in)
+    reset_run();
+    maker = FgMaker::Dlss, keeps_out = true;
+    const char* const upscaler_line = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even "
+                                      "pacing: choose NVIDIA DLSS or DLAA for it.";
+    CHECK(std::strcmp(line(0), upscaler_line) == 0, "the Upscaler keeping Streamline out is not said");
+    CHECK(std::strcmp(r.text(0), "DLSS FG") == 0, "NGX making the frames: DLSS FG named otherwise");
+    CHECK(starts(line(1), "The renderer's own") && starts(line(2), "AMD FSR 3.1"), "the Upscaler's line at another choice");
+    maker = FgMaker::DlssPaused;
+    CHECK(starts(line(0), "DLSS FG paused"), "the Upscaler's line over DLSS FG paused");
+    maker = FgMaker::BuiltIn, skip_now = FG_SKIP_INPUTS;
+    CHECK(starts(line(0), "Not DLSS FG now: "), "the Upscaler's line where DLSS FG does not make the frames now");
+    maker = FgMaker::Dlss, skip_now = FG_SKIP_NONE, restart_needed = true;
+    CHECK(starts(line(0), "After a restart, NVIDIA Streamline"), "the Upscaler's line over the restart's");
+    restart_needed = false, keeps_out = false;
+    CHECK(starts(line(0), "NVIDIA DLSS Frame Generation (RTX 40"), "the Upscaler's line where Streamline could not start");
+    // (NVIDIA Reflex under Streamline: its own Reflex, kept on at least at On, with Reflex's frame limit; the row's lines
+    // say so in place of the driver's)
+    reset_run();
+    for (int v = 0; v <= 2; v++) {
+        std::set<std::string> reflex;
+        for (int k = 0; const char* t = hn_reflex(v, k); k++) reflex.insert(t);
+        for (bool sl : {false, true}) {
+            streamline = sl;
+            const char* t = hn_reflex(v, -1);
+            CHECK(t && reflex.count(t), "a line of the NVIDIA Reflex row is not among its variants (the menu's height)");
+            if (!t) continue;
+            if (!sl) CHECK(!std::strstr(t, "Streamline"), "NVIDIA Reflex names Streamline without it");
+            else if (v == 0)
+                CHECK(std::strcmp(t, "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.") == 0,
+                      "NVIDIA Reflex Off under Streamline: not said that it is On");
+            else CHECK(starts(t, "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under"),
+                       "NVIDIA Reflex On under Streamline: its frame limit not said");
+        }
+    }
+    reset_run();
     // (RX_VK_DLSS_FG=1: DLSS FG for the run, whatever the row says)
     reset_run();
     forced = true;
@@ -284,6 +360,13 @@ def main():
     found(r"&opts\.framegen_by, 0, 2, 1, tx_framegen_by,.*hn_framegen_by, true, true\}", rowline,
           "the row is not DLSS FG, Built-in FG and FSR 3.1 FG (0 to 2), outside the Quality preset, with the restart "
           "NVIDIA Streamline's start takes")
+    # (its restart is NVIDIA Streamline's alone: the restart line and question name it so, not the row, which the player
+    # may not have touched: Frame generation and the Upscaler change it too)
+    fg_by = next(r for r in module_rows() if r.get("key") == '"frame_generation_by"')
+    if fg_by.get("restart_name") != '"Frame generation (Streamline)"':
+        fail("the Frame generation by row's restart is not named Frame generation (Streamline)")
+    if "or after a restart where NVIDIA Streamline makes the frames." not in re.sub(r'"\s+"', "", fg_by.get("help", "")):
+        fail("the Frame generation by row's help says Changes at once, where NVIDIA Streamline takes a restart")
     # (with nothing to choose: no arrows, the saved value left alone)
     found(r"value == &opts\.framegen_by && framegen_by_fixed\(\)", block(menu, "bool row_fixed(const int* value) {"),
           "row_fixed: the row is not fixed where RX_VK_DLSS_FG=1 chooses")
@@ -309,7 +392,7 @@ def main():
                      "NVIDIA DLSS Frame Generation (RTX 40 and newer), made from the Upscaler's depth and motion.",
                      "AMD FSR 3.1 frame interpolation, made from the scene's depth and motion: any GPU.",
                      "DLSS FG paused: the game's own menus, movies and loading screens draw no 3D to make frames from, so "
-                     "only the game's own frames show."):
+                     "only the game's own frames show.", *STREAMLINE_TEXTS):
             if '    {"%s", ' % text not in body:
                 fail("%s: %r is not translated" % (table, text))
 
@@ -332,9 +415,11 @@ def main():
         "/* WHYTEXT */": block(menu, "const char* dlss_why_text(int why) {") +
                           "\nconst char* menu_dlss_why_text(int why) { return dlss_why_text(why); }   // (#1633: vk_menu.cpp's forwarder)",
         "/* SKIPTEXT */": block(menu, "const char* framegen_skip_text(int why, unsigned most) {"),
+        "/* DLSSNAME */": block(menu, "const char* framegen_dlss_name() {"),
         "/* MAKERNAME */": block(menu, "const char* framegen_maker_name() {"),
         "/* TEXT */": block(menu, "const char* tx_framegen_by(int v) {"),
         "/* HINT */": block(menu, "const char* hn_framegen_by(int v, int variant) {"),
+        "/* REFLEX */": block(menu, "const char* hn_reflex(int v, int variant) {"),
         "/* ROWLINE */": rowline,
         "/* INIKEY */": block(menu, "const char* ini_key(const Row& r) {"),
         "/* LOOP */": loop,

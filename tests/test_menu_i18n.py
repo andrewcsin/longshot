@@ -205,6 +205,38 @@ class MenuI18nTests(unittest.TestCase):
                     self.assertIn(text, translated)
                     self.assertNotEqual(translated[text], text)
 
+    def test_streamline_texts_are_translated(self):
+        # (what the Frame generation rows and NVIDIA Reflex say while NVIDIA Streamline makes DLSS FG's frames, or could:
+        # gpu/vk/menu/framegen.cpp. The restart's name keeps the table's own name of the Frame generation row)
+        texts = (
+            "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times. Until then, NVIDIA's NGX "
+            "makes them.",
+            "NVIDIA Streamline makes DLSS FG's frames until the game restarts: no other maker can run beside it. This choice "
+            "applies after a restart.",
+            "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's depth and motion, and shown at "
+            "even times.",
+            "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even pacing: choose NVIDIA DLSS "
+            "or DLAA for it.",
+            "Frame generation (Streamline)",
+            "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
+            "the scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames.",
+            "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
+            "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under the display's refresh (116 "
+            "FPS at 120 Hz).",
+        )
+        self.assertEqual(len(self.tables), 13)
+        for text in texts:
+            self.assertIn(text, self.menu)
+        for table, pairs in self.tables.items():
+            translated = dict(pairs)
+            for text in texts:
+                with self.subTest(table=table, text=text):
+                    self.assertIn(text, translated)
+                    self.assertNotEqual(translated[text], text)
+                    self.assertIn("Streamline", translated[text])   # (a product's name: never translated)
+            with self.subTest(table=table):
+                self.assertIn(translated["Frame generation"], translated["Frame generation (Streamline)"])
+
     def test_custom_output_hint_uses_local_row_name(self):
         for table, pairs in self.tables.items():
             translated = dict(pairs)

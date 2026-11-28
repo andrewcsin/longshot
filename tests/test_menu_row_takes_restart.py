@@ -8,6 +8,8 @@ fixture's own. Each case is a run of its own (restart_init runs once a process):
   the one its restart_value gives, so the frame generation the game started with, and
   any multiplier that runs with the same priority, says nothing; Off or Auto against 2x and up says Restart needed;
 - asked again, it keeps its slot;
+- the restart line and question name a row's restart by its Setting's restart_name where it has one (restart_init's
+  rows and menu_row_takes_restart's), else by the row's name;
 - a value no row has changes nothing, and gets no slot;
 - with every slot of menu_restart.h's kMax taken, the row gets none: it does not say it takes a restart (Row::restart, what
   the control bridge reports), as nothing would follow its value, menu_row_takes_restart says so, and the log too.
@@ -62,9 +64,16 @@ int main(int argc, char** argv) {
     static menu::Setting fg;   /* (the row as gpu/vk/menu/framegen.cpp describes it: no restart of its own) */
     fg.key = "frame_generation";
     fg.restart_value = framegen_restart_value;
+    /* (a restart named otherwise than its row, menu::Setting restart_name: the line and the question say that name) */
+    const char* const fg_named = start == 8 ? "Frame generation (named)" : nullptr;
+    fg.restart_name = fg_named;
+    static menu::Setting named;
+    named.key = "named";
+    named.restart_name = "Its restart's own name";
     int n = 0;
     rows[n++] = {0, "Frame generation and latency", nullptr};   /* (a heading: no value) */
     for (int k = 0; k < fillers; k++) rows[n++] = {0, "Filler", &opts.filler[k], true};
+    if (fillers) rows[1].setting = &named;   /* (the first filler's restart named by its Setting, restart_init) */
     Row& row = rows[n++];
     row = {0, "Frame generation", &opts.framegen};
     row.setting = &fg;
@@ -85,7 +94,9 @@ int main(int argc, char** argv) {
     CHECK(restart_state.n == fillers + 1 + room);
     CHECK(took == (room == 1));   /* (what vk_main.cpp holds frame generation's kind on: vk_framegen.h framegen_hold) */
     CHECK(row.restart == (room == 1));   /* (Row::restart: the control bridge's restart, the menu's After restart) */
-    CHECK(room ? slot == fillers + 1 && !strcmp(restart_names[slot], "Frame generation") : slot == -1);
+    CHECK(room ? slot == fillers + 1 && !strcmp(restart_names[slot], fg_named ? fg_named : "Frame generation") : slot == -1);
+    CHECK(!fillers || !strcmp(restart_names[restart_slot_of(rows[1])], "Its restart's own name"));
+    for (int k = 1; k < fillers; k++) CHECK(!strcmp(restart_names[restart_slot_of(rows[1 + k])], "Filler"));
     CHECK(room ? !logged[0] : strstr(logged, "Frame generation: no room for one more row that takes a restart") != nullptr);
     for (int v = 0; v <= 8; v++) {
         opts.framegen = v;

@@ -1,7 +1,6 @@
 //! `longshot/net` and `longshot/ipc` (Modding API spec 9.4, 9.4.1; `docs/modding/net.md`, `ipc.md`): the game's
 //! side of mods' WebSockets, HTTPS requests and the system mods' local IPC, over the host's network engine
-//! (`host_sys::net`: `host/net_link.c` over `host/broker_net.c`). game/DESIGN.md "Still to port", 2; `host/modapi/net.c`
-//! in the C.
+//! (`host_sys::net`: `host/net_link.c` over `host/broker_net.c`).
 //!
 //! What is here is what a mod may do and what it is owed: its granted origins (sent to the engine, which enforces them
 //! again whoever asks), the limits that are an exception in the script (connections, message sizes, the send rates),

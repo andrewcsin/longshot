@@ -15,7 +15,7 @@
 //! Fields it does not know are ignored, `"$schema"` among them: the manifest's JSON Schema, which [`schema`] makes of
 //! the same limits and tables, for an author's editor.
 //!
-//! Native mods are gone (game/DESIGN.md, "What was removed"): a manifest that asks for the permission `native`, or
+//! Native mods are gone: a manifest that asks for the permission `native`, or
 //! has a `native` block, is refused with [`permission::NATIVE_GONE`].
 
 pub mod native;

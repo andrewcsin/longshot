@@ -1,6 +1,5 @@
 //! `longshot/mods`' calls, events and registries between mods (Modding API spec 9.8; `docs/modding/mods-together.md`),
-//! the host's half of `game/modapi/together/runtime.js` (`host/modapi/together.c` in the C): game/DESIGN.md "Still to
-//! port", 1.
+//! the host's half of `game/modapi/together/runtime.js`.
 //!
 //! Everything between two mods goes through here, which copies the values (JSON text: [`Json`]) and knows who is
 //! calling. A call to another mod's export is queued and made at the together step of the acquire phase

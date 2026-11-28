@@ -416,7 +416,7 @@ impl Services {
             .map(|(id, path, payload)| Outgoing { path, to: Some(ModId::new(id)), payload })
             .collect();
         let changed = self.perms.get_mut().fire(main);
-        // (a mod whose grants changed has its network grant sent again: game/DESIGN.md "Still to port", 2)
+        // (a mod whose grants changed has its network grant sent again)
         let mut regrant: Vec<ModId> = changed.iter().map(|(id, _)| ModId::new(id.as_str())).collect();
         regrant.dedup();
         for id in &regrant {

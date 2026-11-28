@@ -1,5 +1,5 @@
 //! One mod's call of another's export, in the callee's runtime (`together.c`'s `run_call` and `answer_call`): the
-//! together step's [`api::script::ScriptHost::export_call`]. game/DESIGN.md "Still to port", 1.
+//! together step's [`api::script::ScriptHost::export_call`].
 //!
 //! The export is read from the callee's entry namespace and called under the caller's budget, with the caller's id as
 //! `caller()`. Its time is the caller's (moved from the callee's frame), and so is a fault of the call: out of time or

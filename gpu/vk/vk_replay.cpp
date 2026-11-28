@@ -178,6 +178,11 @@ bool wait_seq_submitted(uint64_t seq, uint64_t& timeout_ns) {
 std::vector<uint64_t> rec_open_values;      // (the submissions finished in the recording being made; replay_mu)
 std::mutex rec_map_mu;
 std::map<uint64_t, uint64_t> value_rec;     // submission value (or a recording's own) -> the recording that finished it
+// (longshot) The same for a queue's submissions replayed whole only (rec_open_whole; rec_map_mu): a recording's own value can
+// be a stopped submission's, or a later one's of a burst. A poll that finds the order lock busy reads its fence here
+// (wait_inner: what its look under the lock finds, a fence of one queue whose work up to it is recorded whole)
+std::vector<uint64_t> rec_open_whole;       // (those of rec_open_values with a queue; replay_mu)
+std::map<uint64_t, uint64_t> value_whole;
 // (longshot) A submission is recorded in parts (maybe_split), and each part writes back, at its own end, the pages the GPU
 // wrote in it (memory_end_submission). A CPU read of GPU results needs the part that writes its pages back, not the
 // submission's last one: part (Recording::part) -> its number on the recordings' timeline, once it is submitted
@@ -424,7 +429,10 @@ uint64_t queue_flush_for(int why, uint64_t settle_ns = UINT64_MAX) {
     if (!pend_held.load(std::memory_order_acquire)) return spent;   // (nothing held: nothing to send, the mutex not taken)
     rec::Settled settled;   // (the parts waited for above: the lock waits for none)
     std::unique_lock lk(dev.present_mu, std::defer_lock);
-    if (met) lk.lock();
+    // (settle_ns 0, a poll's, or a look in wait_inner's loop, which flushes again before its driver wait: the lock only if it
+    // is free, the parts settled or not. Taken whenever they were, a poll with a batch held waited behind a present with the
+    // game's core held: wait_inner's flushes, wait_rec_seq's)
+    if (met && settle_ns) lk.lock();
     else if (!lk.try_lock()) return spent;
     if (pend.cbs.empty()) return spent;
     flush_reason = why;
@@ -1071,6 +1079,9 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         while (value_rec.size() > 8192) value_rec.erase(value_rec.begin());
         if (r.part) part_rec.emplace_hint(part_rec.end(), r.part, seq);
         while (part_rec.size() > 8192) part_rec.erase(part_rec.begin());
+        for (uint64_t v : rec_open_whole) value_whole.emplace(v, seq);   // (a queue's, replayed whole: a poll's look, wait_inner)
+        rec_open_whole.clear();
+        while (value_whole.size() > 8192) value_whole.erase(value_whole.begin());
         rec_map_cv.notify_all();
     };
     if (rec_timeline) {   // (and its number on the recordings' timeline; every caller holds replay_mu: in order)
@@ -2875,6 +2886,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     } else {
         done_max = std::max(done_max, value);
         rec_open_values.push_back(value);
+        if (queue) rec_open_whole.push_back(value);   // (a fence of one queue: value_whole)
     }
     if (!burst_open) rb_span_close(), finish_recording(value);   // (a burst's: at its end)
     if (stop) return false;
@@ -3122,6 +3134,20 @@ bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok) {
     wait_rec_seq(seq, timeout_ns, ok);
     return true;
 }
+/// (longshot) The same for a queue's submission replayed whole (value_whole), without the order lock: false when it is not
+/// known to be (stopped, still being replayed, or older than the map keeps)
+bool wait_recorded_whole(uint64_t f, uint64_t timeout_ns, int* ok) {
+    if (!rec_timeline) return false;
+    uint64_t seq = 0;
+    {
+        std::lock_guard mk(rec_map_mu);
+        auto it = value_whole.find(f);
+        if (it == value_whole.end()) return false;
+        seq = it->second;
+    }
+    wait_rec_seq(seq, timeout_ns, ok);
+    return true;
+}
 /// (longshot) The same for one part of a submission (Recording::part, as memory_end_submission noted it with the pages that
 /// part writes back): true when that part is submitted (the result in *ok), false when it is not known (older than the map
 /// keeps, or never submitted on the recordings' timeline). A part's pages are noted at its end, just before its submit, on
@@ -3266,23 +3292,28 @@ int wait_inner(uint64_t f, uint64_t timeout_ns) {
     // (longshot) a fence of one queue whose work up to it is recorded whole (none of it stopped): that work, not the other
     // queues' stopped work the timeline above waits for (which a wait for it forced past its waits after RX_VK_WAIT_HOLD_US)
     if (!async_on() && sync_waits_on() && !per_queue_fences_off()) {
-        bool mine = false;
+        bool mine = false, busy = false;
         {
             // (longshot) a poll (no timeout) asks without waiting: the order lock is held for a submission's whole replay and
             // for a present, and the game's thread polled behind it with its core held (nvnSyncWait polls before it gives the
-            // core up). Taken, it is answered as before; busy, the work is still being replayed, so not done yet
+            // core up). Taken, it is answered as before; busy (maybe by other work: a present, another queue's replay), f's
+            // own recording is looked up where it is published once its submission is replayed whole (value_whole), and,
+            // not there, the timeline below answers
             std::unique_lock lk(sync_order_mu, std::defer_lock);
             if (timeout_ns)
                 lk.lock();
-            else if (!lk.try_lock())
-                return 0;
-            auto it = value_queue.find(f);
-            if (it != value_queue.end()) {
-                auto q = qruns.find(it->second);
-                mine = q == qruns.end() || !q->second.blocked() || q->second.oldest() > f;
+            else
+                busy = !lk.try_lock();
+            if (!busy) {
+                auto it = value_queue.find(f);
+                if (it != value_queue.end()) {
+                    auto q = qruns.find(it->second);
+                    mine = q == qruns.end() || !q->second.blocked() || q->second.oldest() > f;
+                }
             }
         }
         int ok = 0;
+        if (busy && wait_recorded_whole(f, 0, &ok)) return ok;
         if (mine) {
             GpuWaiter waiting(timeout_ns > 1000000);   // (a wait for the GPU, not a poll: sync_watch holds the stopped queues meanwhile)
             if (wait_recorded(f, timeout_ns, &ok)) return ok;

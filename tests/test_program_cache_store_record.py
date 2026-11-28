@@ -77,6 +77,15 @@ NO_ACCESS_CASE = not WINDOWS and os.geteuid() != 0
 CASE_FOLD_CASE = WINDOWS and tempfile.gettempdir().isascii()
 
 
+def fsutil_case_sensitive():
+    """Whether fsutil makes a folder case-sensitive here (its per-directory flag needs the Windows Subsystem for Linux)"""
+    with tempfile.TemporaryDirectory(prefix="store-record-cs-") as d:
+        return subprocess.run(["fsutil", "file", "setCaseSensitiveInfo", d, "enable"], capture_output=True).returncode == 0
+
+
+CASE_SENSITIVE_CASE = CASE_FOLD_CASE and fsutil_case_sensitive()
+
+
 def cut(source):
     text = Path(source).read_text(encoding="utf-8")
     for anchor in ("std::mutex disk_mu;", "void put_bytes("):
@@ -398,6 +407,23 @@ def run_cases(exe, tmp):
               bool(r) and o.get("store_id") == "%08x" % r[0] and
               struct.unpack("<I", (c.cache / "longshot_programs.bin").read_bytes()[4:8])[0] == r[0] and
               (same_id or (o.get("keys") == "0" and "prepared again" in o["log"])), (o, r))
+    # (d4e) Windows, a case-sensitive folder (fsutil, per directory): the record names a store there, LOCALAPPDATA names
+    # the same folder but for case, which is another folder there with another store: the recorded store opened, kept
+    if CASE_SENSITIVE_CASE:
+        c = Case(exe, tmp, "case-distinct")
+        cs = c.home / "cs"
+        cs.mkdir()
+        if subprocess.run(["fsutil", "file", "setCaseSensitiveInfo", str(cs), "enable"], capture_output=True).returncode:
+            check("a case-sensitive folder: fsutil could not make one (the case below needs it)", False)
+        else:
+            built = cs / "Local" / "Longshot" / "shaders"
+            c.store(cs / "local" / "Longshot" / "shaders")   # (the default there, another store)
+            a = c.store(built)
+            cache_file(c.cache / "longshot_programs.bin", a)
+            c.write_record(a, built)
+            o = c.start(LOCALAPPDATA=str(cs / "local"))
+            check("a case-sensitive folder, the default's name but for case: the recorded store opened, its 3 keys kept",
+                  o.get("keys") == "3" and o.get("store_id") == "%08x" % a, o)   # (same() ignores case)
     # (d4c) the default named through a spelling with "/." (Linux: XDG_CACHE_HOME=<cache>/.), its folder deleted: as main
     if not WINDOWS:
         c = Case(exe, tmp, "default-dot")
@@ -651,6 +677,10 @@ BROKEN = [
      "    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, TRUE) == CSTR_EQUAL;",
      "    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, FALSE) == CSTR_EQUAL;",
      "LOCALAPPDATA in another case", CASE_FOLD_CASE),
+    ("the default's name but for case taken before the file system (Windows)",
+     "                      !std::filesystem::exists(std::filesystem::path(rec.folder), ec2) && !ec2));",
+     "                      true));",
+     "a case-sensitive folder, the default's name", CASE_SENSITIVE_CASE),
     ("the recorded default store probed (its deletion kept as out of reach)", "if (rec_ok && !recorded_default) {",
      "if (rec_ok) {", "the default store's files deleted"),
     ("a record with a blank line after it taken",

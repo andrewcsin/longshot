@@ -343,8 +343,8 @@ std::string recorded_form(const std::string& folder) {
         return std::string();
     }
 }
-/// Whether two folders in the record's form are one name: on Windows as its file systems compare names, without case
-/// (a LOCALAPPDATA spelled in another case is the same folder), elsewhere byte for byte
+/// Whether two folders in the record's form are one name: on Windows as its file systems mostly compare names, without
+/// case (a LOCALAPPDATA spelled in another case is the same folder), elsewhere byte for byte
 bool same_recorded_name(const std::string& a, const std::string& b) {
 #ifdef _WIN32
     if (a.empty() || b.empty() || a.size() > 32767 || b.size() > 32767) return a == b;
@@ -508,9 +508,16 @@ void disk_init() {
             try {
                 const std::string def = spirv_pack::default_dir();
                 const std::string def_form = recorded_form(def);   // (both in the record's form: one spelling each)
+                // (a name the same but for case (Windows) is the default only when no folder is there under it: a
+                // case-sensitive folder (fsutil's per-directory flag, a Samba share) can hold another store under it. When
+                // one is there, the file system says below)
+                const std::string rec_form = recorded_form(rec.folder);
+                std::error_code ec2;
                 const bool same_name =
-                    !def_form.empty() && (same_recorded_name(def_form, rec.folder) ||
-                                          same_recorded_name(def_form, recorded_form(rec.folder)));
+                    !def_form.empty() &&
+                    (def_form == rec.folder || def_form == rec_form ||
+                     ((same_recorded_name(def_form, rec.folder) || same_recorded_name(def_form, rec_form)) &&
+                      !std::filesystem::exists(std::filesystem::path(rec.folder), ec2) && !ec2));
                 recorded_default = !def.empty() && (same_name || (std::filesystem::equivalent(std::filesystem::path(rec.folder),
                                                                                               std::filesystem::path(def), ec) &&
                                                                   !ec));

@@ -877,6 +877,10 @@ def cmd_ab(a):
         if not os.path.isdir(rt):
             (say if a.dry_run else die)("no runtime at %s: dev.py rt makes one, or name one with --runtime" % rt)
         rts, hashes = {"A": rt, "B": rt}, {}
+        if a.a_runtime:   # (two builds compared, each side its own runtime: a main built apart from the shared base)
+            rts["A"] = os.path.abspath(a.a_runtime)
+            if not os.path.isdir(rts["A"]):
+                (say if a.dry_run else die)("no runtime at %s (--a-runtime)" % rts["A"])
     plan = make_plan(a_env, b_env, change, scene, a.seconds, a.runs, a.warmup, common_env, how, why, hashes, rts, folder,
                      a.allow or ())
     print(plan_text(plan), flush=True)
@@ -950,6 +954,8 @@ def add_commands(sub):
     p.add_argument("--vsync", action="store_true", help="keep the options file's V-Sync")
     p.add_argument("--headless", action="store_true", help="no window (HOS_HEADLESS=1): not what players see")
     p.add_argument("--runtime", metavar="DIR", help="a switch's runtime (default rt-<checkout>, else rt-base)")
+    p.add_argument("--a-runtime", metavar="DIR", help="side A's own runtime (B's is --runtime): two builds compared, "
+                   "with --a and --b naming the sides (a switch neither reads, as LONGSHOT_AB_SIDE=A and =B) and --separate")
     p.add_argument("--separate", action="store_true", help="separate runs even when HOS_AB could flip the switch")
     p.add_argument("--allow", action="append", metavar="KEY", help="a menu row (its options-file key) or switch the runs "
                                                                     "may differ in (a row the change adds)")

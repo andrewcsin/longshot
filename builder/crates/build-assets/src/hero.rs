@@ -19,9 +19,13 @@
 //!   drawn: review had the line out of the banner, and it does not creep back.
 //! - The mark's ink is measured as it is laid down and kept above the band Steam paints its Play gradient over.
 //!
-//! Decoding a frame needs an ffmpeg this PC has (`LONGSHOT_FFMPEG_BIN`, else `ffmpeg` on the PATH); without one the
-//! step says so and leaves no banner. Nothing is staged to disk between runs: the frame travels ffmpeg to memory to
-//! the game folder in one call, so a half-finished banner cannot be mistaken for a whole one.
+//! Decoding a frame needs an ffmpeg, and the build's own is the one it uses: `tools.lock`'s `ffmpeg-cli`, unpacked with
+//! the builder's other tools at `<root>/tools/ffmpeg-cli`. That is not a courtesy to the player's PC: a Windows PC has
+//! no ffmpeg at all and a Steam Deck's is whatever its system image ships that month, so a banner that depended on one
+//! would simply never appear for most players. `LONGSHOT_FFMPEG_BIN`, then the PATH, are the developer's fallbacks;
+//! without any of the three the step says so and leaves no banner. Nothing is staged to disk between runs: the frame
+//! travels ffmpeg to memory to the game folder in one call, so a half-finished banner cannot be mistaken for a whole
+//! one.
 
 use crate::font::outline::Outline;
 use crate::raster::{Filter, Image};
@@ -93,13 +97,26 @@ pub fn ffmpeg_bin() -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(&name)).find(|c| c.is_file())
 }
 
-/// The movie's `frame` as a whole PNG, decoded by `ffmpeg`: a movie with fewer frames writes nothing at all, which is
-/// said rather than papered over (a stale picture from an older run cannot stand in: nothing is read from disk).
+/// The decoder this build decodes the banner's frame with: the builder's own ffmpeg first (`tools.lock`'s
+/// `ffmpeg-cli`, unpacked at `<root>/tools/ffmpeg-cli`), then this PC's (`LONGSHOT_FFMPEG_BIN`, else the PATH). The
+/// builder's own is first because a player is owed it: a Windows PC has no ffmpeg at all, and a Linux one's is
+/// whatever its distribution ships that month.
+pub fn decoder(root: &Path) -> Option<PathBuf> {
+    let own = root.join("tools/ffmpeg-cli/bin").join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    if own.is_file() {
+        return Some(own);
+    }
+    ffmpeg_bin()
+}
+
+/// The movie's `frame` as its whole [`FRAME_W`] x [`FRAME_H`] the way the display shows it (rgb24), decoded by
+/// `ffmpeg`: a movie with fewer frames writes nothing at all, which is said rather than papered over (a stale picture
+/// from an older run cannot stand in: nothing is read from disk).
 pub fn extract(ffmpeg: &Path, movie: &Path, frame: u32) -> Result<Vec<u8>> {
     let out = std::process::Command::new(ffmpeg)
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(movie)
-        .args(["-vf", &format!("select=eq(n\\,{frame})"), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+        .args(["-vf", &format!("select=eq(n\\,{frame})"), "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
         .output()
         .map_err(|e| Error::io(ffmpeg, e))?;
     if !out.status.success() {
@@ -109,13 +126,18 @@ pub fn extract(ffmpeg: &Path, movie: &Path, frame: u32) -> Result<Vec<u8>> {
             format!("ffmpeg would not read the movie ({})", why.trim()),
         ));
     }
-    if out.stdout.is_empty() {
-        return Err(Error::format(
+    let want = FRAME_W * FRAME_H * 3;
+    match out.stdout.len() {
+        0 => Err(Error::format(
             movie.display().to_string(),
             format!("no frame {frame}: the movie is shorter than the recipe says"),
-        ));
+        )),
+        n if n == want => Ok(out.stdout),
+        n => Err(Error::format(
+            movie.display().to_string(),
+            format!("frame {frame} came back {n} bytes, not {FRAME_W}x{FRAME_H} rgb24 ({want})"),
+        )),
     }
-    Ok(out.stdout)
 }
 
 /// The hero band: `top`'s [`HERO_H`] rows of a whole [`FRAME_W`] x [`FRAME_H`] frame, as the RGBA picture the tile
@@ -262,7 +284,7 @@ impl Drop for TempFile {
 }
 
 /// `game`'s [`HERO_FILE`], made from the romfs at `root`'s glyph master and face: whether the game folder has a whole
-/// banner after this (made now, or already there). `ffmpeg` is the decoder to use ([`ffmpeg_bin`]'s); `None` says this
+/// banner after this (made now, or already there). `ffmpeg` is the decoder to use ([`decoder`]'s); `None` says this
 /// PC has none, which leaves the launcher's own banner standing with a line saying so. Every other fault ends the
 /// step with no banner and no half one: nothing is ever staged beside the destination, and no file at that name is
 /// ever replaced, whole or broken.
@@ -292,7 +314,7 @@ pub fn make(
     };
     let Some(ffmpeg) = ffmpeg else {
         r.log(format!(
-            "this PC has no ffmpeg to decode the banner's frame with (LONGSHOT_FFMPEG_BIN, or ffmpeg on the PATH): {HERO_FILE} is not made, the tile keeps the launcher's own banner"
+            "no ffmpeg to decode the banner's frame with (the builder's own tools/ffmpeg-cli, LONGSHOT_FFMPEG_BIN, or ffmpeg on the PATH): {HERO_FILE} is not made, the tile keeps the launcher's own banner"
         ));
         return Ok(false);
     };
@@ -307,8 +329,11 @@ pub fn make(
     let movie_at = TempFile(work.join("hero-movie.webm"));
     std::fs::write(&movie_at.0, romfs.read(movie)?).map_err(|e| Error::io(&movie_at.0, e))?;
 
-    let still_png = extract(ffmpeg, &movie_at.0, frame)?;
-    let still = Image::from_png(&still_png, 4, "the banner's frame")?;
+    let raw = extract(ffmpeg, &movie_at.0, frame)?;
+    let mut still = Image::new(FRAME_W, FRAME_H, 4, &[0, 0, 0, 255]);
+    for (px, rgb) in still.data.as_chunks_mut::<4>().0.iter_mut().zip(raw.as_chunks::<3>().0) {
+        px[..3].copy_from_slice(rgb);
+    }
     let mut hero = cut_band(&still, top)?;
     mark(&glyph, &face)?.draw(&mut hero);
     if hero.size() != (HERO_W, HERO_H) {
@@ -428,6 +453,17 @@ mod tests {
     }
 
     #[test]
+    fn the_builders_own_ffmpeg_comes_first() {
+        // (a player's Windows PC has no ffmpeg, and a Linux one's is its distribution's: the build decodes with the
+        //  tool tools.lock pins when it is unpacked, and only then with this PC's)
+        let d = scratch("decoder");
+        let own = d.join("tools/ffmpeg-cli/bin").join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"stand-in for the program").unwrap();
+        assert_eq!(decoder(&d), Some(own), "the builder's own tool, unpacked where tools.lock puts it");
+    }
+
+    #[test]
     fn an_existing_file_at_the_banners_name_is_never_replaced() {
         let d = scratch("never");
         let romfs = Folder::new(&d).unwrap();
@@ -474,9 +510,9 @@ mod tests {
         }
         let err = extract(&ffmpeg, &movie, 829).unwrap_err();
         assert!(format!("{err}").contains("no frame 829"), "the reason names the frame: {err}");
-        let frame = extract(&ffmpeg, &movie, 3).unwrap();
-        let frame = Image::from_png(&frame, 4, "frame").unwrap();
-        assert_eq!(frame.size(), (FRAME_W, FRAME_H), "a frame inside the movie is the whole frame");
+        let raw = extract(&ffmpeg, &movie, 3).unwrap();
+        assert_eq!(raw.len(), FRAME_W * FRAME_H * 3, "a frame inside the movie is the whole frame, rgb24");
+        assert!(raw.iter().any(|&b| b != 0), "and it is the movie's picture, not blank");
     }
 
     #[test]

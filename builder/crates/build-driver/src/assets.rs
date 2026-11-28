@@ -81,7 +81,7 @@ impl Assets for FinishAssets {
     }
 
     fn game_banner(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()> {
-        let ffmpeg = build_assets::hero::ffmpeg_bin();
+        let ffmpeg = build_assets::hero::decoder(at.root);
         with(at, |f| f.hero(ffmpeg.as_deref(), r))
     }
 

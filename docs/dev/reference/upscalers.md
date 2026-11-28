@@ -317,12 +317,23 @@ whole run.
 **A restart.** A change of the rows that brings Streamline in, or takes its frames away (Auto, Built-in FG or FSR 3.1
 FG while it runs: no other frames can be made beside it), applies at the next start. The Frame generation by row
 carries it (`dlssg_restart_needed` is its restart value), so closing the menu asks, and its line says what the restart
-changes. Frame generation Off needs none. Once Streamline's loader is the renderer's (Running or Gave up), the
-Upscaler row's change to another Upscaler than DLSS or DLAA waits for the restart too: DLSS goes on until then
+changes; the restart line and question call it Frame generation (Streamline) (the row's `restart_name`: Frame
+generation and the Upscaler change it too). Frame generation Off needs none. Once Streamline's loader is the
+renderer's (Running or Gave up), the Upscaler row's change to another Upscaler than DLSS or DLAA waits for the restart
+too: DLSS goes on until then
 (`dlssg_upscaler`, which `temporal_row` asks in place of the row for `temporal_mode`, `temporal_off`, `fsr3_chosen`,
 the preview and the report), and the row says After restart (`upscaler_waits` is its restart value). Changed to FSR 4
 at once, Streamline gave up and its DLSS-G plugin still presented every frame. A change between DLSS and DLAA, or any
 change without Streamline, is at once.
+
+**What the menu says.** Running, DLSS FG's name on the Frame generation by row and on the FPS counter is DLSS FG
+(Streamline) (`framegen_dlss_name`), the row's line at DLSS FG says Streamline makes the frames, and NVIDIA Reflex's
+line says Off is On and the frame limit below. Not started, where it could start (its files there, DLSS FG running here
+as far as NGX knows) and the rows ask DLSS FG with a temporal Upscaler other than DLSS or DLAA (FSR 3.1, FSR 4, XeSS;
+no switch choosing it), NGX makes the frames and the row's line says DLSS or DLAA brings Streamline in
+(`dlssg_upscaler_keeps_out`, `dlssg_rules::upscaler_keeps_out`). A game without Streamline, its files missing,
+`RX_VK_DLSSG=0` or a Streamline that gave up say nothing of it; with `RX_VK_DLSS_FG=1` the row's line says that switch
+chooses, as without Streamline (the choice still reads DLSS FG (Streamline) while Streamline makes the frames).
 
 **Each frame.** `dlssg_sleep` after a present (the next frame's token, Reflex's sleep, the simulation-start marker);
 `dlssg_inputs` from the temporal chain once its engine drew (depth and motion tagged, the camera's constants);

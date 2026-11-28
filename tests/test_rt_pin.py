@@ -352,6 +352,7 @@ struct Job {
     JobKind kind = JOB_OTHER;
     uint64_t value = 0;
     fx_steady::time_point queued;
+    int64_t game_at = 0, game_wait = 0;   // (a present's time on the game's thread, frame generation's: main's #2184)
 };
 FakeMutex q_mu;
 struct FxJobs {   // (q_jobs: a deque that fails the fixture when touched without q_mu)

@@ -19,6 +19,11 @@ void hos_log(const char *fmt, ...);
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd.h"
 
@@ -325,8 +330,8 @@ static int zs_raw_block(FILE *out, const uint8_t *data, size_t k, int last) {
 
 /* data as a zstd frame of raw blocks of 128 KB, written beside path and moved over it */
 int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
-    char tmp[MAX_PATH];
-    snprintf(tmp, sizeof tmp, "%s.new", path);
+    char tmp[4096 + 8];   /* (HOS_PATH_CAP and ".new": a path that does not fit is refused, never cut) */
+    if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
     int ok = zs_raw_head(f, n);
@@ -336,6 +341,13 @@ int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
         ok = ok && zs_raw_block(f, data + at, k, at + k == n);
         at += k;
     } while (at < n);
+    ok = ok && fflush(f) == 0;   /* (on disk before the rename) */
+#ifdef _WIN32
+    ok = ok && FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(f)));
+#else
+    ok = ok && fsync(fileno(f)) == 0;
+#endif
     ok &= fclose(f) == 0;
-    return ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+    if (!ok) return remove(tmp), 0;
+    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }

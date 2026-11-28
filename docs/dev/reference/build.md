@@ -196,12 +196,14 @@ command first, the builder plays:
 1. The builder reads `profile.json` from `--profile <dir>` when supplied. On fresh Linux installations the default is `$XDG_DATA_HOME/longshot/profiles/default` (usually `~/.local/share/longshot/profiles/default`). Fresh Windows versions use `%LOCALAPPDATA%\Longshot\data\profiles\default`. A portable launcher's versions share the profile under its data directory. Previously populated per-version profiles stay in place when starting the standalone builder.
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
-   time; the key of the profile's copy and upscalers; the copy's size, time and, on Linux, device and inode; the code
-   mods' stamp when the Mod API gives one), and it is compared with now, then the shaders' key with this PC's drivers
-   and GPUs (`shaders::would_prepare`, no Vulkan call). A few stats and small reads (the fast check's line on stderr
+   time; the key of the profile's copy and upscalers, and of Streamline's runtime when the installation takes it; the
+   copy's size, time and, on Linux, device and inode; the code mods' stamp when the Mod API gives one), and it is
+   compared with now, then the shaders' key with this PC's drivers and GPUs (`shaders::would_prepare`, no Vulkan
+   call). A few stats and small reads (the fast check's line on stderr
    gives its time from the program's start).
-3. `update` only when the check says so (not built, built for no profile, another builder, the profile's copy or
-   upscalers changed, the copy itself changed, the shaders to prepare again), shown to a person while it goes on with
+3. `update` only when the check says so (not built, built for no profile, another builder, the profile's copy,
+   upscalers or Streamline choice changed, the copy itself changed, Streamline's runtime left out of the last build and
+   its retry due, the shaders to prepare again), shown to a person while it goes on with
    `--output user` ([output](#output)). An update that fails leaves the game it had, which is started.
 4. The profile's folders made and tried for writing (`build_driver::play::prepare_profile`: the profile itself, where
    `settings.ini` goes, `mods/`, and `saves/save` and `saves/save-work`). One that can't be used is said by the builder
@@ -387,9 +389,9 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 |---|---|
 | `version` | `tag` (the release carried, `null` for a developer's build), `channel`, `source` (the sources' hash), `stamp` (the builder stamp play's fast check compares) |
 | `program`, `platform` | this program, and `linux-x64` or `windows-x64` |
-| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `self_update`, `from_source`, `info`, `verify`, `steam_shortcut`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
+| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `self_update`, `from_source`, `info`, `verify`, `steam_shortcut`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget)), `streamline` (it puts Streamline's runtime in the game folder of an installation that takes it, [the upscalers' runtimes](#the-upscalers-runtimes))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
 | `profile` | `dir`, `exists`, `readable`, the keys the builder knows (`name`, `color`, `version`, `game`, `last_played`, `copy_of`, `start_slot` as a number, `upscalers`) and `keys`, every key in the file |
-| `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer), `stale` (why not, in its words), the record's `builder`, `stamp`, `game` and `upscalers` |
+| `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer), `stale` (why not, in its words), the record's `builder`, `stamp`, `game`, `upscalers` and `streamline` (`placed`, `kept`, `skipped`, or null: [the upscalers' runtimes](#the-upscalers-runtimes)) |
 | `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
 | `game` | the profile's copy, resolved (`path`), and whether it is there (`exists`) |
 | `upscalers` | the profile's |
@@ -741,12 +743,39 @@ which are under Streamline's MIT license: every Windows build with `dlss` downlo
 [Streamline's repository](https://github.com/NVIDIA-RTX/Streamline) at the 2.14.16 release's commit, into
 `<cache>/runtimes/sl-<the commit's first 12 characters>/`, and compiles DLSS Frame Generation through Streamline
 with them (a developer's `LONGSHOT_SL_SDK` in their place). None of Streamline's runtime comes with them: without it
-beside `longshot.exe` the game runs as a build without Streamline. A header that can't be downloaded leaves
-Streamline out of that build (`streamline_skipped`, a warning), never the build.
+beside `longshot.exe` the game runs as a build without Streamline.
+
+Streamline's runtime is NVIDIA's, under NVIDIA's licenses (Streamline's, the NVIDIA RTX SDKs license for DLSS Frame
+Generation, Reflex's), and comes only to a Windows build with `dlss` of a profile played by an installation that takes
+it: the installation's choice (`launcher-instance.json`'s `"streamline": true`,
+[profiles](profiles.md#launcher-managed-installations)) and the profile's receipt (`profile.json`'s
+`licenses.streamline` at the builder's pin, the release's commit, which the launcher writes once the player accepted
+NVIDIA's licenses for it). The build then downloads the 2.14.16 release's zip (276 MB, its SHA-256 checked), takes its
+runtime out (`sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlssg.dll`,
+`NvLowLatencyVk.dll`) and the three licenses, each checked against its SHA-256, into `<cache>/runtimes/`, deletes the
+zip, and puts them beside `longshot.exe`, the licenses as `LICENSE-NVIDIA-STREAMLINE.txt`, `LICENSE-NVIDIA-DLSS-FG.txt`
+and `LICENSE-NVIDIA-REFLEX.txt`. The record says what came of it (`longshot_build.json`'s `streamline`, absent when not
+asked): `placed`; `kept` (a file of it there is not the builder's, another release's: all of it is left as it is and
+nothing is downloaded); `skipped`. A build not asked for it downloads none of it and takes out what an earlier build of
+the builder's put there.
+
+A header or a file of the runtime that can't be had leaves Streamline out of that build (`streamline_skipped`, a
+warning), never the build: it has DLSS as without Streamline. The runtime already beside the game, the pinned files, is
+kept as it is and noted as the builder's, with no cache and no network. A play of the installation updates the game
+folder to try again (`stale`: NVIDIA Streamline's files were left out of the last build) once the cache's mark of the
+last try (`<cache>/runtimes/sl-runtime-<the pin's first 12 characters>.tried`) says it is time: 10 minutes after a
+download that failed, and never at a play after files that are not the pinned ones (the zip or a file in it, or a zip
+that can't be unpacked: 276 MB each time, and no different; any other build or update, and the next builder, try again);
+no mark, at once. The choice is in the profile's key only when it is wanted, so a profile without it keeps the key an
+earlier builder wrote: no update for it. Two limits: `longshot-builder build --profile` and `update --profile` have no
+installation (a launcher's Rebuild runs `build`), so they build without Streamline's runtime and the installation's next
+play updates again, from the cache while it keeps the files; and `info --profile` reads the profile alone, so for an
+installation that takes Streamline it says `stale` (the profile's upscalers) where play finds the folder up to date. A
+launcher reads the record's `streamline` instead.
 
 | `--upscaler` | Vendor | What the game folder gets |
 |---|---|---|
-| `dlss` | NVIDIA, DLSS v310.9.16 | DLSS built in from NVIDIA's SDK (`LONGSHOT_NGX_SDK` overrides the downloaded one, and then nothing of NVIDIA's DLSS SDK is downloaded); on Windows, NVIDIA Streamline's MIT headers for the compile (above); DLSS's and DLSS Frame Generation's runtimes in `ngx/` |
+| `dlss` | NVIDIA, DLSS v310.9.16 | DLSS built in from NVIDIA's SDK (`LONGSHOT_NGX_SDK` overrides the downloaded one, and then nothing of NVIDIA's DLSS SDK is downloaded); on Windows, NVIDIA Streamline's MIT headers for the compile (above), and for an installation that takes Streamline, its runtime and NVIDIA's licenses beside `longshot.exe`; DLSS's and DLSS Frame Generation's runtimes in `ngx/` |
 | `fsr4` | AMD, FSR SDK v2.4.0 | FSR 4 built in from AMD's MIT headers; on Windows, AMD's Vulkan DLLs and licence beside the game. On Linux nothing is downloaded: the player's own Vulkan FSR 4 library is loaded |
 | `xess` | Intel, XeSS 2.0.2.68 | Windows only: `libxess.dll` and Intel's licence and notices beside the game (XeSS is in every Windows build) |
 

@@ -137,9 +137,19 @@ fn split_args(args: &[String]) -> PlayArgs {
     p
 }
 
+/// What launcher-instance.json says of an installation: its profile's folder, its cache, its upscalers and whether it
+/// takes NVIDIA Streamline (`streamline`, a JSON boolean, false when missing: the installation's, not the profile's).
+type Managed = (PathBuf, PathBuf, Vec<Upscaler>, bool);
+
+/// What the installation says the profile's build takes, put in `p`: its upscalers and whether Streamline's runtime.
+fn take_installation(p: &mut build_driver::play::Profile, (_, _, modules, streamline): &Managed) {
+    p.upscalers = modules.clone();
+    p.streamline = *streamline;
+}
+
 /// Launcher-managed play uses the installation beside this executable. Resolve the
 /// profile before starting update checks or creating any profile directories.
-fn managed_play(exe: &Path, id: &str) -> Result<(PathBuf, PathBuf, Vec<Upscaler>), String> {
+fn managed_play(exe: &Path, id: &str) -> Result<Managed, String> {
     if !(id == "default"
         || id.strip_prefix("p-").is_some_and(|suffix| {
             suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -176,7 +186,12 @@ fn managed_play(exe: &Path, id: &str) -> Result<(PathBuf, PathBuf, Vec<Upscaler>
     } else {
         Upscaler::parse_list(&names.join(",")).map_err(|e| e.to_string())?
     };
-    Ok((profile, path("cache")?, modules))
+    let streamline = match &settings["streamline"] {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        _ => return Err("Invalid installation streamline".into()),
+    };
+    Ok((profile, path("cache")?, modules, streamline))
 }
 
 /// The version folder of the program at `exe` (its own folder) and the profile it plays: `--profile`'s (absolute),
@@ -377,6 +392,11 @@ impl Host for Player<'_> {
                 "Longshot is building the game again for your changes (a few minutes). It starts by itself when it's \
                  done.",
             ),
+            // (NVIDIA Streamline's runtime tried again after a build that left it out: its download, said)
+            RebuildReason::Streamline => Some(
+                "Longshot is getting NVIDIA's files for DLSS Frame Generation (a few minutes). The game starts by \
+                 itself when it's done.",
+            ),
             // (an update that only prepares the shaders again: a driver update, another GPU. Minutes, said)
             RebuildReason::Shaders => Some(
                 "Longshot is preparing the shaders for your graphics driver (a few minutes). The game starts by \
@@ -387,7 +407,9 @@ impl Host for Player<'_> {
         crate::output::log(format!("updating the game folder: {}", why.why()));
         let kind = match why {
             RebuildReason::NotBuilt => crash::build_report::FIRST_BUILD,
-            RebuildReason::Builder | RebuildReason::Shaders | RebuildReason::NoStamp => crash::build_report::UPDATE,
+            RebuildReason::Builder | RebuildReason::Shaders | RebuildReason::NoStamp | RebuildReason::Streamline => {
+                crash::build_report::UPDATE
+            }
             _ => crash::build_report::REBUILD,
         };
         crate::after::build_began(&o, kind);
@@ -714,8 +736,8 @@ pub fn run_with(
                 return status;
             }
         };
-    if let Some((_, _, modules)) = managed {
-        p.upscalers = modules;
+    if let Some(m) = &managed {
+        take_installation(&mut p, m);
     }
     mods_need_import(&profile);
     // (a crash record of an earlier run nobody showed: shown first)
@@ -786,6 +808,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn the_installation_says_whether_it_takes_streamline_and_none_said_is_no() {
+        let d = scratch("managed-streamline");
+        let exe = d.join("Longshot.exe");
+        let profiles = d.join("profiles");
+        std::fs::create_dir_all(profiles.join("default")).unwrap();
+        std::fs::write(profiles.join("default/profile.json"), "{}").unwrap();
+        let with = |streamline: Option<serde_json::Value>| {
+            let mut s = serde_json::json!({"format": 1, "profiles": profiles, "cache": d.join("cache"),
+                                           "upscalers": ["dlss"]});
+            if let Some(v) = streamline {
+                s["streamline"] = v;
+            }
+            std::fs::write(d.join("launcher-instance.json"), s.to_string()).unwrap();
+            managed_play(&exe, "default").map(|m| m.3)
+        };
+        assert_eq!(with(None), Ok(false), "an earlier launcher's file: no Streamline");
+        assert_eq!(with(Some(serde_json::json!(false))), Ok(false));
+        assert_eq!(with(Some(serde_json::json!(true))), Ok(true));
+        assert_eq!(with(Some(serde_json::json!("yes"))), Err("Invalid installation streamline".to_string()));
+        // (and the profile played takes it, with the installation's upscalers)
+        let mut p = build_driver::play::Profile::default();
+        take_installation(&mut p, &(d.clone(), d.clone(), vec![Upscaler::Dlss], true));
+        assert!(p.streamline && p.upscalers == [Upscaler::Dlss]);
+        take_installation(&mut p, &(d.clone(), d.clone(), vec![], false));
+        assert!(!p.streamline && p.upscalers.is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

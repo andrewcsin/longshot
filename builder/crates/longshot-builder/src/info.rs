@@ -12,7 +12,7 @@
 //!  "profile": {"dir", "exists", "name", "color", "version", "game", "last_played", "copy_of", "start_slot",
 //!              "upscalers": [...], "keys": [every key in the file]},
 //!  "build": {"folder", "present", "up_to_date", "stale": null | "<why>", "builder", "stamp": {...} | null,
-//!            "game", "upscalers"},
+//!            "game", "upscalers", "streamline": "placed" | "kept" | "skipped" | null},
 //!  "features": [...],                        (the game's, as capabilities.game: longshot_version.txt's features= today)
 //!  "game": {"path": "<the profile's copy, resolved>" | null, "exists": bool},
 //!  "upscalers": [...]}                       (the profile's)
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
-pub const BUILDER_CAPABILITIES: [&str; 12] = [
+pub const BUILDER_CAPABILITIES: [&str; 13] = [
     "play",
     "profiles",
     "fetch",
@@ -39,6 +39,7 @@ pub const BUILDER_CAPABILITIES: [&str; 12] = [
     "mod",
     "channel",
     "storage",
+    "streamline",
 ];
 
 /// Who is asked: this program and what it carries.
@@ -101,6 +102,7 @@ pub fn answer(me: &Me<'_>, profile: &Path, get: &dyn Fn(&str) -> Option<String>)
                                                                           "game": s.game, "mods": s.mods})),
         "game": rec.as_ref().map(|r| serde_json::to_value(&r.game).unwrap_or(Value::Null)),
         "upscalers": rec.as_ref().map(|r| r.upscalers.iter().map(|u| u.name()).collect::<Vec<_>>()),
+        "streamline": rec.as_ref().and_then(|r| r.streamline.clone()),
     });
     let game = p.as_ref().and_then(|p| p.game_in(profile));
     let mut m = serde_json::Map::new();

@@ -494,6 +494,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         env_settings.windows,
         env_settings.ngx_sdk.as_deref(),
         env_settings.sl_sdk.is_some(),
+        o.streamline,
         &layout::cache_root(crate::env_os),
         &p.out,
         r,
@@ -668,6 +669,11 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     for u in [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess].into_iter().filter(|u| !o.upscalers.contains(u)) {
         remove.extend(runtimes::game_folder_files(u, windows, &p.out));
     }
+    // (Streamline's runtime not placed by this build (not asked for, left out): the one the builder put there before
+    // goes, so the game never loads a runtime this build was not made with; kept, the player's stays with the rest)
+    if !runtimes::streamline_stays(fetched.streamline) {
+        remove.extend(runtimes::streamline_files(&p.out));
+    }
     // Only the manifest can authorize removing a loose file from a previous build.
     for (_, dst) in &files {
         if let Ok(rel) = dst.strip_prefix(p.out.join("data")) {
@@ -764,6 +770,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let mut record = Record::new(&release, &o.game, &o.upscalers);
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
+    record.streamline = fetched.streamline.map(str::to_string);
     record.write(&p.out)?;
     clock.done("finish");
     let total = clock.t0.elapsed().as_secs_f64();

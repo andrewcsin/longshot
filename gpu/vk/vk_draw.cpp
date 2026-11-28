@@ -9142,6 +9142,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // (longshot: a watched program's last draw, gfx.programs.seen, even if a skip or a pipeline not yet made leaves this draw
     // out below; nothing with none watched)
     program_hooks_drawn(cp->key);
+    if (dev.policy.maxwell_bc4_pass_split && cp->key == 0xdc5db6b9f2ab0da3ull) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true, std::memory_order_relaxed))
+            logf("vk: Quadro M2000M: ending the pass before Deku Tree BC4 web draw %016llx",
+                 (unsigned long long)cp->key);
+        end_pass(cmd);
+    }
     if (skip_live(cp->key)) return;   // (EvilOOT, RX_VK_SKIP_FILE)
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
         // (the game's 53509044401d78d2, by default only while its targets have no view: 128 draws, once while an area loads, that render

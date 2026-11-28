@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
         puts("audio source load (no archives): ok");
         return 0;
     }
-    assert(strstr(logged, "audio: 6 sounds routed from 4 archives (route 1: 1, route 2: 1, route 3: 1, route 4: 2, route 10: 1)"));
+    assert(strstr(logged, "audio: 7 sounds routed from 4 archives (route 1: 1, route 2: 2, route 3: 1, route 4: 2, route 10: 1)"));
     assert(strstr(logged, "audio: 5 routes with sounds, 4 of 5 sound archives read"));   /* (the count a run shows) */
     assert(strstr(logged, "Item_Broken.bars.zs is not read as a sound archive"));
     assert(!strstr(logged, "Tree_Old"));                              /* an archive no route wants is not opened */
@@ -119,6 +119,13 @@ int main(int argc, char **argv) {
     /* a mono sound (a footstep's kind) played again and again: found right behind its header, never searched far */
     far_asks = 0;
     for (int i = 0; i < 100; i++) assert(hos_audio_source_of(lock_on, &crc) == R_CALL && crc == 0xb2db631e);
+    assert(far_asks == 0);
+    /* a stereo wave kept as a prefetch (the menu's sounds, the ocarina's; SE_Fox_Emote01 at 0x8000): its first channel,
+       then its second by the address the first one's header gave, never searched far (issue 2725: the second was not
+       routed, and stayed on the TV) */
+    const uint64_t pre = bars + 0x8000 + 0xc0, pre2 = pre + 0x1c40;
+    assert(hos_audio_source_of(pre, &crc) == R_RUN && crc == 0x5eed2725);
+    assert(hos_audio_source_of(pre2, &crc) == R_RUN && crc == 0x5eed2725);
     assert(far_asks == 0);
     /* a later channel queued before its wave's first: found as far as main looked, once; then by its address, every play */
     for (int i = 0; i < 10; i++) assert(hos_audio_source_of(fly2, &crc) == R_RUN && crc == 0x7da57872);
@@ -148,7 +155,7 @@ int main(int argc, char **argv) {
     moved = 1, generation++;
     logged[0] = 0;
     hos_audio_source_load();
-    assert(strstr(logged, "audio: 6 sounds routed from 4 archives (route 1: 1, route 2: 2, route 4: 2, route 10: 1)"));
+    assert(strstr(logged, "audio: 7 sounds routed from 4 archives (route 1: 1, route 2: 3, route 4: 2, route 10: 1)"));
     assert(hos_audio_source_of(lock_on, &crc) == R_RUN && crc == 0xb2db631e);
     puts("audio source load: ok");
     return 0;
@@ -156,12 +163,15 @@ int main(int argc, char **argv) {
 '''
 
 
-def bwav(crc, channels, each=0x1c40):
+def bwav(crc, channels, each=0x1c40, prefetch=False):
+    """prefetch: the game's prefetch layout for a long sound, each channel's +0x30 where its samples are in the whole
+    wave (past this one) and its +0x34 where they are here; otherwise both are here"""
     first = (0x10 + channels * 0x4c + 0x3f) & ~0x3f
     head = b"BWAV" + struct.pack("<HHIHH", 0xfeff, 1, crc, 1, channels)
     for ch in range(channels):
         at = first + ch * each
-        head += struct.pack("<HHIII", 1, 0, 48000, 14336, 14336) + bytes(32) + struct.pack("<II", at, at) + bytes(0x4c - 0x38)
+        whole = at + ch * 0x8000 if prefetch else at
+        head += struct.pack("<HHIII", 1, 0, 48000, 14336, 14336) + bytes(32) + struct.pack("<II", whole, at) + bytes(0x4c - 0x38)
     return head.ljust(first, b"\0") + bytes((i * 7) & 0xff for i in range(channels * each))
 
 
@@ -172,15 +182,15 @@ def amta(name):
 
 
 def bars(assets, wave_at=None):
-    """assets: (name, crc, channels or 0 for no wave); wave_at: fixed offsets for the waves"""
+    """assets: (name, crc, channels or 0 for no wave[, prefetch]); wave_at: fixed offsets for the waves"""
     count = len(assets)
     out = bytearray(b"BARS" + struct.pack("<IHHI", 0, 0xfeff, 0x102, count) + bytes(4 * count) + bytes(8 * count))
     pairs = []
     metas = []
-    for name, _, _ in assets:
+    for name, *_ in assets:
         metas.append(len(out))
         out += amta(name)
-    for i, (_, crc, channels) in enumerate(assets):
+    for i, (_, crc, channels, *prefetch) in enumerate(assets):
         if not channels:
             pairs.append((metas[i], 0xffffffff))
             continue
@@ -188,7 +198,7 @@ def bars(assets, wave_at=None):
         assert at >= len(out)
         out += bytes(at - len(out))
         pairs.append((metas[i], at))
-        out += bwav(crc, channels)
+        out += bwav(crc, channels, prefetch=bool(prefetch and prefetch[0]))
     for i, (a, w) in enumerate(pairs):
         struct.pack_into("<II", out, 0x10 + 4 * count + 8 * i, a, w)
     struct.pack_into("<I", out, 4, len(out))
@@ -226,7 +236,8 @@ def main():
     args = parser.parse_args()
     # (made-up archives and names: the routes are the test's own)
     navi = bars([("SE_Fox_Call", 0xb2db631e, 1), ("SE_Fox_Run", 0x7da57872, 2), ("SE_Dm_Fox_Bed_02", 0xa4a6a6ef, 1),
-                 ("SE_Fox_Emote00", 0x62e5b743, 0)], wave_at=[0x200, 0x2000, 0x6000, None])
+                 ("SE_Fox_Emote00", 0x62e5b743, 0), ("SE_Fox_Emote01", 0x5eed2725, 2, True)],
+                wave_at=[0x200, 0x2000, 0x6000, None, 0x8000])
     archives = {
         "Npc_Fox": navi,
         "VO_en_Fox": bars([("VO_en_Fox_Hey01", 0x0c6a85b0, 1)]),

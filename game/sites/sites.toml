@@ -2018,6 +2018,22 @@ signature_offset = 0xa7c
 signature = "3dc00126 91072389"   # (ldr q6, [x9]; add x9, x28, #0x1c8)
 builds.e0f3ccfa = { fn = "f_806dc520", offset = 0xa7c }
 
+# Foliage impostors on the performance path (#2736; game/crates/game-core/src/engine.rs on_foliage_impostor_flags).
+[[site]]
+name = "foliage.impostorFlags"
+engine = "hos_site_foliage_impostor_flags"
+doc = "Build the performance-mode foliage flags while preserving the scene's impostor transition setting"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["w8:u32:sceneFlags", "w9:u32:performanceFlags"]
+# e0f3ccfa: the performance path forces every change of impostor view to finish in one update (bit 16 of w9 set). The
+# callback puts the scene's choice for that bit (w8) back before the game selects its quality flags, which also keeps
+# an explicit request to skip the fade.
+signature_offset = 0x388
+signature = "12137909 721d055f 32100129 1a890108"
+builds.e0f3ccfa = { fn = "f_80587c80", offset = 0x390 }
+
 # ---- The output size (the Insert menu's Output resolution, host/nn_applet.c hos_output_size; 2560 x 1440 as the game
 # ships) and what grows with it: the window's and the frame's sizes, the 3D's largest size, the render targets' GPU pool
 # (hos_rt_pool_size, the host's policy, with the sun shadows' grant) and the "Graphics" heap that holds it; and a native

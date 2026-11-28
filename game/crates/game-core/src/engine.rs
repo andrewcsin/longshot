@@ -91,6 +91,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
         rust("jitter.viewRows", on_jitter_view_rows),
         rust("jitter.viewRowX", on_jitter_view_row_x),
         rust("jitter.viewRowY", on_jitter_view_row_y),
+        rust("foliage.impostorFlags", on_foliage_impostor_flags),
     ];
     v.extend(features());
     v
@@ -298,6 +299,17 @@ fn on_jitter_view_row_y(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
+/// `foliage.impostorFlags` (after the performance path's flags are built, #2736): the performance path forces every
+/// change of impostor view to finish in one update (bit 16); the scene's choice for that bit (w8) is put back in w9, so
+/// the views blend as the scene asks and an explicit request to skip the fade stays.
+fn on_foliage_impostor_flags(cx: &mut SiteCx<'_, '_>) -> i32 {
+    const SKIP_FADE: u32 = 1 << 16;
+    let g = cx.guest();
+    let (scene, performance) = (g.w(8), g.w(9));
+    g.set_x(9, u64::from((performance & !SKIP_FADE) | (scene & SKIP_FADE)));
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +326,26 @@ mod tests {
     fn run_site(name: &str, regs: &mut guest::Ctx) -> i32 {
         let callback = callbacks().into_iter().find(|cb| cb.site == name);
         callback.as_ref().zip(SiteId::by_name(name)).map_or(0, |(cb, site)| cb.handler.run_for_test(site, regs))
+    }
+
+    #[test]
+    fn foliage_keeps_the_scenes_fade_choice() {
+        // (#2736's check, tests/test_foliage_impostor_flags.py on main: every bit, a skipped fade or not)
+        const SKIP_FADE: u64 = 1 << 16;
+        const QUALITY_BIT: u64 = 1 << 12;
+        for bit in 0..32 {
+            for reset in [false, true] {
+                let mut scene = (1u64 << bit) | QUALITY_BIT;
+                scene = if reset { scene | SKIP_FADE } else { scene & !SKIP_FADE };
+                let alternate = (scene ^ 0xa5a5_a5a5) & !QUALITY_BIT;
+                let mut regs = guest::Ctx::zeroed();
+                regs.x[8] = scene;
+                regs.x[9] = alternate | SKIP_FADE;
+                assert_eq!(run_site("foliage.impostorFlags", &mut regs), 0);
+                assert_eq!(regs.x[8], scene, "the scene's flags kept");
+                assert_eq!(regs.x[9], (alternate & !SKIP_FADE) | (scene & SKIP_FADE), "bit {bit}, reset {reset}");
+            }
+        }
     }
 
     #[test]

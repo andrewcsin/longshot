@@ -153,6 +153,7 @@ shadow.fitSplits	system/shadows
 jitter.viewRows	core
 jitter.viewRowX	core
 jitter.viewRowY	core
+foliage.impostorFlags	core
 output.nativeRebuild	core
 output.windowSize	core
 output.displayList	core

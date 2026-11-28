@@ -455,7 +455,7 @@ In the pack's tree is **the game's Rust**, `liblongshot_rs.a` built from that tr
 `longshot-rs/prebuilt/<platform>/` (the release builds it, `scripts/longshot_builder.py game-rust`, and adds it,
 `release sources --add`; `from-source` does the same for the builder it makes): a build of the tree the program carries
 links it, and compiles no Rust; a build of any other tree, a checkout's, compiles the tree's own with cargo ([what builds
-again](build.md#what-builds-again)). `longshot-builder sources` says whether the program carries it (`the game's Rust: carried for <platform>`).
+again](build.md#what-builds-again)), on a thread of its own beside the C's compile, the links waiting for it. `longshot-builder sources` says whether the program carries it (`the game's Rust: carried for <platform>`).
 
 The pack is made of members, each a zstd frame of its own (`tree/<part>`, `tools/<name>`), so that a release whose tools
 or most of whose sources did not change has the same bytes there, and a delta from the last release is small (about

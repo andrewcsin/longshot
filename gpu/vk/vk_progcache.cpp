@@ -372,8 +372,23 @@ RecordedStore open_recorded(const StoreRecord& rec) {
         // (nor without its index: Store::open would make the store again over its pack, which main, not looking there,
         // leaves as it is)
         if (at(dir / "spirv.idx", fs::file_type::regular) <= 0) return RecordedStore::unknown;
+        // (the two heads read first, as the store keeps them (its magic, its version, its id): another store's pack there is
+        // one made again, so the cache's is gone; a head that is not whole, of another version, or an index of another id
+        // than its pack, is a store Store::open would make again over the pack: not opened, not known)
+        const auto head_id = [](const fs::path& p, uint32_t magic) -> int64_t {
+            FILE* f = fopen(p.string().c_str(), "rb");
+            if (!f) return -1;
+            uint32_t h[4]{};
+            const bool whole = fread(h, 4, 4, f) == 4;
+            fclose(f);
+            return whole && h[0] == magic && h[1] == spirv_pack::kVersion ? (int64_t)h[2] : -1;
+        };
+        const int64_t pack_id = head_id(dir / "spirv.pack", spirv_pack::kPackMagic);
+        const int64_t idx_id = head_id(dir / "spirv.idx", spirv_pack::kIdxMagic);
+        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;
+        if (pack_id != rec.id) return RecordedStore::gone;   // (made again since: the cache's SPIR-V is not in it)
         if (!store.open(rec.folder)) return RecordedStore::unknown;
-        if (store.id() != rec.id) {   // (made again since: the cache's SPIR-V is not in it)
+        if (store.id() != rec.id) {   // (made again by this open: a damage its heads did not show)
             store.close();
             return RecordedStore::gone;
         }
@@ -421,8 +436,8 @@ void disk_init() {
                 return;
             }
         }
-        // (a start that goes without the cache gives its lock back: a Longshot or a preparation started meanwhile that finds
-        // the cache's store may take it)
+        // (a start that goes without the cache because the store its record names is out of reach gives its lock back: a
+        // Longshot or a preparation started meanwhile that finds that store may take it. Any other start keeps it, as before)
         // (unlocked first: the system lets a closed handle's lock go when it gets to it, so a start right after could still
         // find it held)
         const auto let_lock_go = [&] {
@@ -518,7 +533,7 @@ void disk_init() {
                 fclose(f);
                 logf("vk: program cache %s: the shader store it names (%08x) did not open: this run without the cache, kept for "
                      "the next", path.c_str(), head[1]);
-                let_lock_go();
+                if (record_unknown) let_lock_go();   // (without a record, as before: held to the end)
                 return;
             }
             // (records naming a store that is gone, or another: their SPIR-V is not there to read. The whole file starts over,

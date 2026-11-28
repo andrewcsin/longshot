@@ -28,7 +28,7 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
   a recorded store reached through a link and .. (Linux): that store, not the
   default; a pipe where the record goes (Linux): not read; a store folder ending in a backslash (Linux): recorded and reached;
 - as before: the variable naming another store (one made again) starts the file over; LONGSHOT_SHADER_STORE=0, no store and
-  the file of a store started over; a cache of another stamp starts over; a store that does not open: kept, lock given back.
+  the file of a store started over; a cache of another stamp starts over; a store that does not open: kept, lock held (as main).
 
 Broken variants that must fail (the cut changed): a recorded store out of reach started over (a store opened anyway); a
 folder with no record kept (round 1's rule); a record taken with no cache of this translator (a translator update passing
@@ -36,7 +36,8 @@ over the default's copy); the record not read; the record not written; a record 
 recorded folder that has none; a folder out of reach taken as deleted; a lookup that failed taken as no store (Linux, not
 root); a recorded folder without its store taken as deleted; the keep needing a default folder; a record with a control
 character taken; a relative record taken; the writer
-taking a tab (Linux); the lock kept when no store opened; a Linux folder ending in a backslash recorded;
+taking a tab (Linux); the lock kept when the record's store is out of reach; the lock given back without a record; a store whose
+index head is not whole opened; a Linux folder ending in a backslash recorded;
 a spelling with .. recorded as given (Linux); a recorded store without its index opened; a relative folder recorded as
 given. (Not covered by a case: a record longer than the reader's 4 KB, which needs a working folder past
 PATH_MAX.) --source runs it on another
@@ -299,6 +300,19 @@ def run_cases(exe, tmp):
           (c.cache / "longshot_programs.bin").read_bytes() == before and (c.built / "spirv.pack").read_bytes() == pack_before,
           o)
 
+    # (d10) the recorded store's index cut to nothing (its pack whole): not known, kept, the pack left as it is
+    c = Case(exe, tmp, "empty-index")
+    c.store(c.default)
+    a = c.store(c.built)
+    before = cache_file(c.cache / "longshot_programs.bin", a)
+    pack_before = (c.built / "spirv.pack").read_bytes()
+    (c.built / "spirv.idx").write_bytes(b"")
+    c.write_record(a, c.built)
+    o = c.start()
+    check("a recorded store with an empty index: the file kept, the pack left as it is",
+          (c.cache / "longshot_programs.bin").read_bytes() == before and (c.built / "spirv.pack").read_bytes() == pack_before,
+          o)
+
     # (d8) no default folder at all (no LOCALAPPDATA / HOME), the record's store out of reach: kept
     c = Case(exe, tmp, "no-home")
     before = cache_file(c.cache / "longshot_programs.bin", 0x0BADF00D)
@@ -330,7 +344,7 @@ def run_cases(exe, tmp):
     r = subprocess.run([str(exe), "start", str(c.cache)], capture_output=True, text=True, timeout=60, cwd=c.cache, env=c.env)
     check("a relative record: taken as none (the file starts over)", "prepared again" in r.stdout, r.stdout)
 
-    # (d3) the default store does not open this run (its folder is a file): kept for the next, the lock given back
+    # (d3) the default store does not open this run (its folder is a file), no record: kept for the next, the lock held (main)
     c = Case(exe, tmp, "unopened")
     a = c.store(c.built)
     before = cache_file(c.cache / "longshot_programs.bin", a)
@@ -339,7 +353,7 @@ def run_cases(exe, tmp):
     o = c.start()
     check("no store opened: the cache file's bytes as they were", (c.cache / "longshot_programs.bin").read_bytes() == before, o)
     check("no store opened: kept for the next (the old line)", "did not open" in o["log"] and o.get("disk_on") == "0", o)
-    check("no store opened: the cache's lock given back", o.get("lock_free") == "1", o)
+    check("no store opened, no record: the cache's lock held, as main", o.get("lock_free") == "0", o)
 
     # (e) the variable names the build's store (the builder's starts): kept, the record written
     c = Case(exe, tmp, "named")
@@ -502,11 +516,11 @@ BROKEN = [
     ("the record not written", "if (disk_on && store_on) write_store_record(store.id(), store.folder());", ""),
     ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
      "const bool rec_ok = !rec.folder.empty() && wanted;"),
-    ("a store made in a recorded folder that has none",
-     "        if (!pack) return RecordedStore::unknown;\n"
-     "        // (nor without its index: Store::open would make the store again over its pack, which main, not looking there,\n"
-     "        // leaves as it is)\n"
-     "        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
+    ("a store made in a recorded folder that has none (every guard before Store::open gone)",
+     [("        if (!pack) return RecordedStore::unknown;\n", ""),
+      ("        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
+      ("        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", ""),
+      ("        if (pack_id != rec.id) return RecordedStore::gone;", "")], None),
     ("a recorded folder without its store taken as deleted", "        if (!pack) return RecordedStore::unknown;\n",
      "        if (!pack) return RecordedStore::gone;\n"),
     ("the keep needing a default folder (no HOME)", "(!spirv_pack::default_dir().empty() || record_unknown)",
@@ -518,14 +532,19 @@ BROKEN = [
     ("a relative record taken", "if (!std::filesystem::path(s.substr(9)).is_absolute()) return r;", ""),
     ("the writer taking a tab", "        if ((unsigned char)ch < 0x20) return;\n", "        if (ch && false) return;\n",
      not WINDOWS),
-    ("the lock kept when no store opened",
-     "the next\", path.c_str(), head[1]);\n                let_lock_go();\n", "the next\", path.c_str(), head[1]);\n"),
+    ("the lock kept when the record's store is out of reach", "                if (record_unknown) let_lock_go();",
+     "                if (false) let_lock_go();"),
+    ("the lock given back without a record", "                if (record_unknown) let_lock_go();",
+     "                let_lock_go();"),
+    ("a store whose index head is not whole opened (made again over its pack)",
+     "        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", ""),
     ("a Linux folder ending in a backslash recorded", "if (!where.empty() && where.back() == '\\\\') return;", ";",
      not WINDOWS),
     ("a spelling with .. recorded as given (Linux)",
      "if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;", ";", not WINDOWS),
     ("a recorded store without its index opened (made again over its pack)",
-     "        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
+     [("        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
+      ("        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", "")], None),
     ("a relative folder recorded as given", "where = record_form(p.string());", "where = record_form(folder);"),
 ]
 
@@ -550,9 +569,12 @@ def main():
                 if runs and not runs[0]:
                     print("broken variant not run here (its case needs Linux, some as a user that is not root): " + what)
                     continue
-                if text.count(old) != 1:
-                    raise SystemExit("FAIL: broken variant '%s': its text is not once in the cut: %s" % (what, old))
-                exe = build(args.cxx, text.replace(old, new), Path(tmp) / ("broken%d" % i))
+                broken = text
+                for o, n in (old if isinstance(old, list) else [(old, new)]):   # (a list: several places changed together)
+                    if broken.count(o) != 1:
+                        raise SystemExit("FAIL: broken variant '%s': its text is not once in the cut: %s" % (what, o))
+                    broken = broken.replace(o, n)
+                exe = build(args.cxx, broken, Path(tmp) / ("broken%d" % i))
                 found = run_cases(exe, Path(tmp) / ("cases%d" % i))
                 if not found:
                     raise SystemExit("FAIL: broken variant passes: " + what)

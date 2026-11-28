@@ -956,9 +956,10 @@ MENU_MODULE(hdr) {
 - **Kinds**: Choice, Toggle, Slider, headings, Action (a button: `on_activate`, `verb`, `confirm`) and Page (`opens`).
 - **Hooks** instead of checks by label elsewhere: `shown`, `locked`, `text`, `hint`, `step_fn`, `on_change`,
   `on_activate`, `restart_value`, `stops_at_ends`, `restart`, `preset_exempt`.
-- **What needs the renderer is fenced**: the checks compile every module with `MENU_LAYOUT_ONLY`, without Vulkan. Such
-  code goes under `#ifndef MENU_LAYOUT_ONLY` and its hooks are `MENU_HOOK(...)`. What a module asks of the renderer is
-  declared in `menu_module.h`'s "what modules ask the renderer" section.
+- **What needs the renderer is fenced**: such code goes under `#ifndef MENU_LAYOUT_ONLY` and its hooks are
+  `MENU_HOOK(...)`. What a module asks of the renderer is declared in `menu_module.h`'s "what modules ask the renderer"
+  section. `tests/test_menu_hooks.py` builds the upscaler and Quality preset modules without `MENU_LAYOUT_ONLY`, over
+  stand-ins for those calls (`tests/menu_hooks/`), and checks their help, locks, appliers and preset engine by behaviour.
 - **Room for 256** module rows and headings (`kModuleRowsMax`, `tests/test_menu_module_slots.py`).
 
 ### The game's rows

@@ -112,3 +112,15 @@ fn the_runs_settings_are_read_as_the_files_and_the_highest_wins() {
     let listed = list(&s);
     assert!(listed.contains("system/gameplay:game_speed = \"real-time\""), "{listed}");
 }
+
+#[test]
+fn a_choice_index_or_a_slider_value_out_of_range_is_left_out() {
+    let s = schema();
+    let mut bad = Vec::new();
+    let (past, _) = crate::run_set::parse("system/gameplay:game_speed=99,system/gameplay:game_speed=-1");
+    assert!(overrides(&s, &past, &[], &BTreeMap::new(), &mut bad).is_empty(), "past its choices");
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    let (sharp, _) = crate::run_set::parse("system/graphics:sharpness=100000");
+    assert!(overrides(&s, &sharp, &[], &BTreeMap::new(), &mut bad).is_empty(), "past the slider's end");
+    assert_eq!(bad.len(), 2, "{bad:?}");
+}

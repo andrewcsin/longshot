@@ -1348,13 +1348,17 @@ mod tests {
             "system/gameplay:game_speed=0,system/graphics:output_res=640x480,system/graphics:upscaling=9",
         );
         let env = settings_file::overrides(&settings_file::Schema::native(), &cli, &[], &set, &mut bad);
-        assert!(bad.is_empty(), "{bad:?}");
+        assert!(bad.len() == 1 && bad[0].contains("upscaling=9"), "a choice past its end is left out: {bad:?}");
         assert!(env.contains(&("output_res".to_owned(), "1920x1080".to_owned())), "--set over LONGSHOT_SET");
         // (a current file: one from before OPTIONS_VERSION is migrated, its version and new defaults written)
         let file = format!("game_speed=1\noutput_res=3840x2160\noptions_version={OPTIONS_VERSION}\n");
         let d = doc(&file, &env);
         let s = d.snapshot();
-        assert_eq!((s.game_speed, s.output_res_w, s.output_res_h, s.upscaling), (0, 1920, 1080, 2));
+        assert_eq!(
+            (s.game_speed, s.output_res_w, s.output_res_h, s.upscaling),
+            (0, 1920, 1080, 0),
+            "upscaling=9 left out: the file's"
+        );
         assert_eq!(d.line("game_speed").as_deref(), Some("0"), "the service reads the run's value");
         // (the renderer hands back the value it was given: nothing changes, nothing is written)
         d.from_renderer("game_speed", "0");

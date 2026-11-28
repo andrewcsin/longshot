@@ -197,7 +197,7 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
             SettingKind::Choice { .. } if choice_names(d).is_some() => {
                 Err("a number for a choice (its name)".to_owned())
             }
-            _ => Ok(n.to_string()),
+            _ => in_range(d, *n),
         },
         Value::Float(f) if matches!(d.kind, SettingKind::Number { .. }) => Ok(f.to_string()),
         Value::String(s) if d.native.codec == Codec::Size => {
@@ -219,11 +219,29 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
                 _ => Err(format!("\"{s}\" for a toggle (true or false)")),
             },
             None if matches!(d.kind, SettingKind::Choice { .. } | SettingKind::Slider { .. }) => {
-                s.trim().parse::<i64>().map(|n| n.to_string()).map_err(|_| format!("\"{s}\" for a number"))
+                s.trim().parse::<i64>().map_err(|_| format!("\"{s}\" for a number")).and_then(|n| in_range(d, n))
             }
             None => Ok(s.clone()),
         },
         _ => Err("not a value of a setting".to_owned()),
+    }
+}
+
+/// A choice's or a slider's line value `n` as its text, `Err` when it is past the choices (the setting's first and
+/// one a choice; a choice whose options the PC fills in has no end known here) or the slider's ends.
+fn in_range(d: &SettingDecl, n: i64) -> Result<String, String> {
+    match &d.kind {
+        SettingKind::Slider { lo, hi, .. } if !(*lo..=*hi).contains(&n) => Err(format!("{n} is not from {lo} to {hi}")),
+        SettingKind::Choice { choices, .. } => {
+            let count = i64::try_from(choices.len()).unwrap_or(i64::MAX);
+            let first = d.native.first;
+            if n < first || (count > 0 && n - first >= count) {
+                Err(format!("choice {} is not one of its {count}", n - first))
+            } else {
+                Ok(n.to_string())
+            }
+        }
+        _ => Ok(n.to_string()),
     }
 }
 
@@ -436,7 +454,13 @@ fn one_value(schema: &Schema, id: &str, key: &str, value: &str, bad: &mut Vec<St
         (Value::Integer(n), SettingKind::Toggle) => Value::Boolean(*n != 0),
         // (a choice's index, as LONGSHOT_SET has always taken it: its line is the setting's first plus it)
         (Value::Integer(n), SettingKind::Choice { .. }) => {
-            return Some((line.to_owned(), d.native.first.saturating_add(*n).to_string()));
+            return match in_range(d, d.native.first.saturating_add(*n)) {
+                Ok(t) => Some((line.to_owned(), t)),
+                Err(why) => {
+                    bad.push(format!("{id}:{key}={value}: {why}"));
+                    None
+                }
+            };
         }
         _ => v,
     };

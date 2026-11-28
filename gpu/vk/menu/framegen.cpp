@@ -218,29 +218,30 @@ const char* tx_reflex(int v) {
     return t[reflex_available() ? std::clamp(v, 0, 2) : 0];
 }
 /// Reflex: on the value (the row is shown only where Reflex runs: row_shown). While NVIDIA Streamline makes DLSS FG's
-/// frames its own Reflex runs in place of the renderer's, at least at On, at On + Boost with the GPU's clocks kept up
-/// (vk_dlssg.cpp apply_reflex), and with Reflex's frame limit under V-Sync On and Auto only while DLSS-G makes frames
-/// (frame_limit_us: none with Frame generation Off, nor while the game's own menus pause it): the lines say so in place of
-/// the driver's. Variants: the value's, then Streamline's (at On and On + Boost: DLSS-G making none, then making frames)
+/// frames its own Reflex runs in place of the renderer's, at least at On (Off is On), at On + Boost with the GPU's clocks
+/// kept up (vk_dlssg.cpp apply_reflex), and with Reflex's frame limit under V-Sync On and Auto only while DLSS-G makes
+/// frames, whatever the row (frame_limit_us: none with Frame generation Off, nor while the game's own menus pause it): the
+/// lines say so in place of the driver's. The limit is said for this menu closed: it is read with the menu open, where
+/// DLSS-G is off, and the limit with it (dlssg_before_present), while dlssg_making() keeps the value it had. Variants: the
+/// value's, then Streamline's (DLSS-G making none, then making frames)
 const char* hn_reflex(int v, int variant) {
     static const char* const t[] = {"The game as without it.", "The driver paces the frames for less latency.",
                                     "As On, and the GPU's clocks are kept up as well."};
-    static const char* const sl_off = "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.";
-    static const char* const sl[2][2] = {   // ([On, On + Boost][DLSS-G making none, making frames])
+    static const char* const sl[3][2] = {   // ([Off, On, On + Boost][DLSS-G making none, making frames])
+        {"NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
+         "NVIDIA Streamline keeps Reflex on: Off is On here. With this menu closed and V-Sync On or Auto, the frames shown "
+         "stay just under the display's refresh (116 FPS at 120 Hz)."},
         {"Through NVIDIA Streamline: the driver paces the frames for less latency.",
-         "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under the display's refresh (116 FPS "
-         "at 120 Hz)."},
+         "Through NVIDIA Streamline. With this menu closed and V-Sync On or Auto, the frames shown stay just under the "
+         "display's refresh (116 FPS at 120 Hz)."},
         {"Through NVIDIA Streamline: the driver paces the frames for less latency, and the GPU's clocks are kept up.",
-         "Through NVIDIA Streamline, the GPU's clocks kept up. With V-Sync On or Auto, the frames shown stay just under the "
-         "display's refresh (116 FPS at 120 Hz)."}};
+         "Through NVIDIA Streamline, the GPU's clocks kept up. With this menu closed and V-Sync On or Auto, the frames shown "
+         "stay just under the display's refresh (116 FPS at 120 Hz)."}};
     const int k = std::clamp(v, 0, 2);
-    if (variant < 0) {
-        if (!dlssg_active()) return t[k];
-        return k == 0 ? sl_off : sl[k - 1][framegen_maker() == FgMaker::Dlss ? 1 : 0];   // (dlssg_making() == 1)
-    }
+    if (variant < 0)
+        return dlssg_active() ? sl[k][framegen_maker() == FgMaker::Dlss ? 1 : 0] : t[k];   // (dlssg_making() == 1)
     if (variant == 0) return t[k];
-    if (k == 0) return variant == 1 ? sl_off : nullptr;
-    return variant <= 2 ? sl[k - 1][variant - 1] : nullptr;
+    return variant <= 2 ? sl[k][variant - 1] : nullptr;
 }
 const char* tx_antilag(int v) { return antilag_available() && v ? "On" : "Off"; }
 /// Anti-Lag 2: on the value (the row is shown only where Anti-Lag 2 runs: row_shown)

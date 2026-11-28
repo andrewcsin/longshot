@@ -329,8 +329,9 @@ change without Streamline, is at once.
 **What the menu says.** Running, DLSS FG's name on the Frame generation by row is DLSS FG (Streamline)
 (`framegen_dlss_name`); the FPS counter says DLSS FG (`framegen_maker_name`: under the banner while the menu is open, a
 longer name covers the help box's title at Large in a 16:9 window). The row's line at DLSS FG says Streamline makes the frames, and NVIDIA Reflex's
-line says Off is On, at On + Boost that the GPU's clocks are kept up, and the frame limit below only while DLSS-G makes
-frames (not with Frame generation Off, nor paused in the game's own menus). Not started, where it could start (its files there, DLSS FG running here
+line says Off is On, at On + Boost that the GPU's clocks are kept up, and, at Off as at On, the frame limit below only
+while DLSS-G makes frames (not with Frame generation Off, nor paused in the game's own menus), for the menu closed: the
+line is read with the Insert menu open, which turns DLSS-G off and the limit with it. Not started, where it could start (its files there, DLSS FG running here
 as far as NGX knows) and the rows ask DLSS FG with a temporal Upscaler other than DLSS or DLAA (FSR 3.1, FSR 4, XeSS;
 no switch choosing it), NGX makes the frames and the row's line says DLSS or DLAA brings Streamline in
 (`dlssg_upscaler_keeps_out`, `dlssg_rules::upscaler_keeps_out`). A game without Streamline, its files missing,

@@ -124,11 +124,12 @@ class Case:
         p = self.cache / "longshot_shader_store.txt"
         if not p.is_file():
             return None
-        line = p.read_text(encoding="utf-8").strip()
+        line = p.read_bytes().decode("mbcs" if WINDOWS else "utf-8", "surrogateescape").strip()   # (as the game wrote it)
         return (int(line[:8], 16), line[9:]) if re.fullmatch(r"[0-9a-f]{8} .+", line) else ("bad", line)
 
     def write_record(self, store_id, folder):
-        (self.cache / "longshot_shader_store.txt").write_text("%08x %s" % (store_id, folder) + chr(10))
+        line = "%08x %s" % (store_id, folder) + chr(10)
+        (self.cache / "longshot_shader_store.txt").write_bytes(line.encode("mbcs" if WINDOWS else "utf-8", "surrogateescape"))
 
 
 def same(a, b):
@@ -233,6 +234,27 @@ def run_cases(exe, tmp):
               (c.cache / "longshot_programs.bin").read_bytes() == before, o)
         check("a recorded store out of reach (%s): the log says so" % label, "out of reach" in o["log"], o["log"])
         check("a recorded store out of reach (%s): no store made there" % label, label == "no access" or not where(c).exists())
+
+    # (d6) the record names a folder that is there and empty (a mount point whose volume is not mounted): not known, kept
+    c = Case(exe, tmp, "empty-mount-point")
+    c.store(c.default)
+    before = cache_file(c.cache / "longshot_programs.bin", 0x11223344)
+    mp = c.home / "mnt" / "store"
+    mp.mkdir(parents=True)
+    c.write_record(0x11223344, mp)
+    o = c.start()
+    check("an empty recorded folder: the cache file's bytes as they were",
+          (c.cache / "longshot_programs.bin").read_bytes() == before, o)
+    check("an empty recorded folder: no store made in it", not any(mp.iterdir()), sorted(x.name for x in mp.iterdir()))
+    # (d7) a record with a NUL in it: taken as none
+    c = Case(exe, tmp, "nul-record")
+    c.store(c.default)
+    a = c.store(c.built)
+    before = cache_file(c.cache / "longshot_programs.bin", a)
+    (c.cache / "longshot_shader_store.txt").write_bytes(("%08x %s" % (a, c.built)).encode("utf-8") + bytes([0]) + bytes([10]))
+    o = c.start()
+    check("a record with a NUL: taken as none, the file kept", (c.cache / "longshot_programs.bin").read_bytes() == before and
+          "no longshot_shader_store.txt" in o["log"], o)
 
     # (d4) the record names the default store and its folder is not there at all (a drive not mounted): no store made
     # there, the file kept for the next
@@ -343,16 +365,18 @@ BROKEN = [
     ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);",
      "const bool rec_ok = !rec.folder.empty();"),
     ("a store made in a recorded folder that has none",
-     "if (!pack) return at(dir, fs::file_type::directory) > 0 ? RecordedStore::gone : RecordedStore::unknown;",
-     "if (false) return RecordedStore::unknown;"),
+     "        if (!pack) {\n", "        if (false) {\n"),
     ("a folder out of reach taken as deleted",
-     "if (!pack) return at(dir, fs::file_type::directory) > 0 ? RecordedStore::gone : RecordedStore::unknown;",
-     "if (!pack) return RecordedStore::gone;"),
+     "if (at(dir, fs::file_type::directory) <= 0) return RecordedStore::unknown;",
+     "if (at(dir, fs::file_type::directory) <= 0) return RecordedStore::gone;"),
     ("a lookup that failed taken as no store", "if (pack < 0) return RecordedStore::unknown;",
      "if (pack < 0) return RecordedStore::gone;",
      NO_ACCESS_CASE),
     ("a recorded default folder not there made again", "if (!disk_zstd && !store_on && !default_unknown) store_on",
      "if (!disk_zstd && !store_on) store_on"),
+    ("an empty recorded folder taken as a deleted store", "return left ? RecordedStore::gone : RecordedStore::unknown;",
+     "return RecordedStore::gone;"),
+    ("a record with a control character taken", "if ((unsigned char)ch < 0x20) return r;", ";"),
     ("a relative record taken", "if (!std::filesystem::path(s.substr(9)).is_absolute()) return r;", ""),
     ("the lock kept when no store opened",
      "the next\", path.c_str(), head[1]);\n                let_lock_go();\n", "the next\", path.c_str(), head[1]);\n"),

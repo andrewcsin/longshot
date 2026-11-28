@@ -276,6 +276,8 @@ StoreRecord store_record() {
     StoreRecord r;
     const std::string s = store_record_line();
     if (s.size() < 10 || s[8] != ' ') return r;
+    for (const char ch : s)   // (a control character, a NUL among them, is no part of a folder this writes)
+        if ((unsigned char)ch < 0x20) return r;
     uint32_t id = 0;
     for (int i = 0; i < 8; i++) {
         const char c = s[i];
@@ -298,6 +300,7 @@ StoreRecord store_record() {
 /// A store's folder without the separator Store::open puts at its end (a drive's root keeps it: "D:" alone is relative)
 std::string record_form(std::string folder) {
 #ifdef _WIN32
+    if (folder.rfind("\\\\?\\", 0) == 0) return folder;   // (an extended path \\?\...: kept as it is, its separator too)
     while (folder.size() > 1 && (folder.back() == '/' || folder.back() == '\\') && !(folder.size() == 3 && folder[1] == ':'))
         folder.pop_back();
 #else
@@ -338,7 +341,7 @@ void write_store_record(uint32_t id, const std::string& folder) {
 bool same_folder(const std::string& a, const std::string& b) {
     std::error_code ec;
     if (std::filesystem::equivalent(std::filesystem::path(a), std::filesystem::path(b), ec)) return true;
-    return record_form(a) == record_form(b);
+    return std::filesystem::path(record_form(a)).lexically_normal() == std::filesystem::path(record_form(b)).lexically_normal();
 }
 /// Where the store the record names is, this start: open (in `store`), not there (its folder, or the folder above it, is
 /// there without it: deleted), or not known (a folder out of reach now, a drive not mounted, a file of it held)
@@ -358,9 +361,17 @@ RecordedStore open_recorded(const StoreRecord& rec) {
         const int pack = at(dir / "spirv.pack", fs::file_type::regular);
         if (pack < 0) return RecordedStore::unknown;
         // (gone only when its folder is there without it: the store's files deleted, as the launcher's Free up space does. A
-        // folder not there at all (a drive or share not mounted, a folder moved) is not known. Not made again there either: a
+        // folder not there at all (a drive or share not mounted, a folder moved), or one with nothing of a store in it, is
+        // not known. Not made again there either: a
         // store made in a folder found empty would only be another one)
-        if (!pack) return at(dir, fs::file_type::directory) > 0 ? RecordedStore::gone : RecordedStore::unknown;
+        if (!pack) {
+            // (and something of the store is left in it, its lock or its index: an empty folder may be a mount point whose
+            // volume is not mounted now)
+            if (at(dir, fs::file_type::directory) <= 0) return RecordedStore::unknown;
+            const bool left =
+                at(dir / "spirv.lock", fs::file_type::regular) > 0 || at(dir / "spirv.idx", fs::file_type::regular) > 0;
+            return left ? RecordedStore::gone : RecordedStore::unknown;
+        }
         if (!store.open(rec.folder)) return RecordedStore::unknown;
         if (store.id() != rec.id) {   // (made again since: the cache's SPIR-V is not in it)
             store.close();

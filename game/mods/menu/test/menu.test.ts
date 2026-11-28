@@ -280,8 +280,8 @@ export default {
     const named = namedKeys();
     assert.equal(new Set(named).size, named.length, "each key once");
     const declared = new Set((game.menu.systemSettings() as Decl[]).map((d) => d.key));
-    // (the Play recording page's rows are the host's recordings; no mod declares the Controls grid's Reset to defaults yet)
-    for (const k of named.filter((k) => !isRecording(k) && k !== "bindings_reset"))
+    // (the Play recording page's rows are the host's recordings)
+    for (const k of named.filter((k) => !isRecording(k)))
       assert.ok(declared.has(k), `${k}: a system mod's setting`);
     assert.ok(links().some((l) => l.link === "controls_page"), "the Controls page's link is controls_page");
   },

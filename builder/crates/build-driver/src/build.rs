@@ -315,7 +315,6 @@ fn finished_files(
         }
     }
     files.push((p.work.image.join("image.bin"), p.out.join("data/image.bin")));
-    files.extend(system_mod_files(&p.root, &p.out)?);
     // (shaderc's: linked into the game's Rust, for the mods' screen effects)
     let shaderc = ["LICENSE.shaderc", "LICENSE.glslang", "LICENSE.spirv-tools", "LICENSE.spirv-headers"];
     for (vendor, licences) in
@@ -343,24 +342,8 @@ impl Drop for StopEarly {
     }
 }
 
-/// The script system mods' files, each to `system_mods/<name>/` in the game folder `out`: every folder of `game/mods`
-/// with a `mod.json` and no crate (Discord status, the mod inspector), its shipped files alone (the schema crate's
-/// `system_mods::folders` and `shipped`: their compiled screen effects from `gen/shaders/mods`), the files the game's
-/// table of them was hashed from. The game trusts
-/// such a folder only when its files hash to that table's entry, so the files are exactly these.
-fn system_mod_files(root: &Path, out: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
-    let err = |e: schema::SchemaError| Error::format("the system mods (game/mods)", e.to_string());
-    let mut files = Vec::new();
-    for f in schema::system_mods::folders(root).map_err(err)? {
-        for (rel, from) in schema::system_mods::shipped(&f).map_err(err)? {
-            let to = rel.split('/').fold(out.join(SYSTEM_MODS).join(&f.name), |p, part| p.join(part));
-            files.push((from, to));
-        }
-    }
-    Ok(files)
-}
-
-/// The game folder's folder of the script system mods.
+/// The game folder's folder of the script system mods an older build installed: they are embedded in the program now
+/// (`api::system_disk`), so whatever is left there is taken out.
 const SYSTEM_MODS: &str = "system_mods";
 
 /// A stage's seconds, noted.
@@ -689,7 +672,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         .filter(|rel| {
             let rel = rel.strip_prefix("data/").unwrap_or(rel);
             let made = crate::assets::MADE.iter().any(|m| rel == *m || rel.starts_with(&format!("{m}/")));
-            // (a system mod's file the build no longer ships: left there, its folder would not hash to the table)
+            // (an older build's system mods: embedded in the program now, never read from there)
             made || crate::sdk::is_tools(rel) || rel.starts_with(&format!("{SYSTEM_MODS}/"))
         })
         .map(|rel| p.out.join(rel))
@@ -1069,8 +1052,6 @@ pub fn compile_only(
 mod tests {
     use super::*;
 
-    use crate::scratch;
-
     #[test]
     fn the_nvidia_sdks_set_on_the_pc_are_taken_only_by_a_build_with_dlss() {
         let vars = |ngx: bool| {
@@ -1099,69 +1080,5 @@ mod tests {
         assert!(!objects_at_fault("clang: error: unable to execute command: Killed"));
         assert!(!objects_at_fault("ld.lld: error: failed to write output 'longshot': No space left on device"));
         assert!(!objects_at_fault("clang: error: linker command failed due to signal (use -v to see invocation)"));
-    }
-
-    #[test]
-    fn the_script_system_mods_go_in_whole_and_hash_to_the_games_table() {
-        let d = scratch("system-mods");
-        let (root, out) = (d.join("root"), d.join("out"));
-        let disc = root.join("game/mods/discord");
-        for (rel, text) in [
-            ("mod.json", "{}"),
-            ("src/main.ts", "export {};"),
-            ("mod.d.ts", "export {};"),
-            ("test/a.test.ts", "test"),
-            ("package.json", "{}"),
-            ("tsconfig.json", "{}"),
-            (".hidden", "x"),
-        ] {
-            let p = disc.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        }
-        // (a native system mod, a crate: linked in, no folder of the game's)
-        std::fs::create_dir_all(root.join("game/mods/fov/src")).unwrap();
-        std::fs::write(root.join("game/mods/fov/mod.json"), "{}").unwrap();
-        std::fs::write(root.join("game/mods/fov/Cargo.toml"), "").unwrap();
-        let files = system_mod_files(&root, &out).unwrap();
-        let mut got: Vec<String> =
-            files.iter().map(|(_, dst)| dst.strip_prefix(&out).unwrap().to_string_lossy().replace('\\', "/")).collect();
-        got.sort();
-        assert_eq!(
-            got,
-            ["system_mods/discord/mod.d.ts", "system_mods/discord/mod.json", "system_mods/discord/src/main.ts"],
-            "the shipped files alone: no tests, no tools' files, nothing hidden, no crate's folder"
-        );
-        folder::install(&out, &files, &[], &[]).unwrap();
-        let want = schema::system_mods::tree_hash(&disc).unwrap();
-        assert_eq!(schema::system_mods::tree_hash(&out.join("system_mods/discord")).unwrap(), want);
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_system_mods_compiled_effects_come_from_the_generated_shaders_and_are_in_its_hash() {
-        let d = scratch("system-mod-effects");
-        let (root, out) = (d.join("root"), d.join("out"));
-        let crt = root.join("game/mods/crt");
-        for (rel, text) in [("mod.json", "{}"), ("effects/a.glsl", "void main() {}"), ("effects/a.glsl.spv", "stale")] {
-            let p = crt.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        }
-        assert!(system_mod_files(&root, &out).is_err(), "a .glsl with no compiled effect");
-        let spv = root.join("gen/shaders/mods/crt/effects/a.glsl.spv");
-        std::fs::create_dir_all(spv.parent().unwrap()).unwrap();
-        std::fs::write(&spv, "compiled").unwrap();
-        let files = system_mod_files(&root, &out).unwrap();
-        folder::install(&out, &files, &[], &[]).unwrap();
-        let installed = out.join("system_mods/crt");
-        assert_eq!(
-            std::fs::read_to_string(installed.join("effects/a.glsl.spv")).unwrap(),
-            "compiled",
-            "not the stale one"
-        );
-        let f = schema::system_mods::folders(&root).unwrap().remove(0);
-        assert_eq!(schema::system_mods::tree_hash(&installed).unwrap(), schema::system_mods::shipped_hash(&f).unwrap());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }

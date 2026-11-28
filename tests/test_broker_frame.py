@@ -102,6 +102,7 @@ int game_manifest_net(const char *text, size_t len, const char *id, int system, 
 }
 char *game_package_manifest(const char *path) { (void)path; return NULL; }
 char *game_folder_manifest(const char *dir, int *found) { (void)dir; if (found) *found = 0; return NULL; }
+char *game_system_manifest(const char *name) { (void)name; return NULL; }
 void game_free(void *p) { free(p); }
 /* (host/broker_net.c's: the build's system mods' ipc patterns; none here) */
 int game_system_ipc(int i, const char **pattern) { (void)i, (void)pattern; return 0; }

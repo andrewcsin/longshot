@@ -53,6 +53,8 @@ pub mod store_disk;
 #[cfg(feature = "runtime")]
 pub mod system;
 #[cfg(feature = "runtime")]
+pub mod system_disk;
+#[cfg(feature = "runtime")]
 pub mod textures;
 #[cfg(feature = "runtime")]
 pub mod title_skip;

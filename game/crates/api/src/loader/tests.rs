@@ -523,13 +523,13 @@ fn a_native_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     rows_follow_the_switch(&disk, config(&disk, &LAMP), "system/lamp", false);
 }
 
-/// A built-in script mod `system/<name>` with [`glow_mod`]'s setting, installed as the build's table trusts it.
+/// A built-in script mod `system/<name>` with [`glow_mod`]'s setting, at the folder the program's embedded copies are read at.
 fn system_glow(disk: &Arc<MemDisk>, name: &str) -> LoaderConfig {
     let dir = format!("/g/system_mods/{name}");
     disk.put(format!("{dir}/mod.json"), glow_mod(&format!("system/{name}")));
     disk.put(format!("{dir}/main.js"), "");
     disk.make_dirs(Path::new("/p"));
-    let (sha, _) = crate::system::tree_hash(disk.as_ref(), Path::new(&dir), false).unwrap();
+    let sha = "0".repeat(64);
     let mut cfg = config(disk, &[]);
     cfg.system_table = SystemTable {
         mods: vec![crate::system::SystemEntry {
@@ -2064,12 +2064,12 @@ fn faults_stop(at: &str, what: &str) -> crate::script::Stop {
     }
 }
 
-/// A built-in script mod (system/menu, `always`) installed in the game folder as the build's table trusts it.
+/// A built-in script mod (system/menu, `always`) at the folder the program's embedded copies are read at.
 fn system_menu(disk: &Arc<MemDisk>) -> LoaderConfig {
     disk.put("/g/system_mods/menu/mod.json", script_mod("system/menu", ""));
     disk.put("/g/system_mods/menu/main.js", "");
     disk.make_dirs(Path::new("/p"));
-    let (sha, _) = crate::system::tree_hash(disk.as_ref(), Path::new("/g/system_mods/menu"), false).unwrap();
+    let sha = "0".repeat(64);
     let mut cfg = config(disk, &[]);
     cfg.system_table = SystemTable {
         mods: vec![crate::system::SystemEntry {

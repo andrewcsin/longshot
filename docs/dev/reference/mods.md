@@ -163,9 +163,8 @@ pointed at one mod loaded nothing. On Windows and macOS the file-system part is 
 ## What the build stamps for the launcher
 
 A build writes the table of its system mods into the game folder's `longshot_version.txt`, as one line
-`system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required; 8 is reserved, never reused), so the
-launcher can check a system mod's folder the way the game does without starting it
-([system mods](../../modding/system-mods.md)).
+`system_mods=<name>:<sha256>:<flags>,...` (`<flags>`: 1 on, 2 always, 4 required; 8 is reserved, never reused): which
+system mods the program embeds, at which version ([system mods](../../modding/system-mods.md)).
 
 ## Not part of the contract
 

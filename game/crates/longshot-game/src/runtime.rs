@@ -288,13 +288,16 @@ fn chosen() -> Option<profiles::Run> {
 
 /// The files the mods are read from: the system's, with the builder's mod store laid over them when the builder that
 /// started the game names it (`LONGSHOT_MOD_STORE`: a profile's mods from sources, read through their records,
-/// `api::store_disk`).
+/// `api::store_disk`), and the script system mods embedded in the program over `<game>/system_mods`
+/// (`api::system_disk`).
 fn disk() -> Arc<dyn api::disk::Disk> {
     let os: Arc<dyn api::disk::Disk> = Arc::new(api::disk::OsDisk);
-    match paths::switch(api::store_disk::SWITCH).filter(|s| !s.is_empty()) {
+    let under: Arc<dyn api::disk::Disk> = match paths::switch(api::store_disk::SWITCH).filter(|s| !s.is_empty()) {
         Some(store) => Arc::new(api::store_disk::StoreDisk::new(os, Path::new(&store))),
         None => os,
-    }
+    };
+    let game = paths::dir(Dir::Game).unwrap_or_else(|| PathBuf::from("."));
+    Arc::new(api::system_disk::SystemDisk::new(under, &api::system::embedded_dir(&game), api::system_disk::built()))
 }
 
 /// The one per-save store's root when the run keeps its saves in a launcher profile's `saves/` (`LONGSHOT_PROFILE`, the

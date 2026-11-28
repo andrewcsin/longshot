@@ -19,7 +19,7 @@ below it [the private folders](#the-private-folders): `host/sandbox.h` `hos_sand
 `game_set_confined`), and the loader starts a player's script mod (or content module) only then, or when `HOS_SANDBOX=0`
 turned the sandbox off; otherwise it leaves it unstarted and says why in the Mods tab and the log (the log's line, and
 `hos_sandbox_held_why`, name what to change). Mods of files alone (textures, content packs, cheats) and the system
-mods in the game folder's `system_mods/` load either way.
+mods embedded in the program load either way.
 
 
 ## Turning it on or off
@@ -199,7 +199,7 @@ not, and nothing more:
   broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is
   checked there, as it is in-process, and each grant the game sends is held to what its mod's own manifest (`mod.toml` or `mod.json`) requires (an
   optional permission is never in the bound: its yes is `profile.json`'s, which the game writes). The broker reads those
-  manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers
+  manifests itself from the profile's `mods/` and the `LONGSHOT_DEV_MODS` folders (the game cannot write them) and a system mod's from the program (`game_system_manifest`), with the game side's own readers
   (`game/game.h` `game_manifest_net`, `game_folder_manifest`, `game_package_manifest`): a grant the game made up grants nothing.
   The bound is what *some* installed mod declares: a compromised game can claim the id of the installed mod with the
   broadest network permission, and no more. Whatever mod numbers the game sends, the engine keeps at most 256 grants

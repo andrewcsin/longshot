@@ -1952,15 +1952,9 @@ impl Loader {
                 system::DIR_SWITCH
             ));
         }
-        for s in &scan.strangers {
-            host_sys::log::error(&format!(
-                "mods: system_mods/{s} is not one of this Longshot's built-in mods: it is never loaded. A built-in mod comes \
-                 only with Longshot's own build; a mod of your own goes in the mods folder"
-            ));
-        }
         for m in &scan.missing {
             host_sys::log::error(&format!(
-                "mods: the built-in mod system/{m} is not installed: the game folder was not made by this Longshot's build"
+                "mods: the built-in mod system/{m} is not there: it is not in this Longshot's program"
             ));
         }
         for s in scan.found {
@@ -1977,9 +1971,7 @@ impl Loader {
                 native: None,
                 problem: None,
             };
-            if let Some(why) = s.refused {
-                f.why = why;
-            } else {
+            {
                 let read = manifest_file(&*self.cfg.disk, &s.folder)
                     .map_err(|e| e.to_string())
                     .and_then(|found| found.ok_or_else(|| "no mod.toml or mod.json".to_owned()))
@@ -2798,17 +2790,6 @@ impl Loader {
             let why = self.held_text();
             warn(&format!("mods: {id}: its script is not started: {why}"));
             self.rows[i].set(State::Cannot, &why);
-            services.claims.get_mut().undeclare(id.as_str());
-            return true;
-        }
-        if matches!(self.rows[i].kind, RowKind::ScriptSystem)
-            && !self.system_dev
-            && let Err(e) =
-                system::verify(self.cfg.disk.as_ref(), &self.cfg.system_table, &self.found[c].path, &id.as_str()[7..])
-        {
-            // (its files checked again at each start: one changed since the game started is not run as Longshot's own)
-            host_sys::log::error(&format!("script runtime: the built-in mod {id} did not start: {e}"));
-            self.rows[i].set(State::Failed, e.to_string());
             services.claims.get_mut().undeclare(id.as_str());
             return true;
         }

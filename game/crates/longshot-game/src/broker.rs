@@ -1,6 +1,6 @@
 //! What the sandbox's broker asks of the game side (`host/broker.c`, `host/broker_windows.c`, `host/broker_grants.c`;
 //! `docs/dev/reference/sandbox.md#the-broker`): the mod's id rule, what a manifest declares of mods' network, a
-//! mod folder's or a package's manifest (`mod.toml` or `mod.json`, as JSON text), and a confined game's change of the
+//! mod folder's, a package's or a system mod's manifest (`mod.toml` or `mod.json`, as JSON text), and a confined game's change of the
 //! trust file. The broker is the game's own executable started again (`longshot --broker`), so these run in a process
 //! where `game_init` never ran: none touches the host's state, the guest or the mod runtime, and each is safe from any
 //! thread.
@@ -28,8 +28,8 @@ fn is_net(p: &str) -> bool {
 
 /// What `text` (a manifest as JSON text: [`folder_manifest`], [`package_manifest`]) declares of mods' network when it
 /// is `id`'s manifest: its required permissions that are network ones (an optional one is the player's to grant when
-/// the mod asks, so it is never in the bound), and, for a system mod (`system`, read as the loader reads
-/// `system_mods/`) that requires `ipc`, its `"ipc"` patterns. `None` when it does not parse or names another id.
+/// the mod asks, so it is never in the bound), and, for a system mod (`system`, embedded in the program:
+/// [`system_manifest`]) that requires `ipc`, its `"ipc"` patterns. `None` when it does not parse or names another id.
 #[must_use]
 pub fn manifest_net(text: &[u8], id: &str, system: bool) -> Option<(Vec<String>, Vec<String>)> {
     let m = manifest::parse(text, if system { Reader::System } else { Reader::Player }).ok()?;
@@ -61,6 +61,20 @@ pub fn folder_manifest(dir: &Path) -> Option<Option<Vec<u8>>> {
     }
     let file = manifest::file::read(dir, MANIFEST_MAX).ok().flatten();
     Some(file.and_then(|f| f.json().ok().map(std::borrow::Cow::into_owned)))
+}
+
+/// A script system mod's manifest (`mod.toml` or `mod.json` of the files embedded in the program,
+/// [`api::system_disk::built`]) as JSON text, as the loader reads it: `None` when `name` is none of them or its manifest
+/// cannot be read.
+#[must_use]
+pub fn system_manifest(name: &str) -> Option<Vec<u8>> {
+    let (_, files) = api::system_disk::built().into_iter().find(|(n, _)| *n == name)?;
+    let file = |f: manifest::file::Format| files.iter().find(|(r, _)| *r == f.name()).map(|(_, b)| (f, *b));
+    let (format, text) = match (file(manifest::file::Format::Toml), file(manifest::file::Format::Json)) {
+        (Some(one), None) | (None, Some(one)) => one,
+        _ => return None,
+    };
+    Some(manifest::file::to_json(format, text).ok()?.into_owned())
 }
 
 /// A confined game's request to change the trust file at `path` (`trust::request`'s form), kept when it narrows what
@@ -183,6 +197,19 @@ pub unsafe extern "C" fn game_folder_manifest(dir: *const c_char, found: *mut c_
         unsafe { *found = c_int::from(got.is_some()) };
     }
     got.flatten().and_then(|b| CString::new(b).ok()).map_or(core::ptr::null_mut(), CString::into_raw)
+}
+
+/// A script system mod's manifest as JSON text ([`system_manifest`]): its text, freed with `game_free`; null when
+/// `name` is none of the program's, its manifest cannot be read, or it holds a 0 byte.
+///
+/// # Safety
+///
+/// `name` is null or a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_system_manifest(name: *const c_char) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let Some(name) = (unsafe { utf8(name) }) else { return core::ptr::null_mut() };
+    system_manifest(name).and_then(|b| CString::new(b).ok()).map_or(core::ptr::null_mut(), CString::into_raw)
 }
 
 /// The broker's `BROKER_TRUST`: a confined game's request (`payload`, `n` bytes) to change the trust file at `path`,

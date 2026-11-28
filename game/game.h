@@ -569,6 +569,9 @@ char *game_package_manifest(const char *path);
    when it has none or it cannot be read (both files, not TOML or JSON). *found (when not NULL): 1 when the folder has
    a manifest file at all, read or not, else 0 */
 char *game_folder_manifest(const char *dir, int *found);
+/* A script system mod's (name UTF-8, its folder's name in game/mods) manifest, from the files embedded in the program,
+   as JSON text: freed with game_free; NULL when it is none of the program's or it cannot be read */
+char *game_system_manifest(const char *name);
 /* (BROKER_TRUST) a confined game's request ("<id>\0<key>\0<value>\0", n bytes) to change the trust file at path (UTF-8,
    named before the game was confined), kept, written in place, when it narrows what the file holds (a grant taken back;
    code accepted and an unsafe grant added are refused: the game may have been taken over): 0 kept, 1 refused, 2 the file

@@ -152,7 +152,7 @@ and is refused the same way.
 The game sends the grants, and a confined game taken over could send any. So the broker's engine (never the in-process
 one, whose game is not confined) holds each `GRANT` to what the mod's own `mod.json` declares, which the broker reads
 itself (`host/broker_grants.c`) each time a grant comes: from the profile's `mods/` (`LONGSHOT_PROFILE`), each
-`LONGSHOT_DEV_MODS` folder and the game folder's `system_mods/`, which the confined game can read and never write. The copies of the id it
+`LONGSHOT_DEV_MODS` folder (which the confined game can read and never write) and, for a `system/` id, the manifest embedded in the program (`game_system_manifest`). The copies of the id it
 reads are the ones the loader could load (a folder directly in `mods/`, or at `<owner>/<name>/` of its id in an owner's
 folder; a `.lsmod` or `.zip` package anywhere; at most 4 deep, nothing whose name starts with `.`, `-` or `_`), and what
 any of them requires is the most the grant may hold: `net:*`, `net.lan`, its `net:<origin>`s, and, for a system mod

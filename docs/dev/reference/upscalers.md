@@ -326,8 +326,9 @@ the preview and the report), and the row says After restart (`upscaler_waits` is
 at once, Streamline gave up and its DLSS-G plugin still presented every frame. A change between DLSS and DLAA, or any
 change without Streamline, is at once.
 
-**What the menu says.** Running, DLSS FG's name on the Frame generation by row and on the FPS counter is DLSS FG
-(Streamline) (`framegen_dlss_name`), the row's line at DLSS FG says Streamline makes the frames, and NVIDIA Reflex's
+**What the menu says.** Running, DLSS FG's name on the Frame generation by row is DLSS FG (Streamline)
+(`framegen_dlss_name`); the FPS counter says DLSS FG (`framegen_maker_name`: under the banner while the menu is open, a
+longer name covers the help box's title at Large in a 16:9 window). The row's line at DLSS FG says Streamline makes the frames, and NVIDIA Reflex's
 line says Off is On, at On + Boost that the GPU's clocks are kept up, and the frame limit below only while DLSS-G makes
 frames (not with Frame generation Off, nor paused in the game's own menus). Not started, where it could start (its files there, DLSS FG running here
 as far as NGX knows) and the rows ask DLSS FG with a temporal Upscaler other than DLSS or DLAA (FSR 3.1, FSR 4, XeSS;

@@ -1,7 +1,8 @@
 # Graphics guide image: what the menu says while NVIDIA Streamline makes DLSS FG's frames
 
 Retain `settings-graphics.png` after the menu's wording for NVIDIA Streamline, stacked on #2183: the Frame generation by
-row's choice and the FPS counter read DLSS FG (Streamline) while Streamline makes DLSS FG's frames, the row's line says
+row's choice reads DLSS FG (Streamline) while Streamline makes DLSS FG's frames (the FPS counter DLSS FG, the last
+section), the row's line says
 so (or, where the Upscaler row alone keeps Streamline out, that NVIDIA DLSS or DLAA brings it in), NVIDIA Reflex's line
 says Streamline keeps Reflex on, and the row's restart is named Frame generation (Streamline). Five recorded inputs
 change, so `scripts/check_guide_screenshots.py --review-sources` asked for this review. The PNG, its dimensions and
@@ -13,7 +14,7 @@ made.
 | `gpu/vk/menu/framegen.cpp` | The Frame generation by row's choice at DLSS FG (`framegen_dlss_name`), its help, its two restart lines and two new lines (`hn_framegen_by`), its `restart_name`; NVIDIA Reflex's two lines under Streamline (`hn_reflex`) | No |
 | `gpu/vk/menu/framegen.h` | Declares `framegen_dlss_name` | No |
 | `gpu/vk/menu_model.h` | A Setting's `restart_name` (nullptr by default: the label, as before) | No |
-| `gpu/vk/vk_menu.cpp` | `restart_name_of` for the restart line and question; the FPS counter's DLSS FG name through `framegen_dlss_name` | No |
+| `gpu/vk/vk_menu.cpp` | `restart_name_of` for the restart line and question; the FPS counter's DLSS FG name (`framegen_maker_name`: DLSS FG, Streamline or not, since the last section) | No |
 | `scripts/screenshots/menu.cpp` (fixture) | A stand-in for `dlssg_upscaler_keeps_out` (false), and the restart names through `restart_name_of` | No |
 
 The capture has Frame generation Off, so the Frame generation by row is hidden, and the fixture has no Reflex
@@ -58,3 +59,12 @@ recorded with `menu/framegen.cpp` (whose fingerprint is unchanged at the rebase)
 The recapture's conditions are those the sections above read (Frame generation Off, no Reflex, no Streamline), so what
 they say holds for it. The fingerprints are those of the commit's blobs (LF), and the review revision is again the
 SHA-256 of the sorted `<path> <sha256>` lines of `reviewed_source.files`; `captured_source` is left as captured.
+
+## The FPS counter's name under Streamline, after review
+
+The FPS counter's name for DLSS FG is DLSS FG again under NVIDIA Streamline (`gpu/vk/vk_menu.cpp`
+`framegen_maker_name`): "Base 60, DLSS FG (Streamline)", drawn under the banner while the menu is open, covered the end
+of the help box's title at Large in a 1920x1080 window. `gpu/vk/menu/framegen.cpp` and `gpu/vk/menu/framegen.h` change
+in comments only. The counter is not pictured (the fixture draws no FPS counter), and the Frame generation by row's
+choice, still DLSS FG (Streamline) under Streamline, is hidden in the capture, so nothing pictured changes. The three
+fingerprints and the content-derived revision are recorded again.

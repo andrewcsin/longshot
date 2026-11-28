@@ -253,12 +253,14 @@ int pad_paste = 3;   // (longshot: the one that pastes into a text field while i
 std::string gpu_saved_card;           // (the GPU device row's card as the options file saved it, gpu_device_id=: gpu_choice.h)
 bool gpu_card_missing = false;        // (that card is not among this run's GPUs: menu_set_gpu_count)
 /// (longshot) Who made the made frames lately (vk_framegen.cpp framegen_maker), with Frame generation on; nullptr: none made.
-/// One name each, "<engine> FG", on the Frame generation by row and the FPS counter alike; "DLSS FG paused" where DLSS FG
-/// showed the game's frames alone (the game's own menus: vk_dlss.cpp dlss_fg_holds)
+/// One name each for the FPS counter, "<engine> FG", as on the Frame generation by row; "DLSS FG paused" where DLSS FG
+/// showed the game's frames alone (the game's own menus: vk_dlss.cpp dlss_fg_holds). DLSS FG under NVIDIA Streamline too,
+/// where the row reads DLSS FG (Streamline): the counter is drawn under the banner while the menu is open, and at Large in
+/// a 16:9 window a longer name covers the help box's title; the row's choice and line say Streamline (framegen_dlss_name)
 const char* framegen_maker_name() {
     if (framegen_running() < 1) return nullptr;
     switch (framegen_maker()) {
-    case FgMaker::Dlss: return framegen_dlss_name();   // (DLSS FG (Streamline) where NVIDIA Streamline makes them)
+    case FgMaker::Dlss: return "DLSS FG";
     case FgMaker::Fsr3: return "FSR 3.1 FG";
     case FgMaker::BuiltIn: return "Built-in FG";
     case FgMaker::DlssPaused: return "DLSS FG paused";

@@ -95,7 +95,7 @@ const char* hn_framegen_mult(int v, int variant) {
 /// DLSS FG's name says DLSS FG (Streamline) where NVIDIA Streamline makes its frames in this run (framegen_dlss_name:
 /// started before Vulkan, it is the run's maker until it gives up), as Auto's names its maker; who makes the frames now
 /// otherwise (NGX, or none while the game's own menus give DLSS-G nothing to make them from) is the row's line and the
-/// FPS counter's (framegen_maker_name)
+/// FPS counter's (framegen_maker_name: DLSS FG, Streamline or not)
 const char* tx_framegen_by(int v) {
     if (framegen_by_dlss_offered() && (v == 0 || dlss_fg_forced())) return framegen_dlss_name();
     return v == 1 ? "Built-in FG" : "FSR 3.1 FG";

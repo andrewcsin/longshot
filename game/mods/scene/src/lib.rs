@@ -32,12 +32,6 @@ pub fn note(seen: Option<bool>) {
     WATCHING.store(seen.is_some(), Ordering::Relaxed);
 }
 
-/// The world flag the renderer takes: [`world_drawn`], drawn when unknown.
-#[must_use]
-pub fn world_or_drawn(world: Option<bool>) -> bool {
-    world.unwrap_or(true)
-}
-
 /// Scene, as a native system mod.
 #[derive(Default)]
 pub struct Scene {
@@ -88,10 +82,10 @@ mod tests {
     fn the_world_is_drawn_until_watched_and_as_seen_after() {
         note(None);
         assert_eq!(world_drawn(), None);
-        assert!(world_or_drawn(world_drawn()), "unknown: drawn");
+        assert!(world_drawn().unwrap_or(true), "unknown: drawn");
         note(Some(false));
         assert_eq!(world_drawn(), Some(false));
-        assert!(!world_or_drawn(world_drawn()));
+        assert!(!world_drawn().unwrap_or(true));
         note(Some(true));
         assert_eq!(world_drawn(), Some(true));
         note(None);

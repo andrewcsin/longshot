@@ -197,7 +197,7 @@ impl GameWideSides {
     /// The widescreen mod's sides with the scene mod's `world` (drawn when unknown).
     #[must_use]
     pub fn of(s: sysmod_widescreen::Sides, world: Option<bool>) -> Self {
-        let world = i32::from(sysmod_scene::world_or_drawn(world));
+        let world = i32::from(world.unwrap_or(true));
         GameWideSides { x0: s.x0, side: s.side, possible: i32::from(s.possible), world }
     }
 }

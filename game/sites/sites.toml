@@ -2643,6 +2643,40 @@ builds.e0f3ccfa = { data = 0x84c51540 }
 [[location]]
 name = "rays.hitsClear"           # (x0 the hit list: its records let go; the list's vtable +0x10)
 builds.e0f3ccfa = { fn = "f_8387e420" }
+# the mods' shape casts and overlaps (game_core::rays, as the game's AI builds its sphere query, f_82ac68d0)
+[[location]]
+name = "shapes.queryInit"         # (the query: x0 it, then 0, the mode, its own layer, its sub-layer, 1, 0)
+builds.e0f3ccfa = { fn = "f_80a65640" }
+[[location]]
+name = "shapes.execute"           # (x0 the query: runs it under the world's lock, the hits in its collector)
+builds.e0f3ccfa = { fn = "f_805efbc0" }
+[[location]]
+name = "shapes.sphereBuild"       # (x0 the holder; s0 the radius)
+builds.e0f3ccfa = { fn = "f_803bd550" }
+[[location]]
+name = "shapes.capsuleBuild"      # (x0 the holder, x1 and x2 its caps' centres; s0 the radius)
+builds.e0f3ccfa = { fn = "f_80d1eba0" }
+[[location]]
+name = "shapes.boxBuild"          # (x0 the holder, x1 its half extents, x2 its centre)
+builds.e0f3ccfa = { fn = "f_8047e6f0" }
+[[location]]
+name = "shapes.sphereClassSlot"   # (the slot holding the sphere query's class; the object holds it + 0x10)
+builds.e0f3ccfa = { data = 0x84c9f290 }
+[[location]]
+name = "shapes.capsuleClassSlot"
+builds.e0f3ccfa = { data = 0x84c9eac0 }
+[[location]]
+name = "shapes.boxClassSlot"
+builds.e0f3ccfa = { data = 0x84c9f4e8 }
+[[location]]
+name = "shapes.sphereFree"        # (each class's destructor, its vtable's + 0x58: checked before a query is made)
+builds.e0f3ccfa = { fn = "f_80a65ad0" }
+[[location]]
+name = "shapes.capsuleFree"
+builds.e0f3ccfa = { fn = "f_811269f0" }
+[[location]]
+name = "shapes.boxFree"
+builds.e0f3ccfa = { fn = "f_8271b1c0" }
 # the answered queries (game_core::queries)
 [[location]]
 name = "queries.dead"

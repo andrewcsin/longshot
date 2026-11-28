@@ -107,6 +107,28 @@ pub struct Group {
     pub flag: bool,
 }
 
+/// A shape swept from one place to another (a cast) or put at one (an overlap), in place of a ray: metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shape {
+    /// A sphere.
+    Sphere {
+        /// Its radius.
+        radius: f32,
+    },
+    /// An upright capsule (along the world's up, as Link's body).
+    Capsule {
+        /// Its radius.
+        radius: f32,
+        /// Its centre to a cap's centre.
+        half_height: f32,
+    },
+    /// A box along the world's axes.
+    Box {
+        /// Its half extents.
+        half: [f32; 3],
+    },
+}
+
 /// A ray asked: metres, the game's own axes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Ask {
@@ -120,13 +142,17 @@ pub struct Ask {
     pub group: Option<Group>,
     /// Every hit along it (at most [`ALL_MAX`], nearest first, each body once), not the nearest alone.
     pub all: bool,
+    /// A shape swept from `from` to `to` in place of a ray.
+    pub shape: Option<Shape>,
+    /// The shape put at `from` (what it touches there), not swept: every hit.
+    pub overlap: bool,
 }
 
 impl Ask {
     /// A ray against the scenery alone, its nearest hit (a camera's).
     #[must_use]
     pub const fn scenery(from: [f32; 3], to: [f32; 3]) -> Self {
-        Self { from, to, kinds: KINDS_SCENERY, group: None, all: false }
+        Self { from, to, kinds: KINDS_SCENERY, group: None, all: false, shape: None, overlap: false }
     }
 }
 
@@ -145,6 +171,8 @@ pub struct Hit {
     pub body: u64,
     /// The ray started inside it.
     pub inside: bool,
+    /// A shape's centre when it touched (a ray's: `position`).
+    pub center: [f32; 3],
 }
 
 /// A ray's answer: its nearest hit's fields, and an `all` ray's further hits.
@@ -165,6 +193,8 @@ pub struct Answer {
     pub body: u64,
     /// The ray started inside what it hit.
     pub inside: bool,
+    /// A shape's centre when it touched (a ray's: `position`; a miss: the sweep's end).
+    pub center: [f32; 3],
     /// An `all` ray's hits after the nearest, nearest first.
     pub more: Vec<Hit>,
 }
@@ -182,6 +212,7 @@ impl Answer {
             kind: h.kind,
             body: h.body,
             inside: h.inside,
+            center: h.center,
             more: hits.collect(),
         }
     }
@@ -199,6 +230,7 @@ impl Answer {
             kind: self.kind,
             body: self.body,
             inside: self.inside,
+            center: self.center,
         };
         core::iter::once(first).chain(self.more.iter().copied()).collect()
     }
@@ -208,8 +240,10 @@ impl Answer {
 pub const ON: u32 = 1 << 0;
 /// It has the every-hit query too: its constructor, and its hit list's vtable and clear.
 pub const ALL: u32 = 1 << 1;
+/// It has the shape query too: its constructor, its run, and each shape's class, builder and destructor.
+pub const SHAPES: u32 = 1 << 2;
 
-/// What this build provides (`game_rays_features`): [`ON`] and [`ALL`], or less.
+/// What this build provides (`game_rays_features`): [`ON`], [`ALL`] and [`SHAPES`], or less.
 #[must_use]
 pub fn features() -> u32 {
     let has = Location::rays_execute.func().is_some()
@@ -223,7 +257,8 @@ pub fn features() -> u32 {
     let all = Location::rays_allInit.func().is_some()
         && Location::rays_hitsVtable.addr() != 0
         && Location::rays_hitsClear.func().is_some();
-    ON | if all { ALL } else { 0 }
+    let shapes = shapes_available();
+    ON | if all { ALL } else { 0 } | if shapes { SHAPES } else { 0 }
 }
 
 // ---- the actors' bodies (the main thread's, for an ask's group and a hit's actor) ----
@@ -507,10 +542,14 @@ fn raw_all(g: &mut GuestCtx<'_>, a: [f32; 3], b: [f32; 3], layers: u64, group: O
     hits
 }
 
-/// One ray cast through the game's query, on the stepping thread (`g` its registers): its nearest hit (its kind told
+/// One ray (or a shape: [`shape_cast`]) cast through the game's query, on the stepping thread (`g` its registers): its
+/// nearest hit (its kind told
 /// by [`classify`]), or every hit along it ([`raw_all`]: nearest first, each thing once, its kind its body's own
 /// layer). `None` when the build's query refused it.
 fn cast(g: &mut GuestCtx<'_>, ask: &Ask) -> Option<Answer> {
+    if let Some(shape) = ask.shape {
+        return shape_cast(g, ask, shape);
+    }
     let len = dist(ask.from, ask.to);
     if ask.all {
         let mut cs = raw_all(g, ask.from, ask.to, layers_of(ask.kinds), ask.group)?;
@@ -526,6 +565,7 @@ fn cast(g: &mut GuestCtx<'_>, ask: &Ask) -> Option<Answer> {
                     kind: c.layer.and_then(layer_kind).unwrap_or(Kind::Ground),
                     body: if c.body != 0 { body_handle(c.body) } else { 0 },
                     inside: distance < 1e-3,
+                    center: c.pos,
                 }
             })
             .collect();
@@ -539,8 +579,156 @@ fn cast(g: &mut GuestCtx<'_>, ask: &Ask) -> Option<Answer> {
         return Some(Answer::of(Vec::new()));
     }
     let kind = classify(g, ask.from, ask.to, ask.kinds, ask.group, &h)?;
-    let hit = Hit { position: h.pos, normal: h.normal, distance, kind, body: h.body, inside: distance < 1e-3 };
+    let hit =
+        Hit { position: h.pos, normal: h.normal, distance, kind, body: h.body, inside: distance < 1e-3, center: h.pos };
     Some(Answer::of(vec![hit]))
+}
+
+// ---- the shapes (the stepping thread's) ----
+
+/// A shape's query class: the slot of its class, its builder and its destructor.
+struct ShapeClass {
+    slot: Location,
+    build: Location,
+    free: Location,
+}
+
+const SHAPE_CLASSES: [ShapeClass; 3] = [
+    ShapeClass {
+        slot: Location::shapes_sphereClassSlot,
+        build: Location::shapes_sphereBuild,
+        free: Location::shapes_sphereFree,
+    },
+    ShapeClass {
+        slot: Location::shapes_capsuleClassSlot,
+        build: Location::shapes_capsuleBuild,
+        free: Location::shapes_capsuleFree,
+    },
+    ShapeClass {
+        slot: Location::shapes_boxClassSlot,
+        build: Location::shapes_boxBuild,
+        free: Location::shapes_boxFree,
+    },
+];
+
+impl ShapeClass {
+    /// The class only belongs to this build if its destructor matches the named one.
+    fn validated(&self) -> Option<u64> {
+        let free = self.free.func()?;
+        let cls = mem::read_ptr(self.slot.addr(), 0)?;
+        let vtable = cls.checked_add(layout::VTABLE_PLUS)?;
+        (mem::read::<u64>(vtable, layout::SQ_CLASS_FREE)? == free.0).then_some(cls)
+    }
+}
+
+fn shapes_available() -> bool {
+    Location::shapes_queryInit.func().is_some()
+        && Location::shapes_execute.func().is_some()
+        && SHAPE_CLASSES.iter().all(|c| c.build.func().is_some() && c.validated().is_some())
+}
+
+/// One query of the shape (the game's constructor, the shape's builder, its run, its destructor), on the stepping
+/// thread below its stack: each touched thing's nearest contact, at most `max`. `None`: a call refused, or the build's
+/// class not its own.
+fn shape_query(g: &mut GuestCtx<'_>, ask: &Ask, shape: Shape, layers: u64, all: bool) -> Option<Vec<Contact>> {
+    let max = if all { ALL_MAX } else { 1 };
+    let (class, radius) = match shape {
+        Shape::Sphere { radius } => (&SHAPE_CLASSES[0], Some(radius)),
+        Shape::Capsule { radius, .. } => (&SHAPE_CLASSES[1], Some(radius)),
+        Shape::Box { .. } => (&SHAPE_CLASSES[2], None),
+    };
+    let cls = class.validated()?;
+    // (the builders' vectors at `base`, the query above them; the calls run below `base`)
+    let base = g.sp().checked_sub(layout::STACK_GAP + layout::SQ_ARGS + layout::SQ_SIZE)? & !0x3f;
+    let q = base + layout::SQ_ARGS;
+    mem::at(base, 0, layout::SQ_ARGS + layout::SQ_SIZE)?;
+    mem::write_bytes(base, 0, &vec![0u8; (layout::SQ_ARGS + layout::SQ_SIZE) as usize]).then_some(())?;
+    let mode = if all { layout::SQ_MODE_ALL } else { layout::SQ_MODE_NEAREST };
+    call::rays::shape_init(g, base, q, mode, u64::from(layout::RAY_LAYER)).ok()?;
+    put(q, 0, cls + layout::VTABLE_PLUS)?;
+    let mut args = vec![q + layout::SQ_HOLDER];
+    match shape {
+        Shape::Sphere { .. } => {}
+        Shape::Capsule { half_height, .. } => {
+            // (its caps' centres, straight down and up from its own)
+            put3(base, 0, [0.0, -half_height, 0.0])?;
+            put3(base, 0x10, [0.0, half_height, 0.0])?;
+            args.extend([base, base + 0x10]);
+        }
+        Shape::Box { half } => {
+            put3(base, 0, half)?;
+            args.extend([base, base + 0x10]);
+        }
+    }
+    // (the radius in s0, as the game passes it; the site's own s0 put back after)
+    let kept = g.vreg(0);
+    if let Some(r) = radius {
+        g.set_vreg_f32(0, r);
+    }
+    let built = call::rays::shape_build(g, class.build, base, &args);
+    g.set_vreg(0, kept);
+    built.ok()?;
+    let shape_at = mem::read_ptr(q + layout::SQ_HOLDER, 8)?;
+    let ran = (|| {
+        put(q, layout::SQ_SHAPE, shape_at)?;
+        put3(q, layout::SQ_FROM, ask.from)?;
+        put3(q, layout::SQ_TO, if ask.overlap { ask.from } else { ask.to })?;
+        let mut own = layout::RAY_LAYER;
+        if let Some(gr) = ask.group {
+            if gr.flag {
+                own |= layout::LAYER_GROUP_FLAG;
+            }
+            put(q, layout::SQ_GROUP, gr.group)?;
+            // (as f_8387ad90 adds a group passed through)
+            let passes = mem::read::<u32>(q, layout::SQ_PASS_COUNT)?;
+            if passes < layout::SQ_PASS_MAX {
+                put(q, layout::SQ_PASS + 8 * u64::from(passes), gr.group)?;
+                put(q, layout::SQ_PASS + 8 * u64::from(passes) + 4, u8::from(gr.flag))?;
+                put(q, layout::SQ_PASS_COUNT, passes + 1)?;
+            }
+        }
+        put(q, layout::SQ_OWN_LAYER, own)?;
+        put(q, layout::SQ_LAYERS, layers & !layout::MASK_CLEARED)?;
+        let flags = mem::read::<u16>(q, layout::SQ_FLAGS)?;
+        let closest = if ask.overlap { layout::SQ_FLAG_CLOSEST } else { 0 };
+        put(q, layout::SQ_FLAGS, flags | layout::SQ_FLAGS_GAME | closest)?;
+        put(q, layout::SQ_REACH, 0.0f32)?;
+        call::rays::shape_execute(g, base, q).ok()
+    })();
+    let contacts =
+        ran.map(|_| mem::read_ptr(q, layout::SQ_COLLECTOR).map_or_else(Vec::new, |list| contacts_of(list, max)));
+    // (the class's destructor, the shape's too)
+    let _ = call::rays::shape_free(g, class.free, base, q);
+    contacts
+}
+
+/// A shape swept (or put at `from`), on the stepping thread: its nearest touch, or every one (an `all` ask's, an
+/// overlap's), nearest first, each thing once. A hit's kind is its body's own layer, with no second query.
+fn shape_cast(g: &mut GuestCtx<'_>, ask: &Ask, shape: Shape) -> Option<Answer> {
+    let layers = layers_of(ask.kinds);
+    if layers == 0 {
+        return Some(Answer::of(Vec::new()));
+    }
+    let mut cs = shape_query(g, ask, shape, layers, ask.all || ask.overlap)?;
+    cs.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+    let len = if ask.overlap { 0.0 } else { dist(ask.from, ask.to) };
+    let hits = cs
+        .iter()
+        .map(|c| {
+            let f = if ask.overlap { 0.0 } else { c.fraction };
+            let distance = len * f;
+            Hit {
+                position: c.pos,
+                normal: c.normal,
+                distance,
+                kind: c.layer.and_then(layer_kind).unwrap_or(Kind::Ground),
+                body: if c.body != 0 { body_handle(c.body) } else { 0 },
+                inside: ask.overlap || distance < 1e-3,
+                center: core::array::from_fn(|i| ask.from[i] + (ask.to[i] - ask.from[i]) * f),
+            }
+        })
+        .collect();
+    Some(Answer::of(hits))
 }
 
 // ---- the slots ----
@@ -565,7 +753,7 @@ impl Slot {
     const fn new() -> Self {
         Self {
             state: AtomicU32::new(FREE),
-            ask: Mutex::new(Ask { from: [0.0; 3], to: [0.0; 3], kinds: 0, group: None, all: false }),
+            ask: Mutex::new(Ask::scenery([0.0; 3], [0.0; 3])),
             answer: Mutex::new(None),
         }
     }
@@ -872,7 +1060,14 @@ mod tests {
         let mut raw = ctx();
         raw.x[31] = STACK + 0x1000;
         let mut g = GuestCtx::new(&mut raw);
-        let down = |kinds, group| Ask { from: [0.0, 10.0, 0.0], to: [0.0, 0.0, 0.0], kinds, group, all: false };
+        let down = |kinds, group| Ask {
+            from: [0.0, 10.0, 0.0],
+            to: [0.0, 0.0, 0.0],
+            kinds,
+            group,
+            all: false,
+            ..Ask::default()
+        };
         // (the default kinds: the Keese first, told a character by a cast with the characters' layers alone)
         let a = cast(&mut g, &down(KINDS_DEFAULT, None)).unwrap();
         assert_eq!((a.hit, a.kind, a.body, a.position[1], a.inside), (Some(true), Kind::Character, 5, 8.0, false));
@@ -1008,7 +1203,14 @@ mod tests {
         let mut raw = ctx();
         raw.x[31] = STACK + 0x2000;
         let mut g = GuestCtx::new(&mut raw);
-        let down = |kinds, group| Ask { from: [0.0, 10.0, 0.0], to: [0.0, 4.0, 0.0], kinds, group, all: true };
+        let down = |kinds, group| Ask {
+            from: [0.0, 10.0, 0.0],
+            to: [0.0, 4.0, 0.0],
+            kinds,
+            group,
+            all: true,
+            ..Ask::default()
+        };
         let ys = |a: &Answer| a.hits().iter().map(|h| (h.kind, h.body, h.position[1])).collect::<Vec<_>>();
         // (the default kinds: the Keese, then the floor's nearer triangle once; the pot is past the ray's end)
         let a = cast(&mut g, &down(KINDS_DEFAULT, None)).unwrap();
@@ -1035,6 +1237,136 @@ mod tests {
         locations::set(Location::rays_hitsVtable, 0x8500_0020);
         assert_eq!(cast(&mut g, &down(KINDS_DEFAULT, None)), None);
         assert_eq!(cleared.borrow().len(), n + 1);
+    }
+
+    /// The shape query's functions faked: the constructor, a builder that leaves a shape, a run whose collector holds
+    /// Link's two bodies (one group, the player's layer) and the floor, and the destructor. What each call saw is kept.
+    fn shapes_world(stack: u64) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+        const SLOTS: u64 = 0x8100_0000;
+        const HEAP: u64 = 0x8600_0000;
+        const BODIES: u64 = 0x8700_0000;
+        fake::reset();
+        locations::reset();
+        fake::map(stack, 0x4000);
+        fake::map(SLOTS, 0x100);
+        fake::map(HEAP, 0x1000);
+        fake::map(BODIES, 0x1000);
+        let class = 0x8300_0000u64;
+        fake::map(class, 0x100);
+        fake::write_u64(SLOTS, class);
+        fake::write_u64(class + 0x10 + 0x58, 0x8400_0300);
+        for (l, a) in [
+            (Location::rays_filterVtableSlot, SLOTS + 0x40),
+            (Location::rays_queryVtable, 0x8200_0000),
+            (Location::rays_filterInit, 0x8400_0000),
+            (Location::rays_execute, 0x8400_0100),
+            (Location::shapes_queryInit, 0x8400_0200),
+            (Location::shapes_execute, 0x8400_0210),
+            (Location::shapes_sphereBuild, 0x8400_0220),
+            (Location::shapes_sphereClassSlot, SLOTS),
+            (Location::shapes_sphereFree, 0x8400_0300),
+        ] {
+            locations::set(l, a);
+        }
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let s = std::rc::Rc::clone(&seen);
+        fake::add_function(0x8400_0200, move |a| {
+            s.borrow_mut().push(format!("init mode {} layer {}", a[2], a[3]));
+            CallResult::default()
+        });
+        let s = std::rc::Rc::clone(&seen);
+        fake::add_function(0x8400_0220, move |a| {
+            s.borrow_mut().push("build".into());
+            fake::write_u64(a[0] + 8, HEAP + 0x800);
+            CallResult::default()
+        });
+        let s = std::rc::Rc::clone(&seen);
+        fake::add_function(0x8400_0210, move |a| {
+            let q = a[0];
+            let u16_at = |o: u64| u16::from_le_bytes(fake::read(q + o, 2).try_into().unwrap());
+            s.borrow_mut().push(format!("run flags {:#x}", u16_at(0x110)));
+            // (the collector: three contacts, Link's two bodies nearest, the floor beyond)
+            let coll = HEAP;
+            fake::write_u64(q + 0x70, coll);
+            fake::write_u32(coll + 8, 3);
+            fake::write_u64(coll + 0x28, HEAP + 0x100);
+            // (each: the sweep's fraction, the contact's y, its body's layer and group; body i at BODIES + 0x200 i, its
+            // collision info at + 0x180, its handle record at + 0x1c0 holding 100 + i)
+            let contacts = [(0.25f32, 0.40f32, 3u32, 7u32), (0.20, 0.45, 3, 7), (0.80, 0.0, 6, 0)];
+            for (i, (fraction, y, layer, group)) in contacts.into_iter().enumerate() {
+                let i = i as u64;
+                let (rec, body) = (HEAP + 0x200 + 0x80 * i, BODIES + 0x200 * i);
+                fake::write_u64(HEAP + 0x100 + 16 * i, rec);
+                fake::write(HEAP + 0x100 + 16 * i + 8, &[1]);
+                fake::write_u32(rec + 4, y.to_bits());
+                fake::write_u32(rec + 0x1c, 1.0f32.to_bits());
+                fake::write_u32(rec + 0x50, fraction.to_bits());
+                fake::write_u64(rec + 0x68, body);
+                fake::write_u64(body + 0x150, body + 0x180);
+                fake::write_u32(body + 0x180 + 8, layer);
+                fake::write_u32(body + 0x180 + 0xc, group);
+                fake::write_u64(body + 0x78, body + 0x1c0);
+                fake::write_u64(body + 0x1c0 + 8, 100 + i);
+            }
+            CallResult { x0: 1, ..CallResult::default() }
+        });
+        let s = std::rc::Rc::clone(&seen);
+        fake::add_function(0x8400_0300, move |_| {
+            s.borrow_mut().push("free".into());
+            CallResult::default()
+        });
+        seen
+    }
+
+    #[test]
+    fn a_sphere_cast_and_overlap_through_the_games_shape_query() {
+        const STACK: u64 = 0x8000_0000;
+        let seen = shapes_world(STACK);
+        let mut raw = ctx();
+        raw.x[31] = STACK + 0x3000;
+        let mut g = GuestCtx::new(&mut raw);
+        g.set_vreg(0, [0x1234, 0]);
+        let sphere = Ask {
+            from: [0.0, 2.0, 0.0],
+            to: [0.0, -2.0, 0.0],
+            kinds: KINDS_DEFAULT | Kind::Player.bit(),
+            all: true,
+            shape: Some(Shape::Sphere { radius: 0.5 }),
+            ..Ask::default()
+        };
+        let a = cast(&mut g, &sphere).unwrap();
+        let hits: Vec<(Kind, u64, f32)> = a.hits().iter().map(|h| (h.kind, h.body, h.distance)).collect();
+        // (Link once, his nearer body; the floor; each a kind by its body's own layer, a distance along the sweep)
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!((hits[0].0, hits[0].1), (Kind::Player, 101));
+        assert!((hits[0].2 - 0.8).abs() < 1e-6 && (a.center[1] - 1.2).abs() < 1e-6, "{hits:?} {:?}", a.center);
+        assert_eq!((hits[1].0, hits[1].1), (Kind::Ground, 102));
+        assert_eq!(g.vreg(0), [0x1234, 0], "the site's own s0 put back");
+        assert_eq!(*seen.borrow(), ["init mode 2 layer 3", "build", "run flags 0xc", "free"]);
+        // (an overlap: every hit, the closest points' flag, nothing swept: distance 0, inside)
+        seen.borrow_mut().clear();
+        let at = Ask { overlap: true, all: false, ..sphere };
+        let o = cast(&mut g, &at).unwrap();
+        assert!(o.hits().iter().all(|h| h.distance == 0.0 && h.inside), "{:?}", o.hits());
+        assert_eq!(seen.borrow()[2], "run flags 0x8c");
+        // (a class that is not the build's own: no query)
+        fake::write_u64(0x8300_0000 + 0x10 + 0x58, 0x1);
+        assert_eq!(cast(&mut g, &sphere), None);
+    }
+
+    #[test]
+    fn shape_availability_requires_each_builds_class_and_destructor() {
+        shapes_world(0x8000_0000);
+        for class in &SHAPE_CLASSES {
+            locations::set(class.slot, 0x8100_0000);
+            locations::set(class.build, 0x8400_0220);
+            locations::set(class.free, 0x8400_0300);
+        }
+        assert!(shapes_available());
+        fake::write_u64(0x8300_0000 + 0x10 + 0x58, 1);
+        assert!(!shapes_available(), "a mismatched destructor disables shapes");
+        fake::write_u64(0x8100_0000, 0);
+        assert!(!shapes_available(), "a null class disables shapes");
     }
 
     #[test]

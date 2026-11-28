@@ -147,6 +147,57 @@ At open water (the stream, 20 cm deep there) the default kinds met its surface a
 The C mod API's run (#2422, the same layers) met characters (Keese, Octoroks, a Kokiri), objects (doors, by their
 actors) and water (Lake Hylia's surface) too.
 
+## Shapes
+
+`world.sphereCast`, `capsuleCast` and `boxCast` sweep a shape from one place to another, each with an `All` for every
+thing it touches on the way; `overlapSphere`, `overlapCapsule` and `overlapBox` give what one touches where it is. Each
+settles a Promise with `ShapeHit`s: the contact on what it touched, its normal, the shape's `center` when it touched
+(where it can go and no further), the `distance` the centre went, the `kind`, the `actorKey`, and `inside`. Capsules
+stand upright (along the world's up, as Link's body); boxes lie along the world's axes. They are asked and cast as the
+rays are, in the same slots, on the physics step's thread (`game_core::rays`: an `Ask` with a `Shape`).
+
+The game has its own shape query: its AI's `QueryPhysicsCastShapeEntitySphere` (f_82ac68d0) and about 90 other places
+build one on their stack, so the step builds it the same way (`shape_query`, the offsets in `layout/rays.rs`, the
+functions as named locations `shapes.*`):
+
+1. **The query**: a 0x12d0-byte object below the stepping thread's stack, made by the game's constructor
+   (`shapes.queryInit`, f_80a65640: the object, 0, the mode, its own layer 3, 0, 1, 0), then given its shape's class
+   (a class for each shape, `shapes.*ClassSlot`, each with its destructor at `+0x58`, checked against the build's
+   `shapes.*Free` before a query is made).
+2. **The shape**, built in place by the game's builder for it (`shapes.sphereBuild` f_803bd550 with the radius in
+   `s0`; `shapes.capsuleBuild` f_80d1eba0 between its caps' centres, straight down and up from its own, the radius in
+   `s0`; `shapes.boxBuild` f_8047e6f0 of half extents about its centre), which leaves it at `+0xec8` for the query's
+   `+0x08`. Each makes a Havok convex shape in the query's own arena: nothing on the heap. The stepping thread's own
+   `s0` is put back after.
+3. **The sweep**: the centre's start at `+0x10`, its end at `+0x1c` (an overlap's: the start), the same filter words
+   as a ray's (its own layer `+0x128`, the group passed through `+0x12c`, the entity layers by kind `+0x130`), the
+   group passed through added to the query's own list as the game's f_8387ad90 adds one (`+0x8c`, its count
+   `+0x10c`), the game's sphere query's flags (`0xc` at `+0x110`), and for an overlap the flag `0x80`: Havok's closest
+   points within `+0x11c` (0) in place of a sweep. Mode 0, the nearest hit; 2, every hit (the `All`s and the overlaps).
+4. **The run**: `shapes.execute` (f_805efbc0): the class's `+0x48`, which takes the world's lock shared (the stepping
+   thread's own, as a ray's executor) and calls Havok's `castShape` or its closest points.
+5. **The hits**: the collector at `+0x70`, its count at `+8` and its entries at `+0x28` (16 bytes: a contact and a
+   flag byte). A contact's point (`+0`, on what was hit with the flag's bit 0), its normal (`+0x18`), the sweep's
+   fraction (`+0x50`), the distance the shape went (`+0x54`; an overlap's: 0 and its depth), and its rigid body (`+0x68`
+   with the flag's bit 0, else `+0x60`). The game's own reader skips a contact with bit 1 of the flag or bit 2 of its
+   `+0x5c`, and so does this. A mesh gives a contact a triangle: each body's nearest is kept, and one for an actor's
+   several bodies (their shared collision group: Link's two).
+6. **Its kind** is the hit body's own layer, with no second query: the body's collision info's word at `+0x150 -> +8`
+   (the layer in bits 0 to 5, as the game's f_83234700 reads the sub-layer from bits 6 to 11). Its actor as a ray's,
+   by the body's handle.
+7. **Let go**: the class's destructor, the shape's too.
+
+A sweep that touches something where it starts gives distance 0 and `inside`. A sweep with no length is no overlap
+(the C version's run met a miss in the air): the overlaps are their own calls.
+
+### What the runs showed
+
+A probe mod through `dev.py game-tests` (`kokiri-start`, in Link's house, 2026-11-27): a sphere of 0.3 m swept down
+onto his floor stopped with its centre 0.30 m above it, a capsule 1 m tall 0.50 m above it, a box of half extents
+0.2 m 0.20 m above it, each `ground`; with `player: true`, a sphere stopped 0.30 m above his head with his key;
+`sphereCastAll`, him once then the floor; `overlapSphere` at his chest, him with his key and `inside`; a small box
+overlap above his head, nothing. Characters, objects and water are still to be touched in this port, as for the rays.
+
 ## Destinations and travel
 
 `world.destinations()` lists the maps a mod may travel to; `world.travel(map)` and `player.setAge(age)` ask for a map

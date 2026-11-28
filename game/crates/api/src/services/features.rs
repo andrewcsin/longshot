@@ -192,6 +192,15 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "world.ray" => game_core::rays::features() & game_core::rays::ON != 0,
         // (and the game's every-hit ray query: its constructor, its hit list's vtable and clear)
         "world.rayAll" => game_core::rays::features() & game_core::rays::ALL != 0,
+        "world.sphereCast"
+        | "world.sphereCastAll"
+        | "world.capsuleCast"
+        | "world.capsuleCastAll"
+        | "world.boxCast"
+        | "world.boxCastAll"
+        | "world.overlapSphere"
+        | "world.overlapCapsule"
+        | "world.overlapBox" => game_core::rays::features() & game_core::rays::SHAPES != 0,
         "items" => items.checked || items.granted || items.give || items.held,
         "items.checked" => items.checked,
         "items.granted" => items.granted,

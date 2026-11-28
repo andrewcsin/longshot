@@ -170,3 +170,47 @@ mod tests {
         }
     }
 }
+
+// ---- the shape query (the game's AI's sphere query, f_82ac68d0, builds one on its stack as this does)
+
+/// The shape query object's size.
+pub const SQ_SIZE: u64 = 0x12d0;
+/// Bytes below the query for the builders' vectors (a capsule's two caps' centres, a box's half extents).
+pub const SQ_ARGS: u64 = 0x40;
+/// The shape the query sweeps (the builder leaves it at [`SQ_HOLDER`] + 8).
+pub const SQ_SHAPE: u64 = 0x08;
+/// The sweep's start: three floats.
+pub const SQ_FROM: u64 = 0x10;
+/// The sweep's end: three floats (an overlap's: the start).
+pub const SQ_TO: u64 = 0x1c;
+/// The collector of the hits: a pointer to a hit list as the every-hit ray query's ([`HITS_COUNT`], [`HITS_ENTRIES`]),
+/// each hit a record ([`CT_POINT`]) whose distance is the one the shape went (an overlap's: 0, its depth).
+pub const SQ_COLLECTOR: u64 = 0x70;
+/// The groups passed through: 8 bytes each (the group, its flag byte), their count at [`SQ_PASS_COUNT`].
+pub const SQ_PASS: u64 = 0x8c;
+/// See [`SQ_PASS`].
+pub const SQ_PASS_COUNT: u64 = 0x10c;
+/// The groups passed through, at most.
+pub const SQ_PASS_MAX: u32 = 16;
+/// The flags (a u16): the game's sphere query's ([`SQ_FLAGS_GAME`]), and [`SQ_FLAG_CLOSEST`] for an overlap.
+pub const SQ_FLAGS: u64 = 0x110;
+/// The game's own sphere query's flags.
+pub const SQ_FLAGS_GAME: u16 = 0xc;
+/// With no length: Havok's closest points (an overlap) in place of a sweep.
+pub const SQ_FLAG_CLOSEST: u16 = 0x80;
+/// The closest points' reach: a float.
+pub const SQ_REACH: u64 = 0x11c;
+/// The filter's own layer word, as the ray's ([`RAY_LAYER`], [`LAYER_GROUP_FLAG`]).
+pub const SQ_OWN_LAYER: u64 = 0x128;
+/// The filter's group passed through.
+pub const SQ_GROUP: u64 = 0x12c;
+/// The filter's entity layers (the ray's first mask word).
+pub const SQ_LAYERS: u64 = 0x130;
+/// The builder's holder: the shape at +8.
+pub const SQ_HOLDER: u64 = 0xec0;
+/// The query's mode: its nearest hit.
+pub const SQ_MODE_NEAREST: u64 = 0;
+/// The query's mode: every hit.
+pub const SQ_MODE_ALL: u64 = 2;
+/// A query class's destructor, at its vtable + this (checked against the build's before a query is made).
+pub const SQ_CLASS_FREE: u64 = 0x58;

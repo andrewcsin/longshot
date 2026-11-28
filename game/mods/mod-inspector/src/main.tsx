@@ -30,7 +30,7 @@
 import { Box, Canvas, Choice, Icon, List, Scroll, Slider, Tabs, Text, Window, mount, styles, useEffect, useMemo, useRef,
   useState } from "longshot/ui";
 import type { Draw, DrawColor, Mounted, PointerEvent, Size, StyleRef, UiNode } from "longshot/ui";
-import { Badge, Button, Column, Divider, Grid, Row } from "longshot/ui/kit";
+import { Badge, Button, Column, Divider, Grid, Progress, Row } from "longshot/ui/kit";
 import { inspect, logs, reload, restart, self, setEnabled } from "longshot/mods";
 import type { InspectedMod, ModLogLine, ModsSnapshot, SlowFrame } from "longshot/mods";
 import { action } from "longshot/input";
@@ -95,14 +95,13 @@ const TRACKS = COLUMNS.map((c): number | `${number}fr` => (c.width ? c.width : "
 
 // ---- the words and colours ----
 
-const WARN = "#e0a040";      // between the warning and the callback budget
-const GOOD = "#5fd08a";
 const GC = "#c792ea";
 const PALETTE = ["#4fa3ff", "#ff7a59", "#5fd08a", "#c792ea", "#f2c94c", "#56d4dd", "#8a8f98"];   // the stacked mods, others last
 const LEVELS = ["Everything", "Info and up", "Warnings and errors", "Errors"];
 const LEVEL_RANK: Record<Level, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 
-/** A text's colour: the theme's ink, muted, accent and danger, and the inspector's amber, green and purple */
+/** A text's colour: the theme's ink, muted, accent, danger, warn (between the warning and the callback budget) and
+ *  good, and the inspector's purple */
 type Tone = "ink" | "muted" | "accent" | "danger" | "warn" | "good" | "gc";
 const levelTone = (l: Level): Tone => (l === "error" ? "danger" : l === "warn" ? "warn" : l === "debug" ? "muted" : "ink");
 
@@ -181,10 +180,9 @@ const s = styles({
   tile: { flexDirection: "column", gap: 4, padding: { left: 12, right: 12, top: 8, bottom: 8 } },
   icon: { size: { width: 20, height: 20 }, flexShrink: 0 },
   swatch: { size: { width: 16, height: 16 }, borderRadius: 3, flexShrink: 0 },
-  // (a bar: its track and its fill, the fill's share a whole percent of the track)
-  track: { size: { height: 12 }, background: "$surfaceSunken", borderRadius: 6, overflow: "clip", flexShrink: 0 },
-  trackWide: { size: { width: "100%" } },
-  barFill: { size: { height: "100%" }, borderRadius: 6 },
+  // (a bar's track: its cell's width, not the kit's own; or its tile's whole)
+  track: { size: { width: "auto", height: 12 }, flexShrink: 0 },
+  trackWide: { size: { width: "100%", height: 12 }, flexShrink: 0 },
   // (the corner line: small, on a dark plate, so it reads over any ground)
   corner: { fontSize: "$text.small", background: "#000000a0", borderRadius: 6, padding: { left: 8, right: 8, top: 2,
     bottom: 2 } },
@@ -198,21 +196,13 @@ const s = styles({
   muted: { color: "$muted" },
   accent: { color: "$accent" },
   danger: { color: "$danger" },
-  warn: { color: WARN },
-  good: { color: GOOD },
+  warn: { color: "$warn" },
+  good: { color: "$good" },
   gc: { color: GC },
-  fillInk: { background: "$ink" },
-  fillMuted: { background: "$muted" },
-  fillAccent: { background: "$accent" },
-  fillDanger: { background: "$danger" },
-  fillWarn: { background: WARN },
-  fillGood: { background: GOOD },
   fillGc: { background: GC },
 });
 const TONE: Record<Tone, StyleRef> = { ink: s.ink, muted: s.muted, accent: s.accent, danger: s.danger, warn: s.warn,
   good: s.good, gc: s.gc };
-const FILL: Record<Tone, StyleRef> = { ink: s.fillInk, muted: s.fillMuted, accent: s.fillAccent, danger: s.fillDanger,
-  warn: s.fillWarn, good: s.fillGood, gc: s.fillGc };
 /** The stacked mods' swatches */
 const SWATCH = styles(Object.fromEntries(PALETTE.map((c) => [c, { background: c as `#${string}` }])));
 
@@ -221,14 +211,13 @@ function Line({ style, children }: { style?: StyleRef; children: string }): UiNo
   return <Text maxLines={1} style={style}>{children}</Text>;
 }
 
-/** A bar's fill widths, a whole percent each: made once and frozen, so a bar drawn again names the same definition */
-const BAR_WIDTH: StyleRef[] = Array.from({ length: 101 }, (_v, i) =>
-  Object.freeze({ size: Object.freeze({ width: `${i}%` as `${number}%` }) }));
+/** A bar's tone: the kit Progress's own, or the inspector's purple */
+type BarTone = "accent" | "danger" | "warn" | "gc";
 
-/** A bar: `value` (0 to 1) of its track filled, in its tone; `style` its track's width */
-function Bar({ value, tone, style }: { value: number; tone: Tone; style?: StyleRef }): UiNode {
-  const share = Math.round(Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0)) * 100);
-  return <Box style={[s.track, style]}><Box style={[s.barFill, FILL[tone], BAR_WIDTH[share]]} /></Box>;
+/** A bar: `value` (0 to 1) of its track filled, in its tone; `style` its track's width (its cell's, when left out) */
+function Bar({ value, tone, style }: { value: number; tone: BarTone; style?: StyleRef }): UiNode {
+  return tone === "gc" ? <Progress value={value} fillStyle={s.fillGc} style={style ?? s.track} />
+    : <Progress value={value} tone={tone} style={style ?? s.track} />;
 }
 
 /** Each mod by its id as the player reads it: its name (its manifest's, the id when it names none), followed by its id,
@@ -258,7 +247,7 @@ export function sortMods(mods: readonly InspectedMod[], key: string, desc: boole
 export interface SlowBar {
   label: string;
   ms: number;
-  tone: Tone;
+  tone: BarTone;
 }
 
 /** A slow frame's bars, parts of its wall-clock time: each of the API's costliest calls by name, the rest of the API's,
@@ -310,9 +299,13 @@ interface Plot {
   plotH: number;
 }
 
+/** `$warn`'s colour as a hex, for the budget lines: a line takes its colour at three quarters (`c0`), and a theme token
+ *  has no alpha of its own. */
+const WARN_LINE = "#e0a040" as DrawColor;
+
 /** The budget lines inside a graph of top `top`: [value, label, colour]; each label above its line at the plot's right,
  *  inside the plot */
-function budgetLines(p: Plot, top: number, lines: [number, string, `#${string}`][]): void {
+function budgetLines(p: Plot, top: number, lines: [number, string, DrawColor][]): void {
   for (const [v, label, color] of lines) {
     if (v > top)
       continue;
@@ -367,9 +360,9 @@ export function drawFrames(d: Draw, size: Size, history: readonly number[], budg
       continue;
     const bh = Math.max(1, (Math.min(v, top) / top) * p.plotH);
     d.rect({ x: LEFT + (FRAMES - n + k) * slot, y: TOP + p.plotH - bh, w: bw, h: bh,
-      fill: v > budget.callbackMs ? "$danger" : v > budget.frameWarnMs ? WARN : "$accent" });
+      fill: v > budget.callbackMs ? "$danger" : v > budget.frameWarnMs ? "$warn" : "$accent" });
   }
-  budgetLines(p, top, [[budget.frameWarnMs, "warning", WARN], [budget.callbackMs, "callback", "#ff7a59"],
+  budgetLines(p, top, [[budget.frameWarnMs, "warning", WARN_LINE], [budget.callbackMs, "callback", "#ff7a59"],
     [budget.frameFaultMs, "fault", "#ff4d4d"]]);
   const valueAgo = (ago: number): number => history[history.length - 1 - ago] ?? 0;
   if (n && cursor >= 0 && cursor < n)
@@ -439,7 +432,7 @@ export function drawStacked(d: Draw, size: Size, series: readonly Series[], budg
       y -= bh;
     }
   }
-  budgetLines(p, top, [[budget.allWarnMs, "all mods' warning", WARN], [budget.frameFaultMs, "a mod's fault", "#ff4d4d"]]);
+  budgetLines(p, top, [[budget.allWarnMs, "all mods' warning", WARN_LINE], [budget.frameFaultMs, "a mod's fault", "#ff4d4d"]]);
   if (cursor >= 0 && cursor < FRAMES)
     mark(p, cursor, null, "#ffffff");
   if (hover >= 0 && hover < FRAMES) {
@@ -845,7 +838,7 @@ const Heading = ({ text }: { text: string }): UiNode => <Line style={[s.bold, s.
 
 /** A number in a cell of its own: its label, its value, and a bar or a line under it */
 function Tile({ label, value, tone, bar, sub }:
-  { label: string; value: string; tone?: Tone; bar?: [number, Tone]; sub?: string }): UiNode {
+  { label: string; value: string; tone?: Tone; bar?: [number, BarTone]; sub?: string }): UiNode {
   return (
     <Box style={[s.tile, s.pane]}>
       <Line style={[s.small, s.muted]}>{label}</Line>
@@ -916,7 +909,7 @@ function Detail({ mod, budget, view, set, tick, logsOf }:
   [tick, mod.id, view.level]);
   const actions = actionsOf(mod);
   const slow = mod.lastSlow;
-  const used: Tone = mod.budgetUsed * budget.frameFaultMs > budget.frameWarnMs ? "danger" : "accent";
+  const used: BarTone = mod.budgetUsed * budget.frameFaultMs > budget.frameWarnMs ? "danger" : "accent";
   return (
     <Column gap={16}>
       <Row gap={12} align="center">

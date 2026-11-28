@@ -106,7 +106,7 @@ const s = styles({
   with `styles()` at the top of a module, and give widgets their changing numbers as props (`value`) rather than a new
   style each frame, which costs a definition sent and resolved each time.
 - **Tokens.** A colour is `"#rrggbb"`, `"#rrggbbaa"` or a theme token: `$ink`, `$inkBright`, `$muted`, `$accent`,
-  `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
+  `$accentInk`, `$danger`, `$warn`, `$good`, `$surface`, `$surfaceRaised`, `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`,
   `$hover`, `$backdrop`, `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
   the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`, `$text.body`, `$text.large`, `$text.title`,
   `$space.0` to `$space.8`, `$radius`, `$radius.pill` (round ends in Modern dark, square in Classic), `$row`. Tokens are

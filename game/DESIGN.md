@@ -557,7 +557,7 @@ as a root group of its own until it ends; a mod stopped takes them all down at o
 A length is virtual px (a number, of the 1920 x 1080 screen), `"n%"`, `"auto"` where it makes sense, or a size token. A
 colour is `"#rrggbb"`, `"#rrggbbaa"` or a colour token. **Theme tokens are sent as tokens** and resolved by the UI
 thread against the theme the player chose (the Menu theme: Modern dark or Classic, `vk_ui_theme.h`'s palettes): the
-colours `$ink`, `$inkBright`, `$muted`, `$accent`, `$accentInk`, `$danger`, `$surface`, `$surfaceRaised`,
+colours `$ink`, `$inkBright`, `$muted`, `$accent`, `$accentInk`, `$danger`, `$warn`, `$good`, `$surface`, `$surfaceRaised`,
 `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`, `$hover`, `$backdrop`, `$backdropGlow`, `$wordmark`; the
 sizes `$text.small`, `$text.body`, `$text.large`, `$text.title`, `$space.0` to `$space.8`, `$radius`, `$radius.pill`,
 `$row`. A theme change resolves every style again; no mod hears of it.

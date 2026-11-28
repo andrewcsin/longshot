@@ -38,6 +38,8 @@ const s = styles({
   track: { size: { width: 240, height: 12 }, background: "$surfaceSunken", borderRadius: 6, overflow: "clip" },
   fill: { size: { height: "100%" }, background: "$accent", borderRadius: 6 },
   fillDanger: { background: "$danger" },
+  fillWarn: { background: "$warn" },
+  fillGood: { background: "$good" },
   button: {
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: "$space.2", minSize: { height: "$row" },
     padding: { left: "$space.5", right: "$space.5", top: "$space.2", bottom: "$space.2" }, borderRadius: "$radius",
@@ -186,11 +188,18 @@ export function Badge(p: { tone?: "plain" | "accent" | "danger"; style?: StyleRe
   return <Box style={[s.badge, tone, p.style]}><Text style={s.badgeText}>{p.children}</Text></Box>;
 }
 
-/** A track and its fill: value of max (default 1). The fill's share is a whole percent, so at most 101 styles */
-export function Progress(p: { value: number; max?: number; tone?: "accent" | "danger"; style?: StyleRef }): UiNode {
+const FILL_TONE = { accent: null, danger: s.fillDanger, warn: s.fillWarn, good: s.fillGood };
+
+/** A track and its fill: value of max (default 1), in its tone (or fillStyle's colour); style is the track's. The
+ *  fill's share is a whole percent, so at most 101 styles */
+export function Progress(p: {
+  value: number; max?: number; tone?: keyof typeof FILL_TONE; fillStyle?: StyleRef; style?: StyleRef;
+}): UiNode {
   const max = p.max ?? 1;
-  const share = max > 0 ? Math.round(Math.min(1, Math.max(0, p.value / max)) * 100) : 0;
-  const fill = [s.fill, p.tone === "danger" ? s.fillDanger : null, once({ size: { width: share + "%", height: "100%" } })];
+  const v = p.value / max;
+  const share = max > 0 && Number.isFinite(v) ? Math.round(Math.min(1, Math.max(0, v)) * 100) : 0;
+  const fill = [s.fill, FILL_TONE[p.tone ?? "accent"], p.fillStyle ?? null,
+    once({ size: { width: share + "%", height: "100%" } })];
   return <Box style={withStyle(s.track, p.style)}><Box style={fill} /></Box>;
 }
 

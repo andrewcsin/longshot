@@ -80,7 +80,7 @@ declare module "longshot/ui" {
 
   /** A theme token: the player's Menu theme decides its value ("$accent", "$space.2", "$text.body"). */
   export type Token = `$${string}`;
-  /** "#rrggbb", "#rrggbbaa" or a colour token: $ink, $inkBright, $muted, $accent, $accentInk, $danger, $surface,
+  /** "#rrggbb", "#rrggbbaa" or a colour token: $ink, $inkBright, $muted, $accent, $accentInk, $danger, $warn, $good, $surface,
    *  $surfaceRaised, $surfaceSunken, $border, $focus, $shade, $selected, $hover, $backdrop, $backdropGlow,
    *  $wordmark. */
   export type Color = `#${string}` | Token;

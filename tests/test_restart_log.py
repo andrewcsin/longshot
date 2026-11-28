@@ -12,6 +12,11 @@ stderr the game started again gets: none again (not a regular file) when the gam
 otherwise, and its own log back when the exec fails (where the restart says so). Also that the Linux main keeps what it was
 given before anything opens the log. Linux only (execve, /proc/self).
 
+A game that opened its own log over the stderr it was given gives none again too, by host/log_gate.h's rule, the one the
+log's opening follows: longshot-builder play's JSON relay pipe with LONGSHOT_OWN_LOG=1 (the launcher), and Steam's log
+pipe in Gaming mode (its markers, stdin not a terminal). The restart passed the pipe on before: the new run took its own
+log, which fd 2 then was, for a stderr it was given.
+
 python -I -B tests/test_restart_log.py [--cxx g++]
 """
 import argparse
@@ -47,6 +52,7 @@ typedef void *HANDLE;
 #define FILE_TYPE_DISK 1u
 #define FILE_TYPE_CHAR 2u
 #define FILE_TYPE_PIPE 3u
+typedef unsigned DWORD;
 static int std_err_fd = STDERR_FILENO;
 HANDLE GetStdHandle(unsigned which) { return which == STD_ERROR_HANDLE ? (HANDLE)&std_err_fd : INVALID_HANDLE_VALUE; }
 unsigned GetFileType(HANDLE h) {
@@ -93,6 +99,9 @@ void hos_relaunch_keep_env(void) __attribute__((weak));
 static void (*volatile keep_env)(void) = hos_relaunch_keep_env;
 
 #include "hos_relaunch.h"
+#if __has_include("log_gate.h")
+#include "log_gate.h"
+#endif
 @CUT@
 
 static void fail(const char *why) {
@@ -108,10 +117,31 @@ static ino_t ino_of(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 ? st.st_ino : 0;
 }
+/* (stderr a pipe whose read end the check holds, as longshot-builder's relay or Steam's log pipe; then, as hos_main.c does
+   when it writes its own log, the log on fd 2 before the restart) */
+static void own_log_over_pipe(const char *log, const char *case_name) {
+    int fds[2];
+    if (pipe(fds) || dup2(fds[1], STDERR_FILENO) < 0) fail("cannot set up the pipe on fd 2");
+    close(fds[1]);
+    if (keep_env) keep_env();
+    on_fd2(log, O_WRONLY | O_CREAT | O_TRUNC);
+    execs = 0;
+    relaunch();
+    close(fds[0]);
+    if (execs != 1) fail("the restart did not exec the game");
+    if (exec_err_regular) {
+        char why[512];
+        snprintf(why, sizeof why, "%s: the game wrote its own log over that pipe, and starts again with its longshot_log.txt "
+                 "as stderr: the new run takes it for a stderr it was given, appends to it unrotated, and the crash window does "
+                 "not find the run's log", case_name);
+        fail(why);
+    }
+}
 
 int main(int argc, char **argv) {
     (void)argc;
     out = dup(STDERR_FILENO);
+    unsetenv("LONGSHOT_OWN_LOG"), unsetenv("SteamGameId"), unsetenv("SteamAppId");   /* (each case sets its own) */
     char log[1024], given[1024];
     snprintf(log, sizeof log, "%s/longshot_log.txt", argv[1]);
     snprintf(given, sizeof given, "%s/run.log", argv[1]);
@@ -137,6 +167,19 @@ int main(int argc, char **argv) {
     execs = 0;
     relaunch();
     if (execs != 1 || !exec_err_regular || exec_err_ino != ino_of(given)) fail("a game given a stderr does not start again with it");
+
+    /* 3. started by longshot-builder play: its JSON relay's pipe as stderr, LONGSHOT_OWN_LOG=1 (the launcher's window) */
+    setenv("LONGSHOT_OWN_LOG", "1", 1);
+    own_log_over_pipe(log, "longshot-builder's relay (LONGSHOT_OWN_LOG=1)");
+    unsetenv("LONGSHOT_OWN_LOG");
+
+    /* 4. started by Steam's Gaming mode: its log pipe as stderr, its markers, /dev/null on stdin (host/hos_main.c, #1322) */
+    const int nul0 = open("/dev/null", O_RDONLY);
+    if (nul0 < 0 || dup2(nul0, STDIN_FILENO) < 0) fail("cannot set up stdin");
+    close(nul0);
+    setenv("SteamGameId", "14308674106319437824", 1);
+    own_log_over_pipe(log, "Steam's Gaming mode log pipe");
+    unsetenv("SteamGameId");
     dprintf(out, "restart log: all checks passed\n");
     return 0;
 }

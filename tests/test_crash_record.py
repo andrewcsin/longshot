@@ -427,6 +427,33 @@ def main():
             assert "token" not in text
         print("PASS: selected logs/ destination and beside-game fallback retain previous run id and log facts")
 
+        # (the launcher's shortcut: longshot-builder play hands the game a file of the launcher's as stderr and
+        # LONGSHOT_OWN_LOG=1, and the game writes its own log over it: the record names the log the game chose, not the
+        # file it was given, which the game no longer writes to)
+        folder = temp / "own-log-over-file"; folder.mkdir()
+        selected = folder / "logs/longshot_log.txt"
+        selected.parent.mkdir()
+        given = folder / "launcher-output.tmp"
+        with given.open("w+", encoding="utf-8") as output:
+            child = subprocess.Popen([str(exe), str(folder), "hold", str(selected)], env=env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=output, text=True)
+            try:
+                assert child.stdout.readline().strip() == "ready"
+                child.kill(); child.wait(timeout=10)
+            finally:
+                if child.poll() is None:
+                    child.kill(); child.wait(timeout=10)
+        old_id = re.search(r"run_id: ([0-9a-f]{32})", given.read_text(encoding="utf-8")).group(1)
+        selected.write_text("[hos host] run_id: " + old_id + "\n[hos host] FATAL: private-user token\n", encoding="utf-8")
+        fresh = run(folder, "clean")
+        text, values = checked_record(records(folder, "unclean")[0], "unclean")
+        assert values["run_id"] == old_id and old_id not in fresh.stderr
+        assert values["log"] == "longshot_log.txt", ("the record names the stderr the game was given, not the log it wrote",
+                                                     values["log"])
+        assert values["log_tail_fatal"] == "yes" and int(values["log_size_bytes"]) == selected.stat().st_size
+        assert "token" not in text
+        print("PASS: a game writing its own log over a given stderr file names its own log for the crash window")
+
         if os.name == "nt":
             folder = temp / "fatal-no-exception-dump"; folder.mkdir()
             run(folder, "fatal", 3, {"HOS_CRASH_MINIDUMP": "1"})

@@ -8,6 +8,11 @@ an anonymous FIFO drained into Steam's console-linux.txt, a sink the player cann
 player controls: the game writes its own log anyway, keyed on Steam's own environment markers — the case the
 steam-pipe and shell-pipe runs check here (#1259).
 
+longshot-builder play hands the game a stderr nobody keeps either: its JSON relay's pipe (--output json: the launcher's
+window, the Test Farm) or the launcher's own temporary file (--output user from the launcher's shortcut). It says so with
+LONGSHOT_OWN_LOG=1 in the game's environment, and the game writes its own log then, whatever its stderr is, but in the
+builder's --prepare-shaders step, whose stderr the builder reads: the relay-pipe, relay-file and relay-prepare runs.
+
 The code is cut out of hos_main.c and run with stubs for the Windows calls it makes. The log's path is made unopenable
 by a file named logs where the folder would be, which no user, root included, can open a file under; the fixture checks
 that before it runs the code. A second run with a real logs/ folder checks that the log is opened there at all.
@@ -41,6 +46,7 @@ typedef void *HANDLE;
 #define STD_ERROR_HANDLE ((DWORD)-12)
 #define INVALID_HANDLE_VALUE ((HANDLE)-1)
 #define FILE_TYPE_UNKNOWN 0
+#define FILE_TYPE_DISK 1
 #define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
 #define MOVEFILE_REPLACE_EXISTING 1
 #define CHECK(x) do { if (!(x)) { printf("FAIL: %s (%s)\n", #x, why); return 1; } } while (0)
@@ -48,6 +54,13 @@ static const char *game_exe;
 static int startup_stderr = -1;
 static int file_type = FILE_TYPE_UNKNOWN;   /* (what the run says stderr is: an icon run's /dev/null, or Steam's log pipe) */
 #define FILE_TYPE_PIPE 3
+/* (LONGSHOT_OWN_LOG=1 as the game read it at its start, before longshot_env.txt: host/hos_main.c's start_own_log) */
+int start_own_log;
+#if __has_include("log_gate.h")
+#include "log_gate.h"
+#endif
+/* (host/hos_paths.h: a release's diagnostics/logs/ or a developer's logs/; the cases here are a developer's) */
+static int hos_organized_build(void) { return 0; }
 /* (the block reads argv for --prepare-shaders: the fixture hands it a played game by default (argc 1: no build-step
    flag), or the builder's command line for the steam-prepare case) */
 static char arg0[] = "longshot", argp[] = "--prepare-shaders";
@@ -74,12 +87,27 @@ int main(int real_argc, char **real_argv) {
     const int shellpipe = !strcmp(mode, "shell-pipe");
     const int steamtty = !strcmp(mode, "steam-tty");
     const int steamprep = !strcmp(mode, "steam-prepare");
-    if (steamprep) argc = 2;   /* (the builder's command line: this run carries --prepare-shaders) */
+    const int relaypipe = !strcmp(mode, "relay-pipe");
+    const int relayfile = !strcmp(mode, "relay-file");
+    const int relayprep = !strcmp(mode, "relay-prepare");
+    const char *own = getenv("LONGSHOT_OWN_LOG");
+    start_own_log = own && !strcmp(own, "1");
+    if (steamprep || relayprep) argc = 2;   /* (the builder's command line: this run carries --prepare-shaders) */
     char log[MAX_PATH];
     snprintf(log, sizeof log, "%s", game_exe);
     *strrchr(log, '/') = 0;
     strcat(log, "/logs/longshot_log.txt");
-    if (steampipe || shellpipe || steamtty || steamprep) {
+    char given[MAX_PATH];
+    snprintf(given, sizeof given, "%s", game_exe);
+    *strrchr(given, '/') = 0;
+    strcat(given, "/launcher-output.tmp");
+    const int pipecase = steampipe || shellpipe || steamtty || steamprep || relaypipe || relayprep;
+    if (relayfile) {
+        /* (stderr as the launcher's shortcut leaves it: a file of the launcher's that the game inherits from the builder) */
+        const int f = open(given, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        why = "stderr is the launcher's file"; CHECK(f >= 0 && dup2(f, 2) == 2 && close(f) == 0);
+        file_type = FILE_TYPE_DISK;
+    } else if (pipecase) {
         /* (stderr as a pipe, like Steam's srt-logger FIFO or a shell's `game | tee`. Steam sets its marker variable in
            everything it starts; the game's own log replaces an invisible Steam pipe (#1259) and leaves a chosen pipe
            alone. stdin tells Steam's seat from a developer's session holding Steam's markers in a terminal: Steam gives
@@ -118,7 +146,24 @@ int main(int real_argc, char **real_argv) {
         const int next = open("/dev/null", O_RDONLY);
         CHECK(next != 2);
         printf("PASS: an unopenable log leaves the stderr the game was started with\n");
-    } else if (steampipe || shellpipe || steamtty || steamprep) {
+    } else if (relaypipe || relayfile) {
+        FILE *f = fopen(log, "r");
+        char line[64] = "";
+        struct stat st;
+        why = relaypipe ? "longshot-builder's JSON relay (LONGSHOT_OWN_LOG=1): nobody keeps that stderr: the game must write its own log"
+                        : "the launcher's shortcut file under longshot-builder (LONGSHOT_OWN_LOG=1): the game must write its own log";
+        CHECK(f && fgets(line, sizeof line, f) && !strcmp(line, "the line after\n"));
+        fclose(f);
+        why = "and stderr is the log now, so the bug report and the crash record find the file";
+        CHECK(fstat(2, &st) == 0 && S_ISREG(st.st_mode));
+        if (relayfile) {
+            struct stat g;
+            why = "the launcher's file is no longer the game's stderr";
+            CHECK(stat(given, &g) == 0 && g.st_ino != st.st_ino);
+        }
+        printf("PASS: %s\n", relaypipe ? "a game under longshot-builder's JSON relay writes its own longshot_log.txt"
+                                       : "a game under the launcher's shortcut file writes its own longshot_log.txt");
+    } else if (pipecase) {
         FILE *f = fopen(log, "r");
         char line[64] = "";
         struct stat st;
@@ -132,11 +177,13 @@ int main(int real_argc, char **real_argv) {
         } else {
             why = (shellpipe ? "a pipe the player chose (game | tee) is an external stderr: no file, stderr still the pipe"
                              : steamtty ? "Steam's markers in a developer's own terminal session (stdin a tty): stream, no surprise file"
+                             : relayprep ? "the builder's --prepare-shaders step with LONGSHOT_OWN_LOG=1 in its environment: longshot-builder reads its pipe: no file, stderr still the pipe"
                                         : "the builder's --prepare-shaders step under Steam's markers: its merged stdout/stderr pipe is read line by line by longshot-builder: no file, stderr still the pipe");
             CHECK(!f);
             CHECK(fstat(2, &st) == 0 && S_ISFIFO(st.st_mode));
             printf("PASS: %s\n", shellpipe ? "a shell-piped stderr is left exactly as the player made it"
                                            : steamtty ? "a Steam-marked terminal session keeps its live stream and writes no file"
+                                           : relayprep ? "a --prepare-shaders build step keeps its pipe under LONGSHOT_OWN_LOG=1: the builder still reads its stderr"
                                                       : "a Steam-marked --prepare-shaders build step keeps its pipe: the builder still reads its stderr");
         }
     } else {
@@ -163,18 +210,20 @@ def main():
         src = tmp / "fixture.c"
         src.write_text(FIXTURE.replace("{body}", text[start:end]), encoding="utf-8")
         exe = tmp / "fixture"
-        subprocess.run([a.cc, "-std=c11", "-D_XOPEN_SOURCE=700", "-Wall", "-Werror", str(src), "-o", str(exe)],
-                       check=True)
+        subprocess.run([a.cc, "-std=c11", "-D_XOPEN_SOURCE=700", "-Wall", "-Werror", "-iquote", str(ROOT / "host"), str(src),
+                        "-o", str(exe)], check=True)
         failed = 0
-        base_env = {k: v for k, v in os.environ.items() if k not in ("SteamGameId", "SteamAppId")}   # (a dev machine with Steam open: the fixture sets the marker per case itself)
-        for case in ("openable", "unopenable", "steam-pipe", "shell-pipe", "steam-tty", "steam-prepare"):
+        base_env = {k: v for k, v in os.environ.items() if k not in ("SteamGameId", "SteamAppId", "LONGSHOT_OWN_LOG")}   # (a dev machine with Steam open: the fixture sets the marker per case itself)
+        for case in ("openable", "unopenable", "steam-pipe", "shell-pipe", "steam-tty", "steam-prepare", "relay-pipe",
+                     "relay-file", "relay-prepare"):
             game = tmp / case
             game.mkdir()
             if case != "unopenable":
                 (game / "logs").mkdir()
             else:
                 (game / "logs").write_text("a file where the logs folder would be\n", encoding="utf-8")
-            r = subprocess.run([str(exe), str(game / "longshot"), case], stdout=subprocess.PIPE, text=True, env=base_env)
+            env = base_env | ({"LONGSHOT_OWN_LOG": "1"} if case.startswith("relay-") else {})   # (what longshot-builder play gives the game)
+            r = subprocess.run([str(exe), str(game / "longshot"), case], stdout=subprocess.PIPE, text=True, env=env)
             print(r.stdout.strip())
             failed |= r.returncode != 0
         raise SystemExit(1 if failed else 0)

@@ -340,11 +340,11 @@ unsafe extern "C" fn on_dynamic_import(
 
 unsafe extern "C" fn handle_finalizer(rt: *mut sys::JSRuntime, obj: sys::JSValue) {
     // SAFETY: the object is of the handle class (the finalizer is the class's); its opaque, when set, is the block
-    // js_malloc'd by set_handle; the class id is found again through JS_GetOpaque's own check of the class.
+    // js_malloc'd by set_handle. Read without the runtime's RtInner, which JS_FreeRuntime may be running this from
+    // inside of (its drop holds it as &mut).
     unsafe {
-        let inner = sys::JS_GetRuntimeOpaque(rt).cast::<RtInner>();
-        let class = if inner.is_null() { 0 } else { (*inner).alloc.handle_class() };
-        let p = sys::JS_GetOpaque(obj, class);
+        let mut class: sys::JSClassID = 0;
+        let p = sys::JS_GetAnyOpaque(obj, &raw mut class);
         if !p.is_null() {
             sys::js_free_rt(rt, p);
         }
@@ -541,7 +541,6 @@ impl Context {
         if !ok {
             return None;
         }
-        rt_inner.alloc.set_handle_class(class);
         // SAFETY: a raw context with the intrinsics a mod has, of the runtime just made; on failure it is freed before
         // the runtime (rt_inner drops after).
         let cx = unsafe { context_with_intrinsics(rt) };

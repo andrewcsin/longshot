@@ -267,6 +267,7 @@ unsafe extern "C" {
     pub fn JS_FreePropertyEnum(ctx: *mut JSContext, tab: *mut JSPropertyEnum, len: u32);
     pub fn JS_SetOpaque(obj: JSValue, opaque: *mut c_void) -> c_int;
     pub fn JS_GetOpaque(obj: JSValue, class_id: JSClassID) -> *mut c_void;
+    pub fn JS_GetAnyOpaque(obj: JSValue, class_id: *mut JSClassID) -> *mut c_void;
 
     // ---- atoms
     pub fn JS_NewAtomLen(ctx: *mut JSContext, s: *const c_char, len: usize) -> JSAtom;

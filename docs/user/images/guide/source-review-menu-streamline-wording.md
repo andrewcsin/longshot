@@ -42,5 +42,19 @@ while DLSS-G makes frames, and On + Boost says the GPU's clocks are kept up (`hn
 Streamline its lines are as before. The help box keeps its height: the row's tallest box, its help with its longest line
 (On + Boost with the frame limit), stays shorter than the Frame generation by row's (its help with its longest line), in
 characters, in English and in every translation (278 to 357 in English, 129 to 175 in Simplified Chinese), and that box
-stays below the tallest, as measured above. Its fingerprint and the content-derived revision are recorded again;
-`gpu/vk/menu_i18n.h` stays among the twelve `REVIEW REQUIRED` inputs, as above.
+stays below the tallest, as measured above. Its fingerprint and the content-derived revision are recorded again.
+
+## At the rebase onto #2183's 44180edc3
+
+#2183 is now on `main` 3c95873f, whose #2724 recaptured `settings-graphics.png` from b31dccae and recorded all 147 of
+its inputs, so #2183's head leaves no `REVIEW REQUIRED`. Two inputs this branch changes then asked for review, and are
+recorded with `menu/framegen.cpp` (whose fingerprint is unchanged at the rebase):
+
+| Source | Change | In the picture? |
+|---|---|---|
+| `gpu/vk/menu_i18n.h` | The translations of this branch's new texts, the Frame generation by row's and NVIDIA Reflex's under Streamline, and of the Frame generation by row's new help in place of the old; no other entry changes | No: the capture is in English, and those rows are hidden |
+| `gpu/vk/vk_dlssg.h` | Declares `dlssg_upscaler_keeps_out` (the fixture's stand-in returns false) | No |
+
+The recapture's conditions are those the sections above read (Frame generation Off, no Reflex, no Streamline), so what
+they say holds for it. The fingerprints are those of the commit's blobs (LF), and the review revision is again the
+SHA-256 of the sorted `<path> <sha256>` lines of `reviewed_source.files`; `captured_source` is left as captured.

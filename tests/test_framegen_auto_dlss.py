@@ -167,6 +167,27 @@ int main(int argc, char** argv) {
 """
 
 
+def readers(framegen):
+    """Auto at DLSS FG's multiplier is the fixed multiplier's everywhere Auto was told apart from it: framegen_record's
+    branch (Auto's own a frame a refresh, or the fixed sets DLSS-G makes), init's log line, and the depth and motion
+    vk_dlss.cpp gives DLSS-G. They read the multiplier as it runs, framegen_now, not the row's Auto"""
+    record = block(framegen, "bool framegen_record(")
+    rate = [line for line in record.splitlines() if "const bool auto_rate =" in line]
+    if len(rate) != 1 or "framegen_now() == 1" not in rate[0]:
+        raise SystemExit("FAIL: framegen_record: Auto's own frame a refresh is not told by framegen_now() == 1, so Auto at "
+                         "DLSS FG's multiplier never reaches DLSS-G's fixed sets: " + (rate[0].strip() if rate else "none"))
+    if "framegen_running()" in record:
+        raise SystemExit("FAIL: framegen_record reads the row's value (framegen_running), not the multiplier as it runs")
+    ready = block(framegen, "bool init() {")
+    if "if (framegen_now() == 1)" not in ready:
+        raise SystemExit("FAIL: init's log line says Auto a frame a refresh at DLSS FG's multiplier too (framegen_now)")
+    dlss = (ROOT / "gpu" / "vk" / "vk_dlss.cpp").read_text(encoding="utf-8")
+    inputs = block(dlss, "void dlss_fg_inputs(")
+    if "if (framegen_now() < 2) return void(g.have_last = false);" not in inputs:
+        raise SystemExit("FAIL: dlss_fg_inputs gives DLSS-G no depth and motion at Auto by DLSS FG (framegen_now < 2, "
+                         "not the row's)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -184,6 +205,7 @@ def main():
     at = replay.find("framegen_auto_dlss_update();")
     if at < 0 or replay.count("framegen_auto_dlss_update();") != 1 or at > replay.find("framegen_record(", at):
         raise SystemExit("FAIL: vk_replay.cpp does not settle Auto's multiplier once a present, before framegen_record")
+    readers(framegen)
     with tempfile.TemporaryDirectory(prefix="framegen-auto-dlss-") as tmp:
         src = Path(tmp) / "auto_dlss.cpp"
         exe = Path(tmp) / ("auto_dlss.exe" if os.name == "nt" else "auto_dlss")

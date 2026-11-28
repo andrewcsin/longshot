@@ -36,6 +36,7 @@ struct HosThread {
     uint64_t tls_block, tlr;
     int priority, ideal_core;
     uint64_t core_mask;
+    int mask_set;   /* SetThreadCoreMask was called: 0 then is the game's no-affinity; 0 without it is "never set" */
     uint64_t tls_slots[HOS_TLS_SLOTS];
     char name[48];
     HANDLE handle;
@@ -86,7 +87,7 @@ void hos_thread_adopt_guest(HosThread *t) {
 int hos_thread_prio(HosThread *t) { return t->priority; }
 
 int hos_trace;
-extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/hos_image.c */
+extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/image.c */
 static _Thread_local HosThread *cur;
 static SRWLOCK threads_lock = SRWLOCK_INIT;
 static HosThread *threads[1024];
@@ -116,20 +117,20 @@ static void pin_by_core(HosThread *t) {
 #endif
 }
 #if !defined(__EMSCRIPTEN__)
-static void vc_note_mask_change(HosThread *t);
+static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask);
+static void vc_note_mask_change_locked(HosThread *t);
 static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask);
 #endif
 void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask) {
+#if !defined(__EMSCRIPTEN__)
+    vc_set_affinity(t, ideal, mask);
+#else
     if (ideal >= 0) t->ideal_core = ideal;
-    const uint64_t old_mask = t->core_mask;
     /* (the real kernel refuses an empty affinity; 0 is this game's own no-affinity convention, and its
        trampoline caches the entry core for it) */
     t->core_mask = mask;
+    t->mask_set = 1;
     pin_by_core(t);
-#if !defined(__EMSCRIPTEN__)
-    if (vc_mask_changed(old_mask, mask)) vc_note_mask_change(t);
-#else
-    (void)old_mask;
 #endif
 }
 uint64_t hos_thread_mask(HosThread *t) { return t->core_mask; }
@@ -139,7 +140,7 @@ static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) {
     if (!tt || *tt != t->guest_tt) return 0;
     uint32_t *m = (uint32_t *)hos_guest_range(t->arg + 0xb0, 4);
     if (!m) return 0;
-    *out = *m;
+    if (out) *out = *m;
     return 1;
 }
 void hos_thread_boost(int level) {
@@ -684,6 +685,7 @@ void hos_thread_destroy(HosThread *t) {
     ReleaseSRWLockExclusive(&threads_lock);
     if (t->handle) CloseHandle(t->handle);
     if (t->wake) CloseHandle(t->wake);
+    hos_setjmp_forget(&t->ctx);
     free(t);
 }
 
@@ -1721,13 +1723,6 @@ static void fiber_switch(Ctx *from, HosFiber *to) {
 #ifdef TRACY_ENABLE
     /* (the zones from here on are the fiber's, or the thread's own again: a fiber's open zones follow it to the thread
        that runs it next, and Tracy checks each one's begins and ends by itself) */
-    {
-        extern _Thread_local int hos_tracy_calls_open;
-        static volatile LONG told;
-        if (hos_tracy_calls_open && InterlockedIncrement(&told) <= 5)
-            hos_log("tracy: a fiber switch (to %s) with %d game call zones open on %s", to ? to->tracy_name : "the thread's own",
-                    hos_tracy_calls_open, t->name);
-    }
     if (to) HT_FIBER_ENTER(to->tracy_name);
     else HT_FIBER_LEAVE();
 #endif
@@ -1750,6 +1745,7 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
     } else if (f->host) {
         DeleteFiber(f->host);
     }
+    hos_setjmp_forget(&f->ctx);   /* (a fiber set up again: its setjmp slots were the old one's) */
     memset(&f->ctx, 0, sizeof f->ctx);
     f->fn = ARG(1), f->arg = ARG(2), f->stack = ARG(3), f->size = ARG(4);
     f->started = f->done = 0;
@@ -1764,7 +1760,7 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
 
 HLE(_ZN2nn2os13FinalizeFiberEPNS0_9FiberTypeE) {
     HosFiber *f = fiber_of_ft(ARG(0));
-    if (f && f->host && &f->ctx != c) { DeleteFiber(f->host); f->host = NULL; f->done = 1; }
+    if (f && f->host && &f->ctx != c) { DeleteFiber(f->host); f->host = NULL; f->done = 1; hos_setjmp_forget(&f->ctx); }
 }
 
 HLE(_ZN2nn2os15GetCurrentFiberEv) {
@@ -1834,12 +1830,17 @@ static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask) {
     const uint64_t all = (1u << vc_cores()) - 1;
     return (old_mask & all) != (new_mask & all);
 }
+/* the core a thread that never had a mask keeps: its ideal core, as the kernel and main pinned it */
+static int vc_pin_core(const HosThread *t) {
+    if (t->ideal_core >= 0) return t->ideal_core % vc_cores();
+    return 0;
+}
 /* the core a mask-0 thread should take: the guest's cached core (seam threads), then its last one, then ideal/lowest */
 static int vc_pref_core(HosThread *t) {
+    if (t->core_mask == 0 && !t->mask_set) return vc_pin_core(t);
     int c = -1;
     const int slot = core_tls_slot;
-    uint32_t wm = 0;
-    const int seam = hos_thread_wrapper_mask(t, &wm);
+    const int seam = hos_thread_wrapper_mask(t, NULL);
     if (seam && slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now()) {
         const uint64_t cached = t->tls_slots[slot];
         if (cached > 0 && cached <= (uint64_t)vc_cores()) c = (int)cached - 1;
@@ -1855,7 +1856,9 @@ static uint32_t vc_mask(const HosThread *t) {
 }
 static unsigned vc_allowed(HosThread *t) {
     const unsigned all = (1u << vc_cores()) - 1;
-    if (t->core_mask == 0) return all;   /* (the guest's no-affinity value) */
+    /* (0 is the guest's no-affinity value only after SetThreadCoreMask; before that it is "never set", and the
+       thread stays on its ideal core as the kernel and main pinned it) */
+    if (t->core_mask == 0) return t->mask_set ? all : (1u << vc_pin_core(t));
     const unsigned m = vc_mask(t);
     return m ? m : (1u << hos_thread_core(t));   /* (nonzero but past the vcores: pinned as before) */
 }
@@ -1868,7 +1871,7 @@ static int vc_better(HosThread *a, HosThread *b) {
 /* a free core t may run on (its last one, its ideal one, then the lowest), or -1; holding vc_lock */
 static int vc_free_for(HosThread *t) {
     const unsigned m = vc_allowed(t);
-    if (t->core_mask == 0) {
+    if (t->core_mask == 0 && t->mask_set) {
         const int pref = vc_pref_core(t);
         if (pref >= 0 && !vc_owner[pref]) return pref;
         for (int c = 0; c < vc_cores(); c++)
@@ -1888,8 +1891,7 @@ static int vc_free_for(HosThread *t) {
    and the next take rewrites it. */
 static void vc_sync_tls(HosThread *t, int c) {
     const uint32_t mask = vc_mask(t);
-    uint32_t wm = 0;
-    if (!hos_thread_wrapper_mask(t, &wm)) return;
+    if (!hos_thread_wrapper_mask(t, NULL)) return;
     AcquireSRWLockExclusive(&tls_slot_lock);
     const int slot = core_tls_slot;   /* (validated, then held: a free clears it under this lock) */
     if (slot >= 0 && slot < HOS_TLS_SLOTS && !core_tls_alias_now())
@@ -1904,15 +1906,15 @@ static void vc_wake_holder(HosThread *t) {
 }
 /* A post-start mask change can leave the holder on a core the new mask excludes. Ask it to yield at its next
    checkpoint; the reacquisition uses the new mask. A change that keeps the same core syncs the cell now. */
-static void vc_note_mask_change(HosThread *t) {
+/* (vc_set_affinity calls this with vc_lock held) */
+static void vc_note_mask_change_locked(HosThread *t) {
     if (!hos_vcores_on() || !t) return;
-    AcquireSRWLockExclusive(&vc_lock);
     const uint32_t mask = vc_mask(t);
     if (t->vc_held) {
         const int c = t->vc_held - 1;
         int move;
-        if (t->core_mask == 0) move = (c != vc_pref_core(t));
-        else if (mask == 0) move = 0;   /* (nonzero but past the vcores: pinned as before) */
+        if (t->core_mask == 0 && t->mask_set) move = (c != vc_pref_core(t));
+        else if (mask == 0) move = 0;   /* (never set, or nonzero but past the vcores: pinned as before) */
         else move = !((mask >> c) & 1);
         if (move) {
             __atomic_store_n(&t->vc_kick, 2, __ATOMIC_RELAXED);
@@ -1922,6 +1924,19 @@ static void vc_note_mask_change(HosThread *t) {
             vc_sync_tls(t, c);
         }
     }
+}
+/* the game's SetThreadCoreMask: publish the ideal core, mask and mask_set together for the scheduler */
+static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask) {
+    AcquireSRWLockExclusive(&vc_lock);
+    if (ideal >= 0) t->ideal_core = ideal;
+    const uint64_t old_mask = t->core_mask;
+    const int was_set = t->mask_set;
+    /* (the real kernel refuses an empty affinity; 0 is this game's own no-affinity convention, and its
+       trampoline caches the entry core for it) */
+    t->core_mask = mask;
+    t->mask_set = 1;
+    pin_by_core(t);
+    if (!was_set || vc_mask_changed(old_mask, mask)) vc_note_mask_change_locked(t);
     ReleaseSRWLockExclusive(&vc_lock);
 }
 static void vc_take(HosThread *t, int c) {
@@ -2153,7 +2168,7 @@ static void vc_yield(HosThread *t, int strict) {
        wholly outside the vcores is pinned as before and does not force a move */
     const uint32_t mask = vc_mask(t);
     int any;
-    if (t->core_mask == 0) any = (c != vc_pref_core(t));
+    if (t->core_mask == 0 && t->mask_set) any = (c != vc_pref_core(t));
     else if (mask == 0) any = 0;
     else any = !((mask >> c) & 1);
     for (int i = 0; i < vc_nq && !any; i++) {
@@ -2199,6 +2214,19 @@ void hos_vcore_back(void) {
     if (t->away_at) t->blocked_total += hos_now_ns() - t->away_at, t->away_at = 0;
     if (!t->vc_held) vc_acquire(t);
 }
+/* (host/game_call.c game_call) 1 when the calling thread may run guest code as it stands: virtual cores off, not a guest
+   thread, it holds a core, or it runs without one since an escape (until its next block); 0 when it gave its core up
+   (from hos_vcore_away to hos_vcore_back) and is to take one back before any guest code */
+int hos_vcore_held(void) {
+    HosThread *t = cur;
+    return !hos_vcores_on() || !t || t->vc_held || t->vc_escaped;
+}
+/* (host/game_call.c game_call) 1 while another thread asks the calling one to give its core up (vc_acquire's kick, which
+   also sets the context's poll): a call that puts the context back keeps the poll set while the ask stands */
+int hos_vcore_kicked(void) {
+    HosThread *t = cur;
+    return t && __atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED) != 0;
+}
 /* Lifted code calls this from its interrupt polls with the loop's guest registers still in host registers (a64_poll_cur,
    mkw_glue.c: the poll hands over no context, so the compiler need not spill them). It, and everything it calls, must never
    read or write the thread's guest context (Ctx) or run guest code: what it would see there may be older than the loop. A
@@ -2235,6 +2263,8 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
+int hos_vcore_held(void) { return 1; }
+int hos_vcore_kicked(void) { return 0; }
 void hos_vcore_checkpoint(void) {}
 void hos_vcore_yield(void) {}
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {

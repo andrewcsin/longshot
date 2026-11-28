@@ -8,7 +8,7 @@ are the API side and the window, from the same commit (see `host/PROVENANCE.md`)
 Licensing as in TOTKPort's `NOTICE.md`: suyu's parts are GPL-2.0-or-later / GPL-3.0-or-later per file (texts in
 `third_party/suyu/`); `render/nvn_api.h` (h1k421, as adapted by jhaizhou), the NVN layer's design (jhaizhou's
 d2r-mobile / MacNativeGames) and the FSR 1 port in `render/rx_present_fx.cpp` are MIT; `render/renderdoc_app.h` is
-RenderDoc's MIT header. wgpu-native (MIT or Apache-2.0) is not vendored: `nx2/build.py` takes TOTKPort's build of it
+RenderDoc's MIT header. wgpu-native (MIT or Apache-2.0) is not vendored: the old Python builder took TOTKPort's build of it
 (`WGPU_NATIVE` for another).
 
 mkw-recomp's changes, for the Switch 2:
@@ -30,8 +30,8 @@ The renderer the game uses is no longer this one but the Vulkan back end in `vk/
 the Windows fallback in builds made with wgpu-native until 2026-11-14, when it stopped being built and its sources
 (`render/*.cpp`, `rx_internal.h`, `rx_web_mt.h`, `rx_bcn.h`, `rx_wgpu_names.h`, `renderdoc_app.h`) were removed: the
 paths above name them as they were. `render/` keeps the headers the host and the Vulkan back end use (`rx.h`,
-`rx_nvn.h`, `nvn_api.h`); `third_party/suyu/` is kept whole (the Vulkan back end compiles its texture decoders; the
-rest, the WGSL recompiler among it, is no longer compiled). mkw-recomp's earlier Vulkan stand-in
+`rx_nvn.h`, `nvn_api.h`); `third_party/suyu/` is kept whole (the Vulkan back end's include path still reaches its headers, but none of its sources is
+compiled now: its texture decoders gave way to `vk/texdecode/`, and the rest, the WGSL recompiler among it, went earlier). mkw-recomp's earlier Vulkan stand-in
 (`mkw_gpu.cpp`, `build-gpu.bat`) did not come over.
 
 The Vulkan back end in `vk/` is mkw-recomp's. Its design follows totk-pc-recomp's NVN-on-Vulkan runtime (MIT; pools

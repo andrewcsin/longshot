@@ -41,6 +41,10 @@ MAIN = r'''
 #include "audio_source.h"
 unsigned char guest[0x40000];
 const char *hos_romfs_dir;
+/* (the RomFS is read through host/romfs.c and its frames decoded by host/zs.c, with the game's dictionary, compiled in as
+   the game links them: the folder backend, no .nup index) */
+struct HosRomfsIndex;
+struct HosRomfsIndex *hos_romfs_index;
 static char logged[4096];
 void hos_log(const char *fmt, ...) {
     va_list ap;
@@ -51,7 +55,13 @@ void hos_log(const char *fmt, ...) {
     strcat(logged, "\n");
 }
 static uint64_t mapped_from = GUEST;
-int hos_mem_region(uint64_t addr, uint64_t size) { return addr >= mapped_from && addr + size <= GUEST + sizeof guest; }
+static uint64_t asked_most;   /* (the most memory a search asked about) */
+static int far_asks;          /* (searches past where a first channel can start: as far as a later channel's header) */
+int hos_mem_region(uint64_t addr, uint64_t size) {
+    if (size > asked_most) asked_most = size;
+    if (size > 0x280) far_asks++;
+    return addr >= mapped_from && addr + size <= GUEST + sizeof guest;
+}
 void hos_audio_source_load(void);
 int hos_audio_source_of(uint64_t data, uint32_t *crc);
 const char *hos_audio_source_name(int cls);
@@ -75,28 +85,50 @@ int main(int argc, char **argv) {
     fputs(logged, stdout);
     if (!strcmp(argv[3], "none")) {   /* a folder without the archives: no classes, and it says so once */
         assert(strstr(logged, "audio: 0 sounds classed from 0 archives"));
+        assert(strstr(logged, "audio: 0 of 12 sound classes found, 0 of 0 sound archives read"));
         assert(hos_audio_source_of(bars + 0x200 + 0x80, &crc) == AUDIO_SOURCE_NONE);
         puts("audio source load (no archives): ok");
         return 0;
     }
     assert(strstr(logged, "audio: 6 sounds classed from 4 archives"));
+    assert(strstr(logged, "audio: 5 of 12 sound classes found, 4 of 5 sound archives read"));   /* (the count a run shows) */
     assert(strstr(logged, "Navi's voice 1") && strstr(logged, "Navi's sounds 1") && strstr(logged, "targeting 1") &&
            strstr(logged, "ocarina 2") && strstr(logged, "pick-ups 0") && strstr(logged, "low health 1"));
     assert(strstr(logged, "Item_Broken.bars.zs is not read as a sound archive"));
     assert(!strstr(logged, "Player_Adult"));                          /* an archive nothing is classed from is not opened */
+    assert(hos_audio_source_of(GUEST + 0x30000, &crc) == -1);           /* a streamed sound's buffer: searched far once */
+    asked_most = 0;
+    assert(hos_audio_source_of(GUEST + 0x30000, &crc) == -1);           /* the ring come round to it again */
+    assert(asked_most <= 0x280);   /* looked at only where a first channel can start, not 64 KB of memory a buffer */
     /* Npc_Navi in the game's memory: SE_Navi_LockOn at 0x200, SE_Navi_FlyApproach (2 channels) at 0x2000, a cutscene's at 0x6000 */
-    assert(hos_audio_source_of(bars + 0x200 + 0x80, &crc) == AUDIO_SOURCE_TARGET && crc == 0xb2db631e);
-    assert(hos_audio_source_of(bars + 0x2000 + 0xc0, &crc) == AUDIO_SOURCE_NAVI_SOUND && crc == 0x7da57872);
-    assert(hos_audio_source_of(bars + 0x2000 + 0xc0 + 0x1c40, &crc) == AUDIO_SOURCE_NAVI_SOUND);   /* its second channel */
+    const uint64_t lock_on = bars + 0x200 + 0x80, fly = bars + 0x2000 + 0xc0, fly2 = fly + 0x1c40;
+    /* a mono sound (a footstep's kind) played again and again: found right behind its header, never searched far */
+    far_asks = 0;
+    for (int i = 0; i < 100; i++) assert(hos_audio_source_of(lock_on, &crc) == AUDIO_SOURCE_TARGET && crc == 0xb2db631e);
+    assert(far_asks == 0);
+    /* a later channel queued before its wave's first: found as far as main looked, once; then by its address, every play */
+    for (int i = 0; i < 10; i++) assert(hos_audio_source_of(fly2, &crc) == AUDIO_SOURCE_NAVI_SOUND && crc == 0x7da57872);
+    assert(far_asks == 1);
+    assert(hos_audio_source_of(fly, &crc) == AUDIO_SOURCE_NAVI_SOUND);  /* its first channel: from the same header */
+    assert(far_asks == 1);
+    /* a streamed sound's ring (no header in front of its buffers): each of its places searched far once, however often it
+       comes round (GUEST + 0x30000 was searched above) */
+    for (int round = 0; round < 100; round++)
+        for (int i = 0; i < 8; i++) assert(hos_audio_source_of(GUEST + 0x30000 + i * 0x1000, &crc) == -1);
+    assert(far_asks == 1 + 7);
+    /* what was kept pushed out by many other places: the later channel at its sound's start found again, searched once */
+    for (int i = 0; i < 2048; i++) (void)hos_audio_source_of(GUEST + 0x28000 + (uint64_t)i * 0x40, &crc);
+    const int before_evicted = far_asks;
+    for (int i = 0; i < 10; i++) assert(hos_audio_source_of(fly2, &crc) == AUDIO_SOURCE_NAVI_SOUND);
+    assert(far_asks <= before_evicted + 1);
     assert(hos_audio_source_of(bars + 0x6000 + 0x80, &crc) == AUDIO_SOURCE_NONE && crc == 0xa4a6a6ef);   /* found, not classed */
-    assert(hos_audio_source_of(bars + 0x200 + 0x80 + 0x40, &crc) == -1);   /* the middle of a sound: no asset's start */
-    assert(hos_audio_source_of(GUEST + 0x30000, &crc) == -1);              /* a streamed sound's buffer */
+    assert(hos_audio_source_of(lock_on + 0x40, &crc) == -1);            /* the middle of a sound: no asset's start */
     assert(hos_audio_source_of(0, &crc) == -1);
-    assert(hos_audio_source_of(GUEST + 0x40, &crc) == -1);                 /* too near the start of the mapped memory to have a header */
+    assert(hos_audio_source_of(GUEST + 0x40, &crc) == -1);              /* too near the start of the mapped memory to have a header */
     mapped_from = bars + 0x200;                                            /* memory mapped from the header on: still found */
-    assert(hos_audio_source_of(bars + 0x200 + 0x80, &crc) == AUDIO_SOURCE_TARGET);
+    assert(hos_audio_source_of(lock_on, &crc) == AUDIO_SOURCE_TARGET);
     mapped_from = bars + 0x200 + 0x40;                                     /* the header itself not mapped: not read */
-    assert(hos_audio_source_of(bars + 0x200 + 0x80, &crc) == -1);
+    assert(hos_audio_source_of(lock_on, &crc) == -1);
     assert(!strcmp(hos_audio_source_name(AUDIO_SOURCE_TARGET), "targeting") && !strcmp(hos_audio_source_name(99), "?"));
     logged[0] = 0;
     hos_audio_source_load();                                               /* read once */
@@ -203,14 +235,16 @@ def main():
         inc = tmp / "host"
         inc.mkdir()
         (inc / "hos.h").write_text(HOS_H, encoding="utf-8")
-        for name in ("audio_source.c", "audio_source.h"):
+        for name in ("audio_source.c", "audio_source.h", "romfs.h", "romfs.c", "romfs_index.h", "romfs_index.c", "zs.c",
+                     "prompts_base.h", "prompts_base.c"):
             shutil.copy(ROOT / "host" / name, inc / name)
         (tmp / "gpu/vk/compat").mkdir(parents=True)
         shutil.copy(ROOT / "gpu/vk/compat/longshot_env.h", tmp / "gpu/vk/compat/longshot_env.h")
         (tmp / "main.c").write_text(MAIN, encoding="utf-8")
         exe = tmp / ("audio_source_load.exe" if os.name == "nt" else "audio_source_load")
         command = [args.cc, "-std=gnu11", "-O1", "-w", "-I", str(inc), "-I", str(ZSTD), "-DZSTD_DISABLE_ASM"]
-        sources = [str(tmp / "main.c"), str(inc / "audio_source.c")] + [str(ZSTD / s) for s in ZSTD_SOURCES]
+        sources = ([str(tmp / "main.c")] + [str(inc / n) for n in ("audio_source.c", "romfs.c", "romfs_index.c", "zs.c", "prompts_base.c")]
+                   + [str(ZSTD / s) for s in ZSTD_SOURCES])
         if os.name != "nt":
             command += ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"]
             sources.append(str(ROOT / "host/posix/win32_posix.c"))

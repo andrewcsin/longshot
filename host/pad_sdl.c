@@ -12,7 +12,11 @@
    accelerometer (Switch Pro and pads in Switch mode, DualSense, DualShock 4, others) that was used last has them read
    each poll and turned into the six-axis state OoT aims with (host/hos_motion.h), which nn_hid.c's
    GetSixAxisSensorStates gives the game; Motion sensitivity X/Y and Invert motion X/Y apply there. Off, or with no such pad, the game sees the pad
-   lying still, as before. */
+   lying still, as before.
+
+   (longshot) The Steam Deck's own sensors: started from Steam, SDL opens only Steam Input's stand-in pad, which has
+   none, so with no pad of that kind open the Deck's controller is read instead (host/deck_imu.c): the same report and
+   the same filter, and the pad path is never displaced while a pad has a gyroscope. */
 #include "hos.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +29,7 @@
 #include "rumble_renhdrum.h"
 #include "pad_speaker.h"
 #include "hos_motion.h"
+#include "deck_imu.h"
 #include "steam_pads.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
@@ -39,7 +44,12 @@ enum { BTN_A, BTN_B, BTN_X, BTN_Y, BTN_BACK, BTN_GUIDE, BTN_START, BTN_LSTICK, B
        BTN_TOUCHPAD = 20, BTN_N = 21 };
 enum { AX_LX, AX_LY, AX_RX, AX_RY, AX_LT, AX_RT };
 
+/* Serializes SDL pad initialization, polling and teardown, on either SDL owner thread. */
+static SRWLOCK pad_poll_lock = SRWLOCK_INIT;
+static volatile LONG pads_stopped;
+
 #define MAX_PADS 8
+#define MOTION_SRC_DECK (-2)   /* (motion_pad's value while the Deck's own sensors are the source: no pad, no serial) */
 /* (motion: whether it has the sensors, whether they are on, when to try again after they would not turn on; used_ns:
    its last button or stick change; serial: which opening this is, so a pad reconnecting into the slot is a new one;
    bias: its gyroscope's learned resting rate, kept while another pad has motion) */
@@ -48,7 +58,7 @@ static struct {
     int32_t id;
     uint16_t rumble_lo, rumble_hi;
     int64_t rumble_ns;
-    uint8_t hd, hd_kind, hd_ever;   /* HD rumble (hd_rumble.h): HD_RUMBLE_UNKNOWN / ON / OFF, the pad's kind, sent once */
+    uint8_t hd, hd_kind, hd_ever, virtual_pad;   /* HD rumble (hd_rumble.h): HD_RUMBLE_UNKNOWN / ON / OFF, the pad's kind, sent once */
     /* (longshot) what plays its vibration (host/vibration.h: -1 not chosen yet), the kind of pad and its transport for
        that; a backend that would not open, and when to try it again; an Xbox pad's four motors as last sent */
     int8_t vib, vib_kind, wireless, vib_failed;
@@ -56,13 +66,18 @@ static struct {
     int usb_token;        /* its four-channel sound card at the last look, or -1 */
     int64_t usb_next_look;
     uint16_t four[4];
-    uint8_t hd_sent[HD_RUMBLE_PACKET_SIZE];
+    uint8_t hd_sent[HD_RUMBLE_PACKET_SIZE], rh_switch_packet[HD_RUMBLE_PACKET_SIZE];
     int64_t hd_ns;
     int motion, motion_on;
     int64_t motion_retry_ns, used_ns;
     uint64_t input_sig;
-    unsigned rested;   /* (longshot) the sticks' axes seen at rest since it was opened, a bit each: only those steer */
+    unsigned rested;   /* (longshot) the sticks' axes seen at rest since it was opened, a bit each (AX_LX ... AX_RY):
+                          only those steer; and its triggers seen let go (AX_LT, AX_RT): only those press */
     signed char held[4];   /* (the way each axis was last held, -1, 0 or 1: one held the other way has passed its rest) */
+    int64_t opened_ns;        /* (longshot) when it was opened; since when each trigger has read held, and let go, */
+    int64_t trig_held_ns[2];  /* without a break (0: not now); what the log said of them, and how many of their */
+    int64_t trig_rest_ns[2];  /* changes it gave at debug (trigger_pull) */
+    uint8_t trig_said, trig_changes[2];
     uint32_t serial;
     float bias[3], bias_t;
     int has_bias;
@@ -100,6 +115,7 @@ static int motion_head, motion_count, motion_live;
 static volatile LONG gyro_status;   /* 0 no controller, 1 controllers but none with a gyro, 2 one with a gyro */
 
 void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]);   /* nn_hid.c */
+void hos_stick_range(int percent, int32_t v[4]);                         /* nn_hid.c */
 
 /* SDL's controller support started; 0 when it could not be */
 static int pads_start(void) {
@@ -112,9 +128,7 @@ static int pads_start(void) {
        Controller's A, on the right, at the bottom button's place: A acted as B and X as Y: SkyboundTotk issue 12. SDL3's
        are by position always) */
     hos_sdl_hint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0");
-    /* (with no window nothing reads SDL's quit event: SDL's own SIGINT/SIGTERM handlers turned a timeout's or a service
-       manager's SIGTERM into that event, and the run went on until SIGKILL. Without them the signals end it as usual) */
-    if (env_on("HOS_HEADLESS")) hos_sdl_hint("SDL_NO_SIGNAL_HANDLERS", "1");
+    /* (headless, SDL's SIGINT/SIGTERM handlers are off before any subsystem starts: hos_sdl_load, host/hos_sdl.c) */
     /* (longshot) Valve's own pads taken out of the ignore list Steam sets for the games it starts, so that their motion
        sensors are read (host/steam_pads.h). Only with an SDL that tells Steam's stand-in pads apart: without
        that, a real pad and its stand-in would both play. A list emptied or unset in Steam's launch options is left as
@@ -235,10 +249,16 @@ static void motion_poll(int64_t now, int count) {
         }
         if (want && pads[i].motion_on && (pick < 0 || pads[i].used_ns > pads[pick].used_ns)) pick = i;
     }
-    InterlockedExchange(&gyro_status, any ? 2 : count ? 1 : 0);
+    /* (longshot) the Deck's reader is released whenever its fallback is not the source: Motion controls off, or an open
+       pad with sensors of its own. Its setting goes back then, and it opens again if the fallback is needed later */
+    if (!want || any) deck_imu_stop();
     float a[3], g[3];
     const int read = pick >= 0 && hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, a, 3) &&
                      hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_GYRO, g, 3);
+    float deck_a[3], deck_g[3];   /* (the Deck's, read from the controller itself: SDL's frame and units too) */
+    const int deck_read = !read && want && !any && deck_imu_poll(deck_a, deck_g, now);
+    /* (the row's status follows a reading: no pad with sensors and no report read is still "the pad has no gyro") */
+    InterlockedExchange(&gyro_status, (any || deck_read) ? 2 : count ? 1 : 0);
     /* (a gyroscope reading the very same values for over a second has stopped when its accelerometer does too: a real
        accelerometer always moves a little, while a gyroscope may read exactly 0 at rest, as a Steam Deck's in its dock
        does. Seen with a Steam Controller under Steam after Alt+Tab, when Steam's layout switch left its sensors off while
@@ -267,22 +287,30 @@ static void motion_poll(int64_t now, int count) {
         memcpy(pads[motion_pad].bias, motion.bias, sizeof motion.bias);
         pads[motion_pad].bias_t = motion.learned_t, pads[motion_pad].has_bias = 1;
     }
-    if (!read) {
+    if (!read && !deck_read) {
         motion_pad = -1;
+        if (!want || any) deck_imu_stop();   /* (Motion off, or a pad's own sensors took over: its setting goes back) */
         AcquireSRWLockExclusive(&state_lock);
         motion_live = 0, motion_count = 0;
         ReleaseSRWLockExclusive(&state_lock);
         return;
     }
     int fresh = 0;
-    if (pick != motion_pad || pads[pick].serial != motion_serial) {   /* (another pad, or one reconnected: a fresh filter) */
+    /* (motion_pad: the pad's index, or MOTION_SRC_DECK while the Deck's own sensors are read: no pad, no serial) */
+    const int src = deck_read ? MOTION_SRC_DECK : pick;
+    const int src_serial = src >= 0 ? pads[src].serial : 0;
+    const char *src_name = src >= 0 ? hos_sdl_pad_name(pads[src].gc) : "the Steam Deck's built-in controls";
+    if (src != motion_pad || src_serial != motion_serial) {   /* (another pad, or one reconnected: a fresh filter) */
         hos_motion_reset(&motion);
-        if (pads[pick].has_bias)
-            memcpy(motion.bias, pads[pick].bias, sizeof motion.bias), motion.learned_t = pads[pick].bias_t;
-        motion_pad = pick, motion_serial = pads[pick].serial, motion_ns = now;
+        if (src >= 0 && pads[src].has_bias)
+            memcpy(motion.bias, pads[src].bias, sizeof motion.bias), motion.learned_t = pads[src].bias_t;
+        motion_pad = src, motion_serial = src_serial, motion_ns = now;
         fresh = 1;
         motion_start_ns = now, motion_warned = 0;
-        hos_log("hid: motion controls from \"%s\"", hos_sdl_pad_name(pads[pick].gc));
+        if (src >= 0)
+            hos_log("hid: motion controls from \"%s\"", src_name);
+        else
+            hos_log("hid: motion controls from the Steam Deck's built-in controls, read from the controller");
     }
     /* the filter runs outside the lock (the game's input calls take it); a repeat of the last reading is no reading */
     const int64_t dt_ns = now - motion_ns;
@@ -292,7 +320,8 @@ static void motion_poll(int64_t now, int count) {
         const int z = rx_option(HOS_OPT_GYRO_DEADZONE, 1);
         motion.threshold = zone[z < 0 ? 0 : z > 2 ? 2 : z];
     }
-    if (!hos_motion_update(&motion, a, g, (float)(dt_ns / 1e9), rx_option(HOS_OPT_GYRO_SENS_X, 100) / 100.0f,
+    const float *ma = deck_read ? deck_a : a, *mg = deck_read ? deck_g : g;
+    if (!hos_motion_update(&motion, ma, mg, (float)(dt_ns / 1e9), rx_option(HOS_OPT_GYRO_SENS_X, 100) / 100.0f,
                            rx_option(HOS_OPT_GYRO_SENS_Y, 100) / 100.0f, rx_option(HOS_OPT_GYRO_INV_X, 0),
                            rx_option(HOS_OPT_GYRO_INV_Y, 0)) && !fresh)
         return;
@@ -300,7 +329,7 @@ static void motion_poll(int64_t now, int count) {
         motion_warned = 1;   /* (a pad noisier than the stillness test allows: its drift is never taken off) */
         hos_log("hid: motion: \"%s\" has not been set down yet, so its gyroscope's drift is not learned: set it on a "
                 "table for a second (if it is on a table and this stays, its sensor may be noisier than the stillness "
-                "test allows)", hos_sdl_pad_name(pads[pick].gc));
+                "test allows)", src_name);
     }
     if (debug && now >= motion_log_ns) {   /* (twice a second: what the game gets) */
         motion_log_ns = now + 500000000LL;
@@ -360,7 +389,18 @@ static void vib_leave(int i, int64_t now) {
         rh_pad_close(gc);
         hos_sdl_pad_rumble_triggers(gc, 0, 0, 0);
         break;
-    case VIB_RH_SWITCH: rh_pad_close(gc); break;
+    case VIB_RH_SWITCH:
+        rh_pad_close(gc);
+        /* fall through */
+    case VIB_HD:
+        if (pads[i].hd_ever) {
+            uint8_t neutral[4], packet[HD_RUMBLE_PACKET_SIZE];
+            hd_rumble_neutral(neutral);
+            hd_rumble_packet(HD_RUMBLE_PRO, neutral, neutral, packet);
+            hos_sdl_pad_effect(gc, packet, sizeof packet);
+            memcpy(pads[i].hd_sent, packet, sizeof packet);
+        }
+        break;
     case VIB_RH_STEAM: rh_steam_close(); break;
     default: break;
     }
@@ -385,7 +425,15 @@ static void vib_choose(int i, int mode, int64_t now) {
         vib_leave(i, now);
         pads[i].vib_failed = VIB_RH_STEAM, pads[i].vib_retry_ns = now + 30000000000LL;
     }
-    const int rh = vib_rh_for(kind);
+    const int hd = !pads[i].virtual_pad && !pads[i].steam &&
+                   pads[i].hd_kind != HD_RUMBLE_NONE && pads[i].hd != HD_RUMBLE_OFF;
+    int eligible = 1;
+    if (kind == VIB_PAD_SWITCH)
+        eligible = hd && pads[i].hd_kind == HD_RUMBLE_PRO &&
+                   vibration_switch_pro(pads[i].vendor, pads[i].product, pads[i].virtual_pad, pads[i].steam != 0);
+    else if (kind == VIB_PAD_XBOX)
+        eligible = pads[i].vendor == 0x045e;
+    const int rh = eligible && vib_rh_for(kind);
     int ds_usb = 0, ds_hid = 0;
     if (rh && kind == VIB_PAD_DUALSENSE && mode == VIB_MODE_AUTO) {
         void *owner = rh_usb_owner();
@@ -402,12 +450,7 @@ static void vib_choose(int i, int mode, int64_t now) {
         void *owner = rh_steam_owner();
         ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
     }
-    const int hd = pads[i].hd_kind != HD_RUMBLE_NONE && pads[i].hd != HD_RUMBLE_OFF;
     int want = vibration_pick(mode, vib_force, kind, pads[i].wireless, hd, rh, ds_usb, ds_hid);
-    /* (a Joy-Con alone: our HD rumble merges both sides into it, RenHDrum's engine plays its own side's only. Testers'
-       =renhdrum still gets RenHDrum's) */
-    const int single = pads[i].hd_kind == HD_RUMBLE_JOYCON_LEFT || pads[i].hd_kind == HD_RUMBLE_JOYCON_RIGHT;
-    if (want == VIB_RH_SWITCH && single && vib_force != VIB_FORCE_RENHDRUM) want = hd ? VIB_HD : VIB_MOTORS;
     if (want == pads[i].vib_failed && now < pads[i].vib_retry_ns) want = VIB_MOTORS;   /* (it would not open: not yet) */
     if (want == pads[i].vib) return;
     vib_leave(i, now);
@@ -430,20 +473,105 @@ static void vib_choose(int i, int mode, int64_t now) {
                 want == VIB_RH_STEAM ? "its grips (RenHDrum, experimental)" : "HD rumble (RenHDrum)");
     pads[i].vib = (int8_t)want;
 }
-/* an Xbox pad's four motors (RenHDrum): sent when RenHDrum says, and again every half second while they turn, as the
-   motor rumble is (SDL's rumble lasts the time it is given) */
+/* an Xbox pad's four motors (RenHDrum): sent when RenHDrum says, and every 100 ms while they turn
+   (SDL's trigger rumble expires after 200 ms) */
 static void four_poll(int i, int64_t now) {
     uint16_t m[4];
     int due = rh_xbox_poll(pads[i].gc, now, m);
     if (!due) {
-        if (!(pads[i].four[0] | pads[i].four[1] | pads[i].four[2] | pads[i].four[3]) || now - pads[i].four_ns < 500000000LL)
+        if (!(pads[i].four[0] | pads[i].four[1] | pads[i].four[2] | pads[i].four[3]) || now - pads[i].four_ns < 100000000LL)
             return;
         memcpy(m, pads[i].four, sizeof m);
     }
     const int on = m[0] || m[1] || m[2] || m[3];
     hos_sdl_pad_rumble(pads[i].gc, m[0], m[1], on ? 1000 : 0);
-    hos_sdl_pad_rumble_triggers(pads[i].gc, m[2], m[3], on ? 1000 : 0);
+    hos_sdl_pad_rumble_triggers(pads[i].gc, m[2], m[3], on ? 200 : 0);
     memcpy(pads[i].four, m, sizeof m), pads[i].four_ns = now;
+}
+
+/* Stock SDL does not refresh raw wired Switch reports. The core already schedules Bluetooth resends. */
+static int switch_poll(int i, int64_t now, int strength) {
+    void *gc = pads[i].gc;
+    uint8_t *packet = pads[i].rh_switch_packet;
+    const int fresh = rh_switch_poll(gc, now, packet);
+    uint8_t output[HD_RUMBLE_PACKET_SIZE];
+    if (fresh || pads[i].hd_ever) {
+        memcpy(output, packet, sizeof output);
+        hd_rumble_scale_standard(output + 2, strength);
+        hd_rumble_scale_standard(output + 6, strength);
+        if (pads[i].wireless == 1) {
+            if (!fresh) return 1;
+        } else if (pads[i].hd_ever) {
+            const int64_t elapsed = now - pads[i].hd_ns;
+            const int changed = memcmp(output + 2, pads[i].hd_sent + 2, sizeof output - 2) != 0;
+            /* Keep resends and new wired packets at least one core USB interval apart. */
+            if (elapsed < 15000000LL ||
+                (!changed && (hd_rumble_silent(output) || elapsed < HD_RUMBLE_REFRESH_NS)))
+                return 1;
+        }
+        if (!hos_sdl_pad_effect(gc, output, sizeof output)) {
+            hos_log("vibration: \"%s\": SDL refused the Switch rumble report; its motors instead", hos_sdl_pad_name(gc));
+            pads[i].hd_ever = 0;   /* the effect call just refused this pad */
+            vib_leave(i, now);
+            pads[i].hd = HD_RUMBLE_OFF;
+            pads[i].vib = VIB_MOTORS;
+            return 0;
+        }
+        memcpy(pads[i].hd_sent, output, sizeof output);
+        pads[i].hd_ever = 1;
+        pads[i].hd_ns = now;
+    }
+    return 1;
+}
+
+/* (longshot) Pad i's trigger t (0 left, 1 right) at its reading a (SDL's 0 to 32767): what it gives the game, a, or 0
+   until it counts. It counts once it has read let go (8000 or below) for a second without a break since the pad was
+   opened, as a stick steers once seen at rest. A device whose trigger reads held for good held ZL and ZR from every pad
+   (#2327: a ShanWan USB receiver, 2563:0575), kept the Controls page from listening for a binding (it waits for every
+   input to be let go) and, once the Insert menu closed, kept the player's own triggers from the game (nn_hid.c: an
+   input down at the close waits to be let go). One let-go reading was not enough: with that receiver plugged in,
+   "seen let go once" still let its triggers through (a let-go reading as it opens, or for a moment now and then). A
+   real trigger rests when its pad opens, so it counts after a second. The log says, once each: still not counting 3 s
+   after the pad opened, counting after that, and held 30 s without a break once it counts, with the pad's name and the
+   reading; and, at debug, its first reading and its first changes between let go and held, so a log shows how a
+   device's trigger reads. */
+#define TRIGGER_REST_NS 1000000000LL
+enum { TRIG_SAID_HELD = 1, TRIG_SAID_COUNTS = 4, TRIG_SAID_LONG = 16 };   /* (<< t: the left's bit, then the right's) */
+static int trigger_pull(int i, int t, int a, int64_t now) {
+    const char *side = t ? "right" : "left";
+    const int held = a > 8000;
+    if (!pads[i].trig_changes[t] || (held != (pads[i].trig_held_ns[t] != 0) && pads[i].trig_changes[t] < 9)) {
+        pads[i].trig_changes[t]++;
+        hos_log_at(HOS_LOG_DEBUG, "hid: \"%s\": its %s trigger reads %d of 32767 (%s), %.3f s after it was opened",
+                   hos_sdl_pad_name(pads[i].gc), side, a, held ? "held" : "let go",
+                   (double)(now - pads[i].opened_ns) / 1e9);
+    }
+    if (held) {
+        pads[i].trig_rest_ns[t] = 0;
+        if (!pads[i].trig_held_ns[t]) pads[i].trig_held_ns[t] = now;
+    } else {
+        pads[i].trig_held_ns[t] = 0;
+        if (!pads[i].trig_rest_ns[t]) pads[i].trig_rest_ns[t] = now;
+        if (now - pads[i].trig_rest_ns[t] >= TRIGGER_REST_NS) pads[i].rested |= 1u << (AX_LT + t);
+    }
+    const int counts = pads[i].rested >> (AX_LT + t) & 1;
+    if (!counts && now - pads[i].opened_ns >= 3000000000LL && !(pads[i].trig_said & TRIG_SAID_HELD << t)) {
+        pads[i].trig_said |= TRIG_SAID_HELD << t;
+        hos_log("hid: \"%s\": its %s trigger reads %d of 32767 and has not read let go for a second since it was "
+                "opened, so it does not count until it does", hos_sdl_pad_name(pads[i].gc), side, a);
+    }
+    if (counts && (pads[i].trig_said & TRIG_SAID_HELD << t) && !(pads[i].trig_said & TRIG_SAID_COUNTS << t)) {
+        pads[i].trig_said |= TRIG_SAID_COUNTS << t;
+        hos_log("hid: \"%s\": its %s trigger has read let go for a second (%d of 32767): it counts from now",
+                hos_sdl_pad_name(pads[i].gc), side, a);
+    }
+    if (counts && pads[i].trig_held_ns[t] && now - pads[i].trig_held_ns[t] >= 30000000000LL &&
+        !(pads[i].trig_said & TRIG_SAID_LONG << t)) {
+        pads[i].trig_said |= TRIG_SAID_LONG << t;
+        hos_log("hid: \"%s\": its %s trigger has read held (%d of 32767) for 30 s without a break",
+                hos_sdl_pad_name(pads[i].gc), side, a);
+    }
+    return counts ? a : 0;
 }
 
 /* one poll: controllers plugged in or gone (each second), then every open one's buttons, sticks and rumble */
@@ -480,6 +608,7 @@ static void pads_poll(void) {
                 if (!gc) continue;
                 pads[slot].gc = gc;
                 pads[slot].id = hos_sdl_pad_id(gc);
+                pads[slot].virtual_pad = hos_sdl_pad_virtual(id, opens[j]);
                 pads[slot].rumble_lo = pads[slot].rumble_hi = 0;
                 pads[slot].rumble_ns = 0;
                 hd_open(slot, gc);
@@ -496,6 +625,11 @@ static void pads_poll(void) {
                 pads[slot].used_ns = now, pads[slot].input_sig = 0;   /* (just connected: the one about to be used) */
                 pads[slot].rested = 0;
                 memset(pads[slot].held, 0, sizeof pads[slot].held);
+                pads[slot].opened_ns = now;
+                pads[slot].trig_held_ns[0] = pads[slot].trig_held_ns[1] = 0;
+                pads[slot].trig_rest_ns[0] = pads[slot].trig_rest_ns[1] = 0;
+                pads[slot].trig_said = 0;
+                pads[slot].trig_changes[0] = pads[slot].trig_changes[1] = 0;
                 pads[slot].serial = ++pads_opened;
                 pads[slot].has_bias = 0;
                 pads[slot].vendor = hos_sdl_pad_vendor(gc);
@@ -591,8 +725,13 @@ static void pads_poll(void) {
             /* (longshot) a DualShock 4's or DualSense's touchpad click: it opens the Insert menu as F1 does (vk_menu.cpp).
                SDL numbers it 20, past the buttons above; an SDL without it answers 0 */
             if (hos_sdl_pad_button(gc, BTN_TOUCHPAD)) b |= 1ULL << HOS_PAD_TOUCHPAD;
-            if (hos_sdl_pad_axis(gc, AX_LT) > 8000) b |= 1ULL << HOS_PAD_LTRIGGER;
-            if (hos_sdl_pad_axis(gc, AX_RT) > 8000) b |= 1ULL << HOS_PAD_RTRIGGER;
+            /* (longshot) A trigger presses once it has read let go for a second since the pad was opened (trigger_pull,
+               #2327). */
+            int pull[2];   /* (each trigger's axis, 0 until it counts: HD Haptics' triggers below too) */
+            for (int t = 0; t < 2; t++) {
+                pull[t] = trigger_pull(i, t, hos_sdl_pad_axis(gc, AX_LT + t), now);
+                if (pull[t] > 8000) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
+            }
             const int inv_x = rx_option(16, 0);
             const int inv_y = rx_option(17, 0);
             const int z = rx_option(11, 0);   /* (the menu's Stick dead zone) */
@@ -620,6 +759,7 @@ static void pads_poll(void) {
                the dead zone. Values are already clamped and the circle keeps them, so this changes nothing otherwise. */
             hos_filter_stick((int16_t)v[0], (int16_t)v[1], z, v);
             hos_filter_stick((int16_t)v[2], (int16_t)v[3], z, v + 2);
+            hos_stick_range(rx_option(HOS_OPT_STICK_RANGE, 100), v);   /* (the menu's Stick range: once, after the dead zone) */
             /* Camera inversion changes output, not whether the physical stick crossed its rest position. Otherwise
                toggling the setting admits a held phantom axis, which stays admitted after the setting is restored. */
             if (inv_x) v[2] = -v[2];
@@ -637,7 +777,7 @@ static void pads_poll(void) {
             if (pads[i].vib == VIB_HD && hd_poll(i, side, now)) continue;   /* (refused: its motors, and chosen again) */
             if (pads[i].vib == VIB_RH_DS_USB || pads[i].vib == VIB_RH_DS_BT) {   /* (their own threads play) */
                 /* (HD Haptics' triggers: how far each is pulled, 0 to 255, and whether another button is held) */
-                const int lt = hos_sdl_pad_axis(gc, AX_LT), rt = hos_sdl_pad_axis(gc, AX_RT);
+                const int lt = pull[0], rt = pull[1];
                 rh_ds_triggers(gc, now, lt > 0 ? lt * 255 / 32767 : 0, rt > 0 ? rt * 255 / 32767 : 0,
                                (sig & 0xFFFFFFFFULL) != 0);
                 continue;
@@ -647,11 +787,7 @@ static void pads_poll(void) {
                 four_poll(i, now);
                 continue;
             }
-            if (pads[i].vib == VIB_RH_SWITCH) {
-                uint8_t packet[HD_RUMBLE_PACKET_SIZE];
-                if (rh_switch_poll(gc, now, packet)) hos_sdl_pad_effect(gc, packet, sizeof packet);
-                continue;
-            }
+            if (pads[i].vib == VIB_RH_SWITCH && switch_poll(i, now, strength)) continue;
             uint16_t pad_motors[2] = {motors[0], motors[1]};
             const int pad_percent = hos_pad_speaker_pad_rumble_percent(gc);
             if (pad_percent != 100)
@@ -700,14 +836,20 @@ static void pads_poll(void) {
         ReleaseSRWLockExclusive(&state_lock);
 }
 
+static int pads_step(int state) {
+    AcquireSRWLockExclusive(&pad_poll_lock);
+    if (InterlockedCompareExchange(&pads_stopped, 0, 0)) state = -1;
+    if (!state) state = pads_start() ? 1 : -1;
+    if (state > 0) pads_poll();
+    ReleaseSRWLockExclusive(&pad_poll_lock);
+    return state;
+}
+
 static DWORD WINAPI pad_main(void *arg) {
     (void)arg;
     hos_host_thread_register_self("gamepads (SDL)");
-    if (!pads_start()) return 0;
-    for (;;) {
-        pads_poll();
-        Sleep(4);
-    }
+    for (int state = 0; (state = pads_step(state)) > 0;) Sleep(4);
+    return 0;
 }
 #ifndef _WIN32
 int hos_display_owns_sdl(void);   /* host/posix/display_sdl.c */
@@ -717,8 +859,7 @@ int hos_display_owns_sdl(void);   /* host/posix/display_sdl.c */
 static volatile LONG pads_loaded;
 void hos_sdl_pads_pump(void) {
     static int state;   /* 0 not started, 1 polling, -1 not available */
-    if (!state && pads_loaded) state = pads_start() ? 1 : -1;
-    if (state > 0) pads_poll();
+    if (state >= 0 && pads_loaded) state = pads_step(state);
 }
 #endif
 
@@ -798,6 +939,28 @@ void hos_sdl_rumble_hd(int side, const float value[4]) {
     ReleaseSRWLockExclusive(&hd_lock);
 }
 
-/* (longshot) the game is over: RenHDrum's backends stop and let go of the pads (host/rumble_renhdrum.c); hos_main.c calls
-   it once nnMain has returned */
-void hos_sdl_vibration_shutdown(void) { rh_shutdown(); }
+/* Give a poll already in progress time to finish before releasing its SDL objects. */
+void hos_sdl_vibration_shutdown(void) {
+    if (InterlockedExchange(&pads_stopped, 1)) return;
+    const int64_t deadline = hos_now_ns() + 250000000LL;
+    while (!TryAcquireSRWLockExclusive(&pad_poll_lock)) {
+        if (hos_now_ns() >= deadline) {
+            hos_log("vibration: SDL pad poll did not stop in time for controller cleanup");
+            return;
+        }
+        Sleep(1);
+    }
+    for (int i = 0; i < MAX_PADS; i++) {
+        if (!pads[i].gc || pads[i].vib == VIB_RH_DS_BT || pads[i].vib == VIB_RH_STEAM) continue;
+        vib_leave(i, hos_now_ns());
+    }
+    rh_shutdown();
+    for (int i = 0; i < MAX_PADS; i++) {
+        if (!pads[i].gc) continue;
+        hos_pad_speaker_forget(pads[i].gc);
+        hos_sdl_pad_close(pads[i].gc);
+        pads[i].gc = NULL;
+    }
+    deck_imu_stop();   /* (the Deck's own sensors, if they were being read: the setting goes back as it was found) */
+    ReleaseSRWLockExclusive(&pad_poll_lock);
+}

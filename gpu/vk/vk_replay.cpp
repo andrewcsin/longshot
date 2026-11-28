@@ -151,6 +151,16 @@ VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
         if (told.fetch_add(1, std::memory_order_relaxed) < 16)
             logf("vk: the refused submit %s on try %d", res == VK_SUCCESS ? "was taken" : "was refused again, dropped", tries);
     }
+    // (longshot) Qualcomm's Adreno driver on Windows answers every submit after Windows has reset a hung GPU (a TDR) with
+    // VK_ERROR_INITIALIZATION_FAILED, a result vkQueueSubmit2 may not give, never VK_ERROR_DEVICE_LOST: device_lost() did not
+    // run, nothing finished on the GPU any more and none of it counted as sent, so the hang watch saw nothing owed, and the
+    // game froze with no report. Nothing sent after it runs: it is a lost device (the caller logs the failure first)
+    if (res == VK_ERROR_INITIALIZATION_FAILED) {
+        logf("vk: submit failed (%d): taken as a lost device (Qualcomm's driver answers so after Windows resets a hung GPU)",
+             (int)res);
+        device_lost("the GPU stopped and Windows reset it (a TDR): the driver refuses every submit since "
+                    "(VK_ERROR_INITIALIZATION_FAILED), and nothing sent to it runs any more");
+    }
     return res;
 }
 // ---- (longshot) recordings by number: a second timeline, signalled at the end of every recording with its number, and the
@@ -524,7 +534,7 @@ void fo_collect(const Recording& r, const uint64_t* t);
 int rec_mc_mode[kRecordings];
 int64_t st_gpu_mc_ns[3], st_mc_frames[3];
 bool ab_running() {
-    return host->version >= 34 && host->ab_frame && host->now_ns && host->ab_frame(0, host->now_ns()) >= 0;
+    return host->ab_frame && host->now_ns && host->ab_frame(0, host->now_ns()) >= 0;
 }
 void gpu_time_collect(Recording& r) {
     if (!ts_pool || !ts_pending[r.slot]) return fo_collect(r, nullptr);
@@ -4975,7 +4985,7 @@ void status_tick() {
         // -1 none, 0 or 1, 2 or 3 in a transition; scripts/perf.py ab)
         static int64_t l_at;
         const int64_t at = host->now_ns ? host->now_ns() : 0;
-        const int ab_side = host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1;
+        const int ab_side = host->ab_frame ? host->ab_frame(l_at, at) : -1;
         static int64_t l_sp[8];   // (TEST, local: the texture steps' times, vk_texture.cpp step_ns)
         int64_t sp[8];
         texture_step_times(sp);
@@ -5159,6 +5169,8 @@ void frame_info(int64_t* replayed, int64_t* draws, int* width, int* height) {
 }
 
 uint64_t present_value = 0;   // (the present job's value, handed out as it came; 0: the next one)
+int64_t present_game_at = 0;  // (the present job's game_at, frame generation's timeline; 0: not known)
+int64_t present_game_wait = 0;  // (its game_wait: how long the game's thread was held in that present)
 struct PendingShot {
     bool on = false;
     uint64_t value = 0;
@@ -5438,6 +5450,10 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         PROF(PROF_PRESENT);
         const uint64_t value = present_value ? present_value : ++q_values;
         present_value = 0;
+        const int64_t game_at = present_game_at;
+        present_game_at = 0;
+        const int64_t game_wait = present_game_wait;
+        present_game_wait = 0;
         rec_value_now = value;
         ub_first_of_recording = ub_updates.size();
         Recording& r = begin_recording(value);
@@ -5504,7 +5520,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         const bool fg_after = !preview && framegen_on() && tex && !fg_inline;
         interpolated = !preview && framegen_on() && tex && fg_inline &&
                        framegen_record(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), sw,
-                                       sh, crop, present_native_pq.load(std::memory_order_relaxed));
+                                       sh, crop, present_native_pq.load(std::memory_order_relaxed), game_at, game_wait);
         texture_frame(completed());
         full_barrier(r.cmd);
         presents++;
@@ -5609,7 +5625,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             // (its slot is free again once the next submit's value is reached: that one comes after it)
             Recording& g = begin_recording(value + 1);
             interpolated = framegen_record(g.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample),
-                                           sw, sh, crop, present_native_pq.load(std::memory_order_relaxed));
+                                           sw, sh, crop, present_native_pq.load(std::memory_order_relaxed), game_at, game_wait);
             submit_recording(g, false);
         }
         // (frame generation at Off or Auto, where DLSS-G is not asked: its feature, if made, let go, vk_dlss.cpp)
@@ -5851,7 +5867,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
 bool output_preview_request(uint32_t width, uint32_t height) {
     std::lock_guard settings(menu_mu);
     if (opts.hdr || opts.reflex || opts.dlss || framegen_on()) return false;
-    if (host->version < 41 || !host->output_preview_request || !output_preview_path.load(std::memory_order_acquire)) return false;
+    if (!host->output_preview_request || !output_preview_path.load(std::memory_order_acquire)) return false;
     std::lock_guard lk(output_trial_mu);
     if (output_trial.request.generation || TrialClock::now() < output_preview_queued_until) return false;
     if (!host->output_preview_request(width, height)) return false;
@@ -6123,7 +6139,7 @@ namespace {
 static bool acquire_ahead_wanted();   // (acquire ahead: every driver, RX_VK_ACQUIRE_AHEAD; after present_image)
 static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation);
 bool present_thread_on();
-void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, OutputTrialFrame trial);
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial);
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
 }  // namespace
@@ -6796,9 +6812,11 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     if (hand_off) {
         const uint64_t reflex_id = pi.pNext ? static_cast<const VkPresentIdKHR*>(pi.pNext)->pPresentIds[0] : 0;
         if (reflex_id) reflex_present_handed_off();
-        antilag_present();   // (AMD Anti-Lag 2: the frame's present stage)
+        // (AMD Anti-Lag 2: snapshot the frame index now before the next input stage advances it; presenter_loop fires PRESENT right before vkQueuePresentKHR; skip the lock when unavailable)
+        const uint64_t antilag_id = !antilag_available() ? 0
+            : antilag_present_frame == kAntiLagThisFrame ? antilag_frame() : antilag_present_frame;
         qk.unlock();
-        present_hand_off(index, present_copy_done, reflex_id, frame);
+        present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame);
         return true;   // (taken as shown: only present_commit's presents, never handed over, read it)
     }
     if (present_thread_on()) {   // (one handed over before, made first: the presents in order; the queue's lock let go meanwhile)
@@ -6897,6 +6915,7 @@ struct Presenter {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFence done = VK_NULL_HANDLE;   // (the copy's fence)
     uint64_t reflex_id = 0;          // (NVIDIA Reflex's present id for it, 0 none: present_out)
+    uint64_t antilag_id = 0;         // (AMD Anti-Lag 2's frame index for it, 0 none: present_out)
     uint64_t generation = 0;         // (dev.swapchain_generation of swapchain)
     bool ahead = false;              // (acquire ahead after it: present_image's present_acquire_ahead; a drain that gave up clears it)
     OutputTrialFrame trial;
@@ -6941,6 +6960,7 @@ void presenter_loop() {
         const VkSwapchainKHR sc = presenter.swapchain;
         const VkFence done = presenter.done;
         const uint64_t reflex_id = presenter.reflex_id;
+        const uint64_t antilag_id = presenter.antilag_id;
         const uint64_t generation = presenter.generation;
         const OutputTrialFrame trial = presenter.trial;
         lk.unlock();
@@ -6973,6 +6993,11 @@ void presenter_loop() {
             pi.swapchainCount = 1;
             pi.pSwapchains = &sc;
             pi.pImageIndices = &index;
+            if (antilag_id) {
+                antilag_present_frame = antilag_id;
+                antilag_present();
+                antilag_present_frame = kAntiLagThisFrame;
+            }
             {   // (on the queue the presents use (the replay's, or the Present queue row's), its lock held for the call only:
                 // the copy is done by now, so the call does not wait for the GPU (NVIDIA's driver on Linux would, ~4.5 ms, with
                 // the replay's submits held behind it). Lock order: the queue's, then presenter_queue_mu (the swapchain's)
@@ -7060,7 +7085,7 @@ bool presenter_wait_idle(std::unique_lock<std::mutex>& lk, int limit_ms = 0) {
     return true;
 }
 /// The present of image index, whose copy signals done, to the presenter thread (started at the first), once the one before is made
-void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, OutputTrialFrame trial) {
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("present_hand_off");
 #endif
@@ -7072,6 +7097,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, OutputTr
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
     presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
     presenter.reflex_id = reflex_id;
+    presenter.antilag_id = antilag_id;
     presenter.generation = dev.swapchain_generation, presenter.ahead = present_acquire_ahead;
     presenter.trial = trial;
     presenter.copy_done_at = 0;
@@ -7205,6 +7231,8 @@ struct Job {
     nvn_prog prog;
     std::chrono::steady_clock::time_point queued;
     uint64_t cap_seq = 0;       // (RX_VK_MEM_CHECK: the number of the capture made with it, for its take to match; 0: none)
+    int64_t game_at = 0;        // (a present: when the game's thread presented it, bh_now: frame generation's timeline)
+    int64_t game_wait = 0;      // (and how long it was held there, until the job was in the queue: below its cap, long)
 };
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle;
@@ -7516,8 +7544,9 @@ bool async_on() {
 }
 // (the recorder's half of the Threaded rendering row: with RX_VK_RECORDER unset, vk_recorder.h's mode_from_env asks the row
 // through this, set before anything runs; the checks that build vk_recorder.h alone leave it null, the recorder off. The
-// recorder thread's half (menu_recorder_thread: On, or Auto from 4 cores), not the render thread's: the rule gives both
-// halves alike today, and each reader keeps its own so that the rule alone decides)
+// recorder thread's half (menu_recorder_thread: On, Auto from 4 cores with mirrored pools, or Auto alone with 6 or more cores
+// when only buffer-pool mirrors are absent), not the render thread's: each reader keeps its own half so the rule alone
+// decides)
 [[maybe_unused]] const bool rec_setting_hooked = (rec::g_setting_thread = menu_recorder_thread, true);
 
 void readback_fell_back(int what) {
@@ -7610,6 +7639,8 @@ void replay_thread_main() {
         const int64_t t0 = bh_now();
         drain(0);
         present_value = held_present.value;
+        present_game_at = held_present.game_at;
+        present_game_wait = held_present.game_wait;
         fo_present.store(held_present.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
         do_present(held_present.has_tex ? &held_present.tex : nullptr, held_present.has_crop ? held_present.crop : nullptr,
                    held_present.output_generation);
@@ -7684,6 +7715,8 @@ void replay_thread_main() {
             }
             drain(0);
             present_value = j.value;
+            present_game_at = j.game_at;
+            present_game_wait = j.game_wait;
             fo_present.store(j.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
             do_present(j.has_tex ? &j.tex : nullptr, j.has_crop ? j.crop : nullptr, j.output_generation);
             bh_shown(j.queued);
@@ -7801,6 +7834,8 @@ void enqueue(Job&& j) {
             bh_st.room_ns += bh_now() - t0, bh_st.room_n++;
         }
         q_presents++;
+        // (the CPU's signal and the room here, frame generation's fixed_clock: the game below its cap or at it)
+        if (j.game_at) j.game_wait = bh_now() - j.game_at;
     }
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
@@ -7950,6 +7985,9 @@ void submit(const uint64_t* handles, int n) {
 }
 void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     fps_presented();   // (the FPS counter: the game's frame ends here, on its presenting thread)
+    // (frame generation's timeline: the game's own presents, before the CPU's signal and the replay put them off,
+    // vk_framegen.cpp fixed_clock)
+    const int64_t game_at = bh_now();
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx present (game thread)");
 #endif
@@ -7959,6 +7997,7 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     if (!async_on()) {
         std::lock_guard order(sync_order_mu);
         ReplayPin pin;   // (the frame's last replays and the present on the replay's core)
+        present_game_at = game_at;
         if (sync_waits_on()) {
             drain(0);   // (the frame's work whole before it is shown)
             update_blocked();
@@ -7996,6 +8035,7 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     j.output_generation = generation;
     if (t) j.tex = *t, j.has_tex = true;
     if (crop) std::memcpy(j.crop, crop, sizeof j.crop), j.has_crop = true;
+    j.game_at = game_at;
     enqueue(std::move(j));
 }
 void texture_released_of(const nvn_tex* t) {
@@ -8248,7 +8288,7 @@ bool replay_start() {
     return true;
 }
 
-/// (longshot) The host's camera jitter (nx2/oot_jitter.py, host/rx_backend.c): the scene's size while a temporal upscaler
+/// (longshot) The host's camera jitter (the hook sites jitter.view*, host/rx_backend.c): the scene's size while a temporal upscaler
 /// draws, NVIDIA DLSS or AMD FSR 4 (vk_temporal.cpp) or AMD FSR 3.1 (vk_fsr3_inputs.cpp), whichever it is (one at a time: the
 /// Upscaler row); 0, no jitter, otherwise
 void jitter_sample(MkwVkJitter* out) {
@@ -8278,7 +8318,11 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
     t.option = [](int id) -> int {   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
+        // (the game's rows, game/menu/: Field of view, Text speed and size, Skip title screen, Skip opening, Discord status,
+        // Ultrawide menus, by their option ids; a Toggle's 0 or 1)
+        if (int v; menu_game_option(id, &v)) return v;
         if (id == 11) return opts.stick_dead_zone;
+        if (id == HOS_OPT_STICK_RANGE) return opts.stick_range;
         if (id == HOS_OPT_WALK_MODE) return opts.walk_mode;
         if (id == HOS_OPT_WALK_SPEED) return opts.walk_speed;
         if (id == HOS_OPT_CHEAT_HEARTS) return menu_heart_protection();
@@ -8290,28 +8334,22 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
         if (id == HOS_OPT_HDR_PEAK) return std::clamp(opts.hdr_peak, 400, 10000);
         if (id == HOS_OPT_HDR_WHITE) return std::clamp(opts.hdr_white, 80, 500);
-        if (id == HOS_OPT_DISCORD) return opts.discord != 0;
         if (id == HOS_OPT_VOLUME) return opts.volume;
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;
         if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background;
         if (id == HOS_OPT_DISABLE_CAMERA_CENTERING) return opts.disable_camera_centering;
         if (id == HOS_OPT_SPRINT) return opts.sprint;
         if (id == HOS_OPT_SPRINT_TOGGLE)
-            return host && host->version >= 40 && host->binding ? host->binding(HOS_BIND_SPRINT_TOGGLE, 0, 0) : 0;
-        if (id == HOS_OPT_TEXT_SIZE) return opts.text_size;
+            return host && host->binding ? host->binding(HOS_BIND_SPRINT_TOGGLE, 0, 0) : 0;
         if (id == HOS_OPT_CAMERA_SPEED) return opts.camera_speed;
         if (id == HOS_OPT_PROMPTS) return opts.prompts;
-        if (id == HOS_OPT_FOV) return opts.fov;
         if (id == HOS_OPT_TRANSITION_AUTOSAVE) return menu_transition_autosave();
         if (id == HOS_OPT_SHADOW_RES) return menu_shadow_res();
         if (id == HOS_OPT_DAMAGE_TAKEN) return menu_damage_taken();
-        if (id == HOS_OPT_SKIP_OPENING) return opts.skip_opening;
         if (id == HOS_OPT_FPS_CAP) return opts.fps_cap;
         if (id == HOS_OPT_HOLD_TOGGLE) return opts.hold_toggle;
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;
         if (id >= HOS_OPT_HUD_LAYOUT && id <= HOS_OPT_HUD_MINIMAP) return menu_hud_option(id);
-        if (id == HOS_OPT_WIDE_MENUS) return opts.wide_menus;
-        if (id == HOS_OPT_SKIP_TITLE) return opts.skip_title != 0;
         if (id == HOS_OPT_PAD_SPEAKER_VOLUME) return opts.pad_speaker_volume;
         if (id == HOS_OPT_PAD_SPEAKER_SYNC) return opts.pad_speaker_sync;
         if (id == HOS_OPT_PAD_SPEAKER_HEADPHONES) return opts.pad_speaker_headphones;
@@ -8326,7 +8364,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_VIBRATION) return opts.vibration;
         if (id == HOS_OPT_DS_HD_HAPTICS) return opts.ds_hd_haptics;
         if (id == HOS_OPT_VIBRATION_STATUS) return menu_vibration_status_option();
-        return id == 0 ? opts.realtime : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 5 ? opts.text_speed : id == 6 ? opts.mouse_native :
+        return id == 0 ? opts.realtime : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 6 ? opts.mouse_native :
                id == 7 ? opts.mouse_sens : id == 8 ? opts.mouse_invert : id == 9 ? opts.rumble : id == 16 ? opts.invert_cam_x : id == 17 ? opts.invert_cam_y : id == HOS_OPT_GYRO ? opts.gyro : id == HOS_OPT_GYRO_SENS_X ? opts.gyro_sens_x : id == HOS_OPT_GYRO_SENS_Y ? opts.gyro_sens_y : id == HOS_OPT_GYRO_INV_X ? opts.gyro_inv_x : id == HOS_OPT_GYRO_INV_Y ? opts.gyro_inv_y : id == HOS_OPT_GYRO_DEADZONE ? opts.gyro_deadzone :
                id == HOS_OPT_DLSS_JITTER_W || id == HOS_OPT_DLSS_JITTER_H || id == HOS_OPT_DLSS_JITTER_PHASES ? jitter_option(id) : 0;
     };

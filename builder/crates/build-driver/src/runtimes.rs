@@ -604,7 +604,7 @@ fn sl_sdk_folder(
     r: &Reporter,
 ) -> Option<PathBuf> {
     let sdk = dir.join(format!("sl-{}", &pin[..12]));
-    let made = (|| {
+    let made = (|| -> Result<()> {
         let from = files.iter().map(|file| Ok((get(file)?, file))).collect::<Result<Vec<_>>>()?;
         for (from, file) in from {
             let to = sdk.join(file.dest);
@@ -612,10 +612,14 @@ fn sl_sdk_folder(
                 fsx::link_or_copy(&from, &to)?;
             }
         }
-        fsx::write_atomic(&sdk.join(SDK_USED), b"")
+        Ok(())
     })();
     match made {
-        Ok(()) => Some(sdk),
+        Ok(()) => {
+            // (its time of use, for another release's prune, as the NGX SDK folder's: not a reason to go without)
+            let _ = fsx::write_atomic(&sdk.join(SDK_USED), b"");
+            Some(sdk)
+        }
         Err(e) => {
             r.warn(
                 "streamline_skipped",

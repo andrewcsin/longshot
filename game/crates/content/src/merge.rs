@@ -1830,12 +1830,23 @@ mod tests {
 
     /// One merge over a new table: the bytes served at each path asked for (`None`: the game's own).
     fn run(rom: &MemRom, parts: &Parts, copies: &[(&str, usize, &str)], ask: &[&str]) -> Vec<Option<Vec<u8>>> {
+        run_named(rom, parts, copies, ask, &name)
+    }
+
+    /// [`run`], each layer's mod named by `names`.
+    fn run_named(
+        rom: &MemRom,
+        parts: &Parts,
+        copies: &[(&str, usize, &str)],
+        ask: &[&str],
+        names: &dyn Fn(usize) -> String,
+    ) -> Vec<Option<Vec<u8>>> {
         let layers = Layers::new();
         let mut b = layers.builder();
         for (rel, layer, host) in copies {
             b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, *layer);
         }
-        merge(&mut b, parts, rom, Path::new("/g/modcache"), &name);
+        merge(&mut b, parts, rom, Path::new("/g/modcache"), names);
         ask.iter()
             .map(|rel| {
                 let e = b.find(&layers::key(rel))?;
@@ -2013,6 +2024,57 @@ mod tests {
         assert!(has("mod1.Tune") && has("mod1.TuneIfSung"), "the first mod's events, named after it");
         assert!(has("mod2.Check"), "the second mod's, on what the first made");
         assert!(has(&format!("{}.Sung", crate::plan::word("mod1"))), "\":Sung\": the patching mod's own flag");
+    }
+
+    #[test]
+    fn the_same_flow_patch_of_another_mod_is_made_again_for_it() {
+        // (a flow patch's new events and its own flags are named after its mod: another mod with the same patch text,
+        // or the mod renamed, must not be served the file made for the first)
+        let target = "Event/EventFlow/MadeUp.bfevfl.zs";
+        let mut rom = MemRom::default();
+        rom.game.insert(target.into(), crate::evfl::tests::made_up_flow());
+        let mut parts = Parts::default();
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/tune.json",
+            r#"{"target": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+                {"op": "branch", "id": "TuneIfSung", "before": "Start", "flag": ":Sung", "then": "Tune"}]}"#,
+        );
+        let has = |b: &[u8], s: &str| b.windows(s.len()).any(|w| w == s.as_bytes());
+        let first = run_named(&rom, &parts, &[], &[target], &|l| format!("first{l}"));
+        assert!(has(first[0].as_ref().unwrap(), "first1.Tune"));
+        let second = run_named(&rom, &parts, &[], &[target], &|l| format!("second{l}"));
+        let second = second[0].as_ref().expect("the flow is made");
+        assert!(has(second, "second1.Tune") && !has(second, "first1.Tune"), "its own events, not the first mod's");
+        assert!(has(second, &format!("{}.Sung", crate::plan::word("second1"))), "and its own flag");
+    }
+
+    #[test]
+    fn a_flow_patch_on_a_file_that_is_no_event_flow_fails_alone() {
+        // (one mod's flow patch aimed at a parameter file leaves another mod's patch of it applied)
+        let rom = rebalance_game();
+        let mut parts = Parts::default();
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/o.json",
+            r#"{"target": "Param/Octorok.bgyml", "ops": [{"op": "set", "path": "Life", "value": 12}]}"#,
+        );
+        patch(
+            &rom,
+            &mut parts,
+            2,
+            "patches/wrong.json",
+            r#"{"target": "Param/Octorok.bgyml", "flow": [
+                {"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait"}]}"#,
+        );
+        let served = run(&rom, &parts, &[], &[OCTOROK]);
+        let made = served[0].as_ref().expect("the parameter patch still applies");
+        assert_eq!(field(made, "Life"), Node::Int(12));
     }
 
     /// The game's pack `Pack/Actor/A.pack.zs` (members a, b, c) and two mods' whole copies of it, each changing a

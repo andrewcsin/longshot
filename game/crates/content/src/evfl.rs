@@ -1329,6 +1329,64 @@ pub(crate) mod tests {
         assert!(out.flow.is_none() && out.failures[0].why.contains("not an event flow"), "{:?}", out.failures);
     }
 
+    /// The made-up flow's flowchart, relocation table and one action op of a patch, for the malformed flows below.
+    fn tune() -> Patch {
+        patch(r#"{"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"}"#)
+    }
+
+    #[test]
+    fn a_flow_whose_flowchart_or_pointers_are_past_its_relocation_table_is_refused() {
+        // (the writer keeps the bytes before the relocation table and writes into the flowchart: a flow, a mod's own
+        // file in the place of the game's, whose flowchart is after the table is refused, not written past its end)
+        let p = tune();
+        let mut f = made_up_flow();
+        let slot = r64(&f, 0x28) as usize;
+        let fc = r64(&f, slot) as usize;
+        let at = f.len().next_multiple_of(8);
+        f.resize(at, 0);
+        let copy = f[fc..fc + 0x48].to_vec();
+        f.extend_from_slice(&copy);
+        w64(&mut f, slot, at as u64);
+        let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.flow.is_none(), "not written");
+        assert!(out.failures[0].why.contains("before its relocation table"), "{:?}", out.failures);
+        // (a pointer the table names past the data: refused too)
+        let mut f = made_up_flow();
+        let t = r32(&f, HDR_RELT) as usize;
+        let n = r32(&f, t + 8) as usize;
+        let first = r32(&f, t + 16 + 16) as usize;
+        let e = t + 16 + n * 24 + first * 8;
+        let base = r32(&f, t + 16 + 8);
+        w32(&mut f, e, u32_of(t) - base);
+        w32(&mut f, e + 4, 1);
+        let out = apply(&f, &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert!(out.flow.is_none(), "not written");
+        assert!(out.failures[0].why.contains("relocation table"), "{:?}", out.failures);
+        // (the made-up flow itself, as it is: written)
+        assert!(apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names).flow.is_some());
+    }
+
+    #[test]
+    fn a_text_param_longer_than_a_flow_holds_is_refused() {
+        // (a flow's text is a 16-bit length and its bytes: 65535 bytes at most)
+        let op = |n: usize| {
+            format!(
+                r#"{{"op": "action", "id": "T{n}", "actor": "EventSystemActor", "action": "EventWait", "params": {{"Note": "{}"}}}}"#,
+                "x".repeat(n)
+            )
+        };
+        let p = patch(&format!("{}, {}", op(65535), op(65536)));
+        let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 1 }], &names);
+        assert_eq!(out.applied, 1, "the longest it holds applies: {:?}", out.failures);
+        assert_eq!(out.failures.len(), 1);
+        assert!(out.failures[0].op == 1 && out.failures[0].why.contains("65535"), "{:?}", out.failures);
+        let (ev, _) = events(&out.flow.unwrap());
+        match ev.iter().find(|e| e.name == "modA.T65535").and_then(|e| e.params.as_ref()).map(|p| &p["Note"]) {
+            Some(P::S(s)) => assert_eq!(s.len(), 65535, "written whole, its length its own"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn the_output_past_the_largest_flow_is_refused() {
         let mut o = Out { b: Vec::new(), ptrs: Vec::new(), texts: Vec::new() };

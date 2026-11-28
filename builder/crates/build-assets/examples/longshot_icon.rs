@@ -14,14 +14,15 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut root, mut picture) = (PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."), None);
+    let usage = || -> ! {
+        eprintln!("usage: longshot_icon [<picture.png>] [--root <tree>]");
+        std::process::exit(2);
+    };
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--root" => root = args.next().map(PathBuf::from).unwrap_or(root),
+            "--root" => root = PathBuf::from(args.next().unwrap_or_else(|| usage())),
             _ if !a.starts_with('-') && picture.is_none() => picture = Some(PathBuf::from(a)),
-            _ => {
-                eprintln!("usage: longshot_icon [<picture.png>] [--root <tree>]");
-                std::process::exit(2);
-            }
+            _ => usage(),
         }
     }
     let fail = |e: &dyn std::fmt::Display| -> ! {

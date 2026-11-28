@@ -137,6 +137,61 @@ pub fn modules_note(m: &[ModuleState], enabled: bool) -> String {
     n
 }
 
+/// One line of the build's `exefs_patches.txt`: mod, file, FNV-1a of its bytes (`%08x`), kind, note (tab-separated).
+struct ExefsLine<'a> {
+    id: &'a str,
+    file: &'a str,
+    hash: &'a str,
+    kind: ExefsKind,
+    note: &'a str,
+}
+
+/// What the build did with an ExeFS patch file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ExefsKind {
+    /// Applied to the game's code.
+    Code,
+    /// Applied to the game's data.
+    Data,
+    /// For another game version: not used.
+    Other,
+    /// Changes nothing in this version.
+    Empty,
+    /// Cannot be applied (its note says why).
+    Bad,
+}
+
+impl ExefsKind {
+    fn parse(kind: &str) -> Self {
+        match kind {
+            "code" => Self::Code,
+            "data" => Self::Data,
+            "other" => Self::Other,
+            "empty" => Self::Empty,
+            _ => Self::Bad,
+        }
+    }
+
+    /// The build put its bytes into the game.
+    fn applies(self) -> bool {
+        matches!(self, Self::Code | Self::Data)
+    }
+}
+
+impl<'a> ExefsLine<'a> {
+    /// A line of at least the four first columns; `None` for any other.
+    fn parse(line: &'a str) -> Option<Self> {
+        let mut f = line.split('\t');
+        let (id, file, hash, kind) = (f.next()?, f.next()?, f.next()?, f.next()?);
+        Some(Self { id, file, hash, kind: ExefsKind::parse(kind), note: f.next().unwrap_or("") })
+    }
+
+    /// Built in behind a switch: its bytes set at each start as its mod is then, no build needed.
+    fn switched(&self) -> bool {
+        self.note.starts_with("switch ")
+    }
+}
+
 /// FNV-1a over a file's bytes, the build's hash of a patch file (`exefs_patches.txt`'s third column, `%08x`).
 #[must_use]
 pub fn fnv32(data: &[u8]) -> u32 {
@@ -1066,15 +1121,13 @@ impl Loader {
             .read(&self.cfg.game_dir.join(EXEFS_LIST), NOTE_MAX)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
-        let lines: Vec<Vec<&str>> =
-            text.lines().filter(|l| !l.starts_with('#') && l.contains('\t')).map(|l| l.split('\t').collect()).collect();
+        let lines: Vec<ExefsLine> = text.lines().filter(|l| !l.starts_with('#')).filter_map(ExefsLine::parse).collect();
         let modules_text = disk
             .read(&self.cfg.game_dir.join(MODULES_LIST), NOTE_MAX)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let modules: Vec<Vec<&str>> =
             modules_text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect()).collect();
-        let applies = |kind: &str| kind == "code" || kind == "data";
         let mut stale = 0;
         // (a manifest mod's exefs/ is its code under the permission exefs: listed by the build under its id)
         let manifest_exefs: Vec<String> = self
@@ -1109,12 +1162,12 @@ impl Loader {
                 let Ok(bytes) = disk.read(&dir.join(&file), EXEFS_FILE_MAX) else { continue };
                 let hash = format!("{:08x}", fnv32(&bytes));
                 e.files += 1;
-                let line = lines.iter().find(|f| f.len() >= 4 && f[0] == name && f[1] == file && f[2] == hash);
-                let kind = line.map(|f| f[3]);
+                let line = lines.iter().find(|f| f.id == name && f.file == file && f.hash == hash);
+                let kind = line.map(|f| f.kind);
                 // (built in behind a switch: its bytes set at each start as its mod is then, no build needed)
-                let switched = line.and_then(|f| f.get(4)).is_some_and(|n| n.starts_with("switch "));
+                let switched = line.is_some_and(ExefsLine::switched);
                 let said = match kind {
-                    Some(k) if switched && applies(k) => {
+                    Some(k) if switched && k.applies() => {
                         if r.enabled {
                             "built into the game behind a switch: on"
                         } else {
@@ -1123,25 +1176,25 @@ impl Loader {
                     }
                     None if r.enabled => "not in the game yet: it is applied when the game is built again",
                     None => "not applied: its mod is off",
-                    Some(k) if applies(k) => "built into the game",
-                    Some("other") => "for another game version: not used",
-                    Some("empty") => "changes nothing in this version",
-                    Some(_) => "cannot be applied",
+                    Some(ExefsKind::Code | ExefsKind::Data) => "built into the game",
+                    Some(ExefsKind::Other) => "for another game version: not used",
+                    Some(ExefsKind::Empty) => "changes nothing in this version",
+                    Some(ExefsKind::Bad) => "cannot be applied",
                 };
                 match kind {
                     None => e.waiting += 1,
-                    Some(k) if applies(k) => {
+                    Some(ExefsKind::Code | ExefsKind::Data) => {
                         e.built += 1;
                         if !r.enabled && !switched {
                             stale += 1;
                         }
                     }
-                    Some("other") => e.other += 1,
-                    Some("empty") => e.built += 1,
-                    Some(_) => {
+                    Some(ExefsKind::Other) => e.other += 1,
+                    Some(ExefsKind::Empty) => e.built += 1,
+                    Some(ExefsKind::Bad) => {
                         e.bad += 1;
                         if e.note.is_empty() {
-                            e.note = line.and_then(|f| f.get(4)).map(|n| n.trim().to_owned()).unwrap_or_default();
+                            e.note = line.map(|f| f.note.trim().to_owned()).unwrap_or_default();
                         }
                     }
                 }
@@ -1172,9 +1225,8 @@ impl Loader {
         }
         // (applied files whose mod is gone: their code stays in the game until it is built again)
         for f in &lines {
-            let named = self.rows.iter().any(|r| r.id == f[0]);
-            let switched = f.get(4).is_some_and(|n| n.starts_with("switch "));
-            if !named && !switched && f.len() >= 4 && applies(f[3]) {
+            let named = self.rows.iter().any(|r| r.id == f.id);
+            if !named && !f.switched() && f.kind.applies() {
                 stale += 1;
             }
         }

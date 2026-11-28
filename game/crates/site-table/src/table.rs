@@ -858,12 +858,12 @@ fn flag(raw: &Table, key: &str, default: bool) -> Result<bool, String> {
 /// the sites the engine's own features own (the rows with `engine`), for the rule on who may change
 /// the outcome on a worker thread; `None` leaves that rule out.
 pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site, String> {
-    let kind = match raw.get("kind") {
-        None => "code",
-        Some(Value::String(s)) if s == "code" || s == "vslot" => s.as_str(),
+    let vslot = match raw.get("kind") {
+        None => false,
+        Some(Value::String(s)) if s == "code" || s == "vslot" => s == "vslot",
         other => return Err(format!("kind {}: one of code, vslot", repr(other))),
     };
-    let known = if kind == "code" { code_keys() } else { vslot_keys() };
+    let known = if vslot { vslot_keys() } else { code_keys() };
     let unknown = unknown_keys(raw, &known);
     if !unknown.is_empty() {
         let mut unknown = unknown;
@@ -949,7 +949,7 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
         located: true,
         kind,
     };
-    if kind == "vslot" {
+    if vslot {
         if shape == Shape::Filter {
             return Err("a vslot site is an event or a data rule (it runs on the caller's thread)".into());
         }

@@ -689,6 +689,9 @@
       /** Every Insert menu row the system mods declare, in declare's shape: { mod, key, kind, label, page, section,
        *  help?, choices?, needs?, shownIf?, choiceNeeds?, ... } */
       systemSettings() { return call("menuSystemSettings"); },
+      /** The settings page's table (docs/user/graphics-and-controls.md): its lines, each [tab, option, choices,
+       *  default], the tab only on a tab's first line */
+      settingsTable() { return call("menuSettingsTable"); },
       setRow(key, state) { call("menuSetRow", { key, state: state ?? {} }); return menu; },
       /** A control's inputs as the host holds them (bind_a, bind_sprint): { pad: [code, code] (-1 none), keys:
        *  [vk, vk] (0 none), isDefault } */

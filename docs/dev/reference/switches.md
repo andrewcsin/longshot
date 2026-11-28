@@ -131,7 +131,7 @@ Keys whose numbers are not obvious from the row:
 
 A new row on the Graphics, Audio, Gameplay, Controls or NFC tab needs its line in the settings table of
 [docs/user/graphics-and-controls.md](../../user/graphics-and-controls.md#every-setting), in the menu's order
-(`tests/test_settings_table.py`; the website builds its settings page from that table). Saved keys are names, independent of the option IDs in `gpu/vk/vk_api.h`, so
+(`game/mods/menu/test/menu.test.ts`, run by `cargo test -p modtool`; the website builds its settings page from that table). Saved keys are names, independent of the option IDs in `gpu/vk/vk_api.h`, so
 renumbering an option doesn't break a player's file.
 
 ## Switches developers use

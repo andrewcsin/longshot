@@ -3,7 +3,8 @@
 // give the menu the rows the system mods declare (game.menu.systemSettings: their manifests) and check each tab and
 // page the menu lays out (layout.ts) against them: every row, heading and link, in the layout's order, with its label
 // and its input's kind, each section keeping a row on every PC, and a row the layout does not name where its place
-// puts it. The others check the values, the texts in the menu's language, the questions asked first (the renderer's
+// puts it. The docs tests hold the settings page's table (docs/user/graphics-and-controls.md, game.menu.settingsTable)
+// to the layout: a line for each row, in its order. The others check the values, the texts in the menu's language, the questions asked first (the renderer's
 // restart question and the Output resolution preview's countdown, from its status), the Microphone level line, the
 // bindings and what goes back to the game.
 
@@ -206,6 +207,42 @@ function medianSince(game: Game, from: number): number {
  *  measure is a warm-up: the engine compiling the code, left out). A real 2x slowdown is 2x in every sample. */
 const SAMPLES = 3;
 
+
+// (the settings page's table, docs/user/graphics-and-controls.md: a line for each row of these tabs and the Controls
+//  page, in the layout's order; the Debug tab's lines end it, unchecked here but for Damage taken)
+const TABLE_PAGES = ["graphics", "audio", "gameplay", "controls", "controls_page", "nfc"];
+// (Restart and Quit are actions with no choice to list; the menu's own lines by their labels)
+const ACTIONS = new Set(["Restart", "Quit"]);
+const OWN_LABELS: Record<string, string> = { microphone_level: "Microphone level" };
+// (the lines with no default: actions and the meter)
+const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Controls", "Bug report", "Tap tag", "Remove tag",
+  "Scan tag on controller", "Compare ReShade Preset", "Rescan ReShade presets", "Microphone level"]);
+
+/** The table's lines ([tab, option, choices, default]), up to the Debug tab's unless `debug`. */
+function tableLines(game: Game, debug = false): string[][] {
+  const lines = game.menu.settingsTable() as string[][];
+  const at = lines.findIndex((c) => c[0] === "Debug");
+  return debug || at < 0 ? lines : lines.slice(0, at);
+}
+
+/** The labels of a page's rows and links in the layout's order (the bindings' grid has lines of its own; a row no
+ *  system mod declares, none). */
+function tableRows(page: string, decls: ReadonlyMap<string, Decl>): string[] {
+  const out: string[] = [];
+  for (const e of panelOf(page).entries as readonly Entry[]) {
+    if (typeof e === "string") {
+      const d = decls.get(e);
+      if (d && d.kind !== "binding")
+        out.push(d.label);
+    } else if ("link" in e) {
+      out.push(e.label);
+    } else if ("own" in e) {
+      out.push(OWN_LABELS[e.own] ?? e.own);
+    }
+  }
+  return out;
+}
+
 export default {
   "layout: every tab draws its rows, headings and links in the menu's own order, each with its label": async (game: Game,
     assert: Assert) => {
@@ -247,6 +284,51 @@ export default {
     for (const k of named.filter((k) => !isRecording(k) && k !== "bindings_reset"))
       assert.ok(declared.has(k), `${k}: a system mod's setting`);
     assert.ok(links().some((l) => l.link === "controls_page"), "the Controls page's link is controls_page");
+  },
+
+  "docs: the settings page's table has a line for each row of the tabs, in the layout's order": async (game: Game,
+    assert: Assert) => {
+    const all = game.menu.systemSettings() as Decl[];
+    const decls = new Map(all.map((d) => [d.key, d]));
+    const named = new Set(namedKeys());
+    // (the system mods' rows the layout does not name, placed by their own declarations: each has its line, out of
+    //  the order's check)
+    const placed = new Set(all.filter((d) => TABLE_PAGES.includes(d.page) && !named.has(d.key) && d.kind !== "binding")
+      .map((d) => d.label));
+    const lines = tableLines(game);
+    assert.ok(lines.length > 40, `the table read: ${lines.length} lines`);
+    const listed = new Set(lines.map((c) => c[1]));
+    const rows = TABLE_PAGES.flatMap((p) => tableRows(p, decls));
+    assert.ok(rows.length > 40 && rows.includes("Quality preset"), "the layout's rows read");
+    assert.deepEqual(rows.filter((r) => !listed.has(r) && !ACTIONS.has(r)), [], "rows with no line in the table");
+    const shown = new Set(rows);
+    assert.deepEqual(lines.map((c) => c[1]).filter((o) => !shown.has(o) && !placed.has(o)), [],
+      "lines for rows the menu no longer has");
+    assert.deepEqual([...placed].filter((l) => !listed.has(l)), [], "system mods' rows with no line in the table");
+    assert.deepEqual([...placed].filter((l) => shown.has(l)), [], "a row both placed by its mod and named by the layout");
+    // (the Controls page's rows are listed among the Controls tab's)
+    const page = new Set(tableRows("controls_page", decls));
+    const order = TABLE_PAGES.filter((p) => p !== "controls_page").flatMap((p) => tableRows(p, decls))
+      .filter((r) => !ACTIONS.has(r) && !page.has(r));
+    assert.deepEqual(lines.map((c) => c[1]).filter((o) => !placed.has(o) && !page.has(o)), order, "the layout's order");
+    for (const c of lines) {
+      assert.equal(c.length, 4, `${c[1]}: four cells`);
+      assert.ok(c[2] && (c[3] || NO_DEFAULT.has(c[1])), `${c[1]}: its choices and its default`);
+    }
+  },
+
+  "docs: Damage taken is listed on the Debug tab, where its mod places it": async (game: Game, assert: Assert) => {
+    let tab = "";
+    const found: string[][] = [];
+    for (const c of tableLines(game, true)) {
+      tab = c[0] || tab;
+      if (c[1].includes("Damage taken"))
+        found.push([tab, c[1], c[3]]);
+    }
+    assert.deepEqual(found, [["Debug", "Player: Damage taken", "Normal"]], "its line");
+    const d = (game.menu.systemSettings() as Decl[]).find((x) => x.key === "damage_taken");
+    assert.ok(d && d.page === "debug" && (d.choices as string[]).includes("Normal"), "system/damage places it on Debug");
+    assert.ok(!namedKeys().includes("damage_taken"), "by its declaration, not the layout");
   },
 
   "layout: every section keeps a row on every PC": async (game: Game, assert: Assert) => {

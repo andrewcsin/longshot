@@ -391,7 +391,6 @@
   "tests/test_seed_reader.py": 20.7,
   "tests/test_seed_variant_cleanup.py": 3.2,
   "tests/test_settings_atomic.py": 13.6,
-  "tests/test_settings_table.py": 127.7,
   "tests/test_share_message_i18n.py": 4.7,
   "tests/test_ship_state_list.py": 6.1,
   "tests/test_sim_turf_pools.py": 6.3,

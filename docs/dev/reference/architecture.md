@@ -998,7 +998,7 @@ body, the Mods tab mod's in its Mods tab, and UI gives it the keys (`menu_host_d
 [settings declarations](settings-declarations.md#hosting-the-menus-frame)). Checks:
 `tests/test_menu_modules.py` builds every module (no game) and fails on a missing anchor, a cycle or a doubled key; a
 check that reads rows uses `tests/menu_model_fixture.py` (`menu_text()`, `built_menu()`; the game's settings are not
-built there, no game side), `tests/test_menu_ini_keys.py` counts the system mods' keys from `menu_places.tsv`, and `tests/test_settings_table.py` compares the menu as built with the settings table in
+built there, no game side), `tests/test_menu_ini_keys.py` counts the system mods' keys from `menu_places.tsv`, and the menu mod's test (`game/mods/menu/test/menu.test.ts`) compares its layout with the settings table in
 [graphics and controls](../../user/graphics-and-controls.md).
 
 ## Tools

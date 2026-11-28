@@ -168,6 +168,26 @@ pub fn system_settings(root: &std::path::Path) -> Result<J, String> {
     Ok(J::Array(out))
 }
 
+/// `game.menu.settingsTable()`: the lines of the settings page's table (`docs/user/graphics-and-controls.md`'s
+/// "| Tab | Option | Choices | Default |", which the website publishes), each its cells, for the menu mod's test that
+/// holds the table to the layout. The checkout's page, beside the tested mod's `game/mods`.
+pub fn settings_table(root: &std::path::Path) -> Result<J, String> {
+    const HEAD: &str = "| Tab | Option | Choices | Default |";
+    let page = root
+        .ancestors()
+        .nth(3)
+        .ok_or("menu.settingsTable: the tested mod is not in a checkout's game/mods")?
+        .join("docs/user/graphics-and-controls.md");
+    let text = std::fs::read_to_string(&page).map_err(|e| format!("{}: {e}", page.display()))?;
+    let start = text.find(HEAD).ok_or_else(|| format!("{}: no settings table", page.display()))?;
+    let lines = text[start..].lines().skip(2).take_while(|l| !l.trim().is_empty());
+    let cells = |l: &str| -> J {
+        let l = l.trim().trim_start_matches('|').trim_end_matches('|');
+        J::Array(l.split('|').map(|c| J::String(c.trim().to_owned())).collect())
+    };
+    Ok(J::Array(lines.map(cells).collect()))
+}
+
 /// `game.menu.setRow(key, { value?, locked? })`: a declared setting's value (a toggle's 0 or 1, a choice's index) and
 /// why its mod locks it (`""` not).
 pub fn set_row(services: &Services, main: &MainThread, a: &J) -> Result<J, String> {

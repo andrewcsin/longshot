@@ -159,7 +159,7 @@ export function gameRowsSource(manifestTexts) {
 /// feature modules' (gpu/vk/menu/*.cpp, after MODULES_MARKER in `menu`). Each row has tab, name, value, help, restart,
 /// heading, its section's id (`section`) and `shown`, false for a row the menu can hide (row_shown, or a module's shown).
 /// The order is the core's, then the modules' as written: the menu's own order comes from the model, which the settings
-/// table follows (tests/test_settings_table.py), so readGraphicsSettings orders by the table.
+/// table follows (game/mods/menu/test/menu.test.ts), so readGraphicsSettings orders by the table.
 export function readMenuRows(menu) {
   const at = menu.indexOf(MODULES_MARKER);
   const gameAt = menu.indexOf(GAME_ROWS_MARKER);
@@ -300,8 +300,8 @@ export function readGraphicsSettings(page, menu) {
     return { ...setting, summary: summaryOf(row.help), restart: row.restart, badges: badges.map(badge => badge.label) };
   };
 
-  // The Graphics tab: the table's lines, in the menu's order (tests/test_settings_table.py holds the table to the menu as
-  // built), under the menu's section titles. The rows before the first section are the Quality preset's group.
+  // The Graphics tab: the table's lines, in the menu's order (game/mods/menu/test/menu.test.ts holds the table to the menu's
+  // layout), under the menu's section titles. The rows before the first section are the Quality preset's group.
   const graphics = rows.filter(row => row.tab === 'GRAPHICS');
   for (const row of graphics) {
     if (row.heading && row.value !== undefined && row.value !== 'nullptr') throw new Error(`table/menu graphics coverage mismatch: unrecognized heading ${row.name}`);

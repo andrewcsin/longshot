@@ -327,7 +327,7 @@ MENU_MODULE(framegen) {
               .label = "Frame generation by",
               .help = "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
                       "the scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the "
-                      "frames.",
+                      "frames. Where Streamline could make them, a restart brings it in.",
               .value = &opts.framegen_by,
               .lo = 0, .hi = 2,
               // (NVIDIA Streamline starts before Vulkan, from the rows as saved: a change of the Frame generation rows or

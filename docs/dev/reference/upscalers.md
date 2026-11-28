@@ -334,7 +334,9 @@ while DLSS-G makes frames (not with Frame generation Off, nor paused in the game
 line is read with the Insert menu open, which turns DLSS-G off and the limit with it. Not started, where it could start (its files there, DLSS FG running here
 as far as NGX knows) and the rows ask DLSS FG with a temporal Upscaler other than DLSS or DLAA (FSR 3.1, FSR 4, XeSS;
 no switch choosing it), NGX makes the frames and the row's line says DLSS or DLAA brings Streamline in
-(`dlssg_upscaler_keeps_out`, `dlssg_rules::upscaler_keeps_out`). A game without Streamline, its files missing,
+(`dlssg_upscaler_keeps_out`, `dlssg_rules::upscaler_keeps_out`). The row's help says both restarts: the choice waits for
+one where Streamline makes the frames, and where it could make them (not started, could start) the choice is at once,
+with NGX's frames, and a restart brings Streamline in. A game without Streamline, its files missing,
 `RX_VK_DLSSG=0` or a Streamline that gave up say nothing of it; with `RX_VK_DLSS_FG=1` the row's line says that switch
 chooses, as without Streamline (the choice still reads DLSS FG (Streamline) while Streamline makes the frames).
 

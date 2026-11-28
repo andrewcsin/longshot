@@ -159,18 +159,6 @@ const _: () = assert!(
     "the list after the filter's pointer, the mode before the 1"
 );
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_field_is_inside_the_object() {
-        for end in [Q_TO + 12, Q_NORMAL + 12, Q_DISTANCE + 4, Q_FILTER_MASK2 + 16, Q_ONE_158 + 8] {
-            assert!(end <= QUERY_SIZE, "{end:#x}");
-        }
-    }
-}
-
 // ---- the shape query (the game's AI's sphere query, f_82ac68d0, builds one on its stack as this does)
 
 /// The shape query object's size.
@@ -214,3 +202,15 @@ pub const SQ_MODE_NEAREST: u64 = 0;
 pub const SQ_MODE_ALL: u64 = 2;
 /// A query class's destructor, at its vtable + this (checked against the build's before a query is made).
 pub const SQ_CLASS_FREE: u64 = 0x58;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_field_is_inside_the_object() {
+        for end in [Q_TO + 12, Q_NORMAL + 12, Q_DISTANCE + 4, Q_FILTER_MASK2 + 16, Q_ONE_158 + 8] {
+            assert!(end <= QUERY_SIZE, "{end:#x}");
+        }
+    }
+}

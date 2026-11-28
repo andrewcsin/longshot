@@ -57,6 +57,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <sys/mman.h>
 #ifdef __linux__
 #include <sys/prctl.h>
+#include <sys/sendfile.h>
 #include <sys/sysinfo.h>
 #endif
 #include <fcntl.h>
@@ -1322,8 +1323,26 @@ static int game_main(int argc, char **argv) {
     const long long file_size = _ftelli64(f);
     fseek(f, 0, SEEK_SET);
     if (file_size > 0) hos_commit(IMAGE_BASE, (uint64_t)file_size);
-    size_t n = file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE
-                   ? fread(A64_MEM + IMAGE_BASE, 1, (size_t)file_size, f) : 0;
+    size_t n = 0;
+#ifdef __linux__
+    /* (linux, the window a memfd's) the kernel copies the image straight into the window's own pages (sendfile into
+       the memfd at the image's offset), not a read through the mapping: no page fault for each of its pages, no copy
+       through this process. It is not mapped from the file instead: the renderer hands the GPU the memfd's pages as
+       dma-bufs, so the image must be in them. A copy cut short is read again as below */
+    if (hos_guest_memfd >= 0 && file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE &&
+        lseek(hos_guest_memfd, (off_t)IMAGE_BASE, SEEK_SET) == (off_t)IMAGE_BASE) {
+        off_t in = 0;
+        while (n < (size_t)file_size) {
+            const ssize_t k = sendfile(hos_guest_memfd, fileno(f), &in, (size_t)file_size - n);
+            if (k <= 0) break;
+            n += (size_t)k;
+        }
+        if (n != (size_t)file_size) n = 0;
+    }
+#endif
+    if (!n)
+        n = file_size > 0 && (uint64_t)file_size <= GUEST_SPACE - IMAGE_BASE
+                ? fread(A64_MEM + IMAGE_BASE, 1, (size_t)file_size, f) : 0;
     fclose(f);
 #endif
     if (IMAGE_BASE + n != hos_image_end) {

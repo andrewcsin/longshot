@@ -1811,6 +1811,7 @@ dependencies = [
 name = "game-core"
 version = "0.1.0"
 dependencies = [
+ "build-assets",
  "cloth",
  "game-sites",
  "guest",

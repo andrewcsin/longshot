@@ -261,11 +261,21 @@ impl P<'_, '_> {
                 scrollers: scrollers.to_vec(),
             });
         }
+        let input = matches!(kind, Kind::Slider | Kind::Choice | Kind::Keybind | Kind::TextInput);
+        // (an input with no fill or border of its own sits in a well: sunken, bordered, its border the focus colour
+        // while it has the focus, so every input reads as one at a glance)
+        let well = input && fill[3] <= 0.0 && bw.iter().all(|w| *w <= 0.0);
+        if well {
+            let wr = if radii.iter().all(|x| *x <= 0.0) {
+                [theme.size(crate::style::SizeToken::Radius) * s; 4]
+            } else {
+                radii
+            };
+            let edge = col(if focused { ColorToken::Focus } else { ColorToken::Border });
+            self.shape(r, col(ColorToken::SurfaceSunken), wr, ([2.0 * s; 4], edge), clip);
+        }
         // (a control with the focus: its row's faint fill under its content, the ring over it)
-        if focused
-            && self.cx.focus.is_some_and(|(_, ring)| ring)
-            && matches!(kind, Kind::Slider | Kind::Choice | Kind::Keybind | Kind::TextInput)
-        {
+        if focused && self.cx.focus.is_some_and(|(_, ring)| ring) && input {
             self.shape(r, col(ColorToken::Hover), radii, ([0.0; 4], [0.0; 4]), clip);
         }
         let bar =
@@ -429,8 +439,9 @@ impl P<'_, '_> {
                 let waiting = self.cx.widgets.listening == Some(key);
                 let t =
                     if waiting { "Press a key".to_string() } else { props.text.as_deref().unwrap_or("-").to_string() };
-                let well = col(ColorToken::SurfaceSunken);
-                self.shape(inside, well, radii, ([0.0; 4], [0.0; 4]), clip);
+                if !well {
+                    self.shape(inside, col(ColorToken::SurfaceSunken), radii, ([0.0; 4], [0.0; 4]), clip);
+                }
                 self.label(
                     &t,
                     inside,
@@ -442,7 +453,9 @@ impl P<'_, '_> {
                 );
             }
             Kind::TextInput => {
-                self.shape(inside, col(ColorToken::SurfaceSunken), radii, ([0.0; 4], [0.0; 4]), clip);
+                if !well {
+                    self.shape(inside, col(ColorToken::SurfaceSunken), radii, ([0.0; 4], [0.0; 4]), clip);
+                }
                 let cut = self.out.list.clip(clip, inside, radii);
                 let pad = 12.0 * s;
                 let tr = rect(inside[0] + pad, inside[1], inside[2] - pad, inside[3]);

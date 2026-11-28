@@ -27,6 +27,8 @@ pub mod lock;
 pub mod memory;
 pub mod report;
 pub mod res;
+#[cfg(target_os = "linux")]
+pub mod sandbox_linux;
 pub mod vulkan;
 
 mod error;

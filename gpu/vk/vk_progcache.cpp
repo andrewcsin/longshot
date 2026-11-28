@@ -334,7 +334,8 @@ void write_store_record(uint32_t id, const std::string& folder) {
     char head[16];
     snprintf(head, sizeof head, "%08x ", (unsigned)id);
     const std::string line = head + where;
-    if (!id || where.empty() || store_record_line() == line) return;
+    // (no longer than store_record_line reads: a record cut there would be taken as none)
+    if (!id || where.empty() || line.size() + 1 >= 4096 || store_record_line() == line) return;
     for (const char ch : line)   // (what store_record refuses: a control character, a tab among them; no record then)
         if ((unsigned char)ch < 0x20) return;
     const std::string to = store_record_path(), fresh = fresh_name(to);
@@ -368,6 +369,9 @@ RecordedStore open_recorded(const StoreRecord& rec) {
         // (which may hold an older store's lock), a store moved: the cache is kept for the start that reaches it again, or
         // one that names a store. Not made again there either: a store made there would only be another one)
         if (!pack) return RecordedStore::unknown;
+        // (nor without its index: Store::open would make the store again over its pack, which main, not looking there,
+        // leaves as it is)
+        if (at(dir / "spirv.idx", fs::file_type::regular) <= 0) return RecordedStore::unknown;
         if (!store.open(rec.folder)) return RecordedStore::unknown;
         if (store.id() != rec.id) {   // (made again since: the cache's SPIR-V is not in it)
             store.close();

@@ -37,7 +37,9 @@ recorded folder that has none; a folder out of reach taken as deleted; a lookup 
 root); a recorded folder without its store taken as deleted; the keep needing a default folder; a record with a control
 character taken; a relative record taken; the writer
 taking a tab (Linux); the lock kept when no store opened; a Linux folder ending in a backslash recorded;
-a spelling with .. recorded as given (Linux); a relative folder recorded as given. --source runs it on another
+a spelling with .. recorded as given (Linux); a recorded store without its index opened; a relative folder recorded as
+given. (Not covered by a case: a record longer than the reader's 4 KB, which needs a working folder past
+PATH_MAX.) --source runs it on another
 vk_progcache.cpp (main's before this change fails: no record read or written, a recorded store out of reach started
 over).
 Synthetic data only. python -I -B tests/test_program_cache_store_record.py [--cxx <compiler>] [--source <vk_progcache.cpp>]
@@ -283,6 +285,20 @@ def run_cases(exe, tmp):
     check("a record with a NUL: taken as none (the file starts over against the default, the build's store not opened)",
           o.get("keys") == "0" and "prepared again" in o["log"], o)
 
+    # (d9) the recorded store's pack there, its index not: not known (Store::open would make the store again over the pack),
+    # kept, the pack left as it is
+    c = Case(exe, tmp, "no-index")
+    c.store(c.default)
+    a = c.store(c.built)
+    before = cache_file(c.cache / "longshot_programs.bin", a)
+    pack_before = (c.built / "spirv.pack").read_bytes()
+    os.remove(c.built / "spirv.idx")
+    c.write_record(a, c.built)
+    o = c.start()
+    check("a recorded store without its index: the file kept, the pack left as it is",
+          (c.cache / "longshot_programs.bin").read_bytes() == before and (c.built / "spirv.pack").read_bytes() == pack_before,
+          o)
+
     # (d8) no default folder at all (no LOCALAPPDATA / HOME), the record's store out of reach: kept
     c = Case(exe, tmp, "no-home")
     before = cache_file(c.cache / "longshot_programs.bin", 0x0BADF00D)
@@ -486,7 +502,11 @@ BROKEN = [
     ("the record not written", "if (disk_on && store_on) write_store_record(store.id(), store.folder());", ""),
     ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
      "const bool rec_ok = !rec.folder.empty() && wanted;"),
-    ("a store made in a recorded folder that has none", "        if (!pack) return RecordedStore::unknown;\n", ""),
+    ("a store made in a recorded folder that has none",
+     "        if (!pack) return RecordedStore::unknown;\n"
+     "        // (nor without its index: Store::open would make the store again over its pack, which main, not looking there,\n"
+     "        // leaves as it is)\n"
+     "        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
     ("a recorded folder without its store taken as deleted", "        if (!pack) return RecordedStore::unknown;\n",
      "        if (!pack) return RecordedStore::gone;\n"),
     ("the keep needing a default folder (no HOME)", "(!spirv_pack::default_dir().empty() || record_unknown)",
@@ -504,6 +524,8 @@ BROKEN = [
      not WINDOWS),
     ("a spelling with .. recorded as given (Linux)",
      "if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;", ";", not WINDOWS),
+    ("a recorded store without its index opened (made again over its pack)",
+     "        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
     ("a relative folder recorded as given", "where = record_form(p.string());", "where = record_form(folder);"),
 ]
 

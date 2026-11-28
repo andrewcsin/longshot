@@ -26,7 +26,7 @@ What it shows:
   loads after the library.
 - **A version bound.** A dependency takes one operator: `>= 1.1.0` is a lower bound. There is no upper bound in the same
   entry, and an id may not be listed twice, so "1.1 up to but not 2.0" cannot be written yet.
-- **What the resolver does with them**, as cases of `tests/mod_vectors/resolve.json` named
+- **What the resolver does with them**, as cases of `game/crates/api/vectors/resolve.json` named
   `example lib-and-dependent: ...`, each built from these files:
 
   | Case | Files | Result |

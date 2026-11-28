@@ -5,7 +5,7 @@
 //! No game state and no globals: the declarations are checked and turned into typed patches ([`crate::patch`]'s rows,
 //! placements, texts, flags and keys) and pack specs, which the loader then serves through the RomFS layers as the
 //! mod's own. The fake game (`mod test`) makes the same files of the same declarations, and
-//! `tests/mod_vectors/content.json` holds both to it. Mod authors: `docs/modding/content.md`.
+//! `game/crates/content/vectors/content.json` holds both to it. Mod authors: `docs/modding/content.md`.
 //!
 //! **Mod-owned names.** A mod's word is "M" and 8 lower-case hex digits, the FNV-1a 32 of its id (`owner/name`): the
 //! same at every start and on every PC ([`word`]). A new actor's (or item's) game name is `<category>_<word>_<id>`:

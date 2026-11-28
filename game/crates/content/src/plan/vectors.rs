@@ -1,4 +1,4 @@
-//! The shared behaviour vectors of the content stage (`tests/mod_vectors/content.json`, made-up names only): each
+//! The shared behaviour vectors of the content stage (`game/crates/content/vectors/content.json`, made-up names only): each
 //! case's declarations give the vectors' results (a result the same; an error holding the vector's text), its outputs
 //! the vectors' files (each JSON file compared as JSON, a pack spec as text, a copied file by its "from"), and its
 //! plan read back declares the same. The C (`tests/test_mod_content.py`) and the fake game pass the same file.
@@ -9,7 +9,7 @@
 use super::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
 use crate::json::{self, Json};
 
-const VECTORS: &str = include_str!("../../../../../tests/mod_vectors/content.json");
+const VECTORS: &str = include_str!("../../vectors/content.json");
 
 /// The case's game models by name, and no other game file.
 struct Models<'a>(&'a [(String, Json)]);

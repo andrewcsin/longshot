@@ -56,11 +56,11 @@ fn it_is_a_draft_2020_12_schema() {
     assert_eq!(serde_json::from_str::<J>(&text()).expect("JSON"), s);
 }
 
-/// Every manifest of `tests/mod_vectors/manifest.json` the parser takes passes the schema, and every one it refuses
+/// Every manifest of `game/crates/api/vectors/manifest.json` the parser takes passes the schema, and every one it refuses
 /// fails it, but for [`NOT_FOR_A_SCHEMA`] (which pass it) and the strict JSON rules' (the text, before any schema).
 #[test]
 fn the_schema_says_what_the_parser_says() {
-    let text = std::fs::read_to_string(root().join("tests/mod_vectors/manifest.json")).expect("the vectors");
+    let text = std::fs::read_to_string(root().join("game/crates/api/vectors/manifest.json")).expect("the vectors");
     let v: J = serde_json::from_str(&text).expect("JSON");
     let check = validator();
     let mut failures = Vec::new();

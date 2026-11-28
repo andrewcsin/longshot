@@ -1,6 +1,6 @@
 //! A mod's manifest, `mod.toml` or `mod.json`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
 //! Every field, default and rule is written for mod authors in `docs/modding/manifest.md`; the launcher keeps the
-//! same rules and passes the same vectors (`tests/mod_vectors/manifest.json`: which manifests are taken, and which
+//! same rules and passes the same vectors (`game/crates/api/vectors/manifest.json`: which manifests are taken, and which
 //! top-level field refuses the others). A change of a rule here is a change of those vectors and of that page.
 //!
 //! The text is judged by [`crate::json`]'s strict rules first (RFC 8259, UTF-8, no key twice, [`json::MAX`] bytes),
@@ -844,10 +844,10 @@ fn read_save_flags(v: &J, storage: bool) -> Result<Vec<SaveFlag>, ManifestError>
 mod tests {
     use super::*;
 
-    /// Every case of `tests/mod_vectors/manifest.json`, the launcher's too: taken, or refused naming its field.
+    /// Every case of `game/crates/api/vectors/manifest.json`, the launcher's too: taken, or refused naming its field.
     #[test]
     fn the_shared_vectors() {
-        let text = include_str!("../../../../../tests/mod_vectors/manifest.json");
+        let text = include_str!("../../vectors/manifest.json");
         let v: J = serde_json::from_str(text).unwrap();
         let mut failures = Vec::new();
         for case in v["cases"].as_array().unwrap() {

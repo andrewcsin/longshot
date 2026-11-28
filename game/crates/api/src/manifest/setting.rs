@@ -1,5 +1,5 @@
 //! Declared settings (spec 11.5; `docs/modding/settings.md` has every rule for authors, and the launcher keeps
-//! the same: `tests/mod_vectors/manifest.json`): what a setting is, the values it takes, and its values' JSON forms.
+//! the same: `game/crates/api/vectors/manifest.json`): what a setting is, the values it takes, and its values' JSON forms.
 //!
 //! A script mod's settings come from its `mod.json` ([`read`]); a native mod's from its
 //! [`SettingDecl`](crate::settings::SettingDecl)s, made into the same [`SettingSpec`] by the settings service. The

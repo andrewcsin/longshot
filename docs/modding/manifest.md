@@ -310,7 +310,7 @@ The JSON rules are strict, so that every reader of your file sees the same thing
 - UTF-8, with escapes that make whole characters (no lone `\ud800`) and no `\u0000`;
 - at most 1 MiB, nested at most 64 deep, and at most 4096 values in one object or array.
 
-`tests/mod_vectors/manifest.json` in Longshot's source lists more than sixty manifests and what is said of each.
+`game/crates/api/vectors/manifest.json` in Longshot's source lists more than sixty manifests and what is said of each.
 
 ## How the resolver decides
 
@@ -356,7 +356,7 @@ depends on the order the resolver happens to look at mods in, and the launcher's
 
 ## Worked examples
 
-All of these are cases in `tests/mod_vectors/resolve.json`. Versions are `1.0.0` unless written.
+All of these are cases in `game/crates/api/vectors/resolve.json`. Versions are `1.0.0` unless written.
 
 **Dependencies first, then the list.** Installed: `a/lib 2.0.0`, `a/hud` (needs `a/lib >= 2.0.0`), `b/other`. List:
 `a/hud`, `b/other`, `a/lib`, all on. Load order: `b/other`, `a/lib`, `a/hud`. `a/hud` is first in the list but has to wait
@@ -421,8 +421,8 @@ numbers). Pinned to `1.0.0`: `1.0.0` loads. Pinned to `3.0.0`: off, `version-not
 The launcher (C#) resolves too, to decide what to download. It does **not** call Longshot's C code; it implements the
 steps above itself, and both implementations must pass the same files:
 
-- `tests/mod_vectors/manifest.json`: manifests, each valid or refused at a named field;
-- `tests/mod_vectors/resolve.json`: installed mods, a list and a Longshot, with the load order and every reason.
+- `game/crates/api/vectors/manifest.json`: manifests, each valid or refused at a named field;
+- `game/crates/api/vectors/resolve.json`: installed mods, a list and a Longshot, with the load order and every reason.
 
 Why shared vectors and not one shared library: the launcher ships no native library of its own (its only native calls
 are the operating system's), and one would mean building and signing a C library for each platform it runs on, in a

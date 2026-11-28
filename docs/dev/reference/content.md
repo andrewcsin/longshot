@@ -13,7 +13,7 @@ animations are [Assets](assets.md).
 | A path's curve: the rail made of a mod's points | `game/crates/content/src/plan/curve.rs` |
 | The RomFS layers | `game/crates/content/src/layers.rs` |
 | The reader of `content.read` | `game/crates/content/src/read.rs`, `game/crates/longshot-game/src/reader.rs` |
-| The checks | `cargo test -p content`, `cargo test -p api`; `tests/mod_vectors/content.json` holds the game side and the fake game (`mod-tools/lib/fake-content.js`) to the same outputs |
+| The checks | `cargo test -p content`, `cargo test -p api`; `game/crates/content/vectors/content.json` holds the game side and the fake game (`mod-tools/lib/fake-content.js`) to the same outputs |
 
 ## The stage
 

@@ -508,5 +508,5 @@ The built-in mods are checked as the build takes them instead (`modtool`'s `chec
   other mods is `src/mods.ts` (the slots) and `src/main.ts`'s exports; its tests' callers are `test/callers/`, and
   `test/fake-discord.js` the fake Discord client a dependent's tests use too.
 - **Tests.** `api::system`'s: the tree hash's vectors, a system mod trusted only when its tree is the build's (a file
-  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `profile.json`. `tests/mod_vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
+  added or changed refused). `game/crates/api/src/loader/tests.rs`: the switch from `profile.json`. `game/crates/api/vectors/resolve.json`'s "system mods:" cases. `tests/test_mods_menu.py`: the Built in group. `tests/mod_vectors`: a
   `system/` id refused by the manifest reader. The inspector's own tests: `game/mods/mod-inspector/test/`.

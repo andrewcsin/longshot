@@ -215,33 +215,15 @@ pub fn names_from(text: &str) -> (BTreeMap<String, String>, bool) {
     (out, false)
 }
 
-/// A JSON string.
-fn quoted(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 /// `names.json`'s text.
 #[must_use]
 pub fn names_text(names: &BTreeMap<String, String>) -> String {
     let mut t = format!("{{\"format\":{FORMAT},\"names\":{{");
     for (i, (id, n)) in names.iter().enumerate() {
         t.push_str(if i > 0 { ",\n" } else { "\n" });
-        quoted(&mut t, id);
+        json::push_string(&mut t, id);
         t.push(':');
-        quoted(&mut t, n);
+        json::push_string(&mut t, n);
     }
     t.push_str(if names.is_empty() { "}}\n" } else { "\n}}\n" });
     t
@@ -252,16 +234,16 @@ pub fn names_text(names: &BTreeMap<String, String>) -> String {
 #[must_use]
 pub fn record_text(p: &Profile, mods: &[ProfileMod]) -> String {
     let mut t = format!("{{\"format\":{FORMAT},\"profile\":");
-    quoted(&mut t, p.id());
+    json::push_string(&mut t, p.id());
     let _ = write!(t, ",\"vanillaCompatible\":{},\"owners\":{{", p.vanilla_compatible);
     for (i, (id, name)) in p.owners.iter().enumerate() {
         if i > 0 {
             t.push(',');
         }
-        quoted(&mut t, id);
+        json::push_string(&mut t, id);
         t.push(':');
         match name {
-            Some(n) => quoted(&mut t, n),
+            Some(n) => json::push_string(&mut t, n),
             None => t.push_str("null"),
         }
     }
@@ -271,9 +253,9 @@ pub fn record_text(p: &Profile, mods: &[ProfileMod]) -> String {
     for (i, m) in sorted.iter().enumerate() {
         t.push_str(if i > 0 { ",\n" } else { "\n" });
         t.push_str("{\"id\":");
-        quoted(&mut t, &m.id);
+        json::push_string(&mut t, &m.id);
         t.push_str(",\"version\":");
-        quoted(&mut t, &m.version.to_string());
+        json::push_string(&mut t, &m.version.to_string());
         t.push('}');
     }
     t.push_str(if sorted.is_empty() { "]}\n" } else { "\n]}\n" });

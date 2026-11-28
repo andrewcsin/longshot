@@ -324,9 +324,9 @@ void write_store_record(uint32_t id, const std::string& folder) {
 #endif
         where = record_form(p.string());
 #ifndef _WIN32
-        // (a folder whose name ends in a backslash keeps a slash after it: Store::open would take that backslash for its
-        // separator)
-        if (!where.empty() && where.back() == '\\') where += '/';
+        // (a folder whose name ends in a backslash: Store::open takes that backslash for its separator, so where its files
+        // are is not the folder the name says; no record, and such a folder starts as before the record existed)
+        if (!where.empty() && where.back() == '\\') return;
 #endif
     } catch (const std::exception&) {
         return;
@@ -347,8 +347,8 @@ void write_store_record(uint32_t id, const std::string& folder) {
     }
     put_in_place(fresh, to);
 }
-/// Where the store the record names is, this start: open (in `store`), not there (its folder, or the folder above it, is
-/// there without it: deleted), or not known (a folder out of reach now, a drive not mounted, a file of it held)
+/// Where the store the record names is, this start: open (in `store`), gone (another store is there now: it was made
+/// again), or not known (its pack not there or not readable: a drive not mounted, a folder moved or deleted, a file held)
 enum class RecordedStore { opened, gone, unknown };
 RecordedStore open_recorded(const StoreRecord& rec) {
     try {
@@ -364,18 +364,10 @@ RecordedStore open_recorded(const StoreRecord& rec) {
         };
         const int pack = at(dir / "spirv.pack", fs::file_type::regular);
         if (pack < 0) return RecordedStore::unknown;
-        // (gone only when its folder is there without it: the store's files deleted, as the launcher's Free up space does. A
-        // folder not there at all (a drive or share not mounted, a folder moved), or one with nothing of a store in it, is
-        // not known. Not made again there either: a
-        // store made in a folder found empty would only be another one)
-        if (!pack) {
-            // (and something of the store is left in it, its lock or its index: an empty folder may be a mount point whose
-            // volume is not mounted now)
-            if (at(dir, fs::file_type::directory) <= 0) return RecordedStore::unknown;
-            const bool left =
-                at(dir / "spirv.lock", fs::file_type::regular) > 0 || at(dir / "spirv.idx", fs::file_type::regular) > 0;
-            return left ? RecordedStore::gone : RecordedStore::unknown;
-        }
+        // (no pack there: not known, whatever else is there. A folder deleted, a volume not mounted over its mount point
+        // (which may hold an older store's lock), a store moved: the cache is kept for the start that reaches it again, or
+        // one that names a store. Not made again there either: a store made there would only be another one)
+        if (!pack) return RecordedStore::unknown;
         if (!store.open(rec.folder)) return RecordedStore::unknown;
         if (store.id() != rec.id) {   // (made again since: the cache's SPIR-V is not in it)
             store.close();
@@ -518,7 +510,7 @@ void disk_init() {
             // which finds the store again, and this one goes without the cache rather than prepare it all. With no record, or
             // one of another store, nothing says where the file's store is: it starts over below against the store this start
             // opened, as before the record existed, and the record is written, so the next start is warm)
-            if (read_head && head[1] && !store_on && !disk_zstd && !spirv_pack::default_dir().empty()) {
+            if (read_head && head[1] && !store_on && !disk_zstd && (!spirv_pack::default_dir().empty() || record_unknown)) {
                 fclose(f);
                 logf("vk: program cache %s: the shader store it names (%08x) did not open: this run without the cache, kept for "
                      "the next", path.c_str(), head[1]);

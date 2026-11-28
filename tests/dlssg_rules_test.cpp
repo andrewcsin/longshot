@@ -133,6 +133,17 @@ int main() {
         s.framegen = 0;
         CHECK(!restart_needed(RUNNING, true, s));
     }
+    // (running, a restart asked for: the rows that take it ask DLSS FG for no frames, so none are made until the restart,
+    // the renderer's own frame generation being off for the run; the Frame generation by row's line says so. The Upscaler
+    // as rows_now reads it while it runs: DLSS or DLAA, another one waiting for the restart, vk_dlssg.cpp dlssg_upscaler)
+    for (int up : kStreamlineUpscalers)
+        for (int fg = 0; fg <= 8; fg++)
+            for (int by = 0; by <= 2; by++)
+                for (int forced = 0; forced <= 1; forced++) {
+                    Start s = asking();
+                    s.upscaler = up, s.framegen = fg, s.framegen_by = by, s.dlss_fg_forced = forced == 1;
+                    if (restart_needed(RUNNING, true, s)) CHECK(frames(s, 3) == 0);
+                }
     // it gave up on this GPU: the renderer runs as without it, whatever the rows say
     for (int fg = 0; fg <= 8; fg++)
         for (int by = 0; by <= 2; by++) {

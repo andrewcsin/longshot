@@ -55,8 +55,8 @@ VK = ROOT / "gpu" / "vk"
 STREAMLINE_TEXTS = (
     "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times. Until then, NVIDIA's NGX "
     "makes them.",
-    "NVIDIA Streamline makes DLSS FG's frames until the game restarts: no other maker can run beside it. This choice "
-    "applies after a restart.",
+    "NVIDIA Streamline runs until the game restarts, and no other maker can run beside it: until then no frames are made. "
+    "This choice applies after a restart.",
     "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's depth and motion, and shown at even "
     "times.",
     "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even pacing: choose NVIDIA DLSS or DLAA "
@@ -65,7 +65,7 @@ STREAMLINE_TEXTS = (
     "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for the "
     "scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames. Where "
     "Streamline could make them, a restart brings it in.",
-    "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
+    "NVIDIA Streamline keeps Reflex on: Off is On here.",
     "NVIDIA Streamline keeps Reflex on: Off is On here. With this menu closed and V-Sync On or Auto, the frames shown stay "
     "just under the display's refresh (116 FPS at 120 Hz).",
     "Through NVIDIA Streamline. With this menu closed and V-Sync On or Auto, the frames shown stay just under the display's "
@@ -242,8 +242,13 @@ int main() {
               "Streamline starting at the next run is not said");
         CHECK(fg_asked() == (v == 0), "NGX's DLSS-G is not asked for at DLSS FG while Streamline has not started");
         streamline = true;
-        CHECK(starts(line(v), "NVIDIA Streamline makes DLSS FG's frames until the game restarts"), "Streamline stopping at "
-              "the next run is not said");
+        // (the rows that take the restart while it runs ask DLSS FG for no frames, and no other maker runs beside it:
+        // none are made until the restart, dlssg_rules_test.cpp)
+        CHECK(starts(line(v), "NVIDIA Streamline runs until the game restarts"), "Streamline stopping at the next run is not "
+              "said");
+        CHECK(std::strstr(line(v), "until then no frames are made") && !std::strstr(line(v), "makes DLSS FG's frames until"),
+              "Streamline stopping at the next run: said to make DLSS FG's frames until then, though the rows that take "
+              "the restart ask it for none");
         CHECK(!fg_asked(), "NGX's DLSS-G is asked for while Streamline makes DLSS FG's frames");
         // (Streamline running, the rows as it started with: the choice's own line, Streamline's at DLSS FG)
         restart_needed = false;
@@ -318,10 +323,13 @@ int main() {
                 if (!sl) CHECK(!std::strstr(t, "Streamline"), "NVIDIA Reflex names Streamline without it");
                 else {
                     // (Off is On under Streamline, and its frame limit is not the row's: apply_reflex asks for at least
-                    // On, frame_limit_us reads DLSS-G's mode alone. So at Off as at On, the limit while frames are made)
+                    // On, frame_limit_us reads DLSS-G's mode alone. So at Off as at On, the limit while frames are made.
+                    // At least On whatever DLSS-G makes: dlssg_sleep applies it while Streamline runs, and the
+                    // renderer's own Reflex is off then, vk_reflex.cpp)
                     if (v == 0)
-                        CHECK(starts(t, "NVIDIA Streamline keeps Reflex on") && std::strstr(t, "Off is On here."),
-                              "NVIDIA Reflex Off under Streamline: not said that it is On");
+                        CHECK(starts(t, "NVIDIA Streamline keeps Reflex on: Off is On here."),
+                              "NVIDIA Reflex Off under Streamline: not said that it is On, or said On only while DLSS-G "
+                              "makes frames");
                     else CHECK(starts(t, "Through NVIDIA Streamline"), "NVIDIA Reflex On under Streamline: Streamline not said");
                     if (m == FgMaker::Dlss) CHECK(limit, "NVIDIA Reflex under Streamline, DLSS-G making frames: its frame limit not said");
                     else CHECK(!limit, "NVIDIA Reflex under Streamline, DLSS-G making none: a frame limit said, none applies");

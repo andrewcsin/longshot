@@ -211,8 +211,8 @@ class MenuI18nTests(unittest.TestCase):
         texts = (
             "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times. Until then, NVIDIA's NGX "
             "makes them.",
-            "NVIDIA Streamline makes DLSS FG's frames until the game restarts: no other maker can run beside it. This choice "
-            "applies after a restart.",
+            "NVIDIA Streamline runs until the game restarts, and no other maker can run beside it: until then no frames are "
+            "made. This choice applies after a restart.",
             "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's depth and motion, and shown at "
             "even times.",
             "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's even pacing: choose NVIDIA DLSS "
@@ -221,7 +221,7 @@ class MenuI18nTests(unittest.TestCase):
             "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
             "the scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames. "
             "Where Streamline could make them, a restart brings it in.",
-            "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
+            "NVIDIA Streamline keeps Reflex on: Off is On here.",
             "NVIDIA Streamline keeps Reflex on: Off is On here. With this menu closed and V-Sync On or Auto, the frames shown "
             "stay just under the display's refresh (116 FPS at 120 Hz).",
             "Through NVIDIA Streamline. With this menu closed and V-Sync On or Auto, the frames shown stay just under the "
@@ -241,6 +241,9 @@ class MenuI18nTests(unittest.TestCase):
                     self.assertIn(text, translated)
                     self.assertNotEqual(translated[text], text)
                     self.assertIn("Streamline", translated[text])   # (a product's name: never translated)
+                    if "116 FPS at 120 Hz" in text:   # (the frame limit's example: its numbers kept)
+                        self.assertIn("116", translated[text])
+                        self.assertIn("120", translated[text])
             with self.subTest(table=table):
                 self.assertIn(translated["Frame generation"], translated["Frame generation (Streamline)"])
 

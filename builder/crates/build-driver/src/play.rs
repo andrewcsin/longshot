@@ -456,6 +456,10 @@ impl RebuildReason {
     }
 }
 
+/// The variable a game started with `--wait-for-debugger` is given: it waits at its first line until a debugger is
+/// attached (host/hos_main.c's `wait_for_debugger`).
+pub const WAIT_FOR_DEBUGGER_VAR: &str = "LONGSHOT_WAIT_FOR_DEBUGGER";
+
 /// The game's program in game folder `folder` (build_core::game_layout::program_name).
 pub fn game_program(folder: &Path) -> PathBuf {
     folder.join(build_core::game_layout::program_name_here())

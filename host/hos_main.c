@@ -30,8 +30,7 @@ void hos_tracy_start(void) {
 #include "sandbox.h"        /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
-#include "longshot_exit.h"
-#include "builder_channel.h"   /* (the hand-over to a version folder's builder) */
+#include "builder_channel.h"   /* (the builder's channel: the game runs only with one) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -61,7 +60,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/syscall.h>
-#include <sys/stat.h>   /* (hand_over: the builder a regular file) */
+#include <sys/stat.h>
 #endif
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 /* (linux) the separator of the paths the executable's folder is joined with */
@@ -968,51 +967,57 @@ static int narrow_paths_ok(int argc, char **argv) {
 
 #endif
 
-/* (longshot) The game started by itself in a version folder's game folder (<version>/builds/<build>/, the builder two
-   folders up) hands over to the builder, which checks the folder, updates it when it must and starts the game with the
-   default profile (host/longshot_exit.h, docs/dev/reference/build.md "The game started by itself"): Linux, the
-   process becomes the builder; Windows, the builder is started and this process ends. Returns when there is nothing to
-   hand over to (a developer's folder, a game the builder started) or the builder could not be started */
-static int hand_over_is_file(const char *path) {
+/* (longshot) The game process runs only as the builder's child: the builder (Longshot.exe, Longshot.x86_64) is the game,
+   and gives the process it starts its channel (host/builder_channel.h). Started any other way (a player opening the game
+   folder's longshot-game-process, a script), it says so and ends with 1, before it starts anything: a message box on
+   Windows, SDL's on Linux (none headless), and stderr. Windows' confined game, started by the sandbox's first process,
+   is the one other start (docs/dev/reference/sandbox.md). docs/dev/reference/build.md, "Only the builder starts the game" */
+static int started_by_builder(void) {
+    if (bc_claim() == 1) return 1;
 #ifdef _WIN32
-    const DWORD a = GetFileAttributesA(path);
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+    if (hos_sandbox_in_container()) return 1;
+    MessageBoxW(NULL,
+                L"This is a part of Longshot that can't be started by itself.\n\n"
+                L"Start Longshot with Longshot.exe, or from the Longshot Launcher.",
+                L"Longshot", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
 #else
-    struct stat st;
-    return !stat(path, &st) && S_ISREG(st.st_mode);
-#endif
-}
-static void hand_over(int argc, char **argv) {
-    static char game[HOS_PATH_CAP], builder[HOS_PATH_CAP];
-    const DWORD n = hos_game_path_a(game, HOS_PATH_CAP);
-    if (!n || n >= HOS_PATH_CAP ||
-        !longshot_handover(game, getenv(LONGSHOT_BUILDER_CHANNEL), argc, argv, hand_over_is_file, LONGSHOT_BUILDER_NAME,
-                           builder, sizeof builder))
-        return;
-#ifdef _WIN32
-    static wchar_t wbuilder[HOS_PATH_CAP];
-    if (!MultiByteToWideChar(CP_UTF8, 0, builder, -1, wbuilder, HOS_PATH_CAP)) return;
-    const wchar_t *tail = longshot_cmdline_tail(GetCommandLineW());
-    const size_t len = wcslen(wbuilder) + wcslen(tail) + 16;
-    wchar_t *cmd = (wchar_t *)malloc(len * sizeof *cmd);   /* (CreateProcessW may write into it) */
-    if (!cmd) return;
-    swprintf(cmd, len, L"\"%ls\" play -- %ls", wbuilder, tail);
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    memset(&si, 0, sizeof si), si.cb = sizeof si;
-    if (CreateProcessW(wbuilder, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-        CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
-        void hos_crash_clean_end(void);
-        hos_crash_clean_end();   /* (a normal exit: the builder plays it. Before the record starts, so nothing to clear) */
-        ExitProcess(0);
+    {   /* (host/posix's MessageBoxA: stderr, and SDL's box when not headless) */
+        const char *headless = getenv("HOS_HEADLESS");
+        const char *text = "This is a part of Longshot that can't be started by itself.\n\n"
+                           "Start Longshot with Longshot.x86_64, or from the Longshot Launcher.";
+        if (headless && headless[0] && strcmp(headless, "0")) fprintf(stderr, "Longshot: %s\n", text);
+        else MessageBoxA(NULL, text, "Longshot", MB_OK);
     }
-    free(cmd);
-#else
-    char **v = longshot_handover_argv(builder, argc, argv);
-    if (v) execv(builder, v);
-    free(v);
 #endif
-    fprintf(stderr, "longshot: %s could not be started: the game starts by itself\n", builder);
+    return 0;
+}
+
+/* (longshot) `longshot-builder game --wait-for-debugger`: LONGSHOT_WAIT_FOR_DEBUGGER=1 and the game waits here, its first
+   step after the builder's check, until a debugger is attached (the builder said its process id). Taken out of the
+   environment, so what it starts again does not wait */
+static void wait_for_debugger(void) {
+    const char *v = getenv("LONGSHOT_WAIT_FOR_DEBUGGER");
+    if (!v || strcmp(v, "1")) return;
+#ifdef _WIN32
+    _putenv_s("LONGSHOT_WAIT_FOR_DEBUGGER", "");
+    while (!IsDebuggerPresent()) Sleep(50);
+#else
+    unsetenv("LONGSHOT_WAIT_FOR_DEBUGGER");
+    for (;;) {
+        char buf[4096];
+        const int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+        const ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0) close(fd);
+        if (n <= 0) return;
+        buf[n] = 0;
+        const char *t = strstr(buf, "TracerPid:");
+        if (!t) return;
+        t += 10;
+        while (*t == ' ' || *t == '\t') t++;
+        if (*t != '0') return;
+        usleep(50000);
+    }
+#endif
 }
 
 /* The game module's table, before anything reads the image's constants or calls the game (host/game_module.c); a
@@ -1044,8 +1049,8 @@ static int game_main(int argc, char **argv) {
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif
     if (!narrow_paths_ok(argc, argv)) return 1;
-    hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
-    bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
+    if (!started_by_builder()) return 1;   /* (and the builder's channel ends kept from what the game starts) */
+    wait_for_debugger();
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
@@ -1526,8 +1531,8 @@ int main(int argc, char **argv) {
         if (tool >= 0) return tool;
     }
     if (!game_module_first(argc, argv)) return 1;
-    hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
-    bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
+    if (!started_by_builder()) return 1;   /* (and the builder's channel ends kept from what the game starts) */
+    wait_for_debugger();
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif

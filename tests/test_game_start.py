@@ -1,10 +1,10 @@
-"""The game's side of play (docs/dev/reference/build.md, "Play: the version folder and the profile"): the hand-over of
-a game started by itself in a version folder's game folder to the builder two folders up (longshot_handover, checked by
-behaviour on made-up paths; hos_main.c's use of it, by source), and the profile's paths and start slot as the game
+"""The game's side of play (docs/dev/reference/build.md, "Play: the version folder and the profile", "Only the builder
+starts the game"): the game process refuses a start without the builder's channel (hos_main.c, by source), and the
+profile's paths and start slot as the game
 takes them from LONGSHOT_PROFILE (host/longshot_profile.h: by behaviour, the start slot by launcher_profile's rule;
 their use in hos_main.c, nn_fs.c and options_path.c, by source). No game or GPU required.
 
-python -I -B tests/test_longshot_exit.py [--cc gcc]
+python -I -B tests/test_game_start.py [--cc gcc]
 """
 import argparse
 import re
@@ -17,19 +17,10 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 
 HANDOVER_TEST = r"""
-#include "longshot_exit.h"
+#include "longshot_profile.h"
 #include <assert.h>
 #include <stdio.h>
 
-static const char *files[8];
-static int is_file(const char *p) {
-    for (int i = 0; files[i]; i++)
-        if (!strcmp(files[i], p)) return 1;
-    return 0;
-}
-static int handover(const char *game, const char *by, int argc, char **argv, char *builder) {
-    return longshot_handover(game, by, argc, argv, is_file, "Longshot.x86_64", builder, 4096);
-}
 static const struct { const char *text; int got, slot; } slots[] = {
     {"{\"v\": 1, \"start_slot\": \"slot_07\"}", 1, 7},
     {"{\"start_slot\": \"SLOT_99\"}", 1, 99},
@@ -62,37 +53,6 @@ static const struct { const char *text; int got, slot; } slots[] = {
 };
 
 int main(void) {
-    static char builder[4096];
-    char *none[] = {"longshot", NULL}, *args[] = {"longshot", "--fullscreen", "", NULL};
-    files[0] = "/v/Longshot.x86_64";
-    /* (a version folder's game folder, the builder two folders up, started by itself: handed over) */
-    assert(handover("/v/builds/default/longshot", NULL, 1, none, builder) && !strcmp(builder, "/v/Longshot.x86_64"));
-    assert(handover("/v/builds/ab12/longshot", "", 1, none, builder));
-    /* (started by the builder, or the build's own run: never) */
-    assert(!handover("/v/builds/default/longshot", "builder", 1, none, builder));
-    char *prep[] = {"longshot", "--prepare-shaders", NULL};
-    assert(!handover("/v/builds/default/longshot", NULL, 2, prep, builder));
-    /* (a folder of no version folder: a developer's, dev.py's, the Test Farm's) */
-    assert(!handover("/home/d/game/longshot", NULL, 1, none, builder));
-    assert(!handover("/v/build/default/longshot", NULL, 1, none, builder));
-    assert(!handover("/w/builds/default/longshot", NULL, 1, none, builder));   /* (no builder there) */
-    assert(!handover("longshot", NULL, 1, none, builder) && !handover("/longshot", NULL, 1, none, builder));
-    assert(!handover("/builds/default/longshot", NULL, 1, none, builder));
-    /* (Windows' separators) */
-    files[1] = "C:\\v\\Longshot.x86_64";
-    assert(handover("C:\\v\\builds\\default\\longshot.exe", NULL, 1, none, builder) && !strcmp(builder, files[1]));
-    /* (a path too long for the buffer: not handed over) */
-    assert(!longshot_handover("/v/builds/default/longshot", NULL, 1, none, is_file, "Longshot.x86_64", builder, 8));
-    /* (the builder's command line: play, then the game's arguments after --, an empty one kept) */
-    char **v = longshot_handover_argv("/v/Longshot.x86_64", 3, args);
-    assert(!strcmp(v[0], "/v/Longshot.x86_64") && !strcmp(v[1], "play") && !strcmp(v[2], "--") &&
-           !strcmp(v[3], "--fullscreen") && !strcmp(v[4], "") && !v[5]);
-    free(v);
-    /* (Windows: the command line's arguments after the program's name, as Windows splits it) */
-    assert(!wcscmp(longshot_cmdline_tail(L"\"C:\\a b\\longshot.exe\"  --x \"y z\""), L"--x \"y z\""));
-    assert(!wcscmp(longshot_cmdline_tail(L"longshot.exe\t-w"), L"-w"));
-    assert(!wcscmp(longshot_cmdline_tail(L"longshot.exe"), L""));
-    assert(!wcscmp(longshot_cmdline_tail(L"\"C:\\unclosed"), L""));
     /* (the profile's saves, settings and file: from LONGSHOT_PROFILE, a separator at its end left out) */
     static char saves[64];
     assert(longshot_profile_saves("/p/ann", '/', saves, sizeof saves) && !strcmp(saves, "/p/ann/saves"));
@@ -116,46 +76,31 @@ int main(void) {
             return 1;
         }
     }
-    puts("handover: ok");
+    puts("profile: ok");
     return 0;
 }
 """
 
 
 def sources():
-    """The code agrees with itself: the builder's exit code, the variable and the builders' names"""
-    header = (ROOT / "host" / "longshot_exit.h").read_text(encoding="utf-8")
-    play = (ROOT / "builder" / "crates" / "build-driver" / "src" / "play.rs").read_text(encoding="utf-8")
-    # (a game the builder started has its channel and never hands over: the one variable, the builder's)
-    if f"getenv({'LONGSHOT_BUILDER_CHANNEL'})" not in (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8"):
-        raise SystemExit("hos_main.c: the hand-over is not keyed on LONGSHOT_BUILDER_CHANNEL")
-    for gone in ("LONGSHOT_EXIT_REBUILD", "LONGSHOT_STARTED_BY"):
-        if gone in header:
-            raise SystemExit(f"host/longshot_exit.h: {gone} is gone: restart_to_apply is over the channel")
-    if "REBUILD_EXIT" in play or "STARTED_BY" in play:
-        raise SystemExit("build_driver::play still has the exit code or the variable the channel replaced")
-    # (the builder's side: game_files::code_mods, the one rule the play and the tools take, re-exported by play.rs)
-    code_mods = (ROOT / "builder" / "crates" / "game-files" / "src" / "code_mods.rs").read_text(encoding="utf-8")
-    if '#define LONGSHOT_BUILDS "builds"' not in header or 'pub const BUILDS: &str = "builds";' not in code_mods or \
-            "pub use game_files::code_mods::{BUILDS, DEFAULT_BUILD," not in play:
-        raise SystemExit("the version folder's builds/ is not the same on both sides")
-    for name in ("Longshot.exe", "Longshot.x86_64"):
-        if f'"{name}"' not in header or f'"{name}"' not in play:
-            raise SystemExit(f"{name}: not a name both the game and the builder have")
-    # (both starts hand over first, before anything of the game runs or is written: Windows after its paths' check,
-    # Linux first thing)
+    """The code agrees with itself: the game refuses a start without its channel, in both starts, before anything of
+    the game runs or is written; the hand-over to a builder is gone"""
     main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    calls = [m.start() for m in re.finditer(r"\n    hand_over\(argc, argv\);", main)]
+    if (ROOT / "host" / "longshot_exit.h").exists() or "hand_over(" in main or "longshot_handover" in main:
+        raise SystemExit("the hand-over to a version folder's builder is back: the game refuses instead")
+    refuse = main[main.index("static int started_by_builder(void) {"):]
+    refuse = refuse[:refuse.index("\n}\n")]
+    if "bc_claim() == 1" not in refuse or "Longshot.exe" not in refuse or "Longshot.x86_64" not in refuse:
+        raise SystemExit("hos_main.c: started_by_builder does not take the channel, or does not name the builder")
+    calls = [m.start() for m in re.finditer(r"\n    if \(!started_by_builder\(\)\) return 1;", main)]
     if len(calls) != 2:
-        raise SystemExit(f"hos_main.c: hand_over is called {len(calls)} times, not once in each start")
+        raise SystemExit(f"hos_main.c: started_by_builder is checked {len(calls)} times, not once in each start")
     win = main.index("if (!narrow_paths_ok(argc, argv)) return 1;")
     if not win < calls[0] < main.index("hos_game_layout();", win):
-        raise SystemExit("hos_main.c: Windows' start hands over after it lays the folder out")
+        raise SystemExit("hos_main.c: Windows' start checks for the builder after it lays the folder out")
     linux = main.rindex("int main(int argc, char **argv) {")
     if not linux < calls[1] < main.index("hos_game_layout();", linux):
-        raise SystemExit("hos_main.c: Linux's start hands over after it lays the folder out")
-    if "execv(builder, v)" not in main or "CreateProcessW(wbuilder, cmd" not in main:
-        raise SystemExit("hos_main.c: the hand-over starts no builder")
+        raise SystemExit("hos_main.c: Linux's start checks for the builder after it lays the folder out")
     # (the profile: its saves/ the save folder, never the user folder, whatever --user names; its settings.toml the
     # settings file, nothing else naming one; its start slot handed on in both starts, after longshot_env.txt, one the
     # environment brought taken away first)
@@ -193,13 +138,13 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     sources()
-    with tempfile.TemporaryDirectory(prefix="longshot-exit-") as tmp:
-        src, exe = Path(tmp) / "handover_test.c", Path(tmp) / "handover-test"
+    with tempfile.TemporaryDirectory(prefix="longshot-start-") as tmp:
+        src, exe = Path(tmp) / "start_test.c", Path(tmp) / "start-test"
         src.write_text(HANDOVER_TEST, encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-write-strings", "-I", str(ROOT / "host"),
                         str(src), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-    print("PASS: the rebuild exit code and the hand-over")
+    print("PASS: the start refused without the builder, and the profile's paths")
 
 
 if __name__ == "__main__":

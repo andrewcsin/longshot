@@ -51,6 +51,38 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
     ))
 }
 
+/// A channel for a start of the game that asks the builder nothing (the build's shader preparation, `dev run`): the
+/// game runs only with one (host/hos_main.c's `started_by_builder`). `hello` is answered, every other op is
+/// `unknown_op`, on a thread of its own until the game's end closes. Drop the [`ChildEnd`] once the game is started.
+pub fn hello_only(cmd: &mut std::process::Command) -> std::io::Result<ChildEnd> {
+    let (server, child) = open()?;
+    child.prepare(cmd);
+    std::thread::Builder::new().name("game-channel".into()).spawn(move || answer_hello(server))?;
+    Ok(child)
+}
+
+/// [`hello_only`]'s answers, until the game's end closes.
+fn answer_hello(server: ServerEnd) {
+    use std::io::{BufRead, Write};
+    let ServerEnd { reader, mut writer } = server;
+    for line in std::io::BufReader::new(reader).lines() {
+        let Ok(line) = line else { return };
+        let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else { return };
+        let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+        let reply = if req.get("op").and_then(|o| o.as_str()) == Some("hello") {
+            serde_json::json!({"id": id, "ok": true, "result": {"v": VERSION, "ops": ["hello"]}})
+        } else {
+            serde_json::json!({"id": id, "ok": false, "code": "unknown_op", "text": "this run of the game is served nothing"})
+        };
+        if writeln!(writer, "{reply}").is_err() {
+            return;
+        }
+    }
+}
+
+/// The protocol's version (build_driver::channel::VERSION's).
+pub const VERSION: u64 = 1;
+
 #[cfg(unix)]
 impl ChildEnd {
     /// The two descriptors' numbers, as [`ENV`]'s value.

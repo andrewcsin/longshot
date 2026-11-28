@@ -484,14 +484,29 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 (`.longshot.lock`, held while the game runs). The file holds its holder's pid and when it was taken; a lock whose holder
 is dead (Linux) or older than 30 s (everywhere) is stale and taken by the next edit; waiting for it is 2 s, then `busy`.
 
-### The game started by itself
+### Only the builder starts the game
 
-`builds/<build>/longshot` (or `longshot.exe`) started directly, the builder (`Longshot.x86_64`, `Longshot.exe`) two
-folders up and no `LONGSHOT_BUILDER_CHANNEL` in its environment, hands over to the builder at its first line: `<builder>
-play -- <its arguments>` (Linux: `exec`; Windows: started, then the game exits), so the folder is checked and the
-default profile used. A game folder with no builder two folders up (a developer's, `dev.py`'s, the Test Farm's), a
-`--prepare-shaders` run, or a game the builder started, runs as it always did (`host/longshot_exit.h`,
-`tests/test_longshot_exit.py`). A game the builder started has its channel, which is what stops it handing over.
+The builder is Longshot: the program a player starts is the builder (`Longshot.exe`, `Longshot.x86_64`), and the game
+process it builds is `builds/<build>/longshot-game-process` (`longshot-game-process.exe`), a name nobody takes for the
+game (`build_core::game_layout::program_name`). The game process runs only as the builder's child: started without the
+builder's channel (`LONGSHOT_BUILDER_CHANNEL`, below), it says "Start Longshot with Longshot.exe" (a message box on
+Windows; SDL's on Linux, stderr only with `HOS_HEADLESS`) and ends with 1, before anything of the game runs
+(`host/hos_main.c`'s `started_by_builder`, `tests/test_game_start.py`). `--version`, `--help` and `longshot mod` still
+answer. On Windows the sandbox's confined game, which its first process starts in the AppContainer, is the one other
+start, until the builder starts it confined itself ([sandbox](sandbox.md)).
+
+Every start of the game is the builder's, so every one has a channel:
+- `play`: the full channel, served by `build_driver::channel::serve`.
+- The build's shader preparation (`--prepare-shaders`) and `longshot-builder game`: a channel that answers `hello` and
+  nothing else (`build_core::channel::hello_only`).
+- `longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]` is how tools and tests start a game
+  folder's program with arguments of their own (`dev.py`, the checks). Its status is the game's.
+  `--wait-for-debugger` gives the game `LONGSHOT_WAIT_FOR_DEBUGGER=1`: it waits at its first line until a debugger is
+  attached, and the builder prints its process id.
+
+The game ends with the builder: on Linux `PR_SET_PDEATHSIG` (`SIGKILL`) is set between fork and exec, on Windows it is
+in the builder's kill-on-close job (it no longer breaks away). The builder's end of the channel closing ends the game
+too (`builder_link.rs`'s reader: `hos_quit`), its saves already written.
 
 ## A builder from source
 

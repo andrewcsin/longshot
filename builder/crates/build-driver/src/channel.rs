@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// The protocol's version.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = build_core::channel::VERSION;
 /// The most bytes of a line (a request or a reply), the newline not counted.
 pub const LINE_MAX: usize = 1 << 20;
 /// The most requests waiting for their answers at once.

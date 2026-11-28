@@ -22,6 +22,16 @@ turned the sandbox off; otherwise it leaves it unstarted and says why in the Mod
 mods in the game folder's `system_mods/` load either way.
 
 
+## Who starts the game, and how long it lives
+
+The builder is Longshot (`Longshot.exe`, `Longshot.x86_64`): it is the program a player starts, and the only one that
+starts the game process (`builds/<build>/longshot-game-process[.exe]`). Started any other way, the game process says so
+and ends before anything of it runs ([build](build.md#only-the-builder-starts-the-game)). The game ends with the
+builder: `PR_SET_PDEATHSIG` on Linux, the builder's kill-on-close job on Windows (the game no longer breaks away from
+it), and the channel's end closing. The sandbox below is still applied by the game process itself (Linux) or its
+first process (Windows); moving it, and the broker, into the builder is the next step
+(`docs/dev/reference/build.md`, "The game's channel to its builder").
+
 ## Turning it on or off
 
 `HOS_SANDBOX`, **in the real environment only**. Neither `longshot_env.txt` nor the file `HOS_ENV_FILE` names can set it:

@@ -1004,6 +1004,46 @@ fn version_line(pack: &[u8]) -> String {
     }
 }
 
+/// `game [--wait-for-debugger] <game process> [<its arguments>...]`: a built game process started as the builder starts
+/// it (its channel, answering `hello` only; ended with the builder), for tools and tests that run a game folder's
+/// program with arguments of their own (dev.py, the checks): the game refuses any other start. Its status is this
+/// one's. `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
+/// process id said on stderr.
+fn game_cmd(args: &[String]) -> ExitCode {
+    let wait = args.first().is_some_and(|a| a == "--wait-for-debugger");
+    let args = &args[usize::from(wait)..];
+    let Some((program, rest)) = args.split_first() else {
+        eprintln!("usage: longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]");
+        return ExitCode::from(2);
+    };
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(rest);
+    if wait {
+        cmd.env(build_driver::play::WAIT_FOR_DEBUGGER_VAR, "1");
+    }
+    let ends = match build_core::channel::hello_only(&mut cmd) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("longshot-builder: no channel for the game: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut ends = Some(ends);
+    let status = build_core::run_game_with(&mut cmd, &mut |pid| {
+        ends = None;
+        if wait {
+            eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
+        }
+    });
+    match status {
+        Ok(s) => ExitCode::from(s.code().map_or(1, |c| c as u8)),
+        Err(e) => {
+            eprintln!("longshot-builder: {program} could not be started: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     build_core::report::console::init("longshot", "longshot_builder");
     // (Windows: the version folder's Longshot.exe is a windowed program, release::swap::windowed: what it starts opens
@@ -1070,6 +1110,7 @@ fn main() -> ExitCode {
     }
     match args.first().map(String::as_str) {
         Some("dev") => return dev::run(&args[1..]),
+        Some("game") => return game_cmd(&args[1..]),
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("fetch") => return fetch_cmd::run(&args[1..]),
         Some("self-update") => {

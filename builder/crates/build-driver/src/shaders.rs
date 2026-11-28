@@ -265,7 +265,10 @@ fn run_once(
         cmd.env(SHADER_CACHE_VAR, dir);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // (the game runs only with the builder's channel; this run asks it nothing)
+    let ends = build_core::channel::hello_only(&mut cmd)?;
     let mut child = build_core::child::spawn(&mut cmd)?;
+    drop(ends);
     started(child.id());
     let (tx, rx) = mpsc::channel();
     for (stream, pipe) in [
@@ -513,7 +516,7 @@ impl Early {
             let _ = build_assets::seed_pipelines_in(&me.root, &cache, None, &quiet);
             let Some(room) = me.gate.enter_beside(PREPARE_MB, &|| me.stopping()) else { return stopped() };
             let t = std::time::Instant::now();
-            let exe = me.staging.join("longshot");
+            let exe = me.staging.join(build_core::game_layout::program_name(false));
             // (each line kept in the channel for the shader step: none lost if the build never gets there)
             let set_progress = |fraction| *me.progress.lock().unwrap_or_else(|e| e.into_inner()) = fraction;
             set_progress(Some(0.0));
@@ -1234,7 +1237,7 @@ mod tests {
         std::fs::write(
             &driver,
             format!(
-                "#!/bin/sh\n[ \"$(basename \"$0\")\" = longshot ] && [ -f longshot_vk.so ] && [ -f longshot_shaders.bin ] || exit 9\n\
+                "#!/bin/sh\n[ \"$(basename \"$0\")\" = longshot-game-process ] && [ -f longshot_vk.so ] && [ -f longshot_shaders.bin ] || exit 9\n\
                  echo '@@progress 0.5'\necho made > cache/longshot_programs.bin\necho ' more' >> cache/longshot_pipelines.bin\n\
                  echo '@@done shaders'\nexit {exit}\n"
             ),

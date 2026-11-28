@@ -617,6 +617,13 @@
 },
 {
 "page": "controls",
+"kind": "slider",
+"key": "stick_range",
+"label": "Stick range",
+"opens": ""
+},
+{
+"page": "controls",
 "kind": "choice",
 "key": "vibration",
 "label": "Vibration",

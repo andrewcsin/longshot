@@ -373,7 +373,7 @@
  "Normal": "通常",
  "Normal speed down to 15 fps, by taking longer steps.": "1ステップを長くすることで、15 fpsまで通常の速さを保ちます。",
  "Not DLSS FG now: %s": "現在はDLSS FGではありません: %s",
- "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.": "ゲームで描画できないサイズです。最小640x360、最大5120x2880相当の画素数、縦横比5:4から48:9の範囲で指定してください。",
+ "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.": "ゲームで描画できないサイズです。最小640x360、最大7680x2160相当の画素数、縦横比5:4から48:9の範囲で指定してください。",
  "Not needed (window = output)": "不要（ウィンドウ = 出力）",
  "Not plugged in: Default stands in until it is back.": "接続されていません。再び接続されるまで、標準のデバイスを使います。",
  "Not saved": "未保存",

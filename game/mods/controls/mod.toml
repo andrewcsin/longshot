@@ -156,6 +156,22 @@ abi = ["host"]
 place = { tab = "controls", before = "controls_page", order = 190 }
 
 [[settings]]
+id = "stick_range"
+type = "slider"
+min = 70
+max = 100
+step = 5
+default = 100
+unit = "%"
+label = "Stick range"
+help = "How far a controller's stick is pushed before the game counts it as fully tilted, in percent of the stick's own range. Lower it if Link runs when he should roll, or never reaches his full speed. 100% passes the stick on as the controller reports it."
+store = "options"
+presetExempt = true
+stopsAtEnds = true
+abi = ["host"]
+place = { tab = "controls", before = "controls_page", order = 191 }
+
+[[settings]]
 id = "vibration"
 type = "choice"
 options = ["Auto", "Basic", "Off"]

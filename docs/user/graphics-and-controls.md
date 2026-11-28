@@ -83,7 +83,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Output resolution | The Aspect ratio's sizes: your screen's resolutions and the common ones (1440p, 4K, 5K at 16:9; 1920x1200, 2560x1600 at 16:10; 3440x1440 at 21:9; ...), and 2048x1152 (the game's own reduced size, 80% of its 2560x1440, marked "(reduced)") at 16:9; your screen's own size is marked "(native)" (most changes apply after a restart) | 2560x1440, the game's own picture, or your screen's size where it is smaller (a Steam Deck's 1280x800, a 1080p monitor), at its own shape (a 2560x1080 ultrawide starts at 2560x1080, a 2256x1504 laptop at 2256x1504); Auto (this PC) leaves it as it is |
 | | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
 | | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it |
-| | Upscaler | Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on), AMD FSR 4 (only in builds with FSR 4, on GPUs AMD's files cover), Off (no upscaling), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game). NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's Native, chosen on the Render resolution row | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
+| | Upscaler | Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on), AMD FSR 4 (only in builds with FSR 4, on GPUs AMD's files cover), Off (no upscaling), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game). NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's Native, chosen on the Render resolution row. Changes at once; in a game built with NVIDIA Streamline (Windows, [advanced](advanced.md#optional-upscalers)) running DLSS Frame Generation, a change to another Upscaler than NVIDIA DLSS or DLAA applies at the restart: DLSS goes on until then, and the row says After restart | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
 | | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default, CNN (E), CNN (F) (shown where DLSS runs, with DLSS or DLAA chosen as the Upscaler) | Transformer (K); CNN (E) under 7 GB |
 | | FSR 4 model | Auto (AMD's), Lite (INT8). Shown only on AMD GPUs that run FSR 4, on Windows with FSR SDK 2.4's upscaler DLL (the one the build fetches, checked by its SHA-256). On a GPU AMD lists no FSR 4 model for, Lite stands in and the row is not shown. Linux retains a saved Lite value but uses Auto. | Auto (AMD's) |
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with NVIDIA DLSS; changeable with Render resolution Native (DLAA) only; changes at once) | Off |
@@ -169,6 +169,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Invert camera Y | Off, On | Off |
 | | Camera speed | 50% to 400%, in steps of 25 | 100% |
 | | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
+| | Stick range | 70% to 100%, in steps of 5 | 100% |
 | | Vibration | Auto, Basic, Off | Auto |
 | | Vibration strength | 25% to 200%, in steps of 25 | 100% |
 | | Test vibration | an action: Confirm buzzes the controller used last; the value says what plays it | Motors |
@@ -250,7 +251,7 @@ helper asks you to.
 - **Aspect ratio** lists the shapes of your screen's resolutions, your monitor's own marked "(monitor's)", and **Output
   resolution** that shape's sizes, your screen's own marked "(native)". A size larger than your screen is drawn at that
   size and scaled down. For a size the menu doesn't offer, type it in **Custom output size** (`<width>x<height>`, each
-  side a multiple of 8, from 640x360 up to 5120x2880's pixels, between 5:4 and 48:9); the menu says why it refuses one.
+  side a multiple of 8, from 640x360 up to 7680x2160's pixels, between 5:4 and 48:9); the menu says why it refuses one.
   For three 16:9 monitors, use `5760x1080` or `7680x1440` with a window that spans all three.
 - **Visual FPS target** (shown when **Frame generation** is **Auto**) caps the rate Auto aims for (**Display Hz**,
   **60**, **72**, **90**, or **120**, never above the display's own refresh). Auto also steps its made-frame cap down
@@ -258,7 +259,12 @@ helper asks you to.
   hitches (`RX_VK_FG_AUTO_GUARD=0` restores the unguarded behaviour).
 - **Frame generation by** chooses who makes the extra frames: **DLSS FG** (NVIDIA DLSS Frame Generation, RTX 40 and
   newer, the default where it runs: up to 6x on an RTX 50, 2x on an RTX 40), **FSR 3.1 FG** (AMD's, on any GPU, the
-  default elsewhere) or **Built-in FG**. **Frame pacing** (Debug tab) shows those frames at an even interval: less
+  default elsewhere) or **Built-in FG**. In a Windows game built with NVIDIA Streamline, DLSS FG's frames at a fixed
+  multiplier with NVIDIA DLSS or DLAA as the Upscaler are made and shown through it, at a more even interval; NVIDIA's loader has to be there before the game
+  opens its window, so turning them on or off asks for a restart. With V-Sync On or Auto, the frames shown are then held
+  just under the screen's refresh, as NVIDIA's driver holds them with G-SYNC (116 FPS at 120 Hz), so at 2x on a 120 Hz
+  screen the game renders 58 FPS, not 60, and on a 60 Hz screen 29.5, with low latency. With V-Sync Off they are not
+  held: the game renders more frames, and the picture can tear. **Frame pacing** (Debug tab) shows those frames at an even interval: less
   stutter, up to a frame of delay. **Present queue** (Debug tab) can make them more even with V-Sync Off on some cards,
   but lost the GPU on others: if the game then crashes before you reach the menu, put
   `LONGSHOT_SET=system/developer:present_queue=false` in `longshot_env.txt`, turn the row off and remove the line.
@@ -268,6 +274,8 @@ helper asks you to.
 - **V-Sync:** Auto is mailbox where the driver has it (no tearing, no wait), else On, or Off on Windows. On waits for
   each refresh; Off shows each frame at once and can tear.
 - **HDR:** Expanded expands the game's SDR picture; Native is the game's own HDR, with the **HDR tone mapper** row.
+  With PsychoV35 the game's scene is also drawn at higher precision, so skies and the sun's glow have no bands (with frame
+  generation on, its frames keep them until its own 10-bit fix).
   On Windows, if the game stays SDR, the HDR row's help says why ([HDR stays SDR](common-issues.md#windows-hdr-is-on-but-the-game-stays-sdr)).
 - **CRT filter** adds scanlines and a phosphor mask to the finished SDR picture, HUD included; **CRT lines** is its
   virtual line count. Native HDR leaves it out.
@@ -338,6 +346,9 @@ helper asks you to.
 - **Camera speed** is how fast the right stick and the camera keys turn the camera, in percent of the game's own.
 - **Stick dead zone:** how far a stick moves before it counts. Lower it for a precise stick, raise it for one that
   drifts.
+- **Stick range:** how far a stick is pushed before the game counts it as fully tilted. Some controllers report a
+  little less than the whole way on a full push, and Link rolls only from a full tilt, so he keeps running instead.
+  If that happens, lower it to 90%. 100%, the default, passes the stick on as the controller reports it.
 - **Vibration:** Auto plays the best each controller can (a DualSense its voice coils, on a cable or over Bluetooth;
   an Xbox One or Series controller all four motors; a Switch Pro Controller its HD rumble; a Steam Controller (2026) its
   grips, still experimental; any other its two motors); Basic plays the two motors on every controller.

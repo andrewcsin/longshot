@@ -36,7 +36,7 @@ def compile_header(glslang, out):
                        capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("fg_hud.comp does not compile:\n" + r.stdout + r.stderr)
-    return out.read_bytes()
+    return out.read_bytes().replace(b"\r\n", b"\n")
 
 
 SHIM = r'''

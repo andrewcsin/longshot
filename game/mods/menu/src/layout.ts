@@ -111,6 +111,7 @@ export const TABS: readonly Panel[] = [
     "invert_camera_y",
     "camera_speed",
     "stick_dead_zone",
+    "stick_range",
     "vibration",
     "rumble_strength",
     "test_vibration",

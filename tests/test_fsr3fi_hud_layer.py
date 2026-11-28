@@ -37,12 +37,16 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--glslang", "{glslang}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 SHADERS = ROOT / "gpu" / "vk" / "shaders"
-PAIRS = [(SHADERS / "fg_hud_layer.comp", SHADERS / "fg_hud_layer_comp_spv.h", "FG_HUD_LAYER_COMP_SPV"),
-         (SHADERS / "fg_hud_composite.comp", SHADERS / "fg_hud_composite_comp_spv.h", "FG_HUD_COMPOSITE_COMP_SPV")]
+PAIRS = [(SHADERS / "fg_hud_layer.comp", SHADERS / "fg_hud_layer_comp_spv.h", "FG_HUD_LAYER_COMP_SPV", ()),
+         (SHADERS / "fg_hud_composite.comp", SHADERS / "fg_hud_composite_comp_spv.h", "FG_HUD_COMPOSITE_COMP_SPV", ()),
+         (SHADERS / "fg_hud_layer.comp", SHADERS / "fg_hud_layer_rgba8_comp_spv.h", "FG_HUD_LAYER_RGBA8_COMP_SPV",
+          ("-DFG_HUD_LAYER_RGBA8",)),
+         (SHADERS / "fg_hud_composite.comp", SHADERS / "fg_hud_composite_rgba8_comp_spv.h",
+          "FG_HUD_COMPOSITE_RGBA8_COMP_SPV", ("-DFG_HUD_LAYER_RGBA8",))]
 
 
-def compile_header(glslang, comp, var, out):
-    r = subprocess.run([glslang, "-V", "--target-env", "vulkan1.3", "--vn", var, "-o", str(out), str(comp)],
+def compile_header(glslang, comp, var, out, defines=()):
+    r = subprocess.run([glslang, "-V", "--target-env", "vulkan1.3", *defines, "--vn", var, "-o", str(out), str(comp)],
                        capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("%s does not compile:\n%s%s" % (comp.name, r.stdout, r.stderr))
@@ -255,7 +259,7 @@ def main():
     p.add_argument("--glslang", default="glslangValidator")
     a = p.parse_args()
     glslang = shutil.which(a.glslang)
-    for comp, _, _ in PAIRS:
+    for comp, _, _, _ in PAIRS:
         if not comp.exists():
             raise SystemExit("%s is missing: the HUD is laid over the made frames whole, halo and all (#1565)" % comp.name)
     layer = PAIRS[0][0].read_text(encoding="utf-8")
@@ -281,10 +285,10 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(cpp), "-o",
                         str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-        for comp, _, var in PAIRS:
+        for comp, _, var, defines in PAIRS:
             if glslang:
-                compile_header(glslang, comp, var, Path(tmp) / "out.h")
-                print("%s: compiles" % comp.name)
+                compile_header(glslang, comp, var, Path(tmp) / "out.h", defines)
+                print("%s%s: compiles" % (comp.name, "".join(" " + d for d in defines)))
             else:
                 print("%s: its compile not checked (no %s here)" % (comp.name, a.glslang))
 

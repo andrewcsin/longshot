@@ -452,6 +452,22 @@ signature_offset = 0xf64
 signature = "f85d83a8 1e2e1009 1e292140 54000005/ff00001f"   # (ldur x8, [x29, #-0x28]; fmov s9, #1.0; fcmp s10, s9; b.pl *)
 builds.e0f3ccfa = { fn = "f_82c59eb0", offset = 0xf70 }
 
+# A box light taken again from its pool starts neutral (game_core::fixes::box_light).
+[[site]]
+name = "light.boxAcquired"
+engine = "hos_site_light_box_acquired"
+doc = "A box light's pool-acquire callback has returned, with x20 the new light and both pool and light locks still held"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:box"]
+# e0f3ccfa: the box manager's acquire, f_831eaa90, after its virtual callback and before either unlock. The exact
+# unlock calls tell it from otherwise identical light-pool routines; the guard checks the light's lock taken before.
+signature_offset = 0x7c
+signature = "d63f0100 9100c280 9429de57 91002260 9429de55"
+guards = [{ offset = 0x5c, signature = "9100c280 9429de5c" }]
+builds.e0f3ccfa = { fn = "f_831eaa90", offset = 0x80 }
+
 # The texture data heap's compaction asked for once in a while (game_core::fixes::tex_compact, HOS_TEX_COMPACT_MS).
 [[site]]
 name = "texture.compactAsk"

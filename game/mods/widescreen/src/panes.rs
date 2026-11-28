@@ -347,27 +347,47 @@ impl Ui {
             return;
         }
         for pane in mem.layout_panes(layout) {
-            if (mem.flags(pane) >> 22) & 0xf != TYPE_HOST {
-                continue;
+            if !self.widen_kept_list(mem, layout, pane) {
+                return;
             }
-            let (class, lname) = mem.classify(pane, layout);
-            if class.rule != Rule::KeepWide {
-                continue;
-            }
-            let Some(i) = self.take(pane) else { return };
-            self.restore_width(mem, i, pane);
-            let wide = self.shape.mwx;
-            let n = &mut self.nodes[i];
-            n.class = class;
-            n.lname = lname;
-            n.reclassify = false;
-            n.layout = layout;
-            n.kind = TYPE_HOST;
-            n.wide = wide;
-            n.size_game = mem.w(pane);
-            n.size_set = n.size_game * wide;
-            mem.set_w(pane, n.size_set);
         }
+    }
+
+    /// A list's engine about to be set up (`hos_wide_ui_list_setup`, the site `ui.listSetup`; its layout and its own
+    /// pane): a list kept at the screen's width is widened now, before the layout is built. The engine counts its item
+    /// slots here from its pane's width, once: counted at 16:9, the item quick select's carousel kept 10 slots, and the
+    /// items past them on a wider screen got none and were not drawn (the right side cut off as the selection moved
+    /// right).
+    pub fn list_setup(&mut self, mem: &mut impl PaneMem, layout: u64, pane: u64) {
+        if self.shape.menus {
+            self.widen_kept_list(mem, layout, pane);
+        }
+    }
+
+    /// Pane `pane` of `layout`, a list kept at the screen's width, widened now (once: what an earlier call widened is
+    /// put back first). `false` when no node is left for it.
+    fn widen_kept_list(&mut self, mem: &mut impl PaneMem, layout: u64, pane: u64) -> bool {
+        if (mem.flags(pane) >> 22) & 0xf != TYPE_HOST {
+            return true;
+        }
+        let (class, lname) = mem.classify(pane, layout);
+        if class.rule != Rule::KeepWide {
+            return true;
+        }
+        let Some(i) = self.take(pane) else { return false };
+        self.restore_width(mem, i, pane);
+        let wide = self.shape.mwx;
+        let n = &mut self.nodes[i];
+        n.class = class;
+        n.lname = lname;
+        n.reclassify = false;
+        n.layout = layout;
+        n.kind = TYPE_HOST;
+        n.wide = wide;
+        n.size_game = mem.w(pane);
+        n.size_set = n.size_game * wide;
+        mem.set_w(pane, n.size_set);
+        true
     }
 }
 
@@ -716,5 +736,28 @@ mod tests {
         assert!(mem.get(ROOT).dirty);
         assert!(ui.node(ROOT).is_none());
         assert!(!ui.shape().on);
+    }
+
+    #[test]
+    fn a_list_is_widened_before_its_engine_counts_its_slots_and_once() {
+        let mut ui = Ui::new();
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, HUD, ("PaShortCutSlideList_00", "N_SlideList_00"), [0.0, 0.0, 1000.0, 100.0]);
+        mem.panes.get_mut(&ROOT).unwrap().flags = TYPE_HOST << 22;
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended: true,
+            keep_mask: 0x1f,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, &mem);
+        ui.list_setup(&mut mem, HUD, ROOT);
+        let mwx = ui.shape().mwx;
+        assert!(mwx > 1.0);
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "widened as its engine is set up");
+        ui.built(&mut mem, HUD);
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "built after: widened once, not twice");
     }
 }

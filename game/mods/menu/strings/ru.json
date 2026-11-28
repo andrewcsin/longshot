@@ -374,7 +374,7 @@
  "Normal": "Обычная",
  "Normal speed down to 15 fps, by taking longer steps.": "Нормальная скорость вплоть до 15 fps за счёт более длинных шагов.",
  "Not DLSS FG now: %s": "Сейчас без DLSS FG: %s",
- "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.": "Игра не может отрисовать такой размер: не менее 640x360, не больше числа пикселей в 5120x2880, с пропорциями от 5:4 до 48:9.",
+ "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.": "Игра не может отрисовать такой размер: не менее 640x360, не больше числа пикселей в 7680x2160, с пропорциями от 5:4 до 48:9.",
  "Not needed (window = output)": "Не нужен (окно = вывод)",
  "Not plugged in: Default stands in until it is back.": "Не подключён: до его возвращения используется «По умолчанию».",
  "Not saved": "Не сохранено",

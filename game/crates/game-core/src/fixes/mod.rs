@@ -12,12 +12,15 @@
 //! - [`tex_compact`]: the texture heap's compaction asked for once a second, not every frame (texture.compactAsk).
 //! - [`ocb_hold`]: the neighbouring map the preload thread loads, held while the game's choice only flickers
 //!   (preload.choice); its hold is a setting the API sets.
+//! - [`box_light`]: a box light taken again from its pool starts neutral, not with the last owner's size and dimming
+//!   (light.boxAcquired).
 //!
 //! Each module's engine callbacks are listed in its `ENGINE_CALLBACKS` (site name, callback), for `engine::install`.
 //! Most of their sites are outcome sites on the game's worker threads, reached at high rates: their paths allocate
 //! nothing and take no OS lock.
 
 pub mod barrier;
+pub mod box_light;
 pub mod damaged_files;
 pub mod heap_retry;
 pub mod high_fps;

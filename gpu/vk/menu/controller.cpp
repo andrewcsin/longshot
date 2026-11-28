@@ -1,5 +1,5 @@
 // The Insert menu's controller rows (#1633), on the Controls tab: a controller read while another window has the focus,
-// the sticks' dead zone, and its vibration (#405): how, how strongly, and a test of it, which says what plays it.
+// the sticks' dead zone and range, and its vibration (#405): how, how strongly, and a test of it, which says what plays it.
 #include "menu_module.h"
 #include "menu/controller.h"
 

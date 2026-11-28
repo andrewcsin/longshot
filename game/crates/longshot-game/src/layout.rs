@@ -3,7 +3,8 @@
 //! - `cache/`: the shader and pipeline caches and the button prompts made from the player's controls
 //!   (`cache/prompts`). Made for this build and this GPU, several GB: its name says it can be deleted, and the next
 //!   start makes it again.
-//! - `logs/`: `longshot_log.txt`, the runs before it, and the other logs a run writes.
+//! - `logs/`: `longshot_log.txt`, the runs before it, and the other logs a run writes. An organized build's (its
+//!   image in `data/`, #2708) is `diagnostics/logs/`, as the host's `hos_organized_build` says.
 //!
 //! Both are made at the start, before anything writes there. What a build from before left loose beside the game is
 //! moved into them once: renames in the same folder, never over a file already there (one that cannot move stays,
@@ -96,10 +97,12 @@ fn move_as(game: &Path, name: &str, dir: &Path, as_name: &str, m: &mut Moved) {
 /// Makes the folders and moves what an older build left, in `game` (the game folder). Exposed for tests.
 pub fn arrange(game: &Path) -> Moved {
     let mut m = Moved::default();
-    let (cache, logs) = (game.join("cache"), game.join("logs"));
+    let organized = game.join("data").join("image.bin").is_file();
+    let logs = if organized { game.join("diagnostics").join("logs") } else { game.join("logs") };
+    let cache = game.join("cache");
     // (a folder that cannot be made: the moves into it fail, and the files stay, counted)
     let _ = std::fs::create_dir(&cache);
-    let _ = std::fs::create_dir(&logs);
+    let _ = std::fs::create_dir_all(&logs);
     let _ = std::fs::create_dir(cache.join("prompts"));
     for n in TO_LOGS {
         move_as(game, n, &logs, n, &mut m);
@@ -185,6 +188,20 @@ mod tests {
         assert!(game.join("cache/longshot_vk_pipelines_play_2.bin").is_file());
         assert!(!game.join("mkw_vk_pipelines.bin.tmp").exists());
         assert_eq!(std::fs::read(game.join("logs/longshot_log.txt")).unwrap(), b"there");
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn an_organized_builds_logs_go_in_diagnostics() {
+        let game = std::env::temp_dir().join(format!("longshot-layout-organized-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        std::fs::create_dir_all(game.join("data")).unwrap();
+        std::fs::write(game.join("data/image.bin"), b"").unwrap();
+        std::fs::write(game.join("longshot_log.txt"), b"old").unwrap();
+        let m = arrange(&game);
+        assert_eq!(m.moved, 1);
+        assert!(game.join("diagnostics/logs/longshot_log.txt").is_file());
+        assert!(!game.join("logs").exists());
         let _ = std::fs::remove_dir_all(&game);
     }
 }

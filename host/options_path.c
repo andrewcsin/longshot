@@ -75,13 +75,15 @@ static void put(const char *base, const char *folder, const char *name) {
         file[0] = 0;
 }
 
-/* Without a profile: the game folder's settings/settings.toml into file, the folder made, and old_file its longshot_options.ini
+/* Without a profile: the game folder's settings/settings.toml (config/settings.toml in an organized build) into file, the folder made, and old_file its longshot_options.ini
    (hos_options_carry copies the game folder's there). move: a settings.toml or settings.ini beside the game, from before the
    folder, moved in when the folder has none */
 static void game_settings(const char *game, int move) {
     char dir[HOS_PATH_CAP];
     file[0] = old_file[0] = 0;
-    if (snprintf(dir, sizeof dir, "%s%s", game, settings_folder) >= (int)sizeof dir) return;
+    /* (an organized build, #2708: its config/ folder, where longshot-builder's crash store reads it) */
+    const char *folder = hos_organized_build() ? "config" : settings_folder;
+    if (snprintf(dir, sizeof dir, "%s%s", game, folder) >= (int)sizeof dir) return;
     CreateDirectoryA(dir, NULL);
     static const char *const before[] = {settings_name, "settings.ini"};
     for (size_t i = 0; move && i < sizeof before / sizeof *before; i++) {
@@ -94,7 +96,7 @@ static void game_settings(const char *game, int move) {
     }
     if (snprintf(old_file, sizeof old_file, "%s%c%s", dir, SEP, options_name) >= (int)sizeof old_file) old_file[0] = 0;
     char name[64];
-    snprintf(name, sizeof name, "%s%c%s", settings_folder, SEP, settings_name);
+    snprintf(name, sizeof name, "%s%c%s", folder, SEP, settings_name);
     put(game, name, NULL);
 }
 
@@ -170,7 +172,7 @@ void hos_options_carry(void) {
     if (!file[0] || !old_file[0] || !no_settings(file) || GetFileAttributesA(old_file) != INVALID_FILE_ATTRIBUTES) return;
     char from[HOS_PATH_CAP];
     const size_t g = game_folder(from, sizeof from);
-    if (!g || snprintf(from + g, sizeof from - g, "%s", options_name) >= (int)(sizeof from - g)) return;
+    if (!g || snprintf(from + g, sizeof from - g, "%s", hos_organized_build() ? "config/settings.ini" : options_name) >= (int)(sizeof from - g)) return;
     if (!has_settings(from)) return;
     char folder[HOS_PATH_CAP];
     snprintf(folder, sizeof folder, "%s", file);

@@ -373,7 +373,7 @@
  "Normal": "正常",
  "Normal speed down to 15 fps, by taking longer steps.": "通过加长每一步，低至15 fps时仍保持正常速度。",
  "Not DLSS FG now: %s": "当前不是DLSS FG：%s",
- "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.": "游戏无法绘制此尺寸：最小640x360，总像素数不超过5120x2880，宽高比为5:4至48:9。",
+ "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.": "游戏无法绘制此尺寸：最小640x360，总像素数不超过7680x2160，宽高比为5:4至48:9。",
  "Not needed (window = output)": "无需（窗口 = 输出）",
  "Not plugged in: Default stands in until it is back.": "未连接：重新连接前使用默认设备。",
  "Not saved": "未保存",

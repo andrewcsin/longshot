@@ -244,6 +244,26 @@ pub mod tex_compact {
     pub const FLAG_ASK: u64 = 1 << 1;
 }
 
+/// A box light of the light pool ([`crate::fixes::box_light`]), as the pool's acquire (f_831eaa90) hands it out.
+pub mod box_light {
+    use crate::mem::Field;
+
+    /// light.boxAcquired (after the pool's acquire callback): the light (x20).
+    pub const BOX_REG: usize = 20;
+    /// Its vtable's field ...
+    pub const VTABLE_FIELD: Field<u64> = Field::new(0);
+    /// ... a box light's vtable.
+    pub const VTABLE: u64 = 0x84ba_a5f8;
+    /// Its parameters (rotation, half extents, the two blend vectors, the dimming), 32-bit words from here ...
+    pub const PARAMS_FROM: u64 = 580;
+    /// ... to here (not included).
+    pub const PARAMS_TO: u64 = 632;
+    /// The words of them the constructor sets to 1.0 (the first blend vector, the dimming).
+    pub const ONES: &[u64] = &[592, 596, 600, 628];
+    /// Its dirty bits: bit 0 makes the transform update make its matrices again.
+    pub const DIRTY: Field<u8> = Field::new(632);
+}
+
 /// The preload manager, OptimizeChangeBancMgr ([`crate::fixes::ocb_hold`]), as f_80d32c00 builds it and f_832b9880,
 /// f_832ba540 and f_832ba400 read it.
 pub mod ocb {

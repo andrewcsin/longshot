@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xff24bcae35e14d72ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xe3e32b59f85d841dull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -37,6 +37,7 @@ typedef struct LsSettings {
     int32_t camera_speed;                    /* camera_speed (controls: host) */
     int32_t controller_in_background;        /* controller_in_background (controls: host) */
     int32_t stick_dead_zone;                 /* stick_dead_zone (controls: host) */
+    int32_t stick_range;                     /* stick_range (controls: host) */
     int32_t vibration;                       /* vibration (controls: renderer, host) */
     int32_t rumble_strength;                 /* rumble_strength (controls: host) */
     int32_t dualsense_hd_haptics;            /* dualsense_hd_haptics (controls: host) */
@@ -152,6 +153,7 @@ typedef struct LsSettings {
     X(camera_speed, "camera_speed") \
     X(controller_in_background, "controller_in_background") \
     X(stick_dead_zone, "stick_dead_zone") \
+    X(stick_range, "stick_range") \
     X(vibration, "vibration") \
     X(rumble_strength, "rumble_strength") \
     X(dualsense_hd_haptics, "dualsense_hd_haptics") \

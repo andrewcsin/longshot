@@ -21,10 +21,14 @@ In these docs "profile" means this alone. A mod that keeps saves of its own play
   trust.json            the code the player accepted and the unsafe permissions granted (the trust file)
   mods/                 its manual mods, a folder or package each (source mods are in the builder's mod store)
   settings/             the game's settings, a folder of their own: settings.toml (below)
+  longshot_env.txt      optional game switches shared across builds
   saves/                the saves alone: save/<uid>/slot_NN/, save-work/; a mod's own save folders,
                         save/.profiles/<name>/; and what mods keep for each save, modstore/save/<uid>/slot_NN/
                         (a mod's own save folder's in slot_NN/.profiles/<name>/)
 ```
+
+When the profile has no `longshot_env.txt`, the game reads the build's `config/longshot_env.txt`
+(or `longshot_env.txt` at the build root in older layouts). See [switch precedence](switches.md#how-the-game-reads-them).
 
 A launcher names the folders and keeps which one is current in its own settings; the builder's default profile is
 `$XDG_DATA_HOME/longshot/profiles/default` on a fresh Linux installation (usually under `~/.local/share`). Fresh Windows installs use `%LOCALAPPDATA%\Longshot\data\profiles\default`. A marked portable launcher shares `Longshot/data/profiles/default` with its version executables. Standalone versions keep previously populated `profile/` directories. Nothing else of the game's goes in the profile:
@@ -202,3 +206,12 @@ memory_budget = 3
 entries, `,` between them; `longshot-builder play --set` sets it), then this file, then the Quality preset's rows, then
 the defaults. The run's layers are never written, and their rows show locked, "Set by the command line"; the host and
 the renderer read the settings from the game (`game_options_value`), never from the file.
+
+## Launcher-managed installations
+
+Steam starts the builder in the chosen installation with `play --profile-id <id>`.
+The launcher writes `launcher-instance.json` beside that executable. Format 1 records
+the absolute `profiles` and `cache` directories and the installation’s `upscalers`
+array. Managed play reads these on every start and leaves builder updates to the
+launcher. The profile directory supplies the game source, saves and player settings.
+Standalone builders continue to accept a profile directory via `--profile`.

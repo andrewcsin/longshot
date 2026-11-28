@@ -19,6 +19,7 @@ pub mod channel;
 pub mod child;
 pub mod curl;
 pub mod fsx;
+pub mod game_layout;
 pub mod jobs;
 pub mod key;
 pub mod lock;

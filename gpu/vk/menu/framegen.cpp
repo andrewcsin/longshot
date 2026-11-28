@@ -8,9 +8,11 @@
 #include "framegen_rows.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include <atomic>
 #include "menu/framegen.h"
 #include "vk_antilag.h"
 #include "vk_dlss.h"
+#include "vk_dlssg.h"
 #include "vk_framegen.h"
 #include "vk_fsr3fi.h"
 #include "vk_reflex.h"
@@ -27,6 +29,14 @@ namespace mkwvk {
 namespace fgr = framegen_rows;
 
 #ifndef MENU_LAYOUT_ONLY
+// (#2704: Anti-Lag 2's choice as the presentation threads read it, vk_antilag.cpp; set from the game's snapshot)
+namespace {
+std::atomic<int> live_antilag{0};
+}
+
+void menu_antilag_changed(int on) { live_antilag.store(on, std::memory_order_relaxed); }
+int menu_antilag() { return live_antilag.load(std::memory_order_relaxed); }
+
 /// (longshot) Whether the Frame generation by row offers DLSS FG: where DLSS-G can run in this process as far as is known
 /// (vk_dlss.cpp dlss_fg_unavailable). Where it cannot, the row has FSR 3.1 FG (0, the default, and 2 the same) and Built-in
 /// FG, and its line at FSR 3.1 FG says why not DLSS FG
@@ -67,6 +77,7 @@ MENU_SETTINGS(framegen_rows, "frame_generation_target", "frame_generation_by", "
     take_setting(opts.fps_cap, now.frame_rate_cap, -1, 6);
     take_setting(opts.reflex, now.nvidia_reflex, 0, 2);
     take_setting(opts.antilag, now.amd_anti_lag_2, 0, 1);
+    menu_antilag_changed(opts.antilag);
     take_setting(opts.pace, now.frame_pacing, 0, 1);
 }
 #endif

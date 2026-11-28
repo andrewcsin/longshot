@@ -1,12 +1,8 @@
 // The Mods tab, a system mod (system/mods-tab): the loader's list of mods, each mod's page, the lines across mods, the
 // cheats folders bring and the permission prompt (longshot/mods-host), drawn with longshot/ui in the menu's Mods tab (it
 // fills the slot "mods" of system/menu, which the menu hosts as its body). A mod's own page (its "settings" root) is
-// drawn on its page here through a ModPage. The list's first drawing is spread over frames, a part a frame (the lines
-// above, each slice of the mods, the cheats, the lines across mods), so that no frame's script passes about 2 ms. It is
-// done long before the menu shows the tab: the tab is mounted at the start. After it, a change heard is read once at the
-// next frame; the tab read is shared with the one before (share: what did not change keeps its objects), so a read that
-// changed nothing draws nothing, and a mod's line (ModLine, memo's) is drawn again only when its own row changed. Its
-// words come from longshot/i18n's t, which keeps each lookup until the language changes.
+// drawn on its page here through a ModPage. The tab is read with useHost: again when the game says it changed, what did
+// not change keeping its objects, so a mod's line (ModLine, memo's) is drawn again only when its own row changed.
 // Its texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods) and the loader's (src/view.ts).
 //
 // Pages: the list (Reload the map, Restart now, each mod a line: its name opens its page, a Toggle its switch; a mod
@@ -18,17 +14,15 @@
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useEvent, useFrame, useRef, useState }
-  from "longshot/ui";
+import { Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useFrame, useHost, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { Button, Column, Field, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
-import { lang as langNow } from "longshot/i18n";
-import { t, textsOf } from "./view.ts";   // (longshot/i18n's t, each text kept until the language changes)
+import { lang as langNow, t } from "longshot/i18n";
 import { LIST, about, danger, join, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskWords, rowIdOf,
-  safeLine, share, statusText, up } from "./view.ts";
+  safeLine, statusText, up } from "./view.ts";
 import type { Page } from "./view.ts";
 
 /** The slot of the menu's tree the tab is drawn in (its Mods tab's body), and its owner. */
@@ -37,7 +31,9 @@ const SLOT = { mod: "system/menu", name: "mods" } as const;
 const OFF_ASKED_MS = 5000;
 /** The most options a Choice takes (the UI channel's cap). */
 const CHOICES = 64;
-/** The mods drawn in one frame's part of the list's first drawing. */
+
+/** The mods a part of the list's first drawing holds (List: a part a frame, so the first open stays under the 2 ms
+ *  frame warning). */
 const MODS_A_PART = 12;
 
 const look = styles({
@@ -165,12 +161,6 @@ function Names({ names }: { names: readonly string[] }) {
   return <Column gap={0} style={look.names}>{names.map((n) => <Text key={n} style={[look.muted, look.small]}>{n}</Text>)}</Column>;
 }
 
-/** The list's parts, in order: the lines above, each slice of the mods, the loose cheats, the lines across mods, the
- *  safe start's line. */
-function partsOf(tab: ModsHostTab): number {
-  return 1 + Math.ceil(tab.mods.length / MODS_A_PART) + 3;
-}
-
 interface ModLineProps {
   readonly r: ModsHostMod;
   /** Its help on the list (modHelp). */
@@ -217,13 +207,26 @@ function ModLineOf({ r, help, grabbed, aboveSystem, last, writable, focus }: Mod
     </Row>
   );
 }
-/** A mod's line, drawn again only when its props changed (its row is shared between reads: share). */
+/** A mod's line, drawn again only when its props changed (useHost keeps an unchanged row's object). */
 const ModLine = memo(ModLineOf);
 
-/** The list; its first `budget` parts drawn (the first drawing spread over frames: partsOf). */
-function List({ cx, budget }: { cx: Cx; budget?: number }) {
+/** The list; the mods drawn MODS_A_PART a frame as they come, then the loose cheats, the lines across mods and the
+ *  safe start a frame each. */
+function List({ cx }: { cx: Cx }) {
   const { tab, st: s } = cx;
-  const has = (part: number) => budget === undefined || part < budget;
+  // (drawn: the mods drawn so far, then the parts below them, one more a frame: the tab's data is made at the menu's
+  // first open, so the list grows from none then; mods it gains later come a part a frame too)
+  const [drawn, setDrawn] = useState({ mods: 0, below: 0 });
+  useFrame(() => {
+    const n = tab.mods.length;
+    if (drawn.mods > n)
+      setDrawn({ mods: n, below: drawn.below });
+    else if (drawn.mods < n)
+      setDrawn({ mods: Math.min(n, drawn.mods + MODS_A_PART), below: drawn.below });
+    else if (drawn.below < 3)
+      setDrawn({ mods: n, below: drawn.below + 1 });
+  });
+  const below = (part: number) => part < drawn.below;
   const reload = reloadLine(tab);
   const restart = tab.changed !== 0 ? restartLine(tab) : null;
   const offAsked = s.offAsked && Date.now() - s.offAsked.at < OFF_ASKED_MS ? s.offAsked.id : null;
@@ -232,29 +235,26 @@ function List({ cx, budget }: { cx: Cx; budget?: number }) {
   const safe = safeLine(tab.safeStart);
   const across = tab.keybinds.length > 0 || tab.commands.length > 0 || tab.hud.length > 0;
   const clashes = tab.keybinds.filter((k) => k.clashes.length > 0).length;
-  const slices = Math.ceil(tab.mods.length / MODS_A_PART);
-  const after = 1 + slices;
   return (
     <Column>
       {/* (the sandbox off or partial, in the host's words: turned off, not confined and why, files left unprotected) */}
-      {has(0) && tab.sandbox ? <Text style={look.danger}>{tab.sandbox}</Text> : null}
-      {has(0) && reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
+      {tab.sandbox ? <Text style={look.danger}>{tab.sandbox}</Text> : null}
+      {reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
         help={reload.help} onPress={reload.offered && cx.writable ? () => edit("reloadMap", {}) : null} /> : null}
-      {has(0) && restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}
+      {restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}
         onPress={() => settle("restart", host.restartToApply())} /> : null}
-      {has(1) ? (
-        <Section title={t("Mods")}>
-          {tab.mods.map((r, i) => has(1 + Math.floor(i / MODS_A_PART))
-            ? <ModLine key={r.id} r={r} help={modHelp(tab, r, offAsked, false)} grabbed={s.grab === r.id}
+      <Section title={t("Mods")}>
+        {tab.mods.map((r, i) => i < drawn.mods ? (
+          <ModLine key={r.id} r={r} help={modHelp(tab, r, offAsked, false)} grabbed={s.grab === r.id}
                 aboveSystem={i === 0 || tab.mods[i - 1]?.system === true} last={i + 1 === tab.mods.length}
                 writable={cx.writable} lang={cx.lang}
-                focus={s.focus !== null && s.focus.startsWith(r.id) ? s.focus : null} /> : null)}
-        </Section>
-      ) : null}
-      {has(after) ? loose.map((f) => (
+                focus={s.focus !== null && s.focus.startsWith(r.id) ? s.focus : null} />
+        ) : null)}
+      </Section>
+      {below(0) ? loose.map((f) => (
         <Section key={`cheats:${f}`} title={t("Cheats: {folder}", { folder: f })}><CheatLines cx={cx} folder={f} /></Section>
       )) : null}
-      {has(after + 1) && across ? (
+      {below(1) && across ? (
         <Section title={t("Across mods")}>
           {tab.keybinds.length ? <OpenLine cx={cx} focus="@keybinds" name={t("Keybinds")} page={{ kind: "keybinds" }}
             value={clashes > 0 ? t("{n} share a key", { n: clashes }) : t("{n} keys", { n: tab.keybinds.length })} /> : null}
@@ -264,7 +264,7 @@ function List({ cx, budget }: { cx: Cx; budget?: number }) {
             value={tab.hud.length === 1 ? t("1 root") : t("{n} roots", { n: tab.hud.length })} /> : null}
         </Section>
       ) : null}
-      {has(after + 2) && tab.safeStart !== 0 ? (
+      {below(2) && tab.safeStart !== 0 ? (
         // (a safe start is the builder's (LONGSHOT_SAFE_START) or the game's: nothing to press, a line for its help)
         <Row align="center">
           <Text style={look.grow}>{safe.label}</Text>
@@ -598,41 +598,12 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
 }
 
 function ModsTab() {
-  const [tab, setTab] = useState<ModsHostTab>(() => host.tab());
-  const [state, setState] = useState(() => host.state());
   const [st, set] = useState<State>(START);
-  // (a change is read at the next frame, once for all the changes heard since: the list changes many times as the mods
-  //  start, and a read of it is the most the tab's script costs; the host gives the same answer again cheaply)
-  const [stale, setStale] = useState(false);
-  useEvent(host.stateChanged, () => setStale(true));
-  useEvent(host.profileChanged, () => setStale(true));
-  // (the list's first drawing a part a frame, then whole)
-  const [budget, setBudget] = useState(1);
-  const parts = partsOf(tab);
-  // (a read's answers, drawn at the frame after it: the read and the drawing together were past the 2 ms frame warning)
-  const read = useRef<{ tab: ModsHostTab; state: typeof state } | null>(null);
-  useFrame(() => {
-    if (budget < parts)
-      setBudget(budget + 1);
-    const got = read.current;
-    if (got) {
-      read.current = null;
-      // (shared with the tab before: a read that changed nothing is the same object, and draws nothing)
-      const next = share(tab, got.tab);
-      if (next !== tab)
-        setTab(next);
-      const now = share(state, got.state);
-      if (now !== state)
-        setState(now);
-    } else if (stale) {
-      setStale(false);
-      read.current = { tab: host.tab(), state: host.state() };
-    }
-  });
+  const tab = useHost(host.tab, [host.stateChanged, host.profileChanged]);
+  const state = useHost(host.state, [host.stateChanged, host.profileChanged]);
   cur.st = st;
   cur.set = set;
   const cx: Cx = { tab, st, set, writable: state.channel, lang: langNow() };
-  textsOf(cx.lang);
   if (tab.prompt)
     return <Prompt tab={tab} />;
   const p = st.page;
@@ -645,7 +616,7 @@ function ModsTab() {
     case "commands": body = <CommandsPage cx={cx} />; break;
     case "command": body = <CommandPage key={`command:${p.index}`} cx={cx} index={p.index} />; break;
     case "hud": body = <HudPage cx={cx} />; break;
-    default: body = <List cx={cx} budget={budget < parts ? budget : undefined} />;
+    default: body = <List cx={cx} />;
   }
   return (
     <Column style={look.tab}>
@@ -655,4 +626,6 @@ function ModsTab() {
   );
 }
 
+// (the strings files read at the start, under its longer budget, not in the menu's first open)
+t("Mods");
 mount(<ModsTab />, { surface: "slot", mod: SLOT.mod, name: SLOT.name });

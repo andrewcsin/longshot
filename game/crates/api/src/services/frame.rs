@@ -71,8 +71,8 @@ impl Services {
         }
         self.input_step(main, scripts);
         self.game_events_step(main, scripts);
-        // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 27)
-        self.settings_host_step(main, scripts);
+        // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 28)
+        self.settings_host_step(main, scripts, dt);
         self.mods_host_step(main, scripts);
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         self.together_step(main, scripts);

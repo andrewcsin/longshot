@@ -12,69 +12,58 @@ doc = """The game's settings as the Insert menu shows them: each setting's decla
 (`rows`), the texts of its values (`texts`), the player's changes made as the menu's own keys make them (`set`, `press`, \
 `putText`, `bind`), and what the renderer does now (`status`: the question it waits on, the microphone test). For \
 Longshot's own menu (the system mod `system/menu`), which lays them out (its tabs, pages, headings and order, by each \
-setting's key) and draws all of it with `longshot/ui`: every text comes as a key and its values (`SettingsHostText`), which the mod shows \
-in the menu's language with `longshot/i18n`'s `t(text.key, text.vars)`. Needs `settings.host`, which only \
-Longshot's own system mods may hold. Each asynchronous call's Promise carries its `call` number and settles at the next \
-acquire phase."""
+setting's key) and draws all of it with `longshot/ui`. Every text comes in the menu's language, looked up in the calling \
+mod's own strings (`longshot/i18n`'s `t` of the renderer's English key and its values). The engine compares what the mod \
+read with the game each frame and fires `changed` or `rowsChanged` only when something it shows moved: a mod reads again from \
+`useHost` (`longshot/ui`), and never polls. Needs `settings.host`, which only Longshot's own system mods may hold. Each \
+asynchronous call's Promise carries its `call` number and settles at the next acquire phase."""
 ts_types = """
-/** A text of the renderer's, never its finished words: a key in English and its values (`{ key: "%d of %d", vars: [3,
- *  9] }`), each a number, a string as it is (a device's name), or a text of its own. A literal is its own key with no
- *  values. `longshot/i18n`'s `t(key, vars)` shows it in the menu's language. */
-export interface SettingsHostText {
-  readonly key: string;
-  /** Its values; left out for none in a declaration (`decls`). */
-  readonly vars?: readonly (string | number | SettingsHostText)[];
-}
 /** What a declaration is (docs/dev/reference/settings-declarations.md). */
 export type SettingsHostKind = "tab" | "page" | "heading" | "toggle" | "choice" | "slider" | "button" | "link" | "text"
   | "line" | "binding" | "question";
-/** One setting's declaration: a row, by its options-file key (a mod's setting's id). A field at its default is left out
- *  (`decls`): `section` `""`, `lo` and `hi` 0, `step` 1, `default` 0, `choices` and `notPickable` empty, `opens` `""`,
- *  `help`, `verb` and `confirm` the empty text, `unit` and `displayScale` null, each flag false. */
+/** One setting's declaration: a row, by its options-file key (a mod's setting's id), every text in the menu's
+ *  language. */
 export interface SettingsHostDecl {
   /** Its options-file key, or its mod's id for the setting. */
   readonly key: string;
   /** The tab or page its declaration places it in (another menu's layout: Longshot's menu lays out its own). */
   readonly page: string;
   /** Its section there, by its heading's key (`""`: the page's top). */
-  readonly section?: string;
-  /** Its mod (a renderer's row the settings do not declare yet: absent). */
-  readonly mod?: string;
+  readonly section: string;
+  /** Its mod (`""`: a row the settings do not declare). */
+  readonly mod: string;
   /** The row its place puts it after or before, and its order there (lower first). */
-  readonly after?: string | null;
-  readonly before?: string | null;
-  readonly order?: number;
+  readonly after: string | null;
+  readonly before: string | null;
+  readonly order: number;
   readonly kind: SettingsHostKind;
-  /** A key: the menu mod shows it in the menu's language (longshot/i18n). */
-  readonly label: SettingsHostText;
-  /** The row's help line, its tooltip. */
-  readonly help?: SettingsHostText;
-  readonly lo?: number;
-  readonly hi?: number;
-  readonly step?: number;
+  readonly label: string;
+  /** The row's help line, its tooltip (`""` none). */
+  readonly help: string;
+  readonly lo: number;
+  readonly hi: number;
+  readonly step: number;
   /** A fresh options file's value. */
-  readonly default?: number;
+  readonly default: number;
   /** A choice's values shown but never picked (Layout preset's Custom): the arrows pass them, a set is refused. */
-  readonly notPickable?: readonly number[];
+  readonly notPickable: readonly number[];
   /** The texts of `lo` onwards when they never change (a toggle's Off and On); else empty, and `texts` gives each. */
-  readonly choices?: readonly SettingsHostText[];
+  readonly choices: readonly string[];
   /** The page a link opens. */
-  readonly opens?: string;
-  /** What a button's press does; on a choice, the press beside it acting on the value chosen. */
-  readonly verb?: SettingsHostText;
-  /** The question asked before a press acts or a toggle turns on (key `""` none). */
-  readonly confirm?: SettingsHostText;
+  readonly opens: string;
+  /** What a button's press does; on a choice, the press beside it acting on the value chosen (`""` none). */
+  readonly verb: string;
+  /** The question asked before a press acts or a toggle turns on (`""` none). */
+  readonly confirm: string;
   /** A slider's unit when its values' texts are its numbers and it (`"%"`, `"°"`; `""` the number alone); null when
    *  they are texts of their own (Native, Auto). */
-  readonly unit?: string | null;
+  readonly unit: string | null;
   /** A game row's value shown times this, with as many decimals as it has (`0.1`: 40 shows as `4.0`); null the value
    *  itself. Set and read it unscaled. */
-  readonly displayScale?: number | null;
-  readonly flags?: {
-    readonly restart?: boolean; readonly presetExempt?: boolean; readonly stopsAtEnds?: boolean; readonly wraps?: boolean;
-    readonly commitOnRelease?: boolean; readonly hints?: boolean; readonly game?: boolean;
-    /** Its state moves every frame (the microphone's meter): read every frame it is shown, the others now and then. */
-    readonly live?: boolean;
+  readonly displayScale: number | null;
+  readonly flags: {
+    readonly restart: boolean; readonly presetExempt: boolean; readonly stopsAtEnds: boolean; readonly wraps: boolean;
+    readonly commitOnRelease: boolean; readonly hints: boolean; readonly game: boolean;
   };
 }
 /** What the renderer does now (`status`). */
@@ -85,8 +74,8 @@ export interface SettingsHostStatus {
   readonly question: "" | "restart" | "keep";
   /** The Output resolution preview's seconds left before it goes back by itself (0: none). */
   readonly previewSeconds: number;
-  /** While the question is `"restart"`: the keys of the settings a restart applies, in the menu's order (`"mods"`: the
-   *  mods' order or switches); else empty. */
+  /** While the question is `"restart"`: the labels of the settings a restart applies, in the menu's order ("the mods"
+   *  for the mods' order or switches); else empty. */
   readonly restart: readonly string[];
   /** The microphone test: its state's bits (1 testing, 2 the microphone open, 4 the default as a fallback, 8 samples
    *  heard, 16 clipping) and its incoming and adjusted levels, 0 to 1000. */
@@ -96,26 +85,26 @@ export interface SettingsHostStatus {
 }
 /** The vendor's upscaler the renderer runs now: NVIDIA DLSS (DLAA too), AMD FSR (3.1 and 4), Intel XeSS. */
 export type SettingsHostUpscaler = "dlss" | "fsr" | "xess";
-/** A row as it is now. */
+/** A row as it is now, its texts in the menu's language. */
 export interface SettingsHostRow {
   readonly value: number;
   readonly shown: boolean;
   /** Fixed on this PC. */
   readonly fixed: boolean;
-  /** Its value's text (a binding's: its inputs' names, tab-separated: `binding` gives them apart). */
-  readonly text: SettingsHostText;
-  readonly hint: SettingsHostText;
-  /** Why it is locked (key `""`: it is not). */
-  readonly locked: SettingsHostText;
+  /** Its value's text (a text row's: the player's, as typed; a binding's: its inputs' names, tab-separated). */
+  readonly text: string;
+  readonly hint: string;
+  /** Why it is locked (`""`: it is not). */
+  readonly locked: string;
 }
-/** A control's inputs, each the input's name as a key (key `""` none). */
+/** A control's inputs, each the input's name (`""` none). */
 export interface SettingsHostBinding {
-  readonly pad: readonly [SettingsHostText, SettingsHostText] | null;
-  readonly keys: readonly [SettingsHostText, SettingsHostText];
-  readonly toggle: SettingsHostText | null;
+  readonly pad: readonly [string, string] | null;
+  readonly keys: readonly [string, string];
+  readonly toggle: string | null;
   readonly isDefault: boolean;
   /** The gamepad's inputs it can take. */
-  readonly inputs: readonly { readonly code: number; readonly name: SettingsHostText }[];
+  readonly inputs: readonly { readonly code: number; readonly name: string }[];
 }
 """
 
@@ -138,17 +127,14 @@ permission = "settings.host"
 contexts = ["mod"]
 doc = """The declarations of `keys` and of the rows whose place is on one of `pages`, in the menu's order \
 (docs/dev/reference/settings-declarations.md, A declaration): the settings service's rows, then the Play recording \
-page's, read now, each with its fields at their defaults left out (`SettingsHostDecl`). A page at a time: the menu \
-asks for the page it shows. `since`: the generation the caller read last (`state().generation`); while it is still \
-the one, nothing is read and `decls` is null, so a read of an unchanged page costs a compare. -1: read whatever the \
-generation. A structured value the engine builds as it is (never JSON text parsed on the script's thread)."""
+page's, read now, every field given. A page at a time: the menu asks for the page it shows, again when `changed` says \
+the generation moved on."""
 params = [
   { name = "keys", type = "value", doc = "The rows' keys (at most 4096)." },
   { name = "pages", type = "value", doc = "The pages whose rows are wanted, by their keys (at most 4096)." },
-  { name = "since", type = "int", doc = "The generation read last, or -1." },
 ]
-returns = { type = "value", doc = "`{ generation, decls }`: `decls` each `{ key, page, kind, label, ... }` (`SettingsHostDecl`), or null while `since` is the generation." }
-ts = "decls(keys: readonly string[], pages: readonly string[], since: number): { generation: number; decls: SettingsHostDecl[] | null }"
+returns = { type = "value", doc = "`{ generation, decls }`: `decls` each `{ key, page, kind, label, ... }` (`SettingsHostDecl`)." }
+ts = "decls(keys: readonly string[], pages: readonly string[]): { generation: number; decls: SettingsHostDecl[] }"
 throws = ["SettingsHostError"]
 
 [[function]]
@@ -157,7 +143,9 @@ since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
 doc = """The rows of `keys` as they are now, in the same order: each its value, whether it is shown, fixed on this PC, \
-its value's text, its hint and why it is locked (`""` for none), or null for a key the renderer has no row of."""
+its value's text, its hint and why it is locked (`""` for none), or null for a key the renderer has no row of. The rows \
+read are watched: `rowsChanged` fires when one of them moves on (a change settled, else compared every quarter second of \
+game time)."""
 params = [{ name = "keys", type = "value", doc = "The rows' keys (at most 4096)." }]
 returns = { type = "value", doc = "One state or null for each key." }
 ts = "rows(keys: readonly string[]): (SettingsHostRow | null)[]"
@@ -168,14 +156,14 @@ name = "texts"
 since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
-doc = """The texts of a row's values, as keys and values (a list whose texts the renderer makes: sizes, monitors, \
-audio devices, a slider's own texts such as Native and Auto); key `""` for a value with none."""
+doc = """The texts of a row's values (a list whose texts the renderer makes: sizes, monitors, audio devices, a \
+slider's own texts such as Native and Auto); `""` for a value with none."""
 params = [
   { name = "key", type = "string", doc = "The row's key." },
   { name = "values", type = "value", doc = "The values (at most 4096)." },
 ]
 returns = { type = "value", doc = "One text for each value." }
-ts = "texts(key: string, values: readonly number[]): SettingsHostText[]"
+ts = "texts(key: string, values: readonly number[]): string[]"
 throws = ["SettingsHostError"]
 
 [[function]]
@@ -226,8 +214,8 @@ permission = "settings.host"
 contexts = ["mod"]
 doc = """What the renderer does now: the question it waits on (Restart Needed, or the Output resolution preview's Keep \
 changes and its seconds left), the microphone test's state and levels, the upscaler that runs, whether the menu is \
-open. One call, cheap: read each frame the menu is open."""
-returns = { type = "value", doc = "`{ question, previewSeconds, restart, mic: { state, levels }, upscaler, menuOpen }`: `restart` the keys of the settings a restart applies (`\"mods\"` the mods), while the question is Restart Needed." }
+open. `changed` fires when any of it moves on."""
+returns = { type = "value", doc = "`{ question, previewSeconds, restart, mic: { state, levels }, upscaler, menuOpen }`: `restart` the labels of the settings a restart applies, while the question is Restart Needed." }
 ts = "status(): SettingsHostStatus"
 
 [[function]]
@@ -248,7 +236,7 @@ since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
 doc = """A control's inputs, as the host holds them: its gamepad's two (null for a control of the keys alone), its two \
-keys and its toggle (null: none; its `bind_*` setting's), each the input's name as a key (the gamepad's on the Button \
+keys and its toggle (null: none; its `bind_*` setting's), each the input's name (the gamepad's on the Button \
 prompts' controller), whether they are its defaults, and the gamepad's inputs it can take (`{ code, name }`). Null for \
 a key that is no control's."""
 params = [{ name = "key", type = "string", doc = "The binding's key (`bind_jump`)." }]
@@ -260,16 +248,15 @@ name = "bindQuestion"
 since = "0.1"
 permission = "settings.host"
 contexts = ["mod"]
-doc = """The question to ask before an input is bound (`%s is used by %s.` with `F7` and `Jump`), or key `""` when no \
-other control uses it: an input another control uses is never taken silently. Slots: 0 and 1 the gamepad's, 2 and 3 \
+doc = """The question to ask before an input is bound (`F7 is used by Jump.`), or `""` when no other control uses it: an input another control uses is never taken silently. Slots: 0 and 1 the gamepad's, 2 and 3 \
 the keys, 4 the toggle."""
 params = [
   { name = "key", type = "string", doc = "The binding's key." },
   { name = "slot", type = "int", doc = "The slot, 0 to 4." },
   { name = "input", type = "value", doc = "A gamepad's input by its code, a key by its name (`F7`), the toggle 0 or 1, null for none." },
 ]
-returns = { type = "value", doc = "The question as a key and its values (key `\"\"`: none)." }
-ts = "bindQuestion(key: string, slot: number, input: number | string | null): SettingsHostText"
+returns = { type = "string", doc = "The question (`\"\"`: none)." }
+ts = "bindQuestion(key: string, slot: number, input: number | string | null): string"
 throws = ["SettingsHostError"]
 
 [[function]]
@@ -296,5 +283,16 @@ permission = "settings.host"
 phase = "acquire"
 order = 25
 payload = "SettingsHostChanged"
-doc = """The declarations' generation moved on (a mod started or stopped, the menu's language changed, this PC's \
-lists changed), or the Insert menu opened or closed: read `decls` again when the generation is new. Delivered at the acquire phase, only to mods holding `settings.host`."""
+doc = """The declarations' generation moved on (a mod started or stopped, the menu's language changed, this PC's lists \
+changed: read `decls` again), the Insert menu opened or closed, or the status moved on. Compared by the engine each \
+frame: an idle menu hears nothing. Delivered at the acquire phase, only to mods holding `settings.host`."""
+
+[[event]]
+name = "rowsChanged"
+since = "0.1"
+permission = "settings.host"
+phase = "acquire"
+order = 26
+payload = "SettingsHostRowsChanged"
+doc = """A row the mod read (`rows`) moved on: compared by the engine at once after a change the mod made, else every \
+quarter second of game time. Delivered at the acquire phase, only to the mod that read it."""

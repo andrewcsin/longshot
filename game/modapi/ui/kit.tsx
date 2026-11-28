@@ -26,8 +26,8 @@ const s = styles({
     boxShadow: { x: 0, y: 4, blur: 12, spread: 0, color: "#00000060" },
   },
   // (room before a heading, a little after it; its title starts where the rows' labels do: a row's border and padding)
-  section: { flexDirection: "column", gap: "$space.2", margin: { top: "$space.4" } },
-  sectionTitle: { color: "$accent", fontSize: "$text.large", fontWeight: "bold", padding: { left: 14 } },
+  section: { flexDirection: "column", gap: "$space.2", margin: { top: "$space.5" } },
+  sectionTitle: { color: "$accent", fontSize: "$text.large", fontWeight: "bold", padding: { left: 14, bottom: "$space.1" } },
   badge: {
     flexDirection: "row", alignItems: "center", borderRadius: 999, background: "$surfaceSunken",
     padding: { left: "$space.2", right: "$space.2", top: "$space.1", bottom: "$space.1" },
@@ -41,9 +41,9 @@ const s = styles({
   button: {
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: "$space.2", minSize: { height: "$row" },
     padding: { left: "$space.5", right: "$space.5", top: "$space.2", bottom: "$space.2" }, borderRadius: "$radius",
-    background: "$surfaceRaised", border: 2, borderColor: "#00000000", color: "$ink",
-    hover: { background: "$hover" },
-    focus: { borderColor: "$focus", background: "$hover" },
+    background: "$surfaceRaised", border: 2, borderColor: "$border", color: "$ink",
+    hover: { background: "$hover", borderColor: "$muted" },
+    focus: { borderColor: "$focus", background: "$hover", color: "$inkBright" },
     press: { background: "$accent", color: "$accentInk" },
     disabled: { opacity: 0.45 },
   },
@@ -57,8 +57,8 @@ const s = styles({
   },
   switchTrack: {
     flexDirection: "row", justifyContent: "start", alignItems: "center", size: { width: 56, height: 30 }, padding: 3,
-    borderRadius: 15, background: "$surfaceSunken",
-    selected: { justifyContent: "end", background: "$accent" },
+    borderRadius: 15, background: "$surfaceSunken", border: 2, borderColor: "$border",
+    selected: { justifyContent: "end", background: "$accent", borderColor: "$accent" },
   },
   switchKnob: { size: { width: 24, height: 24 }, borderRadius: 12, background: "$inkBright" },
   // (a Toggle's border and padding too, so a row's label and control start and end where its neighbours' do)

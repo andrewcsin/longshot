@@ -146,11 +146,10 @@ async function started(game: Game, decls: readonly Record<string, unknown>[]) {
   await drawn(game);
 }
 
-/** The game seconds after which the menu reads the shown rows again by itself (main.tsx's REREAD_S). */
+/** The game seconds after which the game compares the rows the menu read (settings_host.rs's REREAD_S). */
 const REREAD_S = 0.25;
 
 /** Frames enough for the menu to read its rows again by itself (a change it did not make: the renderer's own). */
-// (three frames: the declarations read, laid out (a frame each since a5e009c8), then the rows)
 const reread = (game: Game) => game.frames(3, { dt: REREAD_S });
 
 /** The layout's tab `key` shown (the menu opens on its first, Graphics). */
@@ -829,13 +828,10 @@ export default {
     await game.frames(30, { dt: 0 });
     assert.deepEqual(game.menu.reads, reads, "idle: no read of the renderer");
     assert.equal(game.ui.commits, commits, "idle: no UI batch");
+    // (the game compares the rows the menu read every REREAD_S: as they were, the menu hears nothing)
     await reread(game);
-    assert.ok(game.menu.reads.rows > reads.rows, "REREAD_S passed: the rows read again");
-    assert.equal(game.menu.reads.decls, reads.decls, "the declarations once a generation");
+    assert.deepEqual(game.menu.reads, reads, "REREAD_S passed, the rows as they were: no read");
     assert.equal(game.ui.commits, commits, "the rows as they were: nothing drawn again");
-    const calls = game.menu.reads.rows - reads.rows;
-    await reread(game);
-    assert.equal(game.menu.reads.rows - reads.rows, 2 * calls, "each re-read reads the page's rows and the question once");
   },
 
   "a value the renderer changed draws its row's line again, and only it": async (game: Game, assert: Assert) => {

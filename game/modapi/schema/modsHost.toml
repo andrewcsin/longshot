@@ -224,7 +224,7 @@ name = "profileChanged"
 since = "0.1"
 permission = "mods.host"
 phase = "acquire"
-order = 26
+order = 27
 payload = "ModsHostProfileChanged"
 doc = """The mods' order or switches changed from the start's, or back (`tab().changed`), or the mods whose code waits \
 for a build changed (`codeChanged`). Delivered at the acquire phase, only to mods holding `mods.host`."""
@@ -234,7 +234,7 @@ name = "stateChanged"
 since = "0.1"
 permission = "mods.host"
 phase = "acquire"
-order = 27
+order = 28
 payload = "ModsHostStateChanged"
 doc = """The tab's data moved on (read `tab()` again) or its channel opened or closed. Delivered at the acquire phase, \
 only to mods holding `mods.host`."""

@@ -398,6 +398,14 @@ fields = [
 ]
 
 [[record]]
+name = "SettingsHostRowsChanged"
+since = "0.1"
+doc = "What `settingsHost.rowsChanged` carries: the rows read (`rows`) that moved on."
+fields = [
+  { name = "keys", type = "value", doc = "Their keys, a list of strings." },
+]
+
+[[record]]
 name = "ModsHostProfileChanged"
 since = "0.1"
 doc = "What `modsHost.profileChanged` carries."

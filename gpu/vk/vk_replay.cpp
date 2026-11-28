@@ -5621,6 +5621,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         // after the submit that signals the present's value, in a submit of its own: the game waits for that value
         // before it submits its next frame, and the interpolation's GPU work (~1 ms) held it back. The display
         // thread's present follows it on the one queue. RX_VK_SHOT_MADE shots need it in this recording.)
+        framegen_auto_dlss_update();   // (Auto's multiplier by DLSS FG, once a present, before anything reads it below)
         static const bool fg_inline = env_on("RX_VK_SHOT_MADE");
         const bool preview = trial.native_generation &&
                              trial.native_generation != output_kept_generation.load(std::memory_order_acquire);

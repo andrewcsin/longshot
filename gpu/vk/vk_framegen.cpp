@@ -25,6 +25,7 @@
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
 #include "framegen_idle.h"   // (longshot: when its images are let go, framegen_idle)
+#include "framegen_rows.h"   // (longshot: Auto's multiplier by DLSS FG, auto_dlss_multiplier / auto_settle)
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
@@ -1208,8 +1209,47 @@ int framegen_restart_now(int v) {
     const int kind = held_kind.load(std::memory_order_relaxed);
     return kind >= 0 && dlssg_active() ? kind : framegen_restart_value(v);   // (Streamline's: as the start's, nothing pending)
 }
+namespace {
+// (longshot) Frame generation's Auto by NVIDIA DLSS Frame Generation: the multiplier the rule settled on (framegen_rows.h
+// auto_dlss_multiplier, auto_settle), -1 none (not Auto), 0 not DLSS FG's, 1 its 2x does not fit the display at the game's
+// frame rate cap, else DLSS-G's multiplier. Written by the replay's thread alone, once a present (framegen_auto_dlss_update,
+// before framegen_record); read anywhere
+std::atomic<int> auto_dlss_settled{-1};
+} // namespace
+void framegen_auto_dlss_update() {
+    static const char* env = getenv("RX_VK_FG_AUTO_DLSS");
+    static const bool off = env && env_value_off(env);
+    static framegen_rows::AutoSettle settle;
+    const int before = settle.value;
+    int rule = -1;   // (not Auto: none)
+    const int refresh = display_refresh_mhz(), cap = menu_fps_cap();
+    if (framegen_running() == 1)   // (Streamline makes its own frames, framegen_now: none of this file's then)
+        rule = off || dlssg_active() ? 0 : framegen_rows::auto_dlss_multiplier(refresh, cap, dlss_fg_most());
+    const int64_t ms = now_ns() / 1000000;
+    const int now = framegen_rows::auto_settle(settle, rule, ms);
+    auto_dlss_settled.store(now, std::memory_order_relaxed);
+    if (now == before || (now <= 0 && before <= 0)) return;
+    char at[32], hz[48];
+    if (cap > 0) snprintf(at, sizeof at, "cap %d", cap);
+    else snprintf(at, sizeof at, "Uncapped");
+    if (refresh > 0) snprintf(hz, sizeof hz, "%.2f Hz", refresh / 1000.0);
+    else snprintf(hz, sizeof hz, "60 Hz, the display's rate unknown");   // (as the rule counts it)
+    if (now >= 2)
+        logf("vk: frame generation: Auto by DLSS FG at %dx (%s, %s)", now, hz, at);
+    else if (now == 1)
+        logf("vk: frame generation: Auto by the renderer's own (DLSS FG's 2x does not fit %s at %s)", hz, at);
+    else if (framegen_running() == 1)
+        logf("vk: frame generation: Auto by the renderer's own (DLSS FG does not make frames now)");
+}
+int framegen_auto_dlss_why() { return auto_dlss_settled.load(std::memory_order_relaxed) == 1 ? 1 : 0; }
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)
+    // (Auto, where DLSS FG's 2x fits the display at the game's frame rate cap: DLSS-G's multiplier, as the rule settled it,
+    // while DLSS-G makes the frames; else the renderer's own Auto, 1)
+    if (framegen_running() == 1) {
+        const int m = auto_dlss_settled.load(std::memory_order_relaxed);
+        if (m >= 2 && dlss_fg_most() > 0) return m;
+    }
     return framegen_capped(framegen_running(), dlss_fg_most());
 }
 

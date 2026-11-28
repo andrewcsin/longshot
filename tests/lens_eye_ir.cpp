@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Lens of Truth eye pass (ir_opt/lens_eye_pass.h) on synthetic fragment programs: the game's eye edge, 0.9 - 0.9 (1.26984131 x)^2,
-// takes the picture's shape over 1.4 from the camera bank's projection (16:9 the game's constant again, 2.37 wider, a projection
-// with no sane shape the game's constant); the shapes it must not take are left as they are. The pass's IR is interpreted here.
+// takes the picture's shape over 1.4 from the camera bank's projection, and its place in half heights (3.55555558 u - 1.77777779,
+// -1.77777779 on the edge's slope) that shape (16:9 the game's constants again, 2.37 wider, a projection with no sane shape the
+// game's constants); the shapes it must not take are left as they are. The pass's IR is interpreted here.
 // tests/test_lens_eye_pass.py builds and runs it.
 #include <cmath>
 #include <cstdio>
@@ -24,6 +25,8 @@ struct Built {
     IR::Program program;
     IR::Inst* scale{};
     IR::Inst* edge{};
+    IR::Inst* across{};   // (the place in half heights: 3.55555558 u - 1.77777779)
+    IR::Inst* slope{};    // (and moved along the edge's slope: -1.77777779 again)
 };
 
 void build(Built& b, Shape shape) {
@@ -52,10 +55,16 @@ void build(Built& b, Shape shape) {
     IR::F32 inside = ir.FPFma(IR::F32{ir.FPAbs(y)}, ir.Imm32(-1.0f), eye(x));
     if (shape == Shape::TwoEyes) inside = ir.FPAdd(inside, eye(y));
     ir.SetFragColor(0, 0, inside);
+    const IR::F32 u = ir.GetAttribute(IR::Attribute::Generic1X);
+    const IR::F32 across = ir.FPFma(u, ir.Imm32(3.55555558f), ir.Imm32(-1.77777779f));
+    const IR::F32 slope = ir.FPFma(y, ir.Imm32(-1.77777779f), across);
+    b.across = across.InstRecursive(), b.slope = slope.InstRecursive();
+    ir.SetFragColor(0, 1, across);
+    ir.SetFragColor(0, 2, slope);
 }
 
 struct Eval {
-    float x, y, px, py;
+    float x, y, px, py, u = 0.0f;
     std::unordered_map<const IR::Inst*, double> memo;
     double operator()(const IR::Value& v) {
         if (v.IsImmediate()) {
@@ -69,7 +78,11 @@ struct Eval {
         auto a = [&](size_t i) { return float((*this)(n->Arg(i))); };
         float r;
         switch (n->GetOpcode()) {
-        case IR::Opcode::GetAttribute: r = n->Arg(0).Attribute() == IR::Attribute::Generic0X ? x : y; break;
+        case IR::Opcode::GetAttribute: {
+            const IR::Attribute at = n->Arg(0).Attribute();
+            r = at == IR::Attribute::Generic0X ? x : at == IR::Attribute::Generic1X ? u : y;
+            break;
+        }
         case IR::Opcode::GetCbufF32: {
             if (n->Arg(0).U32() != 13) throw std::runtime_error("bank");
             const u32 at = n->Arg(1).U32();
@@ -80,6 +93,7 @@ struct Eval {
         case IR::Opcode::FPMul32: r = a(0) * a(1); break;
         case IR::Opcode::FPFma32: r = std::fma(a(0), a(1), a(2)); break;
         case IR::Opcode::FPAbs32: r = std::fabs(a(0)); break;
+        case IR::Opcode::FPNeg32: r = -a(0); break;
         case IR::Opcode::FPRecip32: r = 1.0f / a(0); break;
         case IR::Opcode::SelectF32: r = a(0) != 0.0f ? a(1) : a(2); break;
         case IR::Opcode::FPOrdGreaterThan32: r = a(0) > a(1); break;
@@ -110,7 +124,7 @@ float half_width(Built& b, float px, float py) {
     float lo = 0.0f, hi = 4.0f;   // (past the picture's side: 4:3 has the eye wider than the picture)
     for (int i = 0; i < 60; i++) {
         const float mid = 0.5f * (lo + hi);
-        Eval e{mid, 0.0f, px, py, {}};
+        Eval e{mid, 0.0f, px, py, 0.0f, {}};
         (e(IR::Value{b.edge}) > 0.0 ? lo : hi) = mid;
     }
     return lo * (py / px);
@@ -127,7 +141,7 @@ int main() {
         CHECK(defined_before_use(*b.program.blocks.front()));
         CHECK(b.program.info.constant_buffer_used_sizes[13] >= 0x98);
         // (16:9: the game's constant, to the bit)
-        Eval e169{1.0f, 0.0f, py / (16.0f / 9.0f), py, {}};
+        Eval e169{1.0f, 0.0f, py / (16.0f / 9.0f), py, 0.0f, {}};
         const float s169 = float(e169(b.scale->Arg(1)));
         CHECK(std::fabs(s169 - 1.26984131f) <= 2e-7f);
         // (each shape: the eye 1.4 half heights wide, as the reveal)
@@ -136,10 +150,22 @@ int main() {
             if (std::fabs(w - 1.4f) > 1e-4f) std::fprintf(stderr, "shape %g: half width %g\n", shape, w);
             CHECK(std::fabs(w - 1.4f) <= 1e-4f);
         }
+        // (the place in half heights and its slope term: the picture's shape for 16:9, the game's at 16:9 to the bit)
+        for (const float shape : {16.0f / 9.0f, 2.37037037f}) {
+            for (const float u : {0.0f, 0.25f, 1.0f}) {
+                Eval e{0.0f, 0.5f, py / shape, py, u, {}};
+                const float want = (2.0f * u - 1.0f) * shape;
+                const float across = float(e(IR::Value{b.across})), slope = float(e(IR::Value{b.slope}));
+                CHECK(std::fabs(across - want) <= 1e-5f);
+                CHECK(std::fabs(slope - (want - 0.5f * shape)) <= 1e-5f);
+                if (shape == 16.0f / 9.0f) CHECK(across == std::fma(u, 3.55555558f, -1.77777779f));
+            }
+        }
         // (no sane projection: an unbound bank's zeros, NaN: the game's constant)
         for (const auto& [px, pyy] : {std::pair{0.0f, py}, std::pair{0.0f, 0.0f}, std::pair{std::nanf(""), py}, std::pair{py, 0.0f}}) {
-            Eval e{1.0f, 0.0f, px, pyy, {}};
+            Eval e{1.0f, 0.0f, px, pyy, 1.0f, {}};
             CHECK(float(e(b.scale->Arg(1))) == 1.26984131f);
+            CHECK(float(e(IR::Value{b.across})) == std::fma(1.0f, 3.55555558f, -1.77777779f));
         }
     }
     for (const Shape shape : {Shape::NoEdge, Shape::OtherEdge, Shape::TwoEyes, Shape::Vertex, Shape::NoCameraBank}) {
@@ -150,6 +176,7 @@ int main() {
         CHECK(why != nullptr);
         CHECK(b.program.blocks.front()->Instructions().size() == before);
         CHECK(b.scale->Arg(1).IsImmediate());
+        CHECK(b.across->Arg(1).IsImmediate() && b.across->Arg(2).IsImmediate());
     }
     std::printf("PASS: the Lens of Truth eye pass\n");
     return 0;

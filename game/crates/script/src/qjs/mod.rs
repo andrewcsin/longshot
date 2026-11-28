@@ -1425,4 +1425,20 @@ mod tests {
         c.clear_exception();
         assert!(c.heap_refused(true));
     }
+
+    /// limits.rs's heap: past the cap a script's out-of-memory error is uncatchable (the callback faults), as the
+    /// vendored QuickJS-ng (0.18) has it. A newer QuickJS-ng that let `catch` take it fails here.
+    #[test]
+    fn an_out_of_memory_error_cannot_be_caught() {
+        let c = Context::new(HeapCounter::new(4 << 20), 1 << 20).expect("a context");
+        let r = c.eval_global(
+            "function f() { let a = []; for (;;) a.push(new Array(1000).fill(1)); }\n\
+             try { f(); 'no throw' } catch (e) { 'caught' }",
+            "<t>",
+            true,
+        );
+        assert!(r.is_err(), "the script's catch took the out-of-memory error");
+        c.clear_exception();
+        assert!(c.heap_refused(true));
+    }
 }

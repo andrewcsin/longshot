@@ -96,9 +96,9 @@ SEED = "longshot_shaders.bin"   # (the shader list the prepare goes through: a n
 # (module, its map, its link list in the work folder's build/, the object that holds the version: build-compile's
 # generated/version.rs gives host/version.c and gpu/vk/vk_version.cpp a fingerprint of every source, so those two objects
 # differ in every build of another tree; STAMPED_SOURCES are their sources, in the same order)
-MODULES = ((("longshot-game-process.exe", "longshot-game-process.map", "objs.rsp", "host_version.o"),
+MODULES = ((("longshot-game.exe", "longshot-game.map", "objs.rsp", "host_version.o"),
             ("longshot_vk.dll", "longshot_vk.map", "vk_objs.rsp", "vk_vk_version.o")) if TARGET_WINDOWS else
-           (("longshot-game-process", None, "objs.rsp", "host_version.o"), ("longshot_vk.so", None, "vk_objs.rsp", "vk_vk_version.o")))
+           (("longshot-game", None, "objs.rsp", "host_version.o"), ("longshot_vk.so", None, "vk_objs.rsp", "vk_vk_version.o")))
 GAME, RENDERER = MODULES[0][0], MODULES[1][0]
 STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
 # (what a build reads: longshot-builder's sources and the Rust workspace's (Cargo.toml, Cargo.lock, longshot-rs/, the
@@ -809,6 +809,7 @@ def resolves_inside(rt, path):
         p = up
 
 
+BUILDER_NAME = "longshot-builder" + (".exe" if os.name == "nt" else "")   # (the base's, beside its game/; a runtime's dev_packs.json names it)
 RT_LAYOUT = 2   # (dev_packs.json's "layout": a runtime of another, or none, is made again, its play state kept: refresh_runtime)
 # (what a runtime holds that no build made, kept when it is refreshed or made again: the game's caches and logs, the saves, the
 # settings and what else the game writes beside itself; dev_packs.json is written anew)
@@ -970,9 +971,10 @@ def cmd_rt(a):
     seed_play_state(b["game"], rt)
     seed_shared(rt)   # (what the base had none of: the shared shader cache's)
     if needs_prepare:
-        prepare(rt, os.environ.get("LONGSHOT_BUILD") or os.path.join(d, "longshot-builder" + (".exe" if os.name == "nt" else "")))
+        prepare(rt, os.environ.get("LONGSHOT_BUILD") or os.path.join(d, BUILDER_NAME))
     with open(os.path.join(rt, "dev_packs.json"), "w", encoding="utf-8") as f:
-        json.dump({"base": b["commit"], "packs": a.packs, "modules": {m[0]: sha(os.path.join(rt, m[0])) for m in MODULES},
+        json.dump({"base": b["commit"], "builder": os.path.abspath(os.environ.get("LONGSHOT_BUILD") or os.path.join(d, BUILDER_NAME)),
+                   "packs": a.packs, "modules": {m[0]: sha(os.path.join(rt, m[0])) for m in MODULES},
                    "layout": RT_LAYOUT, "files": sorted(want)}, f, indent=1)
     say("%s: the base %s%s (%s)" % (rt, b["commit"][:8], "".join(", %s from %s" % (m, over[m][0]) for m in (GAME, RENDERER) if m in over),
                                       "made, %d files" % written if made is None else "refreshed in place, %d files replaced" % written))

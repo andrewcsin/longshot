@@ -30,7 +30,7 @@ from pathlib import Path
 
 WINDOWS = os.name == "nt"
 # (the game's program in a game folder, build_core::game_layout::program_name; scripts/devtools/common.py GAME_EXE)
-GAME_EXE = "longshot-game-process.exe" if WINDOWS else "longshot-game-process"
+GAME_EXE = "longshot-game.exe" if WINDOWS else "longshot-game"
 CLIENT_VERSION = "1"
 MANIFEST_VERSION = 1
 LOG_LIMIT = 1024 * 1024
@@ -299,7 +299,7 @@ def test_run_env(env):
 
 
 def game_exe(game, exe=None):
-    """The game folder's own GAME_EXE, `longshot-game-process` (`.exe` on Windows), where the builder puts it
+    """The game folder's own GAME_EXE, `longshot-game` (`.exe` on Windows), where the builder puts it
     (build-driver's game_program)"""
     if exe:
         return os.path.abspath(exe)
@@ -1153,12 +1153,65 @@ def make_profile(folder, name="run", options=None):
 MEASURED_MODES = ("timing", "timing-cpu", "profile")
 
 
+BUILDER_NAMES = (("longshot-builder.exe", "Longshot.exe") if WINDOWS else
+                 ("longshot-builder", "Longshot", "Longshot.x86_64"))   # (Longshot.x86_64: an older install's name)
+
+
+def builder_for(game, environ=None):
+    """The longshot-builder that starts game folder game's GAME_EXE (`longshot-builder game <program> [args]`: the game
+    refuses any other start): LONGSHOT_BUILD's program; else the one a runtime's dev_packs.json names (dev.py rt's base);
+    else one beside the folder or up to two folders above it (a base's or pack's longshot-builder beside game/, a version
+    folder's Longshot above builds/<build>/); else longshot-builder on PATH. Failed when there is none"""
+    env = os.environ if environ is None else environ
+    named = env.get("LONGSHOT_BUILD")
+    if named:
+        if not os.path.isfile(named):
+            raise Failed("LONGSHOT_BUILD names %s, which is not there" % named, 2)
+        return os.path.abspath(named)
+    try:
+        with open(os.path.join(game, "dev_packs.json"), encoding="utf-8") as f:
+            made = json.load(f).get("builder")
+        if isinstance(made, str) and os.path.isfile(made):
+            return made
+    except (OSError, ValueError, AttributeError):
+        pass
+    folder = os.path.abspath(game)
+    for _ in range(3):
+        for name in BUILDER_NAMES:
+            if os.path.isfile(os.path.join(folder, name)):
+                return os.path.join(folder, name)
+        folder = os.path.dirname(folder)
+    found = shutil.which("longshot-builder")
+    if found:
+        return found
+    raise Failed("no longshot-builder to start the game in %s with (only the builder starts it): set LONGSHOT_BUILD to "
+                 "one" % game, 2)
+
+
+def game_command(game, program, args=(), environ=None):
+    """The command that starts program with args: a game folder's GAME_EXE through builder_for(game)'s `game` (it refuses
+    any other start); any other program (a test's stand-in, a wrapper that plays through a builder itself) as it is"""
+    if os.path.basename(program) != GAME_EXE:
+        return [program] + list(args)
+    return [builder_for(game, environ), "game", program] + list(args)
+
+
+def game_program(command):
+    """The game's program in command: what follows a builder's `game` (and its --wait-for-debugger), else command[0]"""
+    if len(command) >= 3 and command[1] == "game" and os.path.basename(command[0]) in BUILDER_NAMES:
+        rest = command[2:]
+        if rest and rest[0] == "--wait-for-debugger":
+            rest = rest[1:]
+        return rest[0] if rest else None
+    return command[0] if command else None
+
+
 def real_game(command):
-    """True when command starts a built game: its program is named GAME_EXE (longshot-game-process) and is a native executable
+    """True when command starts a built game: its program is named GAME_EXE (longshot-game) and is a native executable
     (ELF), not a script or an interpreter. A test's fake game never is, whatever its environment"""
-    if not command:
+    program = game_program(command or [])
+    if not program:
         return False
-    program = command[0]
     if os.path.basename(program) != GAME_EXE or not os.path.isfile(program):
         return False
     try:
@@ -1294,7 +1347,7 @@ def start_session(game_dir, *, run=None, root=None, exe=None, image=None, romfs=
         empty = folder / "empty-env.txt"
         empty.touch()
         changes.update(HOS_HEADLESS="1", HOS_AUDIO="0", HOS_ENV_FILE=str(empty))
-    command = [executable]
+    command = game_command(game, executable, environ=dict(os.environ, **changes))
     if image:
         command.append(os.path.abspath(image))
     for flag, value in (("romfs", romfs), ("user", user)):

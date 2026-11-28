@@ -580,8 +580,9 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
   const says = p.kind === "request" ? "{name} asks for:" : p.kind === "update" ? "{name} now needs:" : "{name} needs:";
   return (
     <Column>
+      {/* (its id beside its name: a name is the mod's own to choose, and may be another's, "Longshot" even) */}
       <Section title={`${p.modName} ${p.version}`}>
-        <Text>{t(says, { name: p.modName })}</Text>
+        <Text>{t(says, { name: `${p.modName} (${p.modId})` })}</Text>
         {p.asked.map((a) => (
           <Column key={a.name} gap="$space.1">
             <Row><Text style={look.grow}>{a.told || a.name}</Text><Text style={a.risk === "low" ? look.muted : look.danger}>

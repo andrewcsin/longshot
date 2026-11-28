@@ -173,8 +173,12 @@ fn wrapper(name: &str, a: u64, answer: Answer) -> String {
     if call {
         w += "  %lrp = getelementptr i8, ptr %c, i64 240\n  %lr = load i64, ptr %lrp\n";
     }
+    // (the mark is saved and put back: a hook its own callback enters again, as a draw that draws through itself, keeps
+    // its caller's mark)
+    w += "  %outer = load i32, ptr @site_hooks_mark\n";
     let _ = write!(w, "  store i32 0, ptr @site_hooks_mark\n  call void @f_{a:08x}(ptr %c)\n");
-    w += "  %m = load i32, ptr @site_hooks_mark\n  %ran = icmp eq i32 %m, 1\n";
+    w +=
+        "  %m = load i32, ptr @site_hooks_mark\n  store i32 %outer, ptr @site_hooks_mark\n  %ran = icmp eq i32 %m, 1\n";
     match answer {
         Answer::None => w += "  ret i32 0\n",
         Answer::Returned => w += "  %r = xor i1 %ran, true\n  %a = zext i1 %r to i32\n  ret i32 %a\n",
@@ -296,24 +300,26 @@ pub fn run(args: &[String]) -> ExitCode {
             s => spec(s).map(|s| specs.push(s)),
         };
         if let Err(e) = r {
-            eprintln!("longshot-builder dev site-hooks: {e}\n{USAGE}");
+            crate::output::error(format_args!("longshot-builder dev site-hooks: {e}\n{USAGE}"));
             return ExitCode::from(2);
         }
     }
     let (Some(tables), Some(build), Some(out)) = (tables, build, out) else {
-        eprintln!("longshot-builder dev site-hooks: --tables, --build and --out are each needed\n{USAGE}");
+        crate::output::error(format_args!(
+            "longshot-builder dev site-hooks: --tables, --build and --out are each needed\n{USAGE}"
+        ));
         return ExitCode::from(2);
     };
     match module(&Tables::new(tables), &build, &specs) {
         Ok(text) => match std::fs::write(&out, text) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("longshot-builder dev site-hooks: {}: {e}", out.display());
+                crate::output::error(format_args!("longshot-builder dev site-hooks: {}: {e}", out.display()));
                 ExitCode::FAILURE
             }
         },
         Err(e) => {
-            eprintln!("longshot-builder dev site-hooks: {e}");
+            crate::output::error(format_args!("longshot-builder dev site-hooks: {e}"));
             ExitCode::FAILURE
         }
     }

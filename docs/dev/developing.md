@@ -234,6 +234,11 @@ the whole suite's stand-in. Ruff (`ruff.toml`: pyflakes and a few error rules, 1
 compile with `-Werror`; when you change C++ that a check compiles, run them with both compilers (`CXX=g++ ...`, then
 `CXX=clang++ ...`). Before a pull request, run the whole suite.
 
+The checks' compiles are cached by what they compile (the preprocessed source, the flags, the compiler), in one folder
+every clone and worktree on the PC shares, so a second run, or a run in another worktree, compiles only what changed;
+the run's last lines count the hits. `LONGSHOT_CHECK_CACHE=<dir>` moves the cache, and `LONGSHOT_CHECK_CACHE=0` turns
+it off (`tests/check_cache.py` says what it keys on and what it leaves alone).
+
 `tests/run_vulkan_fixtures.py` runs write-back, copy and aspect/crop cases on Mesa's software Vulkan driver (lavapipe)
 with validation. It needs the loader, headers, `vulkaninfo`, lavapipe and the validation layer, and is CPU Vulkan, not
 a GPU or a game run:
@@ -513,9 +518,9 @@ A change to the lifter, the compile flags, the shader preparation or `tools.lock
    folder, the stores), a new game folder, and an empty `__GL_SHADER_DISK_CACHE_PATH`.
 2. Download the release's (or your build's) `longshot-builder-<v>-<platform>` and `SHA256SUMS`, and check them
    (`python -I ../Tooling/scripts/release.py verify SHA256SUMS --files .`, Tooling's release tool, with
-   `SHA256SUMS.sig` beside it). A build of your own: `longshot-builder dev release sources`, then `python -I
-   scripts/longshot_builder.py build`, then `longshot-builder dev release attach <program> <pack> --out <file>`
-   ([releases](reference/releases.md#tools)).
+   `SHA256SUMS.sig` beside it). A build of your own: `python -I scripts/longshot_builder.py packager` (Linux),
+   `longshot-packager release sources`, then `python -I scripts/longshot_builder.py build`, then `longshot-packager
+   release attach <program> <pack> --out <file>` ([releases](reference/releases.md#tools)).
 3. Run `longshot-builder-<v>-<platform> build --game <your .nup> --out <new folder> --language en-US --compile-shaders
    most --output json`, keeping the events. Its first step unpacks what it carries (about 2 s), in the `tools` stage's time.
 4. Read the times: each stage from its `stage` event to the next, the whole build and the compile from the `done`

@@ -1,7 +1,7 @@
 //! What a release's longshot-builder carries: everything a player's PC builds the game with. The sources the compile
 //! reads (host/, gpu/, the third-party code and assets the build reads, the release's name), the prebuilt third-party
-//! objects, and the build tools, as one pack appended to the program after it is linked (`longshot-builder dev release
-//! sources` makes it, with [`write`] here; `dev release attach` appends it, with [`attach`]). A developer's build carries
+//! objects, and the build tools, as one pack appended to the program after it is linked (`longshot-packager release
+//! sources` makes it, with [`write`] here; `release attach` appends it, with [`attach`]). A developer's build carries
 //! none and builds from a checkout (`--root`, `LONGSHOT_ROOT`, or the checkout the program is in).
 //!
 //! The pack is made of members, each a zstd frame of its own, so that a release whose tools (or most of whose sources)
@@ -26,7 +26,8 @@
 //! a member:    one zstd frame of: MAGIC, then for each file: u16 path length (LE), path (UTF-8, / separated,
 //!              relative), u8 mode (0 plain, 1 executable, 2 a relative symbolic link inside the member, its target
 //!              the bytes; Unix only), u64 size (LE), 32 bytes SHA-256, the bytes; then u16 0,
-//!              u64 the number of files (LE)
+//!              u64 the number of files (LE); in a release's pack, then a zstd skippable frame of 32 bytes: the
+//!              member's key ([`member_key`], [`key_frame`]), which every reader passes over
 //! ```
 //!
 //! The program carries its pack at the end of its file, past everything its headers name (Linux: the ELF's segments,
@@ -47,6 +48,11 @@
 //! This file is the format's one writer ([`write`], [`tree_entries`], [`tool_entries`]) and its one reader ([`unpack`],
 //! [`unpack_into`]). The writer compresses each member with the zstd program at [`MEMBER_ZSTD`] (one thread, the
 //! frame's checksum), so the same files give the same bytes, and a release's members that did not change keep theirs.
+//! A release's members are made several at once ([`write_with`], one zstd process each, put in the pack in their
+//! order), and each ends with its key, the SHA-256 of its raw bytes' and of what compressed them (the zstd program's
+//! version, [`MEMBER_ZSTD`]): a member of the last release's pack (its signature checked: `release last-objects`)
+//! with this one's name and key, its frame decompressed to these raw bytes, is taken as it is, the bytes compressing
+//! them again would give, and the rest are compressed.
 
 use build_core::{Error, IoContext, Result, fsx};
 use sha2::{Digest, Sha256};
@@ -239,8 +245,8 @@ fn at_u64(b: &[u8], at: usize) -> Option<usize> {
 }
 
 /// Where a program's image ends in its file: past every byte its headers name (a 64-bit ELF's segments, sections and
-/// section headers; a PE's headers, sections and COFF symbols). What lies after is carried data (a PE's overlay). None
-/// for a file that is neither, or whose headers can't be read.
+/// section headers; a PE's headers, sections and COFF symbols, and the zeros after them up to its FileAlignment). What
+/// lies after is carried data (a PE's overlay). None for a file that is neither, or whose headers can't be read.
 pub fn image_end(file: &[u8]) -> Option<usize> {
     if file.starts_with(b"\x7fELF") {
         // (64-bit little-endian only: what the builder is)
@@ -289,6 +295,16 @@ pub fn image_end(file: &[u8]) -> Option<usize> {
         if symbols > 0 {
             let strings = symbols.checked_add(count.checked_mul(18)?)?;
             end = end.max(strings.checked_add(at_u32(file, strings)?)?);
+        }
+        // (the zeros a linker pads the file with after them, up to FileAlignment: llvm-mingw's lld does in a program
+        // that keeps its COFF symbols, as a developer's build and the dist profile's do. Zeros only, and only bytes the
+        // file has: anything else is past the image)
+        let align = at_u32(file, coff + 20 + 36)?;
+        if align.is_power_of_two() {
+            let padded = end.checked_add(align - 1)? & !(align - 1);
+            if file.get(end..padded).is_some_and(|pad| pad.iter().all(|&b| b == 0)) {
+                end = padded;
+            }
         }
         return Some(end);
     }
@@ -639,7 +655,7 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
     }
 }
 
-// ---- the writer (`longshot-builder dev release sources`, `unpack`): the one that makes what the reader above reads ----
+// ---- the writer (`longshot-packager release sources`, `unpack`): the one that makes what the reader above reads ----
 
 /// The tree a player's build reads, as tracked: the game's sources (`host/`, `game/`, `gpu/`, and the game's Rust, whose
 /// key says whether the prebuilt `liblongshot_rs.a` added with `--add` is theirs: build-compile's `rust`), the
@@ -952,8 +968,75 @@ pub fn compress_fast(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-/// A member's compressor: its raw bytes to one zstd frame ([`compress`] for a release).
-pub type Compressor<'a> = &'a dyn Fn(&[u8]) -> std::result::Result<Vec<u8>, String>;
+/// A member's compressor: its raw bytes to one zstd frame ([`compress`] for a release). Called from several threads at
+/// once, one member each.
+pub type Compressor<'a> = &'a (dyn Fn(&[u8]) -> std::result::Result<Vec<u8>, String> + Sync);
+
+/// The magic of the zstd skippable frame a release's member ends with (zstd's 0x184D2A50 to 0x184D2A5F: every zstd
+/// reader passes over one, and this format's reader never reads past a member's last file). Its 32 bytes are the
+/// member's [`member_key`].
+pub const KEY_FRAME_MAGIC: u32 = 0x184D_2A5E;
+/// That frame's length: its magic, its size (32, LE), the key.
+pub const KEY_FRAME_LEN: usize = 40;
+
+/// A member's reuse key: the SHA-256 of what compresses it (`settings`: the zstd program's version and [`MEMBER_ZSTD`],
+/// [`release_settings`]) and of its raw bytes' SHA-256. Two members with the same key are the same bytes compressed the
+/// same way: the same frame.
+pub fn member_key(raw: &[u8], settings: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"longshot pack member key 1\0");
+    h.update(settings.as_bytes());
+    h.update(b"\0");
+    h.update(Sha256::digest(raw));
+    h.finalize().into()
+}
+
+/// The skippable frame a release's member ends with: [`KEY_FRAME_MAGIC`], 32, the key.
+pub fn key_frame(key: &[u8; 32]) -> [u8; KEY_FRAME_LEN] {
+    let mut f = [0u8; KEY_FRAME_LEN];
+    f[..4].copy_from_slice(&KEY_FRAME_MAGIC.to_le_bytes());
+    f[4..8].copy_from_slice(&32u32.to_le_bytes());
+    f[8..].copy_from_slice(key);
+    f
+}
+
+/// A member's bytes split into its zstd frame and the key its last frame names; None when it ends with no key frame (a
+/// pack from before them, or one made for this PC alone).
+pub fn split_key(member: &[u8]) -> Option<(&[u8], [u8; 32])> {
+    let at = member.len().checked_sub(KEY_FRAME_LEN)?;
+    let tail = &member[at..];
+    if tail[..4] != KEY_FRAME_MAGIC.to_le_bytes() || tail[4..8] != 32u32.to_le_bytes() {
+        return None;
+    }
+    Some((&member[..at], tail[8..].try_into().ok()?))
+}
+
+/// What compresses a release's members, for [`member_key`]: the zstd program's version (its `-V`) and [`MEMBER_ZSTD`].
+pub fn release_settings() -> std::result::Result<String, String> {
+    let out = build_core::child::command(crate::tools::archive::zstd()?)
+        .arg("-V")
+        .output()
+        .map_err(|e| format!("zstd -V: {e}"))?;
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || version.is_empty() {
+        return Err("zstd -V said no version".into());
+    }
+    Ok(format!("{version}; {}", MEMBER_ZSTD.join(" ")))
+}
+
+/// How [`write_with`] makes the members.
+pub struct Packing<'a> {
+    /// Each member's compressor.
+    pub zstd: Compressor<'a>,
+    /// What `zstd` is ([`release_settings`] for [`compress`]): each member then ends with its key's frame
+    /// ([`key_frame`]), and the member of `reuse` of the same name and key is taken instead of compressing it again.
+    /// None: no key frames, nothing reused (a pack for this PC alone).
+    pub settings: Option<String>,
+    /// The members of an earlier pack (`(name, bytes)`, [`reusable`]: a signed release's, `release last-objects`).
+    pub reuse: &'a [(String, Vec<u8>)],
+    /// How many members are made at once (each by one zstd of one thread); at least 1.
+    pub jobs: usize,
+}
 
 /// What [`write`] made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -968,32 +1051,112 @@ pub struct Written {
     pub size: u64,
     /// The pack's SHA-256.
     pub sha256: String,
+    /// The members taken from the earlier pack, not compressed again.
+    pub reused: usize,
+    /// Their bytes before compression.
+    pub reused_raw: u64,
+}
+
+/// The members of a pack, each checked by its table's SHA-256 (one that fails is left out): what [`Packing::reuse`]
+/// takes.
+pub fn reusable(pack: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    Ok(members(pack)?
+        .into_iter()
+        .filter(|m| hex(&Sha256::digest(m.bytes)) == m.sha)
+        .map(|m| (m.name, m.bytes.to_vec()))
+        .collect())
+}
+
+/// `old`'s bytes when they are `raw` compressed as `key` says: its key frame's key `key`, and its frame decompressed
+/// `raw`, compared whole (so a key that lied is never taken).
+fn reuse_of(old: &[u8], raw: &[u8], key: &[u8; 32]) -> Option<Vec<u8>> {
+    let (frame, k) = split_key(old)?;
+    if &k != key {
+        return None;
+    }
+    let mut z = ruzstd::decoding::StreamingDecoder::new(frame).ok()?;
+    let mut back = Vec::with_capacity(raw.len());
+    z.read_to_end(&mut back).ok()?;
+    (back == raw).then(|| old.to_vec())
 }
 
 /// The pack of `tree` (each [`group`] a member, by name) and `tools` (`(name, folder)`, each a member `tools/<name>`,
-/// in that order), compressed by `zstd` ([`compress`] for a release), written to `out` through `out.new`.
+/// in that order), compressed by `zstd`, written to `out` through `out.new`: [`write_with`] with no key frames and
+/// nothing reused, as many members at once as this PC has threads.
 pub fn write(
     out: &Path,
     tree: &[Entry],
     tools: &[(String, PathBuf)],
     zstd: Compressor<'_>,
 ) -> std::result::Result<Written, String> {
+    let jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    write_with(out, tree, tools, &Packing { zstd, settings: None, reuse: &[], jobs })
+}
+
+/// [`write`] as `p` says: the members made by a pool of `p.jobs` threads (each its raw bytes, then the member of
+/// `p.reuse` with its name and key, else compressed), put in the pack in their order whichever ends first, so the bytes
+/// are those of one member after another.
+pub fn write_with(
+    out: &Path,
+    tree: &[Entry],
+    tools: &[(String, PathBuf)],
+    p: &Packing<'_>,
+) -> std::result::Result<Written, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // (a member made: its bytes, its raw size, whether they were reused)
+    type Made = std::result::Result<(Vec<u8>, u64, bool), String>;
     let mut groups: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
     for e in tree {
         groups.entry(group(&e.path)).or_default().push(e.clone());
     }
-    let (mut members, mut raw_size, mut files) = (Vec::new(), 0u64, tree.len());
-    for (name, entries) in &groups {
-        let raw = member_bytes(entries)?;
-        raw_size += raw.len() as u64;
-        members.push((name.clone(), zstd(&raw)?));
-    }
+    let mut todo: Vec<(String, Vec<Entry>)> = groups.into_iter().collect();
     for (name, folder) in tools {
-        let entries = tool_entries(folder)?;
-        let raw = member_bytes(&entries)?;
-        raw_size += raw.len() as u64;
-        files += entries.len();
-        members.push((format!("tools/{name}"), zstd(&raw)?));
+        todo.push((format!("tools/{name}"), tool_entries(folder)?));
+    }
+    let files = todo.iter().map(|(_, e)| e.len()).sum::<usize>();
+    let old: BTreeMap<&str, &[u8]> = p.reuse.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    let make = |(name, entries): &(String, Vec<Entry>)| -> Made {
+        let raw = member_bytes(entries)?;
+        let Some(settings) = &p.settings else {
+            return Ok(((p.zstd)(&raw)?, raw.len() as u64, false));
+        };
+        let key = member_key(&raw, settings);
+        if let Some(b) = old.get(name.as_str()).and_then(|o| reuse_of(o, &raw, &key)) {
+            return Ok((b, raw.len() as u64, true));
+        }
+        let mut b = (p.zstd)(&raw)?;
+        b.extend(key_frame(&key));
+        Ok((b, raw.len() as u64, false))
+    };
+    let slots: Vec<Mutex<Option<Made>>> = todo.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..p.jobs.clamp(1, todo.len().max(1)) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = todo.get(i) else { break };
+                    let made = make(job);
+                    let failed = made.is_err();
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
+                    if failed {
+                        // (the first failure ends the pool: no member after it is started)
+                        next.store(todo.len(), Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    let (mut members, mut raw_size, mut reused, mut reused_raw) = (Vec::new(), 0u64, 0usize, 0u64);
+    for ((name, _), slot) in todo.iter().zip(slots) {
+        let made = slot.into_inner().unwrap_or_else(|e| e.into_inner());
+        let (bytes, raw, again) = made.ok_or_else(|| format!("{name}: not made (a member before it failed)"))??;
+        raw_size += raw;
+        if again {
+            reused += 1;
+            reused_raw += raw;
+        }
+        members.push((name.clone(), bytes));
     }
     let data = pack_bytes(&members);
     if let Some(parent) = std::path::absolute(out).ok().as_deref().and_then(Path::parent) {
@@ -1009,6 +1172,8 @@ pub fn write(
         raw: raw_size,
         size: data.len() as u64,
         sha256: hex(&Sha256::digest(&data)),
+        reused,
+        reused_raw,
     })
 }
 
@@ -1290,6 +1455,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    fn entries(files: &[(&str, &[u8])]) -> Vec<Entry> {
+        files.iter().map(|(p, d)| Entry { path: p.to_string(), mode: 0, body: Body::Bytes(d.to_vec()) }).collect()
+    }
+
+    /// The pack of `tree` as a release's (key frames, `settings`), reusing `reuse`'s members, `jobs` at once: its bytes,
+    /// what was written, and how many members were compressed.
+    fn release_pack(
+        d: &Path,
+        tree: &[Entry],
+        settings: &str,
+        reuse: &[(String, Vec<u8>)],
+        jobs: usize,
+    ) -> (Vec<u8>, Written, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let zstd = |raw: &[u8]| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            fast_zstd(raw)
+        };
+        let out = d.join("sources.pack");
+        let p = Packing { zstd: &zstd, settings: Some(settings.into()), reuse, jobs };
+        let w = write_with(&out, tree, &[], &p).unwrap();
+        (std::fs::read(&out).unwrap(), w, calls.into_inner())
+    }
+
+    fn a_tree(gpu: &[u8]) -> Vec<Entry> {
+        entries(&[
+            ("VERSION", b"nightly-2\n"),
+            ("host/a.c", &[1; 5000]),
+            ("gpu/vk/a.cpp", gpu),
+            ("third_party/sdl/a.c", &[3; 7000]),
+            ("third_party/zlib/z.c", &[4; 900]),
+        ])
+    }
+
+    #[test]
+    fn a_reused_member_is_the_bytes_compressing_it_again_gives() {
+        let d = scratch("reuse-same");
+        let tree = a_tree(b"gpu");
+        let (fresh, w, calls) = release_pack(&d, &tree, "zstd 1; -19", &[], 2);
+        assert_eq!((w.members, calls, w.reused), (5, 5, 0));
+        let old = reusable(&fresh).unwrap();
+        assert!(old.iter().all(|(_, b)| split_key(b).is_some()), "every member ends with its key");
+        let (again, w2, calls) = release_pack(&d, &tree, "zstd 1; -19", &old, 2);
+        assert_eq!(again, fresh, "the same bytes as compressing them again");
+        assert_eq!((calls, w2.reused, w2.reused_raw), (0, 5, w.raw));
+        let into = d.join("carried");
+        assert_eq!(unpack_into(&again, &into).unwrap(), 5, "and the reader reads it, key frames and all");
+        assert_eq!(std::fs::read(into.join("gpu/vk/a.cpp")).unwrap(), b"gpu");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_changed_member_or_other_settings_are_compressed_again() {
+        let d = scratch("reuse-changed");
+        let (first, _, _) = release_pack(&d, &a_tree(b"gpu"), "zstd 1; -19", &[], 2);
+        let old = reusable(&first).unwrap();
+        let changed = a_tree(b"gpu, changed");
+        let (got, w, calls) = release_pack(&d, &changed, "zstd 1; -19", &old, 2);
+        assert_eq!((calls, w.reused), (1, 4), "the changed member alone");
+        assert_eq!(got, release_pack(&d, &changed, "zstd 1; -19", &[], 2).0, "the bytes of a fresh pack");
+        // (another zstd, or other arguments: nothing taken)
+        let (_, w, calls) = release_pack(&d, &a_tree(b"gpu"), "zstd 2; -19", &old, 2);
+        assert_eq!((calls, w.reused), (5, 0));
+        // (a member whose key frame names this one's raw bytes but whose frame is another's: refused)
+        let mut lying = old.clone();
+        let (frame, key) = split_key(&lying[1].1).unwrap();
+        let mut other = fast_zstd(&member_bytes(&entries(&[("gpu/vk/a.cpp", b"else")])).unwrap()).unwrap();
+        assert_ne!(other, frame);
+        other.extend(key_frame(&key));
+        lying[1].1 = other;
+        let (got, w, calls) = release_pack(&d, &a_tree(b"gpu"), "zstd 1; -19", &lying, 2);
+        assert_eq!((calls, w.reused, got), (1, 4, first));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn members_made_at_once_give_the_bytes_of_one_after_another() {
+        let d = scratch("pool");
+        let tree = a_tree(b"gpu");
+        let (one, ..) = release_pack(&d, &tree, "s", &[], 1);
+        for jobs in [2, 3, 8, 64] {
+            assert_eq!(release_pack(&d, &tree, "s", &[], jobs).0, one, "{jobs} at once");
+        }
+        let out = d.join("plain.pack");
+        let w = write(&out, &tree, &[], &fast_zstd).unwrap();
+        let plain = std::fs::read(&out).unwrap();
+        assert!(reusable(&plain).unwrap().iter().all(|(_, b)| split_key(b).is_none()), "no key frames for this PC's");
+        assert_eq!((w.members, w.reused), (5, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_zstd_program_gives_the_same_frame_each_time() {
         if crate::tools::archive::zstd().is_err() {
@@ -1422,22 +1679,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[test]
-    fn a_pe_program_s_overlay_is_past_its_image() {
-        // (a PE with one section of 0x200 bytes at 0x200, no symbols)
-        let mut f = vec![0u8; 0x400];
+    /// A PE `len` bytes long with one section of 0x200 bytes at 0x200, no symbols, its FileAlignment 0x200.
+    fn tiny_pe(len: usize) -> Vec<u8> {
+        let mut f = vec![0u8; len];
         f[..2].copy_from_slice(b"MZ");
         f[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         f[0x80..0x84].copy_from_slice(b"PE\0\0");
         f[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // (sections)
         f[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes()); // (the optional header's size)
+        f[0x98 + 36..0x98 + 40].copy_from_slice(&0x200u32.to_le_bytes()); // (FileAlignment)
         f[0x98 + 60..0x98 + 64].copy_from_slice(&0x200u32.to_le_bytes()); // (SizeOfHeaders)
         let s = 0x98 + 0xF0;
         f[s + 16..s + 20].copy_from_slice(&0x200u32.to_le_bytes());
         f[s + 20..s + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        f
+    }
+
+    /// [`tiny_pe`] as llvm-mingw's lld links a program that keeps its COFF symbols (a developer's build): the symbols
+    /// and their string table after the section (to 0x431), then zeros up to the FileAlignment (0x600).
+    fn padded_pe() -> Vec<u8> {
+        let mut f = tiny_pe(0x600);
+        f[0x8C..0x90].copy_from_slice(&0x400u32.to_le_bytes()); // (PointerToSymbolTable)
+        f[0x90..0x94].copy_from_slice(&2u32.to_le_bytes()); // (NumberOfSymbols: 36 bytes)
+        f[0x424..0x428].copy_from_slice(&13u32.to_le_bytes()); // (the string table's size, with these 4 bytes)
+        f[0x428..0x431].copy_from_slice(b"longshot\0");
+        f
+    }
+
+    #[test]
+    fn a_pe_program_s_overlay_is_past_its_image() {
+        let f = tiny_pe(0x400);
         assert_eq!(image_end(&f), Some(0x400));
         let file = attach(&f, &a_pack()).unwrap();
         assert_eq!(carried_in(&file).unwrap().unwrap().0.start, 0x400);
         assert!(carried_in(&file[..file.len() - 3]).is_err());
+    }
+
+    #[test]
+    fn a_pe_program_s_zero_padding_to_its_file_alignment_carries_nothing() {
+        // (a developer's build on Windows: not a download cut short)
+        let f = padded_pe();
+        assert_eq!(image_end(&f), Some(0x600), "the zeros after the string table are the image's");
+        assert_eq!(carried_in(&f).unwrap(), None);
+        assert!(carried_in(&f[..0x500]).is_err(), "padding the file has not whole: cut short");
+    }
+
+    #[test]
+    fn a_pe_program_s_padding_with_a_byte_that_is_not_zero_is_refused() {
+        for at in [0x431, 0x5FF] {
+            let mut f = padded_pe();
+            f[at] = 1;
+            assert_eq!(image_end(&f), Some(0x431), "a byte at {at:#x}: past the image");
+            assert!(carried_in(&f).is_err(), "a byte at {at:#x}: bytes past the image but no trailer");
+            assert!(attach(&f, &a_pack()).is_err(), "a byte at {at:#x}");
+        }
+    }
+
+    #[test]
+    fn a_pack_is_attached_to_a_padded_pe_program() {
+        let p = a_pack();
+        let file = attach(&padded_pe(), &p).unwrap();
+        assert_eq!(carried_in(&file).unwrap().unwrap().0, 0x600..0x600 + p.len(), "the pack right after the padding");
+        assert_eq!(verify(&file).unwrap(), &p[..]);
+        assert!(attach(&file, &p).is_err(), "a program that carries a pack already is refused");
+        // (a program whose string table ends the file: the pack's first bytes are not taken for padding)
+        let file = attach(&padded_pe()[..0x431], &p).unwrap();
+        assert_eq!(carried_in(&file).unwrap().unwrap().0, 0x431..0x431 + p.len());
+        assert_eq!(verify(&file).unwrap(), &p[..]);
     }
 }

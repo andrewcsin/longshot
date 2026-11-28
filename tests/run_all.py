@@ -18,13 +18,15 @@ writes the results as JUnit XML. Standard library only: no package is installed 
 The shader recompiler's SPIR-V fixtures (tests/global_load_16, tests/native_suatom, tests/f2i_immediate) are three checks:
 each built with cmake (CC, CXX), its program run to emit the modules, and every module checked by spirv-val (Linux).
 
-A test says what it needs in its own file, with up to three top-level assignments of plain literals (after its
+A test says what it needs in its own file, with up to four top-level assignments of plain literals (after its
 docstring and imports). The runner reads them with ast and never imports the test; a test that declares none runs with
 no arguments and its own defaults.
 
     RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # its command-line arguments
     RUN_ALL_MODULES = ["zstandard"]                                       # Python packages it imports
     RUN_ALL_SKIP = {"windows": "needs spirv-val: checked on Linux"}       # OS ("linux", "windows") -> why it is skipped
+    RUN_ALL_ALONE = True                                                  # it measures time or CPU: run alone, after
+                                                                          # the others, one at a time
 
 {name} in an argument is a tool or folder find_tools looks for (cc, cxx, clang, vulkan_headers, spirv_headers, spirv_val,
 glslang, dav1d, cargo, llvm_mc, cmake; clang is a C compiler that is clang on every OS, $CLANG else PATH's, for the checks
@@ -40,6 +42,11 @@ OS's checks of 2 s or more, as CI last measured them (a check not in it counts a
 parts, which split the checks by those times so the parts take about as long (CI runs Windows in parts); every check is
 in exactly one part, whatever the times say, so stale times only make the parts uneven. After a full run on one OS,
 --write-times puts that run's times in the file, for that OS.
+
+Each check starts through tests/check_cache_boot.py, which sends its compiler calls (and the C++ checks' own) through
+tests/check_cache.py: a compile keyed by its preprocessed source, flags and compiler, kept in a folder shared by every
+worktree, so a compile done before is copied instead of run. The summary ends with its hits and misses.
+LONGSHOT_CHECK_CACHE=<dir> moves it; LONGSHOT_CHECK_CACHE=0 starts each check as `python -I -B <check>` again.
 
 The byte-compile of every tracked .py is listed as BYTE_COMPILE_ATOM, a name with no spaces, so it can be passed on a
 command line (--exact).
@@ -68,7 +75,7 @@ OS = "windows" if WINDOWS else "linux"
 
 # What a check needs is declared in the test file itself, as top-level literals the runner reads with ast (the test is
 # never imported): see the docstring above and read_declarations below.
-DECLARATIONS = ("RUN_ALL_ARGS", "RUN_ALL_MODULES", "RUN_ALL_SKIP")
+DECLARATIONS = ("RUN_ALL_ARGS", "RUN_ALL_MODULES", "RUN_ALL_SKIP", "RUN_ALL_ALONE")
 # (a list's or a dict's methods that change it in place: a declaration changed that way is not what the runner reads)
 MUTATORS = {"append", "extend", "insert", "remove", "pop", "clear", "update", "setdefault", "popitem", "sort",
             "reverse", "__setitem__", "__delitem__", "__iadd__", "__ior__"}
@@ -79,6 +86,15 @@ TIMES = os.path.join(ROOT, "tests", "run_all_times.json")
 BYTE_COMPILE_ATOM = "tests/byte_compile_tracked.py"
 DEFAULT_SECS = 1.0   # (a check not in TIMES: most take about that or less)
 TIMES_MIN = 2.0      # (--write-times keeps only the checks that took this long or longer)
+# (the checks' compiles through tests/check_cache.py; None when it is turned off, or not beside this file)
+BOOT = os.path.join(ROOT, "tests", "check_cache_boot.py")
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import check_cache
+except ImportError:
+    check_cache = None
+finally:
+    sys.path.pop(0)
 
 # Retired: the central tables these declarations replaced. They stay, empty, so that an entry a branch from before the
 # move adds here stops the run and says where it belongs, instead of being dropped without a word. Do not add to them.
@@ -155,6 +171,7 @@ class Check:
     def __init__(self, name, run, why_skip=None):
         self.name, self.run, self.why_skip = name, run, why_skip
         self.status, self.secs, self.output = "skip", 0.0, ""
+        self.alone = False
 
 
 class DeclarationError(Exception):
@@ -167,7 +184,7 @@ def read_declarations(path, rel, tools):
     why}}, empty where the test declares nothing. A file that does not parse declares nothing and says why in
     "unparsed" (its check fails with that, on every OS, without running); a bad declaration raises DeclarationError naming
     the file and line."""
-    found = {"args": [], "modules": [], "skip": {}, "unparsed": None}
+    found = {"args": [], "modules": [], "skip": {}, "alone": False, "unparsed": None}
     with open(path, "rb") as f:
         source = f.read()
     try:
@@ -238,6 +255,11 @@ def read_declarations(path, rel, tools):
                                                                                     ", ".join(OSES)))
             found["skip"] = dict(v)
             continue
+        if name == "RUN_ALL_ALONE":
+            if v is not True:
+                raise bad(node, "RUN_ALL_ALONE must be True (or not set)")
+            found["alone"] = True
+            continue
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             raise bad(node, "%s must be a list of strings" % name)
         if name == "RUN_ALL_ARGS":
@@ -285,7 +307,8 @@ def python_check(rel, decl, tools, timeout):
     missing += [m for m in decl["modules"] if importlib.util.find_spec(m) is None]
 
     def run():
-        return run_check([sys.executable, "-I", "-B", os.path.join(ROOT, rel)] + args, timeout)
+        boot = [BOOT] if cache_root() else []
+        return run_check([sys.executable, "-I", "-B"] + boot + [os.path.join(ROOT, rel)] + args, timeout)
     return run, missing
 
 
@@ -387,6 +410,22 @@ def end_check(root, token):
         time.sleep(0.005)
 
 
+def cache_root():
+    """The compile cache's folder (tests/check_cache.py), or None: turned off (LONGSHOT_CHECK_CACHE=0), or not here"""
+    if check_cache is None or not os.path.isfile(BOOT):
+        return None
+    return check_cache.root()
+
+
+def cached(argv):
+    """A compiler's command line through the compile cache, when it is on"""
+    base = cache_root()
+    if not base:
+        return argv
+    return [sys.executable, "-I", "-B", check_cache.__file__, "--cache", base,
+            "--stats", os.environ.get("LONGSHOT_CHECK_CACHE_STATS", ""), "--"] + argv
+
+
 def cpp_checks(tools, timeout):
     """gpu/vk/tests: the presentation rectangle (all of it), the lowering harness built and run over no programs
     (the programs it reads are dumped from the game, so here it only shows the lowering still compiles), the
@@ -398,7 +437,7 @@ def cpp_checks(tools, timeout):
         def run():
             with tempfile.TemporaryDirectory() as tmp:
                 exe = os.path.join(tmp, "t.exe")
-                r = run_check([cxx, "-std=c++20", *flags, os.path.join(ROOT, src), "-o", exe], timeout)
+                r = run_check(cached([cxx, "-std=c++20", *flags, os.path.join(ROOT, src), "-o", exe]), timeout)
                 if r.returncode:
                     return r
                 return run_check([exe] + [a.replace("{tmp}", tmp) for a in args], timeout)
@@ -727,6 +766,7 @@ def main():
         reason = decls[rel]["skip"].get(OS)
         run, missing = python_check(rel, decls[rel], tools, a.timeout)
         c = Check(rel, run)
+        c.alone = decls[rel]["alone"]
         if decls[rel]["unparsed"]:   # (no skip to read: the same failure on every OS, not run)
             c.run = lambda why=decls[rel]["unparsed"]: Result(1, (why + "\n").encode())
         elif reason and not a.no_skip and not picked(rel):
@@ -779,6 +819,12 @@ def main():
                 print(c.name)
         return 0
     rank = {name: i for i, name in enumerate(by_time([c.name for c in checks], times))}
+    stats = None
+    if cache_root():
+        check_cache.prune()
+        fd, stats = tempfile.mkstemp(prefix="check-cache-", suffix=".txt")
+        os.close(fd)
+        os.environ["LONGSHOT_CHECK_CACHE_STATS"] = stats   # (the checks' compiles each add a line: hit, miss or pass)
 
     def one(c):
         t = time.time()
@@ -800,10 +846,17 @@ def main():
     t0 = time.time()
     print("%d checks, %d skipped, %d at once (%s%s)" % (len(to_run), len(checks) - len(to_run), a.jobs, OS, part),
           flush=True)
+    # (RUN_ALL_ALONE: a check that measures time or CPU, run one at a time after the others, on an idle machine)
     with concurrent.futures.ThreadPoolExecutor(max(1, a.jobs)) as ex:
-        for c in concurrent.futures.as_completed([ex.submit(one, c) for c in to_run]):
+        for c in concurrent.futures.as_completed([ex.submit(one, c) for c in to_run if not c.alone]):
             c = c.result()
             print("%-7s %6.1fs  %s" % (c.status, c.secs, c.name), flush=True)
+    alone = [c for c in to_run if c.alone]
+    if alone:
+        print("%d checks alone, one at a time: %s" % (len(alone), ", ".join(c.name for c in alone)), flush=True)
+    for c in alone:
+        one(c)
+        print("%-7s %6.1fs  %s  (alone)" % (c.status, c.secs, c.name), flush=True)
     wall = time.time() - t0
 
     failed = [c for c in to_run if c.status != "pass"]
@@ -823,6 +876,15 @@ def main():
     for c in order:
         print("%-8s %8s  %s%s" % (c.status, "" if c.why_skip else "%.1fs" % c.secs, c.name,
                                   "  (%s)" % c.why_skip if c.why_skip else ""))
+    if stats:
+        try:
+            with open(stats, encoding="ascii", errors="replace") as f:
+                words = f.read().split()
+            os.remove(stats)
+        except OSError:
+            words = []
+        print("compile cache: %d hits, %d misses, %d passed through (%s)" % (
+            words.count("hit"), words.count("miss"), words.count("pass"), cache_root()))
     print(head, flush=True)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

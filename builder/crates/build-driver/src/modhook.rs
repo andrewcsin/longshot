@@ -62,6 +62,29 @@ impl Output {
     }
 }
 
+/// `--output <value>` (or `--output=<value>`) taken out of `args` before a `--`: the output asked, or the error's
+/// text. The others left as they were.
+pub fn take_output(args: &mut Vec<String>) -> Result<Option<Output>, String> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let Some(i) = args[..end].iter().position(|a| a == "--output" || a.starts_with("--output=")) else {
+        return Ok(None);
+    };
+    let value = match args[i].strip_prefix("--output=") {
+        Some(v) => {
+            let v = v.to_string();
+            args.remove(i);
+            v
+        }
+        None if i + 1 < end => {
+            let v = args.remove(i + 1);
+            args.remove(i);
+            v
+        }
+        None => return Err("--output needs a value".into()),
+    };
+    Output::parse(&value).map(Some)
+}
+
 /// Environment variables as pairs, name and value.
 pub type Env = Vec<(OsString, OsString)>;
 
@@ -218,6 +241,7 @@ mod tests {
     fn a_context_resolves_the_profile_and_its_game() {
         let d = scratch("resolve");
         let version = d.join("v");
+        std::fs::create_dir_all(version.join("profile/saves")).unwrap();
         let none = BuilderCx::resolve(&version, None, d.join("cache"), Output::Text, &no_play, &no_confirm);
         assert_eq!(none.profile_dir, version.join("profile"), "beside the program");
         assert_eq!((none.game_input, none.version_dir.as_path()), (None, version.as_path()));

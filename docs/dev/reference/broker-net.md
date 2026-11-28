@@ -43,7 +43,7 @@ makes a socket pair, hands one end to the game and runs `broker_net_serve` on th
 its poll loop, until the game closes it; then the next may be asked for. The sandbox's rules are not touched: the
 confined game makes no socket but `AF_UNIX`, and the net channel is a socket pair it was handed. The broker is not
 confined, and the engine's checks (grants, origins, the address rule and its pinning, redirects, limits) are what bound a
-mod there, as in-process, with one more: each grant is held to the mod's own `mod.json`, which the broker reads itself
+mod there, as in-process, with one more: each grant is held to the mod's own `mod.toml`, which the broker reads itself
 ([grants in the broker](#grants-in-the-broker)).
 
 **Neither end blocks the other for long.** The game's end never waits: a frame the socket cannot take now is kept, in
@@ -73,7 +73,7 @@ The net channel is a channel of its own, so its types have a space of their own,
 | Type | From | conn | Fields |
 |---|---|---|---|
 | 1 `HELLO` | game | 0 | `u32` version (2) |
-| 2 `GRANT` | game | 0 | `u32` mod, `u8` any (`net:*`), `u8` lan (`net.lan`), `u16` n, n × `str` origin (at most 64, 300 bytes each), `u16` nipc, nipc × `str` local endpoint pattern (at most 32), `str` id (the mod's, at most 256 bytes). Replaces what the mod had; nothing granted means its connections close. The broker holds it to the id's own `mod.json` ([below](#grants-in-the-broker)) |
+| 2 `GRANT` | game | 0 | `u32` mod, `u8` any (`net:*`), `u8` lan (`net.lan`), `u16` n, n × `str` origin (at most 64, 300 bytes each), `u16` nipc, nipc × `str` local endpoint pattern (at most 32), `str` id (the mod's, at most 256 bytes). Replaces what the mod had; nothing granted means its connections close. The broker holds it to the id's own `mod.toml` ([below](#grants-in-the-broker)) |
 | 3 `OPEN` | game | the new connection | `u32` mod, `u8` kind (0 fetch, 1 WebSocket, 2 local endpoint), `u32` timeout in ms (at most 120 s), `str` url (a local connection's endpoint), `str` method (fetch only), `str` protocols (WebSocket), `str` headers (`name: value\n` lines, at most 16 KiB), `str` body (fetch only, at most 1 MiB); a local connection's are all empty |
 | 4 `SEND` | game | a WebSocket or a local connection | `u8` binary, `str` data (at most 1 MiB; text must be UTF-8; a local connection's always binary, at most 64 KiB) |
 | 5 `CLOSE` | game | a connection | `u16` code, `str` reason (at most 123 bytes) |
@@ -150,7 +150,7 @@ and is refused the same way.
 ## Grants in the broker
 
 The game sends the grants, and a confined game taken over could send any. So the broker's engine (never the in-process
-one, whose game is not confined) holds each `GRANT` to what the mod's own `mod.json` declares, which the broker reads
+one, whose game is not confined) holds each `GRANT` to what the mod's own `mod.toml` declares, which the broker reads
 itself (`host/broker_grants.c`) each time a grant comes: from the profile's `mods/` (`LONGSHOT_PROFILE`), each
 `LONGSHOT_DEV_MODS` folder and the game folder's `system_mods/`, which the confined game can read and never write. The copies of the id it
 reads are the ones the loader could load (a folder directly in `mods/`, or at `<owner>/<name>/` of its id in an owner's
@@ -163,7 +163,7 @@ could claim a yes no player saw. So in a confined game a mod's optional network 
 granted or not; it works in a game that is not confined. A grant wider than that, or for an id no manifest has, grants
 nothing: the broker says so on its standard error (`broker: refused mod <n>'s network grant`), the mod's connections
 close, and each open is refused with `refused` and the reason ("the broker refused the mod's grant: net:* is not among
-its mod.json's required permissions"). A mod installed while the game runs is read when its grant comes, so hot reload
+its mod.toml's required permissions"). A mod installed while the game runs is read when its grant comes, so hot reload
 needs nothing more; a grant that takes everything back reads nothing. What it does not hold: which of the required
 permissions the player said yes to, and whether the mod is on. Those are the profile's `profile.json`'s, which the confined game writes,
 so a game taken over can still use what an installed mod requires (and the shipped `system/discord`'s Discord sockets,
@@ -182,7 +182,7 @@ the network does not. The engine checks again, whoever asks:
   (`game/game.h` `game_system_ipc`, the build's table of the system mods' `"ipc"` lists,
   `game/crates/longshot-game/src/net.rs`: `bnet_ipc_allowed`). This is the check a game taken over cannot pass: confined, it could otherwise grant itself any
   socket of the player's and have the broker open it. The broker also holds the patterns to the system mod's own
-  `mod.json` ([grants in the broker](#grants-in-the-broker)), so a player's mod is never granted one. Offering `ipc` to a
+  `mod.toml` ([grants in the broker](#grants-in-the-broker)), so a player's mod is never granted one. Offering `ipc` to a
   player's mod later needs this list widened from what the broker reads itself (not the game's word).
 - **Limits** (`host/broker_net.h`, per mod): 4 local connections at once (`limit`), 40 connect attempts in 10 s (each
   `OPEN` counted, refused or not: `limit`), 64 KiB a send and 256 KiB a second each way (receiving paced; past twice the

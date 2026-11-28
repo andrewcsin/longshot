@@ -1,4 +1,4 @@
-/* (longshot) What a mod may be granted of mods' network, from its own manifest (mod.toml or mod.json), read by the
+/* (longshot) What a mod may be granted of mods' network, from its own manifest (mod.toml), read by the
    broker: host/broker_grants.h. The manifests and the packages are read by the game side's readers (game/game.h
    game_manifest_net, game_folder_manifest, game_package_manifest: the loader's own), the folders walked here. */
 #ifdef _WIN32
@@ -195,7 +195,7 @@ static void list_close(Lister *l) {
 /* the mods under dir (rel: its path under the mods folder, "" the root), as the loader finds them */
 static void walk(const char *dir, const char *rel, int depth, const char *id, BgrBound *b) {
     int is_mod = 0;
-    char *text = game_folder_manifest(dir, &is_mod);   /* (mod.toml or mod.json, as JSON: the loader's reader) */
+    char *text = game_folder_manifest(dir, &is_mod);   /* (mod.toml, as JSON: the loader's reader) */
     if (is_mod) {   /* (a mod: nothing below it is one) */
         if (text && *rel && folder_matches(rel, id)) take(text, strlen(text), id, 0, b);
         game_free(text);

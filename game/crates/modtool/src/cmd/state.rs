@@ -59,7 +59,7 @@ fn kind_name(st: &ModsState, r: &Row) -> &'static str {
     }
 }
 
-/// A row's manifest whole: a built-in Rust mod's `mod.json` read again with its settings (the loader keeps its id,
+/// A row's manifest whole: a built-in Rust mod's `mod.toml` read again with its settings (the loader keeps its id,
 /// name, version and permissions alone), else the copy the loader chose or found first.
 fn manifest_of(st: &ModsState, r: &Row) -> Option<ModManifest> {
     if matches!(r.kind, RowKind::NativeSystem(_)) {
@@ -372,7 +372,7 @@ fn why_of(m: &Value) -> String {
 
 /// `mod resolve`: `{format, game, order, off, needs}`, the resolver's answer at the next start. `order`: the ids that
 /// load, in load order. `off`: each mod that is on and does not load, `{id, reason, other, text}`: the resolver's
-/// reason code (`not-installed`, `dependency-missing`, `claim`, ...), or the loader's own, `broken` (its `mod.json`
+/// reason code (`not-installed`, `dependency-missing`, `claim`, ...), or the loader's own, `broken` (its `mod.toml`
 /// is refused, or two copies claim its id) or `held` (its code waits for its warning or a build); `other` the mod,
 /// feature, build or claim the reason names; `text` the Mods tab's words. `needs`: for each manifest mod that is on,
 /// its dependencies on other mods, `[{dep: {kind, id, range}, state, have}]`, `state` `loads`, `wrong-version`,

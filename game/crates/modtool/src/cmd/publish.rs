@@ -254,7 +254,7 @@ fn add_release(file: &mut RepoFile, offer: &RepoMod, release: &Release) -> Resul
         Some(m) => {
             if m.releases.iter().any(|r| r.version == release.version) {
                 return Err(Error::Failed(format!(
-                    "{} {} is published already: a release never changes (raise the version in mod.json)",
+                    "{} {} is published already: a release never changes (raise the version in mod.toml)",
                     offer.id, release.version
                 )));
             }
@@ -333,12 +333,22 @@ mod tests {
     use crate::net::{FakeNet, FakeRepo, LocalGit};
     use crate::testing::{FakeBuilder, Scratch};
 
-    const MANIFEST: &str = r#"{"id": "mooki/pub-test", "name": "Pub Test", "version": "1.2.0", "license": "MIT",
-        "api": "0.1", "runtime": "js", "entry": "src/main.ts", "game": {"builds": ["*"]}, "permissions": []}"#;
+    const MANIFEST: &str = r#"id = "mooki/pub-test"
+name = "Pub Test"
+version = "1.2.0"
+license = "MIT"
+api = "0.1"
+runtime = "js"
+entry = "src/main.ts"
+permissions = []
+
+[game]
+builds = ["*"]
+"#;
     const MAIN: &str = "import log from \"longshot/log\";\nlog.info(\"hi\");\n";
 
     fn a_mod(s: &Scratch) {
-        s.write("mod.json", MANIFEST);
+        s.write("mod.toml", MANIFEST);
         s.write("src/main.ts", MAIN);
     }
 
@@ -370,7 +380,7 @@ mod tests {
         let net = Rc::new(FakeNet::default());
         let mut repo = FakeRepo { branch: "main".into(), ..FakeRepo::default() };
         let commit =
-            repo.commit(&[("mods/hud/mod.json", MANIFEST.as_bytes()), ("mods/hud/src/main.ts", MAIN.as_bytes())]);
+            repo.commit(&[("mods/hud/mod.toml", MANIFEST.as_bytes()), ("mods/hud/src/main.ts", MAIN.as_bytes())]);
         net.serve_git("https://git.example/a/mods.git", repo);
         let local = LocalGit {
             commit: commit.clone(),
@@ -428,14 +438,14 @@ mod tests {
         assert!(matches!(r, Err(Error::Failed(_))), "{text}");
         assert_eq!(std::fs::read(repo_dir.join(repo::INDEX)).expect("the index"), bytes);
         // (a new version: its URL from the repo's own, added beside the first)
-        s.write("mod.json", MANIFEST.replace("1.2.0", "1.3.0"));
+        s.write("mod.toml", MANIFEST.replace("1.2.0", "1.3.0"));
         let (r, text) = b.run(&["publish", &dir, "--repo", &repo_s, "--key", &key_s]);
         assert!(r.is_ok(), "{text}");
         let bytes = std::fs::read(repo_dir.join(repo::INDEX)).expect("the index");
         repo::verify(&bytes, &std::fs::read(repo_dir.join(repo::SIG)).expect("sig"), &public).expect("signed again");
         assert_eq!(repo::parse(&bytes).expect("a good index").mods[0].releases.len(), 2);
         // (another key is not the repo's)
-        s.write("mod.json", MANIFEST.replace("1.2.0", "1.4.0"));
+        s.write("mod.toml", MANIFEST.replace("1.2.0", "1.4.0"));
         let other = site.write("other.key", [7u8; 32]);
         let (r, _) = b.run(&["publish", &dir, "--repo", &repo_s, "--key", &other.to_string_lossy()]);
         assert!(r.is_err());

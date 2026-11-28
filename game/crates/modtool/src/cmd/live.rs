@@ -2,7 +2,7 @@
 //! `reload`, `restart`, `stop`, `eval`, `shot`, `press`, `stick`, `sequence`, `teleport`, `wait` and `raw`.
 //!
 //! Each takes `--socket ADDR` (default `HOS_CONTROL`, else the address `mod run` gives the game). A mod's id is the
-//! one given, else the `mod.json` of `--mod DIR`, else of the folder here. `--output json`'s result is the bridge's
+//! one given, else the `mod.toml` of `--mod DIR`, else of the folder here. `--output json`'s result is the bridge's
 //! reply (`status`: `{"status", "mods"}`); a refusal's code is the error's code.
 
 use std::ffi::OsString;
@@ -74,7 +74,7 @@ fn number(a: &Args, cmd: &str, option: &str, default: u64, lo: u64) -> Result<u6
     }
 }
 
-/// The mod's id: `given`, else the `mod.json` of `--mod DIR` (else of the folder here).
+/// The mod's id: `given`, else the `mod.toml` of `--mod DIR` (else of the folder here).
 fn mod_id(given: Option<&str>, a: &Args) -> Result<String> {
     if let Some(id) = given {
         return Ok(id.to_owned());
@@ -82,7 +82,7 @@ fn mod_id(given: Option<&str>, a: &Args) -> Result<String> {
     let dir = Path::new(a.value("--mod").unwrap_or("."));
     let m = ModDir::open(dir).map_err(|_| {
         Error::Usage(format!(
-            "no mod's id: give one (owner/name), or run this in a mod's folder (no mod.json in {})",
+            "no mod's id: give one (owner/name), or run this in a mod's folder (no mod.toml in {})",
             dir.display()
         ))
     })?;
@@ -226,7 +226,7 @@ fn restart(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     if a.has("--manifest") {
         a.at_most("restart", 0)?;
         let r = b.request("relaunch", json!({}), SHORT)?;
-        out.line("the game starts again, to read mod.json (mod status answers once it is up)");
+        out.line("the game starts again, to read mod.toml (mod status answers once it is up)");
         out.result(r);
         return Ok(());
     }
@@ -537,9 +537,11 @@ mod tests {
     fn log_reload_and_restart_name_the_mod() {
         let s = Scratch::new("live-mod");
         s.write(
-            "mod/mod.json",
-            r#"{"id": "me/hud", "name": "Hud", "version": "1.0.0", "license": "MIT", "api": "0.1",
+            "mod/mod.toml",
+            crate::testing::toml_of(
+                r#"{"id": "me/hud", "name": "Hud", "version": "1.0.0", "license": "MIT", "api": "0.1",
                 "runtime": "js", "entry": "src/main.ts", "game": {"builds": ["*"]}, "permissions": []}"#,
+            ),
         );
         let fake = game(s.path());
         let b = FakeBuilder::new("live-mod");

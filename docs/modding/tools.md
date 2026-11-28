@@ -30,7 +30,7 @@ Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [o
 The exit status is 0, 1 (a failure: a problem found, a test failed), 2 (a usage error) or 77 (a tool it needs is not
 installed: `check --types` without tsgo). `run`'s is the game's.
 
-A command that takes a mod's folder takes it as its first argument: the folder with `mod.toml` or `mod.json` ([exactly one](manifest.md#modtoml-or-modjson); default: the one you
+A command that takes a mod's folder takes it as its first argument: the folder with `mod.toml` ([the manifest](manifest.md#modtoml); default: the one you
 are in).
 
 | Command | What it does |
@@ -74,7 +74,7 @@ A new mod in the folder (made when it is not there): `mod.toml` (its first line,
 manifest's [schema](#schema) for taplo and Even Better TOML), `src/main.ts` (it logs Link's hearts: change it into yours), `tsconfig.json` for TypeScript 7,
 `types/` (as [`types`](#types) writes it), a `.gitignore` and a README. The
 id is `--id`'s (`owner/name`; `owner.name` is taken too), else `local/<the folder's name>`: the owner `local` is for a
-mod never published, and `longshot` and `system` are Longshot's own. A folder that has a `mod.toml` or `mod.json` already is refused;
+mod never published, and `longshot` and `system` are Longshot's own. A folder that has a `mod.toml` already is refused;
 a file of the others that is there already is kept.
 
 Result: `{"id", "dir", "written": [...], "kept": [...]}`.

@@ -62,7 +62,7 @@ def die(text, code=2):
 
 
 def mods_of(target):
-    """The mod folders a target holds: itself when it has a manifest (mod.toml or mod.json), else each folder of it
+    """The mod folders a target holds: itself when it has a manifest (mod.toml), else each folder of it
     that has one (not the names the game's mods folder leaves off: a leading '.', '_' or '-')"""
     target = os.path.abspath(target)
     if mod_manifest.has(target):
@@ -314,7 +314,7 @@ def cmd_game_tests(a):
         die("--timeout: 30 seconds or more")
     plan = plan_of(a)
     if not plan["mods"]:
-        die("no mod in %s (a folder with mod.toml or mod.json, or a folder of them)" % plan["target"], 3)
+        die("no mod in %s (a folder with mod.toml, or a folder of them)" % plan["target"], 3)
     if len(os.path.join(plan["folder"], "mod-tests")) + len("-99") > OUT_MAX:
         die("the run's folder %s is too long for HOS_MOD_TESTS_OUT (%d bytes at most): set LONGSHOT_DEV_HOME shorter"
             % (plan["folder"], OUT_MAX))
@@ -342,7 +342,7 @@ def add_commands(sub):
     """`dev.py game-tests`"""
     p = sub.add_parser("game-tests", help="a mod's own tests (or a folder of mods') in the real game, through the queue",
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
-    p.add_argument("target", help="a mod folder (with mod.toml or mod.json), or a folder of mods")
+    p.add_argument("target", help="a mod folder (with mod.toml), or a folder of mods")
     p.add_argument("--runtime", metavar="DIR", help="the runtime to run (default rt-<checkout>, else rt-base)")
     p.add_argument("--save", default=DEFAULT_SAVE, help="the repository save the run starts from (default %(default)s)")
     p.add_argument("--window", action="store_true", help="a window to watch the run in (default: none, HOS_HEADLESS=1)")

@@ -56,7 +56,7 @@ Arguments in *italics* are optional. "Game" says whether the game may send the o
 | `source_order` | `urls` (every source once) | the new `sources` list | no |
 | `source_refresh` | *`url`* (none: every source) | the `sources` list (only the one named) | no |
 
-A source is a git URL (a repo with `longshot-repo.json` at its root, or a single mod with `mod.json` at its root or at
+A source is a git URL (a repo with `longshot-repo.json` at its root, or a single mod with `mod.toml` at its root or at
 `path`) or an HTTPS URL (a `longshot-repo.json`, or an `.lsmod`). A repo's file is signed
 (`longshot-repo.json.sig`, Ed25519 over its bytes); a changed key is refused (`key_changed`) until `source_add` is sent
 again with `accept_key`. The repo format is in the modding spec's chapter 15.
@@ -148,7 +148,7 @@ trust themselves, and `set_mods` never changes a mod's `granted` list or the tru
 
 `permissions` names what to grant on Accept (the Mods tab's permission page). The game is untrusted, so before
 anything is shown: at most as many names as the schema has permissions (`TRUST_PERMISSIONS_MAX`), each a permission
-the schema knows (else `bad_args`) and one the mod's `mod.json` declares, in `permissions` or `optionalPermissions`
+the schema knows (else `bad_args`) and one the mod's `mod.toml` declares, in `permissions` or `optionalPermissions`
 (else `refused`): nothing it did not declare is ever granted. Each grant is a fact of the window ("Granted on
 Accept"); only Accept writes it, an unsafe one into `trust.json`'s `granted`, a safe one into the profile entry's
 `granted`.

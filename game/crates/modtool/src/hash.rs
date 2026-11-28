@@ -33,10 +33,10 @@ mod tests {
 
     #[test]
     fn the_order_given_does_not_matter_and_it_is_the_system_mods_hash() {
-        let a = of_files([("mod.json", &b"{}"[..]), ("src/main.ts", &b"x"[..])]);
-        let b = of_files([("src/main.ts", &b"x"[..]), ("mod.json", &b"{}"[..])]);
+        let a = of_files([("mod.toml", &b"{}"[..]), ("src/main.ts", &b"x"[..])]);
+        let b = of_files([("src/main.ts", &b"x"[..]), ("mod.toml", &b"{}"[..])]);
         assert_eq!(a, b);
-        let list = format!("mod.json\n{}\nsrc/main.ts\n{}\n", mods_stamp::hex(&mods_stamp::sha256(b"{}")), {
+        let list = format!("mod.toml\n{}\nsrc/main.ts\n{}\n", mods_stamp::hex(&mods_stamp::sha256(b"{}")), {
             mods_stamp::hex(&mods_stamp::sha256(b"x"))
         });
         assert_eq!(a, mods_stamp::hex(&mods_stamp::sha256(list.as_bytes())));

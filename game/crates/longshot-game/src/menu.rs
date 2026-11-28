@@ -488,7 +488,7 @@ mod tests {
 
     /// Every system mod's row keeps the place it had on screen (the Game settings mod's table, gone now that each
     /// declaration says its own): tests/menu_places.tsv, by key, owner, tab, section, order and anchor. A script system
-    /// mod's row is its `mod.json`'s setting with that `place`.
+    /// mod's row is its `mod.toml`'s setting with that `place`.
     #[test]
     fn every_system_mods_row_keeps_its_place() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

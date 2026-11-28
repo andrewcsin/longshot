@@ -1490,7 +1490,7 @@ pub fn parse_rows(text: &str, place: &str, references: bool) -> Result<Vec<Row>,
                 if !references {
                     return Err(err(
                         "site: a row naming another owner's site is a player mod's; a built-in mod lists the core's \
-                         sites it uses in its mod.json's sites"
+                         sites it uses in its mod.toml's sites"
                             .into(),
                     ));
                 }

@@ -355,7 +355,7 @@ mod tests {
             std::fs::write(p, bytes).unwrap();
         };
         for m in ["one", "two"] {
-            put(&format!("mods/{m}/mod.json"), format!(r#"{{"id":"x/{m}","permissions":["exefs"]}}"#).as_bytes());
+            put(&format!("mods/{m}/mod.toml"), format!("id = \"x/{m}\"\npermissions = [\"exefs\"]\n").as_bytes());
             put(&format!("mods/{m}/exefs/E0.ips"), b"PATCHEOF");
         }
         put("mods/old/exefs/E0.ips", b"PATCHEOF");

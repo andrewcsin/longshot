@@ -1,4 +1,4 @@
-//! A mod's snapshot's layout: the values and small tables its `mod.json` declares (`"snapshot"`), by name and type,
+//! A mod's snapshot's layout: the values and small tables its `mod.toml` declares (`"snapshot"`), by name and type,
 //! each element one 64-bit word. Read by the manifest's reader, the rules' reader ([`crate::rules`]) and the game's
 //! cells (`game_sites::snapshot`), which hold the words.
 
@@ -67,7 +67,7 @@ pub struct Field {
     pub at: usize,
 }
 
-/// A snapshot's layout, as its `mod.json` declares it.
+/// A snapshot's layout, as its `mod.toml` declares it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Layout {
     fields: Vec<Field>,

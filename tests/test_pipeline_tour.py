@@ -36,7 +36,7 @@ from menu_model_fixture import menu_sources  # noqa: E402
 RUN_ALL_SKIP = {"windows": "the tour runs on Linux (/proc, the bridge's Unix socket): checked on Linux"}
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml)
 from devtools import mod_manifest  # noqa: E402
 TOUR = ROOT / "scripts" / "pipeline_tour.py"
 bridge = drive = lists = memory = route = vkprofile = None   # (the client and the tour's parts: main imports them)

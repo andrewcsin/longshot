@@ -381,7 +381,7 @@ mod tests {
         // (the profile has Grass already: imported, its files the same)
         let mods = s.path().join("profile/mods");
         s.write("profile/mods/local~grass/romfs/a.bin", "a");
-        s.write("profile/mods/local~grass/mod.json", "{}");
+        s.write("profile/mods/local~grass/mod.toml", "");
         let r = scan(&Places { getenv: &env, windows: false }, Some(&mods));
         let names: Vec<&str> = r["emulators"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Eden / Lichii / Frizti (Fritchii) / Orchid / PokeDinner", "Ryujinx"]);

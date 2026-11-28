@@ -1,11 +1,11 @@
 //! The native mods' registry, made by this crate's `build.rs` from `game/mods/*/` (each folder with a `Cargo.toml` is
-//! a built-in Rust mod, each with no crate and no runtime its declarations alone): [`NATIVE_MODS`], each mod's folder's name, its embedded `mod.json`, that file parsed once
+//! a built-in Rust mod, each with no crate and no runtime its declarations alone): [`NATIVE_MODS`], each mod's folder's name, its embedded `mod.toml`, that file parsed once
 //! into the `&'static Manifest` the loader, the menu and the input read, and its constructor, which only the loader's
 //! start of the mod calls; and [`NATIVE_ENGINE`], the engine callbacks of the crates that have them
-//! (`hooks::ENGINE_CALLBACKS`). A bad `mod.json` fails the build, naming the mod and the reader's error.
+//! (`hooks::ENGINE_CALLBACKS`). A bad `mod.toml` fails the build, naming the mod and the reader's error.
 //!
 //! This is the one place that makes the native mods (`tests/registry.rs` holds the crate to it). Adding a built-in
-//! Rust mod is its folder (`mod.json`, `Cargo.toml` as `sysmod-<name>`, its `lib.rs` with one `api::native_mod!`
+//! Rust mod is its folder (`mod.toml`, `Cargo.toml` as `sysmod-<name>`, its `lib.rs` with one `api::native_mod!`
 //! line) and its crate in the workspace's members and `[workspace.dependencies]` and this crate's `[dependencies]`
 //! (`docs/modding/system-mods.md`). A mod of settings alone is its folder's `mod.toml`.
 
@@ -15,7 +15,7 @@ include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 mod tests {
     use super::*;
 
-    /// Every built-in mod's `mod.json` parses (the build checked it already) into a manifest of its folder's id, and
+    /// Every built-in mod's `mod.toml` parses (the build checked it already) into a manifest of its folder's id, and
     /// its text is the one the registry embedded.
     #[test]
     fn every_built_in_mod_is_in_the_registry_by_its_folder() {

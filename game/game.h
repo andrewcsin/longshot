@@ -505,7 +505,7 @@ int game_pad_route_rumble(int route);
 
 /* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
    game's memory) */
-/* The build's system mods' IPC endpoints' patterns (their mod.json's "ipc"), the only endpoints the network engine
+/* The build's system mods' IPC endpoints' patterns (their mod.toml's "ipc"), the only endpoints the network engine
    opens: pattern i (static), 0 past the last. Any thread, any process */
 int game_system_ipc(int i, const char **pattern);
 
@@ -554,7 +554,7 @@ void game_free(void *p);
    executable started again, where game_init never runs. Any thread, any process */
 /* Whether id is a mod's id ("owner/name", as the loader takes one): 1 or 0 */
 int game_mod_id_valid(const char *id);
-/* What a mod.json's text (len bytes) declares of mods' network, when it is id's manifest (system: a system mod's, read as
+/* What a manifest's JSON text (len bytes) declares of mods' network, when it is id's manifest (system: a system mod's, read as
    the loader reads system_mods/): each required permission that is a network one ("net:*", "net.lan", "net:<origin>",
    "ipc"; never an optional one) to each(ctx, GAME_NET_PERMISSION, it), then, for a system mod that requires ipc, each of
    its "ipc" patterns to each(ctx, GAME_NET_IPC, it); the strings valid for the call. 1, or 0 (nothing called) when it
@@ -562,10 +562,10 @@ int game_mod_id_valid(const char *id);
 enum { GAME_NET_PERMISSION = 0, GAME_NET_IPC = 1 };
 int game_manifest_net(const char *text, size_t len, const char *id, int system,
                       void (*each)(void *ctx, int kind, const char *text), void *ctx);
-/* A package's (a .lsmod, or a .zip with mod.toml or mod.json at its root; path UTF-8) manifest of at most 1 MiB, as JSON
+/* A package's (a .lsmod, or a .zip with mod.toml at its root; path UTF-8) manifest of at most 1 MiB, as JSON
    text: freed with game_free; NULL when it has none or it cannot be read */
 char *game_package_manifest(const char *path);
-/* A mod folder's (dir UTF-8) manifest, mod.toml or mod.json of at most 1 MiB, as JSON text: freed with game_free; NULL
+/* A mod folder's (dir UTF-8) manifest, mod.toml of at most 1 MiB, as JSON text: freed with game_free; NULL
    when it has none or it cannot be read (both files, not TOML or JSON). *found (when not NULL): 1 when the folder has
    a manifest file at all, read or not, else 0 */
 char *game_folder_manifest(const char *dir, int *found);

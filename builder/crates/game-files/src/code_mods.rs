@@ -1,5 +1,5 @@
 //! The manifest mods that bring code of their own (the unsafe tier: docs/modding/unsafe.md), as the build
-//! finds them in a launcher profile: a folder with `mod.json` under the profile's `mods/`, its id and permissions, its
+//! finds them in a launcher profile: a folder with `mod.toml` under the profile's `mods/`, its id and permissions, its
 //! code files (its `sites.toml`, and its `exefs/` patch files when it holds the permission `exefs`), the hash of them
 //! the player accepts, and the profile's `trust.json` that keeps each acceptance (`profile_mods`).
 //!
@@ -37,9 +37,9 @@ pub fn game_folder(version: &Path, mods: Option<&str>) -> PathBuf {
     version.join(BUILDS).join(mods.unwrap_or(DEFAULT_BUILD))
 }
 
-/// A mod's own hook sites, beside its `mod.json`.
+/// A mod's own hook sites, beside its `mod.toml`.
 pub const SITES: &str = "sites.toml";
-/// The most bytes a `mod.json` the build reads (the game's `MANIFEST_MAX`).
+/// The most bytes a `mod.toml` the build reads (the game's `MANIFEST_MAX`).
 pub const MANIFEST_MAX: u64 = 1 << 20;
 /// The most bytes of a `sites.toml` (a larger one is not read: the game's `SITES_MAX`).
 pub const SITES_MAX: u64 = 1 << 20;
@@ -90,7 +90,7 @@ pub fn id_valid(id: &str) -> bool {
     matches!(id.split_once('/'), Some((o, n)) if part(o) && part(n))
 }
 
-/// (id, permissions) of the manifest in `dir` (`mod.toml` or `mod.json`, exactly one), or `None` when it is not one
+/// (id, permissions) of the manifest in `dir` (`mod.toml`), or `None` when it is not one
 /// the game reads.
 pub fn manifest(dir: &Path) -> Option<(String, Vec<String>)> {
     let max = usize::try_from(MANIFEST_MAX).ok()?.checked_sub(1)?;
@@ -116,7 +116,7 @@ pub fn folder_matches(rel: &str, id: &str) -> bool {
 }
 
 /// The manifest mods' folders under `root`, up to four deep (`.`, `-`, `_` left out), as the game walks them: a
-/// folder with a manifest (`mod.toml` or `mod.json`) is a mod (nothing below it is looked at), and so is one of the
+/// folder with a manifest (`mod.toml`) is a mod (nothing below it is looked at), and so is one of the
 /// emulators' layout (`romfs`, `exefs`, `cheats`), which is not a manifest mod. A folder whose manifest cannot be read, or that sits where its
 /// id does not say, is left out, as the game leaves it.
 pub fn find(root: &Path) -> Vec<ManifestMod> {
@@ -311,7 +311,7 @@ pub fn current_stamp(game: &Path, profile: Option<&Path>) -> mods_stamp::Stamp {
 const SWITCH_TABLE_MAX: u64 = 64 << 20;
 
 /// The manifest mods of the profile at `profile` whose ExeFS patches and code modules the build reads (name, folder,
-/// on: [`patches::Mod`]), in the list's order: a mod's `exefs/` is taken only when its `mod.json` asks for [`EXEFS`]
+/// on: [`patches::Mod`]), in the list's order: a mod's `exefs/` is taken only when its `mod.toml` asks for [`EXEFS`]
 /// and the player accepted its code as it is now ([`code_hash`]: the Mods tab's warning); without both its files are
 /// not read (the game holds the mod until then). Every mod left out goes to `log`, with why.
 pub fn exefs_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<patches::Mod> {
@@ -323,7 +323,7 @@ pub fn exefs_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<pa
         }
         if !m.holds(EXEFS) {
             log(format!(
-                "exefs: {}: its exefs patches are not applied: its mod.json does not ask for the permission exefs",
+                "exefs: {}: its exefs patches are not applied: its mod.toml does not ask for the permission exefs",
                 m.id
             ));
             continue;
@@ -363,7 +363,7 @@ mod tests {
     fn the_code_hash_is_the_games() {
         let d = crate::nup::tests::scratch("code-mods");
         std::fs::create_dir_all(d.join("m/exefs")).unwrap();
-        std::fs::write(d.join("m/mod.json"), br#"{"id":"a/b","permissions":["exefs","hooks.unsafe"]}"#).unwrap();
+        std::fs::write(d.join("m/mod.toml"), b"id = \"a/b\"\npermissions = [\"exefs\", \"hooks.unsafe\"]\n").unwrap();
         std::fs::write(d.join("m/sites.toml"), b"format = 1\n").unwrap();
         std::fs::write(d.join("m/exefs/x.ips"), b"PATCHEOF").unwrap();
         let (id, permissions) = manifest(&d.join("m")).unwrap();
@@ -392,7 +392,7 @@ mod tests {
         let d = crate::nup::tests::scratch("code-mods-order");
         for (dir, id) in [("mods/one", "x/one"), ("mods/x/two", "x/two"), ("mods/y/z", "x/wrong")] {
             std::fs::create_dir_all(d.join(dir)).unwrap();
-            std::fs::write(d.join(dir).join("mod.json"), format!("{{\"id\":\"{id}\"}}")).unwrap();
+            std::fs::write(d.join(dir).join("mod.toml"), format!("id = \"{id}\"\n")).unwrap();
         }
         std::fs::create_dir_all(d.join("mods/emu/exefs")).unwrap();
         std::fs::write(d.join("profile.json"), br#"{"v":1,"mods":[{"id":"x/two","on":false}]}"#).unwrap();
@@ -411,13 +411,14 @@ mod tests {
     }
 
     #[test]
-    fn a_mod_toml_is_a_manifest_and_both_files_are_none() {
+    fn a_mod_toml_is_a_manifest_and_a_mod_json_none() {
         let d = crate::nup::tests::scratch("code-mods-toml");
         std::fs::create_dir_all(d.join("t")).unwrap();
         std::fs::write(d.join("t/mod.toml"), b"id = \"a/t\"\npermissions = [\"exefs\"]\n").unwrap();
         assert_eq!(manifest(&d.join("t")), Some(("a/t".to_owned(), vec![EXEFS.to_owned()])));
         assert_eq!(find(&d).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a/t"]);
-        // (both: the game refuses the folder, so the build takes nothing of it)
+        // (a mod.json is no manifest: the game takes nothing of the folder, nor does the build)
+        std::fs::remove_file(d.join("t/mod.toml")).unwrap();
         std::fs::write(d.join("t/mod.json"), br#"{"id":"a/t"}"#).unwrap();
         assert_eq!(manifest(&d.join("t")), None);
         assert!(find(&d).is_empty());
@@ -433,9 +434,9 @@ mod tests {
             std::fs::write(p, bytes).unwrap();
         };
         put("mods/emu/exefs/E0.ips", b"PATCHEOF");
-        put("mods/code/mod.json", br#"{"id":"a/code","permissions":["exefs"]}"#);
+        put("mods/code/mod.toml", b"id = \"a/code\"\npermissions = [\"exefs\"]\n");
         put("mods/code/exefs/E0.ips", b"PATCHEOF");
-        put("mods/bare/mod.json", br#"{"id":"a/bare"}"#);
+        put("mods/bare/mod.toml", b"id = \"a/bare\"\n");
         put("mods/bare/exefs/E0.ips", b"PATCHEOF");
         put("profile.json", br#"{"v":1,"mods":[{"id":"a/code","on":true}]}"#);
         let take = |log: &mut Vec<String>| {

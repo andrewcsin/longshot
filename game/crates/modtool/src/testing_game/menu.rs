@@ -34,7 +34,7 @@ fn int(v: &J, k: &str, otherwise: i32) -> i32 {
 }
 
 /// A test's declaration (`{ page, section?, kind, key, label, help?, lo?, hi?, step?, default?, choices?, verb?,
-/// confirm? }`) as a setting of `mod.json`'s: a toggle, a choice of its choices (else one a value from 0 to `hi`, 3
+/// confirm? }`) as a setting of `mod.toml`'s: a toggle, a choice of its choices (else one a value from 0 to `hi`, 3
 /// unless given), a slider, a button, a text, a binding.
 fn setting_of(d: &J) -> Result<J, String> {
     let key = text(d, "key");

@@ -19,7 +19,7 @@ use toml::Table;
 
 /// The owner of the core's sites (`game/sites/sites.toml`), as [`Tables::owned_definitions`] names it.
 pub const CORE: &str = "core";
-/// A folder's sites file, beside a mod's `mod.json`.
+/// A folder's sites file, beside a mod's `mod.toml`.
 pub const DEFINITIONS: &str = "sites.toml";
 
 /// Why the tables cannot be read.

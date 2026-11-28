@@ -31,7 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml or mod.json)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))   # (devtools.mod_manifest: a mod's mod.toml)
 from devtools import mod_manifest  # noqa: E402
 from compiler_command import compiler_command, windows_arguments  # noqa: E402
 import test_bound_keys  # noqa: E402  (its PRELUDE and the helpers that cut code out of a source)

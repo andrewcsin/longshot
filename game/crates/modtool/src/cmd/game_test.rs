@@ -31,7 +31,7 @@ const OUT_MAX: usize = 999;
 /// The game's own timeout for a run by default (`HOS_MOD_TESTS_TIMEOUT`).
 const GAME_TIMEOUT: u64 = 1800;
 
-/// The mods a folder holds: itself when it has a manifest (`mod.toml` or `mod.json`), else each folder of it that has one (not those whose
+/// The mods a folder holds: itself when it has a manifest (`mod.toml`), else each folder of it that has one (not those whose
 /// names the game's mods folder leaves off: a leading `.`, `_` or `-`).
 fn mods_of(dir: &Path) -> Vec<PathBuf> {
     if api::manifest::file::has(dir) {
@@ -151,7 +151,7 @@ pub(crate) fn run_game(dir: &Path, a: &Args, cx: &BuilderCx<'_>, out: &mut Out) 
     let mods = mods_of(&dir);
     if mods.is_empty() {
         return Err(Error::Failed(format!(
-            "no mod in {} (a folder with mod.toml or mod.json, or a folder of them)",
+            "no mod in {} (a folder with mod.toml, or a folder of them)",
             dir.display()
         )));
     }
@@ -236,9 +236,11 @@ mod tests {
 
     fn a_mod(s: &Scratch) {
         s.write(
-            "mod.json",
-            r#"{"id": "me/tested", "name": "Tested", "version": "1.0.0", "license": "MIT", "api": "0.1",
+            "mod.toml",
+            crate::testing::toml_of(
+                r#"{"id": "me/tested", "name": "Tested", "version": "1.0.0", "license": "MIT", "api": "0.1",
                 "runtime": "js", "entry": "src/main.ts", "game": {"builds": ["*"]}, "permissions": []}"#,
+            ),
         );
         s.write("src/main.ts", "export {};\n");
     }

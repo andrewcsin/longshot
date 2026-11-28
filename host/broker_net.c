@@ -35,7 +35,7 @@
 #include <unistd.h>
 #endif
 
-#include "broker_grants.h"   /* (the broker's engine: a grant held to the mod's own mod.json) */
+#include "broker_grants.h"   /* (the broker's engine: a grant held to the mod's own mod.toml) */
 #include "broker_net.h"
 #include "broker_net_frame.h"
 #include "ipc_endpoint.h"
@@ -949,7 +949,7 @@ struct Engine {
     Conn *conns;
     int threads;            /* connection threads running */
     Asms asms;
-    int bounded;            /* the broker's: each grant held to the mod's own mod.json (host/broker_grants.h) */
+    int bounded;            /* the broker's: each grant held to the mod's own mod.toml (host/broker_grants.h) */
 };
 
 static Lock live_lock = LOCK_STATIC;
@@ -2373,7 +2373,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
             else free(o);
         }
         if (e->bounded && (g->any || g->lan || g->n || g->nipc)) {
-            /* (the broker: no wider than the mod's own mod.json says, read now, never the game's word; a grant that takes
+            /* (the broker: no wider than the mod's own mod.toml says, read now, never the game's word; a grant that takes
                everything back needs no look) */
             char id[BNET_ID_MAX + 1], why[200] = "";
             const size_t k = m->id.n < sizeof id ? m->id.n : 0;
@@ -2384,7 +2384,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
                                                (const char *const *)g->ipc, g->nipc, why, sizeof why);
             if (found) bgr_bound_free(&b);
             if (!ok) {
-                if (!found) snprintf(why, sizeof why, "no mod.json of the mods folder or system_mods/ declares the id \"%.100s\"", id);
+                if (!found) snprintf(why, sizeof why, "no mod.toml of the mods folder or system_mods/ declares the id \"%.100s\"", id);
                 fprintf(stderr, "broker: refused mod %u's network grant (%.100s): %s\n", m->mod, id, why);
                 for (int i = 0; i < g->n; i++) free(g->origins[i]);
                 for (int i = 0; i < g->nipc; i++) free(g->ipc[i]);

@@ -3,13 +3,13 @@
 //! A source is one of:
 //!
 //! - **a git URL** (`https://…/x.git`, a forge's repository page, `git@host:path`, `ssh://…`), fetched shallow: with
-//!   `longshot-repo.json` (and its `.sig`) at its root it is a repo; with `mod.json` at its root, or at the folder
+//!   `longshot-repo.json` (and its `.sig`) at its root it is a repo; with `mod.toml` at its root, or at the folder
 //!   `path` names (`--path`, or `?path=sub/dir` in the URL), a single mod;
 //! - **an HTTPS URL to a `longshot-repo.json`** (a static site): a repo, its signature at the same URL + `.sig`;
 //! - **an HTTPS URL to an `.lsmod`**: a single mod with one release, a new release when the URL's content changes.
 //!
 //! A single git mod's releases are its tags: a tag named as a version (`v1.2.0`, `1.2.0`) is that version, any other
-//! tag the version its `mod.json` has at that commit (the newest [`TAGS_MAX`] tags). With "follow the branch" the
+//! tag the version its `mod.toml` has at that commit (the newest [`TAGS_MAX`] tags). With "follow the branch" the
 //! default branch's newest commit is offered too, as a pre-release. A single mod's releases carry the content hash
 //! of their files, computed here, so what is installed later is checked against what was listed; it has no
 //! signature ("not from a repo").
@@ -272,7 +272,7 @@ impl Fetcher<'_> {
             return Err(OpError::new(
                 "not_found",
                 format!(
-                    "{url}: neither a repo ({} at its root) nor a mod (mod.toml or mod.json at {})",
+                    "{url}: neither a repo ({} at its root) nor a mod (mod.toml at {})",
                     repo::INDEX,
                     path.map_or_else(|| "its root".to_owned(), |p| format!("{p}/"))
                 ),
@@ -381,7 +381,7 @@ pub struct ModBundle {
     pub sha256: String,
     /// Its files' bytes together.
     pub size: u64,
-    /// Its `dependencies`, as `mod.json` writes them.
+    /// Its `dependencies`, as `mod.toml` writes them.
     pub dependencies: Vec<String>,
     /// Its licence.
     pub licence: Option<String>,
@@ -390,20 +390,20 @@ pub struct ModBundle {
 }
 
 impl ModBundle {
-    /// Of shipped files: the manifest (`mod.toml` or `mod.json`, exactly one) read with the manifest reader (a
+    /// Of shipped files: the manifest (`mod.toml`) read with the manifest reader (a
     /// player's mod), the content hash computed.
     pub fn of(files: Vec<(String, Vec<u8>)>) -> Result<Self, OpError> {
         use api::manifest::file;
-        let format = file::choose(Path::new(""), |n| files.iter().any(|(r, _)| r == n))
-            .map_err(|e| OpError::new("failed", e.to_string()))?
-            .ok_or_else(|| OpError::new("failed", "no mod.toml or mod.json at the mod's root"))?;
-        let manifest = files.iter().find(|(r, _)| r == format.name()).expect("chosen of the files");
-        let m = api::manifest::parse_as(format, &manifest.1, api::manifest::Reader::Player)
-            .map_err(|e| OpError::new("failed", crate::moddir::refusal(format, &e)))?;
+        let manifest = files
+            .iter()
+            .find(|(r, _)| r == file::NAME)
+            .ok_or_else(|| OpError::new("failed", "no mod.toml at the mod's root"))?;
+        let m = api::manifest::parse_toml(&manifest.1, api::manifest::Reader::Player)
+            .map_err(|e| OpError::new("failed", crate::moddir::refusal(&e)))?;
         let sha256 = crate::hash::of_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())));
         let size = files.iter().map(|(_, b)| b.len() as u64).sum();
         // (the dependencies as written: the manifest reader has them parsed, the listing keeps their text)
-        let raw = file::to_value(format, &manifest.1).unwrap_or_default();
+        let raw = file::to_value(&manifest.1).unwrap_or_default();
         let dependencies = raw["dependencies"]
             .as_array()
             .map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_owned)).collect())

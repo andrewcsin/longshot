@@ -344,7 +344,7 @@ impl Drop for StopEarly {
 }
 
 /// The script system mods' files, each to `system_mods/<name>/` in the game folder `out`: every folder of `game/mods`
-/// with a `mod.json` and no crate (Discord status, the mod inspector), its shipped files alone (the schema crate's
+/// with a `mod.toml` and no crate (Discord status, the mod inspector), its shipped files alone (the schema crate's
 /// `system_mods::folders` and `shipped`: their compiled screen effects from `gen/shaders/mods`), the files the game's
 /// table of them was hashed from. The game trusts
 /// such a folder only when its files hash to that table's entry, so the files are exactly these.
@@ -1107,7 +1107,7 @@ mod tests {
         let (root, out) = (d.join("root"), d.join("out"));
         let disc = root.join("game/mods/discord");
         for (rel, text) in [
-            ("mod.json", "{}"),
+            ("mod.toml", ""),
             ("src/main.ts", "export {};"),
             ("mod.d.ts", "export {};"),
             ("test/a.test.ts", "test"),
@@ -1121,7 +1121,7 @@ mod tests {
         }
         // (a native system mod, a crate: linked in, no folder of the game's)
         std::fs::create_dir_all(root.join("game/mods/fov/src")).unwrap();
-        std::fs::write(root.join("game/mods/fov/mod.json"), "{}").unwrap();
+        std::fs::write(root.join("game/mods/fov/mod.toml"), "").unwrap();
         std::fs::write(root.join("game/mods/fov/Cargo.toml"), "").unwrap();
         let files = system_mod_files(&root, &out).unwrap();
         let mut got: Vec<String> =
@@ -1129,7 +1129,7 @@ mod tests {
         got.sort();
         assert_eq!(
             got,
-            ["system_mods/discord/mod.d.ts", "system_mods/discord/mod.json", "system_mods/discord/src/main.ts"],
+            ["system_mods/discord/mod.d.ts", "system_mods/discord/mod.toml", "system_mods/discord/src/main.ts"],
             "the shipped files alone: no tests, no tools' files, nothing hidden, no crate's folder"
         );
         folder::install(&out, &files, &[], &[]).unwrap();
@@ -1143,7 +1143,7 @@ mod tests {
         let d = scratch("system-mod-effects");
         let (root, out) = (d.join("root"), d.join("out"));
         let crt = root.join("game/mods/crt");
-        for (rel, text) in [("mod.json", "{}"), ("effects/a.glsl", "void main() {}"), ("effects/a.glsl.spv", "stale")] {
+        for (rel, text) in [("mod.toml", ""), ("effects/a.glsl", "void main() {}"), ("effects/a.glsl.spv", "stale")] {
             let p = crt.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();

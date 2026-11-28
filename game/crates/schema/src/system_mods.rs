@@ -44,23 +44,21 @@ pub struct Folder {
 }
 
 impl Folder {
-    /// Which manifest file it has, its path for errors and its path on the disk.
-    pub fn manifest_file(&self) -> Result<(mod_manifest::Format, String, PathBuf), SchemaError> {
-        let format = match mod_manifest::find(&self.path) {
-            Ok(Some(f)) => f,
-            Ok(None) => return fail(&self.rel, "has no mod.toml or mod.json"),
-            Err(e) => return fail(&self.rel, e.to_string()),
-        };
-        Ok((format, format!("{}/{}", self.rel, format.name()), self.path.join(format.name())))
+    /// Its manifest file, `mod.toml`: its path for errors and its path on the disk.
+    pub fn manifest_file(&self) -> Result<(String, PathBuf), SchemaError> {
+        if !mod_manifest::has(&self.path) {
+            return fail(&self.rel, "has no mod.toml");
+        }
+        Ok((format!("{}/{}", self.rel, mod_manifest::NAME), self.path.join(mod_manifest::NAME)))
     }
 
-    /// Its manifest file (`mod.toml` or `mod.json`, exactly one): its path for errors (`game/mods/<name>/mod.toml`), its
-    /// path on the disk, and its JSON text (a `mod.toml`'s as the JSON of the same value).
+    /// Its manifest file (`mod.toml`): its path for errors (`game/mods/<name>/mod.toml`), its path on the disk, and its
+    /// JSON text (the JSON of the same value).
     pub fn manifest(&self) -> Result<(String, PathBuf, String), SchemaError> {
-        let (format, at, path) = self.manifest_file()?;
+        let (at, path) = self.manifest_file()?;
         let text = std::fs::read(&path).map_err(|e| SchemaError::io(&path, e))?;
-        let json = mod_manifest::to_json(format, &text).map_err(|e| SchemaError::invalid(&at, e.to_string()))?;
-        let json = String::from_utf8(json.into_owned()).map_err(|e| SchemaError::invalid(&at, e.to_string()))?;
+        let json = mod_manifest::to_json(&text).map_err(|e| SchemaError::invalid(&at, e.to_string()))?;
+        let json = String::from_utf8(json).map_err(|e| SchemaError::invalid(&at, e.to_string()))?;
         Ok((at, path, json))
     }
 }
@@ -85,7 +83,7 @@ pub fn compiled_dir(root: &Path, name: &str) -> PathBuf {
 }
 
 /// The built-in native mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
-/// manifest (`mod.toml` or `mod.json`) and either a `Cargo.toml` (its crate, `sysmod-<name>`) or no runtime (its
+/// manifest (`mod.toml`) and either a `Cargo.toml` (its crate, `sysmod-<name>`) or no runtime (its
 /// settings' declarations alone, which the game and the native sides read: no code to run). The one walk of them: the
 /// game's registry (`longshot-game`'s build) and the tools' list of them (`api::system::native`) both take it.
 pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
@@ -93,7 +91,7 @@ pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
 }
 
 /// The script system mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
-/// manifest (`mod.toml` or `mod.json`), no `Cargo.toml` and a runtime.
+/// manifest (`mod.toml`), no `Cargo.toml` and a runtime.
 pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
     Ok(every_folder(root)?.into_iter().filter_map(|(f, native)| (!native).then_some(f)).collect())
 }
@@ -405,7 +403,7 @@ mod tests {
     fn shipped_files_leave_out_the_tools_and_the_hidden() {
         let dir = scratch("files");
         for (rel, body) in [
-            ("mod.json", "{}"),
+            ("mod.toml", "{}"),
             ("src/main.ts", "x"),
             ("src/.hidden", "x"),
             ("test/a.ts", "x"),
@@ -417,11 +415,11 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         }
-        assert_eq!(shipped_files(&dir).unwrap(), ["B.txt", "mod.json", "src/main.ts", "src/test/b.ts"]);
+        assert_eq!(shipped_files(&dir).unwrap(), ["B.txt", "mod.toml", "src/main.ts", "src/test/b.ts"]);
         // (each line "<rel>\n<sha256>\n", in that order)
         let mut want = Sha256::new();
-        for rel in ["B.txt", "mod.json", "src/main.ts", "src/test/b.ts"] {
-            let body: &[u8] = if rel == "mod.json" { b"{}" } else { b"x" };
+        for rel in ["B.txt", "mod.toml", "src/main.ts", "src/test/b.ts"] {
+            let body: &[u8] = if rel == "mod.toml" { b"{}" } else { b"x" };
             want.update(format!("{rel}\n{}\n", crate::sha256::hex(body)).as_bytes());
         }
         assert_eq!(tree_hash(&dir).unwrap(), format!("{:x}", want.finalize()));
@@ -445,7 +443,7 @@ mod tests {
     fn a_mod_whose_effects_are_not_compiled_is_uncompiled_until_they_are() {
         let d = scratch("uncompiled");
         std::fs::create_dir_all(d.join("effects")).unwrap();
-        std::fs::write(d.join("mod.json"), "{}").unwrap();
+        std::fs::write(d.join("mod.toml"), "{}").unwrap();
         std::fs::write(d.join("effects/a.glsl"), "void main() {}").unwrap();
         let f = Folder { name: "crt".into(), rel: "game/mods/crt".into(), path: d.clone(), compiled: d.join("out") };
         assert!(uncompiled(&f).unwrap());
@@ -454,7 +452,7 @@ mod tests {
         std::fs::write(d.join("out/effects/a.glsl.spv"), "x").unwrap();
         assert!(!uncompiled(&f).unwrap());
         let files: Vec<String> = shipped(&f).unwrap().into_iter().map(|(r, _)| r).collect();
-        assert_eq!(files, ["effects/a.glsl", "effects/a.glsl.spv", "mod.json"]);
+        assert_eq!(files, ["effects/a.glsl", "effects/a.glsl.spv", "mod.toml"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

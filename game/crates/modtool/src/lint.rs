@@ -6,7 +6,7 @@
 //!   `state.write` or `items.grant` left `"local"`), and a release's own rules (a licence; the owner `local` is for
 //!   mods never published);
 //! - the permissions the source uses (its imports of `longshot/*` and the members it calls: [`crate::scan`]) against
-//!   the ones `mod.json` declares: one used and not declared is an error (the call throws `PermissionError` in the
+//!   the ones `mod.toml` declares: one used and not declared is an error (the call throws `PermissionError` in the
 //!   game), one declared and never seen used a warning (the player is asked for it for nothing);
 //! - API modules this version has, `mod:<id>` imports against `"dependencies"`, and the origins written in the source
 //!   against `"net"`;
@@ -270,7 +270,7 @@ pub(crate) fn lint(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
     let manifest = match &m.manifest {
         Ok(man) => man,
         Err(e) => {
-            report.error("manifest", Some(m.file_name()), moddir::refusal(m.format, e));
+            report.error("manifest", Some(m.file_name()), moddir::refusal(e));
             package(m, shipped, report);
             return;
         }
@@ -562,7 +562,7 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
             "permission.undeclared",
             None,
             format!(
-                "the code uses {what}, which mod.json does not declare: {places} (the call throws PermissionError in \
+                "the code uses {what}, which mod.toml does not declare: {places} (the call throws PermissionError in \
                  the game). Add it to \"permissions\", or to \"optionalPermissions\" and request() it"
             ),
         );
@@ -663,7 +663,7 @@ pub(crate) fn test_mod(name: &str, manifest: serde_json::Value, files: &[(&str, 
         base.extend(more);
         base.retain(|_, v| !v.is_null());
     }
-    s.write("mod.json", serde_json::to_string_pretty(&m).expect("JSON"));
+    s.write("mod.toml", toml::to_string(&m).expect("TOML"));
     if !files.iter().any(|(n, _)| *n == "main.js") {
         s.write("main.js", "");
     }
@@ -717,7 +717,7 @@ mod tests {
         let l = lint_of(s.path());
         assert!(has(&l, &["error", "uses state.write", "main.js:3 player.set"]), "{l:#?}");
         assert!(has(&l, &["error", "uses state.read", "game.update"]), "{l:#?}");
-        assert!(has(&l, &["warning mod.json", "declares storage, which the code does not seem to use"]), "{l:#?}");
+        assert!(has(&l, &["warning mod.toml", "declares storage, which the code does not seem to use"]), "{l:#?}");
     }
 
     #[test]
@@ -748,7 +748,7 @@ mod tests {
         {
             let s = test_mod("lint-mp", extra, &[]);
             let l = lint_of(s.path());
-            assert!(has(&l, &["error mod.json", "multiplayer"]), "{l:#?}");
+            assert!(has(&l, &["error mod.toml", "multiplayer"]), "{l:#?}");
         }
     }
 
@@ -914,7 +914,7 @@ mod tests {
     fn the_owner_local_and_a_missing_licence() {
         let s = test_mod("lint-local", json!({"id": "local/x", "license": null}), &[]);
         let l = lint_of(s.path());
-        assert!(has(&l, &["hint mod.json", "\"local\" is for mods never published"]), "{l:#?}");
-        assert!(has(&l, &["warning mod.json", "no \"license\""]), "{l:#?}");
+        assert!(has(&l, &["hint mod.toml", "\"local\" is for mods never published"]), "{l:#?}");
+        assert!(has(&l, &["warning mod.toml", "no \"license\""]), "{l:#?}");
     }
 }

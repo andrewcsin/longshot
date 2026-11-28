@@ -180,7 +180,7 @@ fn systems_of(manifest: &ModManifest) -> Vec<SystemMod> {
         let Some(name) = id.strip_prefix("system/") else { continue };
         let Some(root) = system_dir(name) else { continue };
         let Ok(Some(file)) = api::manifest::file::read(&root, 1 << 20) else { continue };
-        let Ok(m) = api::manifest::parse_as(file.format, &file.text, api::manifest::Reader::System) else { continue };
+        let Ok(m) = api::manifest::parse_toml(&file.text, api::manifest::Reader::System) else { continue };
         let root = std::fs::canonicalize(&root).unwrap_or(root);
         out.push(SystemMod {
             name: name.to_owned(),

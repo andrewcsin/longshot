@@ -69,7 +69,7 @@ game/crates/api/                         the mod API (game/DESIGN.md, "The crate
   src/settings/, perms.rs, claims.rs     settings (the game's own too), permissions and the prompt, claims (spec 9.8)
   src/journal.rs                         the undo journal: what turning a mod off undoes (scripting.md)
   src/loader/                            profile.json's list, trust.json, the resolver, the Mods tab's rows, starts and stops
-  src/manifest/                          mod.json read and checked, permissions' names and patterns
+  src/manifest/                          mod.toml read and checked, permissions' names and patterns
   src/system.rs                          the system mods: their trust by the hash of their files (the table generated)
   src/watch.rs                           hot reload: the profile's mods/ and profile.json watched, its changes handed to the main thread
   src/mods.rs, script.rs                 the Mod trait of native system mods; ScriptHost, the loader's view of the engine
@@ -98,12 +98,12 @@ game/crates/longshot-game/               the crates wired together behind game/g
                                          (hosts.rs), the renderer's lists (post.rs, world.rs), content.read's reader
                                          (reader.rs), the Mods tab's host part (mods_host.rs), the network link (net.rs)
 game/mods/<name>/                        the system mods: a Rust crate each, or a TypeScript folder (discord,
-                                         mod-inspector), each with its mod.json (and its own sites.toml)
+                                         mod-inspector), each with its mod.toml (and its own sites.toml)
                                          (system-mods.md)
 docs/modding/                            the guide, and the reference and permission table (generated)
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
                                          all TypeScript (src/, .tsx for a UI; test/*.test.ts; no dist/)
-    template/                            what `Longshot.exe mod init` writes (its mod.json, src/main.ts, tsconfig.json)
+    template/                            what `Longshot.exe mod init` writes (its mod.toml, src/main.ts, tsconfig.json)
 ```
 
 Each crate's own tests are beside its code (`cargo test -p api`, `-p script`, `-p schema`: the schema's in

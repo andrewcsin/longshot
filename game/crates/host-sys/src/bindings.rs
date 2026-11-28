@@ -1,6 +1,6 @@
 //! The controls' inputs, as the host holds them (`host/nn_hid.c`: `hos_binding`, `hos_rebind_control`,
 //! `hos_binding_is_default`; `host/prompts.c` `hos_prompts_face`): what the Insert menu's Controls grid reads. A control
-//! is its `bind_<name>` setting (`game/mods/controls/mod.json`), its button the host's number for it (`HOS_SW_*`, then
+//! is its `bind_<name>` setting (`game/mods/controls/mod.toml`), its button the host's number for it (`HOS_SW_*`, then
 //! `HOS_KEY_*`: [`NAMES`]' order). The names of the inputs are the old Controls page's (`gpu/vk/vk_menu.cpp` `pad_name`,
 //! `key_name`), in English: keys of the menu's translations.
 

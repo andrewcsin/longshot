@@ -308,7 +308,7 @@ typedef struct HosNetEvent {
 int hos_net_available(int kind);
 /* What mod (the game's number, never 0) may reach: its id ("owner/name"), any origin, net.lan, its granted origins
    ("wss://host[:port]", lower case) and its IPC endpoints' patterns; n 0 and any 0 withdraws it. The broker holds it to
-   the mod's own mod.json (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
+   the mod's own mod.toml (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
 int hos_net_grant(uint32_t mod, const char *id, int any, int lan, const char *const *origins, int norigins,
                   const char *const *ipc, int nipc);
 /* A connection: kind, url (an endpoint for IPC), a fetch's method, headers and body, a WebSocket's protocols ("a, b"),

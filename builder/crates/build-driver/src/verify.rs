@@ -268,7 +268,7 @@ mod tests {
             ("cache/longshot_programs.bin", b"programs"),
             ("logs/longshot_log.txt", b"log"),
             ("language.txt", b"fr\n"),
-            ("mods/a/mod.json", b"{}"),
+            ("mods/a/mod.toml", b""),
         ] {
             std::fs::create_dir_all(out.join(rel).parent().unwrap()).unwrap();
             std::fs::write(out.join(rel), bytes).unwrap();

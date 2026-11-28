@@ -1,6 +1,6 @@
 //! What the sandbox's broker asks of the game side (`host/broker.c`, `host/broker_windows.c`, `host/broker_grants.c`;
 //! `docs/dev/reference/sandbox.md#the-broker`): the mod's id rule, what a manifest declares of mods' network, a
-//! mod folder's or a package's manifest (`mod.toml` or `mod.json`, as JSON text), and a confined game's change of the
+//! mod folder's or a package's manifest (`mod.toml`, as JSON text), and a confined game's change of the
 //! trust file. The broker is the game's own executable started again (`longshot --broker`), so these run in a process
 //! where `game_init` never ran: none touches the host's state, the guest or the mod runtime, and each is safe from any
 //! thread.
@@ -42,26 +42,24 @@ pub fn manifest_net(text: &[u8], id: &str, system: bool) -> Option<(Vec<String>,
     Some((permissions, ipc))
 }
 
-/// A package's (`.lsmod`, or a `.zip` with `mod.toml` or `mod.json` at its root) manifest as JSON text, when it has
-/// one that can be read.
+/// A package's (`.lsmod`, or a `.zip` with `mod.toml` at its root) manifest as JSON text, when it has one that can
+/// be read.
 #[must_use]
 pub fn package_manifest(path: &Path) -> Option<Vec<u8>> {
     let a = Archive::open(path, None).ok()?;
-    let format = a.manifest().ok()??;
-    let text = a.read(a.find(format.name())?, MANIFEST_MAX).ok()?;
-    Some(manifest::file::to_json(format, &text).ok()?.into_owned())
+    let text = a.read(a.find(manifest::file::NAME)?, MANIFEST_MAX).ok()?;
+    manifest::file::to_json(&text).ok()
 }
 
-/// A mod folder's manifest (`mod.toml` or `mod.json`, as the loader finds it) as JSON text: `None` when the folder
-/// has no manifest, `Some(None)` when it has one that cannot be read (both files, too large, a `mod.toml` that is not
-/// TOML; a `mod.json`'s text is handed as it is, for the manifest's reader to judge).
+/// A mod folder's manifest (`mod.toml`, as the loader finds it) as JSON text: `None` when the folder has no manifest,
+/// `Some(None)` when it has one that cannot be read (too large, or not TOML).
 #[must_use]
 pub fn folder_manifest(dir: &Path) -> Option<Option<Vec<u8>>> {
     if !manifest::file::has(dir) {
         return None;
     }
     let file = manifest::file::read(dir, MANIFEST_MAX).ok().flatten();
-    Some(file.and_then(|f| f.json().ok().map(std::borrow::Cow::into_owned)))
+    Some(file.and_then(|f| f.json().ok()))
 }
 
 /// A confined game's request to change the trust file at `path` (`trust::request`'s form), kept when it narrows what
@@ -117,7 +115,7 @@ pub unsafe extern "C" fn game_mod_id_valid(id: *const c_char) -> c_int {
     c_int::from(unsafe { utf8(id) }.is_some_and(manifest::id_valid))
 }
 
-/// What a `mod.json`'s text declares of mods' network, when it is `id`'s manifest ([`manifest_net`]): each network
+/// What a `mod.toml`'s text declares of mods' network, when it is `id`'s manifest ([`manifest_net`]): each network
 /// permission to `each(ctx, GAME_NET_PERMISSION, it)`, then each `"ipc"` pattern to `each(ctx, GAME_NET_IPC, it)`.
 /// 1, or 0 (nothing called) when it does not parse or is another id's.
 ///
@@ -238,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folders_manifest_is_its_mod_toml_or_its_mod_json_as_json() {
+    fn a_folders_manifest_is_its_mod_toml_as_json() {
         let dir = std::env::temp_dir().join(format!("longshot-broker-manifest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -249,13 +247,11 @@ mod tests {
         let json = folder_manifest(&dir).expect("a mod's folder").expect("read");
         let (perms, _) = manifest_net(&json, "mooki/chat", false).expect("its manifest, as JSON");
         assert_eq!(perms, vec!["net.lan".to_owned()]);
-        std::fs::write(dir.join("mod.json"), "{}").unwrap();
-        assert_eq!(folder_manifest(&dir), Some(None), "both files: a mod's folder that does not read");
+        std::fs::write(dir.join("mod.toml"), "id = \"mooki/chat\"\n[").unwrap();
+        assert_eq!(folder_manifest(&dir), Some(None), "not TOML: a mod's folder that does not read");
         std::fs::remove_file(dir.join("mod.toml")).unwrap();
-        assert_eq!(folder_manifest(&dir), Some(Some(b"{}".to_vec())), "a mod.json as it is");
-        std::fs::write(dir.join("mod.json"), "{").unwrap();
-        let text = folder_manifest(&dir).expect("a mod's folder").expect("a mod.json's text, as it is");
-        assert!(manifest_net(&text, "mooki/chat", false).is_none(), "not JSON: the manifest's reader refuses it");
+        std::fs::write(dir.join("mod.json"), "{}").unwrap();
+        assert_eq!(folder_manifest(&dir), None, "a mod.json is no manifest");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -261,9 +261,11 @@ fn declarations(m: &ModDir, report: &mut Report) {
 /// mods' reader and every rule of [`check`]; a Rust one (a folder with a `Cargo.toml`) by
 /// `api::manifest::native`, and its own `sites.toml` as the game's table of sites (the core's format, not a player's).
 pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
-    let format =
-        moddir::find(dir)?.ok_or_else(|| Error::Failed(format!("{}: no mod.toml or mod.json", dir.display())))?;
-    let file = dir.join(format.name());
+    let name = api::manifest::file::NAME;
+    if !api::manifest::file::has(dir) {
+        return Err(Error::Failed(format!("{}: no {name}", dir.display())));
+    }
+    let file = dir.join(name);
     let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, e))?;
     // (each built-in mod says what it does, its settings, permissions and sites, and how to test it)
     if !dir.join("README.md").is_file() {
@@ -278,7 +280,7 @@ pub(crate) fn check_built_in(dir: &Path, report: &mut Report) -> Result<()> {
         return check(&ModDir::open_as(dir, api::manifest::Reader::System)?, report);
     }
     if let Err(e) = api::manifest::native::parse(&text) {
-        report.error("manifest", Some(format.name()), moddir::refusal(format, &e));
+        report.error("manifest", Some(name), moddir::refusal(&e));
     }
     const SITES: &str = "sites.toml";
     let sites = dir.join(SITES);
@@ -454,7 +456,7 @@ fn assets(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
 }
 
 /// The mod's rules (`rules.toml`), by the game's own reader and checks: each against its site's arguments, the
-/// mod's snapshot and the permissions its `mod.json` asks for.
+/// mod's snapshot and the permissions its `mod.toml` asks for.
 fn rules(m: &ModDir, report: &mut Report) {
     let file = site_table::rules::FILE;
     let path = m.dir.join(file);
@@ -483,7 +485,7 @@ fn rules(m: &ModDir, report: &mut Report) {
                     report.error(
                         "rules.permission",
                         Some(file),
-                        format!("rule {} (site {}) needs {need}, and mod.json does not ask for it", i + 1, d.site),
+                        format!("rule {} (site {}) needs {need}, and mod.toml does not ask for it", i + 1, d.site),
                     );
                 }
             }
@@ -528,7 +530,7 @@ fn sites(m: &ModDir, report: &mut Report) {
                 report.error(
                     "sites.permission",
                     Some(FILE),
-                    format!("{what}, and mod.json does not ask for {tier}, the permission a listener of them needs"),
+                    format!("{what}, and mod.toml does not ask for {tier}, the permission a listener of them needs"),
                 );
             }
         }
@@ -657,7 +659,7 @@ mod tests {
         let s = Scratch::new("check-system-id");
         let copy = s.path().join("fov");
         std::fs::create_dir_all(&copy).expect("copy dir");
-        let name = moddir::manifest_name(&fov);
+        let name = api::manifest::file::NAME;
         std::fs::copy(fov.join(name), copy.join(name)).expect("the manifest");
         assert!(!moddir::is_built_in(&copy));
         let m = ModDir::open(&copy).expect("a mod folder");
@@ -851,9 +853,11 @@ mod tests {
     fn a_stale_mod_d_ts_is_a_problem() {
         let s = Scratch::new("check-decl");
         s.write(
-            "mod.json",
-            r#"{"id": "me/lib", "name": "L", "version": "1.0.0", "api": "0.1", "runtime": "js",
+            "mod.toml",
+            crate::testing::toml_of(
+                r#"{"id": "me/lib", "name": "L", "version": "1.0.0", "api": "0.1", "runtime": "js",
                 "entry": "src/main.ts", "game": {"builds": ["*"]}, "exports": ["add"]}"#,
+            ),
         );
         s.write("src/main.ts", "export function add(a: number, b: number): number { return a + b; }\n");
         let dir = s.path().to_string_lossy().into_owned();

@@ -37,7 +37,7 @@ use crate::error::{Error, Result};
 use crate::moddir;
 use crate::out::Out;
 
-/// A mod's sites file, beside its `mod.json`.
+/// A mod's sites file, beside its `mod.toml`.
 const TABLE: &str = "sites.toml";
 
 /// Runs `mod sites <subcommand>`.

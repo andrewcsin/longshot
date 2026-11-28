@@ -504,7 +504,7 @@ fn id_filter(m: &ModState, what: &str, v: &Val) -> JsResult<Value> {
         ids.iter().find(|id| manifest.setting(id).is_none()).cloned()
     });
     if let Some(id) = unknown {
-        let msg = format!("{what}: \"{id}\" is not one of the mod's settings (its mod.json's \"settings\")");
+        let msg = format!("{what}: \"{id}\" is not one of the mod's settings (its mod.toml's \"settings\")");
         return Err(throw_error(m, ErrorClass::UnknownName, &msg, &[]));
     }
     Ok(Value::List(ids.into_iter().map(Value::String).collect()))

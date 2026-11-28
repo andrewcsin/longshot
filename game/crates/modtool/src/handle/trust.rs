@@ -6,13 +6,13 @@
 //!
 //! - its code accepted: `trust.json`'s `"accepted"` set to `api::loader::code_hash` of its code files (its
 //!   `sites.toml`, and with `exefs` its ExeFS patches and code modules: `api::loader::folder_code_files`);
-//! - the unsafe tier's permissions its `mod.json` requires (`memory.read`, `memory.write`, `hooks.unsafe`, `native`,
+//! - the unsafe tier's permissions its `mod.toml` requires (`memory.read`, `memory.write`, `hooks.unsafe`, `native`,
 //!   `exefs`) granted: `trust.json`'s `"granted"`, the ones it had kept. Optional ones stay the game's prompt's.
 //!
 //! The safe tier's grants (the entry's `"granted"` in `profile.json`) are written only when `permissions` names them
 //! (the Mods tab's permission page, with a channel). The game is untrusted, so the list is checked before anything is
 //! shown: at most [`TRUST_PERMISSIONS_MAX`] names, each a permission the schema knows (else `bad_args`) and one the
-//! mod's `mod.json` declares, required or optional (else `refused`): nothing it did not declare is ever granted. Each
+//! mod's `mod.toml` declares, required or optional (else `refused`): nothing it did not declare is ever granted. Each
 //! grant asked is a fact of the window; only Accept writes it (an unsafe one into `trust.json`, a safe one into the
 //! entry's `"granted"`). A mod already trusted as it is now is answered `{accepted: true}` without asking. The window shows the
 //! mod's name and id, its version, where it came from, its content hash, its code hash and files, and its permissions:
@@ -135,7 +135,7 @@ fn checked(asked: &Asked, names: &[String]) -> Result<Vec<String>, OpError> {
         if !ManifestPermission::parse(n)
             .is_some_and(|p| m.permissions.contains(&p) || m.optional_permissions.contains(&p))
         {
-            return Err(OpError::refused(format!("{}: its mod.json does not declare {n}", m.id)));
+            return Err(OpError::refused(format!("{}: its mod.toml does not declare {n}", m.id)));
         }
         if !out.contains(n) {
             out.push(n.clone());
@@ -154,7 +154,7 @@ fn read(cx: &BuilderCx<'_>, dir: &Path, id: &str) -> Result<Asked, OpError> {
     let info = profile::inspect(&files)?;
     let source = files.source_url().map(str::to_owned);
     if info.manifest.id != id {
-        return Err(OpError::refused(format!("{id}: its mod.json names another mod, {}", info.manifest.id)));
+        return Err(OpError::refused(format!("{id}: its mod.toml names another mod, {}", info.manifest.id)));
     }
     if let Some(Pin::Source { hash, .. }) = entry.pin()
         && hash != info.content_hash

@@ -28,7 +28,7 @@ pub fn system_mods_rust_leaving(s: &Schema, leave_uncompiled: bool) -> Result<(S
     Ok((o, left))
 }
 
-/// The built-in Rust mods' manifests (`mod.toml` or `mod.json`), embedded (`include_str!` of each folder's), each parsed once at its first use:
+/// The built-in Rust mods' manifests (`mod.toml`), embedded (`include_str!` of each folder's), each parsed once at its first use:
 /// what the tools read of them ([`system_mods::native_folders`]).
 fn render_native(folders: &[system_mods::Folder]) -> Result<String, SchemaError> {
     let mut o = String::new();
@@ -39,7 +39,7 @@ fn render_native(folders: &[system_mods::Folder]) -> Result<String, SchemaError>
         folders.len()
     );
     for f in folders {
-        let _ = writeln!(o, "    ({}, include_str!({:?})),", lit(&f.name), f.manifest_file()?.2.display().to_string());
+        let _ = writeln!(o, "    ({}, include_str!({:?})),", lit(&f.name), f.manifest_file()?.1.display().to_string());
     }
     let _ = writeln!(o, "];\n");
     let _ = writeln!(

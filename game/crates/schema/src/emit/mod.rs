@@ -56,7 +56,7 @@ pub fn outputs(s: &Schema) -> Result<Vec<Output>, SchemaError> {
     }
     let current = read_text(&guide_path)?;
     out.push(Output { rel: paths::GUIDE.into(), text: guide(s, &current)? });
-    // (the settings snapshot's layout, from the area mods' mod.json: settings_abi)
+    // (the settings snapshot's layout, from the area mods' mod.toml: settings_abi)
     let fields = settings_abi::fields(&s.root)?;
     out.push(Output { rel: paths::OUT_SETTINGS_ABI_H.into(), text: settings_abi::header(&fields) });
     out.push(Output { rel: paths::OUT_SETTINGS_ABI_RS.into(), text: settings_abi::rust(&fields) });

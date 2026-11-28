@@ -98,7 +98,7 @@ mod tests {
     fn the_game_reads_it_back_and_the_same_files_make_the_same_bytes() {
         let big = vec![b'a'; 4096];
         let files: Vec<(&str, &[u8])> = vec![
-            ("mod.json", &b"{}"[..]),
+            ("mod.toml", &b"{}"[..]),
             ("src/main.ts", &b"export {};\n"[..]),
             ("data/empty.txt", &b""[..]),
             ("data/a.txt", big.as_slice()),

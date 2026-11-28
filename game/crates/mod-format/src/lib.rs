@@ -277,7 +277,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "").unwrap();
         }
-        std::fs::write(dir.join("mod.json"), "{}").unwrap();
+        std::fs::write(dir.join("mod.toml"), "").unwrap();
         assert_eq!(files(&dir), ["src/main.ts", "src/ui.tsx", "test/a.test.ts"]);
         std::fs::write(dir.join(".oxfmtrc.json"), "{\"printWidth\": 80, \"semi\": false, \"trailingComma\": \"x\"}")
             .unwrap();

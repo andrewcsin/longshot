@@ -68,11 +68,8 @@ pub(crate) fn make(dir: &Path, out: &mut Out) -> Result<Package> {
     // (the game's reader is the judge: what it refuses is never written)
     let back = content::archive::Archive::open_memory(bytes.clone(), None)
         .map_err(|e| Error::Failed(format!("not packed: the game's reader would refuse it: {e}")))?;
-    if !back.has_manifest() {
-        return Err(Error::Failed("not packed: no mod.toml or mod.json at its root".to_owned()));
-    }
-    if let Err(e) = back.manifest() {
-        return Err(Error::Failed(format!("not packed: {e}")));
+    if !back.manifest() {
+        return Err(Error::Failed("not packed: no mod.toml at its root".to_owned()));
     }
     let sha256 = hash::of_files(read.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     Ok(Package { manifest, bytes, files: read, sha256 })
@@ -125,9 +122,11 @@ mod tests {
 
     fn a_mod(s: &Scratch) {
         s.write(
-            "mod.json",
-            r#"{"id": "mooki/pack-test", "name": "Pack Test", "version": "1.2.0", "license": "MIT", "api": "0.1",
+            "mod.toml",
+            crate::testing::toml_of(
+                r#"{"id": "mooki/pack-test", "name": "Pack Test", "version": "1.2.0", "license": "MIT", "api": "0.1",
                 "runtime": "js", "entry": "src/main.ts", "game": {"builds": ["*"]}, "permissions": []}"#,
+            ),
         );
         s.write("src/main.ts", "import log from \"longshot/log\";\nlog.info(\"hi\");\n");
         s.write("src/main.test.ts", "export default {};\n");
@@ -150,7 +149,7 @@ mod tests {
         let doc: serde_json::Value = serde_json::from_str(text.trim()).expect("one document");
         let file = s.path().join("mooki.pack-test_1.2.0.lsmod");
         assert_eq!(doc["result"]["file"], file.display().to_string());
-        assert_eq!(doc["result"]["files"], serde_json::json!(["data/a.json", "mod.json", "src/main.ts"]));
+        assert_eq!(doc["result"]["files"], serde_json::json!(["data/a.json", "mod.toml", "src/main.ts"]));
         assert_eq!(doc["result"]["sha256"], crate::hash::of_dir(s.path()).expect("the folder's hash"));
         let a = content::archive::Archive::open(&file, None).expect("the game's reader takes it");
         assert_eq!(a.count(), 3);

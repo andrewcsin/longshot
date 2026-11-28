@@ -4,7 +4,7 @@
 //!
 //! - **The start**, [`game_start_args`]: before the options file, the sandbox and the mods are looked at, the folder is
 //!   made whole and the switches the rest of the start follows are set from it ([`plan`]): `LONGSHOT_DEV_MODS`, the
-//!   mods tested as development mods (the folder itself when it holds `mod.json`, else each folder in it). The loader
+//!   mods tested as development mods (the folder itself when it holds `mod.toml`, else each folder in it). The loader
 //!   then looks at those alone: the profile's mods are not loaded and its `profile.json` is neither read nor written;
 //!   its `trust.json` grants the unsafe tier, read and never written. The results' folder (`HOS_MOD_TESTS_OUT`, else
 //!   `logs/mod-tests/`) is made and emptied. A path too long is refused, exit 2, before any switch is set.
@@ -31,8 +31,8 @@ use script::testing::{Batch, EXIT_UNFINISHED, RUN_TIMEOUT_S, RUNNER_GRANTS};
 
 use crate::runtime::Runtime;
 
-/// The folder to test, at most (its `mod.json` within the start's 1024 bytes).
-pub const FOLDER_MAX: usize = 1024 - "/mod.json".len() - 1;
+/// The folder to test, at most (its `mod.toml` within the start's 1024 bytes).
+pub const FOLDER_MAX: usize = 1024 - "/mod.toml".len() - 1;
 /// The game folder, at most (its `logs/mod-tests` within the start's 1000 bytes).
 pub const GAME_DIR_MAX: usize = 1000 - "/logs/mod-tests".len() - 1;
 /// `HOS_MOD_TESTS_OUT`, at most.
@@ -91,7 +91,7 @@ fn trimmed(p: &str) -> &str {
 }
 
 /// The switches a test run of `whole` sets (testing.c's `modrt_tests_args`): `whole` the folder made whole; `inside`
-/// `None` when it holds `mod.json` (one mod, tested alone), else the names of the folders in it (each a mod tested);
+/// `None` when it holds `mod.toml` (one mod, tested alone), else the names of the folders in it (each a mod tested);
 /// `game_dir` the game folder; `own_out` `HOS_MOD_TESTS_OUT`. The mods tested are `LONGSHOT_DEV_MODS` (joined by the
 /// system's path separator; a folder whose path holds it is left out). Every path is checked before anything is set.
 pub fn plan(whole: &str, inside: Option<&[String]>, game_dir: &str, own_out: Option<&str>) -> Result<Plan, TooLong> {
@@ -226,7 +226,7 @@ fn out_dir() -> PathBuf {
     })
 }
 
-/// Skip title screen's row (game/mods/skip-title/mod.json, a TypeScript mod).
+/// Skip title screen's row (game/mods/skip-title/mod.toml, a TypeScript mod).
 const SKIP_TITLE_KEY: &str = "skip_title_screen";
 
 /// A system mod's setting this run in the test mode: Skip title screen is on (`skip_title_screen`), so the newest save
@@ -298,7 +298,7 @@ pub fn frame(main: &MainThread, rt: &mut Runtime) {
         match rt.loader.test_row(run.k) {
             TestRow::End => {
                 let why = (run.batch.kept() == 0)
-                    .then_some("no mod to test was found (a folder with mod.toml or mod.json, or a folder of them)");
+                    .then_some("no mod to test was found (a folder with mod.toml, or a folder of them)");
                 finish(run, why);
                 return;
             }

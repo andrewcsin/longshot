@@ -1,22 +1,22 @@
 //! JSON as the mods' files hold it, read strictly by the C's rules (`host/mod_json.c`).
 //!
-//! Every JSON file people, mods and other programs write for the game is read here: `mod.json` (by hand),
+//! Every JSON file people, mods and other programs write for the game is read here: a mod's manifest (its `mod.toml`, as JSON),
 //! `profile.json` and `trust.json` (by the game and the launcher), the mods' stores and values, a UI batch, and the
 //! content files a mod brings (patches, the content stage's plan and declarations, behaviour-tree changes). Each is read
 //! by the same rules (RFC 8259, UTF-8 throughout, a byte order mark before the value allowed, escapes decoded, surrogate
 //! pairs joined, a lone surrogate and `\u0000` refused), with the limits each file's reader chose ([`Rules`]).
 //!
-//! [`check`] only judges a text, for the readers that take their tree from elsewhere (serde for `mod.json`); [`parse`]
+//! [`check`] only judges a text, for the readers that take their tree from elsewhere (serde for the manifest); [`parse`]
 //! also gives the tree with each value's place in the text, for the readers that keep what they do not know byte for
 //! byte (`profile.json`'s unknown keys, a store's values).
 
-/// How deep arrays and objects may sit inside each other in `mod.json`, `profile.json` and the content files
+/// How deep arrays and objects may sit inside each other in the manifest, `profile.json` and the content files
 /// (`MOD_JSON_DEPTH`).
 pub const DEPTH: usize = 64;
-/// How many values one array or object of `mod.json` may hold, and of a content file unless its reader gives another
+/// How many values one array or object of the manifest may hold, and of a content file unless its reader gives another
 /// cap (`MOD_JSON_MEMBERS`).
 pub const MEMBERS: usize = 4096;
-/// The most bytes `mod.json` or a content file may have (`MOD_JSON_MAX`, `MODRT_MANIFEST_MAX`).
+/// The most bytes the manifest or a content file may have (`MOD_JSON_MAX`, `MODRT_MANIFEST_MAX`).
 pub const MAX: usize = 1 << 20;
 
 /// Why a text is not JSON a reader takes: what, and where (the line and the column, counted in bytes from 1).
@@ -40,17 +40,17 @@ pub struct Rules {
     pub members: Option<usize>,
     /// The most bytes of the text (`None`: any).
     pub max_bytes: Option<usize>,
-    /// A key twice in one object is refused (`mod.json`: parsers disagree on which one counts). Otherwise both are
+    /// A key twice in one object is refused (the manifest: parsers disagree on which one counts). Otherwise both are
     /// kept, in order.
     pub refuse_duplicate_keys: bool,
-    /// A number's text of 64 bytes or more is refused (`mod.json`; the content files take it, its nearest double).
+    /// A number's text of 64 bytes or more is refused (the manifest; the content files take it, its nearest double).
     pub refuse_long_numbers: bool,
-    /// A number too large for a double is refused (`mod.json`, the content files), else read as an infinity.
+    /// A number too large for a double is refused (the manifest, the content files), else read as an infinity.
     pub refuse_huge_numbers: bool,
 }
 
 impl Rules {
-    /// `mod.json`'s reader (`host/mod_json.c`).
+    /// The manifest's reader (`host/mod_json.c`).
     pub const MANIFEST: Rules = Rules {
         depth: DEPTH,
         members: Some(MEMBERS),
@@ -60,7 +60,7 @@ impl Rules {
         refuse_huge_numbers: true,
     };
     /// The files a mod brings for the game's content (patches, the content stage's plan and declarations,
-    /// behaviour-tree changes): as `mod.json`'s, but a number of any length (its reader's cap of members is often its
+    /// behaviour-tree changes): as the manifest's, but a number of any length (its reader's cap of members is often its
     /// own: `Rules { members: Some(n), ..Rules::CONTENT }`).
     pub const CONTENT: Rules = Rules {
         depth: DEPTH,

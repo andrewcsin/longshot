@@ -97,7 +97,7 @@ pub struct RepoMod {
 pub struct Release {
     /// Its version, `1.2.0`.
     pub version: String,
-    /// The API version it was written for: its major number (`mod.json`'s `"api": "0.1"` is 0).
+    /// The API version it was written for: its major number (`mod.toml`'s `"api": "0.1"` is 0).
     pub api: u32,
     /// The API version's minor number, when the release says it (a 0.x API's minor decides what fits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,11 +118,11 @@ pub struct Release {
     /// A pre-release (a single mod's newest commit when the player follows the branch).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prerelease: bool,
-    /// The mods it needs, as its `mod.json`'s `dependencies` writes them (`owner/name>=1.2.0`, `?owner/name`...):
+    /// The mods it needs, as its `mod.toml`'s `dependencies` writes them (`owner/name>=1.2.0`, `?owner/name`...):
     /// `install` fetches the required ones it can (`install --plan` lists them first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
-    /// Its licence (an SPDX expression, as its `mod.json`'s `license`).
+    /// Its licence (an SPDX expression, as its `mod.toml`'s `license`).
     #[serde(default, alias = "license", skip_serializing_if = "Option::is_none")]
     pub licence: Option<String>,
     /// Taken back by its source (a bad release): never offered as the newest, an update or a dependency, and not
@@ -192,7 +192,7 @@ pub fn sub_path_ok(p: &str) -> bool {
     build_core::fsx::relative_ok(p)
 }
 
-/// Whether `v` is a mod's version as `mod.json` has it.
+/// Whether `v` is a mod's version as `mod.toml` has it.
 #[must_use]
 pub fn version_ok(v: &str) -> bool {
     api::manifest::Version::parse(v, false).is_some()

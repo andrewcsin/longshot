@@ -1,5 +1,5 @@
 //! `mod installed`, `resolve`, `build-state` and `settings` over a fixture: a profile whose mods show each case (a mod
-//! that loads with its settings, one whose dependency is at a version it does not take, one whose `mod.json` is
+//! that loads with its settings, one whose dependency is at a version it does not take, one whose `mod.toml` is
 //! refused, one whose code waits for its warning, an emulator mod with ExeFS patches), and a version folder whose
 //! last build applied one patch of two.
 
@@ -12,8 +12,9 @@ use crate::testing::{FakeBuilder, Scratch};
 fn fixture(name: &str) -> (Scratch, FakeBuilder) {
     let s = Scratch::new(name);
     s.write(
-        "profile/mods/good/mod.json",
-        r#"{"id": "me/good", "name": "Good", "version": "1.2.0", "author": "Me", "license": "MIT",
+        "profile/mods/good/mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "me/good", "name": "Good", "version": "1.2.0", "author": "Me", "license": "MIT",
             "dependencies": ["me/lib >= 2.0.0", "? me/opt"],
             "settings": [
               {"id": "speed", "type": "slider", "label": "Speed", "min": 1, "max": 9, "default": 3,
@@ -21,12 +22,21 @@ fn fixture(name: &str) -> (Scratch, FakeBuilder) {
               {"id": "zoom", "type": "toggle", "label": "Zoom", "store": "options"},
               {"id": "lap", "type": "toggle", "label": "Lap", "scope": "save"},
               {"id": "mode", "type": "choice", "label": "Mode", "options": ["Calm", "Wild"]}]}"#,
+        ),
     );
-    s.write("profile/mods/lib/mod.json", r#"{"id": "me/lib", "name": "Lib", "version": "1.0.0"}"#);
-    s.write("profile/mods/bad/mod.json", r#"{"id": "me/bad", "name": "Bad", "version": "one"}"#);
     s.write(
-        "profile/mods/code/mod.json",
-        r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"]}"#,
+        "profile/mods/lib/mod.toml",
+        crate::testing::toml_of(r#"{"id": "me/lib", "name": "Lib", "version": "1.0.0"}"#),
+    );
+    s.write(
+        "profile/mods/bad/mod.toml",
+        crate::testing::toml_of(r#"{"id": "me/bad", "name": "Bad", "version": "one"}"#),
+    );
+    s.write(
+        "profile/mods/code/mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"]}"#,
+        ),
     );
     s.write("profile/mods/code/sites.toml", "[site]\n");
     s.write("profile/mods/old/exefs/a.ips", b"PATCHaEOF");
@@ -120,7 +130,7 @@ fn installed_shows_every_mod_as_the_game_reads_it() {
     assert_eq!(r["list"]["state"], "profile");
     assert_eq!(r["list"]["old_lists"], json!(["longshot_mods.txt"]));
 
-    // (the built-in mods are there too, Longshot's own, with the full manifest of their mod.json)
+    // (the built-in mods are there too, Longshot's own, with the full manifest of their mod.toml)
     let natives: Vec<&Value> = r["mods"].as_array().unwrap().iter().filter(|m| m["native"] == true).collect();
     assert!(!natives.is_empty());
     for n in natives {
@@ -135,13 +145,17 @@ fn installed_shows_every_mod_as_the_game_reads_it() {
 fn installed_says_an_observe_only_mod_asks_nothing_and_has_no_warning() {
     let (s, b) = fixture("state-observe");
     s.write(
-        "profile/mods/watch/mod.json",
-        r#"{"id": "me/watch", "name": "Watch", "version": "1.0.0", "permissions": ["hooks.observe"]}"#,
+        "profile/mods/watch/mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "me/watch", "name": "Watch", "version": "1.0.0", "permissions": ["hooks.observe"]}"#,
+        ),
     );
     s.write("profile/mods/watch/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
     s.write(
-        "profile/mods/change/mod.json",
-        r#"{"id": "me/change", "name": "Change", "version": "1.0.0", "permissions": ["hooks.change"]}"#,
+        "profile/mods/change/mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "me/change", "name": "Change", "version": "1.0.0", "permissions": ["hooks.change"]}"#,
+        ),
     );
     s.write("profile/mods/change/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
     let r = result(&b, &["installed"]);
@@ -305,10 +319,15 @@ fn the_user_folder_is_the_games() {
 #[test]
 fn resolve_previews_switches_and_writes_nothing() {
     let (s, b) = fixture("state-resolve-preview");
-    s.write("profile/mods/lib2/mod.json", r#"{"id": "me/lib2", "name": "Lib2", "version": "2.1.0"}"#);
     s.write(
-        "profile/mods/needer/mod.json",
-        r#"{"id": "me/needer", "name": "Needer", "version": "1.0.0", "dependencies": ["me/lib2 >= 2.0.0"]}"#,
+        "profile/mods/lib2/mod.toml",
+        crate::testing::toml_of(r#"{"id": "me/lib2", "name": "Lib2", "version": "2.1.0"}"#),
+    );
+    s.write(
+        "profile/mods/needer/mod.toml",
+        crate::testing::toml_of(
+            r#"{"id": "me/needer", "name": "Needer", "version": "1.0.0", "dependencies": ["me/lib2 >= 2.0.0"]}"#,
+        ),
     );
     let before = std::fs::read(s.path().join("profile/profile.json")).unwrap();
     // (me/needer and me/lib2 are not in the list: off; switched on together, both load, lib2 first)

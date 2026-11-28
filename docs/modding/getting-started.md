@@ -14,7 +14,7 @@ the end.
 > [using mods](../user/using-mods.md) and [the file mod contract](../dev/reference/mods.md) cover them.
 
 **Steps:** [1. What you need](#1-what-you-need) · [2. Make the mod](#2-make-the-mod) ·
-[3. The manifest](#3-the-manifest-modjson) · [4. A first script](#4-a-first-script) ·
+[3. The manifest](#3-the-manifest-modtoml) · [4. A first script](#4-a-first-script) ·
 [5. In the game](#5-run-it-in-the-game) · [6. Tests](#6-test-it) · [7. A HUD](#7-add-a-hud) ·
 [8. A setting](#8-add-a-setting) · [9. Check and pack](#9-check-and-pack-it) · [Next](#where-to-go-next)
 

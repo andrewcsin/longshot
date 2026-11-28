@@ -5,7 +5,7 @@ nothing else of your home folder; it has no network of its own. On Linux it does
 it starts itself again inside an AppContainer ([below](#windows)). A mod that finds a bug in the script interpreter, a
 hostile file, or a bug in the game's own parsers then wins a process that can touch only Longshot's folders and can
 send nothing anywhere but where a mod you installed declares it may (the broker holds each grant to that mod's own
-`mod.json`, [below](#the-broker)). Why, and what it is for: the Modding API spec, section 12.2.
+`mod.toml`, [below](#the-broker)). Why, and what it is for: the Modding API spec, section 12.2.
 
 **When it is on**: every run of the game, with mods or none, wherever the system allows it (`host/hos_main.c`: Linux's
 `main()` confines the process before SDL, the sound or Vulkan start a thread; Windows' relaunches the game in the
@@ -197,7 +197,7 @@ not, and nothing more:
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
   [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
   broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is
-  checked there, as it is in-process, and each grant the game sends is held to what its mod's own manifest (`mod.toml` or `mod.json`) requires (an
+  checked there, as it is in-process, and each grant the game sends is held to what its mod's own manifest (`mod.toml`) requires (an
   optional permission is never in the bound: its yes is `profile.json`'s, which the game writes). The broker reads those
   manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers
   (`game/game.h` `game_manifest_net`, `game_folder_manifest`, `game_package_manifest`): a grant the game made up grants nothing.

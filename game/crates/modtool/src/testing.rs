@@ -162,3 +162,9 @@ mod tests {
         assert_eq!(doc["result"]["files"], 1);
     }
 }
+
+/// The `mod.toml` of a manifest the test writes as JSON (`json`, the short way to write one inline): the same value.
+pub(crate) fn toml_of(json: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(json).expect("a manifest's JSON");
+    toml::to_string(&v).expect("a manifest as TOML")
+}

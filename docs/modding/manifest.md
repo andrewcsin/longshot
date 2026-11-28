@@ -1,7 +1,6 @@
 # `mod.toml`: the manifest, versions and dependencies
 
-Every Longshot mod that is more than an emulator mod has a manifest at its root: `mod.toml`, or `mod.json` if you prefer
-JSON. It says who the mod is, which version it is, what it needs and what it asks for. Longshot and the launcher read it
+Every Longshot mod that is more than an emulator mod has a manifest at its root: `mod.toml`. It says who the mod is, which version it is, what it needs and what it asks for. Longshot and the launcher read it
 **before anything of the mod runs**, and decide from it alone whether the mod can load and in which order. Nothing in it
 is executed.
 
@@ -13,7 +12,7 @@ loads, with worked examples. How to pack a mod into a `.lsmod` file, and every r
 > them at every start and whenever the mod list changes. The
 > launcher applies the same rules with its own resolver ([below](#for-the-launcher-one-set-of-rules-two-implementations)).
 
-- [mod.toml or mod.json](#modtoml-or-modjson)
+- [mod.toml](#modtoml)
 - [Three examples](#three-examples)
 - [Every field](#every-field)
 - [Ids](#ids)
@@ -26,16 +25,14 @@ loads, with worked examples. How to pack a mod into a `.lsmod` file, and every r
 - [Why a mod is off: the reason codes](#why-a-mod-is-off-the-reason-codes)
 - [For the launcher: one set of rules, two implementations](#for-the-launcher-one-set-of-rules-two-implementations)
 
-## mod.toml or mod.json
+## mod.toml
 
-A mod's folder (or its `.lsmod`) holds **exactly one** manifest: `mod.toml`, the one `Longshot.exe mod init` writes,
-or `mod.json`. Both files at once is an error that names both paths, and the mod does not load until you remove one.
-Nothing else in a mod changes with the choice: `profile.json`, translation strings, `tsconfig.json` and a repository's
-`longshot-repo.json` stay JSON.
+A mod's folder (or its `.lsmod`) holds its manifest in `mod.toml`, the file `Longshot.exe mod init` writes. A
+`mod.json` is not read. The rest of a mod's files stay as they are: `profile.json`, translation strings,
+`tsconfig.json` and a repository's `longshot-repo.json` are JSON.
 
-The two are the same manifest written two ways. Longshot reads a `mod.toml` into the very value its `mod.json` twin
-would give, then checks that value with the same rules and limits, so every field on this page is the same key in
-either file: a JSON object is a TOML table (`[game]`, or inline, `game = { builds = ["*"] }`), a list of objects is an
+Longshot reads a `mod.toml` into a JSON value, then checks that value, so every field on this page is a JSON key and
+the same key in the TOML: a JSON object is a TOML table (`[game]`, or inline, `game = { builds = ["*"] }`), a list of objects is an
 array of tables (`[[settings]]`). TOML has no `null`, and needs none: a field left out means the same as
 `null` (a keybind's default `{ key = "F7" }` is `{"key": "F7", "pad": null}`). A TOML date or time is read as its text,
 which no field takes either. A syntax error names the file and its line: `mod.toml:7: expected ...`.
@@ -48,8 +45,7 @@ which no field takes either. A syntax error names the file and its line: `mod.to
 
 That is the directive [taplo](https://taplo.tamasfe.dev/) reads, and so does Even Better TOML in VS Code, which uses
 taplo: it completes the fields and marks what the game would refuse. `mod init` writes the line, and `mod types` adds it
-to a `mod.toml` whose first line names no schema. A `mod.json` names the schema in its `"$schema"` field instead
-([below](#every-field)).
+to a `mod.toml` whose first line names no schema.
 
 ## Three examples
 
@@ -61,17 +57,6 @@ id = "mooki/hd-grass"
 name = "HD Grass"
 version = "1.0.0"
 license = "CC-BY-4.0"
-```
-
-The same manifest as a `mod.json`:
-
-```json
-{
-  "id": "mooki/hd-grass",
-  "name": "HD Grass",
-  "version": "1.0.0",
-  "license": "CC-BY-4.0"
-}
 ```
 
 **A script mod** that draws on the HUD and keeps a little data:
@@ -115,18 +100,18 @@ multiplayer = "all"
 saves = "separate"
 ```
 
-The rest of this page writes fields as JSON keys (`"id"`) and examples in either form; each is the same key in a
+The rest of this page writes fields as JSON keys (`"id"`) and examples in TOML; each is the same key in a
 `mod.toml`.
 
 ## Every field
 
-A manifest is one TOML document or one JSON object, in UTF-8 (a byte order mark before it is fine). **Fields Longshot
+A manifest is one TOML document, in UTF-8 (a byte order mark before it is fine). **Fields Longshot
 does not know are ignored**, so a tool can keep its own data in the file. Everything else is checked as below.
 
 **For your editor:** a `mod.toml`'s first line, `#:schema https://longshot.magicbean.dev/schemas/mod.schema.json`
-([above](#modtoml-or-modjson)), or a `mod.json`'s `"$schema"` with that URL as its first field, names the manifest's
+([above](#modtoml)) names the manifest's
 JSON Schema (draft 2020-12), so an editor completes the fields and marks what the game would refuse. `Longshot.exe mod
-init` writes the line, `mod types` adds the line or the field to a manifest without one, and both put a copy beside the types, `types/mod.schema.json`, for an editor with no
+init` writes the line, `mod types` adds the line to a manifest without one, and both put a copy beside the types, `types/mod.schema.json`, for an editor with no
 network; `Longshot.exe mod schema` prints it ([the tools](tools.md#schema)). The schema is made from the game's own
 reader, so it says what this Longshot takes, but a few rules are the reader's alone: a value twice across two lists,
 a mod naming itself, a default outside its own setting's bounds, and the reserved owners. `mod check` says those.

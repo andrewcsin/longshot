@@ -1,7 +1,7 @@
 // What a module of gpu/vk/menu/ includes (#1633, #2434): the options it acts on (vk_menu.h's Options, opts) and what it
 // asks the renderer. A module is one feature's part of the renderer: its applier (MENU_SETTINGS: the game's snapshot's
 // fields it takes, menu/settings_apply.h), its buttons (MENU_PRESS), its locks (MENU_LOCK) and the capabilities it reports.
-// The settings themselves are the game's (game/mods/*/mod.json), drawn by the menu system mod.
+// The settings themselves are the game's (game/mods/*/mod.toml), drawn by the menu system mod.
 #pragma once
 
 #include "vk_menu.h"

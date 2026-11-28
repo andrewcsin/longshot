@@ -8,7 +8,7 @@
 // bound to confirm and go back) and the mouse's (UI's: vk_ui.cpp ui_tick; the window lets the mouse go while it is open: WM_APP + 8,
 // host/display.c and host/posix/display_sdl.c). When the menu mod does not run, the engine's fallback page is hosted
 // (longshot-game menu_fallback.rs).
-// The settings are the game's (game/mods/*/mod.json, its settings service and options file): the renderer takes
+// The settings are the game's (game/mods/*/mod.toml, its settings service and options file): the renderer takes
 // their values from the game's snapshot, each module its own (gpu/vk/menu/*.cpp: MENU_SETTINGS, menu/settings_apply.h),
 // says what this PC has (menu_capabilities) and what it does now (menu_renderer_status), and acts on the game's typed
 // actions (menu_renderer_action: MENU_PRESS). What it changes itself goes back to the game as its line (hand_line).

@@ -1,7 +1,7 @@
 //! `mod allow [id] [--grant PERMISSION]... [--mod DIR]`: a mod of the profile trusted, as the game's Mods tab asks
 //! it: the builder's own confirmation window shows the mod (its code hash, its files, its permissions) and the
 //! player's Accept alone writes anything (the `request_trust` op, `handle::trust`). Its code is accepted and the
-//! unsafe tier it requires granted; each `--grant` is one more permission its `mod.json` declares, granted on Accept
+//! unsafe tier it requires granted; each `--grant` is one more permission its `mod.toml` declares, granted on Accept
 //! too. A coding agent cannot answer the window: the player does.
 //!
 //! `--output json`'s result is the op's (`{"accepted": true|false}`).
@@ -63,9 +63,11 @@ mod tests {
     fn profile(name: &str) -> Scratch {
         let s = Scratch::new(name);
         s.write(
-            "mods/code/mod.json",
-            r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"],
+            "mods/code/mod.toml",
+            crate::testing::toml_of(
+                r#"{"id": "me/code", "name": "Code", "version": "1.0.0", "permissions": ["memory.read"],
                 "optionalPermissions": ["storage"]}"#,
+            ),
         );
         s.write("mods/code/sites.toml", "[site]\n");
         s.write("profile.json", r#"{"v": 1, "mods": [{"id": "me/code", "path": "mods/code", "on": true}]}"#);

@@ -296,6 +296,11 @@ static void broker_c(const char *game_dir) {
     CHECK("broker a .desktop", OPEN(path) == BROKER_E_POLICY);
     snprintf(path, sizeof path, "%s/logs/out.txt", game_dir);
     CHECK("broker a link out of the roots", OPEN(path) == BROKER_E_POLICY);   /* (out.txt is a link to the game folder's image) */
+    snprintf(path, sizeof path, "%s/logs/run.log", game_dir);
+    runs = 0;
+    CHECK("broker a log opens as the broker's own copy", OPEN(path) == BROKER_OK && runs == 1 && strstr(last_run, "/longshot-open-") &&
+                                                         !strstr(last_run, game_dir) && strstr(last_run, "/run.log"));
+    hos_broker_test_open_again();
     snprintf(path, sizeof path, "%s/image.bin", game_dir);
     CHECK("broker the game folder's file", OPEN(path) == BROKER_E_POLICY);
     CHECK("broker a NUL", open_thing((const uint8_t *)"https://x\0y", 11) == BROKER_E_FRAME);
@@ -507,6 +512,7 @@ def main():
         (game / "perf_pending").mkdir()
         (tmp / "home/Downloads").mkdir(parents=True)
         (game / "image.bin").write_bytes(b"x")
+        (game / "logs" / "run.log").write_text("a log\n", encoding="utf-8")
         (game / "logs" / "x.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
         os.symlink(game / "image.bin", game / "logs" / "out.txt")
         (game / "longshot_version.txt").write_text(
@@ -515,6 +521,8 @@ def main():
             encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
         env["HOME"] = str(tmp / "home")
+        (tmp / "run").mkdir(mode=0o700)
+        env["XDG_RUNTIME_DIR"] = str(tmp / "run")   # (where the broker copies a file it opens)
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
     # (version 51: the broker's three functions in MkwVkHost, and in host/rx_backend.c's vk_host, which fills it by position;
     #  then version 54's texture packs, version 55's effects' reports and world layer and 56's models; later versions'

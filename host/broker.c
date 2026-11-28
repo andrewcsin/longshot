@@ -444,6 +444,43 @@ static int write_all_file(int fd, const char *p, size_t n) {
     return 1;
 }
 
+/* A file the game may write (logs/, bug-reports/) copied, for xdg-open, into a folder of the broker's own: the file opened
+   without following a link and checked to be the one realpath and stat saw, so a link swapped in after the check is never
+   what the viewer opens. target: the copy's path. 0 when it changed, is too large, or the copy failed */
+#define BROKER_OPEN_COPY_MAX (64ll << 20)
+static int open_copy(const char *real, const struct stat *seen, char *target, size_t cap) {
+    static char dir[PATH_MAX];
+    const int fd = open(real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != seen->st_dev || st.st_ino != seen->st_ino ||
+        st.st_size > BROKER_OPEN_COPY_MAX)
+        return close(fd), 0;
+    if (!dir[0]) {   /* (one a run, 0700; the confined game has no rule to write in it) */
+        const char *base = getenv("XDG_RUNTIME_DIR");
+        snprintf(dir, sizeof dir, "%s/longshot-open-XXXXXX", base && base[0] == '/' ? base : "/tmp");
+        if (!mkdtemp(dir)) return dir[0] = 0, close(fd), 0;
+    }
+    const char *name = strrchr(real, '/') + 1;
+    if (snprintf(target, cap, "%s/%s", dir, name) >= (int)cap) return close(fd), 0;
+    unlink(target);
+    const int w = open(target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (w < 0) return close(fd), 0;
+    int ok = 1;
+    char buf[65536];
+    for (off_t at = 0; ok;) {
+        const ssize_t r = pread(fd, buf, sizeof buf, at);
+        if (r < 0 && errno == EINTR) continue;
+        if (r == 0) break;
+        ok = r > 0 && at + r <= BROKER_OPEN_COPY_MAX && write_all_file(w, buf, (size_t)r);
+        at += r > 0 ? r : 0;
+    }
+    close(fd);
+    ok = close(w) == 0 && ok;
+    if (!ok) unlink(target);
+    return ok;
+}
+
 BROKER_FN int open_thing(const uint8_t *what, size_t n) {
     char text[BROKER_URL_MAX + 1];
     if (!n || n > BROKER_URL_MAX || memchr(what, 0, n)) return BROKER_E_FRAME;
@@ -461,7 +498,8 @@ BROKER_FN int open_thing(const uint8_t *what, size_t n) {
         if (text[0] != '/' || !realpath(text, real) || stat(real, &st) != 0 ||
             !broker_path_allowed(real, S_ISDIR(st.st_mode), root_list, 2) || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
             return BROKER_E_POLICY;
-        snprintf(target, sizeof target, "%s", real);
+        if (S_ISDIR(st.st_mode)) snprintf(target, sizeof target, "%s", real);
+        else if (!open_copy(real, &st, target, sizeof target)) return BROKER_E_POLICY;
     }
     const int64_t t = now_ms();
     if (opened_at && t - opened_at < 1000) return BROKER_E_BUSY;

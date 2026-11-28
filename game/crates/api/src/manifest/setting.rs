@@ -42,7 +42,7 @@ pub enum SettingScope {
     Save,
 }
 
-named_enum!(SettingScope { Global => "global", Profile => "profile", Save => "save" });
+named_enum::named_enum!(SettingScope { Global => "global", Profile => "profile", Save => "save" });
 
 /// What a setting holds, with what each type has of its own.
 #[derive(Debug, Clone, PartialEq)]

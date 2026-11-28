@@ -24,28 +24,9 @@ pub enum SnapType {
     Bool,
 }
 
+named_enum::named_enum!(SnapType { F32 => "f32", I32 => "i32", U32 => "u32", Bool => "bool" });
+
 impl SnapType {
-    /// Its name in `mod.json` (`"f32"`).
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            SnapType::F32 => "f32",
-            SnapType::I32 => "i32",
-            SnapType::U32 => "u32",
-            SnapType::Bool => "bool",
-        }
-    }
-
-    fn by_name(s: &str) -> Option<Self> {
-        Some(match s {
-            "f32" => SnapType::F32,
-            "i32" => SnapType::I32,
-            "u32" => SnapType::U32,
-            "bool" => SnapType::Bool,
-            _ => return None,
-        })
-    }
-
     /// The word a number is kept as, `None` when this type does not hold it (out of range, or not whole for an
     /// integer, or not finite for a float).
     #[must_use]

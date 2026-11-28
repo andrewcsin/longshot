@@ -124,6 +124,7 @@ dependencies = [
  "mod-manifest",
  "mod-store",
  "mods-stamp",
+ "named-enum",
  "profile-mods",
  "schema",
  "serde",
@@ -1849,6 +1850,7 @@ version = "0.1.0"
 dependencies = [
  "game-ui",
  "lyon_tessellation",
+ "named-enum",
  "parley 0.13.0",
  "png",
  "serde_json",
@@ -3399,6 +3401,10 @@ dependencies = [
  "rustc-hash 1.1.0",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "named-enum"
+version = "0.1.0"
 
 [[package]]
 name = "natord"
@@ -5557,6 +5563,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 name = "site-table"
 version = "0.1.0"
 dependencies = [
+ "named-enum",
  "toml",
 ]
 

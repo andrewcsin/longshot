@@ -411,7 +411,7 @@ pub fn place(s: &str) -> Result<Place, String> {
     let Some((path, ty)) = s.rsplit_once(':') else {
         return if word(s) { Ok(Place::Arg(s.to_owned())) } else { Err(bad()) };
     };
-    let ty = crate::table::ArgType::ALL.into_iter().find(|t| t.name() == ty).ok_or_else(bad)?;
+    let ty = crate::table::ArgType::by_name(ty).ok_or_else(bad)?;
     // (an inner bracket first: "[root+o1]+o2"; else "root+o1")
     let offsets = if let Some(rest) = path.strip_prefix('[') {
         let (inner, outer) = rest.split_once(']').ok_or_else(bad)?;

@@ -108,7 +108,7 @@ pub enum Reader {
     Host,
 }
 
-named_enum!(Reader { Renderer => "renderer", Host => "host" });
+named_enum::named_enum!(Reader { Renderer => "renderer", Host => "host" });
 
 /// How a setting's value is written in `longshot_options.ini` and in the snapshot, when not as its whole number.
 /// Every form is the one the renderer's file had, so a player's file reads the same (`tests/test_menu_ini_keys.py`).
@@ -142,7 +142,7 @@ pub enum Codec {
     Binding,
 }
 
-named_enum!(Codec {
+named_enum::named_enum!(Codec {
     Int => "int",
     Size => "size",
     Device => "device",

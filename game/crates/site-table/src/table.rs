@@ -288,45 +288,22 @@ pub enum ArgType {
     F64,
 }
 
+named_enum::named_enum!(ArgType {
+    Ptr => "ptr",
+    U64 => "u64",
+    I64 => "i64",
+    U32 => "u32",
+    I32 => "i32",
+    U16 => "u16",
+    I16 => "i16",
+    U8 => "u8",
+    I8 => "i8",
+    Bool => "bool",
+    F32 => "f32",
+    F64 => "f64",
+});
+
 impl ArgType {
-    pub(crate) const ALL: [ArgType; 12] = [
-        ArgType::Ptr,
-        ArgType::U64,
-        ArgType::I64,
-        ArgType::U32,
-        ArgType::I32,
-        ArgType::U16,
-        ArgType::I16,
-        ArgType::U8,
-        ArgType::I8,
-        ArgType::Bool,
-        ArgType::F32,
-        ArgType::F64,
-    ];
-
-    /// Its name in a table.
-    pub fn name(self) -> &'static str {
-        match self {
-            ArgType::Ptr => "ptr",
-            ArgType::U64 => "u64",
-            ArgType::I64 => "i64",
-            ArgType::U32 => "u32",
-            ArgType::I32 => "i32",
-            ArgType::U16 => "u16",
-            ArgType::I16 => "i16",
-            ArgType::U8 => "u8",
-            ArgType::I8 => "i8",
-            ArgType::Bool => "bool",
-            ArgType::F32 => "f32",
-            ArgType::F64 => "f64",
-        }
-    }
-
-    /// The type of that name (`"f32"`).
-    pub fn by_name(s: &str) -> Option<ArgType> {
-        ArgType::ALL.into_iter().find(|t| t.name() == s)
-    }
-
     fn parse(s: &str) -> Option<ArgType> {
         Self::by_name(s)
     }

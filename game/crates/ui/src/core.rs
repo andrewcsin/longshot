@@ -296,6 +296,21 @@ fn focus_name(p: &crate::ops::NodeProps) -> Option<Arc<str>> {
         .or_else(|| p.focus_key.clone())
 }
 
+/// The way a navigation's bits move the focus, if they do.
+fn nav_dir(nav: u32) -> Option<Dir> {
+    if nav & navb::UP != 0 {
+        Some(Dir::Up)
+    } else if nav & navb::DOWN != 0 {
+        Some(Dir::Down)
+    } else if nav & navb::LEFT != 0 {
+        Some(Dir::Left)
+    } else if nav & navb::RIGHT != 0 {
+        Some(Dir::Right)
+    } else {
+        None
+    }
+}
+
 /// A laid-out node's values that animate, as its style gives them.
 fn look_of(l: &crate::layout::Laid) -> Look {
     let v = &l.computed.visual;
@@ -601,86 +616,8 @@ impl Core {
     /// One message of the main thread's.
     pub fn apply(&mut self, m: Msg) {
         match m {
-            Msg::Batch { mod_serial, id, name, changes } => {
-                let doc = self.mods.entry(mod_serial).or_insert_with(|| ModDoc::new(mod_serial, Arc::clone(&name)));
-                doc.name = name;
-                doc.id = id;
-                for c in changes {
-                    match &c {
-                        Change::Mount(id, Surface::Window { focus }) => {
-                            let k = (mod_serial, *id);
-                            self.widgets.closed.remove(&k);
-                            self.z.retain(|x| *x != k);
-                            self.z.push(k);
-                            if *focus {
-                                self.want_focus.retain(|w| w.0 != k);
-                                self.want_focus.push((k, false));
-                            }
-                        }
-                        Change::Mount(id, _) => {
-                            self.widgets.closed.remove(&(mod_serial, *id));
-                        }
-                        Change::Lifetime(id, secs) => {
-                            self.lifetimes.insert((mod_serial, *id), self.clock + f64::from(*secs));
-                        }
-                        Change::Unmount(id) | Change::Remove(id) => {
-                            let k = (mod_serial, *id);
-                            self.leave(k);
-                            self.z.retain(|x| *x != k);
-                            if self.window_focus == Some(k) {
-                                self.window_focus = None;
-                            }
-                        }
-                        Change::Reset => {
-                            self.lifetimes.retain(|k, _| k.0 != mod_serial);
-                            self.expired.retain(|k| k.0 != mod_serial);
-                            self.z.retain(|x| x.0 != mod_serial);
-                            if self.window_focus.is_some_and(|k| k.0 == mod_serial) {
-                                self.window_focus = None;
-                            }
-                        }
-                        _ => {}
-                    }
-                    if let Change::Mount(id, _) = &c {
-                        self.expired.remove(&(mod_serial, *id));
-                        self.lifetimes.remove(&(mod_serial, *id));
-                    }
-                    let Some(doc) = self.mods.get_mut(&mod_serial) else { continue };
-                    doc.apply(c);
-                }
-            }
-            Msg::Gone(s) => {
-                self.mods.remove(&s);
-                // (a mod stopped: everything of its goes at once, its exits too)
-                let gone: Vec<Ghost> = self.ghosts.extract_if(.., |g| g.key.0 == s).collect();
-                for g in gone {
-                    self.release_images(&g.images);
-                }
-                self.anims.retain(|k, _| k.0 != s);
-                self.moving.retain(|k| k.0 != s);
-                self.animating.retain(|k, _| k.0 != s);
-                self.lifetimes.retain(|k, _| k.0 != s);
-                self.expired.retain(|k| k.0 != s);
-                self.world.retain(|k, _| k.0 != s);
-                self.hud_places.retain(|k, _| k.0 != s);
-                self.slot_at.retain(|k, _| k.0 != s);
-                self.slot_size.retain(|k, _| k.0 != s);
-                let shown = self.roots.len();
-                self.roots.retain(|k, _| k.0 != s);
-                self.roots_gone |= self.roots.len() != shown;
-                self.texts.retain(|k, _| k.0 != s);
-                self.z.retain(|k| k.0 != s);
-                self.widgets.forget_mod(s);
-                for k in [&mut self.window_focus, &mut self.focus, &mut self.hover, &mut self.press] {
-                    if k.is_some_and(|x| x.0 == s) {
-                        *k = None;
-                    }
-                }
-                if self.editor.as_ref().is_some_and(|(k, _, _)| k.0 == s) {
-                    self.editor = None;
-                }
-                self.serial += 1;
-            }
+            Msg::Batch { mod_serial, id, name, changes } => self.apply_batch(mod_serial, id, name, changes),
+            Msg::Gone(s) => self.mod_gone(s),
             Msg::Image { mod_serial, src, id, width, height, rgba } => {
                 let img =
                     self.images.entry(id).or_insert_with(|| Img { width, height, rgba, uploaded: false, users: 0 });
@@ -732,21 +669,7 @@ impl Core {
                     self.serial += 1;
                 }
             }
-            Msg::World { mod_serial, id, place } => {
-                let k = (mod_serial, id);
-                let had = self.world.get(&k).copied();
-                if had != place {
-                    match place {
-                        Some(p) => self.world.insert(k, p),
-                        None => self.world.remove(&k),
-                    };
-                    // (moved: painted again where it is now; shown or hidden: the frame changes)
-                    if let Some(r) = self.roots.get_mut(&k) {
-                        r.dirty = true;
-                    }
-                    self.serial += u64::from(had.is_some() != place.is_some());
-                }
-            }
+            Msg::World { mod_serial, id, place } => self.set_world((mod_serial, id), place),
             Msg::HudPlace { mod_serial, id, region, hidden } => {
                 let k = (mod_serial, id);
                 if self.hud_places.get(&k) != Some(&(region, hidden)) {
@@ -758,6 +681,112 @@ impl Core {
                     self.serial += 1;
                 }
             }
+        }
+    }
+
+    /// A mod's batch of changes: its name and id, then each change, seen here (`note_change`) and then by its document.
+    fn apply_batch(&mut self, mod_serial: u32, id: Arc<str>, name: Arc<str>, changes: Vec<Change>) {
+        let doc = self.mods.entry(mod_serial).or_insert_with(|| ModDoc::new(mod_serial, Arc::clone(&name)));
+        doc.name = name;
+        doc.id = id;
+        for c in changes {
+            self.note_change(mod_serial, &c);
+            let Some(doc) = self.mods.get_mut(&mod_serial) else { continue };
+            doc.apply(c);
+        }
+    }
+
+    /// What a change of a mod's means here before its document takes it: a window mounted is raised (and focused
+    /// when it asks), a root gone leaves, a reset forgets the mod's lifetimes and windows; a mount is no longer
+    /// expired.
+    fn note_change(&mut self, mod_serial: u32, c: &Change) {
+        match c {
+            Change::Mount(id, Surface::Window { focus }) => {
+                let k = (mod_serial, *id);
+                self.widgets.closed.remove(&k);
+                self.z.retain(|x| *x != k);
+                self.z.push(k);
+                if *focus {
+                    self.want_focus.retain(|w| w.0 != k);
+                    self.want_focus.push((k, false));
+                }
+            }
+            Change::Mount(id, _) => {
+                self.widgets.closed.remove(&(mod_serial, *id));
+            }
+            Change::Lifetime(id, secs) => {
+                self.lifetimes.insert((mod_serial, *id), self.clock + f64::from(*secs));
+            }
+            Change::Unmount(id) | Change::Remove(id) => {
+                let k = (mod_serial, *id);
+                self.leave(k);
+                self.z.retain(|x| *x != k);
+                if self.window_focus == Some(k) {
+                    self.window_focus = None;
+                }
+            }
+            Change::Reset => {
+                self.lifetimes.retain(|k, _| k.0 != mod_serial);
+                self.expired.retain(|k| k.0 != mod_serial);
+                self.z.retain(|x| x.0 != mod_serial);
+                if self.window_focus.is_some_and(|k| k.0 == mod_serial) {
+                    self.window_focus = None;
+                }
+            }
+            _ => {}
+        }
+        if let Change::Mount(id, _) = c {
+            self.expired.remove(&(mod_serial, *id));
+            self.lifetimes.remove(&(mod_serial, *id));
+        }
+    }
+
+    /// A mod stopped: everything of its goes at once, its exits too.
+    fn mod_gone(&mut self, s: u32) {
+        self.mods.remove(&s);
+        let gone: Vec<Ghost> = self.ghosts.extract_if(.., |g| g.key.0 == s).collect();
+        for g in gone {
+            self.release_images(&g.images);
+        }
+        self.anims.retain(|k, _| k.0 != s);
+        self.moving.retain(|k| k.0 != s);
+        self.animating.retain(|k, _| k.0 != s);
+        self.lifetimes.retain(|k, _| k.0 != s);
+        self.expired.retain(|k| k.0 != s);
+        self.world.retain(|k, _| k.0 != s);
+        self.hud_places.retain(|k, _| k.0 != s);
+        self.slot_at.retain(|k, _| k.0 != s);
+        self.slot_size.retain(|k, _| k.0 != s);
+        let shown = self.roots.len();
+        self.roots.retain(|k, _| k.0 != s);
+        self.roots_gone |= self.roots.len() != shown;
+        self.texts.retain(|k, _| k.0 != s);
+        self.z.retain(|k| k.0 != s);
+        self.widgets.forget_mod(s);
+        for k in [&mut self.window_focus, &mut self.focus, &mut self.hover, &mut self.press] {
+            if k.is_some_and(|x| x.0 == s) {
+                *k = None;
+            }
+        }
+        if self.editor.as_ref().is_some_and(|(k, _, _)| k.0 == s) {
+            self.editor = None;
+        }
+        self.serial += 1;
+    }
+
+    /// Root `k`'s place in the world, `None` none (on the HUD).
+    fn set_world(&mut self, k: Key, place: Option<WorldPlace>) {
+        let had = self.world.get(&k).copied();
+        if had != place {
+            match place {
+                Some(p) => self.world.insert(k, p),
+                None => self.world.remove(&k),
+            };
+            // (moved: painted again where it is now; shown or hidden: the frame changes)
+            if let Some(r) = self.roots.get_mut(&k) {
+                r.dirty = true;
+            }
+            self.serial += u64::from(had.is_some() != place.is_some());
         }
     }
 
@@ -891,7 +920,6 @@ impl Core {
 
     /// One present: the input acted on, what changed laid out and painted; a new frame, or `None` when the last one
     /// stands.
-    #[allow(clippy::too_many_lines)]
     pub fn tick(&mut self, input: &Input, w: u32, h: u32) -> Option<Frame> {
         if [w, h] != self.size {
             self.size = [w, h];
@@ -902,7 +930,65 @@ impl Core {
                 d.all_dirty = true;
             }
         }
-        // (the page the renderer hosts: its root, laid into its rect; the menu's input is its own while it says so)
+        let hosted = self.host_page(input);
+        let clocked = self.step_clock(input.dt);
+        let before = (self.hover, self.focus, self.press, self.window_focus, self.serial);
+        if !input.has(flag::MENU_OPEN) || (hosted.is_some() && input.has(flag::HOSTED)) {
+            self.input(input);
+        }
+        self.caret_t += input.dt.max(0.0);
+        let blink_was = self.caret_on_at(self.caret_t - input.dt.max(0.0));
+        if blink_was != self.caret_on()
+            && let Some(k) = self.editor.as_ref().map(|e| e.0)
+        {
+            self.dirty_root_of(k);
+        }
+        let after = (self.hover, self.focus, self.press, self.window_focus, self.serial);
+        if before != after {
+            // (a state moved: the roots it is in are laid out again, its style may change their sizes)
+            for k in [before.0, before.1, before.2, after.0, after.1, after.2].into_iter().flatten() {
+                self.dirty_root_of(k);
+            }
+            for k in [before.3, after.3].into_iter().flatten() {
+                self.dirty_root_of(k);
+            }
+        }
+        let (mut order, hud_end) = self.shown_order(hosted);
+        self.find_filler_slots(hosted);
+        let mut fillers: Vec<(Key, Key)> = Vec::new();
+        for k in &order {
+            self.fillers_in(*k, 0, &mut fillers);
+        }
+        // (a filler whose slot was not painted yet waits a tick)
+        fillers.retain(|(_, slot)| self.slot_at.contains_key(slot));
+        order.extend(fillers.iter().map(|f| f.0));
+        let hidden = self.mark_dirty(&order);
+        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
+        let shown_changed = hidden
+            || clocked
+            || before.4 != after.4
+            || !self.image_drops.is_empty()
+            || self.images.values().any(|i| !i.uploaded);
+        if !any_dirty && !shown_changed && self.serial_frame_ok() {
+            self.work.idle += 1;
+            self.finish_output(input);
+            self.last = input.clone();
+            return None;
+        }
+        self.touch_kept_pages();
+        self.place_and_paint(&order, &fillers, hosted);
+        let (pages, dropped_pages) = self.take_pages();
+        self.events_after_paint();
+        let f = self.build_frame(w, h, &order, &fillers, hud_end, hosted, pages, dropped_pages);
+        self.work.frames += 1;
+        self.finish_output(input);
+        self.last = input.clone();
+        Some(f)
+    }
+
+    /// The page the renderer hosts this tick (its root, laid into its rect), and what changes with it: its bar, the
+    /// window focus, a debug page's onOpen and onClose; the menu's input is its own while it says so.
+    fn host_page(&mut self, input: &Input) -> Option<Key> {
         let was_hosted = self.hosted.map(|h| h.0);
         self.hosted = input.host.as_ref().and_then(|h| {
             let want = if h.surface == 2 { Surface::Debug } else { Surface::Settings };
@@ -956,30 +1042,12 @@ impl Core {
         {
             self.window_focus = Some(h);
         }
-        let clocked = self.step_clock(input.dt);
-        let before = (self.hover, self.focus, self.press, self.window_focus, self.serial);
-        if !input.has(flag::MENU_OPEN) || (hosted.is_some() && input.has(flag::HOSTED)) {
-            self.input(input);
-        }
-        self.caret_t += input.dt.max(0.0);
-        let blink_was = self.caret_on_at(self.caret_t - input.dt.max(0.0));
-        if blink_was != self.caret_on()
-            && let Some(k) = self.editor.as_ref().map(|e| e.0)
-        {
-            self.dirty_root_of(k);
-        }
-        let after = (self.hover, self.focus, self.press, self.window_focus, self.serial);
-        if before != after {
-            // (a state moved: the roots it is in are laid out again, its style may change their sizes)
-            for k in [before.0, before.1, before.2, after.0, after.1, after.2].into_iter().flatten() {
-                self.dirty_root_of(k);
-            }
-            for k in [before.3, after.3].into_iter().flatten() {
-                self.dirty_root_of(k);
-            }
-        }
-        // (the roots shown, in order: World roots far to near, HUD roots by mod and mount, then windows back to front,
-        //  then the hosted page; each slot's fillers after their owner, in its group)
+        hosted
+    }
+
+    /// The roots shown, in order: World roots far to near, HUD roots by mod and mount, then windows back to front,
+    /// then the hosted page, then the engine's screens; and where the HUD roots end.
+    fn shown_order(&self, hosted: Option<Key>) -> (Vec<Key>, usize) {
         let mut order: Vec<Key> = Vec::new();
         let mut worlds: Vec<(Key, f32)> = Vec::new();
         for (s, d) in &self.mods {
@@ -1027,7 +1095,11 @@ impl Core {
                 }
             }
         }
-        // (each filler root's slot: a slot of its name, or a ModPage's of its mod's settings page)
+        (order, hud_end)
+    }
+
+    /// Each filler root's slot: a slot of its name, or a ModPage's of its mod's settings page.
+    fn find_filler_slots(&mut self, hosted: Option<Key>) {
         self.filler_of.clear();
         {
             let mut named: HashMap<u64, Key> = HashMap::new();
@@ -1057,14 +1129,11 @@ impl Core {
                 }
             }
         }
-        let mut fillers: Vec<(Key, Key)> = Vec::new();
-        for k in &order {
-            self.fillers_in(*k, 0, &mut fillers);
-        }
-        // (a filler whose slot was not painted yet waits a tick)
-        fillers.retain(|(_, slot)| self.slot_at.contains_key(slot));
-        order.extend(fillers.iter().map(|f| f.0));
-        // (which are dirty)
+    }
+
+    /// Marks the roots to lay out and paint again: those of the documents that changed, and those newly shown; forgets
+    /// those no longer shown. True when the frame changes though nothing is dirty (a root hidden).
+    fn mark_dirty(&mut self, order: &[Key]) -> bool {
         let mut dirty: Vec<Key> = Vec::new();
         for (s, d) in &mut self.mods {
             let all = std::mem::take(&mut d.all_dirty);
@@ -1075,7 +1144,7 @@ impl Core {
             }
             d.dirty.clear();
         }
-        for k in &order {
+        for k in order {
             let r = self.roots.entry(*k).or_default();
             if !r.shown {
                 r.dirty = true;
@@ -1097,19 +1166,11 @@ impl Core {
             self.moving.retain(|k| roots.contains_key(k));
             self.animating.retain(|k, _| roots.contains_key(k));
         }
-        let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
-        let shown_changed = hidden
-            || clocked
-            || before.4 != after.4
-            || !self.image_drops.is_empty()
-            || self.images.values().any(|i| !i.uploaded);
-        if !any_dirty && !shown_changed && self.serial_frame_ok() {
-            self.work.idle += 1;
-            self.finish_output(input);
-            self.last = input.clone();
-            return None;
-        }
-        // (the pages every kept list draws from are this frame's too)
+        hidden
+    }
+
+    /// The atlas pages every kept list (and every exit's) draws from: this frame's too.
+    fn touch_kept_pages(&mut self) {
         self.atlas.begin_frame();
         for r in self.roots.values() {
             if !r.dirty {
@@ -1127,126 +1188,159 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Each shown root laid out, placed and painted where it must be, in order.
+    fn place_and_paint(&mut self, order: &[Key], fillers: &[(Key, Key)], hosted: Option<Key>) {
         let mut cascade = self.cascade;
         let mut hud_stack: HashMap<u8, f32> = HashMap::new();
-        for k in &order {
+        for k in order {
             let Some(r) = self.roots.get(k) else { continue };
             let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
             let was_dirty = r.dirty;
-            let filler = fillers.iter().find(|f| f.0 == *k).map(|f| f.1);
-            if let Some(slot) = filler {
-                // (in its slot: as wide as it, where its owner painted it)
-                let sa = self.slot_at.get(&slot).cloned().unwrap_or_default();
-                let s = self.scale.max(1e-3);
-                let at = [sa.rect[0] / s, sa.rect[1] / s];
-                let width = ((sa.rect[2] - sa.rect[0]) / s).max(0.0);
-                let r = self.roots.entry(*k).or_default();
-                if was_dirty || r.at != at || (r.layout.size[0] - width).abs() > 0.5 {
-                    self.relayout_in(*k, surface, [Some(width), None]);
-                    let r = self.roots.entry(*k).or_default();
-                    r.at = at;
-                    r.dirty = true;
-                    let size = r.layout.size;
-                    if self.slot_size.get(&slot) != Some(&size) {
-                        self.slot_size.insert(slot, size);
-                        self.dirty_root_of(slot); // (its owner measures it again, next tick)
-                    }
-                }
-            } else if Some(*k) == hosted {
-                let rect = self.hosted.map(|h| h.1).unwrap_or_default();
-                let r = self.roots.entry(*k).or_default();
-                if was_dirty || r.at != [rect[0], rect[1]] || r.layout.size != [rect[2], rect[3]] {
-                    self.relayout_in(*k, surface, [Some(rect[2]), Some(rect[3])]);
-                    let r = self.roots.entry(*k).or_default();
-                    r.at = [rect[0], rect[1]];
-                    r.layout.size = [rect[2], rect[3]];
-                    r.dirty = true;
-                }
-            } else if surface == Some(Surface::Screen) {
-                // (an engine screen: the whole screen, laid out again when it changes or the screen does)
-                let r = self.roots.entry(*k).or_default();
-                if was_dirty || r.layout.size != self.screen {
-                    self.relayout_in(*k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
-                    let r = self.roots.entry(*k).or_default();
-                    r.at = [0.0, 0.0];
-                    r.layout.size = self.screen;
-                    r.dirty = true;
-                }
-            } else if was_dirty
-                && matches!(surface, Some(Surface::Window { .. }))
-                && self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).is_some_and(|n| n.props.fullscreen)
-            {
-                // (a fullscreen window: the whole screen, where nothing moves it)
-                self.relayout_in(*k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
-                if let Some(r) = self.roots.get_mut(k) {
-                    r.at = [0.0, 0.0];
-                    r.layout.size = self.screen;
-                }
-            } else if was_dirty {
-                self.relayout(*k, surface, &mut cascade);
-            }
-            // (a World root: centred above its point, as the main thread placed it)
-            if surface == Some(Surface::World)
-                && let Some(p) = self.world.get(k).copied()
-                && let Some(r) = self.roots.get_mut(k)
-            {
+            self.layout_root(*k, surface, was_dirty, fillers, hosted, &mut cascade);
+            self.position_root(k, surface, &mut hud_stack);
+            self.paint_root(k, fillers);
+        }
+        self.cascade = cascade;
+    }
+
+    /// Lays root `k` out again where it must be: a filler in its slot, the hosted page in its rect, an engine screen
+    /// or a fullscreen window over the whole screen, any other dirty root where it was.
+    fn layout_root(
+        &mut self,
+        k: Key,
+        surface: Option<Surface>,
+        was_dirty: bool,
+        fillers: &[(Key, Key)],
+        hosted: Option<Key>,
+        cascade: &mut u32,
+    ) {
+        let filler = fillers.iter().find(|f| f.0 == k).map(|f| f.1);
+        if let Some(slot) = filler {
+            // (in its slot: as wide as it, where its owner painted it)
+            let sa = self.slot_at.get(&slot).cloned().unwrap_or_default();
+            let s = self.scale.max(1e-3);
+            let at = [sa.rect[0] / s, sa.rect[1] / s];
+            let width = ((sa.rect[2] - sa.rect[0]) / s).max(0.0);
+            let r = self.roots.entry(k).or_default();
+            if was_dirty || r.at != at || (r.layout.size[0] - width).abs() > 0.5 {
+                self.relayout_in(k, surface, [Some(width), None]);
+                let r = self.roots.entry(k).or_default();
+                r.at = at;
+                r.dirty = true;
                 let size = r.layout.size;
-                let at = [p.fx * self.screen[0] - size[0] * 0.5, p.fy * self.screen[1] - size[1]];
-                if r.at != at {
-                    r.at = at;
-                    r.dirty = true;
+                if self.slot_size.get(&slot) != Some(&size) {
+                    self.slot_size.insert(slot, size);
+                    self.dirty_root_of(slot); // (its owner measures it again, next tick)
                 }
             }
-            // (HUD roots of a region stacked; the player's region for it first)
-            if let Some(Surface::Hud { region, anchor, margin, .. }) = surface
-                && let Some(r) = self.roots.get_mut(k)
-            {
-                let region = self.hud_places.get(k).and_then(|p| p.0).filter(|r| *r < 9).unwrap_or(region);
-                let size = r.layout.size;
-                let m = f32::from(margin);
-                let col = f32::from(anchor.unwrap_or(region % 3));
-                let row = region / 3;
-                let x = m + (self.screen[0] - 2.0 * m - size[0]) * col * 0.5;
-                let used = hud_stack.entry(region).or_insert(0.0);
-                let y = match row {
-                    0 => m + *used,
-                    1 => (self.screen[1] - size[1]) * 0.5 + *used,
-                    _ => self.screen[1] - m - size[1] - *used,
-                };
-                *used += size[1] + 12.0;
-                if r.at != [x, y] {
-                    r.at = [x, y];
-                    r.dirty = true;
-                }
+        } else if Some(k) == hosted {
+            let rect = self.hosted.map(|h| h.1).unwrap_or_default();
+            let r = self.roots.entry(k).or_default();
+            if was_dirty || r.at != [rect[0], rect[1]] || r.layout.size != [rect[2], rect[3]] {
+                self.relayout_in(k, surface, [Some(rect[2]), Some(rect[3])]);
+                let r = self.roots.entry(k).or_default();
+                r.at = [rect[0], rect[1]];
+                r.layout.size = [rect[2], rect[3]];
+                r.dirty = true;
             }
-            if self.roots.get(k).is_some_and(|r| r.dirty || r.repaint) {
-                if self.moving.contains(k) {
-                    self.step_root(*k);
-                }
-                self.repaint(*k);
-                if self.keep_in_view(*k) {
-                    self.repaint(*k); // (a Scroll moved to its end, or to its selected child)
-                }
-                // (its slots where they are now: their fillers follow)
-                let slots = self.roots.get(k).map(|r| r.painted.slots.clone()).unwrap_or_default();
-                for (id, rect, visible, scrollers) in slots {
-                    let sk = (k.0, id);
-                    let now = SlotAt { rect, visible, scrollers };
-                    if self.slot_at.get(&sk) != Some(&now) {
-                        self.slot_at.insert(sk, now);
-                        for (f, s) in &fillers {
-                            if *s == sk
-                                && let Some(fr) = self.roots.get_mut(f)
-                            {
-                                fr.dirty = true;
-                            }
+        } else if surface == Some(Surface::Screen) {
+            // (an engine screen: the whole screen, laid out again when it changes or the screen does)
+            let r = self.roots.entry(k).or_default();
+            if was_dirty || r.layout.size != self.screen {
+                self.relayout_in(k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
+                let r = self.roots.entry(k).or_default();
+                r.at = [0.0, 0.0];
+                r.layout.size = self.screen;
+                r.dirty = true;
+            }
+        } else if was_dirty
+            && matches!(surface, Some(Surface::Window { .. }))
+            && self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).is_some_and(|n| n.props.fullscreen)
+        {
+            // (a fullscreen window: the whole screen, where nothing moves it)
+            self.relayout_in(k, surface, [Some(self.screen[0]), Some(self.screen[1])]);
+            if let Some(r) = self.roots.get_mut(&k) {
+                r.at = [0.0, 0.0];
+                r.layout.size = self.screen;
+            }
+        } else if was_dirty {
+            self.relayout(k, surface, cascade);
+        }
+    }
+
+    /// Root `k` placed on the screen: a World root centred above its point, as the main thread placed it; HUD roots of
+    /// a region stacked (`hud_stack`), the player's region for it first.
+    fn position_root(&mut self, k: &Key, surface: Option<Surface>, hud_stack: &mut HashMap<u8, f32>) {
+        // (a World root: centred above its point, as the main thread placed it)
+        if surface == Some(Surface::World)
+            && let Some(p) = self.world.get(k).copied()
+            && let Some(r) = self.roots.get_mut(k)
+        {
+            let size = r.layout.size;
+            let at = [p.fx * self.screen[0] - size[0] * 0.5, p.fy * self.screen[1] - size[1]];
+            if r.at != at {
+                r.at = at;
+                r.dirty = true;
+            }
+        }
+        // (HUD roots of a region stacked; the player's region for it first)
+        if let Some(Surface::Hud { region, anchor, margin, .. }) = surface
+            && let Some(r) = self.roots.get_mut(k)
+        {
+            let region = self.hud_places.get(k).and_then(|p| p.0).filter(|r| *r < 9).unwrap_or(region);
+            let size = r.layout.size;
+            let m = f32::from(margin);
+            let col = f32::from(anchor.unwrap_or(region % 3));
+            let row = region / 3;
+            let x = m + (self.screen[0] - 2.0 * m - size[0]) * col * 0.5;
+            let used = hud_stack.entry(region).or_insert(0.0);
+            let y = match row {
+                0 => m + *used,
+                1 => (self.screen[1] - size[1]) * 0.5 + *used,
+                _ => self.screen[1] - m - size[1] - *used,
+            };
+            *used += size[1] + 12.0;
+            if r.at != [x, y] {
+                r.at = [x, y];
+                r.dirty = true;
+            }
+        }
+    }
+
+    /// Paints root `k` again when it is dirty, and marks dirty the fillers of its slots that moved.
+    fn paint_root(&mut self, k: &Key, fillers: &[(Key, Key)]) {
+        if self.roots.get(k).is_some_and(|r| r.dirty || r.repaint) {
+            if self.moving.contains(k) {
+                self.step_root(*k);
+            }
+            self.repaint(*k);
+            if self.keep_in_view(*k) {
+                self.repaint(*k); // (a Scroll moved to its end, or to its selected child)
+            }
+            // (its slots where they are now: their fillers follow)
+            let slots = self.roots.get(k).map(|r| r.painted.slots.clone()).unwrap_or_default();
+            for (id, rect, visible, scrollers) in slots {
+                let sk = (k.0, id);
+                let now = SlotAt { rect, visible, scrollers };
+                if self.slot_at.get(&sk) != Some(&now) {
+                    self.slot_at.insert(sk, now);
+                    for (f, s) in fillers {
+                        if *s == sk
+                            && let Some(fr) = self.roots.get_mut(f)
+                        {
+                            fr.dirty = true;
                         }
                     }
                 }
             }
         }
-        self.cascade = cascade;
-        // (an evicted page a kept list still draws from: those roots painted again)
+    }
+
+    /// The atlas's new and evicted pages; an evicted page a kept list still draws from: those roots painted again
+    /// (and the pages that takes added).
+    fn take_pages(&mut self) -> (Vec<crate::draw::PageInfo>, Vec<u32>) {
         let (pages, dropped_pages) = self.atlas.take();
         if !dropped_pages.is_empty() {
             let again: Vec<Key> = self
@@ -1278,8 +1372,23 @@ impl Core {
             (p, d)
         };
         pages.retain(|p| !dropped_pages.contains(&p.id));
-        self.events_after_paint();
-        // (the frame)
+        (pages, dropped_pages)
+    }
+
+    /// The frame: each shown root's lists and group (the exits of HUD roots after the HUD roots, the windows' last),
+    /// the atlas pages and the images.
+    #[allow(clippy::too_many_arguments)]
+    fn build_frame(
+        &mut self,
+        w: u32,
+        h: u32,
+        order: &[Key],
+        fillers: &[(Key, Key)],
+        hud_end: usize,
+        hosted: Option<Key>,
+        pages: Vec<crate::draw::PageInfo>,
+        dropped_pages: Vec<u32>,
+    ) -> Frame {
         self.serial += 1;
         let mut f = Frame { width: w, height: h, serial: self.serial, ..Frame::default() };
         f.list = DrawList::new();
@@ -1292,58 +1401,7 @@ impl Core {
             if fillers.iter().any(|x| x.0 == *k) {
                 continue; // (in its owner's group)
             }
-            let Some(r) = self.roots.get(k) else { continue };
-            let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
-            f.push_list(&r.painted.list);
-            let mut inside = Vec::new();
-            self.fillers_in(*k, 0, &mut inside);
-            for (fk, slot) in inside {
-                if let (Some(fr), Some(sa)) = (self.roots.get(&fk), self.slot_at.get(&slot)) {
-                    f.push_list_in(&fr.painted.list, Some(sa.visible));
-                }
-            }
-            let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
-            let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
-            let mut g = if surface == Some(Surface::World) {
-                self.world_group(*k, r.at, r.layout.size)
-            } else {
-                let s = self.scale;
-                RootGroup {
-                    kind: if Some(*k) == hosted { root::HOSTED } else { root::SCREEN },
-                    key: u64::from(k.0) << 32 | u64::from(k.1),
-                    rect: [
-                        r.at[0] * s,
-                        r.at[1] * s,
-                        (r.at[0] + r.layout.size[0]) * s,
-                        (r.at[1] + r.layout.size[1]) * s,
-                    ],
-                    scale: 1.0,
-                    alpha: 1.0,
-                    ..RootGroup::default()
-                }
-            };
-            g.first = first;
-            g.count = count;
-            f.roots.push(g);
-            // (the hosted page's top Tabs' titles: a group of their own, which its host draws in its banner)
-            if Some(*k) == hosted
-                && let Some(b) = self.hosted_bar
-                && !r.painted.bar.is_empty()
-            {
-                let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
-                f.push_list(&r.painted.bar);
-                let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
-                f.roots.push(RootGroup {
-                    kind: root::HOSTED_BAR,
-                    key: u64::from(k.0) << 32 | u64::from(k.1),
-                    rect: b,
-                    scale: 1.0,
-                    alpha: 1.0,
-                    first,
-                    count,
-                    ..RootGroup::default()
-                });
-            }
+            self.push_root(&mut f, k, hosted);
         }
         if !ghosts_hud {
             self.push_ghosts(&mut f, true);
@@ -1361,10 +1419,58 @@ impl Core {
             img.uploaded = true;
         }
         f.dropped_images = std::mem::take(&mut self.image_drops);
-        self.work.frames += 1;
-        self.finish_output(input);
-        self.last = input.clone();
-        Some(f)
+        f
+    }
+
+    /// Root `k`'s lists in the frame (its fillers' inside it) and its group, and the hosted page's bar its own.
+    fn push_root(&self, f: &mut Frame, k: &Key, hosted: Option<Key>) {
+        let Some(r) = self.roots.get(k) else { return };
+        let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
+        f.push_list(&r.painted.list);
+        let mut inside = Vec::new();
+        self.fillers_in(*k, 0, &mut inside);
+        for (fk, slot) in inside {
+            if let (Some(fr), Some(sa)) = (self.roots.get(&fk), self.slot_at.get(&slot)) {
+                f.push_list_in(&fr.painted.list, Some(sa.visible));
+            }
+        }
+        let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
+        let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
+        let mut g = if surface == Some(Surface::World) {
+            self.world_group(*k, r.at, r.layout.size)
+        } else {
+            let s = self.scale;
+            RootGroup {
+                kind: if Some(*k) == hosted { root::HOSTED } else { root::SCREEN },
+                key: u64::from(k.0) << 32 | u64::from(k.1),
+                rect: [r.at[0] * s, r.at[1] * s, (r.at[0] + r.layout.size[0]) * s, (r.at[1] + r.layout.size[1]) * s],
+                scale: 1.0,
+                alpha: 1.0,
+                ..RootGroup::default()
+            }
+        };
+        g.first = first;
+        g.count = count;
+        f.roots.push(g);
+        // (the hosted page's top Tabs' titles: a group of their own, which its host draws in its banner)
+        if Some(*k) == hosted
+            && let Some(b) = self.hosted_bar
+            && !r.painted.bar.is_empty()
+        {
+            let first = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX);
+            f.push_list(&r.painted.bar);
+            let count = u32::try_from(f.list.batches.len()).unwrap_or(u32::MAX) - first;
+            f.roots.push(RootGroup {
+                kind: root::HOSTED_BAR,
+                key: u64::from(k.0) << 32 | u64::from(k.1),
+                rect: b,
+                scale: 1.0,
+                alpha: 1.0,
+                first,
+                count,
+                ..RootGroup::default()
+            });
+        }
     }
 
     /// The exits playing of HUD roots (`hud`) or of windows, each its last list as its exit has it now.
@@ -1911,10 +2017,10 @@ impl Core {
         self.canvas_over = key;
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// The player's input this tick: the pointer (hover, drags, presses, the wheel), then the keys and the controller
+    /// for the window with the focus.
     fn input(&mut self, inp: &Input) {
         let p = inp.pointer;
-        let s = self.scale;
         // (the pointer: hover, drags, presses)
         if inp.pointer != self.last.pointer || inp.pressed != 0 || inp.released != 0 {
             self.ring = false;
@@ -1925,6 +2031,43 @@ impl Core {
             .map(|h| (h.serial, h.id));
         self.hover = hover;
         self.canvas_pointer(inp, over_window);
+        self.drag_to(p);
+        if inp.pressed & button::LEFT != 0 {
+            self.left_press(inp, over_window);
+        }
+        if inp.released & button::LEFT != 0 {
+            self.left_release(p);
+        }
+        if inp.wheel[1] != 0.0
+            && let Some(w) = over_window
+            && let Some(h) = self.top_hit(w, p, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
+        {
+            self.scroll_by((h.serial, h.id), -inp.wheel[1] * 48.0);
+        }
+        // (the keys and the controller: only for the window with the focus)
+        let Some(w) = self.window_focus else { return };
+        let pass = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.pass_input);
+        if pass {
+            return;
+        }
+        if inp.nav != 0 {
+            self.ring = true;
+        }
+        if let Some(k) = self.widgets.listening {
+            self.listen_key(k, inp);
+            return;
+        }
+        // (a text being typed takes the keys and the text)
+        if let Some(k) = self.editor.as_ref().map(|e| e.0) {
+            self.edit_keys(k, inp);
+            return;
+        }
+        self.nav_input(w, inp);
+    }
+
+    /// A drag goes on: a window moved, a Compare's or a Slider's value followed.
+    fn drag_to(&mut self, p: [f32; 2]) {
+        let s = self.scale;
         match self.widgets.drag {
             Some(Drag::Move(k, grab)) => {
                 let pl = self.widgets.places.entry(k).or_default();
@@ -1964,227 +2107,219 @@ impl Core {
             }
             _ => {}
         }
-        if inp.pressed & button::LEFT != 0 {
-            match over_window {
-                Some(w) => {
-                    self.z.retain(|x| *x != w);
-                    self.z.push(w);
-                    self.window_focus = Some(w);
-                    let frame = self.window_frame(w).unwrap_or_default();
-                    let bar = [frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s];
-                    let close = [frame[2] - TITLE_BAR * s, frame[1], frame[2], bar[3]];
-                    let grip = [frame[2] - 28.0 * s, frame[3] - 28.0 * s, frame[2], frame[3]];
-                    let resizable =
-                        self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.resizable);
-                    if inside(close, p) {
-                        self.close_window(w);
-                    } else if inside(bar, p)
-                        && !self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.fullscreen)
-                    {
-                        self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
-                    } else if resizable && inside(grip, p) {
-                        self.widgets.drag = Some(Drag::Resize(w, p));
-                    } else if let Some(h) =
-                        self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
-                    {
-                        let k = (h.serial, h.id);
-                        if h.kind == Kind::Canvas {
-                            if h.props.want & want::POINTER != 0 {
-                                self.post(
-                                    k.0,
-                                    k.1,
-                                    Ev::Pointer,
-                                    Payload::Pointer((p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s, "down"),
-                                );
-                            }
-                        } else if !h.props.disabled {
-                            self.press = Some(k);
-                            if self.editor.as_ref().is_some_and(|e| e.0 != k) {
-                                self.end_edit(true);
-                            }
-                            self.set_focus(Some(k));
-                            match h.kind {
-                                Kind::Slider => self.widgets.drag = Some(Drag::Slider(k)),
-                                Kind::Compare => self.widgets.drag = Some(Drag::Compare(k)),
-                                Kind::List => {
-                                    // (the row under the pointer selected; pressed when let go over the list)
-                                    let off = self.widgets.scroll.get(&k).map_or(0.0, |o| o[1]);
-                                    let y = (p[1] - h.rect[1]) / s + off;
-                                    if h.props.item_size > 0.0 && y >= 0.0 {
-                                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                                        let row = (y / h.props.item_size).floor() as u32;
-                                        if row < h.props.count && self.widgets.selected_of(k, &h.props) != Some(row) {
-                                            self.widgets.list.insert(k, (row, h.props.selected_index));
-                                            self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(row)));
-                                            self.dirty_root_of(k);
-                                        }
-                                    }
-                                }
-                                Kind::TextInput => {
-                                    if self.editor.is_none() {
-                                        self.begin_edit(k);
-                                    }
-                                    let fonts = &mut self.fonts;
-                                    if let Some((_, e, _)) = &mut self.editor {
-                                        e.click(
-                                            fonts,
-                                            (p[0] - h.rect[0]) / s - 12.0,
-                                            (p[1] - h.rect[1]) / s,
-                                            inp.has(flag::SHIFT),
-                                        );
-                                    }
-                                }
-                                Kind::Keybind => self.widgets.listening = Some(k),
-                                Kind::Choice => {
-                                    let left = p[0] < (h.rect[0] + h.rect[2]) * 0.5;
-                                    let v = choice_value(&h.props, if left { -1 } else { 1 });
-                                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
-                                }
-                                Kind::Tabs => {
-                                    let n = h.props.options.len().max(1);
-                                    #[allow(
-                                        clippy::cast_precision_loss,
-                                        clippy::cast_possible_truncation,
-                                        clippy::cast_sign_loss
-                                    )]
-                                    let t = (((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)) * n as f32) as u32;
-                                    self.choose_tab(k, &h, t);
-                                }
-                                _ => {}
-                            }
+    }
+
+    /// The left button pressed: a window raised and given the focus, then its close box, its title bar (a move), its
+    /// grip (a resize) or the control under the pointer; outside every window, the input back to the game.
+    fn left_press(&mut self, inp: &Input, over_window: Option<Key>) {
+        let p = inp.pointer;
+        let s = self.scale;
+        match over_window {
+            Some(w) => {
+                self.z.retain(|x| *x != w);
+                self.z.push(w);
+                self.window_focus = Some(w);
+                let frame = self.window_frame(w).unwrap_or_default();
+                let bar = [frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s];
+                let close = [frame[2] - TITLE_BAR * s, frame[1], frame[2], bar[3]];
+                let grip = [frame[2] - 28.0 * s, frame[3] - 28.0 * s, frame[2], frame[3]];
+                let resizable = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.resizable);
+                if inside(close, p) {
+                    self.close_window(w);
+                } else if inside(bar, p)
+                    && !self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.fullscreen)
+                {
+                    self.widgets.drag = Some(Drag::Move(w, [p[0] - frame[0], p[1] - frame[1]]));
+                } else if resizable && inside(grip, p) {
+                    self.widgets.drag = Some(Drag::Resize(w, p));
+                } else if let Some(h) =
+                    self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
+                {
+                    let k = (h.serial, h.id);
+                    if h.kind == Kind::Canvas {
+                        if h.props.want & want::POINTER != 0 {
+                            self.post(
+                                k.0,
+                                k.1,
+                                Ev::Pointer,
+                                Payload::Pointer((p[0] - h.rect[0]) / s, (p[1] - h.rect[1]) / s, "down"),
+                            );
                         }
-                    } else if let Some(k) = self.labelled_at(w, p) {
-                        // (a click on a row's name, a Field's label: its control takes the focus, as an HTML label's)
-                        self.set_focus(Some(k));
+                    } else if !h.props.disabled {
+                        self.press_control(inp, k, &h);
                     }
+                } else if let Some(k) = self.labelled_at(w, p) {
+                    // (a click on a row's name, a Field's label: its control takes the focus, as an HTML label's)
+                    self.set_focus(Some(k));
                 }
-                None => {
-                    // (a click outside every window gives the input back to the game; the windows stay open)
-                    self.window_focus = None;
-                    self.end_edit(true);
-                }
+            }
+            None => {
+                // (a click outside every window gives the input back to the game; the windows stay open)
+                self.window_focus = None;
+                self.end_edit(true);
             }
         }
-        if inp.released & button::LEFT != 0 {
-            if let Some(k) = self.press.take() {
-                let still = self.hit(k).is_some_and(|h| inside(h.visible, p));
-                let kind = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| n.kind);
-                if still && kind == Some(Kind::Pressable) {
-                    self.post_if(k, want::PRESS, Ev::Press, Payload::None);
-                }
-                // (a List's row: the one selected as it was pressed)
-                if still
-                    && kind == Some(Kind::List)
-                    && let Some(props) =
-                        self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| Arc::clone(&n.props))
-                    && let Some(n) = self.widgets.selected_of(k, &props)
-                {
-                    self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
-                }
-            }
-            match self.widgets.drag.take() {
-                Some(Drag::Move(k, _)) => {
-                    if let Some(pl) = self.widgets.places.get(&k).copied() {
-                        self.post_if(k, want::MOVE, Ev::Move, Payload::Point(pl.x, pl.y));
-                    }
-                }
-                Some(Drag::Resize(k, _)) => {
-                    if let Some(r) = self.roots.get(&k) {
-                        let size = r.layout.size;
-                        self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - TITLE_BAR));
-                    }
-                }
-                Some(Drag::Slider(k)) => {
-                    if let Some(v) = self.widgets.pending.remove(&k) {
-                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+    }
+
+    /// A control pressed with the pointer (`h`, not disabled): it takes the press and the focus, and what its kind does.
+    fn press_control(&mut self, inp: &Input, k: Key, h: &Hit) {
+        let p = inp.pointer;
+        let s = self.scale;
+        self.press = Some(k);
+        if self.editor.as_ref().is_some_and(|e| e.0 != k) {
+            self.end_edit(true);
+        }
+        self.set_focus(Some(k));
+        match h.kind {
+            Kind::Slider => self.widgets.drag = Some(Drag::Slider(k)),
+            Kind::Compare => self.widgets.drag = Some(Drag::Compare(k)),
+            Kind::List => {
+                // (the row under the pointer selected; pressed when let go over the list)
+                let off = self.widgets.scroll.get(&k).map_or(0.0, |o| o[1]);
+                let y = (p[1] - h.rect[1]) / s + off;
+                if h.props.item_size > 0.0 && y >= 0.0 {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let row = (y / h.props.item_size).floor() as u32;
+                    if row < h.props.count && self.widgets.selected_of(k, &h.props) != Some(row) {
+                        self.widgets.list.insert(k, (row, h.props.selected_index));
+                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(row)));
                         self.dirty_root_of(k);
                     }
                 }
-                _ => {}
+            }
+            Kind::TextInput => {
+                if self.editor.is_none() {
+                    self.begin_edit(k);
+                }
+                let fonts = &mut self.fonts;
+                if let Some((_, e, _)) = &mut self.editor {
+                    e.click(fonts, (p[0] - h.rect[0]) / s - 12.0, (p[1] - h.rect[1]) / s, inp.has(flag::SHIFT));
+                }
+            }
+            Kind::Keybind => self.widgets.listening = Some(k),
+            Kind::Choice => {
+                let left = p[0] < (h.rect[0] + h.rect[2]) * 0.5;
+                let v = choice_value(&h.props, if left { -1 } else { 1 });
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+            }
+            Kind::Tabs => {
+                let n = h.props.options.len().max(1);
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let t = (((p[0] - h.rect[0]) / (h.rect[2] - h.rect[0]).max(1.0)) * n as f32) as u32;
+                self.choose_tab(k, h, t);
+            }
+            _ => {}
+        }
+    }
+
+    /// The left button let go: a press over its control, a drag's end.
+    fn left_release(&mut self, p: [f32; 2]) {
+        if let Some(k) = self.press.take() {
+            let still = self.hit(k).is_some_and(|h| inside(h.visible, p));
+            let kind = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| n.kind);
+            if still && kind == Some(Kind::Pressable) {
+                self.post_if(k, want::PRESS, Ev::Press, Payload::None);
+            }
+            // (a List's row: the one selected as it was pressed)
+            if still
+                && kind == Some(Kind::List)
+                && let Some(props) = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).map(|n| Arc::clone(&n.props))
+                && let Some(n) = self.widgets.selected_of(k, &props)
+            {
+                self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
             }
         }
-        if inp.wheel[1] != 0.0
-            && let Some(w) = over_window
-            && let Some(h) = self.top_hit(w, p, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
-        {
-            self.scroll_by((h.serial, h.id), -inp.wheel[1] * 48.0);
+        match self.widgets.drag.take() {
+            Some(Drag::Move(k, _)) => {
+                if let Some(pl) = self.widgets.places.get(&k).copied() {
+                    self.post_if(k, want::MOVE, Ev::Move, Payload::Point(pl.x, pl.y));
+                }
+            }
+            Some(Drag::Resize(k, _)) => {
+                if let Some(r) = self.roots.get(&k) {
+                    let size = r.layout.size;
+                    self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - TITLE_BAR));
+                }
+            }
+            Some(Drag::Slider(k)) => {
+                if let Some(v) = self.widgets.pending.remove(&k) {
+                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                    self.dirty_root_of(k);
+                }
+            }
+            _ => {}
         }
-        // (the keys and the controller: only for the window with the focus)
-        let Some(w) = self.window_focus else { return };
-        let pass = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.pass_input);
-        if pass {
+    }
+
+    /// A Keybind waiting (`k`) takes the first key; Back stops it.
+    fn listen_key(&mut self, k: Key, inp: &Input) {
+        if inp.nav & navb::BACK != 0 {
+            self.widgets.listening = None;
+            self.dirty_root_of(k);
             return;
         }
-        if inp.nav != 0 {
-            self.ring = true;
+        if let Some(name) = inp.keys.iter().filter(|v| **v != vk::ESCAPE).find_map(|v| key_name(*v)) {
+            self.widgets.listening = None;
+            self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
+            self.dirty_root_of(k);
         }
-        // (a Keybind waiting takes the first key)
-        if let Some(k) = self.widgets.listening {
-            if inp.nav & navb::BACK != 0 {
-                self.widgets.listening = None;
-                self.dirty_root_of(k);
-                return;
-            }
-            if let Some(name) = inp.keys.iter().filter(|v| **v != vk::ESCAPE).find_map(|v| key_name(*v)) {
-                self.widgets.listening = None;
-                self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
-                self.dirty_root_of(k);
-            }
+    }
+
+    /// A text being typed (`k`) takes the keys and the text.
+    fn edit_keys(&mut self, k: Key, inp: &Input) {
+        if inp.nav & navb::BACK != 0 {
+            self.end_edit(false);
             return;
         }
-        // (a text being typed takes the keys and the text)
-        if let Some(k) = self.editor.as_ref().map(|e| e.0) {
-            if inp.nav & navb::BACK != 0 {
-                self.end_edit(false);
-                return;
-            }
-            let mut changed = false;
-            let mut submit = false;
-            let fonts = &mut self.fonts;
-            if let Some((_, e, _)) = &mut self.editor {
-                for key in &inp.keys {
-                    // (Ctrl+C and Ctrl+X: the selection to the clipboard, the renderer's to write; X then deletes it)
-                    if inp.has(flag::CTRL) && (*key == vk::C || *key == vk::X) {
-                        if let Some(t) = e.selected_text().filter(|t| !t.is_empty()) {
-                            self.copied = Some(Arc::from(t));
-                            if *key == vk::X && e.key(fonts, vk::DELETE, false, false) == EditOutcome::Changed {
-                                changed = true;
-                            }
+        let mut changed = false;
+        let mut submit = false;
+        let fonts = &mut self.fonts;
+        if let Some((_, e, _)) = &mut self.editor {
+            for key in &inp.keys {
+                // (Ctrl+C and Ctrl+X: the selection to the clipboard, the renderer's to write; X then deletes it)
+                if inp.has(flag::CTRL) && (*key == vk::C || *key == vk::X) {
+                    if let Some(t) = e.selected_text().filter(|t| !t.is_empty()) {
+                        self.copied = Some(Arc::from(t));
+                        if *key == vk::X && e.key(fonts, vk::DELETE, false, false) == EditOutcome::Changed {
+                            changed = true;
                         }
-                        continue;
                     }
-                    match e.key(fonts, *key, inp.has(flag::SHIFT), inp.has(flag::CTRL)) {
-                        EditOutcome::Changed => changed = true,
-                        EditOutcome::Submit => submit = true,
-                        _ => {}
-                    }
+                    continue;
                 }
-                if !inp.text.is_empty() {
-                    e.insert(fonts, &inp.text);
-                    changed = true;
-                }
-                if inp.compose != self.last.compose {
-                    if inp.compose.is_empty() {
-                        e.clear_compose(fonts);
-                    } else {
-                        e.set_compose(fonts, &inp.compose, inp.compose_caret);
-                    }
+                match e.key(fonts, *key, inp.has(flag::SHIFT), inp.has(flag::CTRL)) {
+                    EditOutcome::Changed => changed = true,
+                    EditOutcome::Submit => submit = true,
+                    _ => {}
                 }
             }
-            let text = self.editor.as_ref().map(|e| e.1.text().to_string()).unwrap_or_default();
-            if changed {
-                self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(text.clone()));
-                self.caret_t = 0.0;
+            if !inp.text.is_empty() {
+                e.insert(fonts, &inp.text);
+                changed = true;
             }
-            if changed || inp.compose != self.last.compose || !inp.keys.is_empty() {
-                self.dirty_root_of(k);
+            if inp.compose != self.last.compose {
+                if inp.compose.is_empty() {
+                    e.clear_compose(fonts);
+                } else {
+                    e.set_compose(fonts, &inp.compose, inp.compose_caret);
+                }
             }
-            if submit {
-                self.post_if(k, want::SUBMIT, Ev::Submit, Payload::Text(text));
-                self.end_edit(true);
-            }
-            return;
         }
+        let text = self.editor.as_ref().map(|e| e.1.text().to_string()).unwrap_or_default();
+        if changed {
+            self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(text.clone()));
+            self.caret_t = 0.0;
+        }
+        if changed || inp.compose != self.last.compose || !inp.keys.is_empty() {
+            self.dirty_root_of(k);
+        }
+        if submit {
+            self.post_if(k, want::SUBMIT, Ev::Submit, Payload::Text(text));
+            self.end_edit(true);
+        }
+    }
+
+    /// The controller's and the keys' navigation in window `w`: Back, the control with the focus, Tabs, the focus moved.
+    fn nav_input(&mut self, w: Key, inp: &Input) {
         let hits = self.hits_of(w);
         if inp.nav & navb::BACK != 0 {
             if self.hosted.is_some_and(|h| h.0 == w) {
@@ -2211,92 +2346,10 @@ impl Core {
                 .and_then(|r| r.layout.index.get(&h.id).and_then(|i| r.layout.nodes.get(*i)))
                 .map(|l| l.inh.direction == Direction::Rtl)
         }) == Some(true);
-        let lr = |b: u32| -> i32 {
-            let d = if b & navb::LEFT != 0 {
-                -1
-            } else if b & navb::RIGHT != 0 {
-                1
-            } else {
-                0
-            };
-            if rtl { -d } else { d }
-        };
-        if let Some(h) = &cur {
-            let k = (h.serial, h.id);
-            let p = Arc::clone(&h.props);
-            let horiz = lr(inp.nav);
-            match h.kind {
-                Kind::Slider if horiz != 0 => {
-                    let v = slider_value(&p, p.value, horiz, None);
-                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
-                    return;
-                }
-                Kind::Choice if horiz != 0 => {
-                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, horiz)));
-                    return;
-                }
-                Kind::Compare if horiz != 0 => {
-                    let v = (p.value + 0.05 * f64::from(horiz)).clamp(0.0, 1.0);
-                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
-                    return;
-                }
-                Kind::Tabs if horiz != 0 => {
-                    let t = self.widgets.tab_of(k, &p);
-                    let n = u32::try_from(p.options.len()).unwrap_or(1).max(1);
-                    let next = if horiz < 0 { (t + n - 1) % n } else { (t + 1) % n };
-                    self.choose_tab(k, h, next);
-                    return;
-                }
-                Kind::List if inp.nav & (navb::UP | navb::DOWN) != 0 => {
-                    let step = if inp.nav & navb::UP != 0 { -1 } else { 1 };
-                    let sel = self.widgets.selected_of(k, &p);
-                    if let Some(n) = nav::list_step(sel, p.count, step) {
-                        self.widgets.list.insert(k, (n, p.selected_index));
-                        self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(n)));
-                        // (the item reached scrolled into view, whether it is rendered yet or not)
-                        let view = h.rect[3] - h.rect[1];
-                        #[allow(clippy::cast_precision_loss)]
-                        let top = n as f32 * p.item_size * s;
-                        let off = self.widgets.scroll.get(&k).map_or(0.0, |o| o[1]) * s;
-                        let d = nav::reveal_delta(top, p.item_size * s, off, view) / s;
-                        if d != 0.0 {
-                            self.scroll_by(k, d);
-                        }
-                        self.dirty_root_of(k);
-                        return;
-                    }
-                }
-                _ => {}
-            }
-            if inp.nav & navb::CONFIRM != 0 {
-                match h.kind {
-                    Kind::Pressable => {
-                        self.post_if(k, want::PRESS, Ev::Press, Payload::None);
-                        // (a hosted page's "@close" control: pressed, then the host closes, as Back closes it)
-                        let fk = p.focus_key.as_deref().unwrap_or("");
-                        if self.hosted.is_some_and(|h| h.0 == w) && (fk == "@close" || fk.starts_with("@close:")) {
-                            self.host_asks |= out::CLOSE;
-                        }
-                    }
-                    Kind::List => {
-                        if let Some(n) = self.widgets.selected_of(k, &p) {
-                            self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
-                        }
-                    }
-                    Kind::TextInput => self.begin_edit(k),
-                    Kind::Keybind => {
-                        self.widgets.listening = Some(k);
-                        self.dirty_root_of(k);
-                    }
-                    Kind::Choice => self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, 1))),
-                    _ => {}
-                }
-                return;
-            }
-            if inp.nav & navb::RESET != 0 {
-                self.post_if(k, want::RESET, Ev::Reset, Payload::None);
-                return;
-            }
+        if let Some(h) = &cur
+            && self.nav_control(w, inp, h, rtl)
+        {
+            return;
         }
         if inp.nav & (navb::TAB_PREV | navb::TAB_NEXT) != 0
             && let Some(t) = hits.iter().find(|h| h.kind == Kind::Tabs)
@@ -2309,38 +2362,123 @@ impl Core {
             self.choose_tab(k, &t, next);
             return;
         }
-        let dir = if inp.nav & navb::UP != 0 {
-            Some(Dir::Up)
-        } else if inp.nav & navb::DOWN != 0 {
-            Some(Dir::Down)
-        } else if inp.nav & navb::LEFT != 0 {
-            Some(Dir::Left)
-        } else if inp.nav & navb::RIGHT != 0 {
-            Some(Dir::Right)
-        } else {
-            None
+        if let Some(dir) = nav_dir(inp.nav) {
+            self.move_focus(&hits, cur.as_ref(), dir);
+        }
+    }
+
+    /// The navigation of the control with the focus (`h`): a value stepped, a confirm or a reset. True when it took it.
+    fn nav_control(&mut self, w: Key, inp: &Input, h: &Hit, rtl: bool) -> bool {
+        let s = self.scale;
+        let lr = |b: u32| -> i32 {
+            let d = if b & navb::LEFT != 0 {
+                -1
+            } else if b & navb::RIGHT != 0 {
+                1
+            } else {
+                0
+            };
+            if rtl { -d } else { d }
         };
-        if let Some(dir) = dir {
-            let focusable: Vec<&Hit> =
-                hits.iter().filter(|h| h.kind.focusable() && !h.props.disabled || h.kind == Kind::List).collect();
-            let items: Vec<Item> = focusable
-                .iter()
-                // (a control scrolled out of its Scroll's view is reached too, and the focus reveals it, so Down walks
-                // a scrolling page to its end; not a List's rows, which the List walks itself)
-                .map(|h| {
-                    let in_scroll = h
-                        .scrollers
-                        .first()
-                        .is_some_and(|sc| hits.iter().any(|x| (x.serial, x.id) == *sc && x.kind == Kind::Scroll));
-                    let shows = h.visible[2] > h.visible[0] && h.visible[3] > h.visible[1];
-                    Item { rect: h.rect, shown: shows || in_scroll }
-                })
-                .collect();
-            let at = cur.as_ref().and_then(|c| focusable.iter().position(|h| (h.serial, h.id) == (c.serial, c.id)));
-            if let Some(to) = nav::nav_focus(&items, at, dir).and_then(|i| focusable.get(i)) {
-                let k = (to.serial, to.id);
-                self.set_focus(Some(k));
+        let k = (h.serial, h.id);
+        let p = Arc::clone(&h.props);
+        let horiz = lr(inp.nav);
+        match h.kind {
+            Kind::Slider if horiz != 0 => {
+                let v = slider_value(&p, p.value, horiz, None);
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                return true;
             }
+            Kind::Choice if horiz != 0 => {
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, horiz)));
+                return true;
+            }
+            Kind::Compare if horiz != 0 => {
+                let v = (p.value + 0.05 * f64::from(horiz)).clamp(0.0, 1.0);
+                self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(v));
+                return true;
+            }
+            Kind::Tabs if horiz != 0 => {
+                let t = self.widgets.tab_of(k, &p);
+                let n = u32::try_from(p.options.len()).unwrap_or(1).max(1);
+                let next = if horiz < 0 { (t + n - 1) % n } else { (t + 1) % n };
+                self.choose_tab(k, h, next);
+                return true;
+            }
+            Kind::List if inp.nav & (navb::UP | navb::DOWN) != 0 => {
+                let step = if inp.nav & navb::UP != 0 { -1 } else { 1 };
+                let sel = self.widgets.selected_of(k, &p);
+                if let Some(n) = nav::list_step(sel, p.count, step) {
+                    self.widgets.list.insert(k, (n, p.selected_index));
+                    self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(n)));
+                    // (the item reached scrolled into view, whether it is rendered yet or not)
+                    let view = h.rect[3] - h.rect[1];
+                    #[allow(clippy::cast_precision_loss)]
+                    let top = n as f32 * p.item_size * s;
+                    let off = self.widgets.scroll.get(&k).map_or(0.0, |o| o[1]) * s;
+                    let d = nav::reveal_delta(top, p.item_size * s, off, view) / s;
+                    if d != 0.0 {
+                        self.scroll_by(k, d);
+                    }
+                    self.dirty_root_of(k);
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        if inp.nav & navb::CONFIRM != 0 {
+            match h.kind {
+                Kind::Pressable => {
+                    self.post_if(k, want::PRESS, Ev::Press, Payload::None);
+                    // (a hosted page's "@close" control: pressed, then the host closes, as Back closes it)
+                    let fk = p.focus_key.as_deref().unwrap_or("");
+                    if self.hosted.is_some_and(|h| h.0 == w) && (fk == "@close" || fk.starts_with("@close:")) {
+                        self.host_asks |= out::CLOSE;
+                    }
+                }
+                Kind::List => {
+                    if let Some(n) = self.widgets.selected_of(k, &p) {
+                        self.post_if(k, want::PRESS, Ev::Press, Payload::Number(f64::from(n)));
+                    }
+                }
+                Kind::TextInput => self.begin_edit(k),
+                Kind::Keybind => {
+                    self.widgets.listening = Some(k);
+                    self.dirty_root_of(k);
+                }
+                Kind::Choice => self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(choice_value(&p, 1))),
+                _ => {}
+            }
+            return true;
+        }
+        if inp.nav & navb::RESET != 0 {
+            self.post_if(k, want::RESET, Ev::Reset, Payload::None);
+            return true;
+        }
+        false
+    }
+
+    /// The focus moved `dir` from `cur` among window's controls `hits` (and its Lists).
+    fn move_focus(&mut self, hits: &[Hit], cur: Option<&Hit>, dir: Dir) {
+        let focusable: Vec<&Hit> =
+            hits.iter().filter(|h| h.kind.focusable() && !h.props.disabled || h.kind == Kind::List).collect();
+        let items: Vec<Item> = focusable
+            .iter()
+            // (a control scrolled out of its Scroll's view is reached too, and the focus reveals it, so Down walks
+            // a scrolling page to its end; not a List's rows, which the List walks itself)
+            .map(|h| {
+                let in_scroll = h
+                    .scrollers
+                    .first()
+                    .is_some_and(|sc| hits.iter().any(|x| (x.serial, x.id) == *sc && x.kind == Kind::Scroll));
+                let shows = h.visible[2] > h.visible[0] && h.visible[3] > h.visible[1];
+                Item { rect: h.rect, shown: shows || in_scroll }
+            })
+            .collect();
+        let at = cur.and_then(|c| focusable.iter().position(|h| (h.serial, h.id) == (c.serial, c.id)));
+        if let Some(to) = nav::nav_focus(&items, at, dir).and_then(|i| focusable.get(i)) {
+            let k = (to.serial, to.id);
+            self.set_focus(Some(k));
         }
     }
 

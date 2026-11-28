@@ -18,11 +18,8 @@
 #   sysroot (linux-x64)       Ubuntu 22.04's glibc 2.35 and GCC 13's runtime pieces (linux-x64/sysroot.sh)
 #   ffmpeg, sdl2, cpm         FFmpeg 9.0.2 with dav1d 1.5.4, static; SDL 2.32.10; the Vulkan, SPIR-V and VMA headers
 #     (linux-x64)             (linux-x64/ffmpeg.sh, sdl2.sh, cpm.sh)
-#   ffmpeg-cli (linux-x64)    FFmpeg 9.0.2's own program, static: the finish's banner step decodes a frame of the
-#                             player's movie with it (linux-x64/ffmpeg-cli.sh)
 #   llvm-mingw (windows-x64)  llvm-mingw 20261104 (UCRT) trimmed to the x86-64 target (windows-x64/llvm-mingw.sh)
 #   cpm (windows-x64)         the headers, dav1d 1.5.4 and FFmpeg 9.0.2 cross-built with llvm-mingw (windows-x64/cpm.sh)
-#   ffmpeg-cli (windows-x64)  that program for the Windows builder: bin/ffmpeg.exe, static (windows-x64/ffmpeg-cli.sh)
 #   sdl (windows-x64)         SDL3.dll 3.4.20 and SDL2.dll (sdl2-compat 2.32.74), libsdl's releases (windows-x64/sdl.sh)
 tool llvm 23.1.5-x64-1 linux-x64 f5ffa767689ba06b1ecabdaec9d8ef5384f9e7e71af94539dfbd871f34d3b80c 96332318 tools/llvm - https://git-cdn.magicbean.dev/api/packages/MagicBeanDev/generic/llvm-linux-x64/23.1.5-x64-1/f5ffa767689ba06b1ecabdaec9d8ef5384f9e7e71af94539dfbd871f34d3b80c-llvm.tar.zst https://git.magicbean.dev/api/packages/MagicBeanDev/generic/llvm-linux-x64/23.1.5-x64-1/f5ffa767689ba06b1ecabdaec9d8ef5384f9e7e71af94539dfbd871f34d3b80c-llvm.tar.zst
 tool sysroot ubuntu22.04-gcc13-20261113 linux-x64 36e8b3f092d11cd756f83aba7fc789b04a7afd0eec30b034ac27f0ac050e64c1 8162535 tools/sysroot - https://git-cdn.magicbean.dev/api/packages/MagicBeanDev/generic/sysroot-linux-x64/ubuntu22.04-gcc13-20261113/36e8b3f092d11cd756f83aba7fc789b04a7afd0eec30b034ac27f0ac050e64c1-sysroot.tar.zst https://git.magicbean.dev/api/packages/MagicBeanDev/generic/sysroot-linux-x64/ubuntu22.04-gcc13-20261113/36e8b3f092d11cd756f83aba7fc789b04a7afd0eec30b034ac27f0ac050e64c1-sysroot.tar.zst

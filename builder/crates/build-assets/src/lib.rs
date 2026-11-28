@@ -28,6 +28,7 @@ pub mod sarc;
 pub mod share;
 pub mod texts;
 pub mod texture;
+pub mod webm;
 pub mod zs;
 
 use build_core::key::Key;
@@ -50,8 +51,6 @@ pub struct Finish<'a> {
     pub root: PathBuf,
     /// Workers a step may run.
     pub jobs: usize,
-    /// The build's work folder (a step's own working files, never left behind).
-    work: PathBuf,
     cache: Cache,
 }
 
@@ -63,7 +62,6 @@ impl<'a> Finish<'a> {
             game: game.to_path_buf(),
             root: root.to_path_buf(),
             jobs: jobs.max(1),
-            work: work.to_path_buf(),
             cache: Cache::open(&work.join("assets")),
         }
     }
@@ -120,8 +118,8 @@ impl<'a> Finish<'a> {
 
     /// The game's own banner for the launcher's Steam tile (`hero`): the still in the game folder when `ffmpeg` can
     /// decode one, nothing (and the launcher's own banner stands) when it cannot.
-    pub fn hero(&self, ffmpeg: Option<&Path>, r: &Reporter) -> Result<()> {
-        hero::make(self.romfs, &self.game, &self.root, &self.work, ffmpeg, r)?;
+    pub fn hero(&self, r: &Reporter) -> Result<()> {
+        hero::make(self.romfs, &self.game, &self.root, r)?;
         Ok(())
     }
 

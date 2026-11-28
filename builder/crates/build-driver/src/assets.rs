@@ -81,8 +81,10 @@ impl Assets for FinishAssets {
     }
 
     fn game_banner(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()> {
-        let ffmpeg = build_assets::hero::decoder(at.root);
-        with(at, |f| f.hero(ffmpeg.as_deref(), r))
+        // (the player's own game folder, not the finish's staging: the launcher looks for the banner beside the
+        //  executable, and a build that fails after this keeps the banner it already has)
+        let romfs = open(at)?;
+        build_assets::Finish::new(romfs.as_ref(), at.out, at.work, at.root, at.jobs).hero(r)
     }
 
     fn window_icon(&self, at: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {

@@ -349,8 +349,12 @@ bool same_recorded_name(const std::string& a, const std::string& b) {
 #ifdef _WIN32
     if (a.empty() || b.empty() || a.size() > 32767 || b.size() > 32767) return a == b;
     std::wstring wa(a.size(), L'\0'), wb(b.size(), L'\0');   // (one wide character a byte at most)
-    const int na = MultiByteToWideChar(CP_UTF8, 0, a.data(), (int)a.size(), wa.data(), (int)wa.size());   // (the game's
-    const int nb = MultiByteToWideChar(CP_UTF8, 0, b.data(), (int)b.size(), wb.data(), (int)wb.size());   // strings: UTF-8)
+    // (the game's strings are UTF-8; one that is not, a name of another code page, is compared byte for byte: two invalid
+    // names would both turn into U+FFFD and look alike)
+    const int na =
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, a.data(), (int)a.size(), wa.data(), (int)wa.size());
+    const int nb =
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, b.data(), (int)b.size(), wb.data(), (int)wb.size());
     if (na <= 0 || nb <= 0) return a == b;
     return CompareStringOrdinal(wa.data(), na, wb.data(), nb, TRUE) == CSTR_EQUAL;
 #else

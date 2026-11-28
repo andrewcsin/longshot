@@ -382,13 +382,17 @@ def run_cases(exe, tmp):
         b = c.store(c.default)
         cache_file(c.cache / "longshot_programs.bin", b)
         c.start()   # (the record, through LOCALAPPDATA as it is)
+        check("the default with LOCALAPPDATA as it is: the record written (the case below needs it)",
+              recorded(c, b, c.default), c.record())
         shutil.rmtree(c.default)
         other_case = "".join(ch.swapcase() if ch.isascii() else ch for ch in c.env["LOCALAPPDATA"])   # (ASCII only)
         o = c.start(LOCALAPPDATA=other_case)
         same_id = o.get("store_id") == "%08x" % b   # (the store made again drew the deleted one's id: 2^-32, and main alike)
+        r = c.record()
         check("the default folder deleted, LOCALAPPDATA in another case: as main, made again, the file starts over",
-              (c.default / "spirv.pack").is_file() and o.get("store_on") == "1" and
-              (same_id or (o.get("keys") == "0" and "prepared again" in o["log"])), (o, c.record()))
+              (c.default / "spirv.pack").is_file() and o.get("store_on") == "1" and o.get("disk_on") == "1" and
+              bool(r) and o.get("store_id") == "%08x" % r[0] and
+              (same_id or (o.get("keys") == "0" and "prepared again" in o["log"])), (o, r))
     # (d4c) the default named through a spelling with "/." (Linux: XDG_CACHE_HOME=<cache>/.), its folder deleted: as main
     if not WINDOWS:
         c = Case(exe, tmp, "default-dot")

@@ -7,6 +7,7 @@ python -I -B tests/test_upscale_lod_bias.py [--cxx g++]
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,7 +98,8 @@ int main() {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or
+                        shutil.which("g++") or shutil.which("c++") or "c++")
     args = parser.parse_args()
     draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     bias_fn = block(draw, "float upscale_lod_bias() {")

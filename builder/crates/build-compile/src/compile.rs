@@ -379,7 +379,11 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
             let _ = std::fs::remove_file(&tmp);
             return Ok(Made::Failed { text: over_limit(&u.name, keys.limit, &said), killed: false, made: text_key });
         }
-        *peak = (*peak).max(build_core::memory::tree_mb(pid).unwrap_or(0));
+        // (not at its start: llvm-mingw's clang.exe has not started its compiler yet, and a compile over before the
+        // next look would learn the driver's few MB as its peak; one that short keeps its estimate)
+        if t.elapsed() >= Duration::from_millis(200) {
+            *peak = (*peak).max(build_core::memory::tree_mb(pid).unwrap_or(0));
+        }
         std::thread::sleep(Duration::from_millis(200));
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());

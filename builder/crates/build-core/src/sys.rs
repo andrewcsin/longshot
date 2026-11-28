@@ -525,22 +525,39 @@ mod imp {
         static LIST: std::sync::Mutex<Pairs> = std::sync::Mutex::new(None);
         let all = {
             let mut list = LIST.lock().unwrap_or_else(|p| p.into_inner());
-            if !list.as_ref().is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_millis(100)) {
+            if !list.as_ref().is_some_and(|(at, all)| current(*at, all, pid)) {
                 let pairs = processes().into_iter().map(|(p, parent, _)| (p, parent)).collect();
                 *list = Some((std::time::Instant::now(), pairs));
             }
             list.as_ref().map(|(_, all)| all.clone()).unwrap_or_default()
         };
-        let mut bytes = working_set(pid)?;
+        tree_sum(pid, &all, working_set)
+    }
+
+    /// Whether a process list read at `at` (each pid and its parent's) still serves for `pid`'s tree: under 100 ms
+    /// old, and showing a child of `pid` (one that shows none may be from before the compiler or its child started:
+    /// read again, else a short compile learns the driver's few MB as its peak).
+    pub(super) fn current(at: std::time::Instant, all: &[(u32, u32)], pid: u32) -> bool {
+        at.elapsed() < std::time::Duration::from_millis(100) && all.iter().any(|&(_, parent)| parent == pid)
+    }
+
+    /// What `pid` and every process under it in `all` hold, each read by `held` (one that can't be read, ended
+    /// since, counts 0). None when `all` does not list `pid`: the list could not be read or is from before `pid`
+    /// started, and the driver alone is no reading of the tree.
+    pub(super) fn tree_sum(pid: u32, all: &[(u32, u32)], held: impl Fn(u32) -> Option<u64>) -> Option<u64> {
+        if !all.iter().any(|&(p, _)| p == pid) {
+            return None;
+        }
+        let mut bytes = held(pid)?;
         // (each pid counted once: a parent's pid can be a reused one)
         let mut seen = vec![pid];
         let mut next = 0;
         while next < seen.len() && seen.len() < 64 {
             let p = seen[next];
             next += 1;
-            for &(child, parent) in &all {
+            for &(child, parent) in all {
                 if parent == p && !seen.contains(&child) {
-                    bytes += working_set(child).unwrap_or(0);
+                    bytes += held(child).unwrap_or(0);
                     seen.push(child);
                 }
             }
@@ -881,5 +898,77 @@ mod imp {
                 process as windows_sys::Win32::Foundation::HANDLE,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The variable that makes [`tree_holder`] a parent ("parent": it starts itself again as the holder and waits)
+    /// or the holder ("holder": it holds [`HOLD_MB`] until its input ends).
+    const ROLE: &str = "BUILD_CORE_TEST_TREE_ROLE";
+    const HOLD_MB: usize = 256;
+
+    /// Not a test alone: [`a_tree_reading_counts_what_a_descendant_holds`] starts this test's program on it, with
+    /// [`ROLE`].
+    #[test]
+    #[ignore = "a helper: a_tree_reading_counts_what_a_descendant_holds runs it"]
+    fn tree_holder() {
+        use std::io::Read;
+        match std::env::var(ROLE).as_deref() {
+            Ok("parent") => {
+                // (the holder gets this process's input and output: its input ending ends it, then this one)
+                let mut me = std::process::Command::new(std::env::current_exe().unwrap());
+                me.args(["sys::tests::tree_holder", "--exact", "--ignored", "--nocapture", "--test-threads=1"]);
+                me.env(ROLE, "holder").status().unwrap();
+            }
+            Ok("holder") => {
+                // (every byte written, so every page is in the working set)
+                let held = std::hint::black_box(vec![1u8; HOLD_MB << 20]);
+                println!("holding");
+                let _ = std::io::stdin().read_to_end(&mut Vec::new());
+                drop(held);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_tree_reading_counts_what_a_descendant_holds() {
+        use std::io::BufRead;
+        // (a list read now, before the parent starts, as the gate's reading of another job leaves one)
+        let _ = tree_resident(std::process::id());
+        let mut parent = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["sys::tests::tree_holder", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(ROLE, "parent")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(parent.stdout.take().unwrap()).lines();
+        // (libtest says the test's name first, on the same line)
+        assert!(lines.any(|l| l.is_ok_and(|l| l.trim_end().ends_with("holding"))), "the holder holds its memory");
+        let read = tree_resident(parent.id());
+        drop(parent.stdin.take());
+        parent.wait().unwrap();
+        assert!(read.is_some_and(|b| b >= (HOLD_MB as u64) << 20), "the parent's tree holds the child's: {read:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_tree_reading_needs_a_process_list_that_shows_the_process() {
+        use std::time::{Duration, Instant};
+        let held = |p: u32| Some(u64::from(p) * 10);
+        // (1 the driver, 2 its compiler, 3 under that, 4 another's)
+        let all = [(1, 0), (2, 1), (3, 2), (4, 9)];
+        assert_eq!(imp::tree_sum(1, &all, held), Some(60), "the process and all under it");
+        assert_eq!(imp::tree_sum(1, &[], held), None, "no list read: not the driver alone");
+        assert_eq!(imp::tree_sum(1, &[(4, 9)], held), None, "a list from before it started: not the driver alone");
+        let now = Instant::now();
+        assert!(imp::current(now, &all, 1));
+        assert!(!imp::current(now, &[(1, 0)], 1), "no child shown: read again, its compiler may have started since");
+        assert!(!imp::current(now, &[], 1), "no list read: read again");
+        assert!(!imp::current(now - Duration::from_millis(200), &all, 1), "older than 100 ms");
     }
 }

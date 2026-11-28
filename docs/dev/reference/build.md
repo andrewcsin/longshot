@@ -1034,7 +1034,9 @@ A vendor DLL in the game folder that is not the pinned one (the player's own, ne
 - Some always run: up to 4 on Windows (half the threads on smaller CPUs), which pages rather than fails; one on Linux.
 - **What a running compiler holds** is the resident memory of the compiler and all its descendants (on Windows their
   working sets: llvm-mingw's `clang++.exe` is a small driver whose compiler is its child). A compiler that has ended
-  counts 0, and so does a counter that can't be read.
+  counts 0, and so does a counter that can't be read, or on Windows a process list that can't be read or doesn't
+  show the compiler yet (one that shows it without a child is read again). The peak a unit learns is what it held
+  from its first 200 ms on: a compile over sooner keeps its estimate.
 - The free memory is read again every second, so a program opened during a build makes later compiles wait.
 - **One gate for the build**: the shader preparation that runs beside the compile on a first build (9.5 GB, or
   `LONGSHOT_MEM_LIMIT_GB` when that is less) waits in the same gate until it fits beside the compilers running, or none

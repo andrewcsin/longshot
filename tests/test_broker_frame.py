@@ -357,6 +357,13 @@ static void broker_c(const char *game_dir) {
 #ifndef BROKER_TEST_NET
     CHECK("broker no net channel without the engine", net_channel(7) == -BROKER_E_NONE);
 #else
+    {   /* (the address rule's special ranges, and 6to4's embedded IPv4) */
+        int bnet_peer_refused(const char *text, int lan);
+        CHECK("net 192.0.0/24 and 192.88.99/24 are local", bnet_peer_refused("192.0.0.8", 0) && bnet_peer_refused("192.88.99.1", 0));
+        CHECK("net 6to4 of a private address is local", bnet_peer_refused("[2002:c0a8:0101::1]", 0) &&
+                                                        !bnet_peer_refused("2002:cb00:7105::1", 0));
+        CHECK("net a public address is not", !bnet_peer_refused("203.0.113.5", 0) && !bnet_peer_refused("192.0.1.1", 0));
+    }
     const int nc = net_channel(7);
     CHECK("broker a net channel for the game", nc >= 0);
     CHECK("broker one net channel at a time", net_channel(7) == -BROKER_E_BUSY);

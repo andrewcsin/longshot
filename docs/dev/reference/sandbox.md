@@ -199,7 +199,10 @@ not, and nothing more:
   checked there, as it is in-process, and each grant the game sends is held to what its mod's own manifest (`mod.toml` or `mod.json`) requires (an
   optional permission is never in the bound: its yes is `profile.json`'s, which the game writes). The broker reads those
   manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers
-  (`game/game.h` `game_manifest_net`, `game_folder_manifest`, `game_package_manifest`): a grant the game made up grants nothing. A local endpoint
+  (`game/game.h` `game_manifest_net`, `game_folder_manifest`, `game_package_manifest`): a grant the game made up grants nothing.
+  The bound is what *some* installed mod declares: a compromised game can claim the id of the installed mod with the
+  broadest network permission, and no more. Whatever mod numbers the game sends, the engine keeps at most 256 grants
+  and 64 connections (each a thread) together. A local endpoint
   (the Discord status's socket, for system/discord) is opened by the broker only when it is one a mod this build ships
   declares ([ipc.md](../../modding/ipc.md)). libcurl is loaded only when a mod first uses the network. A
   confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.

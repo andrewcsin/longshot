@@ -42,6 +42,9 @@ extern "C" {
 
 /* ---- longshot/ipc's limits (docs/modding/ipc.md), per mod: a local endpoint (host/ipc_endpoint.h) ---- */
 #define BNET_IPC_CONNECTIONS 4              /* local connections open at once (beside the network's) */
+/* the whole engine's, whatever mod numbers the game sends: its grants kept, and its connections (each a thread) open */
+#define BNET_GRANTS_MAX 256
+#define BNET_ENGINE_CONNECTIONS 64
 #define BNET_IPC_MESSAGE_MAX 65536u         /* bytes of one send, and of one DATA the engine reads */
 #define BNET_IPC_RATE 262144u               /* bytes a second, each way */
 #define BNET_IPC_CONNECTS 40                /* connect attempts ... */

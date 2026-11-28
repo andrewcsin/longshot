@@ -237,6 +237,9 @@ static void guard_below_guest(void) {
 /* (Windows) the system's own page in every process, KUSER_SHARED_DATA, and whether a low window runs across it */
 #define WINDOW_SYS_PAGE 0x7ffe0000ULL
 #define WINDOW_SPLIT (A64_HOST_BASE < WINDOW_SYS_PAGE && A64_HOST_BASE + GUEST_SPACE > WINDOW_SYS_PAGE + 0x10000)
+#if defined(_WIN32) && !defined(A64_MEM_ZERO) && A64_HOST_BASE >= WINDOW_SYS_PAGE && A64_HOST_BASE < WINDOW_SYS_PAGE + 0x10000
+#error "the guest window can't start in Windows' own page at 0x7ffe0000: no part of it below the page to reserve (the builder refuses this base)"
+#endif
 static int reserve_guest(void) {
 #if defined(A64_MEM_ZERO)
     hos_space_end = (uint64_t)(uintptr_t)&__global_base & ~0xFFFFULL;

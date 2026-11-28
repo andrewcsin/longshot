@@ -20,6 +20,11 @@ fn the_window_base_is_low_on_linux_and_high_on_windows_unless_asked() {
     for bad in ["0", "0x7000_1000", "0xf0000", "0x7f8000000000", "0x7f8000010000", "lower", "-1", "0x"] {
         assert!(memory_base_for(false, Some(bad)).is_err(), "{bad} refused");
     }
+    // (Windows: a window that starts in the system's page at 0x7ffe0000 can't be reserved; across it or past it can)
+    assert!(memory_base_for(true, Some("0x7ffe0000")).is_err(), "Windows: the system page itself refused");
+    assert_eq!(memory_base_for(false, Some("0x7ffe0000")), Ok(0x7ffe_0000), "Linux has no such page");
+    assert_eq!(memory_base_for(true, Some("0x7ffd0000")), Ok(0x7ffd_0000), "Windows: across the page, two parts");
+    assert_eq!(memory_base_for(true, Some("0x7fff0000")), Ok(0x7fff_0000), "Windows: right past the page");
 }
 
 #[test]

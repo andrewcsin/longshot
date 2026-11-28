@@ -298,6 +298,14 @@ pub fn memory_base_for(windows: bool, value: Option<&str>) -> std::result::Resul
             "LONGSHOT_MEMORY_BASE={v}: the window's base is a multiple of 64 KB from 1 MB to {top:#x}"
         ));
     }
+    // (Windows keeps its own page at 0x7ffe0000, KUSER_SHARED_DATA, 64 KB: host/hos_main.c reserves a window that runs
+    // across it in two parts, but one that starts in it has no first part and can't be reserved: the game wouldn't start)
+    if windows && (0x7ffe_0000..0x7fff_0000).contains(&base) {
+        return Err(format!(
+            "LONGSHOT_MEMORY_BASE={v}: on Windows the window can't start in the system's page at 0x7ffe0000 (64 KB): \
+             0x7ffd0000 or lower, or 0x7fff0000 or higher"
+        ));
+    }
     Ok(base)
 }
 

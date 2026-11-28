@@ -38,7 +38,8 @@ def check_cache_source():
     init = cache[cache.index("void disk_init("):cache.index("void put_bytes(")]
     if "if (read_head && (!head[1] || head[1] == store_id)) {" not in init or "const uint32_t h[2] = {magic, store_id};" not in init:
         raise SystemExit("FAIL: the program cache's head does not name its shader store, or a file of another store is read")
-    keep = "if (read_head && head[1] && !store_on && !disk_zstd && !spirv_pack::default_dir().empty()) {"
+    keep = ("if (read_head && head[1] && !store_on && !disk_zstd && (!spirv_pack::default_dir().empty() || "
+            "record_unknown)) {")
     if keep not in init or init.index(keep) > init.index("if (read_head && (!head[1]"):
         raise SystemExit("FAIL: a cache naming a store that did not open this run is not kept for the next")
     if "if (!file_store && store_id) {" not in init:

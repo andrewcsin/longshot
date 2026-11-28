@@ -103,7 +103,14 @@ in the profile, a vendor's new pin) is left out of the update with an `upscaler_
 updated. A record an earlier builder wrote, with its `accepted` list and `id`, still reads: both are ignored, and the
 first play asks for the license again.
 
-### Output
+### Extract RomFS
+
+Run `longshot-builder extract-romfs --game <file.nup | dump folder> --out <existing folder>` to export the
+original RomFS to a new `romfs/` subfolder. The command refuses an existing destination and leaves the original
+copy intact. With `--output json`, the read stage's `progress` events count the bytes copied and a `done` event
+names the exported folder.
+
+## Output
 
 `--output` says how a command that builds or plays speaks:
 
@@ -141,8 +148,8 @@ For developers, to run and time a stage alone. Each takes `--output json`.
 | `... compile --third-party-objects <dir>` | The release's prebuilt third-party set, written to `<dir>`; no game needed |
 
 The developers' own commands are `longshot-builder dev`: the lifter's parts alone (`lift`, `discover`, `sites`,
-`profile`, `site-hooks`, `words`, `decode`; [the builder](builder.md#the-whole-lift)), `tools` (`tools.lock`) and
-`release` (a release's packaging; [releases](releases.md)).
+`profile`, `site-hooks`, `words`, `decode`; [the builder](builder.md#the-whole-lift)) and `tools` (`tools.lock`). A
+release's packaging is a program of its own, `longshot-packager` ([releases](releases.md#tools)).
 
 ## Play: the version folder and the profile
 
@@ -503,7 +510,7 @@ longshot-builder from-source --archive <file.tar.gz> [--commit <40 hex>] --out <
 | `--name <version>` | The version's name the program carries (`--version`, the game's version line, the fast check's stamp): 1 to 64 of `[A-Za-z0-9._-]`. Default `source-<commit's first 8>`; the launcher passes its own (`pr-<number>-<commit's first 8>`) |
 | `--jobs N`, `--cache`, `--output` | As for a build. `--cache` holds everything it keeps ([below](#what-it-keeps)) |
 
-It goes as the release's workflows do (`.forgejo/workflows/build-linux.yml`, `build-windows.yml`,
+It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
 `scripts/longshot_builder.py`, `scripts/renhdrum.py`), with what the source pins (`builder/crates/longshot-builder/src/from_source/`):
 
 1. **The source** (`stage` `source`): the archive downloaded (at most 128 MB, curl), or the file given, then read by
@@ -668,11 +675,12 @@ test's override: the launcher sets none of them.
 | `LONGSHOT_IR_LEVEL=<level>` | The lifted units' level (`O1`) |
 | `RX_HOT_OPT=<level>` | The guest profile's hot units' level (`O2`; `O1` for a fast build, never measured) |
 | `RX_COLD_OPT=<level>` | The level of the units of the functions the guest profile saw never run (`O0`; `O1` builds them as the rest) |
+| `LONGSHOT_HOT_SPLIT=0` | The hot units' blocks the guest profile never saw run stay where LLVM puts them, as before the splitting. On by default (unset, `1` or any word but an off one), they move out of the hot code: the lift weights each branch of the hot units that ran but was never taken 0 (1 when it goes to a block that ran through another edge; else such a branch has no weights); the compile builds the hot units with LLVM's hot-cold splitting for those regions alone ([builder](builder.md#the-guest-profile)). `LONGSHOT_HOT_SPLIT_SKIP=<entries>` (hex, comma-separated) leaves functions out, as the functions the edits change always are: they get no new zero weights (their other weights are kept from a probability that would make a block that ran cold, as every function's in a hot unit). The compile's flags are a whole hot unit's, so LLVM can still move out such a function's region at a call of a cold helper (a float's slow path). Both are in the lift's key; a `longshot-builder compile` on its own refuses a lift made with the switch otherwise. At `0`, the IR, the compile's flags and every key are as without the splitting |
 | `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
 | `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build` and `update` always are; `compile` only with it |
-| `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them. With `compile --third-party-objects` (the release's set) only a folder named here is read: the objects it holds by their keys are taken into the new set as they are (the release's: the last release's set, `dev release last-objects`) |
+| `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them. With `compile --third-party-objects` (the release's set) only a folder named here is read: the objects it holds by their keys are taken into the new set as they are (the release's: the last release's set, `longshot-packager release last-objects`) |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
 | `--ngx-sdk <dir>` (`LONGSHOT_NGX_SDK`, for one release) | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
 | `LONGSHOT_VERSION=<name>` | The release's name. Default: a `VERSION` or `version.txt` file at the root, else `git describe` of the version tags |

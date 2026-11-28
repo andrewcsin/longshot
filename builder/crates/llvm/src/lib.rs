@@ -67,7 +67,7 @@ pub mod abi {
 
 /// What the build asks of the lifted code, decided when the IR is written. The ABI's part (polls, the bitmap, the
 /// pages, the base) is fixed for a game module ([`abi`], [`Options::abi_differs`]); a test's standalone IR may differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     /// Back edges poll for an interrupt (A64_POLLING).
     pub polls: bool,
@@ -89,10 +89,33 @@ pub struct Options {
     /// by host/re_watch.c through `hos_watch_register`) calls `hos_watch_hit` with its function, its guest block, its
     /// place among the block's stores, its address, size and value. Off (the default), the IR is as without it.
     pub watch_stores: bool,
+    /// The IR is compiled for AArch64 (a Linux game built on an Arm PC), not x86-64: the register class of the empty
+    /// `asm` a middle path's test reads its values through (`w`, a SIMD and float register, for x86-64's `x`).
+    pub aarch64: bool,
+}
+
+/// As `#[derive(Debug)]` writes it, with `aarch64` only when it is set: the text is part of every unit's key
+/// (lift's `codegen_text`), so x86-64's keys, and the lifts kept under them, stay as they were before the field.
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Options");
+        d.field("polls", &self.polls)
+            .field("mark_bitmap", &self.mark_bitmap)
+            .field("dirty_pages", &self.dirty_pages)
+            .field("memory_base", &self.memory_base)
+            .field("callee_saved", &self.callee_saved)
+            .field("count_checks", &self.count_checks)
+            .field("watch_stores", &self.watch_stores);
+        if self.aarch64 {
+            d.field("aarch64", &self.aarch64);
+        }
+        d.finish()
+    }
 }
 
 impl Default for Options {
-    /// The native build's: polls, the GPU bitmap, 2^27 pages, the window at 16 TB, callee-saved registers kept.
+    /// The native build's: polls, the GPU bitmap, 2^27 pages, the window at 16 TB, callee-saved registers kept; for
+    /// this PC's processor.
     fn default() -> Options {
         Options {
             polls: abi::POLLS,
@@ -102,6 +125,7 @@ impl Default for Options {
             callee_saved: true,
             count_checks: false,
             watch_stores: false,
+            aarch64: cfg!(target_arch = "aarch64"), // (this PC's: the build sets the game's, build-driver's lift_options_from)
         }
     }
 }
@@ -1491,7 +1515,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     /// `asm` in a vector register (the same bits, which LLVM cannot see into), else as it is. Without it LLVM would
     /// share the test's classifications with the fast path's own (the same calls of the same values), and to give them
     /// to the slow path the fast path would compute them one by one instead of merged: work on the fast path.
-    /// (The builder targets x86-64 only: `x` is an SSE register; a 64-bit vector goes through a double.)
+    /// (`x` is an SSE register on x86-64, `w` a SIMD and float register on AArch64 ([`Options::aarch64`]); a 64-bit
+    /// vector goes through a double.)
     fn opaque(&mut self, x: Value) -> String {
         let ty = self.ty(x);
         if !matches!(ty.elem(), Type::F32 | Type::F64) {
@@ -1511,7 +1536,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             v = b;
         }
         let o = self.temp();
-        self.line(format!("{o} = call {carrier} asm \"\", \"=x,0\"({carrier} {v}) #6"));
+        let class = if self.m.opts.aarch64 { "w" } else { "x" };
+        self.line(format!("{o} = call {carrier} asm \"\", \"={class},0\"({carrier} {v}) #6"));
         if carrier == t {
             return format!("{t} {o}");
         }

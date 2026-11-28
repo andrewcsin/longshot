@@ -515,7 +515,7 @@ fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
         let t = llvm_type(ty);
         let spell = if ty == Type::F32 { "f32" } else { "v2f32" };
         // (two functions with the middle path, one without it, in one module: each helper written once)
-        let mut m = Module::new(Options::default());
+        let mut m = Module::new(Options::default()); // (for this PC's processor: the module is compiled here)
         m.add(&mid_sample(0x8000_5000, ty, true), Runs::default());
         m.add(&mid_sample(0x8000_6000, ty, true), Runs::default());
         m.add(&mid_sample(0x8000_7000, ty, false), Runs::default());
@@ -534,7 +534,8 @@ fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
         // (the test reads the operands and the fast value through an empty asm, in a vector register: a single as it
         // is, a vector of two singles as a double)
         let carrier = if ty == Type::F32 { "float" } else { "double" };
-        assert_eq!(text.matches(&format!("= call {carrier} asm \"\", \"=x,0\"({carrier} ")).count(), 6, "{text}");
+        let class = if cfg!(target_arch = "aarch64") { "w" } else { "x" };
+        assert_eq!(text.matches(&format!("= call {carrier} asm \"\", \"={class},0\"({carrier} ")).count(), 6, "{text}");
         // (three ways into the join with the middle path, two without)
         // (in each function with it: the test, then the branch to the full path or the middle one; the middle one's
         // value and then the join, with no call of the helper on the way; the helper only on the full path)
@@ -593,8 +594,9 @@ fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
             let slow: Vec<&str> = body[..test_at].lines().rev().take_while(|l| !l.ends_with(':')).collect();
             let slow: Vec<&str> = slow.into_iter().rev().collect();
             let mut read = Vec::new();
-            for l in slow.iter().filter(|l| l.contains("asm \"\", \"=x,0\"")) {
-                let input = l.split("=x,0\"(").nth(1).unwrap().split(')').next().unwrap();
+            let constraint = format!("={class},0\"");
+            for l in slow.iter().filter(|l| l.contains(&format!("asm \"\", \"{constraint}"))) {
+                let input = l.split(&format!("{constraint}(")).nth(1).unwrap().split(')').next().unwrap();
                 let input = input.rsplit(' ').next().unwrap().to_string();
                 let out = l.trim().split(" = ").next().unwrap();
                 // (through a bitcast: its source, and the cast back of the asm's result)
@@ -826,4 +828,32 @@ fn the_abi_is_the_runtime_s_a64_config_h() {
     assert_eq!(o.abi_differs(), ["polls", "the page marks' size"]);
     let o = Options { callee_saved: false, count_checks: true, ..Options::default() };
     assert!(o.abi_differs().is_empty(), "the sync and the counters are no part of the ABI");
+}
+
+/// The empty `asm` a middle path's test reads its values through takes the register class of the processor the IR is
+/// compiled for: x86-64's SSE registers (`x`), AArch64's SIMD and float registers (`w`); clang refuses `x` on AArch64.
+#[test]
+fn a_middle_path_asm_takes_the_processor_s_register_class() {
+    for (aarch64, class, other) in [(false, "x", "w"), (true, "w", "x")] {
+        for ty in [Type::F32, Type::Vec(2, mir::Elem::F32)] {
+            let mut m = Module::new(Options { aarch64, ..Options::default() });
+            m.add(&mid_sample(0x8000_5000, ty, true), Runs::default());
+            let text = m.finish();
+            assert!(text.contains(&format!("asm \"\", \"={class},0\"(")), "aarch64 {aarch64}: {text}");
+            assert!(!text.contains(&format!("asm \"\", \"={other},0\"(")), "aarch64 {aarch64}: {text}");
+        }
+    }
+}
+
+/// The options' text, part of every unit's key: as `#[derive(Debug)]` wrote it before `aarch64`, so x86-64's lifts kept
+/// under those keys are still found; `aarch64` is in the text only when set, so AArch64's are kept apart.
+#[test]
+fn the_options_text_is_the_one_before_aarch64_unless_it_is_set() {
+    assert_eq!(
+        format!("{:?}", Options { aarch64: false, ..Options::default() }),
+        "Options { polls: true, mark_bitmap: true, dirty_pages: 134217728, memory_base: 17592186044416, callee_saved: true, \
+         count_checks: false, watch_stores: false }"
+    );
+    let arm = format!("{:?}", Options { aarch64: true, ..Options::default() });
+    assert!(arm.ends_with(", watch_stores: false, aarch64: true }"), "{arm}");
 }

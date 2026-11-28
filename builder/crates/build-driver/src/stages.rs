@@ -323,6 +323,9 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     // (a development build's write-watch, LONGSHOT_WATCH_STORES=1: every guest store tests the watched range
     // (docs/dev/reference/reverse-engineering.md). Off, the IR and every key as without it)
     o.codegen.watch_stores = env("LONGSHOT_WATCH_STORES").is_some_and(|v| v == "1");
+    // (the processor the IR is compiled for, as the compile chooses it: AArch64 for a Linux game built on an Arm PC)
+    let windows = cfg!(windows) || env("RX_TARGET").is_some_and(|t| t.eq_ignore_ascii_case("windows"));
+    o.codegen.aarch64 = build_compile::toolchain::Arch::of(windows) == build_compile::toolchain::Arch::Aarch64;
     o.fp_nan_mid = fp_nan_mid(env("LONGSHOT_FP_NAN_MID").as_deref(), env("LONGSHOT_FP_NAN_MID_SKIP").as_deref())?;
     // (a bad skip list stops the lift first: lift())
     o.hot_split =

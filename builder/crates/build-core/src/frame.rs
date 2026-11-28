@@ -254,7 +254,12 @@ impl<R: std::io::Read> MessageReader<R> {
     pub fn next_message(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         let mut started = false;
         loop {
-            let Some(f) = read_frame(&mut self.inner, &mut self.buf, self.stream, self.replies)? else {
+            // (a socket's peer that closed with a message of ours unread resets it: the end too, between messages)
+            let read = match read_frame(&mut self.inner, &mut self.buf, self.stream, self.replies) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !started => Ok(None),
+                r => r,
+            };
+            let Some(f) = read? else {
                 return if started { Err(std::io::ErrorKind::UnexpectedEof.into()) } else { Ok(None) };
             };
             started = true;

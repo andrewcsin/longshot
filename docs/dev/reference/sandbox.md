@@ -358,35 +358,79 @@ no network at all. The first process stays outside as the **broker** and ends wi
 any restart of it have all ended (after a restart from the Insert menu, the first run's exit code). A launcher that ends that first process ends the confined game too
 (a job object).
 
-**Files.** Windows decides by the folders' permissions (ACLs), which the first process sets before it starts the game
-again (`SetNamedSecurityInfoW`; the confined game cannot grant itself anything). The container is given:
+**Files: through the broker, no permission changed on your folders.** The confined game holds no ACL of its own on the
+player's folders. It opens a file as any program does; when Windows refuses the container (`ERROR_ACCESS_DENIED`), the
+game's one file layer (`host/hos_file_windows.c`) asks the broker (`BROKER_FILE`), which opens the file as the player,
+checks it, and duplicates the handle into the game. Reads and writes on that handle are the game's own, at full speed:
+only the open goes through the broker, once per file. So the game folder, the user folder and a profile's may be on
+any drive the player can use: NTFS whose permissions the account may not change, FAT32 and exFAT, a USB stick.
 
-| Read (and run) | Written |
+The layer is Windows' file functions in the import tables of the game's modules (`CreateFileW`/`A`, `CreateFile2`,
+`CreateDirectory*`, `RemoveDirectory*`, `DeleteFile*`, `MoveFile*`, `GetFileAttributes*`, `FindFirstFile*`/`FindNextFile*`/
+`FindClose`; the exe, the renderer's DLL, the CRT's `ucrtbase.dll`, and each module loaded later, through `LoadLibrary*`):
+the host's C, the renderer's C++ (`fopen`, libc++'s streams), the game side's Rust `std::fs` and every later caller go
+through it with no list of call sites to keep. It is installed inside the container once the broker is reached, before
+the log or anything else opens a file.
+
+What the broker serves (`host/broker_files.h`, the plan's brokered roots, `host/sandbox_win_plan.h`):
+
+| Read (and listed) | Written (made, removed, renamed in) |
 |---|---|
-| the game folder, and what is in it (`bin\`, `system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\` |
-| your `.nup`, read alone; a `--romfs`, an image elsewhere; the profile's `mods\` and up to 4 `LONGSHOT_DEV_MODS` folders; `HOS_ENV_FILE`, `SDL_GAMECONTROLLERCONFIG_FILE`; the profile's `trust.json`, read alone (the broker only takes grants back in it); DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`) | the user folder's (`--user`, else `%APPDATA%\Longshot`, the launcher's and the place an older build's `user\` is moved to before the sandbox starts; the game folder's `user\` only when it is kept there, and the confined game is told the folder granted, `LONGSHOT_SANDBOX_USER`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself is only listed (the launcher keeps its own `launcher\` there); with a launcher profile, its `saves\` folder's `save\`, `save-work\` and `modstore\` the same, the folder itself listed |
-| what every AppContainer may read: Windows, Program Files, the drivers (`ALL APPLICATION PACKAGES`) | the settings' own folder (`settings\`, the profile's or the game folder's, as on Linux); the profile's `profile.json`, the mods' items journal in the user folder and the game folder's `language.txt`, written in place (made first when missing) |
-| | the drivers' shader caches under `%LOCALAPPDATA%`: `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`, `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`; the renderer's shader store (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`); the NFC tags' folder (`%LOCALAPPDATA%\Longshot\nfc`, or `LONGSHOT_NFC_DIR`) |
+| the game folder and what is in it (`system_mods\`, `mods\`, `image.bin`, `longshot_romfs.idx`, `romfs\`); never written | the game folder's `cache\`, `logs\`, `bug-reports\`, `modcache\`, `perf_pending\`, `perf_sent\`, `user\` |
+| your `.nup`, read alone (also inherited as a handle, below); a `--romfs`, an image elsewhere; the profile's `mods\` and up to 4 `LONGSHOT_DEV_MODS` folders; the mod store's `blobs\` and `versions\`; the profile's `trust.json`, read alone | the user folder's (`--user`, else `%APPDATA%\Longshot`) `save\`, `save-work\`, `temp\`, `cache\`, `nfc\`, `recordings\`, `logs\`, `modcache\`, `modstore\`; the user folder itself only listed (the launcher keeps its `launcher\` there); a launcher profile's `saves\` `save\`, `save-work\`, `modstore\` |
+| | the settings' own folder (`settings\`); written in place, never removed or renamed: the profile's `profile.json`, the mods' items journal, the game folder's `language.txt` |
+
+How a request is checked, against a confined game that may have been taken over (`host/broker_files_windows.c`):
+
+- **As text first**: a drive's or a share's whole path only, no `.` or `..`, no alternate data stream (`:` past the
+  drive's), no name ending in `.` or a space, no DOS device's name in any part (`CON`, `nul.txt`, `COM1`...), no `\\.\`
+  path; the longest root that holds it decides (the game folder's `cache\` written, the game folder read); what the op may
+  do there (a write, a create, a truncate or delete-on-close only in a written root or a file written in place; a make,
+  a remove or a rename only in a written root, never of the root itself; a rename's target in a written root too).
+- **The access asked**: `GENERIC_*` made the file's own bits; `WRITE_DAC`, `WRITE_OWNER`, `ACCESS_SYSTEM_SECURITY`,
+  `MAXIMUM_ALLOWED` and `GENERIC_ALL` refused; `FILE_EXECUTE` dropped; an unknown flag or share bit refused. The handle
+  given carries no more than that (a folder's only what listing it takes).
+- **No link followed**: the path is reached from its root one folder at a time, each opened relative to the one before
+  with `FILE_OPEN_REPARSE_POINT` (`NtCreateFile`), and a junction or a symbolic link among them refused; the leaf is
+  opened the same way (a link there is refused, but by a delete or a rename, which take the link itself); a rename is done
+  by handle, its target's folder reached the same way. What was opened is checked again: its final path
+  (`GetFinalPathNameByHandleW`) under its root's real one. A root itself may be a junction (a game folder moved to another
+  drive): its real path is taken when the broker starts.
+- **Limits**: a request of at most 16 KiB, paths of at most 4096 bytes; 4096 requests at once and 2000 a second more per
+  connection (past it `BROKER_E_BUSY`, which the game waits out); a request that breaks the form (`BROKER_E_FRAME`) ends
+  its connection.
+
+**What keeps an ACL**, granted by the first process (`SetNamedSecurityInfoW`) as before, because Windows itself opens it
+as the container or the game opens it too often to ask:
+
+- the **program folder** (`bin\`: the exe and its DLLs, read): Windows' loader maps them as the container, which no
+  broker can stand in for. On a drive with no permissions there is nothing to grant (and nothing keeps a program out);
+  where the account may not change `bin\`'s permissions, the game starts unconfined with that reason in the log
+  (`HOS_SANDBOX=strict`: not at all). Program Files is readable by every AppContainer already;
+- the drivers' shader caches under `%LOCALAPPDATA%` (`NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`,
+  `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`), which the drivers open themselves; the renderer's shader store
+  (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`) and the NFC tags' folder, opened often: your own
+  `%LOCALAPPDATA%`, never the game's or your documents;
+- DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR`: DLLs, read); `HOS_ENV_FILE` and
+  `SDL_GAMECONTROLLERCONFIG_FILE`, read (SDL opens the latter itself; a refused grant is only said).
 
 Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
-ProgramData, a drive's root), and nothing on a network share. A grant there already is left as it is; one added is
-written to `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`, one record for every game and user folder of the PC's.
-No grant reaches that folder or one above it (a switch that would name one is not granted, and the log says so), so the
-container can neither change the record nor remove it. `longshot.exe --sandbox-revoke` takes back every grant it lists
-and deletes the container's profile: the launcher runs it at uninstall, or when the player turns the sandbox off. It
-takes back only the container's own ACEs (its SID comes from its name, `Longshot.Game`, never from the record), leaves a
-folder with none of them as it is, and never touches a path at or above the folders above. The first start walks the game
-folder once to set its grant (a few seconds on a slow disk); later starts find it there.
+ProgramData, a drive's root), and nothing on a network share. A grant added is written to
+`%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`, one record for the PC; no grant reaches that folder or one above it,
+so the container can neither change the record nor remove it. A grant an older start made on the player's folders (the
+game folder, the user folder, a profile's: before the broker served them) is taken back at the next start and dropped
+from the record (`sandbox: N grants of an older start taken back`). `longshot.exe --sandbox-revoke` takes back every grant
+the record lists and deletes the container's profile: the launcher runs it at uninstall, or when the player turns the
+sandbox off. It takes back only the container's own ACEs (its SID comes from its name, `Longshot.Game`, never from the
+record) and never touches a path at or above the folders above.
 
 `TMP` and `TEMP` are the user folder's `temp\` for the confined game (your own `%TEMP%` is not granted).
 
 **Your `.nup`** is opened by the first process, read-only, and the confined game reads its files through that handle
 (inherited, its value in `LONGSHOT_NUP_HANDLE`; [the game files' index](../../../host/romfs_index.c) takes it once and
-checks the `.nup`'s size and TOC as for one it opened itself). Its read grant is still added, but one your account may not
-make (error 5: a `.nup` on another drive whose permissions are not yours to change) is only a log line,
-`sandbox: not granted: ...nup (error 5: this account may not change its permissions); the game reads it through a handle
-this process opened`, and the game plays confined. A `.nup` the game cannot read stops with `nup_denied` (there, but not
-readable), apart from `nup_moved` (not there, or not the one the game was built from).
+checks the `.nup`'s size and TOC as for one it opened itself); the broker serves it too, read alone. A `.nup` the game
+cannot read stops with `nup_denied` (there, but not readable), apart from `nup_moved` (not there, or not the one the game
+was built from).
 
 **Its standard handles** are never the caller's: a shell's redirection (PowerShell's, a subshell's `> file 2>&1`) or a
 console made objects a process started into an AppContainer could be refused as it started, and Windows ended it with
@@ -395,16 +439,21 @@ output and error, which a thread copies to the first process's own (a console, a
 output reaches whoever reads the first process's, in order per stream). A caller with no console gives the game none
 (`DETACHED_PROCESS`), rather than a new one Windows would make for it inside the container.
 
-**A drive with no permissions** (FAT32, exFAT: a USB stick, an SD card) has no grants to make: each grant there is
-skipped with a log line, and the game starts confined anyway. Files on that drive are **not protected from mods**
-(nothing there can keep a program out), and the log says so plainly: `sandbox: WARNING: files on E: are not protected
-from mods ...`; a player's script mods run, with that warning. The confined game first checks it can read what it needs
-(`LONGSHOT_SANDBOX_NEEDS`: the game folder, the user folder, a RomFS folder or an image from elsewhere, the `.nup` when no
-handle carries it); when one is refused it ends at once (exit 72, the path on its error output), and the first process
-starts the game unconfined, a player's script mods held, the log saying why (`HOS_SANDBOX=strict`: not at all).
+**A drive with no permissions** (FAT32, exFAT: a USB stick, an SD card) needs nothing from the broker: no permissions
+there keep the container out, and its opens succeed at once. The game starts confined, but files on that drive are **not
+protected from mods** (nothing there can keep a program out), and the log and the Mods tab's first line say so plainly:
+`sandbox: WARNING: files on E: are not protected from mods ...`; a player's script mods run, with that warning. The
+confined game first checks it can read what it needs (`LONGSHOT_SANDBOX_NEEDS`: the game folder, the user folder, a
+RomFS folder or an image from elsewhere, the `.nup` when no handle carries it), through its file layer; when one is
+refused it ends at once (exit 72, the path on its error output), and the first process starts the game unconfined, a
+player's script mods held, the log saying why (`HOS_SANDBOX=strict`: not at all).
+
+**The Mods tab says when the sandbox is off or partial**, on its first line, in the log's words
+(`hos_sandbox_note`, `game_set_sandbox_note`, the tab's `sandbox`): turned off (`HOS_SANDBOX=0`), not confined and why
+(its script mods held), or files on a drive with no permissions left unprotected. Nothing when the game is confined whole.
 
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
-the container alone and that only a process in the game's job and container may use: opening links and the log folders, taking a grant back in the profile's `trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
+the container alone and that only a process in the game's job and container may use: the player's files (`BROKER_FILE`, above), opening links and the log folders, taking a grant back in the profile's `trust.json`, mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
 its own: a local endpoint's pipe, which a container cannot open, is opened there), performance summaries and the Downloads folder (each file opened as the game would open it, so the broker reads nothing the game could not):
 
 - **A performance summary** is named by its path, which the broker opens as the game (impersonating it), then posts as
@@ -439,9 +488,10 @@ open unless the runtime lets `ALL APPLICATION PACKAGES` in. Not run; until it is
 What Linux has and Windows does not need: the session bus's filter. `hos_broker_dbus_proxy` answers
 `HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".
 
-**When it cannot confine**, the game runs as before, unconfined, and the log says why: a Windows without AppContainers
-(before 8), a folder whose permissions your account may not change (a file's, such as the `.nup`'s, is only said), a game
-folder on a network share, a drive with no permissions whose files the confined game then cannot read (above). `HOS_SANDBOX=strict` refuses
+**When it cannot confine**, the game runs as before, unconfined, and the log and the Mods tab say why: a Windows without
+AppContainers (before 8), a program folder (`bin\`) whose permissions your account may not change, a game folder on a
+network share (the container cannot load a program from one), a profile's saves on a share, a folder the broker cannot
+open, a drive with no permissions whose files the confined game then cannot read (above). `HOS_SANDBOX=strict` refuses
 to start instead.
 
 **When Windows cannot load the confined game** (it ends with `0xc0000142`, `0xc0000135`, `0xc0000139`, `0xc0000022`,
@@ -476,6 +526,9 @@ network (by design), other processes' named objects. To be checked by a run, eac
 | What | Why it may fail | What to look at |
 |---|---|---|
 | **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060; a player's report on Windows 11 saw it only when started from a subshell with its output redirected) | thought to be the caller's standard handles or console, which the game no longer inherits (its own pipes, relayed); not yet confirmed on Windows | the game starts from a redirecting subshell; else `logs\longshot_sandbox.txt`: the DLL its probes name |
+| **The broker's file layer** | every file of the player's folders is opened through it; a caller that opens a file another way (a DLL loaded before the layer, an `NtCreateFile` of its own, Rust's `remove_dir_all`) is refused | the log's `sandbox: allowed ... through the broker` lines; saves, settings, the pipeline cache, screenshots, bug reports and mods work; a second start compiles nothing; `HOS_SANDBOX=0` to compare |
+| **A game folder on NTFS your account may not change, but may read** | `bin\`'s grant is refused: the game starts unconfined with the reason | the log's `could not be granted ... program folder` |
+| **A junction in a written folder that points out of it** | refused by the walk (Wine has no junctions: tests/test_broker_files_wine.py cannot make one) | `mklink /J game\cache\esc C:\Windows`; the game's open of `cache\esc\...` is refused |
 | **A FAT32 or exFAT drive** | whether an AppContainer may read a drive with no ACLs at all | the log's `WARNING: files on ... are not protected` and a confined run; else `cannot read` on the error output and an unconfined start |
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
@@ -498,6 +551,10 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
 - `host/sandbox_win_plan.h`: Windows' decisions, plain C (the relaunch, the grants and their record, the pipe's name and
   permissions, the confined game's environment); `host/sandbox_windows.c` applies them; `host/broker_windows.c` is the
   broker there and the client's side; `tests/test_sandbox_windows.py` builds the plan on any host and reads the sources.
+  The broker's file service: `host/broker_files.h` (its requests, roots and rules, plain C: `tests/test_broker_files.py`),
+  `host/broker_files_windows.c` (the opens, the walk, the handles) and the confined game's file layer
+  `host/hos_file_windows.c`, run together under Wine by `tests/test_broker_files_wine.py` (no AppContainer there: a
+  second process made to see every native open refused).
   A confined game Windows could not load: `host/sandbox_win_diag.h` (the decisions and the report, plain C) and
   `host/sandbox_diag_windows.c` (the debug loop, run under Wine by `tests/test_sandbox_diag_wine.py`).
 - `host/sandbox_linux.c`: finds the folders and files, makes the ones the rules name, applies the plan, keeps the log

@@ -20,7 +20,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 game-sites = { workspace = true, features = ["fake"] }
-# (the site runtime, for the parity and timing of src/sites.ts against the native fit: tests/site_runtime.rs)
+# (the site runtime, for the parity and timing of tests/sites.ts against the native fit: tests/site_runtime.rs)
 script.workspace = true
 host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }

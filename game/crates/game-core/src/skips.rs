@@ -29,10 +29,10 @@ pub type EventName = FixedName<{ layout::NAME_CAP }>;
 /// table of tables (the lifted C reads no rule of it); the sites read their own copy of the names.
 #[repr(C)]
 #[derive(Debug, Clone)]
-#[allow(dead_code, reason = "the C's header (count, padding), kept for its layout: the slice has its own count")]
 pub struct SkipTable {
-    n: u32,
-    pad: u32,
+    /// The C's header (count, padding), kept for its layout: the slice has its own count.
+    _n: u32,
+    _pad: u32,
     names: Arc<[EventName]>,
 }
 
@@ -90,7 +90,7 @@ pub fn done() -> u32 {
 pub fn set<S: AsRef<str>>(names: &[S]) -> Result<(), SkipsError> {
     let id = TableId::by_name("events.skips").ok_or(SkipsError::NoTable)?;
     let names: Arc<[EventName]> = names.iter().take(layout::SKIPS_MAX).map(|n| EventName::new(n.as_ref())).collect();
-    let table = (!names.is_empty()).then(|| SkipTable { n: names.len() as u32, pad: 0, names: names.clone() });
+    let table = (!names.is_empty()).then(|| SkipTable { _n: names.len() as u32, _pad: 0, names: names.clone() });
     if table.is_none() {
         ARMED.store(false, Ordering::Relaxed);
     }

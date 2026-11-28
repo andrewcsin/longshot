@@ -301,8 +301,8 @@ impl RulesError {
 #[repr(C)]
 #[derive(Debug)]
 pub struct LifeTable {
-    #[allow(dead_code, reason = "the C's header: the rules' count, kept for its layout (the slice has its own)")]
-    n: u32,
+    /// The C's header: the rules' count, kept for its layout (the slice has its own).
+    _n: u32,
     /// How many rules of each side, so a hit of the other side looks no further.
     taken: u32,
     dealt: u32,
@@ -315,7 +315,7 @@ pub struct LifeTable {
 
 const _: () = {
     use core::mem::offset_of;
-    assert!(offset_of!(LifeTable, n) == 0);
+    assert!(offset_of!(LifeTable, _n) == 0);
     assert!(offset_of!(LifeTable, taken) == 4);
     assert!(offset_of!(LifeTable, dealt) == 8);
     assert!(offset_of!(LifeTable, record) == 12);
@@ -334,7 +334,7 @@ impl LifeTable {
         }
         let count = |f: &dyn Fn(&LifeRule) -> bool| rules.iter().filter(|r| f(r)).count() as u32;
         Some(Self {
-            n: rules.len() as u32,
+            _n: rules.len() as u32,
             taken: count(&|r| r.side == Side::Taken),
             dealt: count(&|r| r.side == Side::Dealt),
             record: u32::from(record),
@@ -360,8 +360,8 @@ impl LifeTable {
 #[repr(C)]
 #[derive(Debug)]
 pub struct SpawnTable {
-    #[allow(dead_code, reason = "the C's header: the rules' count, kept for its layout (the slice has its own)")]
-    n: u32,
+    /// The C's header: the rules' count, kept for its layout (the slice has its own).
+    _n: u32,
     /// The rules naming a placement: only then is the actor's placement id read.
     placed: u32,
     rules: Box<[LifeRule]>,
@@ -381,7 +381,7 @@ impl SpawnTable {
             return None;
         }
         let placed = rules.iter().filter(|r| r.has_placement).count() as u32;
-        Some(Self { n: rules.len() as u32, placed, rules })
+        Some(Self { _n: rules.len() as u32, placed, rules })
     }
 
     /// Its rules.
@@ -394,10 +394,10 @@ impl SpawnTable {
 /// A scale rules' table ("rules.heals", "rules.falls", "rules.rupees").
 #[repr(C)]
 #[derive(Debug)]
-#[allow(dead_code, reason = "the C's header (count, padding), kept for its layout: the slice has its own count")]
 pub struct ScaleTable {
-    n: u32,
-    pad: u32,
+    /// The C's header (count, padding), kept for its layout: the slice has its own count.
+    _n: u32,
+    _pad: u32,
     rules: Box<[ScaleRule]>,
 }
 
@@ -408,7 +408,7 @@ impl ScaleTable {
     #[must_use]
     pub fn new(rules: &[ScaleRule]) -> Option<Self> {
         let rules: Box<[ScaleRule]> = rules.iter().take(layout::SCALE_RULES_MAX).copied().collect();
-        (!rules.is_empty()).then_some(Self { n: rules.len() as u32, pad: 0, rules })
+        (!rules.is_empty()).then_some(Self { _n: rules.len() as u32, _pad: 0, rules })
     }
 
     /// Its rules.
@@ -1340,9 +1340,9 @@ mod tests {
             LifeRule { has_placement: true, placement: 3, ..rule(Side::Spawn) },
         ];
         let t = LifeTable::new(&rules, false).expect("two damage rules");
-        assert_eq!((t.n, t.taken, t.dealt, t.sourced, t.record), (2, 1, 1, 1, 0));
+        assert_eq!((t._n, t.taken, t.dealt, t.sourced, t.record), (2, 1, 1, 1, 0));
         let s = SpawnTable::new(&rules).expect("one spawn rule");
-        assert_eq!((s.n, s.placed), (1, 1));
+        assert_eq!((s._n, s.placed), (1, 1));
         assert!(LifeTable::new(&rules[2..], false).is_none(), "spawn rules only, no watch: no damage table");
         assert!(LifeTable::new(&[], true).is_some(), "the watch alone publishes one");
     }

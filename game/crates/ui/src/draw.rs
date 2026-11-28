@@ -557,10 +557,8 @@ pub struct FrameView {
     /// The block the renderer reads.
     pub c: FrameC,
     // (the arrays `c.pages` and `c.images` point into: held, never read here)
-    #[allow(dead_code)]
-    pages: Vec<Page>,
-    #[allow(dead_code)]
-    images: Vec<Image>,
+    _pages: Vec<Page>,
+    _images: Vec<Image>,
 }
 
 impl FrameView {
@@ -667,7 +665,7 @@ impl Frame {
             nroots: n(self.roots.len()),
             roots: self.roots.as_ptr(),
         };
-        FrameView { c, pages, images }
+        FrameView { c, _pages: pages, _images: images }
     }
 }
 

@@ -473,7 +473,7 @@ impl Early {
             }
         }
         link(module, &self.staging.join(module.file_name().unwrap_or_default()))?;
-        link(driver, &self.staging.join("longshot"))?;
+        link(driver, &self.staging.join(build_core::game_layout::program_name(false)))?;
         Ok(())
     }
 
@@ -1616,7 +1616,7 @@ mod tests {
     fn a_shader_that_kills_the_preparation_costs_that_shader_and_the_build_prepares_the_rest() {
         use std::os::unix::fs::PermissionsExt;
         let folder = crate::scratch("shaders-supervised");
-        let exe = folder.join("longshot");
+        let exe = folder.join(build_core::game_layout::program_name(false));
         std::fs::write(
             &exe,
             r#"#!/bin/sh

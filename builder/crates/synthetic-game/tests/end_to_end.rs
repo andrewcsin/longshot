@@ -392,7 +392,7 @@ fn the_synthetic_game_builds_runs_and_builds_again_one_unit() {
     let work = d.join("work");
     let (changed, big) = (unit_of(&work, "ask_host"), unit_of(&work, "big"));
     assert_ne!(changed, big);
-    for f in ["longshot", "image.bin", "longshot_romfs.idx", "longshot_build.json", "longshot_version.txt"] {
+    for f in ["longshot-game-process", "image.bin", "longshot_romfs.idx", "longshot_build.json", "longshot_version.txt"] {
         assert!(d.join("game").join(f).is_file(), "the game folder has no {f}");
     }
     let (said, result) = play(&built.exe);

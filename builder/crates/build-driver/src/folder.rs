@@ -1109,31 +1109,34 @@ mod tests {
         let (src, out) = (d.join("src"), d.join("out"));
         std::fs::create_dir_all(&src).unwrap();
         std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(src.join("longshot"), b"game").unwrap();
-        install(&out, &[(src.join("longshot"), out.join("longshot"))], &[], &[]).unwrap();
+        std::fs::write(src.join("longshot-game-process"), b"game").unwrap();
+        install(&out, &[(src.join("longshot-game-process"), out.join("longshot-game-process"))], &[], &[]).unwrap();
         let rec = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
         rec.write(&out).unwrap();
         let text = std::fs::read_to_string(out.join(RECORD_FILE)).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert!(v[FILES_KEY]["longshot"]["sha256"].is_string(), "one file, the record and its note: {text}");
+        assert!(
+            v[FILES_KEY]["longshot-game-process"]["sha256"].is_string(),
+            "one file, the record and its note: {text}"
+        );
         assert_eq!(Record::read(&out).unwrap(), rec);
         assert!(!out.join(INSTALLED_NOTE).exists());
-        assert!(ours(&out, &out.join("longshot")));
+        assert!(ours(&out, &out.join("longshot-game-process")));
         // (the record written again keeps its note; a note written again keeps the record)
         rec.write(&out).unwrap();
-        assert_eq!(installed(&out), ["longshot"]);
-        note_written(&out, &["longshot"]).unwrap();
+        assert_eq!(installed(&out), ["longshot-game-process"]);
+        note_written(&out, &["longshot-game-process"]).unwrap();
         assert_eq!(Record::read(&out).unwrap(), rec);
         // (a folder an earlier builder made: its note apart, read; merged at the next write, the file gone)
         let mut m: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
         let files = m.remove(FILES_KEY).unwrap();
         std::fs::write(out.join(RECORD_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
         std::fs::write(out.join(INSTALLED_NOTE), serde_json::to_vec(&files).unwrap()).unwrap();
-        assert_eq!(installed(&out), ["longshot"]);
-        assert!(ours(&out, &out.join("longshot")));
+        assert_eq!(installed(&out), ["longshot-game-process"]);
+        assert!(ours(&out, &out.join("longshot-game-process")));
         rec.write(&out).unwrap();
         assert!(!out.join(INSTALLED_NOTE).exists(), "merged into the record");
-        assert_eq!(installed(&out), ["longshot"]);
+        assert_eq!(installed(&out), ["longshot-game-process"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

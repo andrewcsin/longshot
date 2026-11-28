@@ -794,10 +794,13 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             // runtime's, `dev.py packs rt`. Exit status 1 when they were not: the warning says why)
             let folder = std::path::absolute(a.folder.as_deref().unwrap_or(Path::new(".")))
                 .map_err(|e| Error::io(a.folder.as_deref().unwrap_or(Path::new(".")), e))?;
-            let name = if cfg!(windows) { "longshot.exe" } else { "longshot" };
-            let Some(exe) = [folder.join(name), folder.join("bin").join(name)].into_iter().find(|p| p.is_file()) else {
-                return Err(Error::player("game_folder_incomplete", format!("{} has no {name}.", folder.display())));
-            };
+            let exe = build_driver::play::game_program(&folder);
+            if !exe.is_file() {
+                return Err(Error::player(
+                    "game_folder_incomplete",
+                    format!("{} has no {}.", folder.display(), build_core::game_layout::program_name_here()),
+                ));
+            }
             let level = a
                 .compile_shaders
                 .or_else(|| build_driver::folder::folder_compile_shaders(&folder))

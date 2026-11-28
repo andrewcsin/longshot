@@ -938,10 +938,9 @@ fn exe_resources(o: &Options, l: &Layout) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// The game's file name: `longshot` on Linux, whose name NVIDIA's driver files its shader cache by (another name
-/// starts every player's cache from nothing), `longshot.exe` on Windows.
+/// The game's file name (build_core::game_layout::program_name).
 pub(crate) fn game_exe_name(linux: bool) -> &'static str {
-    if linux { "longshot" } else { "longshot.exe" }
+    build_core::game_layout::program_name(!linux)
 }
 
 /// A file copied beside the game when it is not there with the same size.
@@ -1440,7 +1439,7 @@ pub fn link_prepare(
     let log = |t: &str| r.log(t);
     let dir = l.out.join("prepare");
     std::fs::create_dir_all(&dir).at(&dir)?;
-    let exe = dir.join("longshot");
+    let exe = dir.join(game_exe_name(true));
     let rsp = dir.join("objs.rsp");
     let objs: Vec<PathBuf> = p.units.iter().filter(|u| in_prepare(u)).map(|u| u.object.clone()).collect();
     let (stand_c, stand_o) = (dir.join("lifted_stand_ins.c"), dir.join("lifted_stand_ins.o"));

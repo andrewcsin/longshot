@@ -253,12 +253,16 @@ mod tests {
     fn built(name: &str) -> (PathBuf, PathBuf) {
         let d = crate::scratch(name);
         let (src, out, work) = (d.join("src"), d.join("game"), d.join("work"));
-        for (rel, bytes) in [("longshot", &b"the game"[..]), ("texts/en.txt", b"words"), ("libSDL2-2.0.so.0", b"sdl")] {
+        for (rel, bytes) in
+            [("longshot-game-process", &b"the game"[..]), ("texts/en.txt", b"words"), ("libSDL2-2.0.so.0", b"sdl")]
+        {
             std::fs::create_dir_all(src.join(rel).parent().unwrap()).unwrap();
             std::fs::write(src.join(rel), bytes).unwrap();
         }
-        let files: Vec<(PathBuf, PathBuf)> =
-            ["longshot", "texts/en.txt", "libSDL2-2.0.so.0"].iter().map(|r| (src.join(r), out.join(r))).collect();
+        let files: Vec<(PathBuf, PathBuf)> = ["longshot-game-process", "texts/en.txt", "libSDL2-2.0.so.0"]
+            .iter()
+            .map(|r| (src.join(r), out.join(r)))
+            .collect();
         folder::install(&out, &files, &[], &[]).unwrap();
         Record::new("v1", &crate::GameSource::Nup(d.join("g.nup")), &[]).write(&out).unwrap();
         // (the player's: a save, the settings, the game's caches and logs)
@@ -276,7 +280,7 @@ mod tests {
         std::fs::create_dir_all(work.join("finish/texts")).unwrap();
         std::fs::write(work.join("finish/texts/en.txt"), b"words").unwrap();
         std::fs::create_dir_all(work.join("build")).unwrap();
-        std::fs::write(work.join("build/longshot"), b"the game").unwrap();
+        std::fs::write(work.join("build/longshot-game-process"), b"the game").unwrap();
         (out, work)
     }
 
@@ -306,13 +310,13 @@ mod tests {
         let (out, _) = built("verify-damaged");
         std::fs::write(out.join("texts/en.txt"), b"wordz").unwrap(); // (the same size: the hash says it)
         std::fs::write(out.join("libSDL2-2.0.so.0"), b"a longer library").unwrap();
-        std::fs::remove_file(out.join("longshot")).unwrap();
+        std::fs::remove_file(out.join("longshot-game-process")).unwrap();
         std::fs::write(out.join("reshade.ini"), b"x").unwrap();
         // (the player's data changed: none of the builder's business)
         std::fs::write(out.join("user/save/slot0.bin"), b"another save").unwrap();
         let v = verify(&out, 2).unwrap();
         assert!(!v.intact());
-        assert_eq!(v.missing, ["longshot"]);
+        assert_eq!(v.missing, ["longshot-game-process"]);
         assert_eq!(v.changed, ["libSDL2-2.0.so.0", "texts/en.txt"]);
         assert_eq!(v.extra, ["reshade.ini"]);
         let lines = say_lines(&v);
@@ -342,19 +346,19 @@ mod tests {
         let (out, work) = built("verify-repair");
         let before = user_files(&out);
         std::fs::write(out.join("texts/en.txt"), b"wordz").unwrap();
-        std::fs::remove_file(out.join("longshot")).unwrap();
+        std::fs::remove_file(out.join("longshot-game-process")).unwrap();
         std::fs::write(out.join("libSDL2-2.0.so.0"), b"x").unwrap(); // (no copy of it in the work folder)
         std::fs::write(out.join("reshade.ini"), b"x").unwrap();
         let v = verify(&out, 4).unwrap();
         let r = Reporter::to(build_core::report::Format::Json, Box::new(std::io::sink()));
         let mut repaired = repair(&out, &work, &v, &r).unwrap();
         repaired.sort();
-        assert_eq!(repaired, ["longshot", "texts/en.txt"]);
-        assert_eq!(std::fs::read(out.join("longshot")).unwrap(), b"the game");
+        assert_eq!(repaired, ["longshot-game-process", "texts/en.txt"]);
+        assert_eq!(std::fs::read(out.join("longshot-game-process")).unwrap(), b"the game");
         let after = verify(&out, 4).unwrap();
         assert_eq!((after.missing.len(), after.changed.clone()), (0, vec!["libSDL2-2.0.so.0".to_string()]));
         // (an update after keeps what was put back: the note has its stat)
-        assert!(folder::ours(&out, &out.join("longshot")));
+        assert!(folder::ours(&out, &out.join("longshot-game-process")));
         assert_eq!(user_files(&out), before, "the player's files as they were");
         assert_eq!(std::fs::read(out.join("reshade.ini")).unwrap(), b"x", "an extra file left as it is");
         assert!(!out.join("longshot.new").exists());
@@ -363,12 +367,12 @@ mod tests {
     #[test]
     fn a_copy_in_the_work_folder_that_is_not_the_noted_one_is_not_put_back() {
         let (out, work) = built("verify-stale");
-        std::fs::remove_file(out.join("longshot")).unwrap();
-        std::fs::write(work.join("build/longshot"), b"a newer game").unwrap();
+        std::fs::remove_file(out.join("longshot-game-process")).unwrap();
+        std::fs::write(work.join("build/longshot-game-process"), b"a newer game").unwrap();
         let v = verify(&out, 1).unwrap();
         let r = Reporter::to(build_core::report::Format::Json, Box::new(std::io::sink()));
         assert!(repair(&out, &work, &v, &r).unwrap().is_empty());
-        assert!(!out.join("longshot").exists(), "left for an update");
+        assert!(!out.join("longshot-game-process").exists(), "left for an update");
     }
 
     #[test]

@@ -456,11 +456,9 @@ impl RebuildReason {
     }
 }
 
-/// The game's program in game folder `folder`: `longshot` (`longshot.exe` on Windows), or in its `bin/`.
+/// The game's program in game folder `folder` (build_core::game_layout::program_name).
 pub fn game_program(folder: &Path) -> PathBuf {
-    let name = if cfg!(windows) { "longshot.exe" } else { "longshot" };
-    let (top, bin) = (folder.join(name), folder.join("bin").join(name));
-    if !top.is_file() && bin.is_file() { bin } else { top }
+    folder.join(build_core::game_layout::program_name_here())
 }
 
 /// The fast check: whether the game folder profile `p` (at `profile`) plays in the version folder at `version` is up

@@ -2119,33 +2119,24 @@ impl Loader {
         let Some(path) = self.cfg.list_path() else { return false };
         let disk = Arc::clone(&self.cfg.disk);
         if disk.kind(&path).is_some() {
-            match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse(&t)) {
-                Ok(Ok(now)) => self.list = now,
+            let why = match disk.read(&path, list::LIST_MAX - 1).map(|t| ModsList::parse(&t)) {
+                Ok(Ok(now)) => {
+                    self.list = now;
+                    None
+                }
                 Err(crate::disk::DiskError::Io(why)) => {
-                    log(&format!(
-                        "mods: {} cannot be opened now ({why}): the change is kept and written at the next one",
-                        path.display()
-                    ));
-                    self.unsaved = true;
-                    return false;
+                    Some(format!("cannot be opened now ({why}): the change is kept and written at the next one"))
                 }
+                // (a profile's file is more than the list: never put aside for one of the tab's own)
                 Ok(Err(why)) => {
-                    // (a profile's file is more than the list: never put aside for one of the tab's own)
-                    log(&format!(
-                        "mods: {} is not a profile's list of mods ({why}): left as it is, the change is not saved",
-                        path.display()
-                    ));
-                    self.unsaved = true;
-                    return false;
+                    Some(format!("is not a profile's list of mods ({why}): left as it is, the change is not saved"))
                 }
-                Err(e) => {
-                    log(&format!(
-                        "mods: {} cannot be read ({e}): left as it is, the change is not saved",
-                        path.display()
-                    ));
-                    self.unsaved = true;
-                    return false;
-                }
+                Err(e) => Some(format!("cannot be read ({e}): left as it is, the change is not saved")),
+            };
+            if let Some(why) = why {
+                log(&format!("mods: {} {why}", path.display()));
+                self.unsaved = true;
+                return false;
             }
         }
         let old = std::mem::take(&mut self.list.mods);

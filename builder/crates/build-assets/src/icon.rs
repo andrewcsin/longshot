@@ -125,6 +125,25 @@ mod tests {
     }
 
     #[test]
+    fn longshots_ico_is_its_png() {
+        // (`examples/longshot_icon.rs` makes the one from the other; the pixels, not the bytes, so a new PNG encoder
+        // doesn't fail this)
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets");
+        let png = decode(&std::fs::read(root.join("longshot.png")).unwrap(), "longshot.png").unwrap();
+        assert_eq!((png.size(), png.channels), ((512, 512), 4), "the start-up screen's logo reads a 512 RGBA PNG");
+        let ico = images_of_ico(&std::fs::read(root.join("longshot.ico")).unwrap()).unwrap();
+        assert_eq!(ico.iter().map(|(s, _)| *s as usize).collect::<Vec<_>>(), SIZES);
+        for (s, data) in &ico {
+            let made = square(&png, *s as usize);
+            assert!(
+                decode(data, "longshot.ico").unwrap().data == made.data,
+                "longshot.ico's {s}-pixel image is not longshot.png's: \
+                 cargo run -p build-assets --example longshot_icon"
+            );
+        }
+    }
+
+    #[test]
     fn a_res_is_whole_entries() {
         let res = res_of(&images_of(&Image::new(4, 4, 4, &[1, 2, 3, 255])), &[("ProductName", "Game")]);
         // (each entry: its data size, its header size, the data padded to 4; build_core::res checks the format)

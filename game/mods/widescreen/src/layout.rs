@@ -122,6 +122,15 @@ pub const SIZE_W_VREG: usize = 0;
 pub const SIZE_H_VREG: usize = 1;
 /// `ui.layoutBuilt` (after `add x0, x19, #0x10`: f_81545d60 returned): the layout whose panes were just built.
 pub const BUILT_LAYOUT_REG: usize = 19;
+/// `ui.listSetup` (after `mov x19, x0` in f_8151eb00): the list's engine, about to count its item slots by its pane's
+/// width.
+pub const LIST_ENGINE_REG: usize = 19;
+/// A list's engine's owner.
+pub const LIST_OWNER: Field<u64> = Field::new(0x10);
+/// A list's engine's own pane's index in its layout.
+pub const LIST_PANE: Field<u32> = Field::new(0x28);
+/// The owner's layout.
+pub const OWNER_LAYOUT: Field<u64> = Field::new(0x60);
 /// `ui.pictureConstants` (after `ldp x8, x9, [sp, #8]`): the drawer (x19) ...
 pub const BG_DRAWER_REG: usize = 19;
 /// ... the pane (x20) ...

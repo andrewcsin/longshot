@@ -12,6 +12,7 @@
      and the standard handles it was started with when it was given a stderr (a run's log.txt), inherited alone;
      then this one exits. */
 #include "hos.h"
+#include "../game/game.h"   /* (the game's hook this file calls: its last log lines) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

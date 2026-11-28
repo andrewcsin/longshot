@@ -244,6 +244,7 @@ static const char *profile_part(const char *name) {
 static const char *nup_of(const char *image, const char *game_dir) {
     const char *dir = image ? parent_of(whole(image, NULL)) : game_dir;
     const char *index = dir ? keep("%s/longshot_romfs.idx", dir) : NULL;
+    if (index && !exists(index) && !image) index = keep("%s/data/longshot_romfs.idx", dir);   /* (an organized folder's, #2708) */
     char nup[PATH_MAX];
     return index && exists(index) && hos_romfs_index_nup_of(index, nup, sizeof nup) ? whole(nup, dir) : NULL;
 }
@@ -264,7 +265,9 @@ static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *
     }
     char probe[PATH_MAX + 16];
     snprintf(probe, sizeof probe, "%s/image.bin", game_dir);
-    const int beside = !image && access(probe, F_OK) == 0;
+    char probe_data[PATH_MAX + 16];
+    snprintf(probe_data, sizeof probe_data, "%s/data/image.bin", game_dir);   /* (an organized folder's, #2708) */
+    const int beside = !image && (access(probe, F_OK) == 0 || access(probe_data, F_OK) == 0);
     int u = 0;
     if (user) {
         in->user_dirs[u++] = whole(user, beside ? game_dir : NULL);

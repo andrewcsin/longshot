@@ -132,8 +132,10 @@ pub unsafe extern "C" fn game_wide_picture(
     output_h: u32,
     out: *mut GameWidePicture,
 ) -> c_int {
-    let max_px = sysmod_widescreen::wide::wide_max_px(host_sys::paths::switch("HOS_WIDE_MAX_PX").as_deref());
-    let picture = Picture::for_screen(want, (output_w, output_h), max_px);
+    let max_switch = host_sys::paths::switch("HOS_WIDE_MAX_PX");
+    let max_px = sysmod_widescreen::wide::wide_max_px(max_switch.as_deref());
+    let max_set = sysmod_widescreen::wide::wide_max_set(max_switch.as_deref());
+    let picture = Picture::for_screen(want, (output_w, output_h), max_px, max_set);
     sysmod_widescreen::set_picture(picture);
     let Some(p) = picture else {
         // (the shape asked for, as the picture took it: an output of a shape of its own over want)

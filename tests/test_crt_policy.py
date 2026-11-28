@@ -77,7 +77,9 @@ int main() {
     scale = (vk / "vk_framegen.cpp").read_text(encoding="utf-8")
     present = replay[replay.index("void present_image("):replay.index("static bool present_out(", replay.index("void present_image(") + 1)]
     assert present.index("framegen_scale(") < present.index("framegen_hdr(") < present.index("menu_record("), "output effects before HDR encode and Longshot overlays"
-    assert scale.count("present_image(j.set->frame[f].image, fg.w, fg.h, nullptr, j.set->frame[f].view);") == 2, "both generated-frame schedules use the output stage"
+    present_fg = ("present_image(j.set->frame[f].image, fg.w, fg.h, nullptr, j.set->frame[f].view, "
+                  "false, true, fg.color_format);")
+    assert scale.count(present_fg) == 2, "both generated-frame schedules pass the colour format to the output stage"
     assert "headless_fx = framegen_scale(" in replay and "headless_fx ? headless_fx : src" in replay, "headless frames and bridge shots carry output effects"
     assert "fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(pq))" in scale, "the SDR picture's output effects asked by how the game presents"
     assert "pq ? MKWVK_FX_PRESENT_NATIVE" in scale, "Native PQ never enters an SDR output effect"

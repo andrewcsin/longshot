@@ -25,15 +25,15 @@ usage: longshot [--romfs <dir>] [--user <dir>] [--mod-dev] ...    start the game
 const MOVED: &str = "longshot mod: the mod tools are the builder's now: run Longshot.exe mod <command> \
                      (Longshot.exe mod help lists them; docs/modding/tools.md)";
 
-/// The game folder of the running exe: its folder, or the one above a `bin/` beside an `image.bin` (a game folder's
-/// layout).
+/// The game folder of the running exe: its folder, or the one above a `bin/` beside an `image.bin` or a
+/// `data/image.bin` (a game folder's layout, an organized build's).
 fn game_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let in_bin = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("bin"));
     if in_bin
         && let Some(parent) = dir.parent()
-        && parent.join("image.bin").is_file()
+        && (parent.join("image.bin").is_file() || parent.join("data").join("image.bin").is_file())
     {
         return Some(parent.to_path_buf());
     }

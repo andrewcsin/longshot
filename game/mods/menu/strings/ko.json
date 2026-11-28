@@ -374,7 +374,7 @@
  "Normal": "보통",
  "Normal speed down to 15 fps, by taking longer steps.": "단계를 더 길게 진행하여 15 fps까지 정상 속도를 유지합니다.",
  "Not DLSS FG now: %s": "지금은 DLSS FG 아님: %s",
- "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.": "게임에서 그릴 수 없는 크기입니다. 최소 640x360, 최대 5120x2880에 해당하는 픽셀 수, 화면 비율 5:4~48:9 범위여야 합니다.",
+ "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.": "게임에서 그릴 수 없는 크기입니다. 최소 640x360, 최대 7680x2160에 해당하는 픽셀 수, 화면 비율 5:4~48:9 범위여야 합니다.",
  "Not needed (window = output)": "필요 없음 (창 = 출력)",
  "Not plugged in: Default stands in until it is back.": "연결되지 않음: 다시 연결될 때까지 기본값을 사용합니다.",
  "Not saved": "저장 안 됨",

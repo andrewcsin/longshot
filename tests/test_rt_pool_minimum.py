@@ -86,6 +86,7 @@ static const struct {
     {5120, 2880, 0, 305, NULL, 900, NULL, 0},
     {7680, 4320, 0, 305, NULL, 900, NULL, 0},
     {5120, 2880, 0, 305, "1220", 1220, NULL, 0},
+    {7680, 2160, 0, 305, NULL, 900, NULL, 0},   /* (32:9 native: above 4K's pixels, the same 900 MiB cap) */
 };
 int main(void) {
     int failed = 0;
@@ -112,7 +113,7 @@ int main(void) {
         source.write_text(fixture)
         subprocess.run([compiler, "-std=c11", "-O2", "-I", str(ROOT), str(source), "-o", str(binary), "-lm"], check=True)
         subprocess.run([str(binary)], check=True, timeout=5)
-    print("PASS: 512 MiB floor, 4K/ultrawide growth and explicit overrides, 900 MiB above 4K's pixels, the sun's shadow room (21 cases)")
+    print("PASS: 512 MiB floor, 4K/ultrawide growth and explicit overrides, 900 MiB above 4K's pixels, the sun's shadow room (22 cases)")
 
 
 if __name__ == "__main__":

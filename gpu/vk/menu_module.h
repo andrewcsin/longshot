@@ -30,6 +30,8 @@ struct MenuInputStatus {
 // ---- what modules ask the renderer: vk_menu.cpp defines these; tests/menu_model_fixture.py stands in for them ----
 const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here, for DLSS's DlssWhy: the Upscaler's and DLSS FG's lines)
 int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Upscaler row shows)
+bool upscaler_waits();   // (the Upscaler row's value waits for the restart: vk_temporal.h temporal_row runs another)
+int upscaler_row();   // (what the Upscaler row shows and steps from: upscaler(), or the value that waits for the restart)
 unsigned upscalers_available();   // (one bit per upscaler that runs here: upscaler_rows.h bit)
 /// (#2434 f) A setting the renderer changed itself, handed to the game as its options file's line: the game keeps it as
 /// it is, the renderer having made its effect already (vk_menu.cpp)

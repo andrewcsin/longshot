@@ -365,7 +365,7 @@
  "Normal": "Normaal",
  "Normal speed down to 15 fps, by taking longer steps.": "Normale snelheid tot 15 fps, door langere stappen te nemen.",
  "Not DLSS FG now: %s": "Nu geen DLSS FG: %s",
- "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.": "Het spel kan dit formaat niet tekenen: minstens 640x360, hoogstens het aantal pixels van 5120x2880, met een verhouding van 5:4 tot 48:9.",
+ "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.": "Het spel kan dit formaat niet tekenen: minstens 640x360, hoogstens het aantal pixels van 7680x2160, met een verhouding van 5:4 tot 48:9.",
  "Not needed (window = output)": "Niet nodig (venster = uitvoer)",
  "Not plugged in: Default stands in until it is back.": "Niet aangesloten: Standaard neemt het over tot het terug is.",
  "Not saved": "Niet opgeslagen",

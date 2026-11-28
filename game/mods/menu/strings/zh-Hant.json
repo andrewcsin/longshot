@@ -373,7 +373,7 @@
  "Normal": "正常",
  "Normal speed down to 15 fps, by taking longer steps.": "透過加長每一步，低至15 fps時仍維持正常速度。",
  "Not DLSS FG now: %s": "目前不是DLSS FG：%s",
- "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.": "遊戲無法繪製此尺寸：最小640x360，總像素數不超過5120x2880，寬高比為5:4至48:9。",
+ "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.": "遊戲無法繪製此尺寸：最小640x360，總像素數不超過7680x2160，寬高比為5:4至48:9。",
  "Not needed (window = output)": "不需要（視窗 = 輸出）",
  "Not plugged in: Default stands in until it is back.": "未連接：重新連接前使用預設裝置。",
  "Not saved": "未儲存",

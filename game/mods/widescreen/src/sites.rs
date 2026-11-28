@@ -173,8 +173,19 @@ fn layout_built(cx: &mut SiteCx<'_, '_>) -> i32 {
     cx.next()
 }
 
+/// `ui.listSetup`: a list kept at the screen's width widened before its engine counts its item slots.
+fn list_setup(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if crate::state::MENUS_FAST.load(std::sync::atomic::Ordering::Acquire)
+        && let Some((l, i)) = wide::site_list_setup(cx.guest())
+        && let Some(pane) = l.pane(i)
+    {
+        with_ui(|ui| ui.list_setup(&mut GameMem, l.0, pane.0));
+    }
+    cx.next()
+}
+
 /// Every site the mod handles, and its handler.
-pub const HANDLERS: [(&str, SiteFn); 23] = [
+pub const HANDLERS: [(&str, SiteFn); 24] = [
     ("wide.outSize", out_size),
     ("wide.outSizeOther", out_size),
     ("wide.sceneSize", scene_size),
@@ -198,11 +209,12 @@ pub const HANDLERS: [(&str, SiteFn); 23] = [
     ("ui.pictureConstants", picture_constants),
     ("ui.pictureDraw", picture_draw),
     ("ui.layoutBuilt", layout_built),
+    ("ui.listSetup", list_setup),
 ];
 
 /// The sites' names, as the manifest lists them.
-pub const SITES: [&str; 23] = {
-    let mut out = [""; 23];
+pub const SITES: [&str; 24] = {
+    let mut out = [""; 24];
     let mut i = 0;
     while i < HANDLERS.len() {
         out[i] = HANDLERS[i].0;

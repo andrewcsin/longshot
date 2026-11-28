@@ -248,6 +248,7 @@ static const char *nup_of(const char *image, const char *game) {
         *cut = 0;
     }
     const char *index = keep("%s\\longshot_romfs.idx", dir);
+    if (index && !exists(index) && !image) index = keep("%s\\data\\longshot_romfs.idx", dir);   /* (an organized folder's, #2708) */
     return index && exists(index) && hos_romfs_index_nup_of(index, nup, sizeof nup) ? whole(nup) : NULL;
 }
 
@@ -394,7 +395,7 @@ static void found_of(int argc, char **argv, const char *game, Found *f) {
         else if (!image) image = argv[i];
     }
     memset(f, 0, sizeof *f);
-    const int beside = !image && exists(keep("%s\\image.bin", game));
+    const int beside = !image && (exists(keep("%s\\image.bin", game)) || exists(keep("%s\\data\\image.bin", game)));   /* (data\\: an organized folder's, #2708) */
     /* (as hos_main.c's game_main: --user, else, started with nothing, the saves' own folder user_dir_early chose before this
        (saves_dir's: %APPDATA%\Longshot, or the game folder's user\ it kept), else user\ in the working folder) */
     f->user = user ? whole(user)

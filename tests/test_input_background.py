@@ -160,6 +160,8 @@ static void oc_track(uint64_t word) { (void)word; }   /* (the songs' note button
         block(hid, "static uint64_t hud_pad_mask("), block(hid, "static void hud_shortcut("),
         block(hid, "static void oc_notes("), block(hid, "static uint64_t oc_pad_word("),
         block(hid, "static int flight_jump_shortcut("), read,
+        # (HOS_STICK_LOG's line for each press of Action with the stick held: off here, npad_states calls it)
+        "#include <math.h>\nstatic volatile LONG pad_left_raw[2];", block(hid, "static void stick_witness("),
         block(hid, "static void npad_states(")))
     glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
     actual += "\n" + "\n".join(block(glue, "uint64_t " + name + "(")
@@ -187,7 +189,7 @@ static void oc_track(uint64_t word) { (void)word; }   /* (the songs' note button
             raise SystemExit("missing C compiler (set CC or install gcc or clang)")
         run(cc + ["-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
              "-D_CRT_SECURE_NO_WARNINGS",
-             "-I" + str(folder), str(ROOT / "tests/input_background_test.c"), "-o", str(exe)])
+             "-I" + str(folder), str(ROOT / "tests/input_background_test.c"), "-o", str(exe), "-lm"])
         for case in ((a.case,) if a.case else CASES):
             case_env = dict(env)
             if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "held-input", "sprint-toggle", "stick-directions"):

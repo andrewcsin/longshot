@@ -31,6 +31,7 @@ sites = [
   "ui.pictureConstants",
   "ui.pictureDraw",
   "ui.layoutBuilt",
+  "ui.listSetup",
 ]
 system = { enabled = "always" }
 

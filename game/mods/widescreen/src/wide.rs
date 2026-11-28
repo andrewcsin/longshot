@@ -35,11 +35,12 @@ use crate::layout;
 // ---- the picture's size (host/hos_wide_size.h) ----
 
 /// Whether a custom output size is one the host and the menu accept (`hos_output_size_valid`): at least 640 x 360, at
-/// most 5120 x 2880's pixels, from 5:4 to 48:9.
+/// most 7680 x 2160's pixels (a 32:9 monitor's native size; 5120 x 2880 and every smaller size still fit), from 5:4 to
+/// 48:9.
 #[must_use]
 pub fn output_size_valid(w: u32, h: u32) -> bool {
     let (w, h) = (u64::from(w), u64::from(h));
-    w >= 640 && h >= 360 && w * h <= 5120 * 2880 && w * 4 >= h * 5 && w * 9 <= h * 48
+    w >= 640 && h >= 360 && w * h <= 7680 * 2160 && w * 4 >= h * 5 && w * 9 <= h * 48
 }
 
 /// The Output resolution when none is chosen (`hos_output_default`): the game's docked picture, 2560 x 1440, or the
@@ -131,6 +132,28 @@ pub fn wide_size(out_h: u32, r: f64, max_px: f64) -> (u32, u32) {
         ow = ((f64::from(oh) * r / 8.0) as u32) * 8;
     }
     (ow, oh)
+}
+
+/// The picture for an output of `ow` x `oh` drawn at ratio `r` ([`wide_clamp`]'s), at most `max_px` pixels
+/// (`hos_wide_picture`, [`wide_size`]). An output that is already that shape and a size the game accepts keeps its own
+/// pixels when that is more than `max_px`: 7680 x 2160, so a 32:9 monitor's native mode is not scaled to 6256 x 1760.
+/// Widening a smaller 16:9 output is a different shape from its output and stays on the budget. `max_set`: the budget
+/// is an explicit `HOS_WIDE_MAX_PX`, which holds for a native output too.
+#[must_use]
+pub fn wide_picture(ow: u32, oh: u32, r: f64, max_px: f64, max_set: bool) -> (u32, u32) {
+    let (w, h) = wide_size(oh, r, max_px);
+    if max_set || oh == 0 || !output_size_valid(ow, oh) {
+        return (w, h);
+    }
+    let got = f64::from(ow) / f64::from(oh);
+    let off = if got > r { got / r - 1.0 } else { r / got - 1.0 };
+    if off <= 0.02 && u64::from(ow) * u64::from(oh) > u64::from(w) * u64::from(h) { (ow, oh) } else { (w, h) }
+}
+
+/// Whether `HOS_WIDE_MAX_PX`'s text (`max_switch`) sets the budget ([`wide_max_px`] takes it): at least 640 x 360's.
+#[must_use]
+pub fn wide_max_set(max_switch: Option<&str>) -> bool {
+    max_switch.map_or(0.0, leading_f64) >= 640.0 * 360.0
 }
 
 // ---- the HUD's scales (hos_wide_ui_tick) ----
@@ -451,6 +474,19 @@ pub fn scale_drawn_size(g: &mut GuestCtx<'_>, wide: Option<f32>, tall: Option<f3
 #[must_use]
 pub fn site_built(g: &GuestCtx<'_>) -> Layout {
     Layout(g.x(layout::BUILT_LAYOUT_REG))
+}
+
+/// `ui.listSetup`: the layout of the list whose engine is about to be set up, and the list's pane's index in it
+/// (`None` when the engine has no owner or layout yet).
+#[must_use]
+pub fn site_list_setup(g: &GuestCtx<'_>) -> Option<(Layout, u32)> {
+    let engine = g.x(layout::LIST_ENGINE_REG);
+    if engine == 0 {
+        return None;
+    }
+    let owner = layout::LIST_OWNER.read_ptr(engine)?;
+    let l = layout::OWNER_LAYOUT.read_ptr(owner)?;
+    Some((Layout(l), layout::LIST_PANE.read(engine)?))
 }
 
 // ---- the game's 2D layouts ----

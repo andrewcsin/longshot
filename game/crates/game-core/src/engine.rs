@@ -158,6 +158,7 @@ fn features() -> Vec<EngineCallback> {
         crate::fixes::heap_retry::ENGINE_CALLBACKS,
         crate::fixes::tex_compact::ENGINE_CALLBACKS,
         crate::fixes::ocb_hold::ENGINE_CALLBACKS,
+        crate::fixes::box_light::ENGINE_CALLBACKS,
         crate::menus::ENGINE_CALLBACKS,
         crate::render::ENGINE_CALLBACKS,
         crate::output::ENGINE_CALLBACKS,

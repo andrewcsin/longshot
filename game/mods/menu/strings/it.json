@@ -368,7 +368,7 @@
  "Normal": "Normale",
  "Normal speed down to 15 fps, by taking longer steps.": "Velocità normale fino a 15 fps, con passi più lunghi.",
  "Not DLSS FG now: %s": "Niente DLSS FG ora: %s",
- "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.": "Il gioco non può disegnare queste dimensioni: almeno 640x360, al massimo i pixel di 5120x2880, con proporzioni da 5:4 a 48:9.",
+ "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.": "Il gioco non può disegnare queste dimensioni: almeno 640x360, al massimo i pixel di 7680x2160, con proporzioni da 5:4 a 48:9.",
  "Not needed (window = output)": "Non serve (finestra = uscita)",
  "Not plugged in: Default stands in until it is back.": "Non collegato: si usa Predefinito finché non torna.",
  "Not saved": "Non salvato",

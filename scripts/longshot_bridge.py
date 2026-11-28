@@ -1122,14 +1122,17 @@ PROFILE_FILE, PROFILE_SAVES = "profile.json", "saves"
 PROFILE_SETTINGS = os.path.join("settings", "settings.toml")
 # (an older Longshot's longshot_options.ini lines: the game reads them once into settings.toml)
 PROFILE_SETTINGS_OLD = os.path.join("settings", "settings.ini")
+# (where those lines go: the profile's top settings.ini, from before the settings/ folder, which main's game reads and this
+# one moves into settings/settings.ini once (host/options_path.c), so dev.py ab's main side runs the same settings)
+PROFILE_SETTINGS_TOP = "settings.ini"
 
 
 @session_call
 def make_profile(folder, name="run", options=None):
     """A profile for one run at folder, the only place the game takes its settings, saves and start slot from
     (LONGSHOT_PROFILE): profile.json ({"v": 1, "name": name}) when it has none, the run's settings copied from options
-    when given (a settings.toml as the profile's settings/settings.toml; a longshot_options.ini's lines as its
-    settings/settings.ini, which the game reads once into settings.toml), and saves/. A folder of the caller's own keeps
+    when given (a settings.toml as the profile's settings/settings.toml; a longshot_options.ini's lines as its top
+    settings.ini, which the game moves to settings/settings.ini and reads once into settings.toml), and saves/. A folder of the caller's own keeps
     what it holds, but its settings are never written over. Returns the folder, whole"""
     import shutil
     folder = os.path.abspath(folder)
@@ -1137,13 +1140,13 @@ def make_profile(folder, name="run", options=None):
     if not os.path.exists(os.path.join(folder, PROFILE_FILE)):
         write_json(Path(folder) / PROFILE_FILE, {"v": 1, "name": name})
     if options:
-        for have in (PROFILE_SETTINGS, PROFILE_SETTINGS_OLD):
+        for have in (PROFILE_SETTINGS, PROFILE_SETTINGS_OLD, PROFILE_SETTINGS_TOP):
             if os.path.lexists(os.path.join(folder, have)):
                 raise Failed("options: %s has its settings already (%s): not written over"
                              % (folder, os.path.join(folder, have)), 2)
         if not os.path.isfile(options):
             raise Failed("options: %s is not a file" % options, 2)
-        settings = os.path.join(folder, PROFILE_SETTINGS if options.endswith(".toml") else PROFILE_SETTINGS_OLD)
+        settings = os.path.join(folder, PROFILE_SETTINGS if options.endswith(".toml") else PROFILE_SETTINGS_TOP)
         os.makedirs(os.path.dirname(settings), exist_ok=True)
         shutil.copyfile(options, settings)
     return folder

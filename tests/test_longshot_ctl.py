@@ -731,7 +731,7 @@ class Sessions(unittest.TestCase):
 
     def test_a_run_plays_a_profile_of_its_own(self):
         # (the game takes its settings, saves and start slot from a profile alone, host/longshot_profile.h: a run's copied
-        # save lands in its profile's saves/, its options (a longshot_options.ini's lines) in its settings/settings.ini, which the game reads into
+        # save lands in its profile's saves/, its options (a longshot_options.ini's lines) in its top settings.ini, which the game moves in and reads into
         # settings.toml, never in the user folder)
         repo = self.root / "checkout"
         make_repo_save(repo, "kokiri-start")
@@ -744,7 +744,7 @@ class Sessions(unittest.TestCase):
         self.assertEqual(info["environment"]["LONGSHOT_PROFILE"], str(own))
         self.assertTrue((own / "saves" / "save" / self.m.SAVE_USER / "slot_00").is_dir(), "copied into the profile's saves")
         self.assertFalse((Path(info["user"]) / "save" / self.m.SAVE_USER).exists(), "not into the user folder's")
-        self.assertEqual((own / "settings" / "settings.ini").read_text(encoding="utf-8"), "dlss=1\n")
+        self.assertEqual((own / "settings.ini").read_text(encoding="utf-8"), "dlss=1\n")
         self.assertEqual(json.loads((own / "profile.json").read_text(encoding="utf-8")), {"v": 1, "name": session.folder.name})
         # (a profile of the caller's: played as it is, a save copied in only when its saves are empty, its settings never
         # written over)

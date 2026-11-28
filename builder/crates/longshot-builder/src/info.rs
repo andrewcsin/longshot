@@ -1,4 +1,4 @@
-//! `longshot-builder info [--profile <dir>] [--output json|text]`: everything a launcher wanted to read from game files,
+//! `longshot-builder info [--profile <id | dir>] [--output json|text]`: everything a launcher wanted to read from game files,
 //! so it reads none (docs/dev/reference/build.md, "info"). A few file reads and no hashing: the version this program
 //! is, what it and the game it built can do (`capabilities`), the profile's game folder and whether play's fast check
 //! finds it up to date, and the profile's keys this builder knows.
@@ -7,6 +7,7 @@
 //! {"v":1,"type":"info",
 //!  "version": {"tag": "nightly-2101-1a2b3c4d" | null, "channel": "nightly" | "stable" | null,
 //!              "source": "<the sources' hash>" | null, "stamp": "<play's builder stamp>"},
+//!  "protocol": 2,                            (PROTOCOL: a launcher refuses a builder of another)
 //!  "program": "<this program>", "platform": "linux-x64",
 //!  "capabilities": {"builder": ["fetch", ...], "game": ["save_dir", "profile", ...]},
 //!  "profile": {"dir", "exists", "name", "color", "version", "game", "last_played", "copy_of", "start_slot",
@@ -24,6 +25,11 @@ use build_driver::play::{self, Profile};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
+
+/// The command-line protocol of this builder: its commands, their flags and their events as a launcher calls and reads
+/// them (docs/dev/reference/build.md, "Protocol"). A launcher checks it once, from `info`, and refuses a builder of
+/// another: 2 is the one of `build --profile`/`play --profile <id | dir>`, the environment's places and `dev`.
+pub const PROTOCOL: u32 = 2;
 
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
 pub const BUILDER_CAPABILITIES: [&str; 10] =
@@ -97,6 +103,7 @@ pub fn answer(me: &Me<'_>, profile: &Path, get: &dyn Fn(&str) -> Option<String>)
         json!({"tag": me.release, "channel": me.release.and_then(release::Channel::of).map(release::Channel::name),
                "source": me.source, "stamp": me.stamp}),
     );
+    m.insert("protocol".into(), PROTOCOL.into());
     m.insert("program".into(), me.exe.display().to_string().into());
     m.insert("platform".into(), release::platform().into());
     m.insert("capabilities".into(), json!({"builder": BUILDER_CAPABILITIES, "game": features}));
@@ -186,6 +193,7 @@ mod tests {
             assert!(keys.contains(&k), "{k} in {keys:?}");
         }
         assert_eq!(m["version"]["channel"], "nightly");
+        assert_eq!(m["protocol"], 2, "the one number a launcher checks");
         assert_eq!(m["capabilities"]["game"], json!(["save_dir", "profile"]));
         assert!(m["capabilities"]["builder"].as_array().unwrap().contains(&json!("fetch")));
         assert_eq!(m["profile"]["name"], "Ann");

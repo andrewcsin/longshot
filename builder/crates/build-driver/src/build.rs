@@ -17,7 +17,7 @@ use crate::times::{self, BuildTime};
 use crate::tools::ToolVars;
 use crate::{env, runtimes, shaders};
 use build_compile::{Failure, Outcome, Stopped};
-use build_core::report::{Event, Reporter, Stage};
+use build_core::report::{Event, Format, Reporter, Stage};
 use build_core::{Error, IoContext, Result, fsx};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -403,7 +403,8 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
     }
     if launching {
         // A managed launch also loads cached pipelines before presenting its first frame.
-        let start = if env("LONGSHOT_LAUNCHER_STARTUP").as_deref() == Some("1") { 15.0 } else { 2.0 };
+        // (with --output json a launcher shows the start-up, and the game its start-up screen: longer than a window's)
+        let start = if r.format() == Format::Json { 15.0 } else { 2.0 };
         plan.push((Stage::Start, start));
     }
     r.plan(plan, shaders_cached);

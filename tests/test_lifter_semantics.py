@@ -23,18 +23,31 @@ unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send 
 
 A slow path of FPAdd, FPSub, FPMul, FPDiv, FPMulX or FPMulAdd may have a middle path (a lift's hot units have it by
 default, LONGSHOT_FP_NAN_MID=0 turns it off; the other units never; `dev words --fp-nan-mid`): where no operand lane and
-no lane of the fast value is subnormal, the NaN choice inline instead of the helper. `--fp-nan-mid` lifts every word and sequence so, and the check then fails unless the middle path and the
-helper both ran (`lifter_mid_checks`, the third counter). Whatever it says, fixed NaN cases (nan_cases: one quiet NaN
-lane beside finite ones, NaNs in both operands, a signalling NaN behind a quiet one, invalid operations of no NaN, a
-subnormal beside a NaN lane, a subnormal result; scalars of each precision, vectors of two and four lanes, by element,
-fused) are lifted in modules of their own and run under every FPCR of FZ and DN: without the middle path, with it (both
-must match Unicorn, and each other state for state, and the second must have run the fast path, the middle path and the
-helper) and with its wrong test (`--fp-nan-mid-broken`: the operands' lanes untested), which must differ: the negative
-control. `--march` compiles the lifted code for that CPU (x86-64-v2, x86-64-v3: the shipped builds' targets; none:
-clang's default).
+no lane of the fast value is subnormal, the NaN choice inline instead of the helper. `--fp-nan-mid` lifts every word and
+sequence so, and the check then fails unless the middle path and the helper both ran (`lifter_mid_checks`, the third
+counter). Whatever it says, fixed NaN cases (nan_cases: one quiet NaN lane beside finite ones, NaNs in both operands, a
+signalling NaN behind a quiet one, invalid operations of no NaN, a subnormal beside a NaN lane, a subnormal result;
+scalars of each precision, vectors of two and four lanes, by element, fused) are lifted in modules of their own and run
+under every FPCR of FZ and DN: without the middle path, with it (both must match Unicorn, and each other state for
+state, and the second must have run the fast path, the middle path and the helper) and with its wrong test
+(`--fp-nan-mid-broken`: the operands' lanes untested), which must differ: the negative control.
+
+`--hot-flags` compiles the words as a hot unit is compiled with the hot split on (the default; LONGSHOT_HOT_SPLIT=0
+turns it off): at the hot units' -O2 with the build's -ffp-contract=off and the hot units' flags
+(builder/crates/build-compile/src/hotsplit.rs), plus a splitting threshold of HOT_SPLIT_THRESHOLD so that every region
+LLVM takes for cold moves out, however small: a float's slow path
+(its helper is `cold`) is then a call of an outlined cold function and back. The check fails unless the module has
+outlined functions. `--hot-split` (with `--hot-flags`) also lifts them as the switch makes a hot unit (`words
+--hot-split`), so that `--hot-flags` alone and `--hot-split` compare the writer's two modes at the same compile. (A
+word's function has no branch with profile counts, so the writer's weights are not reached here: the lifted code with
+them is run in builder/crates/longshot-builder/tests/hot_split.rs.) Both apply to the NaN cases' modules too, so that
+`--fp-nan-mid --hot-flags --hot-split` runs the middle path as a build's hot unit has it. `--march` compiles the lifted
+code for that CPU level (x86-64-v2, x86-64-v3: the shipped builds' targets; none: clang's default), as a player's build
+is.
 
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N]
-                                             [--sequences N] [--seed N] [--fp-nan-mid] [--march CPU]
+                                             [--sequences N] [--seed N] [--fp-nan-mid] [--hot-flags [--hot-split]]
+                                             [--march LEVEL]
 
 Not compared, because there the lifter follows the host model rather than the architecture (or Unicorn models what the
 Switch does not): pointer authentication and its hints (the identity here: PAC*, AUT*, XPAC*, LDRAA, LDRAB, HINT), the
@@ -62,6 +75,7 @@ import collections
 import ctypes
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -81,6 +95,7 @@ PAGE = 0x20000000          # (the memory the accesses use, mapped in both)
 PAGE_SIZE = 0x40000
 BASE_AT = PAGE + 0x10000   # (where a base register points: offsets reach -0x1000 .. +0x10000 from it)
 CTX_SIZE = 864
+HOT_SPLIT_THRESHOLD = -100   # (--hot-flags: LLVM's -hotcoldsplit-threshold, its default 2: here every cold region moves)
 NZCV_AT = 264
 VREG_AT = 272
 TPIDR_AT = 784
@@ -409,9 +424,30 @@ def sequences(rng, rows, count):
     return [[rng.choice(pool) for _ in range(rng.randint(2, SEQ_MAX))] for _ in range(count)]
 
 
+def hot_split_flags():
+    """The hot units' flags with the hot split on, the default (build_compile::hotsplit::flags)"""
+    path = os.path.join(ROOT, "builder", "crates", "build-compile", "src", "hotsplit.rs")
+    with open(path, encoding="utf-8") as f:
+        m = re.search(r"^    \[(\"-mllvm\"[^\]]*)\]\s*\.map\(String::from\)", f.read(), re.M)
+    if not m:
+        raise SystemExit("test_lifter_semantics: %s has no flags' array before .map(String::from)" % path)
+    return re.findall(r'"([^"]+)"', m.group(1))
+
+
+def compile_flags(a):
+    """How the module is compiled: -O1 (the lifted units' level), or as a hot unit with --hot-flags (its level, the
+    build's -ffp-contract=off, the hot split's flags)"""
+    flags = ["-O1"]
+    if a.hot_flags:
+        flags = ["-O2", "-ffp-contract=off"] + hot_split_flags()
+        flags += ["-mllvm", "-hotcoldsplit-threshold=%d" % HOT_SPLIT_THRESHOLD]
+    return flags + (["-march=" + a.march] if a.march else [])
+
+
 def build(a, tmp, word_list, seq_words, flags=(), name="words", pc=CODE):
-    """The module of `word_list` (from `pc`) and `seq_words` (from SEQ_CODE), lifted with `dev words`'s `flags`,
-    compiled (for --march's CPU) and loaded; and the count of fast paths given a middle path (None: not asked)"""
+    """The module of `word_list` (from `pc`) and `seq_words` (from SEQ_CODE), lifted with `dev words`'s `flags`
+    (and --hot-split's), compiled (compile_flags) and loaded; and the count of fast paths given a middle path (None:
+    not asked)"""
     lifter = os.path.join(ROOT, "builder")
     subprocess.run([a.cargo, "build", "--locked", "--release", "-q", "-p", "longshot-builder"], cwd=lifter, check=True)
     exe = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")), "release", "longshot-builder")
@@ -421,19 +457,28 @@ def build(a, tmp, word_list, seq_words, flags=(), name="words", pc=CODE):
     with open(seq_in, "w") as f:
         f.write("".join("%x %s\n" % (SEQ_CODE + SEQ_STRIDE * k, " ".join("%08x" % w for w in ws))
                         for k, ws in enumerate(seq_words)))
+    hot = ["--hot-split"] if a.hot_split else []
     out = subprocess.run([exe, "dev", "words", "--in", words_in, "--pc", "%x" % pc, "--out", ll, "--list", listing,
-                          "--seq", seq_in, "--count-checks"] + list(flags), check=True, stdout=subprocess.PIPE,
+                          "--seq", seq_in, "--count-checks"] + list(flags) + hot, check=True, stdout=subprocess.PIPE,
                          text=True)
     print(out.stdout, end="")
     given = None
     for line in out.stdout.splitlines():
         if "fp nan mid: " in line:
             given = int(line.split("fp nan mid: ")[1].split()[0])
-    so = os.path.join(tmp, name + ".so")
+    so, obj = os.path.join(tmp, name + ".so"), os.path.join(tmp, name + ".o")
     rt = os.path.join(ROOT, "tests", "lifter_semantics_rt.c")
-    march = ["-march=" + a.march] if a.march else []
-    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", "-Wno-override-module"] + march + ["-x", "ir", ll,
-                    "-x", "c", rt, "-o", so], check=True)
+    subprocess.run([a.cxx, "-c", "-fPIC", "-mcx16", "-Wno-override-module"] + compile_flags(a) + ["-x", "ir", ll,
+                    "-o", obj], check=True)
+    with open(obj, "rb") as f:
+        outlined = len(set(re.findall(rb"f_[0-9a-f]+\.cold\.[0-9]+", f.read())))
+    print("test_lifter_semantics: compiled %s %s: %d outlined cold functions" % (
+        name, " ".join(compile_flags(a)), outlined))
+    if a.hot_flags and outlined == 0:
+        raise SystemExit("test_lifter_semantics: --hot-flags, but no region moved out: the check would prove nothing")
+    if not a.hot_flags and outlined:
+        raise SystemExit("test_lifter_semantics: cold functions outlined without --hot-flags")
+    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", obj, "-x", "c", rt, "-o", so], check=True)
     return ctypes.CDLL(so), given
 
 
@@ -596,8 +641,14 @@ def main():
     ap.add_argument("--seed", type=int, default=20261122)
     ap.add_argument("--fp-nan-mid", action="store_true",
                     help="lift with the float slow paths' middle path (as a build's hot units)")
-    ap.add_argument("--march", default="", help="compile the lifted code for this CPU (x86-64-v2, x86-64-v3)")
+    ap.add_argument("--hot-flags", action="store_true",
+                    help="compile as the build compiles a hot unit (the hot split on), every cold region outlined")
+    ap.add_argument("--hot-split", action="store_true",
+                    help="with --hot-flags: lift as the build makes a hot unit (the hot split on) too")
+    ap.add_argument("--march", default="", help="compile the lifted code for this CPU level (x86-64-v2, x86-64-v3)")
     a = ap.parse_args()
+    if a.hot_split and not a.hot_flags:
+        ap.error("--hot-split compares with --hot-flags at the same compile: give both")
     if "clang" not in os.path.basename(a.cxx):
         print("test_lifter_semantics: skipped, %s is no clang (the lifted code is LLVM IR)" % a.cxx)
         return 0

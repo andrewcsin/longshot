@@ -251,7 +251,8 @@ def run_cases(exe, tmp):
     c.store(c.default)
     a = c.store(c.built)
     before = cache_file(c.cache / "longshot_programs.bin", a)
-    (c.cache / "longshot_shader_store.txt").write_bytes(("%08x %s" % (a, c.built)).encode("utf-8") + bytes([0]) + bytes([10]))
+    (c.cache / "longshot_shader_store.txt").write_bytes(("%08x %s" % (a, c.built)).encode("mbcs" if WINDOWS else "utf-8")
+                                                     + bytes([0]) + bytes([10]))
     o = c.start()
     check("a record with a NUL: taken as none, the file kept", (c.cache / "longshot_programs.bin").read_bytes() == before and
           "no longshot_shader_store.txt" in o["log"], o)

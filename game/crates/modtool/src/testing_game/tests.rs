@@ -609,8 +609,15 @@ fn the_typescript_system_mods_pass_their_tests() {
     let mods = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods");
     // (every mod's failures together: one mod's do not hide the next one's)
     let mut failed = Vec::new();
+    // (LONGSHOT_COST_REPORT=1: each cost test's measured ms, its log line, printed passed or not)
+    let report = std::env::var_os("LONGSHOT_COST_REPORT").is_some_and(|v| v == "1");
+    let mut cost = |l: &str| {
+        if l.contains("[test info]") && l.contains(" cost: ") {
+            println!("{}", l.trim_start());
+        }
+    };
     for name in ["menu", "mods-tab", "crt", "colour-vision", "area-names", "mod-inspector", "fps-counter"] {
-        let r = run(&mods.join(name), None, false, &mut |_| {}).expect("a run");
+        let r = run(&mods.join(name), None, report, &mut cost).expect("a run");
         failed.extend(
             r.tests
                 .iter()

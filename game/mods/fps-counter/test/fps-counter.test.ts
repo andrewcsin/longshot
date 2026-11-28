@@ -3,6 +3,7 @@
 // its lines kept in longshot_options.ini under the renderer's old keys, and the script's cost.
 
 import type { FakeGame, FakeStats, Tests, UiDraw } from "longshot/testing";
+import log from "longshot/log";
 import { baseText, graphTop, lowText, msText, rateGrade, typicalMs } from "../src/counter.ts";
 
 const huds = (game: FakeGame) => game.ui.tree().filter((r) => r.surface === "hud" && !r.closed);
@@ -194,6 +195,8 @@ export default {
         steady = rest.length ? rest[rest.length >> 1] : 0;
       }
     }
+    log.info(`fps-counter cost: first ${first.toFixed(2)} ms at most (ceiling 5); steady ${steady.toFixed(2)} ms (median) `
+      + "(ceiling 4)");
     const cpuScale = game.cpuScale;   // (measured now, beside the samples: one value for every ceiling)
     assert.ok(first < 5 * cpuScale, `its first frames at Dev: ${first} ms at most (x${cpuScale.toFixed(2)})`);
     assert.ok(steady < 4 * cpuScale, `a frame at Dev after them: ${steady} ms at most (x${cpuScale.toFixed(2)})`);

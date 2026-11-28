@@ -1324,8 +1324,8 @@
     }
   }
 
-  /** read()'s value: read at the first render and in a render whose `deps` changed (so it is never the old deps'
-   *  value), then again at the next flush once one of `events` fired (an event of the API, or a list of them), at most
+  /** read()'s value: read at the first render, then again at the next flush once `deps` changed (until then
+   *  undefined, never the old deps' value; the read is kept out of the render that changed them), and again at the next flush once one of `events` fired (an event of the API, or a list of them), at most
    *  once a frame however many; shared with the value before (shareValue), the component drawn again only when it
    *  changed. Once its events are (re)subscribed, after the commit, it is read again at the next flush: an event fired
    *  between the render and the subscription is never lost */
@@ -1342,8 +1342,13 @@
       hk.value = read();
       hk.deps = deps;
     } else if (depsChanged(hk.deps, deps)) {
+      // (pending: the caller draws what it had, or nothing. With no deps at all, read again at each render's next
+      //  flush, the value before kept meanwhile)
+      if (deps !== undefined)
+        hk.value = undefined;
       hk.deps = deps;
-      hk.value = shareValue(hk.value, read());
+      hostStale.add(hk);
+      request();
     }
     if (first || list.length !== hk.events.length || list.some((e, i) => e !== hk.events[i])) {
       hk.events = list;

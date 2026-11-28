@@ -25,10 +25,10 @@ widths from 240 to 1066 pt, in English and in the nine Latin and Cyrillic transl
 stand-ins, real ImGui and the bundled Libertinus fonts, without SDL); the Frame generation by row's own box grows
 (136 to 160 pt at 476 pt) and stays below the tallest (332 pt in English).
 
-`gpu/vk/menu_i18n.h` changes here too (the new texts' translations, which the English capture does not read), but it is
-among the twelve `REVIEW REQUIRED` inputs #2183 leaves, all among the fourteen `main` 22d0d200 reports for changes it
-made without a review of this image, so its recorded fingerprint is left as it was. The other eleven are unchanged
-here, and `scripts/check_guide_screenshots.py --review-sources` reports these twelve, as on #2183. The review revision in `manifest.json` is,
+`gpu/vk/menu_i18n.h` changes here too (the new texts' translations, which the English capture does not read). On
+#2183 at 22d0d200 it was among the twelve `REVIEW REQUIRED` inputs #2183 left, all among the fourteen `main` 22d0d200
+reported for changes it made without a review of this image, so its recorded fingerprint was left as it was then; since
+the rebase onto #2183's 44180edc3 it is recorded (the last section). The review revision in `manifest.json` is,
 as in #2183's reviews, the SHA-256 of the sorted `<path> <sha256>` lines (UTF-8, final newline) for every entry in
 `reviewed_source.files`.
 

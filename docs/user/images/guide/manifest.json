@@ -977,7 +977,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:e3102d5fda72a74f721e412cd565db796ffd66bf35f591a57bffbdbde59c0870",
+        "revision": "sha256:aff777e9b3809b1aa016b73416827d9d549a4d183644c5361609d7dd75a8c994",
         "files": {
           "assets/longshot.png": "1d62d35c6fdaf7a853a94c554074094eaddbdf76aac76a99023688d0af284c96",
           "game/game.h": "996ef1982f808f9155b06807ab3df2f1aedaa54dcd93ce6642e6dba61fca55f9",
@@ -1021,7 +1021,7 @@
           "gpu/vk/menu/dlss5.cpp": "7a91169bc96dfce4faaa37f083e297e2820b2ea93dae5b9beed0ccd3eaf47c06",
           "gpu/vk/menu/dlss5.h": "d2a88e889b5f90a52f63d6cfe388129a5ccc39b10ea0d81fee0ce5c74e5d14c9",
           "gpu/vk/menu/fps_counter.cpp": "7dbf640936e3d8c8c4937684eaf592cf3a01d47c6e2233d0783b4ce15a686b8a",
-          "gpu/vk/menu/framegen.cpp": "1c52d754089ab4db53abb5e212c75c00f800ca3acb5f8ead85ca86bae502fd46",
+          "gpu/vk/menu/framegen.cpp": "fc988cd6b5ff2a38d43dbfacb372e25223801b52152d0190b7ab3ae1acb50f28",
           "gpu/vk/menu/framegen.h": "0a10c165ca4207256a37f97a7e2afb808df9f82cf24a53c47b8463b1c366847d",
           "gpu/vk/menu/game_rows.cpp": "9d64a1e624ba4b92934f532084021d09de92a98f7b1b9b050b866bcace6adca4",
           "gpu/vk/menu/gameplay.cpp": "48aaef02b1bd44da6f3bcf34db803f7b22f73343ec09425d284a3c332f481051",

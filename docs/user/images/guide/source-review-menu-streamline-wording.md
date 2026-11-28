@@ -33,3 +33,14 @@ as in #2183's reviews, the SHA-256 of the sorted `<path> <sha256>` lines (UTF-8,
 `reviewed_source.files`.
 
 The pictured rows, values, help, tab strip and footer stay as the earlier reviews found them.
+
+## NVIDIA Reflex's lines under Streamline, after review
+
+`gpu/vk/menu/framegen.cpp` changes again: under NVIDIA Streamline, NVIDIA Reflex's line names Reflex's frame limit only
+while DLSS-G makes frames, and On + Boost says the GPU's clocks are kept up (`hn_reflex`: three new lines, translated in
+`gpu/vk/menu_i18n.h`). The NVIDIA Reflex row is still hidden in the capture (`reflex_available()` is false), and without
+Streamline its lines are as before. The help box keeps its height: the row's tallest box, its help with its longest line
+(On + Boost with the frame limit), stays shorter than the Frame generation by row's (its help with its longest line), in
+characters, in English and in every translation (278 to 357 in English, 129 to 175 in Simplified Chinese), and that box
+stays below the tallest, as measured above. Its fingerprint and the content-derived revision are recorded again;
+`gpu/vk/menu_i18n.h` stays among the twelve `REVIEW REQUIRED` inputs, as above.

@@ -86,8 +86,6 @@ crc32fast = "=1.5.5"
 flate2 = "=1.1.11"
 lzma-rs = "=0.3.0"
 png = "=0.18.1"
-rusty_vp9 = "=0.3.0"
-matroska-demuxer = "=0.8.1"
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "glyph-names"] }
 zune-jpeg = "=0.5.15"
 # (the builder's windows, builder/crates/ui: Slint with only its winit back end and software renderer (compat-1-18 is

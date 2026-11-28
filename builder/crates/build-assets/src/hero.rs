@@ -19,20 +19,20 @@
 //!   drawn: review had the line out of the banner, and it does not creep back.
 //! - The mark's ink is measured as it is laid down and kept above the band Steam paints its Play gradient over.
 //!
-//! The frame is decoded in this process: `rusty_vp9` is a pure-Rust VP9 decoder (no C, no FFI, no program to find) and
-//! `matroska-demuxer` reads the movie's container. Nothing is downloaded and nothing is installed for it. A Windows PC
-//! has no ffmpeg at all and a Steam Deck's is whatever its system image ships that month, so a banner that depended on
-//! one would simply never appear for most players; a library the builder is built with is there on every PC. Nothing
-//! is staged to disk between runs: the movie travels romfs to memory to the game folder in one call, so a
-//! half-finished banner cannot be mistaken for a whole one.
+//! Decoding a frame needs an ffmpeg, and the build's own is the one it uses: `tools.lock`'s `ffmpeg-cli`, unpacked with
+//! the builder's other tools at `<root>/tools/ffmpeg-cli`. That is not a courtesy to the player's PC: a Windows PC has
+//! no ffmpeg at all and a Steam Deck's is whatever its system image ships that month, so a banner that depended on one
+//! would simply never appear for most players. `LONGSHOT_FFMPEG_BIN`, then the PATH, are the developer's fallbacks;
+//! without any of the three the step says so and leaves no banner. Nothing is staged to disk between runs: the frame
+//! travels ffmpeg to memory to the game folder in one call, so a half-finished banner cannot be mistaken for a whole
+//! one.
 
 use crate::font::outline::Outline;
 use crate::raster::{Filter, Image};
 use crate::romfs::Romfs;
-use crate::webm;
 use build_core::report::Reporter;
 use build_core::{Error, Result, fsx};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The banner's file in the game folder (the launcher's `SteamShortcuts.HeroFile`).
 pub const HERO_FILE: &str = "longshot_hero.png";
@@ -86,88 +86,58 @@ pub fn recipe_in(romfs: &dyn Romfs) -> Option<Recipe> {
     RECIPES.iter().map(|(_, r)| *r).find(|(movie, _, _)| romfs.has(movie))
 }
 
-/// The matrix a frame's YUV becomes RGB by: what its own header names (`color_space`), else BT.601, the matrix
-/// ffmpeg's swscale takes for an untagged stream (it is what the frame this recipe was chosen on came through).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Matrix {
-    Bt601,
-    Bt709,
-}
-
-impl Matrix {
-    /// The matrix the movie's first packet (its keyframe) names: VP9 writes the colour config in keyframes only, and
-    /// every later frame carries it on.
-    fn of(packet: &[u8]) -> Matrix {
-        let mut r = rusty_vp9::BitReader::new(packet);
-        match rusty_vp9::parse_uncompressed_header(&mut r, &[(0, 0); 8]) {
-            Ok(h) if h.color_space == 2 => Matrix::Bt709, // (CS_BT_709)
-            _ => Matrix::Bt601,
-        }
+/// The ffmpeg to decode with: `LONGSHOT_FFMPEG_BIN` when it names a file, else `ffmpeg` on the PATH.
+pub fn ffmpeg_bin() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("LONGSHOT_FFMPEG_BIN") {
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
     }
+    let path = std::env::var_os("PATH")?;
+    let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&path).map(|d| d.join(&name)).find(|c| c.is_file())
 }
 
-/// The movie's `frame` as its whole [`FRAME_W`] x [`FRAME_H`] rgb24, decoded in this process: `rusty_vp9` is a
-/// pure-Rust VP9 decoder (no C, no FFI, no program to find), and the movie's blocks come from [`webm`]. A movie with
-/// fewer frames is an error that names the frame rather than a silent nothing (a stale picture from an older run
-/// cannot stand in: nothing is read from disk).
-fn frame_rgb(movie: &webm::Movie, frame: u32) -> Result<Vec<u8>> {
-    let mut dec = rusty_vp9::Vp9Decoder::new();
-    let mut shown = 0usize;
-    let mut matrix = None;
-    for packet in &movie.frames {
-        dec.push(packet, Some(shown as i64))
-            .map_err(|e| Error::format("the movie", format!("its frame {shown} would not decode ({e})")))?;
-        loop {
-            match dec.next_frame() {
-                Ok(picture) => {
-                    matrix.get_or_insert_with(|| Matrix::of(packet));
-                    if shown == frame as usize {
-                        return rgb(&picture, matrix.unwrap_or(Matrix::Bt601));
-                    }
-                    shown += 1;
-                }
-                Err(rusty_vp9::Error::Again | rusty_vp9::Error::Eof) => break,
-                Err(e) => {
-                    return Err(Error::format("the movie", format!("its frame {shown} would not decode ({e})")));
-                }
-            }
-        }
+/// The decoder this build decodes the banner's frame with: the builder's own ffmpeg first (`tools.lock`'s
+/// `ffmpeg-cli`, unpacked at `<root>/tools/ffmpeg-cli`), then this PC's (`LONGSHOT_FFMPEG_BIN`, else the PATH). The
+/// builder's own is first because a player is owed it: a Windows PC has no ffmpeg at all, and a Linux one's is
+/// whatever its distribution ships that month.
+pub fn decoder(root: &Path) -> Option<PathBuf> {
+    let own = root.join("tools/ffmpeg-cli/bin").join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    if own.is_file() {
+        return Some(own);
     }
-    Err(Error::format(
-        "the movie",
-        format!("no frame {frame}: the movie is shorter than the recipe says ({shown} frames)"),
-    ))
+    ffmpeg_bin()
 }
 
-/// One decoded picture as rgb24: 8-bit 4:2:0 (what the dumps' movies are), limited range, by `matrix`.
-fn rgb(frame: &rusty_vp9::DecodedFrame, matrix: Matrix) -> Result<Vec<u8>> {
-    if frame.bit_depth != 8 || frame.subsampling_x != 1 || frame.subsampling_y != 1 {
+/// The movie's `frame` as its whole [`FRAME_W`] x [`FRAME_H`] the way the display shows it (rgb24), decoded by
+/// `ffmpeg`: a movie with fewer frames writes nothing at all, which is said rather than papered over (a stale picture
+/// from an older run cannot stand in: nothing is read from disk).
+pub fn extract(ffmpeg: &Path, movie: &Path, frame: u32) -> Result<Vec<u8>> {
+    let out = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(movie)
+        .args(["-vf", &format!("select=eq(n\\,{frame})"), "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        .output()
+        .map_err(|e| Error::io(ffmpeg, e))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
         return Err(Error::format(
-            "the movie",
-            format!(
-                "a frame {}x{} at {} bits with chroma {}x{}: this reads 8-bit 4:2:0 only",
-                frame.width, frame.height, frame.bit_depth, frame.subsampling_x, frame.subsampling_y
-            ),
+            movie.display().to_string(),
+            format!("ffmpeg would not read the movie ({})", why.trim()),
         ));
     }
-    let (w, h) = (frame.width as usize, frame.height as usize);
-    let (cy, cc) = (frame.strides[0], frame.strides[1]);
-    let (yp, up, vp) = (&frame.planes[0], &frame.planes[1], &frame.planes[2]);
-    let clip = |v: f32| v.clamp(0.0, 255.0) as u8;
-    let mut out = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        for x in 0..w {
-            let yy = (yp[y * cy + x] as f32 - 16.0) * (255.0 / 219.0);
-            let uu = (up[(y / 2) * cc + x / 2] as f32 - 128.0) * (255.0 / 224.0);
-            let vv = (vp[(y / 2) * cc + x / 2] as f32 - 128.0) * (255.0 / 224.0);
-            let (r, g, b) = match matrix {
-                Matrix::Bt709 => (yy + 1.5748 * vv, yy - 0.1873 * uu - 0.4681 * vv, yy + 1.8556 * uu),
-                Matrix::Bt601 => (yy + 1.402 * vv, yy - 0.3441 * uu - 0.7141 * vv, yy + 1.772 * uu),
-            };
-            out.extend_from_slice(&[clip(r), clip(g), clip(b)]);
-        }
+    let want = FRAME_W * FRAME_H * 3;
+    match out.stdout.len() {
+        0 => Err(Error::format(
+            movie.display().to_string(),
+            format!("no frame {frame}: the movie is shorter than the recipe says"),
+        )),
+        n if n == want => Ok(out.stdout),
+        n => Err(Error::format(
+            movie.display().to_string(),
+            format!("frame {frame} came back {n} bytes, not {FRAME_W}x{FRAME_H} rgb24 ({want})"),
+        )),
     }
-    Ok(out)
 }
 
 /// The hero band: `top`'s [`HERO_H`] rows of a whole [`FRAME_W`] x [`FRAME_H`] frame, as the RGBA picture the tile
@@ -304,12 +274,28 @@ pub fn whole_hero(bytes: &[u8]) -> bool {
     bytes.len() <= MAX_HERO_BYTES && Image::from_png(bytes, 4, "a banner").is_ok_and(|im| im.size() == (HERO_W, HERO_H))
 }
 
+/// A file removed when it goes out of scope (the movie a decode was handed, never left behind).
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// `game`'s [`HERO_FILE`], made from the romfs at `root`'s glyph master and face: whether the game folder has a whole
-/// banner after this (made now, or already there). The movie's frame is decoded here, in this process, so there is
-/// nothing to find on the PC: a movie whose video is not VP9 says so and leaves the launcher's own banner standing.
-/// Every other fault ends the step with no banner and no half one: nothing is staged beside the destination, and no
-/// file at that name is ever replaced, whole or broken.
-pub fn make(romfs: &dyn Romfs, game: &Path, root: &Path, r: &Reporter) -> Result<bool> {
+/// banner after this (made now, or already there). `ffmpeg` is the decoder to use ([`decoder`]'s); `None` says this
+/// PC has none, which leaves the launcher's own banner standing with a line saying so. Every other fault ends the
+/// step with no banner and no half one: nothing is ever staged beside the destination, and no file at that name is
+/// ever replaced, whole or broken.
+pub fn make(
+    romfs: &dyn Romfs,
+    game: &Path,
+    root: &Path,
+    work: &Path,
+    ffmpeg: Option<&Path>,
+    r: &Reporter,
+) -> Result<bool> {
     let dst = game.join(HERO_FILE);
     match std::fs::read(&dst) {
         Ok(b) if whole_hero(&b) => return Ok(true), // (the recipe the player's or an earlier build's banner stands)
@@ -326,23 +312,24 @@ pub fn make(romfs: &dyn Romfs, game: &Path, root: &Path, r: &Reporter) -> Result
         r.log("no banner recipe for this game's movies: the tile keeps the launcher's own banner");
         return Ok(false);
     };
+    let Some(ffmpeg) = ffmpeg else {
+        r.log(format!(
+            "no ffmpeg to decode the banner's frame with (the builder's own tools/ffmpeg-cli, LONGSHOT_FFMPEG_BIN, or ffmpeg on the PATH): {HERO_FILE} is not made, the tile keeps the launcher's own banner"
+        ));
+        return Ok(false);
+    };
     let glyph = read_bytes(&root.join(GLYPH_PNG))?;
     let glyph = crate::icon::decode(&glyph, GLYPH_PNG)?;
     let font = read_bytes(&root.join(WORD_FONT))?;
     let face = ttf_parser::Face::parse(&font, 0)
         .map_err(|e| Error::format(WORD_FONT, format!("not a face this reads ({e})")))?;
 
-    // (the movie out of the .nup, read whole into memory: the decoder wants its blocks in order and nothing is left
-    //  behind on disk)
-    let movie_frames = webm::read(&romfs.read(movie)?)?;
-    if movie_frames.codec != "V_VP9" {
-        r.log(format!(
-            "{movie}: its video is {}, not VP9: {HERO_FILE} is not made, the tile keeps the launcher's own banner",
-            movie_frames.codec
-        ));
-        return Ok(false);
-    }
-    let raw = frame_rgb(&movie_frames, frame)?;
+    // (the movie out of the .nup beside the decode, removed however this step ends)
+    std::fs::create_dir_all(work).map_err(|e| Error::io(work, e))?;
+    let movie_at = TempFile(work.join("hero-movie.webm"));
+    std::fs::write(&movie_at.0, romfs.read(movie)?).map_err(|e| Error::io(&movie_at.0, e))?;
+
+    let raw = extract(ffmpeg, &movie_at.0, frame)?;
     let mut still = Image::new(FRAME_W, FRAME_H, 4, &[0, 0, 0, 255]);
     for (px, rgb) in still.data.as_chunks_mut::<4>().0.iter_mut().zip(raw.as_chunks::<3>().0) {
         px[..3].copy_from_slice(rgb);
@@ -370,7 +357,6 @@ pub fn make(romfs: &dyn Romfs, game: &Path, root: &Path, r: &Reporter) -> Result
 mod tests {
     use super::*;
     use crate::romfs::Folder;
-    use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("build-assets-hero-{name}-{}", std::process::id()));
@@ -467,45 +453,66 @@ mod tests {
     }
 
     #[test]
-    fn the_movie_is_read_by_its_container_and_decoded_in_process() {
-        // (a real WebM of VP9, four frames of 64x64: the container by matroska-demuxer, the pixels by rusty_vp9, so
-        //  there is no program to find and nothing installed on the PC)
-        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vp9-4.webm")).unwrap();
-        let movie = webm::read(&bytes).unwrap();
-        assert_eq!(movie.codec, "V_VP9");
-        assert_eq!(movie.frames.len(), 4);
-        let raw = frame_rgb(&movie, 3).unwrap();
-        assert_eq!(raw.len(), 64 * 64 * 3, "the whole frame, rgb24");
-        assert!(raw.iter().any(|&b| b != 0), "and the movie's picture, not blank");
-        let err = frame_rgb(&movie, 4).unwrap_err();
-        assert!(format!("{err}").contains("no frame 4"), "the reason names the frame: {err}");
-    }
-
-    #[test]
-    fn a_movie_this_cannot_read_is_an_error_and_no_banner() {
-        let d = scratch("badmovie");
-        let (movie_name, _, _) = RECIPES[0].1;
-        let movie = d.join(movie_name);
-        std::fs::create_dir_all(movie.parent().unwrap()).unwrap();
-        std::fs::write(&movie, b"not a webm").unwrap();
-        let err = make(&Folder::new(&d).unwrap(), &d, &root(), &reporter()).unwrap_err();
-        assert!(format!("{err}").contains("the movie"), "the fault names the movie: {err}");
-        assert!(!d.join(HERO_FILE).exists(), "nothing is written");
+    fn the_builders_own_ffmpeg_comes_first() {
+        // (a player's Windows PC has no ffmpeg, and a Linux one's is its distribution's: the build decodes with the
+        //  tool tools.lock pins when it is unpacked, and only then with this PC's)
+        let d = scratch("decoder");
+        let own = d.join("tools/ffmpeg-cli/bin").join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"stand-in for the program").unwrap();
+        assert_eq!(decoder(&d), Some(own), "the builder's own tool, unpacked where tools.lock puts it");
     }
 
     #[test]
     fn an_existing_file_at_the_banners_name_is_never_replaced() {
         let d = scratch("never");
         let romfs = Folder::new(&d).unwrap();
+        let work = d.join("work");
+        std::fs::create_dir_all(&work).unwrap();
         let dst = d.join(HERO_FILE);
         let whole = Image::new(HERO_W, HERO_H, 4, &[9, 9, 9, 255]).png();
         std::fs::write(&dst, &whole).unwrap();
-        assert!(make(&romfs, &d, &root(), &reporter()).unwrap(), "a whole banner already there is one");
+        assert!(make(&romfs, &d, &root(), &work, None, &reporter()).unwrap(), "a whole banner already there is one");
         assert_eq!(std::fs::read(&dst).unwrap(), whole, "and it is exactly as it was");
 
         std::fs::write(&dst, b"my own banner, thanks").unwrap();
-        assert!(!make(&romfs, &d, &root(), &reporter()).unwrap());
+        assert!(!make(&romfs, &d, &root(), &work, None, &reporter()).unwrap());
         assert_eq!(std::fs::read(&dst).unwrap(), b"my own banner, thanks", "the player's bytes stay theirs");
+    }
+
+    #[test]
+    fn no_decoder_makes_no_banner_and_no_fault() {
+        let d = scratch("nodecoder");
+        let (movie_name, _, _) = RECIPES[0].1;
+        let movie = d.join(movie_name);
+        std::fs::create_dir_all(movie.parent().unwrap()).unwrap();
+        std::fs::write(&movie, b"stand-in").unwrap();
+        let work = d.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        assert!(!make(&Folder::new(&d).unwrap(), &d, &root(), &work, None, &reporter()).unwrap());
+        assert!(!d.join(HERO_FILE).exists(), "nothing is written without a decoder");
+    }
+
+    #[test]
+    fn a_frame_past_the_movies_end_is_no_banner() {
+        // (ffmpeg writes nothing for a number past the end and exits 0: the output is empty, which is said)
+        let Some(ffmpeg) = ffmpeg_bin() else { return };
+        let d = scratch("short");
+        let movie = d.join("short.webm");
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=red:size=1920x1080:rate=10:duration=1"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-vf", "format=yuv420p", "-f", "matroska"])
+            .arg(&movie)
+            .status();
+        let Ok(made) = made else { return };
+        if !made.success() {
+            return; // (no encoder in this ffmpeg: nothing to test with)
+        }
+        let err = extract(&ffmpeg, &movie, 829).unwrap_err();
+        assert!(format!("{err}").contains("no frame 829"), "the reason names the frame: {err}");
+        let raw = extract(&ffmpeg, &movie, 3).unwrap();
+        assert_eq!(raw.len(), FRAME_W * FRAME_H * 3, "a frame inside the movie is the whole frame, rgb24");
+        assert!(raw.iter().any(|&b| b != 0), "and it is the movie's picture, not blank");
     }
 
     #[test]
@@ -513,9 +520,12 @@ mod tests {
         // (the check that needs the game: `LONGSHOT_HERO_ROMFS` names a real dump's romfs folder. CI has no dump, so
         //  it returns; this PC runs it by hand, the same step the builder runs at the finish)
         let Some(romfs_dir) = std::env::var_os("LONGSHOT_HERO_ROMFS") else { return };
+        let Some(ffmpeg) = ffmpeg_bin() else { return };
         let romfs = Folder::new(Path::new(&romfs_dir)).unwrap();
         let d = scratch("dump");
-        assert!(make(&romfs, &d, &root(), &reporter()).unwrap());
+        let work = d.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        assert!(make(&romfs, &d, &root(), &work, Some(&ffmpeg), &reporter()).unwrap());
         let bytes = std::fs::read(d.join(HERO_FILE)).unwrap();
         assert!(whole_hero(&bytes), "the banner is a whole {HERO_W}x{HERO_H} PNG");
         let im = Image::from_png(&bytes, 4, "the banner").unwrap();

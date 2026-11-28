@@ -187,8 +187,4 @@ const char* lang_name(int index) {
     return l.name;
 }
 
-std::string tr_text(const std::string& s) { return s; }
-
-const char* tr(const char* s) { return s; }
-
 }  // namespace mkwvk::i18n

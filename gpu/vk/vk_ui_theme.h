@@ -13,7 +13,6 @@
 
 #include "vk_paint.h"
 #include "vk_ui_fonts.h"
-#include "vk_menu_i18n.h"   // (every text below is looked up in the menu's language first: i18n::tr)
 
 namespace mkwvk::ui {
 
@@ -103,7 +102,7 @@ struct Ctx {
 };
 
 inline Vec2 size_of(Font* font, float px, const char* t, float wrap = 0) {
-    return font->CalcTextSizeA(px, FLT_MAX, wrap, i18n::tr(t));
+    return font->CalcTextSizeA(px, FLT_MAX, wrap, t);
 }
 /// (longshot) Shrink to fit: the size a text is drawn at to be at most room wide. px when it fits there; else the largest size
 /// below it, on steps of step, down to min_px at the least; 0 when it fits at none (not drawn). width(size): the text's width
@@ -121,14 +120,12 @@ float fit_px(float px, float min_px, float step, float room, Width width) {
     return f >= min_px ? f : 0;
 }
 inline float text(Ctx& c, Font* font, float px, Vec2 p, Col col, const char* t, float wrap = 0) {
-    t = i18n::tr(t);
     c.d->AddText(font, px, p, col, t, nullptr, wrap);
     return font->CalcTextSizeA(px, FLT_MAX, wrap, t).x;
 }
 /// Text wrapped at wrap pixels, its lines 1.3 em apart (a plain wrap sets them 1 em apart: too tight for reading); its
 /// height. Explicit newlines and blank lines are kept. draw false: measured only
 inline float para(Ctx& c, Font* font, float px, Vec2 p, Col col, const char* t, float wrap, bool draw = true) {
-    t = i18n::tr(t);
     const char* end = t + strlen(t);
     float y = 0;
     while (t < end) {
@@ -164,8 +161,7 @@ inline void text_centre(Ctx& c, Font* font, float px, Vec2 p, Col col, const cha
 }
 /// Capitals with extra space between the letters (gap in pixels), centred on x
 inline void spaced(Ctx& c, Font* font, float px, Vec2 p, Col col, const char* t, float gap) {
-    // (a letter at a time, each a whole UTF-8 character: a translated title has accents and other scripts)
-    t = i18n::tr(t);
+    // (a letter at a time, each a whole UTF-8 character: a title can have accents and other scripts)
     const auto next = [](const char* q) {
         const char* e = q + 1;
         while (*e && ((unsigned char)*e & 0xC0) == 0x80) e++;

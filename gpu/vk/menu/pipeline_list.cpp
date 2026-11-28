@@ -17,7 +17,6 @@
 #include "pipeline_share.h"
 #include "vk_draw.h"         // (state_list_snapshot: the pipelines built)
 #include "vk_internal.h"
-#include "vk_menu_i18n.h"    // (i18n::tr)
 #include "vk_paths.h"        // (game_module_path: the game folder, its mods)
 #ifdef _WIN32
 #include <windows.h>

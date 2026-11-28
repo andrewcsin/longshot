@@ -1,7 +1,7 @@
 // The Insert menu's frame and its settings. Drawn on the renderer's painter over the window's image at the last step of a
 // present (menu_record; vk_paint.h), so it costs nothing while closed and it never touches the game's picture, nor what
-// frame interpolation sees. The FPS counter is drawn the same way (in the game's style: vk_ui_theme.h). F1 always
-// opens and closes it, Insert too by default; the game gets no keyboard or gamepad input while it is open.
+// frame interpolation sees. F1 always opens and closes it, Insert too by default; the game gets no keyboard or gamepad
+// input while it is open.
 // (longshot) Its body is the menu system mod's settings page (game/mods/menu, TypeScript, the Mods tab system mod's in its
 // Mods slot), drawn with the mods' UI: this file draws no row. It keeps the frame (the dimmed game, the banner, the help
 // box, the prompts) and gives the hosted tree its keys, the gamepad's (vk_menu_keys.h: the buttons the Switch's A and B are
@@ -362,7 +362,7 @@ StartupView startup;
 std::atomic<bool> startup_on{false};
 std::atomic<float> startup_fade{0};   // (the start-up screen's fade to black at its end, 0 to 1: startup_fade_to)
 std::atomic<int64_t> game_frames{0}, shown_frames{0};
-// (#2434) The FPS counter is the system mod fps-counter's (game/mods/fps-counter), drawn on the mods' UI from longshot/stats:
+// The FPS counter is the system mod fps-counter's (game/mods/fps-counter), drawn on the mods' UI from longshot/stats:
 // menu_tick writes what a mod asked for into stats_now (stats_fill), menu_frame_stats hands a copy to the game's thread
 std::mutex stats_mu;
 LsFrameStats stats_now{};

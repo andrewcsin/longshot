@@ -152,17 +152,17 @@ static HANDLE WINAPI my_CreateFileW(LPCWSTR p, DWORD access, DWORD share, LPSECU
     }
     return h;
 }
-static wchar_t *wide_acp(LPCSTR s) {
+static wchar_t *wide_utf8(LPCSTR s) {
     if (!s) return NULL;
-    const int n = MultiByteToWideChar(CP_ACP, 0, s, -1, NULL, 0);
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
     wchar_t *w = n > 0 ? (wchar_t *)malloc((size_t)n * sizeof *w) : NULL;
-    if (w) MultiByteToWideChar(CP_ACP, 0, s, -1, w, n);
+    if (w) MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
     return w;
 }
 static HANDLE WINAPI my_CreateFileA(LPCSTR p, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE t) {
     HANDLE h = NATIVE(INVALID_HANDLE_VALUE, ORIG(CreateFileAFn, F_CREATEFILEA)(p, access, share, sa, disp, flags, t));
     if (h != INVALID_HANDLE_VALUE || !refused()) return h;
-    wchar_t *w = wide_acp(p);
+    wchar_t *w = wide_utf8(p);
     char u[SBXW_PATH_MAX * 3];
     if (w && whole_utf8(w, u, sizeof u)) h = hos_file_open_brokered(u, access, share, disp, flags);
     else SetLastError(ERROR_ACCESS_DENIED);
@@ -193,7 +193,7 @@ static BOOL WINAPI my_CreateDirectoryW(LPCWSTR p, LPSECURITY_ATTRIBUTES sa) {
     return NATIVE(FALSE, ORIG(PathSaFn, F_MKDIRW)(p, sa)) || (refused() && simple(BFILE_MKDIR, p));
 }
 static BOOL a_simple(int op, LPCSTR p) {
-    wchar_t *w = wide_acp(p);
+    wchar_t *w = wide_utf8(p);
     const BOOL ok = w && simple(op, w);
     free(w);
     return ok;
@@ -221,7 +221,7 @@ static BOOL rename_w(LPCWSTR a, LPCWSTR b, DWORD flags) {
 static BOOL WINAPI my_MoveFileExW(LPCWSTR a, LPCWSTR b, DWORD f) { return NATIVE(FALSE, ORIG(MoveExWFn, F_MOVEEXW)(a, b, f)) || (refused() && rename_w(a, b, f)); }
 static BOOL WINAPI my_MoveFileW(LPCWSTR a, LPCWSTR b) { return NATIVE(FALSE, ORIG(MoveWFn, F_MOVEW)(a, b)) || (refused() && rename_w(a, b, 0)); }
 static BOOL a_rename(LPCSTR a, LPCSTR b, DWORD f) {
-    wchar_t *wa = wide_acp(a), *wb = wide_acp(b);
+    wchar_t *wa = wide_utf8(a), *wb = wide_utf8(b);
     const BOOL ok = wa && wb && rename_w(wa, wb, f);
     free(wa), free(wb);
     return ok;
@@ -256,7 +256,7 @@ static DWORD WINAPI my_GetFileAttributesW(LPCWSTR p) {
 static DWORD WINAPI my_GetFileAttributesA(LPCSTR p) {
     const DWORD a = NATIVE(INVALID_FILE_ATTRIBUTES, ORIG(AttrAFn, F_ATTRA)(p));
     if (a != INVALID_FILE_ATTRIBUTES || !refused()) return a;
-    wchar_t *w = wide_acp(p);
+    wchar_t *w = wide_utf8(p);
     WIN32_FILE_ATTRIBUTE_DATA d;
     const DWORD r = w && stat_w(w, &d) ? d.dwFileAttributes : INVALID_FILE_ATTRIBUTES;
     free(w);
@@ -269,7 +269,7 @@ static BOOL WINAPI my_GetFileAttributesExW(LPCWSTR p, GET_FILEEX_INFO_LEVELS lv,
 static BOOL WINAPI my_GetFileAttributesExA(LPCSTR p, GET_FILEEX_INFO_LEVELS lv, LPVOID out) {
     if (NATIVE(FALSE, ORIG(AttrExAFn, F_ATTREXA)(p, lv, out))) return TRUE;
     if (!refused() || lv != GetFileExInfoStandard) return FALSE;
-    wchar_t *w = wide_acp(p);
+    wchar_t *w = wide_utf8(p);
     const BOOL ok = w && stat_w(w, (WIN32_FILE_ATTRIBUTE_DATA *)out);
     free(w);
     return ok;
@@ -389,12 +389,12 @@ static void narrow_find(const WIN32_FIND_DATAW *w, WIN32_FIND_DATAA *a) {
     a->dwFileAttributes = w->dwFileAttributes, a->ftCreationTime = w->ftCreationTime, a->ftLastAccessTime = w->ftLastAccessTime;
     a->ftLastWriteTime = w->ftLastWriteTime, a->nFileSizeHigh = w->nFileSizeHigh, a->nFileSizeLow = w->nFileSizeLow;
     a->dwReserved0 = w->dwReserved0;
-    WideCharToMultiByte(CP_ACP, 0, w->cFileName, -1, a->cFileName, sizeof a->cFileName, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, w->cFileName, -1, a->cFileName, sizeof a->cFileName, NULL, NULL);
 }
 static HANDLE WINAPI my_FindFirstFileA(LPCSTR p, LPWIN32_FIND_DATAA d) {
     HANDLE h = NATIVE(INVALID_HANDLE_VALUE, ORIG(FindAFn, F_FINDA)(p, d));
     if (h != INVALID_HANDLE_VALUE || !refused()) return h;
-    wchar_t *w = wide_acp(p);
+    wchar_t *w = wide_utf8(p);
     WIN32_FIND_DATAW dw;
     h = w ? find_first_brokered(w, &dw) : INVALID_HANDLE_VALUE;
     free(w);

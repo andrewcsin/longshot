@@ -8,7 +8,7 @@
 
 use game_sites::MainThread;
 
-use crate::bindings::{GameMode, Vec3, WorldApi};
+use crate::bindings::{GameMode, RayKind, RayOptions, Vec3, WorldApi};
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::{FlagKind, Write};
@@ -54,6 +54,10 @@ struct Ray {
     promise: Promise,
     slot: usize,
     frame: i64,
+    /// `rayAll`'s: every hit, as a list.
+    all: bool,
+    /// The asker holds `actors.read`: its hits name their actors.
+    keys: bool,
 }
 
 struct Travel {
@@ -86,20 +90,69 @@ fn travel_json(done: bool, map: Option<&str>, why: Option<&str>) -> Json {
     Json::from_value(&v).unwrap_or_else(|_| Json::null())
 }
 
-fn ray_json(a: &game_core::rays::Answer) -> Json {
+fn v3(v: &[f32; 3]) -> serde_json::Value {
+    serde_json::json!({ "x": v[0], "y": v[1], "z": v[2] })
+}
+
+/// One hit as a RayHit: its kind, and its actor's key when the asker may read the actors (`keys`, the listed actors'
+/// keys by their bodies' handles).
+fn hit_value(h: &game_core::rays::Hit, keys: Option<&[(u64, String)]>) -> Option<serde_json::Value> {
     let fin = |v: &[f32; 3]| v.iter().all(|c| c.is_finite());
-    let Some(hit) = a.hit else { return Json::null() };
-    if !fin(&a.position) || !a.distance.is_finite() || (hit && !fin(&a.normal)) {
+    if !fin(&h.position) || !fin(&h.normal) || !h.distance.is_finite() {
+        return None;
+    }
+    let kind = RayKind::ALL.get(h.kind as usize).map(|k| k.name());
+    let actor = keys.and_then(|k| k.iter().find(|(handle, _)| h.body != 0 && *handle == h.body)).map(|(_, key)| key);
+    Some(serde_json::json!({
+        "hit": true,
+        "position": v3(&h.position),
+        "normal": v3(&h.normal),
+        "distance": h.distance.max(0.0),
+        "kind": kind,
+        "actorKey": actor,
+        "inside": h.inside,
+    }))
+}
+
+/// `ray`'s answer: its nearest hit, a miss (the ray's end, the whole length), or null (not cast, unreadable).
+fn ray_json(a: &game_core::rays::Answer, keys: Option<&[(u64, String)]>) -> Json {
+    let v = match a.hit {
+        None => return Json::null(),
+        Some(true) => match a.hits().first().and_then(|h| hit_value(h, keys)) {
+            Some(v) => v,
+            None => return Json::null(),
+        },
+        Some(false) => {
+            if !a.position.iter().all(|c| c.is_finite()) || !a.distance.is_finite() {
+                return Json::null();
+            }
+            serde_json::json!({
+                "hit": false, "position": v3(&a.position), "normal": null, "distance": a.distance.max(0.0),
+                "kind": null, "actorKey": null, "inside": false,
+            })
+        }
+    };
+    Json::from_value(&v).unwrap_or_else(|_| Json::null())
+}
+
+/// `rayAll`'s answer: its hits, nearest first (none: an empty list), or null (not cast).
+fn ray_all_json(a: &game_core::rays::Answer, keys: Option<&[(u64, String)]>) -> Json {
+    if a.hit.is_none() {
         return Json::null();
     }
-    let p = |v: &[f32; 3]| serde_json::json!({ "x": v[0], "y": v[1], "z": v[2] });
-    let v = serde_json::json!({
-        "hit": hit,
-        "position": p(&a.position),
-        "normal": if hit { p(&a.normal) } else { serde_json::Value::Null },
-        "distance": a.distance.max(0.0),
-    });
-    Json::from_value(&v).unwrap_or_else(|_| Json::null())
+    let list: Vec<serde_json::Value> = a.hits().iter().filter_map(|h| hit_value(h, keys)).collect();
+    Json::from_value(&serde_json::Value::Array(list)).unwrap_or_else(|_| Json::null())
+}
+
+/// The listed actors' bodies' handles, each with the actor's key (`actors.list`'s), for the hits' `actorKey`.
+fn actor_keys(main: &MainThread) -> Vec<(u64, String)> {
+    (0..game_core::actors::count(main))
+        .filter_map(|i| game_core::actors::at(main, i))
+        .flat_map(|a| {
+            let key = format!("{}.{}", a.handle.id, a.handle.generation);
+            game_core::rays::actor_handles(a.address).into_iter().map(move |h| (h, key.clone()))
+        })
+        .collect()
 }
 
 impl Services {
@@ -146,12 +199,18 @@ impl Services {
         let w = self.world.get_mut();
         if !w.rays.is_empty() {
             let rays = std::mem::take(&mut w.rays);
+            // (the actors' keys by their bodies: read once a frame, when an answer that names them came)
+            let mut keys: Option<Vec<(u64, String)>> = None;
             for r in rays {
+                let settle =
+                    if r.all { crate::bindings::resolve::world_ray_all } else { crate::bindings::resolve::world_ray };
                 if let Some(a) = game_core::rays::take(main, r.slot) {
-                    crate::bindings::resolve::world_ray(r.promise, ray_json(&a));
+                    let named = r.keys && a.hits().iter().any(|h| h.body != 0);
+                    let keys = named.then(|| keys.get_or_insert_with(|| actor_keys(main)).as_slice());
+                    settle(r.promise, if r.all { ray_all_json(&a, keys) } else { ray_json(&a, keys) });
                 } else if !running || frame - r.frame >= RAY_FRAMES {
                     game_core::rays::cancel(main, r.slot);
-                    crate::bindings::resolve::world_ray(r.promise, Json::null());
+                    settle(r.promise, Json::null());
                 } else {
                     w.rays.push(r);
                 }
@@ -206,8 +265,19 @@ impl Services {
     }
 }
 
-impl WorldApi for Services {
-    fn ray(&self, cx: &mut CallCx<'_>, from: &Vec3, to: &Vec3, promise: Promise) -> ApiResult<()> {
+impl Services {
+    /// `ray` and `rayAll`: the kinds the options leave on (all but Link by default), the ignored actor's group, the ask
+    /// handed to the game side.
+    fn ray_ask(
+        &self,
+        cx: &mut CallCx<'_>,
+        from: &Vec3,
+        to: &Vec3,
+        options: &RayOptions,
+        promise: Promise,
+        all: bool,
+    ) -> ApiResult<()> {
+        use game_core::rays::Kind;
         let main = cx.main()?;
         let frame = self.frame_no();
         let mut w = self.world.borrow_mut();
@@ -217,9 +287,26 @@ impl WorldApi for Services {
                 "{mine} rays in one frame already: at most {RAYS_A_FRAME} a frame a mod"
             )));
         }
+        let on = [
+            (options.ground, true, Kind::Ground),
+            (options.objects, true, Kind::Object),
+            (options.characters, true, Kind::Character),
+            (options.water, true, Kind::Water),
+            (options.player, false, Kind::Player),
+        ];
+        let kinds = on.iter().filter(|(v, d, _)| v.unwrap_or(*d)).fold(0u8, |m, (_, _, k)| m | k.bit());
+        // (an actor's key, "id.generation": its bodies' group, as the actor is now; a key of no listed actor, none)
+        let group = options.ignore.as_deref().and_then(|key| {
+            let (id, generation) = key.split_once('.')?;
+            let handle = game_core::actors::Handle { id: id.parse().ok()?, generation: generation.parse().ok()? };
+            game_core::rays::actor_group(game_core::actors::find(main, handle)?.address)
+        });
         let ask = game_core::rays::Ask {
             from: [from.x as f32, from.y as f32, from.z as f32],
             to: [to.x as f32, to.y as f32, to.z as f32],
+            kinds,
+            group,
+            all,
         };
         let slot = game_core::rays::ask(main, &ask).ok_or_else(|| {
             ApiError::limit(format!(
@@ -227,8 +314,33 @@ impl WorldApi for Services {
                 game_core::rays::RAYS
             ))
         })?;
-        w.rays.push(Ray { owner: cx.mod_id.clone(), promise, slot, frame });
+        let keys = self.holds(cx.mod_id, "actors.read");
+        w.rays.push(Ray { owner: cx.mod_id.clone(), promise, slot, frame, all, keys });
         Ok(())
+    }
+}
+
+impl WorldApi for Services {
+    fn ray(
+        &self,
+        cx: &mut CallCx<'_>,
+        from: &Vec3,
+        to: &Vec3,
+        options: &RayOptions,
+        promise: Promise,
+    ) -> ApiResult<()> {
+        self.ray_ask(cx, from, to, options, promise, false)
+    }
+
+    fn ray_all(
+        &self,
+        cx: &mut CallCx<'_>,
+        from: &Vec3,
+        to: &Vec3,
+        options: &RayOptions,
+        promise: Promise,
+    ) -> ApiResult<()> {
+        self.ray_ask(cx, from, to, options, promise, true)
     }
 
     fn destinations(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
@@ -320,7 +432,51 @@ mod tests {
     }
 
     #[test]
-    fn a_ray_with_no_world_settles_null() {
-        assert_eq!(ray_json(&game_core::rays::Answer::default()).as_str(), "null");
+    fn a_rays_answers_as_ray_hits() {
+        use game_core::rays::{Answer, Hit, Kind};
+        assert_eq!(ray_json(&Answer::default(), None).as_str(), "null", "no world");
+        assert_eq!(ray_all_json(&Answer::default(), None).as_str(), "null");
+        let miss = Answer { hit: Some(false), position: [0.0, 1.0, 0.0], distance: 3.0, ..Answer::default() };
+        let v: serde_json::Value = serde_json::from_str(ray_json(&miss, None).as_str()).unwrap();
+        assert_eq!((v["hit"].as_bool(), v["normal"].is_null(), v["kind"].is_null()), (Some(false), true, true));
+        assert_eq!(ray_all_json(&miss, None).as_str(), "[]");
+        let keese = Hit {
+            position: [0.0, 8.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            distance: 2.0,
+            kind: Kind::Character,
+            body: 5,
+            inside: false,
+        };
+        let ground = Hit {
+            position: [0.0, 6.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            distance: 4.0,
+            kind: Kind::Ground,
+            body: 9,
+            inside: false,
+        };
+        let a = Answer {
+            hit: Some(true),
+            position: keese.position,
+            normal: keese.normal,
+            distance: 2.0,
+            kind: Kind::Character,
+            body: 5,
+            inside: false,
+            more: vec![ground],
+        };
+        let keys = [(5u64, "12.3".to_owned())];
+        let v: serde_json::Value = serde_json::from_str(ray_json(&a, Some(&keys)).as_str()).unwrap();
+        assert_eq!(
+            (v["kind"].as_str(), v["actorKey"].as_str(), v["inside"].as_bool()),
+            (Some("character"), Some("12.3"), Some(false))
+        );
+        let v: serde_json::Value = serde_json::from_str(ray_json(&a, None).as_str()).unwrap();
+        assert!(v["actorKey"].is_null(), "no actors.read: no key");
+        let v: serde_json::Value = serde_json::from_str(ray_all_json(&a, Some(&keys)).as_str()).unwrap();
+        let kinds: Vec<&str> = v.as_array().unwrap().iter().filter_map(|h| h["kind"].as_str()).collect();
+        assert_eq!(kinds, ["character", "ground"]);
+        assert!(v[1]["actorKey"].is_null(), "the ground is no actor's");
     }
 }

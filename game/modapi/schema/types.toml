@@ -1220,12 +1220,41 @@ fields = [
 [[record]]
 name = "RayHit"
 since = "0.1"
-doc = "Where a ray against the game's collision first hit (`world.ray`). Frozen."
+doc = "Where a ray against the game's collision hit (`world.ray`, `world.rayAll`), and what. Frozen."
 fields = [
   { name = "hit", type = "bool", doc = "True when the ray hit something before its end." },
   { name = "position", type = "Vec3", doc = "Where it hit, in metres; the ray's end when it hit nothing." },
   { name = "normal", type = "Vec3?", doc = "The surface's direction there (unit length, away from the surface); null when it hit nothing." },
   { name = "distance", type = "number", doc = "Metres from the ray's start to `position`." },
+  { name = "kind", type = "RayKind?", doc = "What it hit; null when it hit nothing." },
+  { name = "actorKey", type = "string?", doc = "The key of the actor whose body it hit (as `actors.list` gives it), for a mod that holds `actors.read`; null for the ground, water, a body of no listed actor, or without the permission." },
+  { name = "inside", type = "bool", doc = "The ray started inside what it hit (its distance 0)." },
+]
+
+[[enum]]
+name = "RayKind"
+since = "0.1"
+doc = "What a ray hits, by kind: each the game's own collision layers of that kind."
+values = [
+  { name = "ground", doc = "The ground, floors, walls, buildings, trees and fixed furniture." },
+  { name = "object", doc = "Doors, chests, pots, rocks." },
+  { name = "character", doc = "Enemies and people." },
+  { name = "player", doc = "Link." },
+  { name = "water", doc = "Water's surface." },
+]
+
+[[record]]
+name = "RayOptions"
+since = "0.1"
+options = true
+doc = "What a ray hits (`world.ray`, `world.rayAll`): each kind on or off, and an actor whose bodies it passes through."
+fields = [
+  { name = "ground", type = "bool", doc = "The ground, floors, walls, trees; left out, true." },
+  { name = "objects", type = "bool", doc = "Doors, chests, pots, rocks; left out, true." },
+  { name = "characters", type = "bool", doc = "Enemies and people; left out, true." },
+  { name = "water", type = "bool", doc = "Water's surface; left out, true." },
+  { name = "player", type = "bool", doc = "Link; left out, false (a ray cast from him would stop on him at once)." },
+  { name = "ignore", type = "string", doc = "An actor's key (`ActorInfo.key`): the ray passes through its bodies, as through the actor it is cast from. A key of no listed actor passes through nothing." },
 ]
 
 # ---- handles a call gives that the mod releases (the grammar: the handles above) ----

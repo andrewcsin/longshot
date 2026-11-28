@@ -17,10 +17,18 @@
 //! asked the sites are off: a step costs its flag's load, and while they are on, a step with nothing asked reads one
 //! word.
 //!
-//! The query is built as the game's own ground check (f_80e865e0) builds it on its stack ([`crate::layout::rays`]).
-//! Which preset is "the scenery" is a best guess from the read: a run has to confirm it.
+//! The query is built as the game's own ground check (f_80e865e0) builds it on its stack ([`crate::layout::rays`]),
+//! its filter set from the game's preset of every layer and then given the entity layers of the kinds asked ([`Kind`]:
+//! the ground, objects, characters, Link, water, each layer checked in a run), and an actor's collision group to pass
+//! through. A hit's kind is found by casting again with one kind's layers at a time until the same body is hit.
+//!
+//! Every hit along a ray is the game's own every-hit ray query's (f_83010ac0's, built on the stack as the game's
+//! f_83010540 builds it): the same query in its every-hit mode, Havok's all-hits collector, each hit made a record in
+//! the query's own hit list; each hit's kind its body's own layer, an actor's several bodies one hit.
+//! docs/dev/reference/world.md has what was read and run.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use game_sites::chain::{self, Handler};
 use game_sites::{MainThread, SiteCx, SiteId};
@@ -34,20 +42,113 @@ use crate::mem;
 /// Rays waiting or being cast at once, every asker's together.
 pub const RAYS: usize = 256;
 
+/// The hits of one ray that asks for every hit along it, at most.
+pub const ALL_MAX: usize = 16;
+
 /// The two step sites the rays are cast at.
 const SITES: [&str; 2] = ["physics.stepped", "physics.steppedOther"];
 
-/// A ray asked: metres, the game's own axes. A ray hits the scenery only.
+/// What a ray hits, by kind (the API's `RayKind`, in its order): each a set of the filter's entity layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    /// The ground, floors, walls, buildings, trees, fixed furniture.
+    #[default]
+    Ground = 0,
+    /// Doors, chests, pots, rocks.
+    Object = 1,
+    /// Enemies and people.
+    Character = 2,
+    /// Link.
+    Player = 3,
+    /// Water's surface.
+    Water = 4,
+}
+
+impl Kind {
+    /// Every kind, in the API's order.
+    pub const ALL: [Kind; 5] = [Kind::Ground, Kind::Object, Kind::Character, Kind::Player, Kind::Water];
+
+    /// Its bit in a set of kinds.
+    #[must_use]
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Its entity layers.
+    #[must_use]
+    pub const fn layers(self) -> u64 {
+        match self {
+            Kind::Ground => layout::LAYERS_GROUND,
+            Kind::Object => layout::LAYERS_OBJECT,
+            Kind::Character => layout::LAYERS_CHARACTER,
+            Kind::Player => layout::LAYERS_PLAYER,
+            Kind::Water => layout::LAYERS_WATER,
+        }
+    }
+}
+
+/// The scenery (the ground's kind alone): what a camera's ray stops at.
+pub const KINDS_SCENERY: u8 = Kind::Ground.bit();
+/// What a mod's ray hits unless it says otherwise: all but Link (a ray from Link stops not on him at 0).
+pub const KINDS_DEFAULT: u8 = Kind::Ground.bit() | Kind::Object.bit() | Kind::Character.bit() | Kind::Water.bit();
+
+/// The entity layers of a set of kinds.
+#[must_use]
+pub fn layers_of(kinds: u8) -> u64 {
+    Kind::ALL.iter().filter(|k| kinds & k.bit() != 0).fold(0, |m, k| m | k.layers())
+}
+
+/// A collision group a ray passes through (an actor's bodies share one: `ignore`), as the game's helper reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Group {
+    /// The group.
+    pub group: u32,
+    /// Its flag (the info's `+9 & 0xf0` set).
+    pub flag: bool,
+}
+
+/// A ray asked: metres, the game's own axes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Ask {
     /// Its start.
     pub from: [f32; 3],
     /// Its end.
     pub to: [f32; 3],
+    /// What it hits: [`Kind`] bits.
+    pub kinds: u8,
+    /// A group it passes through.
+    pub group: Option<Group>,
+    /// Every hit along it (at most [`ALL_MAX`], nearest first, each body once), not the nearest alone.
+    pub all: bool,
 }
 
-/// A ray's answer.
+impl Ask {
+    /// A ray against the scenery alone, its nearest hit (a camera's).
+    #[must_use]
+    pub const fn scenery(from: [f32; 3], to: [f32; 3]) -> Self {
+        Self { from, to, kinds: KINDS_SCENERY, group: None, all: false }
+    }
+}
+
+/// One hit of a ray.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Hit {
+    /// Where.
+    pub position: [f32; 3],
+    /// The surface's direction there.
+    pub normal: [f32; 3],
+    /// Metres from the ray's start.
+    pub distance: f32,
+    /// What it hit.
+    pub kind: Kind,
+    /// The hit body's handle (0: none read), for the actor it belongs to ([`actor_handles`]).
+    pub body: u64,
+    /// The ray started inside it.
+    pub inside: bool,
+}
+
+/// A ray's answer: its nearest hit's fields, and an `all` ray's further hits.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Answer {
     /// It hit something before its end (`Some(true)`), or not; `None` when it was not cast (the build's query refused
     /// it: read as no world to ask).
@@ -58,12 +159,57 @@ pub struct Answer {
     pub normal: [f32; 3],
     /// Metres from the start to `position`.
     pub distance: f32,
+    /// What it hit (a hit only).
+    pub kind: Kind,
+    /// The hit body's handle (a hit only; 0 none read).
+    pub body: u64,
+    /// The ray started inside what it hit.
+    pub inside: bool,
+    /// An `all` ray's hits after the nearest, nearest first.
+    pub more: Vec<Hit>,
+}
+
+impl Answer {
+    /// The answer of a cast's hits, nearest first: none, a miss.
+    fn of(hits: Vec<Hit>) -> Self {
+        let mut hits = hits.into_iter();
+        let Some(h) = hits.next() else { return Self { hit: Some(false), ..Self::default() } };
+        Self {
+            hit: Some(true),
+            position: h.position,
+            normal: h.normal,
+            distance: h.distance,
+            kind: h.kind,
+            body: h.body,
+            inside: h.inside,
+            more: hits.collect(),
+        }
+    }
+
+    /// Every hit, nearest first (a miss or no cast: none).
+    #[must_use]
+    pub fn hits(&self) -> Vec<Hit> {
+        if self.hit != Some(true) {
+            return Vec::new();
+        }
+        let first = Hit {
+            position: self.position,
+            normal: self.normal,
+            distance: self.distance,
+            kind: self.kind,
+            body: self.body,
+            inside: self.inside,
+        };
+        core::iter::once(first).chain(self.more.iter().copied()).collect()
+    }
 }
 
 /// This build has the query, its filter and the two step sites (the bit of [`features`]).
 pub const ON: u32 = 1 << 0;
+/// It has the every-hit query too: its constructor, and its hit list's vtable and clear.
+pub const ALL: u32 = 1 << 1;
 
-/// What this build provides (`game_rays_features`): [`ON`], or 0.
+/// What this build provides (`game_rays_features`): [`ON`] and [`ALL`], or less.
 #[must_use]
 pub fn features() -> u32 {
     let has = Location::rays_execute.func().is_some()
@@ -71,10 +217,56 @@ pub fn features() -> u32 {
         && Location::rays_queryVtable.addr() != 0
         && Location::rays_filterVtableSlot.addr() != 0
         && SITES.iter().all(|s| SiteId::by_name(s).is_some());
-    if has { ON } else { 0 }
+    if !has {
+        return 0;
+    }
+    let all = Location::rays_allInit.func().is_some()
+        && Location::rays_hitsVtable.addr() != 0
+        && Location::rays_hitsClear.func().is_some();
+    ON | if all { ALL } else { 0 }
 }
 
-// ---- the cast ----
+// ---- the actors' bodies (the main thread's, for an ask's group and a hit's actor) ----
+
+/// A rigid body's handle, as a hit reports a body (f_8121dd00's): 0 when none.
+#[must_use]
+pub fn body_handle(body: u64) -> u64 {
+    let Some(h) = mem::read_ptr(body, layout::BODY_HANDLE) else { return 0 };
+    mem::read::<u64>(h, 8).unwrap_or(0)
+}
+
+/// An actor's bodies: its main rigid body, its character controller's own, and the body the controller drives (Link's,
+/// found in a run by its handle).
+fn actor_bodies(actor: u64) -> Vec<u64> {
+    let mut out: Vec<u64> = crate::actors::body(actor).into_iter().collect();
+    if let Some(c) = crate::actors::controller(actor) {
+        out.extend(mem::read_ptr(c, layout::CONTROLLER_BODY));
+        if let Some(driver) = mem::read_ptr(c, layout::CONTROLLER_DRIVER) {
+            out.extend(mem::read_ptr(driver, layout::DRIVER_BODY));
+        }
+    }
+    out
+}
+
+/// The handles of an actor's bodies (at its address), for the actor a hit belongs to: none read, none.
+#[must_use]
+pub fn actor_handles(actor: u64) -> Vec<u64> {
+    actor_bodies(actor).into_iter().map(body_handle).filter(|h| *h != 0).collect()
+}
+
+/// The collision group an actor's bodies share, as the game's own helper reads it from a body (f_803f2dd0): a ray
+/// asked with it passes through them (`ignore`). `None` when none could be read.
+#[must_use]
+pub fn actor_group(actor: u64) -> Option<Group> {
+    actor_bodies(actor).into_iter().find_map(|b| {
+        let info = mem::read_ptr(b, layout::BODY_GROUP_INFO)?;
+        let group = mem::read::<u32>(info, layout::INFO_GROUP)?;
+        let flag = mem::read::<u8>(info, layout::INFO_FLAG)?;
+        Some(Group { group, flag: flag & 0xf0 != 0 })
+    })
+}
+
+// ---- the cast (the stepping thread's) ----
 
 /// Writes a number into the query: `None` when it may not be written.
 fn put<T: mem::Scalar>(q: u64, off: u64, v: T) -> Option<()> {
@@ -92,41 +284,263 @@ fn get3(q: u64, off: u64) -> Option<[f32; 3]> {
     Some([mem::read(q, off)?, mem::read(q, off + 4)?, mem::read(q, off + 8)?])
 }
 
-/// One ray cast through the game's query, on the stepping thread (`g` its registers): `None` when the build's query
-/// refused it (no filter's vtable, no stack to build it on, a call refused).
-fn cast(g: &mut GuestCtx<'_>, ask: &Ask) -> Option<Answer> {
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
+}
+
+/// A hit as the query gives it.
+struct Raw {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    body: u64,
+}
+
+/// The game's nearest hit from `a` to `b`, on these layers: `Some(None)` when it hit nothing, `None` when the build's
+/// query refused it (no filter's vtable, no stack to build it on, a call refused).
+fn raw(g: &mut GuestCtx<'_>, a: [f32; 3], b: [f32; 3], layers: u64, group: Option<Group>) -> Option<Option<Raw>> {
+    if layers == 0 {
+        return Some(None);
+    }
     let filter_vtable = mem::read_ptr(Location::rays_filterVtableSlot.addr(), 0)?;
     // (below the thread's own stack, as an event's parameters are put: the calls run under it)
     let q = g.sp().checked_sub(layout::QUERY_SIZE + layout::STACK_GAP)? & !0xf;
     mem::at(q, 0, layout::QUERY_SIZE)?;
     mem::write_bytes(q, 0, &[0u8; layout::QUERY_SIZE as usize]).then_some(())?;
     put(q, layout::Q_VTABLE, Location::rays_queryVtable.addr() + layout::VTABLE_PLUS)?;
-    put3(q, layout::Q_FROM, ask.from)?;
-    put3(q, layout::Q_TO, ask.to)?;
+    put3(q, layout::Q_FROM, a)?;
+    put3(q, layout::Q_TO, b)?;
     put(q, layout::Q_FRACTION, -1.0f32)?;
     put(q, layout::Q_FILTER_PTR, q + layout::Q_FILTER)?;
     put(q, layout::Q_ONE_90, 1u32)?;
     put(q, layout::Q_ONE_114, 1u32)?;
     put(q, layout::Q_ONE_158, 1u64)?;
+    put(q, layout::Q_BODY, u64::MAX)?;
     put(q, layout::Q_FILTER, filter_vtable + layout::VTABLE_PLUS)?;
     for at in [layout::Q_FILTER_MASK, layout::Q_FILTER_MASK2] {
         put(q, at, layout::MASK_INIT[0])?;
         put(q, at + 8, layout::MASK_INIT[1])?;
     }
-    call::rays::filter_init(g, q, q + layout::Q_FILTER, layout::PRESET_SCENERY).ok()?;
-    let mask = mem::read::<u64>(q, layout::Q_FILTER_MASK)?;
-    put(q, layout::Q_FILTER_MASK, mask & !layout::MASK_CLEARED)?;
-    let layer = mem::read::<u32>(q, layout::Q_FILTER_LAYER)?;
-    put(q, layout::Q_FILTER_LAYER, (layer & !layout::LAYER_BITS) | layout::RAY_LAYER)?;
-    let flags = mem::read::<u8>(q, layout::Q_FLAGS)?;
-    put(q, layout::Q_FLAGS, flags | layout::Q_FLAGS_CAST)?;
+    aim(g, q, layers, group)?;
     let hit = call::rays::execute(g, q, q).ok()?;
-    Some(Answer {
-        hit: Some(hit & 1 != 0),
-        position: get3(q, layout::Q_POSITION)?,
-        normal: get3(q, layout::Q_NORMAL)?,
-        distance: mem::read(q, layout::Q_DISTANCE)?,
-    })
+    if hit & 1 == 0 || mem::read::<u8>(q, layout::Q_HIT)? & 1 == 0 {
+        return Some(None);
+    }
+    let (pos, normal) = (get3(q, layout::Q_POSITION)?, get3(q, layout::Q_NORMAL)?);
+    if !pos.iter().chain(&normal).all(|v| v.is_finite()) {
+        return Some(None);
+    }
+    let body = mem::read::<u64>(q, layout::Q_BODY)?;
+    Some(Some(Raw { pos, normal, body: if body == u64::MAX { 0 } else { body } }))
+}
+
+/// A made query's filter set (the game's preset of every layer, then the entity layers of the kinds asked, the ray's
+/// own layer, a group passed through) and the query made ready to cast: `None` when it may not be written or a call
+/// refused.
+fn aim(g: &mut GuestCtx<'_>, q: u64, layers: u64, group: Option<Group>) -> Option<()> {
+    call::rays::filter_init(g, q, q + layout::Q_FILTER, layout::PRESET_ALL).ok()?;
+    // (the entity layers by kind, bits 14 and 15 cleared as the game's own rays; the game's sub-layers)
+    put(q, layout::Q_FILTER_MASK, layers & !layout::MASK_CLEARED)?;
+    put(q, layout::Q_FILTER_MASK + 8, layout::SUBLAYERS)?;
+    let mut layer = (mem::read::<u32>(q, layout::Q_FILTER_LAYER)? & !layout::LAYER_BITS) | layout::RAY_LAYER;
+    if let Some(gr) = group {
+        // (the group it passes through, as f_80e86ac0 puts it in a ray's filter)
+        if gr.flag {
+            layer |= layout::LAYER_GROUP_FLAG;
+        }
+        put(q, layout::Q_FILTER_GROUP, gr.group)?;
+        put(q, layout::Q_GROUP, gr.group)?;
+        put(q, layout::Q_GROUP_FLAG, u8::from(gr.flag))?;
+    }
+    put(q, layout::Q_FILTER_LAYER, layer)?;
+    let flags = mem::read::<u8>(q, layout::Q_FLAGS)?;
+    put(q, layout::Q_FLAGS, flags | layout::Q_FLAGS_CAST)
+}
+
+/// The same body hit again: by its handle, or without one at the same place.
+fn same(h: &Raw, g: &Raw) -> bool {
+    if h.body != 0 && g.body != 0 { h.body == g.body } else { dist(h.pos, g.pos) < 0.01 }
+}
+
+/// Which of the asked kinds a hit is: the ray again with one kind's layers at a time, the commonest first, until the
+/// same body is hit (the last kind left needs no cast). `None`: a cast refused.
+fn classify(g: &mut GuestCtx<'_>, a: [f32; 3], b: [f32; 3], kinds: u8, group: Option<Group>, h: &Raw) -> Option<Kind> {
+    const ORDER: [Kind; 5] = [Kind::Ground, Kind::Character, Kind::Object, Kind::Water, Kind::Player];
+    let mut left = kinds;
+    for k in ORDER {
+        if left & k.bit() == 0 {
+            continue;
+        }
+        if left & !k.bit() == 0 {
+            return Some(k);
+        }
+        if raw(g, a, b, k.layers(), group)?.is_some_and(|x| same(h, &x)) {
+            return Some(k);
+        }
+        left &= !k.bit();
+    }
+    Some(Kind::Ground)
+}
+
+// ---- every hit along a ray (the stepping thread's) ----
+
+/// One hit in the game's hit list: a record as f_804e9830 makes it.
+#[derive(Debug, Clone, Copy)]
+struct Contact {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    fraction: f32,
+    /// The hit rigid body (0: none the game names).
+    body: u64,
+    /// Its own layer word (the layer in bits 0 to 5), `None` when none was read.
+    layer: Option<u32>,
+    /// Its collision group: an actor's bodies share one.
+    group: u32,
+}
+
+/// The kind of a body's own layer.
+fn layer_kind(word: u32) -> Option<Kind> {
+    Kind::ALL.into_iter().find(|k| k.layers() >> (word & 0x3f) & 1 != 0)
+}
+
+/// The same thing hit: the same body, or another body of the same actor (its collision group; not the ground's or
+/// the water's, whose bodies may share one).
+fn same_thing(a: &Contact, b: &Contact) -> bool {
+    if a.body != 0 && a.body == b.body {
+        return true;
+    }
+    let k = a.layer.and_then(layer_kind);
+    a.group != 0
+        && a.group == b.group
+        && !matches!(k, Some(Kind::Ground | Kind::Water) | None)
+        && k == b.layer.and_then(layer_kind)
+}
+
+/// A hit list's hits (a mesh gives one a triangle), each thing's nearest kept, at most `max`: walked as the game's own
+/// reader (f_83010540) walks them, the entries it skips skipped.
+fn contacts_of(list: u64, max: usize) -> Vec<Contact> {
+    let mut cs: Vec<Contact> = Vec::new();
+    let count = mem::read::<u32>(list, layout::HITS_COUNT).unwrap_or(0).min(layout::HITS_READ_MAX);
+    let Some(entries) = mem::read_ptr(list, layout::HITS_ENTRIES) else { return cs };
+    for i in 0..u64::from(count) {
+        let Some(rec) = mem::read_ptr(entries + 16 * i, 0) else { continue };
+        let (Some(ef), Some(rf)) = (mem::read::<u8>(entries + 16 * i, 8), mem::read::<u16>(rec, layout::CT_FLAGS))
+        else {
+            continue;
+        };
+        // (the game's own reader skips these)
+        if rf & 4 != 0 || ef & 2 != 0 {
+            continue;
+        }
+        let (Some(mut pos), Some(normal), Some(fraction), Some(depth)) = (
+            get3(rec, layout::CT_POINT),
+            get3(rec, layout::CT_NORMAL),
+            mem::read::<f32>(rec, layout::CT_FRACTION),
+            mem::read::<f32>(rec, layout::CT_DEPTH),
+        ) else {
+            continue;
+        };
+        if ef & 1 == 0 {
+            // (the point on what was hit, f_80aeb9e0's other side)
+            for j in 0..3 {
+                pos[j] += normal[j] * depth;
+            }
+        }
+        if !pos.iter().chain(&normal).all(|v| v.is_finite()) || !(0.0..=1.0).contains(&fraction) {
+            continue;
+        }
+        let body = if ef & 1 != 0 {
+            mem::read::<u64>(rec, layout::CT_BODY_SIDE).unwrap_or(0)
+        } else if rf & 0x800 != 0 {
+            0
+        } else {
+            mem::read::<u64>(rec, layout::CT_BODY).unwrap_or(0)
+        };
+        let info = if body != 0 { mem::read_ptr(body, layout::BODY_GROUP_INFO) } else { None };
+        let layer = info.and_then(|i| mem::read::<u32>(i, layout::INFO_LAYER));
+        let group = info.and_then(|i| mem::read::<u32>(i, layout::INFO_GROUP)).unwrap_or(0);
+        let c = Contact { pos, normal, fraction, body, layer, group };
+        if let Some(j) = cs.iter().position(|x| same_thing(&c, x)) {
+            if c.fraction < cs[j].fraction {
+                cs[j] = c;
+            }
+        } else if cs.len() < max {
+            cs.push(c);
+        } else if let Some((far, _)) = cs.iter().enumerate().max_by(|a, b| a.1.fraction.total_cmp(&b.1.fraction))
+            && c.fraction < cs[far].fraction
+        {
+            cs[far] = c;
+        }
+    }
+    cs
+}
+
+/// Every hit from `a` to `b` on these layers, past a group: the game's every-hit ray query made below the stack (its
+/// constructor, which makes its hit list), its filter and its ray set as a plain query's, cast by the same executor,
+/// its hits read and its list cleared, as f_83010540 does. Each thing's nearest, at most [`ALL_MAX`]. `None`: a call
+/// refused, or the query made is not the build's every-hit one.
+fn raw_all(g: &mut GuestCtx<'_>, a: [f32; 3], b: [f32; 3], layers: u64, group: Option<Group>) -> Option<Vec<Contact>> {
+    if layers == 0 {
+        return Some(Vec::new());
+    }
+    let q = g.sp().checked_sub(layout::ALL_SIZE + layout::STACK_GAP)? & !0x3f;
+    mem::at(q, 0, layout::ALL_SIZE)?;
+    mem::write_bytes(q, 0, &vec![0u8; layout::ALL_SIZE as usize]).then_some(())?;
+    call::rays::all_init(g, q, q, layout::RAY_LAYER).ok()?;
+    let list = mem::read_ptr(q, layout::Q_HITS)?;
+    if mem::read::<u64>(list, 0)? != Location::rays_hitsVtable.addr() {
+        return None;
+    }
+    let hits = (|| {
+        if mem::read::<u32>(q, layout::Q_MODE)? != layout::Q_MODE_ALL || mem::read::<u32>(list, layout::HITS_MODE)? == 2
+        {
+            return None;
+        }
+        put3(q, layout::Q_FROM, a)?;
+        put3(q, layout::Q_TO, b)?;
+        put(q, layout::Q_BODY, u64::MAX)?;
+        aim(g, q, layers, group)?;
+        call::rays::execute(g, q, q).ok()?;
+        Some(contacts_of(list, ALL_MAX))
+    })();
+    // (the list's records let go, as the game's reader lets them go)
+    let _ = call::rays::hits_clear(g, q, list);
+    hits
+}
+
+/// One ray cast through the game's query, on the stepping thread (`g` its registers): its nearest hit (its kind told
+/// by [`classify`]), or every hit along it ([`raw_all`]: nearest first, each thing once, its kind its body's own
+/// layer). `None` when the build's query refused it.
+fn cast(g: &mut GuestCtx<'_>, ask: &Ask) -> Option<Answer> {
+    let len = dist(ask.from, ask.to);
+    if ask.all {
+        let mut cs = raw_all(g, ask.from, ask.to, layers_of(ask.kinds), ask.group)?;
+        cs.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+        let hits = cs
+            .iter()
+            .map(|c| {
+                let distance = len * c.fraction;
+                Hit {
+                    position: c.pos,
+                    normal: c.normal,
+                    distance,
+                    kind: c.layer.and_then(layer_kind).unwrap_or(Kind::Ground),
+                    body: if c.body != 0 { body_handle(c.body) } else { 0 },
+                    inside: distance < 1e-3,
+                }
+            })
+            .collect();
+        return Some(Answer::of(hits));
+    }
+    let Some(h) = raw(g, ask.from, ask.to, layers_of(ask.kinds), ask.group)? else {
+        return Some(Answer::of(Vec::new()));
+    };
+    let distance = dist(ask.from, h.pos);
+    if distance >= len {
+        return Some(Answer::of(Vec::new()));
+    }
+    let kind = classify(g, ask.from, ask.to, ask.kinds, ask.group, &h)?;
+    let hit = Hit { position: h.pos, normal: h.normal, distance, kind, body: h.body, inside: distance < 1e-3 };
+    Some(Answer::of(vec![hit]))
 }
 
 // ---- the slots ----
@@ -139,53 +553,37 @@ const DONE: u32 = 3;
 const DROPPED: u32 = 4;
 
 /// One slot: its state, the ask (the main thread's, before it is asked) and the answer (the step's, before it is
-/// done), as atomic floats' bits ordered by the state.
+/// done). Which side may touch the ask and the answer is the state's: their locks are never contended.
 struct Slot {
     state: AtomicU32,
-    ask: [AtomicU32; 6],
-    /// 1 hit, 0 a miss, -1 not cast.
-    hit: AtomicI32,
-    /// The position, the normal, the distance.
-    answer: [AtomicU32; 7],
+    ask: Mutex<Ask>,
+    /// The answer, `None` while not cast.
+    answer: Mutex<Option<Answer>>,
 }
 
 impl Slot {
     const fn new() -> Self {
         Self {
             state: AtomicU32::new(FREE),
-            ask: [const { AtomicU32::new(0) }; 6],
-            hit: AtomicI32::new(0),
-            answer: [const { AtomicU32::new(0) }; 7],
+            ask: Mutex::new(Ask { from: [0.0; 3], to: [0.0; 3], kinds: 0, group: None, all: false }),
+            answer: Mutex::new(None),
         }
     }
 
     fn put_ask(&self, a: &Ask) {
-        for (cell, v) in self.ask.iter().zip(a.from.iter().chain(&a.to)) {
-            cell.store(v.to_bits(), Ordering::Relaxed);
-        }
+        *self.ask.lock().unwrap_or_else(PoisonError::into_inner) = *a;
     }
 
     fn get_ask(&self) -> Ask {
-        let f = |i: usize| f32::from_bits(self.ask[i].load(Ordering::Relaxed));
-        Ask { from: [f(0), f(1), f(2)], to: [f(3), f(4), f(5)] }
+        *self.ask.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn put_answer(&self, a: &Answer) {
-        self.hit.store(a.hit.map_or(-1, i32::from), Ordering::Relaxed);
-        let values = a.position.iter().chain(&a.normal).chain([&a.distance]);
-        for (cell, v) in self.answer.iter().zip(values) {
-            cell.store(v.to_bits(), Ordering::Relaxed);
-        }
+    fn put_answer(&self, a: Answer) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(a);
     }
 
     fn get_answer(&self) -> Answer {
-        let f = |i: usize| f32::from_bits(self.answer[i].load(Ordering::Relaxed));
-        let hit = match self.hit.load(Ordering::Relaxed) {
-            1 => Some(true),
-            0 => Some(false),
-            _ => None,
-        };
-        Answer { hit, position: [f(0), f(1), f(2)], normal: [f(3), f(4), f(5)], distance: f(6) }
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).take().unwrap_or_default()
     }
 }
 
@@ -224,7 +622,7 @@ impl Rays {
             }
             self.waiting.fetch_sub(1, Ordering::AcqRel);
             let answer = cast(g, &slot.get_ask()).unwrap_or_default();
-            slot.put_answer(&answer);
+            slot.put_answer(answer);
             if slot.state.compare_exchange(CASTING, DONE, Ordering::Release, Ordering::Acquire).is_err() {
                 // (dropped: its asker gave up)
                 slot.state.store(FREE, Ordering::Release);
@@ -339,7 +737,7 @@ mod tests {
     use host_sys::call::CallResult;
     use host_sys::fake;
 
-    const ASK: Ask = Ask { from: [0.0, 10.0, 0.0], to: [0.0, 6.0, 3.0] };
+    const ASK: Ask = Ask::scenery([0.0, 10.0, 0.0], [0.0, 6.0, 3.0]);
 
     fn ctx() -> guest::Ctx {
         guest::Ctx::zeroed()
@@ -355,7 +753,13 @@ mod tests {
         let mut g = GuestCtx::new(&mut raw);
         r.step(&mut g, |_, a| {
             assert_eq!(*a, ASK);
-            Some(Answer { hit: Some(true), position: [0.0, 8.0, 1.5], normal: [0.0, 1.0, 0.0], distance: 2.5 })
+            Some(Answer {
+                hit: Some(true),
+                position: [0.0, 8.0, 1.5],
+                normal: [0.0, 1.0, 0.0],
+                distance: 2.5,
+                ..Answer::default()
+            })
         });
         assert_eq!(r.waiting(), 0);
         let a = r.take(i).unwrap();
@@ -410,6 +814,229 @@ mod tests {
         assert_eq!(r.ask(&ASK), None);
     }
 
+    /// A made-up world straight down x 0, z 0: a Keese (a character) from y 8 down to 7.9, Link from 7.5 down to the
+    /// floor at 6 as two overlapping bodies (as the game's Link is), the floor a one-sided surface at 6. The executor
+    /// answers as the game's: a cast that starts inside a body meets it at once, else the nearest top below the start,
+    /// on the entity layers it asks for, past a group it passes through.
+    fn world_below(stack: u64) -> std::rc::Rc<std::cell::RefCell<Vec<u32>>> {
+        const SLOT: u64 = 0x8100_0000;
+        fake::reset();
+        locations::reset();
+        fake::map(stack, 0x2000);
+        fake::map(SLOT, 0x100);
+        fake::write_u64(SLOT, 0x8300_0000);
+        locations::set(Location::rays_filterVtableSlot, SLOT);
+        locations::set(Location::rays_queryVtable, 0x8200_0000);
+        locations::set(Location::rays_filterInit, 0x8400_0000);
+        locations::set(Location::rays_execute, 0x8400_0100);
+        fake::add_function(0x8400_0000, |_| CallResult::default());
+        let groups = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&groups);
+        fake::add_function(0x8400_0100, move |a| {
+            let q = a[0];
+            let f32_at = |o: u64| f32::from_le_bytes(fake::read(q + o, 4).try_into().unwrap());
+            let u64_at = |o: u64| u64::from_le_bytes(fake::read(q + o, 8).try_into().unwrap());
+            let u32_at = |o: u64| u32::from_le_bytes(fake::read(q + o, 4).try_into().unwrap());
+            seen.borrow_mut().push(u32_at(0x134));
+            let (y0, mask, group) = (f32_at(0x0c), u64_at(0x138), u32_at(0x134));
+            // (each: its top, its bottom, its layer, its handle, its group; the floor has no inside)
+            let bodies = [
+                (8.0f32, 7.9f32, layout::LAYERS_CHARACTER, 5u64, 0u32),
+                (7.5, 6.0, layout::LAYERS_PLAYER, 6, 7),
+                (7.49, 6.0, layout::LAYERS_PLAYER, 16, 7),
+                (6.0, 6.0, 1 << 6, 9, 0),
+            ];
+            let met = bodies
+                .iter()
+                .filter(|(_, _, l, _, g)| mask & l != 0 && (*g == 0 || group != *g))
+                .filter_map(|(top, bottom, _, h, _)| match () {
+                    () if y0 < *top && y0 > *bottom => Some((y0, *h)),
+                    () if *top <= y0 => Some((*top, *h)),
+                    () => None,
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((y, h)) = met else { return CallResult::default() };
+            fake::write(q + 0x20, &[1]);
+            fake::write_u32(q + 0x28, y.to_bits());
+            fake::write_u32(q + 0x34, 1.0f32.to_bits());
+            fake::write_u64(q + 0x120, h);
+            CallResult { x0: 1, ..CallResult::default() }
+        });
+        groups
+    }
+
+    #[test]
+    fn a_hits_kind_its_body_and_an_actor_passed_through() {
+        const STACK: u64 = 0x8000_0000;
+        let groups = world_below(STACK);
+        let mut raw = ctx();
+        raw.x[31] = STACK + 0x1000;
+        let mut g = GuestCtx::new(&mut raw);
+        let down = |kinds, group| Ask { from: [0.0, 10.0, 0.0], to: [0.0, 0.0, 0.0], kinds, group, all: false };
+        // (the default kinds: the Keese first, told a character by a cast with the characters' layers alone)
+        let a = cast(&mut g, &down(KINDS_DEFAULT, None)).unwrap();
+        assert_eq!((a.hit, a.kind, a.body, a.position[1], a.inside), (Some(true), Kind::Character, 5, 8.0, false));
+        assert!((a.distance - 2.0).abs() < 1e-6 && a.more.is_empty());
+        // (the characters off: Link is not asked for, so the floor below him)
+        let a = cast(&mut g, &down(KINDS_DEFAULT & !Kind::Character.bit(), None)).unwrap();
+        assert_eq!((a.kind, a.body, a.position[1]), (Kind::Ground, 9, 6.0));
+        // (Link asked for: him, told from the ground)
+        let a = cast(&mut g, &down(Kind::Player.bit() | KINDS_SCENERY, None)).unwrap();
+        assert_eq!((a.kind, a.body, a.position[1]), (Kind::Player, 6, 7.5));
+        // (from inside Link: him at once, inside)
+        let from_chest = Ask { from: [0.0, 7.0, 0.0], ..down(Kind::Player.bit(), None) };
+        let a = cast(&mut g, &from_chest).unwrap();
+        assert_eq!((a.kind, a.inside, a.distance), (Kind::Player, true, 0.0));
+        // (his group passed through: the floor)
+        let a = cast(&mut g, &down(Kind::Player.bit() | KINDS_SCENERY, Some(Group { group: 7, flag: true }))).unwrap();
+        assert_eq!((a.kind, a.body), (Kind::Ground, 9));
+        assert!(groups.borrow().contains(&7), "the group is in the filter");
+        // (a hit past the ray's end is a miss)
+        let short = Ask { to: [0.0, 9.0, 0.0], ..down(KINDS_DEFAULT, None) };
+        assert_eq!(cast(&mut g, &short).unwrap().hit, Some(false));
+        // (nothing asked: a miss, with no cast)
+        let n = groups.borrow().len();
+        assert_eq!(cast(&mut g, &down(0, None)).unwrap().hit, Some(false));
+        assert_eq!(groups.borrow().len(), n);
+    }
+
+    /// The game's every-hit query, faked as the build has it: its constructor makes a hit list (the build's vtable,
+    /// mode 1, 16-byte entries) in the query's own buffer and sets the query's every-hit mode; the executor, in that
+    /// mode, adds a record for every body on the layers asked and past the group passed through, in no order, as
+    /// Havok's all-hits collector gives them (a Keese from y 8 to 7.9; Link's two overlapping bodies from 7.5 and 7.49
+    /// to 6, his group 7; the floor at 6 as two triangles, the second met farther; a pot at 3, below the ray's end);
+    /// the clear is called with the list. Each body has its collision info (its layer, its group) and its handle.
+    fn world_all(stack: u64, cleared: std::rc::Rc<std::cell::RefCell<Vec<u64>>>) {
+        const SLOT: u64 = 0x8100_0000;
+        const HEAP: u64 = 0x8800_0000;
+        const VTABLE: u64 = 0x8500_0010;
+        fake::reset();
+        locations::reset();
+        fake::map(stack, 0x4000);
+        fake::map(SLOT, 0x100);
+        fake::map(HEAP, 0x10000);
+        fake::write_u64(SLOT, 0x8300_0000);
+        locations::set(Location::rays_filterVtableSlot, SLOT);
+        locations::set(Location::rays_queryVtable, 0x8200_0000);
+        locations::set(Location::rays_filterInit, 0x8400_0000);
+        locations::set(Location::rays_execute, 0x8400_0100);
+        locations::set(Location::rays_allInit, 0x8400_0200);
+        locations::set(Location::rays_hitsVtable, VTABLE);
+        locations::set(Location::rays_hitsClear, 0x8400_0300);
+        fake::add_function(0x8400_0000, |_| CallResult::default());
+        // (each body: its top, its bottom, its layer, its handle, its group)
+        let bodies: [(f32, f32, u32, u64, u32); 5] = [
+            (8.0, 7.9, 4, 5, 3),
+            (7.5, 6.0, 3, 6, 7),
+            (7.49, 6.0, 3, 16, 7),
+            (6.0, 6.0, 6, 9, 0),
+            (3.0, 3.0, 0, 11, 0),
+        ];
+        for (i, (_, _, layer, handle, group)) in bodies.iter().enumerate() {
+            let body = HEAP + 0x200 * i as u64;
+            let info = HEAP + 0x8000 + 0x20 * i as u64;
+            let h = HEAP + 0x9000 + 0x10 * i as u64;
+            fake::write_u64(body + layout::BODY_GROUP_INFO, info);
+            fake::write_u32(info + layout::INFO_LAYER, *layer);
+            fake::write_u32(info + layout::INFO_GROUP, *group);
+            fake::write_u64(body + layout::BODY_HANDLE, h);
+            fake::write_u64(h + 8, *handle);
+        }
+        fake::add_function(0x8400_0200, |a| {
+            let q = a[0];
+            assert_eq!(a[1], 3, "the ray's own layer");
+            let list = q + 0x190;
+            fake::write_u64(list, VTABLE);
+            fake::write_u32(list + 0xa0, 1);
+            fake::write_u64(list + 0x28, list + 0x140);
+            fake::write_u32(list + 0x20, 128);
+            fake::write_u64(q + 0x68, list);
+            fake::write_u32(q + 0x8c, 1);
+            fake::write_u32(q + 0x3c, (-1.0f32).to_bits());
+            CallResult::default()
+        });
+        fake::add_function(0x8400_0100, move |a| {
+            let q = a[0];
+            let f32_at = |o: u64| f32::from_le_bytes(fake::read(q + o, 4).try_into().unwrap());
+            let u64_at = |o: u64| u64::from_le_bytes(fake::read(q + o, 8).try_into().unwrap());
+            let u32_at = |o: u64| u32::from_le_bytes(fake::read(q + o, 4).try_into().unwrap());
+            assert_eq!(u32_at(0x8c), 1, "the every-hit mode");
+            let (y0, y1, mask, group) = (f32_at(0x0c), f32_at(0x18), u64_at(0x138), u32_at(0x134));
+            let list = u64_at(0x68);
+            let entries = u64::from_le_bytes(fake::read(list + 0x28, 8).try_into().unwrap());
+            let mut n = 0u64;
+            let mut add = |y: f32, body: u64| {
+                let rec = HEAP + 0x4000 + 0xa0 * n;
+                fake::write_u32(rec + 4, y.to_bits());
+                fake::write_u32(rec + 0x1c, 1.0f32.to_bits());
+                fake::write_u32(rec + 0x50, ((y0 - y) / (y0 - y1)).to_bits());
+                fake::write_u32(rec + 0x54, (y0 - y).to_bits());
+                fake::write(rec + 0x5c, &0x20u16.to_le_bytes());
+                fake::write_u64(rec + 0x68, body);
+                fake::write_u64(entries + 16 * n, rec);
+                fake::write(entries + 16 * n + 8, &[1]);
+                n += 1;
+            };
+            // (in no order: the far triangle of the floor first, Link's bodies the other way round)
+            for (k, i) in [3usize, 2, 0, 1, 4, 3].into_iter().enumerate() {
+                let (top, bottom, layer, _, g) = bodies[i];
+                if mask >> layer & 1 == 0 || (g != 0 && g == group) {
+                    continue;
+                }
+                let y = if y0 < top && y0 > bottom { y0 } else { top };
+                if y > y0 || y < y1 {
+                    continue;
+                }
+                let far = if k == 0 { 0.5 } else { 0.0 };
+                add(y - far, HEAP + 0x200 * i as u64);
+            }
+            fake::write_u32(list + 8, n as u32);
+            fake::write(q + 0x20, &[u8::from(n > 0)]);
+            CallResult { x0: u64::from(n > 0), ..CallResult::default() }
+        });
+        fake::add_function(0x8400_0300, move |a| {
+            cleared.borrow_mut().push(a[0]);
+            CallResult::default()
+        });
+    }
+
+    #[test]
+    fn every_hit_is_the_games_every_hit_query_each_thing_once_nearest_first() {
+        const STACK: u64 = 0x8000_0000;
+        let cleared = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        world_all(STACK, std::rc::Rc::clone(&cleared));
+        let mut raw = ctx();
+        raw.x[31] = STACK + 0x2000;
+        let mut g = GuestCtx::new(&mut raw);
+        let down = |kinds, group| Ask { from: [0.0, 10.0, 0.0], to: [0.0, 4.0, 0.0], kinds, group, all: true };
+        let ys = |a: &Answer| a.hits().iter().map(|h| (h.kind, h.body, h.position[1])).collect::<Vec<_>>();
+        // (the default kinds: the Keese, then the floor's nearer triangle once; the pot is past the ray's end)
+        let a = cast(&mut g, &down(KINDS_DEFAULT, None)).unwrap();
+        assert_eq!(ys(&a), [(Kind::Character, 5, 8.0), (Kind::Ground, 9, 6.0)]);
+        assert!((a.distance - 2.0).abs() < 1e-5 && (a.more[0].distance - 4.0).abs() < 1e-5);
+        let q = (STACK + 0x2000 - layout::ALL_SIZE - layout::STACK_GAP) & !0x3f;
+        assert_eq!(cleared.borrow().as_slice(), [q + 0x190], "the list cleared");
+        // (Link asked for: him once, though two bodies, his nearer one; kinds from the bodies' own layers)
+        let a = cast(&mut g, &down(KINDS_DEFAULT | Kind::Player.bit(), None)).unwrap();
+        assert_eq!(ys(&a), [(Kind::Character, 5, 8.0), (Kind::Player, 6, 7.5), (Kind::Ground, 9, 6.0)]);
+        // (his group passed through: not him)
+        let a = cast(&mut g, &down(Kind::Player.bit() | KINDS_SCENERY, Some(Group { group: 7, flag: true }))).unwrap();
+        assert_eq!(ys(&a), [(Kind::Ground, 9, 6.0)]);
+        // (from inside him: him at once, inside, then the floor)
+        let from_chest = Ask { from: [0.0, 7.0, 0.0], ..down(Kind::Player.bit() | KINDS_SCENERY, None) };
+        let a = cast(&mut g, &from_chest).unwrap();
+        assert_eq!((a.kind, a.inside, a.distance, a.more.len()), (Kind::Player, true, 0.0, 1));
+        // (nothing hit: a miss; nothing asked: no query made)
+        let n = cleared.borrow().len();
+        assert_eq!(cast(&mut g, &down(Kind::Water.bit(), None)).unwrap().hit, Some(false));
+        assert_eq!(cast(&mut g, &down(0, None)).unwrap().hit, Some(false));
+        assert_eq!(cleared.borrow().len(), n + 1, "every query made is cleared");
+        // (a list that is not the build's hit list: no hits read, and not cleared)
+        locations::set(Location::rays_hitsVtable, 0x8500_0020);
+        assert_eq!(cast(&mut g, &down(KINDS_DEFAULT, None)), None);
+        assert_eq!(cleared.borrow().len(), n + 1);
+    }
+
     #[test]
     fn the_query_is_built_as_the_ground_check_builds_it() {
         const STACK: u64 = 0x8000_0000;
@@ -427,7 +1054,7 @@ mod tests {
         let sp = STACK + 0x1000;
         let q = (sp - 0x180 - 0x40) & !0xf;
         fake::add_function(0x8400_0000, move |a| {
-            assert_eq!(a, [q + 0x128, 48]);
+            assert_eq!(a, [q + 0x128, 48], "the preset of every layer");
             // (the preset fills the masks and the layer)
             fake::write_u64(q + 0x138, u64::MAX);
             fake::write_u32(q + 0x130, 0xffff_ffff);
@@ -439,7 +1066,9 @@ mod tests {
             assert_eq!(u64_at(0), QUERY_VTABLE + 0x10);
             assert_eq!(u64_at(0x60), q + 0x128);
             assert_eq!(u64_at(0x128), 0x8300_0010);
-            assert_eq!(u64_at(0x138), !0xc000, "bits 14 and 15 cleared after the preset");
+            assert_eq!(u64_at(0x138), layout::LAYERS_GROUND, "the scenery's layers in place of the preset's");
+            assert_eq!(u64_at(0x140), layout::SUBLAYERS);
+            assert_eq!(u64_at(0x120), u64::MAX, "no body before a hit");
             assert_eq!(u64_at(0x148), 0x3f_ffff);
             assert_eq!(fake::read(q + 0x130, 4), 0xffff_ffc3u32.to_le_bytes(), "the ray's layer, 3");
             assert_eq!(fake::read(q + 0x118, 1), [4]);
@@ -448,6 +1077,8 @@ mod tests {
             fake::write_u32(q + 0x28, 7.5f32.to_bits());
             fake::write_u32(q + 0x34, 1.0f32.to_bits());
             fake::write_u32(q + 0x40, 2.5f32.to_bits());
+            fake::write(q + 0x20, &[1]);
+            fake::write_u64(q + 0x120, 0x77);
             CallResult { x0: 1, ..CallResult::default() }
         });
         let mut raw = ctx();
@@ -457,7 +1088,8 @@ mod tests {
         assert_eq!(a.hit, Some(true));
         assert_eq!(a.position, [0.0, 7.5, 0.0]);
         assert_eq!(a.normal, [0.0, 1.0, 0.0]);
-        assert_eq!(a.distance, 2.5);
+        assert!((a.distance - 2.5).abs() < 1e-6, "from the ray's start: {}", a.distance);
+        assert_eq!((a.kind, a.body, a.inside), (Kind::Ground, 0x77, false), "one kind asked: no cast to tell it");
         raw.x[31] = 0x100;
         let mut g = GuestCtx::new(&mut raw);
         assert_eq!(cast(&mut g, &ASK), None, "no stack to build it on");

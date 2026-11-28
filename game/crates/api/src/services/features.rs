@@ -15,8 +15,9 @@ use super::host::Drawn;
 use super::Services;
 
 /// Features that are here, but Preview: built and tested without the game, absent until a game run shows them
-/// (services_game.c kept them false the same way). A camera rig's `collide` casts its rays as `world.ray` does.
-const PREVIEW_ABSENT: [&str; 3] = ["world.ray", "game.textShown", "camera.override.collide"];
+/// (services_game.c kept them false the same way). A camera rig's `collide` casts its rays as `world.ray` does (run in
+/// the game: here), its rig's own run still to come.
+const PREVIEW_ABSENT: [&str; 2] = ["game.textShown", "camera.override.collide"];
 
 fn state_has(bit: u32) -> bool {
     game_core::state::features() & bit == bit
@@ -187,6 +188,10 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.provideStat" => player_has(game_core::player::field::PIECES),
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
+        // (the query, its filter and both step sites found in this build: game_core::rays)
+        "world.ray" => game_core::rays::features() & game_core::rays::ON != 0,
+        // (and the game's every-hit ray query: its constructor, its hit list's vtable and clear)
+        "world.rayAll" => game_core::rays::features() & game_core::rays::ALL != 0,
         "items" => items.checked || items.granted || items.give || items.held,
         "items.checked" => items.checked,
         "items.granted" => items.granted,
@@ -336,7 +341,11 @@ mod tests {
         assert_eq!(host_own("gfx.textures"), Some(true), "texture packs and recipes");
         assert_eq!(host_own("audio.duck"), None);
         assert_eq!(host_own("actors.list"), None);
-        assert!(PREVIEW_ABSENT.contains(&"world.ray"));
+        assert!(PREVIEW_ABSENT.contains(&"game.textShown"));
+        // (the rays, run in the game: here when the build has the query and its step sites, which the stand-in has not)
+        assert!(!PREVIEW_ABSENT.contains(&"world.ray"));
+        assert!(!named("world.ray", FeatureKind::Function, false, Drawn::default()));
+        assert!(!named("world.rayAll", FeatureKind::Function, false, Drawn::default()));
     }
 
     /// What the renderer does not draw in this build is absent, so `has()` says so and the calls throw

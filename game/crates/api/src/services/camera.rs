@@ -416,7 +416,8 @@ impl CameraService {
             {
                 let to = beyond(pivot, eye, COLLIDE_CLEARANCE);
                 #[allow(clippy::cast_possible_truncation, reason = "a place in a map, within 100 km: a float's")]
-                let ask = game_core::rays::Ask { from: pivot.map(|v| v as f32), to: to.map(|v| v as f32) };
+                // (the scenery alone: never Link, whom the rig looks at, nor an actor walking by)
+                let ask = game_core::rays::Ask::scenery(pivot.map(|v| v as f32), to.map(|v| v as f32));
                 o.rig.ray = game_core::rays::ask(main, &ask).map(|slot| (slot, frame));
             }
         }

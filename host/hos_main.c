@@ -1440,6 +1440,34 @@ static void driver_env_choose(void) {
     }
     fprintf(stderr, "%s\n", driver_env_said);
 }
+/* (longshot, linux) fsr4up-vk's FSR 4 network for this run, chosen here, before any thread runs. That library (a Vulkan
+   FSR 4 for Linux the player puts beside the game, gpu/vk/vk_fsr4.cpp) has one selector, the environment's FSR4UP_INT8,
+   which it reads each time it makes a context; writing the environment while the game's threads read it is a race, so it
+   is written once, now, from the FSR 4 model row (fsr4_model=1 is Lite; RX_VK_FSR4_MODEL over it, read as
+   fsr4_models::parse_model_env reads it) and never again: a change of the row applies after a restart. Auto leaves it
+   unset, the library's own pick. A FSR4UP_INT8 the player set, an empty one too, is theirs and is left as it is. What is
+   set is named in LONGSHOT_DRIVER_ENV_SET, so the renderer does not take it for the player's. A restart (hos_relaunch.c)
+   starts again from the first environment and chooses again. Harmless with another library or upscaler: nothing else
+   reads it */
+static void fsr4up_model_choose(void) {
+    if (getenv("FSR4UP_INT8")) return;
+    int hos_ini_option(const char *key, int otherwise);
+    const char *e = getenv("RX_VK_FSR4_MODEL");
+    const int lite = e && *e ? !strcmp(e, "lite") || !strcmp(e, "1") : hos_ini_option("fsr4_model", 0) == 1;
+    if (!lite) return;
+    const char *had = getenv("LONGSHOT_DRIVER_ENV_SET");
+    char named[256];
+    snprintf(named, sizeof named, "%s%sFSR4UP_INT8", had && *had ? had : "", had && *had ? "," : "");
+    if (setenv("FSR4UP_INT8", "lite", 1) != 0) {
+        fprintf(stderr, "vk: AMD FSR 4: FSR4UP_INT8 could not be set (%s): fsr4up-vk runs its own pick, not Lite\n", strerror(errno));
+        return;
+    }
+    if (setenv("LONGSHOT_DRIVER_ENV_SET", named, 1) != 0) {   /* (unnamed, it would read as the player's: taken back) */
+        fprintf(stderr, "vk: AMD FSR 4: LONGSHOT_DRIVER_ENV_SET could not be set (%s): fsr4up-vk runs its own pick, not Lite\n",
+                strerror(errno));
+        unsetenv("FSR4UP_INT8");
+    }
+}
 int main(int argc, char **argv) {
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
@@ -1460,6 +1488,7 @@ int main(int argc, char **argv) {
     driver_cache_room();
     driver_cache_folder();
     driver_env_choose();
+    fsr4up_model_choose();   /* (after the settings file is chosen and longshot_env.txt read, before the window and the game's thread) */
     game_argc = argc, game_argv = argv;
     int prepare_shaders = 0;
     for (int i = 1; i < argc; i++) {

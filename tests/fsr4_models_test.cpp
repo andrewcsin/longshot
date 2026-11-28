@@ -417,8 +417,14 @@ void test_selection() {
     check(names_fsr4up("4.1.2 (fsr4up-vk)") && names_fsr4up("4.1.2 (fsr4up-vk), 3.1.6"), "fsr4up-vk's name is known in a list");
     check(!names_fsr4up(nullptr) && !names_fsr4up("") && !names_fsr4up("4.1.2, 3.1.6, 2.3.4") &&
           !names_fsr4up("4.1.1 Vulkan Auto, 4.1.1 Vulkan INT8"), "AMD's and fsr4-vk's names are not fsr4up-vk's");
-    check(fsr4up_env(SELECT_AUTO) == nullptr, "Auto leaves FSR4UP_INT8 unset");
-    check(fsr4up_env(SELECT_LITE) && std::strcmp(fsr4up_env(SELECT_LITE), "lite") == 0, "Lite is FSR4UP_INT8=lite");
+    check(fsr4up_started(nullptr, false) == SELECT_AUTO && fsr4up_started(nullptr, true) == SELECT_AUTO,
+          "FSR4UP_INT8 unset: fsr4up-vk's own pick, and the row's to choose");
+    check(fsr4up_started("lite", true) == SELECT_LITE, "FSR4UP_INT8=lite the host set from the row: Lite");
+    check(fsr4up_started("lite", false) == -1 && fsr4up_started("full", false) == -1 && fsr4up_started("0", false) == -1,
+          "FSR4UP_INT8 the player set is theirs");
+    check(fsr4up_started("", false) == -1, "an empty FSR4UP_INT8 the player set is theirs too");
+    check(fsr4up_started("", true) == -1 && fsr4up_started("full", true) == -1,
+          "a value the host does not write is not taken for the row's");
 }
 
 void test_native_model() {

@@ -132,12 +132,16 @@ SHA-256 added. The log's `vk: AMD FSR 4: models:` lines say what was found.
 
 Linux has no provider to hook: the library there is not AMD's. When it is fsr4up-vk's (it lists itself as
 `4.1.2 (fsr4up-vk)`: `fsr4_models::names_fsr4up`), the row is shown on any GPU, because that library carries AMD's four
-networks and reads the one to run from `FSR4UP_INT8` each time a context is made. `make_context` sets it to `lite` for
-Lite and unsets it for Auto (the library's own pick: FP8 where the GPU runs it, else the INT8 network of AMD's table,
-else full INT8) just before the create call, and again before the retry as Auto when Lite fails. A forced Lite context
-runs AMD's shaders, not the tuned passes, as on Windows. A `FSR4UP_INT8` the player set themselves is theirs: the row
-is hidden, nothing is written over it, and the log says so. With any other library (fsr4-vk lists Auto, INT8 and FP8
-and has no Lite) the row is hidden and the switch does nothing.
+networks and reads the one to run from `FSR4UP_INT8` each time a context is made. The environment is that library's
+only selector, and it is not written while the game's threads run: the host sets it once, before any thread
+(`host/hos_main.c` `fsr4up_model_choose`: `lite` for the row's Lite or `RX_VK_FSR4_MODEL=lite`, unset for Auto, the
+library's own pick: FP8 where the GPU runs it, else the INT8 network of AMD's table, else full INT8), and names it in
+`LONGSHOT_DRIVER_ENV_SET`. The renderer only reads it (`fsr4_models::fsr4up_started`): that network is the run's, so on
+Linux the row takes a restart (the menu's After restart tag and question), and a Lite that fails has no Auto to fall
+back to in the same run (the log says to set the row to Auto). A Lite context runs AMD's shaders, not the tuned passes,
+as on Windows. A `FSR4UP_INT8` the player set themselves, an empty one too, is theirs: the row is hidden, nothing is
+written over it, and the log says so. With any other library (fsr4-vk lists Auto, INT8 and FP8 and has no Lite) the row
+is hidden and the switch does nothing.
 
 Where AMD's library lists no FSR 4 for the GPU (its own `IsSupported` says no for every model: an NVIDIA or Intel GPU, a
 Radeon AMD names for none) and the Lite provider is hooked, `load` asks the list again with Lite answering and, when

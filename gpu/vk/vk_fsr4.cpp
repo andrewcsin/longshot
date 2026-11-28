@@ -19,6 +19,7 @@
 #include "vk_temporal.h"
 
 #include "fsr4_models.h"
+#include "driver_cache_env.h"
 #include "compat/longshot_env.h"
 
 #ifdef LONGSHOT_FSR
@@ -79,9 +80,11 @@ std::atomic<bool> g_lite_failed{false};
 // (AMD's library lists no FSR 4 for this GPU and the hooked Lite provider stands in: every context is Lite's, whatever
 // the row says, and there is nothing to choose. RX_VK_FSR4_STANDIN=0: FSR 4 is not offered there, as before)
 std::atomic<bool> g_standin{false};
-// (linux) The library is fsr4up-vk, which reads the network to run from FSR4UP_INT8 as each context is made: the row's
-// value is written there before a context. False where the player set FSR4UP_INT8 themselves: theirs is left as it is
-std::atomic<bool> g_fsr4up{false};
+// (linux) The library is fsr4up-vk, which reads the network to run from FSR4UP_INT8 as each context is made. The host
+// sets that once, from the row, before any thread runs (hos_main.c fsr4up_model_choose): the environment is not written
+// while the game runs, so this is the network for the whole run, FSR4_MODEL_AUTO or FSR4_MODEL_LITE, and the row applies
+// at the next start. -1: another library, or the player set FSR4UP_INT8 themselves (theirs is left as it is)
+std::atomic<int> g_fsr4up{-1};
 }  // namespace
 
 FsrWhy fsr4_why() {
@@ -104,6 +107,8 @@ int fsr4_model_env() {
 
 Fsr4Model fsr4_model() {
     if (!fsr4_built()) return FSR4_MODEL_AUTO;
+    // (linux, fsr4up-vk: the network the game started with, which the row and the switch chose then)
+    if (const int started = g_fsr4up.load(std::memory_order_relaxed); started >= 0) return (Fsr4Model)started;
     const int env = fsr4_model_env();
     if (env >= 0) return (Fsr4Model)env;
     return (Fsr4Model)g_model.load(std::memory_order_relaxed);
@@ -1269,17 +1274,21 @@ bool load() {
                        fsr4_models::has_model(fsr4_models::MODEL_LITE);
 #ifndef _WIN32
     // (linux) No provider is hooked here. fsr4up-vk carries AMD's four 4.1.2 networks and takes FSR4UP_INT8 at each context,
-    // so the row can ask it for Lite on any GPU it runs on. Another library (fsr4-vk has no Lite) keeps the row hidden
+    // so the row can ask it for Lite on any GPU it runs on. Another library (fsr4-vk has no Lite) keeps the row hidden.
+    // FSR4UP_INT8 is only read here: the host wrote it, from the row, before any thread ran
     if (fsr4_models::names_fsr4up(listed.c_str())) {
         const char* own = getenv("FSR4UP_INT8");
-        if (own && *own)
+        const bool hosts = driver_cache_env::set_by_longshot([](const char* name) -> const char* { return getenv(name); }, "FSR4UP_INT8");
+        const int started = fsr4_models::fsr4up_started(own, hosts);
+        if (started < 0)
             logf("vk: AMD FSR 4: model: FSR4UP_INT8=%s is set: fsr4up-vk follows it, and the FSR 4 model row is not shown", own);
         else
-            g_fsr4up = true, g_lite_available = true;
+            g_fsr4up = started, g_lite_available = true;
     }
 #endif
-    if (g_fsr4up)
-        logf("vk: AMD FSR 4: model: fsr4up-vk's Lite is available (RX_VK_FSR4_MODEL=lite selects it, as FSR4UP_INT8=lite)");
+    if (const int started = g_fsr4up.load(std::memory_order_relaxed); started >= 0)
+        logf("vk: AMD FSR 4: model: fsr4up-vk runs %s for this run (the FSR 4 model row, or RX_VK_FSR4_MODEL, as the game "
+             "starts: a change applies after a restart)", started == FSR4_MODEL_LITE ? "Lite (FSR4UP_INT8=lite)" : "its own pick");
     else if (g_lite_available)
         logf("vk: AMD FSR 4: model: Lite is available (RX_VK_FSR4_MODEL=lite selects it)");
     else if (g_standin)
@@ -1304,13 +1313,17 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Mode
     auto c = std::make_shared<Context>();
     c->model = want;
     Fsr4Model effective = want;
+    // (linux, fsr4up-vk: the library runs the network the game started with whatever is asked here, and has no other to
+    // fall back to in this run, so neither Lite's earlier failure nor a retry as Auto changes it)
+    const int fsr4up = g_fsr4up.load(std::memory_order_relaxed);
+    if (fsr4up >= 0) effective = (Fsr4Model)fsr4up;
     if (effective == FSR4_MODEL_LITE && !g_lite_available.load(std::memory_order_relaxed)) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true))
             logf("vk: AMD FSR 4: Lite was asked for but no Lite provider is hooked; using Auto");
         effective = FSR4_MODEL_AUTO;
     }
-    if (effective == FSR4_MODEL_LITE && g_lite_failed.load(std::memory_order_relaxed)) {
+    if (fsr4up < 0 && effective == FSR4_MODEL_LITE && g_lite_failed.load(std::memory_order_relaxed)) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true))
             logf("vk: AMD FSR 4: Lite failed earlier in this run; using Auto");
@@ -1323,20 +1336,6 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Mode
     const bool suppress = lite && fsr4_models::native_model() != fsr4_models::MODEL_LITE;
     tune::suppress(suppress);
     fsr4_models::set_model(lite ? fsr4_models::SELECT_LITE : fsr4_models::SELECT_AUTO);
-    // (linux) fsr4up-vk reads FSR4UP_INT8 while it makes the context (its choose_net): Lite's name, or unset for its own pick.
-    // Contexts are made one at a time, and the game's own switches were read at their first ask
-    const auto tell_fsr4up = [](bool want_lite) {
-#ifndef _WIN32
-        if (!g_fsr4up.load(std::memory_order_relaxed)) return;
-        if (const char* v = fsr4_models::fsr4up_env(want_lite ? fsr4_models::SELECT_LITE : fsr4_models::SELECT_AUTO))
-            setenv("FSR4UP_INT8", v, 1);
-        else
-            unsetenv("FSR4UP_INT8");
-#else
-        (void)want_lite;
-#endif
-    };
-    tell_fsr4up(lite);
     c->tuned = tune::on() && !suppress;
     c->backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     c->backend.deviceContext = l.device_context;
@@ -1367,13 +1366,18 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr, Fsr4Mode
     const auto create = [&](ffxContext* out) { return l.create(out, &c->upscale.header, nullptr); };
     const auto destroy = [&](ffxContext* out) { l.destroy(out, nullptr); };
     ffxReturnCode_t r = fsr4_models::create_attempt(c->context, (ffxReturnCode_t)FFX_API_RETURN_OK, create, destroy);
-    if ((r != FFX_API_RETURN_OK || !c->context) && effective == FSR4_MODEL_LITE && !g_lite_failed.exchange(true)) {
+    if ((r != FFX_API_RETURN_OK || !c->context) && fsr4up == FSR4_MODEL_LITE) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true))
+            logf("vk: AMD FSR 4: fsr4up-vk did not make its Lite network, and runs no other in this run: set the FSR 4 model "
+                 "row to Auto, which applies after a restart");
+    }
+    if ((r != FFX_API_RETURN_OK || !c->context) && fsr4up < 0 && effective == FSR4_MODEL_LITE && !g_lite_failed.exchange(true)) {
         logf("vk: AMD FSR 4: AMD's library refused the Lite model; using Auto");
         effective = FSR4_MODEL_AUTO;
         c->effective = effective;
         tune::suppress(false);
         fsr4_models::set_model(fsr4_models::SELECT_AUTO);
-        tell_fsr4up(false);
         c->tuned = tune::on();
         r = fsr4_models::create_attempt(c->context, (ffxReturnCode_t)FFX_API_RETURN_OK, create, destroy);
     }
@@ -1566,7 +1570,8 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     barriers(cmd, out, 4);
     if (r != FFX_API_RETURN_OK) {
         logf("vk: AMD FSR 4: its dispatch failed (%d)", (int)r);
-        if (s.context->effective == FSR4_MODEL_LITE && !g_lite_failed.exchange(true)) {
+        // (not fsr4up-vk's: its network is the run's, and an Auto context would run Lite again)
+        if (g_fsr4up.load(std::memory_order_relaxed) < 0 && s.context->effective == FSR4_MODEL_LITE && !g_lite_failed.exchange(true)) {
             logf("vk: AMD FSR 4: the Lite model's dispatch failed; using Auto");
             release();   // (the next prepare makes an Auto context; the saved value stays Lite)
             s.retry_evaluation = true;

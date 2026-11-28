@@ -531,8 +531,9 @@ bool names_fsr4up(const char* version_names) {
     return version_names && std::strstr(version_names, "(fsr4up-vk)") != nullptr;
 }
 
-const char* fsr4up_env(Selection model) {
-    return model == SELECT_LITE ? "lite" : nullptr;
+int fsr4up_started(const char* value, bool by_longshot) {
+    if (!value) return SELECT_AUTO;
+    return by_longshot && std::strcmp(value, "lite") == 0 ? (int)SELECT_LITE : -1;
 }
 
 const KnownLibrary* known_library(const char* sha256_hex) {

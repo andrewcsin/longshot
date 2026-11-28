@@ -337,6 +337,10 @@ MENU_MODULE(upscaler) {
               .help = "The FSR 4 network: Auto lets AMD pick for this GPU, Lite is the faster INT8 network.",
               .value = &opts.fsr4_model,
               .lo = 0, .hi = ur::kFsr4Models - 1,
+#ifndef _WIN32
+              // (linux: the row is fsr4up-vk's, which takes its network from the environment as the game starts)
+              .restart = true,
+#endif
               .preset_exempt = true,
               .shown = MENU_HOOK([] { return ur::fsr4_model_shown(fsr4_why() == FSR_OK, fsr4_lite_available()); }),
               .locked = MENU_HOOK([] {

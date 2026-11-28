@@ -48,7 +48,8 @@ whether each started, and why not.
   with nothing to choose; `RX_VK_FSR4_STANDIN=0` leaves FSR 4 off there. On Linux the row is shown when the FSR 4
   library beside the game is [fsr4up-vk](https://github.com/auz466/fsr4up-vk)'s, which carries the same four networks:
   **Auto** is that library's own pick for the GPU and **Lite (INT8)** asks it for the Lite network, on any GPU it runs
-  on. With another library (fsr4-vk has no Lite network) the row stays hidden and Auto is used.
+  on. There a change applies after a restart (the menu asks when you close it). With another library (fsr4-vk has no
+  Lite network) the row stays hidden and Auto is used.
 - **Intel XeSS** (Windows): turn on **XeSS** in the launcher's build settings. It shows Intel's license first, then
   fetches Intel's `libxess.dll` into the game folder; a newer one from a recent
   [Intel XeSS SDK](https://github.com/intel/xess/releases) release, put beside `longshot.exe` by hand, is kept. It

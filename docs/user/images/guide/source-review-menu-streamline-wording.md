@@ -68,3 +68,16 @@ of the help box's title at Large in a 1920x1080 window. `gpu/vk/menu/framegen.cp
 in comments only. The counter is not pictured (the fixture draws no FPS counter), and the Frame generation by row's
 choice, still DLSS FG (Streamline) under Streamline, is hidden in the capture, so nothing pictured changes. The three
 fingerprints and the content-derived revision are recorded again.
+
+## The three points of the cold review
+
+`gpu/vk/menu/framegen.cpp` changes again, its texts translated in `gpu/vk/menu_i18n.h`: under NVIDIA Streamline,
+NVIDIA Reflex's line at Off names the frame limit too while DLSS-G makes frames (Streamline keeps Reflex on), and every
+line naming it says it holds with the Insert menu closed (the menu turns DLSS-G off while it is open); the Frame
+generation by row's help ends "Where Streamline could make them, a restart brings it in.". Both rows are still hidden in
+the capture (Frame generation Off, `reflex_available()` false), and without Streamline their lines are as before. The
+help box keeps its height: `measure_help` gives the same height before (1b1cac52e) and after this change at nine help
+widths from 240 to 1066 pt in all 14 languages (the fixture's stand-ins, real ImGui, the bundled Libertinus fonts, and
+for Japanese, Korean and Chinese the Windows fonts the game merges); the Frame generation by row's box, the taller of the
+two, stays at most 77% of the tallest (Japanese at 329 pt). The two fingerprints and the content-derived revision are
+recorded again.

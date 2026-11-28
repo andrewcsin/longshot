@@ -791,6 +791,10 @@ static int setup(const char *dir, char root[PATH_CAP]) {
            join(pending_dir, sizeof pending_dir, root, "pending") && make_dir(pending_dir) &&
            join(running_dir, sizeof running_dir, root, "running") && make_dir(running_dir);
 }
+void hos_crash_record_recover(const char *dir) {
+    char root[PATH_CAP];
+    if (setup(dir, root)) { recover(); prune_pending(); }
+}
 void hos_crash_record_start(const char *dir, const char *version, const char *log_path) {
     if (ready) return;
     char root[PATH_CAP], leaf[64];
@@ -816,7 +820,7 @@ void hos_crash_record_start(const char *dir, const char *version, const char *lo
     }
     maps_fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
 #endif
-    /* A game that writes its own log supplies the exact destination selected before log rotation, including the logs/
+    /* A game that writes its own log supplies the exact destination opened after log rotation, including the logs/
        folder or the host's fallback beside the game: it wins over the stderr the game was started with, which may be a
        file it writes its log over (the launcher's shortcut's, LONGSHOT_OWN_LOG=1). An external regular-file stderr the
        game keeps (no log_path) keeps its actual path privately. */

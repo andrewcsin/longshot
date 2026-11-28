@@ -69,7 +69,9 @@ static DWORD GetFileType(HANDLE h) { (void)h; return (DWORD)file_type; }
 static DWORD hos_game_path_a(char *out, DWORD size) { snprintf(out, size, "%s", game_exe); return (DWORD)strlen(out); }
 static DWORD GetFileAttributesA(const char *p) { struct stat st; return stat(p, &st) ? INVALID_FILE_ATTRIBUTES : 0; }
 static int MoveFileExA(const char *from, const char *to, DWORD flags) { (void)flags; return rename(from, to) == 0; }
-static void hos_crash_record_prepare(const char *log_path) { (void)log_path; }
+static const char *record_log;
+static void hos_crash_record_recover_previous(void) { }
+static void hos_crash_record_prepare(const char *log_path) { record_log = log_path ? "selected" : NULL; }
 /* (the run before's log redacted, host/log_redact.c: it opens no descriptor this run keeps) */
 static int hos_log_redact_file(const char *path, const char *run_id) { (void)path; (void)run_id; return 0; }
 static void open_log(void) {
@@ -80,13 +82,13 @@ int main(int real_argc, char **real_argv) {
     (void)argc; (void)argv;   /* (used by the cut block when it scans for --prepare-shaders; keeps the fixture compiling against any revision of the block) */
     game_exe = real_argv[1];
     const char *mode = real_argv[2];
-    const int unopenable = !strcmp(mode, "unopenable");
+    const int unopenable = !strcmp(mode, "unopenable") || !strcmp(mode, "relay-file-unopenable");
     const int steampipe = !strcmp(mode, "steam-pipe");
     const int shellpipe = !strcmp(mode, "shell-pipe");
     const int steamtty = !strcmp(mode, "steam-tty");
     const int steamprep = !strcmp(mode, "steam-prepare");
     const int relaypipe = !strcmp(mode, "relay-pipe");
-    const int relayfile = !strcmp(mode, "relay-file");
+    const int relayfile = !strcmp(mode, "relay-file") || !strcmp(mode, "relay-file-unopenable");
     const int relayprep = !strcmp(mode, "relay-prepare");
     const char *own = getenv("LONGSHOT_OWN_LOG");
     start_own_log = own && !strcmp(own, "1");
@@ -143,6 +145,8 @@ int main(int real_argc, char **real_argv) {
         CHECK(fcntl(2, F_GETFD) != -1);
         const int next = open("/dev/null", O_RDONLY);
         CHECK(next != 2);
+        why = "the crash record must inspect the retained stderr, not the unopened log";
+        CHECK(!record_log);
         printf("PASS: an unopenable log leaves the stderr the game was started with\n");
     } else if (relaypipe || relayfile) {
         FILE *f = fopen(log, "r");
@@ -151,6 +155,7 @@ int main(int real_argc, char **real_argv) {
         why = relaypipe ? "longshot-builder's JSON relay (LONGSHOT_OWN_LOG=1): nobody keeps that stderr: the game must write its own log"
                         : "the launcher's shortcut file under longshot-builder (LONGSHOT_OWN_LOG=1): the game must write its own log";
         CHECK(f && fgets(line, sizeof line, f) && !strcmp(line, "the line after\n"));
+        CHECK(record_log);
         fclose(f);
         why = "and stderr is the log now, so the bug report and the crash record find the file";
         CHECK(fstat(2, &st) == 0 && S_ISREG(st.st_mode));
@@ -213,10 +218,10 @@ def main():
         failed = 0
         base_env = {k: v for k, v in os.environ.items() if k not in ("SteamGameId", "SteamAppId", "LONGSHOT_OWN_LOG")}   # (a dev machine with Steam open: the fixture sets the marker per case itself)
         for case in ("openable", "unopenable", "steam-pipe", "shell-pipe", "steam-tty", "steam-prepare", "relay-pipe",
-                     "relay-file", "relay-prepare"):
+                     "relay-file", "relay-file-unopenable", "relay-prepare"):
             game = tmp / case
             game.mkdir()
-            if case != "unopenable":
+            if not case.endswith("unopenable"):
                 (game / "logs").mkdir()
             else:
                 (game / "logs").write_text("a file where the logs folder would be\n", encoding="utf-8")

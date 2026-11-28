@@ -1011,6 +1011,7 @@ static int game_main(int argc, char **argv) {
     }
 #endif
     void hos_crash_record_prepare(const char *log_path);
+    void hos_crash_record_recover_previous(void);
     int hos_log_redact_file(const char *path, const char *run_id);   /* (host/log_redact.h) */
     {   // (started from its icon the game has nowhere to log to: longshot_log.txt in the game folder's logs/ (game/game_layout.c), for players to send in)
 #ifdef _WIN32
@@ -1061,7 +1062,7 @@ static int game_main(int argc, char **argv) {
                 if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) path[n + log_len] = path[n - 1], n += (DWORD)log_len + 1;
             }
             memcpy(path + n, "longshot_log.txt", 17);
-            hos_crash_record_prepare(path);   /* recovery before rotation; keep this run's actual destination */
+            hos_crash_record_recover_previous();   /* recovery must read the previous log before rotation */
             /* (the four runs before stay as longshot_log.1.txt (the last) to .4.txt: a player who started the game again after a
                crash sent in the new run's log, and the crash was gone) */
             char from[HOS_PATH_CAP + 32], to[HOS_PATH_CAP + 32];
@@ -1080,10 +1081,12 @@ static int game_main(int argc, char **argv) {
             /* (opened first: freopen closes stderr when it cannot open the file, and the next file opened would take its
                descriptor. A log that cannot be written leaves the stderr the game was started with) */
             FILE *log = fopen(path, "w");
+            int redirected = 0;
             if (log) {
                 fclose(log);
-                if (freopen(path, "w", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
+                if (freopen(path, "w", stderr)) { setvbuf(stderr, NULL, _IONBF, 0); redirected = 1; }
             }
+            hos_crash_record_prepare(redirected ? path : NULL);
         } else hos_crash_record_prepare(NULL);   /* an externally supplied stderr, not the game's log */
     }
     hos_log("longshot %s", LONGSHOT_VERSION);   /* (the log's first line: which build a report comes from) */

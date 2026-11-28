@@ -1,7 +1,8 @@
-//! Longshot's logo files from one picture: `assets/longshot.png` (the picture fitted in a transparent 512 square,
-//! 8-bit RGBA, as the start-up screen's logo reads it) and `assets/longshot.ico` (that PNG at each of
-//! [`icon::SIZES`], the way the builder makes an exe's icon). Without a picture, it remakes the `.ico` from the PNG
-//! already there. `icon::tests::longshots_ico_is_its_png` checks the two agree.
+//! Longshot's logo files from one picture, the largest there is: `assets/longshot.png` (the picture fitted in a
+//! transparent 512 square, 8-bit RGBA, as the start-up screen's logo reads it) and `assets/longshot.ico` (the picture
+//! itself at each of [`icon::SIZES`], each resampled once from it, the way the builder makes an exe's icon). Without a
+//! picture, it remakes the `.ico` from the PNG already there. `icon::tests::longshots_ico_is_its_png` checks the two
+//! agree.
 //!
 //! ```text
 //! cargo run -p build-assets --example longshot_icon -- [<picture.png>] [--root <tree>]
@@ -28,12 +29,18 @@ fn main() {
         std::process::exit(1);
     };
     let png_path = root.join("assets/longshot.png");
-    if let Some(p) = picture {
-        let bytes = std::fs::read(&p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
-        let im = icon::decode(&bytes, "the picture").unwrap_or_else(|e| fail(&e));
-        std::fs::write(&png_path, icon::square(&im, 512).png()).unwrap_or_else(|e| fail(&e));
-    }
-    let bytes = std::fs::read(&png_path).unwrap_or_else(|e| fail(&format!("{}: {e}", png_path.display())));
-    let im = icon::decode(&bytes, "assets/longshot.png").unwrap_or_else(|e| fail(&e));
+    let im = match picture {
+        Some(p) => {
+            let bytes = std::fs::read(&p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+            let im = icon::decode(&bytes, "the picture").unwrap_or_else(|e| fail(&e));
+            std::fs::write(&png_path, icon::square(&im, 512).png()).unwrap_or_else(|e| fail(&e));
+            im
+        }
+        None => {
+            let bytes = std::fs::read(&png_path).unwrap_or_else(|e| fail(&format!("{}: {e}", png_path.display())));
+            icon::decode(&bytes, "assets/longshot.png").unwrap_or_else(|e| fail(&e))
+        }
+    };
+    // (each size from the picture itself: one resampling, not the 512 PNG's again)
     std::fs::write(root.join("assets/longshot.ico"), icon::ico_of(&icon::images_of(&im))).unwrap_or_else(|e| fail(&e));
 }

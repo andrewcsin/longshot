@@ -391,7 +391,7 @@ id = "dynamic_resolution"
 type = "toggle"
 default = true
 label = "Dynamic resolution"
-help = "Lets the game lower the 3D resolution automatically when the GPU is busy."
+help = "Lets the renderer adjust the 3D resolution automatically between 50% and 100% when the GPU is busy, including with frame generation."
 store = "run"
 codec = "view"
 place = { tab = "graphics", after = "handheld_profile", order = 35 }

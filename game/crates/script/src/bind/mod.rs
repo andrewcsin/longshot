@@ -1119,6 +1119,10 @@ impl CallHost for CallHostImpl<'_> {
     fn kept_as(&mut self, key: &str) {
         self.m.bind.borrow_mut().call.kept_as = Some(key.to_owned());
     }
+
+    fn frame_cpu_ns(&self) -> Option<i64> {
+        Some(self.m.frame_spent_ns())
+    }
 }
 
 /// What a native member's call came to ([`native_call`]): its result, and the promise it made (or why it could not).
@@ -1170,6 +1174,10 @@ impl CallHost for NativeCallHost<'_> {
 
     fn kept_as(&mut self, key: &str) {
         self.inner.kept_as(key);
+    }
+
+    fn frame_cpu_ns(&self) -> Option<i64> {
+        self.inner.frame_cpu_ns()
     }
 }
 

@@ -296,6 +296,11 @@ pub trait CallHost {
     fn kept_as(&mut self, key: &str) {
         let _ = key;
     }
+    /// The CPU (ns) the calling mod's script has run this frame so far, this call's included; `None` where nothing
+    /// counts it.
+    fn frame_cpu_ns(&self) -> Option<i64> {
+        None
+    }
 }
 
 /// One call into the API.

@@ -9,6 +9,7 @@
 // It is one function expression (no `;` after it), called once a mod with:
 //
 //   native  the host's part (game/crates/script/src/natives.rs, the "ui" group): commit(ops) -> bool, onEvents(fn),
+//           frameCpuMs() (the mod's script CPU this frame so far, the render slice's; null or absent: the wall clock),
 //           and when the host has them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
 //           ({get(id), set(id, value), onChange(fn), spec(id)}: longshot/settings' get and set, fn subscribed to its
 //           changed event, called with its payload { id, by } or, from an older host, the id, and a declared setting's
@@ -48,11 +49,15 @@
   const UI_PERMISSIONS = ["ui.hud", "ui.window", "ui.settings"];
   const MAX_ID = 2147483647;
   const RENDER_PASSES = 50;   // re-renders of one flush before it is called an update loop
-  // A flush renders for SLICE_MS at most (the clock's, whole ms): past it, a component still to render (made, or given
-  // new props) renders at the next flush, its host nodes as they were till then, so a page built whole, or a big tree
-  // drawn again, takes a few frames and no flush runs past the 5 ms a callback may (its commit after it). Each flush
-  // renders at least one fiber, so it always gets there.
-  const SLICE_MS = 2;
+  // A flush renders until the mod's script has run SLICE_CPU_MS of CPU this frame (native frameCpuMs: what the frame's
+  // 2 ms warning counts, every callback of the frame and the flush's reads included), looked at every SLICE_LOOK
+  // renders: past it, a component still to render (made, or given new props) renders at the next flush, its host nodes
+  // as they were till then, so a page built whole, or a big tree drawn again, takes a few frames and the frame, its
+  // commit and the collector after the slice, stays under the warning. Each flush renders at least one fiber, so it
+  // always gets there. (With no frameCpuMs, the wall clock's whole ms: SLICE_MS of it.)
+  const SLICE_CPU_MS = 1, SLICE_LOOK = 4, SLICE_MS = 1;
+  const BY_CPU = hasOwn.call(native, "frameCpuMs") && typeof native.frameCpuMs === "function"
+    && typeof native.frameCpuMs() === "number";
   // (under mod test's fake game, a count of components instead (native sliceFibers, 0 in the game): the wall clock's
   //  2 ms is stretched by a busy PC, so a test's page took more frames there; a count is the same on every PC)
   const SLICE_FIBERS = hasOwn.call(native, "sliceFibers") && typeof native.sliceFibers === "function"
@@ -138,6 +143,7 @@
   const deferred = new SetC();    // components left for the next flush, the slice spent (rendered then, as dirty)
   let sliceEnd = 0;
   let sliceRenders = 0;   // (the components rendered in this slice: SLICE_FIBERS's count)
+  let sliceLooked = 0, sliceSpent = false;   // (BY_CPU: the renders at the last look at the frame's CPU, and its answer)
   const roots = new SetC();       // live mounts
   const mountDirty = new SetC();  // mounts whose surface state changes (open, close)
   const gameWatchers = new SetC(); // useGame hooks: {fiber, hook}
@@ -861,9 +867,18 @@
 
   /** Whether this flush's render slice is spent */
   function overSlice() {
+    if (sliceEnd === 0)
+      return false;
     if (SLICE_FIBERS > 0)
-      return sliceEnd !== 0 && sliceRenders >= SLICE_FIBERS;
-    return sliceEnd !== 0 && DateNow() >= sliceEnd;
+      return sliceRenders >= SLICE_FIBERS;
+    if (!BY_CPU)
+      return DateNow() >= sliceEnd;
+    // (spent stays spent; looked at again only SLICE_LOOK renders after the last look)
+    if (sliceSpent || sliceRenders < sliceLooked + SLICE_LOOK)
+      return sliceSpent;
+    sliceLooked = sliceRenders;
+    sliceSpent = native.frameCpuMs() >= SLICE_CPU_MS;
+    return sliceSpent;
   }
 
   function defer(f) {
@@ -1799,6 +1814,8 @@
       deferred.clear();
       sliceEnd = DateNow() + SLICE_MS;
       sliceRenders = 0;
+      sliceLooked = 0;
+      sliceSpent = BY_CPU && native.frameCpuMs() >= SLICE_CPU_MS;
       let renders = 0;
       for (let pass = 0; dirty.size; pass++) {
         if (renders && overSlice()) {   // (the rest at the next flush)

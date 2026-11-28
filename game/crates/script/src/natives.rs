@@ -147,6 +147,7 @@ pub static NATIVES: &[NativeSpec] = &[
     },
     ui(NativeGroup::Ui, "showGameHud", 1, show_game_hud),
     ui(NativeGroup::Ui, "sliceFibers", 0, slice_fibers),
+    ui(NativeGroup::Ui, "frameCpuMs", 0, frame_cpu_ms),
     // (the inspector and the loader's switches, a system mod's: api::services::inspect)
     tg("inspect", 0, false, inspect),
     tg("logs", 1, false, logs),
@@ -164,6 +165,14 @@ pub const FAKE_SLICE_FIBERS: i64 = 24;
 #[allow(clippy::unnecessary_wraps, reason = "a native member's call")]
 fn slice_fibers(_s: &Services, _cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
     Ok(Value::Int(if host_sys::FAKE { FAKE_SLICE_FIBERS } else { 0 }))
+}
+
+/// UI's `frameCpuMs()`: the CPU (ms, fractional) the mod's script has run this frame so far, this call's included, or
+/// `null` where nothing counts it: the reconciler ends its render slice by it, as the frame's warning counts.
+#[allow(clippy::unnecessary_wraps, reason = "a native member's call")]
+fn frame_cpu_ms(_s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
+    #[allow(clippy::cast_precision_loss, reason = "a frame's ns, far under 2^52")]
+    Ok(cx.host.frame_cpu_ns().map_or(Value::Null, |ns| Value::Number(ns as f64 / 1e6)))
 }
 
 /// UI's `commit(ops)`: a batch of the next channel (its JSON text) checked whole; `false` refused (a fault).

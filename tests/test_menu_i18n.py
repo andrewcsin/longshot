@@ -223,6 +223,10 @@ class MenuI18nTests(unittest.TestCase):
             "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
             "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under the display's refresh (116 "
             "FPS at 120 Hz).",
+            "Through NVIDIA Streamline: the driver paces the frames for less latency.",
+            "Through NVIDIA Streamline, the GPU's clocks kept up. With V-Sync On or Auto, the frames shown stay just under the "
+            "display's refresh (116 FPS at 120 Hz).",
+            "Through NVIDIA Streamline: the driver paces the frames for less latency, and the GPU's clocks are kept up.",
         )
         self.assertEqual(len(self.tables), 13)
         for text in texts:

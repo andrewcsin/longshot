@@ -655,6 +655,8 @@ def run_one(plan, side, k, pinned):
     trace = trace_path(s["runtime"])
     if os.path.exists(trace):
         os.remove(trace)
+    # (made here: main's game writes the trace to diagnostics/logs/ in an organized folder but makes only logs/)
+    os.makedirs(os.path.dirname(trace), exist_ok=True)
     opts, no_env, live = os.path.join(d, "options.ini"), os.path.join(d, "empty-env.txt"), os.path.join(d, "live.txt")
     shutil.copyfile(pinned, opts)
     open(no_env, "w").close()

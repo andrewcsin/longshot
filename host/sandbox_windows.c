@@ -20,7 +20,7 @@
      caches and the NFC tags', and write in place on the settings file, the profile's profile.json, the mods' items journal and language.txt
      (host/sandbox_win_plan.h has the list and its rules). An ACE there already is left; one added is written to
      %LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt (a folder no grant reaches, so the container cannot change the
-     record), and `longshot-game-process --sandbox-revoke` (for the launcher, at uninstall or when the player turns the sandbox off) takes
+     record), and `longshot-game --sandbox-revoke` (for the launcher, at uninstall or when the player turns the sandbox off) takes
      those back from the container's SID, derived from its name, and deletes the profile.
    - A drive with no ACLs (FAT32, exFAT) is skipped, its files said not protected from mods, and the confined game first
      checks it can read what it needs (LONGSHOT_SANDBOX_NEEDS): when it cannot, it ends with SBXW_NEED_EXIT and the start
@@ -513,7 +513,7 @@ static void record_prune(const char *dir, const char *path, const SbxwPlan *plan
     say("sandbox: %d grants of an older start taken back (the broker opens those folders now)%s", taken,
         kept_back ? "; some could not be, and stay in the record for --sandbox-revoke" : "");
 }
-/* `longshot-game-process --sandbox-revoke`: the grants the record lists taken back from the container (its SID derived from its name,
+/* `longshot-game --sandbox-revoke`: the grants the record lists taken back from the container (its SID derived from its name,
    never taken from the record), but what the never list holds; the record and the profile deleted. 0 done, 1 some could not
    be, 2 no record */
 static int revoke_all(void) {

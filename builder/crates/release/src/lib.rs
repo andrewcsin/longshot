@@ -119,11 +119,14 @@ pub fn platform() -> &'static str {
     if cfg!(windows) { "windows-x64" } else { "linux-x64" }
 }
 
-/// The program's name in a version folder for a platform: `Longshot.exe` (windowed) or `Longshot.x86_64` (play.rs's
+/// The Linux program's name in a version folder from before it was `Longshot`, still found there.
+pub const OLD_LINUX_NAME: &str = "Longshot.x86_64";
+
+/// The program's name in a version folder for a platform: `Longshot.exe` (windowed) or `Longshot` (play.rs's
 /// names).
 #[must_use]
 pub fn program_name(platform: &str) -> &'static str {
-    if platform == "windows-x64" { "Longshot.exe" } else { "Longshot.x86_64" }
+    if platform == "windows-x64" { "Longshot.exe" } else { "Longshot" }
 }
 
 #[cfg(test)]

@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn the_tile_plays_the_profile_given_with_play_first_when_the_program_needs_it() {
-        let named = Path::new("/v/Longshot.x86_64");
+        let named = Path::new("/v/Longshot");
         assert_eq!(launch_options(named, None), "", "by its name, no arguments: it plays the default profile");
         let p = launch_options(named, Some(Path::new("/p/my profile")));
         assert_eq!(p, "--profile \"/p/my profile\"");

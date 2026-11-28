@@ -5,7 +5,7 @@ and what could wait or take a cheaper path.
     python -I scripts/coverage/cover.py report <run folder> [--gen DIR | --csize FILE] [--json]
     python -I scripts/coverage/cover.py compare <listed run> <played run> [--csize FILE]
 
-run: starts <game folder>\\longshot-game-process.exe the way the launcher's Play does (that folder as the working folder, no arguments)
+run: starts <game folder>\\longshot-game.exe the way the launcher's Play does (that folder as the working folder, no arguments)
 with cover_dll.c loaded before its entry point, then waits for the game to end (or --seconds, then stops it). Nothing is built
 again: the lifted functions are found in the exe's own symbol table (f_<guest address>), and the DLL is compiled from
 cover_dll.c with the launcher's clang (llvm-mingw). Marks: press Ctrl+Alt+M (in the game too; Windows' default sound says it
@@ -180,7 +180,7 @@ def read_cover(path):
     return start, list(struct.unpack_from("<%dI" % n, data, 24)), seen
 
 
-GAME_EXE = "longshot-game-process.exe"   # (the Windows game, build_core::game_layout::program_name)
+GAME_EXE = "longshot-game.exe"   # (the Windows game, build_core::game_layout::program_name)
 
 
 def run(a):

@@ -25,11 +25,11 @@
 // and with Streamline that start is sl.common's, when the device is made. So the folders vk_dlss.cpp names for DLSS's
 // runtime go to Streamline too (dlssg_load's pathsToPlugins, after the plugins' own folder): without them NGX did not look in
 // the game folder's ngx\, and DLSS and DLAA failed with 0xbad00004 (feature not found) unless nvngx_dlss.dll was also beside
-// longshot-game-process.exe or NGX had a DLSS of its own downloads (C:\ProgramData\NVIDIA\NGX\models).
+// longshot-game.exe or NGX had a DLSS of its own downloads (C:\ProgramData\NVIDIA\NGX\models).
 //
 // Streamline's binaries are NVIDIA's, under NVIDIA's licenses (the SDK's license.txt, nvngx_dlss.license.txt and
 // reflex.license.txt), never part of Longshot: scripts/fetch.py streamline --game copies them from the SDK's bin/x64 beside
-// longshot-game-process.exe (sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll, nvngx_dlssg.dll,
+// longshot-game.exe (sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll, nvngx_dlssg.dll,
 // NvLowLatencyVk.dll), and sl.interposer.dll is loaded only on a PC with an NVIDIA GPU and with NVIDIA's valid signature.
 // Streamline's own log goes to sl.log in the game folder, its warnings and errors to longshot_log.txt too.
 #ifdef LONGSHOT_SL   // (sl_security.h's signature check needs Windows 8's WinTrust declarations: before the first windows.h)
@@ -274,7 +274,7 @@ void sl_log(sl::LogType type, const char* msg) {
         }
         if (m.find("Not all override plugins available") != std::string::npos && !kept.exchange(true)) {
             logf("vk: Streamline: NVIDIA's override of its plugins is not complete on this PC: Streamline keeps the "
-                 "plugins beside longshot-game-process.exe");
+                 "plugins beside longshot-game.exe");
         }
         return;
     }

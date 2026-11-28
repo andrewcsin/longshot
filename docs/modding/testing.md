@@ -130,10 +130,10 @@ profile in it and prints the results the way `mod test` does; `Longshot.exe mod 
 `mod run` started ([the tools](tools.md#test)). Or start it yourself with the mod's folder:
 
 ```sh
-./Longshot.x86_64 -- --mod-tests ~/mods/my-mod    # or HOS_MOD_TESTS=~/mods/my-mod ./Longshot.x86_64
+./Longshot -- --mod-tests ~/mods/my-mod    # or HOS_MOD_TESTS=~/mods/my-mod ./Longshot
 ```
 
-(`Longshot.x86_64` is Longshot's own program, `Longshot.exe` on Windows: it starts the game with the arguments after `--`.) Nothing is built first: the game
+(`Longshot` is Longshot's own program, `Longshot.exe` on Windows: it starts the game with the arguments after `--`.) Nothing is built first: the game
 compiles your `src/` and your tests as it loads them. `HOS_HEADLESS=1` runs it with no window. In a Longshot checkout,
 `python -I scripts/dev.py game-tests <mod folder> [--save NAME] [--window]` does it for you, from a copy of a repository
 save, as one job of the PC's queue, and prints the results the way `mod test` does ([run the game for a

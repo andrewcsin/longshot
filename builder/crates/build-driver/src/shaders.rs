@@ -1237,7 +1237,7 @@ mod tests {
         std::fs::write(
             &driver,
             format!(
-                "#!/bin/sh\n[ \"$(basename \"$0\")\" = longshot-game-process ] && [ -f longshot_vk.so ] && [ -f longshot_shaders.bin ] || exit 9\n\
+                "#!/bin/sh\n[ \"$(basename \"$0\")\" = longshot-game ] && [ -f longshot_vk.so ] && [ -f longshot_shaders.bin ] || exit 9\n\
                  echo '@@progress 0.5'\necho made > cache/longshot_programs.bin\necho ' more' >> cache/longshot_pipelines.bin\n\
                  echo '@@done shaders'\nexit {exit}\n"
             ),

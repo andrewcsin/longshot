@@ -24,8 +24,8 @@ mods in the game folder's `system_mods/` load either way.
 
 ## Who starts the game, and how long it lives
 
-The builder is Longshot (`Longshot.exe`, `Longshot.x86_64`): it is the program a player starts, and the only one that
-starts the game process (`builds/<build>/longshot-game-process[.exe]`). Started any other way, the game process says so
+The builder is Longshot (`Longshot.exe`, `Longshot`): it is the program a player starts, and the only one that
+starts the game process (`builds/<build>/longshot-game[.exe]`). Started any other way, the game process says so
 and ends before anything of it runs ([build](build.md#only-the-builder-starts-the-game)). The game ends with the
 builder: `PR_SET_PDEATHSIG` on Linux, the builder's kill-on-close job on Windows (the game no longer breaks away from
 it), and the channel's end closing. The sandbox below is still applied by the game process itself (Linux) or its
@@ -352,14 +352,14 @@ Or a kernel 7.1 or newer, where Landlock closes the sockets without a namespace.
 unconfined, the player's own choice. No switch turns the private folders off on their own: where they can be made they
 are, every run below ABI 9.
 
-The AppArmor profile, in `/etc/apparmor.d/longshot` (with the path of your `longshot-game-process` executable; the log's line names it),
+The AppArmor profile, in `/etc/apparmor.d/longshot` (with the path of your `longshot-game` executable; the log's line names it),
 then `sudo apparmor_parser -r /etc/apparmor.d/longshot`:
 
 ```
 abi <abi/4.0>,
 include <tunables/global>
 
-profile longshot /home/you/Games/Longshot/longshot-game-process flags=(unconfined) {
+profile longshot /home/you/Games/Longshot/longshot-game flags=(unconfined) {
   userns,
 }
 ```
@@ -439,7 +439,7 @@ ProgramData, a drive's root), and nothing on a network share. A grant added is w
 `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`, one record for the PC; no grant reaches that folder or one above it,
 so the container can neither change the record nor remove it. A grant an older start made on the player's folders (the
 game folder, the user folder, a profile's: before the broker served them) is taken back at the next start and dropped
-from the record (`sandbox: N grants of an older start taken back`). `longshot-game-process.exe --sandbox-revoke` takes back every grant
+from the record (`sandbox: N grants of an older start taken back`). `longshot-game.exe --sandbox-revoke` takes back every grant
 the record lists and deletes the container's profile: the launcher runs it at uninstall, or when the player turns the
 sandbox off. It takes back only the container's own ACEs (its SID comes from its name, `Longshot.Game`, never from the
 record) and never touches a path at or above the folders above.

@@ -73,8 +73,8 @@ It also writes two files for browser viewers (both read the file locally, nothin
 Traces are several MB a minute; `--from-s`/`--to-s` keep the part that matters, `--no-trace` writes none.
 
 **Symbols.** The scripts name frames from the same build: `--maps <folder>`, else the game folder the profile is in
-(Linux: `longshot-game-process` and `longshot_vk.so` beside it), else `RX_MAPS=<folder>` (Windows: a folder with that
-build's `longshot-game-process.map` and `longshot_vk.map`). Without them frames stay `module+offset`.
+(Linux: `longshot-game` and `longshot_vk.so` beside it), else `RX_MAPS=<folder>` (Windows: a folder with that
+build's `longshot-game.map` and `longshot_vk.map`). Without them frames stay `module+offset`.
 
 **Cost.** The sampler interrupts every thread every 2 ms, and pass timing makes the GPU finish each pass before the next.
 Read the GPU numbers as shares, not as an unprofiled frame's time, and never take frame-rate numbers from this mode.

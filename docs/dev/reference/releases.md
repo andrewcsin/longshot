@@ -22,7 +22,7 @@ One Forgejo release of MagicBeanDev/Longshot: a tag, a page with the notes, and 
 | `longshot-builder-<v>-linux-x64`, `longshot-builder-<v>-windows-x64.exe` | the builder, one self-contained program per platform (about 162 MB and 99 MB): the sources it builds the game from (`host/`, `gpu/`, the `third_party/` and assets the build reads, `VERSION`), the prebuilt third-party objects and the build tools, in one pack appended to the program after it is linked ([what it carries](builder.md#what-a-release-carries)) |
 | `longshot-builder-<from>-to-<v>-<platform>.zst-patch` | a delta to it from each of the channel's last 5 releases, and a nightly's from the latest stable with the platform's file too (a player on a stable who switches to nightlies): `zstd --patch-from=<that release's file> --long=30`, about 760 KB for a one-file change |
 | `longshot-builder-<v>-<platform>.json` | the manifest: the full file's name, size and SHA-256, and each delta's, with the file it applies to |
-| `longshot-builder-<v>-<platform>-recomplauncher.zip` | for [RecompLauncher](#recomplauncher): the same program, as `Longshot.exe` (made a windowed program) or `Longshot.x86_64`, and `recomplauncher.json`, stored |
+| `longshot-builder-<v>-<platform>-recomplauncher.zip` | for [RecompLauncher](#recomplauncher): the same program, as `Longshot.exe` (made a windowed program) or `Longshot`, and `recomplauncher.json`, stored |
 | `SHA256SUMS`, `SHA256SUMS.sig` | each file's SHA-256 (`sha256sum` format), and its signature by the release key |
 
 A release carries no game and no Vulkan back end: the player's own build compiles the back end from the sources for
@@ -444,16 +444,16 @@ player adds the zip to it by hand.
 RecompLauncher's [Recomp Standards](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#recomp-standards)
 ask for one program, the one players start, that builds the game when it must and then runs it, and that is not named
 a builder: with Easy Setup off, and from a shortcut or a Steam entry, RecompLauncher starts the release's program with
-its `start` arguments. So the zip holds longshot-builder once, as `Longshot.exe` on Windows and `Longshot.x86_64` on
+its `start` arguments. So the zip holds longshot-builder once, as `Longshot.exe` on Windows and `Longshot` on
 Linux, and `start` and `prepare` both run it. The install folder is a version folder
 ([play](build.md#play-the-version-folder-and-the-profile)), and the player's profile is `{config}/Longshot`
 (`%APPDATA%\Longshot` on Windows, where the game kept its saves before; `~/.config/Longshot` on Linux):
 
 | Where | What it is |
 |---|---|
-| `{install}/Longshot.exe` / `Longshot.x86_64` | longshot-builder: the program players start, and the build step |
+| `{install}/Longshot.exe` / `Longshot` | longshot-builder: the program players start, and the build step (an install from before names the Linux one `Longshot.x86_64`: found and played by that name too, `play::OLD_LINUX_NAME`) |
 | `{install}/recomplauncher.json` | this profile of RecompLauncher's |
-| `{install}/builds/default/` | the game folder the build makes: the game (`longshot-game-process`, `longshot-game-process.exe`), its record, `logs/` |
+| `{install}/builds/default/` | the game folder the build makes: the game (`longshot-game`, `longshot-game.exe`), its record, `logs/` |
 | `{install}/cache/` | the builder's cache (tools, work folders, stores), the version folder's own |
 | `{config}/Longshot/profile.json` | the player's profile: the copy (`game`) and the upscalers, beside the Mod API's keys |
 | `{config}/Longshot/settings/settings.ini` | the game's settings (from `LONGSHOT_PROFILE`): RecompLauncher's `config` |
@@ -461,7 +461,7 @@ Linux, and `start` and `prepare` both run it. The install folder is a version fo
 
 - **Play** (`start`: `Longshot.exe --profile {config}/Longshot`): longshot-builder plays (`src/play.rs`,
   `build_driver::play`): the fast check, `update` only when it says so (the log in
-  `builds/default/logs/longshot_update.log`), then `builds/default/longshot-game-process` with every other argument and
+  `builds/default/logs/longshot_update.log`), then `builds/default/longshot-game` with every other argument and
   `LONGSHOT_PROFILE` in its environment (the game's saves are the profile's `saves/`, its settings its `settings/settings.ini`). It waits for the game and its exit status is the game's; a game that asked to be built again over its channel and exited 0 is an update and a new start. A profile with no copy and none chosen exits 120; a build or a
   start that failed exits 121; a second start of a profile whose game runs (or is being built) exits 123 with
   `--output text` (the profile's lock, [one copy per profile](build.md#one-copy-per-profile)). An update that failed of a folder that has its game says why and then starts the game it

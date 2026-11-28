@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn the_runs_settings_are_taken_from_the_command_line() {
         let (sets, files) = run_settings_of(&args(&[
-            "longshot-game-process",
+            "longshot-game",
             "--set",
             "system/graphics:vsync=on",
             "--romfs",
@@ -207,28 +207,28 @@ mod tests {
         ]));
         assert_eq!(sets, ["system/graphics:vsync=on", "a=1"]);
         assert_eq!(files, ["x.toml"]);
-        assert_eq!(tool_command(&args(&["longshot-game-process", "--set", "a=1"])), None, "the game starts");
+        assert_eq!(tool_command(&args(&["longshot-game", "--set", "a=1"])), None, "the game starts");
     }
 
     #[test]
     fn only_the_tools_command_lines_are_taken() {
-        assert_eq!(tool_command(&args(&["longshot-game-process"])), None);
-        assert_eq!(tool_command(&args(&["longshot-game-process", "--romfs", "x"])), None);
-        assert_eq!(tool_command(&args(&["longshot-game-process", "--help"])), Some(0));
-        assert_eq!(tool_command(&args(&["longshot-game-process", "--version"])), Some(0));
+        assert_eq!(tool_command(&args(&["longshot-game"])), None);
+        assert_eq!(tool_command(&args(&["longshot-game", "--romfs", "x"])), None);
+        assert_eq!(tool_command(&args(&["longshot-game", "--help"])), Some(0));
+        assert_eq!(tool_command(&args(&["longshot-game", "--version"])), Some(0));
     }
 
     #[test]
     fn longshot_mod_points_at_the_builder() {
-        assert_eq!(tool_command(&args(&["longshot-game-process", "mod", "check"])), Some(2));
+        assert_eq!(tool_command(&args(&["longshot-game", "mod", "check"])), Some(2));
     }
 
     #[test]
     fn game_mod_tool_reads_a_c_command_line() {
-        let a = [c"longshot-game-process".as_ptr(), c"--help".as_ptr()];
+        let a = [c"longshot-game".as_ptr(), c"--help".as_ptr()];
         // SAFETY: two C strings.
         assert_eq!(unsafe { game_mod_tool(2, a.as_ptr()) }, 0);
-        let b = [c"longshot-game-process".as_ptr(), c"--romfs".as_ptr()];
+        let b = [c"longshot-game".as_ptr(), c"--romfs".as_ptr()];
         // SAFETY: two C strings.
         assert_eq!(unsafe { game_mod_tool(2, b.as_ptr()) }, -1);
         // SAFETY: null is refused before it is read.

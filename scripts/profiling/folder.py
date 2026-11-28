@@ -52,8 +52,8 @@ def default_maps(d):
     """the build's symbols for a profile folder d: the game folder it is in (<d>/../..) when that holds the binaries or maps,
     else RX_MAPS"""
     game = os.path.dirname(os.path.dirname(os.path.abspath(d)))
-    if any(os.path.exists(os.path.join(game, m)) for m in ("longshot-game-process", "longshot_vk.so",
-                                                               "longshot-game-process.map", "longshot_vk.map")):
+    if any(os.path.exists(os.path.join(game, m)) for m in ("longshot-game", "longshot_vk.so",
+                                                               "longshot-game.map", "longshot_vk.map")):
         return game
     return os.environ.get("RX_MAPS")
 

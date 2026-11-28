@@ -10,8 +10,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BUILD = os.path.join(ROOT, "build-windows" if os.name == "nt" else "build-linux", "dev-work", "build")   # (dev.py game's)
 
 # The modules whose frames are Longshot's own code (the game and the runtime, the renderer): Windows, then Linux
-# (longshot-game-process: build_core::game_layout::program_name; longshot: an older build's, in its captures)
-GAME_MODS = ("longshot-game-process.exe", "longshot-game-process", "longshot.exe", "longshot")
+# (longshot-game: build_core::game_layout::program_name; longshot: an older build's, in its captures)
+GAME_MODS = ("longshot-game.exe", "longshot-game", "longshot.exe", "longshot")
 VK_MODS = ("longshot_vk.dll", "longshot_vk.so")
 RUN_MODS = GAME_MODS + VK_MODS
 OURS = tuple(m + ":" for m in RUN_MODS)   # (a frame of ours, named)
@@ -137,11 +137,11 @@ def load_symbols(folder=None):
     of the Windows build, the binaries of the Linux one"""
     folder = folder or os.environ.get("RX_MAPS", BUILD)
     maps = {}
-    for mod in ("longshot_vk.dll", "longshot-game-process.exe", "longshot.exe"):
+    for mod in ("longshot_vk.dll", "longshot-game.exe", "longshot.exe"):
         mp = os.path.join(folder, mod[:-4] + ".map")
         if os.path.exists(mp):
             maps[mod] = load_map(mp, 0x180000000 if mod.endswith(".dll") else 0x140000000)
-    for mod in ("longshot_vk.so", "longshot-game-process", "longshot"):
+    for mod in ("longshot_vk.so", "longshot-game", "longshot"):
         b = os.path.join(folder, mod)
         if os.path.isfile(b):
             try:

@@ -32,7 +32,7 @@ whether each started, and why not.
   build then downloads NVIDIA's SDK and puts DLSS's and DLSS Frame Generation's runtimes in the game folder's `ngx`
   folder. An update keeps them. A Windows game built from source with NVIDIA Streamline's SDK
   (`LONGSHOT_SL_SDK`, [setup](../dev/setup.md#upscaler-sdks-optional)), with Streamline's files put beside
-  `longshot-game-process.exe` by `scripts/fetch.py streamline --game`, shows DLSS Frame Generation's frames through it; `RX_VK_DLSSG=0` in `longshot_env.txt` leaves
+  `longshot-game.exe` by `scripts/fetch.py streamline --game`, shows DLSS Frame Generation's frames through it; `RX_VK_DLSSG=0` in `longshot_env.txt` leaves
   Streamline out. The launcher's builds do not have it yet. On Linux, NVIDIA's library loads the `ngx` folder's
   runtimes only from a folder whose whole path is plain ASCII: for a game folder such as `~/Games/Longshot-Café`, the
   menu says so; copy `libnvidia-ngx-dlss*.so.*` from its `ngx` folder into `~/.local/share/longshot/ngx`.
@@ -49,7 +49,7 @@ whether each started, and why not.
   cannot force it, so Auto is used.
 - **Intel XeSS** (Windows): turn on **XeSS** in the launcher's build settings. It shows Intel's license first, then
   fetches Intel's `libxess.dll` into the game folder; a newer one from a recent
-  [Intel XeSS SDK](https://github.com/intel/xess/releases) release, put beside `longshot-game-process.exe` by hand, is kept. It
+  [Intel XeSS SDK](https://github.com/intel/xess/releases) release, put beside `longshot-game.exe` by hand, is kept. It
   runs on Intel Arc and Iris Xe GPUs, and on other GPUs whose Vulkan driver has what XeSS needs. There is no XeSS for
   Linux.
 
@@ -91,9 +91,9 @@ The switches worth knowing as a player are on the pages that need them ([common 
 
 ## Start the game from the command line
 
-The game itself is `longshot-game-process.exe` on Windows and `longshot-game-process` on Linux, in the game folder
+The game itself is `longshot-game.exe` on Windows and `longshot-game` on Linux, in the game folder
 (`builds/default/` beside `Longshot.exe`), and only `Longshot.exe` starts it: `Longshot.exe` checks the game is up to
-date and starts it with your profile. Start `Longshot.exe` (`Longshot.x86_64` on Linux), with the game's arguments after
+date and starts it with your profile. Start `Longshot.exe` (`Longshot` on Linux), with the game's arguments after
 `--` (`Longshot.exe -- --romfs D:\romfs`). When the game needs a build (a mod with code was turned on), it asks `Longshot.exe` to build it again and `Longshot.exe` starts it again ([updates and saves](updates-and-saves.md#the-folder-you-start-longshot-from)).
 
 | Argument | What it does |
@@ -105,7 +105,7 @@ date and starts it with your profile. Start `Longshot.exe` (`Longshot.x86_64` on
 
 ```sh
 cd ~/Games/Longshot
-./Longshot.x86_64 -- --user "$HOME/longshot-data"
+./Longshot -- --user "$HOME/longshot-data"
 ```
 
 ## The builder from the command line

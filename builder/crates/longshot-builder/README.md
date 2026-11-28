@@ -17,7 +17,7 @@ with. It parses the command line and hands the work to `build-driver`.
   longshot-builder share <folder> [--out <dir>]              (the pipeline list's zip)
   longshot-builder sources | perf-report | stamps
   longshot-builder play [--game <copy>] [game arguments]     (the folder beside it updated, then the game; by the name
-                                                             Longshot.exe or Longshot.x86_64 with no command: src/play.rs;
+                                                             Longshot.exe or Longshot with no command: src/play.rs;
                                                              one game per profile: src/single.rs)
   longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove]   (a Steam tile: src/steam_cmd.rs)
   longshot-builder doctor [--profile <dir>]                  (what could stop Longshot here, with fixes: src/doctor.rs)

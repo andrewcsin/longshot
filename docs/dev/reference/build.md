@@ -158,7 +158,7 @@ folder of the player's), given a **profile** (the player's folder: their copy of
 later their mods: [profiles](profiles.md)).
 
 ```text
-<version>/Longshot.exe | Longshot.x86_64   the builder (a release's longshot-builder): the program players start
+<version>/Longshot.exe | Longshot   the builder (a release's longshot-builder): the program players start
 <version>/builds/default/                  the game folder it builds (its record, longshot_build.json, inside)
 <version>/builds/<stamp>/                  (the Mod API) the game folder of a profile's code mods, by their stamp
 <version>/profile/                         the existing portable profile, or the default on Windows
@@ -190,7 +190,7 @@ launcher, and the mods are the profile's (a build or an update without one takes
 ### Play
 
 Started with no arguments in a version folder (a `builds/` or `profile/` beside the program, by any name), as
-`longshot-builder play`, with `--profile <dir>` first, or as `Longshot.exe` or `Longshot.x86_64` with no builder
+`longshot-builder play`, with `--profile <dir>` first, or as `Longshot.exe` or `Longshot` with no builder
 command first, the builder plays:
 
 1. The builder reads `profile.json` from `--profile <dir>` when supplied. On fresh Linux installations the default is `$XDG_DATA_HOME/longshot/profiles/default` (usually `~/.local/share/longshot/profiles/default`). Fresh Windows versions use `%LOCALAPPDATA%\Longshot\data\profiles\default`. A portable launcher's versions share the profile under its data directory. Previously populated per-version profiles stay in place when starting the standalone builder.
@@ -337,7 +337,7 @@ On this PC (Ryzen 9 7900X, RTX 3090, Linux) every check is `ok` with a profile n
 
 `longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...] [--platform
 linux-x64|windows-x64] [--output json|text|user]` installs a release's `longshot-builder` into a version folder, as
-`<out>/Longshot.x86_64` (Linux) or `<out>/Longshot.exe` (Windows, made a windowed program: play's names), with
+`<out>/Longshot` (Linux) or `<out>/Longshot.exe` (Windows, made a windowed program: play's names), with
 `longshot_release.json` beside it (the release, its channel and platform, the full file's name, size and SHA-256, the
 manifest's stamps). The launcher calls it for every version it installs; the steps and the delta rules are
 [releases](releases.md#deltas-applied)'s:
@@ -486,8 +486,8 @@ is dead (Linux) or older than 30 s (everywhere) is stale and taken by the next e
 
 ### Only the builder starts the game
 
-The builder is Longshot: the program a player starts is the builder (`Longshot.exe`, `Longshot.x86_64`), and the game
-process it builds is `builds/<build>/longshot-game-process` (`longshot-game-process.exe`), a name nobody takes for the
+The builder is Longshot: the program a player starts is the builder (`Longshot.exe`, `Longshot`), and the game
+process it builds is `builds/<build>/longshot-game` (`longshot-game.exe`), a name nobody takes for the
 game (`build_core::game_layout::program_name`). The game process runs only as the builder's child: started without the
 builder's channel (`LONGSHOT_BUILDER_CHANNEL`, below), it says "Start Longshot with Longshot.exe" (a message box on
 Windows; SDL's on Linux, stderr only with `HOS_HEADLESS`) and ends with 1, before anything of the game runs
@@ -526,7 +526,7 @@ longshot-builder from-source --archive <file.tar.gz> [--commit <40 hex>] --out <
 | `--commit <40 hex>` | The commit, by its full hash: its archive is downloaded from `<--url>/archive/<commit>.tar.gz`. With `--archive`, the commit the archive must name |
 | `--url <base>` | The repository, as Forgejo's API names it (https only). Default `https://git.magicbean.dev/api/v1/repos/MagicBeanDev/Longshot` (the web page's own `/archive/` is not served for a commit) |
 | `--archive <file>` | The commit's archive (git archive's `.tar.gz`, the commit in its pax header), given instead |
-| `--out <folder>` | The version folder: its `Longshot.x86_64` (Linux) or `Longshot.exe` (Windows, a windowed program) and `source.json`; anything else in it (`builds/`, `profile/`, `cache/`) is kept |
+| `--out <folder>` | The version folder: its `Longshot` (Linux) or `Longshot.exe` (Windows, a windowed program) and `source.json`; anything else in it (`builds/`, `profile/`, `cache/`) is kept |
 | `--name <version>` | The version's name the program carries (`--version`, the game's version line, the fast check's stamp): 1 to 64 of `[A-Za-z0-9._-]`. Default `source-<commit's first 8>`; the launcher passes its own (`pr-<number>-<commit's first 8>`) |
 | `--jobs N`, `--cache`, `--output` | As for a build. `--cache` holds everything it keeps ([below](#what-it-keeps)) |
 
@@ -564,7 +564,7 @@ It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
    with the release's flags (no path of this PC in it; Linux: linked by the tools' clang against their sysroot, glibc 2.35, with lld; Windows: by their llvm-mingw, the C runtime linked in).
    Then the pack, the game's Rust built from the source in its tree, is appended to it (`sources::attach`, as a release's; a source from before the pack was appended
    embeds it as it compiles, `LONGSHOT_SOURCES`, and is taken as it is). Its `--version` must name the pack (`pack_failed` otherwise: a source whose pack format changed needs a newer
-   builder). Then `<out>/Longshot.x86_64` (`Longshot.exe`) through a `.new` file, and `source.json`.
+   builder). Then `<out>/Longshot` (`Longshot.exe`) through a `.new` file, and `source.json`.
 
 Cargo and every compiler run at a low priority (nice 10; Windows' below-normal class), with as many cargo jobs as the
 memory free holds at about 1 GB each (`--jobs` the most: [the memory gate](#the-compiler-memory-gate)). None of the
@@ -579,7 +579,7 @@ running builder's own library goes in (`renhdrum_not_built`, a warning), or none
 ```json
 {"v": 1, "commit": "<40 hex>", "version": "<name>", "signed": false, "from": "<the archive's URL, or archive>",
  "archive_sha256": "...", "rust": "1.99.1", "built_by": "longshot-builder <the running builder's version>",
- "program": "Longshot.x86_64", "program_sha256": "...", "made": <Unix seconds>}
+ "program": "Longshot", "program_sha256": "...", "made": <Unix seconds>}
 ```
 
 Run again for the same commit and name with the program still the bytes `source.json` names, it does nothing but its
@@ -712,7 +712,7 @@ test's override: the launcher sets none of them.
 | `LONGSHOT_CARGO=<file>` | The cargo that compiles the game's Rust when the builder carries none for the tree ([what builds again](#what-builds-again)). Default: the PATH's |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
 | `--ngx-sdk <dir>` (`LONGSHOT_NGX_SDK`, for one release) | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
-| `LONGSHOT_SL_SDK=<dir>` | A developer's NVIDIA Streamline SDK (`scripts/fetch.py streamline`), for a Windows build with `--upscaler dlss`: the renderer with DLSS Frame Generation through Streamline (`-DLONGSHOT_SL` for `vk_dlssg.cpp` and `vk_dlssg_layer.cpp` alone); its runtime goes beside `longshot-game-process.exe` by `scripts/fetch.py streamline --game`, not by the builder. Unset, without `include/sl.h`, or a build without DLSS: built without it ([upscalers](upscalers.md#dlss-fg-through-streamline)) |
+| `LONGSHOT_SL_SDK=<dir>` | A developer's NVIDIA Streamline SDK (`scripts/fetch.py streamline`), for a Windows build with `--upscaler dlss`: the renderer with DLSS Frame Generation through Streamline (`-DLONGSHOT_SL` for `vk_dlssg.cpp` and `vk_dlssg_layer.cpp` alone); its runtime goes beside `longshot-game.exe` by `scripts/fetch.py streamline --game`, not by the builder. Unset, without `include/sl.h`, or a build without DLSS: built without it ([upscalers](upscalers.md#dlss-fg-through-streamline)) |
 | `LONGSHOT_VERSION=<name>` | The release's name. Default: a `VERSION` or `version.txt` file at the root, else `git describe` of the version tags |
 
 **The tools**

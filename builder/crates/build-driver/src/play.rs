@@ -1,7 +1,7 @@
 //! Play: the version folder players start Longshot from, and a profile (docs/dev/reference/build.md, "Play").
 //!
 //! ```text
-//! <version>/Longshot.exe | Longshot.x86_64   the builder (a release's longshot-builder): the program players start
+//! <version>/Longshot.exe | Longshot   the builder (a release's longshot-builder): the program players start
 //! <version>/builds/<build>/                  a game folder it builds (its record, crate::folder::RECORD_FILE, inside):
 //!                                            `default`, or the Mod API's stamp of a profile's code mods ([`mods_stamp`])
 //! <version>/profile/                         the default profile (`--profile <dir>` names another, anywhere)
@@ -33,7 +33,11 @@ use std::path::{Path, PathBuf};
 
 /// The names longshot-builder plays by with any arguments (RecompLauncher's zip, longshot-packager's `release
 /// recomplauncher`; recomplauncher.json's `start.program`), and has in a version folder.
-pub const NAMES: [&str; 2] = ["Longshot.exe", "Longshot.x86_64"];
+pub const NAMES: [&str; 2] = ["Longshot.exe", "Longshot"];
+
+/// The Linux program's name before it was `Longshot`: a version folder or install from then (or a launcher that still
+/// installs by it) is found and plays by it too, the one fallback.
+pub const OLD_LINUX_NAME: &str = "Longshot.x86_64";
 
 /// The profile's file in a profile folder.
 pub const PROFILE_FILE: &str = launcher_profile::FILE;

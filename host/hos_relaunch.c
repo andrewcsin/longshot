@@ -3,7 +3,7 @@
    the very end of that, instead of only exiting, the game is started again:
      Linux: the process becomes the game again (execve) with the arguments and the environment it started with
      (/proc/self/cmdline and /proc/self/environ: longshot_env.txt's lines are read again, not kept), so whatever waits
-     for it (the launcher, a stream, a test) still has it. The game is the game folder's longshot-game-process on disk (bin/longshot
+     for it (the launcher, a stream, a test) still has it. The game is the game folder's longshot-game on disk (bin/longshot
      in a folder an older builder made), never run from inside a packed program, so /proc/self/exe is the game;
      argv[0] on the PATH if that is gone (the folder built again meanwhile).
      Windows: a new process of this executable (GetModuleFileNameW) with this one's command line (GetCommandLineW), in

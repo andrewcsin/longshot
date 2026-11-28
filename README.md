@@ -36,7 +36,7 @@ project.
 
 > [!IMPORTANT]
 > This repository **does not contain the game, keys or an executable**, and it does not explain how to get them. You
-> need your own copy. Everything the build creates (`longshot-game-process.exe`, the generated code, the shader caches and your
+> need your own copy. Everything the build creates (`longshot-game.exe`, the generated code, the shader caches and your
 > saves) comes from your game and stays on your PC. Never share those files.
 
 ## Install and play

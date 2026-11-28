@@ -1,5 +1,5 @@
 //! Play: the program a player starts. In a version folder (build_driver::play: this program as `Longshot.exe` or
-//! `Longshot.x86_64`, its game folders in `builds/`, the default profile `profile/`), started with no arguments, or as
+//! `Longshot`, its game folders in `builds/`, the default profile `profile/`), started with no arguments, or as
 //! `longshot-builder play`, it brings the game folder up to date when it must and starts the game: one program players
 //! start, which builds the game when it must and then runs it (RecompLauncher's DEVELOPERS.md, "Recomp Standards").
 //! RecompLauncher's release zip carries it so.
@@ -27,8 +27,8 @@ use build_driver::BuildOptions;
 use build_driver::Upscaler;
 use build_driver::folder::Record;
 use build_driver::modhook::{self, PlayRequest};
-pub use build_driver::play::NAMES;
 use build_driver::play::{self, Host, Played, Profile, RebuildReason};
+pub use build_driver::play::{NAMES, OLD_LINUX_NAME};
 use std::path::{Path, PathBuf};
 
 mod json_output;
@@ -44,7 +44,8 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 30] = [
+pub const COMMANDS: [&str; 31] = [
+    "game",
     "build",
     "update",
     "check",
@@ -89,7 +90,10 @@ pub fn wanted(exe: &Path, args: &[String]) -> Option<Vec<String>> {
         _ => {}
     }
     let name = exe.file_name()?.to_string_lossy();
-    let named = NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name));
+    let named = NAMES
+        .iter()
+        .chain(&[OLD_LINUX_NAME])
+        .any(|n| *n == name || (n.ends_with(".exe") && n.eq_ignore_ascii_case(&name)));
     (named && !args.first().is_some_and(|a| COMMANDS.contains(&a.as_str()))).then(|| args.to_vec())
 }
 
@@ -801,8 +805,9 @@ mod tests {
     fn it_plays_by_its_name_or_play_or_in_a_version_folder() {
         let named = Path::new("/i/Longshot.exe");
         assert_eq!(wanted(named, &[]), Some(vec![]), "no arguments: RecompLauncher's Play, a shortcut, Steam");
-        assert_eq!(wanted(Path::new("/i/Longshot.x86_64"), &words("--fullscreen")), Some(words("--fullscreen")));
+        assert_eq!(wanted(Path::new("/i/Longshot"), &words("--fullscreen")), Some(words("--fullscreen")));
         assert_eq!(wanted(Path::new("/i/longshot.EXE"), &[]), Some(vec![]), "Windows' names are any case");
+        assert_eq!(wanted(Path::new("/i/Longshot.x86_64"), &[]), Some(vec![]), "an older install's Linux name");
         assert_eq!(wanted(named, &words("build --profile /p --game g")), None, "recomplauncher.json's prepare");
         assert_eq!(wanted(named, &words("--version")), None);
         assert_eq!(wanted(Path::new("/i/longshot-builder"), &[]), None, "the builder's own name: its usage");

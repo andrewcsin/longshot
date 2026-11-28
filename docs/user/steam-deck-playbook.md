@@ -93,8 +93,8 @@ Steam in Desktop mode and start it from Game Mode:
 
 3. Return to Game Mode. The entry sits in your library with your other games; start it there.
 
-A Longshot set up without the launcher (RecompLauncher's, or a release's `Longshot.x86_64` in a folder of your own) can
-add itself: in Desktop mode, quit Steam, then in Konsole run `./Longshot.x86_64 steam-shortcut` in its folder (add
+A Longshot set up without the launcher (RecompLauncher's, or a release's `Longshot` in a folder of your own) can
+add itself: in Desktop mode, quit Steam, then in Konsole run `./Longshot steam-shortcut` in its folder (add
 `--profile <folder>` to play another profile). It adds a **Longshot** entry with its icon and never touches an entry it
 didn't make; with Steam running it still adds it, and the entry shows after Steam starts again.
 

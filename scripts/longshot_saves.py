@@ -85,7 +85,7 @@ EMULATORS = [
     Program("eglantine", "Eglantine", EGLANTINE_FOLDERS, ["eglantine"], []),
     Program("nx2navi", "NX2navi", NX2NAVI_FOLDERS, ["nx2navi", "ocarina"], []),
 ]
-LONGSHOT = Program("longshot", "Longshot", LONGSHOT_FOLDERS, ["longshot", "longshot-game-process"], [])   # (the builder, the game it starts)
+LONGSHOT = Program("longshot", "Longshot", LONGSHOT_FOLDERS, ["longshot", "longshot-game"], [])   # (the builder, the game it starts)
 HOOKSHOT = Program("hookshot", "Hookshot", HOOKSHOT_FOLDERS, ["hookshot"], [])
 OTHERS = [HOOKSHOT] + EMULATORS
 FOLDER = Program("folder", "the folder", {"linux": [], "windows": []}, [], [])

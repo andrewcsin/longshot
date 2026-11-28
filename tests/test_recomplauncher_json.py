@@ -1,5 +1,5 @@
 """Game-free checks of recomplauncher.json, RecompLauncher's profile of Longshot: it parses, every settings key is a row of
-the in-game menu, and its steps are longshot-builder's: the release's one program, Longshot.exe or Longshot.x86_64, builds the
+the in-game menu, and its steps are longshot-builder's: the release's one program, Longshot.exe or Longshot, builds the
 version folder's game folder builds/default for the profile {config}/Longshot (build --game ... --profile ...
 --output recomplauncher, RecompLauncher's progress and error lines: the profile's profile.json, then the build) and is what
 players start (play.rs, with the same --profile: the fast check, the folder updated when needed, then the game), the game
@@ -56,7 +56,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
             self.assertIn(const, crate)
         # (Play starts the release's program for the same profile, which updates that folder and starts the game it
         # holds: play.rs)
-        self.assertEqual(manifest["start"]["program"], ["Longshot.exe", "Longshot.x86_64"])
+        self.assertEqual(manifest["start"]["program"], ["Longshot.exe", "Longshot"])
         self.assertEqual(manifest["start"]["args"], ["--profile", "{config}/Longshot"])
         self.assertEqual(manifest["folders"]["game"][0]["path"], out)
         self.assertEqual(manifest["config"][0]["file"][0]["path"], profile + "/settings.ini")
@@ -107,7 +107,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # progress and error lines on stdout (--output recomplauncher). A build of a folder it built before keeps what did not change, as an update)
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         prepare = manifest["prepare"]
-        self.assertEqual(prepare["program"], ["Longshot.exe", "Longshot.x86_64"])
+        self.assertEqual(prepare["program"], ["Longshot.exe", "Longshot"])
         self.assertEqual(prepare["args"][0], "build")
         self.assertEqual(prepare["args"][prepare["args"].index("--profile") + 1], "{config}/Longshot")
         self.assertEqual(prepare["args"][prepare["args"].index("--output") + 1], "recomplauncher")
@@ -146,7 +146,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         names = (ROOT / "builder" / "crates" / "build-driver" / "src" / "play.rs").read_text(encoding="utf-8")
         self.assertIn('pub const NAMES: [&str; 2] = ["%s", "%s"];' % tuple(start), names)
         play = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "play.rs").read_text(encoding="utf-8")
-        self.assertIn("pub use build_driver::play::NAMES;", play)
+        self.assertIn("pub use build_driver::play::{NAMES, OLD_LINUX_NAME};", play)
         # (its exit statuses, explained: never built, a build, update or start that failed, with its log, and the
         # profile in use by another start, single.rs)
         codes = manifest["exit_codes"]

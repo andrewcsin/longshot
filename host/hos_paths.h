@@ -1,5 +1,5 @@
 /* The game folder's path, for the files the game keeps there (image.bin, romfs, saves, settings, caches, logs).
-   The game is the folder's longshot-game-process(.exe) (build_core::game_layout::program_name). An older builder's folder
+   The game is the folder's longshot-game(.exe) (build_core::game_layout::program_name). An older builder's folder
    had it as bin\longshot.exe (bin/longshot on Linux) beside its launcher, the game and its DLLs in bin\, the game's files in the folder. hos_game_path_a/_w answer as
    GetModuleFileName(NULL, ...) does, but with the folder's path when the exe is in a "bin" folder beside image.bin, so code that
    strips the exe's name and adds a file's finds the folder's file. Modules (DLLs) are still loaded from beside the exe itself. */

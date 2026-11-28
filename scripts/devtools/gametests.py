@@ -100,7 +100,7 @@ def default_runtime():
 
 
 def longshot_exe(runtime):
-    """The game in a runtime: its longshot-game-process (common.GAME_EXE, longshot_bridge.game_exe)"""
+    """The game in a runtime: its longshot-game (common.GAME_EXE, longshot_bridge.game_exe)"""
     return os.path.join(runtime, common.GAME_EXE)
 
 

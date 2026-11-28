@@ -163,7 +163,7 @@ class FetchTests(unittest.TestCase):
         placed = sl_sdk.install_runtime(self.sdk, sl_sdk.beside_exe(str(game)))
         self.assertEqual(sorted(Path(p).name for p in placed), ["nvngx_dlssg.dll", "sl.interposer.dll"])
         self.assertEqual((game / "sl.interposer.dll").read_bytes(), b"interposer")
-        self.assertEqual(os.listdir(game / "bin"), [])   # (beside longshot-game-process.exe only)
+        self.assertEqual(os.listdir(game / "bin"), [])   # (beside longshot-game.exe only)
 
     def test_a_runtime_file_of_another_release_there_is_left_alone(self):
         # (a player's own nvngx_dlssg.dll, or another release's: neither replaced nor joined by this release's files, since

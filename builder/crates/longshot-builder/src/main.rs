@@ -33,7 +33,7 @@
 //!
 //! In a version folder (a `builds/` or `profile/` beside it, build_driver::play) and given no arguments, or named
 //! `Longshot.exe`
-//! or `Longshot.x86_64` (RecompLauncher's zip) and given no command, it plays (play.rs).
+//! or `Longshot` (RecompLauncher's zip) and given no command, it plays (play.rs).
 //!
 //! A release's program carries the sources it builds the game from (build_driver::sources), unpacked into its cache at
 //! the first use; `--root <checkout>` (or `LONGSHOT_ROOT`) builds from a checkout instead, as a developer's must.
@@ -107,7 +107,7 @@ const USAGE: &str =
                             (the profile's game folder beside this program, builds/default, updated or built when the
                             fast check says so, then the game started with the profile (default: profile/ beside this
                             program); in a version folder with no arguments, or by the name Longshot.exe or
-                            Longshot.x86_64 with no command, it plays)
+                            Longshot with no command, it plays)
        longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...]
                             [--platform linux-x64|windows-x64]
                             (a release's builder installed into a version folder: by a delta or a chain of them from a
@@ -1423,7 +1423,7 @@ mod tests {
             .join(format!("main-portable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let exe = d.join("Longshot.x86_64");
+        let exe = d.join("Longshot");
         let none = |_: &str| None;
         let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         if cfg!(any(target_os = "linux", windows)) {
@@ -1451,7 +1451,7 @@ mod tests {
         for own in ["dev tools check", "--version", "help"] {
             assert_eq!(portable_cache(&exe, &w(own), true, none), None, "{own}");
         }
-        assert_eq!(portable_cache(&d.join("missing/Longshot.x86_64"), &[], true, none), None, "can't be made there");
+        assert_eq!(portable_cache(&d.join("missing/Longshot"), &[], true, none), None, "can't be made there");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

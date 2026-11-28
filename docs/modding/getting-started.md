@@ -20,7 +20,7 @@ the end.
 
 ## 1. What you need
 
-- **Longshot, with a game built by it.** The program you start Longshot with, `Longshot.exe` (`Longshot.x86_64` on
+- **Longshot, with a game built by it.** The program you start Longshot with, `Longshot.exe` (`Longshot` on
   Linux, in [the folder you start Longshot
   from](../user/updates-and-saves.md#the-folder-you-start-longshot-from)), is also every mod tool:
   `Longshot.exe mod <command>` makes, checks, tests, plays and packs a mod, on the game's own manifest reader, compiler
@@ -58,9 +58,9 @@ The launcher has no macOS build. Some setups move the data folder, and the versi
 - **`LONGSHOT_LAUNCHER_HOME`**, when set, is the launcher's folder and its data folder in one: the versions are in
   `$LONGSHOT_LAUNCHER_HOME/versions/<version>/`.
 
-In a version's folder, `Longshot.exe` (`Longshot.x86_64` on Linux) is Longshot's program, the builder (`longshot-builder`
+In a version's folder, `Longshot.exe` (`Longshot` on Linux) is Longshot's program, the builder (`longshot-builder`
 in Longshot's repository): it builds and starts the game, and it is the program to run `mod` commands and `mod test`
-with. The game it built is in `builds/default/`, as `longshot-game-process.exe` (`longshot-game-process` on Linux),
+with. The game it built is in `builds/default/`, as `longshot-game.exe` (`longshot-game` on Linux),
 which only `Longshot.exe` starts; mods never need that one.
 
 - **Which version:** the folder is named for the version (a release's or a nightly's), and each version has its own.
@@ -77,7 +77,7 @@ Open a terminal where you keep your mods (anywhere: a mod's folder need not be i
 
 ```sh
 Longshot.exe mod init first-mod          # Windows (with Longshot's folder on your PATH, or its full path)
-./Longshot.x86_64 mod init first-mod     # Linux
+./Longshot mod init first-mod     # Linux
 ```
 
 Below, `Longshot.exe mod` means that program with `mod`, whatever its name and place on your PC. A command that takes a
@@ -301,10 +301,10 @@ Every call of the fake game is in [testing](testing.md).
 
 The same tests also run in the real game, in its test mode: the game starts with the mod's folder, loads your newest
 save, runs each test as Link plays, writes the results and quits. Start it yourself, with Longshot's own program
-(`Longshot.x86_64` on Linux, `Longshot.exe` on Windows), the game's arguments after `--`:
+(`Longshot` on Linux, `Longshot.exe` on Windows), the game's arguments after `--`:
 
 ```sh
-./Longshot.x86_64 -- --mod-tests ~/mods/first-mod
+./Longshot -- --mod-tests ~/mods/first-mod
 ```
 
 - A test plays the game for real: it uses your newest save, so use one you can lose. `HOS_HEADLESS=1` runs it with no

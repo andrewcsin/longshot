@@ -90,7 +90,7 @@ def sources():
         raise SystemExit("the hand-over to a version folder's builder is back: the game refuses instead")
     refuse = main[main.index("static int started_by_builder(void) {"):]
     refuse = refuse[:refuse.index("\n}\n")]
-    if "bc_claim() == 1" not in refuse or "Longshot.exe" not in refuse or "Longshot.x86_64" not in refuse:
+    if "bc_claim() == 1" not in refuse or "Longshot.exe" not in refuse or "Longshot" not in refuse:
         raise SystemExit("hos_main.c: started_by_builder does not take the channel, or does not name the builder")
     calls = [m.start() for m in re.finditer(r"\n    if \(!started_by_builder\(\)\) return 1;", main)]
     if len(calls) != 2:

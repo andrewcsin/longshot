@@ -967,9 +967,9 @@ static int narrow_paths_ok(int argc, char **argv) {
 
 #endif
 
-/* (longshot) The game process runs only as the builder's child: the builder (Longshot.exe, Longshot.x86_64) is the game,
+/* (longshot) The game process runs only as the builder's child: the builder (Longshot.exe, Longshot) is the game,
    and gives the process it starts its channel (host/builder_channel.h). Started any other way (a player opening the game
-   folder's longshot-game-process, a script), it says so and ends with 1, before it starts anything: a message box on
+   folder's longshot-game, a script), it says so and ends with 1, before it starts anything: a message box on
    Windows, SDL's on Linux (none headless), and stderr. Windows' confined game, started by the sandbox's first process,
    is the one other start (docs/dev/reference/sandbox.md). docs/dev/reference/build.md, "Only the builder starts the game" */
 static int started_by_builder(void) {
@@ -984,7 +984,7 @@ static int started_by_builder(void) {
     {   /* (host/posix's MessageBoxA: stderr, and SDL's box when not headless) */
         const char *headless = getenv("HOS_HEADLESS");
         const char *text = "This is a part of Longshot that can't be started by itself.\n\n"
-                           "Start Longshot with Longshot.x86_64, or from the Longshot Launcher.";
+                           "Start Longshot with Longshot, or from the Longshot Launcher.";
         if (headless && headless[0] && strcmp(headless, "0")) fprintf(stderr, "Longshot: %s\n", text);
         else MessageBoxA(NULL, text, "Longshot", MB_OK);
     }

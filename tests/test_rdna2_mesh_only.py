@@ -38,6 +38,7 @@ Device choose(unsigned vendor, unsigned device, int mesh_mode, const char* overr
     Device dev{{vendor, device}};
     const struct { bool bufferDeviceAddress; } f12{can_address};
     const auto env_on = [disable_fallback](const char*) { return disable_fallback; };
+    const bool borealis_hybrid = false;   // (vk_main.cpp's Automatic for Borealis, asked of the driver: not this test's GPUs)
     // (the old RX_VK_TASK_MESH_FALLBACK=0/1 as the task_mesh_fallback setting: Off 1, On 2, unset Auto 0)
     mkwvk::test_settings().task_mesh_fallback = !override_value ? 0 : override_value[0] == '1' ? 2 : 1;
     @SETUP@

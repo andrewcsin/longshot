@@ -58,15 +58,12 @@ int main() {
     CHECK(strstr(deck, "RADV") && strstr(deck, "RX_VK_MESH_SHADERS=native"));
     const char* chosen = device_note(true, false, 2, false);   // (RX_VK_MESH_SHADERS=compute, RX_VK_FORCE_MESH_FALLBACK)
     CHECK(!strncmp(chosen, "offered by the driver but not used", 34) && strstr(chosen, "Compute") && !strstr(chosen, "RADV"));
-    // (Borealis, Honeykrisp's fork for Apple's GPUs: Automatic runs it on the compute path, known by its driverInfo alone)
+    // (Borealis, Honeykrisp's fork for Apple's GPUs: Automatic draws with its mesh shaders, its task + mesh draws on the
+    // compute path; known by its driverInfo alone)
     using mesh_rule::borealis;
     CHECK(borealis("Mesa 26.3.0-devel (git-78d817d933), Borealis, derived from Honeykrisp"));
     CHECK(!borealis("Mesa 26.2.6") && !borealis("Mesa 25.3.0 (git-1234)") && !borealis("") && !borealis(nullptr));
     CHECK(!borealis("580.95.05") && !borealis("101.6130"));   // (NVIDIA's, Intel's)
-    const char* apple = device_note(true, false, 0, false, true);
-    CHECK(!strncmp(apple, "offered by the driver but not used", 34) && strstr(apple, "Borealis") && !strstr(apple, "RADV"));
-    CHECK(strstr(apple, "RX_VK_MESH_SHADERS=native") && !strchr(apple, ';'));
-    CHECK(!strcmp(device_note(true, true, 0, false, true), "used"));   // (RX_VK_MESH_SHADERS=native on Borealis)
     for (int mode = 0; mode < 3; mode++)
         for (int bits = 0; bits < 8; bits++) {
             const char* note = device_note(bits & 1, (bits & 1) && (bits & 2), mode, bits & 4);
@@ -109,13 +106,23 @@ def check_source():
         raise SystemExit("FAIL: Automatic no longer picks Compute with RADV")
     if not device.index("p2.pNext = &fadd_driver;") < device.index(rule):
         raise SystemExit("FAIL: Automatic's rule for RADV is decided before the driver is asked who it is")
-    # (and for Borealis, by its driverInfo, also after the driver is asked; device_policy.h's mesh_mode agrees)
-    apple = "const bool borealis_compute = mesh_mode_used == 0 && mesh_rule::borealis(fadd_driver.driverInfo);"
+    # (and for Borealis, by its driverInfo, also after the driver is asked: Automatic keeps its mesh shaders and runs the task
+    # + mesh draws on the compute path, before a Native choice or RX_VK_TASK_MESH_FALLBACK can turn that off;
+    # device_policy.h's task_mesh_fallback agrees, and its mesh_mode is RADV's alone again)
+    apple = "const bool borealis_hybrid = mesh_mode == 0 && mesh_rule::borealis(fadd_driver.driverInfo);"
     if apple not in device or not device.index("p2.pNext = &fadd_driver;") < device.index(apple):
-        raise SystemExit("FAIL: Automatic does not pick Compute for Borealis after asking the driver who it is")
+        raise SystemExit("FAIL: Automatic does not take Borealis's rule after asking the driver who it is")
+    hybrid = "if (borealis_hybrid) task_mesh_fallback = true;"
+    native = "if (mesh_mode == 1) task_mesh_fallback = false;"
+    env = "if (const int32_t v = settings_start().task_mesh_fallback; v == 1 || v == 2)"
+    if hybrid not in device or not device.index(hybrid) < device.index(native) < device.index(env):
+        raise SystemExit("FAIL: Automatic does not run Borealis's task + mesh draws on the compute path (before Native and "
+                         "the switch)")
     policy = (vk / "device_policy.h").read_text(encoding="utf-8")
-    if "p.mesh_mode = f.radv() || mesh_rule::borealis(f.driver_info) ? 2 : 0;" not in policy:
-        raise SystemExit("FAIL: device_policy.h's mesh_mode does not take Borealis as create_device does")
+    if "p.mesh_mode = f.radv() ? 2 : 0;" not in policy:
+        raise SystemExit("FAIL: device_policy.h's mesh_mode takes more than RADV to the compute path")
+    if "mesh_rule::borealis(f.driver_info)) &&" not in policy[policy.index("p.task_mesh_fallback ="):]:
+        raise SystemExit("FAIL: device_policy.h's task_mesh_fallback does not take Borealis as create_device does")
     # (the log tells the driver's answer, dev.mesh_capable, apart from this run's, dev.mesh_shader: on a Steam Deck the
     # driver offers mesh shaders that Automatic leaves unused, and "no mesh shaders" read as the driver lacking them)
     if '"vk: no mesh shaders: task and mesh programs' in main_cpp:
@@ -127,9 +134,8 @@ def check_source():
     line = line[:line.index(";\n")]
     if 'dev.mesh_shader ? "yes" : "no"' in line or "mesh_note" not in line:
         raise SystemExit("FAIL: the device line says only this run's mesh path, not what the driver offers")
-    # (the measured ones alone: RADV's above, and Borealis's, issue-free on the compute path on an Apple M5, mesh_mode.h)
+    # (the measured one alone: RADV's above)
     between = device[device.index(rule) + len(rule):device.index("if (mesh_mode_used == 2) dev.mesh_shader = false;")]
-    between = between.replace("if (borealis_compute) mesh_mode_used = 2;", "", 1)
     if "mesh_mode_used = 2" in between:
         raise SystemExit("FAIL: Automatic picks Compute for an unmeasured configuration")
 

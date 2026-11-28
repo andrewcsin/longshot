@@ -40,22 +40,24 @@ inline Choice choose(const char* env, const char* force_fallback) {
 /// (dev.mesh_capable); used: this run draws with them (dev.mesh_shader); mode: choose()'s; radv: Automatic took the
 /// compute path for RADV.
 /// No ';' in it: the line's readers take the device from the text before "; mesh shaders"
-inline const char* device_note(bool offered, bool used, int mode, bool radv, bool borealis = false) {
+inline const char* device_note(bool offered, bool used, int mode, bool radv) {
     if (!offered) return "not offered by the driver";
     if (used) return "used";
     if (radv) return "offered by the driver but not used (Automatic runs RADV on the compute path: RX_VK_MESH_SHADERS=native to try)";
-    if (borealis)
-        return "offered by the driver but not used (Automatic runs Borealis on the compute path: RX_VK_MESH_SHADERS=native to try)";
     if (mode == 2) return "offered by the driver but not used (Compute chosen)";
     return "offered by the driver but not used";
 }
 
 /// Borealis, a fork of Mesa's Honeykrisp for Apple's GPUs under Linux with a driver ID of its own (35, not in the Vulkan
-/// registry), known by its driverInfo ("Mesa 26.3.0-devel (git-...), Borealis, derived from Honeykrisp"). Its native task
-/// and mesh path lost the device in OoT's first shadow passes on an Apple M5 (G17G, git 78d817d933): the depth-only
-/// 4096x4096 pass filled the tiler's buffer whatever its size (128 blocks, and 256 with the kernel's floor raised), with
-/// one mesh draw a render and the driver's pass merging off; on the compute fallback the same passes drew and the game
-/// reached play. Automatic runs it on the compute path, as it does RADV. Upstream Honeykrisp is not taken: not seen.
+/// registry), known by its driverInfo ("Mesa 26.3.0-devel (git-...), Borealis, derived from Honeykrisp"). On an Apple M5
+/// (G17G, git 78d817d933 and 3fc324a9f7) its native task + mesh path loses the device: in the game's depth-only 4096x4096
+/// shadow pass (the tiler's buffer filled, 128 blocks of 128; 256 of 256 with the kernel's floor raised) and in a
+/// 128x128 render too, whichever passes the task + mesh draws are kept from. Its mesh-only draws run natively. So
+/// Automatic draws with its mesh shaders and runs the task + mesh draws on the compute path (task_mesh_fallback), as
+/// AMD's Navi 2x on Windows: Kokiri Forest 13.5 -> 17.2 fps, the castle gate 8.2 -> 9.7, the market entrance 11.3 ->
+/// 14.1 against the compute path for all of them, every render pass fewer where a draw no longer breaks it.
+/// RX_VK_TASK_MESH_FALLBACK=0 tries its own for task + mesh too; RX_VK_MESH_SHADERS=compute, the compute path for all.
+/// Upstream Honeykrisp is not taken: not seen.
 inline bool borealis(const char* driver_info) {
     return driver_info && (std::strstr(driver_info, "Borealis") || std::strstr(driver_info, "derived from Honeykrisp"));
 }

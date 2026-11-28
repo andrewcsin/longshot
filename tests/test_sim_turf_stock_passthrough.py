@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -234,7 +235,7 @@ int main() {
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("clang++") or shutil.which("g++") or "g++")
     parser.add_argument("--source", type=Path, default=ROOT)
     args = parser.parse_args()
     draw = (args.source / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")

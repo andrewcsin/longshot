@@ -4,7 +4,7 @@ sources read.
 
 - the relaunch decision: HOS_SANDBOX's values (unset and 1: every run relaunches; 0: none; strict), a process already in an
   AppContainer (always INSIDE, whatever HOS_SANDBOX says), the builder's --prepare-shaders and the launcher's
-  --sandbox-revoke; a failure goes on unconfined but under strict;
+  --sandbox-revoke; a failure ends the start (never unconfined);
 - paths: a drive's whole path made the plan's form ('/' to '\\', \\\\?\\ dropped, the drive upper-cased, no '\\' at the end);
   a share, a relative path, a "." or ".." part, an alternate stream and a name Windows takes otherwise refused; "under" by
   NTFS's ASCII case folding, and not by a common prefix ("C:\\Games2" is not under "C:\\Games");
@@ -84,8 +84,8 @@ static void decide(void) {
     CHECK("prepare-shaders in a container: inside", sbxw_decide(sbx_mode_of("1"), 1, 1, 0) == SBXW_INSIDE);
     CHECK("revoke first", sbxw_decide(sbx_mode_of("strict"), 1, 1, 1) == SBXW_REVOKE);
     CHECK("an unknown value is unset's: relaunch", sbxw_decide(sbx_mode_of("maybe"), 0, 0, 0) == SBXW_RELAUNCH);
-    CHECK("a failure goes on unconfined", sbxw_failure_goes_on(SBX_MODE_AUTO) && sbxw_failure_goes_on(SBX_MODE_ON));
-    CHECK("strict: a failure ends the start", !sbxw_failure_goes_on(SBX_MODE_STRICT));
+    CHECK("a failure ends the start, in every mode: never unconfined", !sbxw_failure_goes_on(SBX_MODE_AUTO) &&
+          !sbxw_failure_goes_on(SBX_MODE_ON) && !sbxw_failure_goes_on(SBX_MODE_STRICT));
 }
 
 static int norm_is(const char *in, const char *want) {
@@ -637,8 +637,9 @@ def test_source():
     check("nup_handle = w ? CreateFileW(" in relaunch_ and "&inherit" in relaunch_ and "sbxw_grant_failed(" in relaunch_ and
           "SBXW_GF_NO_ACLS" in relaunch_ and "NOT protected from mods" in relaunch_,
           "the .nup's handle, a refused file grant and a drive with no ACLs")
-    check("SBXW_NEED_EXIT && !hos_broker_win_reached()" in relaunch_ and relaunch_.index("SBXW_NEED_EXIT") < relaunch_.index("served = 1;"),
-          "a confined game that cannot read what it needs: the start goes on unconfined, never served as confined")
+    check("== SBXW_NEED_EXIT)" in relaunch_ and "it does not start" in relaunch_ and "goto done" not in
+          relaunch_[relaunch_.index("SBXW_NEED_EXIT"):relaunch_.index("served = 1;")],
+          "a confined game that cannot read what it needs: the start ends, never again unconfined")
     inner = block(sbx, "static void inside(void) {")
     check(inner.index("hos_file_hooks_install()") < inner.index("SBXW_NEEDS_ENV") < inner.index("bnet_use_broker") and
           "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
@@ -665,7 +666,7 @@ def test_source():
     check(listen.index("client_is_ours(") < listen.index("InterlockedExchange(&reached, 1)"),
           "the broker notes that a client of its own reached it")
     sandbox_start = block(sbx, "int hos_sandbox_start(int argc, char **argv) {")
-    check("sbxw_failure_goes_on(mode)" in sandbox_start and "return -1;" in sandbox_start, "strict refuses a failed relaunch")
+    check("sbxw_failure_goes_on(mode)" in sandbox_start and "return -1;" in sandbox_start, "a failed relaunch ends the start")
     check('getenv("HOS_SANDBOX")' in sandbox_start, "HOS_SANDBOX read from the environment")
 
     ours = block(broker, "static int client_is_ours(HANDLE pipe, HANDLE *process) {")
@@ -683,6 +684,7 @@ def test_source():
           "--location" not in perf and "broker_perf_allowed(" in perf,
           "a performance summary goes to the stamp's perf_reports= address, https only, no redirect, within its limits")
     save = block(broker, "static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {")
+    save += block(broker, "static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where) {")
     check("broker_win_download_take(" in save and "client_file(" in save and "CREATE_NEW" in save and
           "FILE_FLAG_OPEN_REPARSE_POINT" in save and save.index("DeleteFileW(wpart)") < save.index("CreateFileW(wpart") <
           save.index("MoveFileExW(wpart, wpath") and "BROKER_DOWNLOADS_MAX" in save,

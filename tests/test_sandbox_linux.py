@@ -11,7 +11,7 @@ kernel call:
   every right masked to the ABI; a switch's folder never the root, the home or above it;
 - the seccomp filter, run here by a BPF interpreter of this test's own on x86-64's and aarch64's call numbers: sockets but
   UNIX and netlink refused, io_uring and clone3 ENOSYS, clone and unshare with a namespace flag, setns, userfaultfd, the
-  keyrings' calls, perf_event_open and bpf EPERM, a thread's and a process's clone allowed;
+  keyrings' calls, perf_event_open, bpf and ptrace EPERM, a thread's and a process's clone allowed;
 - host/sandbox_linux.c itself, built with HOS_SANDBOX_TEST over a made-up game folder, home and launcher layout: the kernel's
   calls are a stand-in that refuses what Landlock refuses (a folder's right on a file, a right the ruleset does not handle)
   and records the rules. Checked: it confines every run with no mod at all, and not with HOS_SANDBOX=0; the files the game
@@ -512,9 +512,9 @@ X86_64, AARCH64, I386 = 0xC000003E, 0xC00000B7, 0x40000003
 SOCKET = {X86_64: 41, AARCH64: 198}
 # (the kernel's numbers: arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h)
 CALLS = {X86_64: {"clone": 56, "clone3": 435, "unshare": 272, "setns": 308, "userfaultfd": 323, "keyctl": 250, "add_key": 248,
-                  "request_key": 249, "perf_event_open": 298, "bpf": 321},
+                  "request_key": 249, "perf_event_open": 298, "bpf": 321, "ptrace": 101},
          AARCH64: {"clone": 220, "clone3": 435, "unshare": 97, "setns": 268, "userfaultfd": 282, "keyctl": 219, "add_key": 217,
-                   "request_key": 218, "perf_event_open": 241, "bpf": 280}}
+                   "request_key": 218, "perf_event_open": 241, "bpf": 280, "ptrace": 117}}
 ALLOW, ERRNO = 0x7FFF0000, 0x00050000
 EPERM, EACCES, ENOSYS = 1, 13, 38
 SIGCHLD, CLONE_VM, CLONE_FS, CLONE_FILES, CLONE_VFORK = 17, 0x100, 0x200, 0x400, 0x4000
@@ -847,7 +847,7 @@ def test_bpf(exe):
         check(bpf_run(prog, arch, nr["unshare"], CLONE_NEWTIME) == ERRNO | EPERM, "unshare(CLONE_NEWTIME) refused")
         check(bpf_run(prog, arch, nr["unshare"], CLONE_FS | CLONE_FILES) == ALLOW, "unshare of the files or the cwd allowed")
         check(bpf_run(prog, arch, nr["clone"], (1 << 32) | SIGCHLD) == ALLOW, "clone's flags: the low 32 bits")
-        for name in ("setns", "userfaultfd", "keyctl", "add_key", "request_key", "perf_event_open", "bpf"):
+        for name in ("setns", "userfaultfd", "keyctl", "add_key", "request_key", "perf_event_open", "bpf", "ptrace"):
             check(bpf_run(prog, arch, nr[name], 0) == ERRNO | EPERM, "%s refused on %#x" % (name, arch))
         check(bpf_run(prog, I386, 102, 2) == ERRNO | ENOSYS and bpf_run(prog, I386, 359, 2) == ERRNO | ENOSYS,
               "another architecture's socketcall and socket refused")

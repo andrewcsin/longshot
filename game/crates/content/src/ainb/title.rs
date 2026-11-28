@@ -184,6 +184,7 @@ pub fn skip_title(b: &mut [u8]) -> Result<Skipped, Refused> {
             || g.kind(result.target) != Some(RESULT)
             || inputs.len() != 1
             || inputs[0].target != wait.target
+            || wait.at == result.at
         {
             return Err(Refused::Route);
         }

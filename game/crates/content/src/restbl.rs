@@ -53,6 +53,9 @@ pub const NAME_MAX: u32 = 4096;
 pub const READ_MAX: usize = 64 << 20;
 /// An entry, at most: past it an estimate stops (the C's `clamp32`).
 pub const ENTRY_MAX: u32 = 0xFFFF_FFF0;
+/// The most a mod's own table may set an entry to (256 MiB, past any resource of the game's): one larger is held to it,
+/// and said naming the table, so a table cannot make the game size its load buffers near 4 GiB.
+pub const MOD_ENTRY_MAX: u32 = 256 << 20;
 /// The button prompts' font, whose entry the prompts raise in the game's table (`host/prompts.c`'s `FONT_ROMFS`).
 pub const PROMPTS_FONT: &str = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs";
 /// The merged table's file in the cache folder.
@@ -242,10 +245,18 @@ impl Restbl {
     }
 
     /// Every entry of `shipped` (a mod's table) larger than `base`'s (the game's), or missing from it, raised in this
-    /// one. A named entry only when the two tables' name lengths agree. The number of entries raised.
-    pub fn merge(&mut self, base: &Restbl, shipped: &Restbl) -> usize {
+    /// one, at most to [`MOD_ENTRY_MAX`] (the entries held to it counted in `clamped`). A named entry only when the two
+    /// tables' name lengths agree. The number of entries raised.
+    pub fn merge(&mut self, base: &Restbl, shipped: &Restbl, clamped: &mut usize) -> usize {
         let mut raised = 0;
+        let mut bound = |size: u32| {
+            if size > MOD_ENTRY_MAX {
+                *clamped += 1;
+            }
+            size.min(MOD_ENTRY_MAX)
+        };
         for &(hash, size) in &shipped.hashed {
+            let size = bound(size);
             if base.hashed_at(hash).is_ok_and(|k| base.hashed[k].1 >= size) {
                 continue;
             }
@@ -255,6 +266,7 @@ impl Restbl {
             return raised;
         }
         for (field, size) in &shipped.named {
+            let size = &bound(*size);
             // (the key: the field up to its first NUL)
             let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
             let key = String::from_utf8_lossy(&field[..end]);
@@ -551,7 +563,15 @@ pub fn fit(table: &Table, host: &dyn SizeHost) -> Result<Option<Fit>, FitError> 
             };
             res.tables += 1;
             if *k == sizes_key {
-                res.merged += out.merge(&base, &t);
+                let mut clamped = 0;
+                res.merged += out.merge(&base, &t, &mut clamped);
+                if clamped > 0 {
+                    host_sys::log::info(&format!(
+                        "mods: {}: {clamped} resource size entries past {} MiB, held to it",
+                        copy.host.display(),
+                        MOD_ENTRY_MAX >> 20
+                    ));
+                }
                 continue;
             }
             // (another version's table: the entries of its own mod's files)
@@ -559,7 +579,15 @@ pub fn fit(table: &Table, host: &dyn SizeHost) -> Result<Option<Fit>, FitError> 
                 if f.top().is_some_and(|top| top.layer == copy.layer)
                     && let Some(size) = t.get(key(f.rel()))
                 {
-                    res.merged += usize::from(out.raise(key(f.rel()), size));
+                    if size > MOD_ENTRY_MAX {
+                        host_sys::log::info(&format!(
+                            "mods: {}: the resource size entry of {} past {} MiB, held to it",
+                            copy.host.display(),
+                            f.rel(),
+                            MOD_ENTRY_MAX >> 20
+                        ));
+                    }
+                    res.merged += usize::from(out.raise(key(f.rel()), size.min(MOD_ENTRY_MAX)));
                 }
             }
         }

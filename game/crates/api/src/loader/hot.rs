@@ -80,7 +80,9 @@ impl Loader {
         names: &str,
     ) -> Option<usize> {
         let t0 = host_sys::time::now_ns();
-        // (each changed mod's content module, run again or its plan kept; its declarations the session's from now)
+        // (each changed mod's content module, run again or its plan kept; its declarations the session's once the new
+        // layers are published, so scripts never look up outputs the old layers do not serve)
+        let mut declared = Vec::new();
         for &i in rows {
             let id = self.rows[i].id.clone();
             if !self.manifest(&id).is_some_and(|m| m.content.is_some()) {
@@ -88,13 +90,12 @@ impl Loader {
             }
             let mid = ModId::new(id.as_str());
             if host.stage(self, &id) {
-                if let Some((_, c)) = self.content_kept.iter().find(|(k, _)| k == &mid) {
-                    services.content_added(&mid, c.clone());
-                }
+                let kept = self.content_kept.iter().find(|(k, _)| k == &mid).map(|(_, c)| c.clone());
+                declared.push((mid, kept));
             } else {
                 // (its module failed, or its outputs cannot be made: nothing of its content is served any more)
                 self.rows[i].content_out = None;
-                services.content_forget(&mid);
+                declared.push((mid, None));
             }
         }
         let mut b = match host.layers().rebuild() {
@@ -143,6 +144,12 @@ impl Loader {
             log(&format!("mods: hot reload: and {} more paths changed", lines - HOT_LINES));
         }
         b.publish();
+        for (mid, kept) in declared {
+            match kept {
+                Some(c) => services.content_added(&mid, c),
+                None => services.content_forget(&mid),
+            }
+        }
         if let Some(rel) = first {
             crate::services::reload::RELOAD.ask(loaded, &rel);
         }
@@ -158,19 +165,32 @@ impl Loader {
 
     /// The changed paths that need a larger entry in the resource size table than the one the game read at the start
     /// (the C's `hot_fits`): the table fitted to the new layers ([`content::restbl::fit`]) against the start's, entry
-    /// by entry. None when the start fitted no table (no size table read: nothing to hold to).
+    /// by entry. None when the start fitted no table (no size table read: nothing to hold to). When the tables cannot
+    /// be read or fitted, every changed file (said in the log): the check fails closed.
     fn held_back(
         &self,
         b: &content::layers::Builder<'_>,
         host: &dyn LayersHost,
         changes: &[content::layers::Change],
     ) -> Vec<String> {
-        let (Some(start), Some(sizes)) = (&self.start_sizes, host.sizes()) else { return Vec::new() };
-        let Ok(Some(fit)) = content::restbl::fit(b.table(), sizes) else { return Vec::new() };
-        // (nothing raised over the game's table: every file fits what the start served, which is at least it)
-        let Some(new) = fit.table.as_deref().and_then(|t| content::restbl::Restbl::parse(t).ok()) else {
-            return Vec::new();
+        let files = || changes.iter().filter(|c| c.now.is_some() && !c.is_dir);
+        let Some(start) = &self.start_sizes else { return Vec::new() };
+        let all = |why: &str| {
+            log(&format!(
+                "mods: hot reload: the resource size table cannot be checked ({why}): every changed file is held to the \
+                 next start"
+            ));
+            files().map(|c| c.key.clone()).collect()
         };
+        let Some(sizes) = host.sizes() else { return all("the host has no sizes") };
+        let fit = match content::restbl::fit(b.table(), sizes) {
+            Ok(Some(fit)) => fit,
+            Ok(None) => return Vec::new(), // (the layers serve no file: nothing to hold)
+            Err(e) => return all(&format!("it cannot be fitted: {e}")),
+        };
+        // (nothing raised over the game's table: every file fits what the start served, which is at least it)
+        let Some(table) = fit.table.as_deref() else { return Vec::new() };
+        let Ok(new) = content::restbl::Restbl::parse(table) else { return all("the fitted table does not parse") };
         let start = match start {
             Some(t) => content::restbl::Restbl::parse(t).ok(),
             None => sizes
@@ -178,10 +198,8 @@ impl Loader {
                 .and_then(|rel| sizes.game_zs(&rel))
                 .and_then(|raw| content::restbl::Restbl::parse(&raw).ok()),
         };
-        let Some(start) = start else { return Vec::new() };
-        changes
-            .iter()
-            .filter(|c| c.now.is_some() && !c.is_dir)
+        let Some(start) = start else { return all("the start's table cannot be read") };
+        files()
             .filter(|c| {
                 let k = content::restbl::key(&c.rel);
                 new.get(k).is_some_and(|n| start.get(k).is_none_or(|s| n > s))

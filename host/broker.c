@@ -444,41 +444,124 @@ static int write_all_file(int fd, const char *p, size_t n) {
     return 1;
 }
 
-/* A file the game may write (logs/, bug-reports/) copied, for xdg-open, into a folder of the broker's own: the file opened
-   without following a link and checked to be the one realpath and stat saw, so a link swapped in after the check is never
-   what the viewer opens. target: the copy's path. 0 when it changed, is too large, or the copy failed */
+/* The broker's own folder for the copies it opens, $XDG_RUNTIME_DIR (or /tmp)/longshot-open-<pid>-XXXXXX, 0700: the confined
+   game has no rule to write in it. Bounded: at most OPEN_COPIES copies and OPEN_COPIES_MAX bytes in all, the oldest removed
+   first (a copy lives through several opens, at one a second: time enough for the viewer to read it); removed whole when
+   the broker exits, and a folder a broker that is gone left behind (it crashed) removed at the next one's first open */
 #define BROKER_OPEN_COPY_MAX (64ll << 20)
+#define OPEN_COPIES 4
+#define OPEN_COPIES_MAX (64ll << 20)
+static char open_dir[PATH_MAX];
+static struct {
+    char path[PATH_MAX + 32];
+    long long size;
+} open_copies[OPEN_COPIES];
+static unsigned open_seq;
+
+static void remove_dir_files(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));)
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) unlinkat(dirfd(d), e->d_name, 0);
+    closedir(d);
+    rmdir(dir);
+}
+static void open_copies_clear(void) {
+    for (int i = 0; i < OPEN_COPIES; i++) open_copies[i].path[0] = 0, open_copies[i].size = 0;
+    if (open_dir[0]) remove_dir_files(open_dir);
+    open_dir[0] = 0;
+}
+/* the folders, in base, of brokers no longer running (their pid gone) */
+static void open_dirs_stale(const char *base) {
+    DIR *d = opendir(base);
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (strncmp(e->d_name, "longshot-open-", 14)) continue;
+        char *end;
+        const long pid = strtol(e->d_name + 14, &end, 10);
+        if (pid <= 0 || *end != '-' || !(kill((pid_t)pid, 0) != 0 && errno == ESRCH)) continue;
+        struct stat st;
+        if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) continue;
+        char path[PATH_MAX];
+        if (snprintf(path, sizeof path, "%s/%s", base, e->d_name) < (int)sizeof path) remove_dir_files(path);
+    }
+    closedir(d);
+}
+
+/* A file the game may write (logs/, bug-reports/) copied, for xdg-open, into the broker's own folder (above), under a name
+   of the broker's (open-N.<ext>): the file opened without following a link and checked to be the one realpath and stat saw,
+   so a link swapped in after the check is never what the viewer opens. target: the copy's path. 0 when it changed, is too
+   large, or the copy failed */
 static int open_copy(const char *real, const struct stat *seen, char *target, size_t cap) {
-    static char dir[PATH_MAX];
     const int fd = open(real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return 0;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != seen->st_dev || st.st_ino != seen->st_ino ||
         st.st_size > BROKER_OPEN_COPY_MAX)
         return close(fd), 0;
-    if (!dir[0]) {   /* (one a run, 0700; the confined game has no rule to write in it) */
+    if (!open_dir[0]) {
         const char *base = getenv("XDG_RUNTIME_DIR");
-        snprintf(dir, sizeof dir, "%s/longshot-open-XXXXXX", base && base[0] == '/' ? base : "/tmp");
-        if (!mkdtemp(dir)) return dir[0] = 0, close(fd), 0;
+        base = base && base[0] == '/' ? base : "/tmp";
+        open_dirs_stale(base);
+        snprintf(open_dir, sizeof open_dir, "%s/longshot-open-%ld-XXXXXX", base, (long)getpid());
+        if (!mkdtemp(open_dir)) return open_dir[0] = 0, close(fd), 0;
     }
-    const char *name = strrchr(real, '/') + 1;
-    if (snprintf(target, cap, "%s/%s", dir, name) >= (int)cap) return close(fd), 0;
-    unlink(target);
+    /* room: the oldest copies removed until this one fits (at its size now; the copy below stops at the total too) */
+    const int slot = (int)(open_seq % OPEN_COPIES);
+    long long total = 0;
+    for (int i = 0; i < OPEN_COPIES; i++) total += open_copies[i].size;
+    for (unsigned k = 0; k < OPEN_COPIES; k++) {
+        const int i = (int)((open_seq + k) % OPEN_COPIES);   /* (oldest first: slot, the one reused, is the oldest) */
+        if (i != slot && total + st.st_size <= OPEN_COPIES_MAX) break;
+        if (open_copies[i].path[0]) unlink(open_copies[i].path);
+        total -= open_copies[i].size;
+        open_copies[i].path[0] = 0, open_copies[i].size = 0;
+    }
+    const char *ext = strrchr(real, '.');   /* (.txt, .log or .json: broker_path_allowed) */
+    if (!ext || snprintf(target, cap, "%s/open-%u%s", open_dir, open_seq, ext) >= (int)cap) return close(fd), 0;
+    open_seq++;
     const int w = open(target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (w < 0) return close(fd), 0;
     int ok = 1;
+    long long at = 0;
     char buf[65536];
-    for (off_t at = 0; ok;) {
-        const ssize_t r = pread(fd, buf, sizeof buf, at);
+    while (ok) {
+        const ssize_t r = pread(fd, buf, sizeof buf, (off_t)at);
         if (r < 0 && errno == EINTR) continue;
         if (r == 0) break;
-        ok = r > 0 && at + r <= BROKER_OPEN_COPY_MAX && write_all_file(w, buf, (size_t)r);
+        ok = r > 0 && at + r <= BROKER_OPEN_COPY_MAX && total + at + r <= OPEN_COPIES_MAX && write_all_file(w, buf, (size_t)r);
         at += r > 0 ? r : 0;
     }
     close(fd);
     ok = close(w) == 0 && ok;
-    if (!ok) unlink(target);
-    return ok;
+    if (!ok) return unlink(target), 0;
+    snprintf(open_copies[slot].path, sizeof open_copies[slot].path, "%s", target);
+    open_copies[slot].size = at;
+    return 1;
+}
+
+/* real (a folder, links already followed by realpath) walked again a part at a time without following a link, and the
+   folder reached checked to be the one stat saw: a link swapped in after the check is refused. (The file manager xdg-open
+   starts opens the path itself, later: what a swap in that window can show is a folder, never a program run) */
+static int dir_still_same(const char *real, const struct stat *seen) {
+    int fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    char part[PATH_MAX];
+    for (const char *p = real; fd >= 0 && *p;) {
+        while (*p == '/') p++;
+        const size_t n = strcspn(p, "/");
+        if (!n) break;
+        if (n >= sizeof part) return close(fd), 0;
+        memcpy(part, p, n), part[n] = 0;
+        p += n;
+        const int next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        close(fd);
+        fd = next;
+    }
+    if (fd < 0) return 0;
+    struct stat st;
+    const int same = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_dev == seen->st_dev && st.st_ino == seen->st_ino;
+    close(fd);
+    return same;
 }
 
 BROKER_FN int open_thing(const uint8_t *what, size_t n) {
@@ -486,7 +569,10 @@ BROKER_FN int open_thing(const uint8_t *what, size_t n) {
     if (!n || n > BROKER_URL_MAX || memchr(what, 0, n)) return BROKER_E_FRAME;
     memcpy(text, what, n);
     text[n] = 0;
-    char target[PATH_MAX + 16];
+    /* one a second, checked before anything is copied; an open the policy refuses does not count */
+    const int64_t t = now_ms();
+    if (opened_at && t - opened_at < 1000) return BROKER_E_BUSY;
+    char target[PATH_MAX + 32];
     if (!strncmp(text, "https://", 8)) {
         const char *prefixes[] = {issue_prefix, longshot_pages};
         if (!broker_url_allowed(text, n, prefixes, 2)) return BROKER_E_POLICY;
@@ -498,11 +584,13 @@ BROKER_FN int open_thing(const uint8_t *what, size_t n) {
         if (text[0] != '/' || !realpath(text, real) || stat(real, &st) != 0 ||
             !broker_path_allowed(real, S_ISDIR(st.st_mode), root_list, 2) || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
             return BROKER_E_POLICY;
-        if (S_ISDIR(st.st_mode)) snprintf(target, sizeof target, "%s", real);
-        else if (!open_copy(real, &st, target, sizeof target)) return BROKER_E_POLICY;
+        opened_at = t;   /* (from here a copy may be made: it counts even when it fails) */
+        if (S_ISDIR(st.st_mode)) {
+            if (!dir_still_same(real, &st)) return BROKER_E_POLICY;
+            snprintf(target, sizeof target, "%s", real);
+        } else if (!open_copy(real, &st, target, sizeof target))
+            return BROKER_E_POLICY;
     }
-    const int64_t t = now_ms();
-    if (opened_at && t - opened_at < 1000) return BROKER_E_BUSY;
     opened_at = t;
     char *argv[] = {(char *)"xdg-open", target, NULL};
     return run("xdg-open", argv, -1, -1) > 0 ? BROKER_OK : BROKER_E_FAILED;
@@ -779,6 +867,8 @@ void hos_broker_test_setup(const char *game_dir) {
     read_policy(game_dir);
 }
 void hos_broker_test_open_again(void) { opened_at = 0, saved_at = 0; }
+void hos_broker_test_open_clear(void) { open_copies_clear(); }
+const char *hos_broker_test_open_dir(void) { return open_dir; }
 void hos_broker_test_game_channel(int c) { game_channel = c; }
 int hos_broker_test_trust(int c, const void *payload, size_t n) { return trust_record(c, payload, n); }
 #endif
@@ -848,6 +938,7 @@ int hos_broker_main(int argc, char **argv) {
         }
         if (job.pid > 0 && now_ms() > job.until) send_done(&job, 1);
     }
+    open_copies_clear();   /* (the copies it opened: the game has gone) */
     return 0;
 }
 #else

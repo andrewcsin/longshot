@@ -1563,6 +1563,26 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     assert!(served(&LAYERS, &disk, "UI/x.bin").is_some());
 }
 
+/// The start read a size table, and the rebuild cannot check against it (here: the host has no sizes): every changed
+/// file is held to the next start, none served anew.
+#[test]
+fn a_size_table_that_cannot_be_checked_holds_every_changed_file() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/romfs/UI/x.bin", "one");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let rom = DiskRom { disk: Arc::clone(&disk), game: std::collections::BTreeMap::new() };
+    l.publish_layers(&LAYERS, Some(&rom), None);
+    l.start_sizes = Some(None);
+    l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom }));
+    disk.put("/p/mods/a/romfs/UI/x.bin", "three");
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), Some(0), "held, not served anew");
+}
+
 #[test]
 fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
     static LAYERS: content::layers::Layers = content::layers::Layers::new();

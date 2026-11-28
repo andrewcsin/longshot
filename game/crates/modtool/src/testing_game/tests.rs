@@ -396,6 +396,49 @@ mount(jsx(Hearts, {}), { surface: "hud", region: "top-left" });"#,
     assert_eq!(status_of(&r, "flags").status, Status::Passed, "{r:#?}");
 }
 
+/// `useHost`: a render whose deps changed never returns the old deps' value (undefined until the next frame's read); an event fired between a
+/// render that changed the events and their subscription is not lost; a read that fires its own event does not loop.
+#[test]
+fn use_host_never_gives_the_old_deps_value_and_loses_no_event_while_it_resubscribes() {
+    let s = a_mod(
+        "use-host",
+        r#"import { Text, mount, useHost, useSetting } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+function event() {
+  const fs = new Set();
+  return { on(f) { fs.add(f); return { off() { fs.delete(f); } }; }, fire() { for (const f of [...fs]) f(); } };
+}
+const a = event(), b = event(), loud = event();
+let data = 0, fired = false, wrong = 0;
+function Show() {
+  const [at] = useSetting("warn_at");
+  const v = useHost(() => "v" + at, a, [at]);
+  if (v !== undefined && v !== "v" + at) wrong++;   // (undefined while the new deps' read is pending)
+  // (warn_at 3: the events change, and one fires in that render, before the effect subscribes)
+  const d = useHost(() => data, at === 3 ? b : a);
+  if (at === 3 && !fired) { fired = true; data = 5; b.fire(); }
+  // (a read that fires its own event each time)
+  useHost(() => { loud.fire(); return 0; }, loud);
+  return jsx(Text, { children: `${at} ${wrong} ${d}` });
+}
+mount(jsx(Show, {}), { surface: "hud", region: "top-left" });"#,
+        r#"export default {
+  "useHost": async (game, assert) => {
+    await game.frames(2);
+    const shown = game.ui.text();
+    game.setSetting("warn_at", 2);
+    await game.frames(2);
+    assert.equal(game.ui.text(), "2 0 0", "the new deps' value, never the old one's (was " + shown + ", now " + game.ui.text() + ")");
+    game.setSetting("warn_at", 3);
+    await game.frames(3);
+    assert.equal(game.ui.text(), "3 0 5", "the event fired before the subscription is read");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "useHost").status, Status::Passed, "{r:#?}");
+}
+
 #[test]
 fn the_debug_key_opens_and_closes_the_debug_page() {
     let s = a_mod(

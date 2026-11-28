@@ -65,13 +65,25 @@ static int dir_arm(Dir *d) {
     return ReadDirectoryChangesW(d->dir, d->buf, NOTICE_BYTES, d->tree, d->filter, NULL, &d->ov, NULL) != 0;
 }
 
+static DWORD open_error;   /* (dir_open's last refusal: whether the folder is missing, or refused) */
 static int dir_open(Dir *d, const char *path, int tree) {
     memset(d, 0, sizeof *d);
     d->dir = INVALID_HANDLE_VALUE;
+    open_error = ERROR_OUTOFMEMORY;
+    /* (a drive's path past MAX_PATH: its \\?\ form, '\' between its parts, which Windows takes at any length) */
+    char longer[1100];
+    const size_t n = strlen(path);
+    if (n >= 240 && n + 5 < sizeof longer && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+        snprintf(longer, sizeof longer, "\\\\?\\%s", path);
+        for (char *c = longer; *c; c++)
+            if (*c == '/') *c = '\\';
+        path = longer;
+    }
     wchar_t *w = wide(path);
     if (!w) return 0;
     d->dir = CreateFileW(w, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+    open_error = d->dir == INVALID_HANDLE_VALUE ? GetLastError() : 0;
     free(w);
     if (d->dir == INVALID_HANDLE_VALUE) return 0;
     d->tree = tree;
@@ -114,7 +126,9 @@ ModWatch *mod_watch_open(const char *root, const char *list_file, int max_dirs, 
     if (!force_poll && root) snprintf(w->root_path, sizeof w->root_path, "%s", root);
     if (!force_poll && root && dir_open(&w->root, root, 1)) {
         w->st.root_notify = 1, w->st.dirs = 1;
-    } else if (!force_poll && root) {   /* (no mods folder yet: its parent watched for it to be made) */
+    } else if (!force_poll && root && (open_error == ERROR_FILE_NOT_FOUND || open_error == ERROR_PATH_NOT_FOUND)) {
+        /* (no mods folder yet: its parent watched for it to be made. Refused another way (access, a lock): not watched,
+           root_notify 0, so the caller scans it) */
         char parent[1024];
         snprintf(parent, sizeof parent, "%s", root);
         size_t n = strlen(parent);
@@ -479,8 +493,10 @@ int mod_watch_wait(ModWatch *w, int timeout_ms, ModWatchFn *fn, void *user) {
             }
             if (!e->len) continue;   /* (the folder's own: told by its parent, as a name in it) */
             char rel[2100];
-            if (snprintf(rel, sizeof rel, "%s%s%s", w->wds[k].rel, w->wds[k].rel[0] ? "/" : "", e->name) >= (int)sizeof rel)
+            if (snprintf(rel, sizeof rel, "%s%s%s", w->wds[k].rel, w->wds[k].rel[0] ? "/" : "", e->name) >= (int)sizeof rel) {
+                fn(user, MOD_WATCH_OVERFLOW, ""), told++;   /* (a path too long to tell: everything looked at again) */
                 continue;
+            }
             if (mod_watch_hidden(rel)) continue;
             if (e->mask & IN_ISDIR) {
                 if (e->mask & IN_MOVED_FROM) drop_tree(w, rel);

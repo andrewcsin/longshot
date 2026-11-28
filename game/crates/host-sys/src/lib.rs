@@ -2831,7 +2831,9 @@ pub mod files {
     pub fn zs_write(path: &Path, data: &[u8]) -> bool {
         #[cfg(not(feature = "fake"))]
         {
-            let p = crate::c_string(&path.to_string_lossy());
+            // (a path that is not Unicode is not written: a lossy one would be another file)
+            let Some(text) = path.to_str() else { return false };
+            let p = crate::c_string(text);
             // SAFETY: a NUL-terminated path and a slice that outlives the call.
             unsafe { crate::ffi::hos_zs_write(p.as_ptr(), data.as_ptr(), data.len()) != 0 }
         }

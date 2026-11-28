@@ -9,8 +9,9 @@ send nothing anywhere but where a mod you installed declares it may (the broker 
 
 **When it is on**: every run of the game, with mods or none, wherever the system allows it (`host/hos_main.c`: Linux's
 `main()` confines the process before SDL, the sound or Vulkan start a thread; Windows' relaunches the game in the
-AppContainer). Not the builder's `--prepare-shaders` run, which runs no game, nor the builder's `mod ...` commands. A step the system refuses (a kernel without Landlock, a Windows drive
-with no permissions to grant) leaves the run unconfined, and the log says which.
+AppContainer). Not the builder's `--prepare-shaders` run, which runs no game, nor the builder's `mod ...` commands. A step the system refuses leaves the run unconfined on Linux (a kernel without
+Landlock), and the log says which; on Windows the game then does not start, and its error output says which (only
+`HOS_SANDBOX=0` runs it unconfined).
 
 The game side does not take the host's word for more than it said: `host/hos_main.c` tells it, once the log is open,
 whether files and the network were both confined and, on Linux, the local services too (Landlock ABI 9, kernel 7.1, or
@@ -88,8 +89,10 @@ filter). From ABI 4 Landlock also refuses TCP through a socket the game was hand
 (`clone` and `unshare` with a namespace flag, `setns`;
 `clone3`, whose flags the filter cannot read, answers "not there", and the C library falls back to `clone`). A user
 namespace would make the game root of a network of its own, and so reach netlink's nf_tables and the rest of the kernel's
-root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open` or `bpf`, which the
-game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`).
+root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open`, `bpf` or `ptrace`,
+which the game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`). `ptrace`
+is Landlock's to scope too; the filter refuses it where Landlock is missing as well. `process_vm_readv` stays (the crash
+recorder reads the game's own memory with it), as do `personality` and `socketpair`, which reach nothing new.
 
 ## What stays open
 
@@ -185,8 +188,11 @@ not, and nothing more:
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): https links under
   the issue address the version's stamp names (`crash_issue=`) and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
   folder's `logs/` and `bug-reports/` (links followed first, so one pointing out of them is refused; a file is opened without following a link, checked to be the
-  one checked, and copied into a folder of the broker's own, `$XDG_RUNTIME_DIR/longshot-open-*`, which `xdg-open` is
-  handed, so a link swapped in after the check is never opened); one a second.
+  one checked, and copied under a name of the broker's (`open-N.txt`) into a folder of its own, `$XDG_RUNTIME_DIR/longshot-open-*`, which `xdg-open` is
+  handed, so a link swapped in after the check is never opened; that folder keeps the last 4 copies and 64 MiB at most, and
+  is removed when the broker exits); one a second, checked before anything is copied. A folder is walked again without
+  following a link and checked to be the one checked, but the file manager opens it by its path later: a link swapped in
+  that window can show the game another folder, never run a program.
   Nothing else: opening an arbitrary file would let `xdg-open` run a program.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
   [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
@@ -194,7 +200,10 @@ not, and nothing more:
   checked there, as it is in-process, and each grant the game sends is held to what its mod's own manifest (`mod.toml` or `mod.json`) requires (an
   optional permission is never in the bound: its yes is `profile.json`'s, which the game writes). The broker reads those
   manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers
-  (`game/game.h` `game_manifest_net`, `game_folder_manifest`, `game_package_manifest`): a grant the game made up grants nothing. A local endpoint
+  (`game/game.h` `game_manifest_net`, `game_folder_manifest`, `game_package_manifest`): a grant the game made up grants nothing.
+  The bound is what *some* installed mod declares: a compromised game can claim the id of the installed mod with the
+  broadest network permission, and no more. Whatever mod numbers the game sends, the engine keeps at most 256 grants
+  and 64 connections (each a thread) together. A local endpoint
   (the Discord status's socket, for system/discord) is opened by the broker only when it is one a mod this build ships
   declares ([ipc.md](../../modding/ipc.md)). libcurl is loaded only when a mod first uses the network. A
   confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.
@@ -407,8 +416,7 @@ as the container or the game opens it too often to ask:
 
 - the **program folder** (`bin\`: the exe and its DLLs, read): Windows' loader maps them as the container, which no
   broker can stand in for. On a drive with no permissions there is nothing to grant (and nothing keeps a program out);
-  where the account may not change `bin\`'s permissions, the game starts unconfined with that reason in the log
-  (`HOS_SANDBOX=strict`: not at all). Program Files is readable by every AppContainer already;
+  where the account may not change `bin\`'s permissions, the game does not start, with that reason on its error output. Program Files is readable by every AppContainer already;
 - the drivers' shader caches under `%LOCALAPPDATA%` (`NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\VkCache`, `AMD\DxCache`,
   `AMD\DxcCache`, `Intel\ShaderCache`, `D3DSCache`), which the drivers open themselves; the renderer's shader store
   (`%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE`) and the NFC tags' folder, opened often: your own
@@ -447,8 +455,8 @@ protected from mods** (nothing there can keep a program out), and the log and th
 `sandbox: WARNING: files on E: are not protected from mods ...`; a player's script mods run, with that warning. The
 confined game first checks it can read what it needs (`LONGSHOT_SANDBOX_NEEDS`: the game folder, the user folder, a
 RomFS folder or an image from elsewhere, the `.nup` when no handle carries it), through its file layer; when one is
-refused it ends at once (exit 72, the path on its error output), and the first process starts the game unconfined, a
-player's script mods held, the log saying why (`HOS_SANDBOX=strict`: not at all).
+refused it ends at once (exit 72, the path on its error output), and the start with it: it is never started again
+unconfined (move the game to an NTFS drive, or `HOS_SANDBOX=0`).
 
 **The Mods tab says when the sandbox is off or partial**, on its first line, in the log's words
 (`hos_sandbox_note`, `game_set_sandbox_note`, the tab's `sandbox`): turned off (`HOS_SANDBOX=0`), not confined and why
@@ -490,11 +498,11 @@ open unless the runtime lets `ALL APPLICATION PACKAGES` in. Not run; until it is
 What Linux has and Windows does not need: the session bus's filter. `hos_broker_dbus_proxy` answers
 `HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".
 
-**When it cannot confine**, the game runs as before, unconfined, and the log and the Mods tab say why: a Windows without
+**When it cannot confine**, the game does not start, and its error output says why (it never starts unconfined but by
+`HOS_SANDBOX=0`, the player's own choice): a Windows without
 AppContainers (before 8), a program folder (`bin\`) whose permissions your account may not change, a game folder on a
 network share (the container cannot load a program from one), a profile's saves on a share, a folder the broker cannot
-open, a drive with no permissions whose files the confined game then cannot read (above). `HOS_SANDBOX=strict` refuses
-to start instead.
+open, a drive with no permissions whose files the confined game then cannot read (above).
 
 **When Windows cannot load the confined game** (it ends with `0xc0000142`, `0xc0000135`, `0xc0000139`, `0xc0000022`,
 `0xc000007b` or `0xc0000428` and never reached the broker), nothing of the game has run: a DLL it starts with did not
@@ -529,9 +537,9 @@ network (by design), other processes' named objects. To be checked by a run, eac
 |---|---|---|
 | **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060; a player's report on Windows 11 saw it only when started from a subshell with its output redirected) | thought to be the caller's standard handles or console, which the game no longer inherits (its own pipes, relayed); not yet confirmed on Windows | the game starts from a redirecting subshell; else `logs\longshot_sandbox.txt`: the DLL its probes name |
 | **The broker's file layer** | every file of the player's folders is opened through it; a caller that opens a file another way (a DLL loaded before the layer, an `NtCreateFile` of its own, Rust's `remove_dir_all`) is refused | the log's `sandbox: allowed ... through the broker` lines; saves, settings, the pipeline cache, screenshots, bug reports and mods work; a second start compiles nothing; `HOS_SANDBOX=0` to compare |
-| **A game folder on NTFS your account may not change, but may read** | `bin\`'s grant is refused: the game starts unconfined with the reason | the log's `could not be granted ... program folder` |
+| **A game folder on NTFS your account may not change, but may read** | `bin\`'s grant is refused: the game does not start, with the reason | the log's `could not be granted ... program folder` |
 | **A junction in a written folder that points out of it** | refused by the walk (Wine has no junctions: tests/test_broker_files_wine.py cannot make one) | `mklink /J game\cache\esc C:\Windows`; the game's open of `cache\esc\...` is refused |
-| **A FAT32 or exFAT drive** | whether an AppContainer may read a drive with no ACLs at all | the log's `WARNING: files on ... are not protected` and a confined run; else `cannot read` on the error output and an unconfined start |
+| **A FAT32 or exFAT drive** | whether an AppContainer may read a drive with no ACLs at all | the log's `WARNING: files on ... are not protected` and a confined run; else `cannot read` on the error output and no start |
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
 | **XInput pads** | `xinput1_4` talks to the XUSB driver through a device interface | an Xbox pad moves Link |
@@ -544,7 +552,7 @@ network (by design), other processes' named objects. To be checked by a run, eac
 
 The Test Farm's sandbox check (#544's AppContainer) is where these are settled: one run on each GPU vendor with a script
 mod on, a window, sound and pads, and the same run with `HOS_SANDBOX=0` to compare. Until it has, every Windows run is
-confined by default all the same: a step that fails leaves the run unconfined with its log line, but a step that succeeds
+confined by default all the same: a step that fails ends the start with its error line, but a step that succeeds
 and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is for.
 
 ## For contributors

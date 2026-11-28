@@ -30,8 +30,12 @@ static inline int sbxw_decide(int mode, int in_container, int prepare_only, int 
     if (prepare_only) return SBXW_RUN;
     return sbx_should_confine(mode) ? SBXW_RELAUNCH : SBXW_RUN;
 }
-/* After a step of the relaunch failed: 1 the start goes on unconfined (the log says what failed), 0 it ends (strict) */
-static inline int sbxw_failure_goes_on(int mode) { return mode != SBX_MODE_STRICT; }
+/* After a step of the relaunch failed: 1 the start goes on unconfined, 0 it ends. Always 0, whatever the mode: on Windows
+   the game never starts unconfined but by HOS_SANDBOX=0, the player's own choice (the error says what failed) */
+static inline int sbxw_failure_goes_on(int mode) {
+    (void)mode;
+    return 0;
+}
 
 /* ---- paths ---- */
 #define SBXW_PATH_MAX 1024

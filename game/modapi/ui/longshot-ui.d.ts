@@ -404,7 +404,9 @@ declare module "longshot/ui" {
    *  `longshot/mods-host`), never polled. Until then the value read before. Shared with
    *  the value before by value: what did not change keeps its objects (a memo'd line given it is not drawn again), and
    *  a read that changed nothing draws nothing. */
-  export function useHost<T>(read: () => T, events: Event<any> | readonly Event<any>[], deps?: readonly unknown[]): T;
+  /** read()'s value; `undefined` in a render whose `deps` changed, until the next frame's read (never the old deps' value) */
+  export function useHost<T>(read: () => T, events: Event<any> | readonly Event<any>[]): T;
+  export function useHost<T>(read: () => T, events: Event<any> | readonly Event<any>[], deps: readonly unknown[]): T | undefined;
   export function useFrame(fn: (frame: Frame) => void): void;
 }
 

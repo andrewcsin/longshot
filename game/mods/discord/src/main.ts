@@ -86,8 +86,7 @@ let current: Activity | null = null;   // what is sent: its own, or another mod'
 
 const slots = new Map<string, Slot>();
 let seq = 0;
-const calls = new Map<string, number>();   // calls each mod made in this window
-let callWindow: Off | null = null;
+const calls = new Map<string, number>();   // calls each mod made in its own window
 let shownBy: string | null = null;         // the mod whose slot was last made the status, for the log
 
 /** The slot that shows now, or null: none, or the player keeps the status to itself. A stopped mod's slot goes */
@@ -112,17 +111,15 @@ function compose(): void {
     startTimestamp: s.startTimestamp ?? own.startTimestamp };
 }
 
-/** A call counted against its mod's CALLS_PER_WINDOW (LimitError past it); the window starts at the first call */
+/** A call counted against its mod's CALLS_PER_WINDOW (LimitError past it); the mod's own window starts at its first call */
 function count(mod: string): void {
   const n = calls.get(mod) ?? 0;
   if (n >= CALLS_PER_WINDOW)
     throw new LimitError(`system/discord: ${mod} called it ${CALLS_PER_WINDOW} times in ${CALL_WINDOW_S} s, the most a mod `
       + "may (Discord shows a change every 15 s at most)");
   calls.set(mod, n + 1);
-  callWindow ??= after(CALL_WINDOW_S, () => {
-    callWindow = null;
-    calls.clear();
-  });
+  if (n === 0)
+    after(CALL_WINDOW_S, () => calls.delete(mod));
 }
 
 /** Why mod's slot is not what Discord shows (or will at the next send), or null when it is */

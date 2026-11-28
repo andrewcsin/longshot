@@ -5,6 +5,8 @@ use guest::GameFn;
 
 use crate::mem::Field;
 
+/// The game build these addresses are of (the skip refuses any other).
+pub const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 /// The game data flag the title's graph sets at its first node (`UI_Debug_IsOpenedTitle`).
 pub const TITLE_OPENED: &str = "UI_Debug_IsOpenedTitle";
 /// The pointer to the caption manager (the save list's records, one a slot).

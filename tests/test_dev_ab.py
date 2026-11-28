@@ -92,6 +92,14 @@ class Plan(unittest.TestCase):
         self.assertEqual(ab.COMMON_ENV["HOS_FPS_MAX"], "1000")
         self.assertEqual(ab.COMMON_ENV["RX_VK_FRAME_TRACE"], "1")
 
+    def test_trace_where_the_game_writes_it(self):
+        # (gpu/vk/vk_paths.h log_path: diagnostics/logs/ in an organized game folder, logs/ in an old one)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ab.trace_path(d), os.path.join(d, "logs", "longshot_frames.csv"))
+            os.makedirs(os.path.join(d, "data"))
+            open(os.path.join(d, "data", "image.bin"), "wb").close()
+            self.assertEqual(ab.trace_path(d), os.path.join(d, "diagnostics", "logs", "longshot_frames.csv"))
+
 
 class Scenes(unittest.TestCase):
     def test_every_scene_resolves(self):

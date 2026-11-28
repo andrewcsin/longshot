@@ -55,6 +55,7 @@ SCENES = {
     "hyrule-field-night": ("kokiri-start", "Hyrule Field", "child", 22, "Hyrule Field at 22:00, child"),
     "market": ("kokiri-start", "Market", "child", None, "Market, child (crowded)"),
     "kakariko": ("kokiri-start", "Kakariko Village", "child", None, "Kakariko Village, child"),
+    "lost-woods": ("kokiri-start", "Lost Woods", "child", None, "Lost Woods, child (the heaviest cloth: #2036's scene)"),
     "lake-hylia": ("kokiri-start", "Lake Hylia", "adult", None, "Lake Hylia, adult (water)"),
     "deku-tree": ("kokiri-start", "Inside the Deku Tree", "child", None, "Inside the Deku Tree, child (a dungeon)"),
     "fire-temple": ("kokiri-start", "Fire Temple", "adult", None, "Fire Temple, adult (heat haze)"),
@@ -91,7 +92,14 @@ RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")   # (set by the queu
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
 MENU_KEY = re.compile(r"options file's (\w+)=|\((\w+) in the options file\)")
-TRACE = os.path.join("logs", "longshot_frames.csv")   # (a runtime's frame trace: gpu/vk/vk_paths.h log_path)
+TRACE = "longshot_frames.csv"   # (a runtime's frame trace: gpu/vk/vk_paths.h log_path)
+
+
+def trace_path(runtime):
+    """Where the game writes its frame trace (gpu/vk/vk_paths.h log_path): diagnostics/logs/ in an organized game folder
+    (data/image.bin there), else logs/"""
+    organized = os.path.isfile(os.path.join(runtime, "data", "image.bin"))
+    return os.path.join(runtime, *(("diagnostics", "logs") if organized else ("logs",)), TRACE)
 
 
 def die(text):
@@ -644,7 +652,7 @@ def run_one(plan, side, k, pinned):
     s, scene = plan["sides"][side], plan["scene"]
     d = os.path.join(plan["folder"], "%s%d" % (side, k))
     os.makedirs(d)
-    trace = os.path.join(s["runtime"], TRACE)
+    trace = trace_path(s["runtime"])
     if os.path.exists(trace):
         os.remove(trace)
     opts, no_env, live = os.path.join(d, "options.ini"), os.path.join(d, "empty-env.txt"), os.path.join(d, "live.txt")

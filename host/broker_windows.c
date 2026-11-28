@@ -417,10 +417,11 @@ int hos_broker_open(const char *what) {
 typedef struct {
     HANDLE pipe, process;   /* the client's instance of the pipe, its process (to duplicate handles into) */
     volatile LONG live;
-    BfileRate files;        /* (BROKER_FILE's rate, this connection's) */
 } Client;
 
 static Client clients[CHANNELS_MAX];
+/* BROKER_FILE's rate: the whole game's, however many connections it makes (one made again starts no fresh budget) */
+static BfileRate file_rate;
 static volatile LONG live_clients, live_net, perf_sending, perf_sends, reached;
 static SECURITY_ATTRIBUTES pipe_sa;
 static wchar_t *pipe_wname;
@@ -502,53 +503,94 @@ static int net_channel(Client *cl, HANDLE *in_client) {
 }
 
 /* ---- opening a link or a folder ---- */
-/* a path made whole and real (links followed): 1 with real (UTF-8, its \\?\ dropped) and *is_dir */
-static int real_path(const wchar_t *w, char *real, size_t cap, int *is_dir) {
-    HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+/* a path made whole and real (links followed): its handle, held open without FILE_SHARE_DELETE (so it can be neither
+   renamed nor removed, nor another put in its place, while it is held), with real (UTF-8, its \\?\ dropped) and *is_dir;
+   INVALID_HANDLE_VALUE when not */
+static HANDLE real_path(const wchar_t *w, char *real, size_t cap, int *is_dir) {
+    HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                            FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (h == INVALID_HANDLE_VALUE) return h;
     wchar_t full[MAX_PATH * 4];
     BY_HANDLE_FILE_INFORMATION info;
     const DWORD n = GetFinalPathNameByHandleW(h, full, MAX_PATH * 4, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     const int have = GetFileInformationByHandle(h, &info);
-    CloseHandle(h);
-    if (!n || n >= MAX_PATH * 4 || !have) return 0;
+    if (!n || n >= MAX_PATH * 4 || !have) return CloseHandle(h), INVALID_HANDLE_VALUE;
     char *u = utf8_of(full);
     const char *p = u && !strncmp(u, "\\\\?\\", 4) ? u + 4 : u;
     const int ok = p && strlen(p) < cap;
     if (ok) snprintf(real, cap, "%s", p);
     free(u);
     *is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    return ok;
+    if (!ok) return CloseHandle(h), INVALID_HANDLE_VALUE;
+    return h;
+}
+/* A folder is opened by Explorer, never by ShellExecute on its name, and only one whose own name has no extension: were it
+   swapped for a file after the check (a .lnk, a .url), Explorer would be handed a name no program is bound to. A file
+   (.txt, .json, .log) goes to the viewer its extension names. Either way the object checked is held open, undeletable,
+   until the viewer has been started */
+static int folder_name_plain(const char *real) {
+    const char *leaf = strrchr(real, '\\');
+    return leaf && !strchr(leaf + 1, '.');
 }
 static int open_thing(const uint8_t *what, size_t n) {
     char text[BROKER_URL_MAX + 1];
     if (!n || n > BROKER_URL_MAX || memchr(what, 0, n)) return BROKER_E_FRAME;
     memcpy(text, what, n);
     text[n] = 0;
+    AcquireSRWLockExclusive(&open_lock);   /* (one a second, checked first) */
+    const ULONGLONG t = GetTickCount64();
+    const int busy = opened_at && t - opened_at < 1000;
+    ReleaseSRWLockExclusive(&open_lock);
+    if (busy) return BROKER_E_BUSY;
     char target[SBXW_PATH_MAX + BROKER_URL_MAX];
+    HANDLE held = INVALID_HANDLE_VALUE;
+    int is_dir = 0;
     if (!strncmp(text, "https://", 8)) {
         const char *prefixes[] = {issue_prefix, longshot_pages};
         if (!broker_url_allowed(text, n, prefixes, 2)) return BROKER_E_POLICY;
         snprintf(target, sizeof target, "%s", text);
     } else {
         wchar_t *w = wide_of(text);
-        int is_dir = 0;
         const char *root_list[] = {roots[0], roots[1]};
-        const int ok = w && real_path(w, target, SBXW_PATH_MAX, &is_dir) && broker_win_path_allowed(target, is_dir, root_list, 2);
+        held = w ? real_path(w, target, SBXW_PATH_MAX, &is_dir) : INVALID_HANDLE_VALUE;
         free(w);
-        if (!ok) return BROKER_E_POLICY;
+        if (held == INVALID_HANDLE_VALUE || !broker_win_path_allowed(target, is_dir, root_list, 2) ||
+            (is_dir && !folder_name_plain(target))) {
+            if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+            return BROKER_E_POLICY;
+        }
     }
     AcquireSRWLockExclusive(&open_lock);
-    const ULONGLONG t = GetTickCount64();
-    const int busy = opened_at && t - opened_at < 1000;
-    if (!busy) opened_at = t;
+    const int busy2 = opened_at && GetTickCount64() - opened_at < 1000;
+    if (!busy2) opened_at = GetTickCount64();
     ReleaseSRWLockExclusive(&open_lock);
-    if (busy) return BROKER_E_BUSY;
+    if (busy2) {
+        if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+        return BROKER_E_BUSY;
+    }
     wchar_t *w = wide_of(target);
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    const int ok = w && (INT_PTR)ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL) > 32;
+    int ok = 0;
+    if (w && is_dir) {
+        wchar_t exe[MAX_PATH], line[SBXW_PATH_MAX + MAX_PATH + 8];
+        const UINT k = GetWindowsDirectoryW(exe, MAX_PATH);
+        if (k && k < MAX_PATH - 16 && wcslen(w) < SBXW_PATH_MAX) {
+            wcscat(exe, L"\\explorer.exe");
+            _snwprintf(line, sizeof line / sizeof line[0], L"\"%ls\" \"%ls\"", exe, w);
+            line[sizeof line / sizeof line[0] - 1] = 0;
+            STARTUPINFOW si = {sizeof si};
+            PROCESS_INFORMATION pi;
+            ok = CreateProcessW(exe, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) != 0;
+            if (ok) {
+                WaitForInputIdle(pi.hProcess, 2000);   /* (the folder held until Explorer has read its line) */
+                CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+            }
+        }
+    } else if (w) {
+        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ok = (INT_PTR)ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL) > 32;
+    }
     free(w);
+    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
     return ok ? BROKER_OK : BROKER_E_FAILED;
 }
 
@@ -647,6 +689,7 @@ static int downloads_dir(char *out, size_t cap, wchar_t *wout, size_t wcap, int 
    the folder then opened when asked: BROKER_OK with *where and the folder in dir, else why not. Only a name of Longshot's
    (broker_download_name_ok), never over a link or a file there (<name>.new made fresh, then renamed over the name), at most
    BROKER_DOWNLOAD_MAX, BROKER_DOWNLOADS_MAX a run and one every 2 s */
+static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where);
 static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {
     char name[BROKER_DOWNLOAD_NAME_MAX + 1], path[SBXW_PATH_MAX];
     int show = 0, regular = 0;
@@ -665,10 +708,18 @@ static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir
     if (!busy) saved_at = t, downloads++;
     ReleaseSRWLockExclusive(&download_lock);
     wchar_t wdir[MAX_PATH * 4];
-    if (busy || !downloads_dir(dir, cap, wdir, MAX_PATH * 4, where)) {
-        CloseHandle(f);
-        return busy ? BROKER_E_BUSY : BROKER_E_NONE;
+    if (busy) return CloseHandle(f), BROKER_E_BUSY;
+    /* (from here a save that fails gives its count back: only one made uses up the run's) */
+    const int r = save_counted(f, size, name, dir, cap, wdir, show, where);
+    if (r != BROKER_OK) {
+        AcquireSRWLockExclusive(&download_lock);
+        downloads--;
+        ReleaseSRWLockExclusive(&download_lock);
     }
+    return r;
+}
+static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where) {
+    if (!downloads_dir(dir, cap, wdir, MAX_PATH * 4, where)) return CloseHandle(f), BROKER_E_NONE;
     wchar_t *wname = wide_of(name), wpath[MAX_PATH * 4 + 80], wpart[MAX_PATH * 4 + 90];
     if (!wname) return CloseHandle(f), BROKER_E_FAILED;
     _snwprintf(wpath, MAX_PATH * 4 + 80, L"%ls\\%ls", wdir, wname);
@@ -834,7 +885,7 @@ static DWORD WINAPI client_thread(void *arg) {
         }
         case BROKER_TRUST: reply(cl->pipe, f.type, trust_record(f.payload, f.length), NULL, 0); break;
         case BROKER_FILE:
-            r = bfw_serve(cl->process, &cl->files, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);
+            r = bfw_serve(cl->process, &file_rate, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);
             reply(cl->pipe, f.type, r, out, n);
             if (r == BROKER_E_FRAME) goto gone;   /* (a request no Windows call makes: the channel is done) */
             break;
@@ -907,7 +958,6 @@ static DWORD WINAPI listen_thread(void *arg) {
             continue;
         }
         clients[slot].pipe = next, clients[slot].process = process;
-        memset(&clients[slot].files, 0, sizeof clients[slot].files);
         InterlockedExchange(&reached, 1);
         InterlockedIncrement(&live_clients);
         HANDLE t = CreateThread(NULL, 0, client_thread, &clients[slot], 0, NULL);
@@ -932,7 +982,9 @@ static void read_policy(const char *game_dir) {
         wchar_t *w = wide_of(path);
         int is_dir = 0;
         if (w) CreateDirectoryW(w, NULL);   /* (a root that is not there is no root, and nothing opens) */
-        if (!w || !real_path(w, roots[i], sizeof roots[i], &is_dir) || !is_dir) roots[i][0] = 0;
+        const HANDLE h = w ? real_path(w, roots[i], sizeof roots[i], &is_dir) : INVALID_HANDLE_VALUE;
+        if (h == INVALID_HANDLE_VALUE || !is_dir) roots[i][0] = 0;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
         free(w);
     }
     char path[SBXW_PATH_MAX + 32];

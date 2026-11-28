@@ -194,7 +194,8 @@ int hos_pad_broker_serve(void **session, const void *request, size_t bytes, Brok
         for (int j = 0; j < BROKER_PADS_MAX; j++) {
             const BrokerPadCommand *c = &req.pads[j];
             if (c->id != v->id) continue;
-            if (c->flags & 1) hos_sdl_pad_rumble(p, (uint16_t)c->low, (uint16_t)c->high, c->ms);
+            /* (the client caps it too; the broker holds to it whatever the client sent) */
+            if (c->flags & 1) hos_sdl_pad_rumble(p, (uint16_t)c->low, (uint16_t)c->high, c->ms > 1000 ? 1000 : c->ms);
             for (int t = 1; t <= 2; t++) {
                 const uint32_t bit = 1u << (t - 1);
                 if ((c->flags & (bit << 2)) && hos_sdl_pad_sensor_enable(p, t, (c->enabled & bit) != 0)) {

@@ -148,6 +148,8 @@ static int v4_local(const uint8_t *a) {
     if (a[0] == 169 && a[1] == 254) return 1;                              /* link-local */
     if (a[0] == 172 && (a[1] & 0xF0) == 16) return 1;                      /* 172.16/12 */
     if (a[0] == 192 && a[1] == 168) return 1;                              /* 192.168/16 */
+    if (a[0] == 192 && a[1] == 0 && a[2] == 0) return 1;                   /* 192.0.0/24, protocol assignments */
+    if (a[0] == 192 && a[1] == 88 && a[2] == 99) return 1;                 /* 192.88.99/24, the old 6to4 relays */
     if (a[0] == 198 && (a[1] & 0xFE) == 18) return 1;                      /* 198.18/15, benchmarking (and some LANs) */
     if (a[0] >= 224) return 1;                                             /* multicast, reserved, broadcast */
     return 0;
@@ -162,6 +164,7 @@ int bnet_address_local(int family, const uint8_t *a) {
     if (a[0] == 0xFE && (a[1] & 0xC0) == 0x80) return 1;                   /* fe80::/10, link-local */
     if (a[0] == 0xFE && (a[1] & 0xC0) == 0xC0) return 1;                   /* fec0::/10, the old site-local */
     if (a[0] == 0xFF) return 1;                                            /* multicast */
+    if (a[0] == 0x20 && a[1] == 0x02) return v4_local(a + 2);              /* 2002::/16, 6to4: its embedded IPv4 */
     static const uint8_t nat64_local[6] = {0, 0x64, 0xFF, 0x9B, 0, 1};
     if (!memcmp(a, nat64_local, 6)) return 1;                              /* 64:ff9b:1::/48, a network's own NAT64 */
     static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
@@ -1341,8 +1344,9 @@ static void conn_connected(Conn *c) {   /* (a WebSocket's handshake done: from n
     unlock(&c->e->lk);
 }
 
-/* 1, or 0 when the address could not be pinned (out of memory): the connection is then not made, never left to libcurl's own
-   lookup, which the address rule did not check */
+/* 1, or 0 when the address could not be pinned (out of memory) or libcurl cannot be held to the protocol: the connection is
+   then not made, never left to libcurl's own lookup, which the address rule did not check. A host that is an address is
+   connected to as it is */
 static int curl_common(CURL *h, Conn *c, const char *url, const char *host, int port, const char *addr,
                        struct curl_slist **resolve, const char *protocol, char *err) {
     C.easy_setopt(h, O_URL, url);
@@ -1353,9 +1357,12 @@ static int curl_common(CURL *h, Conn *c, const char *url, const char *host, int 
     C.easy_setopt(h, O_PROXY, "");
     C.easy_setopt(h, O_NOSIGNAL, 1L);
     C.easy_setopt(h, O_FOLLOWLOCATION, 0L);
-    C.easy_setopt(h, O_PROTOCOLS_STR, protocol);
-    C.easy_setopt(h, O_REDIR_PROTOCOLS_STR, protocol);
+    /* (https only: a libcurl that cannot take the list, older than 7.85, is not used) */
+    if (C.easy_setopt(h, O_PROTOCOLS_STR, protocol) != E_OK || C.easy_setopt(h, O_REDIR_PROTOCOLS_STR, protocol) != E_OK) return 0;
     C.easy_setopt(h, O_ERRORBUFFER, err);
+    unsigned char probe[16];
+    if (host && (inet_pton(AF_INET, host, probe) == 1 || inet_pton(AF_INET6, host, probe) == 1))
+        return 1;   /* (an address already, the one the address rule checked: nothing to pin) */
     char entry[400];
     if (!bnet_resolve_entry(host, port, addr, entry, sizeof entry) || !(*resolve = C.slist_append(NULL, entry))) return 0;
     return C.easy_setopt(h, O_RESOLVE, *resolve) == E_OK;
@@ -1426,7 +1433,7 @@ static void fetch_main(void *arg) {
         }
         CURL *h = C.easy_init();
         if (!h) {
-            result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
+            result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory, or a libcurl older than 7.85");
             break;
         }
         struct curl_slist *resolve = NULL;
@@ -1532,7 +1539,7 @@ static void ws_main(void *arg) {
     x = (Xfer *)calloc(1, sizeof *x);
     buf = (uint8_t *)malloc(WS_BUF);
     if (!h || !x || !buf) {
-        result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
+        result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory, or a libcurl older than 7.85");
         send_opened(e, c->id, result, 0, c->url, NULL, NULL);
         goto done;
     }
@@ -2385,8 +2392,14 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
                 snprintf(g->refused, sizeof g->refused, "%s", why);
             }
         }
-        const int keep = g->any || g->n || g->nipc || g->refused[0];
+        int keep = g->any || g->n || g->nipc || g->refused[0];
         lock(&e->lk);
+        int grants = 0, replaces = 0;
+        for (Grant *q = e->grants; q; q = q->next) grants++, replaces |= q->mod == m->mod;
+        if (keep && !replaces && grants >= BNET_GRANTS_MAX) {   /* (a new mod number past the cap: it grants nothing) */
+            fprintf(stderr, "broker: refused mod %u's network grant: more than %d mods' grants\n", m->mod, BNET_GRANTS_MAX);
+            keep = 0;
+        }
         for (Grant **pp = &e->grants; *pp; pp = &(*pp)->next)
             if ((*pp)->mod == m->mod) {
                 Grant *old = *pp;
@@ -2413,9 +2426,9 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         if (!url) return 0;
         const int ipc = m->kind == BNET_IPC;
         lock(&e->lk);
-        int count = 0, attempts = 0;
+        int count = 0, attempts = 0, all = 0;
         const int exists = conn_of(e, conn) != NULL;
-        for (Conn *c = e->conns; c; c = c->next) count += c->mod == m->mod && (c->kind == BNET_IPC) == ipc;
+        for (Conn *c = e->conns; c; c = c->next) count += c->mod == m->mod && (c->kind == BNET_IPC) == ipc, all++;
         Grant *gr = grant_of(e, m->mod);
         char refused[sizeof gr->refused] = "";
         if (gr) memcpy(refused, gr->refused, sizeof refused);
@@ -2456,6 +2469,8 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         else if (m->kind == BNET_FETCH && !bnet_method_ok((const char *)m->method.p, m->method.n, m->body.n > 0))
             result = BNET_E_REFUSED, snprintf(why, sizeof why, "the method is not GET, HEAD, POST, PUT, PATCH or DELETE, "
                                               "or a GET or HEAD has a body");
+        if (result == BNET_OK && all >= BNET_ENGINE_CONNECTIONS)
+            result = BNET_E_LIMIT, snprintf(why, sizeof why, "the mods have at most %d connections together", BNET_ENGINE_CONNECTIONS);
         if (result != BNET_OK) {
             refuse_open(e, conn, url, result, why);
             free(url), free(headers);

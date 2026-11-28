@@ -22,6 +22,13 @@ pub enum Pick {
     Cannot(&'static str),
 }
 
+/// Whether this is the game build the pick's addresses are of (`layout::title::BUILD`): on another, nothing of the
+/// skip's is made.
+#[must_use]
+pub fn this_build() -> bool {
+    host_sys::info::build_id() == layout::BUILD
+}
+
 /// Whether the title's graph has started (its first node set `UI_Debug_IsOpenedTitle`).
 #[must_use]
 pub fn opened() -> bool {
@@ -30,6 +37,9 @@ pub fn opened() -> bool {
 
 /// The save list's pick of `slot`, on `c`'s guest thread with a frame below its stack.
 pub fn pick(c: &mut impl Caller, slot: u32) -> Pick {
+    if !this_build() {
+        return Pick::Cannot("this is not the game build the save list's addresses are of");
+    }
     if !opened() {
         return Pick::NotYet;
     }
@@ -100,6 +110,7 @@ mod tests {
     /// usable, with its screenshot) and the blackboard; the int set noted in `set`.
     fn game(opened: bool) -> std::rc::Rc<std::cell::Cell<Option<(u64, u64)>>> {
         fake::reset();
+        fake::set_build("test", layout::BUILD);
         locations::reset();
         for (at, len) in [(MGR, 0x10_0000), (HOLDER, 0x1000), (STACK, 0x1_0000), (REC, 0x1000)] {
             fake::map(at, len);
@@ -171,5 +182,14 @@ mod tests {
         let set2 = game(true);
         assert!(matches!(pick_on(3), Pick::Cannot(_)), "no record of slot 3");
         assert_eq!((set.get(), set2.get()), (None, None));
+    }
+
+    #[test]
+    fn another_build_is_never_picked() {
+        let set = game(true);
+        fake::set_build("test", "0000000000000000000000000000000000000000");
+        assert!(!this_build());
+        assert!(matches!(pick_on(4), Pick::Cannot(_)));
+        assert_eq!(set.get(), None, "nothing set");
     }
 }

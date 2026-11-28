@@ -136,13 +136,23 @@ fn merges_only_what_a_mod_raises_over_the_game() {
     out.raise("B", 300); // (another mod's raise, already in)
     let shipped = Restbl::parse(&table(&[("A", 150), ("B", 200), ("C", 50)], &[("N", 20), ("M", 7)], 160)).unwrap();
     // (A raised, B's 200 under the 300 already there, C added; N raised, M added)
-    assert_eq!(out.merge(&base, &shipped), 4);
+    assert_eq!(out.merge(&base, &shipped, &mut 0), 4);
     assert_eq!((out.get("A"), out.get("B"), out.get("C")), (Some(150), Some(300), Some(50)));
     assert_eq!((out.get("N"), out.get("M")), (Some(20), Some(7)));
     // (a table of another name length gives its hashed entries alone)
     let other = Restbl::parse(&table(&[("D", 9)], &[("O", 9)], 64)).unwrap();
-    assert_eq!(out.merge(&base, &other), 1);
+    assert_eq!(out.merge(&base, &other, &mut 0), 1);
     assert_eq!(out.get("O"), None);
+}
+
+#[test]
+fn a_mods_entry_is_held_to_the_bound() {
+    let base = Restbl::parse(&table(&[("A", 100)], &[("N", 10)], 160)).unwrap();
+    let mut out = base.clone();
+    let shipped = Restbl::parse(&table(&[("A", 0xFFFF_FFF0)], &[("N", 0xFFFF_FFF0)], 160)).unwrap();
+    let mut clamped = 0;
+    assert_eq!(out.merge(&base, &shipped, &mut clamped), 2);
+    assert_eq!((out.get("A"), out.get("N"), clamped), (Some(MOD_ENTRY_MAX), Some(MOD_ENTRY_MAX), 2));
 }
 
 #[test]

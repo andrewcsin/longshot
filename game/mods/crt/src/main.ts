@@ -40,15 +40,18 @@ function update() {
   }
 }
 
-update();
-changed.on(["crt_filter", "crt_lines"], () => {
+/** update(), a refused effect said in the log: the picture is left unfiltered, the next change tries again, and the
+ *  mod goes on (its frame hook below still registered) */
+function tryUpdate() {
   try {
     update();
   } catch (e) {
-    // (a refused effect leaves the picture unfiltered; the next change tries again)
     log.warn(`the CRT filter could not be made: ${e instanceof Error ? e.message : String(e)}`);
   }
-});
+}
+
+tryUpdate();
+changed.on(["crt_filter", "crt_lines"], tryUpdate);
 
 // (the renderer bypasses the filter while the game presents its own HDR: the row says so)
 let bypassed = false;

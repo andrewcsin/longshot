@@ -14,8 +14,10 @@
 //!    after the pick get the game's file.
 //! 3. **The pick** ([`step`], once a frame on the main thread): once the title's graph has started, the save list's
 //!    pick of the slot ([`game_core::title::pick`]); the game then loads the save its own way. A pick that cannot be
-//!    made, or none within [`GIVE_UP`] of the title's start: `failed` (the title is gone by then: the game loads what
+//!    made, or none within [`GIVE_UP`] of the changed graph's serving: `failed` (the title is gone by then: the game loads what
 //!    its list last held).
+//!
+//! On a game build other than the one the pick's addresses are of ([`game_core::title::this_build`]): `refused`.
 //!
 //! The title's graph started unchanged while a skip waited (it was read before the mod asked): `refused`, the title
 //! shows.
@@ -32,7 +34,7 @@ use crate::save_start;
 pub const GRAPH: &str = "sequence/normaltitle.module.ainb";
 /// The slots the save list's six records hold.
 pub const SLOTS: u32 = 6;
-/// How long the pick may wait for the list's records once the title has started.
+/// How long the pick may wait, from the changed graph's serving, for the title to start and its list's records to load.
 pub const GIVE_UP: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Default)]
@@ -43,12 +45,11 @@ struct Skip {
     why: Option<String>,
     /// The changed graph, once written.
     file: Option<PathBuf>,
-    /// When the title's graph was first seen started.
-    opened: Option<Instant>,
+    /// When the changed graph was first served.
+    since: Option<Instant>,
 }
 
-static SKIP: Mutex<Skip> =
-    Mutex::new(Skip { state: None, slot: None, save: None, why: None, file: None, opened: None });
+static SKIP: Mutex<Skip> = Mutex::new(Skip { state: None, slot: None, save: None, why: None, file: None, since: None });
 /// A skip is waiting or changed: what [`served`] and [`step`] cost one load for otherwise.
 static LIVE: AtomicBool = AtomicBool::new(false);
 
@@ -132,6 +133,10 @@ pub fn skip() -> TitleSkip {
     if s.state.is_some() {
         return s.record();
     }
+    if !game_core::title::this_build() {
+        s.end(TitleSkipState::Refused, "this is not the game build the save list's addresses are of");
+        return s.record();
+    }
     let asked = match save_start::parse(host_sys::paths::switch(save_start::SWITCH).as_deref()) {
         Ok(n) => n,
         Err(why) => {
@@ -166,12 +171,25 @@ pub fn state() -> TitleSkip {
 }
 
 /// The host file to serve for the RomFS path `rel` in the layers' place: the changed title graph while a skip waits
-/// for it. `source` is the file the layers would serve (`None`: the game's own). Any thread.
+/// for it. `source` is the file the layers would serve (`None`: the game's own). Any thread; the file's reading and
+/// writing done with the lock let go.
 pub fn served(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     if !LIVE.load(Ordering::Acquire) || !rel.eq_ignore_ascii_case(GRAPH) {
         return None;
     }
+    {
+        let s = lock();
+        match s.state {
+            Some(TitleSkipState::Waiting | TitleSkipState::Changed) => {}
+            _ => return None,
+        }
+        if let Some(f) = &s.file {
+            return Some(f.clone());
+        }
+    }
+    let made = change_graph(rel, source);
     let mut s = lock();
+    // (another thread's open may have ended the skip, or served its own copy, meanwhile)
     match s.state {
         Some(TitleSkipState::Waiting | TitleSkipState::Changed) => {}
         _ => return None,
@@ -179,64 +197,82 @@ pub fn served(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Option<Pat
     if let Some(f) = &s.file {
         return Some(f.clone());
     }
-    let bytes = match source() {
-        Some(p) => std::fs::read(p).ok(),
-        None => host_sys::romfs::read(rel, content::ainb::MAX),
-    };
-    let Some(mut bytes) = bytes else {
-        s.end(TitleSkipState::Refused, "the title graph could not be read");
-        return None;
-    };
-    if let Err(why) = content::ainb::title::skip_title(&mut bytes) {
-        s.end(TitleSkipState::Refused, format!("the title graph was left as it is ({why})"));
-        return None;
+    match made {
+        Ok((file, from)) => {
+            host_sys::log::info(&format!(
+                "skip title: the title graph ({from}) now goes from its setup straight to the saved-game load"
+            ));
+            s.state = Some(TitleSkipState::Changed);
+            s.file = Some(file.clone());
+            s.since = Some(Instant::now());
+            Some(file)
+        }
+        Err(why) => {
+            s.end(TitleSkipState::Refused, why);
+            None
+        }
     }
-    let Some(dir) = host_sys::paths::dir(host_sys::paths::Dir::Game).map(|g| g.join("modcache").join("title-skip"))
-    else {
-        s.end(TitleSkipState::Refused, "there is no cache folder for the changed title graph");
-        return None;
-    };
-    let file = dir.join("NormalTitle.module.ainb");
-    if std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &bytes)).is_err() {
-        s.end(TitleSkipState::Refused, format!("{} could not be written", file.display()));
-        return None;
-    }
-    host_sys::log::info("skip title: the title graph now goes from its setup straight to the saved-game load");
-    s.state = Some(TitleSkipState::Changed);
-    s.file = Some(file.clone());
-    Some(file)
 }
 
-/// Once a frame on the main thread: the pick, once the title has started.
+/// The title graph read, changed and written to `modcache/title-skip/`: its path and where it was read from (a mod's
+/// file, or the game's, and its size), or why not.
+fn change_graph(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Result<(PathBuf, String), String> {
+    let (bytes, from) = match source() {
+        Some(p) => (std::fs::read(&p).ok(), p.display().to_string()),
+        None => (host_sys::romfs::read(rel, content::ainb::MAX), "the game's".to_owned()),
+    };
+    let mut bytes = bytes.ok_or("the title graph could not be read")?;
+    let from = format!("{from}, {} bytes", bytes.len());
+    content::ainb::title::skip_title(&mut bytes).map_err(|why| format!("the title graph was left as it is ({why})"))?;
+    let dir = host_sys::paths::dir(host_sys::paths::Dir::Game)
+        .map(|g| g.join("modcache").join("title-skip"))
+        .ok_or("there is no cache folder for the changed title graph")?;
+    let file = dir.join("NormalTitle.module.ainb");
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&file, &bytes))
+        .map_err(|_| format!("{} could not be written", file.display()))?;
+    Ok((file, from))
+}
+
+/// Once a frame on the main thread: the pick, once the title has started; the game's code called with the lock let go.
 pub fn step(caller: &mut impl game_core::call::Caller) {
     if !LIVE.load(Ordering::Acquire) {
         return;
     }
-    let mut s = lock();
+    let (state, slot, since) = {
+        let s = lock();
+        (s.state, s.slot.unwrap_or_default(), s.since)
+    };
     let opened = game_core::title::opened();
-    match s.state {
+    match state {
         Some(TitleSkipState::Waiting) if opened => {
-            s.end(TitleSkipState::Refused, "the title started without its graph read through the mods' files");
+            let mut s = lock();
+            if s.state == Some(TitleSkipState::Waiting) {
+                s.end(TitleSkipState::Refused, "the title started without its graph read through the mods' files");
+            }
         }
         Some(TitleSkipState::Changed) => {
-            if !opened {
+            let late = since.is_some_and(|t| t.elapsed() >= GIVE_UP);
+            let pick = if opened { game_core::title::pick(caller, slot) } else { game_core::title::Pick::NotYet };
+            let mut s = lock();
+            if s.state != Some(TitleSkipState::Changed) {
                 return;
             }
-            let since = *s.opened.get_or_insert_with(Instant::now);
-            let slot = s.slot.unwrap_or_default();
-            match game_core::title::pick(caller, slot) {
+            match pick {
                 game_core::title::Pick::Picked => {
                     host_sys::log::info(&format!("skip title: slot_{slot:02} is picked: the game loads it"));
                     s.state = Some(TitleSkipState::Picked);
                     LIVE.store(false, Ordering::Release);
                 }
                 game_core::title::Pick::Cannot(why) => s.end(TitleSkipState::Failed, why),
-                game_core::title::Pick::NotYet if since.elapsed() >= GIVE_UP => {
-                    s.end(
-                        TitleSkipState::Failed,
-                        "the save list's records did not load within 90 s of the title's start",
-                    );
-                }
+                game_core::title::Pick::NotYet if late => s.end(
+                    TitleSkipState::Failed,
+                    if opened {
+                        "the save list's records did not load within 90 s of the changed title graph"
+                    } else {
+                        "the title did not start within 90 s of the changed title graph"
+                    },
+                ),
                 game_core::title::Pick::NotYet => {}
             }
         }
@@ -289,12 +325,17 @@ mod tests {
     }
 
     #[test]
-    fn no_save_is_refused_and_a_later_ask_keeps_the_first() {
+    fn another_build_or_no_save_is_refused_and_a_later_ask_keeps_the_first() {
         let root = saves("none", &[]);
         assert!(choose(&root, None).is_err());
         let _ = std::fs::remove_dir_all(&root);
         reset();
         host_sys::fake::reset();
+        // (another game build: refused, whatever the saves)
+        host_sys::fake::set_build("test", "0000000000000000000000000000000000000000");
+        assert!(skip().why.unwrap().contains("game build"), "another build");
+        reset();
+        host_sys::fake::set_build("test", game_core::layout::title::BUILD);
         let first = skip();
         assert_eq!(first.state, TitleSkipState::Refused);
         assert!(first.why.is_some());

@@ -10,7 +10,7 @@
 use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, realloc};
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::sys;
 use crate::heap::HeapCounter;
@@ -23,13 +23,11 @@ pub const HEAD_COST: usize = HEAD + 16;
 pub(crate) struct AllocState {
     counter: Arc<HeapCounter>,
     refused: AtomicBool,
-    /// (the runtime's handle class, which its finalizer looks up: set once at its making)
-    handle_class: AtomicU32,
 }
 
 impl AllocState {
     pub fn new(counter: Arc<HeapCounter>) -> Self {
-        Self { counter, refused: AtomicBool::new(false), handle_class: AtomicU32::new(0) }
+        Self { counter, refused: AtomicBool::new(false) }
     }
 
     pub fn counter(&self) -> &Arc<HeapCounter> {
@@ -39,14 +37,6 @@ impl AllocState {
     /// Whether an allocation was refused since the last take.
     pub fn refused(&self, take: bool) -> bool {
         if take { self.refused.swap(false, Ordering::Relaxed) } else { self.refused.load(Ordering::Relaxed) }
-    }
-
-    pub fn set_handle_class(&self, c: u32) {
-        self.handle_class.store(c, Ordering::Relaxed);
-    }
-
-    pub fn handle_class(&self) -> u32 {
-        self.handle_class.load(Ordering::Relaxed)
     }
 
     fn charge(&self, n: usize) -> bool {

@@ -307,7 +307,7 @@ void List::AddConvexPolyFilled(const Vec2* pts, int n, Col col) {
     PrimReserve((n - 2) * 3 + n * 6, n * 2);
     const uint32_t inner = _VtxCurrentIdx, outer = inner + 1;
     for (int i = 2; i < n; i++) PrimWriteIdx(inner), PrimWriteIdx(inner + ((uint32_t)(i - 1) << 1)), PrimWriteIdx(inner + ((uint32_t)i << 1));
-    static std::vector<Vec2> normals;
+    thread_local std::vector<Vec2> normals;   // (scratch: each painting thread its own)
     normals.resize((size_t)n);
     for (int i0 = n - 1, i1 = 0; i1 < n; i0 = i1++) {
         float dx = pts[i1].x - pts[i0].x, dy = pts[i1].y - pts[i0].y;
@@ -335,7 +335,7 @@ void List::AddPolyline(const Vec2* pts, int n, Col col, int closed, float thickn
     const int count = closed ? n : n - 1;
     thickness = std::max(thickness, 1.0f);
     const bool thick = thickness > 1.0f;
-    static std::vector<Vec2> normals, tmp;
+    thread_local std::vector<Vec2> normals, tmp;   // (scratch: each painting thread its own)
     normals.resize((size_t)n), tmp.resize((size_t)n * 4);
     for (int i1 = 0; i1 < count; i1++) {
         const int i2 = i1 + 1 == n ? 0 : i1 + 1;

@@ -10,7 +10,7 @@
 // TSX, compiled by the game as it loads it.
 
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useHost,
-  useMemo, useReducer } from "longshot/ui";
+  useMemo, useReducer, useRef } from "longshot/ui";
 import type { Mounted, StyleRef, UiNode } from "longshot/ui";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
@@ -416,6 +416,13 @@ function Question({ title, text, hint, children }: { title: string; text: string
   );
 }
 
+/** now, kept in `box`; or, while it is undefined (a read pending), what was kept before */
+function kept<T>(box: { v?: T }, now: T | undefined): T {
+  if (now !== undefined)
+    box.v = now;
+  return box.v as T;
+}
+
 function Menu() {
   const [view, go] = useReducer(step, START);
   const { generation, menuOpen } = useHost(host.state, host.changed);
@@ -424,11 +431,13 @@ function Menu() {
   const label = view.page?.label ?? "";
   // (read only while the menu is open. A page switched to: its declarations read at the next frame, its rows at the one
   //  after, a read a frame; the page before drawn whole until then, from what was read with it)
-  const laid = useHost(() => ({ page, label, decls: menuOpen ? declsOf(page) : TABS_ONLY }), [],
-    [page, label, generation, menuOpen]);
+  // (useHost is undefined in the render its deps changed: what was read before is drawn until the next frame's read)
+  const laidBefore = useRef({}), drawnBefore = useRef({});
+  const laid = kept(laidBefore.current, useHost(() => ({ page, label, decls: menuOpen ? declsOf(page) : TABS_ONLY }), [],
+    [page, label, generation, menuOpen]));
   const keys = useMemo(() => (laid.page === MODS_TAB ? [] : pageKeys(laid.decls, laid.page)), [laid]);
-  const drawn = useHost(() => ({ ...laid, rows: menuOpen ? rowsOf(keys) : NO_ROWS }), host.rowsChanged,
-    [laid, keys, menuOpen]);
+  const drawn = kept(drawnBefore.current, useHost(() => ({ ...laid, rows: menuOpen ? rowsOf(keys) : NO_ROWS }), host.rowsChanged,
+    [laid, keys, menuOpen]));
   const { decls, rows } = drawn;
 
   // (the game's question waiting (Restart Needed, Keep changes?): over everything; the restart's default is Restart Now)

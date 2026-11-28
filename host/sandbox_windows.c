@@ -23,11 +23,10 @@
      record), and `longshot --sandbox-revoke` (for the launcher, at uninstall or when the player turns the sandbox off) takes
      those back from the container's SID, derived from its name, and deletes the profile.
    - A drive with no ACLs (FAT32, exFAT) is skipped, its files said not protected from mods, and the confined game first
-     checks it can read what it needs (LONGSHOT_SANDBOX_NEEDS): when it cannot, it ends with SBXW_NEED_EXIT and the game
-     runs here unconfined. A file's grant that fails (the .nup's, error 5) is said and left.
+     checks it can read what it needs (LONGSHOT_SANDBOX_NEEDS): when it cannot, it ends with SBXW_NEED_EXIT and the start
+     ends with it (never unconfined). A file's grant that fails (the .nup's, error 5) is said and left.
    - A failure at any other step (no userenv.dll, a folder this user may not change the ACL of, the pipe, the job, the
-     process) leaves the game unconfined, as it would have been, with a line in its log
-     saying which; HOS_SANDBOX=strict ends the start instead.
+     process) ends the start, its error output saying which: the game never starts unconfined but by HOS_SANDBOX=0.
    - A confined game that was made and that Windows then could not load (0xc0000142 and its kin, no client at the broker:
      host/sandbox_win_diag.h) is never started unconfined: it is probed under a debugger, started again confined if a probe
      loaded, and else the start ends, the failing DLL written to logs\longshot_sandbox.txt.
@@ -1050,15 +1049,12 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         goto done;
     }
     exit_code = hos_broker_win_serve(pipe, name, job, game_process, sid, game);
-    if ((uint32_t)exit_code == SBXW_NEED_EXIT && !hos_broker_win_reached()) {
-        /* (the confined game could not read what it needs, its stderr said which: on a drive with no permissions to grant,
-           that drive's files are as any program's; the game runs here unconfined, a player's script mods held) */
-        relays_finish();
-        said_n = before, said[said_n] = 0;
-        *why = "the confined game could not read a folder or file it needs (the game's stderr names it; a drive with no "
-               "permissions to grant, FAT32 or exFAT, may refuse an AppContainer)";
-        goto done;
-    }
+    /* (the confined game could not read what it needs, its stderr said which: the start ends there, never again unconfined.
+       A native mod's exit with the same code later only gets this line too) */
+    if ((uint32_t)exit_code == SBXW_NEED_EXIT)
+        fprintf(stderr, "sandbox: the confined game could not read a folder or file it needs (named above; a drive with no "
+                        "permissions to grant, FAT32 or exFAT, may refuse an AppContainer): it does not start. Move the game to "
+                        "an NTFS drive, or HOS_SANDBOX=0 runs it unconfined, for debugging\n");
     served = 1;   /* (the job, the game's handle and the SID stay until the process ends: the broker's threads may still hold them) */
     if (sbxw_never_ran((uint32_t)exit_code, hos_broker_win_reached())) recover(&launch, pipe, job, (uint32_t)exit_code);
     relays_finish();
@@ -1091,7 +1087,7 @@ static void inside(void) {
     /* (the game's file layer: a file of the player's folders Windows refuses the container is asked of the broker. Before
        anything opens a file of the game's: the log is opened after this) */
     const int layer = broker && hos_file_hooks_install();
-    /* (what it must read, through the layer: one it cannot ends it, and the outer process starts the game unconfined) */
+    /* (what it must read, through the layer: one it cannot ends it, and the start with it) */
     static char list[SBXW_NEEDS_MAX];
     const DWORD ln = GetEnvironmentVariableA(SBXW_NEEDS_ENV, list, sizeof list);
     size_t at = 0;
@@ -1107,7 +1103,7 @@ static void inside(void) {
             CloseHandle(h);
             continue;
         }
-        fprintf(stderr, "sandbox: the confined game cannot read %s (error %lu): starting it again unconfined\n", need, (unsigned long)e);
+        fprintf(stderr, "sandbox: the confined game cannot read %s (error %lu): it does not start\n", need, (unsigned long)e);
         fflush(stderr);
         TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);
     }
@@ -1159,13 +1155,14 @@ int hos_sandbox_start(int argc, char **argv) {
     say("sandbox: confining the game in an AppContainer (%s)", sbx_mode_name(mode));
     const char *why = "a step failed";
     if (relaunch(argc, argv, game, &why)) return 1;
-    say("sandbox: not confined: %s (the game runs unconfined; HOS_SANDBOX=strict refuses that)", why);
-    snprintf(note_text, sizeof note_text, "Sandbox off: %s. The game runs unconfined and a player's script mods are held", why);
+    say("sandbox: not confined: %s", why);
     if (!sbxw_failure_goes_on(mode)) {
         fprintf(stderr, "%s", said);
-        fprintf(stderr, "sandbox: HOS_SANDBOX=strict and the game could not be confined: it does not start\n");
+        fprintf(stderr, "sandbox: the game could not be confined, and it never starts unconfined: it does not start "
+                        "(HOS_SANDBOX=0 runs it unconfined, for debugging)\n");
         return -1;
     }
+    snprintf(note_text, sizeof note_text, "Sandbox off: %s. The game runs unconfined and a player's script mods are held", why);
     return 0;
 }
 #else

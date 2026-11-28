@@ -471,10 +471,11 @@ The built-in mods are checked as the build takes them instead (`modtool`'s `chec
 ## Making a system mod
 
 1. Put it in `game/mods/<name>/`, laid out as `Longshot.exe mod init` lays out a mod: `mod.toml` with
-   `id = "system/<name>"` and its `system` object, its TypeScript in `src/`, `tsconfig.json` and `.gitignore` as
-   `mod init` writes them, the API's types in `types/` (written by `Longshot.exe mod types`, not committed), and
-   `test/`. There is no `package.json`: nothing needs npm. `src/` is what ships and what the game runs (it compiles it
-   as it loads it): `mod.toml`'s `entry` is `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,
+   `id = "system/<name>"` and its `system` object, its TypeScript in `src/`, a `tsconfig.json` that extends
+   `game/mods/tsconfig.base.json` (the other mods' four lines; `game/mods/.gitignore` is every mod's), the API's types
+   in `types/` (written by `Longshot.exe mod types`, not committed), and `test/`. There is no `package.json`: nothing
+   needs npm. `src/` is what ships and what the game runs (it compiles it as it loads it): `mod.toml`'s `entry` is
+   `src/main.ts`. Everything is shipped but the top-level `test/`, `types/`,
    `node_modules/`, `package.json`, `package-lock.json`, `tsconfig.json`, `longshot-env.d.ts` and names starting with
    `.`; so the trust table's hash covers the sources the game runs.
 2. Test it with `Longshot.exe mod test` in its folder. The fake game trusts a mod as a system mod by its folder

@@ -2632,6 +2632,17 @@ builds.e0f3ccfa = { data = 0x8499fb90 }
 [[location]]
 name = "rays.filterVtableSlot"    # (the slot holding the filter's vtable; the filter holds it + 0x10)
 builds.e0f3ccfa = { data = 0x84cd7580 }
+# every hit along a ray: the game's own every-hit ray query, as f_83010540 builds it on its stack (made, cast by
+# rays.execute, its hits read, its hit list cleared)
+[[location]]
+name = "rays.allInit"             # (x0 the query, w1 its own layer, w2 its sub-layer, w3 0: its hit list made, every hit)
+builds.e0f3ccfa = { fn = "f_83010ac0" }
+[[location]]
+name = "rays.hitsVtable"          # (a hit list's vtable, as the list holds it: checked before its clear is called)
+builds.e0f3ccfa = { data = 0x84c51540 }
+[[location]]
+name = "rays.hitsClear"           # (x0 the hit list: its records let go; the list's vtable +0x10)
+builds.e0f3ccfa = { fn = "f_8387e420" }
 # the answered queries (game_core::queries)
 [[location]]
 name = "queries.dead"

@@ -37,8 +37,9 @@ name = "rayAll"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = """As `ray`, every hit along the ray: nearest first, each body once (a ray that starts inside one, or meets the \
-far side of one, does not hit it again), at most 16. An empty list when it hits nothing; null as for `ray`."""
+doc = """As `ray`, every hit along the ray, through the game's own every-hit ray query (Havok's all-hits \
+collector): nearest first, each body once and an actor's several bodies one hit (Link's two), each with its kind and \
+actor as `ray`'s; at most 16, the nearest kept. An empty list when it hits nothing; null as for `ray`."""
 params = [
   { name = "from", type = "Vec3", doc = "Where the ray starts, in metres." },
   { name = "to", type = "Vec3", doc = "Where it ends, in metres." },

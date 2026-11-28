@@ -78,8 +78,35 @@ mod API's rays (#2422) checked them by casting the same rays with one bit at a t
 
 A hit's kind is the ray cast again with one asked kind's layers at a time, the commonest first (ground, character,
 object, water, Link), until the same body (by its handle) is hit; the last kind left needs no cast. A ray of one kind
-costs one cast. `rayAll` casts on from 1 cm past each hit; a body hit again at once (the ray inside it, a convex body's
-far side) is stepped through 10 cm at a time, so each body is one hit. `inside`: the hit is where that cast started.
+costs one cast. `inside`: the hit is where the ray started.
+
+### Every hit along a ray
+
+`rayAll` is the game's own every-hit ray query: the same query, in the mode the game uses where it wants every hit
+(f_83010540, which finds the water's surface and the ground under it, builds one on its stack). Its cast method reads
+the query's mode at `+0x8c`: 0 is Havok's closest-hit collector (the ground check's, and `ray`'s), 1 Havok's all-hits
+collector, whose hits f_804e9830 makes records of (the shape query's collector holds the same records) and adds to the
+query's hit list at `+0x68`. So the step builds it as f_83010540 does (`raw_all`):
+
+1. **The query**: 0xed0 bytes below the stepping thread's stack, made by the game's constructor (`rays.allInit`,
+   f_83010ac0: the query, its own layer 3, 0, 0), which makes its hit list in the query's own buffer (f_803bc780: 128
+   entries, its mode 1), puts it at `+0x68` and sets the every-hit mode. The list's vtable is checked against the
+   build's (`rays.hitsVtable`) before anything is read or cleared.
+2. **The ray and its filter**, as a plain query's (`aim`): the start and end, the preset of every layer, the asked
+   kinds' layers, the ray's own layer, the group passed through.
+3. **The cast**: `rays.execute`, the same executor as a plain ray's.
+4. **The hits**: the list's count at `+8` and its 16-byte entries at `+0x28` (a record, a flag byte), as the game's
+   reader walks them (it reads them so for any list mode but 2, and the constructor's is 1), skipping what it skips (a
+   record's `+0x5c` bit 2, an entry's bit 1). A record's point (`+0`), normal (`+0x18`), fraction (`+0x50`) and rigid
+   body (`+0x68`). Each body's nearest record is kept (a mesh gives one a triangle), and an actor's several bodies are
+   one hit (their shared collision group: Link's two); the nearest 16, sorted nearest first.
+5. **Its kind** is the hit body's own layer (its collision info's word at `+0x150 -> +8`, bits 0 to 5; the game's
+   reader checks it for the water's, 5), with no second cast. Its actor as a ray's, by the body's handle.
+6. **Let go**: the list's clear (`rays.hitsClear`, its vtable's `+0x10`), as the game's reader lets it go.
+
+One cast a ray, whatever it passes through. (The first version of `rayAll` cast on from past each hit and stepped
+through a body 10 cm at a time: it could miss a second body touching the first, give a body twice, and gave up after
+5 m. The game had the every-hit query all along.)
 
 The squirrels, insects and Navi have no collision body: no ray meets them, the game's own neither. **The invisible
 walls answer no ray**: their collision is the character controllers', not the ray queries' (a run swept every layer
@@ -105,12 +132,20 @@ A probe mod through `dev.py game-tests` (the save `kokiri-start`, in Link's hous
 - `player: true`: the top of his head (1.17 m above his feet), `kind` `player`, his key; with `ignore` his key, the
   ground again; cast from his chest, him at once, `inside`.
 - `ground: false`: a miss (nothing else below him there).
-- `rayAll` with `player: true`: him once (he has two overlapping bodies), then the ground at his feet. (A first version
-  stepped through him 10 cm at a time with every kind asked: it gave him twice and met the floor 6 cm low, the step
-  having passed its top. The same kind is now stepped through alone, the other kinds cast from just past the hit.)
+- `rayAll` (the game's every-hit query) with `player: true`: him once (he has two overlapping bodies) with his key,
+  then the ground at his feet; with `ignore` his key, the ground alone.
+
+A second probe through `dev.py game-tests` (from `kokiri-start` it takes Link to Kokiri Forest with `world.travel`,
+then casts straight down through every listed actor, 2026-11-27): the withered Deku Babas met as `character` with
+their own `actorKey`, by `ray` and `rayAll`; the grass met as `object` with its own key; the treasure chests and the
+trees as `object` with no key (hit on a body their actor's list does not name, as above). A grid of water-only rays
+met the stream; `rayAll` down through a spot of it under a ledge gave the ledge's two ground bodies, then the water.
+
+At open water (the stream, 20 cm deep there) the default kinds met its surface as `water`, `water: false` the bed
+0.20 m below it, and `rayAll` the surface, then the bed (two ground bodies).
 
 The C mod API's run (#2422, the same layers) met characters (Keese, Octoroks, a Kokiri), objects (doors, by their
-actors) and water (Lake Hylia's surface): those kinds are still to be met by this one.
+actors) and water (Lake Hylia's surface) too.
 
 ## Destinations and travel
 

@@ -189,7 +189,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
         // (the query, its filter and both step sites found in this build: game_core::rays)
-        "world.ray" | "world.rayAll" => game_core::rays::features() & game_core::rays::ON != 0,
+        "world.ray" => game_core::rays::features() & game_core::rays::ON != 0,
+        // (and the game's every-hit ray query: its constructor, its hit list's vtable and clear)
+        "world.rayAll" => game_core::rays::features() & game_core::rays::ALL != 0,
         "items" => items.checked || items.granted || items.give || items.held,
         "items.checked" => items.checked,
         "items.granted" => items.granted,

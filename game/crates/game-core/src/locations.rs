@@ -187,6 +187,12 @@ locations! {
     rays_queryVtable = "rays.queryVtable",
     /// The ray filter's vtable slot.
     rays_filterVtableSlot = "rays.filterVtableSlot",
+    /// The every-hit ray query's constructor.
+    rays_allInit = "rays.allInit",
+    /// A hit list's vtable.
+    rays_hitsVtable = "rays.hitsVtable",
+    /// A hit list's clear.
+    rays_hitsClear = "rays.hitsClear",
 
     // ---- the player camera's mouse look (crate::camera::mouse) ----
     /// The guest word holding the object the player camera's inputs are in (what it eases to is made from): an input

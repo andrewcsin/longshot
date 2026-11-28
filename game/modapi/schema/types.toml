@@ -1228,7 +1228,7 @@ fields = [
   { name = "distance", type = "number", doc = "Metres from the ray's start to `position`." },
   { name = "kind", type = "RayKind?", doc = "What it hit; null when it hit nothing." },
   { name = "actorKey", type = "string?", doc = "The key of the actor whose body it hit (as `actors.list` gives it), for a mod that holds `actors.read`; null for the ground, water, a body of no listed actor, or without the permission." },
-  { name = "inside", type = "bool", doc = "The ray started inside what it hit (its distance 0, or where `rayAll` stepped on from)." },
+  { name = "inside", type = "bool", doc = "The ray started inside what it hit (its distance 0)." },
 ]
 
 [[enum]]

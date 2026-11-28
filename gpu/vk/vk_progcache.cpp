@@ -376,12 +376,12 @@ RecordedStore open_recorded(const StoreRecord& rec) {
         // one made again, so the cache's is gone; a head that is not whole, of another version, or an index of another id
         // than its pack, is a store Store::open would make again over the pack: not opened, not known)
         const auto head_id = [](const fs::path& p, uint32_t magic) -> int64_t {
-            FILE* f = fopen(p.string().c_str(), "rb");
+            FILE* f = open_shared(p.string());   // (Windows: a Longshot replacing the file meanwhile is not refused)
             if (!f) return -1;
             uint32_t h[4]{};
             const bool whole = fread(h, 4, 4, f) == 4;
             fclose(f);
-            return whole && h[0] == magic && h[1] == spirv_pack::kVersion ? (int64_t)h[2] : -1;
+            return whole && h[0] == magic && h[1] == spirv_pack::kVersion && h[2] ? (int64_t)h[2] : -1;   // (id 0: none)
         };
         const int64_t pack_id = head_id(dir / "spirv.pack", spirv_pack::kPackMagic);
         const int64_t idx_id = head_id(dir / "spirv.idx", spirv_pack::kIdxMagic);

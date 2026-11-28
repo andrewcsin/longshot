@@ -37,7 +37,7 @@ recorded folder that has none; a folder out of reach taken as deleted; a lookup 
 root); a recorded folder without its store taken as deleted; the keep needing a default folder; a record with a control
 character taken; a relative record taken; the writer
 taking a tab (Linux); the lock kept when the record's store is out of reach; the lock given back without a record; a store whose
-index head is not whole opened; a Linux folder ending in a backslash recorded;
+index head is not whole opened; a head with id 0 taken as a store; a Linux folder ending in a backslash recorded;
 a spelling with .. recorded as given (Linux); a recorded store without its index opened; a relative folder recorded as
 given. (Not covered by a case: a record longer than the reader's 4 KB, which needs a working folder past
 PATH_MAX.) --source runs it on another
@@ -313,6 +313,19 @@ def run_cases(exe, tmp):
           (c.cache / "longshot_programs.bin").read_bytes() == before and (c.built / "spirv.pack").read_bytes() == pack_before,
           o)
 
+    # (d11) the recorded store's heads with their id words zeroed (magic and version whole): not a store, not known, kept
+    c = Case(exe, tmp, "zero-ids")
+    c.store(c.default)
+    a = c.store(c.built)
+    before = cache_file(c.cache / "longshot_programs.bin", a)
+    for name in ("spirv.pack", "spirv.idx"):
+        data = bytearray((c.built / name).read_bytes())
+        data[8:12] = bytes(4)
+        (c.built / name).write_bytes(bytes(data))
+    c.write_record(a, c.built)
+    o = c.start()
+    check("a recorded store with its ids zeroed: the file kept", (c.cache / "longshot_programs.bin").read_bytes() == before, o)
+
     # (d8) no default folder at all (no LOCALAPPDATA / HOME), the record's store out of reach: kept
     c = Case(exe, tmp, "no-home")
     before = cache_file(c.cache / "longshot_programs.bin", 0x0BADF00D)
@@ -534,6 +547,8 @@ BROKEN = [
      not WINDOWS),
     ("the lock kept when the record's store is out of reach", "                if (record_unknown) let_lock_go();",
      "                if (false) let_lock_go();"),
+    ("a head with id 0 taken as a store", "spirv_pack::kVersion && h[2] ? (int64_t)h[2] : -1;",
+     "spirv_pack::kVersion ? (int64_t)h[2] : -1;"),
     ("the lock given back without a record", "                if (record_unknown) let_lock_go();",
      "                let_lock_go();"),
     ("a store whose index head is not whole opened (made again over its pack)",

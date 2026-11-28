@@ -1,0 +1,2 @@
+# The API types, for editors and tsgo: `Longshot.exe mod types <mod>` (or `mod check --types`) writes them.
+types/

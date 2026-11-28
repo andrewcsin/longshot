@@ -23,7 +23,12 @@ so new engines are added at the end.
 No vendor library ships with Longshot. Each engine reports why it cannot run (`dlss_why`, `fsr4_why`, `xess_why`), and
 the menu offers only the engines that can.
 
-AMD FSR 4's layers are unrolled and built into a pipeline cache of their own, `cache/longshot_fsr4_pipelines.bin`
+Eligible AMD FSR 4 passes with constant weight tables are unrolled subject to headroom and size limits. On FSR 4.1.2, the
+shader set it was checked against, the expanded unroller folds the network's layers and the postpass; another FSR 4 version
+keeps the previous unroller, for the layers only. A compact folded build wants 1 GiB of memory to spare on AMD's older
+Windows shader compiler (RDNA 1 and 2), where its compile memory was measured, and 8 GiB everywhere else. A layer whose
+plain twin could not be made is left rolled on every configuration. They are built into a
+pipeline cache of their own, `cache/longshot_fsr4_pipelines.bin`
 (`own_cache` in `vk_fsr4.cpp`), apart from the translator's, whose files a new translator drops: an update keeps it.
 `RX_VK_PCACHE_LOAD=0` neither reads nor saves it.
 
@@ -207,13 +212,13 @@ drawing from another share adds to the samplers the game biases below 0 (`upscal
 
 | Upscaler | Added bias |
 |---|---|
-| DLSS, DLAA | `log2(share / 0.75) + offset`, offset -1: NVIDIA's guide, the output's detail and one mip step finer, which DLSS resolves over its frames (Quality -1.17, Performance -1.58, DLAA -0.58, Auto -1) |
-| FSR 3.1, FSR 4, XeSS | `log2(share / 0.75)` below 75%; 0 at Auto and above |
-| The game's own, Off, FSR 4's and XeSS's native AA | 0 |
+| DLSS, DLAA, FSR 3.1, FSR 4, FSR 4 Native AA | `log2(share / 0.75) + offset`, offset -1: NVIDIA's DLSS guide and AMD's FSR 3.1 / FSR 4 specification, the output's detail and one mip step finer, resolved over frames (Quality -1.17, Performance -1.58, Native AA / 100% -0.58, Auto -1) |
+| XeSS | `log2(share / 0.75)` below 75%; 0 at Auto and above |
+| The game's own, Off, XeSS Native AA | 0 |
 
 The bias is part of every sampler's key: the Upscaler, Render resolution and Quality preset rows make the samplers
-again. `RX_VK_UPSCALE_LOD_BIAS=0` adds none; `RX_VK_DLSS_LOD_OFFSET=<steps>` sets DLSS's offset for a run (clamped to
--3..0; `0` gives DLSS the render size's own detail).
+again. `RX_VK_UPSCALE_LOD_BIAS=0` adds none; `RX_VK_DLSS_LOD_OFFSET=<steps>` sets the DLSS / FSR offset for a run (clamped to
+-3..0; `0` gives the render size's own detail).
 
 ## Resources and failures
 
@@ -306,7 +311,7 @@ All switches are in [`switches.def`](../../../gpu/vk/switches.def) and [switches
 | `RX_VK_DLSS_DIR`, `RX_VK_FSR_DIR`, `RX_VK_XESS_DIR` | A folder looked in first for the vendor's runtime ([vendor files](#vendor-files)) |
 | `RX_VK_DLSS_DEBUG` | `motion` shows the motion vectors; `alternate` shows the game's upscale every other frame |
 | `RX_VK_DLSS_JITTER=0`, `RX_VK_FSR_JITTER=0` | No camera jitter for the temporal engines, or for FSR 3.1 |
-| `RX_VK_UPSCALE_LOD_BIAS=0`, `RX_VK_DLSS_LOD_OFFSET=<steps>` | No upscaler texture bias, or DLSS's offset ([texture LOD bias](#texture-lod-bias)) |
+| `RX_VK_UPSCALE_LOD_BIAS=0`, `RX_VK_DLSS_LOD_OFFSET=<steps>` | No upscaler texture bias, or the DLSS / FSR offset ([texture LOD bias](#texture-lod-bias)) |
 | `RX_VK_FSR4_HDR=0`, `RX_VK_XESS_HDR=0` | FSR 4 and XeSS on their LDR contexts with native HDR |
 | `RX_VK_REFLEX_LOG=1` | NVIDIA Reflex's latency timings in the log every 300 frames while Reflex is on |
 | `RX_VK_PSYCHOV35_DLSS=0` | Turn off the PsychoV35 RGBA16F route |

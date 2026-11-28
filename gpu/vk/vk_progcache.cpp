@@ -279,6 +279,9 @@ StoreRecord store_record() {
     StoreRecord r;
     const std::string s = store_record_line();
     if (s.size() < 10 || s[8] != ' ') return r;
+#ifndef _WIN32
+    if (s.back() == '\\') return r;   // (Store::open would take that backslash for its separator: never written so)
+#endif
     for (const char ch : s)   // (a control character, a NUL or a DEL among them, is no part of a folder this writes)
         if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return r;
     uint32_t id = 0;
@@ -328,6 +331,7 @@ std::string recorded_form(const std::string& folder) {
 #ifndef _WIN32
         std::error_code real;
         if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;
+        else p = p.lexically_normal();   // (not there now: its . and .. taken out by name)
 #endif
         const std::string where = record_form(p.string());
 #ifndef _WIN32

@@ -34,7 +34,8 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
   main).
 
 Broken variants that must fail, each in the case it names (the runner credits a variant only when that case fails): the
-recorded default store probed (its deletion kept); a record with a blank line taken; a record with a DEL taken; a link
+recorded default store probed (its deletion kept); a record with a blank line taken; a record with a DEL taken; the writer
+taking a DEL (Linux); a Linux record ending in a backslash taken; a missing folder's . kept in its name (Linux); a link
 ending in a backslash recorded by its target (Linux); a recorded store out of reach started over; a folder with no record
 kept (round 1's rule); a record taken with no cache of this translator; the record not read; the record not written; a
 record of another store taken; a store made in a recorded folder that has none; a recorded folder without its store taken
@@ -123,13 +124,23 @@ class Case:
             self.env["HOME"] = str(self.home / "user")
             self.default = self.home / "user" / ".cache" / "longshot" / "shaders"
         self.built = self.home / "builder" / "shader-store"
+        self.ids = set()
 
     def store(self, folder):
-        r = subprocess.run([str(self.exe), "make-store", str(folder)], capture_output=True, text=True, env=self.env, timeout=60)
-        m = re.search(r"store ([0-9a-f]{8})", r.stdout)
-        if r.returncode or not m:
-            raise SystemExit("FAIL: make-store %s: exit %d %s" % (folder, r.returncode, r.stdout + r.stderr))
-        return int(m.group(1), 16)
+        """A store in folder, its id none of the case's earlier stores' (random ids alike, 2^-32: the store made again)"""
+        for _ in range(8):
+            r = subprocess.run([str(self.exe), "make-store", str(folder)], capture_output=True, text=True, env=self.env,
+                               timeout=60)
+            m = re.search(r"store ([0-9a-f]{8})", r.stdout)
+            if r.returncode or not m:
+                raise SystemExit("FAIL: make-store %s: exit %d %s" % (folder, r.returncode, r.stdout + r.stderr))
+            got = int(m.group(1), 16)
+            if got not in self.ids:
+                self.ids.add(got)
+                return got
+            for name in ("spirv.pack", "spirv.idx"):
+                os.remove(Path(folder) / name)
+        raise SystemExit("FAIL: make-store %s: no id of its own" % folder)
 
     def start(self, **env):
         e = dict(self.env, **env)
@@ -191,8 +202,6 @@ def run_cases(exe, tmp):
     c = Case(exe, tmp, "no-record")
     b = c.store(c.default)
     a = c.store(c.built)
-    while a == b:   # (two random ids alike: another store)
-        a = c.store(c.built.parent / ("again-%08x" % a))
     cache_file(c.cache / "longshot_programs.bin", a)
     o = c.start()
     check("no record: the file starts over, as main", o.get("disk_on") == "1" and o.get("keys") == "0" and
@@ -213,16 +222,9 @@ def run_cases(exe, tmp):
     c = Case(exe, tmp, "stale-record")
     d = c.store(c.default)
     a = c.store(c.built)
-    k = 0
-    while a == d:   # (three distinct ids: random ones alike, 2^-32, give another store)
-        k += 1
-        a = c.store(c.home / ("built-%d" % k))
-    stale = c.store(c.home / "named" / "shader-store")
-    while stale in (a, d):
-        k += 1
-        stale = c.store(c.home / ("named-%d" % k))
+    stale = c.store(c.home / "named" / "shader-store")   # (three ids of their own: Case.store)
     cache_file(c.cache / "longshot_programs.bin", stale)
-    c.write_record(a, c.built if k == 0 else c.home / ("built-%d" % k))
+    c.write_record(a, c.built)
     o = c.start()
     check("a stale record: its store not opened, the file starts over against the default", o.get("keys") == "0" and
           "(%08x, this one %08x): prepared again" % (stale, d) in o["log"], o)
@@ -371,6 +373,19 @@ def run_cases(exe, tmp):
         o = c.start()
         check("the default store's %s deleted, the next start: warm (2 keys kept)" % label,
               o.get("keys") == "2" and "another shader store" not in o["log"], o)
+    # (d4c) the default named through a spelling with "/." (Linux: XDG_CACHE_HOME=<cache>/.), its folder deleted: as main
+    if not WINDOWS:
+        c = Case(exe, tmp, "default-dot")
+        xdg = c.home / "xdg"
+        c.env["XDG_CACHE_HOME"] = str(xdg) + "/."
+        dflt = xdg / "longshot" / "shaders"
+        b = c.store(dflt)
+        cache_file(c.cache / "longshot_programs.bin", b)
+        c.start()   # (the record written by the game, through that spelling)
+        shutil.rmtree(dflt)
+        o = c.start()
+        check("the default spelled with /. and its folder deleted: as main, made again, the file starts over",
+              o.get("keys") == "0" and "prepared again" in o["log"] and (dflt / "spirv.pack").is_file(), (o, c.record()))
     # (d4b) a record with a blank line after it, and one with a DEL in its folder: taken as none (the build's store, which
     # it names and which is there, not opened; the file starts over against the default)
     for label, raw in (("a blank line", lambda a, f: ("%08x %s" % (a, f)).encode("mbcs" if WINDOWS else "utf-8") + b"\n\n"),
@@ -384,6 +399,16 @@ def run_cases(exe, tmp):
         o = c.start()
         check("a record with %s: taken as none (the file starts over against the default)" % label,
               o.get("keys") == "0" and "prepared again" in o["log"], o)
+    if not WINDOWS:
+        c = Case(exe, tmp, "record-backslash")
+        c.store(c.default)
+        folder = str(c.home / "foo") + chr(92)
+        a = c.store(folder + "/")   # (a store inside the folder named with a backslash at its end)
+        cache_file(c.cache / "longshot_programs.bin", a)
+        c.write_record(a, folder)
+        o = c.start()
+        check("a record ending in a backslash: taken as none (the file starts over against the default), no store beside it",
+              o.get("keys") == "0" and "prepared again" in o["log"] and not os.path.exists(folder + "spirv.pack"), o)
     # (d5) a record of a relative folder (not one this writes): taken as none (an empty folder of that name where the game
     # runs would be "out of reach" and keep the file)
     c = Case(exe, tmp, "relative-record")
@@ -429,6 +454,15 @@ def run_cases(exe, tmp):
         cache_file(c.cache / "longshot_programs.bin", a)
         o = c.start(LONGSHOT_SHADER_STORE=str(tab))
         check("a store folder with a tab: opened, its keys kept, no record", o.get("keys") == "3" and c.record() is None,
+              (o, c.record()))
+
+    if not WINDOWS:
+        c = Case(exe, tmp, "del-folder")
+        delf = c.home / ("del" + chr(0x7f) + "store")
+        a = c.store(delf)
+        cache_file(c.cache / "longshot_programs.bin", a)
+        o = c.start(LONGSHOT_SHADER_STORE=str(delf))
+        check("a store folder with a DEL: opened, its keys kept, no record", o.get("keys") == "3" and c.record() is None,
               (o, c.record()))
 
     # (a store folder whose name ends in a backslash, Linux, with and without a slash after it: opened, its keys kept, no
@@ -571,6 +605,12 @@ BROKEN = [
      [("    if (!s.empty() && s.back() == '\\n') s.pop_back();",
        "    while (!s.empty() && (s.back() == '\\n' || s.back() == '\\r')) s.pop_back();"),
       ("    if (!s.empty() && s.back() == '\\r') s.pop_back();\n", "")], None, "a record with a blank line"),
+    ("the writer taking a DEL", "        if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return;\n",
+     "        if ((unsigned char)ch < 0x20) return;\n", "a store folder with a DEL", not WINDOWS),
+    ("a Linux record ending in a backslash taken", "    if (s.back() == '\\\\') return r;", "",
+     "a record ending in a backslash", not WINDOWS),
+    ("a missing folder's . kept in its name (Linux)", "        else p = p.lexically_normal();", "",
+     "the default spelled with /.", not WINDOWS),
     ("a record with a DEL taken", "if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return r;",
      "if ((unsigned char)ch < 0x20) return r;", "a record with a DEL"),
     ("a link whose name ends in a backslash recorded by its target",
@@ -599,7 +639,7 @@ BROKEN = [
       ("        if (at(dir / \"spirv.idx\", fs::file_type::regular) <= 0) return RecordedStore::unknown;\n", ""),
       ("        if (pack_id < 0 || idx_id < 0 || pack_id != idx_id) return RecordedStore::unknown;\n", ""),
       ("        if (pack_id != rec.id) return RecordedStore::gone;", "")], None,
-     'no store made'),
+     "a recorded store's files deleted: no store made in its folder"),
     ("a recorded folder without its store taken as deleted", "        if (!pack) return RecordedStore::unknown;\n",
      "        if (!pack) return RecordedStore::gone;\n",
      "a recorded store's files deleted (its lock left): the file kept"),

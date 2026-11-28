@@ -42,23 +42,7 @@ pub enum SettingScope {
     Save,
 }
 
-impl SettingScope {
-    /// Its name in `mod.json`.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            SettingScope::Global => "global",
-            SettingScope::Profile => "profile",
-            SettingScope::Save => "save",
-        }
-    }
-
-    /// The scope of that name.
-    #[must_use]
-    pub fn by_name(s: &str) -> Option<Self> {
-        [SettingScope::Global, SettingScope::Profile, SettingScope::Save].into_iter().find(|c| c.name() == s)
-    }
-}
+named_enum!(SettingScope { Global => "global", Profile => "profile", Save => "save" });
 
 /// What a setting holds, with what each type has of its own.
 #[derive(Debug, Clone, PartialEq)]

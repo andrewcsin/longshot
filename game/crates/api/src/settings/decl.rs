@@ -108,22 +108,7 @@ pub enum Reader {
     Host,
 }
 
-impl Reader {
-    /// Its name in `mod.json`'s `"abi"`.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Reader::Renderer => "renderer",
-            Reader::Host => "host",
-        }
-    }
-
-    /// The reader of that name.
-    #[must_use]
-    pub fn by_name(s: &str) -> Option<Self> {
-        [Reader::Renderer, Reader::Host].into_iter().find(|r| r.name() == s)
-    }
-}
+named_enum!(Reader { Renderer => "renderer", Host => "host" });
 
 /// How a setting's value is written in `longshot_options.ini` and in the snapshot, when not as its whole number.
 /// Every form is the one the renderer's file had, so a player's file reads the same (`tests/test_menu_ini_keys.py`).
@@ -157,45 +142,21 @@ pub enum Codec {
     Binding,
 }
 
+named_enum!(Codec {
+    Int => "int",
+    Size => "size",
+    Device => "device",
+    Monitor => "monitor",
+    Mic => "mic",
+    Gpu => "gpu",
+    Aspect => "aspect",
+    View => "view",
+    Language => "language",
+    OutputText => "outputText",
+    Binding => "binding",
+});
+
 impl Codec {
-    /// Its name in `mod.json`'s `"codec"`.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Codec::Int => "int",
-            Codec::Size => "size",
-            Codec::Device => "device",
-            Codec::Monitor => "monitor",
-            Codec::Mic => "mic",
-            Codec::Gpu => "gpu",
-            Codec::Aspect => "aspect",
-            Codec::View => "view",
-            Codec::Language => "language",
-            Codec::OutputText => "outputText",
-            Codec::Binding => "binding",
-        }
-    }
-
-    /// The codec of that name.
-    #[must_use]
-    pub fn by_name(s: &str) -> Option<Self> {
-        [
-            Codec::Int,
-            Codec::Size,
-            Codec::Device,
-            Codec::Monitor,
-            Codec::Mic,
-            Codec::Gpu,
-            Codec::Aspect,
-            Codec::View,
-            Codec::Language,
-            Codec::OutputText,
-            Codec::Binding,
-        ]
-        .into_iter()
-        .find(|c| c.name() == s)
-    }
-
     /// Whether the setting has a `key=` line of its own (Device and Monitor write their id and name lines alone;
     /// View and Language none).
     #[must_use]

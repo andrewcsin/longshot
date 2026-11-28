@@ -180,11 +180,12 @@ they are not replaced (Windows). `longshot-builder` and the launcher keep `LONGS
 shaders' preparation at the build, the launcher's Play), so the shaders are prepared in the store the game plays with.
 Every start that opens a store also writes its id and folder beside the cache (`longshot_shader_store.txt`), and a game
 started by itself (no `LONGSHOT_SHADER_STORE`) opens that folder first when the store there is the one the cache names.
-A cache whose record names a store outside the default folder that this start cannot reach whole (its pack or index not
-there or not readable) is left as it is and the start goes without it. Otherwise the start opens the default, as before: a
-cache whose head names the default store keeps its keys and gains a record; one that names another store (no record of
-it, another store now in the recorded folder, or the default store's files deleted and made again) starts over against
-the store the start opened, and the record is written.
+A cache of this translator whose record names its store outside the default folder opens that store when it is there
+whole, and keeps its keys; when that store cannot be reached whole (its pack or index not there or not readable) the cache
+is left as it is and the start goes without it. In every other case the start opens the default, as before: a cache of
+this translator whose head names the default store keeps its keys and gains a record; one that names another store (no
+record of it, another store now in the recorded folder, or the default store's files deleted and made again) starts over
+against the default, and the record is written; a cache of another translator starts over as before.
 
 When shader preparation opens a shared pack larger than 8 GiB, it can compact it to at most
 6 GiB if no other current renderer has it open. Compaction keeps the most recently appended

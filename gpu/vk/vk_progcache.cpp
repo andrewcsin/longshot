@@ -349,8 +349,8 @@ bool same_recorded_name(const std::string& a, const std::string& b) {
 #ifdef _WIN32
     if (a.empty() || b.empty() || a.size() > 32767 || b.size() > 32767) return a == b;
     std::wstring wa(a.size(), L'\0'), wb(b.size(), L'\0');   // (one wide character a byte at most)
-    const int na = MultiByteToWideChar(CP_ACP, 0, a.data(), (int)a.size(), wa.data(), (int)wa.size());
-    const int nb = MultiByteToWideChar(CP_ACP, 0, b.data(), (int)b.size(), wb.data(), (int)wb.size());
+    const int na = MultiByteToWideChar(CP_UTF8, 0, a.data(), (int)a.size(), wa.data(), (int)wa.size());   // (the game's
+    const int nb = MultiByteToWideChar(CP_UTF8, 0, b.data(), (int)b.size(), wb.data(), (int)wb.size());   // strings: UTF-8)
     if (na <= 0 || nb <= 0) return a == b;
     return CompareStringOrdinal(wa.data(), na, wb.data(), nb, TRUE) == CSTR_EQUAL;
 #else

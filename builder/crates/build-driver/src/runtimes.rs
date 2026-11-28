@@ -9,7 +9,14 @@
 //! that run only. A pin that moves asks again. The pins are the ones the launchers show the licenses of
 //! (LongshotLauncher's SettingsStepViewModel.cs names the same commits).
 //!
-//! A developer's `LONGSHOT_NGX_SDK` is used as it is, and nothing of NVIDIA's is downloaded. FSR 4 on Linux needs no
+//! NVIDIA Streamline's headers are the exception: they are under Streamline's MIT license, not a vendor's license to
+//! accept, so every Windows build with DLSS downloads them, with that license, from Streamline's repository at its
+//! release's commit, and compiles DLSS Frame Generation through Streamline with them (gpu/vk/vk_dlssg.cpp). None of
+//! Streamline's runtime comes with them: without it beside the game, the game runs as a build without Streamline. A
+//! header that can't be downloaded leaves Streamline out of that build (`streamline_skipped`), never the build itself.
+//! A developer's `LONGSHOT_SL_SDK` is used as it is in their place.
+//!
+//! A developer's `LONGSHOT_NGX_SDK` is used as it is, and nothing of NVIDIA's DLSS SDK is downloaded. FSR 4 on Linux needs no
 //! download: the player's own Vulkan FSR 4 library is loaded (gpu/vk/vk_fsr4.cpp); Intel publishes no XeSS library for
 //! Linux. A vendor file in the game folder that the builder did not put there (the installed note says which it did,
 //! crate::folder) is the player's own, maybe newer: it is left alone with the rest of that vendor's files. One the
@@ -39,6 +46,8 @@ const DLSS_REPO: (&str, &str) = ("NVIDIA/DLSS", "9981c6350dc58c0ce21f024fd65e31e
 const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
 /// Intel's XeSS, main after v3.0.2: libxess.dll 2.0.2.68 (third_party/xess's headers' commit).
 const XESS_REPO: (&str, &str) = ("intel/xess", "de0fb9c1c510661c571164e1418ceca8101dab69");
+/// NVIDIA Streamline 2.14.16: its release tag's commit (scripts/sl_sdk.py takes the same release's zip).
+const SL_REPO: (&str, &str) = ("NVIDIA-RTX/Streamline", "625db07d4bca5abc67d781c42af7e7fb0761f1b6");
 
 impl Vendor {
     /// Every vendor.
@@ -310,6 +319,50 @@ const XESS_FILES: &[File] = &[
     ),
 ];
 
+/// What a Windows build with DLSS compiles DLSS Frame Generation through Streamline from: Streamline's MIT license and
+/// the headers gpu/vk/vk_dlssg.cpp includes, with the ones they include (not sl_nvperf.h, under NVIDIA's own license),
+/// in the SDK's own layout. scripts/sl_sdk.py's BUILD has the same files and SHA-256 (tests/test_sl_sdk.py).
+const SL_HEADERS: &[File] = &[
+    f("license.txt", "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d", "license.txt"),
+    f("include/sl.h", "e1e81a7428d15b30db37587e9469bd68a56d630d820a4accec0aee3b17e157dd", "include/sl.h"),
+    f(
+        "include/sl_appidentity.h",
+        "1337385ac9867d66fa6beb34c750e79aaf25a74a156a47e83f24937299dade87",
+        "include/sl_appidentity.h",
+    ),
+    f("include/sl_consts.h", "17de74afda2cb96204ff380464bed926f660d92015fe0304dff4e329509c88b9", "include/sl_consts.h"),
+    f(
+        "include/sl_core_api.h",
+        "328dc3a2c1dee579c200ca97e2d5b1ec38c893be4ba2745ef5ad506af7172e81",
+        "include/sl_core_api.h",
+    ),
+    f(
+        "include/sl_core_types.h",
+        "f420cb052ce14489fc9fa0d933c3ed81a010deb01fa13b1aa8d45da1c5ba3234",
+        "include/sl_core_types.h",
+    ),
+    f(
+        "include/sl_device_wrappers.h",
+        "af7741305b1a468c3a83efaa2005ecd53d2ffd7aadb8ec6868c9dcb4a8a8e3a1",
+        "include/sl_device_wrappers.h",
+    ),
+    f("include/sl_dlss_g.h", "1fc18cbe004e280df1f787276d08a1b28b8a8c4c65856fbaa659f56dff6a915d", "include/sl_dlss_g.h"),
+    f("include/sl_pcl.h", "f43c5135fc8d5349ccd345e424f8cf1f61953a9f17e9897204b0741a3ab7b0fb", "include/sl_pcl.h"),
+    f("include/sl_reflex.h", "3b623a1189e04a686384d224a58c4ad9974c4e6e3204077676f6ec529475164c", "include/sl_reflex.h"),
+    f("include/sl_result.h", "2a0f6c12863bdc00b38910a5ec85d1f083c5671ee817a920afe626ac2a9100f7", "include/sl_result.h"),
+    f(
+        "include/sl_security.h",
+        "a36b1c20394402bee7ce738089a5a1305ff6e9dd9dd517566154ce834f7c32b4",
+        "include/sl_security.h",
+    ),
+    f("include/sl_struct.h", "28deda67ea1a74371dd4f33ff4842b7db03b2db007001da6db06f6982297928d", "include/sl_struct.h"),
+    f(
+        "include/sl_version.h",
+        "2a43f565b45a07d4a4259dc61038ec93a7fb8ce7cb3509ea1fbeeb217f9a1ce8",
+        "include/sl_version.h",
+    ),
+];
+
 /// What the upscalers asked for need: the vendors whose files are downloaded.
 pub fn vendors(upscalers: &[Upscaler], windows: bool, own_ngx_sdk: bool) -> Vec<Vendor> {
     let mut v = Vec::new();
@@ -349,6 +402,9 @@ const SDK_USED: &str = ".used";
 pub struct Fetched {
     /// The DLSS SDK folder the compile reads (`LONGSHOT_NGX_SDK`'s place), when one was made.
     pub ngx_sdk: Option<PathBuf>,
+    /// The Streamline SDK folder the compile reads (`LONGSHOT_SL_SDK`'s place), when every one of its headers was
+    /// fetched: DLSS Frame Generation through Streamline compiled in.
+    pub sl_sdk: Option<PathBuf>,
     /// The files the game folder gets: (cached file, where in the game folder).
     pub files: Vec<(PathBuf, PathBuf)>,
     /// The game folder files of the vendors' that the player put there and are left alone.
@@ -531,13 +587,57 @@ pub fn game_folder_files(upscaler: Upscaler, windows: bool, out: &Path) -> Vec<P
     }
 }
 
+/// Whether a build fetches Streamline's headers ([`SL_HEADERS`]): a Windows build with DLSS, unless the developer's own
+/// Streamline SDK (`LONGSHOT_SL_SDK`) is used. A developer's DLSS SDK (`LONGSHOT_NGX_SDK`) changes nothing here.
+pub fn takes_sl_headers(upscalers: &[Upscaler], windows: bool, own_sl_sdk: bool) -> bool {
+    windows && upscalers.contains(&Upscaler::Dlss) && !own_sl_sdk
+}
+
+/// The Streamline SDK folder the compile reads (`<dir>/sl-<pin>`), its files taken from the cache by `get`
+/// ([`cached`]) and linked in. All of them, or none: the first that can't be had ends it, and the build goes on
+/// without Streamline, said once (`streamline_skipped`). Its `.used` mark is its time of use, as an NGX SDK folder's.
+fn sl_sdk_folder(
+    dir: &Path,
+    files: &[File],
+    pin: &str,
+    mut get: impl FnMut(&File) -> Result<PathBuf>,
+    r: &Reporter,
+) -> Option<PathBuf> {
+    let sdk = dir.join(format!("sl-{}", &pin[..12]));
+    let made = (|| {
+        let from = files.iter().map(|file| Ok((get(file)?, file))).collect::<Result<Vec<_>>>()?;
+        for (from, file) in from {
+            let to = sdk.join(file.dest);
+            if sha256_of(&to).as_deref() != Some(file.sha256) {
+                fsx::link_or_copy(&from, &to)?;
+            }
+        }
+        fsx::write_atomic(&sdk.join(SDK_USED), b"")
+    })();
+    match made {
+        Ok(()) => Some(sdk),
+        Err(e) => {
+            r.warn(
+                "streamline_skipped",
+                format!(
+                    "DLSS Frame Generation through NVIDIA Streamline is left out of this build, which has DLSS as \
+                     without it; the next build or update tries again. Why: {e}"
+                ),
+            );
+            None
+        }
+    }
+}
+
 /// The files the upscalers need, fetched into `cache` (`<cache>/runtimes`): the DLSS SDK put together for the compile
-/// (unless the developer's `own_ngx_sdk` is used), and the game folder's files. The vendors' licenses must have been
-/// accepted ([`check_accepted`]).
+/// (unless the developer's `own_ngx_sdk` is used), Streamline's headers for a Windows build with DLSS (unless
+/// `own_sl_sdk`: [`takes_sl_headers`]), and the game folder's files. The vendors' licenses must have been accepted
+/// ([`check_accepted`]); Streamline's headers need none.
 pub fn fetch(
     upscalers: &[Upscaler],
     windows: bool,
     own_ngx_sdk: Option<&Path>,
+    own_sl_sdk: bool,
     cache: &Path,
     out: &Path,
     r: &Reporter,
@@ -572,6 +672,9 @@ pub fn fetch(
             .collect();
         take_or_keep(out, placed, &mut got);
     }
+    if takes_sl_headers(upscalers, windows, own_sl_sdk) {
+        got.sl_sdk = sl_sdk_folder(&dir, SL_HEADERS, SL_REPO.1, |file| cached(&dir, SL_REPO, file, out, r), r);
+    }
     for (asked, repo, files) in [(Upscaler::Fsr4, FSR_REPO, FSR_FILES), (Upscaler::Xess, XESS_REPO, XESS_FILES)] {
         if !windows || !upscalers.contains(&asked) {
             continue;
@@ -600,11 +703,12 @@ mod tests {
 
     #[test]
     fn each_file_is_pinned() {
-        for file in DLSS_COMMON.iter().chain(&DLSS_LINUX).chain(&DLSS_WINDOWS).chain(FSR_FILES).chain(XESS_FILES) {
+        let all = DLSS_COMMON.iter().chain(&DLSS_LINUX).chain(&DLSS_WINDOWS).chain(FSR_FILES).chain(XESS_FILES);
+        for file in all.chain(SL_HEADERS) {
             assert_eq!(file.sha256.len(), 64, "{}", file.path);
             assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", file.path);
         }
-        for (_, c) in [DLSS_REPO, FSR_REPO, XESS_REPO] {
+        for (_, c) in [DLSS_REPO, FSR_REPO, XESS_REPO, SL_REPO] {
             assert_eq!(c.len(), 40);
         }
     }
@@ -664,7 +768,7 @@ mod tests {
         assert!(theirs.is_empty(), "the builder's own earlier files are not the player's: {theirs:?}");
         std::fs::write(&dsts[0], b"the player's own").unwrap();
         assert_eq!(players(&out, dsts.iter().cloned()).len(), 1);
-        let got = fetch(&[Upscaler::Xess], true, None, &cache, &out, &r);
+        let got = fetch(&[Upscaler::Xess], true, None, false, &cache, &out, &r);
         assert!(got.is_ok_and(|g| g.files.is_empty() && g.kept.len() == 1));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -710,9 +814,114 @@ mod tests {
         let d = crate::scratch("runtimes");
         std::fs::write(d.join("libxess.dll"), b"the player's own").unwrap();
         let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
-        let got = fetch(&[Upscaler::Xess], true, None, &d.join("cache"), &d, &r).unwrap();
+        let got = fetch(&[Upscaler::Xess], true, None, false, &d.join("cache"), &d, &r).unwrap();
         assert_eq!(got.kept, ["libxess.dll"]);
         assert!(got.files.is_empty(), "nothing downloaded or copied");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn streamline_s_headers_are_fetched_for_a_windows_build_with_dlss_only() {
+        let dlss = [Upscaler::Dlss, Upscaler::Fsr4];
+        assert!(takes_sl_headers(&dlss, true, false), "Windows with DLSS, no SDK of the developer's");
+        assert!(!takes_sl_headers(&dlss, false, false), "Linux: Streamline has no Linux runtime");
+        assert!(!takes_sl_headers(&[Upscaler::Fsr4, Upscaler::Xess], true, false), "no DLSS");
+        assert!(!takes_sl_headers(&dlss, true, true), "the developer's own LONGSHOT_SL_SDK");
+        // (none of it asks for a license: Streamline's headers are MIT, and no vendor's list names Streamline)
+        assert_eq!(vendors(&dlss, true, true), [Vendor::Amd], "a developer's NGX SDK: nothing of NVIDIA's to accept");
+        // (and nothing is fetched where they are not taken: no network here)
+        let d = crate::scratch("runtimes-sl-none");
+        let ngx = d.join("ngx");
+        std::fs::create_dir_all(&ngx).unwrap();
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        for (windows, own_sl) in [(false, false), (true, true)] {
+            let got = fetch(&[Upscaler::Dlss], windows, Some(&ngx), own_sl, &d.join("cache"), &d.join("out"), &r);
+            assert!(got.unwrap().sl_sdk.is_none());
+        }
+        assert!(!d.join("cache/runtimes").exists(), "nothing downloaded");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A stand-in for SL_HEADERS (not NVIDIA's files: none are in the repository), each file in a cache of its own.
+    fn stand_in_headers(cache: &Path) -> Vec<File> {
+        [("license.txt", &b"MIT"[..]), ("include/sl.h", b"sl"), ("include/sl_version.h", b"version")]
+            .into_iter()
+            .map(|(path, bytes)| {
+                use sha2::Digest;
+                let sha: &'static str =
+                    Box::leak(build_core::key::to_hex(&sha2::Sha256::digest(bytes)).into_boxed_str());
+                let at = cache.join(format!("{sha}-{}", path.rsplit('/').next().unwrap()));
+                std::fs::create_dir_all(cache).unwrap();
+                std::fs::write(at, bytes).unwrap();
+                f(path, sha, path)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_streamline_sdk_folder_is_made_whole_from_the_cache() {
+        let d = crate::scratch("runtimes-sl-sdk");
+        let cache = d.join("runtimes");
+        let files = stand_in_headers(&cache);
+        let get = |file: &File| Ok(cache.join(format!("{}-{}", file.sha256, file.path.rsplit('/').next().unwrap())));
+        let said = Said::default();
+        let r = Reporter::to(build_core::report::Format::Json, Box::new(said.clone()));
+        let sdk = sl_sdk_folder(&cache, &files, SL_REPO.1, get, &r).expect("made");
+        assert_eq!(sdk, cache.join(format!("sl-{}", &SL_REPO.1[..12])));
+        // (what packages::sl_sdk looks for, in the SDK's own layout, and its time of use for the cache's budget)
+        assert_eq!(std::fs::read(sdk.join("include/sl.h")).unwrap(), b"sl");
+        assert_eq!(std::fs::read(sdk.join("license.txt")).unwrap(), b"MIT");
+        assert!(sdk.join(SDK_USED).is_file());
+        // (a file there that is not the pinned one, left by an earlier pin, is replaced; a file of its own, not written
+        // through the link: that would change the cache's file)
+        std::fs::remove_file(sdk.join("include/sl.h")).unwrap();
+        std::fs::write(sdk.join("include/sl.h"), b"an earlier pin's").unwrap();
+        assert_eq!(sl_sdk_folder(&cache, &files, SL_REPO.1, get, &r), Some(sdk.clone()));
+        assert_eq!(std::fs::read(sdk.join("include/sl.h")).unwrap(), b"sl");
+        assert!(!said.text().contains("streamline_skipped"), "{}", said.text());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_streamline_header_not_had_leaves_streamline_out_and_the_build_goes_on() {
+        let d = crate::scratch("runtimes-sl-skipped");
+        let cache = d.join("runtimes");
+        let files = stand_in_headers(&cache);
+        let mut asked = Vec::new();
+        // (the second download fails, as offline or with a SHA-256 not the pinned one)
+        let get = |file: &File| {
+            asked.push(file.path);
+            if asked.len() == 2 {
+                return Err(Error::player("download_failed", format!("{} could not be downloaded", file.path)));
+            }
+            Ok(cache.join(format!("{}-{}", file.sha256, file.path.rsplit('/').next().unwrap())))
+        };
+        let said = Said::default();
+        let r = Reporter::to(build_core::report::Format::Json, Box::new(said.clone()));
+        assert_eq!(sl_sdk_folder(&cache, &files, SL_REPO.1, get, &r), None, "no SDK folder for the compile");
+        assert_eq!(asked, ["license.txt", "include/sl.h"], "the first failure ends it: no wait on every file");
+        let text = said.text();
+        assert_eq!(text.matches("\"streamline_skipped\"").count(), 1, "{text}");
+        assert!(text.contains("include/sl.h could not be downloaded"), "{text}");
+        assert!(!cache.join(format!("sl-{}", &SL_REPO.1[..12])).join("include/sl.h").exists(), "nothing half made");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What a Reporter said, as JSON lines.
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Said {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
     }
 }

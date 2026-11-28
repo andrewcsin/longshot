@@ -120,9 +120,15 @@ fn language(o: &BuildOptions, out: &Path) -> Result<&'static str> {
     }
 }
 
-/// The compile's options for a player's build: the builder's own tools (crate::tools); `ngx`: the DLSS SDK the
-/// runtimes' step put together (crate::runtimes), else `LONGSHOT_NGX_SDK`'s.
-pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -> Result<build_compile::Options> {
+/// The compile's options for a player's build: the builder's own tools (crate::tools); `ngx` and `sl`: the DLSS SDK and
+/// the Streamline SDK the runtimes' step put together (crate::runtimes), else `LONGSHOT_NGX_SDK`'s and
+/// `LONGSHOT_SL_SDK`'s.
+pub fn compile_options(
+    p: &Places,
+    upscalers: &[Upscaler],
+    ngx: Option<&Path>,
+    sl: Option<&Path>,
+) -> Result<build_compile::Options> {
     let mut c = build_compile::Options::new(&p.root, &p.work.dir);
     c.settings = ToolVars::of_tree(&p.root).settings();
     if let Some(sdk) = ngx {
@@ -136,14 +142,18 @@ pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -
     // (a player's build: no console window, the shaders prepared before the title)
     c.settings.release = true;
     c.settings.fsr = upscalers.contains(&Upscaler::Fsr4);
-    asked_sdks(&mut c.settings, upscalers)?;
+    asked_sdks(&mut c.settings, upscalers, sl)?;
     Ok(c)
 }
 
-/// The NVIDIA SDKs the compile takes: DLSS's, which a build with DLSS must have, and a developer's Streamline SDK
-/// (`LONGSHOT_SL_SDK`, DLSS Frame Generation through Streamline) beside it; neither for a build without DLSS.
-fn asked_sdks(s: &mut build_compile::Settings, upscalers: &[Upscaler]) -> Result<()> {
+/// The NVIDIA SDKs the compile takes: DLSS's, which a build with DLSS must have, and Streamline's beside it (DLSS Frame
+/// Generation through Streamline): a developer's `LONGSHOT_SL_SDK`, else the one the runtimes' step put together,
+/// `fetched_sl`; neither for a build without DLSS.
+fn asked_sdks(s: &mut build_compile::Settings, upscalers: &[Upscaler], fetched_sl: Option<&Path>) -> Result<()> {
     if upscalers.contains(&Upscaler::Dlss) {
+        if s.sl_sdk.is_none() {
+            s.sl_sdk = fetched_sl.map(Path::to_path_buf);
+        }
         if s.ngx_sdk.is_none() {
             return Err(Error::player(
                 "dlss_sdk_missing",
@@ -483,13 +493,14 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &o.upscalers,
         env_settings.windows,
         env_settings.ngx_sdk.as_deref(),
+        env_settings.sl_sdk.is_some(),
         &layout::cache_root(crate::env_os),
         &p.out,
         r,
     )?;
     let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.work.finish(), r)?;
     r.progress(0.3);
-    let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
+    let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref(), fetched.sl_sdk.as_deref())?;
     let windows = compile_opts.settings.windows;
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
@@ -948,7 +959,7 @@ pub fn compile_only(
 ) -> Result<build_compile::Built> {
     let _lock = build_core::lock::WorkLock::take(&p.work.dir)?;
     r.stage(Stage::Compile, "Compiling the game");
-    let mut c = compile_options(p, upscalers, None)?;
+    let mut c = compile_options(p, upscalers, None, None)?;
     c.settings.release = env("RX_RELEASE").as_deref() == Some("1");
     c.mode = mode.unwrap_or(build_compile::Mode::Game);
     // (a compile of the lift's units: the hot split's switch as the lift was made with it)
@@ -1001,20 +1012,37 @@ mod tests {
 
     #[test]
     fn the_nvidia_sdks_set_on_the_pc_are_taken_only_by_a_build_with_dlss() {
-        let vars = |ngx: bool| {
+        let vars = |ngx: bool, sl: bool| {
             move |n: &str| match n {
                 "LONGSHOT_NGX_SDK" if ngx => Some("ngx".to_string()),
-                "LONGSHOT_SL_SDK" => Some("sl".to_string()),
+                "LONGSHOT_SL_SDK" if sl => Some("sl".to_string()),
                 _ => None,
             }
         };
-        let mut s = build_compile::Settings::from_lookup(vars(true));
-        asked_sdks(&mut s, &[Upscaler::Dlss, Upscaler::Fsr4]).unwrap();
+        let fetched = Some(Path::new("fetched-sl"));
+        let mut s = build_compile::Settings::from_lookup(vars(true, true));
+        asked_sdks(&mut s, &[Upscaler::Dlss, Upscaler::Fsr4], fetched).unwrap();
         assert_eq!((s.ngx_sdk.as_deref(), s.sl_sdk.as_deref()), (Some(Path::new("ngx")), Some(Path::new("sl"))));
-        asked_sdks(&mut s, &[Upscaler::Fsr4]).unwrap();
+        asked_sdks(&mut s, &[Upscaler::Fsr4], fetched).unwrap();
         assert_eq!((s.ngx_sdk, s.sl_sdk), (None, None));
-        let mut s = build_compile::Settings::from_lookup(vars(false));
-        assert!(matches!(asked_sdks(&mut s, &[Upscaler::Dlss]), Err(Error::Player { code: "dlss_sdk_missing", .. })));
+        let mut s = build_compile::Settings::from_lookup(vars(false, true));
+        let missing = asked_sdks(&mut s, &[Upscaler::Dlss], fetched);
+        assert!(matches!(missing, Err(Error::Player { code: "dlss_sdk_missing", .. })));
+    }
+
+    #[test]
+    fn a_build_with_dlss_compiles_streamline_from_the_headers_fetched_when_the_pc_has_no_sdk_of_its_own() {
+        let ngx_only = |n: &str| (n == "LONGSHOT_NGX_SDK").then(|| "ngx".to_string());
+        let fetched = Some(Path::new("fetched-sl"));
+        let mut s = build_compile::Settings::from_lookup(ngx_only);
+        asked_sdks(&mut s, &[Upscaler::Dlss], fetched).unwrap();
+        assert_eq!(s.sl_sdk.as_deref(), fetched, "the headers the runtimes' step fetched");
+        let mut s = build_compile::Settings::from_lookup(ngx_only);
+        asked_sdks(&mut s, &[Upscaler::Dlss], None).unwrap();
+        assert_eq!(s.sl_sdk, None, "none fetched (streamline_skipped): DLSS without Streamline, the build goes on");
+        let mut s = build_compile::Settings::from_lookup(ngx_only);
+        asked_sdks(&mut s, &[Upscaler::Fsr4], fetched).unwrap();
+        assert_eq!(s.sl_sdk, None, "no DLSS, no Streamline");
     }
 
     #[test]

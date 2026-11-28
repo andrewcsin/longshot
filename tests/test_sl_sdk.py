@@ -10,6 +10,7 @@ import io
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -212,6 +213,41 @@ class LicenseTests(unittest.TestCase):
                 mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err:
             self.assertEqual(sl_sdk.main(["x"]), 2)
         self.assertIn("not accepted", err.getvalue())
+
+
+class BuilderTests(unittest.TestCase):
+    """longshot-builder fetches Streamline's headers itself for every Windows build with DLSS (runtimes.rs SL_REPO and
+    SL_HEADERS), from NVIDIA's repository at the commit of the release tag this script takes the zip of: the same files,
+    the same SHA-256, so a player's build and a developer's LONGSHOT_SL_SDK compile the same layer"""
+
+    # (what vk_dlssg.cpp includes, with what those include in turn: the build's closure, read from the headers of the
+    # release; sl_nvperf.h, under NVIDIA's own license, is not in it)
+    CLOSURE = {"sl.h", "sl_appidentity.h", "sl_consts.h", "sl_core_api.h", "sl_core_types.h", "sl_device_wrappers.h",
+               "sl_dlss_g.h", "sl_pcl.h", "sl_reflex.h", "sl_result.h", "sl_security.h", "sl_struct.h", "sl_version.h"}
+
+    def pins(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        from vendor_pins import builder_pins
+        return builder_pins("SL", "HEADERS")
+
+    def test_the_builder_takes_this_release_s_headers(self):
+        repo, commit, files = self.pins()
+        self.assertEqual(repo, "NVIDIA-RTX/Streamline")
+        self.assertRegex(commit, r"^[0-9a-f]{40}$")
+        build = dict(sl_sdk.BUILD)
+        for path, sha, dest in files:
+            self.assertEqual(dest, path, "in the SDK folder's own layout (packages::sl_sdk reads include/sl.h)")
+            self.assertEqual(build.get(path), sha, "%s: not the SHA-256 of release %s's" % (path, sl_sdk.VERSION))
+
+    def test_only_streamline_s_mit_license_and_the_headers_the_build_reads(self):
+        _, _, files = self.pins()
+        paths = [p for p, _, _ in files]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertEqual(set(paths), {"license.txt"} | {"include/" + h for h in self.CLOSURE})
+        # (no runtime and none of NVIDIA's own licenses: those come only with the player's receipt, from the zip)
+        self.assertFalse([p for p in paths if p.endswith(".dll") or p.startswith("bin/")])
+        source = (ROOT / "gpu" / "vk" / "vk_dlssg.cpp").read_text(encoding="utf-8")
+        self.assertLessEqual(set(re.findall(r'#include "(sl[a-z_]*\.h)"', source)), self.CLOSURE)
 
 
 class FolderTests(unittest.TestCase):

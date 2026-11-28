@@ -11,6 +11,7 @@ members = [
     "builder/crates/build-compile",
     "builder/crates/build-driver",
     "builder/crates/crash",
+    "builder/crates/net-broker",
     "builder/crates/game-files",
     "builder/crates/cfg",
     "builder/crates/image",

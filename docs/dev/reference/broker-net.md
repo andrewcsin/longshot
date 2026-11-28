@@ -220,6 +220,31 @@ other sends and closes. Once upgraded, a WebSocket's receive has no timeout (an 
 keepalive pings it). `getaddrinfo` (ws2_32, on the Windows link for this) checks the host's addresses before WinHTTP
 connects, and the status callback checks the one it connected to.
 
+## The builder's engine (Rust)
+
+The same engine, rewritten in Rust for the builder, the trusted parent that is to broker for the confined game:
+[`builder/crates/net-broker`](../../../builder/crates/net-broker). It is not wired in
+yet; `host/broker_net.c` serves the game until the builder's channel carries the net channel's frames. It keeps the
+messages byte for byte (`wire.rs`, a port of `host/broker_net_frame.h`, with the same limits and strict reading), the op
+names, the results and their reasons, and every rule above: origins (`policy.rs`), the address rule with its ranges,
+pinning and no proxy, redirects by hand, requests' headers and methods, the limits per mod and the engine's caps (256
+grants, 64 connections), grants changed and taken back, grants held to the manifest (`GrantBounds`, which the builder
+implements from the profile and the game folder it knows), and local endpoints (`ipc.rs`, a port of
+`host/ipc_endpoint.h`, and `ipc_conn.rs`).
+
+- **One TLS stack.** rustls with ring and the system's trusted certificates (`rustls-native-certs`) on both systems, in
+  place of libcurl and WinHTTP; WebSockets are tungstenite's protocol over the engine's own TLS stream; a fetch is
+  HTTP/1.1 written and read by the engine itself (httparse for the head; `Content-Length`, chunked, or to the close).
+  `HELLO_R` says available; an open is refused `unavailable` when the system has no trusted certificate.
+- **Pinned the same way everywhere.** The engine connects a socket itself to the address it checked, on Windows too (no
+  `CONNECTED_TO_SERVER` check after the fact). A host that is an address is that address, checked and connected to as
+  it is (the C on Linux refused it as "out of memory"). A stop shuts the socket down while it connects or shakes hands.
+- **The API** is the messages, not the transport: `Engine::handle(conn, GameMsg)`, its answers through a `Sink` from the
+  connections' threads; `FrameLink` takes and gives the raw frames. `GameMsg` and `EngineMsg` also derive serde, with
+  `op` tags (`hello`, `grant`, `open`, `send`, `close`; `hello_r`, `opened`, `data`, `closed`).
+- **Tests** (`cargo test -p net-broker`) run against servers on 127.0.0.1 with a test CA of their own (`tests/certs`)
+  and a resolver of their own: nothing reaches the internet.
+
 ## Not verified here
 
 Nothing in this engine has run against a server yet: the checks are game-free and reach no network (the stuck-handshake

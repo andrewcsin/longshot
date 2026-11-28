@@ -100,7 +100,7 @@ fn main() {
     // ---- sites ----
     let mut entries = String::new();
     let mut n = 0usize;
-    for site_table::HostSite { name, ident, engine, outcome, owner } in &sites {
+    for site_table::HostSite { name, ident, outcome, owner, .. } in &sites {
         let i = n;
         n += 1;
         writeln!(
@@ -136,10 +136,8 @@ fn main() {
         writeln!(
             entries,
             "    SiteDef {{ name: {name:?}, on: &hos_site_on_{ident}, slot: &hos_site_fn_{ident}, \
-             dispatch: dispatch_{ident}, plain: plain_{ident}, outcome: {}, engine: {:?}, owner: {:?}, form: {form} }},",
-            outcome,
-            engine.as_deref().unwrap_or(""),
-            owner
+             dispatch: dispatch_{ident}, plain: plain_{ident}, outcome: {}, owner: {:?}, form: {form} }},",
+            outcome, owner
         )
         .unwrap();
     }

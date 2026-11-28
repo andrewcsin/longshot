@@ -518,12 +518,6 @@ impl ModApi<'_> {
     pub fn journal(&mut self) -> ModJournal<'_> {
         ModJournal { journal: self.services.journal.get_mut(), main: self.main, id: self.id }
     }
-
-    /// The services whole, for a service module of this crate that adds its own accessor.
-    #[allow(dead_code)]
-    pub(crate) fn services(&mut self) -> &mut Services {
-        self.services
-    }
 }
 
 /// A native mod's settings.

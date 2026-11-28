@@ -122,15 +122,24 @@ pub fn library(
     let cargo = cargo.map(Path::to_path_buf).or_else(|| crate::toolchain::which("cargo"));
     // (the root Cargo.toml's workspace holds the builder's crates too: a player's tree, which carries no builder/,
     // cannot be built by cargo, with or without it)
-    let (Some(cargo), true) = (cargo, root.join("builder").is_dir()) else {
+    let checkout = root.join("builder").is_dir();
+    let (Some(cargo), true) = (cargo, checkout) else {
+        let carried = match carried {
+            Some(c) => format!("this builder carries it for {} only", c.target.platform()),
+            None => {
+                "this builder carries none (it is not a release's, or its tree is not the one it carries)".to_owned()
+            }
+        };
+        let why = if checkout {
+            "no cargo was found: install Rust (mise install) or set LONGSHOT_CARGO".to_owned()
+        } else {
+            "this tree is a player's (it has no builder/), which cargo cannot build: use a release's builder on its own \
+             platform, or a checkout"
+                .to_owned()
+        };
         return Err(Error::player(
             "rust_missing",
-            format!(
-                "The game's Rust (longshot-rs) for {} is not carried by this builder, and there is nothing here to \
-                 build it with: in a checkout, install Rust (mise install) or set LONGSHOT_CARGO; a release's builder \
-                 carries it for its own platform and the tree it carries.",
-                target.platform()
-            ),
+            format!("The game's Rust (longshot-rs) for {} cannot be had: {carried}, and {why}.", target.platform()),
         ));
     };
     let target_dir = work.join("rust-target");
@@ -190,17 +199,14 @@ pub fn cc_env(
         return Vec::new();
     }
     let t = target.triple().replace('-', "_");
-    let flags = OsString::from(tc.native_target.join(" "));
-    let mut cxx = tc.cxx_mode.join(" ");
-    if !cxx.is_empty() {
-        cxx.push(' ');
-    }
-    cxx.push_str(&tc.native_target.join(" "));
+    let mut cxx = tc.cxx_mode.clone();
+    cxx.extend(tc.native_target.iter().cloned());
     let mut env = vec![
         (format!("CC_{t}"), tc.cc.clone().into_os_string()),
-        (format!("CFLAGS_{t}"), flags),
+        (format!("CFLAGS_{t}"), flags_text(&tc.native_target)),
         (format!("CXX_{t}"), tc.cxx.clone().into_os_string()),
-        (format!("CXXFLAGS_{t}"), OsString::from(cxx)),
+        (format!("CXXFLAGS_{t}"), flags_text(&cxx)),
+        (SHELL_ESCAPED.to_owned(), OsString::from("1")),
     ];
     let ar = crate::toolchain::find("llvm-ar", s);
     if ar.is_file() {
@@ -222,6 +228,18 @@ pub fn cc_env(
         }
     }
     env
+}
+
+/// Tells `cc` (and the cmake crate, through it) to read `*FLAGS` as shell words, not split at each space.
+const SHELL_ESCAPED: &str = "CC_SHELL_ESCAPED_FLAGS";
+
+/// Flags as one `*FLAGS` text read as shell words ([`SHELL_ESCAPED`]): a flag of plain characters as it is, any other
+/// (a space in a sysroot's path, a Windows path's backslashes) in single quotes, so it stays one flag.
+fn flags_text(flags: &[String]) -> OsString {
+    let plain = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_=+,.:/@%".contains(&b));
+    let words: Vec<String> =
+        flags.iter().map(|f| if plain(f) { f.clone() } else { format!("'{}'", f.replace('\'', "'\\''")) }).collect();
+    OsString::from(words.join(" "))
 }
 
 /// The file beside the game's Rust's target folder that records the C compilers cargo was last given ([`cc_env`]).
@@ -273,9 +291,10 @@ fn linux_cc_env(tc: &crate::toolchain::Toolchain, s: &crate::options::Settings) 
     cxx.extend(tc.target.iter().cloned());
     let mut env = vec![
         (format!("CC_{t}"), tc.cc.clone().into_os_string()),
-        (format!("CFLAGS_{t}"), OsString::from(tc.target.join(" "))),
+        (format!("CFLAGS_{t}"), flags_text(&tc.target)),
         (format!("CXX_{t}"), tc.cxx.clone().into_os_string()),
-        (format!("CXXFLAGS_{t}"), OsString::from(cxx.join(" "))),
+        (format!("CXXFLAGS_{t}"), flags_text(&cxx)),
+        (SHELL_ESCAPED.to_owned(), OsString::from("1")),
     ];
     let ar = crate::toolchain::find("llvm-ar", s);
     if ar.is_file() {
@@ -338,6 +357,14 @@ mod tests {
             OsString::from("--driver-mode=g++ --sysroot=/pinned/sysroot")
         );
         assert!(cc_env(Target::Linux, &linux_toolchain(Vec::new()), &s).is_empty());
+        assert_eq!(env["CC_SHELL_ESCAPED_FLAGS"], OsString::from("1"));
+    }
+
+    /// A flag with a space (a sysroot under a folder with one) or a Windows path stays one flag.
+    #[test]
+    fn flags_with_spaces_stay_one_flag() {
+        let f = ["--sysroot=/home/a b/sysroot".to_string(), "-IC:\\x".into(), "it's".into(), "-O2".into()];
+        assert_eq!(flags_text(&f), OsString::from("'--sysroot=/home/a b/sysroot' '-IC:\\x' 'it'\\''s' -O2"));
     }
 
     fn tree(name: &str) -> PathBuf {
@@ -406,7 +433,7 @@ mod tests {
         // (nothing to build with: a player's tree carries no builder/, so cargo can't build it)
         std::fs::remove_dir_all(d.join("builder")).unwrap();
         let e = library(&d, &work, Target::Linux, None, Some(&cargo), &[], &r).unwrap_err();
-        assert!(e.to_string().contains("not carried"), "{e}");
+        assert!(e.to_string().contains("carries none") && e.to_string().contains("has no builder/"), "{e}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

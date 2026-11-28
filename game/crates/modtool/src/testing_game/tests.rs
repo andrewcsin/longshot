@@ -303,6 +303,61 @@ update.on(() => {
 }
 
 #[test]
+fn songs_played_their_filter_and_a_flag_bound_to_how() {
+    let s = a_mod(
+        "songs",
+        r#"import { paused, songPlayed } from "longshot/game";
+import log from "longshot/log";
+paused.on((e) => log.info(`pause ${e.paused} ${e.frame}`));
+songPlayed.on((e) => log.info(`song ${e.song} ${e.source}`));
+songPlayed.on((e) => log.info(`frame song ${e.frame}`));
+songPlayed.on((e) => log.info(`suns sung ${e.frame > 0}`), { song: "sunsSong", source: "microphone" });"#,
+        r#"// (the bound flag's game name: "M", the FNV-1a of the mod's id, "." and its id, as content.flag makes it)
+let h = 0x811c9dc5;
+for (const c of "local/t") h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+const SUNG = "M" + h.toString(16).padStart(8, "0") + ".Sung";
+export default {
+  "songs": async (game, assert) => {
+    game.enterMap("test-field").setFlag(SUNG, false, { kind: "bool" });
+    await game.frames(1);
+    const said = () => game.logs.map((l) => l.text).filter((t) => t.startsWith("song ") || t.startsWith("suns "));
+    game.playSong("sunsSong", { source: "microphone" });
+    assert.equal(game.flag(SUNG), 1, "set at once, heard");
+    await game.frames(1);
+    assert.deepEqual(said(), ["song sunsSong microphone", "suns sung true"]);
+    game.playSong("preludeOfLight");
+    assert.equal(game.flag(SUNG), 0, "set at once, on the buttons");
+    game.playSong("sunsSong", { source: "buttons" });
+    await game.frames(1);
+    assert.deepEqual(said().slice(2), ["song preludeOfLight buttons", "song sunsSong buttons"]);
+    assert.throws(() => game.playSong("songOfNothing"), /no song by that name/);
+    game.setGamePaused(true);
+    game.playSong("sunsSong");
+    await game.frames(1);
+    const ordered = game.logs.map((l) => l.text).filter((t) => t.startsWith("pause ") || t.startsWith("frame song "));
+    const last = ordered.slice(-2);
+    assert.equal(last[0].split(" ")[0], "pause");
+    assert.equal(last[1].split(" ")[0], "frame");
+    assert.equal(last[0].split(" ")[2], last[1].split(" ")[2]);
+  },
+};"#,
+    );
+    s.write(
+        "mod.json",
+        r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "content": "src/content.js", "permissions": ["state.read", "content.add"],
+  "multiplayer": "all" }"#,
+    );
+    s.write(
+        "src/content.js",
+        r#"import { flag } from "longshot/content";
+flag({ id: "Sung", kind: "bool", bind: "ocarina.sung" });"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "songs").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",

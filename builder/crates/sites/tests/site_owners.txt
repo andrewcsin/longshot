@@ -85,6 +85,7 @@ ocarina.waitContext	core
 ocarina.waitOwner	core
 ocarina.waitDone	core
 ocarina.waitReset	core
+ocarina.melody	core
 anim.loopStep	core
 anim.loopStepOther	core
 anim.loopPose	core

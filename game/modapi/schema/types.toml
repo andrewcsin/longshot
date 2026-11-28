@@ -251,6 +251,55 @@ fields = [
   { name = "flag", type = "string", doc = "The flag's name, as `flags.get` takes it, such as `PlayerStatus.Life`, or one of your mod's content flags by its id (`\":Seen\"`)." },
 ]
 
+[[enum]]
+name = "Song"
+since = "0.1"
+doc = "An ocarina song, in the game's own order (game/crates/game-core/src/ocarina.rs)."
+values = [
+  { name = "zeldasLullaby", doc = "Zelda's Lullaby." },
+  { name = "eponasSong", doc = "Epona's Song." },
+  { name = "sariasSong", doc = "Saria's Song." },
+  { name = "sunsSong", doc = "The Sun's Song." },
+  { name = "songOfTime", doc = "The Song of Time." },
+  { name = "songOfStorms", doc = "The Song of Storms." },
+  { name = "minuetOfForest", doc = "The Minuet of Forest: the warp to the Sacred Forest Meadow." },
+  { name = "boleroOfFire", doc = "The Bolero of Fire: the warp to Death Mountain Crater." },
+  { name = "serenadeOfWater", doc = "The Serenade of Water: the warp to Lake Hylia." },
+  { name = "requiemOfSpirit", doc = "The Requiem of Spirit: the warp to the Desert Colossus." },
+  { name = "nocturneOfShadow", doc = "The Nocturne of Shadow: the warp to the Graveyard." },
+  { name = "preludeOfLight", doc = "The Prelude of Light: the warp to the Temple of Time." },
+  { name = "scarecrowsSong", doc = "The Scarecrow's Song: Pierre's." },
+]
+
+[[enum]]
+name = "SongSource"
+since = "0.1"
+doc = "How an ocarina song was played."
+values = [
+  { name = "buttons", doc = "On the note buttons (the controller's, the keyboard's, Longshot's note controls, or a mod's presses): at least one note of the try went down on one." },
+  { name = "microphone", doc = "Heard: sung or played on an instrument through the game's own microphone option, with no note button pressed during the try." },
+]
+
+[[record]]
+name = "SongPlayed"
+since = "0.1"
+doc = "What `songPlayed` carries: the song the ocarina recognised, and how it was played."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was seen at (`Frame.frame`): the first serial point after the game recognised it." },
+  { name = "song", type = "Song", doc = "The song." },
+  { name = "source", type = "SongSource", doc = "How it was played." },
+]
+
+[[record]]
+name = "SongFilter"
+since = "0.1"
+options = true
+doc = "Which songs `songPlayed` tells a listener of: every field given must equal the payload's; a field left out matches every song."
+fields = [
+  { name = "song", type = "Song", doc = "One song." },
+  { name = "source", type = "SongSource", doc = "One way of playing it." },
+]
+
 [[record]]
 name = "TextShown"
 since = "0.1"

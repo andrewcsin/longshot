@@ -51,6 +51,9 @@ use crate::json::{self, Json, JsonError};
 pub const VERSION: u32 = 2;
 /// Bytes of a declaration's id, at most.
 pub const ID: usize = 24;
+/// What a content flag may be bound to (`content.flag`'s `bind`): `"ocarina.sung"`, set as the ocarina recognises a
+/// song, true heard and false on the note buttons (`game_core::ocarina`).
+pub const BINDS: [&str; 1] = ["ocarina.sung"];
 /// A game name's buffer, its NUL included: names are at most `NAME - 1` bytes.
 pub const NAME: usize = 64;
 /// Declarations of one mod, at most.
@@ -468,6 +471,15 @@ impl Content {
     /// Whether an item declares a shortcut row whose pause-menu widget is optional.
     pub fn has_independent_item_slots(&self) -> bool {
         self.decls.iter().any(|d| d.kind == Kind::Item && d.json.get("slot").and_then(|s| s.get("id")).is_some())
+    }
+
+    /// The flags bound to something Longshot keeps them set to (`content.flag`'s `bind`, [`BINDS`]): each one's game
+    /// name and what it is bound to, in their order.
+    pub fn binds(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.decls
+            .iter()
+            .filter(|e| e.kind == Kind::Flag)
+            .filter_map(|e| e.json.get("bind").and_then(Json::as_str).map(|b| (e.name.as_str(), b)))
     }
 
     /// Saved flags (content.flag's `"saved": true`, a patch's bool64 flags) change what the game saves: allowed (a new

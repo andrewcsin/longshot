@@ -1,8 +1,8 @@
-# The game's moments: maps, saves, flags, the pause and texts
+# The game's moments: maps, saves, flags, the pause, songs and texts
 
 `longshot/game` tells a mod when something happens in the game, so it does not have to read the state every frame
 and compare: a map begins and finishes loading, the game asks for a save, a flag the mod named changes, the game is
-paused or runs again. Another,
+paused or runs again, the ocarina recognises a song. Another,
 `textShown`, is a [filter](reference.md#textshown) over the texts the game shows; it is in the API and the fake game,
 and Preview in the game (built, not yet run there). Every one needs `state.read` (`textShown`: `state.write`). The [reference](reference.md) has each
 signature; [map-journal](examples/map-journal) uses every one of them.
@@ -21,7 +21,7 @@ flagChanged.on((e) => log.info(`life ${e.previous} -> ${e.value}`), { flag: "Pla
 
 Each is seen at the frame's serial point after it happened, as the actors' and the items' events are, and they come
 last in the frame: after `update`, the other events, the frame's writes, `dev.reloading` and `stopping`
-(orders 20 to 24, [the frame's order](api-schema.md#the-frames-order)). So:
+(orders 20 to 24, and 28 for songPlayed, [the frame's order](api-schema.md#the-frames-order)). So:
 
 - a write a listener makes (`flags.set`, `player.set`) is made at the next frame's writes, one frame later than one
   made in `update`;
@@ -91,6 +91,42 @@ for (const flag of ["PlayerStatus.Life", "PlayerStatus.CurrentRupee"])
 - At most 256 flags are watched at once, all mods together: one more is a `LimitError`. The same flag named by two
   listeners counts once.
 
+## Songs
+
+`songPlayed` tells which song the ocarina recognised, and how it was played: `"microphone"` (sung or played on an
+instrument, through the game's own Ocarina Mic Input option) or `"buttons"` (the controller's, the keyboard's,
+Longshot's note controls, or a mod's presses). A try at the ocarina is told once, at the first frame after the game
+recognised the song, whatever the song then does (a warp the player turns down, a song nothing here answers). A filter
+keeps a listener to one song, one way of playing, or both:
+
+```ts
+import { songPlayed } from "longshot/game";
+import log from "longshot/log";
+
+songPlayed.on((e) => log.info(`${e.song} on the ${e.source}`));
+songPlayed.on(() => log.info("the sun, sung"), { song: "sunsSong", source: "microphone" });
+```
+
+- `song` is one of the game's thirteen, in its own order: `zeldasLullaby`, `eponasSong`, `sariasSong`, `sunsSong`,
+  `songOfTime`, `songOfStorms`, the six warps (`minuetOfForest` to `preludeOfLight`) and `scarecrowsSong`.
+- A try is `"buttons"` when one note button went down during it (a button already held as the ocarina came out is no
+  note until it is let go and pressed again), and `"microphone"` when none did and the game listened on the microphone:
+  its option on, and the Insert menu's Microphone not Off.
+
+**A flag bound to how it was played.** By the time `songPlayed` is told, the game has gone on with the song: its event
+flow has already branched. A flow that must branch on how the song was played (with a [typed patch](files.md))
+reads a content flag Longshot sets at the moment the song is recognised, on the game's own thread, before the flow goes
+on: `bind: "ocarina.sung"` on a `bool` [content flag](content.md#flags), true heard and false on the buttons.
+
+```ts
+import { flag } from "longshot/content";
+
+flag({ id: "Sung", kind: "bool", bind: "ocarina.sung" });   // a flow patch's "flag": ":Sung" reads it
+```
+
+Both come from the hook site `ocarina.melody`: `has("game.songPlayed")` says whether this game build has it, and so
+whether a bound flag is set.
+
 ## textShown (Preview)
 
 `textShown(filter)` lets a mod change a text the game is about to show in a message box (dialogue, a sign, Navi): the
@@ -131,5 +167,6 @@ Ask `has()` first, as above.
 | The title screen | `game.toTitle()`: the next load's `from` is `null` |
 | A save | `game.saveGame(slot)`: `saveWriting` at the next frame |
 | A flag changes | `game.setFlag(name, value)`: `flagChanged` at the next frame, for a listener that named it; set the flag before the mod starts, or `on()` refuses the name, as the game does |
+| A song | `game.playSong(song, { source })` (`source` `"buttons"`, the default, or `"microphone"`): the running mods' flags bound to `"ocarina.sung"` set at once (the fake game has a content flag once a test sets it: `game.setFlag(name, false, { kind: "bool" })`), `songPlayed` at the next frame |
 | The game's pause | `game.setGamePaused(true)` (and `false`): `paused` with `game: true` (`false`) at the next frame; `state().mode` is set apart, with `game.setState` |
 | A text shown | `game.allowTextShown()` before the first frame, then `game.showText(text, { file, label })` (the text with its tags, as the draft has it): the filters run at the next frame, and `game.texts` has `{ frame, file, label, text, shown }` |

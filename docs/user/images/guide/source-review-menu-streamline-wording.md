@@ -22,9 +22,9 @@ The capture has Frame generation Off, so the Frame generation by row is hidden, 
 Streamline (the fixture's `dlssg_active()` is false) the choice still reads DLSS FG or FSR 3.1 FG and every new line
 stays unsaid; the FPS counter and the restart line are not pictured. The help box keeps its height: `measure_help`,
 which reserves the tallest help and line of every row, gives the same height before and after this change at help
-widths from 240 to 1066 pt, in English and in the nine Latin and Cyrillic translations (measured with the fixture's
+widths from 240 to 1066 pt, in English and in the nine Latin and Cyrillic translations, at that change (measured with the fixture's
 stand-ins, real ImGui and the bundled Libertinus fonts, without SDL); the Frame generation by row's own box grows
-(136 to 160 pt at 476 pt) and stays below the tallest (332 pt in English).
+(136 to 160 pt at 476 pt) and stays below the tallest (332 pt in English). The later sections measure all 14 languages.
 
 `gpu/vk/menu_i18n.h` changes here too (the new texts' translations, which the English capture does not read). On
 #2183 at 22d0d200 it was among the twelve `REVIEW REQUIRED` inputs #2183 left, all among the fourteen `main` 22d0d200
@@ -81,3 +81,14 @@ widths from 240 to 1066 pt in all 14 languages (the fixture's stand-ins, real Im
 for Japanese, Korean and Chinese the Windows fonts the game merges); the Frame generation by row's box, the taller of the
 two, stays at most 77% of the tallest (Japanese at 329 pt). The two fingerprints and the content-derived revision are
 recorded again.
+
+## A second cold review
+
+`gpu/vk/menu/framegen.cpp` and `gpu/vk/menu_i18n.h` change two lines again: under NVIDIA Streamline, NVIDIA Reflex's
+line at Off while DLSS-G makes no frames now reads "NVIDIA Streamline keeps Reflex on: Off is On here." (Streamline
+keeps its Reflex on while it runs, whatever DLSS-G makes), and the Frame generation by row's line for a change that
+stops Streamline at the restart says no frames are made until then. Both rows are still hidden in the capture, and
+without Streamline their lines are as before. The help box keeps its height: `measure_help` gives the same height before
+(1b1cac52e) and after this change at the same nine widths in all 14 languages; the Frame generation by row's box, the
+taller of the two, stays at most 77% of the tallest (Japanese at 329 pt). The two fingerprints and the content-derived
+revision are recorded again.

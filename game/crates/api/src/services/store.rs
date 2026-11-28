@@ -147,7 +147,7 @@ impl StorageSavesApi for Services {
         let m = self.manifest_of(cx)?;
         if !crate::profiles::ProfileMod::of(&m).own_profile() {
             return Err(ApiError::context(
-                "the mod plays in the player's own saves: declare \"saves\": \"separate\" in mod.toml for profiles of \
+                "the mod plays in the player's own saves: declare saves = \"separate\" in mod.toml for profiles of \
                  its own",
             ));
         }

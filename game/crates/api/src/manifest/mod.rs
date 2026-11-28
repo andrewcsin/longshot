@@ -374,7 +374,7 @@ pub fn parse(text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> 
         Ok(v) => v,
         Err(e) => return bad("", e.to_string()),
     };
-    let Some(root) = root.as_object() else { return bad("", "the file is not a JSON object") };
+    let Some(root) = root.as_object() else { return bad("", "the manifest is not a table") };
     read(root, reader)
 }
 
@@ -437,7 +437,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     let content = match opt_str(root, "content")? {
         None => None,
         Some(_) if runtime.is_none() => {
-            return bad("content", "a content module without a runtime (it is JavaScript: \"runtime\": \"js\")");
+            return bad("content", "a content module without a runtime (it is JavaScript: runtime = \"js\")");
         }
         Some(s) => {
             let module = [".js", ".ts", ".mjs", ".tsx", ".mts"].iter().any(|x| s.len() > x.len() && s.ends_with(x));

@@ -1,6 +1,6 @@
 """The Controls page's Vibration, Vibration strength and Test vibration rows, and how the host hears them.
 
-The rows are system/controls' declarations (game/mods/controls/mod.json, #2434): Vibration's three choices (Auto, Basic,
+The rows are system/controls' declarations (game/mods/controls/mod.toml, #2434): Vibration's three choices (Auto, Basic,
 Off), saved as vibration=; Test vibration a button labelled Test, whose cell and help say, for each of host/vibration.h's
 VIB_SAY_* the host can report, what plays the controller used last: the game makes them (api settings_host.rs
 VIBRATION_CELLS and VIBRATION_WHY, a table one short would show the wrong line for the last ones) from the renderer's

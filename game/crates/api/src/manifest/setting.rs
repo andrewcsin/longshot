@@ -872,7 +872,7 @@ pub fn read(x: &J, system: bool) -> Result<SettingSpec, String> {
                 return bad(format!("its default: {why}"));
             }
             if spec.store != Store::Options {
-                return bad("a binding is kept in the options file (\"store\": \"options\")".into());
+                return bad("a binding is kept in the options file (store = \"options\")".into());
             }
             spec.default = d;
         }
@@ -992,7 +992,7 @@ fn native_of(obj: &serde_json::Map<String, J>, system: bool, spec: &SettingSpec)
             .filter(|c| *c != Codec::Binding)
             .ok_or("\"codec\" is int, size, device, monitor, mic, gpu, aspect, view or language")?;
         if !matches!(spec.store, Store::Options) && n.codec != Codec::View {
-            return Err("\"codec\" is for a setting kept in the options file (\"store\": \"options\")".into());
+            return Err("\"codec\" is for a setting kept in the options file (store = \"options\")".into());
         }
     }
     if let Some(f) = obj.get("first") {

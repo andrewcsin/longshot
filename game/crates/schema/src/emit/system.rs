@@ -90,7 +90,7 @@ fn render(sm: &SystemMods) -> String {
     for m in &sm.mods {
         let _ = writeln!(
             o,
-            "    // {}: \"enabled\": \"{}\"{}\n    SystemMod {{ name: {}, sha256: {}, flags: {} }},",
+            "    // {}: enabled = \"{}\"{}\n    SystemMod {{ name: {}, sha256: {}, flags: {} }},",
             m.rel,
             m.enabled,
             if m.required { ", required" } else { "" },
@@ -130,7 +130,7 @@ mod tests {
             ipc: vec!["discord-ipc-*".into()],
         };
         let t = render(&sm);
-        assert!(t.contains("    // game/mods/discord: \"enabled\": \"always\", required\n    SystemMod { name: \"discord\", sha256: \"ab\", flags: 3 },"));
+        assert!(t.contains("    // game/mods/discord: enabled = \"always\", required\n    SystemMod { name: \"discord\", sha256: \"ab\", flags: 3 },"));
         assert!(t.contains("pub static SYSTEM_IPC: [&str; 1] = [\"discord-ipc-*\"];"));
     }
 }

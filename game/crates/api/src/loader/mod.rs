@@ -1712,11 +1712,11 @@ impl Loader {
     fn find_mods(&mut self, dir: &Path, rel: &str, depth: usize) {
         let disk = Arc::clone(&self.cfg.disk);
         let is_dir = |p: PathBuf| disk.kind(&p) == Some(EntryKind::Dir);
-        let mod_json = depth > 0 && has_manifest_file(&*disk, dir);
+        let has_manifest = depth > 0 && has_manifest_file(&*disk, dir);
         let (romfs, exefs, cheats) = (is_dir(dir.join("romfs")), is_dir(dir.join("exefs")), is_dir(dir.join("cheats")));
-        let patch_set = depth > 0 && !romfs && !exefs && !cheats && !mod_json && self.patch_set(dir);
-        if depth > 0 && (mod_json || romfs || exefs || cheats || patch_set) {
-            let mut id = if mod_json { Some(self.read_found(dir, rel, false)) } else { None };
+        let patch_set = depth > 0 && !romfs && !exefs && !cheats && !has_manifest && self.patch_set(dir);
+        if depth > 0 && (has_manifest || romfs || exefs || cheats || patch_set) {
+            let mut id = if has_manifest { Some(self.read_found(dir, rel, false)) } else { None };
             if let Some(found_id) = &id {
                 // (a folder with a manifest brings no code by the emulator path: a manifest mod's code is the unsafe
                 // tier's, behind its own grant)

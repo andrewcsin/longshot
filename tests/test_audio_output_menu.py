@@ -1,7 +1,7 @@
 """The Insert menu's Speaker layout (Auto, Stereo, 5.1, Mono) reaches the speakers the game is told about (host/nn_audio.c).
 
 The real au_speakers and au_menu_output from host/nn_audio.c are compiled: the fixture saves the row's choice under the
-key system/audio declares it by (game/mods/audio/mod.json, #2434: the game writes the file), then asks the host. No
+key system/audio declares it by (game/mods/audio/mod.toml, #2434: the game writes the file), then asks the host. No
 device or game is opened: the default output's channel count is a parameter of each case. That Mono and Stereo change
 live and 5.1 asks for a restart is the game's (longshot-game settings_now.rs restart_value, whose test
 a_restart_is_asked_for_what_the_renderer_asked_it_for checks it).

@@ -1,5 +1,5 @@
 """`dev.py check` (scripts/devtools/checks.py), its parts that need no game, build or queue: what a change since the last
-build asks for (nothing, TypeScript system mods only, a pack, a whole build), a mod.json's change judged by its parsed
+build asks for (nothing, TypeScript system mods only, a pack, a whole build), a mod.toml's change judged by its parsed
 keys (abi, api, hooks, sites, permissions: a build; a label or a setting's text: none), --only-failed's choice of groups,
 the groups merged into launches, the checks file's refusals, and what a driver's progress lines say became of each group
 of a launch (done, crashed, left for the launch's next start).
@@ -27,10 +27,34 @@ def texts(old, new):
     return (lambda p: old.get(p)), (lambda p: new.get(p))
 
 
-def mod_json(**change):
+def toml_value(v):
+    if isinstance(v, str):
+        return json.dumps(v)
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, list):
+        return "[%s]" % ", ".join(toml_value(x) for x in v)
+    if isinstance(v, dict):
+        return "{ %s }" % ", ".join("%s = %s" % (k, toml_value(x)) for k, x in v.items())
+    raise TypeError(v)
+
+
+def mod_toml(**change):
+    """MOD with `change` as mod.toml text, its keys in MOD's order"""
     m = dict(MOD)
     m.update(change)
-    return json.dumps(m, indent=2)
+    return toml_text(m)
+
+
+def toml_text(m):
+    tables = {k: v for k, v in m.items() if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)}
+    lines = ["%s = %s" % (k, toml_value(v)) for k, v in m.items() if k not in tables]
+    for k, rows in tables.items():
+        for row in rows:
+            lines += ["", "[[%s]]" % k] + ["%s = %s" % (a, toml_value(b)) for a, b in row.items()]
+    return "\n".join(lines) + "\n"
 
 
 class Classify(unittest.TestCase):
@@ -45,39 +69,30 @@ class Classify(unittest.TestCase):
         self.assertEqual(self.kind(["game/mods/fov/src/main.ts", "game/mods/menu/src/rows/graphics.tsx",
                                     "docs/modding/system-mods.md"]), "ts")
 
-    def test_mod_json_label_is_typescript_only(self):
-        p = "game/mods/fov/mod.json"
-        old = {p: mod_json()}
-        new = {p: mod_json(name="Field of view (wide)", settings=[{"id": "fov", "label": "FOV"}])}
+    def test_mod_toml_label_is_typescript_only(self):
+        p = "game/mods/fov/mod.toml"
+        old = {p: mod_toml()}
+        new = {p: mod_toml(name="Field of view (wide)", settings=[{"id": "fov", "label": "FOV"}])}
         self.assertEqual(self.kind([p, "game/mods/fov/src/main.ts"], old, new), "ts")
 
-    def test_mod_json_spacing_and_order_do_not_count(self):
-        p = "game/mods/fov/mod.json"
-        new = {p: json.dumps(dict(reversed(list(MOD.items()))))}
-        self.assertEqual(self.kind([p], {p: mod_json()}, new), "ts")
+    def test_mod_toml_spacing_and_order_do_not_count(self):
+        p = "game/mods/fov/mod.toml"
+        new = {p: toml_text(dict(reversed(list(MOD.items())))).replace(" = ", "   =   ")}
+        self.assertEqual(self.kind([p], {p: mod_toml()}, new), "ts")
 
-    def test_mod_json_build_keys(self):
-        p = "game/mods/fov/mod.json"
+    def test_mod_toml_build_keys(self):
+        p = "game/mods/fov/mod.toml"
         for key, value in (("abi", 2), ("api", "0.2"), ("hooks", ["frame"]), ("sites", ["a"]),
                            ("permissions", ["state.read", "hooks.unsafe"]), ("id", "system/fov2"), ("runtime", "wasm"),
                            ("system", {"enabled": "always"})):
             with self.subTest(key=key):
-                self.assertEqual(self.kind([p], {p: mod_json()}, {p: mod_json(**{key: value})}), "pack")
+                self.assertEqual(self.kind([p], {p: mod_toml()}, {p: mod_toml(**{key: value})}), "pack")
 
-    def test_mod_json_added_removed_or_broken(self):
-        p = "game/mods/new-one/mod.json"
-        self.assertEqual(self.kind([p], {}, {p: mod_json()}), "pack")
-        self.assertEqual(self.kind([p], {p: mod_json()}, {}), "pack")
-        self.assertEqual(self.kind([p], {p: mod_json()}, {p: "{not json"}), "pack")
-
-    def test_mod_toml_is_read_as_its_json_twin(self):
-        j, t = "game/mods/fov/mod.json", "game/mods/fov/mod.toml"
-        toml_text = 'id = "system/fov"\nname = "Field of view (wide)"\napi = "0.1"\n'
-        # (a mod.json made a mod.toml with the same build keys: TypeScript only; with another api: a pack)
-        old = {j: json.dumps({"id": "system/fov", "name": "Field of view", "api": "0.1"})}
-        self.assertEqual(self.kind([j, t], old, {t: toml_text}), "ts")
-        self.assertEqual(self.kind([j, t], old, {t: toml_text.replace('"0.1"', '"0.2"')}), "pack")
-        self.assertEqual(self.kind([t], {t: toml_text}, {t: "id = ["}), "pack")
+    def test_mod_toml_added_removed_or_broken(self):
+        p = "game/mods/new-one/mod.toml"
+        self.assertEqual(self.kind([p], {}, {p: mod_toml()}), "pack")
+        self.assertEqual(self.kind([p], {p: mod_toml()}, {}), "pack")
+        self.assertEqual(self.kind([p], {p: mod_toml()}, {p: "id = ["}), "pack")
 
     def test_rust_system_mod_is_a_pack(self):
         self.assertEqual(self.kind(["game/mods/audio/src/lib.rs"], {}, {"game/mods/audio/Cargo.toml": "[package]"}), "pack")
@@ -100,8 +115,8 @@ class Classify(unittest.TestCase):
                 self.assertEqual(self.kind([p, "game/mods/fov/src/main.ts"]), "full")
 
     def test_why(self):
-        kind, why = checks.classify({"game/mods/fov/mod.json"}, *texts({"game/mods/fov/mod.json": mod_json()},
-                                                                        {"game/mods/fov/mod.json": mod_json(api="0.2")}))
+        p = "game/mods/fov/mod.toml"
+        kind, why = checks.classify({p}, *texts({p: mod_toml()}, {p: mod_toml(api="0.2")}))
         self.assertEqual(kind, "pack")
         self.assertIn("api", why)
 

@@ -7,7 +7,7 @@ was a model (vk_menu.cpp's stops_at_ends list then: Microphone gain, Aspect rati
 Motion sensitivity X and Y, Volume, Camera speed, Field of view), the controller speaker's sliders, the Frame generation
 multiplier and the Simulated turf page's sliders (#2093): an area's four values and their four multipliers. (Render
 resolution stopped too while it was a slider; it is a choice of sizes now, Auto (dynamic) first.) Every mod's
-declarations are read (game/mods/*/mod.json or mod.toml), and the settings service hands both flags to the menu mod.
+declarations are read (game/mods/*/mod.toml), and the settings service hands both flags to the menu mod.
 
     python -I -B tests/test_menu_slider_ends.py
 """
@@ -36,7 +36,7 @@ def fail(why):
 def declarations():
     out = {}
     for folder in sorted((ROOT / "game" / "mods").iterdir()):
-        if (folder / "mod.json").exists() or (folder / "mod.toml").exists():
+        if mod_manifest.has(folder):
             for s in mod_manifest.read(folder).get("settings", []):
                 out[s["id"]] = s
     return out

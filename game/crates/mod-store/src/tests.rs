@@ -71,10 +71,10 @@ fn files_are_stored_once_across_versions_and_mods() {
 #[test]
 fn a_file_on_the_disk_is_put_as_read() {
     let s = Scratch::new("from-file");
-    let src = s.write("checkout/mod.toml", "{}");
+    let src = s.write("checkout/mod.toml", "api = \"0.1\"\n");
     let store = Store::in_cache(&s.path().join("cache"));
     let r = store.put(&meta("a.b", "1"), vec![Input { path: "mod.toml".into(), data: Data::File(src) }], t0()).unwrap();
-    assert_eq!(r.hash, hash_of(&[("mod.toml", "{}")]));
+    assert_eq!(r.hash, hash_of(&[("mod.toml", "api = \"0.1\"\n")]));
 }
 
 #[test]
@@ -83,12 +83,12 @@ fn another_content_hash_records_nothing() {
     let store = Store::in_cache(s.path());
     let mut m = meta("a.b", "1.0.0");
     m.expected = Some(hash_of(&[("mod.toml", "other")]));
-    let e = store.put(&m, bytes(&[("mod.toml", "{}")]), t0()).unwrap_err();
+    let e = store.put(&m, bytes(&[("mod.toml", "api = \"0.1\"\n")]), t0()).unwrap_err();
     assert!(matches!(e, Error::HashMismatch { .. }));
     assert_eq!(e.code(), "hash_mismatch");
     assert!(store.record("a.b", "1.0.0").unwrap().is_none());
-    m.expected = Some(hash_of(&[("mod.toml", "{}")]));
-    assert!(store.put(&m, bytes(&[("mod.toml", "{}")]), t0()).is_ok());
+    m.expected = Some(hash_of(&[("mod.toml", "api = \"0.1\"\n")]));
+    assert!(store.put(&m, bytes(&[("mod.toml", "api = \"0.1\"\n")]), t0()).is_ok());
 }
 
 #[test]
@@ -149,13 +149,13 @@ fn touch_keep_and_remove() {
 #[test]
 fn a_folder_is_read_in_place() {
     let s = Scratch::new("folder");
-    s.write("m/mod.toml", "{}");
+    s.write("m/mod.toml", "api = \"0.1\"\n");
     s.write("m/src/main.ts", "x");
     s.write("m/node_modules/p/index.js", "y");
     let m = FolderFiles::open(&s.path().join("m")).unwrap();
     assert_eq!(m.files().len(), 3);
     let m = FolderFiles::open_with(&s.path().join("m"), |p| !p.starts_with("node_modules")).unwrap();
-    assert_eq!(m.hash(), hash_of(&[("mod.toml", "{}"), ("src/main.ts", "x")]));
+    assert_eq!(m.hash(), hash_of(&[("mod.toml", "api = \"0.1\"\n"), ("src/main.ts", "x")]));
     assert_eq!(m.read("src/main.ts", 10).unwrap(), b"x");
     assert_eq!(m.disk_path("mod.toml").unwrap(), s.path().join("m/mod.toml"));
     for bad in ["../m/mod.toml", "/mod.toml", "src/../mod.toml", "node_modules/p/index.js", "src\\main.ts"] {
@@ -229,7 +229,7 @@ fn gc_leaves_fresh_blobs_and_removes_damaged_records() {
 #[test]
 fn a_package_is_read_from_the_package_and_put_whole() {
     let s = Scratch::new("package");
-    let files: [(&str, &[u8]); 2] = [("mod.toml", b"{}"), ("src/main.ts", b"export {}\n")];
+    let files: [(&str, &[u8]); 2] = [("mod.toml", b"api = \"0.1\"\n"), ("src/main.ts", b"export {}\n")];
     let lsmod = s.write("profile/mods/a.b_1.0.0.lsmod", crate::testing::zip_stored(&files));
     let m = PackageFiles::open(&lsmod, Some(s.path().join("unpack"))).unwrap();
     assert_eq!(m.hash(), mods_stamp::tree_hash(files));

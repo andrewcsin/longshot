@@ -56,7 +56,7 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
         Ok(v) => v,
         Err(e) => return bad("", e.to_string()),
     };
-    let Some(root) = root.as_object() else { return bad("", "the file is not a JSON object") };
+    let Some(root) = root.as_object() else { return bad("", "the manifest is not a table") };
     let read = super::read(root, Reader::System)?;
     if !read.id.starts_with("system/") {
         return bad("id", "a built-in mod's id is system/<name>");

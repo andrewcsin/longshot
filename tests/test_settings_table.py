@@ -46,7 +46,7 @@ def built():
     declaration's label (GAME_ROWS, the system mods' settings placed by their own declarations, left out)"""
     decls = {}
     for folder in sorted((ROOT / "game" / "mods").iterdir()):
-        if (folder / "mod.toml").exists() or (folder / "mod.json").exists():
+        if mod_manifest.has(folder):
             for s in mod_manifest.read(folder).get("settings", []):
                 # (the Controls page's grid of bindings has its own lines; GAME_ROWS are checked apart)
                 if s.get("type") != "binding" and s.get("label") not in GAME_ROWS:

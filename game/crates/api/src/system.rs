@@ -384,12 +384,12 @@ mod tests {
     #[test]
     fn trusted_only_when_the_tree_is_the_builds() {
         let d = MemDisk::new();
-        d.put("/g/system_mods/inspector/mod.toml", "{}");
+        d.put("/g/system_mods/inspector/mod.toml", "api = \"0.1\"\n");
         d.put("/g/system_mods/inspector/src/main.ts", "x");
-        d.put("/g/system_mods/stranger/mod.toml", "{}");
+        d.put("/g/system_mods/stranger/mod.toml", "api = \"0.1\"\n");
         let folder = Path::new("/g/system_mods/inspector");
         // (the hash by its definition: each file's path and hash, sorted)
-        let list = format!("mod.toml\n{}\nsrc/main.ts\n{}\n", hex(&sha256(b"{}")), hex(&sha256(b"x")));
+        let list = format!("mod.toml\n{}\nsrc/main.ts\n{}\n", hex(&sha256(b"api = \"0.1\"\n")), hex(&sha256(b"x")));
         let want = hex(&sha256(list.as_bytes()));
         assert_eq!(tree_hash(&d, folder, false).unwrap().0, want);
         let t = table(want);
@@ -410,10 +410,10 @@ mod tests {
     #[test]
     fn the_dir_switch_reads_the_sources_unhashed() {
         let d = MemDisk::new();
-        d.put("/g/system_mods/inspector/mod.toml", "{}");
-        d.put("/src/mods/inspector/mod.toml", "{}");
+        d.put("/g/system_mods/inspector/mod.toml", "api = \"0.1\"\n");
+        d.put("/src/mods/inspector/mod.toml", "api = \"0.1\"\n");
         d.put("/src/mods/inspector/src/main.ts", "edited");
-        d.put("/src/mods/crt/mod.toml", "{}");
+        d.put("/src/mods/crt/mod.toml", "api = \"0.1\"\n");
         let t = table("0".repeat(64));
         let dir = |k: &str| (k == DIR_SWITCH).then(|| "/src/mods".to_owned());
         let s = scan(&d, &t, Path::new("/g"), true, false, &dir);

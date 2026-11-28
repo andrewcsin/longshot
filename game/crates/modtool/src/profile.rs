@@ -943,9 +943,12 @@ pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)
                 continue;
             }
         };
-        let Ok(info) = inspect(&files) else {
-            log(format!("exefs: {id} {version}: its mod.toml or code files cannot be read"));
-            continue;
+        let info = match inspect(&files) {
+            Ok(info) => info,
+            Err(err) => {
+                log(format!("exefs: {id} {version}: its exefs patches are not applied: {err}"));
+                continue;
+            }
         };
         if !info.code.iter().any(|(p, _)| p.starts_with("exefs/")) {
             continue;

@@ -403,7 +403,7 @@ mod tests {
     fn shipped_files_leave_out_the_tools_and_the_hidden() {
         let dir = scratch("files");
         for (rel, body) in [
-            ("mod.toml", "{}"),
+            ("mod.toml", "api = \"0.1\"\n"),
             ("src/main.ts", "x"),
             ("src/.hidden", "x"),
             ("test/a.ts", "x"),
@@ -419,7 +419,7 @@ mod tests {
         // (each line "<rel>\n<sha256>\n", in that order)
         let mut want = Sha256::new();
         for rel in ["B.txt", "mod.toml", "src/main.ts", "src/test/b.ts"] {
-            let body: &[u8] = if rel == "mod.toml" { b"{}" } else { b"x" };
+            let body: &[u8] = if rel == "mod.toml" { b"api = \"0.1\"\n" } else { b"x" };
             want.update(format!("{rel}\n{}\n", crate::sha256::hex(body)).as_bytes());
         }
         assert_eq!(tree_hash(&dir).unwrap(), format!("{:x}", want.finalize()));
@@ -443,7 +443,7 @@ mod tests {
     fn a_mod_whose_effects_are_not_compiled_is_uncompiled_until_they_are() {
         let d = scratch("uncompiled");
         std::fs::create_dir_all(d.join("effects")).unwrap();
-        std::fs::write(d.join("mod.toml"), "{}").unwrap();
+        std::fs::write(d.join("mod.toml"), "api = \"0.1\"\n").unwrap();
         std::fs::write(d.join("effects/a.glsl"), "void main() {}").unwrap();
         let f = Folder { name: "crt".into(), rel: "game/mods/crt".into(), path: d.clone(), compiled: d.join("out") };
         assert!(uncompiled(&f).unwrap());

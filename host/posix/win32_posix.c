@@ -764,13 +764,10 @@ static pthread_mutex_t regions_mu = PTHREAD_MUTEX_INITIALIZER;
 /* guest pages given back so that they read as zero: MADV_REMOVE when the window is the memfd's (hos_main.c), as
    MADV_DONTNEED leaves a shared mapping's pages as they were; MADV_DONTNEED elsewhere */
 /* (the host's page: 4 KB on x86-64, 16 KB or 64 KB on some Arm PCs, where mprotect and madvise take only whole ones) */
+/* (asked each time, as hos_posix_guest_discard does: a static filled in on first use races between threads) */
 static uintptr_t host_page(void) {
-    static uintptr_t page;
-    if (!page) {
-        const long s = sysconf(_SC_PAGESIZE);
-        page = s > 0 ? (uintptr_t)s : 4096;
-    }
-    return page;
+    const long s = sysconf(_SC_PAGESIZE);
+    return s > 0 ? (uintptr_t)s : 4096;
 }
 static int discard_pages(void *p, size_t n) {
     typedef int (*DiscardFn)(void *, size_t);

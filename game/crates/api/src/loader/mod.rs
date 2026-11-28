@@ -1624,10 +1624,10 @@ impl Loader {
         self.merge_ids();
     }
 
-    /// The profile's source mods (an entry with a version and a hash: [`source::Entry::Source`]), each read from the
-    /// mod store and unpacked once into the cache (`modcache/sources/<hash>`), then found there as a folder. One the
-    /// store cannot give is said in the log and left out (its entry kept). A manual mod's entry whose folder is not in
-    /// `mods/`, and an entry of neither kind, are said too.
+    /// The profile's entries checked: a manual mod's entry whose folder is not in `mods/`, and an entry of neither
+    /// kind, are said in the log. A source mod (an entry with a version and a hash: [`source::Entry::Source`]) is not
+    /// unpacked anywhere: `find_pins` reads it in place in the builder's mod store, at the folder its hash names;
+    /// nothing of it is read from `modcache/`, which the game may write.
     fn find_sources(&mut self) {
         let Some(profile) = self.cfg.profile.clone() else { return };
         let Ok(text) = self.cfg.disk.read(&profile.join(profile_mods::FILE), list::LIST_MAX - 1) else { return };

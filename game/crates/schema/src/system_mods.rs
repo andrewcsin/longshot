@@ -84,35 +84,25 @@ pub fn compiled_dir(root: &Path, name: &str) -> PathBuf {
     COMPILED_DIR.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).join(name)
 }
 
-/// The built-in Rust mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
-/// manifest (`mod.toml` or `mod.json`) and a `Cargo.toml` (its crate, `sysmod-<name>`). The one walk of them: the game's registry
-/// (`longshot-game`'s build) and the tools' list of them (`api::system::native`) both take it.
+/// The built-in native mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
+/// manifest (`mod.toml` or `mod.json`) and either a `Cargo.toml` (its crate, `sysmod-<name>`) or no runtime (its
+/// settings' declarations alone, which the game and the native sides read: no code to run). The one walk of them: the
+/// game's registry (`longshot-game`'s build) and the tools' list of them (`api::system::native`) both take it.
 pub fn native_folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
-    let base = paths::SYSTEM_MOD_DIR;
-    let dir = root.join(base);
-    let mut out: Vec<Folder> = Vec::new();
-    if !dir.is_dir() {
-        return Ok(out);
-    }
-    for entry in std::fs::read_dir(&dir).map_err(|e| SchemaError::io(&dir, e))? {
-        let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        let path = dir.join(&name);
-        if path.is_dir() && mod_manifest::has(&path) && path.join("Cargo.toml").is_file() {
-            let compiled = compiled_dir(root, &name);
-            out.push(Folder { rel: format!("{base}/{name}"), name, path, compiled });
-        }
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    Ok(every_folder(root)?.into_iter().filter_map(|(f, native)| native.then_some(f)).collect())
 }
 
 /// The script system mods' folders of the repository at `root`, sorted by name: each folder of `game/mods/` with a
-/// manifest (`mod.toml` or `mod.json`) and no `Cargo.toml`.
+/// manifest (`mod.toml` or `mod.json`), no `Cargo.toml` and a runtime.
 pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
+    Ok(every_folder(root)?.into_iter().filter_map(|(f, native)| (!native).then_some(f)).collect())
+}
+
+/// Every system mod's folder, sorted by name, and whether it is native ([`native_folders`]).
+fn every_folder(root: &Path) -> Result<Vec<(Folder, bool)>, SchemaError> {
     let base = paths::SYSTEM_MOD_DIR;
     let dir = root.join(base);
-    let mut out: Vec<Folder> = Vec::new();
+    let mut out = Vec::new();
     if !dir.is_dir() {
         return Ok(out);
     }
@@ -120,16 +110,21 @@ pub fn folders(root: &Path) -> Result<Vec<Folder>, SchemaError> {
         let entry = entry.map_err(|e| SchemaError::io(&dir, e))?;
         let Ok(name) = entry.file_name().into_string() else { continue };
         let path = dir.join(&name);
-        if !path.is_dir() || !mod_manifest::has(&path) || path.join("Cargo.toml").exists() {
+        if !path.is_dir() || !mod_manifest::has(&path) {
             continue;
         }
         if !id_name(&name) {
             return fail(format!("{base}/{name}"), "a system mod's folder is its id's name (a-z, 0-9, . _ -)");
         }
         let compiled = compiled_dir(root, &name);
-        out.push(Folder { rel: format!("{base}/{name}"), name, path, compiled });
+        let folder = Folder { rel: format!("{base}/{name}"), name, path, compiled };
+        let native = folder.path.join("Cargo.toml").is_file() || {
+            let (at, _, text) = folder.manifest()?;
+            json::parse(&text).map_err(|e| SchemaError::invalid(&at, e))?.get("runtime").is_none()
+        };
+        out.push((folder, native));
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
     Ok(out)
 }
 

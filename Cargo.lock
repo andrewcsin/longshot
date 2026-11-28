@@ -3076,16 +3076,10 @@ dependencies = [
  "schema",
  "script",
  "serde_json",
- "sysmod-audio",
  "sysmod-camera-centering",
  "sysmod-cheats",
- "sysmod-controls",
- "sysmod-developer",
- "sysmod-gameplay",
- "sysmod-graphics",
  "sysmod-grass",
  "sysmod-hdr",
- "sysmod-interface",
  "sysmod-prompts",
  "sysmod-scene",
  "sysmod-shadows",
@@ -5970,13 +5964,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sysmod-audio"
-version = "0.1.0"
-dependencies = [
- "api",
-]
-
-[[package]]
 name = "sysmod-camera-centering"
 version = "0.1.0"
 dependencies = [
@@ -5999,34 +5986,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sysmod-controls"
-version = "0.1.0"
-dependencies = [
- "api",
-]
-
-[[package]]
-name = "sysmod-developer"
-version = "0.1.0"
-dependencies = [
- "api",
-]
-
-[[package]]
-name = "sysmod-gameplay"
-version = "0.1.0"
-dependencies = [
- "api",
-]
-
-[[package]]
-name = "sysmod-graphics"
-version = "0.1.0"
-dependencies = [
- "api",
-]
-
-[[package]]
 name = "sysmod-grass"
 version = "0.1.0"
 dependencies = [
@@ -6043,13 +6002,6 @@ dependencies = [
  "api",
  "game-core",
  "host-sys",
-]
-
-[[package]]
-name = "sysmod-interface"
-version = "0.1.0"
-dependencies = [
- "api",
 ]
 
 [[package]]

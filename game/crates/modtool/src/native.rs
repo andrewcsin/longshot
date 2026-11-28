@@ -42,14 +42,19 @@ pub(crate) fn full_manifest(id: &str) -> Option<api::manifest::ModManifest> {
 mod tests {
     use super::*;
 
-    /// Every folder of `game/mods/` with a `Cargo.toml` is in the list, its manifest the game's reader's.
+    /// Every folder of `game/mods/` with a `Cargo.toml`, or a `mod.toml` with no runtime (a settings-only system mod,
+    /// its manifest alone), is in the list, its manifest the game's reader's.
     #[test]
     fn every_built_in_rust_mod_is_listed() {
         let mods = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+        let settings_only = |dir: &std::path::Path| {
+            std::fs::read_to_string(dir.join("mod.toml"))
+                .is_ok_and(|t| !t.lines().any(|l| l.trim_start().starts_with("runtime")))
+        };
         let mut folders: Vec<String> = std::fs::read_dir(&mods)
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.path().join("Cargo.toml").is_file())
+            .filter(|e| e.path().join("Cargo.toml").is_file() || settings_only(&e.path()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         folders.sort();

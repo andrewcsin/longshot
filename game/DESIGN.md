@@ -206,7 +206,7 @@ bindings do: the bindings call the same typed methods. Script system mods are fo
 
 **The native mods' registry.** Native system mods are registered at compile time, by a generated list:
 `longshot-game`'s `build.rs` walks `game/mods/*/`, and each folder with a `Cargo.toml` is a built-in Rust mod (crate
-`sysmod-<name>`). For each it reads `mod.toml` with the game's own reader (`api::manifest::native::parse`, a
+`sysmod-<name>`); one with no crate and no `runtime` is settings alone (`api::mods::Declarations`, which does nothing). For each it reads `mod.toml` with the game's own reader (`api::manifest::native::parse`, a
 build-dependency on `api` without its `runtime` feature: the manifest's code alone), so a bad file fails the build with
 the mod's name and the reader's error, and it writes `registry::NATIVE_MODS: [api::mods::NativeMod; N]`: the folder's
 name, the `mod.toml` embedded (`include_str!`), that text parsed once at its first use into a `&'static Manifest`, and

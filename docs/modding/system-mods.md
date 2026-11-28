@@ -441,7 +441,7 @@ built-in mod's alone may have is a `"button"`, and, until input movies name sett
 option number).
 
 **The registry.** `longshot-game`'s `build.rs` walks `game/mods/*/` and makes the registry of the native mods
-(`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml`, its `mod.toml` checked by the game's reader
+(`longshot-game/src/registry.rs`): for each folder with a `Cargo.toml` or a manifest with no `runtime`, its `mod.toml` checked by the game's reader
 (`api::manifest::native`) as the game is built, embedded, and parsed once into the manifest the loader, the Insert
 menu's start-up rows and the input movies read, and its constructor, which runs only when the loader starts the mod.
 Its test checks every built-in mod's manifest; `api::native_mod!` checks each crate's setting keys at compile time.
@@ -454,6 +454,11 @@ Its test checks every built-in mod's manifest; `api::native_mod!` checks each cr
    `members` and `[workspace.dependencies]` (`sysmod-<name> = { path = "game/mods/<name>" }`), and
    `game/crates/longshot-game/Cargo.toml`'s `[dependencies]` (`sysmod-<name>.workspace = true`).
    `longshot-game/tests/registry.rs` fails while one of them is missing.
+
+**A mod of settings alone** (Audio, Controls, Developer, Gameplay, Graphics and Interface: the declarations of the
+engine's own settings, whose effects are the renderer's and the host's) is its folder's `mod.toml` and README alone: no
+crate and no `runtime`. The registry lists it as a native mod that does nothing itself (`api::mods::Declarations`), and
+its test holds each of its settings to `store = "options"` or `"run"`.
 
 Nothing else names it: the registry finds it by its folder. The game's own code names a mod's crate only for a bridge
 to the host (the controllers' reads, the widescreen picture), each listed in that test.

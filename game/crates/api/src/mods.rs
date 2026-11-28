@@ -113,6 +113,19 @@ pub trait Mod: Send + 'static {
     fn stop(&mut self, _cx: &mut ModCx<'_>) {}
 }
 
+/// A native mod of declarations alone (a `game/mods/<name>/mod.toml` with settings, no crate and no runtime): its
+/// settings' effects are the renderer's and the host's, which read the snapshot, so it does nothing itself.
+#[cfg(feature = "runtime")]
+#[derive(Debug, Default)]
+pub struct Declarations;
+
+#[cfg(feature = "runtime")]
+impl Mod for Declarations {
+    fn start(&mut self, _cx: &mut ModCx<'_>) -> Result<(), ModError> {
+        Ok(())
+    }
+}
+
 /// A native mod's constructor, as the registry holds it: the loader calls it when it starts the mod, never to read
 /// its manifest.
 #[cfg(feature = "runtime")]

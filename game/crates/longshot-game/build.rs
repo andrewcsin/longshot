@@ -1,6 +1,7 @@
 //! Makes the native mods' registry, `$OUT_DIR/registry.rs` (included by `src/registry.rs`), from the built-in mods'
 //! folders: each `game/mods/<name>/` with a `Cargo.toml` is a Rust mod, its crate `sysmod-<name>` (a member of the
-//! workspace and of this crate's `[dependencies]`, which `tests/registry.rs` holds to the folders).
+//! workspace and of this crate's `[dependencies]`, which `tests/registry.rs` holds to the folders); one with no crate
+//! and no runtime is its declarations alone (`api::mods::Declarations`).
 //!
 //! Each mod's manifest (`mod.toml` or `mod.json`, the folder's one) is read here by the game's own reader (`api::manifest::native::parse`, `api` without its
 //! `runtime` feature): a bad one fails the build, naming the mod and the reader's error. The registry embeds the file
@@ -14,8 +15,8 @@ use std::path::{Path, PathBuf};
 struct Found {
     name: String,
     json: PathBuf,
-    /// Its crate's name in Rust, `sysmod_<name>` with `_` for `-`.
-    krate: String,
+    /// Its crate's name in Rust, `sysmod_<name>` with `_` for `-`; `None` for declarations alone.
+    krate: Option<String>,
     /// Its `src/hooks.rs` has `ENGINE_CALLBACKS` (engine callbacks on its outcome sites).
     engine: bool,
 }
@@ -52,11 +53,14 @@ fn read(folder: &Path, name: String, at: &str, json: PathBuf) -> Found {
         println!("cargo::rerun-if-changed={}", f.display());
     }
     let package = format!("sysmod-{name}");
-    let toml = std::fs::read_to_string(&cargo).unwrap_or_else(|e| panic!("{}: {e}", cargo.display()));
-    assert!(
-        toml.lines().any(|l| l.trim() == format!("name = \"{package}\"")),
-        "game/mods/{name}: a built-in Rust mod's crate is named {package} (its Cargo.toml's [package] name)"
-    );
+    let krate = cargo.is_file().then(|| {
+        let toml = std::fs::read_to_string(&cargo).unwrap_or_else(|e| panic!("{}: {e}", cargo.display()));
+        assert!(
+            toml.lines().any(|l| l.trim() == format!("name = \"{package}\"")),
+            "game/mods/{name}: a built-in Rust mod's crate is named {package} (its Cargo.toml's [package] name)"
+        );
+        package.replace('-', "_")
+    });
     let text = std::fs::read_to_string(&json).unwrap_or_else(|e| panic!("{at}: {e}"));
     match api::manifest::native::parse(&text) {
         Ok(n) if n.manifest.id == format!("system/{name}") => {}
@@ -64,7 +68,7 @@ fn read(folder: &Path, name: String, at: &str, json: PathBuf) -> Found {
         Err(e) => panic!("{at} is refused: \"{}\": {}", e.field, e.message),
     }
     let engine = std::fs::read_to_string(&hooks).is_ok_and(|s| s.contains("pub const ENGINE_CALLBACKS"));
-    Found { krate: package.replace('-', "_"), json, engine, name }
+    Found { krate, json, engine, name }
 }
 
 fn render(found: &[Found]) -> String {
@@ -94,16 +98,18 @@ fn render(found: &[Found]) -> String {
         let _ = writeln!(
             o,
             "    api::mods::NativeMod {{\n        name: {:?},\n        json: include_str!({:?}),\n        parsed: &{},\n        \
-             ctor: || -> Box<dyn api::mods::Mod> {{ Box::new({}::new()) }},\n    }},",
+             ctor: || -> Box<dyn api::mods::Mod> {{ Box::new({}) }},\n    }},",
             f.name,
             f.json.display().to_string(),
             upper(&f.name),
-            f.krate
+            f.krate.as_deref().map_or_else(|| "api::mods::Declarations".to_owned(), |k| format!("{k}::new()"))
         );
     }
     let _ = writeln!(o, "];\n");
-    let engine: Vec<String> =
-        found.iter().filter(|f| f.engine).map(|f| format!("{}::hooks::ENGINE_CALLBACKS", f.krate)).collect();
+    let engine: Vec<String> = found
+        .iter()
+        .filter_map(|f| Some(format!("{}::hooks::ENGINE_CALLBACKS", f.krate.as_ref().filter(|_| f.engine)?)))
+        .collect();
     let _ = writeln!(
         o,
         "/// The built-in mods' engine callbacks on their outcome sites (each crate's `hooks::ENGINE_CALLBACKS`).\n\

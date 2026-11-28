@@ -80,6 +80,11 @@ impl Assets for FinishAssets {
         build_assets::Finish::new(&none, at.into, at.work, at.root, at.jobs).pipelines(r)
     }
 
+    fn game_banner(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()> {
+        let ffmpeg = build_assets::hero::ffmpeg_bin();
+        with(at, |f| f.hero(ffmpeg.as_deref(), r))
+    }
+
     fn window_icon(&self, at: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
         let (_, icon) = crate::read::title_of(at.into, at.out);
         let none = build_assets::romfs::Folder::empty();

@@ -178,7 +178,7 @@ int main() {
         const float s169 = float(e169(b.scale->Arg(1)));
         CHECK(std::fabs(s169 - 1.26984131f) <= 2e-7f);
         // (each shape: the eye 1.4 half heights wide, as the reveal)
-        for (const float shape : {16.0f / 9.0f, 2.37037037f, 2.4f, 32.0f / 9.0f, 4.0f / 3.0f}) {
+        for (const float shape : {16.0f / 9.0f, 2.37037037f, 2.4f, 32.0f / 9.0f, 1.6f, 4.0f / 3.0f}) {
             const float w = half_width(b, py / shape, py);
             if (std::fabs(w - 1.4f) > 1e-4f) std::fprintf(stderr, "shape %g: half width %g\n", shape, w);
             CHECK(std::fabs(w - 1.4f) <= 1e-4f);
@@ -233,7 +233,7 @@ int main() {
         CHECK(swirl == nullptr);
         CHECK(defined_before_use(*b.program.blocks.front()));
         CHECK(b.program.info.constant_buffer_used_sizes[13] >= 0x98);
-        for (const float shape : {16.0f / 9.0f, 2.37037037f, 32.0f / 9.0f}) {
+        for (const float shape : {16.0f / 9.0f, 2.37037037f, 32.0f / 9.0f, 1.6f, 4.0f / 3.0f}) {
             for (const float w : {0.0f, 0.5f, 1.0f}) {
                 // (x 0.8 at the UV, y 0: the use reads the x alone)
                 Eval e{0.9f, 0.5f, py / shape, py, w, 1.0f};

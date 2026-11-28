@@ -6796,8 +6796,9 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     if (hand_off) {
         const uint64_t reflex_id = pi.pNext ? static_cast<const VkPresentIdKHR*>(pi.pNext)->pPresentIds[0] : 0;
         if (reflex_id) reflex_present_handed_off();
-        // (AMD Anti-Lag 2: snapshot the frame index now before the next input stage advances it; presenter_loop fires PRESENT right before vkQueuePresentKHR)
-        const uint64_t antilag_id = antilag_present_frame == kAntiLagThisFrame ? antilag_frame() : antilag_present_frame;
+        // (AMD Anti-Lag 2: snapshot the frame index now before the next input stage advances it; presenter_loop fires PRESENT right before vkQueuePresentKHR; skip the lock when unavailable)
+        const uint64_t antilag_id = !antilag_available() ? 0
+            : antilag_present_frame == kAntiLagThisFrame ? antilag_frame() : antilag_present_frame;
         qk.unlock();
         present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame);
         return true;   // (taken as shown: only present_commit's presents, never handed over, read it)

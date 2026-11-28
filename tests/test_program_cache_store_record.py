@@ -377,7 +377,9 @@ def run_cases(exe, tmp):
               o.get("keys") == "2" and "another shader store" not in o["log"], o)
     # (d4d) Windows: the record written with LOCALAPPDATA in one case, the default folder deleted whole, the next start with
     # LOCALAPPDATA in another case: the same folder (the file system ignores case): as main, made again, the file starts over
-    if WINDOWS:
+    # (only with an ASCII LOCALAPPDATA: the fixture has not the game's UTF-8 manifest, so a name of another code page there
+    # is compared byte for byte, as the game compares a name that is not UTF-8)
+    if WINDOWS and str(Path(tmp)).isascii():
         c = Case(exe, tmp, "default-case")
         b = c.store(c.default)
         cache_file(c.cache / "longshot_programs.bin", b)
@@ -392,6 +394,7 @@ def run_cases(exe, tmp):
         check("the default folder deleted, LOCALAPPDATA in another case: as main, made again, the file starts over",
               (c.default / "spirv.pack").is_file() and o.get("store_on") == "1" and o.get("disk_on") == "1" and
               bool(r) and o.get("store_id") == "%08x" % r[0] and
+              struct.unpack("<I", (c.cache / "longshot_programs.bin").read_bytes()[4:8])[0] == r[0] and
               (same_id or (o.get("keys") == "0" and "prepared again" in o["log"])), (o, r))
     # (d4c) the default named through a spelling with "/." (Linux: XDG_CACHE_HOME=<cache>/.), its folder deleted: as main
     if not WINDOWS:

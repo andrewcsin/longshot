@@ -230,9 +230,22 @@ static void *proxy_main(void *arg) {
     return NULL;
 }
 
+static int dir_given;   /* (sock_dir is the builder's LONGSHOT_BUS_DIR: kept, the builder removes it) */
 static void proxy_cleanup(void) {
     if (sock_path[0]) unlink(sock_path);
-    if (sock_dir[0]) rmdir(sock_dir);
+    if (sock_dir[0] && !dir_given) rmdir(sock_dir);
+}
+/* (the builder that confined the game named the folder, made 0700 before its Landlock rule, which names that folder:
+   LONGSHOT_BUS_DIR, a whole path, a folder of this user's. 1 taken into sock_dir and sock_path) */
+static int builder_dir(void) {
+    const char *d = getenv("LONGSHOT_BUS_DIR");
+    struct stat st;
+    if (!d || d[0] != '/' || lstat(d, &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return 0;
+    if (snprintf(sock_dir, sizeof sock_dir, "%s", d) >= (int)sizeof sock_dir ||
+        snprintf(sock_path, sizeof sock_path, "%s/bus", d) >= (int)sizeof sock_path)
+        return sock_dir[0] = sock_path[0] = 0, 0;
+    unlink(sock_path);
+    return dir_given = 1;
 }
 
 int hos_broker_dbus_start(char *out, size_t cap) {
@@ -242,11 +255,12 @@ int hos_broker_dbus_start(char *out, size_t cap) {
         const char *run = getenv("XDG_RUNTIME_DIR");
         struct stat st;
         /* (a folder of the broker's own in the user's runtime folder, 0700: only this user reaches the socket) */
-        if (run && run[0] == '/' && stat(run, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() &&
+        const int given = builder_dir();
+        if (given || (run && run[0] == '/' && stat(run, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() &&
             snprintf(sock_dir, sizeof sock_dir, "%s/longshot-bus-%ld", run, (long)getpid()) < (int)sizeof sock_dir &&
-            snprintf(sock_path, sizeof sock_path, "%s/bus", sock_dir) < (int)sizeof sock_path) {
-            unlink(sock_path), rmdir(sock_dir);   /* (a broker of the same pid before a reboot left it) */
-            const int fd = mkdir(sock_dir, 0700) == 0 ? socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) : -1;
+            snprintf(sock_path, sizeof sock_path, "%s/bus", sock_dir) < (int)sizeof sock_path)) {
+            if (!given) unlink(sock_path), rmdir(sock_dir);   /* (a broker of the same pid before a reboot left it) */
+            const int fd = given || mkdir(sock_dir, 0700) == 0 ? socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) : -1;
             struct sockaddr_un a;
             memset(&a, 0, sizeof a);
             a.sun_family = AF_UNIX;

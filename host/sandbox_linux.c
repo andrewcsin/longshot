@@ -3,6 +3,12 @@
    socket (Landlock has TCP from ABI 4 and nothing for UDP). What it needs the network or the desktop for goes through the
    broker (host/broker.c), started just before.
 
+   From Landlock ABI 9 the builder applies Landlock and no_new_privs itself between its fork and the game's exec, and
+   starts the broker outside them (builder/crates/build-core/src/sandbox_linux.rs, the same rules as sandbox_plan.h):
+   the game then sees LONGSHOT_SANDBOX_BY_BUILDER, checks with the kernel that it is confined, and only adds its seccomp
+   filter (builder_confined). Below ABI 9, the private folders need a namespace made before Landlock, so the game still
+   confines itself as below.
+
    When: every run of the game, by default (host/sandbox_plan.h sbx_mode_of): HOS_SANDBOX=0 turns it off, strict refuses to
    start unconfined. HOS_SANDBOX comes from the real environment only: hos_main.c's env_line_allowed refuses it from
    longshot_env.txt. What it did decides whether a player's script mod may start (game/game.h game_set_confined: files and
@@ -828,6 +834,51 @@ static int confined_already(const char *trust, const char **why) {
     return 1;
 }
 
+/* Whether this process is under a Landlock domain already, as the kernel says: the root folder, which no rule of the plan
+   lists, is refused (EACCES). The builder's word (LONGSHOT_SANDBOX_BY_BUILDER) is never taken alone */
+static int confined_by_builder(void) {
+    const int fd = SBX_OPEN("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd >= 0) return close(fd), 0;
+    return errno == EACCES;
+}
+
+/* The builder applied Landlock and no_new_privs (from ABI 9 only, where no private folder is needed: below it the game
+   still confines itself) and started the broker outside them (LONGSHOT_BROKER_FD, LONGSHOT_BUS_DIR). Left here: the
+   broker adopted, the session bus through its filter, and the seccomp filter, which a restart has already (a network
+   socket refused) */
+static int builder_confined(int mode, int abi, const char *game) {
+    static char trust[PATH_MAX + 16];
+    const char *trust_at = profile_part("trust.json");
+    snprintf(trust, sizeof trust, "%s", trust_at ? trust_at : "");
+    hos_broker_trust_file(trust);
+    const int broker = getenv("LONGSHOT_BROKER_FD") ? hos_broker_launch(game) : 0;
+    say(broker ? "sandbox: files and folders confined by the builder (Landlock ABI %d); the broker it started runs"
+               : "sandbox: files and folders confined by the builder (Landlock ABI %d); no broker: no mods' network or local "
+                 "IPC or links from inside the sandbox",
+        abi);
+    static char bus[256], bus_address[1024];
+    if (broker && hos_broker_dbus_proxy(bus, sizeof bus) == 1 && dbp_address_of(bus, bus_address, sizeof bus_address)) {
+        setenv("DBUS_SESSION_BUS_ADDRESS", bus_address, 1);
+        say("sandbox: the session bus through the broker's filter (%s): the screensaver's inhibit and gamemode's calls only", bus);
+    }
+    const int s = SBX_SOCKET(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s >= 0) close(s);
+    const int net = s < 0 ? 1 : apply_seccomp(task_count());
+    if (s < 0) say("sandbox: the network closed already (the run before this restart)");
+    confined = 1, network_closed = net, lets_scripts = sbx_lets_scripts(1, net, abi, 0);
+    if (mode == SBX_MODE_STRICT && !net) {
+        fprintf(stderr, "%s", said);
+        fprintf(stderr, "sandbox: HOS_SANDBOX=strict and the game could not be confined whole: it does not start\n");
+        return -1;
+    }
+    const SbxAbiPlan p = sbx_abi_plan(abi);
+    for (int i = 0; sbx_abi_open(&p, i); i++) say("sandbox: stays open on this kernel: %s", sbx_abi_open(&p, i));
+    say("sandbox: %s (HOS_SANDBOX=0 turns it off, for debugging; docs/dev/reference/sandbox.md)",
+        net ? "confined" : "files confined, the network open");
+    if (!lets_scripts) say_scripts_held(1, net, abi);
+    return 0;
+}
+
 // doc: docs/dev/reference/sandbox.md#what-is-confined
 int hos_sandbox_start(int argc, char **argv) {
     const char *value = getenv("HOS_SANDBOX");
@@ -857,6 +908,13 @@ int hos_sandbox_start(int argc, char **argv) {
         return -1;
     }
     say("sandbox: confining the game (%s)", sbx_mode_name(mode));
+    /* (the builder confined it already, between its fork and the exec: build_core::sandbox_linux. The game keeps only
+       the seccomp step, and adopts the broker the builder started outside its Landlock) */
+    const char *by = getenv("LONGSHOT_SANDBOX_BY_BUILDER");
+    if (by && *by) {
+        if (confined_by_builder()) return builder_confined(mode, plan.abi, game);
+        say("sandbox: the builder said it confined the game, but the kernel lets it list /: it confines itself");
+    }
 
     /* the folders the broker and the rules name, made first (Landlock names what is there; the broker's roots too) */
     const int organized = access(keep("%s/data/image.bin", game), F_OK) == 0;   /* (#2708's layout: sbx_game_subdir) */

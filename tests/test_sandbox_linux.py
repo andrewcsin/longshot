@@ -312,6 +312,8 @@ int sbx_test_socket(int domain, int type, int protocol) {
     return socket(domain, type, protocol);
 }
 int sbx_test_open(const char *path, int flags) {
+    /* (T_BUILDER_CONFINED: the builder's Landlock in place, which lists no rule for the root folder) */
+    if (getenv("T_BUILDER_CONFINED") && !strcmp(path, "/")) return errno = EACCES, -1;
     if (getenv("T_KERNEL_CONFINED") && (flags & O_ACCMODE) != O_RDONLY) return errno = EACCES, -1;
     return open(path, flags);
 }
@@ -1387,6 +1389,23 @@ def test_apply(cc, tmp_root):
     check(not rules and info["result"].startswith("0 confined 0"),
           "a restart over a run that was not confined, no Landlock in this one either: not confined, a script mod held (%s)"
           % info.get("result"))
+    # confined by the builder (ABI 9: build_core::sandbox_linux, Landlock and no_new_privs between its fork and the exec):
+    # the kernel asked (the root folder refused), then no Landlock of the game's own, the builder's broker adopted, seccomp
+    # added; the builder's word alone, with the kernel saying otherwise, is not taken
+    by = {"LONGSHOT_SANDBOX_BY_BUILDER": "9", "LONGSHOT_BROKER_FD": "9"}
+    rules, said, info, _ = apply(exe, fresh(), trust=True, extra=dict(by, T_BUILDER_CONFINED="1"))
+    check(not rules and not info["ruleset"] and not info["restrict"] and info["seccomp"] == ["1"] and info["broker"] and
+          info["result"] == "0 confined 1 net 1" and info["scripts"] == ["1"],
+          "confined by the builder: seccomp alone, the broker adopted (%s, %r)" % (info.get("result"), info["order"][:6]))
+    check(any("confined by the builder" in s for s in said), "the log says the builder confined it")
+    rules, said, info, _ = apply(exe, fresh(), trust=True, extra=dict(by, T_BUILDER_CONFINED="1", T_KERNEL_CONFINED="1"))
+    check(not info["seccomp"] and info["result"] == "0 confined 1 net 1", "a restart confined by the builder: no second filter")
+    rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"LONGSHOT_SANDBOX_BY_BUILDER": "9", "T_BUILDER_CONFINED": "1"})
+    check(not info["broker"] and info["result"] == "0 confined 1 net 1" and any("no broker" in s for s in said),
+          "confined by the builder, no broker handed: none started from inside the sandbox")
+    rules, said, info, _ = apply(exe, fresh(), trust=True, extra=by)
+    check(rules and info["restrict"] == ["8"] and info["result"] == "0 confined 1 net 1",
+          "the builder's word with the kernel saying it is not confined: the game confines itself")
     # no Landlock, strict
     rules, said, info, _ = apply(exe, fresh(), abi=0, sandbox="strict")
     check(info["result"].startswith("-1"), "HOS_SANDBOX=strict without Landlock refuses to start")
@@ -1472,7 +1491,8 @@ def test_source():
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
     own = block(main, "static int env_sandbox_own(const char *name) {")
-    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
+    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER",
+                 "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_BUS_DIR"):
         check('!strcmp(name, "%s")' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
     check("if (env_sandbox_own(name)) return 0;" in allowed_fn and
           "if (other && *other && env_sandbox_own(s)) {" in block(main, "static void load_longshot_env(void) {"),

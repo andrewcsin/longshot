@@ -43,7 +43,7 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     {
         // (std tells no file id on Windows: the volume's serial and the file's 128-bit id, which ReFS needs whole. A
         // file system that gives none: the same path, however spelled)
-        match (file_id(a), file_id(b)) {
+        match (crate::sys::file_id(a), crate::sys::file_id(b)) {
             (Some(x), Some(y)) => x == y,
             _ => matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y),
         }
@@ -53,34 +53,6 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
         // (no file id: the same path, however spelled)
         matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
     }
-}
-
-/// The file at `p`'s volume serial and file id (links followed, as `fs::metadata` does); none when it can't be read,
-/// or the file system fills in no serial or no id (zero: files of two such volumes, or two files, would be one).
-#[cfg(windows)]
-#[allow(unsafe_code)]
-fn file_id(p: &Path) -> Option<(u64, [u8; 16])> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
-    };
-    // (no access asked: reading the id needs none, and a file another program has open still opens; a folder opens
-    // with backup semantics)
-    let f = fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).ok()?;
-    // SAFETY: FILE_ID_INFO is plain data, valid all zero.
-    let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: the handle is the open file's, and info is a FILE_ID_INFO of the size given.
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            f.as_raw_handle() as _,
-            FileIdInfo,
-            std::ptr::from_mut(&mut info).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    (ok != 0 && info.VolumeSerialNumber != 0 && info.FileId.Identifier != [0; 16])
-        .then_some((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
 /// `from` renamed to `to` (over it, if it is there). On Windows an antivirus or the search indexer opening a file

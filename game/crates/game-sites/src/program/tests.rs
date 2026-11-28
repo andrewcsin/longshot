@@ -196,7 +196,7 @@ fn changes_work_at_the_places_width_and_answers_come_from_serial_sites_only() {
 
 #[test]
 fn a_string_through_a_tagged_pointer_is_captured() {
-    // (skip-title's screen name, as the game reads it next: [[node + 0xe8] & ~3], at most 47 bytes)
+    // (a name behind a tagged pointer: [[node + 0xe8] & ~3], at most 47 bytes, as the menus' screen names are kept)
     fake::reset();
     let node = 0x9300_0000;
     fake::map(node, 0x1000);
@@ -204,10 +204,10 @@ fn a_string_through_a_tagged_pointer_is_captured() {
     fake::write_u64(node + 0x200, node + 0x400);
     fake::write(node + 0x400, b"Title\0");
     let rules = parse(
-        "format = 1\n[[rule]]\nsite = \"menu.buttonWait\"\ncapture = { name = \"screen\", kind = \"ring\", text = { at = \"[wait+0xe8]&~3:ptr\", max = 47 } }\n",
+        "format = 1\n[[rule]]\nsite = \"menu.focus\"\ncapture = { name = \"screen\", kind = \"ring\", text = { at = \"[screen+0xe8]&~3:ptr\", max = 47 } }\n",
     )
     .unwrap();
-    let c = compile("system/skip-title", &rules[0], &layout(), None).unwrap();
+    let c = compile("local/names", &rules[0], &layout(), None).unwrap();
     let info = c.capture("screen").unwrap();
     let p = Program::new(c.site(), vec![Arc::new(c)]).unwrap();
     let mut raw = guest::Ctx::zeroed();

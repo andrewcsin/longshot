@@ -417,16 +417,8 @@ mod coverage {
 
     /// Every engine site of the tables the core does not install is a system mod's: listed here so a new
     /// engine site is placed on purpose.
-    const SYSTEM_MODS: &[&str] = &[
-        "menu.buttonWait",
-        "menu.buttonWaitNoDecideAnim",
-        "shadow.cascadeSize",
-        "shadow.fitSplits",
-        "shadow.fitBasis",
-        "shadow.fitBox",
-        "sprint.link",
-        "sprint.stance",
-    ];
+    const SYSTEM_MODS: &[&str] =
+        &["shadow.cascadeSize", "shadow.fitSplits", "shadow.fitBasis", "shadow.fitBox", "sprint.link", "sprint.stance"];
 
     #[test]
     fn every_outcome_site_has_its_engine_callback() {

@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(
             place("[wait+0xe8]&~3:ptr"),
             Ok(Place::Field { root: "wait".into(), offsets: vec![0xe8, 0], ty: ArgType::Ptr, clear: 3 }),
-            "a tagged pointer (skip-title's screen name)"
+            "a tagged pointer (a menu screen's name)"
         );
         assert_eq!(
             place("[wait+0xe8]&~0x3+0x10:u32"),

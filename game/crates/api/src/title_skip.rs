@@ -1,0 +1,300 @@
+//! The title skip (`storage.saves.skipTitle`): a run that starts in a save, with no title screen, file list or check
+//! and no presses. Ported from #2464 (the Skip title row's direct load) and #1577 (`HOS_BOOT_SAVE`), as one mechanism
+//! for players and tests.
+//!
+//! 1. **The save** ([`skip`], as the mod starts): the launcher's slot (`HOS_START_SLOT`, a test's too), else the
+//!    newest save the file list can load: a `slot_00` to `slot_05` folder with its `progress.sav` and `caption.sav`,
+//!    the newest by `progress.sav`'s time. (A slot with no `caption.sav` has no record on the list, so the pick would
+//!    fail with the title already gone; slot_06 and up are Master Quest's, which the list's six records do not hold.)
+//!    None: `refused`, and nothing changes.
+//! 2. **The graph** ([`served`], on the game's open of `Sequence/NormalTitle.module.ainb`, any loader thread): the file
+//!    the layers would serve, changed by [`content::ainb::title::skip_title`], written to `modcache/title-skip/` and
+//!    served in its place. A graph of another shape: `refused`, the game's file served, the title as always. Opens
+//!    after the pick get the game's file.
+//! 3. **The pick** ([`step`], once a frame on the main thread): once the title's graph has started, the save list's
+//!    pick of the slot ([`game_core::title::pick`]); the game then loads the save its own way. A pick that cannot be
+//!    made, or none within [`GIVE_UP`] of the title's start: `failed` (the title is gone by then: the game loads what
+//!    its list last held).
+//!
+//! The title's graph started unchanged while a skip waited (it was read before the mod asked): `refused`, the title
+//! shows.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::bindings::{TitleSkip, TitleSkipState};
+use crate::save_start;
+
+/// The title's graph, as [`content::layers::key`] spells a path.
+pub const GRAPH: &str = "sequence/normaltitle.module.ainb";
+/// The slots the save list's six records hold.
+pub const SLOTS: u32 = 6;
+/// How long the pick may wait for the list's records once the title has started.
+pub const GIVE_UP: Duration = Duration::from_secs(90);
+
+#[derive(Debug, Default)]
+struct Skip {
+    state: Option<TitleSkipState>,
+    slot: Option<u32>,
+    save: Option<PathBuf>,
+    why: Option<String>,
+    /// The changed graph, once written.
+    file: Option<PathBuf>,
+    /// When the title's graph was first seen started.
+    opened: Option<Instant>,
+}
+
+static SKIP: Mutex<Skip> =
+    Mutex::new(Skip { state: None, slot: None, save: None, why: None, file: None, opened: None });
+/// A skip is waiting or changed: what [`served`] and [`step`] cost one load for otherwise.
+static LIVE: AtomicBool = AtomicBool::new(false);
+
+fn lock() -> std::sync::MutexGuard<'static, Skip> {
+    SKIP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Skip {
+    fn record(&self) -> TitleSkip {
+        TitleSkip {
+            state: self.state.unwrap_or(TitleSkipState::None),
+            slot: self.slot.map(i64::from),
+            save: self.save.as_ref().map(|p| p.display().to_string()),
+            why: self.why.clone(),
+        }
+    }
+
+    fn end(&mut self, state: TitleSkipState, why: impl Into<String>) {
+        let why = why.into();
+        host_sys::log::info(&format!(
+            "skip title: {why}: {}",
+            match state {
+                TitleSkipState::Failed => "the game loads the save its list last held",
+                _ => "the title screen stays",
+            }
+        ));
+        self.state = Some(state);
+        self.why = Some(why);
+        LIVE.store(false, Ordering::Release);
+    }
+}
+
+/// A slot folder the save list can load: its number (0 to 5) when it holds a `progress.sav` that is not empty and a
+/// `caption.sav`.
+#[must_use]
+pub fn loadable(slot: &Path) -> Option<u32> {
+    let n = save_start::slot_number(slot.file_name()?.to_str()?)?;
+    let file = |name| std::fs::metadata(slot.join(name)).is_ok_and(|m| m.is_file() && m.len() > 0);
+    (n < SLOTS && file("progress.sav") && file("caption.sav")).then_some(n)
+}
+
+/// The save to start in: `asked` (a slot in the newest save's profile), else the newest loadable one under `saves`.
+/// `Err` says why there is none.
+pub fn choose(saves: &Path, asked: Option<u32>) -> Result<(u32, PathBuf), String> {
+    let newest = save_start::newest_save(saves).ok_or("there is no saved game")?;
+    let profile = newest.path.parent().and_then(Path::parent).ok_or("the newest save is not in a slot folder")?;
+    let slots: Vec<PathBuf> = std::fs::read_dir(profile)
+        .map_err(|_| "the save folder cannot be read")?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    let time = |p: &Path| std::fs::metadata(p.join("progress.sav")).and_then(|m| m.modified()).ok();
+    let found = slots
+        .iter()
+        .filter_map(|p| loadable(p).map(|n| (n, p)))
+        .filter(|(n, _)| asked.is_none_or(|a| a == *n))
+        .max_by_key(|(_, p)| time(p));
+    match (found, asked) {
+        (Some((n, p)), _) => Ok((n, p.join("progress.sav"))),
+        (None, Some(a)) => Err(format!(
+            "slot_{a:02} has no save the file list can load (progress.sav and caption.sav, slot_00 to slot_05)"
+        )),
+        (None, None) => {
+            Err("no save the file list can load (slot_00 to slot_05, with progress.sav and caption.sav)".into())
+        }
+    }
+}
+
+/// Asks for this run's skip (`storage.saves.skipTitle`): the launcher's slot, else the newest. One a run: a later
+/// call gives the first one's state.
+pub fn skip() -> TitleSkip {
+    let mut s = lock();
+    if s.state.is_some() {
+        return s.record();
+    }
+    let asked = match save_start::parse(host_sys::paths::switch(save_start::SWITCH).as_deref()) {
+        Ok(n) => n,
+        Err(why) => {
+            s.end(TitleSkipState::Refused, format!("{}: {why}", save_start::SWITCH));
+            return s.record();
+        }
+    };
+    let saves = host_sys::paths::dir(host_sys::paths::Dir::Saves).unwrap_or_default();
+    match choose(&saves, asked) {
+        Ok((n, save)) => {
+            host_sys::log::info(&format!(
+                "skip title: starting in slot_{n:02} ({}), past the title screen",
+                save.display()
+            ));
+            s.state = Some(TitleSkipState::Waiting);
+            s.slot = Some(n);
+            s.save = Some(save);
+            LIVE.store(true, Ordering::Release);
+        }
+        Err(why) => {
+            s.slot = asked;
+            s.end(TitleSkipState::Refused, why);
+        }
+    }
+    s.record()
+}
+
+/// This run's skip (`storage.saves.titleSkip`).
+#[must_use]
+pub fn state() -> TitleSkip {
+    lock().record()
+}
+
+/// The host file to serve for the RomFS path `rel` in the layers' place: the changed title graph while a skip waits
+/// for it. `source` is the file the layers would serve (`None`: the game's own). Any thread.
+pub fn served(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if !LIVE.load(Ordering::Acquire) || !rel.eq_ignore_ascii_case(GRAPH) {
+        return None;
+    }
+    let mut s = lock();
+    match s.state {
+        Some(TitleSkipState::Waiting | TitleSkipState::Changed) => {}
+        _ => return None,
+    }
+    if let Some(f) = &s.file {
+        return Some(f.clone());
+    }
+    let bytes = match source() {
+        Some(p) => std::fs::read(p).ok(),
+        None => host_sys::romfs::read(rel, content::ainb::MAX),
+    };
+    let Some(mut bytes) = bytes else {
+        s.end(TitleSkipState::Refused, "the title graph could not be read");
+        return None;
+    };
+    if let Err(why) = content::ainb::title::skip_title(&mut bytes) {
+        s.end(TitleSkipState::Refused, format!("the title graph was left as it is ({why})"));
+        return None;
+    }
+    let Some(dir) = host_sys::paths::dir(host_sys::paths::Dir::Game).map(|g| g.join("modcache").join("title-skip"))
+    else {
+        s.end(TitleSkipState::Refused, "there is no cache folder for the changed title graph");
+        return None;
+    };
+    let file = dir.join("NormalTitle.module.ainb");
+    if std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &bytes)).is_err() {
+        s.end(TitleSkipState::Refused, format!("{} could not be written", file.display()));
+        return None;
+    }
+    host_sys::log::info("skip title: the title graph now goes from its setup straight to the saved-game load");
+    s.state = Some(TitleSkipState::Changed);
+    s.file = Some(file.clone());
+    Some(file)
+}
+
+/// Once a frame on the main thread: the pick, once the title has started.
+pub fn step(caller: &mut impl game_core::call::Caller) {
+    if !LIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let mut s = lock();
+    let opened = game_core::title::opened();
+    match s.state {
+        Some(TitleSkipState::Waiting) if opened => {
+            s.end(
+                TitleSkipState::Refused,
+                "the title started before its graph was asked for (call skipTitle as the mod starts)",
+            );
+        }
+        Some(TitleSkipState::Changed) => {
+            if !opened {
+                return;
+            }
+            let since = *s.opened.get_or_insert_with(Instant::now);
+            let slot = s.slot.unwrap_or_default();
+            match game_core::title::pick(caller, slot) {
+                game_core::title::Pick::Picked => {
+                    host_sys::log::info(&format!("skip title: slot_{slot:02} is picked: the game loads it"));
+                    s.state = Some(TitleSkipState::Picked);
+                    LIVE.store(false, Ordering::Release);
+                }
+                game_core::title::Pick::Cannot(why) => s.end(TitleSkipState::Failed, why),
+                game_core::title::Pick::NotYet if since.elapsed() >= GIVE_UP => {
+                    s.end(
+                        TitleSkipState::Failed,
+                        "the save list's records did not load within 90 s of the title's start",
+                    );
+                }
+                game_core::title::Pick::NotYet => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Back to no skip (the tests').
+pub fn reset() {
+    *lock() = Skip::default();
+    LIVE.store(false, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saves(name: &str, slots: &[(&str, bool)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("longshot-title-skip-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = root.join("save").join("0123");
+        for (i, (slot, caption)) in slots.iter().enumerate() {
+            std::fs::create_dir_all(p.join(slot)).unwrap();
+            std::fs::write(p.join(slot).join("progress.sav"), b"x").unwrap();
+            if *caption {
+                std::fs::write(p.join(slot).join("caption.sav"), b"x").unwrap();
+            }
+            // (each later slot of the list the newer: its time set a second on)
+            let t = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + i as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(p.join(slot).join("progress.sav"))
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn the_newest_loadable_save_is_chosen() {
+        let root = saves("newest", &[("slot_01", true), ("slot_03", true), ("slot_04", false), ("slot_07", true)]);
+        let (n, path) = choose(&root, None).unwrap();
+        assert_eq!(n, 3, "slot_04 has no caption, slot_07 is Master Quest's");
+        assert!(path.ends_with("slot_03/progress.sav"));
+        assert_eq!(choose(&root, Some(1)).unwrap().0, 1, "a slot asked for");
+        assert!(choose(&root, Some(4)).unwrap_err().contains("slot_04"));
+        assert!(choose(&root, Some(2)).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_save_is_refused_and_a_later_ask_keeps_the_first() {
+        let root = saves("none", &[]);
+        assert!(choose(&root, None).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        reset();
+        host_sys::fake::reset();
+        let first = skip();
+        assert_eq!(first.state, TitleSkipState::Refused);
+        assert!(first.why.is_some());
+        assert_eq!(skip().state, TitleSkipState::Refused, "one skip a run");
+        assert_eq!(served("Sequence/NormalTitle.module.ainb", || None), None, "nothing served");
+        reset();
+        assert_eq!(state().state, TitleSkipState::None);
+    }
+}

@@ -48,7 +48,6 @@ fields = [
   { name = "newest", type = "string?", doc = "The most recent save's file, as the file list opens on it (`<saves folder>/save/<profile>/slot_NN/progress.sav`); null when the game has no save yet." },
   { name = "kind", type = "SaveStartKind", doc = "What the start is: the newest save, a chosen slot that has a save, or a choice that cannot be followed." },
   { name = "slot", type = "int?", doc = "The chosen slot's number (0 to 99), with `kind` `slot`; else null." },
-  { name = "moves", type = "int", doc = "With `kind` `slot`: the file list's cursor moves from the newest save to the chosen one (down when positive), the saved slots in their numbers' order; else 0." },
   { name = "asked", type = "string?", doc = "The launcher's choice as it gave it, with `kind` `slot` or `list`; null with `newest`." },
   { name = "why", type = "string?", doc = "With `kind` `list`: why the choice cannot be followed (`slot_03 has no save`); else null." },
 ]
@@ -61,6 +60,30 @@ values = [
   { name = "newest", doc = "No slot chosen: the newest save, as the file list opens on it." },
   { name = "slot", doc = "The launcher chose a slot that has a save." },
   { name = "list", doc = "The launcher chose a slot that has no save, or a value that is no slot: the file list is left for the player." },
+]
+
+[[record]]
+name = "TitleSkip"
+since = "0.1"
+doc = """This run's title skip (`storage.saves.skipTitle`): where it is, and the save. Frozen."""
+fields = [
+  { name = "state", type = "TitleSkipState", doc = "Where the skip is." },
+  { name = "slot", type = "int?", doc = "The save's slot, once one was chosen; else null." },
+  { name = "save", type = "string?", doc = "The save's `progress.sav`, once one was chosen; else null." },
+  { name = "why", type = "string?", doc = "With `refused` or `failed`: why, for the log; else null." },
+]
+
+[[enum]]
+name = "TitleSkipState"
+since = "0.1"
+doc = "Where a title skip is (`TitleSkip.state`)."
+values = [
+  { name = "none", doc = "No skip was asked for this run." },
+  { name = "waiting", doc = "A save is chosen; the game has not read its title graph yet." },
+  { name = "changed", doc = "The title graph was served changed: the save is picked once the title has started." },
+  { name = "picked", doc = "The save is picked: the game loads it, with no title screen." },
+  { name = "refused", doc = "Nothing was changed and the title shows: no save the file list can load, a graph of another shape, or asked too late." },
+  { name = "failed", doc = "The graph was changed but the save could not be picked: the game loads the save its list last held." },
 ]
 
 [[enum]]

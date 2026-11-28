@@ -43,6 +43,7 @@ pub mod spawn;
 pub mod state;
 pub mod state_tap;
 pub mod texts;
+pub mod title;
 pub mod travel;
 pub mod video;
 pub mod watch;

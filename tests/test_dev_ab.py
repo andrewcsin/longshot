@@ -139,20 +139,15 @@ class Scenes(unittest.TestCase):
             self.assertIn("kPercent[] = {0, 100, 75, 67,", f.read())   # (FIXED_RESOLUTION's 3: 67 %, Auto 0)
         self.assertEqual(rows["resolution"][1]["options"][3], "67%")
 
-    def test_title_skipped_by_the_game_waits(self):
-        # (the bench's skip_title_screen=1 is the setting's own key, the Skip title system mod's, which presses as the game
-        # waits on the title, its list and its check, heard at the two button-wait sites)
+    def test_title_skipped_straight_into_the_newest_save(self):
+        # (the bench's skip_title_screen=1 is the setting's own key, the Skip title system mod's, which starts the run
+        # in the newest save with no title screen: storage.saves.skipTitle)
         self.assertEqual(ab.SKIP_TITLE, ("skip_title_screen", 1))
         src = os.path.join(ROOT, "game", "mods", "skip-title", "src")
         with open(os.path.join(src, "skip.ts"), encoding="utf-8") as f:
-            mod = f.read()
-        self.assertIn('export const SITES = ["menu.buttonWait", "menu.buttonWaitNoDecideAnim"] as const;', mod)
-        self.assertIn('export const KEY = "skip_title_screen";', mod)
-        with open(os.path.join(src, "machine.ts"), encoding="utf-8") as f:
-            screens = f.read()
-        self.assertIn('export const PRESS_ON = ["Title_00", "SystemLoadList_00", "SystemSaveLoad_00"] as const;', screens)
-        with open(ab.__file__, encoding="utf-8") as f:
-            self.assertIn("menu.buttonWait", f.read())
+            self.assertIn('export const KEY = "skip_title_screen";', f.read())
+        with open(os.path.join(src, "main.ts"), encoding="utf-8") as f:
+            self.assertIn("saves.skipTitle()", f.read())
 
 
 class Trace(unittest.TestCase):

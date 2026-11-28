@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::bindings::{
     PermissionsApi, SaveProfile, SaveStart, SettingsApi, StorageSaveApi, StorageSaveFlagsApi, StorageSavesApi,
-    StoreApi, StoreBinding,
+    StoreApi, StoreBinding, TitleSkip,
 };
 use crate::call::{CallCx, Context, Promise};
 use crate::error::{ApiError, ApiResult};
@@ -194,6 +194,12 @@ impl StorageSavesApi for Services {
     }
     fn start(&self, _cx: &mut CallCx<'_>) -> ApiResult<SaveStart> {
         Ok(crate::save_start::start_here())
+    }
+    fn skip_title(&self, _cx: &mut CallCx<'_>) -> ApiResult<TitleSkip> {
+        Ok(crate::title_skip::skip())
+    }
+    fn title_skip(&self, _cx: &mut CallCx<'_>) -> ApiResult<TitleSkip> {
+        Ok(crate::title_skip::state())
     }
 }
 

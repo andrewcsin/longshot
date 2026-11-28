@@ -570,6 +570,18 @@ fn the_typescript_system_mods_pass_their_tests() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Skip title screen (`game/mods/skip-title`) passes its own tests on the fake game: its rows, the skip asked for only
+/// with the row on, and the row turned off with no save.
+#[test]
+fn skip_title_passes_its_tests() {
+    let r = run(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/skip-title"), None, false, &mut |_| {})
+        .expect("a run");
+    let failed: Vec<String> =
+        r.tests.iter().filter(|t| t.status.failed()).map(|t| format!("{}: {}", t.name, t.message)).collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert!(r.counts().0 >= 4, "its tests ran: {:?}", r.counts());
+}
+
 /// The test of a made-up mod (`dir`'s mod.json and src/main.js beside its other files) run alone: it must pass.
 fn passes(s: &Scratch, dir: &str) {
     let r = run(&s.path().join(dir), None, false, &mut |_| {}).expect("a run");

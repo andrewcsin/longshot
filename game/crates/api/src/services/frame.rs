@@ -94,6 +94,7 @@ impl Services {
         }
         // (the frame's end)
         self.rules_step(main);
+        crate::title_skip::step(&mut game_core::call::OwnThread);
         self.world_step(main);
         self.audio_place(main);
         self.gfx_step(main);

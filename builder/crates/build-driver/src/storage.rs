@@ -789,7 +789,13 @@ mod tests {
         assert!(!Shaders.remove(&places, &e).unwrap());
         assert!(path.is_dir());
         drop(lease);
-        assert!(Shaders.remove(&places, &e).unwrap());
+        // (a child another test spawns at that moment holds a copy of the lock's open file between its fork and its
+        // exec, and a flock lives while any copy does: the folder is kept until that copy closes, so try a while)
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !Shaders.remove(&places, &e).unwrap() {
+            assert!(std::time::Instant::now() < deadline, "the folder stayed held after its lease was dropped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(!path.exists());
         assert!(crate::shaders::preparation_lock_path(&path).is_file());
         std::fs::remove_dir_all(root).unwrap();

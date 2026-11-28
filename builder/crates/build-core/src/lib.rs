@@ -18,6 +18,7 @@
 pub mod channel;
 pub mod child;
 pub mod curl;
+pub mod driver_caches;
 pub mod fsx;
 pub mod game_layout;
 pub mod jobs;

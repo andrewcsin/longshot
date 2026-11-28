@@ -97,6 +97,7 @@ pub fn hidden_console() {
 /// passed on to the game while it runs (a terminal's Ctrl+C reaches the game itself, in the same process group, and is
 /// not sent twice). Elsewhere, [`std::process::Command::status`].
 pub fn run_game(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    crate::driver_caches::apply(cmd);
     imp::run_game(cmd, &mut |_| {})
 }
 
@@ -106,6 +107,7 @@ pub fn run_game_with(
     cmd: &mut std::process::Command,
     started: &mut dyn FnMut(u32),
 ) -> std::io::Result<std::process::ExitStatus> {
+    crate::driver_caches::apply(cmd);
     imp::run_game(cmd, started)
 }
 

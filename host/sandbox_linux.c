@@ -973,20 +973,9 @@ int hos_sandbox_start(int argc, char **argv) {
     in.mesa_cache_dir = env("MESA_SHADER_CACHE_DIR") ? env("MESA_SHADER_CACHE_DIR") : env("MESA_GLSL_CACHE_DIR");
     in.nv_cache_dir = env("__GL_SHADER_DISK_CACHE_PATH");
     in.nvidia = access("/dev/nvidiactl", F_OK) == 0;
-    /* (the drivers' shader caches of the game's own, under $XDG_CACHE_HOME/longshot, when neither the player nor Steam named
-       one: the shared ~/.cache/mesa_shader_cache and ~/.cache/nvidia are read by the compositor's and the browsers' drivers
-       too, and a game taken over could plant an entry there for them. Mesa and NVIDIA's driver make their folders under the
-       one named (set before any thread: setenv is not safe with others running) */
-    if (in.xdg_cache_home && in.xdg_cache_home[0] == '/' && is_dir(in.xdg_cache_home)) {
-        if (!in.mesa_cache_dir) {
-            const char *mesa = keep("%s/longshot/mesa", in.xdg_cache_home);
-            if (mesa) make_dirs(mesa), setenv("MESA_SHADER_CACHE_DIR", mesa, 1), in.mesa_cache_dir = mesa;
-        }
-        if (!in.nv_cache_dir && in.nvidia) {
-            const char *nv = keep("%s/longshot/nvidia", in.xdg_cache_home);
-            if (nv) make_dirs(nv), setenv("__GL_SHADER_DISK_CACHE_PATH", nv, 1), in.nv_cache_dir = nv;
-        }
-    }
+    /* (the drivers' shader caches of the game's own, $XDG_CACHE_HOME/longshot/mesa and nvidia, are named by the builder
+       before it starts the game (build_core::driver_caches), unless the player or Steam named one: whichever the
+       variables name is granted below) */
     /* (the renderer's shader store, as gpu/vk/spirv_pack.h default_dir finds it: LONGSHOT_SHADER_STORE (0: none), else
        $XDG_CACHE_HOME/longshot/shaders, else ~/.cache/longshot/shaders; made first, a folder the switch names only when it
        is narrow) */

@@ -940,6 +940,9 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, no_profile=F
         env["LONGSHOT_PROFILE"] = str(profile_of(home))
     if sandbox is not None:
         env["HOS_SANDBOX"] = sandbox
+    # (the builder names the drivers' caches of the game's own before it starts the game: build_core::driver_caches)
+    (home / ".cache/longshot/mesa").mkdir(parents=True, exist_ok=True)
+    env["MESA_SHADER_CACHE_DIR"] = str(home / ".cache/longshot/mesa")
     env.update(extra or {})
     out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
     rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": [], "scripts": [], "mesa": [],
@@ -1052,7 +1055,7 @@ def test_apply(cc, tmp_root):
     check(info["mesa"] == [str(home / ".cache/longshot/mesa")] and (home / ".cache/longshot/mesa").is_dir() and
           not allowed(rules, str(home / ".cache/mesa_shader_cache/x")) & W and
           not allowed(rules, str(home / ".cache/mesa_shader_cache_db/x")) & W,
-          "Mesa's shader cache is the game's own, made and named (%r)" % info["mesa"])
+          "Mesa's shader cache is the game's own, the one the builder named (%r)" % info["mesa"])
     check(not allowed(rules, "/dev/shm/x") & W, "/dev/shm not written without Steam")
     case = fresh()
     mine = case / "mine"

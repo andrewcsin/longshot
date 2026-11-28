@@ -151,6 +151,25 @@ pub fn compile_options(p: &Places, upscalers: &[Upscaler], ngx: Option<&Path>) -
     Ok(c)
 }
 
+/// The places of a one-stage command (`longshot-builder image | lift | compile`, `longshot-packager compile`): the tree
+/// (`root`, else `LONGSHOT_ROOT`, else the carried one), the work folder `work` with its output (`out`, else its
+/// `folder`), the stores and the jobs.
+pub fn stage_places(
+    root: Option<&Path>,
+    work: Option<&Path>,
+    out: Option<&Path>,
+    store: Option<&Path>,
+    jobs: Option<usize>,
+) -> Result<Places> {
+    let root = layout::tree_root(root, env)?;
+    let cache = layout::cache_root(crate::env_os);
+    let work = work.map(Path::to_path_buf).unwrap_or_default();
+    let work = Work::at(std::path::absolute(&work).unwrap_or(work));
+    let stores = Stores { root: layout::store_root(store, &cache, env) };
+    let jobs = build_core::jobs::chosen(jobs, env("LONGSHOT_JOBS").as_deref())?;
+    Ok(Places { root, out: out.map_or_else(|| work.dir.join("folder"), Path::to_path_buf), work, stores, jobs })
+}
+
 /// What a link's failure says when its objects are what failed: a symbol no object has, or one two objects have (an
 /// object of another version, a lifted file another lift left), or an object the linker can't read (damaged, of another format). Any other
 /// failure (the linker killed, out of memory, a full disk, a file another program held) says nothing of the objects.
@@ -281,12 +300,12 @@ fn finished_files(
             files.push((src, game_dir.join(&n)));
         }
     }
-    files.push((p.work.image.join("image.bin"), p.out.join("image.bin")));
+    files.push((p.work.image.join("image.bin"), p.out.join("data/image.bin")));
     for (vendor, licence) in [("reshade_fx", "LICENSE.md"), ("stb_image", "LICENSE")] {
         for name in [licence, "PROVENANCE.md"] {
             let src = p.root.join("third_party").join(vendor).join(name);
             if src.is_file() {
-                files.push((src, p.out.join("licenses").join(vendor).join(name)));
+                files.push((src, p.out.join("data/licenses").join(vendor).join(name)));
             }
         }
     }
@@ -332,6 +351,10 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
         && crate::sources::unpacks_now(carried, &layout::cache_root(crate::env_os));
     let windows = cfg!(windows) || env("RX_TARGET").is_some_and(|target| target.eq_ignore_ascii_case("windows"));
     let shaders = shaders::skipped(o.prepare_shaders, windows, env).is_none();
+    let out = layout::game_folder(&o.out);
+    let program = crate::play::game_program(&out);
+    let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&out)).unwrap_or(CompileShaders::Most);
+    let shaders_cached = shaders && !shaders::would_prepare(program.parent().unwrap_or(&out), windows, level, env);
     let cpu = (24.0 / jobs.max(1) as f64).powf(0.85);
     let prior = times::last(&work.times(), if o.update { "update" } else { "build" });
     let time = |stage, default| {
@@ -339,7 +362,7 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
             .as_ref()
             .and_then(|build| build.stages.get(stage))
             .copied()
-            .filter(|time| time.is_finite() && *time >= 1.0)
+            .filter(|time| time.is_finite() && *time > 0.0)
             .unwrap_or(default)
     };
     let compile = prior
@@ -361,15 +384,19 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
         (Stage::Lift, time("lift", 57.0 * cpu)),
         // Use a full compile baseline until the compiler knows how many objects it needs.
         (Stage::Compile, compile),
-        (Stage::Finish, time("finish", 66.0)),
+        (Stage::Finish, time("finish", if program.is_file() { 5.0 } else { 66.0 })),
     ]);
     if shaders {
-        plan.push((Stage::Shaders, time("shaders", 311.0)));
+        // The saved shader time can be only the tail of work done during compile, or a cached read.
+        // Use the cold baseline until this run can measure its own preparation rate.
+        plan.push((Stage::Shaders, 311.0));
     }
     if launching {
-        plan.push((Stage::Start, 2.0));
+        // A managed launch also loads cached pipelines before presenting its first frame.
+        let start = if env("LONGSHOT_LAUNCHER_STARTUP").as_deref() == Some("1") { 15.0 } else { 2.0 };
+        plan.push((Stage::Start, start));
     }
-    r.plan(plan);
+    r.plan(plan, shaders_cached);
     unpack
 }
 
@@ -476,6 +503,9 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         .filter(|_| windows == cfg!(windows))
         .and_then(|_| crate::tools::stamps(&p.root).ok())
         .and_then(|(_, translator)| shaders::cache_for(&layout::cache_root(crate::env_os), &translator, env));
+    if shared.as_deref().is_some_and(|cache| !shaders::has_prepared_outputs(cache)) {
+        r.shaders_cached(false);
+    }
     let early = shaders::Early::new(
         o.prepare_shaders,
         windows,
@@ -601,11 +631,16 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let finish = p.work.finish();
     let assets: Vec<PathBuf> = if finish.is_dir() { fsx::files_under(&finish)? } else { Vec::new() };
     for rel in &assets {
-        files.push((finish.join(rel), p.out.join(rel)));
+        files.push((finish.join(rel), p.out.join("data").join(rel)));
     }
     let mut remove: Vec<PathBuf> = folder::installed(&p.out)
         .into_iter()
-        .filter(|rel| crate::assets::MADE.iter().any(|m| rel == m || rel.starts_with(&format!("{m}/"))))
+        .filter(|rel| {
+            crate::assets::MADE.iter().any(|m| {
+                rel.strip_prefix("data/").unwrap_or(rel) == *m
+                    || rel.strip_prefix("data/").unwrap_or(rel).starts_with(&format!("{m}/"))
+            })
+        })
         .map(|rel| p.out.join(rel))
         .filter(|dst| !files.iter().any(|f| &f.1 == dst))
         .collect();
@@ -613,6 +648,21 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // was not built in; the player's own stay)
     for u in [Upscaler::Dlss, Upscaler::Fsr4, Upscaler::Xess].into_iter().filter(|u| !o.upscalers.contains(u)) {
         remove.extend(runtimes::game_folder_files(u, windows, &p.out));
+    }
+    // Only the manifest can authorize removing a loose file from a previous build.
+    for (_, dst) in &files {
+        if let Ok(rel) = dst.strip_prefix(p.out.join("data")) {
+            remove.push(p.out.join(rel));
+        }
+    }
+    remove.sort();
+    remove.dedup();
+    for name in ["data", "config", "diagnostics"] {
+        let dir = p.out.join(name);
+        if dir.symlink_metadata().is_ok_and(|m| !m.is_dir() || m.is_symlink()) {
+            return Err(Error::format(dir.display().to_string(), "expected an installation directory"));
+        }
+        std::fs::create_dir_all(&dir).at(&dir)?;
     }
     let n = folder::install(&p.out, &files, &fetched.pins, &remove)?;
     // (the swap went in: what the game folder has of the builder's that this build is not, out now, never before)
@@ -668,7 +718,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     for (i, (what, result)) in made.into_iter().enumerate() {
         optional(i + 1, what, result);
     }
-    fsx::write_if_changed(&p.out.join("language.txt"), folder::language_text(language).as_bytes())?;
+    fsx::write_if_changed(&p.out.join("config/language.txt"), folder::language_text(language).as_bytes())?;
     if let Some(level) = o.compile_shaders {
         folder::write_compile_shaders(&p.out, level)?;
     }
@@ -810,7 +860,8 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
     r.stage(Stage::Read, "Indexing the game's romfs");
     std::fs::create_dir_all(out).at(out)?;
     if let GameSource::Nup(nup) = game
-        && let Some((len, toc)) = game_files::romfs::identity(&out.join(game_files::romfs::INDEX_FILE))
+        && let Some((len, toc)) =
+            game_files::romfs::identity(&build_core::game_layout::data(out).join(game_files::romfs::INDEX_FILE))
     {
         let n = game_files::nup::Nup::open(nup)?;
         if n.len != len || n.toc_sha256 != toc {
@@ -826,7 +877,7 @@ pub fn index_only(game: &GameSource, out: &Path, st: &Stages, r: &Reporter) -> R
         }
     }
     // (in place: a developer's command, or a game folder whose game is already built)
-    let placed = st.game.romfs(game, out, out, r)?;
+    let placed = st.game.romfs(game, out, &build_core::game_layout::data(out), r)?;
     // (only the index's own removals: nothing was installed, so an old builder's game in `bin/` stays playable)
     let gone = folder::index_removals(out, &placed.remove, placed.romfs_dir);
     if !gone.is_empty() {

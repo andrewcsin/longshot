@@ -41,7 +41,12 @@ See [switches](switches.md) for how switches are set.
 - **Local and this user only.** A Unix socket on Linux, a named pipe on Windows, never TCP. The socket is mode 0600 and
   clients of another user are refused (`SO_PEERCRED`). The pipe refuses remote clients (`PIPE_REJECT_REMOTE_CLIENTS`),
   claims its name first (`FILE_FLAG_FIRST_PIPE_INSTANCE`), and has a protected DACL for the current user, plus:
-  - the game's AppContainer SID, when the game runs in one (each new pipe instance is checked with the game's token);
+  - the game's AppContainer SID, when the game runs in one (each new pipe instance is checked with the game's token).
+    A process in an AppContainer makes pipes only in its own namespace, so a confined game (the sandbox's, the
+    default) serves `\\.\pipe\LOCAL\<name>`, which a client outside opens as
+    `\\.\pipe\Sessions\<session>\AppContainerNamedObjects\<the container's SID>\<name>`; the log says both
+    (`control: in an AppContainer: served as ...`). `scripts/longshot_bridge.py` tries the plain name, then that one for
+    the sandbox's container, `Longshot.Game` (`tests/test_control_appcontainer.py` serves it confined for real);
   - `HOS_CONTROL_PEER_SID`'s account, read and write. It must be a real user's SID (`S-1-5-21-…` with a RID of 1000 or
     more, resolvable on this PC, not a group or well-known SID). A refused value is logged
     (`control: HOS_CONTROL_PEER_SID refused: ...`) and the pipe stays yours alone. Write access lets that account

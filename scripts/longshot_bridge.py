@@ -84,6 +84,51 @@ def open_windows_pipe(name, timeout):
         time.sleep(min(0.02, max(0, deadline - time.monotonic())))
 
 
+CONTAINER = "Longshot.Game"   # (the sandbox's AppContainer: host/sandbox_windows.c CONTAINER_NAME)
+
+
+def container_pipe_name(name, session, sid):
+    """The path a client outside opens for the pipe a process in the AppContainer `sid` serves as \\\\.\\pipe\\LOCAL\\<leaf>
+    (host/control.c: a confined game's); None for a name already in some namespace (LOCAL\\, Sessions\\)"""
+    leaf = name[len("\\\\.\\pipe\\"):] if name.startswith("\\\\.\\pipe\\") else name
+    if not leaf or leaf.lower().startswith(("local\\", "sessions\\")):
+        return None
+    return "\\\\.\\pipe\\Sessions\\%d\\AppContainerNamedObjects\\%s\\%s" % (session, sid, leaf)
+
+
+def container_pipe(name):
+    """container_pipe_name for this session and the sandbox's container (its SID derived as the sandbox derives it);
+    None when Windows has no AppContainers or the SID can't be had"""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        userenv = ctypes.WinDLL("userenv")
+        advapi = ctypes.WinDLL("advapi32")
+        kernel = ctypes.WinDLL("kernel32")
+    except OSError:
+        return None
+    sid = ctypes.c_void_p()
+    derive = userenv.DeriveAppContainerSidFromAppContainerName
+    derive.argtypes, derive.restype = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)), ctypes.c_long
+    if derive(CONTAINER, ctypes.byref(sid)) != 0 or not sid.value:
+        return None
+    text = wintypes.LPWSTR()
+    advapi.ConvertSidToStringSidW.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR))
+    ok = advapi.ConvertSidToStringSidW(sid, ctypes.byref(text))
+    advapi.FreeSid.argtypes = (ctypes.c_void_p,)
+    advapi.FreeSid(sid)
+    if not ok:
+        return None
+    string = text.value
+    kernel.LocalFree.argtypes = (ctypes.c_void_p,)
+    kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+    session = wintypes.DWORD()
+    kernel.ProcessIdToSessionId.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    if not kernel.ProcessIdToSessionId(kernel.GetCurrentProcessId(), ctypes.byref(session)):
+        return None
+    return container_pipe_name(name, session.value, string)
+
+
 SHOT_MAX = 256 << 20   # (a staged shot's bytes, at most: a 8K PNG is far under it)
 
 
@@ -142,7 +187,14 @@ class Bridge:
             if WINDOWS:
                 name = path if path.startswith("\\\\.\\pipe\\") else "\\\\.\\pipe\\" + path
                 self.sock = None
-                self.pipe = open_windows_pipe(name, timeout)
+                try:
+                    self.pipe = open_windows_pipe(name, timeout)
+                except FileNotFoundError:
+                    # (a game the sandbox confined serves the pipe in its AppContainer's namespace: host/control.c)
+                    inside = container_pipe(name)
+                    if not inside:
+                        raise
+                    self.pipe = open_windows_pipe(inside, timeout)
             else:
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.sock.settimeout(timeout)

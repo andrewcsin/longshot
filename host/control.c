@@ -2354,6 +2354,10 @@ static void transport_flush(void) {
 #else
 /* Windows: overlapped pipe instances, one waiting for a client and one for each client, all on the bridge's thread */
 static char pipe_name[1100];
+/* (the game's AppContainer's SID, when it runs in one (pipe_security): an AppContainer makes pipes only in its own
+   namespace, \\.\pipe\LOCAL\<name>, which a client outside opens as \\.\pipe\Sessions\<n>\AppContainerNamedObjects\
+   <the SID>\<name>; scripts/longshot_bridge.py finds it there) */
+static char pipe_container_sid[200];
 static HANDLE listen_pipe = INVALID_HANDLE_VALUE;
 static OVERLAPPED listen_ov;
 static SECURITY_ATTRIBUTES pipe_sa;
@@ -2455,7 +2459,10 @@ static int pipe_security(void) {
     CloseHandle(token);
     char sddl[700];
     int n = snprintf(sddl, sizeof sddl, "D:P(A;;GA;;;%s)", user);
-    if (ac) n += snprintf(sddl + n, sizeof sddl - n, "(A;;GA;;;%s)", ac), LocalFree(ac);
+    if (ac) {
+        snprintf(pipe_container_sid, sizeof pipe_container_sid, "%s", ac);
+        n += snprintf(sddl + n, sizeof sddl - n, "(A;;GA;;;%s)", ac), LocalFree(ac);
+    }
     const char *peer = getenv("HOS_CONTROL_PEER_SID");
     if (peer && *peer) {
         char why[160];
@@ -2492,6 +2499,19 @@ static int transport_open(const char *path) {
     if (!strncmp(path, "\\\\.\\pipe\\", 9)) snprintf(pipe_name, sizeof pipe_name, "%s", path);
     else snprintf(pipe_name, sizeof pipe_name, "\\\\.\\pipe\\%s", path);
     if (!pipe_security()) return ctl_log("control: the pipe's security could not be made (%lu)", GetLastError()), 0;
+    /* (in an AppContainer (the sandbox's game), the pipe in the container's own namespace: \\.\pipe\<name> is refused
+       there, error 5. A name of the client's already in it, LOCAL\ or Sessions\, is taken as it is) */
+    const char *leaf = pipe_name + 9;
+    if (pipe_container_sid[0] && _strnicmp(leaf, "LOCAL\\", 6) && _strnicmp(leaf, "Sessions\\", 9)) {
+        char plain[sizeof pipe_name];
+        snprintf(plain, sizeof plain, "%s", leaf);
+        snprintf(pipe_name, sizeof pipe_name, "\\\\.\\pipe\\LOCAL\\%s", plain);
+        DWORD session = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &session);
+        ctl_log("control: in an AppContainer: served as %s, which a client outside opens as "
+                "\\\\.\\pipe\\Sessions\\%lu\\AppContainerNamedObjects\\%s\\%s", pipe_name, (unsigned long)session,
+                pipe_container_sid, plain);
+    }
     if (!pipe_listen()) return ctl_log("control: %s: %lu (another game listens there?)", pipe_name, GetLastError()), 0;
     return 1;
 }

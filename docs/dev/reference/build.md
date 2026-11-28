@@ -431,13 +431,21 @@ folder's mod in beside the profile's, for that run alone.
 
 ### The game's channel to its builder
 
-Play gives the game it starts **one channel back to the builder** that started it: two anonymous pipes (one each way) whose
-game ends only that child inherits (`build_core::channel`: Linux, close-on-exec in the builder and cleared in the child
-after the fork alone; Windows, inheritable only while the game is started, because std's `Command` has no handle list on
-a stable compiler: the builder starts nothing else then, and drops its copies of the game's ends as soon as the game
-has started). `LONGSHOT_BUILDER_CHANNEL=<read>,<write>` names the game's two ends (descriptors, or handle values on
-Windows). The game's side is `host/builder_channel.{h,c}`: at its start, right after the hand-over has read the
-variable, `bc_claim` makes both ends non-inheritable (so nothing the game starts has them, its own restart included)
+Play gives the game it starts **one channel back to the builder** that started it, whose game end only that child
+inherits (`build_core::channel`):
+
+- Linux: one `AF_UNIX` `SOCK_SEQPACKET` socket pair, close-on-exec in the builder and cleared in the child after the fork
+  alone. `LONGSHOT_BUILDER_CHANNEL=<fd>` names the game's socket.
+- Windows: two anonymous pipes, one each way, inheritable only while the game is started, because std's `Command` has no
+  handle list on a stable compiler: the builder starts nothing else then, and drops its copies of the game's ends as
+  soon as the game has started. `LONGSHOT_BUILDER_CHANNEL=<read>,<write>` names the game's two handle values. Not one
+  duplex pipe: a synchronous handle serialises its reads and writes, so the reader thread waiting on it would hold back
+  every write, and a duplex pipe would need overlapped I/O in all three ends; handles reach the game by
+  `DuplicateHandle` from the builder, not beside a message, so one pipe would carry nothing two do not.
+
+The game's side is `host/builder_channel.{h,c}` (and the game's Rust client, `game/crates/longshot-game/src/builder_link.rs`,
+which `bc_take` hands the ends to): at its start, right after the hand-over has read the
+variable, `bc_claim` makes the ends non-inheritable (Linux: refusing anything that is not one `SOCK_SEQPACKET` socket) (so nothing the game starts has them, its own restart included)
 and takes the variable out of its environment; `bc_open` later says `hello` on them, skipping an event that comes before
 the answer. No game feature opens it yet. The builder serves it on a thread while the game runs
 (`build_driver::channel`); when the game exits, it reads whether the game asked for `restart_to_apply` at once, and
@@ -449,7 +457,16 @@ fetching a URL, no adding a source), and trust is never granted over it: an op t
 window of the builder's own (`ui::Ui::confirm`, `BuilderCx::confirm`: Enter, Escape, closing it and any key in its first
 0.4 s decline; only a click on Accept accepts; with no window possible it says so, `confirm_declined`, and declines).
 
-JSON lines both ways, a line at most 1 MiB (a longer one closes the channel):
+Every message is a frame of `host/broker_frame.h`'s format, the network broker's (`build_core::frame` is its parser in
+Rust, held to the same test vectors): an 8-byte header (`u16` type, `u16` flags, `u32` the payload's length,
+little-endian), then at most 16 KiB. The channel takes one type, `BUILDER_JSON` (14, `BC_JSON`; outside the broker's
+types, which refuse it): the game's requests plain, the builder's replies and events with the reply bit (`0x8000`). Its
+payload is one JSON message (a line's text, with no newline). A message over 16 KiB goes as a run of frames, each but
+the last with the flag `MORE` (`0x0001`, `BC_MORE`; no other flag is taken), joined up to 1 MiB. On Linux a frame is one
+datagram, and an fd may travel beside it (`SCM_RIGHTS`, at most one: `build_core::channel::send_with_fd` and
+`recv_with_fd`; nothing sends one yet, and the C client closes what comes); on Windows a frame is read off the byte
+stream as its header then its payload. A frame that breaks the rules (another type, the reply bit the wrong way, another
+flag, a length that is not what came, a datagram cut) or a message over 1 MiB closes the channel. The messages:
 
 ```text
 game    {"id":1,"op":"hello","v":1}
@@ -473,7 +490,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
 - Every other op goes to the hook (`build_driver::modhook::serve(req, cx, events)`), which the Mod API's crate fills; here
   it answers `mod_tooling_missing` to all. A name that can't be an op (`[a-z0-9_]`, up to 32) is `unknown_op`.
 - Codes: `unknown_op`, `bad_args` (not a JSON object, no op or id, `args` not an object), `refused` (no `hello` first, a
-  version it does not speak, a line over the limit: then the channel closes), `busy` (16 requests wait for answers: more
+  version it does not speak, a message over the limit or a broken frame: then the channel closes), `busy` (16 requests wait for answers: more
   is `busy`; the edit lock held), `cancelled`, `not_found`, `mod_tooling_missing`.
 - Events, unasked: `profile_changed` (profile.json changed since the builder last said anything: checked on each request,
   and not told for the game's own `set_mods`), `progress` and `done` (with the request's `id`).

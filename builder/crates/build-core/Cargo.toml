@@ -14,8 +14,8 @@ serde_json.workspace = true
 sha1_smol.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# (prctl: a child killed with the builder, child.rs)
+[target.'cfg(unix)'.dependencies]
+# (prctl: a child killed with the builder, child.rs; the game's channel, a SOCK_SEQPACKET pair, channel.rs)
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]

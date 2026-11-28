@@ -59,6 +59,8 @@ enum {
     BROKER_PADS = 12,         /* Windows only: bounded controller snapshot and motor commands (pad_broker.h) */
     BROKER_FILE = 13,         /* Windows only: a file of the sandbox's roots opened, listed, made, removed or renamed for the
                                  confined game, a handle duplicated into it (host/broker_files.h) */
+    /* 14: the builder channel's BUILDER_JSON (host/builder_channel.h's BC_JSON), never the broker's: past
+       BROKER_TYPE_LAST, so a broker refuses it */
     BROKER_TYPE_LAST = BROKER_FILE,
 };
 enum {

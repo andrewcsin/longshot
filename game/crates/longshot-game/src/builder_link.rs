@@ -8,11 +8,14 @@
 //! The builder checks everything the game sends (the game is untrusted on its channel), and the game holds itself to
 //! the same rules first, so a refusal is the player's to see at once and not a round trip: no op outside the game's
 //! list, never a URL or a source of its own, and an `install` or `update` only of a release (id, source, version,
-//! sha256) a `search` or `details` answer listed. Without a channel ([`link`] is `None`: the game was not started by a
+//! sha256) a `search` or `details` answer listed.
+//!
+//! Every message is a JSON text in `BUILDER_JSON` frames (host/broker_frame.h's format, [`frame`]): one datagram each on
+//! Linux's SOCK_SEQPACKET socket, a header then its payload on Windows' pipes, a run of them past 16 KiB. Without a channel ([`link`] is `None`: the game was not started by a
 //! builder) nothing can be installed, and the Mods tab writes the profile itself, as before.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -20,8 +23,13 @@ use serde_json::{Value, json};
 
 /// The protocol's version (`build_driver::channel::VERSION`).
 pub const VERSION: u64 = 1;
-/// The most bytes of a line either way (`build_driver::channel::LINE_MAX`): a longer answer closes the channel.
-pub const LINE_MAX: usize = 1 << 20;
+/// The most bytes of a message either way (`build_driver::channel::LINE_MAX`): a longer answer closes the channel.
+pub const LINE_MAX: usize = frame::MESSAGE_MAX;
+
+/// The channel's frames: build-core's own module, the same file (it is plain std), so both ends frame alike.
+#[allow(dead_code)]
+#[path = "../../../../builder/crates/build-core/src/frame.rs"]
+pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
 pub const GAME_OPS: [&str; 13] = [
     "set_mods",
@@ -141,17 +149,15 @@ impl std::fmt::Debug for Link {
     }
 }
 
-/// One line, at most [`LINE_MAX`] bytes: `None` at the end of the stream, an error, or a line too long.
-fn read_line(r: &mut impl BufRead) -> Option<String> {
-    let mut buf = Vec::new();
-    let n = r.by_ref().take(LINE_MAX as u64 + 2).read_until(b'\n', &mut buf).ok()?;
-    if n == 0 || (buf.last() != Some(&b'\n') && buf.len() > LINE_MAX) {
-        return None;
-    }
-    while matches!(buf.last(), Some(b'\n' | b'\r')) {
-        buf.pop();
-    }
-    String::from_utf8(buf).ok()
+/// The next message, at most [`LINE_MAX`] bytes: `None` at the end of the stream, an error, a frame that breaks the
+/// rules or a message too long.
+fn read_message(r: &mut frame::MessageReader<impl Read>) -> Option<String> {
+    String::from_utf8(r.next_message().ok()??).ok()
+}
+
+/// `msg` sent as its frames.
+fn write_message(mut w: &mut (impl Write + ?Sized), msg: &str) -> std::io::Result<()> {
+    frame::write_message(&mut w, frame::BUILDER_JSON, msg.as_bytes())
 }
 
 impl Link {
@@ -168,14 +174,13 @@ impl Link {
         writer: impl Write + Send + 'static,
         closed: impl FnOnce() + Send + 'static,
     ) -> Result<Link, String> {
-        let mut reader = BufReader::new(reader);
+        let mut reader = frame::MessageReader::new(reader, true);
         let mut writer: Box<dyn Write + Send> = Box::new(writer);
         // (with the stamp of the builder that built this game: the one that starts it refuses another's)
-        let hello =
-            json!({"id": 1, "op": "hello", "v": VERSION, "stamp": host_sys::info::build_stamp()}).to_string() + "\n";
-        writer.write_all(hello.as_bytes()).and_then(|()| writer.flush()).map_err(|e| format!("hello: {e}"))?;
+        let hello = json!({"id": 1, "op": "hello", "v": VERSION, "stamp": host_sys::info::build_stamp()}).to_string();
+        write_message(&mut *writer, &hello).map_err(|e| format!("hello: {e}"))?;
         let ops = loop {
-            let line = read_line(&mut reader).ok_or("the builder closed the channel before answering hello")?;
+            let line = read_message(&mut reader).ok_or("the builder closed the channel before answering hello")?;
             let v: Value = serde_json::from_str(&line).map_err(|_| "the builder's answer to hello is no JSON")?;
             if v.get("event").is_some() {
                 continue;
@@ -198,7 +203,7 @@ impl Link {
         std::thread::Builder::new()
             .name("builder-link".into())
             .spawn(move || {
-                while let Some(line) = read_line(&mut reader) {
+                while let Some(line) = read_message(&mut reader) {
                     s.take(&line);
                 }
                 s.close();
@@ -214,7 +219,7 @@ impl Link {
         self.ops.iter().any(|o| o == op)
     }
 
-    /// Whether the channel is closed (the builder ended, or a line was too long).
+    /// Whether the channel is closed (the builder ended, or a message was too long or broke the framing).
     #[must_use]
     pub fn closed(&self) -> bool {
         self.shared.lock().closed
@@ -238,14 +243,14 @@ impl Link {
             *n += 1;
             *n
         };
-        let line = json!({"id": id, "op": op, "args": args}).to_string() + "\n";
+        let line = json!({"id": id, "op": op, "args": args}).to_string();
         if line.len() > LINE_MAX {
             return Err(Refusal::new("bad_args", format!("{op}'s arguments are too long")));
         }
         self.shared.lock().pending.insert(id, op.to_owned());
         let sent = {
             let mut w = self.shared.writer.lock().unwrap_or_else(PoisonError::into_inner);
-            w.write_all(line.as_bytes()).and_then(|()| w.flush())
+            write_message(&mut **w, &line)
         };
         if sent.is_err() {
             self.shared.lock().pending.remove(&id);
@@ -330,8 +335,8 @@ impl Shared {
         self.answered.notify_all();
     }
 
-    /// One line from the builder: an answer to a request waiting, or an event. Anything else is left out (the
-    /// builder's lines are data from another program).
+    /// One message from the builder: an answer to a request waiting, or an event. Anything else is left out (the
+    /// builder's messages are data from another program).
     fn take(&self, line: &str) {
         let Ok(Value::Object(v)) = serde_json::from_str::<Value>(line) else { return };
         let mut st = self.lock();
@@ -468,13 +473,19 @@ pub fn link() -> Option<&'static Link> {
     LINK.get().and_then(Option::as_ref)
 }
 
-/// The host's ends as files, the caller's from now on.
+/// The host's end as files, the caller's from now on: the one socket (the host hands it as both values), and a
+/// copy of it to write on.
 #[cfg(unix)]
 fn ends(rd: i64, wr: i64) -> Result<(std::fs::File, std::fs::File), String> {
     use std::os::fd::FromRawFd as _;
-    let (Ok(rd), Ok(wr)) = (i32::try_from(rd), i32::try_from(wr)) else { return Err("not descriptors".into()) };
-    // SAFETY: the host handed both descriptors over (bc_take) and keeps no copy: each is owned by one File from now.
-    Ok(unsafe { (std::fs::File::from_raw_fd(rd), std::fs::File::from_raw_fd(wr)) })
+    let Ok(fd) = i32::try_from(rd) else { return Err("not a descriptor".into()) };
+    if rd != wr {
+        return Err("not one socket".into());
+    }
+    // SAFETY: the host handed the descriptor over (bc_take) and keeps no copy: it is owned by this File from now.
+    let rd = unsafe { std::fs::File::from_raw_fd(fd) };
+    let wr = rd.try_clone().map_err(|e| format!("its copy: {e}"))?;
+    Ok((rd, wr))
 }
 
 /// The host's ends as files, the caller's from now on.

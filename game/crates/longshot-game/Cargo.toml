@@ -56,5 +56,9 @@ host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
 
+# (the tests' fake builder: a SOCK_SEQPACKET pair, as the builder's, src/builder_link/testing.rs)
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

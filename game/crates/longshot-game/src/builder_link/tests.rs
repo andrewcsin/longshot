@@ -1,6 +1,4 @@
-use std::io::BufReader;
-
-use super::testing::{all_ops, linked, wait};
+use super::testing::{all_ops, linked, pair, wait};
 use super::*;
 
 #[test]
@@ -116,16 +114,38 @@ fn a_call_waits_for_its_own_answer() {
 
 #[test]
 fn a_builder_that_does_not_take_hello_is_no_channel() {
-    let (game_rd, mut builder_wr) = std::io::pipe().unwrap();
-    let (builder_rd, game_wr) = std::io::pipe().unwrap();
+    let ((game_rd, game_wr), (builder_rd, mut builder_wr)) = pair();
     let t = std::thread::spawn(move || {
-        let mut r = BufReader::new(builder_rd);
-        let mut l = String::new();
-        r.read_line(&mut l).unwrap();
-        writeln!(builder_wr, "{}", json!({"id": 1, "ok": false, "code": "refused", "text": "version 2"})).unwrap();
+        frame::MessageReader::new(builder_rd, false).next_message().unwrap();
+        let no = json!({"id": 1, "ok": false, "code": "refused", "text": "version 2"}).to_string();
+        frame::write_message(&mut builder_wr, frame::BUILDER_JSON | frame::REPLY, no.as_bytes()).unwrap();
     });
     assert!(Link::connect(game_rd, game_wr).is_err());
     t.join().unwrap();
+}
+
+#[test]
+fn a_broken_frame_closes_the_link() {
+    let (link, mut b) = linked(&all_ops());
+    let id = link.request("installed", json!({})).unwrap();
+    b.next();
+    // (a request where the builder's reply is wanted: the game's reader stops, and what waits is answered closed)
+    let wrong = frame::put(frame::BUILDER_JSON, 0, b"{}").unwrap();
+    std::io::Write::write_all(&mut b.to_game, &wrong).unwrap();
+    wait(|| link.closed().then_some(()));
+    let answers = link.take_answers();
+    assert_eq!((answers[0].id, answers[0].result.clone().unwrap_err().code), (id, "closed".to_owned()));
+}
+
+#[test]
+fn a_long_answer_comes_as_a_run_of_frames() {
+    let (link, mut b) = linked(&all_ops());
+    let id = link.request("installed", json!({})).unwrap();
+    b.next();
+    let big = "m".repeat(3 * frame::PAYLOAD_MAX);
+    b.say(&json!({"id": id, "ok": true, "result": big}));
+    let answer = wait(|| link.take_answers().pop());
+    assert_eq!(answer.result, Ok(json!(big)));
 }
 
 #[test]

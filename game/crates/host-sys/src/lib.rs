@@ -1155,8 +1155,8 @@ pub mod builder {
     }
 
     /// The channel's ends, handed over once to their one owner (`longshot-game`'s `builder_link`, which says hello and
-    /// holds the channel for the run): the read end and the write end, a descriptor (Linux) or a handle value
-    /// (Windows), the caller's to close. `None` when the game has no channel, or they were taken. After it,
+    /// holds the channel for the run): the read end and the write end, Linux the one SOCK_SEQPACKET socket's descriptor
+    /// in both (one to close), Windows two pipes' handle values, the caller's to close. `None` when the game has no channel, or they were taken. After it,
     /// [`has_channel`] is `false` and [`restart_to_apply`] has no channel: the owner asks.
     #[must_use]
     pub fn take_ends() -> Option<(i64, i64)> {

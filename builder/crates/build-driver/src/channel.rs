@@ -1,5 +1,6 @@
 //! The game's channel to its builder, the builder's side (docs/dev/reference/build.md, "The game's channel to its
-//! builder"): JSON lines over the pipe pair `build_core::channel` gives the game it starts.
+//! builder"): JSON messages, each in `build_core::frame`'s `BUILDER_JSON` frames (a run of them past 16 KiB), over the
+//! link `build_core::channel` gives the game it starts.
 //!
 //! Everything the game sends may be forged (it runs mod code, some of it native), so the channel does only what typed ops
 //! say, nothing generic (no fetching a URL, no adding a source), and never grants trust: the player does, in a window the
@@ -16,16 +17,18 @@
 //!
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`. Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
-//! that is none, is `unknown_op`. Rules: a line is at most [`LINE_MAX`] bytes (a longer one closes the channel), at
+//! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
+//! the framing's rules, closes the channel), at
 //! most [`PENDING_MAX`] requests wait for an answer (more is `busy`), `cancel` stops a pending one by its id, the
 //! first request is `hello`. When `profile.json` has changed since the last thing said, a `profile_changed` event comes
 //! before the next reply.
 
 use crate::modhook::{BuilderCx, Confirmation, Output};
+use build_core::frame;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,8 +37,8 @@ use std::time::{Duration, SystemTime};
 
 /// The protocol's version.
 pub const VERSION: u64 = build_core::channel::VERSION;
-/// The most bytes of a line (a request or a reply), the newline not counted.
-pub const LINE_MAX: usize = 1 << 20;
+/// The most bytes of a message (a request or a reply), all its frames' payloads.
+pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 /// The most requests waiting for their answers at once.
 pub const PENDING_MAX: usize = 16;
 /// Whether a game's `hello` stamp (the builder that built it) is this builder's own: the same, or either one empty
@@ -70,7 +73,7 @@ impl Request {
     }
 }
 
-/// An event, a line `{"event":"<name>",...}` the builder says unasked. `Progress` and `Done` carry the id of the
+/// An event, a message `{"event":"<name>",...}` the builder says unasked. `Progress` and `Done` carry the id of the
 /// request they are about.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -198,10 +201,9 @@ impl Shared {
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
-        let mut line = v.to_string();
-        line.push('\n');
+        let msg = v.to_string();
         let mut out = self.out.lock().unwrap_or_else(|p| p.into_inner());
-        if out.write_all(line.as_bytes()).and_then(|()| out.flush()).is_err() {
+        if frame::write_message(&mut *out, frame::BUILDER_JSON | frame::REPLY, msg.as_bytes()).is_err() {
             self.closed.store(true, Ordering::SeqCst);
         }
     }
@@ -233,38 +235,13 @@ impl Shared {
     }
 }
 
-/// How a line ended.
-enum Line {
-    Got(Vec<u8>),
-    End,
-    TooLong,
-}
-
-fn read_line(r: &mut impl BufRead) -> std::io::Result<Line> {
-    let mut buf = Vec::new();
-    let n = r.by_ref().take(LINE_MAX as u64 + 2).read_until(b'\n', &mut buf)?;
-    if n == 0 {
-        return Ok(Line::End);
-    }
-    if buf.last() == Some(&b'\n') {
-        buf.pop();
-        if buf.last() == Some(&b'\r') {
-            buf.pop();
-        }
-    }
-    // (more than the limit before its newline, or no newline within it: too long)
-    if buf.len() > LINE_MAX {
-        return Ok(Line::TooLong);
-    }
-    Ok(Line::Got(buf))
-}
-
 /// Whether `op` is a name an op can have.
 fn is_op_name(op: &str) -> bool {
     !op.is_empty() && op.len() <= 32 && op.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// Serves the game on `reader` and `writer` until the stream ends, `stop` is set (the game ended) or a line is too long,
+/// Serves the game on `reader` and `writer` until the stream ends, `stop` is set (the game ended), a message is too
+/// long or a frame breaks the rules,
 /// the hook being [`crate::modhook::serve`].
 pub fn serve(cfg: Config, reader: impl Read, writer: impl Write + Send + 'static, stop: &AtomicBool) -> Served {
     serve_with(cfg, reader, writer, stop, Arc::new(crate::modhook::serve), crate::modhook::ops())
@@ -289,16 +266,17 @@ pub fn serve_with(
     });
     shared.rebase();
     let hook_ops: Vec<String> = hook_ops.iter().map(|s| s.to_string()).collect();
-    let mut reader = std::io::BufReader::new(reader);
+    let mut reader = frame::MessageReader::new(reader, false);
     let (mut said_hello, mut requests) = (false, 0u32);
     while !stop.load(Ordering::SeqCst) && !shared.closed.load(Ordering::SeqCst) {
-        let bytes = match read_line(&mut reader) {
-            Ok(Line::Got(b)) => b,
-            Ok(Line::End) | Err(_) => break,
-            Ok(Line::TooLong) => {
-                shared.send(&Reply::err("refused", format!("a line is at most {LINE_MAX} bytes")).line(None));
+        let bytes = match reader.next_message() {
+            Ok(Some(b)) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let why = format!("a message is at most {LINE_MAX} bytes, in frames of the channel's rules ({e})");
+                shared.send(&Reply::err("refused", why).line(None));
                 break;
             }
+            Ok(None) | Err(_) => break,
         };
         if stop.load(Ordering::SeqCst) {
             break;
@@ -306,7 +284,7 @@ pub fn serve_with(
         requests += 1;
         shared.watch();
         let Ok(Value::Object(req)) = serde_json::from_slice::<Value>(&bytes) else {
-            shared.send(&Reply::err("bad_args", "a request is a JSON object on one line").line(None));
+            shared.send(&Reply::err("bad_args", "a request is a JSON object").line(None));
             continue;
         };
         let id = req.get("id").and_then(Value::as_u64);

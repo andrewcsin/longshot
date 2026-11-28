@@ -694,7 +694,7 @@ SW(RX_VK_SHOT_MADE, diag, bool, "off", "=1 also writes the interpolated frame be
 SW(RX_VK_SHOT_MENU, diag, bool, "off", "=1 ticks the Insert menu each present in a headless run and draws it into the shots.")
 SW(RX_VK_SHOT_TO, diag, int, "-1: no range", "Last present of the range in which every present is shot (with RX_VK_SHOT_FROM).")
 SW(RX_VK_SHOT_W, diag, int, "1280", "Width of the RX_VK_SHOTS screenshots.")
-SW(RX_VK_SIM_TURF_ADAPTIVE, kill, bool, "on: private simulated-turf buffers sample demand and resize with headroom", "=0 keeps each private simulated-turf buffer at its initial stock capacity and skips demand sampling, for an A/B.")
+SW(RX_VK_SIM_TURF_ADAPTIVE, kill, bool, "on: simulated-turf lists stay on the game's buffer at stock capacity, sample demand, and promote to private buffers with headroom under pressure", "=0 keeps each private simulated-turf buffer at its initial stock capacity and skips demand sampling, for an A/B.")
 SW(RX_VK_SIM_TURF_POOLS, kill, bool, "on: simulated turf's blade list and both record pools use renderer-owned buffers that adapt to measured demand", "=0 leaves the simulated-turf programs' lists at the game's size, as before.")
 SW(RX_VK_SKIP_CODE, attempt, string, "unset: nothing left out", "Leaves out the draws of every program that has a stage with the listed native code key prefixes.")
 SW(RX_VK_SKIP_FILE, diag, string, "no draws left out", "Names a file of hex program keys whose draws are left out, re-read as it changes, for bisecting in one run.")

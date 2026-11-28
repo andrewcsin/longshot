@@ -295,8 +295,11 @@ so the mod ships no part of the game's file:
 - An event is named by its name in the flow (`"Event171"`) or by an `id` an op before it in the same patch gave. Each op's
   `id` is the mod's own (a letter, then letters and digits, at most 24); its event's name in the flow is the mod's name,
   a `.` and the id, so two mods' ids never meet.
-- An op that does not apply (an event, an actor or an action the flow does not have, an id used twice) is left out, the
-  rest applied, and the log says why. The patches of one flow are applied in the order of the mods in the list, each on
+- An op that does not apply (an event, an actor or an action the flow does not have, an id used twice, a text param over
+  65535 bytes, the longest a flow holds) is left out, the rest applied, and the log says why.
+- A flow patch applies to an event flow alone, by the file's own header: one aimed at another file fails by itself, and
+  that file's other patches still apply. A flow whose flowchart or events are not before its relocation table (a
+  damaged file, or one in its place) takes no flow patch. The patches of one flow are applied in the order of the mods in the list, each on
   what the ones before it made. They are never a conflict: each mod's events are its own.
 
 To see a flow's events and their names, read your own copy of the file with any BFEVFL reader (the

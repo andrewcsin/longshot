@@ -845,8 +845,8 @@ impl Step<'_, '_, '_> {
         }
     }
 
-    /// The patches of one target applied to `base` (a BYML document or a text archive): the bytes made, `None` when
-    /// nothing applied. Says the conflicts and the ops that failed, and counts each file.
+    /// The patches of one target applied to `base` (a BYML document, a text archive or an event flow): the bytes
+    /// made, `None` when nothing applied. Says the conflicts and the ops that failed, and counts each file.
     fn apply(&mut self, target: &str, base: &[u8], reads: &[&Read], parts: &Parts) -> Option<Vec<u8>> {
         let uses: Vec<PatchUse<'_>> = reads
             .iter()
@@ -855,53 +855,64 @@ impl Step<'_, '_, '_> {
                 layer: i32::try_from(parts.patches[r.file].layer).unwrap_or(i32::MAX),
             })
             .collect();
-        let texts = reads.iter().any(|r| r.patch.kind == PatchKind::Texts);
-        let flows = reads.iter().any(|r| r.patch.kind == PatchKind::Flow);
-        let (made, failures) = if flows {
-            // (an event flow: its flow patches, each mod's new events named after it; a patch of another kind of the
-            // group does not apply to it)
-            let names = self.names;
-            let mod_id = |layer: i32| usize::try_from(layer).map(names).unwrap_or_default();
-            let flow_uses: Vec<PatchUse<'_>> =
-                uses.iter().filter(|u| u.patch.kind == PatchKind::Flow).copied().collect();
-            let index: Vec<usize> =
-                uses.iter().enumerate().filter(|(_, u)| u.patch.kind == PatchKind::Flow).map(|(i, _)| i).collect();
-            let out = crate::evfl::apply(base, &flow_uses, &mod_id);
-            let mut failures: Vec<OpFailure> =
-                out.failures.into_iter().map(|f| OpFailure { patch: index[f.patch], ..f }).collect();
-            for (i, u) in uses.iter().enumerate().filter(|(_, u)| u.patch.kind != PatchKind::Flow) {
-                let why = format!(
+        // (the target's own header picks the applier: an event flow takes the flow patches, any other file the rest; a
+        // patch of the other kind fails alone, and the others still apply)
+        let flow = crate::evfl::is_flow(base);
+        let fits = |u: &PatchUse<'_>| (u.patch.kind == PatchKind::Flow) == flow;
+        let index: Vec<usize> = (0..uses.len()).filter(|&i| fits(&uses[i])).collect();
+        let fit: Vec<PatchUse<'_>> = index.iter().map(|&i| uses[i]).collect();
+        let mut wrong: Vec<OpFailure> = Vec::new();
+        for (i, u) in uses.iter().enumerate().filter(|(_, u)| !fits(u)) {
+            let why = if flow {
+                format!(
                     "{target} is an event flow: only flow patches apply to it ({} patches do not)",
                     u.patch.kind.key()
-                );
-                failures.push(OpFailure { patch: i, op: 0, why });
-            }
-            (out.flow, failures)
+                )
+            } else {
+                format!("{target} is no event flow: a flow patch does not apply to it")
+            };
+            wrong.push(OpFailure { patch: i, op: 0, why });
+        }
+        let texts = fit.iter().any(|u| u.patch.kind == PatchKind::Texts);
+        let (made, failures) = if fit.is_empty() {
+            (None, Vec::new())
+        } else if flow {
+            // (each mod's new events named after it)
+            let names = self.names;
+            let mod_id = |layer: i32| usize::try_from(layer).map(names).unwrap_or_default();
+            let out = crate::evfl::apply(base, &fit, &mod_id);
+            (out.flow, out.failures)
         } else if texts {
-            let out = text::apply(base, &uses, Tags::game());
+            let out = text::apply(base, &fit, Tags::game());
             (out.archive, out.failures)
         } else {
             match Document::read(base) {
                 Ok(mut doc) => {
-                    let out = crate::patch::apply(&mut doc, &uses);
+                    let out = crate::patch::apply(&mut doc, &fit);
                     let made = if out.applied > 0 { doc.write().ok() } else { None };
                     (made, out.failures)
                 }
                 Err(e) => {
-                    for r in reads {
-                        let layer = parts.patches[r.file].layer;
+                    for &i in &index {
+                        let layer = parts.patches[reads[i].file].layer;
                         self.count(layer).patch_failed += 1;
                         let line = format!(
                             "{}'s {}: {target} is no BYML file ({e})",
                             (self.names)(layer),
-                            parts.patches[r.file].name
+                            parts.patches[reads[i].file].name
                         );
                         self.say(&line);
                     }
-                    return None;
+                    if wrong.is_empty() {
+                        return None;
+                    }
+                    (None, Vec::new())
                 }
             }
         };
+        let mut failures: Vec<OpFailure> =
+            failures.into_iter().map(|f| OpFailure { patch: index[f.patch], ..f }).collect();
+        failures.append(&mut wrong);
         for c in crate::patch::conflicts(&uses) {
             let (lose, win) = (parts.patches[reads[c.loser].file].layer, parts.patches[reads[c.winner].file].layer);
             let (a, b) = ((self.names)(lose), (self.names)(win));
@@ -1025,6 +1036,11 @@ impl Step<'_, '_, '_> {
         key = mix(key, &mix(SEED, &base).to_le_bytes());
         for r in &kept {
             key = mix(key, &r.text);
+            if r.patch.kind == PatchKind::Flow {
+                // (a flow patch's new events and its own flags are named after its mod: the same text of another mod
+                // makes another file)
+                key = mix_str(key, &(self.names)(parts.patches[r.file].layer));
+            }
         }
         self.serve(target, key, &made);
     }

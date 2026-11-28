@@ -110,6 +110,9 @@ fn w64(b: &mut [u8], at: usize, v: u64) {
 fn u32_of(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
+/// The longest text an event flow holds: its length is a u16.
+const TEXT_MAX: usize = u16::MAX as usize;
+
 /// An event's index, under [`NONE`] ([`Work::op`] keeps the count below it).
 fn u16_of(n: usize) -> u16 {
     u16::try_from(n).unwrap_or(NONE)
@@ -346,10 +349,29 @@ fn flow_read(b: &[u8]) -> Result<Flow<'_>, String> {
     }
     // (inside the file: each fits a usize)
     (f.actors, f.events, f.entries) = (actors as usize, events as usize, entries as usize);
-    if f.relt % 8 != 0 || !f.holds(f.relt as u64, 16) || &b[f.relt..f.relt + 4] != b"RELT" || f.relt < f.entries {
+    if f.relt % 8 != 0 || !f.holds(f.relt as u64, 16) || &b[f.relt..f.relt + 4] != b"RELT" {
         return Err("an event flow whose relocation table is not one".to_owned());
     }
+    // (the writer keeps the bytes before the relocation table and writes into the flowchart and the events: what it
+    // writes or moves must be before the table)
+    let before = |at: usize, n: usize| at.checked_add(n).is_some_and(|end| end <= f.relt);
+    if !before(f.fc, 0x48)
+        || !before(f.actors, f.nactors * ACTOR_SIZE)
+        || !before(f.events, f.nevents * f.es)
+        || !before(f.entries, f.nentries * ENTRY_SIZE)
+    {
+        return Err(
+            "an event flow whose flowchart, actors, events or entry points are not before its relocation table"
+                .to_owned(),
+        );
+    }
     Ok(f)
+}
+
+/// Whether `b` is an event flow by its header (`BFEVFL`): the flow patches' file, and none of the others'.
+#[must_use]
+pub fn is_flow(b: &[u8]) -> bool {
+    b.starts_with(b"BFEVFL\0\0")
 }
 
 /// The relocation table's pointers, sorted; `None` when it is not one.
@@ -372,7 +394,12 @@ fn relt_read(f: &Flow<'_>) -> Option<Vec<u32>> {
             let (at, bits) = (u64::from(r32(f.b, x)), r32(f.b, x + 4));
             for i in 0..32 {
                 if bits >> i & 1 == 1 {
-                    out.push(u32::try_from(base + at + 8 * i).ok()?);
+                    // (a pointer of the data, before the table: the writer keeps those bytes alone)
+                    let p = base + at + 8 * i;
+                    if p + 8 > t as u64 {
+                        return None;
+                    }
+                    out.push(u32::try_from(p).ok()?);
                 }
             }
         }
@@ -544,12 +571,20 @@ impl Work<'_> {
                 ),
                 None => NONE,
             };
+            let params = params_of(op);
+            let long = |t: &str| t.len() > TEXT_MAX;
+            if let Some((k, _)) = params.iter().find(|(k, v)| long(k) || matches!(v, Param::Str(s) if long(s))) {
+                return Err(format!(
+                    "the param \"{}\" is over {TEXT_MAX} bytes, the longest text an event flow holds",
+                    cut(k, 40)
+                ));
+            }
             self.nw.push(New {
                 name,
                 id: id.to_owned(),
                 actor: u16_of(a),
                 verb: u16_of(v),
-                kind: Kind::Action { next, params: params_of(op) },
+                kind: Kind::Action { next, params },
             });
             return Ok(());
         }
@@ -795,7 +830,9 @@ fn apply_one(
         return Err(format!("an event flow over {MAX} bytes"));
     }
     let f = flow_read(bytes)?;
-    let old = relt_read(&f).ok_or_else(|| "an event flow whose relocation table cannot be read".to_owned())?;
+    let old = relt_read(&f).ok_or_else(|| {
+        "an event flow whose relocation table cannot be read, or names a pointer past the data".to_owned()
+    })?;
     let ev = bytes[f.events..f.events + f.nevents * f.es].to_vec();
     let file = bytes[..f.relt].to_vec();
     let mut w = Work { f, ev, file, nw: Vec::new(), prefix };

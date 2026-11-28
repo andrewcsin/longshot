@@ -296,22 +296,39 @@ fn has_manifest_file(disk: &dyn Disk, dir: &Path) -> bool {
     manifest::file::NAMES.iter().any(|n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
 }
 
+/// Why a package, or one of its files, cannot be read.
+#[derive(Debug, thiserror::Error)]
+pub enum PackageError {
+    /// The archive reader refused it.
+    #[error(transparent)]
+    Archive(#[from] content::archive::ArchiveError),
+    /// Its root has both manifests.
+    #[error(transparent)]
+    Manifest(#[from] manifest::file::FindError),
+    /// The file asked for is not in it.
+    #[error("{0} is not in the package")]
+    Missing(String),
+    /// This build has no archive reader.
+    #[error("packages cannot be read in this build")]
+    Unsupported,
+}
+
 /// A package: a mod in one file, read by the content layer's archive reader (`content::archive`).
 pub trait Package {
     /// Which manifest is at its root (`mod.toml` or `mod.json`), `None` none, an error when both are.
-    fn manifest(&self) -> Result<Option<manifest::file::Format>, String>;
+    fn manifest(&self) -> Result<Option<manifest::file::Format>, PackageError>;
     /// One file of it, at most `limit` bytes.
-    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, String>;
+    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, PackageError>;
     /// Its files' names (`/` between parts; folders left out).
     fn names(&self) -> Vec<String>;
     /// Its files unpacked under `cache` (into a folder named by its content), the folder given back.
-    fn unpack(&self, cache: &Path) -> Result<PathBuf, String>;
+    fn unpack(&self, cache: &Path) -> Result<PathBuf, PackageError>;
 }
 
 /// The archive reader the loader opens packages with (`content` implements it).
 pub trait Packages: Send + Sync {
     /// The package at `path`, or why it cannot be read.
-    fn open(&self, path: &Path) -> Result<Box<dyn Package>, String>;
+    fn open(&self, path: &Path) -> Result<Box<dyn Package>, PackageError>;
 }
 
 /// The archive reader the game opens packages with: the content layer's (`content::archive`), a package checked whole
@@ -323,13 +340,13 @@ pub struct ArchivePackages;
 struct ArchivePackage(content::archive::Archive);
 
 impl Package for ArchivePackage {
-    fn manifest(&self) -> Result<Option<manifest::file::Format>, String> {
-        self.0.manifest().map_err(|e| e.to_string())
+    fn manifest(&self) -> Result<Option<manifest::file::Format>, PackageError> {
+        Ok(self.0.manifest()?)
     }
 
-    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
-        let i = self.0.find(name).ok_or_else(|| format!("{name} is not in the package"))?;
-        self.0.read(i, limit).map_err(|e| e.to_string())
+    fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, PackageError> {
+        let i = self.0.find(name).ok_or_else(|| PackageError::Missing(name.to_owned()))?;
+        Ok(self.0.read(i, limit)?)
     }
 
     fn names(&self) -> Vec<String> {
@@ -339,16 +356,14 @@ impl Package for ArchivePackage {
             .collect()
     }
 
-    fn unpack(&self, cache: &Path) -> Result<PathBuf, String> {
-        self.0.unpack(cache).map_err(|e| e.to_string())
+    fn unpack(&self, cache: &Path) -> Result<PathBuf, PackageError> {
+        Ok(self.0.unpack(cache)?)
     }
 }
 
 impl Packages for ArchivePackages {
-    fn open(&self, path: &Path) -> Result<Box<dyn Package>, String> {
-        content::archive::Archive::open(path, None)
-            .map(|a| Box::new(ArchivePackage(a)) as Box<dyn Package>)
-            .map_err(|e| e.to_string())
+    fn open(&self, path: &Path) -> Result<Box<dyn Package>, PackageError> {
+        Ok(Box::new(ArchivePackage(content::archive::Archive::open(path, None)?)))
     }
 }
 
@@ -357,8 +372,8 @@ impl Packages for ArchivePackages {
 pub struct NoPackages;
 
 impl Packages for NoPackages {
-    fn open(&self, _path: &Path) -> Result<Box<dyn Package>, String> {
-        Err("packages cannot be read in this build".into())
+    fn open(&self, _path: &Path) -> Result<Box<dyn Package>, PackageError> {
+        Err(PackageError::Unsupported)
     }
 }
 
@@ -1860,7 +1875,7 @@ impl Loader {
                 Ok(p) => match p.manifest() {
                     Ok(None) if zip => return String::new(),
                     Ok(None) => f.why = "the package has no mod.toml or mod.json at its root".into(),
-                    Err(why) => f.why = why,
+                    Err(why) => f.why = why.to_string(),
                     Ok(Some(found)) => {
                         format = found;
                         match p.read(found.name(), MANIFEST_MAX) {
@@ -2708,7 +2723,7 @@ impl Loader {
         let p = self.cfg.packages.open(&f.path).map_err(|why| format!("the package cannot be read: {why}"))?;
         let changed =
             || "the package changed while the game started (its manifest is not the one read before)".to_owned();
-        let format = p.manifest()?.ok_or_else(changed)?;
+        let format = p.manifest().map_err(|why| why.to_string())?.ok_or_else(changed)?;
         let text = p.read(format.name(), MANIFEST_MAX).map_err(|why| format!("its {format} cannot be read: {why}"))?;
         if text != f.text {
             return Err(changed());

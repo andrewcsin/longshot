@@ -253,6 +253,43 @@ mod tests {
         assert_eq!(tail("a\n\nb\nc\n", 2), "b\nc");
     }
 
+    /// A launcher's data folder under `C:\Portable Programs\...`: the release's flags reach rustc whole, each path in
+    /// one flag, whatever its folder's name holds (a space, `&`, `(`, `'`, non-ASCII). A real cargo, the one running
+    /// this test, building a library of no dependencies in such a folder with them; its object names no path of the
+    /// folder, the remap having held.
+    #[test]
+    fn the_release_s_flags_hold_in_a_folder_with_a_space_in_its_name() {
+        let Some(cargo) = std::env::var_os("CARGO").map(PathBuf::from) else { return };
+        let Some(rust) = cargo.parent().and_then(Path::parent) else { return };
+        let d = crate::from_source::source::tests::scratch("awkward-path");
+        // (the folder as rustc records it, no `..` in it: the builder's own cache path is absolute too)
+        let d = std::fs::canonicalize(&d).unwrap();
+        let d = PathBuf::from(d.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let tree = d.join("Portable Programs & (Jane's) ünï");
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        std::fs::write(
+            tree.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n\n\
+             [workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(tree.join("src").join("lib.rs"), "pub fn here() -> &'static str { file!() }\n").unwrap();
+        let t =
+            Toolchain { rust: rust.to_path_buf(), home: tree.join("cargo"), linker: rust.join("none"), path: vec![] };
+        let out = t
+            .command(&tree, &release_flags(&tree, &t.home))
+            .args(["build", "--offline", "--lib"])
+            .env("CARGO_TARGET_DIR", tree.join("target"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "cargo build in {}:\n{said}", tree.display());
+        let rlib = std::fs::read(tree.join("target").join("debug").join("libprobe.rlib")).unwrap();
+        let name = "Portable Programs & (Jane's) ünï".as_bytes();
+        assert!(!rlib.windows(name.len()).any(|w| w == name), "the library names the folder: the remap did not hold");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     #[cfg(unix)]
     fn the_linker_script_runs_the_tools_clang_with_its_sysroot() {

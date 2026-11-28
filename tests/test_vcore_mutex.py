@@ -11,6 +11,8 @@ H1  a remask from a second thread while a mutex is held: every checkpoint (and a
 H2  a better waiter queued in vc_acquire asks for the holder's core (vc_kick), but the holder does not release it at a
     checkpoint; at the outermost unlock it yields, the waiter gets the core and the holder takes another;
 H3  hos_vcore_yield and hos_vcore_checkpoint while locked do not move (the request stays pending);
+H3b a non-strict explicit yield while locked is also deferred when no vc_kick asked for the core: an equal-priority
+    waiter is queued on the held core, the holder yields, and the outermost unlock must hand the core over;
 H4  two mutexes and a recursive relock: the depth counts distinct objects, and no move happens until the last object is
     released (and not at the recursive unlock either);
 H5  a condition-variable wait: the wait gives the object back (the depth falls) without a retry under cv->lk, the
@@ -414,6 +416,43 @@ static void h3(void) {
     check(t.vc_held == 2 && t.tls_slots[0] == 2, "H3: the outermost unlock moves and updates the cell");
 }
 
+/* H3b: an explicit yield while locked is deferred even when no vc_kick asked for the core. An equal-priority waiter
+   is queued on the held core; the holder's explicit yield records a pending non-strict yield (the old code returned
+   without recording it and the retry only looked at vc_kick). The outermost unlock hands the core over, the waiter
+   releases it, and the holder takes it again. */
+static void h3_explicit_yield_waiter(void) {
+    HosThread t, u;
+    reset_world();
+    init_thread(&t, "h3b-holder", 16, 1);
+    init_thread(&u, "h3b-waiter", 16, 1);   /* (the same priority: no vc_kick from the wait) */
+    cur = &t;
+    take(&t, 0);
+    lock_(&mo);
+    std::atomic<int> started{0}, got{0};
+    std::thread w([&] {
+        cur = &u;
+        started.store(1);
+        vc_acquire(&u);
+        got.store(1);
+        hos_vcore_away();   /* (release the core the holder is waiting for) */
+    });
+    while (!started.load()) std::this_thread::yield();
+    for (int i = 0; i < 20000 && !__atomic_load_n(&u.vc_queued, __ATOMIC_ACQUIRE); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(__atomic_load_n(&u.vc_queued, __ATOMIC_ACQUIRE) == 1, "H3b: the equal-priority waiter is queued");
+    check(__atomic_load_n(&vc_nq, __ATOMIC_ACQUIRE) > 0, "H3b: the wait queue is non-empty");
+    check(__atomic_load_n(&t.vc_kick, __ATOMIC_RELAXED) == 0, "H3b: no kick asked for the core");
+    hos_vcore_yield();
+    check(t.vc_held == 1, "H3b: the explicit yield is deferred while the mutex is held");
+    unlock_(&mo);
+    for (int i = 0; i < 20000 && !got.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!got.load()) { fprintf(stderr, "FAIL: H3b: the waiter never got the deferred yield's core\n"); fflush(stderr); std::_Exit(1); }
+    w.join();
+    check(t.vc_held == 1, "H3b: the holder took the core again after the waiter released it");
+    check(u.vc_held == 0, "H3b: the waiter released the core");
+    check(depth(&t) == 0, "H3b: the yield leaves the depth at 0");
+}
+
 /* H4: two mutexes and a recursive relock: only distinct objects count, and only the last release moves */
 static void h4(void) {
     HosThread t;
@@ -451,6 +490,7 @@ static void cv_round(int hold, int timed, const char *tag) {
     init_thread(&sig, "cv-signal", 16, 1);
     t.tls_slots[0] = 0;
     std::atomic<int> depth_zero{0};
+    std::atomic<int> reserved_seen{0};
     int sleeper = 0;
     g_cv_addr = &cvo.cv, g_cv_sleeper = &sleeper;
     cur = &t;
@@ -468,6 +508,7 @@ static void cv_round(int hold, int timed, const char *tag) {
         if (hold) {
             for (int i = 0; i < 10000 && __atomic_load_n(&mo.mwait, __ATOMIC_SEQ_CST) == 0; i++)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            reserved_seen.store(__atomic_load_n(&mo.reserved, __ATOMIC_SEQ_CST) == 1);   /* (owed to the sleeper) */
         }
         unlock_(&mo);
     });
@@ -485,6 +526,10 @@ static void cv_round(int hold, int timed, const char *tag) {
     check(violations.load() == 0, what);
     snprintf(what, sizeof what, "H13%s: the owed relock left the waiter the owner, nothing owed", tag);
     check(mo.owner == &t && mo.count == 1 && mo.reserved == 0, what);
+    if (hold) {
+        snprintf(what, sizeof what, "H13%s: the signal reserved the mutex for the woken waiter", tag);
+        check(reserved_seen.load() == 1, what);
+    }
     if (timed) check(r == 1, "H5: the timed wait was signalled, not timed out");
     unlock_(&mo);
     check(depth(&t) == 0, "H5: unlocking after the wait leaves the depth at 0");
@@ -614,7 +659,12 @@ static void contended_lock(void) {
         done.store(1);
     });
     while (!started.load()) std::this_thread::yield();
-    for (int i = 0; i < 20000 && !done.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    for (int i = 0; i < 5000 && __atomic_load_n(&mo.mwait, __ATOMIC_SEQ_CST) == 0; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (__atomic_load_n(&mo.mwait, __ATOMIC_SEQ_CST) == 0) {
+        printf("FAIL: contended: the waiter did not enter the mutex wait\n");
+        std::_Exit(1);
+    }
     check(depth(&h) == 0, "contended: the waiter has no depth while it waits for the mutex");
     unlock_(&mo);
     for (int i = 0; i < 20000 && !done.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -642,10 +692,13 @@ static void foreign_release_all(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
     reset_world();
     h1();
     h2();
     h3();
+    h3_explicit_yield_waiter();
     h4();
     cv_round(0, 0, "-direct");
     cv_round(1, 0, "-owe-wait");
@@ -701,9 +754,12 @@ def main():
             flags.append("-pthread")
         subprocess.run([compiler, *flags, "-include", str(ENV_ON_H), str(folder / "fixture.cpp"), "-o", str(exe)],
                        check=True, timeout=120)
-        env = {k: v for k, v in os.environ.items() if k != "HOS_VCORES"}   # (the virtual cores on)
+        # (drop every inherited HOS_ switch first: -I keeps the caller's environment, and a stray
+        #  HOS_NO_HANDOFF/HOS_VCORES/HOS_VCORE_* would silently change the scheduler and handoff paths these checks use)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}   # (the virtual cores on)
         env["HOS_VCORE_ESCAPE_US"] = "60000000"   # (no escape: the fixture decides when a wait ends)
         env["HOS_VCORE_ESCAPE_EQ_US"] = "60000000"
+        env["HOS_VCORE_SLICE_US"] = "60000000"    # (no equal-priority slice kick: H3b's waiter must queue without a kick)
         result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=env)
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)

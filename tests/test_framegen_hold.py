@@ -47,6 +47,7 @@ struct { bool failed = false; } fg;
 static int most = 0;        /* (DLSS FG's runtime's most made frames: 0 when it does not make them) */
 static int slot_left = 1;   /* (the menu had a slot for the row: menu_row_takes_restart's answer) */
 int dlss_fg_most() { return most; }
+bool dlssg_active() { return false; }   /* (NVIDIA Streamline makes no frames here: framegen_now and framegen_on read it) */
 bool menu_row_takes_restart(const int* value) { return value == &opts.framegen && slot_left; }
 RESTART_VALUE
 CAPPED

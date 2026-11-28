@@ -19,7 +19,7 @@ def check_source():
     start = draw.index("void precompile_warm(void (*progress)(size_t done, size_t total)) {")
     warm = draw[start:draw.index("\n}\n", start)]
     for needle in ("warm_bounded::run(", "program_cache_borrow(", "vkDestroyPipeline(dev.device, made, nullptr);",
-                   "warm_bounded::leaves_marker(prepare_only, all, prepare_stopped())) precompile_built_write(total);",
+                   "warm_bounded::leaves_marker(prepare_only, all, prepare_stopped())) precompile_built_write(total, compute_warm_plan().coverage());",
                    'static const bool prepare_only = env_on("LONGSHOT_PREPARE_ONLY");',
                    "program_cache_compute_keys()", "cached_compute(&ci, &made)"):
         if needle not in warm:
@@ -27,21 +27,36 @@ def check_source():
     for kept in ("pipelines.emplace", "pipeline_keep_ready(", "programs[", "program_cache_load_some("):
         if kept in warm:
             raise SystemExit("precompile_warm keeps what it builds: " + kept)
+    # (the compute pipelines in the progress's total from the start, and the cache's write said on the screen: reported as the
+    # notes' total, the screen sat at 100% while they were built and the cache written, #714)
+    if "const size_t all_n = total + computes.size();" not in warm or "progress(done.load(), all_n);" not in warm or \
+            "progress(total + computes_done.load(), all_n);" not in warm or "progress(total, total)" in warm:
+        raise SystemExit("precompile_warm leaves its compute pipelines out of the progress: the screen sits at 100% meanwhile")
+    if warm.index("prepare_saving_now.store(true") > warm.index("pipeline_cache_save(true);") or \
+            warm.index("prepare_saving_now.store(false") < warm.index("pipeline_cache_save(true);"):
+        raise SystemExit("precompile_warm writes the pipeline cache out without the start-up screen saying so")
     if warm.index("build_graphics(") > warm.index("vkDestroyPipeline(dev.device, made, nullptr);"):
         raise SystemExit("precompile_warm does not destroy the pipeline it has just built")
     run = draw[draw.index("void precompile_run(void (*progress)(size_t done, size_t total)) {"):]
     run = run[:run.index("const auto t0 = std::chrono::steady_clock::now();")]
-    if "if (!precompile_covers_notes()) precompile_warm(progress);" not in run:
+    if "const bool warms = !precompile_covers_notes();" not in run or "if (warms) precompile_warm(progress ? start_steps::warm : nullptr);" not in run:
         raise SystemExit("precompile_run does not warm the notes before a load at create")
     # (the marker is the play process's alone: the preparation's own process warms, leaves none, and does not go on to load
     # at create calls or to the keep-everything precompile; and a start that dropped the pipeline cache's files drops the marker)
     if warm.count("precompile_built_write(") != 2 or warm.index("pipeline_cache_save(true);") > warm.index("warm_bounded::leaves_marker("):
         raise SystemExit("precompile_warm writes the marker by another way than warm_bounded::leaves_marker, or before the cache is saved")
+    # (the record says the file holds them only from the warm that built them and saved: not from the start that gave up on it)
+    gave_up = warm[warm.index("if (ended_inside >= 2) {"):warm.index("crash_markers::begin(")]
+    if "precompile_built_whole" in gave_up or warm.count("precompile_built_whole();") != 1 or \
+            "precompile_save::in_file(pcache_save_outcome)" not in warm:
+        raise SystemExit("precompile_warm says its pipelines reached the file without having saved them")
     if 'if (prepare_stopped() || env_on("LONGSHOT_PREPARE_ONLY")) return;' not in run:
         raise SystemExit("a --prepare-shaders run goes on after its warm")
-    if "if (pcache_drop_stale()) remove(precompile_built_path().c_str());" not in run or \
-            run.index("pcache_drop_stale()") > run.index("precompile_covers_notes()"):
-        raise SystemExit("the marker outlives the pipeline cache files a start dropped")
+    # (dropped as another translator's, or refused as another driver's: pcache_init reads the file before the marker is judged)
+    if "if (pcache_drop_stale() || pcache_file_rejected) remove(precompile_built_path().c_str());" not in run or \
+            run.index("pcache_drop_stale()") > run.index("precompile_covers_notes()") or \
+            run.index("pcache_init();") > run.index("pcache_drop_stale()"):
+        raise SystemExit("the marker outlives the pipeline cache files a start dropped, or another driver's it refused")
 
 
 def main():

@@ -9,19 +9,12 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "clang++"]
 RUN_ALL_SKIP = {"linux": "Windows structured exceptions"}
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index('{', start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == '{') - (text[end] == '}')
-        end += 1
-    return text[start:end]
 
 
 HEAD = r'''
@@ -51,7 +44,8 @@ struct VkComputePipelineCreateInfo {
 // caches first, through the same cached_compute: tests/test_pipeline_state_computes.py)
 struct {uintptr_t device=0x1234;struct{bool pipelineCreationCacheControl=false;}vk13;}dev;
 VkPipelineCache pcache=0x5678;
-struct Program {struct Stage{uintptr_t module;};std::vector<Stage>stages{{0x2468}};unsigned workgroup[3]{32,1,1};uintptr_t layout=0x1357;VkPipeline compute_pipeline=0xbeef;};
+struct Program {struct Stage{uintptr_t module;};std::vector<Stage>stages{{0x2468}};unsigned workgroup[3]{32,1,1};uintptr_t layout=0x1357;VkPipeline compute_pipeline=0xbeef;std::atomic<bool> optimize_owed{false};};
+bool serial_builds_on(){return false;} bool intel_quick_compute(){return false;}   // (not Intel's one-at-a-time builds)
 struct Pre {std::mutex mu;bool abandoned=false;std::atomic<size_t> computes_cached{0},computes_compiled{0},computes_failed{0};};
 constexpr int VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT=0x1;
 bool env_on(const char*){return false;}   // (RX_VK_NOOPT: not set, and the precompile does not follow it)
@@ -60,7 +54,8 @@ void logf(const char*,...){++logged;}
 int faults_noted=0; void note_driver_fault(){++faults_noted;}
 #define CHECK(c) do {if(!(c)){std::fprintf(stderr,"CHECK failed line %d: %s\n",__LINE__,#c);std::exit(7);}}while(0)
 const VkComputePipelineCreateInfo* expected_ci=nullptr; VkPipeline* expected_out=nullptr;
-void pin_subgroup(decltype(VkComputePipelineCreateInfo::stage)&stage,unsigned x){CHECK(x==32);CHECK(stage.stage==12);}
+void pin_subgroup(decltype(VkComputePipelineCreateInfo::stage)&stage,unsigned x,unsigned long long n){CHECK(x==32);CHECK(n==32);CHECK(stage.stage==12);}
+void pin_compute(decltype(VkComputePipelineCreateInfo::stage)&stage,const Program&p){pin_subgroup(stage,p.workgroup[0],1ull*p.workgroup[0]*p.workgroup[1]*p.workgroup[2]);}
 VkResult vkCreateComputePipelines(uintptr_t device,VkPipelineCache cache,unsigned count,const VkComputePipelineCreateInfo*ci,const void*allocator,VkPipeline*out){
  CHECK(device==dev.device&&cache==pcache&&count==1&&allocator==nullptr&&out);
  CHECK(ci&&ci->sType==10&&ci->stage.sType==11&&ci->stage.stage==12&&ci->stage.module==0x2468&&ci->layout==0x1357);
@@ -76,7 +71,7 @@ void vkDestroyPipeline(uintptr_t device,VkPipeline made,const void*allocator){CH
 
 
 def windows_target(cxx):
-    """The target the game's own build gives this compiler (third_party/a64-kit/tools/toolchain.py native_target): an
+    """The target the game's own build gives this compiler (builder/crates/build-compile/src/toolchain.rs native_target): an
     llvm-mingw clang++ builds for MinGW with -fms-extensions (__try/__except), any other for the MSVC target. llvm-mingw
     finds no Visual Studio headers, so the MSVC target alone fails there at <windows.h>."""
     machine=subprocess.run([cxx,'-dumpmachine'],capture_output=True,text=True,timeout=30).stdout.strip()
@@ -101,7 +96,7 @@ def main():
     # ci/made identities are checked at the boundary as well as inside the API spy.
     # (the arm takes its create info and its cache answer from these two, so the fixture takes them from the source as well)
     info=block(source,'VkComputePipelineCreateInfo compute_pipeline_info(')
-    asked=block(source,'VkPipeline compute_pipeline_cached(')
+    asked=block(source,'VkPipeline compute_pipeline_cached(')+'\n'+block(source,'bool precompile_compute_quick(')
     ask='VkPipeline made = compute_pipeline_cached(p, false);'
     armed=arm.replace(ask, ask+' expected_ci=&ci; expected_out=&made;')
     assert armed != arm

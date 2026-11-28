@@ -1,12 +1,15 @@
+#define _CRT_SECURE_NO_WARNINGS
 /* All APIs are mocks: no window, screen saver, security or power setting is accessed. */
 #include <stdint.h>
 static void hos_input_clear_toggles(void) {}
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef void *HWND;
 typedef void *HRAWINPUT;
 typedef unsigned UINT;
+typedef uint32_t DWORD;
 typedef int BOOL;
 typedef int32_t LONG;
 typedef uintptr_t WPARAM;
@@ -22,7 +25,7 @@ enum {
     WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_SYSCHAR = 0x106, WM_APP = 0x8000,
     WM_DPICHANGED = 0x2e0, WM_SETFOCUS = 7, WM_KILLFOCUS = 8, WM_CANCELMODE = 0x1f, WM_SETCURSOR = 0x20,
     WM_MOVE = 3, WM_SIZE = 5, WM_PAINT = 0xf, WM_ERASEBKGND = 0x14, WM_CLOSE = 0x10,
-    VK_ESCAPE = 0x1b, VK_F11 = 0x7a, VK_RETURN = 0xd, HTCLIENT = 1,
+    VK_ESCAPE = 0x1b, VK_F10 = 0x79, VK_F11 = 0x7a, VK_RETURN = 0xd, HTCLIENT = 1,
     VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
     SC_SCREENSAVE = 0xf140, SCF_ISSECURE = 1, SPI_GETSCREENSAVESECURE = 0x76,
     SC_CLOSE = 0xf060, SC_MONITORPOWER = 0xf170, SC_MAXIMIZE = 0xf030,
@@ -60,6 +63,10 @@ static ULONGLONG tick = 100000;
 static int awake_calls;
 static EXECUTION_STATE awake_flags;
 ULONGLONG GetTickCount64(void) { return tick; }
+/* The complete window procedure also polls monitor metadata. No display or preference is accessed here. */
+static DWORD __attribute__((unused)) GetTickCount(void) { return (DWORD)tick; }
+static void __attribute__((unused)) hos_monitor_wanted(char out[512]) { out[0] = 0; }
+static void __attribute__((unused)) refresh_monitors(void) {}
 EXECUTION_STATE SetThreadExecutionState(EXECUTION_STATE s) { awake_calls++, awake_flags = s; return 0; }
 BOOL SystemParametersInfoA(UINT action, UINT parameter, void *value, UINT flags) {
     CHECK("only read the secure screen saver policy", action == SPI_GETSCREENSAVESECURE);
@@ -95,6 +102,14 @@ static void hos_relaunch_ask(void) { unexpected(); }         /* (host/hos_relaun
 static void hos_window_closed_exit(void) { unexpected(); }
 static void rx_close_asked(void) { unexpected(); }   /* (host/rx_backend.c: WM_CLOSE, not one of the checked messages) */
 void hos_vk_note_key_press(unsigned key) { (void)key; }   /* (host/rx_backend.c: the menu notes key presses; nothing here) */
+/* (the Insert menu's text fields, host/rx_backend.c MkwVkHost.take_text: none has the keyboard here, nothing is typed) */
+enum { WM_CHAR = 0x102, VK_BACK = 8, VK_END = 0x23, VK_HOME = 0x24, VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_INSERT = 0x2d,
+       VK_DELETE = 0x2e, HOS_TEXT_KEY = 0x40000000 };
+typedef unsigned char BYTE;
+static int hos_text_focus(void) { return 0; }
+static void hos_text_put(uint32_t c) { (void)c; unexpected(); }
+static void paste_clipboard(HWND w) { (void)w; unexpected(); }
+static BOOL IsDBCSLeadByte(BYTE c) { (void)c; unexpected(); return FALSE; }
 
 /* (PR 946: the Insert menu takes the mouse while it is open; these branches never run here either) */
 enum {
@@ -118,7 +133,7 @@ static HWND GetCapture(void) { unexpected(); return NULL; }
 static BOOL ReleaseCapture(void) { unexpected(); return FALSE; }
 static void menu_press(HWND w, LPARAM lp, LONG bit) { (void)w; (void)lp; (void)bit; unexpected(); }
 static void menu_mouse(HWND w, int open, int opened_by_escape) { (void)w; (void)open; (void)opened_by_escape; unexpected(); }
-/* (the game's own menus take the mouse while one of them is shown (host/oot_menu.c); never here either) */
+/* (the game's own menus take the mouse while one of them is shown (game/oot_menu.c); never here either) */
 typedef int64_t LONG64;
 typedef struct { LONG x, y; } POINT;
 static int game_menu_open;

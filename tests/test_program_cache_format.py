@@ -2,24 +2,20 @@
 cache's own format changes.
 
 longshot_programs.bin (6.9 GB with every program of the game) is good for program_cache_stamp: the translator's stamp
-(translator_stamp in gpu/vk/vk_shader.cpp, LONGSHOT_SHADER_STAMP from nx2/build.py, which hashes vk_shader.cpp and the recompiler)
+(translator_stamp in gpu/vk/vk_shader.cpp, LONGSHOT_SHADER_STAMP from the builder, which hashes vk_shader.cpp and the recompiler)
 mixed with kProgramCacheFormat. The cache's reads and the prepare's scheduling are in gpu/vk/vk_progcache.cpp, outside the hashed
 files: an edit there kept nothing out before (they were in vk_shader.cpp, so every such change made every player translate the whole
 game again). A change to what a record holds raises kProgramCacheFormat instead.
 
-Checked here: nx2/build.py's real stamp block, run on authored files, changes for a vk_shader.cpp edit and not for a vk_progcache.cpp
-or vk_progcache.h edit; and in the source, that the program cache's file, index, notes and prepared stamps all come from
+Checked here: the builder's stamp (builder/crates/build-compile/src/generated/shader_stamp.rs) is made of vk_shader.cpp and not of
+vk_progcache.cpp or vk_progcache.h; and in the source, that the program cache's file, index, notes and prepared stamps all come from
 program_cache_stamp, which takes translator_stamp and kProgramCacheFormat, and that the cache's reads are no longer in vk_shader.cpp.
 
 No compiler, Vulkan, GPU or game. python -I -B tests/test_program_cache_format.py
 """
-import ast
-import hashlib
-import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
@@ -37,43 +33,26 @@ def body(text, marker):
     return text[start:at]
 
 
-def stamp_block():
-    tree = ast.parse((ROOT / "nx2" / "build.py").read_text(encoding="utf-8"))
-    assigns = lambda n, name: isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
-    branches = [n for n in ast.walk(tree) if isinstance(n, ast.If) and any(assigns(s, "translator") for s in n.body)]
-    if len(branches) != 1:
-        raise SystemExit("FAIL: nx2/build.py's translator stamp block not found")
-    body_ = [n for n in branches[0].body if assigns(n, "stamp") or assigns(n, "translator") or
-             isinstance(n, ast.For) and isinstance(n.iter, ast.BinOp) and any(
-                 isinstance(x, ast.Name) and x.id == "translator" for x in ast.walk(n.iter))]
-    if len(body_) != 3:
-        raise SystemExit("FAIL: expected the hash, the translator list and the file loop")
-    return compile(ast.Module(body=body_, type_ignores=[]), "nx2/build.py", "exec")
+def stamped():
+    """(the folders, the files) under gpu/vk the builder's LONGSHOT_SHADER_STAMP is made of (shader_stamp.rs DIRS, FILES)"""
+    src = (ROOT / "builder" / "crates" / "build-compile" / "src" / "generated" / "shader_stamp.rs").read_text(encoding="utf-8")
+    if "-DLONGSHOT_SHADER_STAMP=0x{}ull" not in (ROOT / "builder" / "crates" / "build-compile" / "src" / "plan.rs").read_text(encoding="utf-8"):
+        raise SystemExit("FAIL: the builder's LONGSHOT_SHADER_STAMP is no longer shader_stamp.rs's: update this check")
+    lists = []
+    for name in ("DIRS", "FILES"):
+        m = re.search(r"const %s: \[&str; \d+\] = \[([^\]]*)\];" % name, src)
+        if not m:
+            raise SystemExit("FAIL: shader_stamp.rs has no %s: update this check" % name)
+        lists.append(set(re.findall(r'"([^"]+)"', m.group(1))))
+    return lists
 
 
 def main():
-    code = stamp_block()
-    with tempfile.TemporaryDirectory(prefix="program-cache-format-") as tmp:
-        vk = Path(tmp) / "gpu/vk"
-        for rel in ("eden/a.cpp", "sirit/a.cpp", "compat/a.h", "vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_api.h",
-                    "vk_progcache.cpp", "vk_progcache.h"):
-            f = vk / rel
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_bytes(b"authored input\n")
-
-        def stamp():
-            ns = dict(os=os, hashlib=hashlib, vk=str(vk))
-            exec(code, ns)
-            return ns["stamp"].hexdigest()[:16]
-
-        first = stamp()
-        (vk / "vk_progcache.cpp").write_bytes(b"the precompile reads on more threads\n")
-        (vk / "vk_progcache.h").write_bytes(b"a reader's helper moved\n")
-        if stamp() != first:
-            raise SystemExit("FAIL: an edit to the program cache's reads changes the translator stamp: every player translates again")
-        (vk / "vk_shader.cpp").write_bytes(b"a translation fix\n")
-        if stamp() == first:
-            raise SystemExit("FAIL: an edit to the translator keeps the programs it translated before")
+    dirs, files = stamped()
+    if "vk_shader.cpp" not in files:
+        raise SystemExit("FAIL: an edit to the translator keeps the programs it translated before")
+    if {"vk_progcache.cpp", "vk_progcache.h"} & files or any(d.startswith("vk_progcache") for d in dirs):
+        raise SystemExit("FAIL: an edit to the program cache's reads changes the translator stamp: every player translates again")
 
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
     cache = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")
@@ -85,8 +64,13 @@ def main():
     if not re.search(r"constexpr uint32_t kProgramCacheFormat = \d+;", cache):
         raise SystemExit("FAIL: the program cache has no format version of its own")
     stamp_fn = body(cache, "uint64_t program_cache_stamp() {")
-    if "translator_stamp()" not in stamp_fn or "kProgramCacheFormat" not in stamp_fn:
+    stamp_of = body(cache, "uint64_t program_cache_stamp_of(uint32_t format) {")
+    if "program_cache_stamp_of(kProgramCacheFormat)" not in stamp_fn or "translator_stamp()" not in stamp_of:
         raise SystemExit("FAIL: program_cache_stamp is not the translator's stamp and the cache's format")
+    # (the pipeline side outlives a format change, never a translator's: tests/test_pipelines_outlive_cache_format.py runs it)
+    ok = body(cache, "bool pipelines_stamp_ok(uint64_t stamp) {")
+    if "program_cache_stamp_of(format)" not in ok or "format < kProgramCacheFormat" not in ok:
+        raise SystemExit("FAIL: pipelines_stamp_ok does not take this translator's earlier formats")
     init = body(cache, "void disk_init() {")
     if "const uint64_t stamp = program_cache_stamp();" not in init or "kept == stamp" not in init or "is == stamp" not in init:
         raise SystemExit("FAIL: the cache file or its index is not checked against program_cache_stamp")

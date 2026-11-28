@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <algorithm>
 #include <string>
@@ -74,7 +75,7 @@ inline std::string left_text(double secs) {
     return b;
 }
 
-/// The version as players see it, from the build's name (nx2/version.py: "<release> (source 1a2b3c4d)"), without the source
+/// The version as players see it, from the build's name (builder/crates/build-compile/src/generated/version.rs: "<release> (source 1a2b3c4d)"), without the source
 /// fingerprint (the log's first line and bug reports keep it): a release as its tag, "v3.0.0" or "v3.0.0-rc.1"; a nightly
 /// ("nightly-46-434712bb") as the launcher names it, "Nightly 46 · 434712bb"; a build between tags ("v3.0.0-rc.1-2-g619c897-dirty",
 /// git describe) as its tag and "dev"; anything else as it is
@@ -141,8 +142,17 @@ struct StartupState {
     size_t done = 0, total = 0;
     double left = -1, secs = 0;
     bool prepared = false, finished = false, stopping = false;
+    bool saving = false;   // (the pipeline cache written out, every pipeline counted: prepare_saving)
     double whole = -1;   // (the bar over every part, PrepareBar::fraction; negative: the bar is this part's done of total)
 };
+
+/// What goes under the bar on the right: the time left while there is work counted, and once all of it is (the bar full, the
+/// start not finished) what the start still does, not "a few seconds left" for as long as that takes
+inline std::string waiting_text(const StartupState& s) {
+    if (s.saving) return "Saving the pipeline cache";
+    const bool counted = s.whole >= 0 ? s.whole >= 1 : s.total && s.done >= s.total;
+    return counted ? "Getting the game ready" : left_text(s.left);
+}
 
 /// (longshot) The whole preparation on one bar: its parts, 0 the shader programs, 1 the pipelines the notes predict, 2 the noted
 /// pipelines, each counted in what one of it costs (kCost, in shader programs' time) and each in the total from the start. The
@@ -199,6 +209,28 @@ struct PrepareBar {
     }
 };
 
+/// (longshot) prepare_run's count of the shader programs (PrepareBar's part 0), each at what it costs. The count is still in
+/// programs, as the log and the screen show it ("12,345 / 38,809 shaders"), and is all of them only when all the work is done.
+/// A graphics program is three translations of a few milliseconds; a compute program whose variants the driver compiles (up to 64
+/// of them) takes seconds, on Intel's drivers minutes. Counted one program each, the compute programs, prepared first and about one
+/// in eighteen of the seed, would hold the bar still for as long as they take (0% after 43 minutes on an Intel Arc). Work is counted in thirds of a graphics program
+struct PrepareWork {
+    static constexpr uint64_t kGraphics = 3;       // (a program's translations, one for each of its three bone inputs)
+    static constexpr uint64_t kComputeWarm = 45;   // (a compute program's driver compiles: the cost of fifteen graphics programs)
+    size_t programs = 0;
+    uint64_t whole = 0;       // (all the work)
+    uint64_t warm_each = 0;   // (one compute program's driver compiles; 0 when this run compiles none)
+
+    PrepareWork(size_t programs_, size_t computes, bool warm)
+        : programs(programs_), whole(kGraphics * programs_ + (warm ? kComputeWarm * computes : 0)),
+          warm_each(warm ? kComputeWarm : 0) {}
+    /// The programs' worth done, for progress(done, programs): under programs until all the work is done
+    size_t done(uint64_t work) const {
+        if (work >= whole) return programs;
+        return (size_t)(work * programs / whole);
+    }
+};
+
 /// The screen for a state. The first second shows the wordmark alone: a start with next to nothing to prepare is over by then
 inline StartupView startup_view(const StartupState& s) {
     StartupView v;
@@ -218,13 +250,13 @@ inline StartupView startup_view(const StartupState& s) {
     if (s.prepared) v.hint = "This happens once after an update. Closing the window keeps what is done.";
     if (!s.total) {
         v.left = !pipelines ? "Reading the game's shaders" : s.stage == 1 ? "Reading the pipeline notes" : "Loading the shader cache";
-        if (s.whole >= 0) v.fraction = s.whole, v.pct = percent_of(s.whole), v.right = left_text(s.left);
+        if (s.whole >= 0) v.fraction = s.whole, v.pct = percent_of(s.whole), v.right = waiting_text(s);
         return v;
     }
     v.fraction = s.whole >= 0 ? s.whole : (double)std::min(s.done, s.total) / (double)s.total;
     v.pct = s.whole >= 0 ? percent_of(s.whole) : percent_text(s.done, s.total);
     v.left = with_commas(s.done) + " / " + with_commas(s.total) + (pipelines ? " pipelines" : " shaders");
-    v.right = left_text(s.left);
+    v.right = waiting_text(s);
     return v;
 }
 

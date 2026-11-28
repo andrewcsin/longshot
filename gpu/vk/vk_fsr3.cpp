@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "vk_fsr3.h"
+#include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_fsr3_inputs.h"
 #include "vk_draw.h"      // (descriptors_disturbed)
 #include "vk_gprof.h"     // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
@@ -27,6 +28,7 @@
 #include "vk_texture.h"
 #include "upscaler_rows.h"
 
+#include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/dlss_out_comp_spv.h"   // (the network's output from a picture: its encoding squared back, as for DLSS)
 #include "shaders/fsr3_accumulate_comp_spv.h"
 #include "shaders/fsr3_luma_instability_comp_spv.h"
@@ -56,6 +58,7 @@ struct PassInfo {
     size_t spv_bytes;
     const Kind* bindings;
     size_t binding_count;
+    const char* spv_name;   ///< the array's, for builtin_spv (RX_VK_SHADER_DIR)
 };
 
 constexpr Kind PREPARE_INPUTS[]{T, T, T, I, I, I, I, I, U};
@@ -66,7 +69,7 @@ constexpr Kind PREPARE_REACTIVITY[]{T, T, T, T, T, T, T, T, T, I, I, I, U};
 constexpr Kind LUMA_INSTABILITY[]{T, T, T, T, T, T, T, I, I, U};
 constexpr Kind ACCUMULATE[]{T, T, T, T, T, T, T, T, T, I, I, I, U};
 
-#define PASS(n, spv, b) PassInfo{n, spv, sizeof spv, b, sizeof b / sizeof b[0]}
+#define PASS(n, spv, b) PassInfo{n, spv, sizeof spv, b, sizeof b / sizeof b[0], #spv}
 
 /// The passes, in the order PassId numbers them. The two _nowave pyramids are alternatives to the two before them, for
 /// devices without the subgroup operations the single-pass downsampler wants. FSR's own sharpening (accumulate_sharpen and
@@ -287,8 +290,9 @@ bool make_pipeline(Pipeline& p, const PassInfo& info) {
     pi.setLayoutCount = 1, pi.pSetLayouts = &p.set;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &p.layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = info.spv_bytes;
-    mi.pCode = info.spv;
+    const auto spv = builtin_spv(info.spv_name, info.spv, info.spv_bytes);
+    mi.codeSize = spv.size;
+    mi.pCode = spv.code;
     VkShaderModule m = VK_NULL_HANDLE;
     {
         IntelDriverGate gate;   // (released before shared_compute_pipeline, which takes the same lock)
@@ -516,6 +520,9 @@ void release() {
     for (Image* t : all_images()) drop_image(*t);   // (retired: freed once the GPU's uses of them are done)
     g.render_width = g.render_height = g.upscale_width = g.upscale_height = 0;
     free_dead();
+    // (what the GPU still uses is freed by the chain a few frames on: otherwise only FSR 3.1's next upscale freed it, and
+    // after the row went back to the game's upscaler its images stayed for the session)
+    if (!g.dead.empty()) temporal_later([] { free_dead(); });
 }
 
 bool upscale(VkCommandBuffer cmd, const Inputs& in) {
@@ -691,7 +698,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     run(P_ACCUMULATE,
         {exposure, tex(g.dilated_reactive_masks), tex(g.dilated_motion_vectors), tex(g.internal_upscaled[p]),
          tex(g.lanczos_lut), tex(g.farthest_depth_mip1), current_luma, tex(g.farthest_depth), color,
-         tex(g.internal_upscaled[q]), tex(g.output), tex(g.new_locks), cb_fsr},
+         tex(g.internal_upscaled[q]), in.output ? Resource{in.output} : tex(g.output), tex(g.new_locks), cb_fsr},
         groups(uw, 8), groups(uh, 8));
     g.parity = q;
     return true;
@@ -747,7 +754,8 @@ bool make_out_pipeline() {
     pi.setLayoutCount = 1, pi.pSetLayouts = &o.set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &o.layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof DLSS_OUT_COMP_SPV, mi.pCode = DLSS_OUT_COMP_SPV;
+    const auto spv = BUILTIN_SPV(DLSS_OUT_COMP_SPV);
+    mi.codeSize = spv.size, mi.pCode = spv.code;
     VkShaderModule m = VK_NULL_HANDLE;
     {
         IntelDriverGate gate;   // (released before shared_compute_pipeline, which takes the same lock)
@@ -798,8 +806,8 @@ bool fsr3_wanted() { return !fsr3_on_chain() && fsr3_chosen(); }
 // The chain's frame into the passes above: its colour (the network's input as it samples it), its depth reversed for FSR
 // (the chain's prep takes it so for an engine with fsr_depth), its motion toward the frame before in render pixels with the
 // skinned draws' own drawn over the camera's (vk_temporal.cpp actor_motion), and the jitter the host gave the camera. The
-// passes' picture (RGBA16F at the output size) is copied into the chain's output, which the chain squares back into the
-// network's output with dlss_out.comp, as fsr3_upscale's own last pass does.
+// passes' picture (RGBA16F at the output size) is copied into the chain's output. The existing perceptual path squares it
+// into the network's packed output; PsychoV35's linear HDR path writes it unchanged into matching RGBA16F output.
 namespace {
 struct ChainState {
     std::chrono::steady_clock::time_point last{};
@@ -828,10 +836,14 @@ bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
         logf("vk: fsr3 on the chain: the scene's projection is not one FSR takes");
         return false;
     }
-    if (!f.color.view || !f.depth.view || !f.motion.view || !f.output.image || f.output.format != VK_FORMAT_R16G16B16A16_SFLOAT)
+    const bool direct_out = f.output.view != VK_NULL_HANDLE && (f.output.usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0;
+    const bool output_format_ok = f.output.format == VK_FORMAT_R16G16B16A16_SFLOAT ||
+                                  (f.output.format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && direct_out);
+    if (!f.color.view || !f.depth.view || !f.motion.view || !f.output.image || !output_format_ok)
         return false;
     fsr3::Inputs ai;
     ai.color = f.color.view, ai.depth = f.depth.view, ai.motion = f.motion.view;
+    if (direct_out) ai.output = f.output.view;
     ai.render_width = f.render_w, ai.render_height = f.render_h;
     ai.upscale_width = f.output.width, ai.upscale_height = f.output.height;
     ai.jitter[0] = f.jitter[0], ai.jitter[1] = f.jitter[1];
@@ -848,14 +860,28 @@ bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     if (reactive::Mask m; reactive::mask(cmd, f.render_w, f.render_h, f.color.width, f.color.height, f.color.view, m))
         ai.reactive = m.view;
     if (!fsr3::upscale(cmd, ai)) return false;
-    const VkImage picture = fsr3::output_image();
-    if (!picture) return false;
-    full_barrier(cmd);   // (the accumulate and RCAS passes' writes, before the copy reads them)
-    VkImageCopy region{};
-    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.extent = {f.output.width, f.output.height, 1};
-    vkCmdCopyImage(cmd, picture, VK_IMAGE_LAYOUT_GENERAL, f.output.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+    if (!direct_out) {
+        const VkImage picture = fsr3::output_image();
+        if (!picture) return false;
+        const auto barrier = [&](VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                                 VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access) {
+            VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            b.srcStageMask = src_stage, b.srcAccessMask = src_access;
+            b.dstStageMask = dst_stage, b.dstAccessMask = dst_access;
+            VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            di.memoryBarrierCount = 1, di.pMemoryBarriers = &b;
+            vkCmdPipelineBarrier2(cmd, &di);
+        };
+        barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        VkImageCopy region{};
+        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.extent = {f.output.width, f.output.height, 1};
+        vkCmdCopyImage(cmd, picture, VK_IMAGE_LAYOUT_GENERAL, f.output.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+        barrier(VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    }
     if (++c.drawn % 600 == 0 || !c.told)
         logf("vk: fsr3 on the chain: %llu frames drawn, %ux%u -> %ux%u, jitter %+.3f %+.3f px of %u phases, depth %s",
              (unsigned long long)c.drawn, f.render_w, f.render_h, f.output.width, f.output.height, f.jitter[0], f.jitter[1],
@@ -865,12 +891,18 @@ bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
 }
 void chain_release() { fsr3::release(); }   // (the passes stay; their images are made again when FSR 3.1 draws next)
 uint64_t chain_memory() { return fsr3::memory(); }   // (its internal images, for the chain's status line)
-// (fsr_depth: its passes are built with FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH, scripts/fsr3_shaders.py; retry: an
+// The vendored passes are already compiled with HDR_COLOR_INPUT=1. Only PsychoV35 opts into
+// the chain's linear HDR preparation/output; keep Vanilla's existing perceptual path unchanged.
+bool chain_hdr() {
+    static const bool enabled = upscaler_rows::psychov35_compatibility(env_switch("RX_VK_PSYCHOV35_DLSS"));
+    return enabled && scene_tonemap_on();
+}
+// (fsr_depth: its passes are built with FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH, scripts/shaders.py fsr3; retry: an
 // evaluation that fails (no room for its constants in the frame's stream) leaves that frame to the network, and the next one
 // tries again. Named, so a field added to TemporalEngine cannot shift these into another)
 const TemporalEngine kChainEngine{.name = "AMD FSR 3.1", .short_name = "FSR 3.1", .start = chain_start,
                                   .prepare = chain_prepare, .evaluate = chain_evaluate, .release = chain_release,
-                                  .memory = chain_memory, .fsr_depth = true, .retry = true};
+                                  .memory = chain_memory, .hdr = chain_hdr, .fsr_depth = true, .retry = true};
 } // namespace
 
 const TemporalEngine* fsr3_engine() { return &kChainEngine; }
@@ -880,10 +912,10 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
     const bool upscaling = fsr3_wanted();
     if (!upscaling && !fsr3_inputs::wanted()) return false;
     if (!in || !in_view || !out || !out_view) return false;
+    if (!fsr3_inputs::colour_pair(in->format, out->format)) return false;
     // (another network of the upscale's shape, as temporal_upscale takes them: only the scene into the picture. The gameplay
     // networks sample the scene's B10G11R11 colour and write the B10G11R11 picture)
-    if (!known && (in->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
-                   (out->width >> out_level) <= in->width || !fsr3_inputs::is_scene(in)))
+    if (!known && ((out->width >> out_level) <= in->width || !fsr3_inputs::is_scene(in)))
         return false;
     fsr3_inputs::Frame f;
     if (!fsr3_inputs::prepare(cmd, in, in_view, f)) return upscaling ? fail("its inputs could not be made") : false;
@@ -935,6 +967,12 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
         logf("vk: fsr3 %ux%u -> %ux%u with assembled depth and camera motion (network %016llx; jitter %+.3f %+.3f px, "
              "%u phases)",
              f.width, f.height, ow, oh, (unsigned long long)key, f.jitter[0], f.jitter[1], ai.jitter_phases);
+    }
+    if (upscale_route::wanted()) {   // (the FPS counter's footer, upscale_route.h: FSR 3.1 drew the picture)
+        upscale_route::Sample r;
+        r.route = upscale_route::Route::Engine, r.engine = upscaler_rows::FSR3;
+        r.in_w = in->width, r.in_h = in->height, r.out_w = ow, r.out_h = oh;
+        upscale_route::publish(r);
     }
     return true;
 }

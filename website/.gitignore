@@ -5,3 +5,5 @@ dist/
 public/assets/
 public/branding/
 .wrangler/
+# Guide screenshots copied unchanged from docs/user/images/guide/.
+public/docs/user/images/guide/

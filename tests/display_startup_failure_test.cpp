@@ -8,9 +8,11 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "../host/launcher_startup.h"
 
 #define HOS_APP_ID "authored.app"
 #define HOS_GAME_TITLE "authored window"
+static const char* hos_game_title(const char* fallback) { return fallback; } // (host/hos_paths.h: no game folder here)
 using HANDLE = void*;
 constexpr int TRUE = 1, FALSE = 0;
 constexpr unsigned INFINITE = ~0u;
@@ -41,6 +43,7 @@ static void hos_log(const char* format, ...) {
     logs.emplace_back(text);
 }
 [[maybe_unused]] static void hos_log_flush() { ++flushes; }
+void hos_crash_clean_end(void) { require(flushes != 0, "clean-end mark before log flush"); }
 static const char* hos_sdl_error() { return "authored missing Vulkan loader"; }
 static int hos_sdl_load() { ++loads; return mode == "load_failure" || mode.starts_with("prepare_") ? 0 : 3; }
 static void hos_sdl_identity(const char*, const char*) {}
@@ -51,8 +54,16 @@ static int hos_sdl_init(unsigned flags) {
     return mode != "init_failure";
 }
 static int hos_sdl_desktop_size(int* w, int* h) { *w = 2560; *h = 1440; return 1; }
-static void* hos_sdl_window(const char*, int w, int h) {
+// Display metadata is inert here; the complete production init must reach it only after SDL init.
+[[maybe_unused]] static void hos_monitor_load() { require(inits == 1, "monitor settings read before SDL startup"); }
+[[maybe_unused]] static void refresh_monitors() { require(inits == 1, "monitor enumeration before SDL startup"); }
+[[maybe_unused]] static int hos_monitor_screen_size(int* w, int* h) {
+    require(inits == 1, "monitor dimensions read before SDL startup");
+    *w = 2560; *h = 1440; return 1;
+}
+static void* hos_sdl_window(const char*, int w, int h, int hidden) {
     require(w == 1280 && h == 720, "changed default window size");
+    require(hidden == (mode == "launcher_startup"), "wrong initial window visibility");
     ++windows;
     return mode == "window_failure" ? nullptr : &event_token;
 }
@@ -98,10 +109,17 @@ static void WaitForSingleObject(HANDLE h, unsigned timeout) {
     require(h == &game_token && timeout == INFINITE, "changed game-thread wait");
     ++waited;
 }
+static void hand_over(int, char**) {}   // (host/hos_main.c: started by itself in a version folder, the builder's to start)
+static int bc_claim() { return 0; }   // (host/builder_channel.c: the builder's channel ends kept; none here)
 static void load_longshot_env() {}
-static void hos_game_layout() {}   // (host/game_layout.c: the game folder's cache/ and logs/)
+static void profile_start_slot() {}   // (host/hos_main.c: the profile's start_slot handed on)
+static void hos_game_layout() {}   // (game/game_layout.c: the game folder's cache/ and logs/)
+static void hos_options_choose() {}   // (host/options_path.c: the settings file, the profile's)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)
 static void driver_cache_folder() {}   // (host/hos_main.c: the folder __GL_SHADER_DISK_CACHE_PATH names, made)
+static void driver_env_choose() {}   // (host/hos_main.c: RADV_FORCE_VRS_CONFIG_FILE dropped)
+static void hos_profiling_env() {}   // (host/profiling.c: HOS_PROFILE=1's switches)
+void hos_relaunch_keep_env() {}   // (host/hos_relaunch.c: whether the game was given a stderr, for a restart)
 
 #include "display_startup_actual.inc"
 
@@ -120,6 +138,14 @@ int main(int argc, char** argv) {
     mode = argc == 2 ? argv[1] : "";
     try {
         headless_setting(mode == "headless" ? "1" : mode == "headless_zero" ? "0" : nullptr);
+#ifdef _WIN32
+        require(_putenv_s("LONGSHOT_LAUNCHER_STARTUP", mode == "launcher_startup" ? "1" : "") == 0,
+                "authored launcher environment failed");
+#else
+        require((mode == "launcher_startup" ? setenv("LONGSHOT_LAUNCHER_STARTUP", "1", 1)
+                                            : unsetenv("LONGSHOT_LAUNCHER_STARTUP")) == 0,
+                "authored launcher environment failed");
+#endif
         char prepare_flag[] = "--prepare-shaders";
         char* prepare_argv[] = {argv[0], argv[1], prepare_flag, nullptr};
         char romfs_flag[] = "--romfs", user_flag[] = "--user";
@@ -146,7 +172,7 @@ int main(int argc, char** argv) {
                     "changed explicit headless/offscreen behavior");
             require(!loads && !inits && !windows && !visible_window_started && !flushes,
                     "explicit headless used the display");
-        } else if (mode == "visible_success" || mode == "headless_zero" || path_value) {   // (HOS_HEADLESS=0: off, a window)
+        } else if (mode == "visible_success" || mode == "launcher_startup" || mode == "headless_zero" || path_value) {
             require(status == 0 && threads == 1 && waited == 1 && loads && inits == 1 && windows == 1 &&
                     visible_window_started == 1 && !offscreen && !flushes && !sleeps,
                     "changed successful visible startup handshake");

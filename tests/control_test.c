@@ -2,9 +2,10 @@
    Unix socket on Linux, a named pipe on Windows. A thread stands in for the game (a controller read, then a present,
    every 2 ms; draws a frame as a case sets them), and the test is the client. tests/test_control.py builds and runs it.
 
-   control_test <folder> [quit | level | mem]: the cases, quit (a child serving while the parent asks it to quit), the
-   HOS_CONTROL_MEM levels, or the memory cases at the level in the environment. (Windows: quitserve <pipe> and
-   servefail <pipe> are the children those start.) */
+   control_test <folder> [quit | relaunch | level | mem | peersid]: the cases, quit (a child serving while the parent
+   asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, or the memory cases at the
+   level in the environment. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve <pipe>
+   and servefail <pipe> are the children those start.) */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -85,6 +86,12 @@ static int fake_frame_info(int64_t *replayed, int64_t *draws, int *w, int *h) {
     *replayed = fake_frame(), *draws = draws_total, *w = 1280, *h = 720;
     return 1;
 }
+static int picture_ready;
+static int fake_picture(HosControlPicture *out) {
+    if (!__atomic_load_n(&picture_ready, __ATOMIC_RELAXED)) return 0;
+    *out = (HosControlPicture){2560, 1440, 1920, 1080};
+    return 1;
+}
 typedef struct { char path[1100]; void (*done)(void *, int64_t, int); void *ctx; int64_t after; } Shot;
 static void *shot_thread(void *p) {
     Shot *s = (Shot *)p;
@@ -152,6 +159,14 @@ static void fake_quit(void) {
     _exit(0);
 #endif
 }
+static void fake_relaunch(void) {   /* (relaunch_case's child: its own exit code, after the bridge let go of the socket) */
+    fflush(NULL);
+#ifdef _WIN32
+    ExitProcess(7);
+#else
+    _exit(7);
+#endif
+}
 static const char *fake_renderer(void) { return "fake"; }
 static char save_root[1100];   /* (a fake save folder, made by the saves case; empty: not opened yet) */
 static int fake_save_root(char *out, size_t cap) {
@@ -161,7 +176,7 @@ static int fake_save_root(char *out, size_t cap) {
 }
 /* (OoT) the map and the teleport: a teleport asked for is taken by the game's thread at its next frame, as the player's
    update takes it, unless teleport_held (not in play: nobody takes it). Link is the child: destination 2 has no child map,
-   so it is refused, as hos_main.c's oot_teleport refuses it */
+   so it is refused, as game/oot_tools.c's oot_teleport refuses it */
 static const char *const dest_child[3] = {"KokiriForest_Child", "HyruleField_Child", NULL};
 static const char *const dest_adult[3] = {"KokiriForest_Adult", "HyruleField_Adult", "GerudoFortress_Adult"};
 static char fake_map_now[80];
@@ -180,7 +195,7 @@ static int fake_destination(int i, const char **child, const char **adult) {
     return 1;
 }
 /* (the age switch: asked as a teleport is, with teleport_asked = AGE_ASKED + 1 for the adult, + 0 the child; taken, Link
-   that age already: nothing done (result 2), else his age flips and the map reloads in it, as hos_main.c does.
+   that age already: nothing done (result 2), else his age flips and the map reloads in it, as game/oot_tools.c does.
    stale_age: the state's sample of the age is the other one, as an old sample can be) */
 enum { AGE_ASKED = 100 };
 static volatile int fake_child = 1, stale_age;
@@ -239,8 +254,8 @@ static HosControlGame game = {
     .mem_write = fake_mem_write, .save_root = fake_save_root, .log = fake_log, .quit = fake_quit,
     .renderer = fake_renderer, .version = "test", .map = fake_map, .destination = fake_destination,
     .teleport = fake_teleport, .teleport_result = fake_teleport_result, .teleport_cancel = fake_teleport_cancel,
-    .age = fake_age, .oot_state = fake_state, .oot_sample_ask = fake_sample_ask,
-    .oot_sample_cancel = fake_sample_cancel, .oot_sample = fake_sample};
+    .age = fake_age, .game_state = fake_state, .game_sample_ask = fake_sample_ask,
+    .game_sample_cancel = fake_sample_cancel, .game_sample = fake_sample, .picture = fake_picture};
 
 static void *game_thread(void *unused) {
     (void)unused;
@@ -498,6 +513,41 @@ static void quit_case(const char *folder) {
 #endif
 }
 
+/* relaunch: the reply comes first, then the bridge lets go of its socket and the game's relaunch runs (here: an exit
+   with its own code), so that the game started again can serve the same name */
+static void relaunch_case(const char *folder) {
+    transport_name(folder, "relaunch");
+#ifdef _WIN32
+    HANDLE child = spawn_self("relaunchserve", sock_path);
+#else
+    const pid_t child = fork();
+    if (child == 0) {
+        game.relaunch = fake_relaunch;
+        if (!hos_control_serve(sock_path, &game)) _exit(3);
+        start_thread(game_thread, NULL);
+        for (;;) pause();
+    }
+    struct stat st;
+    for (int i = 0; i < 500 && stat(sock_path, &st); i++) sleep_ms(2);
+#endif
+    Client *c = dial();
+    char line[4096];
+    ask(c, "{\"id\":11,\"cmd\":\"relaunch\"}\n", "11", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"relaunching\":true"));
+#ifdef _WIN32
+    CHECK(wait_exit(child, 5000) == 7);
+    hangup(c);
+    CHECK(CreateFileA(sock_path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL) == INVALID_HANDLE_VALUE);
+    puts("PASS: relaunch: the reply, then the game's relaunch, the pipe free for the next process");
+#else
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 7);
+    CHECK(stat(sock_path, &st) != 0);   /* (the socket removed: the next process binds it again) */
+    puts("PASS: relaunch: the reply, then the game's relaunch, the socket free for the next process");
+#endif
+}
+
 static void level_unit(void) {
     struct { const char *v; int lvl; } cases[] = {
         {NULL, 0}, {"", 0}, {"ro", 1}, {"RO", 1}, {"r", 1}, {"read", 1}, {"Read", 1},
@@ -577,7 +627,8 @@ static void mem_case(const char *folder) {
 }
 
 #ifdef _WIN32
-/* The pipe's DACL, read back through a client's handle: protected, one ACE, allowing this user alone */
+/* The pipe's DACL, read back through a client's handle: protected, one ACE, allowing this user alone (this run has no
+   HOS_CONTROL_PEER_SID and no AppContainer) */
 static void dacl_case(Client *c) {
     PACL dacl = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
@@ -598,6 +649,40 @@ static void dacl_case(Client *c) {
     LocalFree(sd);
     puts("PASS: the pipe's DACL: protected, one ACE, this user alone");
 }
+
+/* HOS_CONTROL_PEER_SID's check (host/control.c): a user's own SID, canonical, never a group or a well-known account */
+int hos_control_peer_sid_check(const char *s, char *why, size_t cap);   /* (host/control.c) */
+static void peer_sid_unit(void) {
+    static const char *const refused[] = {
+        NULL, "", "junk", "WD", "AU", "BU", "BA", "S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-544", "S-1-5-18",
+        "S-1-15-2-1", "S-1-5-21-1-2-3-500", "S-1-5-21-1-2-3-513", "S-1-5-21-1-2-1001", "S-1-5-21-1-2-3-4-1001",
+        " S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1001 ", "S-1-5-21-01-2-3-1001", "s-1-5-21-1-2-3-1001",
+        "S-1-5-21-1-2-3-1001;", "S-1-5-21-1-2-3-1001)(A;;GA;;;WD"};
+    char why[160];
+    for (unsigned i = 0; i < sizeof refused / sizeof *refused; i++) {
+        why[0] = 0;
+        CHECK(!hos_control_peer_sid_check(refused[i], why, sizeof why) && why[0]);
+    }
+    CHECK(!hos_control_peer_sid_check("S-1-1-0", why, sizeof why) && strstr(why, "Everyone"));
+    CHECK(!hos_control_peer_sid_check("S-1-5-32-544", why, sizeof why) && strstr(why, "Administrators"));
+    HANDLE token;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
+    DWORD64 info[64];
+    DWORD len = 0;
+    CHECK(GetTokenInformation(token, TokenUser, info, sizeof info, &len));
+    CloseHandle(token);
+    char *me = NULL;
+    CHECK(ConvertSidToStringSidA(((TOKEN_USER *)info)->User.Sid, &me));
+    PSID sid = ((TOKEN_USER *)info)->User.Sid;
+    if (!strncmp(me, "S-1-5-21-", 9) && *GetSidSubAuthorityCount(sid) == 5 && *GetSidSubAuthority(sid, 4) >= 1000) {
+        CHECK(hos_control_peer_sid_check(me, why, sizeof why));
+        puts("PASS: HOS_CONTROL_PEER_SID: this user's SID taken; groups, well-known and odd forms refused");
+    } else {
+        puts("PASS: HOS_CONTROL_PEER_SID: groups, well-known and odd forms refused (this user's SID is not a plain user's: "
+             "the accepting half skipped)");
+    }
+    LocalFree(me);
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -609,12 +694,23 @@ int main(int argc, char **argv) {
         start_thread(game_thread, NULL);
         for (;;) sleep_ms(1000);
     }
+    if (argc > 3 && !strcmp(argv[2], "relaunchserve")) {   /* (relaunch_case's child) */
+        snprintf(sock_path, sizeof sock_path, "%s", argv[3]);
+        game.relaunch = fake_relaunch;
+        if (!hos_control_serve(sock_path, &game)) return 3;
+        start_thread(game_thread, NULL);
+        for (;;) sleep_ms(1000);
+    }
     if (argc > 3 && !strcmp(argv[2], "servefail")) {   /* (a second bridge on a name in use: refused) */
         snprintf(sock_path, sizeof sock_path, "%s", argv[3]);
         return hos_control_serve(sock_path, &game) ? 0 : 3;
     }
 #endif
+#ifdef _WIN32
+    if (argc > 2 && !strcmp(argv[2], "peersid")) return peer_sid_unit(), 0;
+#endif
     if (argc > 2 && !strcmp(argv[2], "quit")) return quit_case(argv[1]), 0;
+    if (argc > 2 && !strcmp(argv[2], "relaunch")) return relaunch_case(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "level")) return level_unit(), 0;
     if (argc > 2 && !strcmp(argv[2], "mem")) return mem_case(argv[1]), 0;
     static char line[70000];
@@ -667,6 +763,11 @@ int main(int argc, char **argv) {
     ask(c, "{\"id\":1,\"cmd\":\"status\"}\n", "1", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ok\":true") && strstr(line, "\"frame\":") && strstr(line, "\"version\":\"test\"") &&
           strstr(line, "\"renderer\":\"fake\"") && strstr(line, "\"window\":{\"width\":1280,\"height\":720}"));
+    CHECK(strstr(line, "\"game_picture\":null"));
+    __atomic_store_n(&picture_ready, 1, __ATOMIC_RELAXED);
+    ask(c, "{\"id\":\"picture\",\"cmd\":\"status\"}\n", "\"picture\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"window\":{\"width\":1280,\"height\":720}") &&
+          strstr(line, "\"game_picture\":{\"texture_width\":2560,\"texture_height\":1440,\"width\":1920,\"height\":1080}"));
     puts("PASS: status");
 
     /* malformed requests: an error, and the connection goes on */
@@ -674,6 +775,9 @@ int main(int argc, char **argv) {
     CHECK(hear(c, line, sizeof line, 2000) && strstr(line, "\"id\":null") && strstr(line, "\"error\":\"bad_json\""));
     ask(c, "{\"id\":\"x\",\"cmd\":\"fly\"}\n", "\"x\"", line, sizeof line, 2000);
     CHECK(strstr(line, "\"error\":\"unknown_cmd\""));
+    /* (a game that cannot start again: relaunch refused, and the connection goes on) */
+    ask(c, "{\"id\":\"r\",\"cmd\":\"relaunch\"}\n", "\"r\"", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"error\":\"unavailable\""));
     say(c, "[1,2]\n");
     CHECK(hear(c, line, sizeof line, 2000) && strstr(line, "\"error\":\"bad_request\""));
     ask(c, "{\"id\":{\"a\":[1,true]}}\n", "{\"a\":[1,true]}", line, sizeof line, 2000);

@@ -1,10 +1,16 @@
-"""A client for the game's control bridge (host/control.c, docs/control.md): start the game with HOS_CONTROL=<socket>, then
-steer it and read its state from a shell, a test or a coding agent. Standard library only.
+"""The control bridge's command line (host/control.c, docs/dev/reference/control-bridge.md): start the game with the bridge
+on, then steer it and read its state from a shell, a test or a coding agent. The client itself, which tools import, is
+scripts/longshot_bridge.py. Standard library only.
 
     python -I scripts/longshot_ctl.py [--sock S] [--json] COMMAND ...
+    --run DIR COMMAND ...                       re-attach using the run's manifest instead of a socket
+    runs [ROOT] / --run DIR show / finish       list runs, show one, mark an orphaned dead run finished
+    --run DIR stop [--timeout 10] [--terminate] quit, wait for its owner to reap it; force only when requested
+    --run DIR log [--lines 100|--since CURSOR] [--expect TEXT [--regex]]  bounded run log reads
 
     launch GAME_DIR [--data DIR] [--headless]   start the game with the bridge on; prints the socket's path
            [--save FOLDER [--slot NN]]          a copy of a save folder (one slot of it) as the run's saves
+           [--repo-save NAME [--repo DIR]]      its slot_00 from the repository (assets/saves/NAME) instead
     status                                      frame, fps, draws, state, window, version, OoT snapshot
     press A+B [--frames 8] [--exclusive]        buttons held for some frames (the reply once they are let go)
     stick L 0 1 [--frames 60]                   a stick at x, y (-1 to 1)
@@ -17,11 +23,14 @@ steer it and read its state from a shell, a test or a coding agent. Standard lib
     age [child|adult] [--arrive SECS]           (OoT) the Debug tab's Switch age (none: the other age), reloading the map
     option get [NAME]  /  option set NAME VALUE the Insert menu's settings
     saves  /  slots [--thumbs DIR]              the save folder the game uses; its slots, newest first
+    saves --repo [DIR]                          the saves in the repository (no game): names, README first lines
     watch [--events present,state,log,map,oot] [--every 60] [--log TEXT] [--count N]
           [--flags NAME,0xHASH,...] [--changes]    oot: watched values and changed flags
     mem read ADDR SIZE [--format hex|u8|u16|u32|u64|f32]   read guest memory (HOS_CONTROL_MEM=ro or rw)
     mem write ADDR HEX                          write guest memory (HOS_CONTROL_MEM=rw); aliases: ro->r/read, rw->readwrite
     quit                                        the game exits
+    relaunch [--timeout 120]                    the game starts again (the Insert menu's Restart now), with the same
+                                                command and environment; back when its bridge answers again
     raw '{"cmd": "status"}'                     any request
 
 The socket defaults to $HOS_CONTROL. Plain lines by default, --json for the replies as they come. Exit status: 0 done,
@@ -29,123 +38,15 @@ The socket defaults to $HOS_CONTROL. Plain lines by default, --json for the repl
 """
 import argparse
 import json
+import math
 import os
 import re
-import socket
-import stat
-import subprocess
 import sys
-import tempfile
 import time
 
-WINDOWS = os.name == "nt"
-
-
-class Failed(Exception):
-    def __init__(self, message, code=1):
-        super().__init__(message)
-        self.code = code
-
-
-class Bridge:
-    """One connection: requests with ids, replies matched to them, events kept for watch"""
-
-    def __init__(self, path, timeout=10.0):
-        self.path, self.next_id, self.pending = path, 0, b""
-        try:
-            if WINDOWS:
-                name = path if path.startswith("\\\\.\\pipe\\") else "\\\\.\\pipe\\" + path
-                self.sock = None
-                deadline = time.monotonic() + timeout
-                while True:   # (the bridge keeps one instance waiting: a busy pipe is waited for)
-                    try:
-                        self.pipe = open(name, "r+b", buffering=0)
-                        break
-                    except OSError as e:
-                        # (busy: winerror 231, ERROR_PIPE_BUSY; missing pipes are not waited for)
-                        if getattr(e, "winerror", 0) != 231 or time.monotonic() > deadline:
-                            raise
-                        time.sleep(0.02)
-            else:
-                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                self.sock.settimeout(timeout)
-                self.sock.connect(path)
-        except OSError as e:
-            raise Failed("no game listens on %s (%s)" % (path, e.strerror or e), 2)
-
-    def close(self):
-        (self.sock or self.pipe).close()
-
-    def send(self, obj):
-        data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
-        if self.sock:
-            self.sock.sendall(data)
-        else:
-            self.pipe.write(data)
-
-    def line(self, timeout):
-        """The next line as an object; None when the game went away"""
-        deadline = time.monotonic() + timeout
-        while b"\n" not in self.pending:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise Failed("no answer from the game in %.0f s" % timeout, 3)
-            try:
-                if self.sock:
-                    self.sock.settimeout(left)
-                    chunk = self.sock.recv(65536)
-                else:
-                    chunk = self._pipe_read(left)
-                    if chunk is None:
-                        continue
-            except socket.timeout:
-                raise Failed("no answer from the game in %.0f s" % timeout, 3)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                return None
-            self.pending += chunk
-        text, self.pending = self.pending.split(b"\n", 1)
-        return json.loads(text.decode("utf-8", "replace"))
-
-    def _pipe_read(self, left):
-        """(Windows) what the pipe holds, after waiting up to `left` seconds for some: None for nothing yet, b"" when the
-        bridge's end closed. PeekNamedPipe and then a read of only what is there: a read that blocks would hold the
-        handle's writes too (one synchronous handle)"""
-        import ctypes
-        import msvcrt
-        handle = msvcrt.get_osfhandle(self.pipe.fileno())
-        avail = ctypes.c_ulong(0)
-        end = time.monotonic() + min(left, 0.05)
-        while True:
-            if not ctypes.windll.kernel32.PeekNamedPipe(ctypes.c_void_p(handle), None, 0, None, ctypes.byref(avail), None):
-                return b""
-            if avail.value:
-                return self.pipe.read(avail.value)
-            if time.monotonic() >= end:
-                return None
-            time.sleep(0.002)
-
-    def request(self, cmd, timeout=None, **args):
-        """The reply to one request (events that come meanwhile are dropped). Without a timeout the bridge's own default
-        holds (for an input: 30 s plus its frames at 10 fps, so a long one can take hours): the client then waits as
-        long as the bridge can (an hour at most), unless the connection ends"""
-        self.next_id += 1
-        rid = self.next_id
-        req = {"id": rid, "cmd": cmd}
-        req.update({k: v for k, v in args.items() if v is not None})
-        if timeout is not None:
-            req["timeout"] = timeout
-        self.send(req)
-        wait = (timeout if timeout is not None else 3600 if cmd in ("press", "stick", "sequence") else 60) + 10
-        while True:
-            msg = self.line(wait)
-            if msg is None:
-                if cmd == "quit":
-                    return {"id": rid, "ok": True, "quitting": True}
-                raise Failed("the game closed the connection", 2)
-            if msg.get("id") == rid and "ok" in msg:
-                return msg
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from longshot_bridge import (Bridge, Failed, Session, check, list_runs, relaunch, repo_save_names,  # noqa: E402
+                             repo_saves_dir, start_session)
 
 
 def plain_text(text):
@@ -221,19 +122,31 @@ def format_bytes(data, fmt):
     return " ".join(("%g" if fmt == "f32" else "%d") % v for v in out)
 
 
+def repo_saves_list(repo=None):
+    """[{name, title (its README's first line), path}] of the repo saves"""
+    out = []
+    for n in repo_save_names(repo):
+        path = os.path.join(repo_saves_dir(repo), n)
+        title = ""
+        try:
+            with open(os.path.join(path, "README.md"), encoding="utf-8", errors="replace") as f:
+                title = f.readline(512).strip()
+        except OSError:
+            pass
+        out.append({"name": n, "title": title, "path": path})
+    return out
+
+
 def connect(a, timeout=10.0):
+    if getattr(a, "run", None):
+        if a.sock:
+            raise Failed("--run and --sock are alternatives", 2)
+        return Session.attach(a.run).connect(timeout)
     path = a.sock or os.environ.get("HOS_CONTROL")
     if not path:
         raise Failed("no socket: give --sock PATH or set HOS_CONTROL (longshot_ctl.py launch GAME_DIR starts a game "
                      "with the bridge on and prints its socket)", 2)
     return Bridge(path, timeout)
-
-
-def check(reply):
-    if not reply.get("ok"):
-        code = 3 if reply.get("error") == "timeout" else 1
-        raise Failed("%s: %s" % (reply.get("error", "error"), reply.get("message", "")), code)
-    return reply
 
 
 def show(a, reply, plain):
@@ -246,6 +159,33 @@ def show(a, reply, plain):
 def run(a):
     if a.command == "launch":
         return launch(a)
+    if a.command == "runs":
+        show(a, list_runs(a.root), lambda rows: "\n".join("%s  %s" % (r["state"], r["run"]) for r in rows))
+        return 0
+    if a.command in ("show", "finish", "stop", "log"):
+        if not a.run:
+            raise Failed("%s needs --run DIR" % a.command, 2)
+        session = Session(a.run)
+        if a.command == "show":
+            result = session.info()
+        elif a.command == "finish":
+            result = session.finish()
+        elif a.command == "stop":
+            result = session.stop(a.timeout, terminate=a.terminate)
+        elif a.expect is not None:
+            if a.since is None:
+                raise Failed("log --expect needs --since CURSOR", 2)
+            result = session.expect_log(a.expect, a.since, a.timeout, regex=a.regex, limit=a.bytes)
+        else:
+            result = session.log(lines=a.lines, since=a.since, limit=a.bytes)
+        show(a, result, lambda r: "\n".join(plain_text(s) for s in r["text"].split("\n")) if "text" in r
+             else json.dumps(r, indent=2))
+        return 3 if a.command == "stop" and not result.get("process_exited") else 0
+    if a.command == "saves" and a.repo is not None:
+        rows = repo_saves_list(a.repo or None)
+        show(a, rows, lambda rows: "\n".join("%-28s %s" % (r["name"], plain_text(r["title"])) for r in rows) or
+             "no saves in %s" % repo_saves_dir(a.repo or None))
+        return 0
     if a.command == "mem":
         a.addr = addr_of(a.addr)
         if a.action == "read":
@@ -269,7 +209,7 @@ def run(a):
                 " (%s%s)" % (plain_text(g.get("age", "?")), ", " + flags if flags else "") if g else "",
                 plain_text(r.get("version", ""))) + ("\ngame   " + json.dumps(g, ensure_ascii=True) if g else ""))
         elif a.command in ("press", "stick", "sequence"):
-            args = {"exclusive": True if a.exclusive else None, "wait": False if a.no_wait else None}
+            args = {"exclusive": a.exclusive, "wait": False if a.no_wait else None}
             if a.command == "press":
                 args.update(buttons=a.buttons, frames=a.frames, at=a.at)
             elif a.command == "stick":
@@ -371,6 +311,9 @@ def run(a):
                 print(slots_text(r))
         elif a.command == "quit":
             show(a, check(b.request("quit")), lambda r: "quitting")
+        elif a.command == "relaunch":
+            st = relaunch(b, a.timeout)
+            show(a, st, lambda r: "relaunched: answering again after %.1f s (uptime %.1f s)" % (r["after_s"], r["uptime"]))
         elif a.command == "raw":
             req = json.loads(a.request)
             b.next_id += 1
@@ -419,133 +362,68 @@ def run(a):
         b.close()
 
 
-# (the one account the runtime has, host/nn_applet.c user_uid: its saves are <data>/longshot/save/<this>)
-SAVE_USER = "5a3c9e1f0b7d24680000000000000001"
-
-
-def slot_name(text):
-    """03, 3 or slot_03 -> slot_03"""
-    t = text[5:] if text.lower().startswith("slot_") else text
-    if not t.isdigit() or len(t) > 2:
-        raise Failed("--slot: a slot number, 03 or slot_03", 2)
-    return "slot_%02d" % int(t)
-
-
-def plain_tree(path):
-    """Refused (Failed) when path or anything under it is a link or not a plain file or folder: a save from elsewhere could
-    hold a link to one of this user's files, which the copy would read and the game then write through"""
-    for top, dirs, files in os.walk(path):
-        for n in [top] + [os.path.join(top, d) for d in dirs] + [os.path.join(top, f) for f in files]:
-            st = os.lstat(n)
-            if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
-                raise Failed("--save: %s is a link or not a plain file: refused" % n, 2)
-
-
-def copy_save(src, data, slot=None):
-    """A save folder (account.sav, option.sav, slot_NN/) copied to where the game reads it in the data folder; with slot,
-    that slot alone (so Continue loads it). The source is only read, and holds plain files and folders only (no links).
-    Returns the destination"""
-    import shutil
-    src = os.path.abspath(src)
-    if os.path.islink(src) or not os.path.isdir(src):
-        raise Failed("--save: %s is not a folder" % src, 2)
-    plain_tree(src)
-    names = os.listdir(src)
-    slots = sorted(n for n in names if n.startswith("slot_") and os.path.isdir(os.path.join(src, n)))
-    if not slots or not ({"account.sav", "option.sav"} & set(names)):
-        raise Failed("--save: %s does not look like a save folder (account.sav or option.sav, and slot_NN folders): "
-                     "it is <data>/longshot/save/<user id>" % src, 2)
-    if slot is not None:
-        slot = slot_name(slot)
-        if slot not in slots:
-            raise Failed("--save: %s has no %s (it has %s)" % (src, slot, ", ".join(slots)), 2)
-    dest = os.path.join(os.path.abspath(data), "longshot", "save", SAVE_USER)
-    if os.path.exists(dest) and os.listdir(dest):
-        raise Failed("--save: %s already holds saves: give an empty --data (or none: the run folder's own)" % dest, 2)
-    os.makedirs(dest, exist_ok=True)
-    for n in names:
-        p = os.path.join(src, n)
-        if n.startswith("slot_") and os.path.isdir(p):
-            if slot is None or n == slot:
-                shutil.copytree(p, os.path.join(dest, n), symlinks=True)   # (none: plain_tree; never followed)
-        elif os.path.isfile(p):
-            shutil.copy2(p, os.path.join(dest, n), follow_symlinks=False)
-    return dest
-
-
 def launch(a):
-    """The game in GAME_DIR with HOS_CONTROL set, its socket in a run folder of its own; waits until it answers"""
-    game = os.path.abspath(a.game_dir)
-    exe = os.path.join(game, "longshot.exe" if WINDOWS else "longshot")
-    if not os.path.isfile(exe):
-        raise Failed("no game at %s" % exe, 2)
-    run_dir = os.path.abspath(a.run) if a.run else tempfile.mkdtemp(prefix="longshot-control-",
-                                                                     dir=os.environ.get("XDG_RUNTIME_DIR") or None)
-    os.makedirs(run_dir, mode=0o700, exist_ok=True)
-    sock = a.sock or ("longshot-control-%d" % os.getpid() if WINDOWS else os.path.join(run_dir, "control.sock"))
-    if not WINDOWS:
-        sock = os.path.abspath(sock)   # (the game runs in its own folder: a relative path would be bound there)
-    env = dict(os.environ, HOS_CONTROL=sock)
-    if a.slot and not a.save:
-        raise Failed("--slot goes with --save", 2)
-    data = a.data or (os.path.join(run_dir, "data") if a.save else None)
-    if a.save:
-        if WINDOWS:
-            raise Failed("--save: Linux only (on Windows the game keeps its saves in its own folder)", 2)
-        copy_save(a.save, data, a.slot)
-    if data:
-        env["XDG_DATA_HOME"] = os.path.abspath(data)
-    if a.headless:
-        env["HOS_HEADLESS"] = "1"
+    changes = {}
     for kv in a.env:
         if "=" not in kv:
             raise Failed("--env NAME=VALUE", 2)
         k, v = kv.split("=", 1)
-        env[k] = v
-    log = os.path.join(run_dir, "log.txt")
-    with open(log, "wb") as out:
-        kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
-        p = subprocess.Popen([exe], cwd=game, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **kw)
-    deadline = time.monotonic() + a.timeout
-    while True:
-        if p.poll() is not None:
-            raise Failed("the game ended (%d) before its bridge answered: %s" % (p.returncode, log), 2)
-        try:
-            b = Bridge(sock, 5)
-            r = b.request("status")
-            b.close()
-            if r.get("ok"):
-                break
-        except Failed:
-            pass
-        if time.monotonic() > deadline:
-            raise Failed("the game's bridge did not answer in %.0f s: %s" % (a.timeout, log), 3)
-        time.sleep(0.2)
-    info = {"socket": sock, "pid": p.pid, "run": run_dir, "log": log}
-    print(json.dumps(info) if a.json else sock)
+        changes[k] = v
+    session = start_session(a.game_dir, run=a.run, root=a.root, exe=a.exe, image=a.image, romfs=a.romfs, user=a.user,
+                            cwd=a.cwd, data=a.data, save=a.save, slot=a.slot, profile=a.profile, headless=a.headless,
+                            sock=a.sock, env=changes, ready=a.ready, timeout=a.timeout,
+                            wrapper=json.loads(a.wrapper) if a.wrapper else None, repo_save=a.repo_save, repo=a.repo,
+                            options=a.options)
+    info = session.info()
+    print(json.dumps(info) if a.json else info["socket"])
     return 0
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--sock", help="the bridge's socket (default $HOS_CONTROL)")
+    p.add_argument("--run", help="an existing run folder to re-attach to")
     p.add_argument("--json", action="store_true", help="the replies as JSON lines")
     sub = p.add_subparsers(dest="command", required=True)
+
+    def finite_float(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise argparse.ArgumentTypeError("expected a finite number")
+        return value
 
     def inputs(q):
         q.add_argument("--frames", type=int, default=8)
         q.add_argument("--at", type=int, default=0, help="frames from the next controller read")
-        q.add_argument("--exclusive", action="store_true", help="the player's own devices left out meanwhile")
+        q.add_argument("--exclusive", action=argparse.BooleanOptionalAction, default=None,
+                       help="the player's own devices left out meanwhile (default for test runs)")
         q.add_argument("--no-wait", action="store_true", help="reply as soon as it is queued")
-        q.add_argument("--timeout", type=float)
+        q.add_argument("--timeout", type=finite_float)
 
     q = sub.add_parser("launch", help="start a game folder with the bridge on")
     q.add_argument("game_dir")
-    q.add_argument("--data", help="XDG_DATA_HOME for the run (its saves)")
-    q.add_argument("--save", help="a save folder (<data>/longshot/save/<user id>) copied in first (Linux); the source is "
-                                  "only read")
+    q.add_argument("--exe", help="the game executable, instead of finding it in GAME_DIR")
+    q.add_argument("--image", help="an explicit image.bin (the game's positional image argument)")
+    q.add_argument("--romfs", help="the game's --romfs folder")
+    q.add_argument("--user", help="the game's --user folder (its recordings, the mouse's sensitivity; not its saves or "
+                   "settings, which are its profile's)")
+    q.add_argument("--data", help="XDG_DATA_HOME for the run (its user folder on Linux)")
+    q.add_argument("--options", metavar="FILE", help="the run's settings (longshot_options.ini's lines), copied as its "
+                   "profile's settings.ini")
+    which = q.add_mutually_exclusive_group()
+    which.add_argument("--save", help="a save folder (<profile>/saves/save/<user id>, or <data>/longshot/save/<user id>) "
+                                  "copied into the run's profile first; the source is only read")
+    which.add_argument("--repo-save", metavar="NAME", help="a save in the repository (assets/saves/NAME): its slot_00 "
+                       "alone copied in first, as --save (the game makes account.sav and option.sav)")
+    q.add_argument("--repo", metavar="DIR", help="with --repo-save: the checkout whose assets/saves it is in (default this "
+                   "script's)")
     q.add_argument("--slot", help="with --save: that slot alone (03 or slot_03), so Continue loads it")
-    q.add_argument("--run", help="the run folder (socket, log, shots); default a new one")
+    q.add_argument("--run", default=argparse.SUPPRESS, help="a new or empty run folder")
+    q.add_argument("--root", help="parent for unique run folders (default runs/control in the development folder)")
+    q.add_argument("--profile", choices=["default", "test"], default="default")
+    q.add_argument("--ready", choices=["bridge", "present", "play"], default="bridge")
+    q.add_argument("--cwd", help="working/cache folder; needs --image")
+    q.add_argument("--wrapper", help="JSON argv prefix around the lifetime supervisor, for admission")
     q.add_argument("--headless", action="store_true")
     q.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
     q.add_argument("--timeout", type=float, default=600, help="seconds to wait for the bridge (shaders may be prepared first)")
@@ -555,28 +433,28 @@ def main(argv=None):
     inputs(q)
     q = sub.add_parser("stick")
     q.add_argument("which", choices=["L", "R", "l", "r"])
-    q.add_argument("x", type=float)
-    q.add_argument("y", type=float)
+    q.add_argument("x", type=finite_float)
+    q.add_argument("y", type=finite_float)
     inputs(q)
     q = sub.add_parser("sequence")
     q.add_argument("script", help="<at>:<buttons>[/<frames>],...")
     q.add_argument("--hos", action="store_true", help="times in seconds and holds in ms, as HOS_INPUT_SCRIPT")
-    q.add_argument("--exclusive", action="store_true")
+    q.add_argument("--exclusive", action=argparse.BooleanOptionalAction, default=None)
     q.add_argument("--no-wait", action="store_true")
-    q.add_argument("--timeout", type=float)
+    q.add_argument("--timeout", type=finite_float)
     q = sub.add_parser("release", help="let go of this client's queued inputs and those of clients gone")
     q.add_argument("--all", action="store_true", help="every client's, also those still connected")
     q = sub.add_parser("shot")
     q.add_argument("path", nargs="?")
     q.add_argument("--after", type=int, help="the first present after this frame")
-    q.add_argument("--timeout", type=float)
+    q.add_argument("--timeout", type=finite_float)
     q = sub.add_parser("wait")
     q.add_argument("event", choices=["present", "frame", "in_play", "state", "loading_start", "loading_end", "change", "map"])
     q.add_argument("--frames", type=int)
     q.add_argument("--frame", type=int)
     q.add_argument("--state")
     q.add_argument("--map", help="map: until the game is in this map (default: any other map than now)")
-    q.add_argument("--timeout", type=float, default=60)
+    q.add_argument("--timeout", type=finite_float, default=60)
     q = sub.add_parser("option")
     q.add_argument("action", choices=["get", "set"])
     q.add_argument("name", nargs="?")
@@ -597,21 +475,39 @@ def main(argv=None):
                    help="read: how to print the bytes")
     q = sub.add_parser("teleport", help="(OoT) the debug teleport: a destination's index or map; none lists them")
     q.add_argument("to", nargs="?")
-    q.add_argument("--timeout", type=float, default=10, help="seconds for the game to take it (it does in play)")
-    q.add_argument("--arrive", type=float, metavar="SECS", help="then wait up to SECS until the game is in the map")
+    q.add_argument("--timeout", type=finite_float, default=10, help="seconds for the game to take it (it does in play)")
+    q.add_argument("--arrive", type=finite_float, metavar="SECS", help="then wait up to SECS until the game is in the map")
     q.add_argument("--no-wait", action="store_true", help="reply once asked, without whether the game took it")
     q = sub.add_parser("age", help="(OoT) the Debug tab's Switch age: child or adult (none: the other age)")
     q.add_argument("to", nargs="?", choices=["child", "adult"])
-    q.add_argument("--timeout", type=float, default=10, help="seconds for the game to take it (it does in play)")
-    q.add_argument("--arrive", type=float, metavar="SECS", help="then wait up to SECS until the map has reloaded (its "
+    q.add_argument("--timeout", type=finite_float, default=10, help="seconds for the game to take it (it does in play)")
+    q.add_argument("--arrive", type=finite_float, metavar="SECS", help="then wait up to SECS until the map has reloaded (its "
                    "load ended)")
     q.add_argument("--no-wait", action="store_true", help="reply once asked, without whether the game took it")
-    sub.add_parser("saves", help="the save folder the game uses: its files, newest slot first")
+    q = sub.add_parser("saves", help="the save folder the game uses: its files, newest slot first")
+    q.add_argument("--repo", nargs="?", const="", metavar="DIR", help="the saves in the repository instead (assets/saves, "
+                   "no game needed): each with its README's first line; DIR another checkout")
     q = sub.add_parser("slots", help="the save slots: last written, sizes, scene; * the newest (Continue's)")
     q.add_argument("--thumbs", metavar="DIR", help="each slot's file-select picture written there as slot_NN.jpg")
     sub.add_parser("quit")
+    q = sub.add_parser("relaunch", help="the game starts again (the Insert menu's Restart now); back when it answers")
+    q.add_argument("--timeout", type=float, default=120, help="seconds for the game started again to answer")
     q = sub.add_parser("raw")
     q.add_argument("request", help="a JSON request object")
+    q = sub.add_parser("runs", help="list run manifests under a root")
+    q.add_argument("root", nargs="?")
+    sub.add_parser("show", help="show --run's manifest")
+    sub.add_parser("finish", help="mark an orphaned dead run finished (exit code unknown)")
+    q = sub.add_parser("stop", help="ask --run's owner to quit and wait; never kill an externally attached process")
+    q.add_argument("--timeout", type=float, default=10)
+    q.add_argument("--terminate", action="store_true", help="allow the original owner to terminate, then kill, its child")
+    q = sub.add_parser("log", help="read --run's log without a bridge command")
+    q.add_argument("--lines", type=int, default=100)
+    q.add_argument("--since", type=int, help="byte cursor returned by the previous read")
+    q.add_argument("--bytes", type=int, default=65536, help="read/output bound, at most 1048576")
+    q.add_argument("--expect", help="wait for text after --since")
+    q.add_argument("--regex", action="store_true")
+    q.add_argument("--timeout", type=float, default=10)
     a = p.parse_args(argv)
     try:
         return run(a)
@@ -623,6 +519,9 @@ def main(argv=None):
         return 2
     except json.JSONDecodeError as e:
         print("longshot_ctl: not JSON: %s" % e, file=sys.stderr)
+        return 2
+    except OSError as e:
+        print("longshot_ctl: %s" % e, file=sys.stderr)
         return 2
 
 

@@ -129,6 +129,7 @@ pub extern "C" fn game_init() -> c_int {
         loader.set_list_sink(Box::new(mods_store::set_mods));
     }
     loader.scan();
+    host_sys::start::mark(c"mods_found");
     // (the save profile before the game reads a save: a mod's own keeps the player's saves unopened)
     let saves = runtime::choose_saves(&loader);
     // (the title skip before the game reads its title graph: Skip title screen's row, or the launcher's slot)

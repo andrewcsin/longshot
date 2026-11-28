@@ -490,9 +490,26 @@ pub fn frame(main: &MainThread, frame: u64) {
         let Runtime { services, loader, scripts, control, .. } = rt;
         control.frame(main, frame, services, loader, scripts);
     });
+    start_marks();
     // (the game's test mode ended: the game quits with its exit code, the runtime let go)
     if let Some(code) = crate::mod_tests::take_exit() {
         host_sys::run::quit(code);
+    }
+}
+
+/// The start-up timeline's last marks: the runtime made and its mods started (its first frame), and the first frame in
+/// play, which writes the timeline's line (`host/start_timeline.h`).
+fn start_marks() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static PLAY: AtomicBool = AtomicBool::new(false);
+    if !STARTED.swap(true, Ordering::Relaxed) {
+        host_sys::start::mark(c"mods_started");
+    }
+    if !PLAY.load(Ordering::Relaxed) && game_core::state::read().is_some_and(|s| s.mode == game_core::state::Mode::Play)
+    {
+        PLAY.store(true, Ordering::Relaxed);
+        host_sys::start::mark(c"play");
     }
 }
 

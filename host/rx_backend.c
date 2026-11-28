@@ -4,6 +4,7 @@
    renderer's functions, gpu/render, which is built no more), and nothing is drawn (logged). */
 #include "hos.h"
 #include "romfs.h"
+#include "start_timeline.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -720,6 +721,7 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         return NULL;
     }
     vk_module = m;
+    hos_start_mark("renderer");   /* (its library loaded) */
     (void)InterlockedExchangePointer((PVOID *)&texture_decoder, (void *)GetProcAddress(m, "mkwvk_texture_decode"));   /* (longshot) */
     mkwvk_init_fn init = (mkwvk_init_fn)(void *)GetProcAddress(m, "mkwvk_init");
     if (!init) {
@@ -901,6 +903,8 @@ static void nvn_present_with_generation(const nvn_tex *t, const int crop[4], uin
     if (t) {
         void hos_display_first_frame(void);
         hos_display_first_frame();
+        static int framed;   /* (the first frame the game presents: host/start_timeline.h) */
+        if (!framed) framed = 1, hos_start_mark("frame");
     }
     if (vk && generation && vk->nvn_present_trial) vk->nvn_present_trial(t, crop, generation);
     else if (vk) vk->nvn_present(t, crop);

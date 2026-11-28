@@ -427,6 +427,21 @@ pub mod fpe {
     }
 }
 
+pub mod start {
+    //! The start-up timeline's marks (`host/start_timeline.h`, docs/dev/reference/profiling.md).
+
+    /// The stage `key` (`[a-z0-9_]`) of the start reached now; a key marked again keeps its first time.
+    pub fn mark(key: &'static core::ffi::CStr) {
+        #[cfg(not(feature = "fake"))]
+        // SAFETY: a static NUL-terminated string, kept by the host as it is.
+        unsafe {
+            crate::ffi::hos_start_mark(key.as_ptr());
+        }
+        #[cfg(feature = "fake")]
+        let _ = key;
+    }
+}
+
 /// The game's log (`longshot_log.txt`).
 pub mod log {
     /// A line's level, as the host's `HOS_LOG_*`.

@@ -183,7 +183,8 @@ beside the game.
 A change to the pinned DLSS release updates `scripts/fetch.py` (`DLSS_COMMIT` and its table), `tests/test_ngx_sdk.py`
 and the release named in the Longshot Launcher's license text (`App/ViewModels/SettingsStepViewModel.cs` in
 MagicBeanDev/LongshotLauncher). A change to the pinned Streamline release updates `scripts/sl_sdk.py` (`VERSION`, the
-zip's SHA-256 and its tables) and `tests/test_sl_sdk.py`.
+zip's SHA-256 and its tables), the builder's (`builder/crates/build-driver/src/runtimes.rs`: `SL_REPO`, `SL_HEADERS`)
+and `tests/test_sl_sdk.py`, which checks they agree.
 
 ## 4. Build a game folder from your dump
 

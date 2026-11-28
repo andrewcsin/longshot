@@ -9,13 +9,14 @@
 // It is one function expression (no `;` after it), called once a mod with:
 //
 //   native  the host's part (game/crates/script/src/natives.rs, the "ui" group): commit(ops) -> bool, onEvents(fn),
-//           frameCpuMs() (the mod's script CPU this frame so far, the render slice's; null or absent: the wall clock),
-//           and when the host has them requestFlush(fn) (fn called once at the end of this frame's update round) and settings
-//           ({get(id), set(id, value), onChange(fn), spec(id)}: longshot/settings' get and set, fn subscribed to its
-//           changed event, called with its payload { id, by } or, from an older host, the id, and a declared setting's
-//           description as JSON text for <SettingRow>, "null" for an id its manifest does not declare); without requestFlush a batch is
-//           committed from a promise job; project(x, y, z) -> { x, y, visible, depth } or null (ui.project's: the host's
-//           projection of this frame's view) and actorRef(v) -> [id, generation] or null (an Actor handle's, for a World's at)
+//           frameCpuMs() (the mod's script CPU this frame so far, the render slice's; null: the wall clock),
+//           sliceFibers() (the fake game's slice in components, 0 in the game), requestFlush(fn) (fn called once at the
+//           end of this frame's update round), settings ({get(id), set(id, value), onChange(fn), spec(id)}:
+//           longshot/settings' get and set, fn subscribed to its changed event, called with its payload { id, by }, and
+//           a declared setting's description as JSON text for <SettingRow>, "null" for an id its manifest does not
+//           declare), measure(text, style, def), hideGameHud(), project(x, y, z) -> { x, y, visible, depth } or null
+//           (ui.project's: the host's projection of this frame's view) and actorRef(v) -> [id, generation] or null (an
+//           Actor handle's, for a World's at)
 //   api     { game, longshot, permissions }: the mod's own (frozen) objects of the modules "longshot/game", "longshot"
 //           and "longshot/permissions" (its has(): a surface's permission is asked before a root is mounted)
 //
@@ -32,7 +33,7 @@
   "use strict";
   // (the built-ins it uses, taken once: the mod's own code runs later and may put its own names on its global)
   const ObjectC = Object, ArrayC = Array, ErrorC = Error, TypeErrorC = TypeError, JSONC = JSON, MapC = Map, SetC = Set,
-    WeakSetC = WeakSet, WeakMapC = WeakMap, DateNow = Date.now, PromiseC = Promise, StringC = String, SymbolC = Symbol,
+    WeakSetC = WeakSet, WeakMapC = WeakMap, DateNow = Date.now, StringC = String, SymbolC = Symbol,
     RangeErrorC = RangeError, MathC = Math;
   const freezeOne = ObjectC.freeze, isArray = ArrayC.isArray, is = ObjectC.is, keysOf = ObjectC.keys,
     hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
@@ -54,14 +55,12 @@
   // renders: past it, a component still to render (made, or given new props) renders at the next flush, its host nodes
   // as they were till then, so a page built whole, or a big tree drawn again, takes a few frames and the frame, its
   // commit and the collector after the slice, stays under the warning. Each flush renders at least one fiber, so it
-  // always gets there. (With no frameCpuMs, the wall clock's whole ms: SLICE_MS of it.)
+  // always gets there. (Where frameCpuMs is null, the wall clock's whole ms: SLICE_MS of it.)
   const SLICE_CPU_MS = 1, SLICE_LOOK = 4, SLICE_MS = 1;
-  const BY_CPU = hasOwn.call(native, "frameCpuMs") && typeof native.frameCpuMs === "function"
-    && typeof native.frameCpuMs() === "number";
+  const BY_CPU = typeof native.frameCpuMs() === "number";
   // (under mod test's fake game, a count of components instead (native sliceFibers, 0 in the game): the wall clock's
   //  2 ms is stretched by a busy PC, so a test's page took more frames there; a count is the same on every PC)
-  const SLICE_FIBERS = hasOwn.call(native, "sliceFibers") && typeof native.sliceFibers === "function"
-    ? native.sliceFibers() : 0;
+  const SLICE_FIBERS = native.sliceFibers();
 
   // ---- elements ----
 
@@ -1384,17 +1383,13 @@
   /** [value, set] of one of the mod's declared settings (its manifest's "settings", spec 11.5) */
   function useSetting(id) {
     const [hk, first] = hook("useSetting", "useSetting");
-    const s = hasOwn.call(native, "settings") ? native.settings : undefined;   // (its own, never one inherited)
-    if (!s)
-      throw new L.NotAvailableError("useSetting: this build has no settings for mods yet (spec 11.5)", {});
+    const s = native.settings;
     if (first) {
       hk.watch = settingWatchers;
       settingWatchers.add(hk);
       if (!settingsWired) {
         settingsWired = true;
-        s.onChange((changed) => {
-          const id = typeof changed === "string" ? changed : changed !== null && typeof changed === "object"
-            ? changed.id : undefined;
+        s.onChange(({ id }) => {
           for (const w of settingWatchers)
             if (w.id === id && w.f.alive)
               markDirty(w.f);
@@ -1722,10 +1717,7 @@
     if (flushRequested)
       return;
     flushRequested = true;
-    if (hasOwn.call(native, "requestFlush") && typeof native.requestFlush === "function")
-      native.requestFlush(flush);
-    else
-      PromiseC.resolve().then(flush);
+    native.requestFlush(flush);
   }
 
   /**
@@ -2027,18 +2019,13 @@
   /** settingSpec(id): one of the mod's declared settings as its row takes it ({ id, type, label, help, options, min, max,
    *  step, unit, maxLength, secret, restart }), null for an id its manifest does not declare: the kit's SettingRow reads it */
   function settingSpec(id) {
-    const s = hasOwn.call(native, "settings") ? native.settings : undefined;
-    if (!s || typeof s.spec !== "function")
-      throw new L.NotAvailableError("settingSpec: this build has no declared settings' rows for mods (spec 11.5)", {});
-    return JSONC.parse(s.spec(StringC(id)));
+    return JSONC.parse(native.settings.spec(StringC(id)));
   }
 
   /** measure(text, style?): text's size as the game lays it out ({ width, height }, virtual px): its fonts, its
    *  shaping and its line height, in a style (an id of styles(), an object, or an array of them: their properties
    *  merged, later ones winning), on one line per line of the text */
   function measure(text, style) {
-    if (typeof native.measure !== "function")
-      throw new L.NotAvailableError("measure: this game build cannot measure text", { feature: "ui.measure" });
     const t = wellFormed(typeof text === "string" ? text : StringC(text));
     let sid = null;
     if (style !== undefined && style !== null) {
@@ -2271,13 +2258,9 @@
 
   /** Hides the game's own HUD (hearts, buttons, map) while the handle lives: a photo mode's (camera.write). The host gives
    *  `native.hideGameHud()` (a function that shows it again, api::services::ui: the game's 2D layer, counted with
-   *  every mod's hides) where the game's HUD can be hidden; without it, this build cannot, and the call says so */
+   *  every mod's hides) */
   function hideGameHud() {
-    const hide = hasOwn.call(native, "hideGameHud") ? native.hideGameHud : undefined;   // (its own, never one inherited)
-    if (typeof hide !== "function")
-      throw new L.NotAvailableError("hideGameHud: this game build cannot hide its HUD for a mod yet",
-        { feature: "ui.hideGameHud" });
-    let show = hide();   // (throws PermissionError without camera.write: the host's check)
+    let show = native.hideGameHud();   // (throws PermissionError without camera.write: the host's check)
     const handle = {
       release() {
         if (show) {
@@ -2315,11 +2298,11 @@
         + JSONC.stringify(v));
     }
     if (v !== null && typeof v === "object" && !isArray(v)) {
-      const ref = typeof native.actorRef === "function" ? native.actorRef(v) : null;
+      const ref = native.actorRef(v);
       if (isArray(ref))
         return { actor: { id: ref[0], generation: ref[1] } };
       if (hasOwn.call(v, "actor") && v.actor !== null && typeof v.actor === "object") {
-        const r = typeof native.actorRef === "function" ? native.actorRef(v.actor) : null;
+        const r = native.actorRef(v.actor);
         if (isArray(r))
           return { actor: { id: r[0], generation: r[1] } };
       }
@@ -2356,8 +2339,6 @@
       throw new L.PermissionError("longshot/ui project(): needs the permission \"state.read\": its manifest's (mod.toml) "
         + "\"permissions\" must ask for it, and the player must grant it", { permission: "state.read" });
     const v = vec3(position, "project()'s position");
-    if (typeof native.project !== "function")
-      throw new L.NotAvailableError("project: this game build cannot place a point on the screen", { feature: "ui.project" });
     const r = native.project(v.x, v.y, v.z);
     if (r === null || r === undefined)
       return null;

@@ -352,12 +352,13 @@ impl Services {
 
 /// A shape's radius: more than 0, at most [`SHAPE_MAX`].
 fn radius_of(radius: f64) -> ApiResult<f32> {
-    if !(radius > 0.0 && radius <= SHAPE_MAX) {
+    let converted = radius as f32;
+    if !(radius > 0.0 && radius <= SHAPE_MAX && converted.is_finite() && converted > 0.0) {
         return Err(ApiError::argument(format!(
             "a shape's radius is more than 0 and at most {SHAPE_MAX} m, not {radius}"
         )));
     }
-    Ok(radius as f32)
+    Ok(converted)
 }
 
 /// An upright capsule of `radius` and whole `height` (one of twice the radius or less: a sphere).
@@ -377,10 +378,11 @@ fn capsule_of(radius: f64, height: f64) -> ApiResult<game_core::rays::Shape> {
 /// A box of half extents along the world's axes, each more than 0, at most [`SHAPE_MAX`].
 fn box_of(half: &Vec3) -> ApiResult<game_core::rays::Shape> {
     let h = [half.x, half.y, half.z];
-    if !h.iter().all(|v| *v > 0.0 && *v <= SHAPE_MAX) {
+    let converted = h.map(|v| v as f32);
+    if !h.iter().all(|v| *v > 0.0 && *v <= SHAPE_MAX) || !converted.iter().all(|v| v.is_finite() && *v > 0.0) {
         return Err(ApiError::argument(format!("a box's half extents are each more than 0 and at most {SHAPE_MAX} m")));
     }
-    Ok(game_core::rays::Shape::Box { half: h.map(|v| v as f32) })
+    Ok(game_core::rays::Shape::Box { half: converted })
 }
 
 /// A function's cast: its resolver, a list or one hit, a shape's or a ray's.
@@ -732,7 +734,7 @@ mod tests {
     fn a_shapes_size_is_checked_and_a_short_capsule_is_a_sphere() {
         use game_core::rays::Shape;
         assert_eq!(radius_of(0.5).unwrap(), 0.5);
-        for bad in [0.0, -1.0, 50.5, f64::NAN] {
+        for bad in [0.0, -1.0, 1e-100, 50.5, f64::NAN] {
             assert!(radius_of(bad).is_err(), "{bad}");
         }
         assert_eq!(capsule_of(0.3, 1.6).unwrap(), Shape::Capsule { radius: 0.3, half_height: 0.5 });
@@ -741,5 +743,8 @@ mod tests {
         let v = |x, y, z| Vec3 { x, y, z };
         assert_eq!(box_of(&v(1.0, 2.0, 0.5)).unwrap(), Shape::Box { half: [1.0, 2.0, 0.5] });
         assert!(box_of(&v(1.0, 0.0, 1.0)).is_err());
+        assert!(box_of(&v(1e-100, 1.0, 1.0)).is_err());
+        assert!(box_of(&v(1.0, 1e-100, 1.0)).is_err());
+        assert!(box_of(&v(1.0, 1.0, 1e-100)).is_err());
     }
 }

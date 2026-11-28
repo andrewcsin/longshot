@@ -257,9 +257,7 @@ pub fn features() -> u32 {
     let all = Location::rays_allInit.func().is_some()
         && Location::rays_hitsVtable.addr() != 0
         && Location::rays_hitsClear.func().is_some();
-    let shapes = Location::shapes_queryInit.func().is_some()
-        && Location::shapes_execute.func().is_some()
-        && SHAPE_CLASSES.iter().all(|c| c.slot.addr() != 0 && c.build.func().is_some() && c.free.func().is_some());
+    let shapes = shapes_available();
     ON | if all { ALL } else { 0 } | if shapes { SHAPES } else { 0 }
 }
 
@@ -613,6 +611,22 @@ const SHAPE_CLASSES: [ShapeClass; 3] = [
     },
 ];
 
+impl ShapeClass {
+    /// The class only belongs to this build if its destructor matches the named one.
+    fn validated(&self) -> Option<u64> {
+        let free = self.free.func()?;
+        let cls = mem::read_ptr(self.slot.addr(), 0)?;
+        let vtable = cls.checked_add(layout::VTABLE_PLUS)?;
+        (mem::read::<u64>(vtable, layout::SQ_CLASS_FREE)? == free.0).then_some(cls)
+    }
+}
+
+fn shapes_available() -> bool {
+    Location::shapes_queryInit.func().is_some()
+        && Location::shapes_execute.func().is_some()
+        && SHAPE_CLASSES.iter().all(|c| c.build.func().is_some() && c.validated().is_some())
+}
+
 /// One query of the shape (the game's constructor, the shape's builder, its run, its destructor), on the stepping
 /// thread below its stack: each touched thing's nearest contact, at most `max`. `None`: a call refused, or the build's
 /// class not its own.
@@ -623,10 +637,7 @@ fn shape_query(g: &mut GuestCtx<'_>, ask: &Ask, shape: Shape, layers: u64, all: 
         Shape::Capsule { radius, .. } => (&SHAPE_CLASSES[1], Some(radius)),
         Shape::Box { .. } => (&SHAPE_CLASSES[2], None),
     };
-    let cls = mem::read_ptr(class.slot.addr(), 0)?;
-    if mem::read::<u64>(cls + layout::VTABLE_PLUS, layout::SQ_CLASS_FREE)? != class.free.addr() {
-        return None;
-    }
+    let cls = class.validated()?;
     // (the builders' vectors at `base`, the query above them; the calls run below `base`)
     let base = g.sp().checked_sub(layout::STACK_GAP + layout::SQ_ARGS + layout::SQ_SIZE)? & !0x3f;
     let q = base + layout::SQ_ARGS;
@@ -1341,6 +1352,21 @@ mod tests {
         // (a class that is not the build's own: no query)
         fake::write_u64(0x8300_0000 + 0x10 + 0x58, 0x1);
         assert_eq!(cast(&mut g, &sphere), None);
+    }
+
+    #[test]
+    fn shape_availability_requires_each_builds_class_and_destructor() {
+        shapes_world(0x8000_0000);
+        for class in &SHAPE_CLASSES {
+            locations::set(class.slot, 0x8100_0000);
+            locations::set(class.build, 0x8400_0220);
+            locations::set(class.free, 0x8400_0300);
+        }
+        assert!(shapes_available());
+        fake::write_u64(0x8300_0000 + 0x10 + 0x58, 1);
+        assert!(!shapes_available(), "a mismatched destructor disables shapes");
+        fake::write_u64(0x8100_0000, 0);
+        assert!(!shapes_available(), "a null class disables shapes");
     }
 
     #[test]

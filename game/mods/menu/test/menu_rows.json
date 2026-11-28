@@ -385,6 +385,13 @@
 "opens": ""
 },
 {
+"page": "graphics",
+"kind": "toggle",
+"key": "headset",
+"label": "Headset",
+"opens": ""
+},
+{
 "page": "audio",
 "kind": "slider",
 "key": "volume",

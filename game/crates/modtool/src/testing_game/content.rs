@@ -29,8 +29,10 @@ const ROMFS: Romfs = Romfs {
     flags: "GameData/GameDataList.Product.100.byml.zs",
 };
 
+const POUCH_TABLE: &str = "UI/Pouch/PouchTable/PouchTable.game__ui__PouchTable.bgyml";
+
 /// The fake game's files: every actor and model has a model of its own name, and every actor a schedule file of its
-/// own name; no file is there to read.
+/// own name; the files there to read are those a test serves the game (`game.romfs.add`).
 struct FakeFiles;
 
 impl GameFiles for FakeFiles {
@@ -39,8 +41,8 @@ impl GameFiles for FakeFiles {
         Ok(GameModel { project: project.to_owned(), fmdb: fmdb.to_owned() })
     }
 
-    fn file(&self, _path: &str) -> Option<Vec<u8>> {
-        None
+    fn file(&self, path: &str) -> Option<Vec<u8>> {
+        host_sys::romfs::read(path, usize::MAX)
     }
 
     fn reads_files(&self) -> bool {
@@ -79,7 +81,11 @@ pub fn stage(
         return failed(&why);
     }
     let Some(c) = services.content_end() else { return failed("the content stage ended with nothing") };
-    report(&c, id, root, actors)
+    let result = report(&c, id, root, actors);
+    if result["error"].is_null() {
+        services.content_added(id, c);
+    }
+    result
 }
 
 fn report(c: &Content, id: &ModId, root: &Path, actors: Option<&[String]>) -> J {
@@ -98,7 +104,7 @@ fn report(c: &Content, id: &ModId, root: &Path, actors: Option<&[String]>) -> J 
         game_actor_info: Some(ROMFS.game_actor_info),
         pouch_actor_info: Some(ROMFS.pouch_actor_info),
         game_data_list: Some(ROMFS.flags),
-        pouch_table: None,
+        pouch_table: Some(POUCH_TABLE),
         files: Some(&FakeFiles),
     };
     let (outputs, error) = match c.outputs(&game) {

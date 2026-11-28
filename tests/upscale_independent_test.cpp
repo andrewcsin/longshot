@@ -46,6 +46,7 @@ struct Extent { uint32_t width = 0, height = 0, depth = 0; };
 struct VkImageCopy { Layers srcSubresource; Offset srcOffset; Layers dstSubresource; Offset dstOffset; Extent extent; };
 // (fx: a mod's output effect of the SDR picture on, the CRT filter's for one, as vk_effects.cpp says, set here as the test's own)
 struct { int upscale = 0, sharpness = 0, framegen = 0, fx = 0; } opts;
+namespace headset { bool on() { return false; } }   // (vk_headset.h)
 enum { MKWVK_FX_PRESENT_SDR, MKWVK_FX_PRESENT_EXPANDED, MKWVK_FX_PRESENT_NATIVE };
 enum { MKWVK_FX_STAGE_SDR, MKWVK_FX_STAGE_NITS };
 int fx_present(bool pq) { return pq ? MKWVK_FX_PRESENT_NATIVE : MKWVK_FX_PRESENT_SDR; }

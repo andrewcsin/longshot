@@ -190,6 +190,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "items.granted" => items.granted,
         "items.grant" | "items.pending" | "items.remove" => items.give,
         "items.held" => items.held,
+        "items.registerUsable" | "items.isSelected" | "items.setUsableCount" => game_core::equipment::available(),
+        "content.item.independentSlot" => game_core::equipment::independent_slots_available(),
         "rules" | "rules.remove" => rules.damage || rules.spawn,
         "rules.damageTaken" | "rules.damageTaken.add" | "rules.damageDealt" | "rules.damageDealt.add" => rules.damage,
         "rules.actorLife" | "rules.actorLife.add" => rules.spawn,
@@ -304,8 +306,8 @@ fn host_own(name: &str) -> Option<bool> {
     if name == "has" || OWN.contains(&name) {
         return Some(true);
     }
-    // (the audio groups depend on the mix: asked of the audio service)
-    if name == "audio.setGroupVolume" || name == "audio.duck" {
+    // Independent item slots depend on the build's inventory sites, the audio groups on the mix.
+    if matches!(name, "content.item.independentSlot" | "audio.setGroupVolume" | "audio.duck") {
         return None;
     }
     // (a saved flag of the content stage: Preview until a run shows a save keeping one)

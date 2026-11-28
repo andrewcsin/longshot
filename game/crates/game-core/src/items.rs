@@ -559,10 +559,21 @@ struct PollState {
     /// A song a mod took away ([`take`]): its flag going back to 0 is the mod's doing, not a load.
     song_taken: [bool; crate::layout::songs::SONGS_MAX],
     loads_seen: u32,
+    load_active: bool,
     saves_seen: u32,
 }
 
 impl PollState {
+    // A request can stay active across consecutive frame polls. Count its first
+    // poll once, otherwise replaying the first inventory grant starves the queue.
+    fn began_load(&mut self, calls: u32) -> bool {
+        let active = calls != self.loads_seen;
+        let began = active && !self.load_active;
+        self.loads_seen = calls;
+        self.load_active = active;
+        began
+    }
+
     const fn new() -> Self {
         Self {
             scan: Scan::new(),
@@ -571,6 +582,7 @@ impl PollState {
             song_tag: [0; crate::layout::songs::SONGS_MAX],
             song_taken: [false; crate::layout::songs::SONGS_MAX],
             loads_seen: 0,
+            load_active: false,
             saves_seen: 0,
         }
     }
@@ -599,6 +611,7 @@ pub fn watch(main: &MainThread, on: bool) {
     let mut p = POLL.borrow(main);
     if on {
         p.loads_seen = LOADS.load(Ordering::Acquire);
+        p.load_active = false;
         p.saves_seen = SAVES.load(Ordering::Acquire);
         p.song_was = [None; crate::layout::songs::SONGS_MAX];
         p.song_tag = [0; crate::layout::songs::SONGS_MAX];
@@ -681,8 +694,7 @@ fn poll_report(main: &MainThread, songs: &Songs) -> Report {
     let mut reloaded = false;
     let mut certain = false;
     let l = LOADS.load(Ordering::Acquire);
-    if l != p.loads_seen {
-        p.loads_seen = l;
+    if p.began_load(l) {
         reloaded = true;
         certain = true;
     }
@@ -973,6 +985,17 @@ mod tests {
     use crate::locations::fake as locations;
     use host_sys::call::CallResult;
     use host_sys::fake;
+
+    #[test]
+    fn a_continuous_load_request_replays_grants_once() {
+        let mut p = PollState::new();
+        assert!(!p.began_load(0));
+        assert!(p.began_load(1));
+        assert!(!p.began_load(3));
+        assert!(!p.began_load(4));
+        assert!(!p.began_load(4));
+        assert!(p.began_load(5));
+    }
 
     #[test]
     fn reasons_map_both_ways() {

@@ -32,6 +32,7 @@ STUBS = r'''
 
 namespace fps_stats = mkwvk::fps_stats;
 struct { int fps_cap = 0, vsync = 0, framegen = 0; } opts;
+namespace headset { bool on() { return false; } }   // (vk_headset.h)
 int refresh_mhz = 0;
 int display_refresh_mhz() { return refresh_mhz; }
 

@@ -115,9 +115,9 @@ export type ContentItem = ContentActor & {
   /** Its icon in the pause menu: a .png of the mod's, made the game's icon texture under the item's name, or
    *  `{ file, shadow }` (the shadow's own image). Preview (docs/modding/content.md#a-slot-and-an-icon-in-the-pause-menu). */
   readonly icon?: string | { readonly file: string; readonly shadow?: string };
-  /** A slot of the pause menu: the one that holds the actor `with` names, the item one more of its actors. A new slot is
-   *  not yet. Preview. */
-  readonly slot?: { readonly with: string };
+  /** Share the named actor's pause slot, or assign an independent mod-local slot ID.
+   *  An independent item has a Quick Select Items row. Its + menu button appears when the layout supplies its pane. */
+  readonly slot?: { readonly with: string; readonly id?: never } | { readonly id: string; readonly with?: never };
 };
 export type ContentModel = {
   readonly id: string;
@@ -334,6 +334,7 @@ export type ContentPatchFlagOp = {
 
 [[function]]
 name = "item"
+features = ["content.item.independentSlot"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -341,7 +342,7 @@ doc = """A new item: an actor copied from an existing item (`from`) with its own
 description, and the pouch's row for it. Its game name is what `items.grant` and `items.held` take (or its id, \
 `owner/name:local`). `slot: { with }` puts it in the pause menu's slot that holds that actor, as one more of the \
 slot's actors, and `icon` is its icon there, a PNG made the game's icon texture on the player's PC: **Preview**, not \
-yet seen in a game run. A new slot of its own is not yet: the grid's panes are the game's \
+yet seen in a game run. `slot: { id }` assigns an independent shortcut row and a named + menu pane. The layout supplies the pane \
 (docs/modding/content.md#a-slot-and-an-icon-in-the-pause-menu)."""
 params = [
   { name = "def", type = "value", doc = """The item: `{ id, from, name?, description?, params?, rows?, pouch?, model?, skin?, animations?, icon?, slot? }` \

@@ -47,9 +47,10 @@ bool replay_flush_upload(VkCommandBuffer cur);   // (vk_replay.cpp: submits, wai
 void device_wait_idle_locked();
 // (longshot) why the swapchain is SDR though the Insert menu's HDR is on (Device::hdr_sdr_why): no VK_EXT_swapchain_colorspace;
 // HDR off in Windows' display settings; HDR on there but the driver lists no HDR10 surface
-// (docs/user/common-issues.md); the display lists none and the system's setting is not known (Linux, or a Windows that doesn't say).
+// (docs/user/common-issues.md); the display lists none and the system's setting is not known (Linux, or a Windows that doesn't say);
+// the Headset row on (vk_headset.h on: its picture is the SDR one).
 // hdr_sdr_count: how many, for the log's and the menu's line for each
-enum HdrSdrWhy : int { hdr_sdr_none, hdr_sdr_no_extension, hdr_sdr_os_off, hdr_sdr_driver, hdr_sdr_unknown, hdr_sdr_count };
+enum HdrSdrWhy : int { hdr_sdr_none, hdr_sdr_no_extension, hdr_sdr_os_off, hdr_sdr_driver, hdr_sdr_unknown, hdr_sdr_headset, hdr_sdr_count };
 
 /// (longshot) What a queue's lock tells the recorder thread (vk_recorder.h queue_lock_event, installed by vk_replay.cpp; null:
 /// nothing, as in the checks): 0 before the lock is taken (lock(), not try_lock()), 3 when it is held by another and the thread

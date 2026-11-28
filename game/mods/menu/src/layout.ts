@@ -78,6 +78,7 @@ export const TABS: readonly Panel[] = [
     { link: "sim_turf_settings", opens: "sim_turf_settings", label: "Simulated turf" },
     { heading: "gpu", label: "GPU and memory" },
     "gpu_device",
+    "headset",
   ] },
   { key: "audio", label: "Audio", entries: [
     "volume",

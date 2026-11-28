@@ -89,3 +89,38 @@ payload = "ItemGrantedEvent"
 doc = """An item reached Link's inventory, whatever gave it: a chest, a drop, a shop, a gift, an event, or a mod's \
 `items.grant`. The game adds it on its own threads; the event is delivered at the next serial point, in the order the \
 items were added. Rupees and hearts are not items here (`player.state()` has them)."""
+
+# Experimental usable-item adapter; content must already supply the native inventory row.
+[[function]]
+name = "setUsableCount"
+since = "0.1"
+permission = "input.write"
+contexts = ["mod"]
+doc = """Sets the number in this mod's registered usable item's native selector tile and equipped HUD: 0 to 99 for ammo or charges, -1 to hide it (the default). Presentation only: does not grant, remove or persist inventory, or prevent activation at zero. The mod owns that behaviour. Register the item first."""
+params = [
+  { name = "item", type = "string", doc = "This mod's registered content reference, such as :Beacon." },
+  { name = "count", type = "int", doc = "0 to 99, or -1 for no number." },
+]
+throws = ["UnknownNameError", "ArgumentError"]
+unknown_name = { list = "items", param = "item" }
+
+[[function]]
+name = "registerUsable"
+since = "0.1"
+permission = "input.write"
+contexts = ["mod"]
+doc = """Registers this mod's content item for custom activation. Confirming it in the native L1 selector selects it without equipping its donor. While selected, the host reserves ZL/ZR from native item use. Read raw input and isSelected to implement its behaviour. Does not grant the item or create its inventory row. Registration lasts until the mod stops; repeat calls are harmless. Selection is session-only."""
+params = [{ name = "item", type = "string", doc = "This mod's content reference, such as :Beacon." }]
+throws = ["UnknownNameError", "LimitError"]
+unknown_name = { list = "items", param = "item" }
+
+[[function]]
+name = "isSelected"
+since = "0.1"
+permission = "items.read"
+contexts = ["mod"]
+doc = """Whether this mod's registered usable item was confirmed in L1. Preview and cancel do not select it. Native selection clears it. Check game.state as well: selection alone does not mean the game permits use."""
+params = [{ name = "item", type = "string", doc = "This mod's content reference, such as :Beacon." }]
+returns = { type = "bool", doc = "Whether the custom item is selected." }
+throws = ["UnknownNameError"]
+unknown_name = { list = "items", param = "item" }

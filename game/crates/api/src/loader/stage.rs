@@ -501,6 +501,10 @@ impl Loader {
         rom: &dyn Rom,
         decoder: Option<&dyn AudioDecode>,
     ) -> Option<(PathBuf, Option<usize>)> {
+        if c.has_independent_item_slots() && !game_core::equipment::independent_slots_available() {
+            warn(&format!("mods: {id}: this game build does not support independent item slots"));
+            return None;
+        }
         let disk = self.cfg.disk.as_ref();
         let f = facts(rom);
         let mals: Vec<&str> = f.mals.iter().map(String::as_str).collect();

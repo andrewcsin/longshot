@@ -50,6 +50,33 @@ pub fn install() {
 pub fn callbacks() -> Vec<EngineCallback> {
     let mut v = vec![
         // ---- the host's features on sites (this module) ----
+        rust("items.shortcutConfirm", crate::equipment::shortcut_confirm),
+        rust("items.nativeSelected", crate::equipment::native_selected),
+        rust("items.usableVisual", crate::equipment::usable_visual),
+        rust("items.usableCount", crate::equipment::usable_count),
+        rust("items.usableStock", crate::equipment::usable_stock),
+        rust("items.usableSelected", crate::equipment::usable_selected),
+        rust("items.inventoryCurrent", crate::equipment::inventory_current),
+        rust("items.inventorySelected", crate::equipment::inventory_selected),
+        rust("items.inventorySelectedFrame", crate::equipment::inventory_selected_frame),
+        rust("items.inventoryBind", crate::equipment::inventory_bind),
+        rust("items.inventoryRefreshRow", crate::equipment::inventory_refresh_row),
+        rust("items.inventoryUpdateWidget", crate::equipment::inventory_missing_update),
+        rust("items.inventoryFocusWidget", crate::equipment::inventory_missing_focus),
+        rust("items.inventoryButtonWidget", crate::equipment::inventory_missing_widget),
+        rust("items.inventoryIconWidget", crate::equipment::inventory_missing_widget),
+        rust("items.shortcutOrder", crate::equipment::shortcut_order),
+        rust("items.inventoryOpenWidget", crate::equipment::inventory_missing_widget),
+        rust("items.inventoryCloseWidget", crate::equipment::inventory_missing_widget),
+        rust("items.inventoryFrameWidget", crate::equipment::inventory_missing_widget),
+        rust("items.inventoryCursorWidget", crate::equipment::inventory_missing_cursor),
+        rust("items.inventoryEquipWidget", crate::equipment::inventory_missing_equip),
+        rust("items.inventoryEquipRefresh", crate::equipment::inventory_missing_equip),
+        rust("items.customFocusCurrent", crate::equipment::custom_focus_current),
+        rust("items.customFocusMatch", crate::equipment::custom_focus_match),
+        rust("items.customHudTick", crate::equipment::custom_hud_tick),
+        rust("items.customHudCurrent", crate::equipment::custom_hud_current),
+        rust("items.customHudName", crate::equipment::custom_hud_name),
         rust("camera.update", on_camera_update),
         rust("text.boxDraw", on_text_box_draw),
         rust("text.boxLayout", on_text_box_layout),
@@ -277,6 +304,90 @@ mod tests {
         for cb in callbacks() {
             assert!(SiteId::by_name(cb.site).is_some(), "{} is not in the site tables", cb.site);
             assert!(seen.insert(cb.site), "{} is installed twice", cb.site);
+        }
+    }
+
+    fn run_site(name: &str, regs: &mut guest::Ctx) -> i32 {
+        let callback = callbacks().into_iter().find(|cb| cb.site == name);
+        callback.as_ref().zip(SiteId::by_name(name)).map_or(0, |(cb, site)| cb.handler.run_for_test(site, regs))
+    }
+
+    #[test]
+    fn inventory_widget_passes_skip_only_unbound_widgets() {
+        let mut regs = guest::Ctx::zeroed();
+        regs.x.fill(0x8000_1000);
+        for (name, reg) in [
+            ("items.inventoryIconWidget", 8),
+            ("items.inventoryOpenWidget", 8),
+            ("items.inventoryCloseWidget", 8),
+            ("items.inventoryFrameWidget", 8),
+            ("items.inventoryCursorWidget", 22),
+        ] {
+            for (widget, skip) in [(0x8000_2000, 0), (0, 1), (0x8000_3000, 0)] {
+                regs.x[reg] = widget;
+                assert_eq!(run_site(name, &mut regs), skip, "{name}: widget {widget:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn inventory_page_publishes_only_through_its_last_bound_widget() {
+        use crate::mem;
+        let page = 0x8890_0000;
+        let widgets = page + 0x100;
+        let row = page + 0x200;
+        host_sys::fake::map(page, 0x400);
+        assert!(mem::write(page, 0x70, 5u32));
+        assert!(mem::write(page, 0x78, widgets));
+        assert!(mem::write(row, 0x60, row + 0x80));
+        assert!(mem::write_bytes(row + 0x80, 0, b"Pa_M123abcde_Unbound\0"));
+        // An earlier hole must retain its index so the bound slot after it can still highlight.
+        assert!(mem::write(widgets, 0, page + 0x300));
+        assert!(mem::write(widgets, 16, page + 0x320));
+        let mut regs = guest::Ctx::zeroed();
+        regs.x[19] = page;
+        regs.x[22] = 4;
+        regs.x[24] = row;
+        assert_eq!(run_site("items.inventoryBind", &mut regs), 1);
+        assert_eq!(mem::read::<u32>(page, 0x70), Some(3));
+        for (index, skip) in [(0, 0), (1, 1), (2, 0), (3, 1), (4, 1)] {
+            regs.x[23] = index;
+            assert_eq!(run_site("items.inventoryRefreshRow", &mut regs), skip);
+        }
+    }
+
+    #[test]
+    fn inventory_shortcut_puts_custom_tiles_first_without_changing_row_ids() {
+        use crate::mem;
+        let model = 0x8890_0000;
+        host_sys::fake::map(model, 0x2000);
+        let pouch = model + 0x600;
+        let rows = model + 0x700;
+        let tiles = model + 0x800;
+        let entries = model + 0x900;
+        assert!(mem::write(model, 0x498, 4u32));
+        assert!(mem::write(model, 0x49c, 4u32));
+        assert!(mem::write(model, 0x4a0, tiles));
+        assert!(mem::write(pouch, 8, 4u32));
+        assert!(mem::write(pouch, 0x10, rows));
+        for i in 0..4u64 {
+            let row = model + 0xa00 + i * 0x100;
+            let pane = row + 0x80;
+            let entry = entries + i * 8;
+            assert!(mem::write(rows, i * 8, row));
+            assert!(mem::write(row, 0x60, pane));
+            assert!(mem::write_bytes(pane, 0, if i >= 2 { b"Pa_M123abcde_Custom\0" } else { b"Pa_ItemIcon_07\0" }));
+            assert!(mem::write(tiles, i * 8, entry));
+            assert!(mem::write(entry, 0, (1u64 << 32) | i));
+        }
+        let mut regs = guest::Ctx::zeroed();
+        regs.x[19] = model;
+        regs.x[21] = pouch;
+        run_site("items.shortcutOrder", &mut regs);
+        for (i, row) in [2, 3, 0, 1].into_iter().enumerate() {
+            let entry = mem::read::<u64>(tiles, i as u64 * 8).unwrap();
+            assert_eq!(entry, entries + row * 8);
+            assert_eq!(mem::read::<u64>(entry, 0), Some((1u64 << 32) | row));
         }
     }
 

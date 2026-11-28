@@ -28,6 +28,7 @@ AREAS = ["audio", "controls", "developer", "gameplay", "graphics", "interface"]
 
 # (keys no strings file has, and why: each looked at when it is added)
 UNTRANSLATED = {   # (rebuilt for #2434 f: the renderer's formats gone, the game's texts in)
+    'Headset': 'the OpenXR headset row (#2595): English until it is translated',
     'DLSS 5': 'DLSS 5 (experimental, #2503): English until it is translated',
     'DLSS 5 resolution': 'DLSS 5 (experimental, #2503): English until it is translated',
     'DLSS 5 detail': 'DLSS 5 (experimental, #2503): English until it is translated',

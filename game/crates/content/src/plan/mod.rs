@@ -465,6 +465,11 @@ impl Content {
         self.decls.iter().map(|e| Entry { kind: e.kind, id: &e.id, name: &e.name })
     }
 
+    /// Whether an item declares a shortcut row whose pause-menu widget is optional.
+    pub fn has_independent_item_slots(&self) -> bool {
+        self.decls.iter().any(|d| d.kind == Kind::Item && d.json.get("slot").and_then(|s| s.get("id")).is_some())
+    }
+
     /// Saved flags (content.flag's `"saved": true`, a patch's bool64 flags) change what the game saves: allowed (a new
     /// `Content`'s), or refused at their declaration (a mod that lacks the permission save.flags).
     pub fn allow_saved(&mut self, allow: bool) {

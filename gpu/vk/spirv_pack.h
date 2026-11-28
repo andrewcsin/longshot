@@ -25,7 +25,7 @@
 // cache miss. The store id stays the same, and the revision matches the index to the pack.
 // The id: a store made again (deleted, by the player or the launcher's Free up space; or one of its files damaged) has
 // another, and a game folder's cache written for the old one starts over (vk_progcache.cpp disk_init) rather than name blobs
-// that are gone (a cache whose store a start finds nowhere, with no longshot_shader_store.txt saying where it is, is kept
+// that are gone (a cache whose longshot_shader_store.txt names its store, and that store is out of reach this run, is kept
 // instead). It is made as new files put in the old ones' place, never the old ones cut short: a Longshot reading them
 // keeps them (Linux), and while one has them open they are not replaced (Windows: this run goes without the store). A store
 // that cannot be read this run (a file held by another program) is not made again either.

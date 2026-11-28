@@ -10,6 +10,7 @@ import io
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -212,6 +213,78 @@ class LicenseTests(unittest.TestCase):
                 mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err:
             self.assertEqual(sl_sdk.main(["x"]), 2)
         self.assertIn("not accepted", err.getvalue())
+
+
+class TreeTests(unittest.TestCase):
+    """third_party/streamline: the MIT-licensed headers of this script's release that every Windows build with DLSS
+    compiles DLSS Frame Generation through Streamline with (build_compile::packages::sl_sdk), so a player's build and a
+    developer's LONGSHOT_SL_SDK compile the same layer; nothing else of NVIDIA's"""
+
+    TREE = ROOT / "third_party" / "streamline"
+    # (what vk_dlssg.cpp includes, with what those include in turn: the build's closure, read from the headers of the
+    # release; sl_nvperf.h, under NVIDIA's Nsight Perf SDK license, is not in it)
+    CLOSURE = {"sl.h", "sl_appidentity.h", "sl_consts.h", "sl_core_api.h", "sl_core_types.h", "sl_device_wrappers.h",
+               "sl_dlss_g.h", "sl_pcl.h", "sl_reflex.h", "sl_result.h", "sl_security.h", "sl_struct.h", "sl_version.h"}
+    # (the two headers with no notice of their own, upstream as here: under the repository's license.txt)
+    NO_NOTICE = {"sl_appidentity.h", "sl_device_wrappers.h"}
+    MIT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
+    INCLUDE = r'#\s*include\s*[<"](sl[a-z_]*\.h)[>"]'
+
+    def taken(self):
+        return sorted(p.relative_to(self.TREE).as_posix() for p in self.TREE.rglob("*") if p.is_file())
+
+    def test_only_streamline_s_mit_license_and_the_headers_the_build_reads(self):
+        self.assertEqual(set(self.taken()), {"PROVENANCE.md", "license.txt"} | {"include/" + h for h in self.CLOSURE})
+        # (no runtime and none of NVIDIA's own licenses: those come only with the player's receipt, from the zip)
+        self.assertFalse([p for p in self.taken() if p.endswith(".dll") or p.startswith("bin/")])
+
+    def test_they_are_this_release_s_files_with_lf(self):
+        # (upstream's CRLF put back: the bytes of release VERSION's, the SHA-256 this script checks in the zip)
+        build = dict(sl_sdk.BUILD)
+        for path in self.taken():
+            if path == "PROVENANCE.md":
+                continue
+            data = (self.TREE / path).read_bytes()
+            self.assertNotIn(b"\r", data, path)
+            self.assertEqual(digest(data.replace(b"\n", b"\r\n")), build.get(path),
+                             "%s: not release %s's" % (path, sl_sdk.VERSION))
+
+    def test_every_one_is_under_streamline_s_mit_license(self):
+        license = (self.TREE / "license.txt").read_text(encoding="utf-8")
+        self.assertIn("Copyright (c) 2023 NVIDIA CORPORATION", license)
+        self.assertIn(self.MIT, license)
+        # (its one exception, NVIDIA's Nsight Perf SDK license, names files that are not here)
+        exception = license[license.index("NSight Perf SDK License"):]
+        self.assertEqual(re.findall(r"^\*\s+(sl_\w+\.\w+)\s*$", exception, re.M), ["sl_nvperf.h", "sl_nvperf.dll"])
+        for h in self.CLOSURE:
+            text = (self.TREE / "include" / h).read_text(encoding="utf-8")
+            self.assertNotIn("sl_nvperf.h", text, h)
+            self.assertEqual(self.MIT in text, h not in self.NO_NOTICE, h)
+
+    def test_the_headers_the_renderer_includes_are_all_there(self):
+        # (every Streamline header any renderer or host file includes, not vk_dlssg.cpp's alone, and every one those
+        # include: one more anywhere would fail every Windows build with DLSS)
+        included = {}
+        for path in sorted((ROOT / "gpu").rglob("*")) + sorted((ROOT / "host").rglob("*")):
+            if path.suffix in (".c", ".cc", ".cpp", ".h", ".hpp", ".inc"):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for h in re.findall(self.INCLUDE, text):
+                    included.setdefault(h, path.relative_to(ROOT).as_posix())
+        self.assertIn("sl.h", included, "vk_dlssg.cpp includes sl.h")
+        self.assertEqual({h: p for h, p in included.items() if h not in self.CLOSURE}, {})
+        closure, todo = set(), list(included)
+        while todo:
+            h = todo.pop()
+            if h not in closure:
+                closure.add(h)
+                todo += re.findall(self.INCLUDE, (self.TREE / "include" / h).read_text(encoding="utf-8"))
+        self.assertEqual(closure, self.CLOSURE)
+
+    def test_its_note_names_the_release_s_tag_and_commit(self):
+        note = " ".join((self.TREE / "PROVENANCE.md").read_text(encoding="utf-8").split())
+        self.assertIn("<https://github.com/NVIDIA-RTX/Streamline>", note)
+        self.assertRegex(note, r"commit `[0-9a-f]{40}` \(the `v%s` tag's\)" % re.escape(sl_sdk.VERSION))
+        self.assertIn("Streamline %s" % sl_sdk.VERSION, note)
 
 
 class FolderTests(unittest.TestCase):

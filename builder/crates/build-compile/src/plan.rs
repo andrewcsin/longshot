@@ -262,7 +262,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
             p.units.push(u);
         }
     }
-    // (LONGSHOT_HOT_SPLIT=1: the hot units with hot-cold splitting; off, no flag)
+    // (the hot units with hot-cold splitting, the default; LONGSHOT_HOT_SPLIT=0, no flag)
     for u in p.units.iter_mut().filter(|u| u.kind == Kind::LiftedHotIr) {
         u.flags.extend(crate::hotsplit::flags(st.hot_split));
     }

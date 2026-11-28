@@ -282,12 +282,12 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
 }
 
 /// The hot units made for LLVM's hot-cold splitting (lift::whole::LiftOptions::hot_split) as `LONGSHOT_HOT_SPLIT` (`on`)
-/// and `LONGSHOT_HOT_SPLIT_SKIP` (`skip`) say: on only when `1` (unset, `0` or anything else is off); the skip list, the
-/// entries of functions left out (hex, `f_` or `0x` allowed, separated by commas or spaces). Err: the word of the list
-/// that is no entry. The compile's half, `-hot-cold-split` for the hot units, reads the same switch
-/// (build_compile::Settings::hot_split).
+/// and `LONGSHOT_HOT_SPLIT_SKIP` (`skip`) say: on by default, off when the switch is `0` (or another off word:
+/// build_compile::hotsplit::on, which the compile's half, `-hot-cold-split` for the hot units, reads it with too); the
+/// skip list, the entries of functions left out (hex, `f_` or `0x` allowed, separated by commas or spaces). Err: the
+/// word of the list that is no entry.
 pub fn hot_split(on: Option<&str>, skip: Option<&str>) -> std::result::Result<Option<BTreeSet<u64>>, String> {
-    if on != Some("1") {
+    if !build_compile::hotsplit::on(on) {
         return Ok(None);
     }
     let mut out = BTreeSet::new();
@@ -303,7 +303,16 @@ pub fn hot_split(on: Option<&str>, skip: Option<&str>) -> std::result::Result<Op
 /// (`LONGSHOT_KEEP_IR=1`) are not made again, so without this an off lift would compile with the hot flags (or the
 /// other way round), and a setjmp owner the lift did not write noinline could have a region outlined.
 pub fn check_hot_split(gen_dir: &Path) -> Result<()> {
-    let now = hot_split(crate::env("LONGSHOT_HOT_SPLIT").as_deref(), crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref())
+    check_hot_split_as(
+        gen_dir,
+        crate::env("LONGSHOT_HOT_SPLIT").as_deref(),
+        crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref(),
+    )
+}
+
+/// [`check_hot_split`] with the switch `on` and the list `skip` as given (unset: None).
+pub fn check_hot_split_as(gen_dir: &Path, on: Option<&str>, skip: Option<&str>) -> Result<()> {
+    let now = hot_split(on, skip)
         .map_err(|w| Error::format("LONGSHOT_HOT_SPLIT_SKIP", format!("{w:?} is not a function's entry (hex)")))?;
     match lift::whole::hot_split_of(gen_dir) {
         // (no complete lift: a lift that stopped, or failed at the link, deletes its key file and can leave its texts)

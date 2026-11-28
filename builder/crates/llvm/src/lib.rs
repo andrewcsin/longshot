@@ -178,7 +178,8 @@ impl Module {
         }
     }
 
-    /// The module made for LLVM's hot-cold splitting (`LONGSHOT_HOT_SPLIT=1`; the compile's `-hot-cold-split`): a
+    /// The module made for LLVM's hot-cold splitting (a hot unit's, unless `LONGSHOT_HOT_SPLIT=0`; the compile's
+    /// `-hot-cold-split`): a
     /// branch whose block ran but that the profile never saw taken is weighted 0 to its block's count (else it has no
     /// weights), so that LLVM moves the region behind it, which never ran, out of the hot code; one into a block that ran
     /// through another edge (a join) is weighted 1, so that the join is not taken for cold. The functions at the entries

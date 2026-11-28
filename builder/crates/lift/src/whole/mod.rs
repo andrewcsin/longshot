@@ -96,8 +96,9 @@ pub struct LiftOptions {
     /// developer reading or diffing them, an instrumented lift (its profile map is made as they are written). Off, the
     /// lift lists each unit with its key and the compile has its text made as it needs it ([`Texts`]).
     pub keep_text: bool,
-    /// The hot units made for LLVM's hot-cold splitting (`LONGSHOT_HOT_SPLIT=1`; [`llvm::Module::split_cold`]): None,
-    /// off; Some(skip), on, except for the functions at these entries (and the edited ones), whose blocks stay put.
+    /// The hot units made for LLVM's hot-cold splitting ([`llvm::Module::split_cold`]): None, off; Some(skip), on,
+    /// except for the functions at these entries (and the edited ones), which get no new zero weights. None here; the
+    /// build sets it from `LONGSHOT_HOT_SPLIT`, on unless `0` (build_driver::stages::lift_options), as `dev lift` does.
     pub hot_split: Option<BTreeSet<u64>>,
 }
 

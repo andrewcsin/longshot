@@ -428,10 +428,12 @@ fn a_host_store_on_the_gpu_bitmap_marks_when_its_last_page_is_the_gpu_s() {
 }
 
 #[test]
-fn the_hot_split_is_off_by_default_and_in_the_key_only_when_on() {
+fn the_hot_split_is_in_the_key_only_when_on() {
     let dir = scratch("hot-split");
     let mut o = options(&dir);
-    assert_eq!(o.hot_split, None, "off by default");
+    // (the options' own value: off. The build's switch is on by default and sets it,
+    // build_driver::stages::lift_options; longshot-builder's tests/hot_split.rs checks that default)
+    assert_eq!(o.hot_split, None, "LiftOptions::new: off until the build sets it");
     // (off, the options' text is a lift's without the option, so no unit's key moves)
     assert_eq!(
         codegen_text(&o),

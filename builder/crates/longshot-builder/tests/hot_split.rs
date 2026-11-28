@@ -1,7 +1,8 @@
-//! `LONGSHOT_HOT_SPLIT=1`, the lift's half and the compile's together: a hot unit written for hot-cold splitting
-//! (`llvm::Module::split_cold`) and compiled with the hot units' flags (`build_compile::hotsplit::flags`) has the
-//! region of a function that the profile never saw run moved out into a cold function of its own, for the Windows and
-//! the Linux target; written without the switch, compiled without the flags, or with the function left out, nothing moves.
+//! `LONGSHOT_HOT_SPLIT` (on by default, `0` off), the lift's half and the compile's together: a hot unit written for
+//! hot-cold splitting (`llvm::Module::split_cold`) and compiled with the hot units' flags
+//! (`build_compile::hotsplit::flags`) has the region of a function that the profile never saw run moved out into a cold
+//! function of its own, for the Windows and the Linux target; written without the switch, compiled without the flags,
+//! or with the function left out, nothing moves.
 //!
 //! The function is a hot function's shape: a branch that the profile says was never taken, whose side reads and writes
 //! guest memory, calls another guest function and returns, and a side that ran, which returns at once. Built for this
@@ -14,14 +15,15 @@ use std::collections::BTreeSet;
 
 const ENTRY: u64 = 0x8000_1000;
 
-/// The clang the test compiles with: `CC` when it names one that runs, else that of the PATH (`LONGSHOT_NO_CLANG=1`
-/// passes over the test without one).
+/// The clang the test compiles with: `CC` when it names a clang that runs (another compiler, gcc, cannot read the IR),
+/// else that of the PATH (`LONGSHOT_NO_CLANG=1` passes over the test without one).
 fn clang() -> Option<String> {
-    let found = std::env::var("CC")
-        .ok()
-        .into_iter()
-        .chain(["clang".to_string(), "clang-23".to_string()])
-        .find(|c| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()));
+    let found = std::env::var("CC").ok().into_iter().chain(["clang".to_string(), "clang-23".to_string()]).find(|c| {
+        std::process::Command::new(c)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("clang version"))
+    });
     if found.is_none() && std::env::var("LONGSHOT_NO_CLANG").as_deref() != Ok("1") {
         panic!("no clang to compile the lifted IR with (LONGSHOT_NO_CLANG=1 passes over these checks)");
     }
@@ -168,10 +170,12 @@ fn the_region_the_profile_never_saw_run_moves_out_and_only_with_the_switch() {
 #[test]
 fn the_switch_is_read_by_value_and_a_bad_skip_list_is_refused() {
     use build_driver::stages::hot_split;
-    for off in [None, Some("0"), Some(""), Some("true"), Some("yes")] {
-        assert_eq!(hot_split(off, Some("f_80001000")), Ok(None), "{off:?}: off");
+    for off in ["0", "", "off", "no", "false", " 0 "] {
+        assert_eq!(hot_split(Some(off), Some("f_80001000")), Ok(None), "{off:?}: off");
     }
-    assert_eq!(hot_split(Some("1"), None), Ok(Some(BTreeSet::new())));
+    for on in [None, Some("1"), Some("true"), Some("yes")] {
+        assert_eq!(hot_split(on, None), Ok(Some(BTreeSet::new())), "{on:?}: on");
+    }
     assert_eq!(
         hot_split(Some("1"), Some("f_80001000, 0x80002000 80003000,,")),
         Ok(Some([0x8000_1000, 0x8000_2000, 0x8000_3000].into()))
@@ -179,10 +183,41 @@ fn the_switch_is_read_by_value_and_a_bad_skip_list_is_refused() {
     assert_eq!(hot_split(Some("1"), Some("f_80001000,nope")), Err("nope".to_string()));
     let s = build_compile::Settings::from_lookup(|n| (n == "LONGSHOT_HOT_SPLIT").then(|| "1".to_string()));
     assert!(s.hot_split, "the compile's half reads the same switch");
-    for v in ["0", "true", ""] {
+    for v in ["0", "off", ""] {
         let s = build_compile::Settings::from_lookup(|n| (n == "LONGSHOT_HOT_SPLIT").then(|| v.to_string()));
         assert!(!s.hot_split, "{v:?}: off");
     }
+}
+
+#[test]
+fn unset_is_on_and_0_is_off_in_the_lift_the_compile_and_the_compile_s_check() {
+    use build_driver::stages::{check_hot_split_as, hot_split};
+    // (the lift's half: unset, the hot units are made for the splitting, none left out; 0, as without the switch)
+    assert_eq!(hot_split(None, None), Ok(Some(BTreeSet::new())), "unset: on");
+    assert_eq!(hot_split(None, Some("f_80001000")), Ok(Some([0x8000_1000].into())), "unset, a list: on, it left out");
+    assert_eq!(hot_split(Some("0"), None), Ok(None), "0: off");
+    // (the compile's half: the hot units' flags unset, none at 0)
+    let unset = build_compile::Settings::from_lookup(|_| None);
+    assert!(unset.hot_split, "unset: the compile's half on");
+    let zero = build_compile::Settings::from_lookup(|n| (n == "LONGSHOT_HOT_SPLIT").then(|| "0".to_string()));
+    assert!(!zero.hot_split, "0: the compile's half off");
+    assert!(build_compile::hotsplit::flags(unset.hot_split).iter().any(|f| f == "-hot-cold-split=true"));
+    assert!(build_compile::hotsplit::flags(zero.hot_split).is_empty());
+    // (a compile on its own: a lift made unset (its key file's line, no list) compiles unset and not at 0; a lift made
+    // at 0 (no line) compiles at 0 and not unset; no complete lift at all compiles at 0 alone)
+    let gen_dir = tmp("hot-split-default-check");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let key = gen_dir.join(lift::whole::KEY_FILE);
+    std::fs::write(&key, "k\nfunctions 2\nedited 0\nunits 2\nhot_split skip\n").unwrap();
+    assert!(check_hot_split_as(&gen_dir, None, None).is_ok(), "made unset, compiled unset");
+    assert!(check_hot_split_as(&gen_dir, Some("0"), None).is_err(), "made unset, compiled at 0");
+    std::fs::write(&key, "k\nfunctions 2\nedited 0\nunits 2\n").unwrap();
+    assert!(check_hot_split_as(&gen_dir, Some("0"), None).is_ok(), "made at 0, compiled at 0");
+    let e = check_hot_split_as(&gen_dir, None, None).unwrap_err().to_string();
+    assert!(e.contains("made with it off") && e.contains("lift again"), "made at 0, compiled unset: {e}");
+    std::fs::remove_file(&key).unwrap();
+    assert!(check_hot_split_as(&gen_dir, None, None).is_err(), "no lift.key, compiled unset");
+    assert!(check_hot_split_as(&gen_dir, Some("0"), None).is_ok(), "no lift.key, compiled at 0");
 }
 
 /// The program that runs `f_80001000` from both sides of its branch (Z clear, then set) over a guest page mapped at the

@@ -21,9 +21,10 @@ The float operations have a fast path (the host's IEEE operation) and a slow one
 builder/crates/sem/src/fpfast.rs). The functions count how often each ran (`words --count-checks`), and the check fails
 unless both did: the NaN-rich and subnormal-rich lanes, with FZ at random, send many runs down the slow path.
 
-`--hot-flags` compiles the words as a hot unit with LONGSHOT_HOT_SPLIT=1 is compiled: at the hot units' -O2 with the
-build's -ffp-contract=off and the hot units' flags (builder/crates/build-compile/src/hotsplit.rs), plus a splitting
-threshold of HOT_SPLIT_THRESHOLD so that every region LLVM takes for cold moves out, however small: a float's slow path
+`--hot-flags` compiles the words as a hot unit is compiled with the hot split on (the default; LONGSHOT_HOT_SPLIT=0
+turns it off): at the hot units' -O2 with the build's -ffp-contract=off and the hot units' flags
+(builder/crates/build-compile/src/hotsplit.rs), plus a splitting threshold of HOT_SPLIT_THRESHOLD so that every region
+LLVM takes for cold moves out, however small: a float's slow path
 (its helper is `cold`) is then a call of an outlined cold function and back. The check fails unless the module has
 outlined functions. `--hot-split` (with `--hot-flags`) also lifts them as the switch makes a hot unit (`words
 --hot-split`), so that `--hot-flags` alone and `--hot-split` compare the writer's two modes at the same compile. (A
@@ -340,7 +341,7 @@ def sequences(rng, rows, count):
 
 
 def hot_split_flags():
-    """The hot units' flags with LONGSHOT_HOT_SPLIT=1 (build_compile::hotsplit::flags)"""
+    """The hot units' flags with the hot split on, the default (build_compile::hotsplit::flags)"""
     path = os.path.join(ROOT, "builder", "crates", "build-compile", "src", "hotsplit.rs")
     with open(path, encoding="utf-8") as f:
         m = re.search(r"^    \[(\"-mllvm\"[^\]]*)\]\s*\.map\(String::from\)", f.read(), re.M)
@@ -543,9 +544,9 @@ def main():
     ap.add_argument("--sequences", type=int, default=4000, help="random sequences of words (4000)")
     ap.add_argument("--seed", type=int, default=20261122)
     ap.add_argument("--hot-flags", action="store_true",
-                    help="compile as LONGSHOT_HOT_SPLIT=1 compiles a hot unit, every cold region outlined")
+                    help="compile as the build compiles a hot unit (the hot split on), every cold region outlined")
     ap.add_argument("--hot-split", action="store_true",
-                    help="with --hot-flags: lift as LONGSHOT_HOT_SPLIT=1 makes a hot unit too")
+                    help="with --hot-flags: lift as the build makes a hot unit (the hot split on) too")
     ap.add_argument("--march", help="compile for this CPU level (x86-64-v2, x86-64-v3)")
     a = ap.parse_args()
     if a.hot_split and not a.hot_flags:

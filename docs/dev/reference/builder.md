@@ -513,7 +513,7 @@ another clang made them stale, and they said only hot or not of a function.
   `cold` (laid out apart from the code that runs); the hottest, those that hold 95 % of the counted runs (at most
   4,000), in `lifted_hot_*.ll` units built at `RX_HOT_OPT`; the functions it saw never run in `lifted_cold_*.ll` units
   built at `RX_COLD_OPT` (`-O0`). The profile is in the lift's key: a new profile lifts again.
-- **Hot-cold splitting** (`LONGSHOT_HOT_SPLIT=1`, off by default; `longshot-builder dev lift --hot-split`): in the
+- **Hot-cold splitting** (on by default, `LONGSHOT_HOT_SPLIT=0` off; `longshot-builder dev lift` reads the switch, `--no-hot-split` over it): in the
   hot units a branch whose block ran but that the profile never saw taken is weighted 0 (else it has no weights), or 1
   when it goes to a block that ran through another edge (a join, which must not look cold), and the hot units are
   compiled with `-hot-cold-split` for blocks behind a weight of 0 alone (`-hotcoldsplit-cold-probability-denom`,

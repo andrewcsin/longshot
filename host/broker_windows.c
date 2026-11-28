@@ -417,10 +417,11 @@ int hos_broker_open(const char *what) {
 typedef struct {
     HANDLE pipe, process;   /* the client's instance of the pipe, its process (to duplicate handles into) */
     volatile LONG live;
-    BfileRate files;        /* (BROKER_FILE's rate, this connection's) */
 } Client;
 
 static Client clients[CHANNELS_MAX];
+/* BROKER_FILE's rate: the whole game's, however many connections it makes (one made again starts no fresh budget) */
+static BfileRate file_rate;
 static volatile LONG live_clients, live_net, perf_sending, perf_sends, reached;
 static SECURITY_ATTRIBUTES pipe_sa;
 static wchar_t *pipe_wname;
@@ -875,7 +876,7 @@ static DWORD WINAPI client_thread(void *arg) {
         }
         case BROKER_TRUST: reply(cl->pipe, f.type, trust_record(f.payload, f.length), NULL, 0); break;
         case BROKER_FILE:
-            r = bfw_serve(cl->process, &cl->files, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);
+            r = bfw_serve(cl->process, &file_rate, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);
             reply(cl->pipe, f.type, r, out, n);
             if (r == BROKER_E_FRAME) goto gone;   /* (a request no Windows call makes: the channel is done) */
             break;
@@ -948,7 +949,6 @@ static DWORD WINAPI listen_thread(void *arg) {
             continue;
         }
         clients[slot].pipe = next, clients[slot].process = process;
-        memset(&clients[slot].files, 0, sizeof clients[slot].files);
         InterlockedExchange(&reached, 1);
         InterlockedIncrement(&live_clients);
         HANDLE t = CreateThread(NULL, 0, client_thread, &clients[slot], 0, NULL);

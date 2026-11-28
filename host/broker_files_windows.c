@@ -256,7 +256,11 @@ int bfw_serve(void *client, BfileRate *rate, const uint8_t *payload, size_t n, u
         result = BROKER_E_FRAME, err = ERROR_INVALID_PARAMETER;
         goto done;
     }
-    if (rate && !bfile_rate_take(rate, GetTickCount64())) {
+    static SRWLOCK rate_lock = SRWLOCK_INIT;   /* (rate is the whole game's, shared by its connections' threads) */
+    AcquireSRWLockExclusive(&rate_lock);
+    const int took = !rate || bfile_rate_take(rate, GetTickCount64());
+    ReleaseSRWLockExclusive(&rate_lock);
+    if (!took) {
         result = BROKER_E_BUSY, err = ERROR_BUSY;
         goto done;
     }

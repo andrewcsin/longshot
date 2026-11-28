@@ -425,6 +425,8 @@ ENV = [
 # The rules at their edges: the fixture's expression, and its value (sizes in whole MB; -1: no limit)
 MB = "* policy_rule::kMB"
 RULES = [
+    ("([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return f; }()))", 1),
+    ("([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_MESA_NVK; return f; }()))", 0),
     ("mbs(policy_rule::cap_spare_max(0))", -1),                       # (allowance not known: no limit)
     ("mbs(policy_rule::cap_spare_max(6656 %s))" % MB, 32),
     ("mbs(policy_rule::cap_spare_max(6656 %s + 1))" % MB, -1),

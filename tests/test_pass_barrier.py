@@ -89,8 +89,8 @@ NR_RECORD_CALL = re.compile(r"\bnr_(?:create|evaluate)_feature\s*\(")   # (DLSS 
 RT_BUILD_CALL = re.compile(r"(?<![\w.>:])(?:as_build|mm_build)\s*\(")
 LIBRARY_CALL = re.compile(NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" + XESS_RECORD_CALL.pattern + "|" +
                           NR_RECORD_CALL.pattern + "|" + RT_BUILD_CALL.pattern)
-LIBRARY_FILES = {"vk_dlss.cpp": NGX_RECORD_CALL, "vk_fsr4.cpp": FFX_RECORD_CALL, "vk_xess.cpp": XESS_RECORD_CALL,
-                 "vk_rt_scene.cpp": RT_BUILD_CALL}
+LIBRARY_FILES = {"vk_dlss.cpp": NGX_RECORD_CALL, "vk_fsr4.cpp": FFX_RECORD_CALL, "vk_fsr4_fg.cpp": FFX_RECORD_CALL,
+                 "vk_xess.cpp": XESS_RECORD_CALL, "vk_rt_scene.cpp": RT_BUILD_CALL}
 NOTE_OTHER = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_other_work\s*\(\s*\)\s*;")
 NOTE_WORK = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_work\s*\(\s*\)\s*;")
 NEAR = 600   # (characters: the few statements after a library's call, or before a hand-written count)

@@ -147,6 +147,7 @@ uint64_t vk_retirement_value() { return 1; }
 uint64_t vk_timeline_completed() { return 1; }
 bool framegen_on() { return true; }
 bool fsr_given = false;
+bool fsr4_fg_wanted() { return false; }
 namespace fsr3_math { struct Camera { float near_plane = 0, far_plane = 0, device_to_view_depth[4]{}, tan_half_fov_x = 0; }; }
 namespace fsr3_inputs {
 struct Frame {

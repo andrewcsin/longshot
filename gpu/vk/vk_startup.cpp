@@ -1,6 +1,7 @@
 // The start-up screen while the shaders are prepared: the view vk_main.cpp keeps, handed to the game side, which draws it
 // (longshot-game screens/startup.rs); the upscalers asked in the background meanwhile.
 #include "settings/internal.h"
+#include "vk_fsr4_fg.h"
 
 namespace mkwvk {
 
@@ -34,6 +35,7 @@ static void probe_upscalers_soon() {
             dlss_probe();
             dlss_fg_probe();   // (after DLSS's own answer: whether the Frame generation by row offers DLSS FG)
             fsr4_probe();
+            fsr4_fg_probe();   // (whether the Frame generation by row offers AMD FSR 4 FG)
             xess_probe();
             (void)fsr3::supported();
             drs_probe_dirty.store(true, std::memory_order_release);

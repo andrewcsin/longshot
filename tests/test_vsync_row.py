@@ -105,6 +105,7 @@ void logf(const char*, ...) {}
 namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
 /* RUNS */
 /* MOST */
+int framegen_most() { return dlss_fg_most(); }
 /* CAPPED */
 /* NOW */
 /* FRAMEGEN */

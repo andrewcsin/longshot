@@ -183,6 +183,7 @@ uint64_t motions_taken() { return 0; }
 }
 // (vk_framegen.cpp's: this present gave FSR 3.1 a frame, set by fsr3fi_frames before its generate call; framegen_idle's)
 bool fsr_given = false;
+bool fsr4_fg_wanted() { return false; }
 namespace fsr3fi {
 bool wanted = true;
 uint32_t frames_wanted() { return wanted ? 1u : 0u; }

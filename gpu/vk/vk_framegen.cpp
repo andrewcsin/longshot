@@ -32,9 +32,10 @@
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
 #include "vk_ui.h"   // (ui_modal)
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation through Streamline: this file's frame generation is off while it runs)
-#include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
+#include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 / FSR 4 frame generation's depth and motion)
 #include "vk_fsr3fi.h"
 #include "vk_headset.h"
+#include "vk_fsr4_fg.h"   // (AMD FSR 4 Frame Generation through AMD's FSR API: fsr4_fg_frames)
 #include "settings/options.h"
 #include "vk_present_rect.h"
 #include "vk_gprof.h"
@@ -1111,7 +1112,7 @@ void display_main() {
 // (longshot) The last sets' makers (framegen_maker): each framegen_record notes its set's on the replay thread; the menu's
 // thread reads the counts. A ring of kMakerSets, the counts of each maker in it
 constexpr int kMakerSets = 64;
-std::atomic<int> maker_count[5] = {kMakerSets, 0, 0, 0, 0};   // (by FgMaker)
+std::atomic<int> maker_count[6] = {kMakerSets, 0, 0, 0, 0, 0};   // (by FgMaker)
 uint8_t maker_ring[kMakerSets] = {};
 int maker_pos = 0;
 std::atomic<int64_t> maker_at{0};
@@ -1129,6 +1130,7 @@ void note_maker(FgMaker m) {
 // came of it and whichever made frames were shown. framegen_idle takes it, and clears it for the next present: both on the replay
 // thread, framegen_record before framegen_idle in every present
 bool fsr_given = false;
+bool fsr4_given = false;
 
 } // namespace
 
@@ -1213,6 +1215,10 @@ int framegen_auto_dlss_why() {
 bool framegen_auto_dlss_keeps() {
     return auto_dlss_settled.load(std::memory_order_relaxed) == 1 && auto_dlss_back.load(std::memory_order_relaxed);
 }
+int framegen_most() {
+    const int d = dlss_fg_most();
+    return d > 0 ? d : fsr4_fg_most();
+}
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)
     if (headset::on()) return 0;
@@ -1222,7 +1228,7 @@ int framegen_now() {
         const int m = auto_dlss_settled.load(std::memory_order_relaxed);
         if (m >= 2 && dlss_fg_most() > 0) return m;
     }
-    return framegen_capped(framegen_running(), dlss_fg_most());
+    return framegen_capped(framegen_running(), framegen_most());
 }
 
 FgMaker framegen_maker() {
@@ -1235,9 +1241,11 @@ FgMaker framegen_maker() {
     const int b = maker_count[(int)FgMaker::BuiltIn].load(std::memory_order_relaxed);
     const int d = maker_count[(int)FgMaker::Dlss].load(std::memory_order_relaxed);
     const int f = maker_count[(int)FgMaker::Fsr3].load(std::memory_order_relaxed);
+    const int f4 = maker_count[(int)FgMaker::Fsr4].load(std::memory_order_relaxed);
     const int p = maker_count[(int)FgMaker::DlssPaused].load(std::memory_order_relaxed);
-    if (!b && !d && !f && !p) return FgMaker::None;
-    if (p > b && p > d && p > f) return FgMaker::DlssPaused;
+    if (!b && !d && !f && !f4 && !p) return FgMaker::None;
+    if (p > b && p > d && p > f && p > f4) return FgMaker::DlssPaused;
+    if (f4 >= d && f4 >= f && f4 >= b && f4 > 0) return FgMaker::Fsr4;
     return d >= b && d >= f ? FgMaker::Dlss : f >= b ? FgMaker::Fsr3 : FgMaker::BuiltIn;
 }
 
@@ -1257,10 +1265,14 @@ bool framegen_on() {
 void framegen_idle(bool recorded) {
     using namespace framegen_idle_rule;
     static Counts counts;
+    static uint32_t fsr4_off = 0;
     const bool on = framegen_on();
     if (!on || opts.framegen != 1) fg_auto.was_auto = false;
     // (FSR's own images by this present's own use of them, not by `recorded`: a set the built-in or DLSS-G made leaves them unused)
     const bool fsr_used = std::exchange(fsr_given, false);
+    const bool fsr4_used = std::exchange(fsr4_given, false);
+    fsr4_off = next_off(fsr4_off, on && fsr4_fg_wanted(), fsr4_used);
+    if (fsr4_off >= kIdlePresents) fsr4_fg_idle();
     const Release due = step(counts, {on, on && fsr3fi::frames_wanted(), recorded, fsr_used, fg.w != 0});
     if (due.fsr) fsr3fi::release();
     if (!due.shared) return;
@@ -1555,9 +1567,10 @@ bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 &&
 
 /// (longshot, #1075; declared where it is used, vk_draw.cpp upscale_picture) Whether the HUD copies are made
 /// (framegen_hud_before, hud_source): for AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h frames_wanted:
-/// FSR 3.1 FG, and DLSS FG's fallback), and for NVIDIA DLSS Frame Generation's HUD-less picture while it makes the frames,
-/// through NGX (dlss_fg_takes_hud, vk_dlss.h DlssFgHud) or through Streamline (dlssg_takes_hud, vk_dlssg.h dlssg_hudless)
-bool framegen_hud_wanted() { return fsr3fi::frames_wanted() || dlss_fg_takes_hud() || dlssg_takes_hud(); }
+/// FSR 3.1 FG, and DLSS FG's fallback), for AMD FSR 4 Frame Generation (fsr4_fg_wanted), and for NVIDIA DLSS Frame Generation's
+/// HUD-less picture while it makes the frames, through NGX (dlss_fg_takes_hud, vk_dlss.h DlssFgHud) or through Streamline
+/// (dlssg_takes_hud, vk_dlssg.h dlssg_hudless)
+bool framegen_hud_wanted() { return fsr3fi::frames_wanted() || dlss_fg_takes_hud() || dlssg_takes_hud() || fsr4_fg_wanted(); }
 
 // (longshot) The HUD for AMD FSR 3.1's frame interpolation. The game draws its HUD (hearts, minimap, button
 // prompts) into the same picture as the scene, after its gameplay upscale, and has no HUD-less colour. Guessing the HUD
@@ -2062,7 +2075,7 @@ bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t 
 /// sequence: framegen_record's count of its presents (one it did not hand over, a gap among them, makes the next one a
 /// reset: vk_fsr3fi.h Inputs::sequence)
 int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32_t uh, uint64_t sequence, bool native_pq,
-                  const float* t, const int* slot, int count) {
+                  const float* t, const int* slot, int count, const fsr3_inputs::Frame* prefetched = nullptr) {
     // (every 600 presents asked: how many sets FSR made, and how many it left to the interpolation below and why)
     static uint64_t asked = 0, made = 0, no_inputs = 0, taken_before = 0, age[2] = {}, marked_before = 0, layers_before = 0;
     if (++asked % 600 == 0) {
@@ -2076,7 +2089,8 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
         made = no_inputs = 0, taken_before = taken, age[0] = age[1] = 0, marked_before = hud.marked, layers_before = hud.layers;
     }
     fsr3_inputs::Frame f;
-    if (!fsr3_inputs::take(f)) return no_inputs++, 0;
+    if (prefetched) f = *prefetched;
+    else if (!fsr3_inputs::take(f)) return no_inputs++, 0;
     age[texture_frame_no() - f.frame ? 1 : 0]++;   // (how old the inputs are: take gives this frame's or the one before's)
     fsr3fi::Inputs in;
     in.color = fg.frames[cur].view;
@@ -2236,16 +2250,51 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         } else {   // (nothing to blend from: the game's frame, and the timeline starts at it)
             n = 1, t[0] = 1.0f, at[0] = now, fg.slot_next = now + base_period;
         }
-        // (longshot) AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): each made frame at its refresh's
-        // place, from the scene's depth and motion. Given every present, with none to make too, so the next set has its
-        // history; a set it does not make goes to the renderer's own below. DLSS-G is not asked: it makes a fixed 2x and up
+        // (longshot) AMD FSR 4 Frame Generation (MLFI 4.0.2, vk_fsr4_fg.cpp) when chosen or forced: generates 1 frame when
+        // Auto needs 1 made frame for this refresh interval (up to 2x), and seeds history when none is needed. Falls back to
+        // FSR 3.1 FI or built-in optical flow when >1 frame is needed or inputs are unavailable.
         float made_t[kMaxMult];
         int made_slot[kMaxMult], made_n = 0;
         for (int k = 0; k < n; k++)
             if (t[k] <= 0.999f) made_t[made_n] = t[k], made_slot[made_n++] = k;
+        fsr3_inputs::Frame prefetched{};
+        bool have_prefetched = false;
+        bool fsr4 = false;
+        if (fsr4_fg_wanted()) {
+            have_prefetched = fsr3_inputs::take(prefetched);
+            if (have_prefetched) {
+                const bool hudless = hudless_wanted(native_pq);
+                const bool layered = hud.ready && hudless && hud.layered;
+                const VkImage present_src = layered ? hud.hudless.image : fg.frames[cur].image;
+                const VkImage hudless_src = (!layered && hud.ready && hudless) ? hud.hudless.image : VK_NULL_HANDLE;
+                const float max_lum = native_pq ? (float)std::clamp(opts.hdr_peak, 400, 10000) : 1.0f;
+                const int ask = blend ? made_n : 0;
+                const VkImage out_img = ask == 1 ? set->frame[made_slot[0]].image : VK_NULL_HANDLE;
+                fsr4_given = true;
+                const int made = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, ask, out_img, blend,
+                                                native_pq, max_lum, sequence);
+                if (made == 1 && ask == 1) {
+                    if (layered) {
+                        full_barrier(cmd);
+                        const int32_t pc[3] = {(int32_t)uw, (int32_t)uh, native_pq ? 1 : 0};
+                        const Pipe& over = hud.layer_hdr ? hud.over_pipe : hud.over_pipe_rgba8;
+                        pass(cmd, over,
+                             {{set->frame[made_slot[0]].view, VK_NULL_HANDLE},
+                              {fg.frames[cur].view, fg.nearest},
+                              {hud.layer.view, fg.nearest}},
+                             uw, uh, pc, sizeof pc);
+                    }
+                    fsr4 = true;
+                }
+            }
+        }
+        // (longshot) AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): each made frame at its refresh's
+        // place, from the scene's depth and motion. Given every present, with none to make too, so the next set has its
+        // history; a set it does not make goes to the renderer's own below. DLSS-G is not asked: it makes a fixed 2x and up
         const int fsr_n = blend ? made_n : 0;
-        const bool fsr = fsr3fi::frames_wanted() &&
-                         fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n) == fsr_n &&
+        const bool fsr = !fsr4 && fsr3fi::frames_wanted() &&
+                         fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n,
+                                       have_prefetched ? &prefetched : nullptr) == fsr_n &&
                          fsr_n > 0;
         bool flow = false;
         for (int k = 0; k < n; k++) {
@@ -2258,7 +2307,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                                VK_IMAGE_LAYOUT_GENERAL, 1, &c);
                 continue;
             }
-            if (fsr) continue;   // (made above, into this slot)
+            if (fsr4 || fsr) continue;   // (made above, into this slot)
             if (!flow) {
                 flow = true;
                 pass(cmd, fg.flow, {{fg.lumas[prev].view, fg.nearest}, {fg.lumas[cur].view, fg.nearest},
@@ -2271,7 +2320,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         }
         set->shown = n;
         set->made = n > 0 && !set->game[n - 1] ? n : std::max(0, n - 1);   // (for framegen_made_image: any made)
-        note_maker(fsr ? FgMaker::Fsr3 : flow ? FgMaker::BuiltIn : FgMaker::None);   // (Auto: DLSS-G is not asked)
+        note_maker(fsr4 ? FgMaker::Fsr4 : fsr ? FgMaker::Fsr3 : flow ? FgMaker::BuiltIn : FgMaker::None);   // (Auto: DLSS-G is not asked)
         full_barrier(cmd);
         fg.have_prev = true;
         fg.cur = prev;
@@ -2296,15 +2345,45 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // loading screens draw no 3D: dlss_fg_holds): the game's frame alone, neither FSR 3.1's frames nor the built-in one's
     const bool held = set->made == 0 && blend && m > 1 && dlss_fg_holds();
     if (held) maker = FgMaker::DlssPaused;
-    // (longshot) Where DLSS-G did not make them, AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): the set's
-    // made frames at k/m, 1/2 at 2x, 1/3 and 2/3 at 3x. Given every present it is asked, with none to make too (nothing to
-    // blend from), so the next set has its history; any it does not make stays with the interpolation below
+    // (longshot) AMD FSR 4 Frame Generation (MLFI 4.0.2, vk_fsr4_fg.cpp) when chosen or forced: fixed 2x (1 generated frame)
+    // from the scene's depth, motion and world-space camera basis, with HUD-less + learned HUD composite when available.
+    fsr3_inputs::Frame prefetched{};
+    bool have_prefetched = false;
+    if (!held && set->made == 0 && m > 1 && fsr4_fg_wanted()) {
+        have_prefetched = fsr3_inputs::take(prefetched);
+        if (have_prefetched) {
+            const bool hudless = hudless_wanted(native_pq);
+            const bool layered = hud.ready && hudless && hud.layered;
+            const VkImage present_src = layered ? hud.hudless.image : fg.frames[cur].image;
+            const VkImage hudless_src = (!layered && hud.ready && hudless) ? hud.hudless.image : VK_NULL_HANDLE;
+            const float max_lum = native_pq ? (float)std::clamp(opts.hdr_peak, 400, 10000) : 1.0f;
+            fsr4_given = true;
+            const int n = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, blend ? m - 1 : 0,
+                                         set->frame[0].image, blend, native_pq, max_lum, sequence);
+            if (n > 0) {
+                if (layered) {
+                    full_barrier(cmd);
+                    const int32_t pc[3] = {(int32_t)uw, (int32_t)uh, native_pq ? 1 : 0};
+                    const Pipe& over = hud.layer_hdr ? hud.over_pipe : hud.over_pipe_rgba8;
+                    pass(cmd, over,
+                         {{set->frame[0].view, VK_NULL_HANDLE}, {fg.frames[cur].view, fg.nearest}, {hud.layer.view, fg.nearest}},
+                         uw, uh, pc, sizeof pc);
+                }
+                set->made = n, maker = FgMaker::Fsr4;
+            }
+        }
+    }
+    // (longshot) Where DLSS-G and FSR 4 FG did not make them, AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h):
+    // the set's made frames at k/m, 1/2 at 2x, 1/3 and 2/3 at 3x. Given every present it is asked, with none to make too
+    // (nothing to blend from), so the next set has its history; any it does not make stays with the interpolation below
     if (!held && set->made == 0 && m > 1 && fsr3fi::frames_wanted()) {
         float made_t[kMaxMult];
         int made_slot[kMaxMult];
         for (int k = 1; k < m; k++) made_t[k - 1] = (float)k / (float)m, made_slot[k - 1] = k - 1;
         const int fsr_n = blend ? m - 1 : 0;
-        if (fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n) == fsr_n && fsr_n > 0)
+        if (fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n,
+                          have_prefetched ? &prefetched : nullptr) == fsr_n &&
+            fsr_n > 0)
             set->made = fsr_n, maker = FgMaker::Fsr3;
     }
     if (!held && set->made == 0 && blend && m > 1) {

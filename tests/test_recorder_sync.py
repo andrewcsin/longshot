@@ -256,13 +256,14 @@ def check_sources():
         broken = dlss[:boundary] + dlss[boundary + len(B_DIRECT_STMT):]
         if not direct_unbounded(broken, "vk_dlss.cpp", NGX_RECORD_CALL):
             problems.append("the B_DIRECT check missed an NR recording without its boundary: " + name)
-    # (AMD FSR 4 records into cmd through ffxDispatch: after a B_DIRECT boundary; control: that boundary removed)
-    fsr4 = (VK / "vk_fsr4.cpp").read_text(encoding="utf-8")
-    problems += direct_unbounded(fsr4, "vk_fsr4.cpp", FFX_RECORD_CALL)
-    if not FFX_RECORD_CALL.search(blank_comments(fsr4)):
-        problems.append("vk_fsr4.cpp: no ffxDispatch call (l.dispatch) found: update FFX_RECORD_CALL")
-    elif not direct_unbounded(fsr4.replace(B_DIRECT_STMT, "", 1), "vk_fsr4.cpp", FFX_RECORD_CALL):
-        problems.append("the B_DIRECT check missed an ffxDispatch recording without its boundary")
+    # (AMD FSR 4 and FSR 4 FG record into cmd through ffxDispatch: after a B_DIRECT boundary; control: that boundary removed)
+    for fname in ("vk_fsr4.cpp", "vk_fsr4_fg.cpp"):
+        fsr4 = (VK / fname).read_text(encoding="utf-8")
+        problems += direct_unbounded(fsr4, fname, FFX_RECORD_CALL)
+        if not FFX_RECORD_CALL.search(blank_comments(fsr4)):
+            problems.append("%s: no ffxDispatch call (l.dispatch) found: update FFX_RECORD_CALL" % fname)
+        elif not direct_unbounded(fsr4.replace(B_DIRECT_STMT, "", 1), fname, FFX_RECORD_CALL):
+            problems.append("the B_DIRECT check missed an ffxDispatch recording without its boundary in " + fname)
     # (Intel XeSS records into cmd through xessVKExecute: after a B_DIRECT boundary; control: that boundary removed)
     xess = (VK / "vk_xess.cpp").read_text(encoding="utf-8")
     problems += direct_unbounded(xess, "vk_xess.cpp", XESS_RECORD_CALL)

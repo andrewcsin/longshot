@@ -51,4 +51,23 @@ inline int auto_settle(AutoSettle& s, int candidate, long long now_ms, long long
     return s.value;
 }
 
+/// Step the Frame generation by row across the choices offered on this PC (wrapping).
+/// 0 = DLSS FG (or FSR 3.1 FG where DLSS FG is not offered), 1 = Built-in FG, 2 = FSR 3.1 FG, 3 = FSR 4 FG.
+inline int step_by(int cur, int dir, bool dlss_offered, bool fsr4_offered) {
+    int choices[4];
+    int n = 0;
+    choices[n++] = 0;
+    choices[n++] = 1;
+    if (dlss_offered) choices[n++] = 2;
+    if (fsr4_offered) choices[n++] = 3;
+    const int norm = (!dlss_offered && cur == 2) ? 0 : (!fsr4_offered && cur == 3) ? 0 : cur;
+    int idx = 0;
+    for (int i = 0; i < n; i++)
+        if (choices[i] == norm) {
+            idx = i;
+            break;
+        }
+    return choices[(idx + (dir > 0 ? 1 : dir < 0 ? n - 1 : 0)) % n];
+}
+
 } // namespace mkwvk::framegen_rows

@@ -770,9 +770,14 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Bool(services.is_some_and(|s| s.ui_flush_pending(&id))))
         }
         "menuReads" => Ok(super::menu::reads()),
+        // (a cost test's ceiling is applied in the test, not here: it reduces scriptTime's frames itself (a median, or
+        //  the least of several samples' most) and compares that with its ceiling times cpuScale, read once after the
+        //  samples. cpuScale is cpu_ref's: the reference work's least thread CPU time now over QUIET_NS, at least 1, so
+        //  it only ever loosens a ceiling, by as much as this PC is slower now than the dev PC was quiet)
         "cpuScale" => Ok(json!(super::cpu_ref::scale())),
         "scriptTime" => {
-            // (the tested mod's script CPU each frame, ms, oldest first; the most of them)
+            // (the tested mod's script time each frame, ms, oldest first, and the most of them: the runtime's own count
+            //  on the OS's thread CPU clock (Session::script_ns), so a thread switched out is not counted; no scaling)
             #[allow(clippy::cast_precision_loss)] // (a frame's ns: far below 2^52)
             let ms: Vec<f64> = g.script_ns.iter().map(|&n| n as f64 / 1e6).collect();
             let max = ms.iter().copied().fold(0.0, f64::max);

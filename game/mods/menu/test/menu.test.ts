@@ -184,9 +184,17 @@ async function press(game: Game, key: string) {
 const shows = (game: Game, text: string | RegExp): boolean => page(game).some((n) => n.kind === "Text"
   && (typeof text === "string" ? n.text === text : text.test(n.text)));
 
-/** The script's ceilings (ms, the runtime's own count on the real clock): a frame of the open menu with a row that
- *  changed, and each frame as a tab or page is switched to (its rows read whole, then drawn: the reconciler renders
- *  2 ms a frame at most, the batch's commit after it). The game's budget is 5 ms a callback. */
+/** The script's ceilings (ms): a frame of the open menu with a row that changed, and each frame as a tab or page is
+ *  switched to (its rows read whole, then drawn: the reconciler renders 2 ms a frame at most, the batch's commit after
+ *  it). The game's budget is 5 ms a callback.
+ *
+ *  How a ceiling is applied: game.scriptTime is the runtime's own count of the mod's script time each frame, on the
+ *  OS's thread CPU clock (not the wall's: time the thread is not running is not counted). A cost is reduced from its
+ *  samples first (steady: the median of STEADY_FRAMES frames; a start or a switch: the least of SAMPLES, each its most
+ *  frame), then compared with `ceiling * game.cpuScale`. cpuScale (testing_game/cpu_ref.rs) is how much slower this
+ *  PC runs a fixed piece of work now than the dev PC did quiet, when the ceilings were set (least of 9 runs, on the
+ *  thread CPU clock, at least 1): a busy or slower PC raises it, so 2.95 ms passes 2.5 at a scale of 1.18 or more. The
+ *  log line prints the scale, so a pass near the ceiling shows by how much it was scaled. */
 const STEADY_MS = 2.5;
 const SWITCH_MS = 4.5;
 const START_MS = 8;
@@ -205,7 +213,10 @@ function medianSince(game: Game, from: number): number {
 
 /** Times measured again (the least kept): a cost is the code's at its least, what a busy PC adds is not (the first
  *  measure is a warm-up: the engine compiling the code, left out). A real 2x slowdown is 2x in every sample. */
-const SAMPLES = 3;
+const SAMPLES = 5;
+
+/** The steady frames measured (their median kept): enough that a few slow ones of a busy PC move it little. */
+const STEADY_FRAMES = 60;
 
 
 // (the settings page's table, docs/user/graphics-and-controls.md: a line for each row of these tabs and the Controls
@@ -407,7 +418,7 @@ export default {
     assert.ok(toggle, "the Graphics tab has a toggle");
     game.menu.status({ micState: 0 });
     const steadyFrom = game.scriptTime.frames.length;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < STEADY_FRAMES; i++) {
       game.menu.setRow(toggle!.key, { value: i % 2 });
       await game.frames(1, { dt: REREAD_S });
     }
@@ -447,11 +458,11 @@ export default {
       switches.push(`${what} ${ms.toFixed(2)}`);
       switchMost = Math.max(switchMost, ms);
     }
-    // (in the test's log, for the job's: the numbers whatever the outcome)
-    log.info(`menu cost: start ${boot.toFixed(2)} ms at least of ${SAMPLES} (${opens.map((o) => o.toFixed(2)).join(", ")}) (ceiling ${START_MS}); steady ${steady.toFixed(2)} ms (median) (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
-      + `ms (ceiling ${SWITCH_MS})`);
-    // (the start: the declarations' read and the first flush, which the game gives a start's longer budget)
     const cpuScale = game.cpuScale;   // (measured now, beside the samples: one value for every ceiling)
+    // (in the test's log, for the job's: the numbers whatever the outcome, and the scale the ceilings are multiplied by)
+    log.info(`menu cost: start ${boot.toFixed(2)} ms at least of ${SAMPLES} (${opens.map((o) => o.toFixed(2)).join(", ")}) (ceiling ${START_MS}); steady ${steady.toFixed(2)} ms (median of ${STEADY_FRAMES}) (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
+      + `ms (ceiling ${SWITCH_MS}); each ceiling x${cpuScale.toFixed(2)} (cpuScale)`);
+    // (the start: the declarations' read and the first flush, which the game gives a start's longer budget)
     assert.ok(boot < START_MS * cpuScale, `the start's script CPU ${boot.toFixed(2)} ms, under ${(START_MS * cpuScale).toFixed(2)} ms`);
     assert.ok(steady < STEADY_MS * cpuScale, `a steady frame's script CPU ${steady.toFixed(2)} ms, under ${(STEADY_MS * cpuScale).toFixed(2)} ms`);
     assert.ok(switchMost < SWITCH_MS * cpuScale, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${(SWITCH_MS * cpuScale).toFixed(2)} ms`);

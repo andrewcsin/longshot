@@ -2,6 +2,12 @@
 //! test's ceiling is multiplied by it, so a busy PC (a CI runner, a build beside, the other half of a core's SMT pair
 //! busy) moves the ceiling with the mod's time, and a real 2x slowdown of the mod still fails. The work is timed on the
 //! OS's thread CPU clock, its least of several runs kept, at each read.
+//!
+//! Exactly: `scale = max(1, reference_ns() / QUIET_NS)`, and a test passes when its reduced cost (a median of frames,
+//! or the least of several samples) is under `ceiling * scale`. A thread CPU clock leaves out time the thread is
+//! switched out, but not a slower core, a lower clock speed or a busy SMT sibling: those slow the reference and the
+//! mod alike, which is what the scale is for. A scale of 1.18 lets a 2.5 ms ceiling pass 2.95 ms; the cost tests print
+//! the scale beside their numbers.
 
 /// The reference work's least thread CPU time on this project's dev PC, quiet (ns): the ceilings were set there.
 pub const QUIET_NS: i64 = 12_000_000;

@@ -5,14 +5,15 @@ starts each check through tests/check_cache_boot.py, which routes the check's co
 here too.
 
 A compile is keyed by:
-- the compiler itself: its real path, size and time;
+- the invoked compiler, its target and its real path, size and time;
 - its arguments, with the paths of its inputs, its output and its include folders left out;
 - each source file as the preprocessor gives it (`-E -P` with the same flags), so a changed header anywhere is a new key, as
   in ccache's preprocessor mode;
 - each other input file (an object, an archive) by its bytes;
 - the environment variables a compiler reads paths from.
 
-A compile it can't key that way goes to the compiler untouched: no `-o`, `-x`, `-E`, `-M*` dependency files, `-save-temps`,
+A compile it can't key that way goes to the compiler untouched: preprocessing diagnostics, compiler scripts and unknown
+wrappers, named libraries, no `-o`, `-x`, `-E`, `-M*` dependency files, `-save-temps`,
 profiling, coverage, response files (`@file`), standard input, an input that isn't there, `-L`, `-B`, a sysroot or a linker
 named by its path (what they bring in, the key would not cover), a second output (`-gsplit-dwarf`, a linker's import
 library, map or PDB). Only a compile that succeeds is kept, with what it printed. The cache is shared by every worktree on
@@ -35,7 +36,8 @@ import time
 
 FOLDER = [None]   # (given by --cache: a check may start its compiler with an environment of its own)
 STATS = [None]
-VERSION = "1"   # (a change to how keys are made: every entry from before is a miss)
+VERSION = "2"   # (a change to how keys are made: every entry from before is a miss)
+NAMESPACE = "longshot-check-cache-v2"
 SOURCES = (".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm", ".S")
 COMPILER = re.compile(r"^(?:.*-)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+)(?:-\d+(?:\.\d+)*)?(?:\.exe)?$", re.I)
 # (flags whose value is the next argument)
@@ -82,10 +84,22 @@ def plan(argv, cwd):
     """(key parts, sources, the output path, the arguments for preprocessing) of a compile this cache takes, else None"""
     compiler, args = argv[0], argv[1:]
     real = shutil.which(compiler) or compiler
-    if not os.path.isfile(real):
+    if not os.path.isfile(real) or not is_compiler(os.path.realpath(real)):
         return None
-    st = os.stat(real)
-    parts = ["v" + VERSION, os.path.normcase(os.path.realpath(real)), str(st.st_size), str(st.st_mtime_ns)]
+    try:
+        st = os.stat(real)
+        # Scripts may dispatch to a different compiler without changing their own fingerprint.
+        with open(real, "rb") as f:
+            if f.read(2) == b"#!":
+                return None
+        target = subprocess.run([real, "-dumpmachine"], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL)
+        if target.returncode or not target.stdout.strip() or target.stderr:
+            return None
+    except OSError:
+        return None
+    parts = ["v" + VERSION, os.path.normcase(os.path.abspath(real)), os.path.normcase(os.path.realpath(real)),
+             str(st.st_size), str(st.st_mtime_ns), target.stdout.decode("utf-8", "surrogateescape").strip()]
     parts += ["%s=%s" % (k, os.environ.get(k, "")) for k in ENV]
     sources, out, pre = [], None, []
     i = 0
@@ -102,14 +116,10 @@ def plan(argv, cwd):
                 out = os.path.join(cwd, v)
                 parts.append("-o<out%s>" % os.path.splitext(v)[1].lower())
                 continue
-            if a in ("-L", "-B", "--sysroot", "-isysroot"):
+            if a in ("-L", "-B", "--sysroot", "-isysroot", "-l", "-Xlinker"):
                 return None   # (libraries, tools or a whole tree the key would not cover)
             if a == "-T" and os.path.isfile(os.path.join(cwd, v)):
                 parts.append("-T<%s>" % file_hash(os.path.join(cwd, v)))
-                pre += [a, v]
-                continue
-            if a == "-Xlinker" and os.path.isfile(os.path.join(cwd, v)):
-                parts.append("-Xlinker<%s>" % file_hash(os.path.join(cwd, v)))
                 pre += [a, v]
                 continue
             parts.append(a + ("<path>" if a in PATH_VALUES else v))
@@ -123,9 +133,12 @@ def plan(argv, cwd):
                     pre.append(a)
                     break
             else:
-                if a.startswith(("-L", "-B", "--sysroot=", "-isysroot")) or (
+                if a.startswith(("-L", "-B", "-l", "--sysroot=", "-isysroot")) or (
                         a.startswith("-fuse-ld=") and ("/" in a or "\\" in a)):
                     return None   # (libraries, tools or a whole tree the key would not cover)
+                if a.startswith("-Wl,") and any(word.startswith(("-l", "--library"))
+                                                 for word in a[4:].split(",")):
+                    return None
                 parts.append(a)
                 if a.startswith("-Wl,"):   # (a file the linker reads, as a version script: its bytes)
                     for word in re.split(r"[,=]", a[4:]):
@@ -154,18 +167,14 @@ def key_of(argv, cwd):
     parts, sources, out, pre = p
     h = hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape"))
     for src in sources:
-        r = subprocess.run(pre + ["-E", "-P", "-w", src], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           stdin=subprocess.DEVNULL)
-        if r.returncode:
+        try:
+            r = subprocess.run(pre + ["-E", "-P", src], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL)
+        except OSError:
             return None
-        text = r.stdout
-        # (__FILE__, as assert() writes it: a check's source cut into a new temporary folder each run is still the same
-        # compile. A hit's program then names the path of the run that made it, in an assert's message only)
-        full = os.path.join(cwd, src)
-        for form in sorted({src, full, os.path.abspath(full), os.path.normpath(full)}, key=len, reverse=True):
-            for spelled in {form, form.replace("\\", "\\\\"), form.replace("\\", "/")}:
-                text = text.replace(spelled.encode("utf-8", "surrogateescape"), b"<src>")
-        h.update(b"\0src\0" + hashlib.sha256(text).digest())
+        if r.returncode or r.stderr:
+            return None
+        h.update(b"\0src\0" + hashlib.sha256(r.stdout).digest())
     return h.hexdigest(), out
 
 
@@ -198,7 +207,7 @@ def compile_cached(argv, cwd=None):
         note("pass")
         return subprocess.run(argv, cwd=cwd).returncode
     key, out = k
-    entry = os.path.join(base, key[:2], key)
+    entry = os.path.join(base, NAMESPACE, key[:2], key)
     kept = [n for n in ("out", "out.exe") if os.path.isfile(os.path.join(entry, n))]
     if kept:
         try:
@@ -225,12 +234,12 @@ def compile_cached(argv, cwd=None):
         try:
             os.makedirs(os.path.dirname(entry), exist_ok=True)
             part = tempfile.mkdtemp(prefix=key[:8] + ".", dir=os.path.dirname(entry))
+            with open(os.path.join(part, "meta.json"), "w", encoding="utf-8") as f:
+                json.dump({"key": key, "version": VERSION}, f)
             shutil.copy2(made, os.path.join(part, "out" + made[len(out):]))
             for name, data in (("stdout", r.stdout), ("stderr", r.stderr)):
                 with open(os.path.join(part, name), "wb") as f:
                     f.write(data)
-            with open(os.path.join(part, "meta.json"), "w", encoding="utf-8") as f:
-                json.dump({"argv": argv, "made": time.time()}, f)
             try:
                 os.replace(part, entry)   # (whole or not at all; another check made the same entry first: theirs stays)
             except OSError:
@@ -262,20 +271,42 @@ def install():
 def prune(max_bytes=4 << 30, max_days=14):
     """Entries unused for max_days go, then the oldest while the cache is over max_bytes. Returns (entries, bytes) left"""
     base = root()
-    if not base or not os.path.isdir(base):
+    if not base:
+        return 0, 0
+    base = os.path.join(base, NAMESPACE)
+    if os.path.islink(base):
         return 0, 0
     entries = []
     now = time.time()
-    for d in os.listdir(base):
-        sub = os.path.join(base, d)
-        if not os.path.isdir(sub):
+    try:
+        dirs = os.listdir(base)
+    except OSError:
+        return 0, 0
+    for d in dirs:
+        if not re.fullmatch(r"[0-9a-f]{2}", d):
             continue
-        for e in os.listdir(sub):
+        sub = os.path.join(base, d)
+        if os.path.islink(sub) or not os.path.isdir(sub):
+            continue
+        try:
+            names = os.listdir(sub)
+        except OSError:
+            continue
+        for e in names:
             path = os.path.join(sub, e)
             try:
+                if os.path.islink(path) or not os.path.isdir(path):
+                    continue
+                with open(os.path.join(path, "meta.json"), encoding="utf-8") as f:
+                    meta = json.load(f)
+                key = meta.get("key", "")
+                if (meta.get("version") != VERSION or not isinstance(key, str) or
+                        not re.fullmatch(r"[0-9a-f]{64}", key) or key[:2] != d or
+                        not (e == key or re.fullmatch(re.escape(key[:8]) + r"\.[a-zA-Z0-9_]+", e))):
+                    continue
                 used = os.stat(path).st_mtime
                 size = sum(os.path.getsize(os.path.join(path, f)) for f in os.listdir(path))
-            except OSError:
+            except (OSError, ValueError, AttributeError):
                 continue
             if "." in e and now - used > 3600:   # (a write that stopped half way)
                 shutil.rmtree(path, ignore_errors=True)

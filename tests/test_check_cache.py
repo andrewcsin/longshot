@@ -1,15 +1,19 @@
 """The checks' compile cache (tests/check_cache.py): the same compile twice is a hit that gives the same program, a changed
-header is a miss, a failed compile is not kept, a source cut into a new temporary folder still hits, what it can't key
+header is a miss, a failed compile is not kept, path-independent sources in a new temporary folder still hit, what it can't key
 goes to the compiler untouched, and a check started through check_cache_boot.py has its compiler calls cached.
 
     python -I -B tests/test_check_cache.py [--cxx clang++]
 """
 import argparse
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -87,15 +91,102 @@ class CompileCache(unittest.TestCase):
         self.assertEqual(self.words(), ["miss", "miss"])
 
     def test_source_in_a_new_folder_hits(self):
-        # (a check cuts its source into a new temporary folder each run: assert's __FILE__ differs, the program not)
+        self.write(self.src, "main.cpp", 'int main(){return 0;}\n')
         self.compile()
         other = self.folder("elsewhere")
-        self.write(other, "value.h", "#define VALUE 7\n")
-        self.write(other, "main.cpp", PROGRAM)
+        self.write(other, "main.cpp", 'int main(){return 0;}\n')
         code, _, exe = self.compile(src=other, out="b.exe")
         self.assertEqual(code, 0)
         self.assertEqual(self.words(), ["miss", "hit"])
-        self.assertEqual(self.run_program(exe), "7")
+        self.assertEqual(self.run_program(exe), "")
+
+    def test_source_path_is_program_data(self):
+        self.write(self.src, "main.cpp", '#include <cstdio>\nint main(){std::puts(__FILE__);}\n')
+        code, _, exe = self.compile()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.run_program(exe), os.path.join(self.src, "main.cpp"))
+        other = self.folder("elsewhere")
+        self.write(other, "main.cpp", '#include <cstdio>\nint main(){std::puts("<src>");}\n')
+        code, _, exe = self.compile(src=other)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.run_program(exe), "<src>")
+        self.assertEqual(self.words(), ["miss", "miss"])
+
+    def test_preprocessor_warning_cannot_hide_failure(self):
+        self.write(self.src, "main.cpp", 'int main(){return 0;}\n// comment\n')
+        self.assertEqual(self.compile("-Werror")[0], 0)
+        self.write(self.src, "main.cpp", 'int main(){return 0;}\n#warning regression\n')
+        code, output, _ = self.compile("-Werror")
+        self.assertNotEqual(code, 0)
+        self.assertIn("regression", output)
+        self.assertEqual(self.words(), ["miss", "pass"])
+
+    def test_compiler_aliases_have_distinct_keys(self):
+        sys.path.insert(0, HERE)
+        try:
+            import check_cache
+        finally:
+            sys.path.pop(0)
+        compiler = shutil.which(CXX[0])
+        if not compiler or os.name == "nt":
+            self.skipTest("compiler symlinks unavailable")
+        aliases = [os.path.join(self.dir, name) for name in ("x86_64-pc-linux-gnu-clang++",
+                                                              "x86_64-unknown-linux-gnu-clang++")]
+        for alias in aliases:
+            os.symlink(os.path.abspath(compiler), alias)
+        keys = [check_cache.key_of([alias, os.path.join(self.src, "main.cpp"), "-o", "out.exe"], self.dir)
+                for alias in aliases]
+        self.assertTrue(all(keys))
+        self.assertNotEqual(keys[0][0], keys[1][0])
+        for alias in (aliases[0], aliases[1], aliases[1]):
+            cmd = [sys.executable, "-I", "-B", os.path.join(HERE, "check_cache.py"), "--cache", self.cache,
+                   "--stats", self.stats, "--", alias, os.path.join(self.src, "main.cpp"), "-o",
+                   os.path.join(self.dir, "program")]
+            self.assertEqual(subprocess.run(cmd, cwd=self.dir).returncode, 0)
+        self.assertEqual(self.words(), ["miss", "miss", "hit"])
+
+    def test_named_library_passes_through_after_removal(self):
+        if os.name == "nt" or not shutil.which("ar"):
+            self.skipTest("requires ar and a Unix linker")
+        self.write(self.src, "main.cpp", 'extern "C" int foo();\nint main(){return foo();}\n')
+        self.write(self.dir, "foo.cpp", 'extern "C" int foo(){return 0;}\n')
+        obj = os.path.join(self.dir, "foo.o")
+        library = os.path.join(self.dir, "libfoo.a")
+        subprocess.run([CXX[0], "-c", os.path.join(self.dir, "foo.cpp"), "-o", obj], check=True)
+        subprocess.run(["ar", "rcs", library, obj], check=True)
+        env = dict(os.environ, LIBRARY_PATH=self.dir)
+        cmd = [sys.executable, "-I", "-B", os.path.join(HERE, "check_cache.py"), "--cache", self.cache,
+               "--stats", self.stats, "--", CXX[0], os.path.join(self.src, "main.cpp"), "-lfoo", "-o",
+               os.path.join(self.dir, "program")]
+        self.assertEqual(subprocess.run(cmd, env=env, cwd=self.dir).returncode, 0)
+        os.remove(library)
+        self.assertNotEqual(subprocess.run(cmd, env=env, cwd=self.dir).returncode, 0)
+        self.assertEqual(self.words(), ["pass", "pass"])
+
+    def test_prune_only_owned_entries_and_handles_unreadable_dirs(self):
+        sys.path.insert(0, HERE)
+        try:
+            import check_cache
+        finally:
+            sys.path.pop(0)
+        check_cache.FOLDER[0] = self.cache
+        self.addCleanup(lambda: check_cache.FOLDER.__setitem__(0, None))
+        unrelated = self.folder("cache/other/old")
+        owned = self.folder("cache/" + check_cache.NAMESPACE + "/aa/" + "a" * 64)
+        self.write(owned, "meta.json", json.dumps({"key": "a" * 64, "version": check_cache.VERSION}))
+        old = time.time() - 20 * 86400
+        os.utime(unrelated, (old, old))
+        os.utime(owned, (old, old))
+        check_cache.prune()
+        self.assertTrue(os.path.isdir(unrelated))
+        self.assertFalse(os.path.exists(owned))
+        with mock.patch.object(check_cache.os, "listdir", side_effect=PermissionError):
+            self.assertEqual(check_cache.prune(), (0, 0))
+        base = os.path.join(self.cache, check_cache.NAMESPACE)
+        original = os.listdir
+        with mock.patch.object(check_cache.os, "listdir", side_effect=lambda p: original(p) if p == base else
+                               (_ for _ in ()).throw(PermissionError())):
+            self.assertEqual(check_cache.prune(), (0, 0))
 
     def test_failed_compile_is_not_kept(self):
         self.write(self.src, "value.h", "#define VALUE (\n")

@@ -130,9 +130,9 @@ strings as its `t(key, vars)` would (`Services::text_for`).
 `renderer_setting_text("menu_language", MKWVK_TEXT_LANG_CODE)` (`"pt-BR"`; Auto worked out to the game's language). It
 moves the generation on when the language changes. `longshot/settings-host` gives each text in that language from the
 menu mod's strings, as [`longshot/i18n`](../../modding/i18n.md)'s `t(key, vars)` would: `game/mods/menu/strings/<lang>.json`,
-keyed by the English text, formats included (`"%d of %d": "%d sur %d"`). `tests/test_menu_text_keys.py` checks every
-key the declarations can give has a translation in every file, or is on its list of texts with none (no words, the
-debug tools', not translated yet). What the engine draws itself (the start-up screen, the menu frame's prompts
+keyed by the English text, formats included (`"%d of %d": "%d sur %d"`). The menu's `test/text-keys.test.ts` checks every
+label the area mods and the layout give has a translation in every file, or is on its list of texts with none (names,
+the debug tools', not translated yet). What the engine draws itself (the start-up screen, the menu frame's prompts
 and the fallback menu) comes from one strings set of its own in the same format, `game/strings/<lang>.json`, built into
 longshot-game (`engine_text.rs`): the renderer asks for each text through `MkwVkHost.engine_text(lang, english)`
 (`i18n::engine`), the fallback menu reads it in Rust. A new text the engine draws gets a line in each of its files
@@ -197,9 +197,9 @@ toggle and a Reset button; an input another control uses asks its question first
 with a `confirm` asks it first in the page's stead. The Mods tab's body is a `Slot` named `mods`.
 
 Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) check its layout against the
-renderer's rows: `test/menu_rows.json` (written by `tests/test_settings_decls.py --write`) declared whole, each tab and
-page checked for every row, heading and link of `layout.ts`, in order, its label, its input and its focus keys, every
-renderer row laid out once, and a row the layout does not name placed by its declaration; and the texts in the menu's
+system mods' declarations (the fake game's `game.menu.systemSettings()`, read from their manifests) declared whole, each
+tab and page checked for every row, heading and link of `layout.ts`, in order, its label, its input and its focus keys,
+each key the layout names one a system mod declares, each section keeping a row on every PC, and a row the layout does not name placed by its declaration; and the texts in the menu's
 language, the values, the restart question and the preview's countdown, the Microphone level line, the Play recording
 page, the bindings, and the menu's CPU cost (`menu cost:` in the log).
 

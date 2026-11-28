@@ -1,13 +1,12 @@
 // The menu's tests, on the fake game (Longshot.exe mod test game/mods/menu; cargo test -p modtool runs them too), its
 // settings page hosted as the Insert menu hosts it (game.ui.host) and read from UI's trees (game.ui). The layout tests
-// give the menu every row the renderer has (menu_rows.json: tests/test_settings_decls.py writes it from the menu as
-// built; its tabs, pages, headings and links are no declarations the menu is given any more) and check each tab and
-// page the menu lays out (layout.ts) against it: every row, heading and link, in the layout's order, with its label and
-// its input's kind, and a row the layout does not name where its place puts it. The others check the values, the texts
-// in the menu's language, the questions asked first (the renderer's restart question and the Output resolution
-// preview's countdown, from its status), the Microphone level line, the bindings and what goes back to the game.
+// give the menu the rows the system mods declare (game.menu.systemSettings: their manifests) and check each tab and
+// page the menu lays out (layout.ts) against them: every row, heading and link, in the layout's order, with its label
+// and its input's kind, each section keeping a row on every PC, and a row the layout does not name where its place
+// puts it. The others check the values, the texts in the menu's language, the questions asked first (the renderer's
+// restart question and the Output resolution preview's countdown, from its status), the Microphone level line, the
+// bindings and what goes back to the game.
 
-import rows from "./menu_rows.json" with { type: "json" };
 import { BIND, askingOf, laidOut, swapOf } from "../src/view.ts";
 import { PAGES, TABS } from "../src/layout.ts";
 import type { Entry, Panel } from "../src/layout.ts";
@@ -25,25 +24,22 @@ const MENU = "system/menu";
 const INPUT: Record<string, string> = { toggle: "Pressable", choice: "Choice", slider: "Slider", button: "Pressable",
   link: "Pressable", text: "TextInput" };
 
-/** The renderer's rows the menu draws itself or lays out itself: never given to it as declarations. */
-const MENU_OWN = new Set(["tab", "page", "heading", "link", "question"]);
-const OWN_ROWS = new Set(["microphone_level", "no_recordings", "play_recording"]);
-/** The renderer's keys made from labels, by the menu's key for them (settings_host::RENDERER_KEYS). */
-const RENDERER_KEY: Record<string, string> = { custom_output_size: "@Custom output size",
-  sim_turf_reset_area: "@Reset current simulated-turf area", bindings_reset: "@Reset to defaults" };
-const menuKey = (k: string) => Object.entries(RENDERER_KEY).find(([, r]) => r === k)?.[0] ?? k;
+/** The keys the layout names. */
+const namedKeys = (): string[] => [...TABS, ...PAGES].flatMap((p) =>
+  (p.entries as readonly Entry[]).filter((e): e is string => typeof e === "string"));
 
-/** The renderer's every row, each given a range its kind has. */
-function menuDecls(): Decl[] {
-  return (rows as Decl[]).filter((d) => !MENU_OWN.has(d.kind) && !OWN_ROWS.has(d.key))
-    // (each by the menu's key: the settings service's, never the renderer's label-made one; the Play recording page's
-    // rows are the host's recordings)
-    .filter((d) => d.kind !== "line" && !/^(stop_playback|last_recording|recording_\d+)$/.test(d.key))
-    .map((d) => ({ ...d, key: menuKey(d.key), lo: 0, hi: d.kind === "toggle" ? 1 : d.kind === "slider" ? 2 : 3, step: 1 }));
+/** The rows the game gives the menu that the layout names: the system mods' declarations (game.menu.systemSettings,
+ *  their manifests'), each given a range its kind has. Kept for the helpers below by the last test to read them. */
+let system: Decl[] = [];
+function menuDecls(game: Game): Decl[] {
+  const named = new Set(namedKeys());
+  system = (game.menu.systemSettings() as Decl[]).filter((d) => named.has(d.key))
+    .map((d) => ({ ...d, lo: 0, hi: d.kind === "toggle" ? 1 : d.kind === "slider" ? 2 : 3, step: 1 }));
+  return system;
 }
 
-/** A row's declaration by the menu's key. */
-const declOf = (key: string): Decl | undefined => menuDecls().find((d) => menuKey(d.key) === key);
+/** A row's declaration by its key. */
+const declOf = (key: string): Decl | undefined => system.find((d) => d.key === key);
 
 /** A tab or page of the layout by its key. */
 const panelOf = (key: string): Panel => [...TABS, ...PAGES].find((p) => p.key === key)!;
@@ -75,7 +71,7 @@ const TOGGLE = /^bind_(a|b|x|y|ls|rs|l|r|zl|zr|left|up|right|down|sprint)$/;
 
 /** The focus keys a row should have (a binding's by the host's rules for its control). */
 function keysOfRow(d: Decl): string[] {
-  const key = menuKey(d.key);
+  const key = d.key;
   if (d.kind === "binding")
     return [...(KEYS_ONLY.test(key) ? [] : [`${key}:pad${BIND.pad[0]}`, `${key}:pad${BIND.pad[1]}`]),
       `${key}:key${BIND.keys[0]}`, `${key}:key${BIND.keys[1]}`, ...(TOGGLE.test(key) ? [`${key}:toggle`] : []),
@@ -95,8 +91,8 @@ const isRecording = (k: string) => k === "stop_playback" || k === "last_recordin
 function wantKeys(page: string): string[] {
   const out: string[] = [];
   for (const e of panelOf(page).entries as readonly Entry[]) {
-    if (typeof e === "string" && isRecording(e)) {
-      continue;
+    if (typeof e === "string" && (isRecording(e) || e === "dlss5")) {
+      continue;   // (DLSS 5 is hidden where it cannot run, as in the fake: its own test)
     } else if (typeof e !== "string" && "own" in e && e.own === "no_recordings") {
       out.push(e.own);
     } else if (typeof e === "string") {
@@ -213,7 +209,7 @@ const SAMPLES = 3;
 export default {
   "layout: every tab draws its rows, headings and links in the menu's own order, each with its label": async (game: Game,
     assert: Assert) => {
-    const decls = menuDecls();
+    const decls = menuDecls(game);
     await started(game, decls);
     assert.deepEqual(game.ui.find({ kind: "Tabs" }).props.options, TABS.map((t) => t.label), "the layout's tabs");
     for (const [i, tab] of TABS.entries()) {
@@ -228,9 +224,9 @@ export default {
       assert.ok(inOrder(texts(game), wantSections(tab.key)), `the ${tab.key} tab's sections`);
       for (const e of tab.entries) {
         const d = typeof e === "string" ? declOf(e) : undefined;
-        if (!d || !INPUT[d.kind])
+        if (!d || !INPUT[d.kind] || d.key === "dlss5")
           continue;
-        const n = input(game, menuKey(d.key));
+        const n = input(game, d.key);
         assert.equal(n.kind, INPUT[d.kind], `${d.key}'s input`);
         // (a button's text is its label, then the value the game gives it: Test vibration's "No controller")
         if (d.kind === "button")
@@ -243,16 +239,31 @@ export default {
     }
   },
 
-  "layout: the menu names every row the renderer has once, and no key the settings do not hold": async (game: Game,
-    assert: Assert) => {
-    void game;
-    const named = [...TABS, ...PAGES].flatMap((p) => (p.entries as readonly Entry[]).filter((e) => typeof e === "string"));
+  "layout: the menu names each key once, each one a system mod declares": async (game: Game, assert: Assert) => {
+    const named = namedKeys();
     assert.equal(new Set(named).size, named.length, "each key once");
-    for (const d of menuDecls())
-      assert.ok(named.includes(menuKey(d.key)), `${d.key}: laid out`);
-    for (const k of named as string[])
-      assert.ok(!k.startsWith("@"), `${k}: a key, never a label`);
+    const declared = new Set((game.menu.systemSettings() as Decl[]).map((d) => d.key));
+    // (the Play recording page's rows are the host's recordings; no mod declares the Controls grid's Reset to defaults yet)
+    for (const k of named.filter((k) => !isRecording(k) && k !== "bindings_reset"))
+      assert.ok(declared.has(k), `${k}: a system mod's setting`);
     assert.ok(links().some((l) => l.link === "controls_page"), "the Controls page's link is controls_page");
+  },
+
+  "layout: every section keeps a row on every PC": async (game: Game, assert: Assert) => {
+    // (a row with needs, shownIf or choiceNeeds can be hidden, and one no mod declares is a mod's that may be off: a
+    //  section of only such rows would show its title over nothing on a GPU without them)
+    const decls = new Map((game.menu.systemSettings() as Decl[]).map((d) => [d.key, d]));
+    const always = (k: string) => { const d = decls.get(k); return !!d && !d.needs && !d.shownIf && !d.choiceNeeds; };
+    for (const p of [...TABS, ...PAGES]) {
+      const entries = p.entries as readonly Entry[];
+      entries.forEach((e, i) => {
+        if (typeof e === "string" || !("heading" in e))
+          return;
+        const end = entries.findIndex((x, j) => j > i && typeof x !== "string" && "heading" in x);
+        const rows = entries.slice(i + 1, end < 0 ? undefined : end).filter((x): x is string => typeof x === "string");
+        assert.ok(rows.some(always), `${p.key}: the section ${e.label} has a row always shown`);
+      });
+    }
   },
 
   "layout: a row the layout does not name goes where its place says": async (game: Game, assert: Assert) => {
@@ -292,7 +303,7 @@ export default {
     const extra: Decl[] = Array.from({ length: 200 }, (_, i) => ({ page: "@areas", kind: i % 2 ? "toggle" : "choice",
       key: `area_${i}`, label: `Area setting ${i}`, opens: "", help: `What area setting ${i} does.`, lo: 0,
       hi: i % 2 ? 1 : 3, step: 1 }));
-    const decls = [...menuDecls(), ...extra];
+    const decls = [...menuDecls(game), ...extra];
     await started(game, decls);
     // (the start: the declarations read in a frame of their own, then the shown tab's rows. The first is the warm-up;
     //  the menu closed and opened again SAMPLES times, the least kept)
@@ -366,7 +377,7 @@ export default {
 
   "layout: every page a link opens draws its rows under Back, and Back comes up again": async (game: Game,
     assert: Assert) => {
-    await started(game, menuDecls());
+    await started(game, menuDecls(game));
     assert.ok(PAGES.length >= 6, "the menu's pages");
     for (const l of links()) {
       const at = TABS.findIndex((t) => t.key === l.from);
@@ -497,7 +508,7 @@ export default {
     // (each frame after the switch shows the page before, until the menu draws again, or the new page from its top: a
     //  frame of the new page drawn with the old page's rows showed only its buttons and lines, a flash on every switch;
     //  a big page is drawn over two or three frames, its top first (the reconciler renders 2 ms a frame at most))
-    const decls = menuDecls();
+    const decls = menuDecls(game);
     await started(game, decls);
     const tabs = TABS;
     const keysOf = (tab: Panel) => tab.key === "mods" ? [] : [...wantKeys(tab.key), ...(tab.key === "debug" ? ["@about"] : [])];

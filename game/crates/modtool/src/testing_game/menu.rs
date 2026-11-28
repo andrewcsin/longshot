@@ -125,6 +125,49 @@ pub fn declare(services: &Services, a: &J) -> Result<J, String> {
     Ok(J::Null)
 }
 
+/// `game.menu.systemSettings()`: every Insert menu row the system mods beside the tested one declare (the folders of
+/// `game/mods`, read as the game reads its system mods), in the declarations' shape `declare` takes, each with its
+/// mod's id and its conditions (`needs`, `shownIf`, `choiceNeeds`): the rows the menu lays out in the game.
+pub fn system_settings(root: &std::path::Path) -> Result<J, String> {
+    let mods = root.parent().ok_or("menu.systemSettings: the tested mod has no folder around it")?;
+    let mut dirs: Vec<_> = std::fs::read_dir(mods)
+        .map_err(|e| format!("{}: {e}", mods.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Some(file) = api::manifest::file::read(&dir, usize::MAX).map_err(|e| e.to_string())? else { continue };
+        let m: J = serde_json::from_slice(&file.json().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let id = text(&m, "id");
+        if !id.starts_with("system/") {
+            continue;
+        }
+        for s in m.get("settings").and_then(J::as_array).into_iter().flatten() {
+            let Some(place) = s.get("place") else { continue }; // (a row of its mod's own page alone)
+            let mut d = json!({ "mod": id, "key": text(s, "id"), "kind": text(s, "type"), "label": text(s, "label"),
+                "page": text(place, "tab"), "section": text(place, "section") });
+            for (from, to) in [
+                ("help", "help"),
+                ("options", "choices"),
+                ("needs", "needs"),
+                ("shownIf", "shownIf"),
+                ("choiceNeeds", "choiceNeeds"),
+                ("choicesFrom", "choicesFrom"),
+                ("verb", "verb"),
+                ("confirm", "confirm"),
+            ] {
+                if let Some(v) = s.get(from) {
+                    d[to] = v.clone();
+                }
+            }
+            out.push(d);
+        }
+    }
+    Ok(J::Array(out))
+}
+
 /// `game.menu.setRow(key, { value?, locked? })`: a declared setting's value (a toggle's 0 or 1, a choice's index) and
 /// why its mod locks it (`""` not).
 pub fn set_row(services: &Services, main: &MainThread, a: &J) -> Result<J, String> {

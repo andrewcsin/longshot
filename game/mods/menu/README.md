@@ -9,6 +9,6 @@ as its body; the renderer draws no row of its own (docs/dev/reference/settings-d
   its texts in the menu's language: each comes as a key and its values, shown through `longshot/i18n`'s
   `t(key, vars)` from `strings/<lang>.json` (keyed by the English, printf formats included); `src/credits.ts`: the
   About page's credits.
-- `test/`: its tests, `Longshot.exe mod test game/mods/menu` (also run by `cargo test -p modtool`); `test/menu_rows.json`
-  is the menu's every row, written by `tests/test_settings_decls.py --write`.
+- `test/`: its tests, `Longshot.exe mod test game/mods/menu` (also run by `cargo test -p modtool`), on
+  the system mods' declarations as the fake game reads them from their manifests.
 - `types/`: the API's types, written by `Longshot.exe mod types` (not committed).

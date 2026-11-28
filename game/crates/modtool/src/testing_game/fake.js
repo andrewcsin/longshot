@@ -686,6 +686,9 @@
     // (each returns itself, for chaining: game.menu.declare(...).open())
     const menu = Object.freeze({
       declare(decls) { call("menuDeclare", decls ?? []); return menu; },
+      /** Every Insert menu row the system mods declare, in declare's shape: { mod, key, kind, label, page, section,
+       *  help?, choices?, needs?, shownIf?, choiceNeeds?, ... } */
+      systemSettings() { return call("menuSystemSettings"); },
       setRow(key, state) { call("menuSetRow", { key, state: state ?? {} }); return menu; },
       /** A control's inputs as the host holds them (bind_a, bind_sprint): { pad: [code, code] (-1 none), keys:
        *  [vk, vk] (0 none), isDefault } */

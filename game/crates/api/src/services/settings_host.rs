@@ -849,20 +849,8 @@ impl Services {
             self.dlss5_state(key, value, j);
         }
         match key {
-            DYNAMIC_RESOLUTION => {
-                if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
-                    j["value"] = json!(i64::from(on));
-                    j["text"] = text_json(if on { "On" } else { "Off" });
-                    if let Some(h) = lines::toggle_hint(key, on) {
-                        j["hint"] = h;
-                    }
-                }
-            }
-            "test_vibration" => {
-                let s = status.map_or(0, |s| usize::from(s.vibration % 16));
-                j["text"] = text_json(VIBRATION_CELLS.get(s).copied().unwrap_or(VIBRATION_CELLS[2]));
-                j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
-            }
+            DYNAMIC_RESOLUTION => self.dynamic_resolution_state(key, j),
+            "test_vibration" => vibration_state(j, status),
             "hdr" => {
                 if let Some(h) = status.and_then(|s| lines::hdr_hint(value, s)) {
                     j["hint"] = h;
@@ -914,55 +902,15 @@ impl Services {
             "frame_generation_multiplier" => {
                 j["hint"] = lines::multiplier_hint(value, status.is_some_and(|s| s.fg_maker == 3));
             }
-            "output_device" => {
-                j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE);
-                if status.is_some_and(|s| s.row_bits & link::ROW_OUTPUT_FORCED != 0) {
-                    j["text"] = text_json("Overridden by HOS_AUDIO_DEVICE");
-                } else {
-                    self.missing_now(key, j);
-                }
-            }
+            "output_device" => self.output_device_state(key, j, status),
             "fullscreen_monitor" => {
                 self.missing_now(key, j);
             }
-            "microphone" => {
-                if self.missing_now(key, j) {
-                    j["hint"] = text_json(lines::MIC_MISSING_LINE);
-                } else if value >= 2 {
-                    j["hint"] = text_json(lines::MICROPHONE_LINE);
-                }
-            }
-            "test_microphone" => {
-                let testing = status.is_some_and(|s| s.mic_state & 1 != 0);
-                j["text"] = if link::capabilities().is_some_and(|c| !c.has("microphone")) {
-                    text_json("Unavailable")
-                } else {
-                    lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing)
-                };
-            }
+            "microphone" => self.microphone_state(key, value, j),
+            "test_microphone" => self.test_microphone_state(j, status),
             // (a shape or a size of the list: how it compares, as the old rows said)
-            "ultrawide" if value >= 2 => {
-                let caps = link::capabilities();
-                let shape = caps
-                    .as_ref()
-                    .and_then(|c| usize::try_from(value - 2).ok().and_then(|i| c.aspects().get(i).cloned()));
-                if let Some(h) = shape.and_then(|(shape, own)| lines::aspect_hint(&shape, own)) {
-                    j["hint"] = h;
-                }
-            }
-            "output_res" if value >= 1 => {
-                if let Some(c) = link::capabilities() {
-                    let sizes = c.sizes();
-                    let native = sizes.iter().find(|z| z.native != 0);
-                    if let Some(h) = usize::try_from(value - 1)
-                        .ok()
-                        .and_then(|i| sizes.get(i))
-                        .and_then(|z| lines::output_size_hint(z, native))
-                    {
-                        j["hint"] = h;
-                    }
-                }
-            }
+            "ultrawide" if value >= 2 => aspect_state(value, j),
+            "output_res" if value >= 1 => output_size_state(value, j),
             "motion_controls" => {
                 if let Some(t) = lines::gyro_text(value != 0, host_sys::input::gyro_status()) {
                     j["text"] = t;
@@ -971,32 +919,56 @@ impl Services {
             "upscaling" if status.is_some_and(|s| s.row_bits & link::ROW_FILTER_UNNEEDED != 0) => {
                 j["text"] = text_json("Not needed (window = output)");
             }
-            "dlss_model" => {
-                let (preset, small) =
-                    status.map_or((0, false), |s| (s.dlss_env_preset, s.row_bits & link::ROW_DLSS_SMALL_VRAM != 0));
-                if let Some(t) = lines::dlss_model_text(value, preset, small) {
-                    j["text"] = t;
-                }
-                if preset == 0 && small && value == 0 {
-                    j["hint"] = text_json(lines::DLSS_CNN_LINE);
-                }
-            }
+            "dlss_model" => dlss_model_state(value, j, status),
             "pad_speaker_sync" => j["text"] = lines::sync_text(value),
             "threaded_rendering" => {
                 if let Some(h) = lines::threaded_env_hint(|k| std::env::var_os(k).is_some()) {
                     j["hint"] = h;
                 }
             }
-            "save_pipeline_list" => {
-                let said = match status.map_or(0, |s| s.pipeline_list) {
-                    2 => "Saved",
-                    3 => "Not saved",
-                    _ => "Save",
-                };
-                j["text"] = text_json(said);
-            }
+            "save_pipeline_list" => pipeline_list_state(j, status),
             _ => {}
         }
+    }
+
+    /// Dynamic resolution's value, cell and line: a view of the Render resolution at start.
+    fn dynamic_resolution_state(&self, key: &str, j: &mut J) {
+        if let Some(on) = self.hosts().at_start.and_then(|a| a.dynamic_resolution()) {
+            j["value"] = json!(i64::from(on));
+            j["text"] = text_json(if on { "On" } else { "Off" });
+            if let Some(h) = lines::toggle_hint(key, on) {
+                j["hint"] = h;
+            }
+        }
+    }
+
+    /// Output device's line, and its cell when HOS_AUDIO_DEVICE overrides it or the device is missing.
+    fn output_device_state(&self, key: &str, j: &mut J, status: Option<&link::LsRendererStatus>) {
+        j["hint"] = text_json(lines::OUTPUT_DEVICE_LINE);
+        if status.is_some_and(|s| s.row_bits & link::ROW_OUTPUT_FORCED != 0) {
+            j["text"] = text_json("Overridden by HOS_AUDIO_DEVICE");
+        } else {
+            self.missing_now(key, j);
+        }
+    }
+
+    /// Microphone's line: missing, or what a chosen device means.
+    fn microphone_state(&self, key: &str, value: i64, j: &mut J) {
+        if self.missing_now(key, j) {
+            j["hint"] = text_json(lines::MIC_MISSING_LINE);
+        } else if value >= 2 {
+            j["hint"] = text_json(lines::MICROPHONE_LINE);
+        }
+    }
+
+    /// Test microphone's cell: unavailable, or whether a test runs.
+    fn test_microphone_state(&self, j: &mut J, status: Option<&link::LsRendererStatus>) {
+        let testing = status.is_some_and(|s| s.mic_state & 1 != 0);
+        j["text"] = if link::capabilities().is_some_and(|c| !c.has("microphone")) {
+            text_json("Unavailable")
+        } else {
+            lines::mic_test_text(self.row_value("microphone").unwrap_or(0), testing)
+        };
     }
 
     /// DLSS 5's rows beyond their settings' (main's gpu/vk/menu/dlss5.cpp): none shows behind an Upscaler it does not run
@@ -1218,6 +1190,57 @@ impl Services {
         j["text"] = J::String(text);
         self.said(id, j, &["hint", "locked"])
     }
+}
+
+/// Test vibration's cell and line, from the renderer's vibration status.
+fn vibration_state(j: &mut J, status: Option<&link::LsRendererStatus>) {
+    let s = status.map_or(0, |s| usize::from(s.vibration % 16));
+    j["text"] = text_json(VIBRATION_CELLS.get(s).copied().unwrap_or(VIBRATION_CELLS[2]));
+    j["hint"] = text_json(VIBRATION_WHY.get(s).copied().unwrap_or(""));
+}
+
+/// Ultrawide's line for a listed shape (`value` 2 and up): how it compares.
+fn aspect_state(value: i64, j: &mut J) {
+    let caps = link::capabilities();
+    let shape = caps.as_ref().and_then(|c| usize::try_from(value - 2).ok().and_then(|i| c.aspects().get(i).cloned()));
+    if let Some(h) = shape.and_then(|(shape, own)| lines::aspect_hint(&shape, own)) {
+        j["hint"] = h;
+    }
+}
+
+/// Output resolution's line for a listed size (`value` 1 and up): how it compares with the native one.
+fn output_size_state(value: i64, j: &mut J) {
+    if let Some(c) = link::capabilities() {
+        let sizes = c.sizes();
+        let native = sizes.iter().find(|z| z.native != 0);
+        if let Some(h) =
+            usize::try_from(value - 1).ok().and_then(|i| sizes.get(i)).and_then(|z| lines::output_size_hint(z, native))
+        {
+            j["hint"] = h;
+        }
+    }
+}
+
+/// DLSS model's cell, and the CNN line when a small card's default picks it.
+fn dlss_model_state(value: i64, j: &mut J, status: Option<&link::LsRendererStatus>) {
+    let (preset, small) =
+        status.map_or((0, false), |s| (s.dlss_env_preset, s.row_bits & link::ROW_DLSS_SMALL_VRAM != 0));
+    if let Some(t) = lines::dlss_model_text(value, preset, small) {
+        j["text"] = t;
+    }
+    if preset == 0 && small && value == 0 {
+        j["hint"] = text_json(lines::DLSS_CNN_LINE);
+    }
+}
+
+/// Save my pipeline list's cell, from the renderer's pipeline-list status.
+fn pipeline_list_state(j: &mut J, status: Option<&link::LsRendererStatus>) {
+    let said = match status.map_or(0, |s| s.pipeline_list) {
+        2 => "Saved",
+        3 => "Not saved",
+        _ => "Save",
+    };
+    j["text"] = text_json(said);
 }
 
 impl SettingsHostApi for Services {

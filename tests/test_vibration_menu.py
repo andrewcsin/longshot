@@ -68,8 +68,9 @@ def texts():
         found = re.search(r"const %s: \[&str; (\d+)\]" % table, host)
         check(found is not None and int(found.group(1)) == len(says),
               "settings_host.rs: %s has not one line for each of host/vibration.h's %d VIB_SAY_*" % (table, len(says)))
-    state = host[host.index('"test_vibration" => {'):]
-    state = state[:state.index("}")]
+    check('"test_vibration" => vibration_state(' in host, "settings_host.rs: Test vibration's state is not vibration_state's")
+    state = host[host.index("fn vibration_state("):]
+    state = state[:state.index("\n}")]
     check("s.vibration % 16" in state and "VIBRATION_CELLS" in state and "VIBRATION_WHY" in state,
           "Test vibration's cell and line are not made from the renderer's vibration status")
 

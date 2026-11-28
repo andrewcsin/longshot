@@ -450,6 +450,7 @@ def run_limited(items, jobs, start, sleep=time.sleep, every=2.0, after_first=Non
     return started
 
 
+WARM_STAMP = ".check-warm"   # (in the build's cache/: its first launch's caches were taken in once)
 WARM_S = 600   # (the longest a warm-up waits for the first launch's caches: l8-3's first boots took 180 to 430 s)
 
 
@@ -467,6 +468,10 @@ def warm_up(out, game, proc, timeout=WARM_S, sleep=time.sleep, clock=time.time):
     """The first launch's first caches (the driver's pipelines, made again at its first boot when the build's were made
     for other settings) taken into the build as soon as its game wrote them, before the other launches start: each of
     them would otherwise make them again (minutes a launch). Gives up after timeout, or when the launch ends"""
+    stamp = os.path.join(game, packs.CACHE_DIR, WARM_STAMP)
+    if os.path.isfile(stamp):   # (an earlier run's first boot already gave this build its caches: nothing to wait for)
+        say("warm-up: the build is warm from an earlier run: the others start at once")
+        return 0
     t0, cache = clock(), os.path.join(out, "game", packs.CACHE_DIR)
     copied = False   # (the clock runs from the launch's copy of the build: its job may wait in the queue first)
     while clock() - t0 < timeout and proc.poll() is None:
@@ -476,9 +481,15 @@ def warm_up(out, game, proc, timeout=WARM_S, sleep=time.sleep, clock=time.time):
         elif caches_written(cache, t0):
             n = harvest(os.path.join(out, "game"), game)
             say("warm-up: %d cache files from the first launch's first boot, for the others" % n)
+            with open(stamp, "w", encoding="ascii") as f:
+                f.write("warm\n")
             return n
         sleep(5)
     say("warm-up: no caches from the first launch within %d s: the others start without them" % (clock() - t0))
+    own = os.path.join(game, packs.CACHE_DIR)
+    if proc.poll() is None and os.path.isdir(own) and any(packs.is_cache(f) for f in os.listdir(own)):
+        with open(stamp, "w", encoding="ascii") as f:   # (it had its caches already: the next run doesn't wait)
+            f.write("warm\n")
     return 0
 
 

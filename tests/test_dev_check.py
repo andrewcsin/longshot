@@ -308,6 +308,32 @@ class Limits(unittest.TestCase):
         with open(os.path.join(game, "cache", "longshot_vk_pipelines.bin"), "rb") as f:
             self.assertEqual(f.read(), b"made again")
 
+    def test_warm_up_stamp(self):
+        d = tempfile.mkdtemp()
+        out, game = os.path.join(d, "launch"), os.path.join(d, "build")
+        os.makedirs(os.path.join(game, "cache"))
+        with open(os.path.join(game, "cache", "longshot_vk_pipelines.bin"), "wb") as f:
+            f.write(b"warm already")
+        now = [5000.0]
+
+        def tick(s):
+            now[0] += s
+            os.makedirs(os.path.join(out, "game", "cache"), exist_ok=True)   # (the copy, which makes nothing new)
+
+        class Running:
+            def poll(self):
+                return None
+        real = checks.time.time
+        checks.time.time = lambda: now[0]
+        try:   # (the first run waits it out, and marks the build warm; the next doesn't wait at all)
+            self.assertEqual(checks.warm_up(out, game, Running(), timeout=60, sleep=tick, clock=lambda: now[0]), 0)
+            self.assertTrue(os.path.isfile(os.path.join(game, "cache", checks.WARM_STAMP)))
+            waited = now[0]
+            self.assertEqual(checks.warm_up(out, game, Running(), timeout=60, sleep=tick, clock=lambda: now[0]), 0)
+            self.assertEqual(now[0], waited)
+        finally:
+            checks.time.time = real
+
     def test_memory(self):
         reads = iter([1.0, 3.0, 6.5])
         slept = []

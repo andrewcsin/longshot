@@ -689,6 +689,7 @@ static int downloads_dir(char *out, size_t cap, wchar_t *wout, size_t wcap, int 
    the folder then opened when asked: BROKER_OK with *where and the folder in dir, else why not. Only a name of Longshot's
    (broker_download_name_ok), never over a link or a file there (<name>.new made fresh, then renamed over the name), at most
    BROKER_DOWNLOAD_MAX, BROKER_DOWNLOADS_MAX a run and one every 2 s */
+static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where);
 static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {
     char name[BROKER_DOWNLOAD_NAME_MAX + 1], path[SBXW_PATH_MAX];
     int show = 0, regular = 0;
@@ -707,10 +708,18 @@ static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir
     if (!busy) saved_at = t, downloads++;
     ReleaseSRWLockExclusive(&download_lock);
     wchar_t wdir[MAX_PATH * 4];
-    if (busy || !downloads_dir(dir, cap, wdir, MAX_PATH * 4, where)) {
-        CloseHandle(f);
-        return busy ? BROKER_E_BUSY : BROKER_E_NONE;
+    if (busy) return CloseHandle(f), BROKER_E_BUSY;
+    /* (from here a save that fails gives its count back: only one made uses up the run's) */
+    const int r = save_counted(f, size, name, dir, cap, wdir, show, where);
+    if (r != BROKER_OK) {
+        AcquireSRWLockExclusive(&download_lock);
+        downloads--;
+        ReleaseSRWLockExclusive(&download_lock);
     }
+    return r;
+}
+static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where) {
+    if (!downloads_dir(dir, cap, wdir, MAX_PATH * 4, where)) return CloseHandle(f), BROKER_E_NONE;
     wchar_t *wname = wide_of(name), wpath[MAX_PATH * 4 + 80], wpart[MAX_PATH * 4 + 90];
     if (!wname) return CloseHandle(f), BROKER_E_FAILED;
     _snwprintf(wpath, MAX_PATH * 4 + 80, L"%ls\\%ls", wdir, wname);

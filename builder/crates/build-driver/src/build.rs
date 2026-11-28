@@ -1107,7 +1107,7 @@ mod tests {
         let (root, out) = (d.join("root"), d.join("out"));
         let disc = root.join("game/mods/discord");
         for (rel, text) in [
-            ("mod.toml", ""),
+            ("mod.toml", "runtime = \"js\""),
             ("src/main.ts", "export {};"),
             ("mod.d.ts", "export {};"),
             ("test/a.test.ts", "test"),
@@ -1143,7 +1143,9 @@ mod tests {
         let d = scratch("system-mod-effects");
         let (root, out) = (d.join("root"), d.join("out"));
         let crt = root.join("game/mods/crt");
-        for (rel, text) in [("mod.toml", ""), ("effects/a.glsl", "void main() {}"), ("effects/a.glsl.spv", "stale")] {
+        for (rel, text) in
+            [("mod.toml", "runtime = \"js\""), ("effects/a.glsl", "void main() {}"), ("effects/a.glsl.spv", "stale")]
+        {
             let p = crt.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();

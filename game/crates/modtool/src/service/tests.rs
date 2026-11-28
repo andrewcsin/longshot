@@ -571,7 +571,9 @@ fn the_build_reads_code_mods_from_a_cache_and_profile_of_its_own() {
     // (a non-default cache and profile: the paths given, never the default layout's)
     let w = World::new("code-own");
     let mut files = mod_files("a/code", "1.0.0", "");
-    files[1].1 = br#"{"id": "a/code", "name": "a/code", "version": "1.0.0", "permissions": ["exefs"]}"#.to_vec();
+    files[1].1 =
+        crate::testing::toml_of(r#"{"id": "a/code", "name": "a/code", "version": "1.0.0", "permissions": ["exefs"]}"#)
+            .into_bytes();
     files.push(("exefs/0123.ips".to_owned(), b"PATCHEOF".to_vec()));
     files.sort();
     let url = "https://cdn.example/code.lsmod";
@@ -622,8 +624,10 @@ fn install_plans_and_brings_its_dependencies() {
     let w = World::new("deps");
     let lib = mod_files("a/lib", "1.2.0", "");
     let mut app = mod_files("a/app", "1.0.0", "");
-    app[1].1 = br#"{"id": "a/app", "name": "a/app", "version": "1.0.0", "dependencies": ["a/lib>=1.1.0", "?a/extra"]}"#
-        .to_vec();
+    app[1].1 = crate::testing::toml_of(
+        r#"{"id": "a/app", "name": "a/app", "version": "1.0.0", "dependencies": ["a/lib>=1.1.0", "?a/extra"]}"#,
+    )
+    .into_bytes();
     w.net.serve("https://cdn.example/lib.lsmod", lsmod(&borrowed(&lib)));
     w.net.serve("https://cdn.example/app.lsmod", lsmod(&borrowed(&app)));
     let mods = json!([

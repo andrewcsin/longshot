@@ -968,7 +968,7 @@ mod tests {
     fn reads_a_package() {
         let mut big = file("romfs/Data/big.bin", &[7u8; 5000]);
         big.deflate = true;
-        let a = open(zip(&[file("mod.toml", b""), file("romfs/", b""), big], b"a comment")).unwrap();
+        let a = open(zip(&[file("mod.toml", b"api = \"0.1\""), file("romfs/", b""), big], b"a comment")).unwrap();
         assert_eq!(a.count(), 3);
         assert!(a.manifest());
         assert!(!a.is_emulator_mod());
@@ -979,7 +979,7 @@ mod tests {
         assert_eq!(a.read(i, 5000).unwrap(), vec![7u8; 5000]);
         assert_eq!(a.read(i, 4999).unwrap_err().code(), "archive.larger_than");
         assert_eq!(a.read(1, 10).unwrap_err().code(), "archive.no_such_file");
-        assert_eq!(a.read(0, 10).unwrap(), b"{}");
+        assert_eq!(a.read(0, 20).unwrap(), b"api = \"0.1\"");
         assert_eq!(a.sha256().unwrap().len(), 64);
     }
 

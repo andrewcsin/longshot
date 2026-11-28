@@ -40,7 +40,7 @@ fn trim_blanks(mut s: &[u8]) -> &[u8] {
     s
 }
 
-/// A line without the spaces and tabs before it and the `\r`, spaces and tabs after it, as the C trimmed it.
+/// A line without the spaces and tabs before it and the `\r`, spaces and tabs after it.
 fn trim_line(mut s: &[u8]) -> &[u8] {
     while let [rest @ .., last] = s
         && (is_blank(*last) || *last == b'\r')

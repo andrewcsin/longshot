@@ -159,7 +159,7 @@ impl Ui {
     /// fade's and the held layouts': its parent, and its place on the canvas as the game made it, without the moves.
     /// A menu's other panes are not (the plan never looks at them). If the plan moves the pane, its translation is
     /// moved here; a menu's root is made smaller on a narrower screen.
-    #[allow(clippy::too_many_lines, reason = "one placing, step by step as the C")]
+    #[allow(clippy::too_many_lines, reason = "one placing, step by step")]
     pub fn placed(&mut self, mem: &mut impl PaneMem, pane: u64, parent: u64, scope: Scope) {
         if let Some(i) = self.find(pane) {
             let n = &self.nodes[i];
@@ -394,7 +394,7 @@ impl Ui {
 impl Ui {
     /// The mod stops: every pane still noted is put back as the game makes it (a list's width as it was, its
     /// transform made again by the game at its next calculate pass), and nothing is noted any more. From the main
-    /// thread, between the game's frames: the C never stopped, so this has no counterpart there.
+    /// thread, between the game's frames.
     pub fn release(&mut self, mem: &mut impl PaneMem) {
         for i in 0..self.nodes.len() {
             let n = self.nodes[i];
@@ -615,7 +615,7 @@ mod tests {
         let mut ui = Ui::new();
         let mut mem = hud();
         tick(&mut ui, &mem, 21.0 / 9.0, 1);
-        // (the plan runs all the same, as the C's ui_on: the loading fade still spans the wider picture)
+        // (the plan runs all the same, the loading fade still spans the wider picture)
         let shape = ui.shape();
         assert!(shape.on && shape.fill_x > 1.0, "wider, Middle 16:9: the loading fade spans the picture");
         assert_eq!((shape.ex, shape.ey), (0.0, 0.0), "wider, Middle 16:9: the HUD in the middle");

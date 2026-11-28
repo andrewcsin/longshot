@@ -38,7 +38,7 @@ pub fn is_controlled_link(link: u64) -> bool {
 }
 
 /// Link's state id now: `None` when his state machine is not there. A state that wraps another (0x11a) gives its
-/// inner one's; a field that cannot be read is 0, as the C read it.
+/// inner one's; a field that cannot be read is 0.
 #[must_use]
 pub fn state_id(link: u64) -> Option<i32> {
     let actor = layout::LINK_ACTOR.read_ptr(link)?;
@@ -98,7 +98,7 @@ impl StateKind {
 #[must_use]
 pub fn ground_position(link: u64) -> Option<(f32, f32)> {
     let actor = layout::LINK_ACTOR.read_ptr(link)?;
-    // (the whole x, y, z in the window, as the C checked)
+    // (the whole x, y, z in the window)
     mem::at(actor, layout::ACTOR_POS, 12)?;
     Some((mem::read::<f32>(actor, layout::ACTOR_POS)?, mem::read::<f32>(actor, layout::ACTOR_POS + 8)?))
 }

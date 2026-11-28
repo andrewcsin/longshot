@@ -539,7 +539,7 @@ fn decode_one(w: &[u32], code_len: u64) -> Result<Op, Unsupported> {
         }
         1 => {
             let width = width_of(f, nib(f, 24))?;
-            // (cut to the width as dmnt's GetNextVmInt reads it; the C compared the whole word)
+            // (cut to the width as dmnt's GetNextVmInt reads it)
             let value = if width == Width::B8 { imm64(word(2), word(3)) } else { width.mask(u64::from(word(2))) };
             Op::IfMemory { width, region: nib(f, 20) as u8, cond: Cond::from_nibble(nib(f, 16)), offset: rel, value }
         }

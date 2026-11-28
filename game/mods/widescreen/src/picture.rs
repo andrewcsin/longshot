@@ -44,7 +44,7 @@ impl Picture {
     /// shape of its own (21:9, 16:10, 4:3, a 32:9 surround) asks for that shape, over `want`, and keeps its own size
     /// when the game accepts it (7680 x 2160: [`wide_picture`]) unless `max_set`, an explicit `HOS_WIDE_MAX_PX`.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the C's casts of positive sizes")]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "casts of positive sizes")]
     pub fn for_screen(want: f64, output: (u32, u32), max_px: f64, max_set: bool) -> Option<Picture> {
         let (output_w, output_h) = output;
         let want = if output_own_shape(output_w, output_h) { f64::from(output_w) / f64::from(output_h) } else { want };

@@ -11,7 +11,7 @@
 //! (3072). The handlers read the resolved size from an atomic the main thread stores at each change.
 //!
 //! **Steady sun shadows** (`shadow_steady_fit`, new): where the steady fit of the nearest cascade runs: Off, With
-//! Highest (the default) or Always. It took the place of the C's switch `HOS_SHADOW_STABLE`, which is gone.
+//! Highest (the default) or Always.
 //!
 //! **Wide pictures** (issue 2274, [`wide`] and [`splits`]): Highest is 4096 at 16:9 and grows with a wider picture
 //! (5120 at 32:9) when the render targets' pool was given room for it at boot (host/nn_applet.c), and the sun's
@@ -49,7 +49,7 @@ pub const ID: &str = "system/shadows";
 
 /// Shadow resolution's key (the menu row's).
 pub const RESOLUTION: &str = "shadow_resolution";
-/// Steady sun shadows' key (new: the C's gone switch `HOS_SHADOW_STABLE` had no row).
+/// Steady sun shadows' key.
 pub const STEADY: &str = "shadow_steady_fit";
 
 /// Tree shadow smoothing's key: the mask's history share in percent (0 off).

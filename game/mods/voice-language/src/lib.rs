@@ -9,8 +9,7 @@
 //! outcome site (a replace site on a worker thread): nothing may set a handler on it at run time. Its engine callback is the mod's
 //! ([`hooks::ENGINE_CALLBACKS`]), installed by `longshot-game` at start beside the core's, and reads [`FOLLOW`]. So
 //! this mod has no handler and no setting: while it runs [`FOLLOW`] is on, and its stop sets it back off (the game as
-//! shipped) through the undo journal. Turning the mod off is what the C's switch `HOS_VOICE_OPTION_FOLLOW=0` did; the
-//! switch is gone.
+//! shipped) through the undo journal. Turning the mod off keeps the game as shipped.
 
 pub mod hooks;
 pub mod layout;

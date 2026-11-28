@@ -299,7 +299,7 @@ export default {
 
   "cost: the Graphics tab's full rows, read again and redrawn, and each tab and page switched to, stay under the ceilings":
   async (game: Game, assert: Assert) => {
-    // (the C++ menu's rows and, as the area mods' settings add, 200 more on a page of their own: read at the start)
+    // (the system mods' rows and, as the area mods' settings add, 200 more on a page of their own: read at the start)
     const extra: Decl[] = Array.from({ length: 200 }, (_, i) => ({ page: "@areas", kind: i % 2 ? "toggle" : "choice",
       key: `area_${i}`, label: `Area setting ${i}`, opens: "", help: `What area setting ${i} does.`, lo: 0,
       hi: i % 2 ? 1 : 3, step: 1 }));

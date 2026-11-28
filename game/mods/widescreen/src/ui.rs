@@ -9,7 +9,7 @@
 //!
 //! [`Ui`] holds it all: the panes noted as the game's threads place them ([`crate::panes`]), the shape's numbers of
 //! the last present ([`Ui::tick`]), and the plan made from them ([`Ui::plan`] here), which those threads apply as
-//! they place the panes again. One lock guards it, as one lock did in the C.
+//! they place the panes again. One lock guards it.
 //!
 //! The plan (each present) walks the HUD's noted panes as a tree, parts' own layouts included, with how far each one's
 //! contents reach across (as the ultrawide UI romfs mod's `rules.py` does from the layout files): a pane spanning the
@@ -862,7 +862,7 @@ impl Ui {
             }
             self.extents(i, 0);
             self.extents_y(i, 0);
-            // (the outermost ancestor's move, as the C walked them)
+            // (the outermost ancestor's move)
             let (mut dx, mut dy) = (0.0, 0.0);
             let mut a = i;
             for _ in 0..CLIMB {
@@ -904,7 +904,7 @@ impl Ui {
 
     /// The plan (each present while something moves): every noted pane's move, width and height from the trees as
     /// the game's threads last placed them. `custom`: the custom placement moves a group.
-    #[allow(clippy::too_many_lines, reason = "the plan's steps in their order, as the C has them")]
+    #[allow(clippy::too_many_lines, reason = "the plan's steps in their order")]
     pub(crate) fn plan(&mut self, custom: bool, mem: &impl PaneMem) {
         let count = self.nodes.len();
         self.s.reset(count);

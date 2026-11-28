@@ -22,7 +22,7 @@
 // out at (onLayout). It remembers its tab, sort, the mod chosen and the filters (storage.global). Its setting "overlay"
 // shows a line in the screen's corner instead, always: "mods: 1.2 ms, 0 faults".
 //
-// Cheap when closed: nothing runs but its key's action. The numbers are the C counters the game keeps anyway, read through
+// Cheap when closed: nothing runs but its key's action. The numbers are the counters the game keeps anyway, read through
 // longshot/mods inspect() (one frozen snapshot a frame) four times a second while the window is open, twice a second for
 // the corner line; logs() only for what shows them. Nothing runs a frame but at those reads (and the mouse over a graph).
 // TSX, compiled by the game as it loads it (the game build installs src/ as it is, with no Node).

@@ -977,7 +977,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:1c9a183656e08d917cceea95c3535d5a1cb3faf3fed6ad4b89fc525e0c3b3b2b",
+        "revision": "sha256:f4f73655f4df02efb26bcbfe964f10d331e2e3958e9398eb88fffbc3b5926e3b",
         "files": {
           "assets/longshot.png": "1d62d35c6fdaf7a853a94c554074094eaddbdf76aac76a99023688d0af284c96",
           "game/game.h": "996ef1982f808f9155b06807ab3df2f1aedaa54dcd93ce6642e6dba61fca55f9",
@@ -1056,7 +1056,7 @@
           "gpu/vk/menu/volume.cpp": "07fb3b7c9b922f4234962a7055f17a32c1beedf9a7b221614f91af8eb758458b",
           "gpu/vk/menu/walk.cpp": "365a57a8462a0586011db2374f38709441f6bbecbb479c96d1914250d199729d",
           "gpu/vk/menu/widescreen.cpp": "10a00cb55aeca4356a15e6e739301035a201c025be3588db8e497b69590f5136",
-          "gpu/vk/menu_i18n.h": "b0424a799bd6d98b669dc165d09b00a192dabf973ba6f2c554528d9fe13405f6",
+          "gpu/vk/menu_i18n.h": "a13001a0a7344f422d2fa21d9f6285079201949bd93a827e8e010ba58ac36120",
           "gpu/vk/menu_model.cpp": "dc1dbdb4b18b9d793cf251a326f04a4796c378b2ed1cb715aeda73628dc4c913",
           "gpu/vk/menu_model.h": "840fd34d8d75ed4acb0454a7753ee95439313fd68d7e0ae9c0419fa1709ef653",
           "gpu/vk/menu_module.h": "e94eb9576d19940b1543274b8ca34aaeda9de394d067a7552ad48250a22bcb28",

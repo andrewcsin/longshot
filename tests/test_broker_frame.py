@@ -57,6 +57,7 @@ DRIVER = r"""
 #include <poll.h>
 #include <time.h>
 #include <signal.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +77,8 @@ int perf_send(int c, int fd);
 int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t cap, int *where);
 void hos_broker_test_setup(const char *game_dir);
 void hos_broker_test_open_again(void);
+void hos_broker_test_open_clear(void);
+const char *hos_broker_test_open_dir(void);
 void hos_broker_test_game_channel(int c);
 int hos_broker_test_trust(int c, const void *payload, size_t n);
 void hos_broker_trust_file(const char *path);
@@ -276,6 +279,14 @@ static void curl_status(void) {
     CHECK("no answer", broker_curl_status(d, strlen(d), &body) == 0);
 }
 
+static int count_files(const char *dir) {
+    int n = 0;
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    for (struct dirent *e; (e = readdir(d));) n += e->d_name[0] != '.';
+    closedir(d);
+    return n;
+}
 /* host/broker.c's own handlers, over a game folder made in game_dir */
 static void broker_c(const char *game_dir) {
     char path[4096];
@@ -299,7 +310,17 @@ static void broker_c(const char *game_dir) {
     snprintf(path, sizeof path, "%s/logs/run.log", game_dir);
     runs = 0;
     CHECK("broker a log opens as the broker's own copy", OPEN(path) == BROKER_OK && runs == 1 && strstr(last_run, "/longshot-open-") &&
-                                                         !strstr(last_run, game_dir) && strstr(last_run, "/run.log"));
+                                                         !strstr(last_run, game_dir) && strstr(last_run, "/open-0.log"));
+    {   /* refused for its rate: nothing copied. The copies: at most 4 kept, the oldest removed; all gone at the end */
+        char copy0[4200], dir[4200];
+        snprintf(copy0, sizeof copy0, "%s", strchr(last_run, ' ') + 1);
+        snprintf(dir, sizeof dir, "%s", hos_broker_test_open_dir());
+        CHECK("broker a busy open copies nothing", OPEN(path) == BROKER_E_BUSY && access(copy0, F_OK) == 0 && count_files(dir) == 1);
+        for (int i = 0; i < 5; i++) hos_broker_test_open_again(), OPEN(path);
+        CHECK("broker keeps 4 copies", count_files(dir) == 4 && access(copy0, F_OK) != 0 && strstr(last_run, "/open-5.log"));
+        hos_broker_test_open_clear();
+        CHECK("broker removes its copies' folder", access(dir, F_OK) != 0);
+    }
     hos_broker_test_open_again();
     snprintf(path, sizeof path, "%s/image.bin", game_dir);
     CHECK("broker the game folder's file", OPEN(path) == BROKER_E_POLICY);

@@ -159,6 +159,15 @@ impl Link {
     /// answered, then a thread of its own reads the rest. Why not, when the builder does not answer `hello` with this
     /// protocol's version.
     pub fn connect(reader: impl Read + Send + 'static, writer: impl Write + Send + 'static) -> Result<Link, String> {
+        Self::connect_then(reader, writer, || {})
+    }
+
+    /// [`Link::connect`], `closed` called on the reader thread once the builder's end closes.
+    pub fn connect_then(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        closed: impl FnOnce() + Send + 'static,
+    ) -> Result<Link, String> {
         let mut reader = BufReader::new(reader);
         let mut writer: Box<dyn Write + Send> = Box::new(writer);
         let hello = json!({"id": 1, "op": "hello", "v": VERSION}).to_string() + "\n";
@@ -191,6 +200,7 @@ impl Link {
                     s.take(&line);
                 }
                 s.close();
+                closed();
             })
             .map_err(|e| format!("its reader thread: {e}"))?;
         Ok(Link { shared, ops: Arc::new(ops) })
@@ -428,7 +438,14 @@ static LINK: OnceLock<Option<Link>> = OnceLock::new();
 pub fn start() -> Option<&'static Link> {
     LINK.get_or_init(|| {
         let (rd, wr) = host_sys::builder::take_ends()?;
-        let opened = ends(rd, wr).and_then(|(r, w)| Link::connect(r, w));
+        // (the builder is the game: its end closing means it ended, and the game ends with it, its saves already
+        // written as nn_fs writes them)
+        let opened = ends(rd, wr).and_then(|(r, w)| {
+            Link::connect_then(r, w, || {
+                host_sys::log::info("the builder ended: the game ends with it");
+                host_sys::run::quit(0);
+            })
+        });
         match opened {
             Ok(l) => {
                 host_sys::log::info(&format!("mods: the builder's channel is open ({} ops)", l.ops.len()));

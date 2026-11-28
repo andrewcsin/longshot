@@ -605,15 +605,10 @@ impl Archive {
         self.entries.iter().position(|e| e.name == name)
     }
 
-    /// Whether a manifest (`mod.toml` or `mod.json`) is at the archive's root: a package.
+    /// Whether a manifest (`mod.toml`) is at the archive's root: a package.
     #[must_use]
-    pub fn has_manifest(&self) -> bool {
+    pub fn manifest(&self) -> bool {
         self.manifest.is_some()
-    }
-
-    /// Which manifest is at the archive's root, an error when both are.
-    pub fn manifest(&self) -> Result<Option<mod_manifest::Format>, mod_manifest::FindError> {
-        mod_manifest::choose(Path::new(""), |n| self.entries.iter().any(|e| !e.folder && e.name == n))
     }
 
     /// Whether it has no manifest and a folder named romfs or exefs (any case) among the first four parts of a path:
@@ -633,7 +628,7 @@ impl Archive {
         })
     }
 
-    /// Entry `i`'s bytes, when it is a file that unpacks to at most `max` bytes (mod.json).
+    /// Entry `i`'s bytes, when it is a file that unpacks to at most `max` bytes (mod.toml).
     pub fn read(&self, i: usize, max: usize) -> Result<Vec<u8>, ArchiveError> {
         let e = self.entries.get(i).filter(|e| !e.folder).ok_or(ArchiveError::NoSuchFile)?;
         if e.size > max as u64 {
@@ -973,9 +968,9 @@ mod tests {
     fn reads_a_package() {
         let mut big = file("romfs/Data/big.bin", &[7u8; 5000]);
         big.deflate = true;
-        let a = open(zip(&[file("mod.json", b"{}"), file("romfs/", b""), big], b"a comment")).unwrap();
+        let a = open(zip(&[file("mod.toml", b""), file("romfs/", b""), big], b"a comment")).unwrap();
         assert_eq!(a.count(), 3);
-        assert!(a.has_manifest());
+        assert!(a.manifest());
         assert!(!a.is_emulator_mod());
         assert_eq!(a.name(1), Some("romfs"));
         assert!(a.is_folder(1));
@@ -1102,7 +1097,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("longshot-archive-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
-        let a = open(zip(&[file("mod.json", b"{}"), file("romfs/a/b.txt", b"bee")], b"")).unwrap();
+        let a = open(zip(&[file("mod.toml", b""), file("romfs/a/b.txt", b"bee")], b"")).unwrap();
         let done = a.unpack(&base).unwrap();
         assert_eq!(done, base.join(a.sha256().unwrap()));
         assert_eq!(fs::read(done.join("romfs/a/b.txt")).unwrap(), b"bee");

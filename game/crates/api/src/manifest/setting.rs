@@ -1,7 +1,7 @@
 //! Declared settings (spec 11.5; `docs/modding/settings.md` has every rule for authors, and the launcher keeps
 //! the same: `game/crates/api/vectors/manifest.json`): what a setting is, the values it takes, and its values' JSON forms.
 //!
-//! A script mod's settings come from its `mod.json` ([`read`]); a native mod's from its
+//! A script mod's settings come from its `mod.toml` ([`read`]); a native mod's from its
 //! [`SettingDecl`](crate::settings::SettingDecl)s, made into the same [`SettingSpec`] by the settings service. The
 //! checks and the JSON forms are the same for both.
 
@@ -100,7 +100,7 @@ pub enum SettingType {
 }
 
 impl SettingType {
-    /// Its name in `mod.json`.
+    /// Its name in `mod.toml`.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
@@ -458,7 +458,7 @@ pub fn json_of(s: &SettingSpec, v: &J) -> String {
     }
 }
 
-/// A setting's id as `mod.json` may give it: `line`, one kept in the options file or for the run, may hold a `-` or a
+/// A setting's id as `mod.toml` may give it: `line`, one kept in the options file or for the run, may hold a `-` or a
 /// `:` (an options line's key as players' files hold it: `no-clip_flight`, `autosave:`).
 fn id_ok(s: &str, line: bool) -> bool {
     let b = s.as_bytes();

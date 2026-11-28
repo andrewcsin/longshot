@@ -505,7 +505,7 @@ impl InputApi for Services {
             Ok(None) => {
                 return Err(ApiError::new(
                     ErrorClass::UnknownName,
-                    format!("no setting {setting:?} in mod.json's \"settings\""),
+                    format!("no setting {setting:?} in mod.toml's \"settings\""),
                 ));
             }
             Err(crate::settings::NotKeybind) => {

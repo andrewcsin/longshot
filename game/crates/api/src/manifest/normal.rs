@@ -1,6 +1,6 @@
 //! A checked manifest as JSON, the one shape every tool shows it in (`Longshot.exe mod installed`'s `manifest`, `mod
-//! settings`' settings): what the game's reader made of `mod.json` ([`super::parse`]), every default filled in and
-//! every field in one form, so a launcher reads it and never parses `mod.json` itself.
+//! settings`' settings): what the game's reader made of `mod.toml` ([`super::parse`]), every default filled in and
+//! every field in one form, so a launcher reads it and never parses `mod.toml` itself.
 //!
 //! The shape is versioned by [`FORMAT`]; keys are only ever added within a format. Its fields are listed in
 //! `docs/modding/tools.md` ("The results a launcher reads").
@@ -26,7 +26,7 @@ pub fn dep_kind(k: DepKind) -> &'static str {
     }
 }
 
-/// A dependency's range as `mod.json` writes it: `>= 1.2.0`, or `*` for any version.
+/// A dependency's range as `mod.toml` writes it: `>= 1.2.0`, or `*` for any version.
 #[must_use]
 pub fn range(d: &Dep) -> String {
     let op = match d.op {
@@ -46,7 +46,7 @@ pub fn dep(d: &Dep) -> J {
     json!({"kind": dep_kind(d.kind), "id": d.id, "range": range(d)})
 }
 
-/// Where a setting's value is kept, as `mod.json`'s `"store"` or `"scope"` names it.
+/// Where a setting's value is kept, as `mod.toml`'s `"store"` or `"scope"` names it.
 #[must_use]
 pub fn store_name(s: Store) -> &'static str {
     match s {

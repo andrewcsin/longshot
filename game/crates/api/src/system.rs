@@ -84,7 +84,7 @@ pub fn table() -> SystemTable {
     SystemTable { mods: mods.into(), ipc: SYSTEM_IPC.iter().map(|&p| p.into()).collect::<Vec<_>>().into() }
 }
 
-/// A built-in Rust mod's manifest from its embedded `mod.json` ([`built::NATIVE_MANIFESTS`]): the reader's
+/// A built-in Rust mod's manifest from its embedded `mod.toml` ([`built::NATIVE_MANIFESTS`]): the reader's
 /// ([`crate::manifest::native::parse`]); one it refuses (the game's build fails on it) is an empty manifest of its id,
 /// which [`native_ok`] leaves out.
 #[must_use]
@@ -104,7 +104,7 @@ pub fn native_manifest(name: &str, json: &str) -> crate::mods::Manifest {
     )
 }
 
-/// Each built-in Rust mod whose `mod.json` the reader takes: its folder's name, its `mod.json` and that parsed.
+/// Each built-in Rust mod whose `mod.toml` the reader takes: its folder's name, its `mod.toml` and that parsed.
 pub fn native_ok()
 -> impl Iterator<Item = (&'static str, &'static str, &'static std::sync::LazyLock<crate::mods::Manifest>)> {
     built::NATIVE_JSON
@@ -384,12 +384,12 @@ mod tests {
     #[test]
     fn trusted_only_when_the_tree_is_the_builds() {
         let d = MemDisk::new();
-        d.put("/g/system_mods/inspector/mod.json", "{}");
+        d.put("/g/system_mods/inspector/mod.toml", "{}");
         d.put("/g/system_mods/inspector/src/main.ts", "x");
-        d.put("/g/system_mods/stranger/mod.json", "{}");
+        d.put("/g/system_mods/stranger/mod.toml", "{}");
         let folder = Path::new("/g/system_mods/inspector");
         // (the hash by its definition: each file's path and hash, sorted)
-        let list = format!("mod.json\n{}\nsrc/main.ts\n{}\n", hex(&sha256(b"{}")), hex(&sha256(b"x")));
+        let list = format!("mod.toml\n{}\nsrc/main.ts\n{}\n", hex(&sha256(b"{}")), hex(&sha256(b"x")));
         let want = hex(&sha256(list.as_bytes()));
         assert_eq!(tree_hash(&d, folder, false).unwrap().0, want);
         let t = table(want);
@@ -410,10 +410,10 @@ mod tests {
     #[test]
     fn the_dir_switch_reads_the_sources_unhashed() {
         let d = MemDisk::new();
-        d.put("/g/system_mods/inspector/mod.json", "{}");
-        d.put("/src/mods/inspector/mod.json", "{}");
+        d.put("/g/system_mods/inspector/mod.toml", "{}");
+        d.put("/src/mods/inspector/mod.toml", "{}");
         d.put("/src/mods/inspector/src/main.ts", "edited");
-        d.put("/src/mods/crt/mod.json", "{}");
+        d.put("/src/mods/crt/mod.toml", "{}");
         let t = table("0".repeat(64));
         let dir = |k: &str| (k == DIR_SWITCH).then(|| "/src/mods".to_owned());
         let s = scan(&d, &t, Path::new("/g"), true, false, &dir);

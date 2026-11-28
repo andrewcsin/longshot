@@ -460,7 +460,7 @@ impl Perms {
         if !optional && !asked.as_ref().is_some_and(|p| m.permissions.contains(p)) {
             let shown: String = name.chars().take(64).collect();
             return Err(ApiError::argument(format!(
-                "\"{shown}\" is not one of mod.json's optionalPermissions: a mod asks only for what its manifest names"
+                "\"{shown}\" is not one of mod.toml's optionalPermissions: a mod asks only for what its manifest names"
             )));
         }
         let Some(key) = asked else {

@@ -23,7 +23,7 @@ pub enum Enabled {
     WithMods,
 }
 
-/// A native mod's manifest: what `mod.json` says for a script mod.
+/// A native mod's manifest: what `mod.toml` says for a script mod.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     /// Its id: `"system/<name>"`.
@@ -70,7 +70,7 @@ pub struct ModCx<'a> {
 
 #[cfg(feature = "runtime")]
 impl ModCx<'_> {
-    /// Its manifest, its `mod.json` as the registry parsed it (`None` only in a test's context).
+    /// Its manifest, its `mod.toml` as the registry parsed it (`None` only in a test's context).
     #[must_use]
     pub fn manifest(&self) -> Option<&'static Manifest> {
         self.api.manifest()
@@ -132,7 +132,7 @@ impl Mod for Declarations {
 pub type ModCtor = fn() -> Box<dyn Mod>;
 
 /// A built-in Rust mod, as the native mods' registry lists it. `longshot-game`'s build makes the list from
-/// `game/mods/*`: each folder with a `Cargo.toml` is one, its manifest (`mod.toml` or `mod.json`) checked there by [`native::parse`]
+/// `game/mods/*`: each folder with a `Cargo.toml` is one, its manifest (`mod.toml`) checked there by [`native::parse`]
 /// (`crate::manifest::native`), so a bad one fails the build.
 ///
 /// [`native::parse`]: crate::manifest::native::parse
@@ -141,7 +141,7 @@ pub type ModCtor = fn() -> Box<dyn Mod>;
 pub struct NativeMod {
     /// Its folder's name, `game/mods/<name>`; its id is `system/<name>`.
     pub name: &'static str,
-    /// Its manifest's text (`mod.toml`'s or `mod.json`'s), as the build embedded it.
+    /// Its manifest's text (`mod.toml`'s), as the build embedded it.
     pub json: &'static str,
     /// Its manifest parsed, once, at its first use.
     pub parsed: &'static std::sync::LazyLock<Manifest>,
@@ -163,12 +163,10 @@ impl NativeMod {
 /// that each setting key the code reads (`keys: [..]`) is one its manifest declares. The crate's tests also get
 /// `manifest()`, its manifest parsed.
 ///
-/// The manifest is the crate's `mod.toml`; a mod whose manifest is its `mod.json` says so with `manifest: "mod.json"`
-/// (the file is embedded at compile time, so the macro is told which one).
+/// The manifest is the crate's `mod.toml`, embedded at compile time.
 ///
 /// ```ignore
 /// api::native_mod!(FovMod, keys: [settings::FIELD_OF_VIEW]);
-/// api::native_mod!(FovMod, manifest: "mod.json", keys: [settings::FIELD_OF_VIEW]);
 /// ```
 #[cfg(feature = "runtime")]
 #[macro_export]
@@ -198,9 +196,6 @@ macro_rules! native_mod {
                 concat!("a setting key the code reads is not in its ", $file, ": ", stringify!($key))
             );)*)?
         };
-    };
-    ($make:expr, manifest: $file:literal $(, keys: [$($key:expr),* $(,)?])? $(,)?) => {
-        $crate::native_mod!(@with $make, $file $(, keys: [$($key),*])?);
     };
     ($make:expr $(, keys: [$($key:expr),* $(,)?])? $(,)?) => {
         $crate::native_mod!(@with $make, "mod.toml" $(, keys: [$($key),*])?);

@@ -1402,7 +1402,7 @@ impl Storage {
 
 fn flag_unknown(name: &str) -> ApiError {
     let n: String = name.chars().take(80).collect();
-    ApiError::new(ErrorClass::UnknownName, format!("no flag named \"{n}\" in mod.json's \"saveFlags\""))
+    ApiError::new(ErrorClass::UnknownName, format!("no flag named \"{n}\" in mod.toml's \"saveFlags\""))
 }
 
 #[cfg(test)]

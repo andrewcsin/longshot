@@ -8,7 +8,7 @@
 //!   now, as the builder's stamp has them.
 //! - [`Loader`]: at the start, every mod found ([`Loader::scan`], on the host's main thread from `game_init`, before
 //!   the guest's first instruction): folders of the emulators' layout (`romfs`, `exefs`, `cheats`, an `exefs_patches`
-//!   set), folders with `mod.json`, packages (`.lsmod`, a `.zip` with `mod.json` at its root), Longshot's system mods
+//!   set), folders with `mod.toml`, packages (`.lsmod`, a `.zip` with `mod.toml` at its root), Longshot's system mods
 //!   (native ones from the compile-time list, script ones from `system_mods/`), one row each, in the list's order
 //!   (system mods first); the manifests resolved, the ExeFS patches' state against the build's list, and the Mods
 //!   tab's first rows. At the first acquire phase ([`Loader::start`]) the services are told the mods and their grants,
@@ -58,7 +58,7 @@ use list::{ListMod, ModsList};
 use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, Page, PageStatus, TabHandle, TabRow, TabSnapshot};
 
-/// The most bytes of a `mod.json` (`MODRT_MANIFEST_MAX`).
+/// The most bytes of a `mod.toml` (`MODRT_MANIFEST_MAX`).
 pub const MANIFEST_MAX: usize = strict_json::MAX;
 /// How deep a mod may sit in the mods folder (`<mods>/contents/<title id>/<name>/romfs`).
 pub const FIND_DEPTH: usize = 4;
@@ -236,7 +236,7 @@ fn exefs_names(disk: &dyn Disk, dir: &Path) -> Vec<String> {
 }
 
 /// A folder mod's code files, by name from its folder in the order of their bytes: its `sites.toml`, and when its
-/// `mod.json` asks for `exefs` (`exefs` true) its `exefs/*.ips` and `*.pchtxt` and its code modules (`subsdk0` to
+/// `mod.toml` asks for `exefs` (`exefs` true) its `exefs/*.ips` and `*.pchtxt` and its code modules (`subsdk0` to
 /// `subsdk9`) (the builder's `game_files::code_mods::code_files`). [`code_hash`] of them is what the player's
 /// acceptance (the trust file's `"accepted"`) is of: the loader and `Longshot.exe mod` both read them here. A file
 /// that cannot be read is left out, so the hash differs from any the player accepted.
@@ -268,7 +268,7 @@ pub fn folder_code_files(disk: &dyn Disk, dir: &Path, exefs: bool) -> Vec<(Strin
 }
 
 /// Whether the file at `rel` (a path in a mod, `/` between parts) is one of its code files, by
-/// [`folder_code_files`]' rule: `sites.toml`, and when its `mod.json` asks for `exefs` (`exefs` true) a patch file
+/// [`folder_code_files`]' rule: `sites.toml`, and when its `mod.toml` asks for `exefs` (`exefs` true) a patch file
 /// (`.ips`, `.pchtxt`) or a code module (`subsdk0` to `subsdk9`) directly in `exefs/`. For a reader that has a mod's
 /// file list rather than a folder (the mod store's records).
 #[must_use]
@@ -286,15 +286,9 @@ fn patch_name(name: &str) -> bool {
     (l.len() > 4 && l.ends_with(".ips")) || (l.len() > 7 && l.ends_with(".pchtxt"))
 }
 
-/// The manifest file of the folder `dir` on `disk`, `mod.toml` or `mod.json` ([`manifest::file`]): `None` none, an
-/// error naming both when both are there.
-fn manifest_file(disk: &dyn Disk, dir: &Path) -> Result<Option<manifest::file::Format>, manifest::file::FindError> {
-    manifest::file::choose(dir, |n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
-}
-
-/// Whether the folder `dir` on `disk` has a manifest file (either; both too, which its reading refuses).
+/// Whether the folder `dir` on `disk` has a manifest file, `mod.toml` ([`manifest::file`]).
 fn has_manifest_file(disk: &dyn Disk, dir: &Path) -> bool {
-    manifest::file::NAMES.iter().any(|n| disk.kind(&dir.join(n)) == Some(EntryKind::File))
+    disk.kind(&dir.join(manifest::file::NAME)) == Some(EntryKind::File)
 }
 
 /// Why a package, or one of its files, cannot be read.
@@ -303,9 +297,6 @@ pub enum PackageError {
     /// The archive reader refused it.
     #[error(transparent)]
     Archive(#[from] content::archive::ArchiveError),
-    /// Its root has both manifests.
-    #[error(transparent)]
-    Manifest(#[from] manifest::file::FindError),
     /// The file asked for is not in it.
     #[error("{0} is not in the package")]
     Missing(String),
@@ -316,8 +307,8 @@ pub enum PackageError {
 
 /// A package: a mod in one file, read by the content layer's archive reader (`content::archive`).
 pub trait Package {
-    /// Which manifest is at its root (`mod.toml` or `mod.json`), `None` none, an error when both are.
-    fn manifest(&self) -> Result<Option<manifest::file::Format>, PackageError>;
+    /// Whether a `mod.toml` is at its root.
+    fn manifest(&self) -> Result<bool, PackageError>;
     /// One file of it, at most `limit` bytes.
     fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, PackageError>;
     /// Its files' names (`/` between parts; folders left out).
@@ -341,8 +332,8 @@ pub struct ArchivePackages;
 struct ArchivePackage(content::archive::Archive);
 
 impl Package for ArchivePackage {
-    fn manifest(&self) -> Result<Option<manifest::file::Format>, PackageError> {
-        Ok(self.0.manifest()?)
+    fn manifest(&self) -> Result<bool, PackageError> {
+        Ok(self.0.manifest())
     }
 
     fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, PackageError> {
@@ -404,7 +395,7 @@ pub struct LoaderConfig {
     pub features: Vec<String>,
     /// The build's script system mods.
     pub system_table: SystemTable,
-    /// The native system mods, compiled in: the registry's (`longshot-game`), each its parsed `mod.json` and its
+    /// The native system mods, compiled in: the registry's (`longshot-game`), each its parsed `mod.toml` and its
     /// constructor, which runs only when the mod starts.
     pub native: &'static [NativeMod],
     /// Safe start (`HOS_NO_MODS`): only the `always` system mods, and the list read, never written.
@@ -487,7 +478,7 @@ pub enum TestRow {
 pub enum State {
     /// Switched off.
     Off,
-    /// Its `mod.json` cannot be read, or two copies claim its id.
+    /// Its `mod.toml` cannot be read, or two copies claim its id.
     Broken,
     /// On, and the resolver does not load it.
     NotLoaded,
@@ -544,7 +535,7 @@ struct Found {
     misplaced: bool,
     system: bool,
     native: Option<usize>,
-    /// Why its `mod.json` was refused, as the reader said it (`None`: taken, or refused for another reason).
+    /// Why its `mod.toml` was refused, as the reader said it (`None`: taken, or refused for another reason).
     problem: Option<manifest::ManifestError>,
 }
 
@@ -762,7 +753,7 @@ pub struct Loader {
 /// One copy of a mod the start found (a folder, a package, a built-in mod), as [`Loader::copies`] shows it.
 #[derive(Debug, Clone, Copy)]
 pub struct FoundCopy<'a> {
-    /// Its id (a manifest's; `local/` and its path when its `mod.json` cannot be read).
+    /// Its id (a manifest's; `local/` and its path when its `mod.toml` cannot be read).
     pub id: &'a str,
     /// Its folder or package (empty for a built-in Rust mod).
     pub path: &'a Path,
@@ -778,7 +769,7 @@ pub struct FoundCopy<'a> {
     pub manifest: Option<&'a ModManifest>,
     /// Why it cannot load (`""`: it can).
     pub why: &'a str,
-    /// Why its `mod.json` was refused, as the reader said it.
+    /// Why its `mod.toml` was refused, as the reader said it.
     pub problem: Option<&'a manifest::ManifestError>,
     /// Another copy of its id stands for it.
     pub left_out: bool,
@@ -1254,7 +1245,7 @@ impl Loader {
     }
 
     /// Each manifest mod's own code, as an ExeFS patch is (docs: `unsafe.md`): its hook sites (its `sites.toml`) and,
-    /// when its `mod.json` asks for `exefs`, its `exefs/` patch files ([`Loader::code_files`]). Hashed
+    /// when its `mod.toml` asks for `exefs`, its `exefs/` patch files ([`Loader::code_files`]). Hashed
     /// ([`code_hash`]), held back until the player accepts its warning (the hash kept as its `"accepted"` in the trust
     /// file; an observe-only mod's, [`Loader::observe_only`], asks nothing and has no warning), then held back whole
     /// until the game's build has its code as it is now: its sites in the build's
@@ -1329,7 +1320,7 @@ impl Loader {
     }
 
     /// Whether row `i`, a manifest mod with code files `files` (names), is observe-only (`mods_stamp::observe_only` of
-    /// them and its `mod.json`'s permissions: the builder's rule too).
+    /// them and its `mod.toml`'s permissions: the builder's rule too).
     fn observe_only(&self, i: usize, files: &[String]) -> bool {
         self.manifest(&self.rows[i].id).is_some_and(|m| {
             mods_stamp::observe_only(files, &m.permissions.iter().map(ToString::to_string).collect::<Vec<_>>())
@@ -1664,7 +1655,7 @@ impl Loader {
             self.find_pins();
             if self.rows.is_empty() {
                 log(&format!(
-                    "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.json)",
+                    "mods: none in {} (a mod: <name>/romfs, <name>/exefs, <name>/cheats, or a folder or package with mod.toml)",
                     dir.display()
                 ));
             } else {
@@ -1739,7 +1730,7 @@ impl Loader {
                     self.found.iter().rev().find(|f| &f.id == found_id).is_some_and(|f| !f.ok() && !f.misplaced);
                 if broken && romfs {
                     log(&format!(
-                        "mods: {rel}: its mod.json cannot be read: its romfs folder is served as an emulator mod's"
+                        "mods: {rel}: its mod.toml cannot be read: its romfs folder is served as an emulator mod's"
                     ));
                     id = None;
                 }
@@ -1785,7 +1776,7 @@ impl Loader {
                 self.find_mods(&sub, &sub_rel, depth + 1);
                 continue;
             }
-            // (a package: a manifest mod when it holds mod.json at its root; a plain .zip without one is no row)
+            // (a package: a manifest mod when it holds mod.toml at its root; a plain .zip without one is no row)
             let id = self.read_found(&sub, &sub_rel, true);
             if id.is_empty() {
                 continue;
@@ -1853,7 +1844,7 @@ impl Loader {
             .any(|e| e.kind == EntryKind::File && e.name.as_deref().is_some_and(patch_name))
     }
 
-    /// A manifest's copy read (a folder's `mod.toml` or `mod.json`, or a package's): its row's id (`local/<rel>` when it cannot be
+    /// A manifest's copy read (a folder's `mod.toml`, or a package's): its row's id (`local/<rel>` when it cannot be
     /// read), `""` for a `.zip` that is no package of a mod.
     fn read_found(&mut self, path: &Path, rel: &str, package: bool) -> String {
         let mut f = Found {
@@ -1870,41 +1861,35 @@ impl Loader {
             problem: None,
         };
         let zip = rel.to_ascii_lowercase().ends_with(".zip");
-        let mut format = manifest::file::Format::Json;
+        const NAME: &str = manifest::file::NAME;
         if package {
             match self.cfg.packages.open(path) {
                 Err(_) if zip => return String::new(), // (an emulator mod's plain .zip: not the loader's to judge)
                 Err(why) => f.why = format!("the package cannot be read: {why}"),
                 Ok(p) => match p.manifest() {
-                    Ok(None) if zip => return String::new(),
-                    Ok(None) => f.why = "the package has no mod.toml or mod.json at its root".into(),
+                    Ok(false) if zip => return String::new(),
+                    Ok(false) => f.why = "the package has no mod.toml at its root".into(),
                     Err(why) => f.why = why.to_string(),
-                    Ok(Some(found)) => {
-                        format = found;
-                        match p.read(found.name(), MANIFEST_MAX) {
-                            Ok(t) => f.text = t,
-                            Err(why) => f.why = format!("its {found} cannot be read: {why}"),
-                        }
-                    }
+                    Ok(true) => match p.read(NAME, MANIFEST_MAX) {
+                        Ok(t) => f.text = t,
+                        Err(why) => f.why = format!("its {NAME} cannot be read: {why}"),
+                    },
                 },
             }
         } else {
-            match manifest_file(&*self.cfg.disk, path) {
-                Err(e) => f.why = e.to_string(),
-                Ok(None) => f.why = "no mod.toml or mod.json".into(),
-                Ok(Some(found)) => {
-                    format = found;
-                    match self.cfg.disk.read_inside(path, found.name(), MANIFEST_MAX) {
-                        Ok(t) => f.text = t,
-                        Err(e) => f.why = format!("{found}: {e}"),
-                    }
+            if has_manifest_file(&*self.cfg.disk, path) {
+                match self.cfg.disk.read_inside(path, NAME, MANIFEST_MAX) {
+                    Ok(t) => f.text = t,
+                    Err(e) => f.why = format!("{NAME}: {e}"),
                 }
+            } else {
+                f.why = "no mod.toml".into();
             }
         }
         if f.why.is_empty() {
-            match manifest::parse_as(format, &f.text, Reader::Player) {
+            match manifest::parse_toml(&f.text, Reader::Player) {
                 Err(e) => {
-                    f.why = manifest_why(format, &e);
+                    f.why = manifest_why(&e);
                     f.problem = Some(e);
                 }
                 Ok(m) if !package && !folder_matches(rel, &m.id) => {
@@ -2047,23 +2032,22 @@ impl Loader {
             if let Some(why) = s.refused {
                 f.why = why;
             } else {
-                let read = manifest_file(&*self.cfg.disk, &s.folder)
-                    .map_err(|e| e.to_string())
-                    .and_then(|found| found.ok_or_else(|| "no mod.toml or mod.json".to_owned()))
-                    .and_then(|found| {
-                        let text = self.cfg.disk.read_inside(&s.folder, found.name(), MANIFEST_MAX);
-                        text.map(|t| (found, t)).map_err(|e| format!("{found}: {e}"))
-                    });
+                const NAME: &str = manifest::file::NAME;
+                let read = if has_manifest_file(&*self.cfg.disk, &s.folder) {
+                    self.cfg.disk.read_inside(&s.folder, NAME, MANIFEST_MAX).map_err(|e| format!("{NAME}: {e}"))
+                } else {
+                    Err("no mod.toml".to_owned())
+                };
                 match read {
                     Err(why) => f.why = why,
-                    Ok((format, text)) => {
+                    Ok(text) => {
                         // (Reader::System: the one reading that takes a system/ id; the trust is the table's, checked before)
-                        match manifest::parse_as(format, &text, Reader::System) {
+                        match manifest::parse_toml(&text, Reader::System) {
                             Err(e) => {
-                                f.why = manifest_why(format, &e);
+                                f.why = manifest_why(&e);
                                 f.problem = Some(e);
                             }
-                            Ok(m) if m.id != s.id => f.why = format!("its {format}'s id {} is not {}", m.id, s.id),
+                            Ok(m) if m.id != s.id => f.why = format!("its {NAME}'s id {} is not {}", m.id, s.id),
                             Ok(m) => f.manifest = Some(Arc::new(m)),
                         }
                         f.text = text;
@@ -2593,7 +2577,7 @@ impl Loader {
             return true;
         }
         if m.entry.as_deref().is_none_or(str::is_empty) && m.content.is_none() {
-            self.rows[i].set(State::Cannot, "mod.json names no \"entry\" module");
+            self.rows[i].set(State::Cannot, "mod.toml names no \"entry\" module");
             return false;
         }
         // (a system-only permission in a mod that is not one of the build's system mods: refused before anything
@@ -2710,8 +2694,11 @@ impl Loader {
         let p = self.cfg.packages.open(&f.path).map_err(|why| format!("the package cannot be read: {why}"))?;
         let changed =
             || "the package changed while the game started (its manifest is not the one read before)".to_owned();
-        let format = p.manifest().map_err(|why| why.to_string())?.ok_or_else(changed)?;
-        let text = p.read(format.name(), MANIFEST_MAX).map_err(|why| format!("its {format} cannot be read: {why}"))?;
+        if !p.manifest().map_err(|why| why.to_string())? {
+            return Err(changed());
+        }
+        let name = manifest::file::NAME;
+        let text = p.read(name, MANIFEST_MAX).map_err(|why| format!("its {name} cannot be read: {why}"))?;
         if text != f.text {
             return Err(changed());
         }
@@ -3776,9 +3763,9 @@ impl Loader {
             match &f.manifest {
                 None if f.misplaced => detail.push_str("A folder: not where its id goes."),
                 None => detail.push_str(if f.package {
-                    "A package: mod.json cannot be read."
+                    "A package: mod.toml cannot be read."
                 } else {
-                    "A folder: mod.json cannot be read."
+                    "A folder: mod.toml cannot be read."
                 }),
                 Some(m) => {
                     if m.all_permissions().any(|(p, _)| p.info().is_unsafe()) {
@@ -4073,15 +4060,16 @@ pub fn exefs_note(e: &Exefs, enabled: bool) -> String {
     n
 }
 
-/// Why a manifest is refused, as its row says: `mod.json, <field>: <why>` (`mod.json: <why>` for the file; a TOML
+/// Why a manifest is refused, as its row says: `mod.toml, <field>: <why>` (`mod.toml: <why>` for the file; a TOML
 /// syntax error's own `mod.toml:<line>: <why>`).
-fn manifest_why(format: manifest::file::Format, e: &manifest::ManifestError) -> String {
+fn manifest_why(e: &manifest::ManifestError) -> String {
+    let name = manifest::file::NAME;
     if !e.field.is_empty() {
-        format!("{format}, {e}")
-    } else if e.message.starts_with(format.name()) {
+        format!("{name}, {e}")
+    } else if e.message.starts_with(name) {
         e.message.clone()
     } else {
-        format!("{format}: {}", e.message)
+        format!("{name}: {}", e.message)
     }
 }
 
@@ -4100,7 +4088,7 @@ fn row_live(r: &Row, m: &ModManifest) -> bool {
 }
 
 /// A native system mod's manifest as the loader and the resolver see it: its id, name, version and permissions,
-/// checked as a `mod.json`'s would be.
+/// checked as a `mod.toml`'s would be.
 fn native_manifest(m: &crate::mods::Manifest) -> Result<ModManifest, String> {
     let mut perms: Vec<String> = m.permissions.iter().map(|p| (*p).to_owned()).collect();
     perms.dedup();

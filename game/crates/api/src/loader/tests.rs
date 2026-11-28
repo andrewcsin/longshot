@@ -109,8 +109,8 @@ fn config(disk: &Arc<MemDisk>, native: &'static [NativeMod]) -> LoaderConfig {
 
 fn script_mod(id: &str, perms: &str) -> String {
     format!(
-        "{{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"1.0.0\",\"api\":\"0.3\",\"runtime\":\"js\",\"entry\":\"main.js\",\
-         \"permissions\":[{perms}]}}"
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nentry = \"main.js\"\n\
+         permissions = [{perms}]\n"
     )
 }
 
@@ -125,7 +125,7 @@ fn prompting(services: &Services) {
 #[test]
 fn a_script_held_by_the_sandbox_says_the_sandboxs_reason() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/lib/mod.json", script_mod("a/lib", ""));
+    disk.put("/p/mods/a/lib/mod.toml", script_mod("a/lib", ""));
     disk.put("/p/mods/a/lib/main.js", "");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/lib\",\"on\":true}]}");
     let main = MainThread::for_tests();
@@ -148,11 +148,11 @@ fn a_script_held_by_the_sandbox_says_the_sandboxs_reason() {
 #[test]
 fn rows_follow_the_list_and_scripts_start_one_a_frame() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
-    disk.put("/p/mods/a/lib/mod.json", script_mod("a/lib", ""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/a/lib/mod.toml", script_mod("a/lib", ""));
     disk.put("/p/mods/grass/romfs/x.bin", "x");
-    disk.put("/p/mods/elsewhere/mod.json", script_mod("b/other", "")); // (directly in mods/: any id)
-    disk.put("/p/mods/c/wrong/mod.json", script_mod("c/right", "")); // (misplaced)
+    disk.put("/p/mods/elsewhere/mod.toml", script_mod("b/other", "")); // (directly in mods/: any id)
+    disk.put("/p/mods/c/wrong/mod.toml", script_mod("c/right", "")); // (misplaced)
     disk.put(
         "/p/profile.json",
         "{\"mods\":[{\"id\":\"a/hud\",\"on\":true,\"granted\":[\"storage\"]},{\"id\":\"a/lib\",\"on\":true}],\"later\":1}",
@@ -181,7 +181,7 @@ fn rows_follow_the_list_and_scripts_start_one_a_frame() {
 #[test]
 fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", "\"storage\""));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -207,7 +207,7 @@ fn a_mod_without_its_grant_waits_and_the_prompt_asks() {
 #[test]
 fn with_no_prompt_drawn_a_mod_without_its_grant_says_where_to_grant_it() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", "\"storage\""));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -337,7 +337,7 @@ fn a_profiles_file_that_is_no_list_is_left_as_it_is() {
 fn a_rows_note_says_the_bad_list_and_it_names_its_folder() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/grass/romfs/x.bin", "x");
-    disk.put("/p/mods/My Hook/mod.json", script_mod("a/hook", ""));
+    disk.put("/p/mods/My Hook/mod.toml", script_mod("a/hook", ""));
     let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let snap = l.tab().snapshot(false);
@@ -459,12 +459,12 @@ fn glow_of(services: &Services, id: &str) -> Option<crate::settings::SettingValu
     settings.menu().rows().iter().find(|r| r.mod_id == id && r.key == "glow").map(|r| r.value.clone())
 }
 
-/// A script mod's `mod.json` with one toggle `glow` (on by default) the menu shows, kept in the options file.
+/// A script mod's `mod.toml` with one toggle `glow` (on by default) the menu shows, kept in the options file.
 fn glow_mod(id: &str) -> String {
     format!(
-        "{{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"1.0.0\",\"api\":\"0.3\",\"runtime\":\"js\",\"entry\":\"main.js\",\
-         \"settings\":[{{\"id\":\"glow\",\"type\":\"toggle\",\"label\":\"Glow\",\"default\":true,\"store\":\"options\",\
-         \"place\":{{\"tab\":\"graphics\"}}}}]}}"
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nentry = \"main.js\"\n\n\
+         [[settings]]\nid = \"glow\"\ntype = \"toggle\"\nlabel = \"Glow\"\ndefault = true\nstore = \"options\"\n\
+         place = {{ tab = \"graphics\" }}\n"
     )
 }
 
@@ -526,7 +526,7 @@ fn a_native_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
 /// A built-in script mod `system/<name>` with [`glow_mod`]'s setting, installed as the build's table trusts it.
 fn system_glow(disk: &Arc<MemDisk>, name: &str) -> LoaderConfig {
     let dir = format!("/g/system_mods/{name}");
-    disk.put(format!("{dir}/mod.json"), glow_mod(&format!("system/{name}")));
+    disk.put(format!("{dir}/mod.toml"), glow_mod(&format!("system/{name}")));
     disk.put(format!("{dir}/main.js"), "");
     disk.make_dirs(Path::new("/p"));
     let (sha, _) = crate::system::tree_hash(disk.as_ref(), Path::new(&dir), false).unwrap();
@@ -555,7 +555,7 @@ fn a_script_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
 #[test]
 fn a_players_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/glow/mod.json", glow_mod("a/glow"));
+    disk.put("/p/mods/a/glow/mod.toml", glow_mod("a/glow"));
     disk.put("/p/mods/a/glow/main.js", "");
     rows_follow_the_switch(&disk, config(&disk, &[]), "a/glow", false);
 }
@@ -563,7 +563,7 @@ fn a_players_mod_switched_off_hides_its_rows_and_keeps_their_values() {
 #[test]
 fn a_players_mod_whose_start_fails_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/glow/mod.json", glow_mod("a/glow"));
+    disk.put("/p/mods/a/glow/mod.toml", glow_mod("a/glow"));
     disk.put("/p/mods/a/glow/main.js", "");
     rows_follow_the_switch(&disk, config(&disk, &[]), "a/glow", true);
 }
@@ -572,7 +572,7 @@ fn a_players_mod_whose_start_fails_hides_its_rows_and_keeps_their_values() {
 fn a_reload_that_does_not_compile_keeps_the_old_instances_rows() {
     host_sys::fake::reset();
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/glow/mod.json", glow_mod("a/glow"));
+    disk.put("/p/mods/a/glow/mod.toml", glow_mod("a/glow"));
     disk.put("/p/mods/a/glow/main.js", "");
     // (switched on: a mod the profile does not list yet is off, as every other running-mod test's profile says)
     disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/glow","on":true}]}"#);
@@ -666,7 +666,7 @@ fn files_mod(disk: &MemDisk, name: &str) {
 #[test]
 fn the_scan_needs_no_services_and_the_start_prepares_what_it_chose() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", "\"storage\""));
     files_mod(&disk, "grass");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true,\"granted\":[\"storage\"]}]}");
     let mut l = Loader::new(config(&disk, &[]));
@@ -817,7 +817,7 @@ fn exefs_patches_against_the_builds_list() {
 fn a_switch_names_a_mod_by_its_id() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
-    disk.put("/p/mods/a/plain/mod.json", script_mod("a/plain", ""));
+    disk.put("/p/mods/a/plain/mod.toml", script_mod("a/plain", ""));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/plain\",\"on\":true},{\"id\":\"local/fps\",\"on\":true}]}");
     let mut l = Loader::new(config(&disk, &[]));
     l.scan();
@@ -840,7 +840,7 @@ fn exefs_notes() {
 #[test]
 fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", ""));
+    disk.put("/p/mods/a/hook/mod.toml", script_mod("a/hook", ""));
     disk.put("/p/mods/a/hook/sites.toml", "[sites.one]\n");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
     let hash = format!("sha256:{}", crate::system::hex(&crate::system::sha256(b"[sites.one]\n")));
@@ -877,9 +877,9 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
 #[test]
 fn an_observe_only_mods_sites_ask_for_no_acceptance_and_show_no_warning() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/watch/mod.json", script_mod("a/watch", "\"hooks.observe\""));
+    disk.put("/p/mods/a/watch/mod.toml", script_mod("a/watch", "\"hooks.observe\""));
     disk.put("/p/mods/a/watch/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
-    disk.put("/p/mods/a/change/mod.json", script_mod("a/change", "\"hooks.change\""));
+    disk.put("/p/mods/a/change/mod.toml", script_mod("a/change", "\"hooks.change\""));
     disk.put("/p/mods/a/change/sites.toml", "format = 1\n[[site]]\nsite = \"player.lifeHit\"\n");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/watch\",\"on\":true},{\"id\":\"a/change\",\"on\":true}]}");
     let main = MainThread::for_tests();
@@ -910,7 +910,7 @@ fn an_observe_only_mods_sites_ask_for_no_acceptance_and_show_no_warning() {
 #[test]
 fn the_prompts_answer_is_an_edit_made_at_the_next_frame() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", "\"storage\""));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -985,8 +985,8 @@ fn one_mod_tested(name: &str) -> Option<String> {
 #[test]
 fn a_test_run_tests_its_development_mods_alone_on_and_granted() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/t/hud/mod.json", script_mod("a/hud", "\"storage\""));
-    disk.put("/p/mods/other/mod.json", script_mod("b/other", ""));
+    disk.put("/t/hud/mod.toml", script_mod("a/hud", "\"storage\""));
+    disk.put("/p/mods/other/mod.toml", script_mod("b/other", ""));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"b/other\",\"path\":\"mods/other\",\"on\":true}]}");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -1028,7 +1028,7 @@ fn no_profile_has_no_players_mods() {
 fn a_development_mod_loads_and_is_never_the_profiles() {
     let disk = Arc::new(MemDisk::new());
     files_mod(&disk, "grass");
-    disk.put("/dev/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/dev/hud/mod.toml", script_mod("a/hud", ""));
     disk.put(
         "/p/profile.json",
         "{\"v\": 1, \"mods\": [{\"id\": \"local/grass\", \"path\": \"mods/grass\", \"on\": true}]}",
@@ -1091,7 +1091,7 @@ fn a_changed_profile_list_switches_its_mods() {
 
 /// A folder script mod `a/hud` running after two frames, with the services and the script host.
 fn running_hud(disk: &Arc<MemDisk>) -> (MainThread, Services, Loader, Scripts) {
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", ""));
     disk.put("/p/mods/grass/romfs/x.bin", "x");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hud\",\"on\":true},{\"id\":\"local/grass\",\"on\":true}]}");
     let main = MainThread::for_tests();
@@ -1306,10 +1306,10 @@ impl crate::script::ContentRunner for Declares {
 fn content_mod(disk: &MemDisk, id: &str, module: &str, perms: &str) {
     let dir = format!("/p/mods/{id}");
     disk.put(
-        format!("{dir}/mod.json"),
+        format!("{dir}/mod.toml"),
         format!(
-            "{{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"1.0.0\",\"api\":\"0.3\",\"runtime\":\"js\",\"multiplayer\":\"all\",\"content\":\"content.js\",\
-             \"permissions\":[{perms}]}}"
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nmultiplayer = \"all\"\n\
+             content = \"content.js\"\npermissions = [{perms}]\n"
         ),
     );
     disk.put(format!("{dir}/content.js"), module);
@@ -1615,7 +1615,7 @@ fn a_content_mods_changed_module_runs_again_and_its_outputs_are_served() {
 #[test]
 fn a_mods_sites_the_build_could_not_place_hold_it_with_the_builds_reason() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", ""));
+    disk.put("/p/mods/a/hook/mod.toml", script_mod("a/hook", ""));
     disk.put("/p/mods/a/hook/sites.toml", "format = 1\n");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
     let hash = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
@@ -1638,9 +1638,9 @@ fn a_mods_sites_the_build_could_not_place_hold_it_with_the_builds_reason() {
 #[test]
 fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/code/mod.json", script_mod("a/code", "\"exefs\""));
+    disk.put("/p/mods/a/code/mod.toml", script_mod("a/code", "\"exefs\""));
     disk.put("/p/mods/a/code/exefs/E0.ips", "PATCHEOF");
-    disk.put("/p/mods/a/bare/mod.json", script_mod("a/bare", ""));
+    disk.put("/p/mods/a/bare/mod.toml", script_mod("a/bare", ""));
     disk.put("/p/mods/a/bare/exefs/E0.ips", "PATCHEOF");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/code\",\"on\":true},{\"id\":\"a/bare\",\"on\":true}]}");
     let hash = code_hash(&[("exefs/E0.ips".into(), b"PATCHEOF".to_vec())]);
@@ -1717,12 +1717,12 @@ fn the_mods_stamp_is_the_builders() {
     // (a launcher profile: a sites mod and a manifest mod with sites and ExeFS patches, both accepted; one not accepted;
     // two mods of the emulators' layout, one with ExeFS patches and a code module: the builder stamps and builds
     // manifest mods alone, so neither is in either stamp)
-    put("mods/a/sites/mod.json", script_mod("a/sites", "\"hooks.unsafe\"").as_bytes());
+    put("mods/a/sites/mod.toml", script_mod("a/sites", "\"hooks.unsafe\"").as_bytes());
     put("mods/a/sites/sites.toml", b"format = 1\n");
-    put("mods/a/code/mod.json", script_mod("a/code", "\"hooks.unsafe\",\"exefs\"").as_bytes());
+    put("mods/a/code/mod.toml", script_mod("a/code", "\"hooks.unsafe\",\"exefs\"").as_bytes());
     put("mods/a/code/sites.toml", b"format = 1\n# code\n");
     put("mods/a/code/exefs/E0.ips", b"PATCHEOF");
-    put("mods/b/asks/mod.json", script_mod("b/asks", "\"hooks.unsafe\"").as_bytes());
+    put("mods/b/asks/mod.toml", script_mod("b/asks", "\"hooks.unsafe\"").as_bytes());
     put("mods/b/asks/sites.toml", b"format = 1\n# asks\n");
     put("mods/files/romfs/x.bin", b"x");
     put("mods/emu/exefs/E1.ips", b"PATCHEOF");
@@ -1784,9 +1784,9 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
     // accepted and built in; one not accepted yet)
     disk.put("/p/mods/code/exefs/C0.ips", "PATCHEOF");
     disk.put("/p/mods/data/exefs/D0.ips", "DATA");
-    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", "\"hooks.unsafe\""));
+    disk.put("/p/mods/a/hook/mod.toml", script_mod("a/hook", "\"hooks.unsafe\""));
     disk.put("/p/mods/a/hook/sites.toml", "format = 1\n");
-    disk.put("/p/mods/a/ask/mod.json", script_mod("a/ask", ""));
+    disk.put("/p/mods/a/ask/mod.toml", script_mod("a/ask", ""));
     disk.put("/p/mods/a/ask/sites.toml", "format = 2\n");
     let hook = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
     disk.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hook}\"}}]}}"));
@@ -1838,7 +1838,7 @@ fn a_folder_with_cheats_names_its_folder_for_its_page() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/infinite/cheats/0123456789abcdef.txt", "[Rupees]\n");
     disk.put("/p/mods/grass/romfs/x.bin", "x");
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", ""));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, &[]));
@@ -1865,7 +1865,7 @@ fn a_mods_code_is_named_by_what_it_has() {
 #[test]
 fn the_has_row_lists_what_the_mod_has() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hud/mod.json", script_mod("a/hud", ""));
+    disk.put("/p/mods/a/hud/mod.toml", script_mod("a/hud", ""));
     disk.put("/p/mods/a/hud/romfs/x.bin", "x");
     disk.put("/p/mods/a/hud/sites.toml", "format = 1\n");
     let mut l = Loader::new(config(&disk, &[]));
@@ -1881,7 +1881,7 @@ fn the_has_row_lists_what_the_mod_has() {
 #[test]
 fn a_confined_game_sends_the_player_elsewhere_to_accept_code() {
     let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/a/hook/mod.json", script_mod("a/hook", "\"hooks.unsafe\""));
+    disk.put("/p/mods/a/hook/mod.toml", script_mod("a/hook", "\"hooks.unsafe\""));
     disk.put("/p/mods/a/hook/sites.toml", "format = 1\n");
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
     let mut cfg = config(&disk, &[]);
@@ -1908,7 +1908,7 @@ fn pin_store() -> &'static (PathBuf, String, String) {
         let put = |v: &str| {
             let man = script_mod("owner/pinned", "").replace("1.0.0", v);
             let inputs = vec![
-                mod_store::Input { path: "mod.json".into(), data: mod_store::Data::Bytes(man.into_bytes()) },
+                mod_store::Input { path: "mod.toml".into(), data: mod_store::Data::Bytes(man.into_bytes()) },
                 mod_store::Input { path: "main.js".into(), data: mod_store::Data::Bytes(v.as_bytes().to_vec()) },
             ];
             let meta = mod_store::Meta {
@@ -1942,7 +1942,7 @@ fn pinned_profile(version: &str, hash: &str) -> String {
 fn store_pins_are_not_watched_and_profile_changed_offers_the_new_pin() {
     let (store, v12, v13) = pin_store();
     let mem = Arc::new(MemDisk::new());
-    mem.put("/p/mods/a/dev/mod.json", script_mod("a/dev", ""));
+    mem.put("/p/mods/a/dev/mod.toml", script_mod("a/dev", ""));
     mem.put("/p/mods/a/dev/main.js", "");
     mem.put("/p/profile.json", pinned_profile("1.2.0", v12));
     let disk: Arc<dyn Disk> = Arc::new(crate::store_disk::StoreDisk::new(Arc::clone(&mem) as Arc<dyn Disk>, store));
@@ -2066,7 +2066,7 @@ fn faults_stop(at: &str, what: &str) -> crate::script::Stop {
 
 /// A built-in script mod (system/menu, `always`) installed in the game folder as the build's table trusts it.
 fn system_menu(disk: &Arc<MemDisk>) -> LoaderConfig {
-    disk.put("/g/system_mods/menu/mod.json", script_mod("system/menu", ""));
+    disk.put("/g/system_mods/menu/mod.toml", script_mod("system/menu", ""));
     disk.put("/g/system_mods/menu/main.js", "");
     disk.make_dirs(Path::new("/p"));
     let (sha, _) = crate::system::tree_hash(disk.as_ref(), Path::new("/g/system_mods/menu"), false).unwrap();
@@ -2144,7 +2144,7 @@ fn the_system_mods_dir_switch_runs_the_sources_and_watches_them_for_reload() {
     let mut cfg = system_menu(&disk);
     cfg.switch = system_mods_dir;
     // (the checkout's sources, edited since the build: they hash to another tree than the table's)
-    disk.put("/src/mods/menu/mod.json", script_mod("system/menu", ""));
+    disk.put("/src/mods/menu/mod.toml", script_mod("system/menu", ""));
     disk.put("/src/mods/menu/main.js", "edited");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
@@ -2176,7 +2176,7 @@ fn with_no_profile_the_system_mods_dir_is_what_the_watch_covers() {
     let mut cfg = system_menu(&disk);
     cfg.switch = system_mods_dir;
     cfg.profile = None;
-    disk.put("/src/mods/menu/mod.json", script_mod("system/menu", ""));
+    disk.put("/src/mods/menu/mod.toml", script_mod("system/menu", ""));
     disk.put("/src/mods/menu/main.js", "edited");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);

@@ -1,6 +1,6 @@
-//! The JSON Schema (draft 2020-12) of `mod.json`, for an author's editor: made here, beside the reader it describes, of
+//! The JSON Schema (draft 2020-12) of `mod.toml` (read as JSON), for an author's editor: made here, beside the reader it describes, of
 //! the same limits, the same permission table and the same key names, so the two cannot part. `Longshot.exe mod
-//! schema` prints it, `mod init` and `mod types` write it to a mod's `types/mod.schema.json` and point its `mod.json`
+//! schema` prints it, `mod init` and `mod types` write it to a mod's `types/mod.schema.json` and point its `mod.toml`
 //! at [`URL`]. Its descriptions are `docs/modding/manifest.md`'s and `settings.md`'s wording.
 //!
 //! The schema takes every manifest [`super::parse`] takes, for every reader: Longshot's own built-in mods' fields
@@ -18,7 +18,7 @@ use super::setting::{
 use super::{EXPORTS_MAX, IPC_MAX, NET_MAX, READS_MAX, SAVE_FLAG_ID, SAVE_FLAGS_MAX};
 use crate::bindings::Permission;
 
-/// Where the schema is served, what a `mod.json`'s `"$schema"` names: the website's copy of [`text`],
+/// Where the schema is served, what a `mod.toml`'s first line names: the website's copy of [`text`],
 /// `website/public/schemas/mod.schema.json` (`examples/mod_schema.rs` writes it, a test holds it to this).
 pub const URL: &str = super::file::SCHEMA_URL;
 
@@ -397,13 +397,13 @@ fn fields(entries: Vec<(&str, J)>) -> J {
     J::Object(entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-/// The schema of `mod.json`.
+/// The schema of `mod.toml`.
 #[must_use]
 pub fn schema() -> J {
     let mut s = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": URL,
-        "title": "Longshot mod.json",
+        "title": "Longshot mod.toml",
         "description": "A Longshot mod's manifest: who the mod is, which version it is, what it needs and what it asks \
                         for (docs/modding/manifest.md). Fields Longshot does not know are ignored",
         "type": "object",
@@ -630,7 +630,7 @@ fn properties() -> J {
             "sites",
             json!({"type": "array", "description":
                 "Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its \
-                 sites.toml beside mod.json, with the permission hooks.unsafe (Longshot's own built-in Rust mods: the \
+                 sites.toml beside mod.toml, with the permission hooks.unsafe (Longshot's own built-in Rust mods: the \
                  sites their handlers use)"}),
         ),
         (
@@ -673,13 +673,6 @@ fn render(mut v: J) -> String {
     s
 }
 
-/// `text` (a `mod.json`) with `"$schema": URL` as its first field, when its object has no `"$schema"`; `None` when it
-/// has one already or is not a JSON object. The rest of the text is kept as it is.
-#[must_use]
-pub fn with_ref(text: &str) -> Option<String> {
-    with_json_ref(text)
-}
-
 /// A `mod.toml`'s text with the schema named on its first line ([`super::file::SCHEMA_LINE`], as taplo and Even
 /// Better TOML read it) when its first line names none; `None` when it does (any `#:schema` line first is kept).
 #[must_use]
@@ -689,28 +682,6 @@ pub fn toml_with_ref(text: &str) -> Option<String> {
         return None;
     }
     Some(format!("{}\n{body}", super::file::SCHEMA_LINE))
-}
-
-fn with_json_ref(text: &str) -> Option<String> {
-    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let root: J = serde_json::from_str(body).ok()?;
-    let obj = root.as_object()?;
-    if obj.contains_key("$schema") {
-        return None;
-    }
-    let at = text.find('{')? + 1;
-    let (head, rest) = text.split_at(at);
-    let after = rest.trim_start();
-    let ws = &rest[..rest.len() - after.len()];
-    let line = format!("\"$schema\": {}", J::String(URL.to_owned()));
-    Some(if obj.is_empty() {
-        format!("{head}\n  {line}\n{after}")
-    } else if ws.contains('\n') {
-        // (on a line of its own, as the first field is)
-        format!("{head}{ws}{line},{ws}{after}")
-    } else {
-        format!("{head}{line}, {after}")
-    })
 }
 
 #[cfg(test)]

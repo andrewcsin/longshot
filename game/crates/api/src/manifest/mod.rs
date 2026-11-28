@@ -1,4 +1,4 @@
-//! A mod's manifest, `mod.toml` or `mod.json`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
+//! A mod's manifest, `mod.toml`, read and checked (the Modding API spec's sections 5.1 to 5.3, 9.8, 12.4 and 14.1).
 //! Every field, default and rule is written for mod authors in `docs/modding/manifest.md`; the launcher keeps the
 //! same rules and passes the same vectors (`game/crates/api/vectors/manifest.json`: which manifests are taken, and which
 //! top-level field refuses the others). A change of a rule here is a change of those vectors and of that page.
@@ -8,9 +8,8 @@
 //! top-level field at fault ([`ManifestError::field`], `""` for the file itself), so the Mods tab and the launcher can
 //! point at it.
 //!
-//! A folder has exactly one of the two files ([`file`], the crate `mod-manifest`: every reader of a mod's folder finds
-//! it there); a `mod.toml` is read into the JSON of the same value and that JSON is judged here as a `mod.json`'s is
-//! ([`parse_as`]), so the two have one set of rules.
+//! A folder's `mod.toml` ([`file`], the crate `mod-manifest`: every reader of a mod's folder finds it there) is read
+//! into the JSON of the same value, and that JSON is judged here ([`parse_toml`]).
 //!
 //! Fields it does not know are ignored, `"$schema"` among them: the manifest's JSON Schema, which [`schema`] makes of
 //! the same limits and tables, for an author's editor.
@@ -202,9 +201,9 @@ pub struct ModManifest {
     pub multiplayer: Multiplayer,
     /// Whether its saves are the game's.
     pub saves: Saves,
-    /// Its declared settings, in `mod.json`'s order.
+    /// Its declared settings, in `mod.toml`'s order.
     pub settings: Vec<SettingSpec>,
-    /// Its declared save flags, in `mod.json`'s order.
+    /// Its declared save flags, in `mod.toml`'s order.
     pub save_flags: Vec<SaveFlag>,
     /// The language its texts are in when it has no other (`"USen"`).
     pub default_language: Option<String>,
@@ -356,16 +355,16 @@ fn req_str<'a>(root: &'a serde_json::Map<String, J>, field: &'static str) -> Res
     opt_str(root, field)?.map_or_else(|| bad(field, "missing"), Ok)
 }
 
-/// The manifest of a manifest file's text in `format` (a `mod.toml` read as the JSON of the same value, then judged as
-/// [`parse`] judges a `mod.json`), or why it is refused: a TOML syntax error names `mod.toml` and its line.
-pub fn parse_as(format: file::Format, text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
-    match file::to_json(format, text) {
+/// The manifest of a `mod.toml`'s text (read as the JSON of the same value, then judged as [`parse`] judges that), or
+/// why it is refused: a TOML syntax error names `mod.toml` and its line.
+pub fn parse_toml(text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
+    match file::to_json(text) {
         Ok(json) => parse(&json, reader),
         Err(e) => bad("", e.to_string()),
     }
 }
 
-/// The manifest of a `mod.json`'s text, or why it is refused.
+/// The manifest of a manifest's JSON text (what [`file::to_json`] makes of a `mod.toml`), or why it is refused.
 pub fn parse(text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
     if let Err(e) = strict_json::check(text, strict_json::Rules::MANIFEST) {
         return bad("", e.to_string());
@@ -728,7 +727,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     if replaces.iter().any(|r| r == id) {
         return bad("replaces", "the mod names itself");
     }
-    // ("system": read for Longshot's own system mods only; a player's mod.json's is never read)
+    // ("system": read for Longshot's own system mods only; a player's mod.toml's is never read)
     let system_block = if system { read_system(root.get("system"))? } else { None };
     if let Some(t) = system_block.as_ref().and_then(|b| b.title_skip.as_deref())
         && !settings.iter().any(|s| s.id == t && matches!(s.kind, setting::SettingType::Toggle))

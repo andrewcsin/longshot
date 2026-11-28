@@ -99,7 +99,7 @@ impl Services {
         }
         for (name, dir) in folders {
             // (a mod with a manifest never brings cheats: the C's rule)
-            if name == except || crate::manifest::file::NAMES.iter().any(|n| self.disk.kind(&dir.join(n)).is_some()) {
+            if name == except || self.disk.kind(&dir.join(crate::manifest::file::NAME)).is_some() {
                 continue;
             }
             let cheats = dir.join("cheats");
@@ -117,7 +117,7 @@ impl Services {
 }
 
 impl ModApi<'_> {
-    /// Its manifest, its `mod.json` as the native mods' registry parsed it: set by the loader at its start.
+    /// Its manifest, its `mod.toml` as the native mods' registry parsed it: set by the loader at its start.
     #[must_use]
     pub fn manifest(&self) -> Option<&'static crate::mods::Manifest> {
         self.services.natives.borrow().get(self.id).copied()

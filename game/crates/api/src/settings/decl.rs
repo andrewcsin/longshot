@@ -1,4 +1,4 @@
-//! How a setting is declared: by a mod's `mod.json` (`settings`), a script mod's and a built-in Rust mod's alike, read
+//! How a setting is declared: by a mod's `mod.toml` (`settings`), a script mod's and a built-in Rust mod's alike, read
 //! into a [`SettingSpec`] and made into a [`SettingDecl`] by [`decl_of`], what the settings service and the menu's rows
 //! take.
 
@@ -99,7 +99,7 @@ pub enum Store {
 }
 
 /// Which native side reads a setting: each one named puts its field in the generated `LsSettings` snapshot
-/// (`game/settings_abi.h`, made by `schema-gen` from the area mods' `mod.json`).
+/// (`game/settings_abi.h`, made by `schema-gen` from the area mods' `mod.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reader {
     /// The renderer (`gpu/vk`), through `MkwVkRenderer.settings_apply`.
@@ -355,7 +355,7 @@ pub struct Section {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingDecl {
     /// Its key: the line in `longshot_options.ini` for [`Store::Options`] (never changed: players' files and
-    /// `tests/test_menu_ini_keys.py`'s FROZEN hold it), else its id in `mod.json`.
+    /// `tests/test_menu_ini_keys.py`'s FROZEN hold it), else its id in `mod.toml`.
     pub key: Cow<'static, str>,
     /// What it holds.
     pub kind: SettingKind,
@@ -406,7 +406,7 @@ pub fn own_page() -> Section {
     Section { tab: Cow::Borrowed("mods"), heading: Cow::Borrowed(""), order: 0, after: None, before: None }
 }
 
-/// A setting as `mod.json` declares it (read and checked: [`crate::manifest::setting::read`]), as the settings service
+/// A setting as `mod.toml` declares it (read and checked: [`crate::manifest::setting::read`]), as the settings service
 /// and the menu's rows take it. A slider of whole numbers is the menu's slider; one with a step that is not whole, a
 /// number.
 #[must_use]

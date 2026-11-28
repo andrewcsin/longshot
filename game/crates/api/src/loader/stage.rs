@@ -1,5 +1,5 @@
 //! The content stage (Modding API spec 6.2; the C's `host/modapi/content.c` and its caller in `host/mods.c`): each
-//! loading mod's content module (mod.json's `"content"`) run once while the game starts, before the game opens its
+//! loading mod's content module (mod.toml's `"content"`) run once while the game starts, before the game opens its
 //! first file, in the list's order. `game_init` runs it ([`Loader::content_stage`]) between the loader's scan and the
 //! layers' publish, on services of its own: the stage's runtimes are in the content context (no game, no frames, no
 //! events), and the declarations it kept are given to the runtime's services at the first acquire phase
@@ -10,7 +10,7 @@
 //! ([`ContentRunner`]), [`Services::content_end`]; then the outputs made ([`content::plan::Content::outputs`]) and
 //! written. A module that fails adds nothing. Cached by content in the game folder's `modcache/content/`:
 //!
-//! - `plans/<key>.json`: the declarations (`plan.json`), by the content of the mod's script files and mod.json, the
+//! - `plans/<key>.json`: the declarations (`plan.json`), by the content of the mod's script files and mod.toml, the
 //!   other files' paths, sizes and times of writing (its data, which a JSON module or `longshot/files` reads), and the
 //!   values of its settings marked `restart`: a start with the same ones runs no script, and its plan goes through
 //!   [`Services::content_added`] as the module's own declarations would. A plan with saved flags is not taken while the
@@ -71,7 +71,7 @@ fn mix_str(h: u64, s: &str) -> u64 {
 }
 
 /// A script module's name (what the plan's key reads by content): JavaScript, or the TypeScript the game compiles; and
-/// the manifest (`mod.toml` or `mod.json`).
+/// the manifest (`mod.toml`).
 fn script_name(name: &str) -> bool {
     name.ends_with(".js")
         || name.ends_with(".mjs")
@@ -321,7 +321,7 @@ impl Loader {
         Ok(root)
     }
 
-    /// The plan's key: the mod's script files and mod.json by content, its other files by path, size and last write,
+    /// The plan's key: the mod's script files and mod.toml by content, its other files by path, size and last write,
     /// and its settings marked `restart` by value.
     fn plan_key(&self, services: &Services, id: &ModId, root: &Path, m: &ModManifest) -> u64 {
         let mut h = mix_str(SEED, "longshot content plan 1");

@@ -462,7 +462,7 @@ impl Services {
         if !self.holds(&id, "ipc") || patterns.is_empty() {
             return Err(ApiError::new(
                 ErrorClass::Permission,
-                "longshot/ipc connect() needs the permission \"ipc\" and the endpoints in mod.json's \"ipc\" (Longshot's \
+                "longshot/ipc connect() needs the permission \"ipc\" and the endpoints in mod.toml's \"ipc\" (Longshot's \
                  own built-in mods only, for now)",
             )
             .with_field(0, "ipc"));
@@ -478,7 +478,7 @@ impl Services {
             return Err(ApiError::new(
                 ErrorClass::Permission,
                 format!(
-                    "longshot/ipc connect(): {id} does not declare \"{shown}\" (its mod.json's \"ipc\" names the endpoints \
+                    "longshot/ipc connect(): {id} does not declare \"{shown}\" (its mod.toml's \"ipc\" names the endpoints \
                      it may reach)"
                 ),
             )

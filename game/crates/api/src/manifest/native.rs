@@ -1,4 +1,4 @@
-//! A built-in Rust mod's manifest (`game/mods/<name>/mod.toml` or `mod.json` beside its `Cargo.toml`), read into the
+//! A built-in Rust mod's manifest (`game/mods/<name>/mod.toml` beside its `Cargo.toml`), read into the
 //! [`Manifest`] the loader takes. The native mods' registry (`longshot-game`'s build) embeds it, checks it with
 //! [`parse`] when the game is built (a bad one fails the build, naming the mod and the error), and parses it once at
 //! its first use; [`declares`] checks at compile time that the keys a mod's code reads are its manifest's.
@@ -9,11 +9,10 @@
 //! it, settings and all (their `store`, `place`, `presetExempt`, `shownIf`, `hints` and `defaultText` are any mod's),
 //! and each setting is made a [`SettingDecl`](crate::settings::SettingDecl) by
 //! [`decl_of`](crate::settings::decl::decl_of), as a script mod's is. A folder with a `Cargo.toml` is a Rust mod: its
-//! `mod.json` names no code. What a built-in mod's setting may have that a player's may not is a system mod's: a
+//! `mod.toml` names no code. What a built-in mod's setting may have that a player's may not is a system mod's: a
 //! `"button"`, and until input movies name settings by key, a `legacyId`.
 //!
-//! The text embedded is the file's as written, either format: [`format_of`] tells them apart by their first character
-//! (a JSON manifest is an object, `{`; a TOML document never starts with one), so the registry's shapes hold either.
+//! The text embedded is the file's as written.
 
 use std::borrow::Cow;
 
@@ -47,21 +46,13 @@ fn strs(root: &Map<String, J>, field: &'static str) -> Result<Vec<&'static str>,
     }
 }
 
-/// The format of a built-in mod's embedded manifest text: JSON when its first character past spaces (and a byte-order
-/// mark) is `{`, TOML otherwise.
-#[must_use]
-pub fn format_of(text: &str) -> super::file::Format {
-    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if body.trim_start().starts_with('{') { super::file::Format::Json } else { super::file::Format::Toml }
-}
-
-/// A built-in Rust mod's manifest (`mod.toml` or `mod.json`), read and checked.
+/// A built-in Rust mod's manifest (`mod.toml`), read and checked.
 ///
 /// # Errors
 ///
 /// Why it is refused: what the system mods' reader refuses, or a built-in field that is wrong.
 pub fn parse(text: &str) -> Result<Native, ManifestError> {
-    let root: J = match super::file::to_value(format_of(text), text.as_bytes()) {
+    let root: J = match super::file::to_value(text.as_bytes()) {
         Ok(v) => v,
         Err(e) => return bad("", e.to_string()),
     };
@@ -102,8 +93,8 @@ pub fn parse(text: &str) -> Result<Native, ManifestError> {
     })
 }
 
-/// Whether `text`, a built-in mod's manifest, has a setting of id `key` (JSON's `"id": "<key>"`, TOML's
-/// `id = "<key>"`; the top-level id, `system/<name>`, is never a setting's key): for
+/// Whether `text`, a built-in mod's manifest, has a setting of id `key` (`id = "<key>"`, the key quoted or
+/// bare; the top-level id, `system/<name>`, is never a setting's key): for
 /// [`native_mod!`](crate::native_mod)'s compile-time check of the keys its code reads.
 #[must_use]
 pub const fn declares(text: &str, key: &str) -> bool {
@@ -167,21 +158,6 @@ mod tests {
     use super::*;
     use crate::settings::{SettingKind, SettingValue, Store};
 
-    const ONE: &str = r#"{
-        "id": "system/t", "name": "T", "version": "1.2.3", "description": "A test mod.", "api": "0.1",
-        "permissions": ["hooks.unsafe"], "sites": ["camera.lens"],
-        "system": { "enabled": "always" },
-        "settings": [
-            { "id": "field_of_view", "type": "slider", "label": "Field of view", "help": "Wider.", "min": 50,
-              "max": 150, "step": 5, "default": 100, "unit": "%",
-              "place": { "tab": "gameplay", "before": "bug_report", "order": 310 },
-              "store": "options", "legacyId": 51, "presetExempt": true, "defaultText": "100% (original)" },
-            { "id": "no-clip_mode", "type": "choice", "label": "Mode", "options": ["Off", "On"], "default": 1,
-              "store": "run", "hints": ["", "Yes."], "shownIf": "field_of_view" },
-            { "id": "reset", "type": "button", "label": "Reset", "place": { "tab": "graphics", "order": 70 } }
-        ]
-    }"#;
-
     #[test]
     fn a_built_in_manifest_reads_into_the_loaders() {
         let n = parse(ONE).unwrap();
@@ -210,12 +186,12 @@ mod tests {
     fn what_a_built_in_manifest_may_not_say() {
         let with = |from: &str, to: &str| parse(&ONE.replacen(from, to, 1)).map(|_| ()).unwrap_err().field;
         assert_eq!(with(r#""system/t""#, r#""me/t""#), "id");
-        assert_eq!(with(r#""legacyId": 51"#, r#""legacyId": 70000"#), "settings");
-        assert_eq!(with(r#""presetExempt": true"#, r#""presetExempt": 1"#), "settings");
-        assert_eq!(with(r#""min": 50,"#, r#""min": 50, "native": {},"#), "settings", "no \"native\" object any more");
-        assert_eq!(with(r#""hints": ["", "Yes."]"#, r#""hints": ["x"]"#), "settings");
+        assert_eq!(with("legacyId = 51", "legacyId = 70000"), "settings");
+        assert_eq!(with("presetExempt = true", "presetExempt = 1"), "settings");
+        assert_eq!(with("min = 50\n", "min = 50\nnative = {}\n"), "settings", "no \"native\" object any more");
+        assert_eq!(with(r#"hints = ["", "Yes."]"#, r#"hints = ["x"]"#), "settings");
         // (the player's format is the system mods' reader's: a setting it refuses is refused here)
-        assert_eq!(with(r#""min": 50"#, r#""min": 500"#), "settings");
+        assert_eq!(with("min = 50", "min = 500"), "settings");
     }
 
     #[test]
@@ -228,8 +204,7 @@ mod tests {
         assert!(declares(r#"{"settings":[{"id"  :"a"}]}"#, "a"));
     }
 
-    /// [`ONE`] in TOML.
-    const ONE_TOML: &str = r#"#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+    const ONE: &str = r#"#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
 id = "system/t"
 name = "T"
 version = "1.2.3"
@@ -273,14 +248,8 @@ place = { tab = "graphics", order = 70 }
 "#;
 
     #[test]
-    fn a_built_in_toml_manifest_is_its_json_twin() {
-        assert_eq!(format_of(ONE), super::super::file::Format::Json);
-        assert_eq!(format_of(ONE_TOML), super::super::file::Format::Toml);
-        assert_eq!(parse(ONE_TOML).unwrap(), parse(ONE).unwrap());
-        for key in ["field_of_view", "no-clip_mode", "reset"] {
-            assert!(declares(ONE_TOML, key), "{key}");
-        }
-        assert!(!declares(ONE_TOML, "field") && !declares("valid = \"a\"", "a"), "a whole key `id`, not a part");
+    fn a_toml_syntax_error_names_mod_toml_and_its_line() {
+        assert!(!declares(ONE, "field") && !declares("valid = \"a\"", "a"), "a whole key `id`, not a part");
         let e = parse("id = \"system/t\"\nname = \n").unwrap_err();
         assert!(e.field.is_empty() && e.message.starts_with("mod.toml:2: "), "{e}");
     }

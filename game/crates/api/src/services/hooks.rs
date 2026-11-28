@@ -402,7 +402,7 @@ pub(crate) struct HooksService {
     shared: Arc<Shared>,
     handler_set: bool,
     told_lost: i64,
-    /// Each running mod's published snapshot, for a mod whose `mod.json` declares one.
+    /// Each running mod's published snapshot, for a mod whose `mod.toml` declares one.
     snaps: BTreeMap<ModId, Snap>,
     /// Each running mod's rules (its `rules.toml`, or what its script set), checked.
     rules: BTreeMap<ModId, ModRules>,
@@ -1091,7 +1091,7 @@ impl Services {
         }
     }
 
-    /// A starting mod's snapshot cell claimed, when its `mod.json` declares a snapshot: zeros until it publishes.
+    /// A starting mod's snapshot cell claimed, when its `mod.toml` declares a snapshot: zeros until it publishes.
     pub(crate) fn hooks_starting(&mut self, id: &ModId, m: &crate::manifest::ModManifest) {
         let h = self.hooks.get_mut();
         if let Some(old) = h.snaps.remove(id) {
@@ -1672,7 +1672,7 @@ mod tests {
         fn fault(&mut self, _at: &str, _what: &str) {}
     }
 
-    /// Services with mod `a/x` started from its folder `mods/a` (its `mod.json`'s snapshot and `permissions`).
+    /// Services with mod `a/x` started from its folder `mods/a` (its `mod.toml`'s snapshot and `permissions`).
     fn started(main: &MainThread, perms: &str, rules: &str) -> (Services, ModId) {
         host_sys::fake::reset();
         let disk = Arc::new(crate::disk::MemDisk::new());

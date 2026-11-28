@@ -33,7 +33,7 @@ pub struct ContentModule<'a> {
     pub id: &'a ModId,
     /// Its folder: modules are read from it only.
     pub root: &'a std::path::Path,
-    /// The module (mod.json's `"content"`), a path inside the folder.
+    /// The module (mod.toml's `"content"`), a path inside the folder.
     pub module: &'a str,
     /// Whether it is a system mod the build's table trusts.
     pub system: bool,

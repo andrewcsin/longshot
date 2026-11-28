@@ -30,13 +30,13 @@ impl Drop for Scratch {
     }
 }
 
-const MANIFEST: &str = "{\"id\":\"owner/pinned\",\"name\":\"Pinned\",\"version\":\"1.2.0\",\"api\":\"0.3\",\
-                        \"runtime\":\"js\",\"entry\":\"main.js\",\"permissions\":[]}";
+const MANIFEST: &str = "id = \"owner/pinned\"\nname = \"Pinned\"\nversion = \"1.2.0\"\napi = \"0.3\"\n\
+                        runtime = \"js\"\nentry = \"main.js\"\npermissions = []\n";
 
 /// A store with `owner/pinned` 1.2.0 in it (a manifest, a script, a RomFS file): its content hash.
 fn put(store: &Path) -> String {
     let files: [(&str, &[u8]); 3] =
-        [("mod.json", MANIFEST.as_bytes()), ("main.js", b"// pinned\n"), ("romfs/a/b.bin", b"RomFS bytes")];
+        [("mod.toml", MANIFEST.as_bytes()), ("main.js", b"// pinned\n"), ("romfs/a/b.bin", b"RomFS bytes")];
     let meta = Meta {
         id: "owner/pinned".into(),
         version: "1.2.0".into(),
@@ -67,14 +67,14 @@ fn a_pin_is_read_through_its_record_and_nothing_else_of_the_store() {
         names,
         [
             ("main.js".to_owned(), EntryKind::File),
-            ("mod.json".to_owned(), EntryKind::File),
+            ("mod.toml".to_owned(), EntryKind::File),
             ("romfs".to_owned(), EntryKind::Dir)
         ]
     );
     assert_eq!(disk.read_inside(&dir, "main.js", 100).unwrap(), b"// pinned\n");
     assert_eq!(disk.read(&dir.join("romfs/a/b.bin"), 100).unwrap(), b"RomFS bytes");
     assert_eq!(disk.read(&dir.join("main.js"), 3), Err(DiskError::TooLarge(3)), "the reader's cap");
-    assert!(disk.read_inside(&dir, "../mod.json", 100).is_err(), "nothing outside the mod");
+    assert!(disk.read_inside(&dir, "../mod.toml", 100).is_err(), "nothing outside the mod");
     assert_eq!(disk.read(&dir.join("romfs"), 100), Err(DiskError::NotAFile));
     assert_eq!(disk.meta(&dir.join("main.js")).map(|m| m.0), Some(10));
 
@@ -109,9 +109,9 @@ fn the_loader_reads_a_pinned_mod_from_the_store_and_a_manual_one_by_path() {
     STORE.set(store.to_string_lossy().into_owned()).expect("once");
     let mem = Arc::new(MemDisk::new());
     mem.put(
-        "/p/mods/owner/manual/mod.json",
-        "{\"id\":\"owner/manual\",\"name\":\"Manual\",\"version\":\"0.1.0\",\"api\":\"0.3\",\"runtime\":\"js\",\
-         \"entry\":\"main.js\",\"permissions\":[]}",
+        "/p/mods/owner/manual/mod.toml",
+        "id = \"owner/manual\"\nname = \"Manual\"\nversion = \"0.1.0\"\napi = \"0.3\"\nruntime = \"js\"\n\
+         entry = \"main.js\"\npermissions = []\n",
     );
     mem.put("/p/mods/owner/manual/main.js", "");
     mem.put(

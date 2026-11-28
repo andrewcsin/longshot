@@ -2066,7 +2066,7 @@
       "type": "array"
     },
     "sites": {
-      "description": "Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its sites.toml beside mod.json, with the permission hooks.unsafe (Longshot's own built-in Rust mods: the sites their handlers use)",
+      "description": "Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its sites.toml beside mod.toml, with the permission hooks.unsafe (Longshot's own built-in Rust mods: the sites their handlers use)",
       "type": "array"
     },
     "snapshot": {
@@ -2114,6 +2114,6 @@
     "name",
     "version"
   ],
-  "title": "Longshot mod.json",
+  "title": "Longshot mod.toml",
   "type": "object"
 }

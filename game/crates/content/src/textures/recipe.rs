@@ -22,7 +22,7 @@
 
 use crate::json::{self, Json};
 
-/// The recipe's file, beside the mod's `mod.json`.
+/// The recipe's file, beside the mod's `mod.toml`.
 pub const FILE: &str = "recipe.json";
 /// The largest recipe read.
 pub const MAX_BYTES: usize = 64 << 10;

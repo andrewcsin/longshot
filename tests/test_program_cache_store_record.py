@@ -234,6 +234,26 @@ def run_cases(exe, tmp):
         check("a recorded store out of reach (%s): the log says so" % label, "out of reach" in o["log"], o["log"])
         check("a recorded store out of reach (%s): no store made there" % label, label == "no access" or not where(c).exists())
 
+    # (d4) the record names the default store and its folder is not there at all (a drive not mounted): no store made
+    # there, the file kept for the next
+    c = Case(exe, tmp, "default-unmounted")
+    before = cache_file(c.cache / "longshot_programs.bin", 0x2468ACE0)
+    c.write_record(0x2468ACE0, c.default)
+    o = c.start()
+    check("the recorded default store not there: the cache file's bytes as they were",
+          (c.cache / "longshot_programs.bin").read_bytes() == before, o)
+    check("the recorded default store not there: no store made in its place", not c.default.exists(), o)
+    check("the recorded default store not there: kept for the next", "did not open" in o["log"], o["log"])
+    # (d5) a record of a relative folder (not one this writes): taken as none, the file kept
+    c = Case(exe, tmp, "relative-record")
+    c.store(c.default)
+    before = cache_file(c.cache / "longshot_programs.bin", 0x13572468)
+    (c.cache / "longshot_shader_store.txt").write_text("13572468 shader-store" + chr(10))
+    (c.cache / "shader-store").mkdir()
+    r = subprocess.run([str(exe), "start", str(c.cache)], capture_output=True, text=True, timeout=60, cwd=c.cache, env=c.env)
+    check("a relative record: taken as none, the cache file kept",
+          (c.cache / "longshot_programs.bin").read_bytes() == before and "no longshot_shader_store.txt" in r.stdout, r.stdout)
+
     # (d3) the default store does not open this run (its folder is a file): kept for the next, the lock given back
     c = Case(exe, tmp, "unopened")
     a = c.store(c.built)
@@ -315,7 +335,7 @@ BROKEN = [
     ("the file started over when its store is found nowhere",
      "if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && !seeded &&", "if (false &&"),
     ("a copy just taken from the store kept as a cache of a store found nowhere", "!disk_zstd && !seeded &&", "!disk_zstd &&"),
-    ("a record of another store trusted at the decision",
+    ("the decision ignoring the record's id (a record of another store from the start)",
      "const bool rec_names_it = rec_ok && rec.id == head[1] && !record_unknown;",
      "const bool rec_names_it = !rec.folder.empty() && !record_unknown;"),
     ("the record not read", "store_named || disk_zstd ? StoreRecord{} : store_record();", "StoreRecord{};"),
@@ -331,6 +351,9 @@ BROKEN = [
     ("a lookup that failed taken as no store", "if (pack < 0) return RecordedStore::unknown;",
      "if (pack < 0) return RecordedStore::gone;",
      NO_ACCESS_CASE),
+    ("a recorded default folder not there made again", "if (!disk_zstd && !store_on && !default_unknown) store_on",
+     "if (!disk_zstd && !store_on) store_on"),
+    ("a relative record taken", "if (!std::filesystem::path(s.substr(9)).is_absolute()) return r;", ""),
     ("the lock kept when no store opened",
      "the next\", path.c_str(), head[1]);\n                let_lock_go();\n", "the next\", path.c_str(), head[1]);\n"),
     ("the lock kept by a start without the cache", "                let_lock_go();\n                return;\n            }\n            // (records naming a store that is gone",

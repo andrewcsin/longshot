@@ -287,6 +287,11 @@ StoreRecord store_record() {
         id = id << 4 | (uint32_t)v;
     }
     if (!id) return r;
+    try {   // (only an absolute folder, as write_store_record writes it: a relative one would be read against any folder)
+        if (!std::filesystem::path(s.substr(9)).is_absolute()) return r;
+    } catch (const std::exception&) {
+        return r;
+    }
     r.id = id, r.folder = s.substr(9);
     return r;
 }
@@ -307,6 +312,11 @@ void write_store_record(uint32_t id, const std::string& folder) {
         const std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(record_form(folder)), ec);
         if (ec || !p.is_absolute()) return;   // (a drive-relative D:x stays relative: no record)
         where = record_form(p.string());
+#ifndef _WIN32
+        // (a folder whose name ends in a backslash: Store::open takes that backslash for its separator, so the store is not
+        // in the folder the name says; not recorded)
+        if (!where.empty() && where.back() == '\\') return;
+#endif
     } catch (const std::exception&) {
         return;
     }
@@ -429,19 +439,22 @@ void disk_init() {
         // (a record of another store than the head names: one whose write failed after the cache moved on; taken as none)
         const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);
         bool from_record = false, record_unknown = false;   // (unknown: the recorded store's state can't be read this run)
+        // (the default store too, when it is the recorded one: a default folder not there at all (its drive not mounted, the
+        // mount point left) is not made again under it, and this run goes without a store, the file kept for the next)
+        bool default_unknown = false;
         if (rec_ok) {
-            bool elsewhere = true;
+            bool is_default = false;
             try {
-                elsewhere = !same_folder(rec.folder, spirv_pack::default_dir());
+                is_default = same_folder(rec.folder, spirv_pack::default_dir());
             } catch (const std::exception&) {
             }
-            if (elsewhere) {
-                const RecordedStore at = open_recorded(rec);
-                store_on = from_record = at == RecordedStore::opened;
-                record_unknown = at == RecordedStore::unknown;
-            }
+            const RecordedStore at = open_recorded(rec);
+            store_on = at == RecordedStore::opened;
+            from_record = store_on && !is_default;
+            record_unknown = at == RecordedStore::unknown;
+            default_unknown = record_unknown && is_default;
         }
-        if (!disk_zstd && !store_on) store_on = store.open(spirv_pack::default_dir());
+        if (!disk_zstd && !store_on && !default_unknown) store_on = store.open(spirv_pack::default_dir());
         const uint32_t store_id = store_on ? store.id() : 0;
         uint32_t file_store = 0;   // (the store the file's records name: 0 none)
         // (longshot_programs.idx: the records' heads, 20 bytes each, in the file's order. The records follow one another in the

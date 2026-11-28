@@ -1339,6 +1339,7 @@ mod tests {
             .collect();
         taken.extend([
             "dev",
+            "game",
             "diagnostics",
             "mod",
             "fetch",

@@ -91,7 +91,7 @@ pub struct Layer {
     pub texture: &'static str,
     /// The Switch button.
     pub sw: u8,
-    /// The pad input.
+    /// The pad input or virtual key.
     pub pad: u8,
     /// The picture (the texture's size: RGBA for ASTC, grey for BC4).
     pub im: Rc<Image>,
@@ -107,7 +107,7 @@ pub struct Inputs<'a> {
     pub bntx: &'a [u8],
     /// Its textures.
     pub textures: &'a HashMap<String, Texture>,
-    /// The game's icon font (unwrapped).
+    /// The game's icon font, or the generated prompt font for the keyboard face (unwrapped).
     pub game_font: &'a [u8],
     /// The face's Kenney font.
     pub kenney: Option<&'a [u8]>,
@@ -148,12 +148,14 @@ fn layer(name: String, texture: &'static str, sw: u8, pad: u8, im: Image) -> Lay
 pub fn face_layers(face: &str, inp: &Inputs<'_>, log: &mut dyn FnMut(String)) -> Result<Vec<Layer>> {
     let icons = Icons::new(face, inp.game_font, inp.kenney)?;
     let mut layers = Vec::new();
+    let keyboard = face == "keyboard";
+    let note_inputs = if keyboard { 256 } else { PADS.len() };
     // (the Switch face's default controls: the game's own textures)
     let keep = |s: &str, p: usize| icons.has(p) && !(face == "switch" && DEFAULT[sw(s)] == PADS[p]);
     for (name, s) in NOTES {
         let t = inp.tex(name)?;
         let (w, h) = (t.width, t.height);
-        for (p, pad_name) in PADS.iter().enumerate() {
+        for p in 0..note_inputs {
             if !keep(s, p) {
                 continue;
             }
@@ -162,8 +164,13 @@ pub fn face_layers(face: &str, inp: &Inputs<'_>, log: &mut dyn FnMut(String)) ->
             let (ox, oy) = (((w - m.icon.width) / 2) as i64, ((h - m.icon.height) / 2) as i64);
             im.paste_colour(&[255, 255, 255, 255], &m.shape, ox, oy);
             im.paste_colour(&[0, 0, 0, 255], &m.holes, ox, oy);
-            layers.push(layer(format!("{name}.{pad_name}.png"), name, sw(s) as u8, p as u8, im));
+            let file = if keyboard { format!("{name}.{p}.png") } else { format!("{name}.{}.png", PADS[p]) };
+            layers.push(layer(file, name, sw(s) as u8, p as u8, im));
         }
+    }
+    if keyboard {
+        hand_layers(inp, &mut layers)?;
+        return Ok(layers);
     }
     for (name, s) in LETTERS {
         let t = inp.tex(name)?;

@@ -339,8 +339,8 @@ impl Perms {
         let mut granted = Grants::default();
         let mut unknown = Vec::new();
         let mut origins = 0;
-        if let Some(Ok(v)) = json.map(|j| crate::json::parse(j, crate::json::Rules::LIST))
-            && let crate::json::Kind::Array(items) = &v.kind
+        if let Some(Ok(v)) = json.map(|j| strict_json::parse(j, strict_json::Rules::LIST))
+            && let strict_json::Kind::Array(items) = &v.kind
         {
             for e in items {
                 let Some(name) = e.as_str() else { continue };

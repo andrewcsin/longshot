@@ -45,7 +45,9 @@ mod vectors;
 
 pub use outputs::{Game, GameFiles, GameModel, GameSchedule, Output, OutputError, OutputFile, RUN_CLIPS};
 
-use crate::json::{self, Json, JsonError};
+use strict_json::JsonError;
+
+use crate::json::{self, Json};
 
 /// The outputs' rules' version: a change makes every mod's outputs again.
 pub const VERSION: u32 = 2;

@@ -3,7 +3,7 @@
 //! same rules and passes the same vectors (`game/crates/api/vectors/manifest.json`: which manifests are taken, and which
 //! top-level field refuses the others). A change of a rule here is a change of those vectors and of that page.
 //!
-//! The text is judged by [`crate::json`]'s strict rules first (RFC 8259, UTF-8, no key twice, [`json::MAX`] bytes),
+//! The text is judged by [`strict_json`]'s rules for it first (RFC 8259, UTF-8, no key twice, [`strict_json::MAX`] bytes),
 //! then read with serde into a tree, then checked field by field into a [`ModManifest`]. A refusal names the
 //! top-level field at fault ([`ManifestError::field`], `""` for the file itself), so the Mods tab and the launcher can
 //! point at it.
@@ -31,7 +31,6 @@ pub use mod_manifest as file;
 use serde_json::Value as J;
 
 use crate::bindings::Permission;
-use crate::json;
 pub use permission::ManifestPermission;
 pub use setting::{SettingScope, SettingSpec, SettingType};
 pub use version::{Dep, DepKind, DepOp, Version, id_valid};
@@ -368,7 +367,7 @@ pub fn parse_as(format: file::Format, text: &[u8], reader: Reader) -> Result<Mod
 
 /// The manifest of a `mod.json`'s text, or why it is refused.
 pub fn parse(text: &[u8], reader: Reader) -> Result<ModManifest, ManifestError> {
-    if let Err(e) = json::check(text, json::Rules::MANIFEST) {
+    if let Err(e) = strict_json::check(text, strict_json::Rules::MANIFEST) {
         return bad("", e.to_string());
     }
     let body = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
@@ -938,7 +937,7 @@ mod tests {
     #[test]
     fn the_file_itself_and_its_limit() {
         assert_eq!(parse(b"[]", Reader::Player).unwrap_err().field, "");
-        let big = vec![b' '; json::MAX + 1];
+        let big = vec![b' '; strict_json::MAX + 1];
         assert_eq!(parse(&big, Reader::Player).unwrap_err().field, "");
     }
 

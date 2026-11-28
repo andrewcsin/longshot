@@ -26,6 +26,8 @@ game-ui = { workspace = true, optional = true }
 # (a mod folder's manifest file, mod.toml or mod.json: manifest::file)
 mod-manifest.workspace = true
 serde_json.workspace = true
+# (the strict reader of mod.json, profile.json, trust.json, the stores and a UI batch)
+strict-json.workspace = true
 # (a mod's snapshot's layout and its rules: the manifest's reader needs it without the runtime)
 site-table.workspace = true
 thiserror.workspace = true

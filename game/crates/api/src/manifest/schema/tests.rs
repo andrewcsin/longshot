@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value as J, json};
 
 use super::*;
-use crate::json;
 use crate::manifest::{Reader, parse};
 
 /// The repository's root.
@@ -71,7 +70,7 @@ fn the_schema_says_what_the_parser_says() {
             Some(t) => t.as_str().expect("text").to_owned(),
             None => serde_json::to_string(&case["manifest"]).expect("JSON"),
         };
-        if json::check(body.as_bytes(), json::Rules::MANIFEST).is_err() {
+        if strict_json::check(body.as_bytes(), strict_json::Rules::MANIFEST).is_err() {
             continue;
         }
         let doc: J = serde_json::from_str(body.trim_start_matches('\u{feff}')).expect("checked JSON");

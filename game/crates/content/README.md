@@ -4,13 +4,13 @@ What mods add to the game's files: the RomFS layers over the host's index, the t
 
 ## Main parts
 
-- `json` (the strict reader), `byml`, `sarc`, `bars`, `ainb`, `restbl`: the formats.
+- `json` (the tree of a JSON file, read by `strict-json`, and a writer), `byml`, `sarc`, `bars`, `ainb`, `restbl`: the formats.
 - `layers`, `read`, `plan`, `merge`, `patch`: the layered files and their edits.
 - `text`, `texts`, `textures`, `assets`, `pack`, `archive`.
 
 ## Used by / uses
 
-Used by `api`, `longshot-game`, `mod-store` and `modtool`. Uses `host-sys`.
+Used by `api`, `longshot-game`, `mod-store` and `modtool`. Uses `host-sys` and `strict-json`.
 
 ## Tests
 

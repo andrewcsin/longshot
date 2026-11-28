@@ -59,7 +59,7 @@ use resolve::{ListEntry, OffReason, Resolution};
 pub use tab::{ControlRow, Edit, Page, PageStatus, TabHandle, TabRow, TabSnapshot};
 
 /// The most bytes of a `mod.json` (`MODRT_MANIFEST_MAX`).
-pub const MANIFEST_MAX: usize = crate::json::MAX;
+pub const MANIFEST_MAX: usize = strict_json::MAX;
 /// How deep a mod may sit in the mods folder (`<mods>/contents/<title id>/<name>/romfs`).
 pub const FIND_DEPTH: usize = 4;
 /// The ExeFS list's most bytes read, and the modules list's.

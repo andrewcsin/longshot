@@ -19,7 +19,9 @@
 //! `"mods"` at most once. Anything else is not a list, and nothing of it is used. An id twice: its first entry is the
 //! mod's.
 
-use crate::json::{self, Kind, Node, Rules};
+use strict_json::{Kind, Node, Rules};
+
+use crate::json;
 
 /// A file of this many bytes or more is not a list (a thousand mods are about 60 KB).
 pub const LIST_MAX: usize = 1 << 20;
@@ -29,7 +31,7 @@ pub const LIST_MAX: usize = 1 << 20;
 pub enum ListError {
     /// The text is not JSON by the list's rules.
     #[error("{0}")]
-    Json(#[from] json::JsonError),
+    Json(#[from] strict_json::JsonError),
     /// It is JSON, and not a list: what is wrong.
     #[error("{0}")]
     Shape(&'static str),
@@ -83,7 +85,7 @@ impl ListMod {
     #[must_use]
     pub fn string(&self, key: &str) -> Option<Option<String>> {
         let raw = self.raw(key)?;
-        Some(json::parse(raw, Rules::LIST).ok().and_then(|n| n.as_str().map(str::to_owned)))
+        Some(strict_json::parse(raw, Rules::LIST).ok().and_then(|n| n.as_str().map(str::to_owned)))
     }
 
     /// The key's value set to the JSON string of `value` (after its other keys when it has none).
@@ -116,7 +118,7 @@ pub struct ModsList {
 impl ModsList {
     /// The list of a profile's `profile.json` (or a trust file's) text, or why it is not one.
     pub fn parse(text: &[u8]) -> Result<ModsList, ListError> {
-        let root = json::parse_bytes(text, Rules::LIST)?;
+        let root = strict_json::parse_bytes(text, Rules::LIST)?;
         // (the tree's spans are into the bytes; every value's text is UTF-8, as the scan checked)
         let raw = |n: &Node| String::from_utf8_lossy(&text[n.start..n.end]).into_owned();
         let Kind::Object(top) = &root.kind else { return Err(ListError::Shape("it is not a JSON object")) };

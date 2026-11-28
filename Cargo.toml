@@ -43,6 +43,7 @@ members = [
     "game/crates/mod-format",
     "game/crates/mod-manifest",
     "game/crates/named-enum",
+    "game/crates/strict-json",
     "game/crates/mods-stamp",
     "game/crates/profile-mods",
     "game/crates/mod-store",
@@ -110,6 +111,7 @@ longshot-game = { path = "game/crates/longshot-game" }
 mod-format = { path = "game/crates/mod-format" }
 mod-manifest = { path = "game/crates/mod-manifest" }
 named-enum = { path = "game/crates/named-enum" }
+strict-json = { path = "game/crates/strict-json" }
 mods-stamp = { path = "game/crates/mods-stamp" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }

@@ -35,9 +35,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use strict_json::{Kind, Node, Rules};
+
 use crate::bindings::Permission;
 use crate::disk::Disk;
-use crate::json::{self, Kind};
+use crate::json;
 use crate::manifest::{ModManifest, Saves, Version};
 
 /// The profiles' folder, inside the saves' `save/`.
@@ -199,8 +201,8 @@ pub fn choose(mods: &[ProfileMod], names: &BTreeMap<String, String>) -> Profile 
 #[must_use]
 pub fn names_from(text: &str) -> (BTreeMap<String, String>, bool) {
     let mut out = BTreeMap::new();
-    let Ok(root) = json::parse(text, json::Rules::LIST) else { return (out, false) };
-    let format = root.get("format").and_then(json::Node::as_f64);
+    let Ok(root) = strict_json::parse(text, Rules::LIST) else { return (out, false) };
+    let format = root.get("format").and_then(Node::as_f64);
     if format.is_some_and(|f| f > FORMAT as f64) {
         return (out, true);
     }
@@ -265,12 +267,10 @@ pub fn record_text(p: &Profile, mods: &[ProfileMod]) -> String {
 #[must_use]
 pub fn record_mods(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(root) = json::parse(text, json::Rules::LIST) else { return out };
+    let Ok(root) = strict_json::parse(text, Rules::LIST) else { return out };
     if let Some(Kind::Array(a)) = root.get("mods").map(|n| &n.kind) {
         for m in a {
-            if let (Some(id), Some(v)) =
-                (m.get("id").and_then(json::Node::as_str), m.get("version").and_then(json::Node::as_str))
-            {
+            if let (Some(id), Some(v)) = (m.get("id").and_then(Node::as_str), m.get("version").and_then(Node::as_str)) {
                 out.insert(id.to_owned(), v.to_owned());
             }
         }

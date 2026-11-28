@@ -326,6 +326,8 @@ pub struct Read {
     pub owners: BTreeMap<String, String>,
     /// Each value left out, and why.
     pub dropped: Vec<String>,
+    /// The lines filled in from the file's Quality preset, not the file's own.
+    pub from_preset: Vec<String>,
 }
 
 /// The file's text read. `Err`: not TOML (the reason), every setting at its default.
@@ -384,6 +386,7 @@ pub fn read(text: &str, schema: &Schema) -> Result<Read, String> {
     for (k, v) in preset_fill(&out.doc) {
         if out.doc.value_text(&k).is_none() {
             out.doc.set(&k, &v);
+            out.from_preset.push(k);
         }
     }
     Ok(out)
@@ -418,7 +421,9 @@ pub fn overrides(
             Ok(r) => {
                 bad.extend(r.dropped.into_iter().map(|d| format!("{f}: {d}")));
                 for k in r.doc.keys() {
+                    // (the file's own lines: a preset it names sets its own line, never the player's tuned ones)
                     if let Some(t) = r.doc.value_text(k)
+                        && !r.from_preset.iter().any(|p| p == k)
                         && schema.owner(k).is_some_and(|o| o.decl.is_some())
                     {
                         put(&mut out, k, t.to_owned());

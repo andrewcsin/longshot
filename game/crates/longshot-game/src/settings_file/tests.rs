@@ -114,6 +114,21 @@ fn the_runs_settings_are_read_as_the_files_and_the_highest_wins() {
 }
 
 #[test]
+fn a_settings_file_naming_a_preset_overrides_only_its_own_lines() {
+    let s = schema();
+    let dir = std::env::temp_dir().join(format!("longshot-settings-preset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("run.toml");
+    let text = write(&lines("quality_preset=2\n"), &s, &BTreeMap::new());
+    std::fs::write(&f, text).unwrap();
+    let mut bad = Vec::new();
+    let o = overrides(&s, &BTreeMap::new(), &[f.display().to_string()], &BTreeMap::new(), &mut bad);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(o.iter().any(|(l, _)| l == "quality_preset"), "{o:?}");
+    assert!(!o.iter().any(|(l, _)| l == "sharpness"), "the preset's lines stay the player's: {o:?}");
+}
+
+#[test]
 fn a_choice_index_or_a_slider_value_out_of_range_is_left_out() {
     let s = schema();
     let mut bad = Vec::new();

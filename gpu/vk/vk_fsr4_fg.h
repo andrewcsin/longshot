@@ -42,13 +42,14 @@ int fsr4_fg_most();
 /// Probes AMD's loader once for an FSR 4.x frame generation provider on this device (called from background startup & menu open)
 void fsr4_fg_probe();
 /// Dispatches FSR 4 Frame Generation (Configure -> PrepareV2 -> FrameGeneration) on `cmd`.
-/// `present_color` is the frame to interpolate (GENERAL, RGBA8_UNORM, w x h); `hudless_color` may be VK_NULL_HANDLE or a
-/// distinct HUD-less image (GENERAL, RGBA8_UNORM, w x h). `out_image` receives the generated frame when `count == 1 && blend`
-/// (GENERAL, RGBA8_UNORM, w x h). Returns 1 if the generated frame was recorded, 0 otherwise (still seeds history when
+/// `present_color` is the frame to interpolate (GENERAL, `color_format`, w x h); `hudless_color` may be VK_NULL_HANDLE or a
+/// distinct HUD-less image (GENERAL, `color_format`, w x h). `out_image` receives the generated frame when `count == 1 && blend`
+/// (GENERAL, `color_format`, w x h). `color_format` is VK_FORMAT_A2B10G10R10_UNORM_PACK32 in 10-bit Native HDR PQ mode and
+/// VK_FORMAT_R8G8B8A8_UNORM otherwise. Returns 1 if the generated frame was recorded, 0 otherwise (still seeds history when
 /// `blend` is false or `count == 0`).
 int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage present_color, VkImage hudless_color, uint32_t w,
-                   uint32_t h, int count, VkImage out_image, bool blend, bool native_pq, float max_luminance,
-                   uint64_t sequence);
+                   uint32_t h, VkFormat color_format, int count, VkImage out_image, bool blend, bool native_pq,
+                   float max_luminance, uint64_t sequence);
 /// Releases the FSR 4 Frame Generation context after frame generation turns off or switches away
 void fsr4_fg_idle();
 /// Shutdown cleanup (vk_main.cpp close): waits idle and destroys any live FSR 4 Frame Generation context

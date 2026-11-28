@@ -110,6 +110,7 @@ struct Context {
     uint32_t width = 0, height = 0;
     bool depth_infinite = false;
     bool hdr = false;
+    VkFormat format = VK_FORMAT_UNDEFINED;
     uint64_t memory = 0;
     bool memory_known = false;
     ~Context() {
@@ -287,7 +288,7 @@ void retire_context(State& s) {
     s.have_frame = false;
 }
 
-std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool depth_infinite, bool hdr) {
+std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool depth_infinite, bool hdr, VkFormat color_format) {
     Library& l = lib();
     auto c = std::make_shared<Context>();
     c->backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
@@ -308,16 +309,16 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool depth_infinit
     if (hdr) c->desc.flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
     c->desc.displaySize = {w, h};
     c->desc.maxRenderSize = {w, h};
-    c->desc.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    c->desc.backBufferFormat = ffxApiGetSurfaceFormatVK(color_format);
 
     const auto t0 = std::chrono::steady_clock::now();
     const ffxReturnCode_t r = l.create(&c->context, &c->desc.header, nullptr);
     const double made_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (r != FFX_API_RETURN_OK || !c->context) {
-        logf("vk: AMD FSR 4 FG: context creation failed (%d) for %ux%u", (int)r, w, h);
+        logf("vk: AMD FSR 4 FG: context creation failed (%d) for %ux%u (format %d)", (int)r, w, h, (int)color_format);
         return nullptr;
     }
-    c->width = w, c->height = h, c->depth_infinite = depth_infinite, c->hdr = hdr;
+    c->width = w, c->height = h, c->depth_infinite = depth_infinite, c->hdr = hdr, c->format = color_format;
 
     ffxConfigureDescGlobalDebug dbg{};
     dbg.header.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG;
@@ -337,9 +338,12 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool depth_infinit
     provider.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
     const bool known = l.query(&c->context, &provider.header) == FFX_API_RETURN_OK && provider.versionName;
     const std::string memory = c->memory_known ? std::to_string(c->memory >> 20) + " MB" : "unavailable";
+    const char* const hdr_tag = !hdr ? ""
+                                     : color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? ", HDR PQ 10-bit"
+                                                                                          : ", HDR PQ";
     logf("vk: AMD FSR 4 FG: FSR FG %s made for %ux%u (frame %llu, %.1f ms; its own %s%s%s)",
          known ? provider.versionName : "4.x", w, h, (unsigned long long)texture_frame_no(), made_ms, memory.c_str(),
-         depth_infinite ? ", infinite depth" : "", hdr ? ", HDR PQ" : "");
+         depth_infinite ? ", infinite depth" : "", hdr_tag);
     return c;
 }
 
@@ -417,12 +421,12 @@ void fsr4_fg_probe() {
 }
 
 int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage present_color, VkImage hudless_color, uint32_t w,
-                   uint32_t h, int count, VkImage out_image, bool blend, bool native_pq, float max_luminance,
-                   uint64_t sequence) {
+                   uint32_t h, VkFormat color_format, int count, VkImage out_image, bool blend, bool native_pq,
+                   float max_luminance, uint64_t sequence) {
     if (!fg_asked()) return 0;
     if (!load()) return skip(fsr4_fg_unavailable());
     if (count > 1) return skip(FSR4_FG_SKIP_TOO_MANY);
-    if (!present_color || !w || !h || !f.depth_image || !f.motion_image || !f.width ||
+    if (!present_color || !w || !h || color_format == VK_FORMAT_UNDEFINED || !f.depth_image || !f.motion_image || !f.width ||
         !f.height || !f.has_basis || f.width > w || f.height > h)
         return skip(FSR4_FG_SKIP_INPUTS);
 
@@ -434,9 +438,9 @@ int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage pre
     const bool depth_infinite = !std::isfinite(f.camera.far_plane) || f.camera.far_plane >= FLT_MAX * 0.5f;
     bool recreated = false;
     if (!s.context || s.context->width != w || s.context->height != h || s.context->depth_infinite != depth_infinite ||
-        s.context->hdr != native_pq) {
+        s.context->hdr != native_pq || s.context->format != color_format) {
         retire_context(s);
-        s.context = make_context(w, h, depth_infinite, native_pq);
+        s.context = make_context(w, h, depth_infinite, native_pq, color_format);
         if (!s.context) {
             s.refused = true;
             g_why.store(FSR4_FG_SKIP_REFUSED, std::memory_order_release);
@@ -466,7 +470,7 @@ int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage pre
     cfg.onlyPresentGenerated = false;
     cfg.flags = FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
     if (hudless_distinct)
-        cfg.HUDLessColor = resource_2d(hudless_color, VK_FORMAT_R8G8B8A8_UNORM, w, h, VK_IMAGE_USAGE_SAMPLED_BIT,
+        cfg.HUDLessColor = resource_2d(hudless_color, color_format, w, h, VK_IMAGE_USAGE_SAMPLED_BIT,
                                        FFX_API_RESOURCE_STATE_COMPUTE_READ);
     cfg.generationRect = {0, 0, (int32_t)w, (int32_t)h};
     cfg.frameID = s.frame_id;
@@ -531,9 +535,9 @@ int fsr4_fg_frames(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage pre
         ffxDispatchDescFrameGeneration disp{};
         disp.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;
         disp.commandList = cmd;
-        disp.presentColor = resource_2d(present_color, VK_FORMAT_R8G8B8A8_UNORM, w, h, VK_IMAGE_USAGE_SAMPLED_BIT,
+        disp.presentColor = resource_2d(present_color, color_format, w, h, VK_IMAGE_USAGE_SAMPLED_BIT,
                                         FFX_API_RESOURCE_STATE_COMPUTE_READ);
-        disp.outputs[0] = resource_2d(out_image, VK_FORMAT_R8G8B8A8_UNORM, w, h,
+        disp.outputs[0] = resource_2d(out_image, color_format, w, h,
                                       VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                       FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
         disp.numGeneratedFrames = 1;
@@ -620,8 +624,8 @@ int fsr4_fg_unavailable() { return FSR4_FG_SKIP_NOT_BUILT; }
 int fsr4_fg_skip() { return FSR4_FG_SKIP_NOT_BUILT; }
 int fsr4_fg_most() { return 0; }
 void fsr4_fg_probe() {}
-int fsr4_fg_frames(VkCommandBuffer, const fsr3_inputs::Frame&, VkImage, VkImage, uint32_t, uint32_t, int, VkImage, bool,
-                   bool, float, uint64_t) {
+int fsr4_fg_frames(VkCommandBuffer, const fsr3_inputs::Frame&, VkImage, VkImage, uint32_t, uint32_t, VkFormat, int, VkImage,
+                   bool, bool, float, uint64_t) {
     return 0;
 }
 void fsr4_fg_idle() {}

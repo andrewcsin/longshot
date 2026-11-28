@@ -47,6 +47,7 @@
 #include "shaders/fg_flow_comp_spv.h"
 #include "shaders/fg_hud_comp_spv.h"
 #include "shaders/fg_hud_pq_comp_spv.h"   // (AMD FSR 3.1's interpolation source with the HUD marked: hud_source)
+#include "shaders/fg_hud_fsr4_pq_comp_spv.h"   // (10-bit PQ HUD mask composite over FSR 4 FG frames in Native HDR)
 #include "shaders/fg_hud_composite_comp_spv.h"   // (the HUD over FSR 3.1's made frames: fsr3fi_frames)
 #include "shaders/fg_hud_composite_rgba8_comp_spv.h"
 #include "shaders/fg_hud_layer_comp_spv.h"   // (how see-through the HUD is: hud_source)
@@ -142,7 +143,7 @@ struct State {
     std::atomic<bool> failed{false};   // also read by Reflex's game-thread eligibility check
     uint32_t w = 0, h = 0;
     Pipe copy, luma, flow, median, synth;
-    Pipe copy_pq, synth_pq;
+    Pipe copy_pq, synth_pq, hud_fsr4_pq;
     bool pq_failed = false;
     VkFormat color_format = VK_FORMAT_UNDEFINED;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
@@ -446,7 +447,7 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, std::initializer_lis
 
 // The optional interpolation is disabled after setup fails: retain none of its unused setup objects.
 void drop_setup() {
-    for (Pipe* p : {&fg.copy, &fg.luma, &fg.flow, &fg.median, &fg.synth, &fg.copy_pq, &fg.synth_pq}) drop_pipe(*p);
+    for (Pipe* p : {&fg.copy, &fg.luma, &fg.flow, &fg.median, &fg.synth, &fg.copy_pq, &fg.synth_pq, &fg.hud_fsr4_pq}) drop_pipe(*p);
     if (fg.nearest) vkDestroySampler(dev.device, fg.nearest, nullptr);
     if (fg.linear) vkDestroySampler(dev.device, fg.linear, nullptr);
     fg.nearest = fg.linear = VK_NULL_HANDLE;
@@ -577,8 +578,11 @@ bool init_pq_framegen() {
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     if ((properties.optimalTilingFeatures & required) == required && dev.features.shaderStorageImageExtendedFormats &&
         make_pipe(fg.copy_pq, BUILTIN_SPV_ARGS(FG_COPY_PQ_COMP_SPV), {S, I}, 16) &&
-        make_pipe(fg.synth_pq, BUILTIN_SPV_ARGS(FG_SYNTH_PQ_COMP_SPV), {S, S, S, I}, 4))
+        make_pipe(fg.synth_pq, BUILTIN_SPV_ARGS(FG_SYNTH_PQ_COMP_SPV), {S, S, S, I}, 4)) {
+        if (!make_pipe(fg.hud_fsr4_pq, BUILTIN_SPV_ARGS(FG_HUD_FSR4_PQ_COMP_SPV), {I, S, S}, 8))
+            logf("vk: AMD FSR 4 FG: 10-bit PQ HUD composite pipeline could not be made");
         return true;
+    }
     drop_pipe(fg.copy_pq);
     drop_pipe(fg.synth_pq);
     fg.pq_failed = true;
@@ -2271,8 +2275,8 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                 const int ask = blend ? made_n : 0;
                 const VkImage out_img = ask == 1 ? set->frame[made_slot[0]].image : VK_NULL_HANDLE;
                 fsr4_given = true;
-                const int made = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, ask, out_img, blend,
-                                                native_pq, max_lum, sequence);
+                const int made = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, color_format, ask, out_img,
+                                                blend, native_pq, max_lum, sequence);
                 if (made == 1 && ask == 1) {
                     if (layered) {
                         full_barrier(cmd);
@@ -2282,6 +2286,15 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                              {{set->frame[made_slot[0]].view, VK_NULL_HANDLE},
                               {fg.frames[cur].view, fg.nearest},
                               {hud.layer.view, fg.nearest}},
+                             uw, uh, pc, sizeof pc);
+                    } else if (native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
+                               fg.hud_fsr4_pq.pipe) {
+                        full_barrier(cmd);
+                        const int32_t pc[2] = {(int32_t)uw, (int32_t)uh};
+                        pass(cmd, fg.hud_fsr4_pq,
+                             {{set->frame[made_slot[0]].view, VK_NULL_HANDLE},
+                              {fg.frames[cur].view, fg.nearest},
+                              {hud.source.view, fg.nearest}},
                              uw, uh, pc, sizeof pc);
                     }
                     fsr4 = true;
@@ -2358,7 +2371,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
             const VkImage hudless_src = (!layered && hud.ready && hudless) ? hud.hudless.image : VK_NULL_HANDLE;
             const float max_lum = native_pq ? (float)std::clamp(opts.hdr_peak, 400, 10000) : 1.0f;
             fsr4_given = true;
-            const int n = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, blend ? m - 1 : 0,
+            const int n = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, color_format, blend ? m - 1 : 0,
                                          set->frame[0].image, blend, native_pq, max_lum, sequence);
             if (n > 0) {
                 if (layered) {
@@ -2367,6 +2380,14 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                     const Pipe& over = hud.layer_hdr ? hud.over_pipe : hud.over_pipe_rgba8;
                     pass(cmd, over,
                          {{set->frame[0].view, VK_NULL_HANDLE}, {fg.frames[cur].view, fg.nearest}, {hud.layer.view, fg.nearest}},
+                         uw, uh, pc, sizeof pc);
+                } else if (native_pq && color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && hud.ready &&
+                           fg.hud_fsr4_pq.pipe) {
+                    // (Native HDR: copy crisp 10-bit PQ HUD pixels onto the generated frame wherever hud_source marked HUD)
+                    full_barrier(cmd);
+                    const int32_t pc[2] = {(int32_t)uw, (int32_t)uh};
+                    pass(cmd, fg.hud_fsr4_pq,
+                         {{set->frame[0].view, VK_NULL_HANDLE}, {fg.frames[cur].view, fg.nearest}, {hud.source.view, fg.nearest}},
                          uw, uh, pc, sizeof pc);
                 }
                 set->made = n, maker = FgMaker::Fsr4;

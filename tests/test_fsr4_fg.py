@@ -158,6 +158,14 @@ def check_sources():
     for token in ('"Auto (FSR 4 FG)"', "opts.framegen_by = 3", "opts.antilag = 1"):
         if token not in menu_fg:
             raise SystemExit("FAIL: gpu/vk/menu/framegen.cpp missing Auto FSR 4 FG / Anti-Lag 2 token: " + token)
+    # Verify 10-bit PQ Native HDR format propagation in vk_fsr4_fg.cpp and vk_framegen.cpp
+    if "ffxApiGetSurfaceFormatVK(color_format)" not in src or "s.context->format != color_format" not in src:
+        raise SystemExit("FAIL: vk_fsr4_fg.cpp must pass dynamic color_format (10-bit PQ / 8-bit SDR) to FFX context")
+    fg_src = (VK / "vk_framegen.cpp").read_text(encoding="utf-8")
+    for token in ("FG_COPY_PQ_COMP_SPV", "FG_SYNTH_PQ_COMP_SPV", "FG_HUD_FSR4_PQ_COMP_SPV",
+                  "VK_FORMAT_A2B10G10R10_UNORM_PACK32"):
+        if token not in fg_src:
+            raise SystemExit("FAIL: vk_framegen.cpp missing 10-bit PQ FSR 4 FG token: " + token)
 
 
 def main():

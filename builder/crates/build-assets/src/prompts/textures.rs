@@ -440,6 +440,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ocarina_note_textures_follow_keyboard_glyphs() {
+        use crate::font::FontEdit;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../third_party/kenney_input_keyboard/kenney_input_keyboard_&_mouse.otf"
+        ));
+        let font = FontEdit::new(bytes).unwrap();
+        let keys = [(b'E', "keyboard_e"), (b'Q', "keyboard_q")];
+        let mapping: BTreeMap<_, _> = keys
+            .iter()
+            .map(|(key, glyph)| (super::super::keys::KEY_BASE + u32::from(*key), font.glyph_by_name(glyph).unwrap()))
+            .collect();
+        let font = font.write(&mapping, &BTreeSet::new()).unwrap();
+        let textures = NOTES
+            .iter()
+            .map(|&(name, _)| (name.to_string(), Texture { format: 0, width: 48, height: 32, gobs: 1, data: 0 }))
+            .collect();
+        let inputs = Inputs { bntx: &[], textures: &textures, game_font: &font, kenney: None, hand: None };
+        let layers = face_layers("keyboard", &inputs, &mut |_| {}).unwrap();
+        assert_eq!(layers.len(), NOTES.len() * keys.len());
+        for (name, button) in NOTES {
+            let glyph = |key| {
+                let layer = layers
+                    .iter()
+                    .find(|l| l.texture == name && l.sw == sw(button) as u8 && l.pad == key)
+                    .expect("each bound key has a texture for each note");
+                assert!(layer.im.data.chunks_exact(4).any(|p| p[3] != 0));
+                &layer.im.data
+            };
+            assert_ne!(glyph(b'E'), glyph(b'Q'), "{name} must distinguish E from Q");
+        }
+    }
+
+    #[test]
     fn textures_of_another_size_are_not_drawn_on() {
         let mut t: HashMap<String, Texture> = KNOWN
             .iter()

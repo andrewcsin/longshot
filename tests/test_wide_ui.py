@@ -6,8 +6,11 @@ The hook sites ui.* (game/oot_wide_sites.c) call game/hos_wide_ui.c from f_8154c
 made from, then the transform stored (the translation at +0x4c). A pane at one side of the 3840-wide canvas whose ancestors
 were not moved has its x moved out by the screen's extra half width; its children keep the move they were made with; a
 pane spanning the canvas is drawn the screen's width instead; the HUD's gauges move by name, a pointer placed from the world
-stays, the minimap's icons move with it and the map page keeps its own. A menu's layout is not moved. A change of the shape
-marks every pane to remake its transform.
+stays, the minimap's icons move with it and the map page keeps its own. A menu's layout is not moved. After a change of the
+shape or of a row that places the UI, each layout remakes its panes' transforms for its first presents of calculation,
+whenever it is next shown: the pause menu closed at a switch of the Ultrawide menus row follows it when opened. The item
+quick select's list counts its slots for the picture's whole width whatever the row says, is drawn no wider than they
+fill, and keeps its items where they are on screen when its width changes (its engine's scroll moved with it).
 
 python -I -B tests/test_wide_ui.py [--cc clang] [--cargo cargo]
 """
@@ -41,7 +44,8 @@ static unsigned char mem[0x40000];
 volatile float hos_wide_squeeze, hos_wide_ratio;
 static uint64_t recomp_load8(Ctx *c, uint64_t a) { (void)c; if (a < BASE || a >= BASE + sizeof mem) return 0; return mem[a - BASE]; }
 static uint64_t recomp_load32(Ctx *c, uint64_t a) { uint32_t v; (void)c; if (a < BASE || a + 4 > BASE + sizeof mem) return 0; memcpy(&v, mem + (a - BASE), 4); return v; }
-static uint64_t recomp_load64(Ctx *c, uint64_t a) { uint64_t v; (void)c; if (a < BASE || a + 8 > BASE + sizeof mem) return 0; memcpy(&v, mem + (a - BASE), 8); return v; }
+static uint64_t watched; static int watched_reads;   /* (an address whose reads are counted) */
+static uint64_t recomp_load64(Ctx *c, uint64_t a) { uint64_t v; (void)c; watched_reads += a && a == watched; if (a < BASE || a + 8 > BASE + sizeof mem) return 0; memcpy(&v, mem + (a - BASE), 8); return v; }
 static void recomp_store32(Ctx *c, uint64_t a, uint32_t v) { (void)c; memcpy(mem + (a - BASE), &v, 4); }
 static void recomp_store64(Ctx *c, uint64_t a, uint64_t v) { (void)c; memcpy(mem + (a - BASE), &v, 8); }
 typedef void (*A64Fn)(Ctx *);
@@ -75,11 +79,12 @@ static void hos_log_at(int level, const char *f, ...) { (void)level; (void)f; }
 static int64_t hos_now_ns(void) { return 0; }
 /* (the Insert menu's rows, host/rx_backend.c rx_option: the Graphics tab's HUD layout, 71, as fixture_hud_layout says) */
 int fixture_hud_layout, fixture_wide_menus;
-int fixture_hud_health = HOS_HUD_DEFAULT_PLACEMENT;
+int fixture_hud_health = HOS_HUD_DEFAULT_PLACEMENT, fixture_hud_buttons = HOS_HUD_DEFAULT_PLACEMENT;
 int fixture_hud_map = HOS_HUD_DEFAULT_PLACEMENT;
 int rx_option(int id, int otherwise) {
     if (id == HOS_OPT_HUD_LAYOUT) return fixture_hud_layout;
     if (id == HOS_OPT_HUD_HEALTH) return fixture_hud_health;
+    if (id == HOS_OPT_HUD_BUTTONS) return fixture_hud_buttons;
     if (id == HOS_OPT_HUD_MINIMAP) return fixture_hud_map;
     if (id == HOS_OPT_WIDE_MENUS) return fixture_wide_menus;
     return otherwise;
@@ -211,12 +216,12 @@ int main(int argc, char **argv) {
     } while (0)
 
     hos_wide_ui_tick();   /* a 16:9 picture: nothing moves */
+    CHECK(hos_wide_ui_force > 0 && !hos_wide_ui_catch_up(root));   /* (nothing planned: every pane for a few presents, as before) */
     FRAME();
     CHECK(moved_left == 0 && getf(right + 0x4c) == 1626 && drawn_width(back) == 3840);
 
     hos_wide_ratio = 3440.0f / 1440.0f;   /* 3440x1440: noted on the first frame, planned at the present, moved on the next */
     hos_wide_ui_tick();
-    CHECK(hos_wide_ui_force > 0);
     FRAME();
     CHECK(moved_left == 0);
     hos_wide_ui_tick();
@@ -397,13 +402,167 @@ int main(int argc, char **argv) {
             } else {
                 place(list, 0, 0);
                 CHECK(near(getf(list + PANE_W), 3840));
-                hos_wide_ui_list_setup(&c, engine);   /* (not Extended: the game's width) */
-                CHECK(near(getf(list + PANE_W), 3840));
+                hos_wide_ui_list_setup(&c, engine);   /* (Centred: its slots counted for the whole width all the same, a switch to
+                                                         Extended later finding them) */
+                CHECK(near(getf(list + PANE_W), 3840 / hos_wide_squeeze));
+                hos_wide_ui_built(&c, LIST);   /* (then drawn at the game's width, before it is shown) */
+                CHECK(getf(list + PANE_W) == 3840);
                 CHECK(getf(mleft + 0x4c) == -1920 && drawn_width(mback) == 3840 && getf(page1 + 0x4c) == 4280);
                 CHECK(getf(oback + 0x4c) == 1626);   /* (kept whole: the game's) */
                 CHECK(msc == 0 && mbg == 0);
                 CHECK(getf(licon + 0x4c) == 1778);   /* (the centred choices: the cover spans the picture as before, the icon stays in the middle 16:9) */
             }
+        }
+
+        /* The item quick select's list across switches of the row (#2630). Its engine draws its items from the pane's left edge
+           less its scroll, and the carousel scrolls to its selection at the width it has then (half its content less half
+           the width) and opens there the next time: a change of the width alone moved every item by half the change on the
+           next open. Its scroll moves with each change, so the selection stays in the middle */
+        {
+            const float wide = 3840 / hos_wide_squeeze, content = 9000;
+            const uint64_t lroot = pane_in(LIST, 37, "RootPane", 0, 0, 1, 0);
+            put32(engine + 0xc0 + 0x30, 1);   /* (it scrolls across) */
+#define SCROLLS(v) (near(getf(engine + 0x110), (v)) && near(getf(engine + 0xf4 + 0x14), (v)))
+#define LIST_FRAMES(n) for (int i = 0; i < (n); i++) { hos_wide_ui_tick(); place(lroot, 0, 0); place(list, lroot, 0); }
+            fixture_wide_menus = 0;
+            LIST_FRAMES(3);
+            putf(list + PANE_W, 3840), putf(engine + 0x110, 0), putf(engine + 0xf4 + 0x14, 0);
+            hos_wide_ui_list_setup(&c, engine);   /* the save loaded at Centred: its slots counted for the whole width */
+            CHECK(near(getf(list + PANE_W), wide));
+            hos_wide_ui_built(&c, LIST);   /* (the game's scroll as it set it, for the width it is first shown at) */
+            CHECK(getf(list + PANE_W) == 3840 && SCROLLS(0));
+            putf(engine + 0x110, content / 2 - 1920), putf(engine + 0xf4 + 0x14, content / 2 - 1920);   /* (scrolled to its selection) */
+            fixture_wide_menus = HOS_WIDE_MENUS_EXTENDED;   /* switched to Extended, then opened: wider, the selection kept in the middle */
+            LIST_FRAMES(3);
+            CHECK(near(getf(list + PANE_W), wide) && SCROLLS(content / 2 - wide / 2));
+            fixture_wide_menus = 0;   /* and back to Centred */
+            LIST_FRAMES(3);
+            CHECK(getf(list + PANE_W) == 3840 && SCROLLS(content / 2 - 1920));
+            /* The picture's shape is set at start (host/hos_main.c); were it made to change live, wider than the slots were
+               counted for: the list no wider than they fill, its items never cut off */
+            hos_wide_ratio = 5120.0f / 1440.0f, fixture_wide_menus = HOS_WIDE_MENUS_EXTENDED;
+            LIST_FRAMES(3);
+            CHECK(near(getf(list + PANE_W), wide) && SCROLLS(content / 2 - wide / 2));
+            hos_wide_ratio = 3440.0f / 1440.0f, fixture_wide_menus = 0;
+            LIST_FRAMES(3);
+            CHECK(getf(list + PANE_W) == 3840 && SCROLLS(content / 2 - 1920));
+            /* Its layout let go and another at its address (the menu closed, the memory used again): the engine set up in
+               the old one is not followed (its memory may be another's), its scroll not moved */
+            const uint64_t lres = recomp_load64(&c, LIST + 0xf8);
+            put64(LIST + 0xf8, LIST + 0x1c0), put64(LIST + 0x1c0 + 0x18, recomp_load64(&c, lres + 0x18)), put64(LIST + 0x1c0 + 0x20, NAMES);
+            watched = engine + 0x10, watched_reads = 0;
+            fixture_wide_menus = HOS_WIDE_MENUS_EXTENDED;
+            LIST_FRAMES(3);
+            CHECK(watched_reads == 0 && SCROLLS(content / 2 - 1920));
+            watched = 0, put64(LIST + 0xf8, lres), fixture_wide_menus = 0;
+            LIST_FRAMES(3);
+#undef LIST_FRAMES
+#undef SCROLLS
+        }
+
+        /* A menu closed at a switch of the row (#2630): the game calculates a pane only when told to, its root none of its
+           own after it was placed (the pause menu's again only as one of its pages is first shown), the panes inside as
+           it slides in. Placed at Centred, its root was noted as no menu's;
+           switched to Extended a while later and opened, its root is calculated again (its layout catching up) and what is
+           in it is planned: its column out at the left edge, not the menu left at 16:9 */
+        {
+#define PAUSE (BASE + 0x5000)
+            layout_named(PAUSE, "Test_Menu_02");
+            const uint64_t proot = pane_in(PAUSE, 35, "RootPane", 0, 0, 1, 0), pcol = pane_in(PAUSE, 36, "P_Column_00", -1920, 400, 0, 1);
+            Ctx *const site = &c;
+#define OPENED(n) for (int i = 0; i < (n); i++) { \
+                hos_wide_ui_tick(); \
+                site->x[0] = proot, site->x[8] = 0; \
+                { Ctx *c = site; FORCE_SITE } \
+                if (site->x[8] & 0x40) place(proot, 0, 0); \
+                place(pcol, proot, -1920); \
+            }
+            fixture_wide_menus = HOS_WIDE_MENUS_EXTENDED;
+            for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); place(proot, 0, 0); place(pcol, proot, -1920); }
+            CHECK(near(getf(pcol + 0x4c), -1920 - extra));
+            fixture_wide_menus = 0;   /* Centred, opened */
+            OPENED(3);
+            CHECK(getf(pcol + 0x4c) == -1920);
+            fixture_wide_menus = HOS_WIDE_MENUS_EXTENDED;   /* Extended with the menu closed, then opened */
+            for (int i = 0; i < 10; i++) hos_wide_ui_tick();
+            OPENED(3);
+            CHECK(near(getf(pcol + 0x4c), -1920 - extra));
+            fixture_wide_menus = 0;   /* and Centred again the same way: the game's */
+            for (int i = 0; i < 10; i++) hos_wide_ui_tick();
+            OPENED(3);
+            CHECK(getf(pcol + 0x4c) == -1920);
+#undef OPENED
+
+            /* the catch-up: a layout from its first calculation after a change, for 3 presents; one calculated later, from
+               its own; a layout let go and another built at its address, anew */
+            fixture_hud_layout = 1;
+            hos_wide_ui_tick();
+            CHECK(hos_wide_ui_catch_up(proot) && hos_wide_ui_catch_up(pcol));
+            hos_wide_ui_tick(), hos_wide_ui_tick();
+            CHECK(hos_wide_ui_catch_up(proot));
+            hos_wide_ui_tick();
+            CHECK(!hos_wide_ui_catch_up(proot) && !hos_wide_ui_catch_up(pcol));
+            /* (asked again at once, in the same present, after its layout was let go and another built at its address: the
+               new one catches up, not given the old one's answer) */
+            const uint64_t res = recomp_load64(&c, PAUSE + 0xf8);
+            put64(PAUSE + 0xf8, PAUSE + 0x1c0), put64(PAUSE + 0x1c0 + 0x18, recomp_load64(&c, res + 0x18)), put64(PAUSE + 0x1c0 + 0x20, NAMES);
+            CHECK(hos_wide_ui_catch_up(proot));
+            put64(PAUSE + 0xf8, res);
+            CHECK(hos_wide_ui_catch_up(mroot));   /* (first calculated now) */
+            /* (layouts built and let go at ever other addresses, a long play after a change: each new one catches up for its
+               first presents, then is left to the game, the table never full) */
+            for (int i = 0; i < 3000; i++) {
+                const uint64_t other = BASE + 0x20000 + (uint64_t)(i % 16) * 0x100, held = recomp_load64(&c, other + 0x18);
+                put64(other + 0x18, 0x7000000ULL + (uint64_t)i * 0x400);
+                CHECK(hos_wide_ui_catch_up(other));
+                for (int k = 0; k < 3; k++) hos_wide_ui_tick();
+                if (!hos_wide_ui_catch_up(other)) { put64(other + 0x18, held); continue; }
+                CHECK(!"a layout past its first presents still forced");
+                break;
+            }
+            fixture_hud_layout = 0;
+            for (int i = 0; i < 4; i++) hos_wide_ui_tick();
+
+            /* The HUD hidden at a change of the HUD layout row (#2630: the pause menu open), then shown: its panes, calculated
+               by the game only when told to, follow the row as they are next calculated, not left where the old layout put
+               them */
+#define HUD_SHOWN(n) for (int i = 0; i < (n); i++) { \
+                hos_wide_ui_tick(); \
+                const uint64_t hud[3] = {root, all, left}, from[3] = {0, root, all}; \
+                const float at[3] = {0, 0, -1920}; \
+                for (int k = 0; k < 3; k++) { \
+                    site->x[0] = hud[k], site->x[8] = 0; \
+                    { Ctx *c = site; FORCE_SITE } \
+                    if (site->x[8] & 0x40) place(hud[k], from[k], at[k]); \
+                } \
+            }
+            for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); FRAME(); }
+            CHECK(near(moved_left, -extra));   /* (Screen's edges: the HUD's left side out) */
+            fixture_hud_layout = 1;   /* Middle 16:9, set with the HUD hidden, then shown */
+            for (int i = 0; i < 10; i++) hos_wide_ui_tick();
+            HUD_SHOWN(3);
+            CHECK(getf(left + 0x4c) == -1920);
+            fixture_hud_layout = 0;   /* and back the same way */
+            for (int i = 0; i < 10; i++) hos_wide_ui_tick();
+            HUD_SHOWN(3);
+            CHECK(near(getf(left + 0x4c), -1920 - extra));
+#undef HUD_SHOWN
+
+            /* A custom placement changed with the HUD hidden, from one value to another (Hearts and magic, the buttons or
+               the minimap moved again, nothing else changing): its layout is brought up to date as it is next calculated */
+            fixture_hud_layout = 2;
+            int *const placed_by[3] = {&fixture_hud_health, &fixture_hud_buttons, &fixture_hud_map};
+            for (int m = 0; m < 3; m++) {
+                *placed_by[m] = 10 | (16 << 6) | (100 << 12);
+                for (int i = 0; i < 10; i++) { hos_wide_ui_tick(); (void)hos_wide_ui_catch_up(root); }   /* (shown: past its catch-up) */
+                CHECK(!hos_wide_ui_catch_up(root));
+                *placed_by[m] = 20 | (16 << 6) | (90 << 12);   /* (moved and made smaller, the HUD hidden) */
+                for (int i = 0; i < 10; i++) hos_wide_ui_tick();
+                CHECK(hos_wide_ui_catch_up(root));
+                *placed_by[m] = HOS_HUD_DEFAULT_PLACEMENT;
+            }
+            fixture_hud_layout = 0;
+            for (int i = 0; i < 4; i++) hos_wide_ui_tick();
         }
         hos_wide_ui_force = 0;
     }
@@ -417,7 +576,7 @@ int main(int argc, char **argv) {
 
     hos_wide_ratio = 0;   /* back to 16:9: every pane remade as the game makes it */
     hos_wide_ui_tick();
-    CHECK(hos_wide_ui_force > 0);
+    CHECK(hos_wide_ui_catch_up(root));
     FRAME();
     CHECK(moved_left == 0 && getf(right + 0x4c) == 1626 && drawn_width(back) == 3840);
 
@@ -428,7 +587,7 @@ int main(int argc, char **argv) {
     /* the force site: bit 6 of the dirty bits set while forced */
     {
         Ctx *const site = &c;
-        site->x[8] = 0x1;
+        site->x[0] = 0, site->x[8] = 0x1;
         hos_wide_ui_force = 2;
         { Ctx *c = site; FORCE_SITE }
         CHECK(site->x[8] == 0x41);
@@ -457,6 +616,10 @@ def main():
     sitehooks.use(a.cc, a.cargo)
 
     host = (ROOT / "game" / "hos_wide_ui.c").read_text(encoding="utf-8")
+    if "int hos_wide_ui_catch_up(uint64_t pane)" not in host:
+        # (main before #2630 has no per-layout catch-up: a stand-in that never forces, so this check fails there for the bug,
+        # not for a missing function)
+        host += "\nint hos_wide_ui_catch_up(uint64_t pane) { (void)pane; return 0; }\n"
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
 
     check("hos_wide_ui_tick();" in backend, "the host does not plan the HUD each present")

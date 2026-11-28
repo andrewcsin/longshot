@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import tempfile
 
-RUN_ALL_ARGS = {"linux": ["--cc", "gcc"], "windows": ["--cc", "gcc", "--cargo", "{cargo}"]}
+RUN_ALL_ARGS = {"linux": ["--cc", "gcc"], "windows": ["--cc", "gcc", "--cargo", "{cargo}", "--windres", "{windres}"]}
 ROOT = Path(__file__).resolve().parents[1]
 EXE = "longshot.exe" if os.name == "nt" else "longshot"
 

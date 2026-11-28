@@ -119,7 +119,7 @@ fn build_json(r: &Row) -> Value {
 /// mod is Longshot's own: accepted, granted what it lists.
 fn trust_json(r: &Row, m: Option<&ModManifest>, trust: Option<&Trust>) -> Value {
     let required: Vec<String> = m
-        .map(|m| m.permissions.iter().filter(|p| api::loader::trust::is_unsafe(p)).cloned().collect())
+        .map(|m| m.permissions.iter().map(ToString::to_string).filter(|p| api::loader::trust::is_unsafe(p)).collect())
         .unwrap_or_default();
     let granted = if r.system { required.clone() } else { trust.map(|t| t.granted(&r.id)).unwrap_or_default() };
     let missing: Vec<&String> = required.iter().filter(|p| !granted.contains(p)).collect();

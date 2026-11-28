@@ -111,7 +111,7 @@ fn publish_rows(cx: &mut ModCx<'_>) {
 
 impl Mod for Widescreen {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
-        cx.api.require("hooks.unsafe")?;
+        cx.api.require(api::bindings::Permission::HooksUnsafe)?;
         publish_rows(cx);
         for (site, f) in HANDLERS {
             hook(cx, site, f).map_err(|e| ModError::Refused(e.to_string()))?;

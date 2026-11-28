@@ -26,7 +26,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use api::bindings as b;
-use api::manifest::{DepKind, ModManifest, permission};
+use api::bindings::Permission;
+use api::manifest::{DepKind, ManifestPermission, ModManifest, permission};
 
 use crate::files::Shipped;
 use crate::moddir::{self, ModDir};
@@ -296,15 +297,22 @@ pub(crate) fn lint(m: &ModDir, shipped: &[Shipped], report: &mut Report) {
 
 /// The source's findings: imports, permissions, data reads, budgets.
 fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report: &mut Report) {
-    let declared: BTreeSet<&str> = manifest.all_permissions().map(|(p, _)| p).collect();
-    let has_net = declared.iter().any(|p| p.starts_with("net:") || *p == "net.lan") || !manifest.net.is_empty();
+    let names: BTreeSet<String> = manifest.all_permissions().map(|(p, _)| p.to_string()).collect();
+    let declared: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let has_net =
+        manifest.all_permissions().any(|(p, _)| p.is_origin() || *p == Permission::NetAny || *p == Permission::NetLan)
+            || !manifest.net.is_empty();
     let mut origins: BTreeSet<String> =
         manifest.net.iter().filter_map(|o| permission::origin_of(o)).map(|o| o.0).collect();
-    for p in &declared {
-        if *p == "net:*" {
-            origins.insert("*".into());
-        } else if let Some(o) = permission::origin_name(p) {
-            origins.insert(o.trim_start_matches("net:").to_owned());
+    for (p, _) in manifest.all_permissions() {
+        match p {
+            ManifestPermission::Net(o) => {
+                origins.insert(o.clone());
+            }
+            p if *p == Permission::NetAny => {
+                origins.insert("*".into());
+            }
+            ManifestPermission::Plain(_) => {}
         }
     }
     let deps: HashMap<&str, DepKind> = manifest.dependencies.iter().map(|d| (d.id.as_str(), d.kind)).collect();
@@ -530,13 +538,13 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
     }
     for (perm, wheres) in &used {
         // (a hooks tier is held by itself or a tier above it)
-        let tiers = api::manifest::permission::held_by(perm);
+        let tiers = Permission::by_name(perm).map_or(&[][..], permission::held_by);
         let ok = if perm == "net" {
             has_net
         } else if tiers.is_empty() {
             declared.contains(perm.as_str())
         } else {
-            tiers.iter().any(|p| declared.contains(p))
+            tiers.iter().any(|p| declared.contains(p.name()))
         };
         if ok {
             continue;
@@ -561,6 +569,8 @@ fn sources_lint(m: &ModDir, manifest: &ModManifest, shipped: &[Shipped], report:
     }
     if read_any {
         for (perm, optional) in manifest.all_permissions() {
+            let perm = perm.to_string();
+            let perm = perm.as_str();
             if optional
                 || UNSEEN.contains(&perm)
                 || perm.starts_with("net:")

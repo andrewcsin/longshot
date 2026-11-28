@@ -407,9 +407,9 @@ pub fn start_stand_ins(main: &MainThread, services: &mut Services, game: &Rc<Ref
         .map(|s| (ModId::new(s.id.as_str()), Arc::clone(&s.manifest)))
         .collect();
     for (id, m) in starts {
-        let names: Vec<&str> = m.all_permissions().map(|(p, _)| p).collect();
+        let names: Vec<String> = m.all_permissions().map(|(p, _)| p.to_string()).collect();
         let list = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
-        let grants = api::perms::Grants::from_names(names.iter().copied());
+        let grants: api::perms::Grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
         services.perms.get_mut().listed(id.as_str(), Some(list.as_str()), false);
         services.mod_starting(main, &id, &m, &grants, false);
         let mut side = Side::Running;

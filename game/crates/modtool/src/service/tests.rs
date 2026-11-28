@@ -532,7 +532,7 @@ fn a_file_and_emulator_mods_go_into_the_profiles_own_folder() {
         api::manifest::Reader::Player,
     )
     .unwrap();
-    assert_eq!(m.permissions, ["exefs"]);
+    assert_eq!(m.permissions, [api::manifest::ManifestPermission::Plain(api::bindings::Permission::Exefs)]);
 }
 
 #[test]

@@ -9,8 +9,9 @@ use core::ffi::{CStr, c_char, c_int, c_void};
 use std::ffi::CString;
 use std::path::Path;
 
+use api::bindings::Permission;
 use api::loader::trust;
-use api::manifest::{self, Reader};
+use api::manifest::{self, ManifestPermission, Reader};
 use content::archive::Archive;
 
 /// A `game_manifest_net` call back's kind: a required permission that is a network one.
@@ -22,8 +23,8 @@ pub const GAME_NET_IPC: c_int = 1;
 const MANIFEST_MAX: usize = 1 << 20;
 
 /// Whether a permission is one of mods' network: `net:*`, `net.lan`, `net:<origin>` or `ipc`.
-fn is_net(p: &str) -> bool {
-    p == "net.lan" || p == "ipc" || p.starts_with("net:")
+fn is_net(p: &ManifestPermission) -> bool {
+    p.is_origin() || [Permission::NetLan, Permission::Ipc, Permission::NetAny].iter().any(|q| p == q)
 }
 
 /// What `text` (a manifest as JSON text: [`folder_manifest`], [`package_manifest`]) declares of mods' network when it
@@ -36,8 +37,8 @@ pub fn manifest_net(text: &[u8], id: &str, system: bool) -> Option<(Vec<String>,
     if m.id != id {
         return None;
     }
-    let permissions = m.permissions.iter().filter(|p| is_net(p)).cloned().collect();
-    let ipc = if system && m.lists("ipc") { m.ipc.clone() } else { Vec::new() };
+    let permissions = m.permissions.iter().filter(|p| is_net(p)).map(ToString::to_string).collect();
+    let ipc = if system && m.lists(Permission::Ipc) { m.ipc.clone() } else { Vec::new() };
     Some((permissions, ipc))
 }
 

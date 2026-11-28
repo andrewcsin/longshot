@@ -23,9 +23,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use game_sites::MainThread;
 
+use crate::bindings::Permission;
 use crate::call::Promise;
 use crate::error::{ApiError, ApiResult};
-use crate::manifest::{ModManifest, permission};
+use crate::manifest::{ManifestPermission, ModManifest, permission};
 use crate::value::Value;
 
 /// Mods whose grants are kept.
@@ -41,81 +42,76 @@ pub const ORIGINS: usize = 64;
 /// Permission switches of the Mods tab waiting for the next frame.
 pub const SWITCHES: usize = 64;
 
-/// A set of granted permissions, by name: the schema's, and `net:<origin>`s normalized.
+/// A set of granted permissions: the schema's, and `net:<origin>`s (normalized, [`ManifestPermission::parse`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grants {
-    names: BTreeSet<String>,
+    held: BTreeSet<ManifestPermission>,
 }
 
 impl Grants {
-    /// The grants of these names (each origin normalized; one that is no origin of a mod's is left out).
+    /// The grants of these names, as a profile or a test writes them (one that is no permission is left out).
     pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut g = Grants::default();
-        for n in names {
-            g.insert(n);
-        }
-        g
+        names.into_iter().filter_map(ManifestPermission::parse).collect()
     }
 
-    fn key(name: &str) -> Option<String> {
-        if permission::is_origin_permission(name) { permission::origin_name(name) } else { Some(name.to_owned()) }
-    }
-
-    /// Whether it holds `name` (an origin compared normalized: `net:wss://x.org:443` granted is `net:wss://x.org`; a
-    /// hooks tier by itself or a tier above it, [`permission::held_by`]).
+    /// Whether it holds `p` (a hooks tier by itself or a tier above it, [`permission::held_by`]).
     #[must_use]
-    pub fn has(&self, name: &str) -> bool {
-        let tiers = permission::held_by(name);
-        if !tiers.is_empty() {
-            return tiers.iter().any(|t| self.names.contains(*t));
+    pub fn has(&self, p: &ManifestPermission) -> bool {
+        let tiers = permission::held_by(p.schema());
+        if p.is_origin() || tiers.is_empty() {
+            return self.held.contains(p);
         }
-        Self::key(name).is_some_and(|k| self.names.contains(&k))
+        tiers.iter().any(|t| self.held.contains(&ManifestPermission::Plain(*t)))
     }
 
-    /// Whether it may reach `origin_perm`: that origin, or `net:*`.
+    /// Whether it holds the schema's `p`.
     #[must_use]
-    pub fn reaches(&self, origin_perm: &str) -> bool {
-        self.names.contains("net:*") || self.has(origin_perm)
+    pub fn holds(&self, p: Permission) -> bool {
+        self.has(&p.into())
     }
 
-    /// `name` granted: `false` when it is no permission name (an origin not well formed).
-    pub fn insert(&mut self, name: &str) -> bool {
-        match Self::key(name) {
-            Some(k) => {
-                self.names.insert(k);
-                true
-            }
-            None => false,
-        }
+    /// Whether it may reach `origin`: that origin, or `net:*`.
+    #[must_use]
+    pub fn reaches(&self, origin: &ManifestPermission) -> bool {
+        self.holds(Permission::NetAny) || self.has(origin)
     }
 
-    /// `name` taken back.
-    pub fn remove(&mut self, name: &str) {
-        if let Some(k) = Self::key(name) {
-            self.names.remove(&k);
-        }
+    /// `p` granted.
+    pub fn insert(&mut self, p: ManifestPermission) {
+        self.held.insert(p);
+    }
+
+    /// `p` taken back.
+    pub fn remove(&mut self, p: &ManifestPermission) {
+        self.held.remove(p);
     }
 
     /// Only the grants `keep` takes.
-    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.names.retain(|n| keep(n));
+    pub fn retain(&mut self, keep: impl FnMut(&ManifestPermission) -> bool) {
+        self.held.retain(keep);
     }
 
-    /// Every name, in order.
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.names.iter().map(String::as_str)
+    /// Every grant, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &ManifestPermission> {
+        self.held.iter()
     }
 
     /// How many origins it holds.
     #[must_use]
     pub fn origins(&self) -> usize {
-        self.names.iter().filter(|n| permission::is_origin_permission(n)).count()
+        self.held.iter().filter(|p| p.is_origin()).count()
     }
 
     /// Nothing granted.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
+        self.held.is_empty()
+    }
+}
+
+impl FromIterator<ManifestPermission> for Grants {
+    fn from_iter<I: IntoIterator<Item = ManifestPermission>>(it: I) -> Self {
+        Grants { held: it.into_iter().collect() }
     }
 }
 
@@ -136,8 +132,8 @@ struct Prompt {
     kind: PromptKind,
     serial: u32,
     id: String,
-    /// The names asked for (origins normalized).
-    ask: BTreeSet<String>,
+    /// The permissions asked for.
+    ask: BTreeSet<ManifestPermission>,
     promises: Vec<Promise>,
     answer: Option<bool>,
 }
@@ -146,7 +142,7 @@ struct Prompt {
 struct ModGrants {
     granted: Grants,
     /// Asked for at run time in this session and turned down: not asked again.
-    declined: BTreeSet<String>,
+    declined: BTreeSet<ManifestPermission>,
     /// The names of its `"granted"` list this Longshot does not know, as their JSON text: kept as they are.
     unknown: Vec<String>,
 }
@@ -157,7 +153,7 @@ struct Inner {
     prompts: Vec<Prompt>,
     serial: u32,
     /// The Mods tab's switches and answers, for the main thread: (mod, name, on).
-    switches: Vec<(String, String, bool)>,
+    switches: Vec<(String, ManifestPermission, bool)>,
 }
 
 impl Inner {
@@ -169,10 +165,13 @@ impl Inner {
     }
 
     /// The mod's `"granted"` list as `profile.json` keeps it: every permission it holds (origins among them), then the
-    /// names kept as they were.
+    /// names kept as they were. The held ones are in name order, as `profile.json` has always kept them (the typed set's own
+    /// order is the enum's, not the names').
     fn granted_json(&self, id: &str) -> String {
         let Some(g) = self.mods.get(id) else { return "[]".into() };
-        let mut parts: Vec<String> = g.granted.iter().map(crate::json::string).collect();
+        let mut names: Vec<String> = g.granted.iter().map(ToString::to_string).collect();
+        names.sort_unstable();
+        let mut parts: Vec<String> = names.iter().map(|n| crate::json::string(n)).collect();
         parts.extend(g.unknown.iter().cloned());
         format!("[{}]", parts.join(","))
     }
@@ -182,7 +181,7 @@ impl Inner {
         &mut self,
         kind: PromptKind,
         id: &str,
-        ask: BTreeSet<String>,
+        ask: BTreeSet<ManifestPermission>,
         promise: Option<Promise>,
     ) -> Result<(), Option<Promise>> {
         let mine = self.prompts.iter().filter(|p| p.answer.is_none() && p.id == id).count();
@@ -228,9 +227,9 @@ pub struct Asked {
 /// What a permission of `m` names, for its prompt and its page: the other mods' settings `settings.read` reads (its
 /// `"reads"`); nothing for the others.
 #[must_use]
-pub fn named(m: Option<&ModManifest>, permission: &str) -> Vec<String> {
+pub fn named(m: Option<&ModManifest>, permission: &ManifestPermission) -> Vec<String> {
     match m {
-        Some(m) if permission == "settings.read" => m.reads.clone(),
+        Some(m) if *permission == Permission::SettingsRead => m.reads.clone(),
         _ => Vec::new(),
     }
 }
@@ -289,7 +288,7 @@ pub struct Perms {
     /// Each running mod's grants (main thread).
     running: BTreeMap<String, Grants>,
     /// `permissions.changed` to fire: (mod, permission, granted).
-    changed: Vec<(String, String, bool)>,
+    changed: Vec<(String, ManifestPermission, bool)>,
     /// The Mods tab draws the prompt (`Hosts::drawn`): without it nothing is asked, and a mod is told where to grant.
     prompts_drawn: bool,
 }
@@ -345,21 +344,24 @@ impl Perms {
         {
             for e in items {
                 let Some(name) = e.as_str() else { continue };
-                if let Some(norm) = permission::origin_name(name) {
-                    // (an origin's grant: kept normalized, at most ORIGINS)
-                    if origins >= ORIGINS {
-                        host_sys::log::warn(&format!(
-                            "mods: {id}: profile.json grants more than {ORIGINS} origins: {norm} is left out"
-                        ));
-                        continue;
+                match ManifestPermission::parse(name) {
+                    Some(p) if p.is_origin() => {
+                        // (an origin's grant: kept normalized, at most ORIGINS)
+                        if origins >= ORIGINS {
+                            host_sys::log::warn(&format!(
+                                "mods: {id}: profile.json grants more than {ORIGINS} origins: {p} is left out"
+                            ));
+                            continue;
+                        }
+                        origins += 1;
+                        granted.insert(p);
                     }
-                    origins += 1;
-                    granted.insert(&norm);
-                } else if permission::info(name).is_some() {
-                    granted.insert(name);
-                } else if name != permission::NET_ORIGIN {
-                    // (a newer launcher's: kept as the file has it)
-                    unknown.push(e.raw(json.unwrap_or_default()).to_owned());
+                    Some(p) => granted.insert(p),
+                    None if name == permission::NET_ORIGIN => {}
+                    None => {
+                        // (a newer launcher's: kept as the file has it)
+                        unknown.push(e.raw(json.unwrap_or_default()).to_owned());
+                    }
                 }
             }
         }
@@ -377,7 +379,7 @@ impl Perms {
     }
 
     /// The prompt asks for what a mod that waits at the start lacks (`update`: it had a `"granted"` list).
-    pub fn prompt_start(&mut self, m: &ModManifest, missing: Vec<String>, update: bool) {
+    pub fn prompt_start(&mut self, m: &ModManifest, missing: Vec<ManifestPermission>, update: bool) {
         if !self.prompts_drawn {
             host_sys::log::warn(&format!(
                 "mods: {}: it waits for permissions, and this Longshot cannot ask for them: grant them in profile.json",
@@ -385,7 +387,7 @@ impl Perms {
             ));
             return;
         }
-        let ask: BTreeSet<String> = missing.iter().filter_map(|n| Grants::key(n)).collect();
+        let ask: BTreeSet<ManifestPermission> = missing.into_iter().collect();
         let kind = if update { PromptKind::Update } else { PromptKind::Start };
         let queued = self.lock().queue(kind, &m.id, ask, None).is_ok();
         if queued {
@@ -405,12 +407,7 @@ impl Perms {
             return false;
         }
         let have = self.granted(&m.id);
-        let ask: BTreeSet<String> = m
-            .permissions
-            .iter()
-            .filter(|p| permission::info(p).is_some() && !have.has(p))
-            .filter_map(|p| Grants::key(p))
-            .collect();
+        let ask: BTreeSet<ManifestPermission> = m.permissions.iter().filter(|p| !have.has(p)).cloned().collect();
         !ask.is_empty() && self.lock().queue(PromptKind::Enable, &m.id, ask, None).is_ok()
     }
 
@@ -439,11 +436,12 @@ impl Perms {
     /// `permissions.has`: whether the running mod holds `permission` now (an origin by `net:*` too).
     #[must_use]
     pub fn has(&self, id: &str, permission: &str) -> bool {
-        let g = self.running.get(id);
-        if permission::is_origin_permission(permission) {
-            return permission::origin_name(permission).is_some() && g.is_some_and(|g| g.reaches(permission));
-        }
-        permission::info(permission).is_some() && g.is_some_and(|g| g.has(permission))
+        ManifestPermission::parse(permission).is_some_and(|p| self.holds(id, &p))
+    }
+
+    /// Whether the running mod holds `p` now (an origin by `net:*` too).
+    fn holds(&self, id: &str, p: &ManifestPermission) -> bool {
+        self.running.get(id).is_some_and(|g| if p.is_origin() { g.reaches(p) } else { g.has(p) })
     }
 
     /// `permissions.request`: the running mod asks for one of its manifest's permissions; the promise settles with
@@ -457,25 +455,25 @@ impl Perms {
         name: &str,
         promise: Promise,
     ) -> ApiResult<()> {
-        let optional = m.optional_permissions.iter().any(|p| p == name);
-        if !optional && !m.permissions.iter().any(|p| p == name) {
+        let asked = ManifestPermission::parse(name);
+        let optional = asked.as_ref().is_some_and(|p| m.optional_permissions.contains(p));
+        if !optional && !asked.as_ref().is_some_and(|p| m.permissions.contains(p)) {
             let shown: String = name.chars().take(64).collect();
             return Err(ApiError::argument(format!(
                 "\"{shown}\" is not one of mod.json's optionalPermissions: a mod asks only for what its manifest names"
             )));
         }
-        let origin = permission::origin_name(name);
-        if permission::info(name).is_none() || (permission::is_origin_permission(name) && origin.is_none()) {
+        let Some(key) = asked else {
             promise.resolve(Value::Bool(false)); // (one this Longshot does not have: never granted here)
             return Ok(());
-        }
-        let holds =
-            if origin.is_some() { self.running.get(id).is_some_and(|g| g.has(name)) } else { self.has(id, name) };
+        };
+        let origin = key.is_origin();
+        let holds = if origin { self.running.get(id).is_some_and(|g| g.has(&key)) } else { self.holds(id, &key) };
         if holds {
             promise.resolve(Value::Bool(true));
             return Ok(());
         }
-        if origin.is_some() && !optional {
+        if origin && !optional {
             promise.resolve(Value::Bool(false)); // (a required origin it lacks: asked for at the start)
             return Ok(());
         }
@@ -484,7 +482,6 @@ impl Perms {
             promise.resolve(Value::Bool(false));
             return Ok(());
         }
-        let key = origin.unwrap_or_else(|| name.to_owned());
         let mut inner = self.lock();
         if inner.mods.get(id).is_some_and(|g| g.declined.contains(&key)) {
             drop(inner);
@@ -511,30 +508,26 @@ impl Perms {
     /// The Mods tab's switch of an optional permission on a mod's page: the `"granted"` list to write when it changed
     /// (a system mod's are its manifest's: no switch).
     pub fn switch(&mut self, id: &str, name: &str, on: bool, system: bool) -> Option<String> {
-        if system || permission::info(name).is_none() || name == permission::NET_ORIGIN {
-            return None;
-        }
+        let p = ManifestPermission::parse(name).filter(|_| !system)?;
         let mut inner = self.lock();
-        let had = inner.mods.get(id).is_some_and(|g| g.granted.has(name));
+        let had = inner.mods.get(id).is_some_and(|g| g.granted.has(&p));
         if had == on {
             return None;
         }
         let g = inner.grants_of(id)?;
         if on {
-            if permission::is_origin_permission(name) && g.granted.origins() >= ORIGINS {
+            if p.is_origin() && g.granted.origins() >= ORIGINS {
                 host_sys::log::warn(&format!("mods: {id}: more than {ORIGINS} origins granted: {name} is not kept"));
                 return None;
             }
-            g.granted.insert(name);
-            if let Some(k) = Grants::key(name) {
-                g.declined.remove(&k);
-            }
+            g.granted.insert(p.clone());
+            g.declined.remove(&p);
         } else {
-            g.granted.remove(name);
+            g.granted.remove(&p);
         }
         let queued = inner.switches.len() < SWITCHES;
         if queued {
-            inner.switches.push((id.to_owned(), name.to_owned(), on));
+            inner.switches.push((id.to_owned(), p, on));
         }
         let json = inner.granted_json(id);
         drop(inner);
@@ -562,13 +555,9 @@ impl Perms {
         let m = manifest(&id);
         let asked = ask
             .iter()
-            .filter_map(|n| {
-                permission::info(n).map(|i| Asked {
-                    name: n.clone(),
-                    told: i.told,
-                    risk: risk_name(&i),
-                    names: named(m.as_deref(), n),
-                })
+            .map(|n| {
+                let i = n.info();
+                Asked { name: n.to_string(), told: i.told, risk: risk_name(&i), names: named(m.as_deref(), n) }
             })
             .collect();
         Some(PromptView {
@@ -587,13 +576,13 @@ impl Perms {
         let have = self.granted(id);
         m.all_permissions()
             .map(|(name, optional)| {
-                let info = permission::info(name);
+                let info = name.info();
                 PermissionRow {
-                    name: name.to_owned(),
+                    name: name.to_string(),
                     optional,
-                    told: info.map_or("", |i| i.told),
-                    risk: info.as_ref().map_or("high", risk_name),
-                    granted: system || (info.is_some() && have.has(name)),
+                    told: info.told,
+                    risk: risk_name(&info),
+                    granted: system || have.has(name),
                     switchable: optional && !system,
                     names: named(Some(m), name),
                 }
@@ -624,14 +613,14 @@ impl Perms {
             if let Some(g) = inner.grants_of(&p.id) {
                 if allow {
                     for n in &p.ask {
-                        if permission::is_origin_permission(n) && g.granted.origins() >= ORIGINS {
+                        if n.is_origin() && g.granted.origins() >= ORIGINS {
                             host_sys::log::warn(&format!(
                                 "mods: {}: more than {ORIGINS} origins granted: the rest are not kept",
                                 p.id
                             ));
                             continue;
                         }
-                        g.granted.insert(n);
+                        g.granted.insert(n.clone());
                     }
                 } else if p.kind == PromptKind::Request {
                     g.declined.extend(p.ask.iter().cloned());
@@ -661,7 +650,7 @@ impl Perms {
                         let g = self.running.get_mut(&p.id).expect("running");
                         for n in &p.ask {
                             if !g.has(n) {
-                                g.insert(n);
+                                g.insert(n.clone());
                                 self.changed.push((p.id.clone(), n.clone(), true));
                             }
                         }
@@ -678,11 +667,11 @@ impl Perms {
                 continue;
             }
             if on {
-                g.insert(&name);
+                g.insert(name.clone());
             } else {
                 g.remove(&name);
             }
-            self.changed.push((id, Grants::key(&name).unwrap_or(name), on));
+            self.changed.push((id, name, on));
         }
         out
     }
@@ -696,7 +685,7 @@ impl Perms {
                 (
                     id,
                     Value::Record(vec![
-                        ("permission".into(), Value::String(name)),
+                        ("permission".into(), Value::String(name.to_string())),
                         ("granted".into(), Value::Bool(on)),
                     ]),
                 )
@@ -745,18 +734,22 @@ impl PermsMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn perm(name: &str) -> ManifestPermission {
+        ManifestPermission::parse(name).expect("a permission")
+    }
     use crate::call::{Settled, Settlements};
     use crate::manifest::{Reader, parse};
 
     #[test]
     fn a_hooks_tier_holds_the_ones_below_it() {
         let g = Grants::from_names(["hooks.change"]);
-        assert!(g.has("hooks.observe") && g.has("hooks.change"));
-        assert!(!g.has("hooks.unsafe"), "change does not hold unsafe");
+        assert!(g.has(&perm("hooks.observe")) && g.has(&perm("hooks.change")));
+        assert!(!g.has(&perm("hooks.unsafe")), "change does not hold unsafe");
         let g = Grants::from_names(["hooks.unsafe"]);
-        assert!(g.has("hooks.observe") && g.has("hooks.change") && g.has("hooks.unsafe"));
+        assert!(g.has(&perm("hooks.observe")) && g.has(&perm("hooks.change")) && g.has(&perm("hooks.unsafe")));
         let g = Grants::from_names(["hooks.observe"]);
-        assert!(!g.has("hooks.change") && !g.has("state.read"));
+        assert!(!g.has(&perm("hooks.change")) && !g.has(&perm("state.read")));
     }
 
     fn man(perms: &str, optional: &str) -> ModManifest {
@@ -772,7 +765,7 @@ mod tests {
         let mut p = Perms::new();
         p.listed("a/b", Some("[\"storage\",\"net:wss://X.org:443\",\"later.thing\"]"), false);
         let g = p.granted("a/b");
-        assert!(g.has("storage") && g.has("net:wss://x.org"));
+        assert!(g.has(&perm("storage")) && g.has(&perm("net:wss://x.org")));
         assert_eq!(p.lock().granted_json("a/b"), "[\"net:wss://x.org\",\"storage\",\"later.thing\"]");
     }
 
@@ -837,12 +830,19 @@ mod tests {
     fn prompts_are_capped_per_mod() {
         let p = Perms::new();
         for i in 0..=PROMPTS_PER_MOD {
-            let ask = BTreeSet::from([format!("p{i}")]);
+            let ask = BTreeSet::from([ManifestPermission::Net(format!("https://p{i}.example"))]);
             let r = p.lock().queue(PromptKind::Request, "a/b", ask, None);
             assert_eq!(r.is_ok(), i < PROMPTS_PER_MOD, "{i}");
         }
         assert!(
-            p.lock().queue(PromptKind::Request, "a/b", BTreeSet::from(["p0".to_owned()]), None).is_ok(),
+            p.lock()
+                .queue(
+                    PromptKind::Request,
+                    "a/b",
+                    BTreeSet::from([ManifestPermission::Net("https://p0.example".to_owned())]),
+                    None
+                )
+                .is_ok(),
             "the same ask merges"
         );
     }

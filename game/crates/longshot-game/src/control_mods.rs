@@ -310,7 +310,7 @@ fn row_gate(kind: Kind, id: &str, r: &ControlRow) -> Option<String> {
         ));
     }
     if kind == Kind::Eval
-        && let Some(p) = r.granted.iter().find(|p| api::manifest::permission::info(p).is_some_and(|i| i.is_unsafe()))
+        && let Some(p) = r.granted.iter().find(|p| p.info().is_unsafe())
     {
         return Some(format!(
             "eval refused by the gate \"no unsafe grant\": {id} is granted {p}, of the unsafe tier (the trust file's)"

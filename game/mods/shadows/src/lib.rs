@@ -399,7 +399,7 @@ impl Default for Shadows {
 
 impl Mod for Shadows {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
-        cx.api.require("hooks.unsafe")?;
+        cx.api.require(api::bindings::Permission::HooksUnsafe)?;
         self.hooks.clear();
         // (a fit carried from an earlier run of the mod would start from rows the game no longer holds)
         let (shared, lines) = Self::switches();

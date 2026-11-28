@@ -742,7 +742,7 @@ pub fn manifest_of(files: &Files) -> Result<ModManifest> {
 /// `sites.toml`, and when its manifest lists `exefs` its ExeFS patches and code modules (a package's never: the loader
 /// does not read them from one).
 pub fn code_of(files: &Files, manifest: &ModManifest) -> Result<Vec<(String, Vec<u8>)>> {
-    let exefs = !matches!(files, Files::Package(_)) && manifest.lists("exefs");
+    let exefs = !matches!(files, Files::Package(_)) && manifest.lists(api::bindings::Permission::Exefs);
     let mut out = Vec::new();
     for f in files.files().files() {
         if api::loader::is_code_file(&f.path, exefs) {
@@ -948,7 +948,7 @@ pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)
         if !info.code.iter().any(|(p, _)| p.starts_with("exefs/")) {
             continue;
         }
-        if !info.manifest.lists("exefs") {
+        if !info.manifest.lists(api::bindings::Permission::Exefs) {
             log(format!(
                 "exefs: {id}: its exefs patches are not applied: its mod.json does not ask for the permission exefs"
             ));

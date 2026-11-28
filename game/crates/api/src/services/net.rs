@@ -12,9 +12,10 @@ use std::collections::{BTreeMap, VecDeque};
 use game_sites::MainThread;
 use host_sys::net::{self as engine, EventKind, Grant, Kind, NetEvent, NetResult, Open, Poll};
 
+use crate::bindings::Permission;
 use crate::call::{CallCx, Context, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
-use crate::manifest::permission;
+use crate::manifest::{ManifestPermission, permission};
 use crate::script::ScriptHost;
 use crate::value::Value;
 
@@ -201,15 +202,17 @@ impl Services {
         let g = self.perms.borrow().running_grants(id.as_str());
         let origins = g
             .iter()
-            .filter(|n| permission::is_origin_permission(n))
-            .filter_map(|n| n.strip_prefix("net:").map(str::to_owned))
+            .filter_map(|p| match p {
+                ManifestPermission::Net(origin) => Some(origin.clone()),
+                ManifestPermission::Plain(_) => None,
+            })
             .collect();
-        let ipc = if g.has("ipc") {
+        let ipc = if g.holds(Permission::Ipc) {
             self.manifest(id.as_str()).map(|m| m.ipc.clone()).unwrap_or_default()
         } else {
             Vec::new()
         };
-        Grant { id: id.to_string(), any: g.has("net:*"), lan: g.has("net.lan"), origins, ipc }
+        Grant { id: id.to_string(), any: g.holds(Permission::NetAny), lan: g.holds(Permission::NetLan), origins, ipc }
     }
 
     /// The engine linked and `id`'s grant sent: `false` when there is no engine (or it went less than 10 s ago).

@@ -125,7 +125,7 @@ fn textures(m: &ModDir, report: &mut Report) {
     if !root.is_dir() {
         return;
     }
-    if m.manifest.as_ref().is_ok_and(|man| !man.asks("gfx.textures")) {
+    if m.manifest.as_ref().is_ok_and(|man| !man.asks(api::bindings::Permission::GfxTextures)) {
         report.warning("textures", Some(DIR), "the mod does not ask for gfx.textures, so the game reads no textures/");
     }
     let mut stack = vec![root.clone()];
@@ -163,7 +163,7 @@ fn textures(m: &ModDir, report: &mut Report) {
 fn exefs(m: &ModDir, report: &mut Report) {
     const DIR: &str = "exefs";
     let Ok(entries) = std::fs::read_dir(m.dir.join(DIR)) else { return };
-    if m.manifest.as_ref().is_ok_and(|man| !man.asks("exefs")) {
+    if m.manifest.as_ref().is_ok_and(|man| !man.asks(api::bindings::Permission::Exefs)) {
         report.warning("exefs", Some(DIR), "the mod does not ask for exefs, so the build applies no exefs/ patch");
     }
     // (main's image is not known here: any offset a 32-bit IPS can name)
@@ -479,7 +479,7 @@ fn rules(m: &ModDir, report: &mut Report) {
         match game_sites::program::compile(&man.id, d, &man.snapshot, snap) {
             Ok(c) => {
                 let need = c.tier().permission();
-                if !api::manifest::permission::held_by(need).iter().any(|p| man.asks(p)) {
+                if !held_by_name(need).iter().any(|p| man.asks(*p)) {
                     report.error(
                         "rules.permission",
                         Some(file),
@@ -517,7 +517,7 @@ fn sites(m: &ModDir, report: &mut Report) {
         Ok(rows) => {
             let tier = sites::modsites::table_tier(&rows);
             if let Ok(man) = &m.manifest
-                && !api::manifest::permission::held_by(tier).iter().any(|p| man.asks(p))
+                && !held_by_name(tier).iter().any(|p| man.asks(*p))
             {
                 let own = rows.iter().filter(|r| r.tier() == "hooks.unsafe").count();
                 let what = if own > 0 {
@@ -590,6 +590,11 @@ fn find_tsgo(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The permissions whose grant holds the hooks tier named `name` ([`api::manifest::permission::held_by`]); none for
+/// another name.
+fn held_by_name(name: &str) -> &'static [api::bindings::Permission] {
+    api::bindings::Permission::by_name(name).map_or(&[], api::manifest::permission::held_by)
+}
 #[cfg(test)]
 mod tests {
     use serde_json::json;

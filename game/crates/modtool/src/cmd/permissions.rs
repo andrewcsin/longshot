@@ -21,11 +21,11 @@ const FORMAT: u32 = 1;
 
 /// One permission's row.
 fn row(p: Permission) -> Value {
-    let held_by = permission::held_by(p.name());
+    let held_by: Vec<&str> = permission::held_by(p).iter().map(|t| t.name()).collect();
     json!({
         "name": p.name(), "risk": p.risk().name(), "told": p.told(), "system": p.system(), "off_pc": p.off_pc(), "raw": p.raw(),
         "pattern": p.name().contains('<'),
-        "held_by": if held_by.is_empty() { vec![p.name()] } else { held_by.to_vec() },
+        "held_by": if held_by.is_empty() { vec![p.name()] } else { held_by },
     })
 }
 

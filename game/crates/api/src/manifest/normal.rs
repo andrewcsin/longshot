@@ -149,7 +149,7 @@ pub fn to_json(m: &ModManifest) -> J {
         "content": m.content,
         "api": m.api.map(|(a, b)| format!("{a}.{b}")),
         "builds": m.builds,
-        "permissions": {"required": m.permissions, "optional": m.optional_permissions},
+        "permissions": {"required": names(&m.permissions), "optional": names(&m.optional_permissions)},
         "net": m.net,
         "ipc": m.ipc,
         "exports": m.exports,
@@ -179,6 +179,11 @@ pub fn to_json(m: &ModManifest) -> J {
 #[must_use]
 pub fn problem(e: &ManifestError) -> J {
     json!({"field": e.field, "text": e.message})
+}
+
+/// Permissions' names, in order.
+fn names(list: &[super::ManifestPermission]) -> Vec<String> {
+    list.iter().map(ToString::to_string).collect()
 }
 
 #[cfg(test)]

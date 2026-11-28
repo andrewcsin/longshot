@@ -1687,7 +1687,7 @@ mod tests {
             crate::manifest::Reader::Player,
         )
         .unwrap();
-        let grants = crate::perms::Grants::from_names(m.permissions.iter().map(String::as_str));
+        let grants = m.permissions.iter().cloned().collect::<crate::perms::Grants>();
         s.mod_starting(main, &id, &Arc::new(m), &grants, false);
         s.set_mod_root(&id, Some("mods/a".into()));
         (s, id)

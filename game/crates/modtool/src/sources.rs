@@ -416,7 +416,7 @@ impl ModBundle {
             version: m.version.to_string(),
             api: m.api.map_or(0, |(major, _)| major),
             api_minor: m.api.map(|(_, minor)| minor),
-            permissions: m.permissions.clone(),
+            permissions: m.permissions.iter().map(ToString::to_string).collect(),
             code,
             sha256,
             size,

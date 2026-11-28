@@ -43,9 +43,10 @@ use std::sync::Arc;
 
 use game_sites::MainThread;
 
+use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::disk::{Disk, EntryKind};
-use crate::manifest::{self, ModManifest, Reader, Version, permission};
+use crate::manifest::{self, ManifestPermission, ModManifest, Reader, Version};
 use crate::mods::{Enabled, Mod, NativeMod};
 use crate::perms::Grants;
 use crate::script::{ScriptHost, ScriptMod};
@@ -1149,7 +1150,7 @@ impl Loader {
             .rows
             .iter()
             .filter(|r| r.kind == (RowKind::Manifest { package: false }) && !r.system)
-            .filter(|r| self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs")))
+            .filter(|r| self.manifest(&r.id).is_some_and(|m| m.lists(Permission::Exefs)))
             .map(|r| r.id.clone())
             .collect();
         for r in &mut self.rows {
@@ -1330,7 +1331,9 @@ impl Loader {
     /// Whether row `i`, a manifest mod with code files `files` (names), is observe-only (`mods_stamp::observe_only` of
     /// them and its `mod.json`'s permissions: the builder's rule too).
     fn observe_only(&self, i: usize, files: &[String]) -> bool {
-        self.manifest(&self.rows[i].id).is_some_and(|m| mods_stamp::observe_only(files, &m.permissions))
+        self.manifest(&self.rows[i].id).is_some_and(|m| {
+            mods_stamp::observe_only(files, &m.permissions.iter().map(ToString::to_string).collect::<Vec<_>>())
+        })
     }
 
     /// A manifest mod's code files: a folder mod's [`folder_code_files`]; a package's its `sites.toml` alone (its
@@ -1338,7 +1341,7 @@ impl Loader {
     fn code_files(&self, i: usize) -> Vec<(String, Vec<u8>)> {
         let r = &self.rows[i];
         if r.kind == (RowKind::Manifest { package: false }) {
-            let exefs = self.manifest(&r.id).is_some_and(|m| m.permissions.iter().any(|p| p == "exefs"));
+            let exefs = self.manifest(&r.id).is_some_and(|m| m.lists(Permission::Exefs));
             return folder_code_files(&*self.cfg.disk, &r.path, exefs);
         }
         self.sites_toml(i).map(|b| vec![("sites.toml".to_owned(), b)]).unwrap_or_default()
@@ -1540,7 +1543,7 @@ impl Loader {
             let id = self.rows[i].id.clone();
             if !self.loads(&id)
                 || !matches!(self.rows[i].kind, RowKind::Manifest { .. })
-                || !self.manifest(&id).is_some_and(|m| m.lists(content::textures::PERMISSION))
+                || !self.manifest(&id).is_some_and(|m| m.lists(Permission::GfxTextures))
             {
                 continue;
             }
@@ -1742,7 +1745,7 @@ impl Loader {
                 }
             }
             if disk.kind(&dir.join("native")) == Some(EntryKind::Dir) && id.is_some() {
-                warn(&format!("mods: {rel}: its native/ folder is not built: {}", permission::NATIVE_GONE));
+                warn(&format!("mods: {rel}: its native/ folder is not built: {}", manifest::permission::NATIVE_GONE));
             }
             let row = match id {
                 Some(id) => Row::new(id, dir.to_path_buf(), RowKind::Manifest { package: false }, false),
@@ -2490,7 +2493,10 @@ impl Loader {
                 granted = self.manifest(&id).map(|m| {
                     let names: Vec<String> = m
                         .all_permissions()
-                        .filter(|(p, _)| !trust::is_unsafe(p) || trusted.iter().any(|t| t == p))
+                        .filter(|(p, _)| {
+                            let name = p.to_string();
+                            !trust::is_unsafe(&name) || trusted.contains(&name)
+                        })
                         .map(|(p, _)| format!("\"{p}\""))
                         .collect();
                     format!("[{}]", names.join(","))
@@ -2583,7 +2589,7 @@ impl Loader {
         let r = &self.rows[i];
         let m = self.manifest_of(i);
         if r.system {
-            self.rows[i].start_grants = Grants::from_names(m.all_permissions().map(|(p, _)| p));
+            self.rows[i].start_grants = m.all_permissions().map(|(p, _)| p.clone()).collect();
             return true;
         }
         if m.entry.as_deref().is_none_or(str::is_empty) && m.content.is_none() {
@@ -2592,7 +2598,7 @@ impl Loader {
         }
         // (a system-only permission in a mod that is not one of the build's system mods: refused before anything
         // starts, whatever else its manifest says; never asked for)
-        if let Some((name, _)) = m.all_permissions().find(|(p, _)| permission::info(p).is_some_and(|i| i.system)) {
+        if let Some((name, _)) = m.all_permissions().find(|(p, _)| p.schema().system()) {
             warn(&format!(
                 "mods: {} asks for {name}, a permission only Longshot's built-in mods (system_mods/, installed by its build) may hold: it does not start",
                 r.id
@@ -2602,37 +2608,18 @@ impl Loader {
             return false;
         }
         let have = services.perms.borrow().granted(&r.id);
-        let mut unknown = Vec::new();
         let mut missing = Vec::new();
         let mut listed = Vec::new();
         let mut grants = Grants::default();
         for (p, optional) in m.all_permissions() {
-            let known = permission::info(p).is_some();
-            let granted = known && have.has(p);
-            if !known {
-                if !optional {
-                    unknown.push(p.to_owned());
-                }
-                continue;
-            }
-            if granted {
-                grants.insert(p);
+            if have.has(p) {
+                grants.insert(p.clone());
             } else if !optional {
-                missing.push(p.to_owned());
+                missing.push(p.to_string());
             }
             if !optional {
                 listed.push(format!("\"{p}\""));
             }
-        }
-        if !unknown.is_empty() {
-            let why = format!(
-                "it needs permissions this Longshot does not have (API {}.{}): {}",
-                self.cfg.api.0,
-                self.cfg.api.1,
-                unknown.join(", ")
-            );
-            self.rows[i].set(State::Cannot, why);
-            return false;
         }
         if !missing.is_empty() {
             let asks = if services.perms.borrow().prompts_drawn() {
@@ -2649,7 +2636,7 @@ impl Loader {
             return false;
         }
         // (never a player's mod's system-only grant, whatever is granted)
-        grants.retain(|p| !permission::info(p).is_some_and(|i| i.system));
+        grants.retain(|p| !p.schema().system());
         self.rows[i].start_grants = grants;
         true
     }
@@ -2668,7 +2655,7 @@ impl Loader {
             let r = &self.rows[i];
             warn(&format!("mods: {} {}: not started: {}", r.id, m.version, r.why));
             if r.state == State::Waits {
-                let missing: Vec<String> =
+                let missing: Vec<ManifestPermission> =
                     m.permissions.iter().filter(|p| !services.perms.borrow().granted(&r.id).has(p)).cloned().collect();
                 services.perms.get_mut().prompt_start(&m, missing, r.had_granted);
             }
@@ -2836,7 +2823,7 @@ impl Loader {
         // (its grants as they are now: a start after the player took one back or granted one in the Mods tab)
         if !self.can_start(services, i) {
             if self.rows[i].state == State::Waits {
-                let missing: Vec<String> = m
+                let missing: Vec<ManifestPermission> = m
                     .permissions
                     .iter()
                     .filter(|p| !services.perms.borrow().granted(id.as_str()).has(p))
@@ -3794,7 +3781,7 @@ impl Loader {
                     "A folder: mod.json cannot be read."
                 }),
                 Some(m) => {
-                    if m.all_permissions().any(|(p, _)| permission::info(p).is_some_and(|i| i.is_unsafe())) {
+                    if m.all_permissions().any(|(p, _)| p.info().is_unsafe()) {
                         detail.push_str("Unsafe: full access to the running game, only for mods you trust. ");
                     }
                     let has = if f.native.is_some() {
@@ -3808,7 +3795,10 @@ impl Loader {
                         if f.package { " (a package)" } else { "" }
                     ));
                     if !m.permissions.is_empty() {
-                        detail.push_str(&format!("Permissions: {}.", m.permissions.join(", ")));
+                        detail.push_str(&format!(
+                            "Permissions: {}.",
+                            m.permissions.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                        ));
                     }
                 }
             }
@@ -4106,7 +4096,7 @@ fn off_why(reason: OffReason, other: Option<&str>) -> String {
 /// Whether a row's switch takes effect while the game runs: a script mod with no files the start serves. Never a
 /// texture pack (the renderer's replacements are chosen at the start), nor one with code or cheats.
 fn row_live(r: &Row, m: &ModManifest) -> bool {
-    !m.lists("gfx.textures") && m.has_script() && !r.files && !r.fixed
+    !m.lists(Permission::GfxTextures) && m.has_script() && !r.files && !r.fixed
 }
 
 /// A native system mod's manifest as the loader and the resolver see it: its id, name, version and permissions,

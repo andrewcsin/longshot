@@ -37,6 +37,7 @@ use serde_json::Value as J;
 
 use super::decl::{self, Codec, Format, Section, SettingDecl, SettingKind, SettingValue, Store};
 use super::options::OptionsFile;
+use crate::bindings::Permission;
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::json;
 use crate::manifest::setting::{self, SettingScope, SettingSpec, SettingType};
@@ -692,8 +693,8 @@ pub struct Settings {
 
 fn row_spec(m: &ModManifest, key: &str) -> Option<SettingSpec> {
     match key {
-        SOUND_VOLUME if m.asks("audio") => Some(sound_volume()),
-        DEBUG_KEY if m.asks("ui.settings") => Some(debug_key()),
+        SOUND_VOLUME if m.asks(Permission::Audio) => Some(sound_volume()),
+        DEBUG_KEY if m.asks(Permission::UiSettings) => Some(debug_key()),
         _ => m.setting(key).map(|(_, s)| s.clone()),
     }
 }
@@ -884,7 +885,7 @@ impl Settings {
     /// declared, for the menu's rows (those with a `"place"`), its edits and the other mods' `shownIf`. A native mod's
     /// were declared at its registration.
     pub fn attach(&mut self, main: &MainThread, storage: &mut Storage, id: &str, m: &ModManifest) {
-        if !m.settings.is_empty() || m.asks("audio") || m.asks("ui.settings") {
+        if !m.settings.is_empty() || m.asks(Permission::Audio) || m.asks(Permission::UiSettings) {
             storage.settings_attach(main, id, m.version);
         }
         if !m.settings.is_empty() && self.native.get(id).is_none_or(|n| n.script) {
@@ -1025,7 +1026,7 @@ impl Settings {
         storage: &Storage,
     ) -> Vec<SettingRow> {
         let mut specs: Vec<SettingSpec> = m.settings.clone();
-        if m.asks("audio") {
+        if m.asks(Permission::Audio) {
             specs.push(sound_volume());
         }
         specs.into_iter().map(|s| self.row(storage, id, m.version, s, running, save_open)).collect()
@@ -1034,7 +1035,7 @@ impl Settings {
     /// A mod's "Open debug page" row (a mod that asks for `ui.settings`).
     #[must_use]
     pub fn debug_key_row(&self, id: &str, m: &ModManifest, storage: &Storage) -> Option<SettingRow> {
-        m.asks("ui.settings").then(|| self.row(storage, id, m.version, debug_key(), true, true))
+        m.asks(Permission::UiSettings).then(|| self.row(storage, id, m.version, debug_key(), true, true))
     }
 
     fn row(

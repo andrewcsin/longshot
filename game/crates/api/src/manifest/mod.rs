@@ -30,7 +30,9 @@ pub use mod_manifest as file;
 
 use serde_json::Value as J;
 
+use crate::bindings::Permission;
 use crate::json;
+pub use permission::ManifestPermission;
 pub use setting::{SettingScope, SettingSpec, SettingType};
 pub use version::{Dep, DepKind, DepOp, Version, id_valid};
 
@@ -178,9 +180,9 @@ pub struct ModManifest {
     /// The game builds it is for (`["*"]` when not given).
     pub builds: Vec<String>,
     /// Its required permissions (with `net:<origin>` for each of `net`'s origins not listed).
-    pub permissions: Vec<String>,
+    pub permissions: Vec<ManifestPermission>,
     /// Its optional permissions.
-    pub optional_permissions: Vec<String>,
+    pub optional_permissions: Vec<ManifestPermission>,
     /// Its dependencies, in order.
     pub dependencies: Vec<Dep>,
     /// The API features it requires.
@@ -217,22 +219,19 @@ pub struct ModManifest {
 impl ModManifest {
     /// Whether it lists `perm` among its required permissions.
     #[must_use]
-    pub fn lists(&self, perm: &str) -> bool {
-        self.permissions.iter().any(|p| p == perm)
+    pub fn lists(&self, perm: Permission) -> bool {
+        self.permissions.iter().any(|p| *p == perm)
     }
 
     /// Whether it asks for `perm`, required or optional.
     #[must_use]
-    pub fn asks(&self, perm: &str) -> bool {
-        self.lists(perm) || self.optional_permissions.iter().any(|p| p == perm)
+    pub fn asks(&self, perm: Permission) -> bool {
+        self.lists(perm) || self.optional_permissions.iter().any(|p| *p == perm)
     }
 
     /// Every permission it names: the required, then the optional (`true` for an optional one).
-    pub fn all_permissions(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.permissions
-            .iter()
-            .map(|p| (p.as_str(), false))
-            .chain(self.optional_permissions.iter().map(|p| (p.as_str(), true)))
+    pub fn all_permissions(&self) -> impl Iterator<Item = (&ManifestPermission, bool)> {
+        self.permissions.iter().map(|p| (p, false)).chain(self.optional_permissions.iter().map(|p| (p, true)))
     }
 
     /// Whether it runs a script (a runtime and an entry module).
@@ -332,6 +331,17 @@ fn strings(field: &'static str, v: &J, ok: fn(&str) -> bool, what: &str) -> Resu
 /// A permission's name a manifest may list: [`permission::known`], and never the removed `native`.
 fn permission_ok(s: &str) -> bool {
     permission::known(s)
+}
+
+/// A manifest's list of permissions, each [`permission_ok`], parsed.
+fn permissions_of(field: &'static str, v: &J) -> Result<Vec<ManifestPermission>, ManifestError> {
+    let names = strings(field, v, permission_ok, "a permission")?;
+    let list: Vec<ManifestPermission> = names.iter().filter_map(|n| ManifestPermission::parse(n)).collect();
+    let shown: Vec<String> = list.iter().map(ToString::to_string).collect();
+    if let Some(t) = twice(shown.iter().map(String::as_str)) {
+        return bad(field, format!("\"{}\" twice", short(t, 80)));
+    }
+    Ok(list)
 }
 
 /// An optional string field: `None` when absent, refused when not a string.
@@ -490,14 +500,15 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         }
     }
     let mut permissions = match root.get("permissions") {
-        Some(v) => strings("permissions", v, permission_ok, "a permission")?,
+        Some(v) => permissions_of("permissions", v)?,
         None => Vec::new(),
     };
     let optional_permissions = match root.get("optionalPermissions") {
-        Some(v) => strings("optionalPermissions", v, permission_ok, "a permission")?,
+        Some(v) => permissions_of("optionalPermissions", v)?,
         None => Vec::new(),
     };
-    if let Some(t) = twice(permissions.iter().chain(&optional_permissions).map(String::as_str)) {
+    let shown: Vec<String> = permissions.iter().chain(&optional_permissions).map(ToString::to_string).collect();
+    if let Some(t) = twice(shown.iter().map(String::as_str)) {
         return bad("optionalPermissions", format!("\"{}\" is in permissions too", short(t, 80)));
     }
     let mut dependencies = Vec::new();
@@ -546,7 +557,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("net", "net without a runtime (only a script talks to a server)");
         }
         for o in &net {
-            let perm = format!("net:{o}");
+            let Some(perm) = ManifestPermission::parse(&format!("net:{o}")) else { continue };
             if !permissions.contains(&perm) && !optional_permissions.contains(&perm) {
                 permissions.push(perm);
             }
@@ -566,7 +577,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         if runtime.is_none() {
             return bad("ipc", "ipc without a runtime (only a script talks to another program)");
         }
-        if !permissions.iter().any(|p| p == "ipc") {
+        if !permissions.iter().any(|p| *p == Permission::Ipc) {
             return bad("ipc", "\"ipc\" needs the permission \"ipc\"");
         }
     }
@@ -581,25 +592,27 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
             return bad("reads", "reads without a runtime (only a script reads settings)");
         }
     }
-    let asks = |p: &str| permissions.iter().chain(&optional_permissions).any(|x| x == p);
-    if !reads.is_empty() && !asks("settings.read") {
+    let asks = |p: Permission| permissions.iter().chain(&optional_permissions).any(|x| *x == p);
+    if !reads.is_empty() && !asks(Permission::SettingsRead) {
         return bad("reads", "\"reads\" needs the permission \"settings.read\"");
     }
-    if asks("settings.read") && reads.is_empty() {
+    if asks(Permission::SettingsRead) && reads.is_empty() {
         return bad("permissions", "the permission \"settings.read\" needs the settings it reads in \"reads\"");
     }
-    if asks("ipc") && ipc.is_empty() {
+    if asks(Permission::Ipc) && ipc.is_empty() {
         return bad("permissions", "the permission \"ipc\" needs the endpoints in \"ipc\"");
     }
     // (what it adds is asked for when it is enabled: content.add, or content.patch for a module that only gives typed
     // patches)
-    if content.is_some() && !permissions.iter().any(|p| p == "content.add" || p == "content.patch") {
+    if content.is_some() && !permissions.iter().any(|p| *p == Permission::ContentAdd || *p == Permission::ContentPatch)
+    {
         return bad(
             "content",
             "a content module needs \"content.add\" (or \"content.patch\", for typed patches alone) in \"permissions\"",
         );
     }
-    let origins = permissions.iter().chain(&optional_permissions).filter(|p| p.starts_with("net:")).count();
+    let origins =
+        permissions.iter().chain(&optional_permissions).filter(|p| p.is_origin() || **p == Permission::NetAny).count();
     if origins > NET_MAX {
         return bad("net", format!("more than {NET_MAX} origins with the net: permissions"));
     }
@@ -607,10 +620,10 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     let mut held_raw = None;
     let mut held_out = None;
     for p in permissions.iter().chain(&optional_permissions) {
-        if permission::info(p).is_some_and(|i| i.permission.raw()) {
+        if p.schema().raw() {
             held_raw = Some(p);
         }
-        if p.starts_with("net:") || permission::info(p).is_some_and(|i| i.off_pc) {
+        if p.is_origin() || *p == Permission::NetAny || p.schema().off_pc() {
             held_out = Some(p);
         }
     }
@@ -629,8 +642,15 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     if multiplayer == Multiplayer::Local {
         // (content.add: its world is not another's; actors.spawn and actors.remove: what it makes or takes away is in
         // everyone's world)
-        for shared in ["state.write", "items.grant", "content.add", "actors.spawn", "actors.remove"] {
+        for shared in [
+            Permission::StateWrite,
+            Permission::ItemsGrant,
+            Permission::ContentAdd,
+            Permission::ActorsSpawn,
+            Permission::ActorsRemove,
+        ] {
             if asks(shared) {
+                let shared = shared.name();
                 return bad(
                     "multiplayer",
                     format!("a mod with {shared} cannot be \"local\" (say \"all\" or \"host\")"),
@@ -664,7 +684,7 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
         }
     }
     let save_flags = match root.get("saveFlags") {
-        Some(v) => read_save_flags(v, asks("storage"))?,
+        Some(v) => read_save_flags(v, asks(Permission::Storage))?,
         None => Vec::new(),
     };
     let snapshot = match root.get("snapshot") {
@@ -903,8 +923,8 @@ mod tests {
     #[test]
     fn net_entries_become_permissions() {
         let man = m(",\"api\":\"0.3\",\"runtime\":\"js\",\"entry\":\"main.js\",\"net\":[\"wss://a.org\",\"*\"],\"optionalPermissions\":[\"net:*\"]").unwrap();
-        assert_eq!(man.permissions, ["net:wss://a.org"]);
-        assert_eq!(man.optional_permissions, ["net:*"]);
+        assert_eq!(man.permissions, [ManifestPermission::Net("wss://a.org".into())]);
+        assert_eq!(man.optional_permissions, [ManifestPermission::Plain(Permission::NetAny)]);
     }
 
     #[test]

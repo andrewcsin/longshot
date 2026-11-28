@@ -699,8 +699,12 @@ pub(crate) fn switch_allowed(
             Ok(i) => {
                 let code = i.code_hash().is_some_and(|h| trust.accepted(id).as_ref() != Some(&h));
                 let had = trust.granted(id);
-                let grants =
-                    i.manifest.permissions.iter().any(|p| api::loader::trust::is_unsafe(p) && !had.contains(p));
+                let grants = i
+                    .manifest
+                    .permissions
+                    .iter()
+                    .map(ToString::to_string)
+                    .any(|p| api::loader::trust::is_unsafe(&p) && !had.contains(&p));
                 code || grants
             }
             // (files that cannot be read: what they hold cannot have been accepted)

@@ -15,14 +15,81 @@ pub const NATIVE_GONE: &str = "native mods are no longer supported: a mod's own 
 
 /// The hooks' tiers, lowest first (docs/dev/reference/hooks.md#permissions): each holds the ones before it, so a mod
 /// granted `hooks.unsafe` may do what `hooks.change` and `hooks.observe` allow.
-pub const HOOK_TIERS: [&str; 3] = ["hooks.observe", "hooks.change", "hooks.unsafe"];
+pub const HOOK_TIERS: [Permission; 3] = [Permission::HooksObserve, Permission::HooksChange, Permission::HooksUnsafe];
 
-/// The permissions whose grant holds `name`: itself, and for a hooks tier every tier above it.
+/// The permissions whose grant holds `p`: itself, and for a hooks tier every tier above it.
 #[must_use]
-pub fn held_by(name: &str) -> &'static [&'static str] {
-    match HOOK_TIERS.iter().position(|t| *t == name) {
+pub fn held_by(p: Permission) -> &'static [Permission] {
+    match HOOK_TIERS.iter().position(|t| *t == p) {
         Some(i) => &HOOK_TIERS[i..],
         None => &[],
+    }
+}
+
+/// A permission as a manifest or a grant names it: one of the schema's, or `net:` and an origin (the schema's
+/// template `net:<origin>`), the origin normalized ([`origin_of`]: `net:wss://X.org:443` is `net:wss://x.org`).
+/// Parsed once, where the name is read ([`ManifestPermission::parse`]); its [`Display`](std::fmt::Display) is the
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ManifestPermission {
+    /// A permission of the schema's, `net:*` among them (never the template `net:<origin>`).
+    Plain(Permission),
+    /// `net:` and this origin, normalized (`wss://x.org`, `https://a.org:8443`).
+    Net(String),
+}
+
+impl ManifestPermission {
+    /// The permission of that name: a schema permission's (not the template `net:<origin>`), or `net:` and an origin
+    /// a URL may have (normalized). `None` for any other name, `native` among them.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        if is_origin_permission(name) {
+            return origin_name(name).map(|n| Self::Net(n["net:".len()..].to_owned()));
+        }
+        Permission::by_name(name).filter(|p| *p != Permission::NetOrigin).map(Self::Plain)
+    }
+
+    /// The schema's permission: for `net:wss://x.org` the template `net:<origin>`.
+    #[must_use]
+    pub fn schema(&self) -> Permission {
+        match self {
+            Self::Plain(p) => *p,
+            Self::Net(_) => Permission::NetOrigin,
+        }
+    }
+
+    /// What the schema says of it.
+    #[must_use]
+    pub fn info(&self) -> Info {
+        let p = self.schema();
+        Info { permission: p, name: p.name(), told: p.told(), risk: p.risk(), system: p.system(), off_pc: p.off_pc() }
+    }
+
+    /// Whether it is `net:` and an origin (not `net:*`).
+    #[must_use]
+    pub fn is_origin(&self) -> bool {
+        matches!(self, Self::Net(_))
+    }
+}
+
+impl From<Permission> for ManifestPermission {
+    fn from(p: Permission) -> Self {
+        Self::Plain(p)
+    }
+}
+
+impl PartialEq<Permission> for ManifestPermission {
+    fn eq(&self, p: &Permission) -> bool {
+        matches!(self, Self::Plain(q) if q == p)
+    }
+}
+
+impl std::fmt::Display for ManifestPermission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(p) => f.write_str(p.name()),
+            Self::Net(origin) => write!(f, "net:{origin}"),
+        }
     }
 }
 

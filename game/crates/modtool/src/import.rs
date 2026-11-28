@@ -209,7 +209,7 @@ mod tests {
         s.write("60fps/exefs/0123456789abcdef.ips", "PATCHEOF");
         let (c, m) = converted(&s, "60fps");
         assert!(c.exefs);
-        assert_eq!(m.permissions, ["exefs"]);
+        assert_eq!(m.permissions, [api::manifest::ManifestPermission::Plain(api::bindings::Permission::Exefs)]);
         assert!(api::manifest::permission::info("exefs").is_some_and(|i| i.is_unsafe()), "the unsafe tier's");
     }
 
@@ -223,7 +223,7 @@ mod tests {
         let found = find(s.path()).unwrap();
         assert_eq!(found, [s.path().join("all")]);
         let (c, m) = converted(&s, "all");
-        assert_eq!(m.permissions, ["exefs"]);
+        assert_eq!(m.permissions, [api::manifest::ManifestPermission::Plain(api::bindings::Permission::Exefs)]);
         assert_eq!(c.left_out, ["cheats", "readme.txt"]);
         assert_eq!(c.files.len(), 3);
         // (the converted folder hashes as its files do: what the profile's entry and trust name)

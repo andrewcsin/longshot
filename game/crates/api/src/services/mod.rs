@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use game_sites::MainThread;
 
+use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::claims::Claims;
 use crate::disk::Disk;
@@ -341,7 +342,7 @@ impl Services {
         let storage = self.storage.get_mut();
         // (any mod may write the game's state, so the journal follows the saves whatever it holds)
         storage.watch(main);
-        if grants.has("storage") {
+        if grants.holds(Permission::Storage) {
             storage.attach(main, id.as_str(), m.version);
         }
         let settings = self.settings.get_mut();
@@ -488,14 +489,14 @@ impl ModApi<'_> {
     }
 
     /// `PermissionError` unless it holds `permission`.
-    pub fn require(&self, permission: &str) -> ApiResult<()> {
-        if self.grants.has(permission) { Ok(()) } else { Err(ApiError::permission(permission)) }
+    pub fn require(&self, permission: Permission) -> ApiResult<()> {
+        if self.grants.holds(permission) { Ok(()) } else { Err(ApiError::permission(permission.name())) }
     }
 
     /// Whether it holds `permission` now.
     #[must_use]
-    pub fn has_permission(&self, permission: &str) -> bool {
-        self.grants.has(permission)
+    pub fn has_permission(&self, permission: Permission) -> bool {
+        self.grants.holds(permission)
     }
 
     /// Its settings (no permission: they are its own).
@@ -505,7 +506,7 @@ impl ModApi<'_> {
 
     /// Its own data in a scope (`storage`).
     pub fn storage(&mut self, scope: Scope) -> ApiResult<ModStorage<'_>> {
-        self.require("storage")?;
+        self.require(Permission::Storage)?;
         Ok(ModStorage { storage: self.services.storage.get_mut(), main: self.main, id: self.id, scope })
     }
 

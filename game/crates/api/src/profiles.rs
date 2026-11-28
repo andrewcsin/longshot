@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::bindings::Permission;
 use crate::disk::Disk;
 use crate::json::{self, Kind};
 use crate::manifest::{ModManifest, Saves, Version};
@@ -53,8 +54,6 @@ pub const NAME_MAX: usize = 64;
 pub const FOLDER_MAX: usize = 120;
 /// `names.json`, at most (bytes): far more than every mod's name.
 pub const NAMES_BYTES: usize = 256 * 1024;
-/// The permission that adds flags to the game's own save.
-pub const SAVE_FLAGS: &str = "save.flags";
 
 /// One mod that loads, as a profile sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,12 +72,12 @@ impl ProfileMod {
     /// A mod from its manifest.
     #[must_use]
     pub fn of(m: &ModManifest) -> Self {
-        let asks = |p: &str| m.permissions.iter().chain(&m.optional_permissions).any(|x| x == p);
+        let asks = |p: Permission| m.asks(p);
         Self {
             id: m.id.clone(),
             version: m.version,
             separate: m.saves == Saves::Separate,
-            save_flags: asks(SAVE_FLAGS),
+            save_flags: asks(Permission::SaveFlags),
         }
     }
 

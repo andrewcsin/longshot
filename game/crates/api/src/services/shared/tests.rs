@@ -27,7 +27,7 @@ fn two_mods(main: &MainThread) -> Services {
         Reader::Player,
     );
     for (id, m) in [("app/one", &one), ("app/two", &two)] {
-        s.mod_starting(main, &ModId::new(id), m, &Grants::from_names(m.permissions.iter().map(String::as_str)), false);
+        s.mod_starting(main, &ModId::new(id), m, &m.permissions.iter().cloned().collect(), false);
     }
     s
 }

@@ -34,9 +34,10 @@ use content::merge::Rom;
 use content::plan::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
 
 use super::{Loader, RowKind, log, warn};
+use crate::bindings::Permission;
 use crate::call::ModId;
 use crate::disk::EntryKind;
-use crate::manifest::{ModManifest, permission};
+use crate::manifest::ModManifest;
 use crate::perms::Grants;
 use crate::script::{ContentModule, ContentRunner};
 use crate::services::Services;
@@ -285,25 +286,19 @@ impl Loader {
     fn stage_grants(&self, services: &Services, i: usize, m: &ModManifest) -> Result<Grants, String> {
         let r = &self.rows[i];
         if r.system {
-            return Ok(Grants::from_names(m.all_permissions().map(|(p, _)| p)));
+            return Ok(m.all_permissions().map(|(p, _)| p.clone()).collect());
         }
-        if let Some((name, _)) = m.all_permissions().find(|(p, _)| permission::info(p).is_some_and(|i| i.system)) {
+        if let Some((name, _)) = m.all_permissions().find(|(p, _)| p.schema().system()) {
             return Err(format!("it asks for {name}, which only Longshot's built-in mods may hold"));
         }
         let have = services.perms.borrow().granted(&r.id);
         let mut grants = Grants::default();
         let mut missing = Vec::new();
         for (p, optional) in m.all_permissions() {
-            if permission::info(p).is_none() {
-                if !optional {
-                    return Err(format!("it needs a permission this Longshot does not have: {p}"));
-                }
-                continue;
-            }
             if have.has(p) {
-                grants.insert(p);
+                grants.insert(p.clone());
             } else if !optional {
-                missing.push(p.to_owned());
+                missing.push(p.to_string());
             }
         }
         if !missing.is_empty() {
@@ -411,7 +406,7 @@ impl Loader {
         services.set_mod_root(&id, Some(root.clone()));
         // (granted, and the run plays in the mod's own profile that is not vanilla-compatible: the player's saves never
         // get a mod's flags)
-        let allow_saved = grants.has("save.flags") && services.plays_in_flags_profile(id.as_str());
+        let allow_saved = grants.holds(Permission::SaveFlags) && services.plays_in_flags_profile(id.as_str());
         let lang = m.default_language.as_deref().unwrap_or("").to_owned();
         let base = self.cfg.cache_dir.join(CONTENT_DIR);
         let plan_path = base.join("plans").join(format!("{:016x}.json", self.plan_key(services, &id, &root, m)));

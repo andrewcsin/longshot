@@ -37,6 +37,7 @@ pub mod assets;
 pub mod bars;
 mod bin;
 pub mod byml;
+pub mod crc;
 pub mod evfl;
 pub mod json;
 pub mod layers;

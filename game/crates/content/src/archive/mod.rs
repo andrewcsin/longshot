@@ -920,7 +920,7 @@ mod tests {
         for it in items {
             let packed = if it.deflate { miniz_oxide::deflate::compress_to_vec(&it.data, 6) } else { it.data.clone() };
             let method: u16 = if it.deflate { 8 } else { 0 };
-            let crc = zip::Crc32::of(&it.data);
+            let crc = crate::crc::crc32(&it.data);
             let local = out.len() as u32;
             out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
             out.extend_from_slice(&20u16.to_le_bytes());
@@ -1077,7 +1077,7 @@ mod tests {
     fn takes_an_info_zip_unicode_path() {
         // (an ASCII stand-in name, and the UTF-8 one in a 0x7075 field with the stand-in's CRC)
         let mut z = zip(&[file("cafe", b"x")], b"");
-        let crc = zip::Crc32::of(b"cafe");
+        let crc = crate::crc::crc32(b"cafe");
         let real = "café".as_bytes();
         let mut field = vec![];
         field.extend_from_slice(&0x7075u16.to_le_bytes());

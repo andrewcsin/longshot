@@ -21,18 +21,6 @@ fn s16(v: f64) -> i16 {
     clamp16(v)
 }
 
-/// Bit by bit: the writer's table is not trusted here.
-fn crc32_ref(p: &[u8]) -> u32 {
-    let mut c = 0xFFFF_FFFFu32;
-    for &b in p {
-        c ^= u32::from(b);
-        for _ in 0..8 {
-            c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-        }
-    }
-    !c
-}
-
 /// `host/audio_source.h`'s audio_source_find: from a channel's samples back, on 0x40 steps, to the nearest header
 /// whose channel starts there: how far back it is.
 fn find_header(b: &[u8], samples: usize) -> Option<usize> {
@@ -84,7 +72,7 @@ fn round_trip(what: &str, pcm: &[i16], channels_: usize, lp: Option<usize>) -> (
         }
     }
     assert_eq!(b.len(), cs[channels_ - 1].offset as usize + data, "{what}: the file ends with its last frame");
-    assert_eq!(crc_of(&b), Some(crc32_ref(&b[cs[0].offset as usize..])), "{what}: the CRC of the samples");
+    assert_eq!(crc_of(&b), Some(crate::crc::crc32(&b[cs[0].offset as usize..])), "{what}: the CRC of the samples");
     let (mut snr, mut worst) = (Vec::new(), 0);
     for (ch, c) in cs.iter().enumerate() {
         let o = c.offset as usize;

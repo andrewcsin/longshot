@@ -26,8 +26,8 @@
 //!   history (as a decoder will run it), the nibble nearest the residual; the pair and scale whose decoded samples are
 //!   nearest the frame's (least squares) win.
 
-use crate::assets::png::crc32;
 use crate::bin::{put_u16, put_u32};
+use crate::crc::crc32;
 
 /// The rate a BWAV is written at.
 pub const RATE: u32 = 48_000;

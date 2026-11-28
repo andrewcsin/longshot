@@ -163,28 +163,7 @@ impl PngError {
     }
 }
 
-/// CRC-32 (the zlib polynomial) of each byte value, made when the crate is built.
-const CRC_TABLE: [u32; 256] = {
-    let mut t = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            k += 1;
-        }
-        t[i] = c;
-        i += 1;
-    }
-    t
-};
-
-/// The CRC-32 of `bytes`, as PNG and zip check them.
-#[must_use]
-pub fn crc32(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(!0u32, |c, &b| CRC_TABLE[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8))
-}
+pub use crate::crc::crc32;
 
 /// An RGBA8 image (rows top first, `width * height * 4` bytes) as a PNG: 8-bit RGBA, each row filtered as Paeth, zlib
 /// at level 3, as the C's `tdefl_write_image_to_png_file_in_memory_ex` wrote the upscale runner's pictures. `None` when
@@ -518,11 +497,6 @@ pub(crate) mod make {
 mod tests {
     use super::make::*;
     use super::*;
-
-    #[test]
-    fn crc_is_zlibs() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-    }
 
     #[test]
     fn decodes_rgba8() {

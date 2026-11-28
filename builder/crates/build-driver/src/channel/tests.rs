@@ -1,14 +1,8 @@
 use super::*;
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter};
-use std::path::Path;
 
 fn scratch(name: &str) -> PathBuf {
-    let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../target/test-scratch")
-        .join(format!("channel-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::scratch(&format!("channel-{name}"))
 }
 
 /// A profile folder with the mods the tests change.
@@ -164,7 +158,14 @@ fn a_line_over_the_limit_closes_the_channel() {
     let mut g = Game::plain(cfg);
     g.hello();
     let long = format!("{{\"id\":2,\"op\":\"profile\",\"args\":{{\"x\":\"{}\"}}}}", "a".repeat(LINE_MAX));
-    g.say(&long);
+    // (the builder stops reading at the limit and may close its end before the rest of the line is written: a broken
+    // pipe here is the builder hanging up, as it should, not a failure)
+    let to = g.to.as_mut().unwrap();
+    match to.write_all(long.as_bytes()).and_then(|()| to.write_all(b"\n")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(e) => panic!("writing the long line: {e}"),
+    }
     let r = g.hear();
     assert_eq!(r["code"], "refused");
     // (then nothing more is served: the stream ends)
@@ -302,7 +303,8 @@ fn a_game_process_says_hello_over_the_ends_it_inherits() {
     let (server, child) = build_core::channel::open().unwrap();
     let out = d.join("heard.txt");
     // (the game: hello out of its write end, the answer into a file, then a request that is not allowed)
-    let mut game = Command::new("sh");
+    // (bash: dash, CI's sh, takes no fd number above 9 in >&$w, and the channel's ends may be)
+    let mut game = Command::new("bash");
     game.args([
         "-c",
         &format!(

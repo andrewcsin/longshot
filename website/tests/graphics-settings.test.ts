@@ -154,6 +154,27 @@ test('the registered Simulated turf page row takes its named help; another page 
   }
 });
 
+test('the DLSS 5 rows name their conditions; the page row only, and the page\'s rows ride on its card', () => {
+  const settings = readGraphicsSettings(page, menu).flatMap(group => group.settings);
+  const find = name => settings.find(setting => setting.name === name);
+  assert.deepEqual(find('DLSS 5').badges, ['With a DLSS 5 file']);
+  // (the page's rows, the preset and the model among them, are on the DLSS 5 settings row's line and have no card of their own:
+  // the model's own condition is not the row's, which shows whenever DLSS 5 is On)
+  assert.deepEqual(find('DLSS 5 settings').badges, ['While DLSS 5 is On']);
+  assert.equal(find('DLSS 5 settings').restart, false);
+  assert(!find('DLSS 5 preset') && !find('DLSS 5 model'));
+  for (const named of ['DLSS 5 preset (Default:', 'DLSS 5 model (Auto, NVIDIA, FP16:', 'a change to it waits for the game to start again'])
+    assert(find('DLSS 5 settings').choices.includes(named), named);
+  assert.throws(() => readGraphicsSettings(page.replace("Shown only with NVIDIA's `nvngx_dlssnr.dll`", 'With'), menu),
+    /no condition for DLSS 5,/);
+  assert.throws(() => readGraphicsSettings(page.replace('Opens the DLSS 5 page (shown while DLSS 5 is On;', 'Opens the DLSS 5 page (('), menu),
+    /no condition for DLSS 5 settings/);
+  // (gpu/vk/menu/dlss5.cpp registers it: a page row with no option pointer)
+  const [from, to] = ['.opens = "dlss5_settings"', '.opens = "other_page"'];
+  assert(menu.includes(from), from);
+  assert.throws(() => readGraphicsSettings(page, menu.replace(from, to)), /coverage mismatch at DLSS 5 settings/);
+});
+
 test('the menu table reader joins C strings, reads escapes and skips comments', () => {
   const rows = readMenuRows(`Row rows[] = {
     // {TAB_GRAPHICS, "Commented out", &opts.x},

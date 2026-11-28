@@ -85,6 +85,7 @@ std::atomic<int> grass_distance_now{0};   // (vk_menu.cpp: the Grass distance ro
 /* ROW */
 unsigned available = (1u << ur::kUpscalers) - 1;
 int upscaler() { return available & ur::bit(opts.dlss) ? opts.dlss : (int)ur::GAME; }
+int upscaler_row() { return upscaler(); }   // (no Streamline here: nothing waits for the restart)
 unsigned upscalers_available() { return available; }
 bool row_fixed(const int*) { return false; }
 struct Out { uint32_t w, h; };
@@ -132,6 +133,8 @@ int output_pick;
 std::string output_want, output_saved_name;
 std::string output_id_key(const char* text) { return text; }
 std::string output_name_key(const char* text) { return text; }
+std::string dlss5_custom_text() { return {}; }   // (menu/dlss5.cpp: the DLSS 5 Custom set's options line, none here)
+void dlss5_custom_read(const char*) {}
 bool output_forced() { return false; }
 bool can_outputs() { return false; }
 void output_chosen() { CHECK(false); } // No playback-device row is exercised by this fixture.

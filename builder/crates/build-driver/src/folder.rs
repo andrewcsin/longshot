@@ -48,6 +48,14 @@ fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(&b) || b.starts_with(&a)
 }
 
+/// Whether `inner` is `outer` or inside it.
+fn within(inner: &Path, outer: &Path) -> bool {
+    compared(inner).starts_with(compared(outer))
+}
+
+/// The builder's own folder in [`check_places`]: the only one a game folder may be inside.
+pub const TOOLS: &str = "tools folder";
+
 /// Where a build writes is apart from what it must not touch: the game folder `out` from the builder's own folders
 /// (`builder`: the work folder, the store, the tools: a clean-up of one would take the other), and both `out` and
 /// the work folder from the player's game files (a dump's folders, either way round: linking its romfs into a game
@@ -55,7 +63,10 @@ fn overlap(a: &Path, b: &Path) -> bool {
 /// inside either).
 pub fn check_places(out: &Path, work: &Path, builder: &[(&str, &Path)], game: &GameSource) -> Result<()> {
     for (what, dir) in builder {
-        if overlap(out, dir) {
+        // (the tools folder may hold the game folder: a source tree's build-linux/game; only a game folder holding
+        // the tools would take them in its clean-up)
+        let clash = if *what == TOOLS { within(dir, out) } else { overlap(out, dir) };
+        if clash {
             return Err(Error::player(
                 "game_folder_overlaps",
                 format!(
@@ -242,7 +253,7 @@ pub fn after_swap(out: &Path, remove: &[String], romfs_dir: crate::stages::Romfs
 pub fn index_removals(out: &Path, remove: &[String], romfs_dir: crate::stages::RomfsDir) -> Vec<String> {
     let mut gone = Vec::new();
     for rel in remove.iter().filter(|r| fsx::relative_ok(r)) {
-        let p = out.join(rel);
+        let p = build_core::game_layout::data(out).join(rel);
         if p.is_file() && std::fs::remove_file(&p).is_ok() {
             gone.push(rel.clone());
         }
@@ -616,7 +627,7 @@ fn writable(mut p: std::fs::Permissions) -> std::fs::Permissions {
 
 /// The language a game folder was built in: the code line of its language.txt.
 pub fn folder_language(out: &Path) -> Option<&'static str> {
-    let text = std::fs::read_to_string(out.join("language.txt")).ok()?;
+    let text = std::fs::read_to_string(build_core::game_layout::config(out).join("language.txt")).ok()?;
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -639,7 +650,11 @@ pub fn language_text(code: &str) -> String {
 
 /// The game folder's `longshot_options.ini`, which the game's menu also writes.
 pub fn options_path(out: &Path) -> PathBuf {
-    out.join("longshot_options.ini")
+    if build_core::game_layout::organized(out) {
+        out.join("config/build.ini")
+    } else {
+        out.join("longshot_options.ini")
+    }
 }
 
 const COMPILE_KEY: &str = "compile_shaders";
@@ -756,6 +771,9 @@ pub struct Stamp {
     /// The mods that need a build, when the Mod API gives their stamp (crate::play::mods_stamp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mods: Option<String>,
+    /// The ExeFS patches the profile's enabled manifest mods have (crate::play::patches_stamp): empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub patches: String,
 }
 
 impl Record {
@@ -1167,6 +1185,9 @@ mod tests {
         assert!(check_places(&game, &work, &[("work folder", &work)], &nup).is_ok());
         assert!(check_places(&work.join("game"), &work, &[("work folder", &work)], &nup).is_err());
         assert!(check_places(&d, &work, &[("store", &d.join("store"))], &nup).is_err());
+        // (a source tree's game folder is inside its tools; a game folder holding the tools is refused)
+        assert!(check_places(&d.join("tree/build-linux/game"), &work, &[(TOOLS, &d.join("tree"))], &nup).is_ok());
+        assert!(check_places(&d, &work, &[(TOOLS, &d.join("tree"))], &nup).is_err());
         // (a .nup beside the game folder is fine; inside the game folder or the work folder it is not)
         assert!(check_places(&d.join("dl/Longshot"), &work, &[], &nup).is_ok());
         assert!(check_places(&d.join("dl"), &work, &[], &nup).is_err());

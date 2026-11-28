@@ -47,16 +47,29 @@ sequenceDiagram
 
 A command line it does not take (an argument that is not valid Unicode among them) is exit status 2, said on stderr, and with `--output json` as an `error` event too (`usage`).
 
+For launcher-managed Play and Reload, the launcher's builder command sets
+`LONGSHOT_LAUNCHER_STARTUP=1`. The builder passes this to a windowed game only when its build
+record advertises `launcher_startup`. The game runs the normal preparation without the built-in
+loading screen, then shows its window as it sends its first frame. Standalone launches and older
+builds use their usual startup.
+
 ## The events
 
 | `type` | Fields | When |
 |---|---|---|
 | `stage` | `stage`, `text` | A step begins. `text` is the builder's sentence for it. |
 | `progress` | `stage`, `fraction` (0 to 1, the step's own), `overall` (0 to 1, the whole build's) | As a step goes. |
+| `build_plan` | `stages` (ordered array of stage IDs), `eta_deferred` (bool), `shaders_cached` (bool) | The builder's plan before work starts. `eta_deferred` indicates the builder controls when timing is available. `shaders_cached` records the initial cache check, which the builder verifies after installing the rebuilt files. |
+| `build_progress` | `fraction` (0 to 1), `seconds` (estimated seconds left) | The estimate across the whole plan. A zero `seconds` value before completion means the ETA is still unavailable. The ETA appears after at least ten seconds and once the active stage has enough timing evidence. A standalone build reports 1 before `done`. A play-triggered build still has a handoff after `done`. |
+| `play_plan` | `rebuild` (reason, or `null`) | The fast check found whether Play or a game-requested reload needs a build. A rebuild is followed by `build_plan` if build setup succeeds. |
+| `game_starting` | — | The builder negotiated launcher-managed startup and is about to spawn the game. |
+| `startup_progress` | `stage` (`shaders` or `pipelines`), `permille` (0 to 1000), optional `seconds` | The builder forwards renderer startup progress from the game. The percentage and estimate cover the remaining game startup work reported by the renderer. |
+| `game_ready` | — | The game window thread has revealed the window as the first game frame is handed to the renderer. |
+| `game_started` | — | The builder successfully spawned the game. Managed launches complete the handoff at `game_ready`. |
 | `compile_plan` | `changed`, `total` | Once the compile knows how many units it compiles of all of them (the others come from the store). |
 | `unit` | `name`, `seconds`, `result`: `compiled`, `cached`, `retried` (compiled again alone after failing among others) or `failed` | A unit of the compile done. |
 | `eta` | `seconds` | The compile's time left, from what earlier builds took on this PC. |
-| `log` | `text` | A line of the build's log ("details"). |
+| `log` | `text`, optional `level`, `target`, `code`, `fields`, `source` (`builder`, `tool`, or `game`) and `stream` (`stdout` or `stderr`) | A diagnostic. Traced CLI and build-worker events include severity and Rust target. Compiler failures include the unit name and retry status. Raw game and tool diagnostics retain their stream. Each diagnostic occupies one physical line even when its message contains newlines. The `fast_check` event includes numeric `elapsed_ms`, boolean `rebuild`, and string `reason` in `fields`. Game output is wrapped as log events while startup progress is forwarded directly. |
 | `warning` | `code`, `text` | Something the player may want to know or fix, that does not stop the build. |
 | `check` | `ok`, `build` (main's build id, short), `text` | `longshot-builder check`'s answer. |
 | `stamps` | `stamps`: `{"compiler": ..., "translator": ...}` (the SHA-256 of tools.lock's compiler, sysroot and `cpm` lines; the shader translator's stamp, the renderer's `LONGSHOT_SHADER_STAMP`) | `longshot-builder stamps`'s answer: what a launcher keys a game folder's shader caches by (two builders with the same two keep each other's). A build writes both into `longshot_version.txt` (`compiler_stamp=`, `translator_stamp=`). |
@@ -82,6 +95,10 @@ A command line it does not take (an argument that is not valid Unicode among the
 shares). `tools` comes first, and only on a
 release's first run (any command but `sources`): the tools and sources the program carries unpacked into the
 per-user cache, seconds on an SSD and a minute or so on a hard drive, with no `progress`; its `overall` is 0.
+Use `build_progress` for the current build's total percentage and ETA. The builder starts with local build
+history where available, then updates the estimate from object-cache checks, the compiler's live ETA and
+measured progress during the build. The launcher's countdown can expire while a stage has no new estimate.
+The progress event below remains available to older launchers and to displays of individual stages.
 `overall` places a step's progress in the whole
 build by its usual share of the time (read 0 to 0.15, lift to 0.26, compile to 0.87, finish to 1), so one bar can show
 it; `shaders`, the built game preparing its shaders after the build's times, keeps `overall` at 1 and has its own
@@ -119,7 +136,7 @@ code the builder can say is in this table, and only those (`build-driver/tests/c
 | `fetch`, `self-update` | `release_unreachable` (the forge did not answer, or no curl), `no_such_release`, `no_release_on_channel`, `release_refused` (its `SHA256SUMS` not signed by a key the builder trusts, or a file not the one it names), `no_builder_in_release` (no `longshot-builder` manifest for the platform: a make_game.py release), `download_failed` (the full file, after any delta failed), `cancelled`, `fetch_failed` (a file of the version folder that could not be written), `self_update_failed` (the new version does not run here, or could not take the program's place) |
 | `mod` | `mod_tooling_missing` (this builder has no mod tooling: the Mod API's crate is not built in; exit status 125) |
 | `steam-shortcut` | `steam_not_found` (no Steam library for this user), `steam_library_unreadable` (a `shortcuts.vdf` that doesn't read whole, or a link that can't be followed: left as it is), `steam_name_taken` (a tile of that name it did not make), `steam_still_running` (`--quit-steam`, and Steam didn't quit) |
-| Warnings | `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `translation_damaged` (a lifted unit's text came out different when made again, so the PC changed it; compiled again), `upscaler_dropped` (an update leaves out an upscaler whose license is not accepted for its files: none in the profile, a vendor's new pin, an update for no profile without `--accept-licenses`), `romfs_copied`, `romfs_folder_kept` (a `romfs` folder the builder did not make is in a game folder built from a .nup: the game reads it first), `no_npdm`, `prompts_ring`, `prompts_hint`, `prompt_picture_missing`, `prompt_picture_size`, `prompts_textures` (a texture the prompts draw on is not the size or format the builder knows: the game keeps its own icons), `game_file_missing`, `game_file_changed` (`verify`: a file the build put in the game folder is gone, or not its bytes), `game_files_unchecked` (`verify`: files an older builder noted without a SHA-256), `steam_running` (`steam-shortcut`: Steam runs, and shows the change once it starts again), `renhdrum_not_built` (`from-source`: no archiver on this PC for RenHDrum's C; the running builder's library goes in, or none), `mod_needs_import` (a mod in the profile's `mods/` is in an emulator's layout, bare `romfs`, `exefs` or `cheats` with no `mod.json`: left out until `Longshot.exe mod import` makes it a Longshot mod; said by a build or an update of a profile, and by play at each start, [mods](mods.md#one-mod-format)), `confirm_declined` (a question for the player, such as trusting a mod's code, could not be asked: no window with this `--output`, or none could open; it was declined) |
+| Warnings | `romfs_files_damaged` (`extract-romfs` found damaged files in the original package), `slow_disk`, `low_disk_space`, `asset_not_made` (the game shows its own text, prompts or shaders without it), `shaders_not_prepared` (the game prepares them at its first start), `translation_damaged` (a lifted unit's text came out different when made again, so the PC changed it; compiled again), `upscaler_dropped` (an update leaves out an upscaler whose license is not accepted for its files: none in the profile, a vendor's new pin, an update for no profile without `--accept-licenses`), `romfs_copied`, `romfs_folder_kept` (a `romfs` folder the builder did not make is in a game folder built from a .nup: the game reads it first), `no_npdm`, `prompts_ring`, `prompts_hint`, `prompt_picture_missing`, `prompt_picture_size`, `prompts_textures` (a texture the prompts draw on is not the size or format the builder knows: the game keeps its own icons), `game_file_missing`, `game_file_changed` (`verify`: a file the build put in the game folder is gone, or not its bytes), `game_files_unchecked` (`verify`: files an older builder noted without a SHA-256), `steam_running` (`steam-shortcut`: Steam runs, and shows the change once it starts again), `renhdrum_not_built` (`from-source`: no archiver on this PC for RenHDrum's C; the running builder's library goes in, or none), `mod_needs_import` (a mod in the profile's `mods/` is in an emulator's layout, bare `romfs`, `exefs` or `cheats` with no `mod.json`: left out until `Longshot.exe mod import` makes it a Longshot mod; said by a build or an update of a profile, and by play at each start, [mods](mods.md#one-mod-format)), `confirm_declined` (a question for the player, such as trusting a mod's code, could not be asked: no window with this `--output`, or none could open; it was declined), `log_unavailable` (`build`, `update`: the build log could not be written; the build goes on), `play_notice` (`play`: an error told to the player, as a warning with `--output json`) |
 
 ## Exit status
 

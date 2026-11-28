@@ -58,15 +58,15 @@ def rejoin(words):
 
 
 def host_commands(plan_text):
-    """[(source, command)] of the plan's units whose source is the host's C"""
+    """[(source, command)] of the plan's units whose source is the host's C or the game's (game/: its C and C++)"""
     out, lines = [], plan_text.splitlines()
-    host = os.path.join(ROOT, "host") + os.sep
+    dirs = tuple(os.path.join(ROOT, d) + os.sep for d in ("host", "game"))
     for i, line in enumerate(lines):
         if not line.startswith(FATES) or i + 1 >= len(lines) or not lines[i + 1].startswith("    "):
             continue
         cmd = rejoin(lines[i + 1].split())
         src = next((a for a in cmd if a.endswith((".c", ".cpp")) and not a.startswith("-")), None)
-        if src and os.path.normpath(src).startswith(host):
+        if src and os.path.normpath(src).startswith(dirs):
             out.append((src, cmd))
     return out
 
@@ -89,6 +89,8 @@ def main(argv=None):
     p.add_argument("--work", required=True, help="a scratch folder (its gen/ and build/ are made again)")
     p.add_argument("--cargo", default="cargo")
     p.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    p.add_argument("--launcher", help="a program each compile runs under, e.g. ccache (CI: ccache, with CCACHE_BASEDIR "
+                                      "the checkout and --work in it, so the commands are the same every run)")
     a = p.parse_args(argv)
     work = os.path.abspath(a.work)
     synthetic_gen(work)
@@ -104,7 +106,8 @@ def main(argv=None):
         return 1
 
     def one(unit):
-        r = subprocess.run(syntax_only(unit[1]), capture_output=True, text=True, errors="replace")
+        cmd = syntax_only(unit[1])
+        r = subprocess.run(([a.launcher] if a.launcher else []) + cmd, capture_output=True, text=True, errors="replace")
         return unit[0], r.returncode, r.stdout + r.stderr
 
     failed = 0

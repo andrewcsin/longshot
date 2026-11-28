@@ -167,6 +167,8 @@ pub extern "C" fn game_init() -> c_int {
 pub extern "C" fn game_shutdown() {
     runtime::shutdown();
     settings_now::flush();
+    // (HOS_CLOTH_DECLINES: the cloth's last counts in the log)
+    cloth::end();
 }
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).

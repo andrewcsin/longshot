@@ -91,8 +91,9 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
 **Libraries.** serde, serde_json, thiserror and toml, as the builder. Also:
 
 - `oxc_*` =0.157.0 (`script`): the TypeScript compiler the C build already linked, the same release and options.
-- `cc` (`script`'s build dependency): compiles the vendored QuickJS-ng C for each target with the right compiler and
-  flags (`x86_64-pc-windows-gnullvm` included), which a hand-written `build.rs` would get wrong.
+- `cc` (`script`'s and `cloth`'s build dependency): compiles the vendored QuickJS-ng C, and the cloth kernels' C++
+  (`game/crates/cloth/kernels`), for each target with the right compiler and flags (`x86_64-pc-windows-gnullvm`
+  included), which a hand-written `build.rs` would get wrong.
 
 - `oxc_formatter` and `oxc_formatter_core` (`mod-format`): oxc's formatter, oxfmt's engine, so the builder's `mod format`
   needs no Node. oxc does not

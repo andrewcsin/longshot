@@ -33,6 +33,7 @@ members = [
     "game/crates/guest",
     "game/crates/host-sys",
     "game/crates/game-core",
+    "game/crates/cloth",
     "game/crates/site-table",
     "game/crates/game-sites",
     "game/crates/schema",
@@ -103,6 +104,7 @@ launcher-profile = { path = "builder/crates/launcher-profile" }
 guest = { path = "game/crates/guest" }
 host-sys = { path = "game/crates/host-sys" }
 game-core = { path = "game/crates/game-core" }
+cloth = { path = "game/crates/cloth" }
 game-sites = { path = "game/crates/game-sites" }
 schema = { path = "game/crates/schema" }
 content = { path = "game/crates/content" }
@@ -200,7 +202,8 @@ oxc_resolver = { version = "=11.24.3", default-features = false }
 # is, and the oxc crates it shares with the compiler are patched to the same tag below, so the binary holds one copy)
 oxc_formatter = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0", default-features = false }
 oxc_formatter_core = { git = "https://github.com/oxc-project/oxc", tag = "crates_v0.157.0" }
-# (script's build dependency: QuickJS-ng's C compiled for each target, game/DESIGN.md "Libraries")
+# (script's and cloth's build dependency: QuickJS-ng's C and the cloth kernels' C++ compiled for each target,
+# game/DESIGN.md "Libraries")
 cc = "=1.2.41"
 # (longshot-game: the mods' Ogg Vorbis sounds, decoded whole and streamed a packet at a time; pure, safe Rust, no C,
 # game/DESIGN.md "Libraries")

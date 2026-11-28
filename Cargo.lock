@@ -755,6 +755,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloth"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "game-sites",
+ "guest",
+ "host-sys",
+]
+
+[[package]]
 name = "clru"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1797,6 +1807,7 @@ dependencies = [
 name = "game-core"
 version = "0.1.0"
 dependencies = [
+ "cloth",
  "game-sites",
  "guest",
  "host-sys",
@@ -3052,6 +3063,7 @@ name = "longshot-game"
 version = "0.1.0"
 dependencies = [
  "api",
+ "cloth",
  "content",
  "effect-compiler",
  "game-core",

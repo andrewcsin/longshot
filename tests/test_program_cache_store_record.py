@@ -14,7 +14,8 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
 - a record of another store than the cache's head names (a write of it that failed), a relative record, one with a control
   character (a NUL, a DEL) or a blank line after it: taken as none, so the same as no record;
 - the record naming the default store and that store's files deleted (the launcher's Free up space), or its folder: as main,
-  made again, the file starts over, the record names the new store, the next start is warm;
+  made again, the file starts over, the record names the new store, the next start is warm; also with LOCALAPPDATA in
+  another case after the folder is deleted (Windows);
 - the record naming a store outside the default folder, out of reach this run (its pack not there: a drive not mounted, an
   empty mount point, the store's files deleted with its lock left; its index missing or empty; its ids zeroed; a lookup that
   fails: no access, on Linux and not as root): the file kept byte for byte, no store opened, this run without the cache,
@@ -33,8 +34,8 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
   the file of a store started over; a cache of another stamp starts over; a store that does not open: kept, lock held (as
   main).
 
-Broken variants that must fail, each in the case it names (the runner credits a variant only when that case fails): the
-recorded default store probed (its deletion kept); a record with a blank line taken; a record with a DEL taken; the writer
+Broken variants that must fail, each in the case it names (the runner credits a variant only when that case fails):
+the default's name compared with its case (Windows); the recorded default store probed (its deletion kept); a record with a blank line taken; a record with a DEL taken; the writer
 taking a DEL (Linux); a Linux record ending in a backslash taken; the record's own spelling not put in its form (Linux); a
 missing folder resolved only when all of it is there (Linux); a link
 ending in a backslash recorded by its target (Linux); a recorded store out of reach started over; a folder with no record
@@ -374,6 +375,18 @@ def run_cases(exe, tmp):
         o = c.start()
         check("the default store's %s deleted, the next start: warm (2 keys kept)" % label,
               o.get("keys") == "2" and "another shader store" not in o["log"], o)
+    # (d4d) Windows: the record written with LOCALAPPDATA in one case, the default folder deleted whole, the next start with
+    # LOCALAPPDATA in another case: the same folder (the file system ignores case): as main, made again, the file starts over
+    if WINDOWS:
+        c = Case(exe, tmp, "default-case")
+        b = c.store(c.default)
+        cache_file(c.cache / "longshot_programs.bin", b)
+        c.start()   # (the record, through LOCALAPPDATA as it is)
+        shutil.rmtree(c.default)
+        other_case = c.env["LOCALAPPDATA"].swapcase()
+        o = c.start(LOCALAPPDATA=other_case)
+        check("the default folder deleted, LOCALAPPDATA in another case: as main, made again, the file starts over",
+              o.get("keys") == "0" and "prepared again" in o["log"] and (c.default / "spirv.pack").is_file(), (o, c.record()))
     # (d4c) the default named through a spelling with "/." (Linux: XDG_CACHE_HOME=<cache>/.), its folder deleted: as main
     if not WINDOWS:
         c = Case(exe, tmp, "default-dot")
@@ -623,6 +636,10 @@ def run_cases(exe, tmp):
 
 # (what is broken, the cut's exact text, what replaces it): each must make a case fail
 BROKEN = [
+    ("the default's name compared with its case (Windows)",
+     "    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, TRUE) == CSTR_EQUAL;",
+     "    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, FALSE) == CSTR_EQUAL;",
+     "LOCALAPPDATA in another case", WINDOWS),
     ("the recorded default store probed (its deletion kept as out of reach)", "if (rec_ok && !recorded_default) {",
      "if (rec_ok) {", "the default store's files deleted"),
     ("a record with a blank line after it taken",
@@ -634,7 +651,7 @@ BROKEN = [
     ("a Linux record ending in a backslash taken", "    if (s.back() == '\\\\') return r;", "",
      "a record ending in a backslash", not WINDOWS),
     ("the record's own spelling not put in its form (Linux)",
-     "(def_form == rec.folder || def_form == recorded_form(rec.folder))", "(def_form == rec.folder)",
+     "same_recorded_name(def_form, recorded_form(rec.folder)));", "false);",
      "a record spelled with /.", not WINDOWS),
     ("a missing folder resolved only when all of it is there (Linux)",
      "std::filesystem::weakly_canonical(p, real); !real) p = c;", "std::filesystem::canonical(p, real); !real) p = c;",
@@ -734,7 +751,7 @@ def main():
         if not args.no_variants:
             for i, (what, old, new, target, *runs) in enumerate(BROKEN):
                 if runs and not runs[0]:
-                    print("broken variant not run here (its case needs Linux, some as a user that is not root): " + what)
+                    print("broken variant not run here (its case is of another system, or needs Linux and a user that is not root): " + what)
                     continue
                 broken = text
                 for o, n in (old if isinstance(old, list) else [(old, new)]):   # (a list: several places changed together)

@@ -343,6 +343,20 @@ std::string recorded_form(const std::string& folder) {
         return std::string();
     }
 }
+/// Whether two folders in the record's form are one name: on Windows as its file systems compare names, without case
+/// (a LOCALAPPDATA spelled in another case is the same folder), elsewhere byte for byte
+bool same_recorded_name(const std::string& a, const std::string& b) {
+#ifdef _WIN32
+    if (a.empty() || b.empty() || a.size() > 32767 || b.size() > 32767) return a == b;
+    std::wstring wa(a.size(), L'\0'), wb(b.size(), L'\0');   // (one wide character a byte at most)
+    const int na = MultiByteToWideChar(CP_ACP, 0, a.data(), (int)a.size(), wa.data(), (int)wa.size());
+    const int nb = MultiByteToWideChar(CP_ACP, 0, b.data(), (int)b.size(), wb.data(), (int)wb.size());
+    if (na <= 0 || nb <= 0) return a == b;
+    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, TRUE) == CSTR_EQUAL;
+#else
+    return a == b;
+#endif
+}
 void write_store_record(uint32_t id, const std::string& folder) {
     const std::string where = recorded_form(folder);
     char head[16];
@@ -490,7 +504,9 @@ void disk_init() {
             try {
                 const std::string def = spirv_pack::default_dir();
                 const std::string def_form = recorded_form(def);   // (both in the record's form: one spelling each)
-                const bool same_name = !def_form.empty() && (def_form == rec.folder || def_form == recorded_form(rec.folder));
+                const bool same_name =
+                    !def_form.empty() && (same_recorded_name(def_form, rec.folder) ||
+                                          same_recorded_name(def_form, recorded_form(rec.folder)));
                 recorded_default = !def.empty() && (same_name || (std::filesystem::equivalent(std::filesystem::path(rec.folder),
                                                                                               std::filesystem::path(def), ec) &&
                                                                   !ec));

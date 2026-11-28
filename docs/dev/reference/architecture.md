@@ -181,9 +181,10 @@ shaders' preparation at the build, the launcher's Play), so the shaders are prep
 Every start that opens a store also writes its id and folder beside the cache (`longshot_shader_store.txt`), and a game
 started by itself (no `LONGSHOT_SHADER_STORE`) opens that folder first when the store there is the one the cache names.
 A cache whose record names a store outside the default folder that this start cannot reach whole (its pack or index not
-there or not readable) is left as it is and the start goes without it; with no record, another store in the recorded
-folder, or the default store's files deleted, the cache starts over against the store the start opened, as before, and
-the record is written.
+there or not readable) is left as it is and the start goes without it. Otherwise the start opens the default, as before: a
+cache whose head names the default store keeps its keys and gains a record; one that names another store (no record of
+it, another store now in the recorded folder, or the default store's files deleted and made again) starts over against
+the store the start opened, and the record is written.
 
 When shader preparation opens a shared pack larger than 8 GiB, it can compact it to at most
 6 GiB if no other current renderer has it open. Compaction keeps the most recently appended

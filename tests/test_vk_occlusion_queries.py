@@ -701,6 +701,39 @@ int main() {
         occ_host = nullptr;
         occ_end_buffer(S);
     }
+
+    // ---- the ring's size: within what a driver can count. Honeykrisp (Mesa's driver for Apple's GPUs, and Borealis,
+    // its fork) gives each query of a pool a counter of its own the first time it is begun, keeps it until the pool is
+    // destroyed, and has 32768 of them for all pools (AGX_MAX_OCCLUSION_QUERIES); past that, a draw's query fails to
+    // record and the submission loses the device. So the ring hands out at most 32768 distinct queries, and goes on
+    // handing them out round and round ----
+    {
+        for (auto& q : gpu) q = {};
+        for (auto& v : sent_in) v = 0;
+        occ_freeing.clear(), occ_pending.clear();
+        S = NvnState{};
+        occ_next_all = 0;
+        std::set<uint32_t> counted;
+        uint64_t handed = 0;
+        for (int i = 0; i < 400; i++) {   // (400 command buffers of one 256-draw run: 102400 queries)
+            begin(S, none);
+            value = 1000 + i;
+            reset();
+            auto q = draws((int)kOccRun);
+            for (uint32_t x : q) counted.insert(x);
+            handed += q.size();
+            report(0xB00, 2000 + i);
+            ran(q, std::vector<uint64_t>(q.size(), 1));
+            done_value = value;
+            occ_collect();
+            occ_end_buffer(S);
+        }
+        if (counted.size() > 32768)
+            std::fprintf(stderr, "the ring handed out %zu distinct queries: more than Honeykrisp's 32768 counters\n",
+                         counted.size());
+        CHECK(counted.size() <= 32768);
+        CHECK(handed == 400 * kOccRun);   // (no command buffer went without: the ring wrapped round)
+    }
     std::puts("PASS: occlusion counts: summed once their draws are done; visible when unknown, overflowed, with a colour draw, "
               "reported again (also within a tick), ahead of a stopped queue, split by another queue's queries, or from a draw "
               "that did not draw (an early return, vertex input not bound, task batches); one numbering for all queues; the "

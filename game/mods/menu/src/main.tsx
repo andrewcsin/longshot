@@ -95,11 +95,47 @@ const TABS_ONLY = laidOut([], (english) => english, null);
 type Rows = Readonly<Record<string, SettingsHostRow | null>>;
 const NO_ROWS: Rows = {};
 
+/** The rows rowsChanged said moved since the page's rows were last read, gathered until that read. */
+const moved = new Set<string>();
+host.rowsChanged.on((e) => {
+  for (const k of e.keys as readonly string[])
+    moved.add(k);
+});
+
+/** The page's rows last read: its keys (the list itself, useMemo's) and their rows; none while the menu is closed. */
+let lastRows: { keys: readonly string[] | null; rows: Rows } = { keys: null, rows: NO_ROWS };
+
+const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+/** The rows of `keys`. Read whole for another list of keys; for the same list again after a rowsChanged, only the rows
+ *  it said moved are read and the others kept: the game watched and compared them, so they are what a whole read would
+ *  give (the first key read with them, as a whole read's tells the renderer the page shown). A steady frame of a page
+ *  whose one row changed reads that row, not the page's every row. */
 function rowsOf(keys: readonly string[]): Rows {
-  if (!keys.length)
-    return NO_ROWS;
-  const got = host.rows(keys);
-  return Object.fromEntries(keys.map((k, i) => [k, got[i] ?? null]));
+  let rows: Rows;
+  if (!keys.length) {
+    rows = NO_ROWS;
+  } else if (lastRows.keys === keys && moved.size) {
+    const first = keys[0] as string;
+    const some = [first, ...[...moved].filter((k) => k !== first && hasOwn(lastRows.rows, k))];
+    const got = host.rows(some);
+    const out: Record<string, SettingsHostRow | null> = { ...lastRows.rows };
+    some.forEach((k, i) => { out[k] = got[i] ?? null; });
+    rows = out;
+  } else {
+    const got = host.rows(keys);
+    rows = Object.fromEntries(keys.map((k, i) => [k, got[i] ?? null]));
+  }
+  moved.clear();
+  lastRows = { keys, rows };
+  return rows;
+}
+
+/** No rows, the menu closed: the next open reads its page whole (another read, the tune bar's, may have taken a change
+ *  rowsChanged would have said). */
+function closedRows(): Rows {
+  lastRows = { keys: null, rows: NO_ROWS };
+  return NO_ROWS;
 }
 
 interface RowProps {
@@ -436,7 +472,7 @@ function Menu() {
   const laid = kept(laidBefore.current, useHost(() => ({ page, label, decls: menuOpen ? declsOf(page) : TABS_ONLY }), [],
     [page, label, generation, menuOpen]));
   const keys = useMemo(() => (laid.page === MODS_TAB ? [] : pageKeys(laid.decls, laid.page)), [laid]);
-  const drawn = kept(drawnBefore.current, useHost(() => ({ ...laid, rows: menuOpen ? rowsOf(keys) : NO_ROWS }), host.rowsChanged,
+  const drawn = kept(drawnBefore.current, useHost(() => ({ ...laid, rows: menuOpen ? rowsOf(keys) : closedRows() }), host.rowsChanged,
     [laid, keys, menuOpen]));
   const { decls, rows } = drawn;
 

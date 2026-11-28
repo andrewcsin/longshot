@@ -101,7 +101,7 @@ void color_cases(){
 namespace upscaler_rows = mkwvk::upscaler_rows;
 using VkFormat=int;
 constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32=122,VK_FORMAT_R16G16B16A16_SFLOAT=97;
-struct Texture{int format=122;};
+struct Texture{int format=122;uint64_t gpu=0;uint32_t id=1;};
 bool tone=false,enabled=false;unsigned fg=0;uint64_t frame=10;
 struct {int framegen=2;} opts;
 bool scene_tonemap_on(){return tone;}
@@ -110,6 +110,7 @@ bool fsr3_wanted(){return false;}
 namespace fsr3fi {unsigned frames_wanted(){return fg;}}
 uint64_t texture_frame_no(){return frame;}
 uint64_t texture_destroy_generation(){return 1;}
+bool texture_alive(const Texture*,uint64_t,uint32_t){return true;}   // (the depth texture is still there: the scene's)
 bool memory_read_as_submitted(uint64_t,float* c,size_t n){
  memset(c,0,n);c[0x120/4]=1280;c[0x124/4]=720;c[0xa8/4]=-1;return true;
 }

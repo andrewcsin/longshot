@@ -34,6 +34,8 @@ GRAPHICS = [
     ("Post-processing", ["ReShade preset", "Compare ReShade Preset", "User preset file", "Rescan ReShade presets"]),
     ("Detail", ["Anisotropic filtering", "Shadow resolution"]),
     ("GPU and memory", ["GPU device"]),
+    ("Ray traced lighting", ["Ray tracing", "Ambient occlusion", "Sun shadows", "Light shadows", "Traced ambient",
+                              "Bounce light"]),
 ]
 
 

@@ -141,6 +141,9 @@ bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now);
 /// (longshot) Whether t, listed at gpu, is still that texture with that image: not destroyed since (t is only compared until
 /// it is found, so a freed one is never read). Replay thread
 bool texture_alive(uint64_t gpu, const Texture* t, VkImage image);
+/// (miojo) Whether t is still in the registry at gpu as the texture made as id: not destroyed since. Where
+/// texture_destroy_generation moved for any texture at all, this tells one texture apart (a pointer alone could be a new one's)
+bool texture_alive(const Texture* t, uint64_t gpu, uint32_t id);
 // (longshot, RX_VK_FRAME_TRACE: time no other column has; totals in ns, the trace takes their differences)
 int64_t texture_readback_wait_ns();   // (a read-back's submit and wait for the GPU: the write-backs before an eviction)
 void texture_step_times(int64_t out[8]);

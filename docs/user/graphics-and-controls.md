@@ -131,6 +131,12 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Simulated turf | Opens the area's six-row simulated-turf page: Use global multipliers; Fade start; Turf density; Minimum blades; Far power; Reset current area. With global multipliers on, the four value rows become multipliers of each area's installed profile. Fade start and Minimum blades can both be 0 for no simulated turf. Changes apply at once and save per area in `sim_turf_settings.ini`. | Each area's installed profile |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
+| | Ray tracing | Experimental. Off, On: builds the scene for ray tracing on RTX-class cards, so the ambient occlusion and the shadows below are traced. Applies after a restart | Off |
+| | Ambient occlusion | 0% to 100%, in steps of 10: soft contact shadows in corners and under objects, from the scene's depth, or with Ray tracing on the game's own occlusion traced against its geometry. Needs the DLSS or DLAA upscaler | 0% |
+| | Sun shadows | 0% to 100%, in steps of 10: experimental. The sun's shadows traced as well, sharp where things touch, added to the game's own. 0: the game's alone. Needs Ray tracing on and the DLSS or DLAA upscaler | 0% |
+| | Light shadows | 0% to 100%, in steps of 10: experimental. Shadows for the lamps nearby (lanterns, torches, a fairy), which the game lights without any. Their darkness is an estimate. Needs Ray tracing on and the DLSS or DLAA upscaler | 0% |
+| | Traced ambient | 0% to 100%, in steps of 10: experimental. The game's ambient light follows how much sky each place sees: darker under eaves, in alleys and indoors. Needs Ray tracing on and the DLSS or DLAA upscaler | 0% |
+| | Bounce light | 0% to 100%, in steps of 10: light bounced once off the surfaces in view: a lit wall tints the ground beside it. Needs Ray tracing on and the DLSS or DLAA upscaler | 0% |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |

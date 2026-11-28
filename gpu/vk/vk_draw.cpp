@@ -59,6 +59,7 @@
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
 #include "reshade/fx_runtime.h"
 #include "vk_fsr3fi.h"     // (frames_wanted)
+#include "vk_rt.h"         // (miojo: ray tracing's structures for the scene, vk_rt.cpp)
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
 #include "reactive_policy.h"
@@ -4493,6 +4494,30 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                 return {cur->stream, at, n};
             }
         }
+        {   // (miojo, a test: RX_VK_POKE="<hex offset>:<float>,..." writes those floats over the lit draws' frame buffer, the
+            // fragment stage's uniform buffer 3 of 16960 bytes, as the shaders read it: to find what each field does)
+            static const std::vector<std::pair<uint32_t, float>> pokes = [] {
+                std::vector<std::pair<uint32_t, float>> v;
+                for (const char* e = getenv("RX_VK_POKE"); e && *e;) {
+                    char* end = nullptr;
+                    const uint32_t off = (uint32_t)strtoul(e, &end, 16);
+                    if (!end || *end != ':') break;
+                    const float f = strtof(end + 1, &end);
+                    v.push_back({off, f});
+                    e = *end == ',' ? end + 1 : "";
+                }
+                return v;
+            }();
+            if (!pokes.empty() && st.nvn_stage == 1 && index == 6 && u.size == 16960) {
+                const uint64_t at = stream_alloc(n, align);
+                if (at != UINT64_MAX) {
+                    memory_read_as_submitted(u.addr, cur->mapped + at, n);
+                    for (const auto& pk : pokes)
+                        if (pk.first + 4 <= n) std::memcpy(cur->mapped + at + pk.first, &pk.second, 4);
+                    return {cur->stream, at, n};
+                }
+            }
+        }
         // (updates the stream made to this range in this submission or ones still in flight: a copy with them in)
         // (room first: the overlay copies into the stream's mapping, which a move to a bigger stream in the middle would change)
         if (stream_reserve(n, align))
@@ -5207,6 +5232,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const bool depth_img = view && is_depth_texture(tex);
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
                 if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
+                {   // (miojo, a test: RX_VK_NO_AMBIENT, bit 0 the fragment stages' cube textures, bit 1 their 3D ones, bit 2
+                    // their 2D arrays: the empty texture in their place, to see what of the game's light comes from them)
+                    static const int no_ambient = getenv("RX_VK_NO_AMBIENT") ? atoi(getenv("RX_VK_NO_AMBIENT")) : 0;
+                    if (no_ambient && view && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT &&
+                        (((no_ambient & 1) && vt == VK_IMAGE_VIEW_TYPE_CUBE) || ((no_ambient & 2) && vt == VK_IMAGE_VIEW_TYPE_3D) ||
+                         ((no_ambient & 4) && vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)))
+                        view = VK_NULL_HANDLE;
+                }
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
@@ -8703,6 +8736,8 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
     for (int v = 0; v < 4 && n < 1800; v++)
         if (s.vbuf[v].address) n += snprintf(line + n, sizeof line - n, " vb%d=%llx/%llu/s%u", v, (unsigned long long)s.vbuf[v].address,
                                              (unsigned long long)s.vbuf[v].size, s.vstream[v].stride);
+    n += snprintf(line + n, sizeof line - n, " prim%d cull%d front%d blend%x dt%d dw%d", (int)d.prim, (int)s.poly.cull, (int)s.poly.front,
+                  (unsigned)s.color.blend_en, (int)s.ds.dt, (int)s.ds.dw);
     n += snprintf(line + n, sizeof line - n, " va");
     for (int i = 0; i < s.nvattr && i < 16 && n < 1800; i++) {
         const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[i]);
@@ -8717,6 +8752,148 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
         for (int u = 0; u < 16 && n < 1900; u++)
             if (s.ssbo[ns][u].addr) n += snprintf(line + n, sizeof line - n, " s%d=%llx/%llu", u, (unsigned long long)s.ssbo[ns][u].addr,
                                                   (unsigned long long)s.ssbo[ns][u].size);
+    }
+    {   // (miojo, the local lights: a traced frame's first lit draw's fragment uniform buffers, whole, as files to read)
+        static std::atomic<uint64_t> dumped{0};
+        // (RX_VK_DUMP_PROG=<key>: that program's first draw instead)
+        static const uint64_t want = getenv("RX_VK_DUMP_PROG") ? strtoull(getenv("RX_VK_DUMP_PROG"), nullptr, 16) : 0;
+        if ((want ? p.key == want : !s.ds.dw && s.ds.dt && !d.mesh) && at.n && at.depth && dumped.exchange(f) != f)
+            for (int u = 0; u < 8; u++) {
+                const uint64_t size = s.ubo[1][u].size;
+                std::vector<uint8_t> all((size_t)size);
+                if (size < 512 || size > (1u << 20) || !memory_read_as_submitted(s.ubo[1][u].addr, all.data(), all.size())) continue;
+                char name[64];
+                snprintf(name, sizeof name, "ubo_f%llu_u%d.bin", (unsigned long long)f, u);
+                if (FILE* o = fopen(name, "wb")) fwrite(all.data(), 1, all.size(), o), fclose(o);
+            }
+        if ((want ? p.key == want : !s.ds.dw && s.ds.dt && !d.mesh) && at.n && at.depth && dumped.load() == f) {
+            static std::atomic<uint64_t> stored{0};
+            if (stored.exchange(f) != f)
+                for (int u = 0; u < 16; u++) {
+                    const uint64_t size = std::min<uint64_t>(s.ssbo[1][u].size, 2u << 20);
+                    std::vector<uint8_t> all((size_t)size);
+                    if (size < 64 || !memory_read_as_submitted(s.ssbo[1][u].addr, all.data(), all.size())) continue;
+                    char name[64];
+                    snprintf(name, sizeof name, "ssbo_f%llu_s%d.bin", (unsigned long long)f, u);
+                    if (FILE* o = fopen(name, "wb")) fwrite(all.data(), 1, all.size(), o), fclose(o);
+                }
+        }
+    }
+    {   // (miojo, the path tracing census: the object's buffer, vertex uniform buffer 1, its first 0x70 bytes as floats, a line of its own)
+        float o[28];
+        char t[512];
+        int m = snprintf(t, sizeof t, "vk: obj-trace prog %016llx n%d u1=%llx", (unsigned long long)p.key, d.count, (unsigned long long)s.ubo[0][1].addr);
+        if (s.ubo[0][1].size >= sizeof o && memory_read_as_submitted(s.ubo[0][1].addr, o, sizeof o)) {
+            for (int k = 0; k < 28; k++) m += snprintf(t + m, sizeof t - m, " %.4g", o[k]);
+            logf("%s", t);
+        }
+        // (miojo, the materials' census: the fragment stage's textures, their sizes and formats, and the vertex attributes)
+        if (p.key == 0xffb53ed102dd9908ull) {   // (the world's main program: where is its material array's layer?)
+            {   // (the object's number and the storage buffers both stages see; the big table's start, once a traced frame)
+                char big[3600];
+                uint32_t o[20] = {};
+                memory_read_as_submitted(s.ubo[0][1].addr, o, sizeof o);
+                int q = snprintf(big, sizeof big, "vk: id-trace n%d id %u %u %u %u |", d.count, o[12], o[14], o[19], o[23 % 20]);
+                for (int st = 0; st < 2; st++)
+                    for (int u = 0; u < 16; u++)
+                        if (s.ssbo[st][u].addr) q += snprintf(big + q, sizeof big - q, " st%d.s%d=%llx/%llu", st, u, (unsigned long long)s.ssbo[st][u].addr, (unsigned long long)s.ssbo[st][u].size);
+                logf("%s", big);
+                for (int which = 0; which < 2; which++) {   // (the table's entry by each candidate number)
+                    const uint32_t id = which ? o[19] : o[14];
+                    const nvn_p_bind_buf& t2 = s.ssbo[1][1].size > 1000000 ? s.ssbo[1][1] : s.ssbo[0][0];
+                    uint32_t e[8];
+                    float ef[4];
+                    if (!id || (uint64_t)id * 32 + 32 > t2.size || !memory_read_as_submitted(t2.addr + (uint64_t)id * 32, e, sizeof e)) continue;
+                    memcpy(ef, e, 16);
+                    logf("vk: ent-trace n%d o%d id %u: %.4f %.4f %.4f %.4f %08x %08x %08x %08x", d.count, which ? 19 : 14, id, ef[0], ef[1], ef[2],
+                         ef[3], e[4], e[5], e[6], e[7]);
+                }
+                static uint64_t dumped = ~0ull;
+                const nvn_p_bind_buf& tb = s.ssbo[0][0].size > 1000000 ? s.ssbo[0][0] : s.ssbo[0][1];
+                if (dumped != f && tb.size > 1000000) {
+                    dumped = f;
+                    static uint32_t w[16384];
+                    if (memory_read_as_submitted(tb.addr, w, sizeof w))
+                        for (int row = 0; row < 16384; row += 256) {
+                            q = snprintf(big, sizeof big, "vk: tab-trace %d:", row);
+                            for (int k = row; k < row + 256 && q < 3500; k++) {
+                                float fl;
+                                memcpy(&fl, &w[k], 4);
+                                if (w[k] < 65536) q += snprintf(big + q, sizeof big - q, " %u", w[k]);
+                                else q += snprintf(big + q, sizeof big - q, " %.3g", fl);
+                            }
+                            logf("%s", big);
+                        }
+                }
+            }
+            {   // (the vertices' byte attributes: layers and weights?)
+                char big[900];
+                int q = snprintf(big, sizeof big, "vk: vtx-trace n%d bv%d stride %u:", d.count, d.base_vertex, s.vstream[0].stride);
+                for (int at = 8; at < s.nvattr && at < 16; at++) {
+                    const nvn_va_st a = *reinterpret_cast<const nvn_va_st*>(&s.vattr[at]);
+                    if (!a.fmt || a.stream) continue;
+                    q += snprintf(big + q, sizeof big - q, " a%d/%x@%u", at, a.fmt, a.offset);
+                    for (int v = 0; v < 4; v++) {
+                        uint8_t b[4] = {};
+                        memory_read_as_submitted(s.vbuf[0].address + (uint64_t)(d.base_vertex + v * 37) * s.vstream[0].stride + a.offset, b, 4);
+                        q += snprintf(big + q, sizeof big - q, " [%u %u %u %u]", b[0], b[1], b[2], b[3]);
+                    }
+                }
+                logf("%s", big);
+            }
+            for (int st = 0; st < 2; st++)
+                for (int u = 1; u <= 4; u++) {
+                    uint32_t w[40];
+                    if (st == 1 && u == 2) {   // (the material's buffer whole, as small integers or floats)
+                        uint32_t all[244];
+                        char big[3000];
+                        if (s.ubo[1][2].size >= sizeof all && memory_read_as_submitted(s.ubo[1][2].addr, all, sizeof all)) {
+                            int q = snprintf(big, sizeof big, "vk: matall n%d u1=%llx:", d.count, (unsigned long long)s.ubo[0][1].addr);
+                            for (int k = 0; k < 244 && q < 2900; k++) {
+                                float f;
+                                memcpy(&f, &all[k], 4);
+                                if (all[k] < 4096) q += snprintf(big + q, sizeof big - q, " %u", all[k]);
+                                else q += snprintf(big + q, sizeof big - q, " %.3g", f);
+                            }
+                            logf("%s", big);
+                        }
+                    }
+                    if (s.ubo[st][u].size < sizeof w || !memory_read_as_submitted(s.ubo[st][u].addr, w, sizeof w)) continue;
+                    m = snprintf(t, sizeof t, "vk: mat-trace n%d st%d u%d/%llu:", d.count, st, u, (unsigned long long)s.ubo[st][u].size);
+                    for (int k = 0; k < 40; k++) {
+                        float f;
+                        memcpy(&f, &w[k], 4);
+                        if (w[k] < 4096) m += snprintf(t + m, sizeof t - m, " %u", w[k]);
+                        else m += snprintf(t + m, sizeof t - m, " %.3g", f);
+                    }
+                    logf("%s", t);
+                }
+        }
+        {   // (miojo, the materials: each fragment texture by where its handle is read, constant buffer and offset)
+            char big[1600];
+            int q = snprintf(big, sizeof big, "vk: desc-trace prog %016llx n%d dw%d", (unsigned long long)p.key, d.count, (int)s.ds.dw);
+            for (const Stage& st : p.stages)
+                if (st.nvn_stage == 1)
+                    for (const auto& td : st.info.texture_descriptors) {
+                        nvn_tex x;
+                        nvn_view v;
+                        bool hv = false;
+                        const uint32_t h = handle_of(s, st, td, 0);
+                        if (q < 1500 && h && texture_of((int)(h & 0xFFFFF), &x, &v, &hv))
+                            q += snprintf(big + q, sizeof big - q, " c%u+%x=%dx%dx%d/%x", td.cbuf_index, td.cbuf_offset, (int)x.d.width, (int)x.d.height,
+                                          (int)x.d.depth, (int)x.d.format);
+                    }
+            logf("%s", big);
+        }
+        m = snprintf(t, sizeof t, "vk: tex-trace prog %016llx n%d", (unsigned long long)p.key, d.count);
+        for (int i = 0; i < 24 && m < 440; i++) {
+            nvn_tex x;
+            nvn_view v;
+            bool hv = false;
+            if (s.tex[1][i] && texture_of((int)(s.tex[1][i] & 0xFFFFF), &x, &v, &hv))
+                m += snprintf(t + m, sizeof t - m, " t%d=%dx%d/%x", i, (int)x.d.width, (int)x.d.height, (int)x.d.format);
+        }
+        logf("%s", t);
     }
     logf("%s", line);
 }
@@ -8774,6 +8951,7 @@ static void skin_check(const NvnState& s, const Program& p, const DrawArgs& d, c
     k.ibuf = d.ibuf, k.itype = d.itype, k.count = d.count, k.base_vertex = d.base_vertex;
     k.bones = bones.addr, k.bones_size = bones.size, k.object = s.ubo[0][1].addr, k.object_size = s.ubo[0][1].size;
     k.program = p.key;
+    if (rt_on()) rt_note_skinned(k);   // (miojo: the characters in the ray-tracing scene, vk_rt.cpp)
 }
 
 // ---- (longshot) the temporal upscalers' depth with a hidden character: a hidden mesh's depth draws are left out ----
@@ -8892,6 +9070,128 @@ static bool hidden_depth_draw(const Program& p, const NvnState& s, const DrawArg
     return h.t.draw(x, (mode & 1) != 0, [](uint64_t target) {
         return temporal_scene_depth_is(reinterpret_cast<const Texture*>((uintptr_t)target));
     });
+}
+
+/// (miojo) An opaque, unskinned triangle-list draw into the scene, for the ray-tracing structures (vk_rt.cpp)
+static void rt_scene_draw(const NvnState& s, const DrawArgs& d, const Targets& at, const Program& p) {
+    const bool strip = d.prim == NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP;   // (the terrain's patches are strips)
+    // (a mesh-shader draw, the buildings and rocks: its packed mesh is the task stage's storage buffer 0, its level of
+    // detail a nibble of the object's word 23 picked by the camera's words 264 and 266, as the task stage reads them.
+    // vk_rt.cpp decode_meshlets unpacks it, and leaves out what is not that format)
+    if (d.mesh && !d.indirect && at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && s.ds.dt &&
+        s.ds.dw && !(s.color.blend_en & 1) && s.poly.cull != NVN_FACE_NONE && temporal_scene_size(at.width, at.height) &&
+        s.ssbo[6][0].addr && s.ubo[7][1].addr && s.ubo[7][1].size >= 0x60 && s.ubo[6][0].size >= 1068) {
+        uint32_t cam[3], word = 0;
+        if (!memory_read_as_submitted(s.ubo[6][0].addr + 1056, cam, sizeof cam) || !memory_read_as_submitted(s.ubo[7][1].addr + 92, &word, 4)) return;
+        RtDraw k;
+        k.meshlets = true, k.vbuf = s.ssbo[6][0].addr, k.vsize = s.ssbo[6][0].size;
+        k.lod = word >> (((cam[0] << 2) + ((cam[2] & 1) ? 16 : 0)) & 28) & 15;
+        k.object = s.ubo[7][1].addr, k.front_ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+        rt_note_draw(k);
+        return;
+    }
+    {   // (a test, RX_VK_RT_WHY: the scene's depth-writing draws the rays leave out, by what leaves them out, on a traced frame)
+        static const bool why = env_on("RX_VK_RT_WHY");
+        if (why && texture_frame_no() % 1000 == 500 && at.n && at.color[0] && at.depth && s.ds.dt && s.ds.dw &&
+            at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && temporal_scene_size(at.width, at.height)) {
+            const nvn_va_st p0 = *reinterpret_cast<const nvn_va_st*>(&s.vattr[0]);
+            const nvn_va_st p6 = *reinterpret_cast<const nvn_va_st*>(&s.vattr[6]);
+            logf("vk: rt-why f%llu prog %016llx n%d mesh%d idx%d ind%d inst%d prim%d blend%x cull%d nva%d pos%x@%u:%u a6 %x u1 %llu",
+                 (unsigned long long)texture_frame_no(), (unsigned long long)p.key, d.count, d.mesh ? 1 : 0, d.indexed ? 1 : 0, d.indirect ? 1 : 0,
+                 d.instances, (int)d.prim, (unsigned)s.color.blend_en, (int)s.poly.cull, (int)s.nvattr, p0.fmt, p0.offset, p0.stream,
+                 s.nvattr >= 7 ? p6.fmt : 0, (unsigned long long)s.ubo[0][1].size);
+        }
+    }
+    if (d.mesh || !d.indexed || d.indirect || d.instances != 1 || (d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES && !strip) || !at.n || !at.color[0] ||
+        !at.depth || at.color_format[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !s.ds.dt || (s.color.blend_en & 1) ||
+        s.nvattr < 1 || !temporal_scene_size(at.width, at.height))
+        return;
+    // (the lit pass draws each mesh again without writing depth: nothing for the structure, but its material's colour
+    // texture is bound there and not in the depth pass. The same mesh by the same numbers: rt_note_material)
+    const bool lit = !s.ds.dw;
+    // (drawn two-sided: leaves' cards, cloth. Without their textures the rays would cast the whole card: a small plant's
+    // shadow a large dark quad. Out of the rays; what of them casts a shadow comes back through the shadow maps' pass,
+    // where a cutout is told by its fragment stage and left to the game)
+    // (its place noted as two-sided: its shadow map's draw brings it into the rays all the same (a cave's walls are such
+    // too), and vk_rt.cpp then lets a ray that starts on it pass it: a banner's cloth moves in the wind by its vertex shader,
+    // the rays have it as it hangs still, and where the cloth seen swung behind that copy every ray from it hit at once:
+    // black patches over the banner, another shape each frame)
+    uint32_t sampled = 0;   // (the textures its fragment stage samples: none in the plain depth pass)
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage == 1)
+            for (const auto& td : st.info.texture_descriptors) sampled += td.count;
+    // (a two-sided draw whose depth pass samples nothing is solid all over, a wall: Kakariko's gate is drawn so, and no
+    // shadow map's pass brought it, the check view had it missing. Into the rays, noted two-sided. One that samples a
+    // texture there is cut by it: left out as before)
+    // (and one-sided or not, a depth pass that samples a texture is a cutout's: a grate, a leaf. Marked, as a shadow map's
+    // pass marks it, which may draw another level of detail of it from another buffer)
+    const uint64_t object = s.ubo[0][1].size >= 0x4c ? s.ubo[0][1].addr : 0;
+    if (s.poly.cull == NVN_FACE_NONE && !lit) rt_note_two_sided(object, s.vbuf[0].address);
+    const auto attr = [&](int i) { return *reinterpret_cast<const nvn_va_st*>(&s.vattr[i]); };
+    const nvn_va_st pos = attr(0);
+    RtDraw k;
+    // (a terrain patch, in the depth pass: two-float vertices, a vertex stage that samples one texture, the height map,
+    // and a fragment stage that samples none. Its buffers and the map's view for vk_rt.cpp)
+    // (by its program: 58ad8db34a72f9ec is the one whose vertex stage rt_terrain.comp follows. Another draws two-float
+    // strips too, 9be36373b6c47567, with other buffers: not read yet, its patches stay out of the rays)
+    if (p.key == 0x58ad8db34a72f9ecull && pos.fmt == NVN_FORMAT_RG32F && pos.stream == 0 && s.vstream[0].stride == 8) {
+        const Stage* vs = nullptr;
+        for (const Stage& st : p.stages)
+            if (st.nvn_stage == 0) vs = &st;
+        if (!vs || vs->info.texture_descriptors.size() != 1 || s.ubo[0][5].size < 112 || s.ubo[0][4].size < 24) return;
+        const uint32_t handle = handle_of(s, *vs, vs->info.texture_descriptors[0], 0);
+        Texture* map = nullptr;
+        k.heights = handle ? texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &map) : VK_NULL_HANDLE;
+        if (!k.heights || !map) return;
+        k.terrain = true, k.heights_gen = texture_destroy_generation();
+        k.strip = strip, k.restart_on = s.restart, k.restart = s.restart_index;
+        k.patch = s.ubo[0][5].addr, k.ground = s.ubo[0][4].addr;
+    } else {
+        if (sampled && !lit) return rt_note_cutout(object, s.vbuf[0].address);   // (not the terrain: its depth pass has a texture bound and is solid)
+        if (strip || (pos.fmt != NVN_FORMAT_RGB32F && pos.fmt != NVN_FORMAT_RGBA16F) || pos.stream != 0) return;
+        if (s.nvattr >= 7 && (attr(6).fmt == NVN_FORMAT_RGBA16UI || attr(6).fmt == NVN_FORMAT_RGBA8UI)) return;   // (skinned)
+    }
+    k.vbuf = s.vbuf[0].address, k.vsize = s.vbuf[0].size, k.stride = s.vstream[0].stride, k.pos = pos.offset;
+    k.half = pos.fmt == NVN_FORMAT_RGBA16F;
+    k.itype = d.itype, k.count = d.count, k.base_vertex = d.base_vertex;
+    k.ibuf = d.ibuf + (uint64_t)d.first * (d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4);
+    k.object = s.ubo[0][1].addr;
+    k.front_ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    if (!k.vbuf || !k.ibuf || (!k.terrain && (!k.object || s.ubo[0][1].size < 0x4c))) return;
+    if (lit) {
+        for (const Stage& st : p.stages)
+            if (st.nvn_stage == 1)
+                for (const auto& td : st.info.texture_descriptors)
+                    if (td.cbuf_index == 2 && td.cbuf_offset == 0x20) k.tex[0] = handle_of(s, st, td, 0);
+        if (!k.terrain && k.tex[0]) rt_note_material(k);
+        return;
+    }
+    rt_note_lights(s.ubo[1][4].addr, s.ubo[1][4].size);
+    rt_note_camera(s.ubo[0][0].addr, s.ubo[0][0].size);
+    rt_note_draw(k);
+}
+
+/// (miojo) A draw into a depth-only target: one of the sun's shadow maps? (vk_rt.cpp rt_note_shadow_draw: the sun's direction,
+/// the meshes out of view that cast shadows.) True: the rays draw this one's shadow, the game's map goes without it
+static bool rt_shadow_draw(const NvnState& s, const DrawArgs& d, const Program& p) {
+    // (a depth-only draw whose fragment stage samples a texture: cut by its alpha, a leaf's card)
+    bool cutout = false;
+    for (const Stage& st : p.stages) cutout = cutout || (st.nvn_stage == 1 && !st.info.texture_descriptors.empty());
+    const bool plain = !d.mesh && d.indexed && !d.indirect && d.instances == 1 && d.prim == NVN_DRAW_PRIMITIVE_TRIANGLES && s.nvattr >= 1;
+    const auto attr = [&](int i) { return *reinterpret_cast<const nvn_va_st*>(&s.vattr[i]); };
+    const nvn_va_st pos = attr(0);
+    const bool skinned = plain && s.nvattr >= 7 && (attr(6).fmt == NVN_FORMAT_RGBA16UI || attr(6).fmt == NVN_FORMAT_RGBA8UI);
+    RtDraw k;
+    k.vbuf = s.vbuf[0].address, k.vsize = s.vbuf[0].size, k.stride = s.vstream[0].stride, k.pos = pos.offset;
+    k.half = pos.fmt == NVN_FORMAT_RGBA16F;
+    k.itype = d.itype, k.count = d.count, k.base_vertex = d.base_vertex;
+    k.ibuf = d.ibuf + (uint64_t)d.first * (d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4);
+    k.object = s.ubo[0][1].addr;
+    k.front_ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    const bool have = plain && !skinned && (pos.fmt == NVN_FORMAT_RGB32F || pos.fmt == NVN_FORMAT_RGBA16F) && pos.stream == 0 && k.vbuf &&
+                      k.ibuf && k.object && s.ubo[0][1].size >= 0x4c;
+    return rt_note_shadow_draw(have ? &k : nullptr, skinned, s.ubo[0][0].addr, s.ubo[0][0].size, cutout,
+                               s.ubo[0][1].size >= 0x4c ? s.ubo[0][1].addr : 0, s.vbuf[0].address);
 }
 
 /// OoT's tree-shadow pass (3427a1dbefd5e02c: a full-screen draw that writes G and B of an RGBA8 mask at the scene's size, MIN
@@ -9148,6 +9448,22 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         static const int no_mesh = getenv("RX_VK_NO_MESH") ? atoi(getenv("RX_VK_NO_MESH")) : 0;
         if ((no_mesh == 1 && d.mesh) || (no_mesh == 2 && !d.mesh)) return;
     }
+    // (miojo: the scene's ray-tracing structures: the draws that make it, before the draw itself)
+    if (rt_on() && cp && cp->ready.load(std::memory_order_acquire) && at.n && at.color[0] && at.depth) rt_scene_draw(s, d, at, *cp);
+    // (miojo: a lit draw's lights and frame buffer, by their sizes: vk_rt.cpp rt_note_local_lights)
+    if (rt_on() && s.ssbo[1][1].size == 98368 && s.ubo[1][3].size == 16960 && at.n && at.depth)
+        rt_note_local_lights(s.ssbo[1][1].addr, s.ubo[1][3].addr);
+    if (rt_on()) {   // (miojo: the sun's shadows into the game's shadow mask, between its last draw and the scene's lighting)
+        if (at.n == 1 && !at.depth && at.color[0] && at.color_format[0] == VK_FORMAT_R8G8B8A8_UNORM && temporal_scene_size(at.width, at.height)) {
+            rt_note_mask(at.color_view[0], at.width, at.height);
+        } else if (at.n && at.depth && at.depth_view && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && rt_sun_pending()) {
+            end_pass(cmd);
+            rt_sun_shadows(cmd, at.depth_view);
+            bound().reset();   // (the sun's shadows bound a pipeline and set state of their own)
+        }
+    }
+    // (miojo: a shadow map's draw the rays have: they draw this shadow. After the program is known: a cutout's is the game's)
+    if (cp && cp->ready.load(std::memory_order_acquire) && !at.n && at.depth && rt_on() && rt_shadow_draw(s, d, *cp)) SKIP_HERE();
     if (!cp) {   // (longshot) which draw has no program, 12 times: its stages' native code keys
         static std::atomic<int> told{0};
         if (told++ < 12) logf("vk: a draw without a program (frame %llu); its code:%s", (unsigned long long)texture_frame_no(),
@@ -10473,6 +10789,28 @@ bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
 }
 /// (longshot) A temporal upscaler (NVIDIA DLSS, AMD FSR 4: vk_temporal.cpp) in place of the gameplay upscale network, when
 /// one is on and its inputs are as expected: the network's input as it samples it, its output's storage view
+/// (miojo) OoT's ambient occlusion (the compute program 171c34b219c9c1a5: one sampled depth, one R8 image, at the start of a
+/// frame): written from rays instead when Ray tracing is on (vk_rt.cpp rt_ao_replace), the game's blur and lighting after it
+bool rt_ao_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
+    if (p.key != 0x171c34b219c9c1a5ull || !rt_on() || p.stages.empty()) return false;
+    const Stage& st = p.stages[0];
+    if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return false;
+    size_t ntex = 0;
+    for (const auto& d : st.info.texture_descriptors) ntex += d.count;
+    if (dw().imgs.size() <= ntex || !dw().imgs[ntex].imageView) return false;
+    const auto& od = st.info.image_descriptors[0];
+    Texture* out = nullptr;
+    uint32_t level = 0;
+    const uint32_t out_handle = handle_of(s, st, od, 0);
+    if (out_handle) texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+    if (!out || out->format != VK_FORMAT_R8_UNORM) return false;
+    const bool done = rt_ao_replace(cmd, dw().imgs[ntex].imageView, std::max(1u, out->width >> level), std::max(1u, out->height >> level));
+    if (done) {   // (as the game's dispatch would have: its image is written)
+        bound().reset();   // (the traced occlusion bound a pipeline and set state of its own)
+    }
+    return done;
+}
+
 bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     // (the 4/3 network and the full-size pass by their keys; the game's other gameplay upscales, one network for each fixed
     // share of the Render resolution row (67%: 6676619641320ba7, 58% f10782f9e58b6a7c, 50% 72ba090c70fe2614, 33%
@@ -12864,6 +13202,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level), void(st_dispatches++);
     if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level), void(st_dispatches++);
     if (taau_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level), void(st_dispatches++);
+    if (rt_ao_stand_in(cmd, s, p)) return void(st_dispatches++);   // (miojo: the scene's own occlusion, drawn as a compute pass)
     const VkPipeline pipe = cpipe();
     if (!pipe) SKIP_HERE();
     dump_ssbos(cmd, p, "before");

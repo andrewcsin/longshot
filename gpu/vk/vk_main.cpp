@@ -40,6 +40,7 @@
 #include "vk_fsr4.h"
 #include "vk_xess.h"
 #include "vk_reflex.h"
+#include "vk_rt.h"
 #include "vk_antilag.h"
 #include "vk_gpu_clock.h"
 #include "vk_progress.h"
@@ -533,6 +534,7 @@ bool create_device() {
     xess_device_extensions(want, exts);   // (longshot: Intel XeSS's, when its library is there and the instance took its own)
     reflex_device_extensions(want, exts);   // (longshot: NVIDIA Reflex's, vk_reflex.cpp)
     dlssg_layer_device_extensions(want, exts);   // (longshot: present timing for Longshot's layer under Streamline, vk_dlssg_layer.cpp)
+    rt_device_extensions(want, exts);   // (miojo: ray queries, vk_rt.cpp; RX_VK_RT=1)
     antilag_device_extensions(want, exts);   // (longshot: AMD Anti-Lag 2's, vk_antilag.cpp)
 
     // the queue: one family for graphics, compute and transfer
@@ -731,6 +733,7 @@ bool create_device() {
     if (fsr_descriptor_buffer) *tail = &descriptor_buffer, tail = &descriptor_buffer.pNext;
     reflex_device_features(tail);   // (present ids, when NVIDIA Reflex's extensions are there)
     dlssg_layer_device_features(tail);   // (longshot: present timing's, when its extensions were added)
+    rt_device_features(tail);   // (miojo: ray queries' features, vk_rt.cpp)
     VkPhysicalDevicePresentIdFeaturesKHR present_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
     VkPhysicalDevicePresentWaitFeaturesKHR present_wait{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
     if (want_present_wait) {
@@ -1033,6 +1036,7 @@ bool create_device() {
     coopmat_init();
     reflex_device_created();
     dlssg_device_made();   // (longshot: Streamline's plugins are loaded now: their functions, vk_dlssg.cpp)
+    rt_device_created();   // (miojo: ray queries' device-side setup, vk_rt.cpp)
     antilag_device_created();
     // (longshot: on the Steam Deck the GPU held at amdgpu's peak power state while the game runs (RX_VK_GPU_CLOCK=0: not), gpu_clock.h;
     // the device's render node from VK_EXT_physical_device_drm, which needs no enabling to be asked)

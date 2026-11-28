@@ -71,6 +71,12 @@ struct Options {
     int dlss5_highlight = 17;          // the most the model may brighten or darken a pixel: 10 to 80 tenths (1.7x)
     int dlss5_model = 0;               // the file that runs it on an RTX 50 with both (dlss_nr_model.h): 0 Auto (NVIDIA's),
                                        // 1 NVIDIA's, 2 the community FP16 one; after a restart (RX_VK_DLSS_NR_MODEL over it)
+    int rt = 0;           // (miojo) Ray tracing: the scene as acceleration structures (gpu/vk/vk_rt.cpp); read once, at the start
+    int gi = 0;           // (miojo) Bounce light's strength in percent, 0 off: one traced bounce (vk_rt.cpp), with Ray tracing on
+    int ambient = 0;      // (miojo) Traced ambient's strength in percent, 0 off: the game's ambient light shaped by how much sky a place sees (rt_ao.comp), with Ray tracing on
+    int lights = 0;       // (miojo) Light shadows' strength in percent, 0 off: a point light's shadow traced (vk_rt.cpp), with Ray tracing on
+    int sun = 0;          // (miojo) Sun shadows' strength in percent, 0 the game's own shadow maps: traced (vk_rt.cpp), with Ray tracing on
+    int ao = 0;           // (miojo) ambient occlusion's strength in percent, 0 off (gpu/vk/shaders/dlss_prep.comp: with a temporal upscaler)
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int grass_distance = 0;   // short blades: 0 the game's, 1 2x, 2 3x, 3 4x (RX_VK_GRASS_DISTANCE over it)

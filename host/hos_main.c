@@ -984,7 +984,7 @@ static int started_by_builder(void) {
     {   /* (host/posix's MessageBoxA: stderr, and SDL's box when not headless) */
         const char *headless = getenv("HOS_HEADLESS");
         const char *text = "This is a part of Longshot that can't be started by itself.\n\n"
-                           "Start Longshot with Longshot, or from the Longshot Launcher.";
+                           "Start Longshot with the Longshot program in its folder, or from the Longshot Launcher.";
         if (headless && headless[0] && strcmp(headless, "0")) fprintf(stderr, "Longshot: %s\n", text);
         else MessageBoxA(NULL, text, "Longshot", MB_OK);
     }

@@ -573,6 +573,9 @@ def launch_env(plan, spec, launch, ph):
     """A launch's environment: this one, the checks file's "env", the run's (HOS_SYSTEM_MODS_DIR for a TypeScript-only
     change), the launch's own; placeholders put in"""
     env = dict(os.environ)
+    # (the builder that built the check's game starts it: the game refuses any other start, longshot_bridge.builder_for)
+    if plan.get("builder") and os.path.isfile(plan["builder"]):
+        env.setdefault("LONGSHOT_BUILD", plan["builder"])
     env.update({k: str(v) for k, v in fill(spec.get("env") or {}, ph).items()})
     env.update(plan.get("env") or {})
     env.update({k: str(v) for k, v in fill((spec.get("launches") or {}).get(launch, {}).get("env") or {}, ph).items()})

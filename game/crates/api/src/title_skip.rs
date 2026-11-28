@@ -198,8 +198,10 @@ pub fn served(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Option<Pat
         return Some(f.clone());
     }
     match made {
-        Ok(file) => {
-            host_sys::log::info("skip title: the title graph now goes from its setup straight to the saved-game load");
+        Ok((file, from)) => {
+            host_sys::log::info(&format!(
+                "skip title: the title graph ({from}) now goes from its setup straight to the saved-game load"
+            ));
             s.state = Some(TitleSkipState::Changed);
             s.file = Some(file.clone());
             s.since = Some(Instant::now());
@@ -212,13 +214,15 @@ pub fn served(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Option<Pat
     }
 }
 
-/// The title graph read, changed and written to `modcache/title-skip/`: its path, or why not.
-fn change_graph(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf, String> {
-    let bytes = match source() {
-        Some(p) => std::fs::read(p).ok(),
-        None => host_sys::romfs::read(rel, content::ainb::MAX),
+/// The title graph read, changed and written to `modcache/title-skip/`: its path and where it was read from (a mod's
+/// file, or the game's, and its size), or why not.
+fn change_graph(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Result<(PathBuf, String), String> {
+    let (bytes, from) = match source() {
+        Some(p) => (std::fs::read(&p).ok(), p.display().to_string()),
+        None => (host_sys::romfs::read(rel, content::ainb::MAX), "the game's".to_owned()),
     };
     let mut bytes = bytes.ok_or("the title graph could not be read")?;
+    let from = format!("{from}, {} bytes", bytes.len());
     content::ainb::title::skip_title(&mut bytes).map_err(|why| format!("the title graph was left as it is ({why})"))?;
     let dir = host_sys::paths::dir(host_sys::paths::Dir::Game)
         .map(|g| g.join("modcache").join("title-skip"))
@@ -227,7 +231,7 @@ fn change_graph(rel: &str, source: impl FnOnce() -> Option<PathBuf>) -> Result<P
     std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&file, &bytes))
         .map_err(|_| format!("{} could not be written", file.display()))?;
-    Ok(file)
+    Ok((file, from))
 }
 
 /// Once a frame on the main thread: the pick, once the title has started; the game's code called with the lock let go.

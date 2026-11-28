@@ -280,11 +280,43 @@ class TreeTests(unittest.TestCase):
                 todo += re.findall(self.INCLUDE, (self.TREE / "include" / h).read_text(encoding="utf-8"))
         self.assertEqual(closure, self.CLOSURE)
 
-    def test_its_note_names_the_release_s_tag_and_commit(self):
+    def test_its_note_names_the_release_s_commit_the_builder_takes_its_runtime_at(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        from vendor_pins import RUNTIMES
+        pin = re.search(r'const SL_REPO: \(&str, &str\) = \("([^"]+)", "([0-9a-f]{40})"\);',
+                        RUNTIMES.read_text(encoding="utf-8"))
+        self.assertIsNotNone(pin, "runtimes.rs has no SL_REPO")
+        repo, commit = pin.groups()
+        self.assertEqual(repo, "NVIDIA-RTX/Streamline")
         note = " ".join((self.TREE / "PROVENANCE.md").read_text(encoding="utf-8").split())
-        self.assertIn("<https://github.com/NVIDIA-RTX/Streamline>", note)
-        self.assertRegex(note, r"commit `[0-9a-f]{40}` \(the `v%s` tag's\)" % re.escape(sl_sdk.VERSION))
+        self.assertIn("<https://github.com/%s>" % repo, note)
+        self.assertIn("commit `%s` (the `v%s` tag's)" % (commit, sl_sdk.VERSION), note)
         self.assertIn("Streamline %s" % sl_sdk.VERSION, note)
+
+
+class BuilderTests(unittest.TestCase):
+    """longshot-builder puts this release's runtime beside the game for a player who accepted NVIDIA's licenses
+    (runtimes.rs SL_ZIP and SL_RUNTIME, from the zip this script takes)"""
+
+    def test_the_builder_takes_this_release_s_runtime_out_of_its_zip(self):
+        # (runtimes.rs SL_ZIP and SL_RUNTIME, for a player who accepted NVIDIA's licenses: this script's zip, its
+        # runtime and the three licenses it is under, the same SHA-256)
+        sys.path.insert(0, str(ROOT / "tests"))
+        from vendor_pins import RUNTIMES, builder_pins
+        text = RUNTIMES.read_text(encoding="utf-8")
+        zip_pin = re.search(r'const SL_ZIP: \(&str, &str\) = \(\s*"([^"]+)",\s*"([0-9a-f]{64})",?\s*\);', text)
+        self.assertIsNotNone(zip_pin, "runtimes.rs has no SL_ZIP")
+        self.assertEqual(zip_pin.groups(), (sl_sdk.URL, sl_sdk.ZIP_SHA256))
+        _, _, files = builder_pins("SL", "RUNTIME")
+        licenses = [(p, sha) for p, sha in sl_sdk.BUILD if p.endswith("license.txt")]
+        self.assertEqual(len(licenses), 3)
+        self.assertEqual(sorted((p, sha) for p, sha, _ in files), sorted(sl_sdk.RUNTIME + licenses))
+        # (the runtime under its own name beside longshot.exe, as --game puts it; NVIDIA's licenses named as NVIDIA's)
+        dests = {p: d for p, _, d in files}
+        for p, _ in sl_sdk.RUNTIME:
+            self.assertEqual(dests[p], p.rsplit("/", 1)[1])
+        for p, _ in licenses:
+            self.assertRegex(dests[p], r"^LICENSE-NVIDIA-[A-Z-]+\.txt$")
 
 
 class FolderTests(unittest.TestCase):

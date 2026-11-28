@@ -573,12 +573,14 @@ bool init_pq_framegen() {
     return false;
 }
 
+void drain_framegen_sets() {
+    std::unique_lock lk(fg.mu);
+    fg.cv.wait(lk, [] { return fg.jobs.empty() && !fg.sets[0].busy && !fg.sets[1].busy && !fg.sets[2].busy; });
+}
+
 bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_format) {
     if (fg.w == w && fg.h == h && fg.mult == multiplier() && fg.color_format == color_format) return true;
-    {   // (the display thread is done with the old sets first)
-        std::unique_lock lk(fg.mu);
-        fg.cv.wait(lk, [] { return fg.jobs.empty() && !fg.sets[0].busy && !fg.sets[1].busy && !fg.sets[2].busy; });
-    }
+    drain_framegen_sets();   // (the display thread is done with the old sets first)
     {
         std::lock_guard qk(dev.present_mu);   // (every queue idle: the present queue's too, device_wait_idle_locked)
         device_wait_idle_locked();
@@ -1783,8 +1785,14 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     const int x0 = (int)source.x, y0 = (int)source.y, w = (int)source.w, h = (int)source.h;
     const VkFormat color_format = native_pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
-    if (!src || w <= 0 || h <= 0 || !init() || (native_pq && !init_pq_framegen()) ||
-        !ensure_size(cmd, (uint32_t)w, (uint32_t)h, color_format)) return false;
+    if (!src || w <= 0 || h <= 0 || !init()) return false;
+    if (native_pq && !init_pq_framegen()) {
+        // Finish older sets before the caller presents this frame directly. Do not blend across the fallback.
+        drain_framegen_sets();
+        fg.have_prev = false;
+        return false;
+    }
+    if (!ensure_size(cmd, (uint32_t)w, (uint32_t)h, color_format)) return false;
     const Pipe& copy_pipe = native_pq ? fg.copy_pq : fg.copy;
     const Pipe& synth_pipe = native_pq ? fg.synth_pq : fg.synth;
     if (!fg.thread_started) {

@@ -32,6 +32,7 @@ TYPES = r'''
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <future>
 #include <map>
 #include <mutex>
 using VkImage = int;
@@ -117,7 +118,27 @@ int main() {
     expect(frame_formats_are(sdr), "same-sized SDR after HDR returns to RGBA8");
     pq_supported = false;
     before = allocations;
-    expect(!framegen_record(0, 1, 3840, 2160, nullptr, true), "unsupported HDR storage bypasses generation");
+    fg.have_prev = true;
+    fg.sets[0].busy = true;
+    fg.jobs.push_back({});
+    auto fallback = std::async(std::launch::async, [] {
+        return framegen_record(0, 1, 3840, 2160, nullptr, true);
+    });
+    using namespace std::chrono_literals;
+    expect(fallback.wait_for(50ms) == std::future_status::timeout, "fallback waits for queued SDR set");
+    {
+        std::lock_guard lk(fg.mu);
+        fg.jobs.clear();   // the display thread has taken the set, but is still presenting it
+    }
+    fg.cv.notify_all();
+    expect(fallback.wait_for(50ms) == std::future_status::timeout, "fallback waits for SDR presentation to finish");
+    {
+        std::lock_guard lk(fg.mu);
+        fg.sets[0].busy = false;
+    }
+    fg.cv.notify_all();
+    expect(!fallback.get(), "unsupported HDR storage bypasses generation");
+    expect(!fg.have_prev, "fallback invalidates history before SDR resumes");
     expect(allocations == before, "unsupported HDR storage allocates no fallback images");
     if (!failures) std::puts("PASS: HDR retains adjacent PQ codes, SDR uses RGBA8, and unsupported HDR bypasses FG");
     return failures != 0;
@@ -129,7 +150,8 @@ def check_allocations(cxx):
     framegen = (ROOT / "gpu/vk/vk_framegen.cpp").read_text(encoding="utf-8")
     types = "\n".join(block(framegen, f"struct {name} {{") + ";" for name in ("Img", "OutSet", "Job", "Pipe"))
     state = block(framegen, "struct State {") + " fg;"
-    allocation = "\n".join(block(framegen, name) for name in ("void drop_size()", "bool ensure_size("))
+    allocation = "\n".join(block(framegen, name) for name in
+                           ("void drop_size()", "void drain_framegen_sets()", "bool ensure_size("))
     setup = between(framegen, "bool framegen_record(", "    if (!fg.thread_started)") + "    return true;\n}\n"
     with tempfile.TemporaryDirectory(prefix="framegen-hdr-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"

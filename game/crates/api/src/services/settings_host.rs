@@ -125,7 +125,7 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     }
     let h = kept.2;
     drop(kept);
-    let caps = link::capabilities().map_or(0, |c| c.generation.wrapping_add(1));
+    let caps = caps_generation();
     // (none said, or no status yet: 0, so a status that comes or goes with no language moves nothing)
     let lang = link::status().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -135,6 +135,24 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     // (a whole number JavaScript holds exactly: below 2^53)
     (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h ^ lang.rotate_left(17)) & ((1 << 53) - 1) | 1
 }
+
+/// The renderer's capabilities' generation plus 1 (0: none yet), asked of the renderer at most every
+/// [`CAPS_EVERY_NS`]: `menu_capabilities` probes the upscalers and hashes every list each call, and this ran at every
+/// frame on the main thread (0.18 % of its samples, Hyrule Field) for a value that moves when a card, a monitor or a
+/// list changes. A change is seen within a quarter of a second; none yet is asked again at once (the fake renderer
+/// of the tests at every call).
+fn caps_generation() -> u64 {
+    static KEPT: std::sync::Mutex<(i64, u64)> = std::sync::Mutex::new((i64::MIN, 0));
+    let now = host_sys::time::now_ns();
+    let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if host_sys::FAKE || kept.1 == 0 || now.saturating_sub(kept.0) >= CAPS_EVERY_NS {
+        *kept = (now, link::capabilities().map_or(0, |c| c.generation.wrapping_add(1)));
+    }
+    kept.1
+}
+
+/// How long [`caps_generation`] keeps the renderer's answer.
+const CAPS_EVERY_NS: i64 = 250_000_000;
 
 /// A service row's kind as `SettingsHostDecl.kind` says it.
 fn kind_name_of(k: &SettingKind) -> &'static str {

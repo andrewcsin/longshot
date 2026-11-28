@@ -1566,17 +1566,31 @@ static double thread_cycle_ns(void) {
     if (mine < 0) hos_log("clock: no count of a thread's cycles here: the mods' time budgets go by the monotonic clock");
     return mine;
 }
+/* (measured at start on a thread of its own: the 1 ms it spins is never the main thread's) */
+static DWORD WINAPI cycle_calibrate(void *unused) {
+    (void)unused;
+    thread_cycle_ns();
+    return 0;
+}
+__attribute__((constructor)) static void cycle_calibrate_start(void) {
+    HANDLE t = CreateThread(NULL, 0, cycle_calibrate, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+}
 #endif
+/* One time base a thread, never mixed: when a read of the thread's count fails after one worked, its last value again
+   (no time passes for that read), so a budget's delta is never across two clocks */
 int64_t hos_thread_cpu_ns(void) {
 #ifdef _WIN32
+    static __thread int64_t last = -1;
     const double per = thread_cycle_ns();
     unsigned long long cycles;
-    if (per > 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles)) return (int64_t)((double)cycles * per);
-    return hos_now_ns();
+    if (per > 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles)) return last = (int64_t)((double)cycles * per);
+    return per > 0 && last >= 0 ? last : hos_now_ns();
 #elif defined(CLOCK_THREAD_CPUTIME_ID)
+    static __thread int64_t last = -1;
     struct timespec ts;
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)) return hos_now_ns();
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)) return last >= 0 ? last : hos_now_ns();
+    return last = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 #else
     return hos_now_ns();
 #endif

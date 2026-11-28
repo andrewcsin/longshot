@@ -750,7 +750,7 @@ struct { VkDevice device = nullptr; bool host_query_reset = true, occlusion_prec
 struct VkQueryPoolCreateInfo { int sType; const void* pNext = nullptr; int flags = 0; int queryType = 0; uint32_t queryCount = 0; int stats = 0; };
 VkResult vkCreateQueryPool(VkDevice, const VkQueryPoolCreateInfo*, const void*, VkQueryPool* p) { *p = (VkQueryPool)1; return VK_SUCCESS; }
 void vkResetQueryPool(VkDevice, VkQueryPool, uint32_t, uint32_t) {}
-constexpr uint64_t kOccPool = 1 << 16;
+constexpr uint64_t kOccPool = 1 << 15;
 VkQueryPool occ_pool = VK_NULL_HANDLE;
 #define VK_BUFFER_USAGE_TRANSFER_DST_BIT 2
 bool occ_copy_wanted() { return false; }   // (occlusion_copy: the ring's test has the copies)

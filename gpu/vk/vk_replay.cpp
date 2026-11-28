@@ -628,7 +628,11 @@ void gpu_time_end(Recording& r) {
 // unknown count only costs culling. So a report stays "visible" when its run took more than kOccRun draws, had a draw
 // that writes colour, was split by another queue's queries, when one of its draws did not really draw (OccGuard in
 // vk_draw.cpp: its query is never begun), or when its slot was reported into again first.
-constexpr uint64_t kOccPool = 1 << 16;   // (the queries' ring)
+// The ring's size: within what every driver can count. Honeykrisp (Mesa's driver for Apple's GPUs, and Borealis, its fork)
+// gives each query of a pool a counter the first time it is begun, keeps it until the pool is destroyed, and has 32768 for
+// all pools (AGX_MAX_OCCLUSION_QUERIES): with 65536 a draw's query failed to record about 45 s into play on an Apple M5, and
+// the device was lost. A ring that is full only leaves reports "visible" (occ_room), and holds a few frames' queries
+constexpr uint64_t kOccPool = 1 << 15;   // (the queries' ring)
 constexpr uint64_t kOccRun = 256;        // (the most draws one report counts)
 constexpr uint64_t kOccBuffer = 8192;    // (the most queries one command buffer takes)
 constexpr uint64_t kOccVisible = 4096;   // (what a report reads while its count is not known)

@@ -859,8 +859,9 @@ int hos_sandbox_start(int argc, char **argv) {
     say("sandbox: confining the game (%s)", sbx_mode_name(mode));
 
     /* the folders the broker and the rules name, made first (Landlock names what is there; the broker's roots too) */
+    const int organized = access(keep("%s/data/image.bin", game), F_OK) == 0;   /* (#2708's layout: sbx_game_subdir) */
     for (int i = 0; i < SBX_GAME_SUBDIRS; i++)
-        if (strcmp(sbx_game_subdirs[i], "user")) make_dirs(keep("%s/%s", game, sbx_game_subdirs[i]));
+        if (strcmp(sbx_game_subdirs[i], "user")) make_dirs(keep("%s/%s", game, sbx_game_subdir(sbx_game_subdirs[i], organized)));
 
     /* the broker before the sandbox: it must be outside what it serves. A restart's (the broker handed down, which a run
        does whether or not it was confined) is kept, and this process is taken as confined only when the kernel says the
@@ -897,6 +898,7 @@ int hos_sandbox_start(int argc, char **argv) {
     in.xdg_config_home = env("XDG_CONFIG_HOME") ? env("XDG_CONFIG_HOME") : (in.home ? keep("%s/.config", in.home) : NULL);
     in.xdg_runtime_dir = env("XDG_RUNTIME_DIR");
     in.game_dir = game;
+    in.organized = organized;
     in.exe_dir = exe[0] ? exe : NULL;
     user_folders(argc, argv, game, &in);
     /* the session bus through the broker's filter (host/broker_dbus.c): the libraries that look for the bus (SDL's
@@ -940,7 +942,7 @@ int hos_sandbox_start(int argc, char **argv) {
     if (trust[0]) prepare_file(trust, NULL, NULL, "{\n  \"mods\": []\n}\n");
     if (trust[0] && exists(trust)) add_to(in.read_only, SBX_LIST_MAX, keep("%s", trust));
     hos_language_txt_ensure();
-    writable_file(&in, keep("%s/language.txt", game));
+    writable_file(&in, keep("%s/%s", game, organized ? "config/language.txt" : "language.txt"));
     for (int i = 0; i < 4 && in.user_dirs[i]; i++) writable_file(&in, keep("%s/mouse_sens.txt", in.user_dirs[i]));
 
     add_to(in.read_only, SBX_LIST_MAX, whole(env("HOS_ENV_FILE"), NULL));

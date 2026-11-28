@@ -841,8 +841,11 @@ static void serve(int i, uint8_t *buf) {
 BROKER_FN void read_policy(const char *game_dir) {
     char path[PATH_MAX + 32];
     static const char *const leaves[] = {"logs", "bug-reports"};
+    /* (an organized folder's, #2708: its image in data/, its logs and crash records in diagnostics/) */
+    snprintf(path, sizeof path, "%s/data/image.bin", game_dir);
+    const char *const in = access(path, F_OK) == 0 ? "diagnostics/" : "";
     for (int i = 0; i < 2; i++) {
-        snprintf(path, sizeof path, "%s/%s", game_dir, leaves[i]);
+        snprintf(path, sizeof path, "%s/%s%s", game_dir, in, leaves[i]);
         mkdir(path, 0755);   /* (made here if the game has not yet: a root that is not there is no root, and nothing opens) */
         if (!realpath(path, roots[i])) roots[i][0] = 0;
     }

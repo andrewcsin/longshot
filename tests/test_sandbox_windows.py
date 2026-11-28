@@ -162,6 +162,21 @@ static void plan(void) {
         all &= g && g->access == SBXW_WRITE && g->make == (strcmp(game_w[i], "user") != 0);
     }
     CHECK("plan: the game folder's own folders written, made first (but user\\, the game's to make)", all);
+    {   /* an organized game folder (#2708: data\\image.bin): its diagnostics in diagnostics\\, language.txt in config\\ */
+        SbxwInput o = layout();
+        o.organized = 1;
+        static SbxwPlan q;
+        CHECK("organized: plan made", sbxw_plan(&o, &q) && !q.full);
+        CHECK("organized: diagnostics\\logs written, made first", has(&q, "C:\\Games\\Longshot\\diagnostics\\logs", SBXW_WRITE));
+        CHECK("organized: diagnostics\\bug-reports, perf_pending, perf_sent written",
+              has(&q, "C:\\Games\\Longshot\\diagnostics\\bug-reports", SBXW_WRITE) &&
+              has(&q, "C:\\Games\\Longshot\\diagnostics\\perf_pending", SBXW_WRITE) &&
+              has(&q, "C:\\Games\\Longshot\\diagnostics\\perf_sent", SBXW_WRITE));
+        CHECK("organized: no logs\\ at the top", !find(&q, "C:\\Games\\Longshot\\logs"));
+        CHECK("organized: cache\\ at the top, as flat", has(&q, "C:\\Games\\Longshot\\cache", SBXW_WRITE));
+        CHECK("organized: config\\language.txt written in place", has(&q, "C:\\Games\\Longshot\\config\\language.txt", SBXW_FILE_RW));
+        CHECK("flat: no diagnostics\\", !find(&p, "C:\\Games\\Longshot\\diagnostics\\logs"));
+    }
     CHECK("plan: the user folder only listed", has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot", SBXW_FILE_READ));
     static const char *const user_w[] = {"save", "save-work", "temp", "cache", "nfc", "recordings", "logs", "modcache", "modstore"};
     all = 1;

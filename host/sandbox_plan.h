@@ -327,6 +327,16 @@ static const char *const sbx_user_subdirs[] = {"save", "save-work", "temp", "cac
    longshot_version.txt for the next run */
 static const char *const sbx_game_subdirs[] = {"cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"};
 #define SBX_GAME_SUBDIRS ((int)(sizeof sbx_game_subdirs / sizeof *sbx_game_subdirs))
+/* Where one of them is in the game folder: an organized folder's (#2708: its image in data/) diagnostics -- the logs and
+   traces, the crash records and the performance summaries -- in diagnostics/ (gpu/vk/vk_paths.h log_path, host/hos_main.c,
+   gpu/vk/perf_report.cpp); every other at the top, as in the flat layout */
+static inline const char *sbx_game_subdir(const char *leaf, int organized) {
+    static const char *const diag[][2] = {{"logs", "diagnostics/logs"}, {"bug-reports", "diagnostics/bug-reports"},
+                                          {"perf_pending", "diagnostics/perf_pending"}, {"perf_sent", "diagnostics/perf_sent"}};
+    for (size_t i = 0; organized && i < sizeof diag / sizeof *diag; i++)
+        if (!strcmp(leaf, diag[i][0])) return diag[i][1];
+    return leaf;
+}
 /* The files of /dev the game writes but never ioctls: no tty (TIOCSTI types into the terminal), never /dev/uinput (a
    keyboard of its own) */
 static const char *const sbx_dev_files[] = {"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"};
@@ -338,6 +348,8 @@ static const char *const sbx_dev_dirs[] = {"/dev/dri", "/dev/input", "/dev/snd",
 typedef struct {
     const char *home, *xdg_cache_home, *xdg_data_home, *xdg_config_home, *xdg_runtime_dir;
     const char *game_dir;                     /* the game folder (hos_game_path_a's folder) */
+    int organized;                            /* the game folder is organized (#2708: data/image.bin): its diagnostics in
+                                                 diagnostics/, its language.txt in config/ (sbx_game_subdir) */
     const char *exe_dir;                      /* the executable's own folder (game/bin in the installed layout) */
     const char *user_dirs[4];                 /* the user folders: their sbx_user_subdirs written, themselves listed */
     const char *save_dir;                     /* the profile's saves/ (host/save_dir.h): its save/ and save-work/ written,
@@ -496,7 +508,7 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     sbx_add(&r, in->nup, SBX_FS_READ_FILE, "the player's .nup, its files read in place");
     sbx_add(&r, in->exe_dir, SBX_RX, "the executable's folder");
     for (int i = 0; i < SBX_GAME_SUBDIRS; i++)
-        sbx_add_in(&r, in->game_dir, sbx_game_subdirs[i], SBX_RW, "the game folder's caches, logs, crash records and summaries");
+        sbx_add_in(&r, in->game_dir, sbx_game_subdir(sbx_game_subdirs[i], in->organized), SBX_RW, "the game folder's caches, logs, crash records and summaries");
     for (int i = 0; i < 4; i++) {
         if (!in->user_dirs[i] || !*in->user_dirs[i]) continue;
         sbx_add(&r, in->user_dirs[i], SBX_FS_READ_DIR, "the user folder, listed (the launcher's launcher/ in it is not read)");

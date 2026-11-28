@@ -976,9 +976,15 @@ static DWORD WINAPI listen_thread(void *arg) {
 /* the folders and addresses this broker allows, from the game folder (read here, outside the container) */
 static void read_policy(const char *game_dir) {
     static const char *const leaves[] = {"logs", "bug-reports"};
+    /* (an organized folder's, #2708: its image in data\\, its logs and crash records in diagnostics\\) */
+    char probe[SBXW_PATH_MAX + 32];
+    snprintf(probe, sizeof probe, "%s\\data\\image.bin", game_dir);
+    wchar_t *wp = wide_of(probe);
+    const char *const in = wp && GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES ? "diagnostics\\" : "";
+    free(wp);
     for (int i = 0; i < 2; i++) {
         char path[SBXW_PATH_MAX + 16];
-        snprintf(path, sizeof path, "%s\\%s", game_dir, leaves[i]);
+        snprintf(path, sizeof path, "%s\\%s%s", game_dir, in, leaves[i]);
         wchar_t *w = wide_of(path);
         int is_dir = 0;
         if (w) CreateDirectoryW(w, NULL);   /* (a root that is not there is no root, and nothing opens) */

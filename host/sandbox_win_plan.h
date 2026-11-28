@@ -128,6 +128,8 @@ typedef struct {
 /* What the plan is made from: what host/sandbox_windows.c found, each NULL when it has none */
 typedef struct {
     const char *game_dir;        /* the game folder (bin\'s parent when the exe is in bin\: hos_game_path_w's) */
+    int organized;               /* the game folder is organized (#2708: data\image.bin): its diagnostics in diagnostics\, its
+                                    language.txt in config\ (sbxw_game_subdir) */
     const char *program_dir;     /* the folder of the exe and its DLLs (the game folder's bin\; the game folder itself for a
                                     development build): the one folder of the game's that keeps an ACL, read, as Windows'
                                     loader reads the exe and its DLLs as the container */
@@ -234,6 +236,15 @@ static inline void sbxw_add_in(SbxwPlan *p, const SbxwInput *in, const char *dir
    sbx_user_subdirs, the script mods' stores' modstore\ with them, and the user folder's logs\ and modcache\ the launcher's
    --user layout has) */
 static const char *const sbxw_game_subdirs[] = {"cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"};
+/* Where one of them is in the game folder: an organized folder's diagnostics (logs, crash records, performance summaries)
+   in diagnostics\, every other at the top, as in the flat layout (the Linux sandbox's sbx_game_subdir) */
+static inline const char *sbxw_game_subdir(const char *leaf, int organized) {
+    static const char *const diag[][2] = {{"logs", "diagnostics\\logs"}, {"bug-reports", "diagnostics\\bug-reports"},
+                                          {"perf_pending", "diagnostics\\perf_pending"}, {"perf_sent", "diagnostics\\perf_sent"}};
+    for (size_t i = 0; organized && i < sizeof diag / sizeof *diag; i++)
+        if (!strcmp(leaf, diag[i][0])) return diag[i][1];
+    return leaf;
+}
 static const char *const sbxw_user_subdirs[] = {"save", "save-work", "temp", "cache", "nfc", "recordings", "logs", "modcache", "modstore"};
 /* The drivers' shader caches under %LOCALAPPDATA%: NVIDIA's (D3D's and Vulkan's DXCache, OpenGL's GLCache), AMD's (Vulkan's
    VkCache, D3D's DxCache and DxcCache), Intel's ShaderCache and D3D's own D3DSCache. Made first, so a driver that would make
@@ -264,7 +275,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     if (!p->n || strcmp(p->g[0].path, game)) return 0;
     /* (made first, but user\: the game makes the game folder's user\ only when it is the user folder, as Linux's) */
     for (size_t i = 0; i < sizeof sbxw_game_subdirs / sizeof *sbxw_game_subdirs; i++)
-        sbxw_add_in(p, in, game, sbxw_game_subdirs[i], SBXW_WRITE, strcmp(sbxw_game_subdirs[i], "user") != 0, "the game folder's own");
+        sbxw_add_in(p, in, game, sbxw_game_subdir(sbxw_game_subdirs[i], in->organized), SBXW_WRITE, strcmp(sbxw_game_subdirs[i], "user") != 0, "the game folder's own");
     char user[SBXW_PATH_MAX];
     if (in->user_dir && sbxw_path_norm(in->user_dir, user, sizeof user)) {
         /* (the user folder is listed, so the game finds its folders; written only in those) */
@@ -290,7 +301,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     char items[SBXW_PATH_MAX];
     if (sbxw_items_file(in->user_dir, items, sizeof items))
         sbxw_add(p, in, items, SBXW_FILE_RW, 0, "the mods' items journal, written in place");
-    sbxw_add_in(p, in, game, "language.txt", SBXW_FILE_RW, 0, "the game's language, written in place");
+    sbxw_add_in(p, in, game, in->organized ? "config\\language.txt" : "language.txt", SBXW_FILE_RW, 0, "the game's language, written in place");
     sbxw_add(p, in, in->mods_dir, SBXW_READ, 0, "the mods");
     for (int i = 0; i < 4; i++) sbxw_add(p, in, in->dev_mods[i], SBXW_READ, 0, "a development mod");
     for (int i = 0; i < 2; i++) sbxw_add(p, in, in->mod_store[i], SBXW_READ, 0, "the mod store, read");

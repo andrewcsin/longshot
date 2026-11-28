@@ -70,7 +70,7 @@ PLAN_DRIVER = r"""
 #include <stdlib.h>
 #include <string.h>
 
-static void rules(int abi, int nvidia, int steam, int headset) {
+static void rules(int abi, int nvidia, int steam, int headset, int organized) {
     SbxInput in;
     memset(&in, 0, sizeof in);
     in.home = "/home/p";
@@ -79,10 +79,11 @@ static void rules(int abi, int nvidia, int steam, int headset) {
     in.xdg_config_home = "/home/p/.config";
     in.xdg_runtime_dir = "/run/user/1000";
     in.game_dir = "/home/p/Games/Longshot";
+    in.organized = organized;
     in.exe_dir = "/home/p/Games/Longshot/bin";
     in.user_dirs[0] = "/home/p/.local/share/longshot";
     in.writable_files[0] = "/home/p/.local/share/longshot/longshot_options.ini";
-    in.writable_files[1] = "/home/p/Games/Longshot/language.txt";
+    in.writable_files[1] = organized ? "/home/p/Games/Longshot/config/language.txt" : "/home/p/Games/Longshot/language.txt";
     in.read_only[0] = "/home/p/Games/Longshot/romfs";
     in.read_only[1] = "relative/ignored";
     in.nup = "/home/p/Downloads/game.nup";
@@ -193,7 +194,7 @@ int main(int argc, char **argv) {
         text[n] = 0;
         for (int i = 3; i < argc; i++) printf("mounted %d %s\n", sbx_mountinfo_private(text, argv[i]), argv[i]);
     } else if (!strcmp(argv[1], "rules")) {
-        rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0, argc > 5 ? atoi(argv[5]) : 0);
+        rules(atoi(argv[2]), atoi(argv[3]), argc > 4 ? atoi(argv[4]) : 0, argc > 5 ? atoi(argv[5]) : 0, argc > 6 ? atoi(argv[6]) : 0);
     } else if (!strcmp(argv[1], "openxr")) {
         for (int i = 2; i < argc; i++) printf("openxr %s %s\n", argv[i], sbx_openxr_socket(argv[i]) ? sbx_openxr_socket(argv[i]) : "-");
     } else if (!strcmp(argv[1], "bpf")) {
@@ -282,7 +283,14 @@ int hos_atomic_copy_file(const char *from, const char *to) {
 }
 void hos_language_txt_ensure(void) {
     char path[4096];
-    snprintf(path, sizeof path, "%s/language.txt", getenv("T_GAME"));
+    snprintf(path, sizeof path, "%s/data/image.bin", getenv("T_GAME"));   /* (host/nn_applet.c: config/ in an organized folder) */
+    const int organized = access(path, F_OK) == 0;
+    snprintf(path, sizeof path, "%s/%s", getenv("T_GAME"), organized ? "config/language.txt" : "language.txt");
+    if (organized) {
+        char dir[4096];
+        snprintf(dir, sizeof dir, "%s/config", getenv("T_GAME"));
+        mkdir(dir, 0755);
+    }
     if (access(path, F_OK)) write_text(path, "en-US\n", 6);
 }
 int hos_broker_launch(const char *game) { printf("broker %s\n", game); return 1; }
@@ -739,8 +747,8 @@ def test_private_plan(exe, tmp):
 
 
 def test_rules(exe):
-    def rules_for(abi, nvidia=0, steam=0, headset=0):
-        out = run(exe, "rules", abi, nvidia, steam, headset)
+    def rules_for(abi, nvidia=0, steam=0, headset=0, organized=0):
+        out = run(exe, "rules", abi, nvidia, steam, headset, organized)
         check(out[0] == "dropped 0", "no rule dropped")
         return [(int(line.split(" ", 2)[1]), line.split(" ", 2)[2]) for line in out[1:]]
     r9 = rules_for(9)
@@ -754,6 +762,19 @@ def test_rules(exe):
     for sub in ("cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"):
         check(allowed(r9, game + "/" + sub + "/f") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game folder's %s/ written" % sub)
     check(allowed(r9, game + "/language.txt") & W and not allowed(r9, game + "/language.txt") & FS_MAKE_REG, "language.txt written in place")
+    # an organized game folder (#2708: data/image.bin): its diagnostics in diagnostics/, its language.txt in config/; the
+    # rest as flat
+    ro = rules_for(9, organized=1)
+    for sub in ("logs", "bug-reports", "perf_pending", "perf_sent"):
+        check(allowed(ro, game + "/diagnostics/" + sub + "/f") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "organized: diagnostics/%s/ written" % sub)
+        check(not allowed(ro, game + "/" + sub + "/f") & W, "organized: no %s/ at the top" % sub)
+    for sub in ("cache", "modcache"):
+        check(allowed(ro, game + "/" + sub + "/f") & W, "organized: %s/ at the top written, as flat" % sub)
+    check(allowed(ro, game + "/config/language.txt") & W and not allowed(ro, game + "/config/new.txt") & (W | FS_MAKE_REG),
+          "organized: config/language.txt written in place, nothing else of config/")
+    check(not allowed(ro, game + "/data/image.bin") & W and allowed(ro, game + "/data/image.bin") & FS_READ_FILE,
+          "organized: data/ read, never written")
+    check(not allowed(r9, game + "/diagnostics/logs/f") & W, "flat: no diagnostics/ granted")
     for sub in ("save/0/x", "temp/x", "cache/0/x", "nfc/x"):
         check(allowed(r9, user + "/" + sub) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the user folder's %s written" % sub)
     check(allowed(r9, user + "/longshot_options.ini") & W, "the settings written in place")
@@ -861,11 +882,12 @@ def profile_of(home):
     return home / ".local/share/longshot-launcher/profiles/ana"
 
 
-def layout(tmp, trust=False, nup=False, headset=None):
+def layout(tmp, trust=False, nup=False, headset=None, organized=False):
     """A launcher's layout: ~/.local/share/longshot (the launcher's launcher/ and the game's user folder), an installed game
     folder with bin/longshot, and a profile with a mod (whatever mods are on, every run is confined). nup: the game's files
     read in place from a .nup in ~/Downloads, which the game folder's index names. trust: the profile's trust.json there
-    already, as the run before a restart made it. headset: "1" for the Headset row on, "0" for off"""
+    already, as the run before a restart made it. headset: "1" for the Headset row on, "0" for off. organized: #2708's layout
+    (the image in data/)"""
     home = tmp / "home"
     user = home / ".local/share/longshot"
     (user / "launcher/work").mkdir(parents=True, exist_ok=True)
@@ -879,7 +901,9 @@ def layout(tmp, trust=False, nup=False, headset=None):
     game = tmp / "game"
     for sub in ("bin", "cache", "logs", "system_mods/discord"):
         (game / sub).mkdir(parents=True, exist_ok=True)
-    for f in ("image.bin", "bin/longshot", "longshot_env.txt", "longshot_version.txt"):
+    if organized:
+        (game / "data").mkdir()
+    for f in ("data/image.bin" if organized else "image.bin", "bin/longshot", "longshot_env.txt", "longshot_version.txt"):
         (game / f).write_text("x", encoding="utf-8")
     profile = profile_of(home)
     (profile / "mods/heart").mkdir(parents=True, exist_ok=True)
@@ -983,6 +1007,21 @@ def test_apply(cc, tmp_root):
     for path in (P + "/profile.json", U + "/longshot_mod_items.txt", G + "/language.txt"):
         check(allowed(rules, path) & W and not allowed(rules, path) & FS_MAKE_REG, "the game writes %s in place" % path)
     check((game / "language.txt").exists(), "language.txt made before its rule")
+
+    # an organized game folder (#2708): the logs, crash records and summaries in diagnostics/, made first; language.txt in
+    # config/ written in place; data/ read alone
+    orules, _, _, (_, _, ogame, _) = apply(exe, fresh(), organized=True)
+    OG = str(ogame)
+    for path in (OG + "/diagnostics/logs/longshot_frames.csv", OG + "/diagnostics/bug-reports/pending/r.txt",
+                 OG + "/diagnostics/perf_pending/1.json", OG + "/diagnostics/perf_sent/1.json", OG + "/cache/x"):
+        check(allowed(orules, path) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "organized: the game writes %s" % path)
+    check(all((ogame / "diagnostics" / d).is_dir() for d in ("logs", "bug-reports", "perf_pending", "perf_sent")),
+          "organized: diagnostics/'s folders made before their rules")
+    check(not (ogame / "logs" / "x").exists() and not allowed(orules, OG + "/perf_pending/1.json") & W, "organized: no flat diagnostics")
+    check(allowed(orules, OG + "/config/language.txt") & W and not allowed(orules, OG + "/config/language.txt") & FS_MAKE_REG
+          and (ogame / "config/language.txt").exists(), "organized: config/language.txt made, written in place")
+    check(not allowed(orules, OG + "/data/image.bin") & W, "organized: data/ never written")
+    G = str(game)
     # (the list is the profile's profile.json (the loader's), made before its rule an empty list when the profile has none;
     # the items' journal is the user folder's (the mods' stores' parent), made before its rule)
     check(json.loads((profile_of(home) / "profile.json").read_text(encoding="utf-8")) == {"mods": []},

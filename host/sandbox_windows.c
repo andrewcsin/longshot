@@ -889,6 +889,7 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     SbxwInput in;
     memset(&in, 0, sizeof in);
     in.game_dir = game, in.user_dir = f.user;
+    in.organized = exists(keep("%s\\data\\image.bin", game));   /* (#2708's layout: sbxw_game_subdir) */
     {   /* (the exe's own folder: bin\, or the game folder for a development build) */
         static char program[SBXW_PATH_MAX];
         wchar_t wexe[MAX_PATH * 4];

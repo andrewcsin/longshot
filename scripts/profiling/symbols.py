@@ -22,7 +22,10 @@ WAIT_FRAMES = ("SleepConditionVariableSRW", "WaitForSingleObject", "hos_cv_sleep
                "WaitForMultipleObjects", "WaitOnAddress",
                # (host/hos_thread.c's sleep_away, which hos_sleep_ns and the guest's sleeps call; libc++'s waits, below
                # std::condition_variable's; the renderer's wait for a GPU fence value, vk_replay.cpp)
-               "sleep_away", "__libcpp_condvar_wait", "__libcpp_condvar_timedwait", "mkwvk::(anonymous namespace)::wait")
+               "sleep_away", "__libcpp_condvar_wait", "__libcpp_condvar_timedwait", "mkwvk::(anonymous namespace)::wait",
+               # (host/posix's futex wait on a word, under host/hos_thread.c's wait_word: game-core's job barriers'
+               # (fixes::barrier) and the guest's sync words'; main's barriers waited through WaitOnAddress, above)
+               "hos_posix_wait_atomic32")
 
 MAP_LINE = re.compile(r"^\s*([0-9a-f]{4}):[0-9a-f]+\s+(\S+)\s+([0-9a-f]{16})\s+(?:f\s+)?(?:i\s+)?(\S*)", re.I)
 

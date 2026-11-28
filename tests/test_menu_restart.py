@@ -172,22 +172,18 @@ def sources():
         raise SystemExit("hos_relaunch.c: hos_relaunch_keep_env does not keep the standard handles the game was given")
     if "GetEnvironmentStringsW()" not in function(relaunch, "void hos_relaunch_keep_env(void) {"):
         raise SystemExit("hos_relaunch.c: hos_relaunch_keep_env does not keep the environment block")
-    # (Windows: a game that wrote its own log over its stderr (longshot-builder's relay, the launcher's shortcut's file:
-    # LONGSHOT_OWN_LOG=1) passes none of its handles on, by hos_main.c's rule: the new run opens its log again, and keeps
-    # no pipe nobody reads. tests/test_restart_log.py checks Linux's by running it)
-    if "hos_log_gate(kind, 0, hos_own_log_env())" not in function(relaunch, "void hos_relaunch_keep_env(void) {"):
-        raise SystemExit("hos_relaunch.c: Windows' hos_relaunch_keep_env does not keep the handles by host/log_gate.h's rule")
+    # (Windows: the game always writes its own log over its stderr (host/log_gate.h), so what it was given is copied at the
+    # start, before the log takes its place: that copy is what the game started again is given, and what the log's lines are
+    # copied to. tests/test_restart_log.py checks Linux's by running it)
+    keep_env = function(relaunch, "void hos_relaunch_keep_env(void) {")
+    if "hos_log_tee_wanted(kind)" not in keep_env or "DuplicateHandle(" not in keep_env:
+        raise SystemExit("hos_relaunch.c: Windows' hos_relaunch_keep_env does not copy the stderr the game was given")
     hos_main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     keep, load = hos_main.find("hos_relaunch_keep_env();"), hos_main.find("load_longshot_env();")
     if keep < 0 or keep > load:
         raise SystemExit("hos_main.c: the environment is not kept before longshot_env.txt is read")
-    # (LONGSHOT_OWN_LOG read once, from the environment the game started with, before longshot_env.txt: both starts)
-    for at in (m.start() for m in re.finditer(r"hos_relaunch_keep_env\(\);", hos_main)):
-        if "start_own_log = hos_own_log_env();" not in hos_main[max(0, at - 120):at]:
-            raise SystemExit("hos_main.c: LONGSHOT_OWN_LOG is not read beside hos_relaunch_keep_env, before longshot_env.txt")
-    if "hos_log_gate(err_kind, prepare_only, start_own_log)" not in hos_main:
-        raise SystemExit("hos_main.c: the log is not opened by host/log_gate.h's rule")
-
+    if "hos_log_gate(err_kind, prepare_only)" not in hos_main or "hos_log_tee_set(" not in hos_main:
+        raise SystemExit("hos_main.c: the log is not opened by host/log_gate.h's rule, with its lines copied to the stderr given")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

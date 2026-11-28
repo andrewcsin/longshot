@@ -209,11 +209,7 @@ command first, the builder plays:
    not started.
 5. The game, in its folder, with the player's arguments (all after a `--`), `LONGSHOT_PROFILE=<profile>` (absolute),
    `LONGSHOT_BUILDER_CHANNEL` ([the channel](#the-games-channel-to-its-builder)) and `LONGSHOT_SHADER_CACHE=<the shader
-   cache folder>` ([where things are](#where-things-are)) in its environment, and `LONGSHOT_OWN_LOG=1`
-   (`build_driver::play::OWN_LOG_VAR`) when the game's stderr is nobody's to keep: with `--output json` (the
-   [relay](build-events.md)'s pipe) and with `--output user` asked while the builder's stderr is not a terminal (the
-   launcher's shortcut). The game then writes its own `longshot_log.txt` over that stderr, as when it has none; its
-   `--prepare-shaders` step keeps its pipe. Nothing else. The builder waits for it (on Linux SIGTERM
+   cache folder>` ([where things are](#where-things-are)) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
 
 **The launcher.** The builder knows nothing of launchers: no `--launcher`, no variable naming one in the game's

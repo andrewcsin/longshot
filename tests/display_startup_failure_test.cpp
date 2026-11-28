@@ -120,8 +120,6 @@ static void driver_cache_folder() {}   // (host/hos_main.c: the folder __GL_SHAD
 static void driver_env_choose() {}   // (host/hos_main.c: RADV_FORCE_VRS_CONFIG_FILE dropped)
 static void hos_profiling_env() {}   // (host/profiling.c: HOS_PROFILE=1's switches)
 void hos_relaunch_keep_env() {}   // (host/hos_relaunch.c: whether the game was given a stderr, for a restart)
-[[maybe_unused]] static int start_own_log;   // (host/hos_main.c: LONGSHOT_OWN_LOG=1 at the start, host/log_gate.h)
-static int hos_own_log_env() { return 0; }
 
 #include "display_startup_actual.inc"
 

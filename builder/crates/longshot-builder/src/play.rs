@@ -638,24 +638,18 @@ pub fn run_with(
     let t = std::time::Instant::now();
     let mut args = args.to_vec();
     let json = crate::output::json_requested(&args);
-    let asked = match crate::output::take(&mut args) {
-        Ok(asked) => asked,
+    match crate::output::take(&mut args) {
+        Ok(asked) => crate::output::set(asked),
         Err(why) => {
             crate::usage_error(why, json);
             return 2;
         }
     };
-    crate::output::set(asked);
     crate::after::take_statistics(&mut args);
     // (--safe-start: this play's game starts no mod, LONGSHOT_SAFE_START=1, the Mod API's game side)
     let mut env = env.to_vec();
     if crate::after::take_flag_before_dashes(&mut args, "--safe-start") {
         env.push((play::SAFE_START_VAR.into(), "1".into()));
-    }
-    // (the game's stderr nobody's to keep, the relay's pipe or the launcher's shortcut's file: LONGSHOT_OWN_LOG=1, and the
-    // game writes its own longshot_log.txt, host/log_gate.h)
-    if crate::output::own_log(asked, std::io::IsTerminal::is_terminal(&std::io::stderr())) {
-        env.push((play::OWN_LOG_VAR.into(), "1".into()));
     }
     // A directly launched portable version reads the same NFC tags as its launcher.
     if let Some((data, _)) = exe.parent().and_then(build_driver::layout::portable_launcher_folders)

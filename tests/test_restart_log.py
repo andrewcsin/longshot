@@ -12,10 +12,11 @@ stderr the game started again gets: none again (not a regular file) when the gam
 otherwise, and its own log back when the exec fails (where the restart says so). Also that the Linux main keeps what it was
 given before anything opens the log. Linux only (execve, /proc/self).
 
-A game that opened its own log over the stderr it was given gives none again too, by host/log_gate.h's rule, the one the
-log's opening follows: longshot-builder play's JSON relay pipe with LONGSHOT_OWN_LOG=1 (the launcher), and Steam's log
-pipe in Gaming mode (its markers, stdin not a terminal). The restart passed the pipe on before: the new run took its own
-log, which fd 2 then was, for a stderr it was given.
+The game always writes its own log over the stderr it was given (host/log_gate.h), and keeps a copy of that stderr
+(hos_relaunch_start_stderr): a restart gives the game started again that copy, so it logs to the same terminal, relay or
+file as this one, and fd 2 (its own log, which the new run would take for a stderr it was given) is never passed on.
+Longshot-builder play's JSON relay pipe (the launcher) and Steam's Gaming-mode log pipe are such stderrs; the restart passed
+the pipe on before only by letting the new run take its own log, which fd 2 then was, for it.
 
 python -I -B tests/test_restart_log.py [--cxx g++]
 """
@@ -75,14 +76,16 @@ void hos_log(const char *fmt, ...) {
 void hos_log_flush(void) {}
 
 /* (the exec: what fd 2 is at that moment; then a failure, so the restart goes on to its last line) */
-static int execs, exec_err_regular;
+static int execs, exec_err_regular, exec_err_fifo;
 static ino_t exec_err_ino;
 static int fake_execve(const char *path, char *const argv[], char *const envp[]) {
     (void)path, (void)argv, (void)envp;
     struct stat st;
     execs++;
-    exec_err_regular = fstat(STDERR_FILENO, &st) == 0 && S_ISREG(st.st_mode);
-    exec_err_ino = exec_err_regular ? st.st_ino : 0;
+    const int got = fstat(STDERR_FILENO, &st) == 0;
+    exec_err_regular = got && S_ISREG(st.st_mode);
+    exec_err_fifo = got && S_ISFIFO(st.st_mode);
+    exec_err_ino = got ? st.st_ino : 0;
     errno = ENOENT;
     return -1;
 }
@@ -134,12 +137,18 @@ static void own_log_over_pipe(const char *log, const char *case_name) {
                  "not find the run's log", case_name);
         fail(why);
     }
+    if (!exec_err_fifo) {
+        char why[512];
+        snprintf(why, sizeof why, "%s: the game started again is not given the pipe the game was started with: its output "
+                 "goes nowhere the launcher or terminal reads", case_name);
+        fail(why);
+    }
 }
 
 int main(int argc, char **argv) {
     (void)argc;
     out = dup(STDERR_FILENO);
-    unsetenv("LONGSHOT_OWN_LOG"), unsetenv("SteamGameId"), unsetenv("SteamAppId");   /* (each case sets its own) */
+    unsetenv("SteamGameId"), unsetenv("SteamAppId");   /* (each case sets its own) */
     char log[1024], given[1024];
     snprintf(log, sizeof log, "%s/longshot_log.txt", argv[1]);
     snprintf(given, sizeof given, "%s/run.log", argv[1]);
@@ -159,17 +168,18 @@ int main(int argc, char **argv) {
         fail("after a failed exec, stderr is not the game's log again: the restart's failure is not in the log");
     if (!strstr(last_log, "could not be started again")) fail("a failed exec is not said");
 
-    /* 2. started with a stderr of its own (a file: 2>run.log, longshot_ctl.py's log.txt): passed on as it is */
+    /* 2. started with a stderr of its own (a file: 2>run.log, longshot_ctl.py's log.txt): the game's log takes its place at
+       the start, and the restart gives the file back */
     on_fd2(given, O_WRONLY | O_CREAT | O_TRUNC);
     if (keep_env) keep_env();
+    on_fd2(log, O_WRONLY | O_CREAT | O_TRUNC);
     execs = 0;
     relaunch();
-    if (execs != 1 || !exec_err_regular || exec_err_ino != ino_of(given)) fail("a game given a stderr does not start again with it");
+    if (execs != 1 || !exec_err_regular || exec_err_ino != ino_of(given))
+        fail("a game given a stderr does not start again with it (its own log is fd 2, or another file)");
 
-    /* 3. started by longshot-builder play: its JSON relay's pipe as stderr, LONGSHOT_OWN_LOG=1 (the launcher's window) */
-    setenv("LONGSHOT_OWN_LOG", "1", 1);
-    own_log_over_pipe(log, "longshot-builder's relay (LONGSHOT_OWN_LOG=1)");
-    unsetenv("LONGSHOT_OWN_LOG");
+    /* 3. started by longshot-builder play: its JSON relay's pipe as stderr (the launcher's window) */
+    own_log_over_pipe(log, "longshot-builder's relay");
 
     /* 4. started by Steam's Gaming mode: its log pipe as stderr, its markers, /dev/null on stdin (host/hos_main.c, #1322) */
     const int nul0 = open("/dev/null", O_RDONLY);

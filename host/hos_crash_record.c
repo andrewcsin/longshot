@@ -822,7 +822,7 @@ void hos_crash_record_start(const char *dir, const char *version, const char *lo
 #endif
     /* A game that writes its own log supplies the exact destination opened after log rotation, including the logs/
        folder or the host's fallback beside the game: it wins over the stderr the game was started with, which may be a
-       file it writes its log over (the launcher's shortcut's, LONGSHOT_OWN_LOG=1). An external regular-file stderr the
+       file it was started with and wrote its log over (the launcher's shortcut's). An external regular-file stderr the
        game keeps (no log_path) keeps its actual path privately. */
     if (!session.log_path[0] && log_path) {
         const size_t n = length(log_path, sizeof session.log_path);

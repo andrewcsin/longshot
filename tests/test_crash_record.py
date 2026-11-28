@@ -428,9 +428,9 @@ def main():
             assert "token" not in text
         print("PASS: selected logs/ destination and beside-game fallback retain previous run id and log facts")
 
-        # (the launcher's shortcut: longshot-builder play hands the game a file of the launcher's as stderr and
-        # LONGSHOT_OWN_LOG=1, and the game writes its own log over it: the record names the log the game chose, not the
-        # file it was given, which the game no longer writes to)
+        # (the launcher's shortcut: longshot-builder play hands the game a file of the launcher's as stderr, and the game
+        # writes its own log over it, as it always does: the record names the log the game chose, not the file it was given,
+        # which the game now only gets a copy of the lines in)
         folder = temp / "own-log-over-file"; folder.mkdir()
         selected = folder / "logs/longshot_log.txt"
         selected.parent.mkdir()

@@ -57,10 +57,6 @@ pub const DEV_MODS_VAR: &str = "LONGSHOT_DEV_MODS";
 /// The variable `play --safe-start` gives the game (`1`), for that play's starts: the Mod API's game side starts no mod
 /// then and says why (a player's way back in when a mod stops the game starting).
 pub const SAFE_START_VAR: &str = "LONGSHOT_SAFE_START";
-/// The variable `play` gives the game (`1`) when its stderr is nobody's to keep: the JSON relay's pipe (`--output json`)
-/// or the file of whoever asked `--output user` with no terminal (the launcher's shortcut). The game then writes its own
-/// `longshot_log.txt` over that stderr, as it does with none (host/log_gate.h); its `--prepare-shaders` step keeps it.
-pub const OWN_LOG_VAR: &str = "LONGSHOT_OWN_LOG";
 /// How many times in a row the game is built and started again after it asked for it over its channel
 /// (`restart_to_apply`, [`crate::channel`]) and exited normally.
 pub const MAX_RESTARTS: u32 = 3;
@@ -719,14 +715,6 @@ pub fn play(
 mod tests {
     use super::*;
     use crate::scratch;
-
-    #[test]
-    fn the_own_log_variable_is_the_one_the_game_reads() {
-        // (the game's side is C: host/log_gate.h reads the name play gives, so a rename on one side alone is caught)
-        let gate = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../host/log_gate.h");
-        let text = std::fs::read_to_string(&gate).expect("host/log_gate.h");
-        assert!(text.contains(&format!("getenv(\"{OWN_LOG_VAR}\")")), "{} does not read {OWN_LOG_VAR}", gate.display());
-    }
 
     #[test]
     fn fresh_windows_versions_and_the_launcher_share_a_profile() {

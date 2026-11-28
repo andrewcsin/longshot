@@ -35,21 +35,6 @@ pub fn decide(
     if !terminal && display && !headless && !job && !set("CI") && !big_picture { Output::User } else { Output::Text }
 }
 
-/// Whether `play` tells the game its stderr is nobody's to keep (`LONGSHOT_OWN_LOG=1`, [`build_driver::play::OWN_LOG_VAR`]),
-/// so the game writes its own `longshot_log.txt` over it (host/log_gate.h). `asked`: `--output`'s, if given;
-/// `terminal`: whether this builder's stderr is a terminal. Under `json` the game's stderr is the relay's pipe, read only for
-/// the start-up's events (`play/json_output.rs`). Under `user` asked with no terminal it is a file or a pipe of whoever
-/// started the builder with `--output user` (the launcher's shortcut, its temporary file). `user` the builder chose itself
-/// (nothing asked) and `text` keep a stderr a person chose (`Longshot.exe 2> run.log`, a terminal); RecompLauncher reads
-/// only its own lines on stdout and is left as it is.
-pub fn own_log(asked: Option<Output>, terminal: bool) -> bool {
-    match asked {
-        Some(Output::Json) => true,
-        Some(Output::User) => !terminal,
-        _ => false,
-    }
-}
-
 /// This run's output, once decided ([`set`]; text until then).
 static CHOSEN: std::sync::OnceLock<Output> = std::sync::OnceLock::new();
 
@@ -136,20 +121,5 @@ mod tests {
         assert!(take(&mut w("--output")).is_err());
         assert!(take(&mut w("--output -- x")).is_err());
         assert!(take(&mut w("--output xml")).is_err());
-    }
-
-    #[test]
-    fn the_game_writes_its_own_log_under_the_relay_and_the_launchers_shortcut_only() {
-        // (json: the relay's pipe, a terminal or not)
-        assert!(own_log(Some(Output::Json), false));
-        assert!(own_log(Some(Output::Json), true));
-        // (user asked: the launcher's shortcut's file, but a person's terminal keeps its stream)
-        assert!(own_log(Some(Output::User), false));
-        assert!(!own_log(Some(Output::User), true));
-        // (nothing asked: a stderr a person chose, `Longshot.exe 2> run.log`; text; RecompLauncher's own lines)
-        assert!(!own_log(None, false));
-        assert!(!own_log(None, true));
-        assert!(!own_log(Some(Output::Text), false));
-        assert!(!own_log(Some(Output::RecompLauncher), false));
     }
 }

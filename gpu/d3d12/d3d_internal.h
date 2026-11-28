@@ -301,6 +301,7 @@ struct Target {
     uint64_t size = 0;                    // (its storage's bytes in guest memory: the texture's layout's)
     uint64_t used_present = 0;            // (the presents counted when it was last bound, drawn into, cleared, presented, stored to or sampled)
     uint64_t written_present = 0;         // (the presents counted when a draw, a clear, a store or a copy last wrote it)
+    int64_t released_present = -1;        // (the presents counted when the game finalized its texture, targets_pressure; -1: not)
     std::vector<std::pair<uint64_t, D3D12_CPU_DESCRIPTOR_HANDLE>> views;   // (target_view's others, by format and layers)
     std::vector<std::pair<SIZE_T, D3D12_CPU_DESCRIPTOR_HANDLE>> read_only;  // (a depth target's read-only DSVs, by the view each twins)
     SrvCache srvs;                        // (its SRVs made so far)
@@ -395,6 +396,10 @@ std::string textures_line();   // (replay_mu) the sampled textures held, their V
 /// (replay_mu) the render targets held and their VRAM: those not used lately, those an address's newer target took over from, the
 /// dead ones let go, and the sizes that hold the most
 std::string targets_line();
+/// (any thread: the game finalized t) its storage's address kept for targets_pressure
+void target_released_note(const nvn_tex* t);
+/// (replay_mu, after textures_frame) the render targets of textures the game finalized, unused since, let go while VRAM is short
+void targets_pressure(int64_t present);
 /// (replay_mu, d3d_replay.cpp) whether a queue's bound targets (NOP_SET_RT's) take t: one bound is not let go
 bool target_bound(const Target* t);
 // The op stream's texture copies (gpu/vk/vk_xfer.cpp), on the GPU, between the render targets and textures of their own that hold

@@ -31,6 +31,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -2570,6 +2571,80 @@ std::string targets_line() {
              (unsigned long long)behind, (unsigned long long)(behind_bytes >> 20), (long long)st_dead, (long long)(st_dead_bytes >> 20),
              (long long)st_pool_taken, pool.size(), (unsigned long long)(pool_bytes >> 20), most.c_str());
     return b;
+}
+
+// doc: docs/d3d12.md#84-dead-render-targets
+// The game finalizes a texture when it is done with it (nvn_texture_released). Its render target is kept all the same: OoT makes a
+// new texture over the same storage and samples what was drawn there. But one no draw, clear, copy or sample took since, for
+// kReleasedIdle presents, holds VRAM for nothing the frame shows, and nothing draws over a shadow map of a scene the game left
+// (targets_dead's rule): a route of six areas left 6 shadow maps of 3072 x 3072 and 400 to 850 MB of such targets, an hour's
+// play 18 and 800 MB. While the driver's allowance is short (textures_frame's own bound: past 90% of it), the largest of them
+// go, down to 85%. Their texels are in no memory (no write-back here): a texture made over that storage later reads what guest
+// memory holds, as after the Vulkan back end's eviction of a target it cannot write back. RX_D3D12_KEEP_FINALIZED=1: all kept
+constexpr uint64_t kReleasedIdle = 1800;
+std::mutex released_mu;
+std::vector<uint64_t> released_new;   // (released_mu) the storage of the textures finalized since the last present
+int64_t st_released_gone = 0, st_released_gone_bytes = 0;   // (replay_mu)
+
+void target_released_note(const nvn_tex* t) {
+    if (!t || !t->gpu) return;
+    std::lock_guard<std::mutex> g(released_mu);
+    released_new.push_back(t->gpu);
+}
+
+/// Whether a target finalized at `released` (-1: not), last used at `used`, may go at `now`: nothing took it since the game let
+/// it go, for kReleasedIdle presents
+bool released_idle(int64_t released, uint64_t used, uint64_t now) {
+    return released >= 0 && used <= (uint64_t)released && now >= (uint64_t)released + kReleasedIdle;
+}
+
+void targets_pressure(int64_t present) {
+    static const bool keep = env_on("RX_D3D12_KEEP_FINALIZED");
+    const uint64_t now = (uint64_t)std::max<int64_t>(present, 0);
+    static std::vector<uint64_t> fresh;
+    {
+        std::lock_guard<std::mutex> g(released_mu);
+        fresh.swap(released_new);
+    }
+    for (const uint64_t addr : fresh) {
+        const auto it = targets.find(addr);
+        if (it == targets.end()) continue;
+        for (const auto& x : it->second)   // (finalized again after a use: counted from now)
+            if (x->released_present < 0 || x->used_present > (uint64_t)x->released_present) x->released_present = (int64_t)now;
+    }
+    fresh.clear();
+    if (keep || dump_dir() || now % 10) return;
+    static Ref<IDXGIAdapter3> a3;
+    if (!a3 && (!dev.adapter || FAILED(dev.adapter->QueryInterface(IID_PPV_ARGS(a3.put()))))) return;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+    const bool known = SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)) && local.Budget;
+    static std::vector<Target*> idle;
+    idle.clear();
+    uint64_t idle_bytes = 0, finalized = 0, finalized_bytes = 0;
+    for (const auto& [addr, at] : targets)
+        for (const auto& x : at) {
+            if (x->released_present >= 0 && x->used_present <= (uint64_t)x->released_present) finalized++, finalized_bytes += x->bytes;
+            if (released_idle(x->released_present, x->used_present, now) && !target_bound(x.get()))
+                idle.push_back(x.get()), idle_bytes += x->bytes;
+        }
+    uint64_t over = 0;
+    if (known && local.CurrentUsage > local.Budget / 10 * 9) over = local.CurrentUsage - local.Budget / 100 * 85;
+    uint64_t freed = 0, n = 0;
+    if (over && !idle.empty()) {
+        std::sort(idle.begin(), idle.end(), [](const Target* a, const Target* b) { return a->bytes > b->bytes; });
+        for (Target* y : idle) {
+            if (freed >= over) break;
+            freed += y->bytes, n++;
+            target_free(y);
+        }
+        st_released_gone += (int64_t)n, st_released_gone_bytes += (int64_t)freed;
+    }
+    if (now % 600 == 0 && (finalized || st_released_gone))
+        logf("d3d12: render targets of textures the game finalized: %llu held unused since (%llu MB), %zu of them %llu presents "
+             "or more (%llu MB); %lld let go while VRAM was short (%lld MB)",
+             (unsigned long long)finalized, (unsigned long long)(finalized_bytes >> 20), idle.size(),
+             (unsigned long long)kReleasedIdle, (unsigned long long)(idle_bytes >> 20), (long long)st_released_gone,
+             (long long)(st_released_gone_bytes >> 20));
 }
 
 // ---------------------------------------------------------------- the CPU's texel copies

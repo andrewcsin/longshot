@@ -131,7 +131,7 @@ void api_present(const nvn_tex* t, const int crop[4]) {
 void api_register_texture(int id, const nvn_tex* t, const nvn_view* v) { texture_registration(id, t, v); }
 void api_register_sampler(int id, const nvn_samp_par* p) { sampler_registration(id, p); }
 void api_set_texture_pool_size(int) {}
-void api_texture_released(const nvn_tex*) {}
+void api_texture_released(const nvn_tex* t) { target_released_note(t); }
 void api_program_released(const nvn_prog* p) { program_released(p); }
 // (ReadTexels, WriteTexels: the CPU's copies, after what the GPU's timeline writes before them, as the Vulkan back end)
 void api_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, uint8_t* dst, uint64_t row,

@@ -10,6 +10,7 @@ the window loop's lines that feed them, and hos_sdl.c's SDL3 and SDL2 calls, are
 python -I -B tests/test_cursor_hidden_linux.py [--cc gcc]
 """
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -19,12 +20,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import between, block   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 DISPLAY = (ROOT / "host" / "posix" / "display_sdl.c").read_text(encoding="utf-8")
 SDL = (ROOT / "host" / "hos_sdl.c").read_text(encoding="utf-8")
-CC = "gcc"
+CC = os.environ.get("CC", "cc")
 
 FIXTURE = r'''
 #include <math.h>
@@ -36,6 +37,7 @@ static int menu_open;
 static volatile int hos_posix_window[4] = {1};
 static int calls, shown_now = 1;
 static void hos_sdl_cursor(int shown) { calls++, shown_now = shown; }
+static void hos_sdl_mouse_position(float *x, float *y) { *x = 500; *y = 400; }
 @CURSOR@
 int64_t hos_player_input_ns(void) { return input_ns; }
 static void pad(void) { input_ns = ++now_ns; }
@@ -43,13 +45,16 @@ static int shown(void) { cursor_apply(); return shown_now; }
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 int main(void) {
     CHECK(shown() && calls == 0);                   /* the window opens with its cursor shown, and SDL is not asked */
-    gm_mouse_moved(500, 400); CHECK(shown());       /* (the first move only sets the point) */
+    gm_mouse_init();                                /* the current position, before any motion event */
     pad(); CHECK(!shown() && calls == 1);           /* the first pad or key input hides it */
     CHECK(!shown() && calls == 1);                  /* once: SDL is asked again only for a change */
+    gm_mouse_moved(505, 400); CHECK(shown() && calls == 2);   /* the first motion shows it */
+    gm_mouse_moved(500, 400); CHECK(shown());
+    pad(); CHECK(!shown() && calls == 3);
     gm_mouse_moved(500, 400); CHECK(!shown());      /* a repeat at rest */
     gm_mouse_moved(503.5f, 396); CHECK(!shown());   /* within 4 units of where it was hidden */
     gm_mouse_moved(496, 404); CHECK(!shown());      /* (from that point, not from the last move) */
-    gm_mouse_moved(504.5f, 400); CHECK(shown() && calls == 2);   /* past them: the mouse used */
+    gm_mouse_moved(504.5f, 400); CHECK(shown() && calls == 4);   /* past them: the mouse used */
     gm_mouse_moved(504.75f, 400); CHECK(shown());   /* shown: any other point counts, a fraction too (SDL3), */
     pad(); CHECK(!shown());
     gm_mouse_moved(507, 400); CHECK(!shown());      /* and it is the point measured from next (2.25 from it, 7 from the first) */
@@ -96,6 +101,7 @@ class CursorHiddenLinuxTests(unittest.TestCase):
         self.assertNotIn("gm_mouse", case("HOS_SDL_EV_MOUSE_WHEEL"))   # (the wheel works hidden and does not show it, as on Windows)
         self.assertIn("gm_rebase = 1;", case("HOS_SDL_EV_RESIZED"))
         loop = block(DISPLAY, "void hos_display_loop(void) {", where="host/posix/display_sdl.c")
+        self.assertLess(loop.index("gm_mouse_init();"), loop.index("hos_sdl_wait_event(&e, 4)"))
         self.assertIn("keys_update();\n        cursor_apply();\n    }", loop)
 
     def test_sdl3_and_sdl2_calls(self):
@@ -108,7 +114,7 @@ class CursorHiddenLinuxTests(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     args, rest = parser.parse_known_args()
     CC = args.cc
     unittest.main(argv=[sys.argv[0]] + rest, verbosity=2)

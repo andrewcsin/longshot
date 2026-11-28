@@ -108,6 +108,7 @@ int64_t hos_player_input_ns(void);
 static int gm_shown = 1, gm_rebase = 1, cursor_hidden;
 static float gm_mx, gm_my;
 static int64_t gm_mouse_ns;
+static void gm_mouse_init(void) { hos_sdl_mouse_position(&gm_mx, &gm_my); gm_rebase = 0; }
 static void gm_mouse_used(void) { gm_mouse_ns = hos_now_ns(), gm_shown = 1; }
 static int gm_cursor_shown(void) {
     if (gm_shown && hos_player_input_ns() > gm_mouse_ns) gm_shown = 0;
@@ -412,6 +413,7 @@ void hos_display_loop(void) {
         if (hos_monitor_screen_size(&dw, &dh))
             __atomic_store_n(&desktop_w, dw, __ATOMIC_RELAXED), __atomic_store_n(&desktop_h, dh, __ATOMIC_RELAXED);
     }
+    gm_mouse_init();   /* establish the point before the first motion, even if the pads are used first */
     pointer_update(0, 0);
     __atomic_store_n(&launcher_window, managed, __ATOMIC_RELAXED);
     CloseHandle(CreateThread(NULL, 0, renderer_main, NULL, 0, NULL));

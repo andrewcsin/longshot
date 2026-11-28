@@ -63,7 +63,8 @@ STREAMLINE_TEXTS = (
     "for it.",
     "Frame generation (Streamline)",
     "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for the "
-    "scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames.",
+    "scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames. Where "
+    "Streamline could make them, a restart brings it in.",
     "NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
     "NVIDIA Streamline keeps Reflex on: Off is On here. With this menu closed and V-Sync On or Auto, the frames shown stay "
     "just under the display's refresh (116 FPS at 120 Hz).",
@@ -411,8 +412,15 @@ def main():
     fg_by = next(r for r in module_rows() if r.get("key") == '"frame_generation_by"')
     if fg_by.get("restart_name") != '"Frame generation (Streamline)"':
         fail("the Frame generation by row's restart is not named Frame generation (Streamline)")
-    if "or after a restart where NVIDIA Streamline makes the frames." not in re.sub(r'"\s+"', "", fg_by.get("help", "")):
+    # (a restart where Streamline makes the frames, the choice waiting for it; and where it could make them, the choice
+    # at once with NGX's frames, closing the menu asking for the restart that brings Streamline in: dlssg_rules.h
+    # restart_needed, not started, and the row's line sl_starts)
+    fg_by_help = re.sub(r'"\s+"', "", fg_by.get("help", ""))
+    if "or after a restart where NVIDIA Streamline makes the frames." not in fg_by_help:
         fail("the Frame generation by row's help says Changes at once, where NVIDIA Streamline takes a restart")
+    if "Where Streamline could make them, a restart brings it in." not in fg_by_help:
+        fail("the Frame generation by row's help says Changes at once alone where NVIDIA Streamline could start: closing "
+             "the menu then asks for the restart that brings it in")
     # (with nothing to choose: no arrows, the saved value left alone)
     found(r"value == &opts\.framegen_by && framegen_by_fixed\(\)", block(menu, "bool row_fixed(const int* value) {"),
           "row_fixed: the row is not fixed where RX_VK_DLSS_FG=1 chooses")

@@ -341,10 +341,12 @@ void write_store_record(uint32_t id, const std::string& folder) {
     }
     put_in_place(fresh, to);
 }
-/// Whether two folders are one: both there and the same, else the same name but for the separator at the end
+/// Whether two folders are one: when both are there, whether they are the same folder (a link followed); else the same
+/// name, lexically (a separator at the end, `.` and `..`)
 bool same_folder(const std::string& a, const std::string& b) {
     std::error_code ec;
-    if (std::filesystem::equivalent(std::filesystem::path(a), std::filesystem::path(b), ec)) return true;
+    const bool same = std::filesystem::equivalent(std::filesystem::path(a), std::filesystem::path(b), ec);
+    if (!ec) return same;
     return std::filesystem::path(record_form(a)).lexically_normal() == std::filesystem::path(record_form(b)).lexically_normal();
 }
 /// Where the store the record names is, this start: open (in `store`), not there (its folder, or the folder above it, is

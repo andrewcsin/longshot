@@ -24,13 +24,15 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
 - the default store, the cache's own: every key kept, and the record names the default; the default made again: starts over;
 - a translator update (an old cache, a record of the build's store, the default holding this translator's copy): as main,
   begun from the default's copy; the default spelled in the record through a removed folder (Linux): opened by its own
-  name; a pipe where the record goes (Linux): not read;
+  name; a recorded store reached through a link and .. (Linux): that store, not the default; a pipe where the record goes
+  (Linux): not read;
 - as before: the variable naming another store (one made again) starts the file over; LONGSHOT_SHADER_STORE=0, no store and
   the file of a store started over; a cache of another stamp starts over; a store that does not open: kept, lock given back.
 
 Broken variants that must fail (the cut changed): a recorded store out of reach started over; a folder with no record kept
 (round 1's rule); a record taken with no cache of this translator (a translator update passing over the default's copy);
-the default store looked at by the record's spelling (Linux); the record not read; the record not written; a record of another store taken; a
+the default store looked at by the record's spelling (Linux); two folders that are both there taken as one by their names
+(Linux: a link and ..); the record not read; the record not written; a record of another store taken; a
 store made in a recorded folder that has none; a folder out of reach taken as deleted; a lookup that failed taken as no
 store (Linux, not root); a recorded default folder not there made again; an empty folder taken as deleted; a record with a
 control character taken; a relative record taken; the writer taking a tab (Linux); the lock kept (two places); a relative
@@ -373,6 +375,23 @@ def run_cases(exe, tmp):
         o = c.start()
         check("the default spelled through a removed folder: opened by its own name, the 3 keys kept",
               o.get("disk_on") == "1" and o.get("keys") == "3" and o.get("store_id") == "%08x" % b, o)
+    # (f7) the recorded store reached through a link and .. (Linux): lexically the default's name, another folder; the
+    # recorded store opened, its keys kept, the default not taken for it
+    if not WINDOWS:
+        c = Case(exe, tmp, "link-dotdot")
+        c.store(c.default)
+        elsewhere = c.home / "ssd" / "anchor"
+        elsewhere.mkdir(parents=True)
+        real = c.home / "ssd" / c.default.name
+        a = c.store(real)
+        os.symlink(elsewhere, c.default.parent / "link")
+        via = str(c.default.parent / "link" / ".." / c.default.name)
+        cache_file(c.cache / "longshot_programs.bin", a)
+        c.write_record(a, via)
+        o = c.start()
+        check("a recorded store through a link and ..: opened, its keys kept", o.get("keys") == "3" and
+              o.get("store_id") == "%08x" % a, o)
+
     # (f6) a pipe where the record goes (Linux): not read, the start goes on as with no record
     if not WINDOWS:
         c = Case(exe, tmp, "fifo")
@@ -431,7 +450,10 @@ BROKEN = [
      "const bool recorded_out_of_reach = rec_ok && rec.id == head[1] && record_unknown;",
      "const bool recorded_out_of_reach = !rec_ok || record_unknown;"),
     ("a record taken with no cache of this translator (a translator update: the default's copy passed over)",
-     "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;", "const bool rec_ok = !rec.folder.empty();"),
+     "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
+     "const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);"),
+    ("two folders that are both there taken as one by their names", "    if (!ec) return same;\n", "",
+     not WINDOWS),
     ("the default store looked at by the record's spelling",
      "if (is_default) where.folder = spirv_pack::default_dir();", "if (false) where.folder = spirv_pack::default_dir();",
      not WINDOWS),

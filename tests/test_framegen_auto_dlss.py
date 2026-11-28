@@ -10,7 +10,8 @@ The rule's value is taken once it has held for 2 s (framegen_rows.h auto_settle)
 make the sets and the swapchain again each time. At once on choosing Auto, at NGX's first answer, and when DLSS-G stops
 making frames. vk_framegen.cpp framegen_auto_dlss_update, the real one, is compiled here with the refresh, the cap,
 DLSS-G's most and the clock in the test's hands: it writes auto_dlss_settled, logs each change, gives 0 under NVIDIA
-Streamline, and RX_VK_FG_AUTO_DLSS=0 keeps Auto the renderer's own. No game or GPU is needed.
+Streamline, and RX_VK_FG_AUTO_DLSS=0 keeps Auto the renderer's own
+(framegen_auto_dlss_why: 2, the Frame generation by row's reason; 1 where 2x does not fit). No game or GPU is needed.
 
     python -I -B tests/test_framegen_auto_dlss.py [--cxx g++]
 """
@@ -68,6 +69,7 @@ void logf(const char* fmt, ...) {
     logged = b, lines++;
 }
 std::atomic<int> auto_dlss_settled{-1};
+/* OFF */
 /* UPDATE */
 /* WHY */
 }  // namespace mkwvk
@@ -121,9 +123,11 @@ int main(int argc, char** argv) {
     CHECK(at(16) == -1 && lines == 0);   // (not Auto: none)
     running = 1;
     if (off) {   // (RX_VK_FG_AUTO_DLSS=0: Auto is the renderer's own, whatever fits)
-        CHECK(at(16) == 0 && at(3000) == 0 && framegen_auto_dlss_why() == 0 && lines == 0);
+        CHECK(at(16) == 0 && at(3000) == 0 && framegen_auto_dlss_why() == 2 && lines == 0);   // (the row says why)
         cap = 144;
-        CHECK(at(3000) == 0 && framegen_auto_dlss_why() == 0 && lines == 0);
+        CHECK(at(3000) == 0 && framegen_auto_dlss_why() == 2 && lines == 0);
+        running = 2;
+        CHECK(at(16) == -1 && framegen_auto_dlss_why() == 0);   // (a fixed multiplier: nothing to say)
         std::puts("PASS: RX_VK_FG_AUTO_DLSS=0 keeps Frame generation's Auto the renderer's own");
         return 0;
     }
@@ -197,6 +201,7 @@ def main():
         raise SystemExit("FAIL: vk_framegen.cpp has no framegen_auto_dlss_update or framegen_auto_dlss_why: Frame "
                          "generation's Auto never runs DLSS FG")
     update = block(framegen, "void framegen_auto_dlss_update() {")
+    off = block(framegen, "bool auto_dlss_off() {")
     why = block(framegen, "int framegen_auto_dlss_why() {")
     switches = (ROOT / "gpu" / "vk" / "switches.def").read_text(encoding="utf-8")
     if "SW(RX_VK_FG_AUTO_DLSS, kill, bool," not in switches:
@@ -209,7 +214,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="framegen-auto-dlss-") as tmp:
         src = Path(tmp) / "auto_dlss.cpp"
         exe = Path(tmp) / ("auto_dlss.exe" if os.name == "nt" else "auto_dlss")
-        src.write_text(FIXTURE.replace("/* UPDATE */", update).replace("/* WHY */", why), encoding="utf-8")
+        src.write_text(FIXTURE.replace("/* OFF */", off).replace("/* UPDATE */", update).replace("/* WHY */", why), encoding="utf-8")
         compat = ROOT / "gpu" / "vk" / "compat"
         if Path(args.cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
             command = [args.cxx, "/nologo", "/std:c++20", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT),

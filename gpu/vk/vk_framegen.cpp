@@ -1215,10 +1215,14 @@ namespace {
 // frame rate cap, else DLSS-G's multiplier. Written by the replay's thread alone, once a present (framegen_auto_dlss_update,
 // before framegen_record); read anywhere
 std::atomic<int> auto_dlss_settled{-1};
-} // namespace
-void framegen_auto_dlss_update() {
+bool auto_dlss_off() {   // (RX_VK_FG_AUTO_DLSS=0: Auto the renderer's own, as before)
     static const char* env = getenv("RX_VK_FG_AUTO_DLSS");
     static const bool off = env && env_value_off(env);
+    return off;
+}
+} // namespace
+void framegen_auto_dlss_update() {
+    const bool off = auto_dlss_off();
     static framegen_rows::AutoSettle settle;
     const int before = settle.value;
     int rule = -1;   // (not Auto: none)
@@ -1241,7 +1245,10 @@ void framegen_auto_dlss_update() {
     else if (framegen_running() == 1)
         logf("vk: frame generation: Auto by the renderer's own (DLSS FG does not make frames now)");
 }
-int framegen_auto_dlss_why() { return auto_dlss_settled.load(std::memory_order_relaxed) == 1 ? 1 : 0; }
+int framegen_auto_dlss_why() {
+    const int now = auto_dlss_settled.load(std::memory_order_relaxed);
+    return now == 1 ? 1 : now == 0 && auto_dlss_off() ? 2 : 0;
+}
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)
     // (Auto, where DLSS FG's 2x fits the display at the game's frame rate cap: DLSS-G's multiplier, as the rule settled it,

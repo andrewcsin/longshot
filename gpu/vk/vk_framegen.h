@@ -26,8 +26,9 @@ int framegen_now();
 /// 2 s (at once on choosing Auto, at NGX's first answer, and when DLSS-G stops making frames). The log says each change.
 /// RX_VK_FG_AUTO_DLSS=0: Auto is the renderer's own, as before. Not while NVIDIA Streamline makes the frames
 void framegen_auto_dlss_update();
-/// (longshot) 1 while Auto is the renderer's own because DLSS FG's 2x does not fit the display at the game's frame rate cap
-/// (the rule's 1), else 0: why the Frame generation by row says DLSS FG does not make Auto's frames (menu/framegen.cpp)
+/// (longshot) Why Auto is the renderer's own where DLSS FG is chosen, for the Frame generation by row (menu/framegen.cpp):
+/// 1 DLSS FG's 2x does not fit the display at the game's frame rate cap (the rule's 1), 2 RX_VK_FG_AUTO_DLSS=0, else 0
+/// (not Auto, Auto at DLSS FG's multiplier, or DLSS-G makes none: vk_dlss.h dlss_fg_skip says why)
 int framegen_auto_dlss_why();
 /// (longshot) Frame generation's value as a restart compares it, where its row takes one: 1 at a fixed multiplier (2x and
 /// up), 0 at Off and Auto (menu/framegen.cpp)

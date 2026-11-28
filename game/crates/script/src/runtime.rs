@@ -262,6 +262,8 @@ pub(crate) struct ModState {
     pub last_fault: RefCell<String>,
     // ---- the frame's accounting
     pub frame_ns: Cell<i64>,
+    /// When its running outermost call began, on [`thread_user_ns`]'s clock ([`ModState::frame_spent_ns`]).
+    outer_t0: Cell<i64>,
     /// Its calls' time this frame on the OS's thread CPU clock ([`ModStats::frame_os_cpu_ns`]).
     pub frame_os_cpu_ns: Cell<i64>,
     warned_at: Cell<i64>,
@@ -344,6 +346,7 @@ impl ModState {
             last_error: RefCell::new(String::new()),
             last_fault: RefCell::new(String::new()),
             frame_ns: Cell::new(0),
+            outer_t0: Cell::new(0),
             frame_os_cpu_ns: Cell::new(0),
             warned_at: Cell::new(0),
             cost: RefCell::new(Cost::default()),
@@ -583,6 +586,14 @@ impl ModState {
         matches!(self.call_ex(f, &self.cx.undefined(), args, at, budget_ns, false), Called::Returned(_))
     }
 
+    /// The CPU its script has run this frame so far, the running call's included: what the frame's warning counts
+    /// (longshot/ui's render slice ends by it).
+    pub fn frame_spent_ns(&self) -> i64 {
+        let running =
+            if self.depth.get() > 0 && !self.uncounted.get() { thread_user_ns() - self.outer_t0.get() } else { 0 };
+        self.frame_ns.get() + running.max(0)
+    }
+
     /// `f.call(this, ...args)` of the mod's under `budget_ns`, then the jobs it queued. A throw, an interrupt, an
     /// allocation refused, a promise rejected with nothing to handle it, or a run past the budget is a fault, counted
     /// (at most one a call); with `keep_throw`, the function's own throw is handed back instead
@@ -624,6 +635,9 @@ impl ModState {
         let script0 = self.script_cpu_ns.get();
         let real0 = host_sys::time::os_thread_cpu_ns();
         let t0 = thread_user_ns();
+        if outer {
+            self.outer_t0.set(t0);
+        }
         let k0 = host_sys::time::thread_cpu_ns();
         let w0 = now_ns();
         let saved = self.deadline_in(budget_ns);

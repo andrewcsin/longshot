@@ -524,6 +524,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2",
+ "toml",
  "tracing",
 ]
 

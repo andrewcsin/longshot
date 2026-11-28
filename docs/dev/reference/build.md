@@ -643,9 +643,57 @@ Everything is cached by exactly what makes it ([the builder](builder.md#the-lift
 - **The game's Rust** (`liblongshot_rs.a`, `longshot-rs/` over `game/crates/`) is never compiled in a player's build: a
   release's `longshot-builder` carries the library for its own platform, built from the tree it carries, and links a
   build of that tree with it (`builder/crates/build-compile/src/rust.rs`). A build of any other tree (a checkout, or
-  `--root`), or for another platform, compiles it with cargo into the work folder (`--profile game`, cargo's own cache
-  deciding what is compiled again): mise.toml's Rust, or `LONGSHOT_CARGO`'s. A tree without `builder/` (a release's,
-  named with `--root`) can't be built by cargo, and stops with `rust_missing`.
+  `--root`), or for another platform, takes it from the object store by its inputs' key, or builds it there once with
+  cargo ([the game's Rust in the store](#the-games-rust-in-the-store)): mise.toml's Rust, or `LONGSHOT_CARGO`'s. A
+  tree without `builder/` (a release's, named with `--root`) can't be built by cargo, and stops with `rust_missing`.
+
+### The game's Rust in the store
+
+A checkout's build gets `liblongshot_rs.a` from the object store (`builder/crates/build-compile/src/rust_store.rs`),
+the same one every work folder on the PC shares (`--store`, `LONGSHOT_STORE`; `dev.py` gives every checkout the
+development folder's `store/`):
+
+```
+<store>/compile/v1/rust/libs/<key>/liblongshot_rs.a   a built library by its key; .used its last use, key.txt what the key hashed
+<store>/compile/v1/rust/work/<tl>/src/                the one copy of the Rust's sources cargo builds
+<store>/compile/v1/rust/work/<tl>/target/             cargo's one target folder for it
+<store>/compile/v1/rust/work/<tl>.lock                held while a build copies into src/ and runs cargo
+```
+
+- **The key** hashes every file the library is built from: the crates longshot-rs needs (it and its path dependencies,
+  a test's too, read from their Cargo.toml: no cargo runs), the workspace's Cargo.toml (trimmed to those crates)
+  and Cargo.lock, what their build scripts and `include_*!` read (`game/`, `third_party/quickjs-ng`,
+  `third_party/fonts`, `third_party/oxc-runtime`, `docs/modding/template`, `assets/longshot.png`,
+  `tests/mod_vectors`, `scripts/shaders.py` and `scripts/helpers.py`, `gen/shaders/` and every file its `STAMP` names), the toolchain
+  (`rustc -vV`, `cargo -V`), the target, the C compilers cargo is given, and the variables that change a Rust build
+  (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_PROFILE_*`, `CARGO_TARGET_*` but `CARGO_TARGET_DIR`, `LONGSHOT_GLSLANG`,
+  `LONGSHOT_REQUIRE_SHADERS`). It names no folder: any checkout, any commit, whose Rust is the same links the stored
+  library, and no cargo runs (`the game's Rust: from the store, <key>` in the log).
+- **A miss** copies the inputs into `work/<tl>/src/` (`<tl>`: one for each toolchain and Cargo.lock), only the files
+  whose bytes changed (an unchanged file keeps its time), removes what an earlier copy put there that the tree no
+  longer has, and runs `cargo build --profile game -p longshot-rs` there under the lock, with
+  `--remap-path-prefix=<src>=/longshot`. Every checkout then looks the same to cargo: the ~190 crates from crates.io
+  and git compile once for the PC, and a change builds only its crate and those that depend on it. Builds of two
+  checkouts never share a stale build script's output, as one target folder shared between checkouts did. A second
+  build that waits on the lock finds the first's library when their keys are the same. A file of the inputs the list
+  misses is not in `src/`, so cargo's build fails; it never links a wrong library.
+- **Its size** is kept to 30 GB (`LONGSHOT_RUST_STORE_MB`): after each cargo build the least recently used libraries
+  and target folders go until it fits, never the ones just used nor a target folder another build holds. It is apart
+  from [the cache's budget](#the-caches-budget): one warm target folder would be most of that budget. A work
+  folder's old `rust-target/` (from before the store) is left as it is (a work folder may be shared, as a base's
+  `pack-work` is): delete it by hand when nothing uses it.
+- **A release** is as before: a player's build of the tree its program carries links the carried library, and the
+  release's own library is built by `scripts/longshot_builder.py game-rust` in a folder of its own.
+
+**CI publishing the store's entries (a design, not built).** The key is a pure function of the tree and the toolchain,
+so a CI job can fill the store ahead of developers: after a push to `main` or `mod-api`, a job of the pinned
+toolchain builds the library for each target (`longshot-builder dev rust-key --target <triple>`, to write, would print
+the key without building) and uploads `libs/<key>/` to a store server (the Forgejo package registry as a generic
+package named by the key, or the release server's object bucket). A build's miss would then look up `<key>` there
+before running cargo, take the download when its SHA-256 matches the published one, and fall back to cargo on any
+failure. What decides whether it pays: the key must not depend on anything the PC adds (the C compilers' paths are
+in it today: a CI key would need the pinned toolchain's paths named relatively, or the C compilers' versions in their
+place), and a library is tens of MB a target a head, so the server keeps the last few heads only.
 - **The assets** are each cached by their inputs: one changed text archive remakes that language, one face's picture
   that face's prompts.
 - **The shader preparation** has real work only when the shader translator's stamp changed ([the
@@ -695,6 +743,7 @@ test's override: the launcher sets none of them.
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build` and `update` always are; `compile` only with it |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them. With `compile --third-party-objects` (the release's set) only a folder named here is read: the objects it holds by their keys are taken into the new set as they are (the release's: the last release's set, `longshot-packager release last-objects`) |
 | `LONGSHOT_CARGO=<file>` | The cargo that compiles the game's Rust when the builder carries none for the tree ([what builds again](#what-builds-again)). Default: the PATH's |
+| `LONGSHOT_RUST_STORE_MB=<MB>` | The size the store's game Rust (its libraries and shared cargo target folders) is kept to ([the game's Rust in the store](#the-games-rust-in-the-store)). Default: 30720 |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
 | `--ngx-sdk <dir>` (`LONGSHOT_NGX_SDK`, for one release) | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
 | `LONGSHOT_SL_SDK=<dir>` | A developer's NVIDIA Streamline SDK (`scripts/fetch.py streamline`), for a Windows build with `--upscaler dlss`: the renderer with DLSS Frame Generation through Streamline (`-DLONGSHOT_SL` for `vk_dlssg.cpp` and `vk_dlssg_layer.cpp` alone); its runtime goes beside `longshot.exe` by `scripts/fetch.py streamline --game`, not by the builder. Unset, without `include/sl.h`, or a build without DLSS: built without it ([upscalers](upscalers.md#dlss-fg-through-streamline)) |
@@ -795,6 +844,7 @@ either choice, including `0` to disable the store.
 ```
 <cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, finish/, prepare/, build_times.json, build.log, longshot-builder.lock
 <cache>/store/compile/v1/                    the object store
+<cache>/store/compile/v1/rust/               the game's Rust: its libraries and its shared cargo build
 <cache>/store/lifts/<key>/                   whole lifts
 <cache>/runtimes/                            the upscalers' downloaded runtimes, by SHA-256
 <cache>/shaders/<translator stamp>/<driver>/ the shader and pipeline caches of a game folder built for a profile

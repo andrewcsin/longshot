@@ -27,6 +27,7 @@ pub mod packages;
 pub mod plan;
 pub mod prebuilt;
 pub mod rust;
+pub mod rust_store;
 pub mod schedule;
 pub mod state;
 pub mod store;
@@ -222,15 +223,18 @@ mod prepare_tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(root.join("longshot-rs/Cargo.toml"), "[package]\nname = \"longshot-rs\"\n").unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
         let script = |name: &str, body: &str| {
             let f = d.join(name);
             std::fs::write(&f, format!("#!/bin/sh\n{body}")).unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
             f
         };
-        let lib = work.join("rust-target/x86_64-unknown-linux-gnu/game").join(rust::LIBRARY);
-        let cargo =
-            script("cargo", &format!("mkdir -p '{}' && : > '{}'\n", lib.parent().unwrap().display(), lib.display()));
+        let lib = work.join("rust").join(rust::LIBRARY);
+        let cargo = script(
+            "cargo",
+            "[ \"$1\" = -V ] && exit 0\nd=\"$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/game\"\nmkdir -p \"$d\" && : > \"$d/liblongshot_rs.a\"\n",
+        );
         let asked = d.join("asked.txt");
         // (-dumpmachine, the link's probe, says nothing; a link writes its command, one argument a line, and its output)
         let cc = script(
@@ -1383,7 +1387,9 @@ pub fn in_prepare(u: &Unit) -> bool {
 fn rust_link(o: &Options, r: &Reporter, tc: &toolchain::Toolchain, l: &Layout) -> Result<Vec<String>> {
     let target = rust::Target::of(tc);
     let cc = rust::cc_env(target, tc, &o.settings);
-    let lib = rust::library(&l.root, &l.work, target, o.carried_rust.as_ref(), o.settings.cargo.as_deref(), &cc, r)?;
+    let store = rust_store::RustStore::new(store::Store::open(&o.store_dir()).root(), o.settings.rust_store_mb);
+    let carried = o.carried_rust.as_ref();
+    let lib = rust::library(&l.root, &l.work, target, carried, &store, o.settings.cargo.as_deref(), &cc, r)?;
     Ok(lib
         .iter()
         .map(|p| p.display().to_string())

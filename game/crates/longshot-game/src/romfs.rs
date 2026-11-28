@@ -21,14 +21,22 @@ unsafe fn arg<'a>(p: *const c_char) -> Option<&'a str> {
     unsafe { CStr::from_ptr(p) }.to_str().ok()
 }
 
-/// `path` into the caller's buffer, NUL-ended: `false` when it does not fit (or holds a NUL).
+/// `path` into the caller's buffer, NUL-ended: `false` when it does not fit (or holds a NUL, or on Windows is not
+/// Unicode).
 ///
 /// # Safety
 ///
 /// `out` must be writable for `cap` bytes.
 unsafe fn put(path: &Path, out: *mut c_char, cap: usize) -> bool {
-    let s = path.to_string_lossy();
-    let b = s.as_bytes();
+    // (its own bytes on Unix; on Windows the C reads UTF-8, so a path that is not Unicode is the game's own file, said
+    // in the log, never a lossy other path)
+    #[cfg(unix)]
+    let b = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    #[cfg(not(unix))]
+    let Some(b) = path.to_str().map(str::as_bytes) else {
+        host_sys::log::info(&format!("mods: {} is not Unicode: the game's own file is served", path.display()));
+        return false;
+    };
     if out.is_null() || b.len() + 1 > cap || b.contains(&0) {
         return false;
     }

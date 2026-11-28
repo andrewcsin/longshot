@@ -10,7 +10,7 @@
 // - CPU-bound guard: never steps down when GPU time is <75% of budget, even if native FPS is below target.
 // - Slow conservative step-up (zero seesaw): only after post-step-down cooldown elapses AND 10 consecutive ~1 s
 //   play windows of clear GPU headroom (<68% budget and projected next-stop GPU time <85% budget). Not gated on
-//   native FPS so CPU-bound iGPUs starting at 67% recover resolution cleanly when the GPU has ample headroom.
+//   native FPS so CPU-bound runs that stepped down earlier recover resolution cleanly when the GPU has ample headroom.
 //   Step-down right after a recent step-up doubles the cooldown (up to kMaxCooldownWindows) to prevent oscillation.
 #pragma once
 
@@ -116,21 +116,12 @@ inline int stops_for(int upscaler, int out[kMaxStops]) {
     return n;
 }
 
-/// Starting DRS stop for `upscaler`: 67% on integrated GPUs (smooth out of the box), top stop on discrete GPUs
-/// (100% for Game's own / FSR 3.1 / Off, 92% for DLSS / FSR 4 / XeSS).
-inline int initial_stop(int upscaler, bool integrated_gpu) {
-    namespace ur = upscaler_rows;
+/// Starting DRS stop for `upscaler`: highest applicable stop on all GPUs (100% for Game's own / FSR 3.1 / Off,
+/// 92% for DLSS / FSR 4 / XeSS; 0 for Native AA). Reduced only after sustained measured GPU overload.
+inline int initial_stop(int upscaler, bool = false) {
     int stops[kMaxStops];
     const int n = stops_for(upscaler, stops);
-    if (n <= 0) return 0;
-    if (!integrated_gpu) return stops[n - 1];
-    int best = stops[0], best_d = 1000;
-    for (int i = 0; i < n; i++) {
-        const int p = ur::percent(stops[i]);
-        const int d = p > 67 ? p - 67 : 67 - p;
-        if (d < best_d) best = stops[i], best_d = d;
-    }
-    return best;
+    return n > 0 ? stops[n - 1] : 0;
 }
 
 /// Native target frame rate (never FG-multiplied): honors positive caps (including > 60 such as 90, 120, 144);
@@ -255,7 +246,7 @@ inline Result update(State& st, const Sample& s) {
 
     // Conservative step-up: only after cooldown has elapsed, with clear GPU headroom and projected next-stop GPU time
     // safely inside budget (preventing seesaw on coarse steps like 75% -> 100%). Not gated on native FPS so CPU-bound
-    // iGPUs starting at 67% recover resolution cleanly when GPU headroom permits.
+    // runs that stepped down earlier recover resolution cleanly when GPU headroom permits.
     if (idx + 1 < count && !cooling) {
         const int next_id = stops[idx + 1];
         const int next_pct = ur::percent(next_id);

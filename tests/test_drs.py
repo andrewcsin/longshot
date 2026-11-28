@@ -10,7 +10,7 @@ Checks two halves:
    - menu/loading/low-draw pause (draws < 150 neither steps nor consumes cooldown);
    - framegen-active native-FPS budget across 30/40/60/120/uncapped caps and 48/60/120 Hz displays;
    - 50%..100% bounds across Game's own, FSR 3.1, Off, DLSS, FSR 4, XeSS and Native AA (inactive),
-     plus integrated (67%) vs discrete (top stop) start and upscaler-change reset;
+     plus top-stop start on both integrated and discrete GPUs (reducing only after sustained overload) and upscaler-change reset;
    - RX_VK_DRS=0 bypass and preservation of saved opts.resolution == 0 (never mutated or saved).
 2. FSR 3.1 FI render-size decoupling (cut directly from gpu/vk/vk_fsr3fi.cpp):
    - changing render_width/render_height with unchanged display size and format reallocates ONLY the
@@ -110,13 +110,15 @@ static void test_stop_tables_and_bounds() {
         CHECK(drs::initial_stop(u, false) == 0);
     }
 
-    // Initial stop: 67% on integrated GPUs, top stop on discrete GPUs
-    CHECK(ur::percent(drs::initial_stop(ur::FSR3, true)) == 67);
+    // Initial stop: highest applicable stop on both integrated and discrete GPUs
+    CHECK(ur::percent(drs::initial_stop(ur::FSR3, true)) == 100);
     CHECK(ur::percent(drs::initial_stop(ur::FSR3, false)) == 100);
-    CHECK(ur::percent(drs::initial_stop(ur::GAME, true)) == 67);
+    CHECK(ur::percent(drs::initial_stop(ur::GAME, true)) == 100);
     CHECK(ur::percent(drs::initial_stop(ur::GAME, false)) == 100);
-    CHECK(ur::percent(drs::initial_stop(ur::DLSS, true)) == 67);
+    CHECK(ur::percent(drs::initial_stop(ur::DLSS, true)) == 92);
     CHECK(ur::percent(drs::initial_stop(ur::DLSS, false)) == 92);
+    CHECK(ur::percent(drs::initial_stop(ur::FSR4, true)) == 92);
+    CHECK(ur::percent(drs::initial_stop(ur::XESS, true)) == 92);
 }
 
 static void test_target_budgets_and_framegen() {
@@ -161,7 +163,7 @@ static void test_target_budgets_and_framegen() {
         CHECK(r.action == drs::Action::Hold);
     }
     r = drs::update(st, make_sample(32.0f, 900.0f, 25.0f, ur::FSR3, 30, 120, true, true));
-    CHECK(r.action == drs::Action::StepDown && r.old_percent == 67 && r.new_percent == 58);
+    CHECK(r.action == drs::Action::StepDown && r.old_percent == 100 && r.new_percent == 92);
     CHECK(approx(r.budget_ms, 33.333f));
 
     // 120 FPS cap (8.333 ms native budget): discrete GPU steps down at 8.0 ms / 95 fps and recovers at 5.0 ms
@@ -213,19 +215,27 @@ static void test_cpu_bound_guard() {
         const auto r = drs::update(st, make_sample(10.5f, 1400.0f, 38.0f, ur::FSR3, 60, 120, false, false));
         CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 100);
     }
-    // iGPU starting at 67% with GPU at 12.0 ms (72% of budget: below 75% CPU-bound guard, above 68% step-up) holds 67%
+    // iGPU starting at 100% with GPU at 12.0 ms (72% of budget: below 75% CPU-bound guard) holds 100%
     drs::State st2{};
     for (int w = 0; w < 30; w++) {
         const auto r = drs::update(st2, make_sample(12.0f, 1400.0f, 40.0f, ur::FSR3, 60, 120, false, true));
-        CHECK(r.action == drs::Action::Hold && ur::percent(st2.resolution_id) == 67);
+        CHECK(r.action == drs::Action::Hold && ur::percent(st2.resolution_id) == 100);
     }
 }
 
 static void test_cpu_bound_recovery() {
-    // 1. iGPU starting at 67%, CPU-limited at 40 FPS with GPU time scaling mildly from 7.5 ms at 67%:
-    //    never steps down and climbs cleanly to 92% (where GPU = 11.5 ms > 68% budget) without seesawing.
+    // 1. iGPU in a light scene holds the top stop (100%); after sustained overload drops it to 67%,
+    //    CPU-limited 40 FPS play with GPU scaling mildly from 7.5 ms at 67% climbs cleanly to 92% without seesawing.
     {
         drs::State st{};
+        for (int w = 0; w < 10; w++) {
+            const auto r = drs::update(st, make_sample(7.5f, 1400.0f, 40.0f, ur::FSR3, 60, 120, false, true));
+            CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 100);
+        }
+        // Step down 100 -> 92 -> 83 -> 75 -> 67 under sustained GPU overload
+        for (int s = 0; s < 4 * drs::kStepDownWindows; s++)
+            drs::update(st, make_sample(16.5f, 1400.0f, 45.0f, ur::FSR3, 60, 120, false, true));
+        CHECK(ur::percent(st.resolution_id) == 67);
         int downs = 0, ups = 0;
         for (int w = 0; w < 150; w++) {
             const int pct = ur::percent(drs::effective_resolution(st, 0, ur::FSR3, true, true));
@@ -240,9 +250,12 @@ static void test_cpu_bound_recovery() {
         CHECK(ur::percent(st.resolution_id) == 92);
     }
 
-    // 2. iGPU starting at 67%, CPU-limited at 40 FPS with very low GPU time (6.5 ms) recovers all the way to 100%
+    // 2. iGPU dropped to 67% then CPU-limited at 40 FPS with very low GPU time (6.5 ms) recovers all the way to 100%
     {
         drs::State st{};
+        for (int s = 0; s < 4 * drs::kStepDownWindows; s++)
+            drs::update(st, make_sample(16.5f, 1400.0f, 45.0f, ur::FSR3, 60, 120, false, true));
+        CHECK(ur::percent(st.resolution_id) == 67);
         int downs = 0, ups = 0;
         for (int w = 0; w < 80; w++) {
             const auto r = drs::update(st, make_sample(6.5f, 1400.0f, 40.0f, ur::FSR3, 60, 120, false, true));
@@ -262,7 +275,7 @@ static void test_low_draw_menu_pause() {
         CHECK(drs::update(st, make_sample(16.5f, 1200.0f, 45.0f, ur::FSR3, 60, 120, false, true)).action == drs::Action::Hold);
     for (int w = 0; w < 10; w++) {
         const auto r = drs::update(st, make_sample(20.0f, 40.0f, 20.0f, ur::FSR3, 60, 120, false, true));
-        CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 67);
+        CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 100);
     }
     // Single overloaded window after returning from menu must not immediately step down (streak was reset)
     CHECK(drs::update(st, make_sample(16.5f, 1200.0f, 45.0f, ur::FSR3, 60, 120, false, true)).action == drs::Action::Hold);
@@ -270,7 +283,7 @@ static void test_low_draw_menu_pause() {
     // Low draws with low GPU time must never step up either
     for (int w = 0; w < 30; w++) {
         const auto r = drs::update(st, make_sample(4.0f, 80.0f, 60.0f, ur::FSR3, 60, 120, false, true));
-        CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 67);
+        CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 100);
     }
 }
 
@@ -279,7 +292,7 @@ static void test_stepup_hysteresis_and_zero_seesaw() {
     drs::State st{};
     for (int w = 0; w < drs::kStepDownWindows; w++)
         drs::update(st, make_sample(16.2f, 1000.0f, 46.0f, ur::FSR3, 60, 120, false, true));
-    CHECK(ur::percent(st.resolution_id) == 58);
+    CHECK(ur::percent(st.resolution_id) == 92);
 
     // Menu pause during cooldown must NOT consume cooldown
     for (int w = 0; w < 20; w++)
@@ -290,26 +303,26 @@ static void test_stepup_hysteresis_and_zero_seesaw() {
     const int wait_total = drs::kStepDownCooldownWindows + drs::kStepUpWindows - 1;
     for (int w = 0; w < wait_total; w++) {
         const auto r = drs::update(st, make_sample(8.5f, 1000.0f, 60.0f, ur::FSR3, 60, 120, false, true));
-        CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 58);
+        CHECK(r.action == drs::Action::Hold && ur::percent(st.resolution_id) == 92);
     }
-    // Next window completes step-up back to 67%
+    // Next window completes step-up back to 100%
     const auto up = drs::update(st, make_sample(8.5f, 1000.0f, 60.0f, ur::FSR3, 60, 120, false, true));
-    CHECK(up.action == drs::Action::StepUp && up.old_percent == 58 && up.new_percent == 67);
+    CHECK(up.action == drs::Action::StepUp && up.old_percent == 92 && up.new_percent == 100);
 
     // 2. Zero-seesaw closed-loop simulation across 150 windows on FSR 3.1 (GPU load proportional to pixels)
-    // Scene costs 16.0 ms at 67% (overloaded, 50 fps), ~12.7 ms at 58% (comfortable, 60 fps)
+    // Scene costs 16.0 ms at 100% (overloaded, 50 fps), ~14.2 ms at 92% (comfortable, 60 fps)
     {
         drs::State sim{};
         int changes = 0;
         for (int w = 0; w < 150; w++) {
             const int pct = ur::percent(drs::effective_resolution(sim, 0, ur::FSR3, true, true));
-            const float scale = (float)pct / 67.0f;
-            const float gpu = 4.0f + 12.0f * scale * scale;   // 67% -> 16.0 ms, 58% -> 13.0 ms
+            const float scale = (float)pct / 100.0f;
+            const float gpu = 4.0f + 12.0f * scale * scale;   // 100% -> 16.0 ms, 92% -> 14.2 ms
             const float fps = gpu > 16.67f ? 1000.0f / gpu : (gpu > 15.5f ? 51.0f : 60.0f);
             const auto r = drs::update(sim, make_sample(gpu, 1200.0f, fps, ur::FSR3, 60, 120, true, true));
             if (r.action == drs::Action::StepDown || r.action == drs::Action::StepUp) changes++;
         }
-        CHECK(changes == 1 && ur::percent(sim.resolution_id) == 58);
+        CHECK(changes == 1 && ur::percent(sim.resolution_id) == 92);
     }
 
     // 3. Zero-seesaw closed-loop simulation across 150 windows on coarse Game's own stops (100% <-> 75%)
@@ -385,8 +398,8 @@ static void test_switch_bypass_and_saved_resolution() {
     // Active DRS steps runtime state only; saved_resolution remains 0
     for (int w = 0; w < drs::kStepDownWindows; w++)
         drs::update(st, make_sample(18.0f, 1200.0f, 40.0f, ur::FSR3, 60, 120, true, true, saved_resolution, true));
-    CHECK(saved_resolution == 0 && ur::percent(st.resolution_id) == 58);
-    CHECK(ur::percent(drs::effective_resolution(st, saved_resolution, ur::FSR3, true, true)) == 58);
+    CHECK(saved_resolution == 0 && ur::percent(st.resolution_id) == 92);
+    CHECK(ur::percent(drs::effective_resolution(st, saved_resolution, ur::FSR3, true, true)) == 92);
 
     // Switching upscaler mid-play resets runtime state cleanly to the new upscaler's stops
     CHECK(ur::percent(drs::effective_resolution(st, saved_resolution, ur::GAME, false, true)) == 100);
@@ -398,16 +411,16 @@ static void test_switch_bypass_and_saved_resolution() {
     const auto fixed = drs::update(st, make_sample(20.0f, 1200.0f, 35.0f, ur::GAME, 60, 120, false, false, 2, true));
     CHECK(fixed.action == drs::Action::Inactive && st.resolution_id == 0);
 
-    // Pre-pick_device() read-only publish (integrated=false before dev.props is filled) must NOT latch 100%
-    // onto a fresh State so subsequent integrated=true publish & first update() still start at 67% on an iGPU.
+    // Read-only publish must NOT mutate a fresh State, and integrated GPUs start at the top stop (100% on FSR 3.1)
+    // and hold it in a light scene until sustained overload occurs.
     drs::State fresh{};
     drs::State tmp0 = fresh;
     CHECK(ur::percent(drs::effective_resolution(tmp0, 0, ur::FSR3, false, true)) == 100);
     CHECK(fresh.resolution_id == 0 && fresh.upscaler == -1);
     drs::State tmp1 = fresh;
-    CHECK(ur::percent(drs::effective_resolution(tmp1, 0, ur::FSR3, true, true)) == 67);
+    CHECK(ur::percent(drs::effective_resolution(tmp1, 0, ur::FSR3, true, true)) == 100);
     const auto first_igpu = drs::update(fresh, make_sample(14.0f, 1200.0f, 60.0f, ur::FSR3, 60, 120, false, true, 0, true));
-    CHECK(first_igpu.action == drs::Action::Hold && ur::percent(fresh.resolution_id) == 67);
+    CHECK(first_igpu.action == drs::Action::Hold && ur::percent(fresh.resolution_id) == 100);
 }
 
 int main() {

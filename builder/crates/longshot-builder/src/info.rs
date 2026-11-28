@@ -22,22 +22,12 @@ use build_core::report::{Event, Reporter};
 use build_driver::folder::Record;
 use build_driver::play::{self, Profile};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
-pub const BUILDER_CAPABILITIES: [&str; 10] = [
-    "play",
-    "profiles",
-    "fetch",
-    "from_source",
-    "info",
-    "verify",
-    "doctor",
-    "mod",
-    "channel",
-    "storage",
-];
+pub const BUILDER_CAPABILITIES: [&str; 10] =
+    ["play", "profiles", "fetch", "from_source", "info", "verify", "doctor", "mod", "channel", "storage"];
 
 /// Who is asked: this program and what it carries.
 pub struct Me<'a> {
@@ -132,21 +122,20 @@ pub fn run(args: &[String], me: &Me<'_>) -> ExitCode {
         Err(why) => return crate::usage_error(why, false),
     };
     let json = asked == Some(crate::output::Output::Json);
-    let mut profile: Option<PathBuf> = None;
+    let mut profile: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--profile" => match it.next() {
-                Some(p) => profile = Some(p.into()),
+                Some(p) => profile = Some(p.clone()),
                 None => return crate::usage_error("--profile needs a value".into(), json),
             },
             other => return crate::usage_error(format!("info: unknown argument {other:?}"), json),
         }
     }
-    let version = me.exe.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let profile = match profile {
-        Some(p) => std::path::absolute(&p).unwrap_or(p),
-        None => play::default_profile(&version),
+    let profile = match crate::play::resolve_profile(me.exe, profile.as_deref()) {
+        Ok(r) => r.dir,
+        Err(why) => return crate::usage_error(why, json),
     };
     let o = crate::output::set(asked.or(Some(crate::output::Output::Text)));
     let fields = answer(me, &profile, &build_driver::env);
@@ -157,6 +146,7 @@ pub fn run(args: &[String], me: &Me<'_>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
         let d = Path::new(env!("CARGO_MANIFEST_DIR"))

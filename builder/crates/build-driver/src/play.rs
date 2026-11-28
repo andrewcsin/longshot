@@ -499,6 +499,8 @@ pub enum RebuildReason {
     Shaders,
     /// The game asked for it (`restart_to_apply` over its channel, [`crate::channel`]) and exited normally.
     GameRequested,
+    /// `verify --repair` found files the work folder has no copy of: built again to put them back.
+    Repair,
 }
 
 impl RebuildReason {
@@ -513,6 +515,7 @@ impl RebuildReason {
             RebuildReason::Mods => "the mods that need a build changed",
             RebuildReason::Shaders => "the shaders are to be prepared again",
             RebuildReason::GameRequested => "the game asked for a build",
+            RebuildReason::Repair => "damaged files to put back",
         }
     }
 }

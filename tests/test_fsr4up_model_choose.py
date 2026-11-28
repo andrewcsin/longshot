@@ -86,7 +86,10 @@ def main():
     menu = (ROOT / "gpu" / "vk" / "menu" / "upscaler.cpp").read_text(encoding="utf-8")
     row = menu[menu.index('.row({.key = "fsr4_model"'):]
     row = row[:row.index(".on_change")]
-    if not re.search(r"#ifndef _WIN32\n(\s*//[^\n]*\n)*\s*\.restart = true,\n#endif", row):
+    rows_h = (ROOT / "gpu" / "vk" / "upscaler_rows.h").read_text(encoding="utf-8")
+    if ".restart = ur::kFsr4ModelRestart," not in row or (
+            "#ifdef _WIN32\ninline constexpr bool kFsr4ModelRestart = false;\n#else\n"
+            "inline constexpr bool kFsr4ModelRestart = true;\n#endif") not in rows_h:
         problems.append("the FSR 4 model row does not take a restart on Linux: its change would do nothing until the next start, unsaid")
     with tempfile.TemporaryDirectory(prefix="longshot-fsr4up-") as folder:
         tmp = Path(folder)

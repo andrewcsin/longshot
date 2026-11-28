@@ -58,6 +58,7 @@ const char* tx_framegen_mult(int v) {
 bool framegen_by_dlss_offered() { return dlss_fg_unavailable() == FG_SKIP_NONE; }
 /// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 chooses DLSS FG for the run (vk_dlss.cpp dlss_fg_forced)
 bool framegen_by_fixed() { return dlss_fg_forced(); }
+const char* framegen_dlss_name() { return dlssg_active() ? "DLSS FG (Streamline)" : "DLSS FG"; }
 #endif
 
 namespace {
@@ -91,10 +92,12 @@ const char* hn_framegen_mult(int v, int variant) {
 }
 /// Frame generation by: the choice, DLSS FG (0), Built-in FG (1) or FSR 3.1 FG (2); where DLSS FG cannot run, 0 is FSR 3.1
 /// FG (AMD FSR 3.1's frame interpolation, vk_fsr3fi.cpp asked); DLSS FG with RX_VK_DLSS_FG=1.
-/// Who makes the frames now (the game's own menus give DLSS-G nothing to make them from) is the row's line and the FPS
-/// counter's (framegen_maker_name), not the choice's name
+/// DLSS FG's name says DLSS FG (Streamline) where NVIDIA Streamline makes its frames in this run (framegen_dlss_name:
+/// started before Vulkan, it is the run's maker until it gives up), as Auto's names its maker; who makes the frames now
+/// otherwise (NGX, or none while the game's own menus give DLSS-G nothing to make them from) is the row's line and the
+/// FPS counter's (framegen_maker_name)
 const char* tx_framegen_by(int v) {
-    if (framegen_by_dlss_offered() && (v == 0 || dlss_fg_forced())) return "DLSS FG";
+    if (framegen_by_dlss_offered() && (v == 0 || dlss_fg_forced())) return framegen_dlss_name();
     return v == 1 ? "Built-in FG" : "FSR 3.1 FG";
 }
 /// Why DLSS-G does not make the frames now (vk_dlss.h FgSkip, and the Auto multiplier's FG_SKIP_COUNT), the row's line after
@@ -126,8 +129,11 @@ const char* framegen_skip_text(int why, unsigned most) {
 /// At DLSS FG with the game's frames alone now (its own menus, movies and loading screens draw no 3D to make frames from:
 /// vk_dlss.cpp dlss_fg_holds), that it is paused; with another making the frames now, why ("Not DLSS FG now: "). While the
 /// rows take a restart for NVIDIA Streamline (vk_dlssg.h dlssg_restart_needed: it starts before Vulkan), what the restart
-/// changes. Variants (every one): the choice's; at DLSS FG "Not DLSS FG now: " with each reason, and the paused line; the
-/// switch's line; then "DLSS FG cannot run: " with each of its reasons; then Streamline's two restart lines
+/// changes. At DLSS FG making the frames: through NVIDIA Streamline where it makes them (dlssg_active), or with NGX where
+/// the Upscaler alone keeps Streamline out (dlssg_upscaler_keeps_out), that DLSS or DLAA brings it in. Variants (every
+/// one): the choice's; at DLSS FG "Not DLSS FG now: " with each reason, and the paused line; the switch's line; then "DLSS
+/// FG cannot run: " with each of its reasons; then Streamline's two restart lines; at DLSS FG, Streamline's line and the
+/// Upscaler's
 const char* hn_framegen_by(int v, int variant) {
     static const char* const t[] = {
         "NVIDIA DLSS Frame Generation (RTX 40 and newer), made from the Upscaler's depth and motion.",
@@ -136,10 +142,14 @@ const char* hn_framegen_by(int v, int variant) {
     };
     static const char* const paused = "DLSS FG paused: the game's own menus, movies and loading screens draw no 3D to make "
                                       "frames from, so only the game's own frames show.";
-    static const char* const sl_starts = "After a restart NVIDIA Streamline makes DLSS FG's frames, shown at even times. "
-                                         "Until then NVIDIA's NGX makes them.";
-    static const char* const sl_stops = "NVIDIA Streamline makes DLSS FG's frames in this run, and no other frames can be "
-                                        "made beside it: this choice makes its frames after a restart.";
+    static const char* const sl_starts = "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even "
+                                         "times. Until then, NVIDIA's NGX makes them.";
+    static const char* const sl_stops = "NVIDIA Streamline makes DLSS FG's frames until the game restarts: no other maker can "
+                                        "run beside it. This choice applies after a restart.";
+    static const char* const sl_makes = "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's "
+                                        "depth and motion, and shown at even times.";
+    static const char* const sl_upscaler = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's "
+                                           "even pacing: choose NVIDIA DLSS or DLAA for it.";
     // (dlss_fg_unavailable's reasons, each for the whole run; FG_SKIP_DEVICE with each of DLSS's own, dlss_why)
     struct Cannot { int why, dlss; };
     static const Cannot cannot[] = {{FG_SKIP_OFF, 0},
@@ -169,9 +179,10 @@ const char* hn_framegen_by(int v, int variant) {
             why = c.why, dlss = c.dlss, off = true;
         } else if (variant == forced_at) {
             forced = true;
-        } else {
-            const int restart = variant - forced_at - kCannot;
-            return restart == 1 ? sl_starts : restart == 2 ? sl_stops : nullptr;
+        } else {   // (Streamline's restart lines; at DLSS FG its line and the Upscaler's too)
+            static const char* const sl[] = {sl_starts, sl_stops, sl_makes, sl_upscaler};
+            const int k = variant - forced_at - kCannot - 1;
+            return k < (v == 0 ? 4 : 2) ? sl[k] : nullptr;
         }
     } else if (dlssg_restart_needed()) {
         return dlssg_active() ? sl_stops : sl_starts;
@@ -186,6 +197,8 @@ const char* hn_framegen_by(int v, int variant) {
         const int running = framegen_running();   // (as it runs: a change that waits for a restart, not yet)
         const FgMaker m = running >= 1 ? framegen_maker() : FgMaker::None;
         if (m == FgMaker::DlssPaused) return paused;
+        if (m == FgMaker::Dlss && dlssg_active()) return sl_makes;
+        if (m == FgMaker::Dlss && dlssg_upscaler_keeps_out()) return sl_upscaler;   // (NGX's: DLSS or DLAA brings Streamline)
         if (m != FgMaker::BuiltIn && m != FgMaker::Fsr3) return t[0];
         why = running == 1 ? (int)FG_SKIP_COUNT : dlss_fg_skip(&most);
     }
@@ -204,11 +217,19 @@ const char* tx_reflex(int v) {
     static const char* t[] = {"Off", "On", "On + Boost"};
     return t[reflex_available() ? std::clamp(v, 0, 2) : 0];
 }
-/// Reflex: on the value (the row is shown only where Reflex runs: row_shown)
+/// Reflex: on the value (the row is shown only where Reflex runs: row_shown). While NVIDIA Streamline makes DLSS FG's
+/// frames its own Reflex runs in place of the renderer's, at least at On (vk_dlssg.cpp apply_reflex), with Reflex's frame
+/// limit under V-Sync On and Auto (frame_limit_us): the lines say so in place of the driver's. Variants: the value's, then
+/// Streamline's
 const char* hn_reflex(int v, int variant) {
     static const char* const t[] = {"The game as without it.", "The driver paces the frames for less latency.",
                                     "As On, and the GPU's clocks are kept up as well."};
-    return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;
+    static const char* const sl[] = {"NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
+                                     "Through NVIDIA Streamline. With V-Sync On or Auto, the frames shown stay just under the "
+                                     "display's refresh (116 FPS at 120 Hz)."};
+    const char* const streamline = sl[v > 0 ? 1 : 0];
+    if (variant < 0) return dlssg_active() ? streamline : t[std::clamp(v, 0, 2)];
+    return variant == 0 ? t[std::clamp(v, 0, 2)] : variant == 1 ? streamline : nullptr;
 }
 const char* tx_antilag(int v) { return antilag_available() && v ? "On" : "Off"; }
 /// Anti-Lag 2: on the value (the row is shown only where Anti-Lag 2 runs: row_shown)
@@ -293,7 +314,8 @@ MENU_MODULE(framegen) {
         .row({.key = "frame_generation_by",
               .label = "Frame generation by",
               .help = "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
-                      "the scene's depth and motion. Changes at once.",
+                      "the scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the "
+                      "frames.",
               .value = &opts.framegen_by,
               .lo = 0, .hi = 2,
               // (NVIDIA Streamline starts before Vulkan, from the rows as saved: a change of the Frame generation rows or
@@ -302,7 +324,9 @@ MENU_MODULE(framegen) {
               .preset_exempt = true,
               .text = MENU_HOOK([](int v) { return std::string(tx_framegen_by(v)); }),
               .hint = MENU_HOOK(hn_framegen_by),
-              .restart_value = MENU_HOOK([](int) { return dlssg_restart_needed(); })})
+              .restart_value = MENU_HOOK([](int) { return dlssg_restart_needed(); }),
+              // (the restart line and question name it so: the player may have changed Frame generation or the Upscaler)
+              .restart_name = "Frame generation (Streamline)"})
         .row({.key = "frame_rate_cap",
               .label = "Game frame rate cap",
               .help = "Limits frames rendered by the game. Generated frames are additional. Changes at once. "

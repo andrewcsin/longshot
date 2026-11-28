@@ -9,4 +9,7 @@ const char* tx_framegen(int v);
 bool framegen_by_dlss_offered();
 /// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 chooses DLSS FG for the run (row_fixed)
 bool framegen_by_fixed();
+/// DLSS FG's name on the Frame generation by row and the FPS counter (framegen_maker_name): DLSS FG (Streamline) where
+/// NVIDIA Streamline makes its frames in this run (vk_dlssg.h dlssg_active), else DLSS FG
+const char* framegen_dlss_name();
 } // namespace mkwvk

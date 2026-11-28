@@ -258,7 +258,7 @@ bool gpu_card_missing = false;        // (that card is not among this run's GPUs
 const char* framegen_maker_name() {
     if (framegen_running() < 1) return nullptr;
     switch (framegen_maker()) {
-    case FgMaker::Dlss: return "DLSS FG";
+    case FgMaker::Dlss: return framegen_dlss_name();   // (DLSS FG (Streamline) where NVIDIA Streamline makes them)
     case FgMaker::Fsr3: return "FSR 3.1 FG";
     case FgMaker::BuiltIn: return "Built-in FG";
     case FgMaker::DlssPaused: return "DLSS FG paused";
@@ -839,6 +839,9 @@ int mods_slot = -1;   // (hookshot: the Mods tab's slot in restart_state: its or
 bool can_mods();      // (the Mods tab, below: whether the host has mods' functions)
 int restart_slot[kMaxRows];          // (a row's slot in restart_state, -1 none)
 const char* restart_names[mr::kMax];
+/// What the restart line and question call a row's restart: its Setting's restart_name, else the row's name (Frame
+/// generation by's is NVIDIA Streamline's: Frame generation and the Upscaler change it too)
+const char* restart_name_of(const Row& r) { return r.setting && r.setting->restart_name ? r.setting->restart_name : r.name; }
 /// (longshot) A row's value as a restart compares it: the Output resolution's size itself, so another size of the player's own
 /// (Custom output size), on the same choice, is a change too. Mono and Stereo share a channel layout and change live.
 int row_restart_value(const Row& r) {
@@ -854,7 +857,7 @@ void restart_init() {
     opts.game_lang = i18n::game_lang_index();   // (the settings' game_language, the language the game started in)
     for (int i = 0; i < (int)std::size(rows); i++) {
         restart_slot[i] = rows[i].restart && rows[i].value ? restart_state.add(row_restart_value(rows[i])) : -1;
-        if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
+        if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = restart_name_of(rows[i]);
     }
     mods_slot = restart_state.add(0);   // (hookshot: the Mods tab's order and switches, 0 as the game started)
     if (mods_slot >= 0) restart_names[mods_slot] = "the mods";
@@ -4607,7 +4610,7 @@ bool menu_row_takes_restart(const int* value) {
                 logf("menu: %s: no room for one more row that takes a restart (menu_restart.h kMax)", r.name);
                 continue;
             }
-            restart_names[restart_slot[i]] = r.name;
+            restart_names[restart_slot[i]] = restart_name_of(r);
         } else {
             restart_state.restart_value(restart_slot[i], row_restart_value(r));
         }

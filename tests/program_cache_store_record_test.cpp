@@ -67,6 +67,21 @@ int main(int argc, char** argv) {
                     mkwvk::store_on ? 1 : 0, mkwvk::store_on ? mkwvk::store.id() : 0u,
                     mkwvk::store_on ? mkwvk::store.folder().c_str() : "", mkwvk::disk_records.size());
         std::printf("log-begin\n%slog-end\n", mkwvk::test_log.c_str());
+        // (whether another Longshot could take the cache's lock now: a start that goes without the cache gives it back)
+        const std::string lock = mkwvk::test_cache_dir + "longshot_programs.bin.lock";
+#ifdef _WIN32
+        const HANDLE h = CreateFileA(lock.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        OVERLAPPED ov{};
+        const bool free =
+            h != INVALID_HANDLE_VALUE && LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+#else
+        const int fd = open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        const bool free = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;
+        if (fd >= 0) close(fd);
+#endif
+        std::printf("lock_free %d\n", free ? 1 : 0);
         // (the files closed before the test reads them: Windows holds them otherwise)
         for (FILE** f : {&mkwvk::disk_out, &mkwvk::disk_in, &mkwvk::disk_idx})
             if (*f) std::fclose(*f), *f = nullptr;

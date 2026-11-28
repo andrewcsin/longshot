@@ -489,6 +489,10 @@ fn download(url: &str, to: &Path, avoid: &[&Path], r: &Reporter) -> std::result:
     run("wget", build_core::child::command(wget).args(WGET).arg("-O").arg(to).arg(url))
 }
 
+/// What a failed download asks the player to do, at the end of its reason ([`cached`]); left out where it is not
+/// theirs to do (Streamline's headers: the build goes on with DLSS, [`sl_sdk_folder`]).
+const DOWNLOAD_ADVICE: &str = " Check the connection and build again, or build without that upscaler.";
+
 /// The file in the cache (`<dir>/<sha256>-<its name>`), downloaded and checked when it is not there.
 fn cached(dir: &Path, repo: (&str, &str), file: &File, out: &Path, r: &Reporter) -> Result<PathBuf> {
     let name = file.path.rsplit('/').next().unwrap_or(file.path);
@@ -504,14 +508,7 @@ fn cached(dir: &Path, repo: (&str, &str), file: &File, out: &Path, r: &Reporter)
     let part = fsx::temporary(&at);
     let failed = |why: String| {
         let _ = std::fs::remove_file(&part);
-        Error::player(
-            "download_failed",
-            format!(
-                "{} could not be downloaded ({why}). Check the connection and build again, or build without that \
-                 upscaler.",
-                url
-            ),
-        )
+        Error::player("download_failed", format!("{url} could not be downloaded ({why}).{DOWNLOAD_ADVICE}"))
     };
     download(&url, &part, &[out], r).map_err(failed)?;
     match sha256_of(&part) {
@@ -593,7 +590,8 @@ pub fn takes_sl_headers(upscalers: &[Upscaler], windows: bool, own_sl_sdk: bool)
     windows && upscalers.contains(&Upscaler::Dlss) && !own_sl_sdk
 }
 
-/// The Streamline SDK folder the compile reads (`<dir>/sl-<pin>`), its files taken from the cache by `get`
+/// The Streamline SDK folder the compile reads (`<dir>/sl-<pin>`): a file of it there already that is the pinned one is
+/// taken as it is (offline, after the cache's prune let its cached copy go); any other is taken from the cache by `get`
 /// ([`cached`]) and linked in. All of them, or none: the first that can't be had ends it, and the build goes on
 /// without Streamline, said once (`streamline_skipped`). Its `.used` mark is its time of use, as an NGX SDK folder's.
 fn sl_sdk_folder(
@@ -605,12 +603,12 @@ fn sl_sdk_folder(
 ) -> Option<PathBuf> {
     let sdk = dir.join(format!("sl-{}", &pin[..12]));
     let made = (|| -> Result<()> {
-        let from = files.iter().map(|file| Ok((get(file)?, file))).collect::<Result<Vec<_>>>()?;
+        // (each file had before any is linked: a folder half made of this pin's files is never compiled from)
+        let wanted: Vec<&File> =
+            files.iter().filter(|file| sha256_of(&sdk.join(file.dest)).as_deref() != Some(file.sha256)).collect();
+        let from = wanted.into_iter().map(|file| Ok((get(file)?, file))).collect::<Result<Vec<_>>>()?;
         for (from, file) in from {
-            let to = sdk.join(file.dest);
-            if sha256_of(&to).as_deref() != Some(file.sha256) {
-                fsx::link_or_copy(&from, &to)?;
-            }
+            fsx::link_or_copy(&from, &sdk.join(file.dest))?;
         }
         Ok(())
     })();
@@ -621,11 +619,14 @@ fn sl_sdk_folder(
             Some(sdk)
         }
         Err(e) => {
+            // (the download's own advice, to build without the upscaler, is not for this: DLSS stays)
+            let why = e.to_string();
+            let why = why.strip_suffix(DOWNLOAD_ADVICE).unwrap_or(&why);
             r.warn(
                 "streamline_skipped",
                 format!(
                     "DLSS Frame Generation through NVIDIA Streamline is left out of this build, which has DLSS as \
-                     without it; the next build or update tries again. Why: {e}"
+                     without it; the next build or update tries again. Why: {why}"
                 ),
             );
             None
@@ -896,7 +897,10 @@ mod tests {
         let get = |file: &File| {
             asked.push(file.path);
             if asked.len() == 2 {
-                return Err(Error::player("download_failed", format!("{} could not be downloaded", file.path)));
+                return Err(Error::player(
+                    "download_failed",
+                    format!("{} could not be downloaded.{DOWNLOAD_ADVICE}", file.path),
+                ));
             }
             Ok(cache.join(format!("{}-{}", file.sha256, file.path.rsplit('/').next().unwrap())))
         };
@@ -907,7 +911,43 @@ mod tests {
         let text = said.text();
         assert_eq!(text.matches("\"streamline_skipped\"").count(), 1, "{text}");
         assert!(text.contains("include/sl.h could not be downloaded"), "{text}");
+        assert!(!text.contains("without that upscaler"), "DLSS stays: not the download's advice: {text}");
         assert!(!cache.join(format!("sl-{}", &SL_REPO.1[..12])).join("include/sl.h").exists(), "nothing half made");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_whole_streamline_sdk_folder_needs_no_cache_and_no_network() {
+        // (the cache's prune let the cached copies go, the folder kept: offline, the build still has Streamline)
+        let d = crate::scratch("runtimes-sl-pruned");
+        let cache = d.join("runtimes");
+        let files = stand_in_headers(&cache);
+        let get = |file: &File| Ok(cache.join(format!("{}-{}", file.sha256, file.path.rsplit('/').next().unwrap())));
+        let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
+        let sdk = sl_sdk_folder(&cache, &files, SL_REPO.1, get, &r).expect("made");
+        for file in &files {
+            let at = cache.join(format!("{}-{}", file.sha256, file.path.rsplit('/').next().unwrap()));
+            std::fs::remove_file(at).unwrap();
+        }
+        let offline = |file: &File| -> Result<PathBuf> { panic!("{} asked of the cache", file.path) };
+        assert_eq!(sl_sdk_folder(&cache, &files, SL_REPO.1, offline, &r), Some(sdk.clone()));
+        assert_eq!(std::fs::read(sdk.join("include/sl.h")).unwrap(), b"sl");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_windows_dlss_build_whose_streamline_headers_cannot_be_had_goes_on_without_them() {
+        // (through fetch itself, no network: a cache that can't be written, as a full or read-only disk)
+        let d = crate::scratch("runtimes-sl-fetch");
+        let (ngx, cache) = (d.join("ngx"), d.join("cache"));
+        std::fs::create_dir_all(&ngx).unwrap();
+        std::fs::write(&cache, b"a file, not a folder").unwrap();
+        let said = Said::default();
+        let r = Reporter::to(build_core::report::Format::Json, Box::new(said.clone()));
+        let got = fetch(&[Upscaler::Dlss], true, Some(&ngx), false, &cache, &d.join("out"), &r);
+        let text = said.text();
+        assert!(got.is_ok_and(|g| g.sl_sdk.is_none()), "{text}");
+        assert_eq!(text.matches("\"streamline_skipped\"").count(), 1, "the headers were asked for: {text}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -246,8 +246,16 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(set(paths), {"license.txt"} | {"include/" + h for h in self.CLOSURE})
         # (no runtime and none of NVIDIA's own licenses: those come only with the player's receipt, from the zip)
         self.assertFalse([p for p in paths if p.endswith(".dll") or p.startswith("bin/")])
-        source = (ROOT / "gpu" / "vk" / "vk_dlssg.cpp").read_text(encoding="utf-8")
-        self.assertLessEqual(set(re.findall(r'#include "(sl[a-z_]*\.h)"', source)), self.CLOSURE)
+        # (every Streamline header any renderer or host file includes, not vk_dlssg.cpp's alone: one more include
+        # anywhere would fail every Windows build with DLSS, whose SDK folder has these headers only)
+        included = {}
+        for path in sorted((ROOT / "gpu").rglob("*")) + sorted((ROOT / "host").rglob("*")):
+            if path.suffix in (".c", ".cc", ".cpp", ".h", ".hpp", ".inc"):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for h in re.findall(r'#\s*include\s*[<"](sl[a-z_]*\.h)[>"]', text):
+                    included.setdefault(h, path.relative_to(ROOT).as_posix())
+        self.assertIn("sl.h", included, "vk_dlssg.cpp includes sl.h")
+        self.assertEqual({h: p for h, p in included.items() if h not in self.CLOSURE}, {})
 
 
 class FolderTests(unittest.TestCase):

@@ -101,7 +101,9 @@ kept: [privacy](privacy.md).
 - **Downloads from git.magicbean.dev:** the launcher reads the release lists, downloads a version's files and checks
   each against the SHA-256 in the release's signed `SHA256SUMS`: the builder, one file with its build tools inside, or
   only the difference from the version you have. With DLSS, FSR 4 or XeSS on (and its license accepted), the builder
-  downloads that maker's files from the maker's GitHub (`github.com/NVIDIA/DLSS` for DLSS), each checked by SHA-256. The game itself
+  downloads that maker's files from the maker's GitHub (`github.com/NVIDIA/DLSS` for DLSS), each checked by SHA-256.
+  On Windows, a build with DLSS also downloads NVIDIA Streamline's headers (text files under the MIT license, nothing
+  to accept) from `github.com/NVIDIA-RTX/Streamline`, checked the same way. The game itself
   checks for nothing when it starts.
 - **Your Discord status**, through the Discord app on this PC while it runs: "Playing Longshot", where Link is and the
   time played. Turn it off with **Gameplay → Discord status**.

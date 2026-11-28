@@ -739,10 +739,10 @@ from its vendor at one pinned release, checked against its SHA-256, and kept in 
 build. Nothing is downloaded without its vendor's license in `--accept-licenses`, except NVIDIA Streamline's headers,
 which are under Streamline's MIT license: every Windows build with `dlss` downloads them, with that license, from
 [Streamline's repository](https://github.com/NVIDIA-RTX/Streamline) at the 2.14.16 release's commit, into
-`<cache>/runtimes/sl-<commit>/`, and compiles DLSS Frame Generation through Streamline with them (a developer's
-`LONGSHOT_SL_SDK` in their place). None of Streamline's runtime comes with them: without it beside `longshot.exe`
-the game runs as a build without Streamline. A header that can't be downloaded leaves Streamline out of that build
-(`streamline_skipped`, a warning), never the build.
+`<cache>/runtimes/sl-<the commit's first 12 characters>/`, and compiles DLSS Frame Generation through Streamline
+with them (a developer's `LONGSHOT_SL_SDK` in their place). None of Streamline's runtime comes with them: without it
+beside `longshot.exe` the game runs as a build without Streamline. A header that can't be downloaded leaves
+Streamline out of that build (`streamline_skipped`, a warning), never the build.
 
 | `--upscaler` | Vendor | What the game folder gets |
 |---|---|---|

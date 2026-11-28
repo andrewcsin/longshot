@@ -21,6 +21,9 @@ framegen_maker_name, the options file's loading loop and ini_key) and vk_dlss.cp
 - at DLSS FG: the line says why another makes the frames, and that DLSS FG is paused where the sets are the game's alone;
 - the sets are the game's alone only at DLSS FG, on a temporal Upscaler, for a set without its picture;
 - every line the row can show is among the variants measure_help makes room for;
+- under NVIDIA Streamline the row's choice reads DLSS FG (Streamline) and the FPS counter DLSS FG, no name of the counter's
+  longer than DLSS FG paused (the counter, under the banner while the menu is open, reaches the help box's title at
+  Large in a 16:9 window);
 - NVIDIA Reflex under NVIDIA Streamline: Off said to be On; On and On + Boost through Streamline, Boost's clocks said, and
   Reflex's frame limit said only while DLSS-G makes frames (none with Frame generation Off, or paused in the game's menus);
 - NGX is asked at the start-up screen and when the menu opens, and fg_start tells the menu's thread once it has answered;
@@ -250,10 +253,20 @@ int main() {
               "NGX making the frames: DLSS FG is not named DLSS FG");
     }
     opts.framegen_by = 0;
-    // (the FPS counter and the bug report: who makes the frames, DLSS FG (Streamline) under Streamline, paused the same)
+    // (the FPS counter: who makes the frames, DLSS FG under Streamline too, paused the same. It is drawn under the banner
+    // while the menu is open, over the end of the help box's title at Large in a 16:9 window: no name of it longer than
+    // #2183's longest, DLSS FG paused. The Frame generation by row's choice and line say Streamline)
     reset_run();
     maker = FgMaker::Dlss, streamline = true;
-    CHECK(std::strcmp(framegen_maker_name(), "DLSS FG (Streamline)") == 0, "the FPS counter does not name Streamline");
+    CHECK(std::strcmp(framegen_maker_name(), "DLSS FG") == 0,
+          "under Streamline the FPS counter's name is not DLSS FG: longer, it covers the help box's title at Large");
+    CHECK(std::strcmp(r.text(0), "DLSS FG (Streamline)") == 0, "the row's choice under Streamline does not name it");
+    for (FgMaker m : {FgMaker::Dlss, FgMaker::Fsr3, FgMaker::BuiltIn, FgMaker::DlssPaused}) {
+        maker = m;
+        const char* who = framegen_maker_name();
+        CHECK(who && std::strlen(who) <= std::strlen("DLSS FG paused"),
+              "a name of the FPS counter's under Streamline is longer than DLSS FG paused");
+    }
     maker = FgMaker::DlssPaused;
     CHECK(std::strcmp(framegen_maker_name(), "DLSS FG paused") == 0, "the FPS counter does not say DLSS FG is paused");
     CHECK(starts(line(0), "DLSS FG paused: the game's own menus"), "DLSS FG paused under Streamline is not said");

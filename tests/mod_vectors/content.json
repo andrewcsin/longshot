@@ -4419,7 +4419,7 @@
      "error": "a patch: op 1: the op \"put\" is not set, add or remove"
     },
     {
-     "error": "a patch: line 1: one kind of ops a file: ops, rows, placements, texts, flags or rails"
+     "error": "a patch: line 1: one kind of ops a file: ops, rows, placements, texts, flags, rails or flow"
     },
     {
      "error": "a patch: line 1: \"create\" (true or false) goes with \"texts\""
@@ -4533,6 +4533,253 @@
           "op": "set",
           "label": "Hello",
           "text": "Hi {tag:7.2:0a0b}there"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "flow patches from the content module (content.patch): new events in an event flow, and refusals",
+   "mod": "local/patcher",
+   "game": {
+    "mals": [],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "patch",
+     "def": {
+      "description": "made up",
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "action",
+        "id": "Hum",
+        "actor": "Link",
+        "action": "PlayAnim",
+        "params": {
+         "Name": "Hum",
+         "Loop": false,
+         "Speed": 1.5,
+         "Count": 2
+        },
+        "next": "Talk"
+       },
+       {
+        "op": "branch",
+        "id": "IfSung",
+        "before": "Talk",
+        "flag": ":Sung",
+        "then": "Hum"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "jump",
+        "id": "A"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "action",
+        "id": "9a",
+        "actor": "Link",
+        "action": "Wait"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "action",
+        "id": "A",
+        "actor": "Link",
+        "action": "Wait",
+        "flag": "X"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "branch",
+        "id": "A",
+        "before": "T",
+        "flag": "X",
+        "then": "B",
+        "next": "C"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "action",
+        "id": "A",
+        "actor": "Link"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "action",
+        "id": "A",
+        "actor": "Link",
+        "action": "Wait",
+        "params": {
+         "N": 3000000000
+        }
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "branch",
+        "id": "A",
+        "before": "T",
+        "then": "B"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "patch",
+     "def": {
+      "target": "Event/EventFlow/Test.bfevfl.zs",
+      "flow": [
+       {
+        "op": "action",
+        "id": "A",
+        "actor": "Link",
+        "action": "Wait",
+        "to": "B"
+       }
+      ]
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": ""
+    },
+    {
+     "error": "a patch: op 1: a flow op is \"action\" (a new action event) or \"branch\" (a flag checked before an event)"
+    },
+    {
+     "error": "a patch: op 1: a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24"
+    },
+    {
+     "error": "a patch: op 1: an action op has no \"flag\""
+    },
+    {
+     "error": "a patch: op 1: a branch op has no \"next\""
+    },
+    {
+     "error": "a patch: op 1: an action op names its \"actor\" and its \"action\", as the flow names them (text)"
+    },
+    {
+     "error": "a patch: op 1: an action op's params are named, each a bool, a number (a whole one fits 32 bits) or text: \"N\" is not"
+    },
+    {
+     "error": "a patch: op 1: a branch op names \"before\" and \"then\" (events' names or ids) and its \"flag\" (a bool flag's name)"
+    },
+    {
+     "error": "a patch: op 1: an op has the key \"to\", which is not one of op, id, actor, action, params, next, before, flag, then"
+    }
+   ],
+   "outputs": {
+    "patches/patch-0.json": {
+     "description": "made up",
+     "target": "Event/EventFlow/Test.bfevfl.zs",
+     "flow": [
+      {
+       "op": "action",
+       "id": "Hum",
+       "actor": "Link",
+       "action": "PlayAnim",
+       "params": {
+        "Name": "Hum",
+        "Loop": false,
+        "Speed": 1.5,
+        "Count": 2
+       },
+       "next": "Talk"
+      },
+      {
+       "op": "branch",
+       "id": "IfSung",
+       "before": "Talk",
+       "flag": ":Sung",
+       "then": "Hum"
+      }
+     ]
+    },
+    "plan.json": {
+     "content": 1,
+     "mod": "local/patcher",
+     "decls": [
+      {
+       "kind": "patch",
+       "def": {
+        "description": "made up",
+        "target": "Event/EventFlow/Test.bfevfl.zs",
+        "flow": [
+         {
+          "op": "action",
+          "id": "Hum",
+          "actor": "Link",
+          "action": "PlayAnim",
+          "params": {
+           "Name": "Hum",
+           "Loop": false,
+           "Speed": 1.5,
+           "Count": 2
+          },
+          "next": "Talk"
+         },
+         {
+          "op": "branch",
+          "id": "IfSung",
+          "before": "Talk",
+          "flag": ":Sung",
+          "then": "Hum"
          }
         ]
        }

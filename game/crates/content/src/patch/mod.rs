@@ -48,6 +48,10 @@
 //!   bool64), `"default"`, `"values"` (an enum's names), `"reset"`; a bool64 is a saved flag (`"saved": true`) named by
 //!   its 64-bit key. See [`FlagKind`] and the C header's long comment, kept in docs/modding/files.md.
 //!
+//! - `"flow"`: new events in an event flow (`Event/EventFlow/<name>.bfevfl.zs`), by the flow's own event names:
+//!   `action` (`"id"`, `"actor"`, `"action"`, `"params"`, `"next"`) and `branch` (`"id"`, `"before"`, `"flag"`,
+//!   `"then"`). Applied by [`crate::evfl`], not here; flow patches never conflict.
+//!
 //! Each op of the keyed kinds has a path for conflicts and the log: the key (escaped as a JSON pointer's part), then the
 //! op's own path inside the row or placement. So two mods setting one row's field to different values conflict as two
 //! keys do.
@@ -59,7 +63,7 @@
 
 mod apply;
 mod parse;
-mod value;
+pub(crate) mod value;
 
 pub use apply::apply;
 
@@ -106,6 +110,8 @@ pub enum PatchKind {
     Flags,
     /// `"rails"`: a map's rails by hash.
     Rails,
+    /// `"flow"`: new events in an event flow, by its events' names ([`crate::evfl`]).
+    Flow,
 }
 
 impl PatchKind {
@@ -119,6 +125,7 @@ impl PatchKind {
             PatchKind::Texts => "texts",
             PatchKind::Flags => "flags",
             PatchKind::Rails => "rails",
+            PatchKind::Flow => "flow",
         }
     }
 }
@@ -214,7 +221,7 @@ pub struct PatchOp {
     /// A row add's row copied.
     pub from: Option<String>,
     /// The value with its numbers as written, what applying reads.
-    raw: Option<value::Value>,
+    pub(crate) raw: Option<value::Value>,
 }
 
 impl PatchOp {
@@ -395,7 +402,11 @@ pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
                 continue;
             }
             let (a, b) = (uses[i].patch, uses[j].patch);
-            if a.kind != b.kind || matches!((&a.file, &b.file), (Some(x), Some(y)) if x != y) {
+            // (flow patches never conflict: each mod's new events are its own, named after it)
+            if a.kind == PatchKind::Flow
+                || a.kind != b.kind
+                || matches!((&a.file, &b.file), (Some(x), Some(y)) if x != y)
+            {
                 continue;
             }
             for oa in &a.ops {

@@ -22,11 +22,15 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
 - a folder begun from the store's copy of a store made again since: the copy starts over, as before, also when a record of
   that store is out of reach;
 - the default store, the cache's own: every key kept, and the record names the default; the default made again: starts over;
+- a translator update (an old cache, a record of the build's store, the default holding this translator's copy): as main,
+  begun from the default's copy; the default spelled in the record through a removed folder (Linux): opened by its own
+  name; a pipe where the record goes (Linux): not read;
 - as before: the variable naming another store (one made again) starts the file over; LONGSHOT_SHADER_STORE=0, no store and
   the file of a store started over; a cache of another stamp starts over; a store that does not open: kept, lock given back.
 
 Broken variants that must fail (the cut changed): a recorded store out of reach started over; a folder with no record kept
-(round 1's rule); a copy just taken kept; the record not read; the record not written; a record of another store taken; a
+(round 1's rule); a record taken with no cache of this translator (a translator update passing over the default's copy);
+the default store looked at by the record's spelling (Linux); the record not read; the record not written; a record of another store taken; a
 store made in a recorded folder that has none; a folder out of reach taken as deleted; a lookup that failed taken as no
 store (Linux, not root); a recorded default folder not there made again; an empty folder taken as deleted; a record with a
 control character taken; a relative record taken; the writer taking a tab (Linux); the lock kept (two places); a relative
@@ -176,6 +180,8 @@ def run_cases(exe, tmp):
     c = Case(exe, tmp, "no-record")
     b = c.store(c.default)
     a = c.store(c.built)
+    while a == b:   # (two random ids alike: another store)
+        a = c.store(c.built.parent / ("again-%08x" % a))
     cache_file(c.cache / "longshot_programs.bin", a)
     o = c.start()
     check("no record: the file starts over, as main", o.get("disk_on") == "1" and o.get("keys") == "0" and
@@ -246,8 +252,8 @@ def run_cases(exe, tmp):
         check("a recorded store out of reach (%s): the cache file's bytes as they were" % label,
               (c.cache / "longshot_programs.bin").read_bytes() == before, o)
         check("a recorded store out of reach (%s): the log says so" % label, "out of reach" in o["log"], o["log"])
-        check("a recorded store out of reach (%s): this run without the cache, its lock given back" % label,
-              o.get("disk_on") == "0" and o.get("lock_free") == "1", o)
+        check("a recorded store out of reach (%s): this run without the cache or a store, its lock given back" % label,
+              o.get("disk_on") == "0" and o.get("store_on") == "0" and o.get("lock_free") == "1", o)
         check("a recorded store out of reach (%s): no store made there" % label, label == "no access" or not where(c).exists())
 
     # (d6) the record names a folder that is there and empty (a mount point whose volume is not mounted): not known, kept
@@ -345,8 +351,44 @@ def run_cases(exe, tmp):
     check("the default store made again (recorded): the file starts over", o.get("keys") == "0" and "prepared again" in o["log"],
           o)
 
+    # (f4) a translator update: the folder's cache of the old translator and a record of the build's store, which has no
+    # copy for this translator, while the default store has one: as main, begun from the default's copy (warm)
+    c = Case(exe, tmp, "translator-update")
+    b = c.store(c.default)
+    a = c.store(c.built)
+    cache_file(c.cache / "longshot_programs.bin", a, stamp=STAMP ^ 1)
+    c.write_record(a, c.built)
+    cache_file(c.default / ("spirv.pack.programs-%016x" % STAMP), b)
+    o = c.start()
+    check("a translator update: begun from the default store's copy, its 3 keys kept, as main",
+          "begun from the shader store's copy" in o["log"] and o.get("keys") == "3" and o.get("store_id") == "%08x" % b, o)
+    # (f5) the record spells the default store another way that does not resolve (Linux: a folder since removed, then ..):
+    # the default is looked at by its own name, opened, the cache kept
+    if not WINDOWS:
+        c = Case(exe, tmp, "default-spelling")
+        b = c.store(c.default)
+        cache_file(c.cache / "longshot_programs.bin", b)
+        spelled = str(c.default.parent / "gone-anchor" / ".." / c.default.name)
+        c.write_record(b, spelled)
+        o = c.start()
+        check("the default spelled through a removed folder: opened by its own name, the 3 keys kept",
+              o.get("disk_on") == "1" and o.get("keys") == "3" and o.get("store_id") == "%08x" % b, o)
+    # (f6) a pipe where the record goes (Linux): not read, the start goes on as with no record
+    if not WINDOWS:
+        c = Case(exe, tmp, "fifo")
+        b = c.store(c.default)
+        cache_file(c.cache / "longshot_programs.bin", b)
+        os.mkfifo(c.cache / "longshot_shader_store.txt")
+        try:
+            o = c.start()
+            check("a pipe where the record goes: not read, the 3 keys kept", o.get("keys") == "3", o)
+        except subprocess.TimeoutExpired:
+            check("a pipe where the record goes: the start blocked", False)
+        os.remove(c.cache / "longshot_shader_store.txt")
+
     # (f3) a folder with no cache, begun from the store's copy of a store made again since (the copy names the old id), with
-    # a record of that old store out of reach: the copy starts over, as before, never kept
+    # a record of that old store out of reach: the copy starts over, as before, never kept (no cache of this translator: no
+    # record taken)
     c = Case(exe, tmp, "seeded")
     b = c.store(c.default)
     old = other(b, 0x33333333)
@@ -383,16 +425,20 @@ def run_cases(exe, tmp):
 # (what is broken, the cut's exact text, what replaces it): each must make a case fail
 BROKEN = [
     ("a recorded store out of reach started over",
-     "if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && !seeded && recorded_out_of_reach) {",
+     "if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && recorded_out_of_reach) {",
      "if (false) {"),
     ("a folder with no record kept (round 1's rule)",
      "const bool recorded_out_of_reach = rec_ok && rec.id == head[1] && record_unknown;",
      "const bool recorded_out_of_reach = !rec_ok || record_unknown;"),
-    ("a copy just taken from the store kept", "!disk_zstd && !seeded && recorded_out_of_reach", "!disk_zstd && recorded_out_of_reach"),
+    ("a record taken with no cache of this translator (a translator update: the default's copy passed over)",
+     "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;", "const bool rec_ok = !rec.folder.empty();"),
+    ("the default store looked at by the record's spelling",
+     "if (is_default) where.folder = spirv_pack::default_dir();", "if (false) where.folder = spirv_pack::default_dir();",
+     not WINDOWS),
     ("the record not read", "store_named || disk_zstd ? StoreRecord{} : store_record();", "StoreRecord{};"),
     ("the record not written", "if (disk_on && store_on) write_store_record(store.id(), store.folder());", ""),
-    ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);",
-     "const bool rec_ok = !rec.folder.empty();"),
+    ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
+     "const bool rec_ok = !rec.folder.empty() && wanted;"),
     ("a store made in a recorded folder that has none",
      "        if (!pack) {\n", "        if (false) {\n"),
     ("a folder out of reach taken as deleted",

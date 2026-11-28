@@ -259,6 +259,8 @@ std::string store_record_path() { return cache_path("longshot_shader_store.txt")
 /// The record's line, without its line end; "" for none (no record, an empty one, or more than one line)
 std::string store_record_line() {
     std::string s;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::path(store_record_path()), ec)) return s;   // (a pipe: never read)
     if (FILE* f = fopen(store_record_path().c_str(), "rb")) {
         char buf[4096];
         const size_t n = fread(buf, 1, sizeof buf, f);
@@ -449,8 +451,10 @@ void disk_init() {
         const bool store_named = named && *named;
         const StoreRecord rec = store_named || disk_zstd ? StoreRecord{} : store_record();
         const uint32_t wanted = cache_store_of(path, magic, stamp);
-        // (a record of another store than the head names: one whose write failed after the cache moved on; taken as none)
-        const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);
+        // (taken only for a cache of this translator whose head names the record's store: a record of another store (one
+        // whose write failed after the cache moved on) is taken as none; and with no such cache there is nothing to keep,
+        // so the store is chosen as before the record existed: the default, with its copy of a prepared cache)
+        const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;
         bool from_record = false, record_unknown = false;   // (unknown: the recorded store's state can't be read this run)
         // (the default store too, when it is the recorded one: a default folder not there at all (its drive not mounted, the
         // mount point left) is not made again under it, and this run goes without a store, the file kept for the next)
@@ -461,7 +465,9 @@ void disk_init() {
                 is_default = same_folder(rec.folder, spirv_pack::default_dir());
             } catch (const std::exception&) {
             }
-            const RecordedStore at = open_recorded(rec);
+            StoreRecord where = rec;
+            if (is_default) where.folder = spirv_pack::default_dir();   // (by its own name: the record's spelling may not resolve)
+            const RecordedStore at = open_recorded(where);
             store_on = at == RecordedStore::opened;
             from_record = store_on && !is_default;
             record_unknown = at == RecordedStore::unknown;
@@ -482,7 +488,6 @@ void disk_init() {
         // Longshot's that replaced them between the two)
         // (only the opens under the lock: the copy, hundreds of MB, is made from the files opened there, outside it, so
         // another Longshot's start or publish does not wait for it; what it reads is still the pair that was there together)
-        bool seeded = false;   // (the file copied from the store's copy now: of this store, or of a store made again since)
         if (store_on && !cache_of_stamp(path, magic, stamp)) {
             FILE *seed = nullptr, *seed_idx = nullptr;
             store.with_lock([&] {
@@ -495,7 +500,6 @@ void disk_init() {
                 const long long size = _ftelli64(seed);
                 const std::string fresh = fresh_name(path), fresh_idx = fresh_name(idx_path);
                 if (copy_out(seed, fresh) && put_in_place(fresh, path)) {
-                    seeded = true;
                     // (then read without one)
                     if (!seed_idx || !copy_out(seed_idx, fresh_idx) || !put_in_place(fresh_idx, idx_path)) remove(idx_path.c_str());
                     logf("vk: program cache %s: begun from the shader store's copy, %lld KB (what a preparation of this "
@@ -529,11 +533,11 @@ void disk_init() {
             // start that reaches it again; this one goes without the cache rather than start the file over and lose every
             // prepared program. With no record, or one of another store, nothing says where the cache's store is: the file
             // starts over below against the store this start opened, as before the record existed, and the record is written,
-            // so the next start is warm. Not a file just copied from the store's copy: a copy naming another store is of a
-            // store gone. The record is taken against the head as read now: the file may have been made again since the store
-            // was chosen, by a Longshot that found no lock file it could open)
+            // so the next start is warm. (A file just copied from the store's copy is never kept here: there was no cache of
+            // this translator, so no record was taken.) The record is taken against the head as read now: the file may have
+            // been made again since the store was chosen, by a Longshot that found no lock file it could open)
             const bool recorded_out_of_reach = rec_ok && rec.id == head[1] && record_unknown;
-            if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && !seeded && recorded_out_of_reach) {
+            if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && recorded_out_of_reach) {
                 fclose(f);
                 logf("vk: program cache %s: its programs are in another shader store (%08x, this one %08x), the one its "
                      "longshot_shader_store.txt names, out of reach this run: %s: this run without the cache, the file kept as "

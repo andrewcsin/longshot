@@ -57,7 +57,12 @@ struct Program {
     bool failed = false, fallback = false, fallback_task = false;
     int layout = 1, fallback_topology = 0;
     Stages stages{&ready, {}};
+    // (a native mesh pipeline the driver refused: draw() marks the program, its next draws take the compute fallback)
+    bool mesh = false;
+    std::atomic<bool> native_refused{false};
+    unsigned long long key = 0;
 };
+struct { bool task_mesh_fallback = false; } dev;
 struct PipeEntry {
     std::atomic<bool> ready{false};
     std::atomic<VkPipeline> pipeline{0};

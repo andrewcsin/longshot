@@ -2177,10 +2177,13 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
     static int logged;   // (counted only while it logs: on every mesh draw it would overflow and log every draw again)
     if (logged < 6 && ++logged) log_program_stages(s, "mesh draw");
     if (!mesh) return nullptr;
-    const bool fallback = dev.uses_mesh_fallback(task != nullptr);
+    bool fallback = dev.uses_mesh_fallback(task != nullptr);
     const uint64_t key = turf_program_key(mesh_key(task.get(), *mesh, fsc.get(), prim.get(), color_types), actor_turf);
     auto& variants = programs[key];
     program_cache_load(key, variants);
+    if (!fallback && dev.task_mesh_fallback)   // (its native pipeline refused: vk_draw.cpp, Program::native_refused)
+        for (const auto& v : variants)
+            if (v->mesh && v->native_refused.load(std::memory_order_relaxed)) fallback = true;
     const uint64_t codes[4] = {mesh->key, fsc ? fsc->key : 0, task ? task->key : 0, prim ? prim->key : 0};
     for (auto& p : variants)
         if (!p->codes[0]) std::memcpy(p->codes, codes, sizeof codes);

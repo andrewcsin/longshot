@@ -59,6 +59,9 @@ struct Program {
     uint64_t key = 0;
     bool compute = false, failed = false;
     std::atomic<bool> ready{false};   // translated (graphics programs are translated on a worker: vk_jobs.h)
+    // (longshot) a native mesh program whose pipeline the driver refused (Borealis's compiler, one of the game's mesh-only programs):
+    // its next draws take its compute fallback variant (mesh_program_locked) instead of being left out
+    std::atomic<bool> native_refused{false};
     std::vector<Stage> stages;
     std::array<uint32_t, 3> workgroup{1, 1, 1};
     uint32_t shared_memory = 0;

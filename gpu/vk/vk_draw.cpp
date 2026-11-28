@@ -11021,7 +11021,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (use.on) use.pipeline_made(pe->how.load(std::memory_order_relaxed));
     const VkPipeline pl = pe->pipeline;
-    if (!pl) SKIP_HERE();
+    if (!pl) {
+        // (a native mesh pipeline the driver refused, where the compute fallback runs beside native mesh shaders: the
+        // program's next draws take its fallback variant, mesh_program_locked)
+        if (p.mesh && dev.task_mesh_fallback && !p.native_refused.exchange(true, std::memory_order_relaxed))
+            logf("vk: mesh program %016llx: the driver refused its native pipeline; its draws take the compute fallback",
+                 (unsigned long long)p.key);
+        SKIP_HERE();
+    }
     dlss_trace_draw(s, p, d, at);
     SkinnedDraw skinned;
     skin_check(s, p, d, at, skinned);

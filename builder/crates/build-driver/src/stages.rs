@@ -212,16 +212,27 @@ impl Lifted {
 
     /// The units whose texts were made noted in gen/'s `units.txt` (after the compile, whatever came of it).
     pub fn note_texts(&self, r: &Reporter) {
-        if let Some(t) = &self.texts
-            && let Err(e) = t.0.finish()
-        {
-            r.log(format!("lift: the units' list not updated ({e}): the next build makes those units' texts again"));
+        if let Some(t) = &self.texts {
+            t.note(r);
         }
     }
 }
 
 /// The lift's units' texts, made for the compile ([`lift::whole::Texts`]).
 pub struct LiftTexts(pub lift::whole::Texts);
+
+impl LiftTexts {
+    /// After the compile, whatever came of it (the build's and a compile alone's): what the lift's options did in the
+    /// texts made (the log's line), and those units noted in gen/'s `units.txt`.
+    pub fn note(&self, r: &Reporter) {
+        if let Some(note) = self.0.fp_nan_mid_note() {
+            r.log(note);
+        }
+        if let Err(e) = self.0.finish() {
+            r.log(format!("lift: the units' list not updated ({e}): the next build makes those units' texts again"));
+        }
+    }
+}
 
 impl std::fmt::Debug for LiftTexts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -317,8 +328,27 @@ pub fn memory_base(windows: bool) -> Result<u64> {
         .map_err(|e| Error::player("bad_memory_base", e))
 }
 
-/// The lift's options for `ask`.
-pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
+/// The lift's options for `ask`, from the environment's switches: the one place both the lift ([`lift`]) and a
+/// compile alone ([`lift_texts`], `longshot-builder compile`) take them from, so that both refuse what one refuses.
+pub fn lift_options(ask: &LiftAsk) -> Result<lift::whole::LiftOptions> {
+    unicode_switches(&crate::env_os)?;
+    lift_options_from(ask, &crate::env)
+}
+
+/// The middle path's skip list read as text ([`crate::env`] reads one that is not Unicode as unset): with the switch
+/// on (unset included: the default), a list that is set but not Unicode is refused, not taken for none (which would
+/// give every function the option). With the switch off the list is not used (nor refused), as [`fp_nan_mid`] does not
+/// use it. The switch itself is read as [`crate::env`] reads it (a value that is not Unicode as unset).
+fn unicode_switches(env_os: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<()> {
+    let on = fp_nan_mid_on(env_os("LONGSHOT_FP_NAN_MID").and_then(|v| v.into_string().ok()).as_deref());
+    if on && env_os("LONGSHOT_FP_NAN_MID_SKIP").is_some_and(|v| v.to_str().is_none()) {
+        return Err(Error::format("LONGSHOT_FP_NAN_MID_SKIP", "its value is not Unicode text"));
+    }
+    Ok(())
+}
+
+/// [`lift_options`] with the switches read from `env`.
+fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Result<lift::whole::LiftOptions> {
     let mut o = lift::whole::LiftOptions::new(&ask.image, &ask.gen_dir);
     o.host = Some(ask.root.join("host"));
     o.tables = Some(ask.root.join("game"));
@@ -329,26 +359,129 @@ pub fn lift_options(ask: &LiftAsk) -> lift::whole::LiftOptions {
     o.codegen.memory_base = ask.memory_base;
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
-    o.keep_text = crate::env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
-    o
+    o.keep_text = env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
+    o.fp_nan_mid = fp_nan_mid(env("LONGSHOT_FP_NAN_MID").as_deref(), env("LONGSHOT_FP_NAN_MID_SKIP").as_deref())?;
+    // (a bad skip list stops the lift first: lift())
+    o.hot_split =
+        hot_split(env("LONGSHOT_HOT_SPLIT").as_deref(), env("LONGSHOT_HOT_SPLIT_SKIP").as_deref()).ok().flatten();
+    Ok(o)
+}
+
+/// Whether `LONGSHOT_FP_NAN_MID`'s value `v` turns the middle path on: unset or any value but an off word
+/// ([`build_core::switch`]: `0`, `off`, `no`, `false`, empty) is on, the default.
+fn fp_nan_mid_on(v: Option<&str>) -> bool {
+    v.is_none_or(|v| build_core::switch(v) != Some(false))
+}
+
+/// The float slow paths' middle path (`lift::whole::LiftOptions::fp_nan_mid`), from `LONGSHOT_FP_NAN_MID` (on by
+/// default: unset, `1` or any word but an off one; `0`, `off`, `no`, `false` or empty turn it off: the IR and every key
+/// as without it) and `LONGSHOT_FP_NAN_MID_SKIP`, the functions left out (their entries in hex, `0x` or `f_` before
+/// each or not, split by commas or spaces).
+pub fn fp_nan_mid(on: Option<&str>, skip: Option<&str>) -> Result<Option<BTreeSet<u64>>> {
+    if !fp_nan_mid_on(on) {
+        return Ok(None);
+    }
+    let mut entries = BTreeSet::new();
+    for word in skip.unwrap_or("").split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()) {
+        let hex = word.trim_start_matches("f_").trim_start_matches("0x");
+        let entry = u64::from_str_radix(hex, 16).map_err(|_| {
+            Error::format("LONGSHOT_FP_NAN_MID_SKIP", format!("{word:?} is no function's entry (hex, as f_8000a000)"))
+        })?;
+        entries.insert(entry);
+    }
+    Ok(Some(entries))
+}
+
+/// The hot units made for LLVM's hot-cold splitting (lift::whole::LiftOptions::hot_split) as `LONGSHOT_HOT_SPLIT` (`on`)
+/// and `LONGSHOT_HOT_SPLIT_SKIP` (`skip`) say: on by default, off when the switch is `0` (or another off word:
+/// build_compile::hotsplit::on, which the compile's half, `-hot-cold-split` for the hot units, reads it with too); the
+/// skip list, the entries of functions left out (hex, `f_` or `0x` allowed, separated by commas or spaces). Err: the
+/// word of the list that is no entry.
+pub fn hot_split(on: Option<&str>, skip: Option<&str>) -> std::result::Result<Option<BTreeSet<u64>>, String> {
+    if !build_compile::hotsplit::on(on) {
+        return Ok(None);
+    }
+    let mut out = BTreeSet::new();
+    for word in skip.unwrap_or("").split([',', ' ']).map(str::trim).filter(|w| !w.is_empty()) {
+        let hex = word.strip_prefix("f_").or_else(|| word.strip_prefix("0x")).unwrap_or(word);
+        out.insert(u64::from_str_radix(hex, 16).map_err(|_| word.to_string())?);
+    }
+    Ok(Some(out))
+}
+
+/// A compile on its own (`longshot-builder compile`) of the lift in `gen_dir`: refused when `LONGSHOT_HOT_SPLIT` and
+/// `LONGSHOT_HOT_SPLIT_SKIP` are not what that lift was made with, or the list is bad. Its units' texts on disk
+/// (`LONGSHOT_KEEP_IR=1`) are not made again, so without this an off lift would compile with the hot flags (or the
+/// other way round), and a setjmp owner the lift did not write noinline could have a region outlined.
+pub fn check_hot_split(gen_dir: &Path) -> Result<()> {
+    check_hot_split_as(
+        gen_dir,
+        crate::env("LONGSHOT_HOT_SPLIT").as_deref(),
+        crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref(),
+    )
+}
+
+/// [`check_hot_split`] with the switch `on` and the list `skip` as given (unset: None).
+pub fn check_hot_split_as(gen_dir: &Path, on: Option<&str>, skip: Option<&str>) -> Result<()> {
+    let now = hot_split(on, skip)
+        .map_err(|w| Error::format("LONGSHOT_HOT_SPLIT_SKIP", format!("{w:?} is not a function's entry (hex)")))?;
+    match lift::whole::hot_split_of(gen_dir) {
+        // (no complete lift: a lift that stopped, or failed at the link, deletes its key file and can leave its texts)
+        None if now.is_some() => Err(Error::format(
+            "LONGSHOT_HOT_SPLIT",
+            "gen/ holds no complete lift (no lift.key) to compile with the switch on: lift again",
+        )),
+        Some(made) if made != now => {
+            let say = |s: &Option<BTreeSet<u64>>| match s {
+                None => "off".to_string(),
+                Some(k) => format!("on, {} functions left out", k.len()),
+            };
+            Err(Error::format(
+                "LONGSHOT_HOT_SPLIT",
+                format!("the lift in gen/ was made with it {}, the compile asks {}: lift again", say(&made), say(&now)),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The texts of the lift `ask` asks for, made when the compile needs one (`session`: the lift's, when it ran now).
-pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Option<Arc<LiftTexts>> {
-    let o = lift_options(ask);
-    (!o.keeps_text()).then(|| Arc::new(LiftTexts(lift::whole::Texts::new(o, session))))
+pub fn lift_texts(ask: &LiftAsk, session: Option<Arc<lift::whole::Session>>) -> Result<Option<Arc<LiftTexts>>> {
+    unicode_switches(&crate::env_os)?;
+    lift_texts_from(ask, session, &crate::env)
+}
+
+/// [`lift_texts`] with the switches read from `env`.
+fn lift_texts_from(
+    ask: &LiftAsk,
+    session: Option<Arc<lift::whole::Session>>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Arc<LiftTexts>>> {
+    let o = lift_options_from(ask, env)?;
+    Ok((!o.keeps_text()).then(|| Arc::new(LiftTexts(lift::whole::Texts::new(o, session)))))
 }
 
 /// The lift (`lift::whole::run`): the one place the driver calls it.
 pub fn lift(ask: &LiftAsk, r: &Reporter) -> Result<Lifted> {
-    let (out, session) = lift::whole::run_with(&lift_options(ask), r)?;
+    match hot_split(crate::env("LONGSHOT_HOT_SPLIT").as_deref(), crate::env("LONGSHOT_HOT_SPLIT_SKIP").as_deref()) {
+        Err(word) => {
+            return Err(Error::format("LONGSHOT_HOT_SPLIT_SKIP", format!("{word:?} is not a function's entry (hex)")));
+        }
+        Ok(Some(skip)) => r.log(format!(
+            "LONGSHOT_HOT_SPLIT: the hot units are made for LLVM's hot-cold splitting ({} functions left out by \
+             LONGSHOT_HOT_SPLIT_SKIP, and those the edits change)",
+            skip.len()
+        )),
+        Ok(None) => {}
+    }
+    let (out, session) = lift::whole::run_with(&lift_options(ask)?, r)?;
     let reused = !matches!(out.how, lift::whole::How::Lifted);
     Ok(Lifted {
         units: (out.units.len(), out.units_lifted),
         key: out.key,
         reused,
         edited: out.edited,
-        texts: lift_texts(ask, session),
+        texts: lift_texts(ask, session)?,
     })
 }
 

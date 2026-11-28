@@ -1,6 +1,7 @@
 //! The guest window's base: which a build lifts with, and what it does to a guest access in the compiled code.
 
 use super::*;
+use std::collections::BTreeSet;
 
 #[test]
 fn the_window_base_is_low_on_linux_and_high_on_windows_unless_asked() {
@@ -41,9 +42,10 @@ fn a_windows_lift_asks_what_it_asked_before() {
         store: None,
         memory_base,
     };
-    let windows = lift_options(&ask(memory_base_for(true, None).unwrap()));
+    let none = |_: &str| None;
+    let windows = lift_options_from(&ask(memory_base_for(true, None).unwrap()), &none).unwrap();
     assert_eq!(windows.codegen, llvm::Options::default());
-    let linux = lift_options(&ask(memory_base_for(false, None).unwrap()));
+    let linux = lift_options_from(&ask(memory_base_for(false, None).unwrap()), &none).unwrap();
     assert_eq!(linux.codegen, llvm::Options { memory_base: LOW_MEMORY_BASE, ..llvm::Options::default() });
 }
 
@@ -135,4 +137,114 @@ fn at_the_low_base_a_guest_access_takes_the_base_in_its_displacement() {
     let high = guest_accesses_at(HIGH_MEMORY_BASE, true).unwrap();
     assert!(high.contains(&format!("movabsq\t${HIGH_MEMORY_BASE}")), "the high base is a constant:\n{high}");
     assert!(!high.contains(&format!("{}(%", LOW_MEMORY_BASE + 16)), "{high}");
+}
+
+#[test]
+fn the_float_middle_path_is_read_by_value_with_its_list_of_functions_left_out() {
+    // (on by default: unset, 1, an on word or any other; off for an off word, any case, spaces around; the list is
+    // read only when on)
+    for off in [Some("0"), Some(""), Some("off"), Some("no"), Some("false"), Some(" OFF "), Some("False")] {
+        assert_eq!(fp_nan_mid(off, Some("not hex")).unwrap(), None, "{off:?}");
+    }
+    for on in [None, Some("1"), Some("on"), Some("yes"), Some("true"), Some("2")] {
+        assert_eq!(fp_nan_mid(on, None).unwrap(), Some(BTreeSet::new()), "{on:?}");
+        assert!(fp_nan_mid(on, Some("not hex")).is_err(), "{on:?}: the list read");
+    }
+    assert_eq!(
+        fp_nan_mid(Some("1"), Some("f_81c7f880, 0x820e2520 8173b340,,")).unwrap(),
+        Some(BTreeSet::from([0x81c7_f880, 0x820e_2520, 0x8173_b340]))
+    );
+    let e = fp_nan_mid(Some("1"), Some("f_81c7f880,f_zz")).unwrap_err().to_string();
+    assert!(e.contains("\"f_zz\""), "{e}");
+}
+
+#[test]
+fn the_lift_and_a_compile_alone_take_the_float_middle_path_from_one_place_which_refuses_a_bad_list() {
+    // (lift_options is what both the lift and lift_texts (a compile alone: `longshot-builder compile`) read; a bad
+    // list stops it, as the lift's own check did, instead of a compile with the option silently off)
+    let ask = LiftAsk {
+        image: "image".into(),
+        gen_dir: "gen".into(),
+        root: "root".into(),
+        npdm: "main.npdm".into(),
+        profiling: lift::whole::Profiling::Off,
+        jobs: 1,
+        store: None,
+        memory_base: HIGH_MEMORY_BASE,
+    };
+    let with = |on: &'static str, skip: &'static str| {
+        move |name: &str| match name {
+            "LONGSHOT_FP_NAN_MID" => Some(on.to_string()),
+            "LONGSHOT_FP_NAN_MID_SKIP" => Some(skip.to_string()),
+            _ => None,
+        }
+    };
+    let e = lift_options_from(&ask, &with("1", "f_81c7f880,f_zz")).unwrap_err().to_string();
+    assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("\"f_zz\""), "{e}");
+    // (the texts a compile alone makes: refused the same, not made with the option off)
+    let e = lift_texts_from(&ask, None, &with("1", "f_zz")).expect_err("a bad list refused").to_string();
+    assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP"), "{e}");
+    assert!(lift_texts_from(&ask, None, &with("1", "f_81c7f880")).unwrap().is_some());
+    let o = lift_options_from(&ask, &with("1", "f_81c7f880")).unwrap();
+    assert_eq!(o.fp_nan_mid, Some(BTreeSet::from([0x81c7_f880])));
+    // (a list that is not Unicode: refused, not read as none)
+    #[cfg(windows)]
+    let bad: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x66, 0xd800]);
+    #[cfg(unix)]
+    let bad: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'f', 0xff]);
+    let os = |on: &'static str| {
+        let bad = bad.clone();
+        move |name: &str| match name {
+            "LONGSHOT_FP_NAN_MID" => Some(on.into()),
+            "LONGSHOT_FP_NAN_MID_SKIP" => Some(bad.clone()),
+            _ => None,
+        }
+    };
+    let e = unicode_switches(&os("1")).unwrap_err().to_string();
+    assert!(e.contains("LONGSHOT_FP_NAN_MID_SKIP") && e.contains("not Unicode"), "{e}");
+    // (off: the list is not used, whatever it holds, and nothing of it is refused)
+    for off in ["0", "", "off", "no", "false"] {
+        assert!(unicode_switches(&os(off)).is_ok(), "{off:?}");
+    }
+    // (unset is on: the list is read, and one that is not Unicode refused)
+    let unset = |name: &str| (name == "LONGSHOT_FP_NAN_MID_SKIP").then(|| bad.clone());
+    assert!(unicode_switches(&unset).unwrap_err().to_string().contains("not Unicode"));
+    assert!(unicode_switches(&|_: &str| None).is_ok());
+    // (off: the list is not used)
+    assert_eq!(lift_options_from(&ask, &with("0", "f_zz")).unwrap().fp_nan_mid, None);
+}
+
+#[test]
+fn the_float_middle_path_is_on_when_its_switch_is_unset_and_off_when_it_is_0() {
+    // (the lift's options a build takes from the environment: nothing set gives the middle path with nothing left
+    // out, as LONGSHOT_FP_NAN_MID=1 does; 0 gives none, the lift as before the switch existed)
+    let ask = LiftAsk {
+        image: "image".into(),
+        gen_dir: "gen".into(),
+        root: "root".into(),
+        npdm: "main.npdm".into(),
+        profiling: lift::whole::Profiling::Off,
+        jobs: 1,
+        store: None,
+        memory_base: HIGH_MEMORY_BASE,
+    };
+    let only = |on: Option<&'static str>, skip: Option<&'static str>| {
+        move |name: &str| match name {
+            "LONGSHOT_FP_NAN_MID" => on.map(str::to_string),
+            "LONGSHOT_FP_NAN_MID_SKIP" => skip.map(str::to_string),
+            _ => None,
+        }
+    };
+    let unset = lift_options_from(&ask, &only(None, None)).unwrap();
+    assert_eq!(unset.fp_nan_mid, Some(BTreeSet::new()), "unset: on");
+    assert_eq!(unset.fp_nan_mid, lift_options_from(&ask, &only(Some("1"), None)).unwrap().fp_nan_mid);
+    assert_eq!(
+        lift_options_from(&ask, &only(None, Some("f_81c7f880"))).unwrap().fp_nan_mid,
+        Some(BTreeSet::from([0x81c7_f880])),
+        "unset: the skip list taken"
+    );
+    assert_eq!(lift_options_from(&ask, &only(Some("0"), Some("f_81c7f880"))).unwrap().fp_nan_mid, None, "0: off");
+    // (a compile alone reads it the same way)
+    assert!(lift_texts_from(&ask, None, &only(None, Some("f_zz"))).is_err(), "unset: the list read");
+    assert!(lift_texts_from(&ask, None, &only(Some("0"), Some("f_zz"))).is_ok(), "0: the list not read");
 }

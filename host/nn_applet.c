@@ -228,8 +228,10 @@ uint64_t hos_rt_pool_size(uint64_t game) {
     hos_shadow_res_granted = sun > HOS_SHADOW_RES_GAME ? sun : 0;
     const uint64_t v = pool + extra;
     static int logged;
-    if (!logged++) hos_log("applet: render target pool %llu MB (the game's %llu MB%s%llu MB for the sun's %u shadows)", (unsigned long long)(v >> 20),
-                           (unsigned long long)(game >> 20), extra ? "; " : "", (unsigned long long)(extra >> 20), hos_shadow_res_granted);
+    if (!logged++ && extra)
+        hos_log("applet: render target pool %llu MB (the game's %llu MB; %llu MB for the sun's %u shadows)", (unsigned long long)(v >> 20),
+                (unsigned long long)(game >> 20), (unsigned long long)(extra >> 20), hos_shadow_res_granted);
+    else if (logged == 1) hos_log("applet: render target pool %llu MB (the game's %llu MB)", (unsigned long long)(v >> 20), (unsigned long long)(game >> 20));
     return v;
 }
 HLE(_ZN2nn2oe16GetOperationModeEv) { RET(handheld() ? 0 : 1); }     /* OperationMode_Handheld / _Console (docked) */

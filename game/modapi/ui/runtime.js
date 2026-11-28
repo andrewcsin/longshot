@@ -134,7 +134,7 @@
 
   const nodes = new MapC();       // node id -> host fiber
   const dirty = new SetC();       // fibers to render again
-  const hostStale = new SetC();   // useHost hooks an event or a deps change marked, read at the next flush
+  const hostStale = new SetC();   // useHost hooks an event or a (re)subscription marked, read at the next flush
   const deferred = new SetC();    // components left for the next flush, the slice spent (rendered then, as dirty)
   let sliceEnd = 0;
   let sliceRenders = 0;   // (the components rendered in this slice: SLICE_FIBERS's count)
@@ -1307,8 +1307,9 @@
 
   /** The useHost hooks an event or a deps change marked since the last flush, read again there (a throw is the component's fault) */
   function readStaleHosts() {
-    for (const hk of hostStale) {
-      hostStale.delete(hk);
+    const stale = [...hostStale];   // (a read that fires its own event marks it again: read at the next flush, not looped)
+    hostStale.clear();
+    for (const hk of stale) {
       if (!hk.f.alive || (hk.f.root && hk.f.root.dead))
         continue;
       try {
@@ -1323,9 +1324,11 @@
     }
   }
 
-  /** read()'s value: read at the first render, then again at the next flush once one of `events` fired (an event of
-   *  the API, or a list of them) or `deps` changed, at most once a frame however many; shared with the value before
-   *  (shareValue), the component drawn again only when it changed */
+  /** read()'s value: read at the first render and in a render whose `deps` changed (so it is never the old deps'
+   *  value), then again at the next flush once one of `events` fired (an event of the API, or a list of them), at most
+   *  once a frame however many; shared with the value before (shareValue), the component drawn again only when it
+   *  changed. Once its events are (re)subscribed, after the commit, it is read again at the next flush: an event fired
+   *  between the render and the subscription is never lost */
   function useHost(read, events, deps) {
     const [hk, first] = hook("useHost", "useHost");
     if (typeof read !== "function")
@@ -1338,10 +1341,9 @@
     if (first) {
       hk.value = read();
       hk.deps = deps;
-    } else if (depsChanged(hk.deps, deps)) {   // (read at the next flush, as for an event: one read a frame)
+    } else if (depsChanged(hk.deps, deps)) {
       hk.deps = deps;
-      hostStale.add(hk);
-      request();
+      hk.value = shareValue(hk.value, read());
     }
     if (first || list.length !== hk.events.length || list.some((e, i) => e !== hk.events[i])) {
       hk.events = list;
@@ -1351,6 +1353,7 @@
           request();
         };
         const subs = list.map((e) => e.on(heard));
+        heard();   // (what fired before it listened: read again)
         return () => subs.forEach((sub) => sub.off());
       };
       current.effects = true;

@@ -56,7 +56,6 @@ export const TITLE = "Mod inspector";
 
 const PAD = 16;              // the window's padding
 const GAP = 12;              // between the header, the tabs and their panes
-const HEADER = 100;          // the header bar: three lines of text and its padding
 const PANE_PAD = 12;         // a pane's padding
 const BAR = 14;              // the room at a scrolling pane's right for its scroll bar (clear of its rows)
 const ROW = 40;              // a table row
@@ -65,7 +64,7 @@ const NOTE = 24;             // a line of small text
 const LINE = 26;             // a log line
 const BUTTON_W = 150;        // a button of the mod pane (its label one line, cut with an ellipsis past it)
 const LEGEND_W = 420;        // the Frame tab's legend
-const MOD_MIN = 220;         // the table's Mod column at least
+const MOD_MIN = 220;         // the table's Mod column at least (the table's least width: its columns, laid out)
 const GRAPH_H = 300;         // the mod's frame graph
 const LOG_H = 360;           // the mod pane's log
 const CELL_GAP = 8;
@@ -91,9 +90,8 @@ const COLUMNS: ColumnDef[] = [
   { key: "heapBytes", title: "Heap", width: 100, number: true, value: (m) => m.heapBytes, desc: true },
 ];
 const COLUMN: Record<string, ColumnDef> = Object.fromEntries(COLUMNS.map((c) => [c.key, c]));
-/** The table pane's width at least: its fixed columns, the Mod column's least, the gaps, the scroll bar's room, its padding */
-export const TABLE_MIN = COLUMNS.reduce((s, c) => s + c.width, 0) + MOD_MIN + CELL_GAP * (COLUMNS.length - 1) + BAR
-  + 2 * PANE_PAD;
+/** The table's tracks, one a column: the header row, every row and the totals a Grid of them, so their cells line up */
+const TRACKS = COLUMNS.map((c): number | `${number}fr` => (c.width ? c.width : "1fr"));
 
 // ---- the words and colours ----
 
@@ -146,7 +144,7 @@ const s = styles({
   /** A box of its own: an outline round it */
   pane: { border: 2, borderColor: "$border", borderRadius: "$radius" },
   header: {
-    flexDirection: "row", alignItems: "center", gap: 16, flexShrink: 0, size: { height: HEADER },
+    flexDirection: "row", alignItems: "center", gap: 16, flexShrink: 0,
     padding: { left: 16, right: 16, top: 10, bottom: 10 },
   },
   /** As much room as is left along its parent, and no more: what scrolls inside it scrolls */
@@ -155,14 +153,13 @@ const s = styles({
   panel: { flexGrow: 1, flexDirection: "column", size: { width: "100%" }, minSize: { height: 0 }, padding: { top: 8 } },
   /** The Mods tab: the table, the mod beside it */
   across: { flexDirection: "row", gap: 16, alignItems: "stretch", flexGrow: 1, minSize: { height: 0 } },
-  table: {
-    flexDirection: "column", gap: 6, padding: PANE_PAD, size: { width: "50%" }, minSize: { width: TABLE_MIN, height: 0 },
-    flexShrink: 0,
-  },
-  /** The header row, the rows and the totals: the same columns, the same room at the right for the rows' scroll bar */
-  cells: { flexDirection: "row", alignItems: "center", gap: CELL_GAP, size: { height: ROW }, padding: { right: BAR } },
-  headCells: { flexDirection: "row", alignItems: "center", gap: CELL_GAP, size: { height: HEAD }, padding: { right: BAR },
-    flexShrink: 0 },
+  /** (half the tab with the mod beside it, and never narrower than its columns: its Grid rows' own least width) */
+  table: { flexDirection: "column", gap: 6, padding: PANE_PAD, flexGrow: 1, flexBasis: 0, minSize: { height: 0 } },
+  /** The header row, the rows and the totals (Grids of TRACKS): the same room at the right for the rows' scroll bar */
+  cells: { size: { height: ROW }, padding: { right: BAR } },
+  headCells: { size: { height: HEAD }, padding: { right: BAR }, flexShrink: 0 },
+  /** The Mod column's cell: the room the others leave, MOD_MIN at least */
+  modCell: { minSize: { width: MOD_MIN } },
   rows: { flexGrow: 1, minSize: { height: 0 } },
   detail: { padding: { left: PANE_PAD, right: PANE_PAD + BAR, top: PANE_PAD, bottom: PANE_PAD } },
   /** A header cell: a button its column wide */
@@ -177,6 +174,7 @@ const s = styles({
   button: { size: { width: BUTTON_W }, flexShrink: 0 },
   pause: { size: { width: 150 }, flexShrink: 0 },
   grow: { flexGrow: 1, minSize: { width: 0 } },
+  keep: { flexShrink: 0 },
   name: { size: { width: 240 }, flexShrink: 0 },
   stateBox: { flexDirection: "row", justifyContent: "end", size: { width: 240 }, flexShrink: 0 },
   headingBox: { size: { width: 160 }, flexShrink: 0 },
@@ -215,10 +213,6 @@ const TONE: Record<Tone, StyleRef> = { ink: s.ink, muted: s.muted, accent: s.acc
   good: s.good, gc: s.gc };
 const FILL: Record<Tone, StyleRef> = { ink: s.fillInk, muted: s.fillMuted, accent: s.fillAccent, danger: s.fillDanger,
   warn: s.fillWarn, good: s.fillGood, gc: s.fillGc };
-/** Each column's cell: its width (the Mod column the room left, its least MOD_MIN) */
-const CELL = styles(Object.fromEntries(COLUMNS.map((c) => [c.key, c.width
-  ? { size: { width: c.width }, flexShrink: 0 }
-  : { flexGrow: 1, flexBasis: 0, minSize: { width: MOD_MIN } }])));
 /** The stacked mods' swatches */
 const SWATCH = styles(Object.fromEntries(PALETTE.map((c) => [c, { background: c as `#${string}` }])));
 
@@ -753,7 +747,7 @@ function HeaderCell({ c, view, set }: { c: ColumnDef; view: View; set: SetView }
   const on = view.sort === c.key;
   const what = c.title === "1 s" ? "the time over a second" : c.title.toLowerCase();
   return (
-    <Button label={c.title} style={[CELL[c.key], s.headCell]}
+    <Button label={c.title} style={[c.width ? null : s.modCell, s.headCell]}
       help={on ? `Sorted by ${what}, ${view.desc ? "the most" : "the least"} first; again turns the order round`
         : `Sort by ${what}`}
       onPress={() => set(!on ? { sort: c.key, desc: c.desc } : view.desc === c.desc ? { desc: !c.desc }
@@ -764,27 +758,27 @@ function HeaderCell({ c, view, set }: { c: ColumnDef; view: View; set: SetView }
   );
 }
 
-/** A number in a column: one line, its right edge on the column's */
-function Num({ col, tone, bold, children }: { col: string; tone?: Tone; bold?: boolean; children: string }): UiNode {
-  return <Line style={[CELL[col], s.small, s.end, bold ? s.bold : null, TONE[tone ?? "ink"]]}>{children}</Line>;
+/** A number in a cell: one line, its right edge on the cell's */
+function Num({ style, tone, bold, children }: { style?: StyleRef; tone?: Tone; bold?: boolean; children: string }): UiNode {
+  return <Line style={[style, s.small, s.end, bold ? s.bold : null, TONE[tone ?? "ink"]]}>{children}</Line>;
 }
 
 function ModRow({ mod, name, budget, selected }: { mod: InspectedMod; name: string; budget: Budget; selected: boolean }): UiNode {
   const own = modMs(mod);
   return (
-    <Box style={s.cells}>
-      <Line style={[CELL.name, s.small, selected || mod.system ? s.bold : null, selected ? s.accent : s.ink]}>{name}</Line>
-      <Box style={CELL.state}>
+    <Grid columns={TRACKS} gap={CELL_GAP} align="center" style={s.cells}>
+      <Line style={[s.modCell, s.small, selected || mod.system ? s.bold : null, selected ? s.accent : s.ink]}>{name}</Line>
+      <Box>
         <Badge tone={stateTone(mod)}>{STATE_SHORT[mod.state] ?? STATE_WORDS[mod.state] ?? mod.state}</Badge>
       </Box>
-      <Num col="frameMs" tone={timeTone(own, budget)}>{mod.state === "running" || mod.native ? ms(own) : "-"}</Num>
-      <Num col="averageMs" tone={timeTone(mod.averageMs, budget)}>{mod.state === "running" ? ms(mod.averageMs) : "-"}</Num>
-      <Num col="maxMs" tone={mod.maxMs > budget.frameFaultMs ? "danger" : "muted"}>{mod.maxMs ? ms(mod.maxMs) : "-"}</Num>
-      <Bar style={CELL.budgetUsed} value={mod.budgetUsed}
+      <Num tone={timeTone(own, budget)}>{mod.state === "running" || mod.native ? ms(own) : "-"}</Num>
+      <Num tone={timeTone(mod.averageMs, budget)}>{mod.state === "running" ? ms(mod.averageMs) : "-"}</Num>
+      <Num tone={mod.maxMs > budget.frameFaultMs ? "danger" : "muted"}>{mod.maxMs ? ms(mod.maxMs) : "-"}</Num>
+      <Bar value={mod.budgetUsed}
         tone={mod.budgetUsed * budget.frameFaultMs > budget.frameWarnMs ? "danger" : "accent"} />
-      <Num col="faults" tone={mod.faults ? "danger" : mod.warnings ? "warn" : "muted"}>{`${mod.faults} / ${mod.warnings}`}</Num>
-      <Num col="heapBytes" tone="muted">{mod.heapBytes ? kb(mod.heapBytes) : "-"}</Num>
-    </Box>
+      <Num tone={mod.faults ? "danger" : mod.warnings ? "warn" : "muted"}>{`${mod.faults} / ${mod.warnings}`}</Num>
+      <Num tone="muted">{mod.heapBytes ? kb(mod.heapBytes) : "-"}</Num>
+    </Grid>
   );
 }
 
@@ -798,24 +792,26 @@ function Table({ snap, view, set, chosen }: { snap: ModsSnapshot; view: View; se
   const budget = snap.budget, all = snap.totalMs + (snap.nativeMs ?? 0);
   return (
     <Box style={[s.table, s.pane]}>
-      <Box style={s.headCells}>{COLUMNS.map((c) => <HeaderCell key={c.key} c={c} view={view} set={set} />)}</Box>
+      <Grid columns={TRACKS} gap={CELL_GAP} align="center" style={s.headCells}>
+        {COLUMNS.map((c) => <HeaderCell key={c.key} c={c} view={view} set={set} />)}
+      </Grid>
       {rows.length ? (
         <List items={rows} itemSize={ROW} keyOf={(m) => m.id} selected={at} style={s.rows} focusKey="mods" autoFocus
           help="The mod shown beside the table" onChange={(_i, m) => set({ mod: m.id })} onPress={(m) => set({ mod: m.id })}
           render={(m) => <ModRow mod={m} name={shown.get(m.id) ?? m.name} budget={budget} selected={m.id === chosen} />} />
       ) : <Box style={s.rows}><Line style={s.muted}>No mods.</Line></Box>}
       <Divider />
-      <Box style={s.cells}>
-        <Line style={[CELL.name, s.small, s.bold]}>{`All ${plural(snap.mods.length, "mod")}`}</Line>
-        <Line style={[CELL.state, s.small, s.muted]}>{snap.nativeMs ? `native ${ms(snap.nativeMs)}` : ""}</Line>
-        <Num col="frameMs" bold tone={all > budget.allWarnMs ? "danger" : "ink"}>{ms(all)}</Num>
-        <Num col="averageMs" bold>{ms(snap.averageMs)}</Num>
-        <Num col="maxMs" tone="muted">{most ? ms(most) : "-"}</Num>
-        <Bar style={CELL.budgetUsed} value={snap.totalMs / budget.allWarnMs}
+      <Grid columns={TRACKS} gap={CELL_GAP} align="center" style={s.cells}>
+        <Line style={[s.modCell, s.small, s.bold]}>{`All ${plural(snap.mods.length, "mod")}`}</Line>
+        <Line style={[s.small, s.muted]}>{snap.nativeMs ? `native ${ms(snap.nativeMs)}` : ""}</Line>
+        <Num bold tone={all > budget.allWarnMs ? "danger" : "ink"}>{ms(all)}</Num>
+        <Num bold>{ms(snap.averageMs)}</Num>
+        <Num tone="muted">{most ? ms(most) : "-"}</Num>
+        <Bar value={snap.totalMs / budget.allWarnMs}
           tone={snap.totalMs > budget.allWarnMs ? "danger" : "accent"} />
-        <Num col="faults" tone={faults ? "danger" : "muted"}>{`${faults} / ${warnings}`}</Num>
-        <Num col="heapBytes" tone="muted">{kb(heap)}</Num>
-      </Box>
+        <Num tone={faults ? "danger" : "muted"}>{`${faults} / ${warnings}`}</Num>
+        <Num tone="muted">{kb(heap)}</Num>
+      </Grid>
       <Line style={[s.small, s.muted]}>
         {`Faults / frames over ${budget.frameWarnMs} ms. The totals' bar: of the ${budget.allWarnMs} ms all mods may take.`}
       </Line>
@@ -860,6 +856,9 @@ function Tile({ label, value, tone, bar, sub }:
   );
 }
 
+/** A slow frame's bars: its part's name, its bar and its time, the table's Budget and Heap columns wide */
+const SLOW_TRACKS = ["1fr", COLUMN.budgetUsed.width, COLUMN.heapBytes.width] as const;
+
 function Breakdown({ slow }: { slow: SlowFrame }): UiNode {
   const total = Math.max(slow.wallMs, 0.001);
   return (
@@ -867,11 +866,11 @@ function Breakdown({ slow }: { slow: SlowFrame }): UiNode {
       <Text style={s.small}>{`${ms(slow.cpuMs)} of CPU, ${ms(slow.wallMs)} on the wall clock; `
         + (slow.pageFaults === null ? "major page faults not counted here" : plural(slow.pageFaults, "major page fault"))}</Text>
       {slowBars(slow).map((bar, i) => (
-        <Row key={i} gap={CELL_GAP} align="center">
-          <Line style={[s.small, s.grow]}>{bar.label}</Line>
-          <Bar value={bar.ms / total} tone={bar.tone} style={CELL.budgetUsed} />
-          <Num col="heapBytes" tone="muted">{ms(bar.ms)}</Num>
-        </Row>
+        <Grid key={i} columns={SLOW_TRACKS} gap={CELL_GAP} align="center">
+          <Line style={s.small}>{bar.label}</Line>
+          <Bar value={bar.ms / total} tone={bar.tone} />
+          <Num tone="muted">{ms(bar.ms)}</Num>
+        </Grid>
       ))}
     </Column>
   );
@@ -1065,7 +1064,7 @@ function FramePage({ snap }: { snap: ModsSnapshot }): UiNode {
           <Box key={x.id || "others"} style={s.legendRow}>
             <Box style={[s.swatch, SWATCH[x.color]]} />
             <Line style={[s.small, s.grow]}>{x.name}</Line>
-            <Num col="state" tone="muted">{ms(valueAt(x, cursor))}</Num>
+            <Num tone="muted" style={s.keep}>{ms(valueAt(x, cursor))}</Num>
           </Box>
         )) : <Line style={[s.small, s.muted]}>No mod has run a frame yet.</Line>}
         <Divider />

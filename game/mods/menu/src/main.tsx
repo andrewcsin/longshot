@@ -421,10 +421,15 @@ function Menu() {
   const { generation, menuOpen } = useHost(host.state, host.changed);
   const status = useHost(host.status, host.changed);
   const page = shownPage(view);
-  // (read only while the menu is open)
-  const decls = useMemo(() => (menuOpen ? declsOf(page) : TABS_ONLY), [page, generation, menuOpen]);
-  const keys = useMemo(() => (page === MODS_TAB ? [] : pageKeys(decls, page)), [decls, page]);
-  const rows = useHost(() => (menuOpen ? rowsOf(keys) : NO_ROWS), host.rowsChanged, [keys, menuOpen]);
+  const label = view.page?.label ?? "";
+  // (read only while the menu is open. A page switched to: its declarations read at the next frame, its rows at the one
+  //  after, a read a frame; the page before drawn whole until then, from what was read with it)
+  const laid = useHost(() => ({ page, label, decls: menuOpen ? declsOf(page) : TABS_ONLY }), [],
+    [page, label, generation, menuOpen]);
+  const keys = useMemo(() => (laid.page === MODS_TAB ? [] : pageKeys(laid.decls, laid.page)), [laid]);
+  const drawn = useHost(() => ({ ...laid, rows: menuOpen ? rowsOf(keys) : NO_ROWS }), host.rowsChanged,
+    [laid, keys, menuOpen]);
+  const { decls, rows } = drawn;
 
   // (the game's question waiting (Restart Needed, Keep changes?): over everything; the restart's default is Restart Now)
   const q = questionOf(status.question, status.previewSeconds, listOf(status.restart, (k, v) => t(k, v)));
@@ -461,8 +466,10 @@ function Menu() {
       </Question>
     );
   }
-  if (view.page) {
-    const p = view.page;
+  const tabs = decls.filter((d) => d.kind === "tab");
+  const shown = tabs.findIndex((tab) => tab.key === drawn.page);
+  if (shown < 0) {
+    const p = { id: drawn.page, label: drawn.label };
     const title = decls.find((d) => d.kind === "page" && d.key === p.id)?.label ?? p.label;
     return (
       <Page>
@@ -476,8 +483,6 @@ function Menu() {
       </Page>
     );
   }
-  const tabs = decls.filter((d) => d.kind === "tab");
-  const shown = Math.min(view.tab, Math.max(tabs.length - 1, 0));
   // (a panel each tab, only the shown one drawn; the Mods tab's the slot system/mods-tab fills)
   return (
     <Page>

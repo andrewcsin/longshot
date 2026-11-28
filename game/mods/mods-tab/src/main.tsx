@@ -163,8 +163,10 @@ function Names({ names }: { names: readonly string[] }) {
 
 interface ModLineProps {
   readonly r: ModsHostMod;
-  /** Its help on the list (modHelp). */
-  readonly help: string;
+  /** Its Off asked first, others needing it (its help says who). */
+  readonly offAsked: boolean;
+  /** The profile's list is bad (its help says so, unless the loader's note does). */
+  readonly listBad: boolean;
   /** Picked up to move. */
   readonly grabbed: boolean;
   /** Right under a system mod (or first): Move up is off. Last: Move down is off. */
@@ -178,7 +180,7 @@ interface ModLineProps {
 }
 
 /** One mod's line: its name opens its page, its switch; picked up, its moves. */
-function ModLineOf({ r, help, grabbed, aboveSystem, last, writable, focus }: ModLineProps) {
+function ModLineOf({ r, offAsked, listBad, grabbed, aboveSystem, last, writable, focus }: ModLineProps) {
   const fk = (key: string, h?: string) => ({ focusKey: key, autoFocus: focus === key || undefined, help: h || undefined });
   if (grabbed) {
     // (picked up: Up and Down buttons move it, Put down ends (Back too); never above a system mod)
@@ -194,6 +196,7 @@ function ModLineOf({ r, help, grabbed, aboveSystem, last, writable, focus }: Mod
       </Row>
     );
   }
+  const help = modHelp(listBad, r, offAsked ? r.id : null, false);
   return (
     <Row align="center">
       <Button {...fk(r.id, help)} label={modName(r)} onPress={() => open(null, { kind: "mod", id: r.id })}
@@ -245,7 +248,7 @@ function List({ cx }: { cx: Cx }) {
         onPress={() => settle("restart", host.restartToApply())} /> : null}
       <Section title={t("Mods")}>
         {tab.mods.map((r, i) => i < drawn.mods ? (
-          <ModLine key={r.id} r={r} help={modHelp(tab, r, offAsked, false)} grabbed={s.grab === r.id}
+          <ModLine key={r.id} r={r} offAsked={offAsked === r.id} listBad={tab.listBad} grabbed={s.grab === r.id}
                 aboveSystem={i === 0 || tab.mods[i - 1]?.system === true} last={i + 1 === tab.mods.length}
                 writable={cx.writable} lang={cx.lang}
                 focus={s.focus !== null && s.focus.startsWith(r.id) ? s.focus : null} />
@@ -348,7 +351,7 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
 function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   const p = r.page;
   const offAsked = cx.st.offAsked && Date.now() - cx.st.offAsked.at < OFF_ASKED_MS ? cx.st.offAsked.id : null;
-  const help = modHelp(cx.tab, r, offAsked, true);
+  const help = modHelp(cx.tab.listBad, r, offAsked, true);
   const granted = p ? p.permissions.filter((q) => q.granted).length : 0;
   const optional = p ? p.permissions.filter((q) => q.optional).length : 0;
   const settings = p ? [...p.settings, ...(p.debugKey ? [p.debugKey] : [])] : [];

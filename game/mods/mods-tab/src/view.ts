@@ -55,7 +55,7 @@ export function statusText(r: ModsHostMod): string {
 export const join = (...parts: string[]): string => parts.map((p) => p.trim()).filter((p) => p !== "").join("\n\n");
 
 /** A mod's help on the list and its page's switch: what it is, by whom, and what its keys do. */
-export function modHelp(tab: ModsHostTab, r: ModsHostMod, offAsked: string | null, onPage: boolean): string {
+export function modHelp(listBad: boolean, r: ModsHostMod, offAsked: string | null, onPage: boolean): string {
   let help = r.detail;
   if (r.page && r.page.author)
     help += ` ${t("By {author}.", { author: r.page.author })}`;
@@ -74,7 +74,7 @@ export function modHelp(tab: ModsHostTab, r: ModsHostMod, offAsked: string | nul
     hint += t("Its switch turns it on or off; its name opens its page: its switch and its cheats.");
   else
     hint += t("Its switch turns it on or off; its name opens its page: its switch, permissions and settings.");
-  if (tab.listBad && !r.listNoted)
+  if (listBad && !r.listNoted)
     hint = `${t("profile.json is not a list of mods, so every mod is on (the log says why).")} ${hint}`;
   return join(help, hint);
 }

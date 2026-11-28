@@ -65,9 +65,9 @@ MAIN_SITES = (
     ('wide.savePicture', 0x284824, 0xf9400108,
      "{ extern volatile float hos_wide_ratio; const float _r = hos_wide_ratio; if (_r > 0.0f && (uint32_t)c->x[1] == 0 && (uint32_t)c->x[2] == 0 && (uint32_t)c->x[3] == 543 && (uint32_t)c->x[4] == 306) { if (_r > 16.0f / 9.0f) { const int _w = (int)(543.0f * _r / (16.0f / 9.0f) + 0.5f); c->x[1] = (uint32_t)((543 - _w) / 2); c->x[3] = (uint32_t)_w; } else { const int _h = (int)(306.0f * (16.0f / 9.0f) / _r + 0.5f); c->x[2] = (uint32_t)((306 - _h) / 2); c->x[4] = (uint32_t)_h; } } }   /* (nx2/oot_wide.py: the save's picture, the middle 16:9) */"),
     ('ui.calcDirty', 0x152a730, 0xb9400008,
-     '{ extern volatile uint32_t hos_wide_ui_force; if (hos_wide_ui_force) { c->x[8] |= 0x40; recomp_store32(c, c->x[0], (uint32_t)c->x[8]); } }   /* (nx2/oot_wide.py: every pane remakes its transform) */'),
+     '{ extern volatile uint32_t hos_wide_ui_force; extern int hos_wide_ui_catch_up(uint64_t pane); if (hos_wide_ui_force || hos_wide_ui_catch_up(c->x[0])) { c->x[8] |= 0x40; recomp_store32(c, c->x[0], (uint32_t)c->x[8]); } }   /* (nx2/oot_wide.py: every pane remakes its transform; its layout catching up after a change too) */'),
     ('ui.paneDirty', 0x152caa0, 0xb9400008,
-     '{ extern volatile uint32_t hos_wide_ui_force; if (hos_wide_ui_force) c->x[8] |= 0x40; }   /* (nx2/oot_wide.py: every pane remakes its transform) */'),
+     '{ extern volatile uint32_t hos_wide_ui_force; extern int hos_wide_ui_catch_up(uint64_t pane); if (hos_wide_ui_force || hos_wide_ui_catch_up(c->x[0])) c->x[8] |= 0x40; }   /* (nx2/oot_wide.py: every pane remakes its transform; its layout catching up after a change too) */'),
     ('ui.paneNoParent', 0x152cd98, 0xad4207e0,
      "{ extern void hos_wide_ui_parent(uint64_t parent); hos_wide_ui_parent(0); }   /* (nx2/oot_wide.py: the pane's parent) */"),
     ('ui.paneParent', 0x152cdd4, 0xb9403008,
@@ -119,6 +119,7 @@ void hos_wide_ui_bg(Ctx *c) { note(4, c->x[8], c); }
 void hos_wide_ui_bg_draw(Ctx *c) { note(5, c->x[1], c); }
 void hos_wide_ui_built(Ctx *c, uint64_t layout) { note(6, layout, c); }
 void hos_wide_ui_list_setup(Ctx *c, uint64_t engine) { note(8, engine, c); }
+int hos_wide_ui_catch_up(uint64_t pane) { note(9, pane, NULL); return (int)(pane >> 4 & 1); }   /* (a layout catching up, or not) */
 int hos_camera_trace_enabled(void) { return 0; }
 void hos_log(const char *fmt, ...) { (void)fmt; note(7, 0, NULL); }
 /* (the title card's sites, game/oot_wide_sites.c's too, are tests/test_title_card_sites.py's: here only what they link to) */

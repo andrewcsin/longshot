@@ -5,8 +5,9 @@
    default, both ways and up and down. The menus are not moved (on a narrower screen they are drawn smaller to fit), except
    with the Ultrawide menus row at Extended (HOS_OPT_WIDE_MENUS, 102) on a wider screen: their layouts are planned as the
    HUD's are, by the screen's whole extra width, with the pause menu's pages spaced wider apart and its background drawn in
-   three pieces (hos_wide_ui_bg), and the lists kept at the screen's width widened as their engines are set up
-   (hos_wide_ui_list_setup: before they count their item slots) and as they are built (hos_wide_ui_built).
+   three pieces (hos_wide_ui_bg). The lists kept at the screen's width (the item quick select) count their item slots for
+   the screen's whole width on any wider screen, whatever the row says (hos_wide_ui_list_setup), and are drawn that wide
+   only at Extended (hos_wide_ui_built).
 
    The game's 2D layouts keep their panes in an array (the layout's +0x100, 0xb0 bytes each). f_8154cab0 makes a pane's
    final 3x4 transform (+0x28, the translation at +0x4c) from its own position, scale and rotation and its parent's
@@ -19,8 +20,10 @@
      at them). If the plan moves a pane, its translation is moved, and its children follow, since theirs are made from it.
      A menu's root is made smaller here on a narrower screen
    - hos_wide_ui_size: a pane's size as drawn (f_8154ac30): a pane the plan widens is drawn the screen's width
-   - hos_wide_ui_force (read in f_8154caa0): while set, every pane remakes its transform: after a change of the screen's
-     shape, or of the plan
+   - hos_wide_ui_force (read in f_8154caa0): while set, every pane remakes its transform: after a change of the plan or of
+     a map's mode (refresh_map_mode), and of the settings while nothing is planned (16:9 with the HUD's own places)
+   - hos_wide_ui_catch_up (read there too): after a change of the screen's shape or of a row that places the UI, each layout
+     remakes its panes' transforms for a few presents from its first calculation after it, whenever it is next shown
 
    The plan (hos_wide_ui_tick, each present) walks the HUD's noted panes as a tree, parts' own layouts included, with how
    far each one's contents reach across (as the ultrawide UI romfs mod's rules.py does from the layout files): a pane
@@ -121,6 +124,10 @@ static volatile float ui_mex, ui_mwx = 1.0f;
 static volatile int ui_menus, ui_overlay;   /* (ui_overlay: the system overlay's layout planned as a menu's) */
 static int menus_fast;   /* (avoid taking the planner lock in menu-only hooks while off) */
 static unsigned menu_generation;
+/* (the picture's whole extra width as a width factor, whatever the Ultrawide menus row says: what a list kept at the screen's
+   width counts its item slots for, as its engine is set up; 1 at 16:9 or narrower. lists_fast: it is over 1) */
+static volatile float ui_list_wx = 1.0f;
+static int lists_fast;
 /* (the loading fade's pane that spans its canvas, drawn the whole picture: ui_fill_x wider (a wider screen, its layout in the
    middle 16:9), ui_fill_y taller (a narrower one, its layout at the HUD's size). Longshot #82,
    https://github.com/NotRexed/Hookshot/issues/2220: in the centred Ultrawide menus modes the fade covered the middle 16:9
@@ -778,6 +785,59 @@ float hos_hud_reach(float r, float max) {
 /* The HUD's size against 16:9's (1: the same) on a picture of ratio r */
 float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r < full ? r / full : 1.0f; }
 
+/* ---- each layout brought up to date as it is next calculated ----
+
+   The calculate pass skips a hidden pane and everything under it (f_815461e0) and a pane with no dirty bits (f_8154a730); a
+   pane's transform is remade, and the plan's move put in it, only where the game calculates it. A few presents of every
+   pane forced after a change missed each layout hidden then (a menu closed while the Insert menu changes the Ultrawide
+   menus row, the HUD layout or its custom placement), which kept what the old settings placed: after a switch to Extended
+   the pause menu stayed at 16:9 (its root, never calculated again, still noted as placed at Centred: no menu's, so nothing
+   made from it planned), after one to Centred its button bar stayed at Extended's place. So after a change each layout is
+   forced for CATCH_FRAMES presents from its first calculation after it, whenever that comes: its root and every pane made
+   from it noted and planned as the settings now say, then placed so */
+enum { CATCH_BITS = 10, CATCH_SLOTS = 1 << CATCH_BITS, CATCH_FRAMES = 3 };
+typedef struct { uint64_t layout, res; uint32_t first; } CatchSeen;   /* (first: the present its catch-up began) */
+static CatchSeen catch_seen[CATCH_SLOTS];   /* (the layouts calculated since the last change; under catch_word) */
+static unsigned catch_word, catch_count;
+static uint32_t catch_cleared;   /* (the change catch_seen is about) */
+static volatile uint32_t catch_generation, ui_presents;   /* (the changes counted, 0 before the first; the presents counted) */
+
+static void catch_up_all(void) {
+    if (!__atomic_add_fetch(&catch_generation, 1, __ATOMIC_RELEASE)) __atomic_add_fetch(&catch_generation, 1, __ATOMIC_RELEASE);
+}
+
+/* Whether a pane the calculate pass is at should remake its transform: its layout is within CATCH_FRAMES presents of its
+   first calculation since the last change (ui.calcDirty and ui.paneDirty, any worker thread) */
+int hos_wide_ui_catch_up(uint64_t pane) {
+    const uint32_t generation = __atomic_load_n(&catch_generation, __ATOMIC_ACQUIRE);
+    if (!generation) return 0;
+    const uint64_t layout = recomp_load64(NULL, pane + PANE_LAYOUT);
+    if (!layout) return 0;
+    const uint32_t present = __atomic_load_n(&ui_presents, __ATOMIC_RELAXED);
+    const uint64_t res = recomp_load64(NULL, layout + LAYOUT_RES);   /* (a layout let go and another at its address: not caught up) */
+    static _Thread_local struct { uint64_t layout, res; uint32_t present, generation; int force; } last;   /* (a layout's panes come together) */
+    if (last.layout == layout && last.res == res && last.present == present && last.generation == generation) return last.force;
+    while (__atomic_exchange_n(&catch_word, 1, __ATOMIC_ACQUIRE)) {}
+    if (catch_cleared != generation) memset(catch_seen, 0, sizeof catch_seen), catch_cleared = generation, catch_count = 0;
+    const unsigned h = ((uint32_t)(layout >> 4) * 0x9E3779B1u) >> (32 - CATCH_BITS);   /* (the product's high bits) */
+    CatchSeen *seen = NULL;
+    for (unsigned k = 0; k < CATCH_SLOTS; k++) {
+        seen = &catch_seen[(h + k) % CATCH_SLOTS];
+        if (!seen->layout || (seen->layout == layout && seen->res == res)) break;
+    }
+    if (!seen->layout && catch_count >= CATCH_SLOTS * 3 / 4) {
+        /* (3/4 full of the layouts calculated since the change, those built since at other addresses with them: begun
+           again, those still shown catching up again for a few presents, which changes nothing) */
+        memset(catch_seen, 0, sizeof catch_seen), catch_count = 0;
+        seen = &catch_seen[h];
+    }
+    if (!seen->layout) seen->layout = layout, seen->res = res, seen->first = present, catch_count++;
+    const int force = (int32_t)(present - seen->first) < CATCH_FRAMES;   /* (signed: another thread may have begun it a present later) */
+    __atomic_store_n(&catch_word, 0, __ATOMIC_RELEASE);
+    last.layout = layout, last.res = res, last.present = present, last.generation = generation, last.force = force;
+    return force;
+}
+
 /* Each present (host/rx_backend.c host_wide_menus): the scales and moves for the picture's shape, and the plan */
 /* The area title card's baked frame is drawn in three strips, not stretched.
    Each quarter (and shadow) keeps its outside and middle ornaments at their own
@@ -1180,7 +1240,7 @@ void hos_wide_ui_tick(void) {
     static const char *env;
     static int looked, keep_forced;
     static float hud_max, hud_full, last[13];
-    static int last_map_placement = HOS_HUD_DEFAULT_PLACEMENT;
+    static int last_placements[3] = {HOS_HUD_DEFAULT_PLACEMENT, HOS_HUD_DEFAULT_PLACEMENT, HOS_HUD_DEFAULT_PLACEMENT};
     if (!looked) {
         looked = 1, env = getenv("HOS_WIDE_UI"), keep_forced = getenv("HOS_WIDE_KEEP") != NULL;
         const char *e = getenv("HOS_WIDE_UI_LOG");
@@ -1188,6 +1248,7 @@ void hos_wide_ui_tick(void) {
         hud_max = env_ratio("HOS_HUD_MAX_RATIO", HUD_MAX), hud_full = env_ratio("HOS_HUD_FULL_RATIO", HUD_FULL);
         for (int i = 0; i < 13; i++) last[i] = NAN;
     }
+    __atomic_add_fetch(&ui_presents, 1, __ATOMIC_RELAXED);
     ui_lock();
     const float r = hos_wide_ratio;
     /* (the HUD's moves: HOS_WIDE_UI when set, else the Insert menu's HUD layout, read at each present so a change shows at
@@ -1237,9 +1298,12 @@ void hos_wide_ui_tick(void) {
     const float now[13] = {ex, ey, fit, (float)on, r, fill_x, fill_y, (float)fade_free, (float)transform, (float)place_groups,
                            (float)menus, mex, (float)overlay};
     if (memcmp(now, last, sizeof now)) {
+        const int was_on = ui_on;
         if (ui_menus != menus) menu_generation++;
         ui_ex = ex, ui_ey = ey, ui_wx = 1.0f + ex / CANVAS_HALF, ui_fit = fit, ui_fill_x = fill_x, ui_fill_y = fill_y, ui_mex = mex, ui_mwx = 1.0f + mex / CANVAS_HALF, ui_menus = menus, ui_overlay = overlay, ui_on = on;
         __atomic_store_n(&menus_fast, menus, __ATOMIC_RELEASE);
+        ui_list_wx = r > GAME * 1.001f ? r / GAME : 1.0f;
+        __atomic_store_n(&lists_fast, ui_list_wx > 1.0f, __ATOMIC_RELEASE);
         fade_planned = fade_free, fade_icon_planned = fade_free && r > 0.0f && r < GAME * 0.999f;   /* (narrower only) */
         lock_group_plan();
         for (int g = 0; g < HUD_GROUPS; g++) group_plan[g] = identity;
@@ -1253,7 +1317,9 @@ void hos_wide_ui_tick(void) {
             n->in_menu = n->in_hud = n->as_menu = 0;
             n->reclassify = 1;
         }
-        hos_wide_ui_force = 3;   /* (a few frames: the layouts not drawn this frame catch up when they are) */
+        if (on || was_on) catch_up_all();   /* (each layout, as it is next calculated) */
+        else hos_wide_ui_force = 3;   /* (nothing planned before or now, as at 16:9 with the HUD's own places: every pane for a
+                                         few presents, as before, and no catch-up looked up for each pane) */
         log_left = log_each;
         hos_log("wide ui: picture %.4f: the HUD at %.0f%% of its 16:9 size, its sides moved %.0f and its top and bottom %.0f canvas "
                 "units; the menus at %.0f%%", (double)r, (double)(qy > 0.0f ? qy * 100.0f : 100.0f), (double)ex, (double)ey,
@@ -1262,9 +1328,14 @@ void hos_wide_ui_tick(void) {
     } else if (hos_wide_ui_force) {
         hos_wide_ui_force--;
     }
-    if (map_placement != last_map_placement) {
-        last_map_placement = map_placement;
-        hos_wide_ui_force = 3;
+    /* (a custom placement changed, also from one value to another, which the change above doesn't see: Hearts and magic's
+       and the buttons' placed through plan below, the minimap's at its next draw, and each layout hidden now caught up as
+       it is next calculated) */
+    const int placements[3] = {custom ? group_placement[HUD_HEALTH] : HOS_HUD_DEFAULT_PLACEMENT,
+                               custom ? group_placement[HUD_ITEMS] : HOS_HUD_DEFAULT_PLACEMENT, map_placement};
+    if (memcmp(placements, last_placements, sizeof placements)) {
+        memcpy(last_placements, placements, sizeof last_placements);
+        catch_up_all();
     }
     if (!on) { ui_unlock(); return; }
     const int64_t t0 = log_each > 0 ? hos_now_ns() : 0;
@@ -1300,15 +1371,86 @@ static void store_f(Ctx *c, uint64_t a, float f) {
     recomp_store32(c, a, u);
 }
 
-/* Only the layout thread touches the live width and dirty flags. */
-static void restore_width(Ctx *c, Node *n, uint64_t pane) {
-    if (!n || !n->size_set) return;
-    if (n->layout == recomp_load64(c, pane + PANE_LAYOUT) && load_f(c, pane + PANE_W) == n->size_set) {
-        store_f(c, pane + PANE_W, n->size_game);
-        recomp_store32(c, pane, (uint32_t)recomp_load32(c, pane) | PANE_DIRTY_RECT);
+/* ---- the lists kept at the screen's width (RULE_KEEP_WIDE: the item quick select's carousel) and their engines ----
+
+   A list's engine (f_8151eb00 sets it up) counts its item slots once, from its pane's width, as its layout is built when the
+   save loads, and draws its items from the pane's left edge (its centre less half its width) less its scroll. Its scroll is
+   stored, [engine + 0x110] and the scroll state's [engine + 0xf4 + 0x14] (f_81522e30 writes both): the item quick select
+   scrolls to its selection with the width it has then (f_83794270: half its content less half the width, f_81525520 mode 2)
+   and opens at that scroll the next time. So a change of the pane's width alone moved every item by half the change on that
+   open: the selection box empty, its item half the extra width to the right after a switch to Centred, the row half of it
+   to the left after one to Extended, until reopened. Each width set here moves the scroll by as much, the items staying
+   where they are on screen.
+
+   An engine is known from its setup (hos_wide_ui_list_setup) until its pane, its layout or the layout's resource no longer
+   say it is the same list (the layout let go). Under ui_lock */
+enum { LIST_SCROLL = 0x110, LIST_SCROLL_NOW = 0xf4 + 0x14,   /* (where an engine keeps its scroll, both alike) */
+       LIST_AXIS = 0xc0 + 0x30,                              /* (bit 0: it scrolls across, by its width: f_8155acc0) */
+       KEPT_LISTS = 4 };
+typedef struct { uint64_t engine, pane, layout, res; float counted; } KeptList;   /* (counted: the width factor its slots were counted at) */
+static KeptList kept_lists[KEPT_LISTS];
+
+static KeptList *kept_list(Ctx *c, uint64_t pane) {
+    for (int i = 0; i < KEPT_LISTS; i++) {
+        KeptList *k = &kept_lists[i];
+        if (!k->engine || k->pane != pane) continue;
+        /* (the pane's own layout first, still the one the engine was set up in: then the engine is still the list's, and
+           only then followed. A layout let go, its engine's memory may be another's) */
+        const uint64_t layout = recomp_load64(c, pane + PANE_LAYOUT);
+        if (layout && layout == k->layout && recomp_load64(c, layout + LAYOUT_RES) == k->res) {
+            const uint64_t owner = recomp_load64(c, k->engine + LIST_OWNER);
+            if (owner && recomp_load64(c, owner + OWNER_LAYOUT) == layout &&
+                recomp_load64(c, layout + LAYOUT_PANES) + (uint64_t)(uint32_t)recomp_load32(c, k->engine + LIST_PANE) * PANE_SIZE == pane)
+                return k;
+        }
+        k->engine = 0;   /* (let go) */
     }
+    return NULL;
+}
+
+static void note_kept_list(Ctx *c, uint64_t engine, uint64_t pane, uint64_t layout, float counted) {
+    KeptList *slot = NULL;
+    for (int i = 0; i < KEPT_LISTS && !slot; i++)
+        if (kept_lists[i].engine && (kept_lists[i].pane == pane || kept_lists[i].engine == engine)) slot = &kept_lists[i];
+    for (int i = 0; i < KEPT_LISTS && !slot; i++)
+        if (!kept_lists[i].engine) slot = &kept_lists[i];
+    if (!slot) slot = &kept_lists[0];   /* (more lists than kept: the first one's forgotten) */
+    *slot = (KeptList){engine, pane, layout, recomp_load64(c, layout + LAYOUT_RES), counted};
+}
+
+/* A kept list's width factor w, never past the one its engine counted its slots at (wider, the items past them would not be
+   drawn: the picture's shape is set at start (host/hos_main.c), so this only holds if it is ever made to change live) */
+static float kept_cap(Ctx *c, uint64_t pane, float w) {
+    const KeptList *k = kept_list(c, pane);
+    if (!k || w <= k->counted * 1.0001f) return w;   /* (the same width, but for rounding: ui_mwx and ui_list_wx) */
+    static int told;
+    if (!told) told = 1, hos_log("wide ui: a list counted its item slots at %.3f of its width, kept at that, not %.3f",
+                                 (double)k->counted, (double)w);
+    return k->counted;
+}
+
+/* A pane's width set to w, as the layout thread draws it; scroll: a kept list's engine scrolled by half the change (not as
+   its layout is built: the game sets its scroll then, after its setup, for the width it is first shown at) */
+static void list_width(Ctx *c, uint64_t pane, float w, int scroll) {
+    const float now = load_f(c, pane + PANE_W);
+    if (now == w) return;
+    store_f(c, pane + PANE_W, w);
+    recomp_store32(c, pane, (uint32_t)recomp_load32(c, pane) | PANE_DIRTY_RECT);
+    const KeptList *k = scroll ? kept_list(c, pane) : NULL;
+    if (!k || !(recomp_load32(c, k->engine + LIST_AXIS) & 1)) return;
+    const float shift = 0.5f * (w - now);
+    store_f(c, k->engine + LIST_SCROLL, load_f(c, k->engine + LIST_SCROLL) - shift);
+    store_f(c, k->engine + LIST_SCROLL_NOW, load_f(c, k->engine + LIST_SCROLL_NOW) - shift);
+}
+
+/* Only the layout thread touches the live width and dirty flags. */
+static void restore_width_as(Ctx *c, Node *n, uint64_t pane, int scroll) {
+    if (!n || !n->size_set) return;
+    if (n->layout == recomp_load64(c, pane + PANE_LAYOUT) && load_f(c, pane + PANE_W) == n->size_set)
+        list_width(c, pane, n->size_game, scroll);
     n->size_set = 0.0f;
 }
+static void restore_width(Ctx *c, Node *n, uint64_t pane) { restore_width_as(c, n, pane, 1); }
 
 void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     const uint64_t parent = ui_parent;
@@ -1370,11 +1512,8 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
                                                                                          which what is in it is cut off at) */
         const float now = load_f(c, pane + PANE_W);
         if (now != n->size_set) n->size_game = now;
-        n->size_set = n->size_game * n->wide;
-        if (now != n->size_set) {
-            store_f(c, pane + PANE_W, n->size_set);
-            recomp_store32(c, pane, (uint32_t)recomp_load32(c, pane) | PANE_DIRTY_RECT);
-        }
+        n->size_set = n->size_game * (n->rule == RULE_KEEP_WIDE ? kept_cap(c, pane, n->wide) : n->wide);
+        list_width(c, pane, n->size_set, 1);
     }
     const float up = pushed_y != 0.0f ? 0.0f : n->plany;
     n->movedy = inherited_y + up, n->pushedy = pushed_y + up;
@@ -1527,51 +1666,63 @@ void hos_wide_ui_size(Ctx *c, uint64_t pane) {
     ui_unlock();
 }
 
-/* Pane i of a layout, a list kept at the screen's width, widened now (once: what an earlier call widened is put back
-   first). 0 when no node is left for it. Under ui_lock, with ui_menus on */
-static int widen_kept_list(Ctx *c, uint64_t layout, uint64_t pane) {
-    if ((((uint32_t)recomp_load32(c, pane + PANE_FLAGS) >> 22) & 0xf) != PANE_TYPE_HOST) return 1;
+/* Pane `pane` of a layout, if it is a list kept at the screen's width: drawn wx times the game's width (1: the game's),
+   never past what its engine counted its slots at. -1 when no node is left for it, 0 when it is no such list. Under ui_lock */
+static int widen_kept_list(Ctx *c, uint64_t layout, uint64_t pane, float wx) {
+    if ((((uint32_t)recomp_load32(c, pane + PANE_FLAGS) >> 22) & 0xf) != PANE_TYPE_HOST) return 0;
     Node probe = {0};
     classify(&probe, pane, layout);
-    if (probe.rule != RULE_KEEP_WIDE) return 1;
+    if (probe.rule != RULE_KEEP_WIDE) return 0;
     Node *n = node_take(pane);
-    if (!n) return 0;
-    restore_width(c, n, pane);
+    if (!n) return -1;
+    restore_width_as(c, n, pane, 0);
     classify(n, pane, layout);
-    n->layout = layout, n->type = PANE_TYPE_HOST, n->wide = ui_mwx;
-    n->size_game = load_f(c, pane + PANE_W), n->size_set = n->size_game * n->wide;
-    store_f(c, pane + PANE_W, n->size_set);
+    n->layout = layout, n->type = PANE_TYPE_HOST, n->wide = ui_menus ? ui_mwx : 1.0f;
+    const float w = kept_cap(c, pane, wx);
+    if (w > 1.0f) {
+        n->size_game = load_f(c, pane + PANE_W), n->size_set = n->size_game * w;
+        list_width(c, pane, n->size_set, 0);
+    }
     return 1;
 }
 
-/* A layout's panes just built (f_81545d60 returned, the layout x19): a list kept at the screen's width is widened now. It
-   lays out its items by its width as it opens, before it is first placed: widened only then, its items stayed where the
-   16:9 width put them, one item off the selection, until the selection moved */
+/* A layout's panes just built (f_81545d60 returned, the layout x19), its lists' engines set up: a list kept at the screen's
+   width is drawn as the Ultrawide menus row says now, the menus' width at Extended, the game's otherwise (its slots were
+   counted at the wider width all the same, hos_wide_ui_list_setup), before it is first shown */
 void hos_wide_ui_built(Ctx *c, uint64_t layout) {
-    if (!__atomic_load_n(&menus_fast, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_load_n(&lists_fast, __ATOMIC_ACQUIRE)) return;
     ui_lock();
-    if (!ui_menus) { ui_unlock(); return; }
     const uint64_t base = recomp_load64(c, layout + LAYOUT_PANES);
     const uint32_t count = (uint32_t)recomp_load32(c, layout + LAYOUT_COUNT) & 0xffff;
+    const float wx = ui_menus ? ui_mwx : 1.0f;
     for (uint32_t i = 0; base && i < count; i++)
-        if (!widen_kept_list(c, layout, base + (uint64_t)i * PANE_SIZE)) break;
+        if (widen_kept_list(c, layout, base + (uint64_t)i * PANE_SIZE, wx) < 0) break;
     ui_unlock();
 }
 
 /* A list's engine about to be set up (f_8151eb00, the engine x19; its layout at [[engine + 0x10] + 0x60], its own pane's
-   index at engine + 0x28): a list kept at the screen's width is widened now, before the layout is built. The engine
-   counts its item slots here from its pane's width, once: counted at 16:9, the item quick select's carousel kept 10
-   slots, and with every slot holding an item on screen, the items past them on a wider screen got none and were not
-   drawn (the right side cut off as the selection moved right) */
+   index at engine + 0x28): a list kept at the screen's width is widened now, as its layout is built and before its engine counts, by the picture's
+   whole extra width whatever the Ultrawide menus row says. The engine counts its item slots here from its pane's width,
+   once, when the save loads: counted at 16:9, the item quick select's carousel kept 10 slots, and with every slot holding
+   an item on screen, the items past them on a wider screen got none and were not drawn (the right side cut off as the
+   selection moved right), after a switch to Extended too. At Centred its pane is put back to the game's width once built
+   (hos_wide_ui_built): the slots past it are cut off with the pane, as any item past it is */
 void hos_wide_ui_list_setup(Ctx *c, uint64_t engine) {
-    if (!engine || !__atomic_load_n(&menus_fast, __ATOMIC_ACQUIRE)) return;
+    if (!engine || !__atomic_load_n(&lists_fast, __ATOMIC_ACQUIRE)) return;
     const uint64_t owner = recomp_load64(c, engine + LIST_OWNER);
     const uint64_t layout = owner ? recomp_load64(c, owner + OWNER_LAYOUT) : 0;
     const uint64_t base = layout ? recomp_load64(c, layout + LAYOUT_PANES) : 0;
     const uint32_t i = (uint32_t)recomp_load32(c, engine + LIST_PANE);
     if (!base || i >= ((uint32_t)recomp_load32(c, layout + LAYOUT_COUNT) & 0xffff)) return;
+    const uint64_t pane = base + (uint64_t)i * PANE_SIZE;
     ui_lock();
-    if (ui_menus) widen_kept_list(c, layout, base + (uint64_t)i * PANE_SIZE);
+    const float wx = ui_list_wx;
+    if ((((uint32_t)recomp_load32(c, pane + PANE_FLAGS) >> 22) & 0xf) == PANE_TYPE_HOST) {
+        Node probe = {0};
+        classify(&probe, pane, layout);
+        if (probe.rule == RULE_KEEP_WIDE) note_kept_list(c, engine, pane, layout, wx);
+    }
+    widen_kept_list(c, layout, pane, wx);
     ui_unlock();
 }
 

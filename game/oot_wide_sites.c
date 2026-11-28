@@ -47,6 +47,7 @@ extern volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 extern volatile uint32_t hos_wide_keep_mask;
 extern volatile float hos_ui_qx, hos_ui_qy;   /* (game/hos_wide_ui.c) */
 extern volatile uint32_t hos_wide_ui_force;
+int hos_wide_ui_catch_up(uint64_t pane);
 void hos_wide_ui_parent(uint64_t parent);
 void hos_wide_ui_placed(Ctx *c, uint64_t pane);
 void hos_wide_ui_size(Ctx *c, uint64_t pane);
@@ -299,19 +300,20 @@ int hos_site_wide_save_picture(Ctx *A64_NOESC c) {
    Extended). f_81545b60 builds a layout's panes (the layout x19 after its call of f_81545d60) */
 
 /* ui.calcDirty (after the calculate pass's first look at the dirty bits, ldr w8, [x0]): the calculate pass returns at once
-   for a pane with no dirty bits, so a pane that never changes would never remake its transform. While forced its bit 6
-   is set where the pass reads the bits, so it reaches f_8154caa0 */
+   for a pane with no dirty bits, so a pane that never changes would never remake its transform. While forced (every pane
+   after a change of the plan, or its layout for a few presents from its first calculation after a change of the
+   settings: hos_wide_ui_catch_up) its bit 6 is set where the pass reads the bits, so it reaches f_8154caa0 */
 int hos_site_ui_calc_dirty(Ctx *A64_NOESC c) {
-    if (hos_wide_ui_force) {
+    if (hos_wide_ui_force || hos_wide_ui_catch_up(c->x[0])) {
         c->x[8] |= 0x40;
         recomp_store32(c, c->x[0], (uint32_t)c->x[8]);
     }
     return 0;
 }
 
-/* ui.paneDirty (after ldr w8, [x0]: the pane's dirty bits): every pane remakes its transform while forced */
+/* ui.paneDirty (after ldr w8, [x0]: the pane's dirty bits): a pane remakes its transform while forced, as above */
 int hos_site_ui_pane_dirty(Ctx *A64_NOESC c) {
-    if (hos_wide_ui_force) c->x[8] |= 0x40;
+    if (hos_wide_ui_force || hos_wide_ui_catch_up(c->x[0])) c->x[8] |= 0x40;
     return 0;
 }
 

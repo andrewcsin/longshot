@@ -144,8 +144,8 @@ const char* hn_framegen_by(int v, int variant) {
                                       "frames from, so only the game's own frames show.";
     static const char* const sl_starts = "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even "
                                          "times. Until then, NVIDIA's NGX makes them.";
-    static const char* const sl_stops = "NVIDIA Streamline makes DLSS FG's frames until the game restarts: no other maker can "
-                                        "run beside it. This choice applies after a restart.";
+    static const char* const sl_stops = "NVIDIA Streamline runs until the game restarts, and no other maker can run beside "
+                                        "it: until then no frames are made. This choice applies after a restart.";
     static const char* const sl_makes = "NVIDIA DLSS Frame Generation through NVIDIA Streamline: made from the Upscaler's "
                                         "depth and motion, and shown at even times.";
     static const char* const sl_upscaler = "With this Upscaler NVIDIA's NGX makes these frames, without NVIDIA Streamline's "
@@ -217,8 +217,8 @@ const char* tx_reflex(int v) {
     static const char* t[] = {"Off", "On", "On + Boost"};
     return t[reflex_available() ? std::clamp(v, 0, 2) : 0];
 }
-/// Reflex: on the value (the row is shown only where Reflex runs: row_shown). While NVIDIA Streamline makes DLSS FG's
-/// frames its own Reflex runs in place of the renderer's, at least at On (Off is On), at On + Boost with the GPU's clocks
+/// Reflex: on the value (the row is shown only where Reflex runs: row_shown). While NVIDIA Streamline runs, whatever DLSS-G
+/// makes, its own Reflex runs in place of the renderer's, at least at On (Off is On), at On + Boost with the GPU's clocks
 /// kept up (vk_dlssg.cpp apply_reflex), and with Reflex's frame limit under V-Sync On and Auto only while DLSS-G makes
 /// frames, whatever the row (frame_limit_us: none with Frame generation Off, nor while the game's own menus pause it): the
 /// lines say so in place of the driver's. The limit is said for this menu closed: it is read with the menu open, where
@@ -228,7 +228,7 @@ const char* hn_reflex(int v, int variant) {
     static const char* const t[] = {"The game as without it.", "The driver paces the frames for less latency.",
                                     "As On, and the GPU's clocks are kept up as well."};
     static const char* const sl[3][2] = {   // ([Off, On, On + Boost][DLSS-G making none, making frames])
-        {"NVIDIA Streamline keeps Reflex on while it makes DLSS FG's frames: Off is On here.",
+        {"NVIDIA Streamline keeps Reflex on: Off is On here.",
          "NVIDIA Streamline keeps Reflex on: Off is On here. With this menu closed and V-Sync On or Auto, the frames shown "
          "stay just under the display's refresh (116 FPS at 120 Hz)."},
         {"Through NVIDIA Streamline: the driver paces the frames for less latency.",

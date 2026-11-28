@@ -31,7 +31,16 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::time::Instant;
 
+pub mod console;
+mod diagnostics;
 mod forecast;
+pub use diagnostics::Diagnostics;
+use std::sync::{Arc, OnceLock};
+use tracing_subscriber::prelude::*;
+
+fn serialize_build_eta<S: serde::Serializer>(seconds: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u64(seconds.unwrap_or_default())
+}
 
 /// The events' format version: the `"v"` of every JSON line. A change that a reader of an older version would
 /// misread raises it.
@@ -133,13 +142,18 @@ pub enum Event {
     BuildPlan {
         /// The stages the builder expects to perform.
         stages: Vec<Stage>,
+        /// The builder suppresses the ETA while it is still collecting evidence.
+        eta_deferred: bool,
+        /// The existing shader preparation looks reusable, pending a check of the new build.
+        shaders_cached: bool,
     },
     /// The builder's estimate across the current operation, including work still to come.
     BuildProgress {
         /// Estimated fraction done, from 0 to 1.
         fraction: f64,
-        /// Estimated seconds until completion.
-        seconds: u64,
+        /// Estimated seconds until completion. Zero on the wire until an estimate is available.
+        #[serde(serialize_with = "serialize_build_eta")]
+        seconds: Option<u64>,
     },
     /// The result of checking whether a play or reload requires a rebuild.
     PlayPlan {
@@ -175,6 +189,20 @@ pub enum Event {
     Log {
         /// The line.
         text: String,
+        /// Tracing severity.
+        level: &'static str,
+        /// Tracing target.
+        target: String,
+        /// Origin of the diagnostic.
+        source: String,
+        /// Child process stream, if applicable.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stream: Option<String>,
+        /// Stable diagnostic identifier, when available.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// Typed diagnostic fields.
+        fields: serde_json::Map<String, serde_json::Value>,
     },
     /// Something the player may want to know or fix, that does not stop the build.
     Warning {
@@ -472,7 +500,8 @@ pub fn ended() -> Option<bool> {
 /// The build's voice, shared by every thread.
 pub struct Reporter {
     format: Format,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+    dispatch: OnceLock<tracing::Dispatch>,
     /// Told every event as it is said ([`Reporter::observed`]: play's progress window).
     observer: Option<Observer>,
 }
@@ -499,27 +528,29 @@ impl Reporter {
     pub fn to(format: Format, out: Box<dyn Write + Send>) -> Reporter {
         Reporter {
             format,
-            state: Mutex::new(State {
+            dispatch: OnceLock::new(),
+            state: Arc::new(Mutex::new(State {
                 out,
                 stage: None,
                 shown_percent: -1,
                 shown_eta: u64::MAX,
                 stage_text: String::new(),
                 forecast: None,
-            }),
+            })),
             observer: None,
         }
     }
 
     /// This reporter, telling `observer` every event too (play's progress window: the step and how far it is).
     pub fn observed(mut self, observer: Option<Observer>) -> Reporter {
+        self.dispatch.take();
         self.observer = observer;
         self
     }
 
     /// Add the build logs once the work folder has been resolved.
     pub fn set_output(&mut self, out: Box<dyn Write + Send>) {
-        self.state.get_mut().unwrap_or_else(|p| p.into_inner()).out = out;
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).out = out;
     }
 
     /// How it writes.
@@ -528,9 +559,13 @@ impl Reporter {
     }
 
     /// Announce the stages and their initial time estimates, then use their live progress to refine them.
-    pub fn plan(&self, estimates: Vec<(Stage, f64)>) {
-        let plan = Event::BuildPlan { stages: estimates.iter().map(|&(stage, _)| stage).collect() };
-        let (forecast, progress) = forecast::Forecast::new(estimates);
+    pub fn plan(&self, estimates: Vec<(Stage, f64)>, shaders_cached: bool) {
+        let plan = Event::BuildPlan {
+            stages: estimates.iter().map(|&(stage, _)| stage).collect(),
+            eta_deferred: true,
+            shaders_cached,
+        };
+        let (forecast, progress) = forecast::Forecast::new(estimates, Instant::now(), shaders_cached);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if self.format == Format::Json {
             json_line(&mut st.out, &plan);
@@ -547,6 +582,14 @@ impl Reporter {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(forecast) = &mut st.forecast {
             forecast.parallel_shaders(Box::new(progress));
+        }
+    }
+
+    /// Revise the shader estimate once the new build's preparation can be checked.
+    pub fn shaders_cached(&self, cached: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(forecast) = &mut st.forecast {
+            forecast.shaders_cached(cached);
         }
     }
 
@@ -621,9 +664,26 @@ impl Reporter {
         self.send(Event::Progress { stage, fraction, overall: lo + (hi - lo) * fraction });
     }
 
+    /// Route worker diagnostics through this build's writer and observer, including on worker threads.
+    pub fn trace(&self, emit: impl FnOnce()) {
+        let dispatch = self.dispatch.get_or_init(|| {
+            let sink = Reporter {
+                format: self.format,
+                state: Arc::clone(&self.state),
+                observer: self.observer.clone(),
+                dispatch: OnceLock::new(),
+            };
+            tracing::Dispatch::new(tracing_subscriber::registry().with(Diagnostics(move |event| sink.send(event))))
+        });
+        tracing::dispatcher::with_default(dispatch, emit);
+    }
+
     /// A line of the log.
+    #[track_caller]
     pub fn log(&self, text: impl Into<String>) {
-        self.send(Event::Log { text: text.into() });
+        let caller = std::panic::Location::caller();
+        let text = text.into();
+        self.trace(|| tracing::info!(file = caller.file(), line = caller.line(), "{text}"));
     }
 
     /// A warning.
@@ -693,7 +753,7 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
         | Event::GameStarted => {
             return None;
         }
-        Event::Log { text } => text.clone(),
+        Event::Log { text, .. } => text.clone(),
         Event::Warning { text, .. } => format!("warning: {text}"),
         Event::Check { ok, build, text } => {
             format!("{} (build {build}): {text}", if *ok { "supported" } else { "not supported" })
@@ -831,9 +891,38 @@ mod tests {
     }
 
     #[test]
+    fn worker_diagnostics_reach_the_build_writer_with_typed_fields() {
+        let output = lines(Format::Json, |r| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    r.trace(|| {
+                        tracing::error!(
+                            code = "compile_failed",
+                            seconds = 1.25,
+                            retry = false,
+                            "bad header\nsecond line"
+                        )
+                    })
+                });
+            });
+            r.log("finished");
+        });
+        assert_eq!(output.len(), 2);
+        let row: serde_json::Value = serde_json::from_str(&output[0]).unwrap();
+        assert_eq!(row["type"], "log");
+        assert_eq!(row["level"], "ERROR");
+        assert_eq!(row["fields"], serde_json::json!({"retry": false, "seconds": 1.25}));
+        assert_eq!(row["code"], "compile_failed");
+        assert_eq!(row["text"], "bad header\nsecond line");
+        let row: serde_json::Value = serde_json::from_str(&output[1]).unwrap();
+        assert_eq!(row["source"], "builder");
+        assert_eq!(row["text"], "finished");
+    }
+
+    #[test]
     fn json_announces_the_plan_and_reaches_one_before_the_build_done_event() {
         let output: Vec<serde_json::Value> = lines(Format::Json, |r| {
-            r.plan(vec![(Stage::Read, 10.0), (Stage::Shaders, 90.0)]);
+            r.plan(vec![(Stage::Read, 10.0), (Stage::Shaders, 90.0)], false);
             r.stage(Stage::Read, "Read");
             r.stage(Stage::Shaders, "Prepare the shaders");
             r.progress(0.5);
@@ -842,10 +931,11 @@ mod tests {
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-        assert_eq!(output[0], serde_json::json!({"v":1,"type":"build_plan","stages":["read","shaders"]}));
-        assert_eq!(output[1], serde_json::json!({"v":1,"type":"build_progress","fraction":0.0,"seconds":100}));
-        assert_eq!(output[output.len() - 3]["fraction"], 0.55);
-        assert_eq!(output[output.len() - 3]["seconds"], 45);
+        assert_eq!(
+            output[0],
+            serde_json::json!({"v":1,"type":"build_plan","stages":["read","shaders"],"eta_deferred":true,"shaders_cached":false})
+        );
+        assert_eq!(output[1], serde_json::json!({"v":1,"type":"build_progress","fraction":0.0,"seconds":0}));
         assert_eq!(
             output[output.len() - 2],
             serde_json::json!({"v":1,"type":"build_progress","fraction":1.0,"seconds":0})

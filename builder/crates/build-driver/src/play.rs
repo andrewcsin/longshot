@@ -30,6 +30,10 @@ use crate::{BuildOptions, GameSource, Upscaler, build};
 use build_core::{Error, Result};
 use std::path::{Path, PathBuf};
 
+/// The names longshot-builder plays by with any arguments (RecompLauncher's zip, longshot-packager's `release
+/// recomplauncher`; recomplauncher.json's `start.program`), and has in a version folder.
+pub const NAMES: [&str; 2] = ["Longshot.exe", "Longshot.x86_64"];
+
 /// The profile's file in a profile folder.
 pub const PROFILE_FILE: &str = launcher_profile::FILE;
 /// The folder of a version's game folders ([`game_folder`]).
@@ -500,7 +504,7 @@ pub fn check(
 
 fn rebuild_reason(now: &Stamp, folder: &Path, get: impl Fn(&str) -> Option<String>) -> Option<RebuildReason> {
     let program = game_program(folder);
-    let Ok(rec) = Record::read(&folder) else { return Some(RebuildReason::NotBuilt) };
+    let Ok(rec) = Record::read(folder) else { return Some(RebuildReason::NotBuilt) };
     if !program.is_file() {
         return Some(RebuildReason::NotBuilt);
     }
@@ -518,8 +522,8 @@ fn rebuild_reason(now: &Stamp, folder: &Path, get: impl Fn(&str) -> Option<Strin
         return Some(RebuildReason::Mods);
     }
     let windows = program.extension().is_some_and(|e| e == "exe");
-    let level = crate::folder::folder_compile_shaders(&folder).unwrap_or(crate::CompileShaders::Most);
-    let shaders_dir = program.parent().unwrap_or(&folder);
+    let level = crate::folder::folder_compile_shaders(folder).unwrap_or(crate::CompileShaders::Most);
+    let shaders_dir = program.parent().unwrap_or(folder);
     if crate::shaders::would_prepare(shaders_dir, windows, level, get) {
         return Some(RebuildReason::Shaders);
     }
@@ -567,6 +571,11 @@ fn options_for(profile: &Path, p: &Profile, stamp: Stamp, folder: PathBuf) -> Re
 /// What [`play`] asks of the program around it: the update and the game's start (longshot-builder's play.rs, a
 /// test's).
 pub trait Host {
+    /// A notice from the profile check, on the same stream as the host's other logs.
+    fn log(&mut self, text: &str) {
+        eprintln!("longshot: {text}");
+    }
+
     /// The update with options `o`, for reason `why`: the error's text when it stopped.
     fn update(&mut self, o: &BuildOptions, why: RebuildReason) -> std::result::Result<(), String>;
     /// An update that stopped, the game folder's game still there: whether to start it anyway (said to the player).
@@ -647,7 +656,7 @@ pub fn play(
     // folder; a player's earlier saves copied in, once)
     match carry_saves(&profile, &earlier_saves(version, get)) {
         Ok(Some(from)) => {
-            eprintln!("longshot: your saves in {} copied into the profile (kept there too)", from.display())
+            host.log(&format!("your saves in {} copied into the profile (kept there too)", from.display()));
         }
         Ok(None) => {}
         Err(error) => {

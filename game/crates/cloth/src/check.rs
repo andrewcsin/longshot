@@ -8,7 +8,7 @@
 
 use core::cell::RefCell;
 
-use crate::mem::{self, ld16};
+use crate::mem;
 use crate::regs::Regs;
 use crate::stats::{self, Pass, S};
 
@@ -81,11 +81,9 @@ impl Copies {
     ///
     /// # Safety
     ///
-    /// `real` is valid for [`SPAN`] bytes, the records' bytes readable.
+    /// `real` is valid for [`SPAN`] bytes.
     pub unsafe fn slots(&mut self, real: *mut u8, reads: &[(*const u8, u64)], recs: &mem::Records<'_>) -> bool {
-        let mem::Records { p: rec, n: count, size, at } = *recs;
-        // SAFETY: the caller's.
-        let n = 16 * (u64::from(unsafe { recs.top() }) + 1);
+        let n = 16 * (u64::from(recs.top()) + 1);
         let lo = real as usize;
         if reads.iter().any(|&(p, pn)| mem::overlaps(p as u64, pn, lo as u64, n)) {
             return false;
@@ -94,15 +92,12 @@ impl Copies {
         // SAFETY: the scratch is SPAN bytes, n at most SPAN. (Unnamed slots may appear in a diagnostic capture: zeros.)
         unsafe { core::ptr::write_bytes(buf, 0, n as usize) };
         let mut named = Box::new([0u8; 0x10000 / 8]);
-        for i in 0..count {
-            for &o in at {
-                // SAFETY: the caller's: inside record i.
-                let s = unsafe { ld16(rec.add((i * size + o) as usize)) } as usize;
-                if named[s / 8] & (1 << (s % 8)) == 0 {
-                    named[s / 8] |= 1 << (s % 8);
-                    // SAFETY: slot s is below 0x10000: inside both.
-                    unsafe { core::ptr::copy_nonoverlapping(real.add(16 * s), buf.add(16 * s), 16) };
-                }
+        for s in recs.slots() {
+            let s = s as usize;
+            if named[s / 8] & (1 << (s % 8)) == 0 {
+                named[s / 8] |= 1 << (s % 8);
+                // SAFETY: slot s is below 0x10000: inside both.
+                unsafe { core::ptr::copy_nonoverlapping(real.add(16 * s), buf.add(16 * s), 16) };
             }
         }
         self.first = Some(Part { real, buf, n: n as usize, what: None });

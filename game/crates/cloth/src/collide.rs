@@ -40,7 +40,7 @@ use crate::declines;
 use crate::ffi;
 use crate::layout::{CAP_MASK_CONST, CAP_TABLES, SPH_TABLES};
 use crate::loops::exit_kept;
-use crate::mem::{BATCH_AT, host, ld32, ld64, ld128, mark, overlaps, top_u16};
+use crate::mem::{self, BATCH_AT, host, mark, overlaps, top_u16};
 use crate::regs::Regs;
 use crate::stats::{self, Pass, S};
 use crate::{Answer, FPSR_IN, Mode, decline, gate_open};
@@ -56,24 +56,21 @@ type CollAnswer = fn(&mut Regs, Option<&mut Copies>, &mut u64, &mut u64) -> Answ
 
 /// The capsule call's constants (the frame from sp+0x70 to sp+0x310 and the collidable's 0x50..0x90).
 fn cap_consts(r: &Regs) -> Option<ffi::Capsule> {
-    let f = host(r.x[31].wrapping_add(0x70), 0x2a0)?;
-    let col = host(r.x[20].wrapping_add(0x50), 0x40)?;
-    // SAFETY: resolved for 0x2a0 and 0x40 bytes.
-    unsafe {
-        Some(ffi::Capsule {
-            eps: ld128(f),
-            one: ld128(f.add(0x10)),
-            a: ld128(f.add(0x260)),
-            b: ld128(f.add(0x270)),
-            dt: ld32(f.add(0x230)),
-            radius: ld32(f.add(0x290)),
-            inv_len2: ld32(f.add(0x294)),
-            centre: ld128(col),
-            lin_vel: ld128(col.add(0x20)),
-            ang_vel: ld128(col.add(0x30)),
-            fz: r.fz(),
-        })
-    }
+    let f = mem::span(r.x[31].wrapping_add(0x70), 0x2a0)?;
+    let col = mem::span(r.x[20].wrapping_add(0x50), 0x40)?;
+    Some(ffi::Capsule {
+        eps: f.ld128(0),
+        one: f.ld128(0x10),
+        a: f.ld128(0x260),
+        b: f.ld128(0x270),
+        dt: f.ld32(0x230),
+        radius: f.ld32(0x290),
+        inv_len2: f.ld32(0x294),
+        centre: col.ld128(0),
+        lin_vel: col.ld128(0x20),
+        ang_vel: col.ld128(0x30),
+        fz: r.fz(),
+    })
 }
 
 /// Check mode: copies of both bases' slots (`span` bytes each) for the kernel to write: its two pointers, or `None`.
@@ -136,25 +133,22 @@ fn caprec_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64, native:
         return decline("gate: FPCR");
     }
     // (sp+0x228 (x3), sp+0x288 (x2))
-    let pp = host(sp.wrapping_add(0x228), 0x68);
+    let pp = mem::span(sp.wrapping_add(0x228), 0x68);
     let fh = host(sp, CAP_FRAME);
     let (Some(k), Some(pp), Some(_)) = (cap_consts(r), pp, fh) else {
         return decline("memory: the frame or the collidable");
     };
-    // SAFETY: resolved for 0x68 bytes.
-    let (fcell, rcell) = unsafe { (ld64(pp), ld64(pp.add(0x60))) };
-    let (Some(fc), Some(rc)) = (host(fcell, 8), host(rcell, 8)) else {
+    let (fcell, rcell) = (pp.ld64(0), pp.ld64(0x60));
+    let (Some(fc), Some(rc)) = (mem::span(fcell, 8), mem::span(rcell, 8)) else {
         return decline("memory: the radii's or frictions' pointer");
     };
-    // SAFETY: resolved for 8 bytes each.
-    let (fric, rad) = unsafe { (ld64(fc), ld64(rc)) };
+    let (fric, rad) = (fc.ld64(0), rc.ld64(0));
     let (pos, prev) = (r.x[11], r.x[10]);
-    let (recs, hr, hf) = (host(x8, 32 * n), host(rad, 64 * n), host(fric, 64 * n));
+    let (recs, hr, hf) = (mem::span(x8, 32 * n), host(rad, 64 * n), host(fric, 64 * n));
     let (Some(recs), Some(hr), Some(hf)) = (recs, hr, hf) else {
         return decline(if recs.is_none() { "memory: the batches' indices" } else { "memory: the radii or frictions" });
     };
-    // SAFETY: resolved for n batches.
-    let span = 16 * (u64::from(unsafe { top_u16(recs, n, 32, &BATCH_AT) }) + 1);
+    let span = 16 * (u64::from(top_u16(recs, n, 32, &BATCH_AT)) + 1);
     let (Some(mut hp), Some(mut hq)) = (host(pos, span), host(prev, span)) else {
         return decline("memory: the particles' slots");
     };
@@ -170,7 +164,7 @@ fn caprec_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64, native:
     }
     let mut b = ffi::CapBatches {
         k: &k,
-        indices: recs,
+        indices: recs.ptr(),
         radii: hr,
         frictions: hf,
         pos: hp,
@@ -211,17 +205,15 @@ fn captail_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64, native
         stats::count(Pass::CapTail, S::Gate, 1);
         return decline("gate: FPCR");
     }
-    let inst = host(x15.wrapping_add(0x18), 0x20);
+    let inst = mem::span(x15.wrapping_add(0x18), 0x20);
     let (Some(k), Some(inst)) = (cap_consts(r), inst) else {
         return decline("memory: the frame, the collidable or the instance");
     };
-    // SAFETY: resolved for 0x20 bytes.
-    let (pdc, pos, prev) = unsafe { (ld64(inst).wrapping_add(0x40), ld64(inst.add(8)), ld64(inst.add(0x18))) };
-    let (Some(pdp), Some(ix)) = (host(pdc, 8), host(x8, 2 * cnt)) else {
+    let (pdc, pos, prev) = (inst.ld64(0).wrapping_add(0x40), inst.ld64(8), inst.ld64(0x18));
+    let (Some(pdp), Some(ix)) = (mem::span(pdc, 8), mem::span(x8, 2 * cnt)) else {
         return decline("memory: the particle data's pointer or the indices");
     };
-    // SAFETY: resolved for 8 bytes, and the indices for cnt.
-    let (pd, span) = unsafe { (ld64(pdp), 16 * (u64::from(top_u16(ix, cnt, 2, &[0])) + 1)) };
+    let (pd, span) = (pdp.ld64(0), 16 * (u64::from(top_u16(ix, cnt, 2, &[0])) + 1));
     let (hp, hq, hd) = (host(pos, span), host(prev, span), host(pd, span));
     let (Some(mut hp), Some(mut hq), Some(hd)) = (hp, hq, hd) else {
         return decline("memory: the particles' slots or data");
@@ -248,7 +240,7 @@ fn captail_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64, native
     }
     let mut s = ffi::CapSingles {
         k: &k,
-        indices: ix,
+        indices: ix.ptr(),
         pos: hp,
         prev: hq,
         data: hd,
@@ -292,23 +284,20 @@ fn sphrec_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64, native:
         stats::count(Pass::SphRec, S::Gate, 1);
         return decline("gate: FPCR");
     }
-    let (Some(fh), Some(col)) = (host(sp, SPH_FRAME), host(r.x[20].wrapping_add(0x50), 0x40)) else {
+    let (Some(fh), Some(col)) = (mem::span(sp, SPH_FRAME), mem::span(r.x[20].wrapping_add(0x50), 0x40)) else {
         return decline("memory: the frame or the collidable");
     };
-    // SAFETY: resolved for SPH_FRAME bytes.
-    let (fcell, rcell) = unsafe { (ld64(fh.add(0x148)), ld64(fh.add(0x178))) };
-    let (Some(fc), Some(rc)) = (host(fcell, 8), host(rcell, 8)) else {
+    let (fcell, rcell) = (fh.ld64(0x148), fh.ld64(0x178));
+    let (Some(fc), Some(rc)) = (mem::span(fcell, 8), mem::span(rcell, 8)) else {
         return decline("memory: the radii's or frictions' pointer");
     };
-    // SAFETY: resolved for 8 bytes each.
-    let (fric, rad) = unsafe { (ld64(fc), ld64(rc)) };
+    let (fric, rad) = (fc.ld64(0), rc.ld64(0));
     let (pos, prev) = (r.x[11], r.x[10]);
-    let (recs, hr, hf) = (host(x8, 32 * n), host(rad, 64 * n), host(fric, 64 * n));
+    let (recs, hr, hf) = (mem::span(x8, 32 * n), host(rad, 64 * n), host(fric, 64 * n));
     let (Some(recs), Some(hr), Some(hf)) = (recs, hr, hf) else {
         return decline(if recs.is_none() { "memory: the batches' indices" } else { "memory: the radii or frictions" });
     };
-    // SAFETY: resolved for n batches.
-    let span = 16 * (u64::from(unsafe { top_u16(recs, n, 32, &BATCH_AT) }) + 1);
+    let span = 16 * (u64::from(top_u16(recs, n, 32, &BATCH_AT)) + 1);
     let (Some(mut hp), Some(mut hq)) = (host(pos, span), host(prev, span)) else {
         return decline("memory: the particles' slots");
     };
@@ -320,24 +309,21 @@ fn sphrec_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64, native:
         let Some((a, b)) = copy_both(cp, pos, hp, prev, hq, span) else { return Answer::Refused };
         (hp, hq) = (a, b);
     }
-    // SAFETY: the frame resolved for SPH_FRAME bytes, the collidable for 0x40.
-    let a = unsafe {
-        ffi::SphereArgs {
-            indices: recs,
-            radii: hr,
-            frictions: hf,
-            positions: hp,
-            previous: hq,
-            records: n as u32,
-            fpcr: r.fpcr as u32,
-            fpsr: FPSR_IN,
-            sphere: ld128(fh.add(0x1c0)),
-            eps: ld128(fh.add(0x90)),
-            dt: ld32(fh.add(0x190)),
-            body: [ld32(col), ld32(col.add(4)), ld32(col.add(8))],
-            velocity: ld128(col.add(0x20)),
-            spin: [ld32(col.add(0x30)), ld32(col.add(0x34)), ld32(col.add(0x38))],
-        }
+    let a = ffi::SphereArgs {
+        indices: recs.ptr(),
+        radii: hr,
+        frictions: hf,
+        positions: hp,
+        previous: hq,
+        records: n as u32,
+        fpcr: r.fpcr as u32,
+        fpsr: FPSR_IN,
+        sphere: fh.ld128(0x1c0),
+        eps: fh.ld128(0x90),
+        dt: fh.ld32(0x190),
+        body: [col.ld32(0), col.ld32(4), col.ld32(8)],
+        velocity: col.ld128(0x20),
+        spin: [col.ld32(0x30), col.ld32(0x34), col.ld32(0x38)],
     };
     let mut res = ffi::SphereResult::default();
     // SAFETY: every range resolved above.

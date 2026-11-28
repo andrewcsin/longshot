@@ -19,7 +19,7 @@ use crate::check::{self, Copies, PENDING, Pending, SPAN};
 use crate::declines::{self, Region};
 use crate::ffi;
 use crate::layout::TABLE_PTR;
-use crate::mem::{Records, host, ld32, ld64, mark, u16_span};
+use crate::mem::{Records, Span, host, mark, span, u16_span};
 use crate::regs::{Regs, lo64};
 use crate::stats::{self, Pass, S};
 use crate::{Answer, FPSR_IN, Mode, decline, gate_open};
@@ -48,7 +48,7 @@ struct Declined<'a> {
     done: u64,
     recs: u64,
     size: u64,
-    rec: *const u8,
+    rec: Span,
     pos: *const u8,
     pd: Option<*const u8>,
     op: *const u8,
@@ -62,8 +62,7 @@ struct Declined<'a> {
 fn label_declined(d: &Declined<'_>) {
     let Some(key) = declines::record(d.k, d.why, d.n, d.done) else { return };
     let r = d.r;
-    // SAFETY: the records were resolved for n.
-    let (lo, hi) = unsafe { u16_span(d.rec, d.done, d.n, d.size, &AT) };
+    let (lo, hi) = u16_span(d.rec, d.done, d.n, d.size, &AT);
     let span = 16 * u64::from(hi - lo + 1);
     let lo16 = 16 * lo as usize;
     let mut regions = Vec::with_capacity(7);
@@ -75,7 +74,7 @@ fn label_declined(d: &Declined<'_>) {
         }
         regions.push(Region {
             a: d.recs.wrapping_add(d.size * d.done),
-            p: d.rec.add((d.size * d.done) as usize),
+            p: d.rec.ptr().add((d.size * d.done) as usize),
             n: d.size * (d.n - d.done),
             role: 3,
         });
@@ -96,25 +95,23 @@ fn label_declined(d: &Declined<'_>) {
 ///
 /// # Safety
 ///
-/// `pos` is valid for [`SPAN`] bytes, `rec` for `n` records of `size`.
+/// `pos` is valid for [`SPAN`] bytes.
 unsafe fn copy_slots(
     cp: &mut Copies,
     pos: *mut u8,
-    rec: *const u8,
+    rec: Span,
     n: u64,
     size: u64,
     pd: Option<*const u8>,
 ) -> Option<*mut u8> {
-    // SAFETY: the caller's.
-    unsafe {
-        let recs = Records { p: rec, n, size, at: &AT };
-        let top = recs.top();
-        let mut reads = vec![(rec, size * n)];
-        if let Some(pd) = pd {
-            reads.push((pd, 16 * (u64::from(top) + 1)));
-        }
-        cp.slots(pos, &reads, &recs).then(check::scratch)
+    let recs = Records { p: rec, n, size, at: &AT };
+    let top = recs.top();
+    let mut reads = vec![(rec.ptr().cast_const(), size * n)];
+    if let Some(pd) = pd {
+        reads.push((pd, 16 * (u64::from(top) + 1)));
     }
+    // SAFETY: the caller's.
+    unsafe { cp.slots(pos, &reads, &recs) }.then(check::scratch)
 }
 
 /// `f_81c86720`'s loop, at `cloth.links`: the links are 12 bytes (u16 a, u16 b, rest length, stiffness) at
@@ -130,10 +127,9 @@ fn link_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
         stats::count(Pass::Link, S::Gate, 1);
         return decline("gate: FPCR");
     }
-    let Some(op) = host(r.x[20].wrapping_add(0x28), 8) else { return decline("memory: the object's +0x28") };
-    // SAFETY: resolved for 8 bytes.
-    let r0 = unsafe { ld64(op) };
-    let (rec, pos, pd) = (host(r0, 12 * n), host(r.x[23], SPAN), host(r.x[24], SPAN));
+    let Some(op) = span(r.x[20].wrapping_add(0x28), 8) else { return decline("memory: the object's +0x28") };
+    let r0 = op.ld64(0);
+    let (rec, pos, pd) = (span(r0, 12 * n), host(r.x[23], SPAN), host(r.x[24], SPAN));
     let (Some(rec), Some(mut pos), Some(pd)) = (rec, pos, pd) else {
         return decline(if rec.is_none() {
             "memory: records"
@@ -152,7 +148,7 @@ fn link_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
     let mut b = ffi::LinkPass {
         slots: pos,
         particles: pd,
-        links: rec,
+        links: rec.ptr(),
         n: n as u32,
         scale: r.v[0][0] as u32,
         fz: r.fz(),
@@ -178,7 +174,7 @@ fn link_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
             rec,
             pos,
             pd: Some(pd),
-            op,
+            op: op.ptr(),
             consts: None,
             r,
         });
@@ -212,16 +208,15 @@ fn bend_link_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
         stats::count(Pass::BendLink, S::Gate, 1);
         return decline("gate: FPCR");
     }
-    let (tp, op) = (host(TABLE_PTR, 8), host(r.x[20].wrapping_add(0x28), 8));
+    let (tp, op) = (span(TABLE_PTR, 8), span(r.x[20].wrapping_add(0x28), 8));
     let (Some(tp), Some(op)) = (tp, op) else {
         return decline(if tp.is_none() { "memory: the constants' pointer" } else { "memory: the object's +0x28" });
     };
-    // SAFETY: resolved for 8 bytes each.
-    let (p, x10) = unsafe { (ld64(tp), ld64(op)) };
-    let t = host(p.wrapping_add(0x50), 8);
+    let (p, x10) = (tp.ld64(0), op.ld64(0));
+    let t = span(p.wrapping_add(0x50), 8);
     let pos = host(r.x[23], SPAN);
     let pd = host(r.x[24], SPAN);
-    let rec = host(x10, 20 * n);
+    let rec = span(x10, 20 * n);
     let (Some(t), Some(mut pos), Some(pd), Some(rec)) = (t, pos, pd, rec) else {
         return decline(if t.is_none() {
             "memory: the constants"
@@ -240,12 +235,11 @@ fn bend_link_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
         pos = buf;
     }
     // (as the set-up read it: a slot store may reach the constants)
-    // SAFETY: resolved for 8 bytes.
-    let clamp = unsafe { [ld32(t), ld32(t.add(4))] };
+    let clamp = [t.ld32(0), t.ld32(4)];
     let mut b = ffi::BendLinkPass {
         slots: pos,
         particles: pd,
-        links: rec,
+        links: rec.ptr(),
         n: n as u32,
         clamp,
         scale: r.v[0][0] as u32,
@@ -272,8 +266,8 @@ fn bend_link_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
             rec,
             pos,
             pd: Some(pd),
-            op,
-            consts: Some((tp, p, t)),
+            op: op.ptr(),
+            consts: Some((tp.ptr(), p, t.ptr())),
             r,
         });
     }
@@ -307,10 +301,9 @@ fn tether_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
     if n == 0 || n >= 0x8000_0000 {
         return decline("count");
     }
-    let Some(o) = host(r.x[20].wrapping_add(0x28), 8) else { return decline("memory: the object's +0x28") };
-    // SAFETY: resolved for 8 bytes.
-    let recs = unsafe { ld64(o) };
-    let (Some(mut pos), Some(rec)) = (host(r.x[23], SPAN), host(recs, 12 * n)) else {
+    let Some(o) = span(r.x[20].wrapping_add(0x28), 8) else { return decline("memory: the object's +0x28") };
+    let recs = o.ld64(0);
+    let (Some(mut pos), Some(rec)) = (host(r.x[23], SPAN), span(recs, 12 * n)) else {
         return decline(if host(r.x[23], SPAN).is_none() {
             "memory: particle slots (1 MB)"
         } else {
@@ -325,7 +318,7 @@ fn tether_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
     }
     let k = ffi::TetherCall {
         slots: pos,
-        records: rec,
+        records: rec.ptr(),
         count: n as u32,
         scale: r.v[0][0] as u32,
         fz: r.fz(),
@@ -346,7 +339,7 @@ fn tether_answer(r: &mut Regs, cp: Option<&mut Copies>) -> Answer {
             rec,
             pos,
             pd: None,
-            op: o,
+            op: o.ptr(),
             consts: None,
             r,
         });

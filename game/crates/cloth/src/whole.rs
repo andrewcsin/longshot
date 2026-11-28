@@ -15,7 +15,7 @@ use crate::check::{self, Copies, SPAN};
 use crate::declines::{self, Region};
 use crate::ffi;
 use crate::layout::{ANCHOR_FN, BEND_FN, PM_FN, TABLE_PTR};
-use crate::mem::{Records, host, ld16, ld32, ld64, mark, overlaps, u16_span};
+use crate::mem::{Records, Span, host, mark, overlaps, span, top_u16, u16_span};
 use crate::regs::Regs;
 use crate::stats::{self, Pass, S};
 use crate::{Answer, FPSR_IN, Mode, decline, gate_open};
@@ -63,13 +63,12 @@ const BEND_WHY: [&str; 5] = [
 ];
 
 /// `HOS_CLOTH_DECLINES`: the kernel stopped at record `b.done`: its reason counted, and the call captured from there.
-fn bend_declined(r: &Regs, b: &ffi::BendPass, p: u64, tp: *const u8, t: *const u8, th: *const u8) {
+fn bend_declined(r: &Regs, b: &ffi::BendPass, rec: Span, p: u64, tp: *const u8, t: *const u8, th: *const u8) {
     let why = (1..=4).contains(&b.why).then(|| BEND_WHY[b.why as usize]);
     let (n, d) = (u64::from(b.n), u64::from(b.done));
     let Some(key) = declines::record(Pass::Bend, why, n, d) else { return };
     let (x1, x2, x3) = (r.x[1], r.x[2], r.x[3]);
-    // SAFETY: the records were resolved for n records.
-    let (lo, hi) = unsafe { u16_span(b.records, d, n, 32, &BEND_AT) };
+    let (lo, hi) = u16_span(rec, d, n, 32, &BEND_AT);
     let span = 16 * u64::from(hi - lo + 1);
     let lo16 = 16 * lo as usize;
     // SAFETY: the slots and the data were resolved for SPAN bytes, the records for n.
@@ -106,14 +105,13 @@ fn bend_answer(r: &Regs, cp: Option<&mut Copies>) -> Answer {
         return decline("gate: FPCR");
     }
     let (x1, x2, x3, x4, x5, n) = (r.x[1], r.x[2], r.x[3], r.x[4], r.x[5], u64::from(w0));
-    let Some(tp) = host(TABLE_PTR, 8) else { return decline("memory: the constants' pointer") };
-    // SAFETY: resolved for 8 bytes.
-    let p = unsafe { ld64(tp) };
-    let t = host(p.wrapping_add(0x50), 0x18);
-    let th = host(x4, 8);
+    let Some(tp) = span(TABLE_PTR, 8) else { return decline("memory: the constants' pointer") };
+    let p = tp.ld64(0);
+    let t = span(p.wrapping_add(0x50), 0x18);
+    let th = span(x4, 8);
     let pos = host(x1, SPAN);
     let pd = host(x2, SPAN);
-    let rec = host(x3, 32 * n);
+    let rec = span(x3, 32 * n);
     let kp = host(x5, 4);
     let (Some(t), Some(th), Some(mut pos), Some(pd), Some(rec), Some(kp)) = (t, th, pos, pd, rec, kp) else {
         return decline(if t.is_none() {
@@ -136,24 +134,20 @@ fn bend_answer(r: &Regs, cp: Option<&mut Copies>) -> Answer {
     }
     let checking = cp.is_some();
     if let Some(cp) = cp {
-        // SAFETY: the records were resolved for n, the slots for SPAN.
-        unsafe {
-            let recs = Records { p: rec, n, size: 32, at: &BEND_AT };
-            let top = u64::from(recs.top());
-            let reads = [(rec.cast_const(), 32 * n), (pd.cast_const(), 16 * (top + 1)), (kp.cast_const(), 4)];
-            if !cp.slots(pos, &reads, &recs) {
-                return Answer::Refused;
-            }
+        let recs = Records { p: rec, n, size: 32, at: &BEND_AT };
+        let top = u64::from(recs.top());
+        let reads = [(rec.ptr().cast_const(), 32 * n), (pd.cast_const(), 16 * (top + 1)), (kp.cast_const(), 4)];
+        // SAFETY: the slots were resolved for SPAN.
+        if !unsafe { cp.slots(pos, &reads, &recs) } {
+            return Answer::Refused;
         }
         pos = check::scratch();
     }
-    // SAFETY: resolved for 0x18 and 8 bytes.
-    let (alt, num, thr) =
-        unsafe { ([ld32(t), ld32(t.add(4))], [ld32(t.add(0x10)), ld32(t.add(0x14))], [ld32(th), ld32(th.add(4))]) };
+    let (alt, num, thr) = ([t.ld32(0), t.ld32(4)], [t.ld32(0x10), t.ld32(0x14)], [th.ld32(0), th.ld32(4)]);
     let mut b = ffi::BendPass {
         slots: pos,
         particles: pd,
-        records: rec,
+        records: rec.ptr(),
         scale: kp,
         n: w0,
         threshold: thr,
@@ -171,7 +165,7 @@ fn bend_answer(r: &Regs, cp: Option<&mut Copies>) -> Answer {
     unsafe { ffi::cloth_bend_pass(&mut b) };
     let done = u64::from(b.done);
     if done < n && declines::on() {
-        bend_declined(r, &b, p, tp, t, th);
+        bend_declined(r, &b, rec, p, tp.ptr(), t.ptr(), th.ptr());
     }
     if done == 0 {
         return Answer::Declined;
@@ -312,24 +306,21 @@ fn anchor_check(r: &Regs, cp: &mut Copies, res: &mut ffi::AnchorResult) -> Answe
         return decline("gate: FPCR");
     }
     // (the two record lists and their counts)
-    let Some(o) = host(r.x[0].wrapping_add(0x28), 0x1c) else { return Answer::Refused };
-    // SAFETY: resolved for 0x1c bytes.
-    let (n16, n20) = unsafe { (ld32(o.add(0x08)) as i32, ld32(o.add(0x18)) as i32) };
+    let Some(o) = span(r.x[0].wrapping_add(0x28), 0x1c) else { return Answer::Refused };
+    let (n16, n20) = (o.ld32(0x08) as i32, o.ld32(0x18) as i32);
     // (the short list unless it is empty)
     let ns = if n16 != 0 { n16 } else { n20 };
     let size: u64 = if n16 != 0 { 16 } else { 20 };
-    // SAFETY: as above.
-    let recs = unsafe { ld64(o.add(if n16 != 0 { 0 } else { 0x10 })) };
+    let recs = o.ld64(if n16 != 0 { 0 } else { 0x10 });
     let n = if ns > 0 { ns as u64 } else { 0 };
     let (mut lo, mut hi) = (u32::MAX, 0);
     if n != 0 {
-        let (Some(rec), Some(pos)) = (host(recs, size * n), host(r.x[1], SPAN)) else { return Answer::Refused };
-        // SAFETY: the records resolved for n, the slots for SPAN.
-        unsafe {
-            (lo, hi) = u16_span(rec, 0, n, size, &[0]);
-            if !cp.slots(pos, &[(rec.cast_const(), size * n)], &Records { p: rec, n, size, at: &[0] }) {
-                return Answer::Refused;
-            }
+        let (Some(rec), Some(pos)) = (span(recs, size * n), host(r.x[1], SPAN)) else { return Answer::Refused };
+        (lo, hi) = u16_span(rec, 0, n, size, &[0]);
+        let reads = [(rec.ptr().cast_const(), size * n)];
+        // SAFETY: the slots resolved for SPAN.
+        if !unsafe { cp.slots(pos, &reads, &Records { p: rec, n, size, at: &[0] }) } {
+            return Answer::Refused;
         }
     }
     let h = anchor_answer(r, res);
@@ -446,7 +437,7 @@ fn pm_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64) -> Answer {
         return decline("gate: FPCR");
     }
     let model = host(x0, 64);
-    let index = host(x2, 2 * n);
+    let index = span(x2, 2 * n);
     let input = host(x3, 64 * n);
     let out = host(x5, 64 * n);
     let (Some(model), Some(index), Some(input), Some(mut out)) = (model, index, input, out) else {
@@ -460,8 +451,7 @@ fn pm_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64) -> Answer {
             "memory: the output"
         });
     };
-    // SAFETY: the indices resolved for n entries.
-    let top = (0..n).map(|i| unsafe { ld16(index.add(2 * i as usize)) }).max().unwrap_or(0);
+    let top = top_u16(index, n, 2, &[0]);
     let bn = 64 * (u64::from(top) + 1);
     let Some(bones) = host(x1, bn) else { return decline("memory: the bones") };
     // (no store may reach a later load: the output and the routine's stack meet nothing the routine reads, nor each other)
@@ -483,7 +473,7 @@ fn pm_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64) -> Answer {
     let a = ffi::MatricesArgs {
         model,
         bones,
-        index,
+        index: index.ptr(),
         in_: input,
         out,
         count_word: w4,

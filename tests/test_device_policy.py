@@ -45,6 +45,7 @@ VK = ROOT / "gpu" / "vk"
 BOOLS = """fetch_bounds nan_bits mesh_fallback_strict_fmul bc_copy_per_layer gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer
 amd_retry_no_optimizer amd_cloth_no_optimizer fault_gate_serial task_mesh_fallback intel_compile_gate compute_builds_serial
 pcache_fetch_lock split_before_draw astc_on_cpu inline_deku_web_loads networks_left_out dma_buf_imports nv_checkpoints
+maxwell_bc4_pass_split
 allowance_at_count_rule
 mirrors ub_snapshot split_ub_flush native_float_add warp64 mesh_shared_warp batch_submits mma_unroll_try mma_stage_b_try global_table_loop occ_copy
 intel_side_by_side_auto fsr4_tune fsr4_compact_builds gpu_clock_peak readback_late_newest acquire_ahead pcache_small_pc bc_small_runs small_vram_textures astc_bc_all

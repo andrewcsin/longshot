@@ -17,12 +17,18 @@
 // hole's x stayed 16:9's on a wider picture: wider than the eye at its own shape, it left the eye's sides undrawn, a sliver
 // neither the eye's tint nor the reveal. LensEyeVertexPass, for the eye's own vertex program, has x take 16:9 over the
 // picture's shape the same way: the hole narrows with the eye, the picture's edge stays where it is.
+//
+// The same program hands the fragment program a noise texture's place from the UV's x as well (u * 1.995 + its drift): across
+// the picture's width, so on a wider picture the eye's green swirl, which that noise moves, was stretched sideways (its
+// sparkles dashes, 1.75 times as wide as high at 32:9). Its u is given the vertex's place on the picture in half heights in
+// 16:9's terms, 0.5 + x (the ring's, narrowed) times the shape over 16:9 / 2: the noise as big on every shape, the game's at 16:9.
 
 #pragma once
 
 #include <algorithm>
 #include <bit>
 #include <iterator>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -119,8 +125,9 @@ inline const char* LensEyePass(IR::Program& program) {
 }
 
 /// For the eye's vertex program (its fragment program's LensEyePass made): the ring's hole narrowed with the eye, x times
-/// 16:9 over the picture's shape on the hole's edge, 1 at the picture's. nullptr when made, else why it was left
-inline const char* LensEyeVertexPass(IR::Program& program) {
+/// 16:9 over the picture's shape on the hole's edge, 1 at the picture's; and the UV's other uses (the swirl's noise) its place
+/// in 16:9's terms. nullptr when made, else why it was left; *swirl nullptr when the noise was moved too, else why not
+inline const char* LensEyeVertexPass(IR::Program& program, const char** swirl = nullptr) {
     using namespace lens_eye_detail;
     if (program.stage != Stage::VertexB) return "not a vertex program";
     if (!((program.info.constant_buffer_mask >> kCameraBank) & 1)) return "no camera bank";
@@ -185,6 +192,31 @@ inline const char* LensEyeVertexPass(IR::Program& program) {
     IR::Inst* const later{order[across] > order[weight] ? across : weight};
     for (IR::Inst* user : users[across])
         if (block_of[user] != block || order[user] <= order[later]) return "the ring's x used before its weight";
+    // (the UV's x read elsewhere: the swirl's noise, u * 1.995 + its drift. Each in float arithmetic after the narrowed x)
+    IR::Attribute xa;
+    attribute(across->Arg(0), xa);
+    std::vector<std::pair<IR::Inst*, size_t>> noise;
+    const char* noise_why = nullptr;
+    for (IR::Block* b : program.blocks) {
+        for (IR::Inst& inst : b->Instructions()) {
+            IR::Attribute a;
+            if (inst.GetOpcode() != IR::Opcode::GetAttribute || !attribute(IR::Value{&inst}, a) || a != xa) continue;
+            for (IR::Inst* user : users[&inst]) {
+                const IR::Opcode op{user->GetOpcode()};
+                if (user == across || op == IR::Opcode::Identity) continue;   // (an Identity's own users are the value's)
+                if (op != IR::Opcode::FPFma32 && op != IR::Opcode::FPMul32 && op != IR::Opcode::FPAdd32) {
+                    thread_local std::string why;
+                    why = "the UV's x read by " + std::string{IR::NameOf(op)};
+                    noise_why = why.c_str();
+                } else if (block_of[user] != block || order[user] <= order[later]) noise_why = "the UV's x read before the ring's";
+                for (size_t i = 0; i < user->NumArgs(); i++)
+                    if (!user->Arg(i).IsImmediate() && user->Arg(i).InstRecursive() == &inst) noise.emplace_back(user, i);
+            }
+        }
+    }
+    if (noise.empty() && !noise_why) noise_why = "no other read of the UV's x";
+    if (noise_why) noise.clear();
+    if (swirl) *swirl = noise_why;
     IR::IREmitter ir{*block, std::next(list.iterator_to(*later))};
     const IR::F32 px{ir.GetFloatCbuf(ir.Imm32(kCameraBank), ir.Imm32(kProjectionX))};
     const IR::F32 py{ir.GetFloatCbuf(ir.Imm32(kCameraBank), ir.Imm32(kProjectionY))};
@@ -200,6 +232,12 @@ inline const char* LensEyeVertexPass(IR::Program& program) {
         if (user == made) continue;
         for (size_t i = 0; i < user->NumArgs(); i++)
             if (!user->Arg(i).IsImmediate() && user->Arg(i).InstRecursive() == across) user->SetArg(i, narrowed);
+    }
+    if (!noise.empty()) {
+        // (0.5 + x (shape / 16:9) / 2: u again at 16:9)
+        const IR::F32 half_shape{ir.Select(sane, ir.FPMul(measured, ir.Imm32(0.5f / kWide)), ir.Imm32(0.5f))};
+        const IR::F32 place{ir.FPFma(narrowed, half_shape, ir.Imm32(0.5f))};
+        for (const auto& [user, i] : noise) user->SetArg(i, place);
     }
     u32& used{program.info.constant_buffer_used_sizes[kCameraBank]};
     used = std::max<u32>(used, (kProjectionY + 4 + 15) & ~15u);

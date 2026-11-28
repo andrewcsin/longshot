@@ -1704,11 +1704,13 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 questions += fs_env.texture_questions;
             }
             if (fs && fs->lens_eye) {   // (the eye's ring narrowed with it: lens_eye_pass.h)
-                const char* why = Shader::Optimization::LensEyeVertexPass(vs->program);
+                const char* swirl = nullptr;
+                const char* why = Shader::Optimization::LensEyeVertexPass(vs->program, &swirl);
                 static std::atomic<int> told{0};
                 if (told++ < 4)
-                    logf("vk: program %016llx: the Lens of Truth's eye at the picture's shape%s%s", (unsigned long long)p.key,
-                         why ? ", its ring left as the game's: " : ", its ring with it", why ? why : "");
+                    logf("vk: program %016llx: the Lens of Truth's eye at the picture's shape%s%s%s%s", (unsigned long long)p.key,
+                         why ? ", its ring left as the game's: " : ", its ring with it", why ? why : "",
+                         why ? "" : swirl ? ", its swirl left as the game's: " : ", its swirl too", why || !swirl ? "" : swirl);
             }
             Shader::RuntimeInfo vrt{};
             Shader::RuntimeInfo frt{};

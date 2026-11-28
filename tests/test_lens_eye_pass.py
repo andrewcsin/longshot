@@ -50,7 +50,7 @@ def wiring():
         raise SystemExit("FAIL: translate does not run the Lens of Truth eye pass")
     if "graphics && t->program.stage == Shader::Stage::Fragment" not in translate.group(0):
         raise SystemExit("FAIL: the eye pass not limited to graphics fragment programs")
-    if not re.search(r"if \(fs && fs->lens_eye\) \{[^}]*LensEyeVertexPass\(vs->program\)", shader):
+    if not re.search(r"if \(fs && fs->lens_eye\) \{[^}]*LensEyeVertexPass\(vs->program, &swirl\)", shader):
         raise SystemExit("FAIL: the eye's vertex program not given its ring with the eye")
     print("wiring: every graphics fragment translation runs the eye pass, and the eye's vertex program its ring")
 

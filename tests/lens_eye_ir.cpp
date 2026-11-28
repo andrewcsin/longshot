@@ -139,14 +139,17 @@ struct Ring {
     IR::Program program;
     IR::Inst* use{};
     IR::Inst* across{};
+    IR::Inst* noise{};   // (the swirl's noise: u * 1.995 + 0.3)
 };
-void build_ring(Ring& b, bool camera_bank, Stage stage = Stage::VertexB) {
+void build_ring(Ring& b, bool camera_bank, Stage stage = Stage::VertexB, bool noise_first = false) {
     IR::Block* block = b.blocks.Create(b.insts);
     b.program.blocks.push_back(block);
     b.program.post_order_blocks.push_back(block);
     b.program.stage = stage;
     if (camera_bank) b.program.info.constant_buffer_mask |= 1u << 13, b.program.info.constant_buffer_used_sizes[13] = 0x1c0;
     IR::IREmitter ir{*block};
+    if (noise_first)
+        b.noise = ir.FPFma(ir.GetAttribute(IR::Attribute::Generic0X), ir.Imm32(1.99500012f), ir.Imm32(0.3f)).InstRecursive();
     const IR::F32 w = ir.GetAttribute(IR::Attribute::Generic1X);
     const IR::F32 open = ir.GetFloatCbuf(ir.Imm32(16u), ir.Imm32(8u));
     const IR::F32 weight = ir.FPFma(IR::F32{ir.FPAdd(IR::F32{ir.FPNeg(w)}, ir.Imm32(1.0f))}, open, w);
@@ -154,6 +157,9 @@ void build_ring(Ring& b, bool camera_bank, Stage stage = Stage::VertexB) {
     const IR::F32 x = ir.FPFma(ir.GetAttribute(IR::Attribute::Generic0X), ir.Imm32(2.0f), ir.Imm32(-1.0f));
     const IR::F32 use = ir.FPAdd(x, y);
     b.use = use.InstRecursive(), b.across = x.InstRecursive();
+    if (!noise_first)
+        b.noise = ir.FPFma(ir.GetAttribute(IR::Attribute::Generic0X), ir.Imm32(1.99500012f), ir.Imm32(0.3f)).InstRecursive();
+    ir.SetFragColor(0, 0, IR::F32{IR::Value{b.noise}});
 }
 
 int main() {
@@ -207,9 +213,12 @@ int main() {
     {   // (the ring: its hole narrowed with the eye, x times 16:9 over the shape on the hole's edge, 1 at the picture's)
         Ring b;
         build_ring(b, true);
-        const char* why = Optimization::LensEyeVertexPass(b.program);
+        const char* swirl = "unset";
+        const char* why = Optimization::LensEyeVertexPass(b.program, &swirl);
         if (why) std::fprintf(stderr, "the ring refused: %s\n", why);
+        if (swirl) std::fprintf(stderr, "the swirl refused: %s\n", swirl);
         CHECK(why == nullptr);
+        CHECK(swirl == nullptr);
         CHECK(defined_before_use(*b.program.blocks.front()));
         CHECK(b.program.info.constant_buffer_used_sizes[13] >= 0x98);
         for (const float shape : {16.0f / 9.0f, 2.37037037f, 32.0f / 9.0f}) {
@@ -220,10 +229,26 @@ int main() {
                 const float want = 0.8f * ((1.0f - w) * (16.0f / 9.0f) / shape + w);
                 if (std::fabs(x - want) > 1e-5f) std::fprintf(stderr, "shape %g weight %g: x %g, not %g\n", shape, w, x, want);
                 CHECK(std::fabs(x - want) <= 1e-5f);
+                // (the noise: u at its place in 16:9's terms, 0.5 + x shape / (16:9) / 2; u itself at 16:9)
+                const float noise = float(e(IR::Value{b.noise}));
+                const float noise_want = (0.5f + 0.5f * want * shape / (16.0f / 9.0f)) * 1.99500012f + 0.3f;
+                if (std::fabs(noise - noise_want) > 1e-5f) std::fprintf(stderr, "shape %g weight %g: noise %g, not %g\n", shape, w, noise, noise_want);
+                CHECK(std::fabs(noise - noise_want) <= 1e-5f);
+                if (shape == 16.0f / 9.0f) CHECK(std::fabs(noise - (0.9f * 1.99500012f + 0.3f)) <= 1e-5f);
             }
         }
-        Eval none{0.9f, 0.5f, 0.0f, py, 0.0f, 1.0f};   // (no sane projection: the game's x)
+        Eval none{0.9f, 0.5f, 0.0f, py, 0.0f, 1.0f};   // (no sane projection: the game's x and noise)
         CHECK(std::fabs(float(none(b.use->Arg(0))) - 0.8f) <= 1e-6f);
+        CHECK(std::fabs(float(none(IR::Value{b.noise})) - (0.9f * 1.99500012f + 0.3f)) <= 1e-5f);
+    }
+    {   // (the noise read before the ring's x is made: the ring narrowed, the noise left as the game's)
+        Ring b;
+        build_ring(b, true, Stage::VertexB, true);
+        const char* swirl = nullptr;
+        CHECK(Optimization::LensEyeVertexPass(b.program, &swirl) == nullptr);
+        CHECK(swirl != nullptr);
+        CHECK(b.noise->Arg(0).InstRecursive()->GetOpcode() == IR::Opcode::GetAttribute);
+        CHECK(defined_before_use(*b.program.blocks.front()));
     }
     for (const bool camera_bank : {false, true}) {   // (the shapes it must not take: no camera bank; a fragment program)
         Ring b;

@@ -66,8 +66,9 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
     ci.instance = dev.instance;
     ci.vulkanApiVersion = VK_API_VERSION_1_3;
     ci.pVulkanFunctions = &f;
-    // (64 MB blocks on > 8 GB cards; 32 MB on <= 8 GB cards to halve fragmentation in default heap 0 blocks)
-    ci.preferredLargeHeapBlockSize = device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? (32ull << 20) : (64ull << 20);
+    // Blocos de 32 MB em GPUs <= 8 GB ou iGPUs com small_vram_textures (16 GB UMA) para reduzir fragmentacao no heap 0.
+    const bool small_vma = device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ || dev.policy.small_vram_textures;
+    ci.preferredLargeHeapBlockSize = small_vma ? (32ull << 20) : (64ull << 20);
     return vmaCreateAllocator(&ci, &vma) == VK_SUCCESS;
 }
 
@@ -107,7 +108,9 @@ VmaPool target_images_pool() {
     if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     target_image_pool_type = type;
     const uint64_t block_size =
-        device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? std::min<uint64_t>(kImageBlock, 16ull << 20) : kImageBlock;
+        (device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ || dev.policy.small_vram_textures)
+            ? std::min<uint64_t>(kImageBlock, 16ull << 20)
+            : kImageBlock;
     VmaPoolCreateInfo pi{};
     pi.memoryTypeIndex = type;
     pi.blockSize = block_size;
@@ -555,7 +558,9 @@ bool image_requirements(const VkImageCreateInfo& ci, VkMemoryRequirements* mr) {
 }
 uint64_t target_block_bytes() {
     static const uint64_t v =
-        device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? std::min<uint64_t>(kImageBlock, 16ull << 20) : kImageBlock;
+        (device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ || dev.policy.small_vram_textures)
+            ? std::min<uint64_t>(kImageBlock, 16ull << 20)
+            : kImageBlock;
     return v;
 }
 uint32_t device_local_types() {

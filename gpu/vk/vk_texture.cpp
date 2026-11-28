@@ -412,7 +412,9 @@ uint64_t pool_cap() {
     static const uint64_t mb = [] {
         if (const char* e = getenv("RX_VK_TARGET_POOL_MB")) return (uint64_t)std::max(0, atoi(e));
         uint64_t used = 0, allowed = 0;
-        const uint64_t v = target_pool::default_mb(vram_usage(&used, &allowed) ? allowed : 0);
+        uint64_t v = target_pool::default_mb(vram_usage(&used, &allowed) ? allowed : 0);
+        // Limita o pool padrao de alvos em iGPUs de 16 GB UMA onde o heap 0 relata ~10-11 GB.
+        if (dev.policy.small_vram_textures) v = std::min<uint64_t>(v, 256);
         logf("vk: render target pool: up to %llu MB (RX_VK_TARGET_POOL_MB)", (unsigned long long)v);
         return v;
     }();
@@ -5641,6 +5643,8 @@ void compact_step(uint64_t completed) {
             uint64_t used_vram = 0, allowed_vram = 0;
             if (vram_usage(&used_vram, &allowed_vram))
                 min_free = vram_compact::default_min_free(allowed_vram);
+            // Em iGPUs de 16 GB UMA, compacta blocos de textura a partir de 128 MB livres em vez de 480-512 MB.
+            if (dev.policy.small_vram_textures) min_free = std::min<uint64_t>(min_free, 128ull << 20);
         }
         uint64_t block_bytes = 0, free_bytes = 0, kept = 0;   // (kept: the blocks made at the start, which no run gives back)
         if (!textures_pool_usage(&block_bytes, &free_bytes, &kept) ||

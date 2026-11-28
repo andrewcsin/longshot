@@ -5994,6 +5994,14 @@ void imports_give_back() {   // (pools_mu held)
     // retired imports wait; elsewhere they go back at every submission and this valve reads what it always read)
     if (retired_mode() == retired_give_back::Mode::GRACE) used = retired_give_back::settled(used, dead_import_bytes);
     if (grace) used = retired_give_back::settled(used, evicted_waiting);   // (held for their wait: given back already)
+    // Em iGPUs de heap unico (ex.: Intel Mesa ANV), system_heap_usage() retorna o uso total do heap 0
+    // (texturas, alvos, buffers e blocos livres da VMA). Medir apenas os imports vivos evita despejo
+    // continuo quando o restante da VRAM excede o teto de imports.
+    if (!system_heap_exists()) {
+        uint64_t live_imports = 0;
+        for (const auto& [lo, p] : imported) live_imports += p.hi - p.lo;
+        used = live_imports;
+    }
     const uint64_t want = retired_give_back::want(used, cap, high, low);
     // (and under Linux memory pressure, once per /proc/meminfo sample (vk_texture.cpp texture_frame): the shortfall less what is
     // on its way back already, and over one episode of pressure no more in all than its deepest shortfall: linux_pressure.h
@@ -6015,10 +6023,14 @@ void imports_give_back() {   // (pools_mu held)
     const uint64_t want_bytes = std::max(want, linux_want);
     if (!want_bytes) return;
     std::vector<std::map<uint64_t, Pool>::iterator> idle;
+    // Em iGPU de heap unico com RX_VK_BATCH=0 (~6 submits/frame), kImportIdle=600 equivale a ~5 s e pode
+    // zerar entradas em guest_pages ainda lidas indiretamente na area atual (causa de GPU hang no i915).
+    // Exigir 4x kImportIdle (2400 submits, ~20-35 s) protege pools ativos sem impedir despejo de areas antigas.
+    const uint64_t min_idle = !system_heap_exists() ? (kImportIdle * 4) : kImportIdle;
     for (auto it = imported.begin(); it != imported.end(); ++it) {
         const Pool& p = it->second;
         if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && p.last_value <= mem_completed &&
-            mem_rec_value > p.last_value + kImportIdle)
+            mem_rec_value > p.last_value + min_idle)
             idle.push_back(it);
     }
     std::sort(idle.begin(), idle.end(), [](auto a, auto b) { return a->second.last_value < b->second.last_value; });

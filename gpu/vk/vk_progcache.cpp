@@ -292,8 +292,12 @@ StoreRecord store_record() {
 }
 /// A store's folder without the separator Store::open puts at its end (a drive's root keeps it: "D:" alone is relative)
 std::string record_form(std::string folder) {
+#ifdef _WIN32
     while (folder.size() > 1 && (folder.back() == '/' || folder.back() == '\\') && !(folder.size() == 3 && folder[1] == ':'))
         folder.pop_back();
+#else
+    while (folder.size() > 1 && folder.back() == '/') folder.pop_back();   // (a backslash is a letter of the name here)
+#endif
     return folder;
 }
 void write_store_record(uint32_t id, const std::string& folder) {
@@ -301,7 +305,7 @@ void write_store_record(uint32_t id, const std::string& folder) {
     try {   // (a folder the file system's names can't hold, or no working folder to make it absolute: no record)
         std::error_code ec;
         const std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(record_form(folder)), ec);
-        if (ec) return;
+        if (ec || !p.is_absolute()) return;   // (a drive-relative D:x stays relative: no record)
         where = record_form(p.string());
     } catch (const std::exception&) {
         return;
@@ -343,11 +347,10 @@ RecordedStore open_recorded(const StoreRecord& rec) {
         };
         const int pack = at(dir / "spirv.pack", fs::file_type::regular);
         if (pack < 0) return RecordedStore::unknown;
-        if (!pack) {   // (not made again there: a store made in a folder found empty would only be another one)
-            const int here = at(dir, fs::file_type::directory);
-            const int above = here ? here : at(dir.parent_path(), fs::file_type::directory);
-            return here > 0 || above > 0 ? RecordedStore::gone : RecordedStore::unknown;
-        }
+        // (gone only when its folder is there without it: the store's files deleted, as the launcher's Free up space does. A
+        // folder not there at all (a drive or share not mounted, a folder moved) is not known. Not made again there either: a
+        // store made in a folder found empty would only be another one)
+        if (!pack) return at(dir, fs::file_type::directory) > 0 ? RecordedStore::gone : RecordedStore::unknown;
         if (!store.open(rec.folder)) return RecordedStore::unknown;
         if (store.id() != rec.id) {   // (made again since: the cache's SPIR-V is not in it)
             store.close();
@@ -399,11 +402,17 @@ void disk_init() {
         }
         // (a start that goes without the cache gives its lock back: a Longshot or a preparation started meanwhile that finds
         // the cache's store may take it)
+        // (unlocked first: the system lets a closed handle's lock go when it gets to it, so a start right after could still
+        // find it held)
         const auto let_lock_go = [&] {
 #ifdef _WIN32
-            if (held != INVALID_HANDLE_VALUE) CloseHandle(held), held = INVALID_HANDLE_VALUE;
+            if (held != INVALID_HANDLE_VALUE) {
+                OVERLAPPED ov{};
+                UnlockFileEx(held, 0, 1, 0, &ov);
+                CloseHandle(held), held = INVALID_HANDLE_VALUE;
+            }
 #else
-            if (held >= 0) close(held), held = -1;
+            if (held >= 0) flock(held, LOCK_UN), close(held), held = -1;
 #endif
         };
         const uint64_t stamp = program_cache_stamp();
@@ -494,8 +503,10 @@ void disk_init() {
             // recorded store's state not known this run. Kept as they are, for a start that names or finds that store (the
             // builder's starts name it); this one goes without the cache rather than start the file over and lose every
             // prepared program. Not a file just copied from the store's copy: a copy naming another store is of a store gone)
-            if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && !seeded &&
-                (!rec_ok || record_unknown)) {
+            // (the record taken against the head as read now: the file may have been made again since the store was chosen,
+            // by a Longshot that found no lock file it could open)
+            const bool rec_names_it = rec_ok && rec.id == head[1] && !record_unknown;
+            if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && !seeded && !rec_names_it) {
                 fclose(f);
                 logf("vk: program cache %s: its programs are in another shader store (%08x, this one %08x), which this start "
                      "did not find (%s%s): this run without the cache, the file kept as it is (LONGSHOT_SHADER_STORE names a "

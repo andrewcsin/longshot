@@ -46,6 +46,9 @@ STAMP = 0x5354414D50303031   # (program_cache_store_record_test.cpp program_cach
 MAGIC = 0x31505348           # (vk_progcache.cpp kDiskMagic)
 WINDOWS = os.name == "nt"
 RUNTIME_DIR = ""   # (main: the compiler's folder)
+# (a lookup that fails, not one that finds nothing: a folder of mode 000 does it on Linux for a user that is not root; on
+# Windows a path not found is reported as an error code too, and no folder of the test's own denies its lookup)
+NO_ACCESS_CASE = not WINDOWS and os.geteuid() != 0
 
 
 def cut(source):
@@ -176,7 +179,7 @@ def run_cases(exe, tmp):
 
     # (b2) a record of another store than the head names (its write failed after the cache moved to that store): kept
     c = Case(exe, tmp, "stale-record")
-    c.store(c.default)
+    d = c.store(c.default)
     a = c.store(c.built)
     other = c.store(c.home / "named" / "shader-store")
     before = cache_file(c.cache / "longshot_programs.bin", other)
@@ -185,6 +188,7 @@ def run_cases(exe, tmp):
     check("a stale record: the cache file's bytes as they were", (c.cache / "longshot_programs.bin").read_bytes() == before, o)
     check("a stale record: this run without the cache, the log says why", o.get("disk_on") == "0" and
           "longshot_shader_store.txt is of another store" in o["log"], o)
+    check("a stale record: its store not opened, the default tried", "(%08x, this one %08x)" % (other, d) in o["log"], o["log"])
 
     # (c) the record names a store made again since (another id in its folder): the file starts over
     c = Case(exe, tmp, "remade")
@@ -196,29 +200,50 @@ def run_cases(exe, tmp):
     check("a store made again: the file starts over", o.get("disk_on") == "1" and o.get("keys") == "0" and
           "prepared again" in o["log"], o)
 
-    # (d) the record names a folder with no store any more (the folder above it there): starts over, no store made there
+    # (d) the record names a folder that is there without its store (its files deleted): starts over, no store made there
     c = Case(exe, tmp, "gone")
     c.store(c.default)
     cache_file(c.cache / "longshot_programs.bin", 0x12345678)
     gone = c.home / "deleted" / "shader-store"
-    gone.parent.mkdir(parents=True)
+    gone.mkdir(parents=True)
+    (gone / "spirv.lock").write_bytes(b"")
     c.write_record(0x12345678, gone)
     o = c.start()
     check("a recorded store deleted: the file starts over", o.get("keys") == "0" and "prepared again" in o["log"], o)
-    check("a recorded store deleted: no store made in its folder", not gone.exists())
+    check("a recorded store deleted: no store made in its folder", not (gone / "spirv.pack").exists())
     check("a recorded store deleted: the record now names the default", c.record() and same(c.record()[1], c.default),
           c.record())
-    # (d2) ...and with nothing of its place there (a drive not mounted, a folder out of reach): not known, kept
-    c = Case(exe, tmp, "unreachable")
-    c.store(c.default)
-    before = cache_file(c.cache / "longshot_programs.bin", 0x12345678)
-    far = c.home / "unmounted" / "builder" / "shader-store"
-    c.write_record(0x12345678, far)
+    # (d2) ...its folder not there at all (a drive or share not mounted: the mount point there, the folder under it not): not
+    # known, kept; and the same when the lookup itself fails (no access: a folder of mode 000, on Linux and not as root)
+    unreach = [("not mounted", lambda c: c.home / "mnt" / "ssd" / "shader-store",
+                lambda c: (c.home / "mnt" / "ssd").mkdir(parents=True))]
+    if NO_ACCESS_CASE:
+        unreach.append(("no access", lambda c: c.home / "locked" / "shader-store",
+                        lambda c: ((c.home / "locked" / "shader-store").mkdir(parents=True), os.chmod(c.home / "locked", 0))))
+    for label, where, make in unreach:
+        c = Case(exe, tmp, "unreachable-" + label.replace(" ", "-").replace("?", ""))
+        c.store(c.default)
+        before = cache_file(c.cache / "longshot_programs.bin", 0x12345678)
+        make(c)
+        c.write_record(0x12345678, where(c))
+        o = c.start()
+        if not WINDOWS and label == "no access":
+            os.chmod(c.home / "locked", 0o755)
+        check("a recorded store out of reach (%s): the cache file's bytes as they were" % label,
+              (c.cache / "longshot_programs.bin").read_bytes() == before, o)
+        check("a recorded store out of reach (%s): the log says so" % label, "out of reach" in o["log"], o["log"])
+        check("a recorded store out of reach (%s): no store made there" % label, label == "no access" or not where(c).exists())
+
+    # (d3) the default store does not open this run (its folder is a file): kept for the next, the lock given back
+    c = Case(exe, tmp, "unopened")
+    a = c.store(c.built)
+    before = cache_file(c.cache / "longshot_programs.bin", a)
+    c.default.parent.mkdir(parents=True)
+    c.default.write_bytes(b"not a folder")
     o = c.start()
-    check("a recorded store out of reach: the cache file's bytes as they were",
-          (c.cache / "longshot_programs.bin").read_bytes() == before, o)
-    check("a recorded store out of reach: the log says so", "out of reach" in o["log"], o["log"])
-    check("a recorded store out of reach: nothing made there", not far.parent.exists())
+    check("no store opened: the cache file's bytes as they were", (c.cache / "longshot_programs.bin").read_bytes() == before, o)
+    check("no store opened: kept for the next (the old line)", "did not open" in o["log"] and o.get("disk_on") == "0", o)
+    check("no store opened: the cache's lock given back", o.get("lock_free") == "1", o)
 
     # (e) the variable names the build's store (the builder's starts): kept, the record written
     c = Case(exe, tmp, "named")
@@ -290,14 +315,24 @@ BROKEN = [
     ("the file started over when its store is found nowhere",
      "if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && !seeded &&", "if (false &&"),
     ("a copy just taken from the store kept as a cache of a store found nowhere", "!disk_zstd && !seeded &&", "!disk_zstd &&"),
+    ("a record of another store trusted at the decision",
+     "const bool rec_names_it = rec_ok && rec.id == head[1] && !record_unknown;",
+     "const bool rec_names_it = !rec.folder.empty() && !record_unknown;"),
     ("the record not read", "store_named || disk_zstd ? StoreRecord{} : store_record();", "StoreRecord{};"),
     ("the record not written", "if (disk_on && store_on) write_store_record(store.id(), store.folder());", ""),
     ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);",
      "const bool rec_ok = !rec.folder.empty();"),
     ("a store made in a recorded folder that has none",
-     "if (!pack) {   // (not made again there", "if (false) {   // (not made again there"),
-    ("a folder out of reach taken as deleted", "return here > 0 || above > 0 ? RecordedStore::gone : RecordedStore::unknown;",
-     "return RecordedStore::gone;"),
+     "if (!pack) return at(dir, fs::file_type::directory) > 0 ? RecordedStore::gone : RecordedStore::unknown;",
+     "if (false) return RecordedStore::unknown;"),
+    ("a folder out of reach taken as deleted",
+     "if (!pack) return at(dir, fs::file_type::directory) > 0 ? RecordedStore::gone : RecordedStore::unknown;",
+     "if (!pack) return RecordedStore::gone;"),
+    ("a lookup that failed taken as no store", "if (pack < 0) return RecordedStore::unknown;",
+     "if (pack < 0) return RecordedStore::gone;",
+     NO_ACCESS_CASE),
+    ("the lock kept when no store opened",
+     "the next\", path.c_str(), head[1]);\n                let_lock_go();\n", "the next\", path.c_str(), head[1]);\n"),
     ("the lock kept by a start without the cache", "                let_lock_go();\n                return;\n            }\n            // (records naming a store that is gone",
      "                return;\n            }\n            // (records naming a store that is gone"),
     ("a relative folder recorded as given", "where = record_form(p.string());", "where = record_form(folder);"),
@@ -320,7 +355,10 @@ def main():
         if bad:
             raise SystemExit("FAIL:\n  " + "\n  ".join(bad))
         if not args.no_variants:
-            for i, (what, old, new) in enumerate(BROKEN):
+            for i, (what, old, new, *runs) in enumerate(BROKEN):
+                if runs and not runs[0]:
+                    print("broken variant not run here (its case needs Linux and a user that is not root): " + what)
+                    continue
                 if text.count(old) != 1:
                     raise SystemExit("FAIL: broken variant '%s': its text is not once in the cut: %s" % (what, old))
                 exe = build(args.cxx, text.replace(old, new), Path(tmp) / ("broken%d" % i))

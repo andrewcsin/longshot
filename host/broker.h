@@ -63,4 +63,7 @@ int hos_broker_win_listen(const char *name, const char *user_sid, const char *co
 int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, const void *container_sid, const char *game_dir);
 /* whether a client of the job's own ever reached the broker */
 int hos_broker_win_reached(void);
+/* (the confined game, host/hos_file_windows.c) one BROKER_FILE request (host/broker_files.h) on the file channel: the
+   reply's result, its data in out (*out_n bytes); -1 no broker or no answer */
+int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n);
 #endif

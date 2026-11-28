@@ -62,6 +62,7 @@
 #include <wchar.h>
 #include "pad_broker.h"
 #include "sandbox_win_plan.h"
+#include "broker_files_windows.h"   /* (BROKER_FILE: the confined game's files, opened here and handed over) */
 
 void hos_log(const char *fmt, ...);
 
@@ -252,6 +253,39 @@ int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *
     return 1;
 }
 
+/* The file channel: a connection of its own for BROKER_FILE (host/hos_file_windows.c), made at its first use. A request
+   and its reply are one TransactNamedPipe (no polling: the broker answers an open at once, and a game's start opens many
+   files); a broker gone breaks the pipe, and the call fails */
+static HANDLE files = INVALID_HANDLE_VALUE;
+static SRWLOCK files_lock = SRWLOCK_INIT;
+int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n) {
+    *out_n = 0;
+    if (!getenv("LONGSHOT_BROKER_PIPE")) return -1;
+    AcquireSRWLockExclusive(&files_lock);
+    if (files == INVALID_HANDLE_VALUE) {
+        static SRWLOCK greet = SRWLOCK_INIT;
+        static ULONGLONG retry;
+        if (GetTickCount64() >= retry && !connect_pipe(&files, &greet, NULL, 0)) retry = GetTickCount64() + 1000;
+    }
+    int r = -1;
+    uint8_t *frame = files != INVALID_HANDLE_VALUE ? (uint8_t *)malloc(BUF_CAP) : NULL, *back = frame ? (uint8_t *)malloc(BUF_CAP) : NULL;
+    const size_t fn = back ? broker_frame_put(frame, BUF_CAP, BROKER_FILE, payload, n) : 0;
+    DWORD got = 0;
+    if (fn && TransactNamedPipe(files, frame, (DWORD)fn, back, BUF_CAP, &got, NULL)) {
+        BrokerFrame f;
+        if (broker_frame_parse(back, got, 0, 1, &f) == BROKER_PARSE_OK && f.type == (BROKER_FILE | BROKER_REPLY) && f.length >= 4 &&
+            f.length - 4 <= out_cap) {
+            r = (int)broker_le32(f.payload);
+            memcpy(out, f.payload + 4, f.length - 4);
+            *out_n = f.length - 4;
+        }
+    }
+    if (r < 0 && files != INVALID_HANDLE_VALUE) CloseHandle(files), files = INVALID_HANDLE_VALUE;
+    ReleaseSRWLockExclusive(&files_lock);
+    free(frame), free(back);
+    return r;
+}
+
 /* path made whole (GetFullPathNameW) as UTF-8: malloc'd, NULL when it cannot be or is longer than BROKER_URL_MAX */
 static char *whole_path(const char *path) {
     wchar_t *w = wide_of(path), whole[MAX_PATH * 4];
@@ -383,6 +417,7 @@ int hos_broker_open(const char *what) {
 typedef struct {
     HANDLE pipe, process;   /* the client's instance of the pipe, its process (to duplicate handles into) */
     volatile LONG live;
+    BfileRate files;        /* (BROKER_FILE's rate, this connection's) */
 } Client;
 
 static Client clients[CHANNELS_MAX];
@@ -768,7 +803,8 @@ static DWORD WINAPI client_thread(void *arg) {
             broker_put32(back, BROKER_VERSION);
             broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) |
                                        (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
-                                       (1u << BROKER_TRUST) | (game_client ? 1u << BROKER_PADS : 0u));
+                                       (1u << BROKER_TRUST) | (game_client ? 1u << BROKER_PADS : 0u) |
+                                       (bfw_root_count() ? 1u << BROKER_FILE : 0u));
             reply(cl->pipe, f.type, BROKER_OK, back, 8);
             break;
         }
@@ -797,11 +833,17 @@ static DWORD WINAPI client_thread(void *arg) {
             break;
         }
         case BROKER_TRUST: reply(cl->pipe, f.type, trust_record(f.payload, f.length), NULL, 0); break;
+        case BROKER_FILE:
+            r = bfw_serve(cl->process, &cl->files, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);
+            reply(cl->pipe, f.type, r, out, n);
+            if (r == BROKER_E_FRAME) goto gone;   /* (a request no Windows call makes: the channel is done) */
+            break;
         default:   /* (BROKER_CHANNEL: a side channel connects by name; BROKER_DBUS_PROXY: Linux's bus) */
             reply(cl->pipe, f.type, f.length ? BROKER_E_FRAME : BROKER_E_POLICY, NULL, 0);
             break;
         }
     }
+gone:
     hos_pad_broker_release(pads);
     free(buf), free(out);
     DisconnectNamedPipe(cl->pipe);   /* (no FlushFileBuffers: a client that stopped reading would hold this thread) */
@@ -865,6 +907,7 @@ static DWORD WINAPI listen_thread(void *arg) {
             continue;
         }
         clients[slot].pipe = next, clients[slot].process = process;
+        memset(&clients[slot].files, 0, sizeof clients[slot].files);
         InterlockedExchange(&reached, 1);
         InterlockedIncrement(&live_clients);
         HANDLE t = CreateThread(NULL, 0, client_thread, &clients[slot], 0, NULL);

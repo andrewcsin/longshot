@@ -57,6 +57,7 @@ static void mouse_capture(int on) { mouse_captured = on; }
 static void set_fullscreen(int on) { fullscreen = on, fullscreen_set++; }
 static int hos_text_focus(void) { return 0; }
 static void text_key(const HosSdlEvent *e) { (void)e; }
+static void hos_log(const char *fmt, ...) { (void)fmt; }   /* (the keys' part logs the bridge's presses: no log here) */
 
 @KEYS@
 

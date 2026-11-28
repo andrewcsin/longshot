@@ -44,6 +44,7 @@ ALLOWED_SPANS = re.compile("|".join((
     r"NV_USen_Custom_" + _Z + r"\w*",  # the game's voice files' names
     r"Item_\w*" + _Z + r"\w*",        # the game's item keys
     r"GONE\((?:HOS|RX_VK)_O{2}T\w*",  # switches gone: kept so a player who still sets one is told
+    r"`HOS_O{2}T_[A-Z_*]*`",          # those switches in switches.md's list of the gone ones, by the names players set
 )))
 
 SKIP_DIRS = {".git", ".jj", "third_party", "node_modules", "target", "work", ".venv", "dist", "__pycache__"}

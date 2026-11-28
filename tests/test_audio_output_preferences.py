@@ -62,7 +62,10 @@ def main():
         subprocess.run(command + ['-o', str(executable)], check=True)
         (game/'image.bin').write_text('synthetic fixture marker', encoding='utf-8')
         (profile/'settings').mkdir()
-        files = {game/'settings.toml': '["system/audio"]\naudio_output_device_id = "from-game"\n',
+        (game/'settings').mkdir()
+        # (without a profile the game folder's settings/settings.toml: host/options_path.c game_settings, which moves a
+        # settings.toml beside the game, from before the folder, in; checked below)
+        files = {game/'settings'/'settings.toml': '["system/audio"]\naudio_output_device_id = "from-game"\n',
                  profile/'settings'/'settings.toml': '["system/audio"]\naudio_output_device_id = "from-profile"\n',
                  other/'settings.toml': '["system/audio"]\naudio_output_device_id = "from-user"\n',
                  temp/'override.ini': 'audio_output_device_id=from-override\n'}
@@ -87,8 +90,14 @@ def main():
         for path, original in baseline.items():
             assert path.read_bytes() == original, 'Preference lookup must not modify settings'
         assert not (temp/'missing-profile').exists()
+        # (a settings.toml beside the game from before its settings/ folder: moved in once, then read from there)
+        (game/'settings'/'settings.toml').unlink()
+        (game/'settings.toml').write_text('["system/audio"]\naudio_output_device_id = "from-before"\n', encoding='utf-8')
+        run('from-before')
+        assert not (game/'settings.toml').exists() and (game/'settings'/'settings.toml').exists(), 'moved into settings/'
+        run('from-before')
     print('PASS: startup output preference follows the profile\'s settings.toml (not --user, not HOS_OPTIONS_FILE), the game '
-          'folder\'s without a profile, and missing/empty paths')
+          'folder\'s settings/settings.toml without a profile (one beside the game moved in), and missing/empty paths')
 
 
 if __name__ == '__main__':

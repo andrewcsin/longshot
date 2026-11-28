@@ -28,7 +28,7 @@ def main():
     source = (a.source / "gpu/vk/vk_paint.cpp").read_text(encoding="utf-8")
     texture = block(source, "struct Texture {") + ";\n"
     state = between(source, "uint64_t retired_value()", "void reap(bool all)")
-    actual = "\n".join(block(source, marker) for marker in ["void pixels(", "bool upload(", "void reap(bool all)"])
+    actual = "\n".join(block(source, marker) for marker in ["void pixels(", "bool give_set(", "bool upload(", "void reap(bool all)"])
     internal = (a.source / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
     replay = (a.source / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     slots_max = re.search(r"constexpr int kPresentSlotsMax = (\d+);", internal)

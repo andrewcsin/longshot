@@ -844,7 +844,6 @@ void pixels(const Texture& tex, int x, int y, int w, int h, unsigned char* dst) 
         }
     }
 }
-/// tex made on the GPU (its whole) or its changed rects copied in, on cmd. False: it could not be (nothing recorded)
 /// tex's descriptor set, made and written; false: none to be had now (the pool spent, as by sets of released textures
 /// that still wait their kFramesLater presents): its draws are left out, the others drawn, and it is asked again next frame
 bool give_set(Texture& tex) {
@@ -863,6 +862,7 @@ bool give_set(Texture& tex) {
     return true;
 }
 
+/// tex made on the GPU (its whole) or its changed rects copied in, on cmd. False: it could not be (nothing recorded)
 bool upload(VkCommandBuffer cmd, Texture& tex) {
     const bool create = !tex.up;
     if (!create && tex.image && !tex.set) give_set(tex);   // (none at its creation: tried again)

@@ -131,10 +131,7 @@ bool mic_testing = false;
 int mic_levels[2] = {}, mic_test_state = 0;
 std::atomic<bool> open_now{true};
 int page = 0, calls, enabled_seen, gain_seen;
-// (the page the menu system mod reads rows of, and when: menu_decl_state's note)
-int64_t now_ns = 1000000000;
-int64_t mods_now_ns() { return now_ns; }
-std::atomic<int64_t> page_read_ns{1000000000};
+// (the page the menu system mod shows, as the game tells it when it moves: LS_ACTION_PAGE)
 std::mutex page_read_mu;
 std::string page_read = "audio";
 struct { int mic = 1, microphone_gain = 100; } opts;
@@ -153,8 +150,7 @@ int main() {
     mic_test_tick(false); assert(!mic_testing && !enabled_seen && !mic_levels[1]);
     mic_testing = true; open_now = false; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
     open_now = true; mic_testing = true; page_read = "graphics"; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
-    page_read = "audio"; mic_testing = true; now_ns += 1000000000; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
-    now_ns = page_read_ns; mic_testing = true; page = 1; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
+    page_read = "audio"; mic_testing = true; page = 1; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
     page = 0; mic_testing = true; opts.mic = 0; mic_test_tick(true); assert(!mic_testing && !enabled_seen);
     opts.mic = 1; mic_test_tick(true); assert(!mic_testing); // restoring a device does not restart a test
     host = nullptr; mic_testing = true; mic_test_tick(true); assert(!mic_testing && !mic_test_state);

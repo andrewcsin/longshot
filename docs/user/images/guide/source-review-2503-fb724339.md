@@ -19,4 +19,4 @@ The inputs that both sides changed, recorded at the merge (`scripts/check_guide_
 | `gpu/vk/vk_temporal.h` | #2503: `TemporalFrame::nr_scale`; `main`: since #2503's base |
 | `scripts/screenshots/menu.cpp` | #2503: the fixture's DLSS 5 stand-ins; `main`: #2411's game rows in the fixture |
 
-`gpu/vk/oot_cheat_items.h` left the list: #2411 moved it to `game/oot_cheat_items.h`, which `main`'s review records.
+The cheat items' header in `gpu/vk/` left the list: #2411 moved it into `game/`, which `main`'s review records.

@@ -118,6 +118,7 @@ void submit() {
     }
     pending.clear();
 }
+static void logf(const char*, ...) {}   // (give_set's line, once: no log here)
 /* UPLOADER */
 static std::vector<uint8_t> pattern(unsigned w,unsigned h,bool alpha,unsigned seed) {
     std::vector<uint8_t> px((size_t)w*h*(alpha?1:4));
@@ -194,6 +195,17 @@ int main(int argc,char**argv) {
         const unsigned bpp=alpha?1:4;
         for(auto& r:rects) for(int y=r.y;y<r.y+r.h;y++) for(int x=r.x;x<r.x+r.w;x++)
             for(unsigned ch=0;ch<bpp;ch++) expected[((size_t)y*8+x)*bpp+ch]=tex.pixels[((size_t)y*8+x)*bpp+ch];
+    }
+    if(mode=="failure-descriptor") {   // (no set to be had, the pool spent: the image is uploaded, its draws wait for one)
+        fault="descriptor"; srgb_target=alpha;
+        require(upload({},tex),"a texture with no descriptor set is still uploaded");
+        require(tex.up && tex.image && tex.view && !tex.set && pending.size()==1,"no set: uploaded, only its draws wait");
+        fault.clear();
+        require(upload({},tex) && tex.set && pending.size()==1,"its set made at the next upload, nothing copied again");
+        VkImage image=pending[0].image; submit();
+        require(images.at(image).bytes==expected,"GPU must see the texture's bytes");
+        finish(tex); std::puts("PASS: production UI texture upload visibility and failure/retirement controls");
+        return 0;
     }
     if(mode.rfind("failure-",0)==0) {
         fault=mode.substr(8);

@@ -28,8 +28,18 @@ The builder is Longshot (`Longshot.exe`, `Longshot`): it is the program a player
 starts the game process (`builds/<build>/longshot-game[.exe]`). Started any other way, the game process says so
 and ends before anything of it runs ([build](build.md#only-the-builder-starts-the-game)). The game ends with the
 builder: `PR_SET_PDEATHSIG` on Linux, the builder's kill-on-close job on Windows (the game no longer breaks away from
-it), and the channel's end closing. The sandbox below is still applied by the game process itself (Linux) or its
-first process (Windows); moving it, and the broker, into the builder is the next step
+it), and the channel's end closing.
+
+**Who confines it.** On Linux from Landlock ABI 9 (kernel 7.1), the builder: it finds the same folders and files and
+makes the same rules as the game would (`builder/crates/build-core/src/sandbox_linux.rs`, a port of
+`host/sandbox_plan.h`'s rules), adds them to a ruleset before it forks, and between the fork and the exec only sets
+`no_new_privs` and restricts the child to the ruleset. It starts [the broker](#the-broker) itself, outside that, and
+hands the game its end (`LONGSHOT_BROKER_FD`) and the folder of the session bus's filter (`LONGSHOT_BUS_DIR`). The game
+is told `LONGSHOT_SANDBOX_BY_BUILDER=<ABI>`, checks with the kernel that it is confined (the root folder is refused to
+it), and only adds its seccomp filter. Below ABI 9 the game still confines itself as below: [the private
+folders](#the-private-folders) need a namespace made before Landlock, which refuses a mount once in place. So does a
+start the builder could not confine (the log says why), and `HOS_SANDBOX=0` leaves both off. On Windows the game's
+first process still confines it; moving that, and the rest of the broker, into the builder is the next step
 (`docs/dev/reference/build.md`, "The game's channel to its builder").
 
 ## Turning it on or off
@@ -189,8 +199,8 @@ table above, and `tests/test_sandbox_linux.py` checks both. On Windows nothing i
 
 ## The broker
 
-A small process the game starts just before it confines itself (`longshot --broker`), outside the sandbox, without the
-game's `LD_PRELOAD`, and not dumpable (no other process of yours can read its memory). It holds what the confined game may
+A small process started just before the game is confined (`longshot --broker`: by the builder from Landlock ABI 9,
+else by the game), outside the sandbox, without the game's `LD_PRELOAD`, and not dumpable (no other process of yours can read its memory). It holds what the confined game may
 not, and nothing more:
 
 - **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
@@ -577,8 +587,11 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   second process made to see every native open refused).
   A confined game Windows could not load: `host/sandbox_win_diag.h` (the decisions and the report, plain C) and
   `host/sandbox_diag_windows.c` (the debug loop, run under Wine by `tests/test_sandbox_diag_wine.py`).
-- `host/sandbox_linux.c`: finds the folders and files, makes the ones the rules name, applies the plan, keeps the log
-  lines. `host/sandbox_private.h`: the private folders below ABI 9 (the namespace, made by a helper process and joined);
+- `builder/crates/build-core/src/sandbox_linux.rs`: the builder's side from ABI 9 (the rules ported from
+  `host/sandbox_plan.h`, the folders found, Landlock applied in the child before its exec, the broker started); its
+  unit tests mirror the plan's. A rule changed in one changes in the other.
+- `host/sandbox_linux.c`: finds the folders and files, makes the ones the rules name, applies the plan (below ABI 9, or
+  where the builder could not), keeps the log lines; `builder_confined` is what is left when the builder confined it. `host/sandbox_private.h`: the private folders below ABI 9 (the namespace, made by a helper process and joined);
   their decisions (the folders hidden, the paths bound back, the session bus's address, the gate, the held reason) are
   `host/sandbox_plan.h`'s `sbx_private_*`, and `tests/test_sandbox_linux.py` runs the real namespace in a child process
   over folders of its own where the system allows one. `tests/test_sandbox_linux.py` builds it over a stand-in kernel; `tests/test_sandbox_save_folders.py` holds the

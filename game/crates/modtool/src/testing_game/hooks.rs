@@ -456,6 +456,22 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 Some(FlagValue::Text(t)) => json!(t),
             })
         }
+        "playSong" => {
+            // (as the ocarina's site tells a recognised song: the bound flags set at once, songPlayed at the next frame)
+            let name = str_of(&a["song"], "playSong(song): the song")?;
+            let song = api::bindings::Song::ALL.iter().position(|s| s.name() == name).ok_or_else(|| {
+                format!("playSong(\"{name}\"): no song by that name (zeldasLullaby, sunsSong, preludeOfLight, ...)")
+            })?;
+            let sung = match a["source"].as_str() {
+                Some("buttons") => false,
+                Some("microphone") => true,
+                other => {
+                    return Err(format!("playSong(song, {{ source }}): \"buttons\" or \"microphone\", not {other:?}"));
+                }
+            };
+            game_core::ocarina::tell(game_core::ocarina::Song { song: song as u8, sung });
+            Ok(J::Null)
+        }
         "revoke" | "grant" => {
             let on = op == "grant";
             for p in names(a) {

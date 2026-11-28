@@ -36,6 +36,13 @@ pub extern "C" fn game_note_kind() -> c_int {
     game_core::video::note_kind()
 }
 
+/// One controller read for the ocarina's songs (`host/nn_hid.c` `oc_track`): the five note buttons held in the word the
+/// game reads, and whether the game listens on the microphone now ([`game_core::ocarina::notes`]). The input thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_ocarina_notes(held: u64, mic: c_int) {
+    game_core::ocarina::notes(held, mic != 0);
+}
+
 // ---- the frame (host/nn_vi.c, host/hos_thread.c) ----
 
 /// The host's `GetSystemTick` was called (`host/hos_thread.c`), returning to `lr` with `x19` as the caller left it:

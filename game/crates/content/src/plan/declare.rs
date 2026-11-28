@@ -1448,8 +1448,19 @@ fn sound_ok(c: &Content, d: &Json) -> R<String> {
 fn flag_ok(c: &Content, src: Src<'_>) -> Result<String, DeclareError> {
     let d = src.json;
     let invalid = |why: String| DeclareError::Invalid { why };
-    only(d, &["id", "kind", "default", "values", "reset", "saved"], "a flag").map_err(invalid)?;
+    only(d, &["id", "kind", "default", "values", "reset", "saved", "bind"], "a flag").map_err(invalid)?;
     let id = str_field(d, "id").unwrap_or_default();
+    if let Some(bind) = d.get("bind") {
+        if !bind.as_str().is_some_and(|b| super::BINDS.contains(&b)) {
+            return Err(invalid(format!(
+                "a flag's \"bind\" is one of {} (what Longshot keeps it set to)",
+                super::BINDS.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(", ")
+            )));
+        }
+        if str_field(d, "kind") != Some("bool") {
+            return Err(invalid("a flag with \"bind\" is a bool (Longshot sets it true or false)".to_owned()));
+        }
+    }
     let mut name = format!("{}.{id}", c.word);
     let saved = d.get("saved");
     if saved.is_some_and(|s| s.as_bool().is_none()) {

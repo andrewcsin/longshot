@@ -716,6 +716,12 @@ items; Longshot reads and writes the flag of that game name, your word and the i
 `reset` (optional) is the game's `ResetTypeValue` bits: which of the game's resets set the flag back to its default. What
 each bit means is not known; leave it out (0: no reset) or copy the bits of a game flag that behaves as you want.
 
+`bind` (optional, a `bool` only) has Longshot keep the flag set to something it knows, at the moment the game knows it,
+on the game's own thread: an event flow can branch on it with nothing waiting on your script. `"ocarina.sung"` is set
+as the ocarina recognises a song, before the flow goes on with it: true when it was heard (the microphone), false when
+it was played on the note buttons ([Songs](game-events.md#songs)). A game build without the song's hook site sets
+nothing (`has("game.songPlayed")` is false).
+
 **Not saved.** A flag of yours lives from the game's start until it quits, the same in every slot: the game never writes
 it into a save. For a value kept with the playthrough, use [`storage.save.flags`](storage.md#save-flags) (kept beside the
 save, the game never reads it), or, for one of your placements, a saved flag (below).

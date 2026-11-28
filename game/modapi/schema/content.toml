@@ -266,6 +266,11 @@ export type ContentFlag = {
   readonly values?: readonly string[];
   /** The game's ResetTypeValue bits, copied from a game flag the mod wants it reset with (0, none, when left out). */
   readonly reset?: number;
+  /** What Longshot keeps the flag set to, at the moment the game knows it, for the game's own event flows to branch on
+   *  (a `bool` only): `"ocarina.sung"` is set when the ocarina recognises a song, before the event flow goes on with it,
+   *  true when it was heard (the microphone) and false when it was played on the note buttons
+   *  (docs/modding/game-events.md#songs). Left out, only the game and the mod change it. */
+  readonly bind?: "ocarina.sung";
 };
 export type ContentText = {
   /** The message file in each language's text archive: `ActorMsg/PouchContent.msbt` (or one of `messages`). */
@@ -479,9 +484,11 @@ start until it quits, the same in every slot (docs/modding/content.md#flags). A 
 `storage.save.flags`, or, for one of the mod's placements, a `bool64` flag with `saved: true`: the placement's done \
 flag, by its id, kept in the save as the game's own placements' are (a chest that stays open), which needs the \
 permission `save.flags`. **Preview**: `has("content.flag.saved")` is false until a game run shows a save keeping it, an \
-older save loading with it unset, and a save made with it loading without the mod (docs/modding/content.md#saved-flags)."""
+older save loading with it unset, and a save made with it loading without the mod (docs/modding/content.md#saved-flags). \
+A `bool` flag may be bound to something Longshot knows (`bind`): Longshot sets it the moment the game knows it, on the \
+game's own thread, so an event flow can branch on it with nothing waiting on the mod's script."""
 params = [
-  { name = "def", type = "value", doc = "The flag: `{ id, kind, default?, values?, reset?, saved? }` (docs/modding/content.md#flags)" },
+  { name = "def", type = "value", doc = "The flag: `{ id, kind, default?, values?, reset?, saved?, bind? }` (docs/modding/content.md#flags)" },
 ]
 ts = "flag(def: ContentFlag): string"
 returns = { type = "string", doc = "The flag's game name, such as `M1a2b3c4d.ChestOpened`; a `bool64` flag's key, its placement's id (`0x...`)." }

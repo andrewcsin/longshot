@@ -880,6 +880,14 @@ pub fn note_wait_start(g: &GuestCtx<'_>) {
     let kind = g.w(1) as i32;
     NOTE_KIND.store(kind, Ordering::Release);
     note_arm(kind);
+    // (a new try at a song: crate::ocarina tells how it is played)
+    crate::ocarina::try_started();
+}
+
+/// The note wait set as a site would (the ocarina's tests).
+#[cfg(test)]
+pub(crate) fn force_note_wait_for_tests(w: NoteWait) {
+    NOTE_WAIT.store(w as u8, Ordering::Release);
 }
 
 /// `ocarina.waitStart`.

@@ -890,6 +890,10 @@
         const v = call("flag", name);
         return v === null ? undefined : v;
       },
+      playSong(song, { source } = {}) {
+        call("playSong", { song, source: source ?? "buttons" });
+        return self();
+      },
       revoke(...permissions) {
         call("revoke", permissions);
         return self();

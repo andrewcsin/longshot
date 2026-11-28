@@ -175,6 +175,18 @@ impl Services {
         self.content.borrow_mut().added.insert(id.clone(), c);
     }
 
+    /// The game's hashes of the running mods' content flags bound to `to` (`content.flag`'s `bind`, such as
+    /// `"ocarina.sung"`), by mod id, each mod's in its declarations' order.
+    pub(crate) fn content_binds(&self, to: &str) -> Vec<u32> {
+        let s = self.content.borrow();
+        let running = self.running.borrow();
+        s.added
+            .iter()
+            .filter(|(id, _)| running.contains_key(*id))
+            .flat_map(|(_, c)| c.binds().filter(|(_, b)| *b == to).map(|(name, _)| super::game::flag_hash(name)))
+            .collect()
+    }
+
     /// The running stage ends with nothing kept: its module failed.
     pub fn content_abort(&self) {
         self.content.borrow_mut().running = None;

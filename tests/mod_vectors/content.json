@@ -1260,6 +1260,67 @@
    }
   },
   {
+   "name": "a flag bound to how a song was played (bind): a bool, and refusals",
+   "mod": "local/chest-flags",
+   "game": {
+    "mals": [],
+    "tables": {}
+   },
+   "decls": [
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Sung",
+      "kind": "bool",
+      "bind": "ocarina.sung"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Count",
+      "kind": "int",
+      "bind": "ocarina.sung"
+     }
+    },
+    {
+     "kind": "flag",
+     "def": {
+      "id": "Odd",
+      "kind": "bool",
+      "bind": "ocarina.played"
+     }
+    }
+   ],
+   "results": [
+    {
+     "result": "Mcc08c4f8.Sung"
+    },
+    {
+     "error": "a flag with \"bind\" is a bool (Longshot sets it true or false)"
+    },
+    {
+     "error": "a flag's \"bind\" is one of \"ocarina.sung\""
+    }
+   ],
+   "outputs": {
+    "plan.json": {
+     "content": 1,
+     "mod": "local/chest-flags",
+     "decls": [
+      {
+       "kind": "flag",
+       "def": {
+        "id": "Sung",
+        "kind": "bool",
+        "bind": "ocarina.sung"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
    "name": "the actor kit: components through files, relative values, add, remove, scripts and a tree",
    "mod": "local/actor-kit",
    "defaultLanguage": "USen",

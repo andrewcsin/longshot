@@ -23,12 +23,20 @@ int framegen_restart_value(int v);
 /// (longshot) At the start, where the Frame generation row takes a restart (vk_main.cpp create_device: the replay's queue's
 /// global priority follows it with the Game queue priority row at Low and NVIDIA's driver on Windows, and the device keeps
 /// it; with the row at Off, the default, never): from then on turning frame generation on or off, from a fixed multiplier
-/// to Off or Auto or back, waits for the restart as the row says; a change within either runs at once
+/// to Off or Auto or back, waits for the restart as the row says; a change within either runs at once. Not while NVIDIA
+/// Streamline makes DLSS FG's frames (vk_dlssg.h dlssg_active): they follow the row as it is, so each change runs at once
+/// (framegen_running) and the row takes no restart for it (framegen_restart_now); the replay's queue keeps the level it
+/// was made with until the next start. Should Streamline give up during the run, the hold is back from what ran then
 void framegen_hold();
 /// (longshot) The Insert menu's Frame generation as it runs: opts.framegen, or after framegen_hold, while the menu's value is
-/// of another kind than the start's (framegen_restart_value), the last of the start's kind it had. What the renderer reads
-/// to run it (framegen_now, framegen_on, the FPS counter); the row, the options file and the restart read the setting
+/// of another kind than the start's (framegen_restart_value) and Streamline does not make the frames, the last value it
+/// ran at. What the renderer reads to run it (framegen_now, framegen_on, the FPS counter); the row, the options file and
+/// the restart read the setting
 int framegen_running();
+/// (longshot) Frame generation's row's restart_value in the game (menu/framegen.cpp): framegen_restart_value, but the
+/// start's kind while Streamline makes the frames after framegen_hold, so the row's restart is not pending for the
+/// replay's queue then (Fixed to Off takes none under Streamline, as its own restart has it: vk_dlssg.h dlssg_restart_needed)
+int framegen_restart_now(int v);
 /// (longshot) Each present: frame generation off for 120 presents lets its images go (the built-in interpolation's two frames, its
 /// sets of made frames and their lumas and flows: about 112 MB at 2560x1440 2x, 823 MB at 4K 8x; FSR 3.1's frame interpolation's
 /// images too, also while another one is chosen). They were let go only when the window's size changed, so a player who tried it

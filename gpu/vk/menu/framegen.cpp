@@ -240,6 +240,14 @@ const char* tx_fps_cap(int v) {
 /// priority, as do 2x to 8x. Turned from one kind to the other, frame generation waits for the restart too (vk_framegen.cpp
 /// framegen_hold, framegen_running); a change within a kind runs at once)
 int framegen_restart_value(int v) { return v >= 2 ? 1 : 0; }
+#ifndef MENU_LAYOUT_ONLY
+/// (The row's restart_value in the game: framegen_restart_value, but none of the replay's queue's restart while NVIDIA
+/// Streamline makes DLSS FG's frames: they follow the row at once, so Fixed to Off takes none there, as vk_framegen.cpp
+/// framegen_restart_now has it. The layout-only build has no Streamline: framegen_restart_value)
+constexpr auto framegen_row_restart = framegen_restart_now;
+#else
+constexpr auto framegen_row_restart = framegen_restart_value;
+#endif
 
 MENU_MODULE(framegen) {
     menu::tab("graphics")
@@ -258,7 +266,7 @@ MENU_MODULE(framegen) {
               .on_change = MENU_HOOK([](int v) {
                   if (v >= 2) fg_last_fixed = std::clamp(v, 2, 8);
               }),
-              .restart_value = framegen_restart_value})
+              .restart_value = framegen_row_restart})
         .row({.key = "frame_generation_multiplier",
               .label = "Frame generation multiplier",
               .help = "How many total frames are shown for each of the game's when Frame generation is Fixed. With NVIDIA DLSS Frame "

@@ -1198,9 +1198,15 @@ void framegen_hold() {
 int framegen_running() {
     const int v = opts.framegen, kind = held_kind.load(std::memory_order_relaxed);
     if (kind < 0) return v;
-    if (framegen_restart_value(v) != kind) return held_last.load(std::memory_order_relaxed);   // (waits for the restart)
+    // (NVIDIA Streamline makes the frames, from the row as it is: vk_dlssg.cpp rows_now. No hold then: each change runs at
+    // once, and the last value seen is what ran, should Streamline give up during the run and the hold come back)
+    if (framegen_restart_value(v) != kind && !dlssg_active()) return held_last.load(std::memory_order_relaxed);   // (waits)
     if (held_last.load(std::memory_order_relaxed) != v) held_last.store(v, std::memory_order_relaxed);
     return v;
+}
+int framegen_restart_now(int v) {
+    const int kind = held_kind.load(std::memory_order_relaxed);
+    return kind >= 0 && dlssg_active() ? kind : framegen_restart_value(v);   // (Streamline's: as the start's, nothing pending)
 }
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)

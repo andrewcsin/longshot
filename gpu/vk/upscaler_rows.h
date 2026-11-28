@@ -333,6 +333,14 @@ inline float upscale_lod_bias_for(int upscaler, int share, float offset) {
 /// provider with the hook installed; it has nothing to choose while the Upscaler is not FSR 4, or RX_VK_FSR4_MODEL is set
 enum { FSR4_MODEL_AUTO = 0, FSR4_MODEL_LITE = 1, kFsr4Models = 2 };
 inline bool fsr4_model_shown(bool fsr4_ok, bool lite_available) { return fsr4_ok && lite_available; }
+/// Whether a change of the row waits for a restart. On Linux the row is fsr4up-vk's, which takes its network from the
+/// environment, and that is written once, before the game's threads run (host/hos_main.c fsr4up_model_choose); on
+/// Windows the hook answers at each context and the row is live.
+#ifdef _WIN32
+inline constexpr bool kFsr4ModelRestart = false;
+#else
+inline constexpr bool kFsr4ModelRestart = true;
+#endif
 inline bool fsr4_model_fixed(int upscaler, bool env_set) { return !is_fsr4(upscaler) || env_set; }
 
 /// The DLSS model row (opts.dlss_model, saved as dlss_model): which of NVIDIA's networks DLSS and DLAA draw with, by its

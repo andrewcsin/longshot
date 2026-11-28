@@ -474,7 +474,7 @@ def cut(source):
     text = (source / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     probe = between(text, "constexpr int kProbeSlots = 32",
                     "}  // namespace\n// doc: docs/dev/reference/architecture.md#frame-generations-presents", "vk_replay.cpp")
-    present = between(text, "bool source_srgb, bool allow_scale, OutputTrialSource trial) {\n",
+    present = between(text, "bool source_srgb, bool allow_scale, OutputTrialSource trial, VkFormat framegen_format) {\n",
                       "\nbool present_commit(const PendingPresent& p) {", "vk_replay.cpp")
     stamps = re.findall(r"^\s*(probe_copy_stamp\([^;]*\);)", present, re.M)
     if len(stamps) != 1:

@@ -54,6 +54,9 @@ FIXTURE = r'''#include <algorithm>
 #if __has_include("guest_holes.h")
 #include "guest_holes.h"
 #endif
+#if __has_include("cxx_escape.h")
+#include "cxx_escape.h"   /* (the check's helper threads: fork_join) */
+#endif
 /* (the renderer around upload_all_zero, stood in for) */
 typedef uint32_t VkFlags;
 enum VkImageType { VK_IMAGE_TYPE_2D = 1, VK_IMAGE_TYPE_3D = 2 };
@@ -152,8 +155,10 @@ int main(int argc, char** argv) {
     Texture tex;
     tex.gpu = at;
     const uint64_t before = backed(fd);
-    const bool zero = upload_all_zero(tex, total, nullptr, false);
+    bool checked = false;   /* (whether it looked at the storage at all: always here, a live 32 MB and more) */
+    const bool zero = upload_all_zero(tex, total, nullptr, false, checked);
     const uint64_t after = backed(fd);
+    CHECK(checked);
     std::printf("%s: %s, the memfd %llu KB backed before the check and %llu KB after\n", mode.c_str(),
                 zero ? "all zero" : "not all zero", (unsigned long long)(before >> 10), (unsigned long long)(after >> 10));
     if (mode == "allholes" || mode == "holes" || mode == "data" || mode == "tail") {

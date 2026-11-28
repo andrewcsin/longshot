@@ -16,6 +16,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>   // (std::exchange: framegen_idle)
 
 #include <cmath>
 
@@ -40,7 +41,9 @@
 #include "shaders/fg_flow_comp_spv.h"
 #include "shaders/fg_hud_comp_spv.h"   // (AMD FSR 3.1's interpolation source with the HUD marked: hud_source)
 #include "shaders/fg_hud_composite_comp_spv.h"   // (the HUD over FSR 3.1's made frames: fsr3fi_frames)
+#include "shaders/fg_hud_composite_rgba8_comp_spv.h"
 #include "shaders/fg_hud_layer_comp_spv.h"   // (how see-through the HUD is: hud_source)
+#include "shaders/fg_hud_layer_rgba8_comp_spv.h"
 #include "shaders/fg_luma_comp_spv.h"
 #include "shaders/fg_median_comp_spv.h"
 #include "shaders/fg_scale_comp_spv.h"
@@ -380,7 +383,7 @@ bool init_scale() {
     scale.init = scale.failed = true;
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    if (make_pipe(scale.pipe, BUILTIN_SPV_ARGS(FG_SCALE_COMP_SPV), {S, I, S}, 20)) {
+    if (make_pipe(scale.pipe, BUILTIN_SPV_ARGS(FG_SCALE_COMP_SPV), {S, I, S}, 36)) {
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         si.maxLod = 0.25f;
@@ -1023,6 +1026,11 @@ void note_maker(FgMaker m) {
     maker_at.store(now_ns(), std::memory_order_relaxed);
 }
 
+// (longshot) This present gave FSR 3.1 a frame (fsr3fi_frames, right before fsr3fi::generate): its own images were in use, whatever
+// came of it and whichever made frames were shown. framegen_idle takes it, and clears it for the next present: both on the replay
+// thread, framegen_record before framegen_idle in every present
+bool fsr_given = false;
+
 } // namespace
 
 int framegen_capped(int framegen, int dlss_most) {
@@ -1056,12 +1064,13 @@ bool framegen_on() {
 
 void framegen_idle(bool recorded) {
     using namespace framegen_idle_rule;
-    static uint32_t off = 0, fsr_off = 0;
+    static Counts counts;
     const bool on = framegen_on();
-    fsr_off = next_off(fsr_off, on && fsr3fi::frames_wanted(), recorded);
-    if (fsr_off >= kIdlePresents) fsr3fi::release();
-    off = next_off(off, on, recorded);
-    if (!release_due(off, fg.w != 0)) return;
+    // (FSR's own images by this present's own use of them, not by `recorded`: a set the built-in or DLSS-G made leaves them unused)
+    const bool fsr_used = std::exchange(fsr_given, false);
+    const Release due = step(counts, {on, on && fsr3fi::frames_wanted(), recorded, fsr_used, fg.w != 0});
+    if (due.fsr) fsr3fi::release();
+    if (!due.shared) return;
     {   // (as ensure_size: the display thread done with the sets, then every queue idle)
         std::unique_lock lk(fg.mu);
         fg.cv.wait(lk, [] { return fg.jobs.empty() && !fg.sets[0].busy && !fg.sets[1].busy && !fg.sets[2].busy; });
@@ -1075,7 +1084,7 @@ void framegen_idle(bool recorded) {
     drop_size();
 }
 
-// Ultrawide's menus (the Insert menu's Ultrawide menus): which of nx2/oot_wide.py's keep-list screens keep the whole picture, told
+// Ultrawide's menus (the Insert menu's Ultrawide menus): which of game/oot_wide_sites.c's kept screens keep the whole picture, told
 // to the game's side each present, and, while a menu shows, the sides of the middle 16:9 to show out of focus (1)
 // or black (2), as fractions of the width. A menu's layout is set up once, when it is first opened: what tells one is
 // that the frame draws no world (vk_draw.cpp world_drawn_at), as a pause, the map, a loading screen or a movie
@@ -1086,10 +1095,12 @@ std::atomic<bool> wide_possible{false};   // (a margin and the setting on: vk_re
 WideSides wide_sides() {
     WideSides w;
     if (!host || !host->wide_menus) return w;
-    // (KEEP_VTABLES 1 and 3: the pause / system menus and the loading fade, whose layout host/hos_wide_ui.c then places as the
+    // (KEEP_VTABLES 1 and 3: the pause / system menus and the loading fade, whose layout game/hos_wide_ui.c then places as the
     // HUD's. 0, the item wheel's background, and 2, the event fade, keep covering the whole picture)
     constexpr uint32_t kMenus = 0xa;
-    const float margin = host->wide_menus(opts.wide_menus ? 0xfu & ~kMenus : 0xfu);
+    const int* wide_menus_row = menu_game_value(HOS_OPT_WIDE_MENUS);   // (the game's Ultrawide menus row, game/menu/rows.c)
+    const int wide_menus = wide_menus_row ? *wide_menus_row : 1;
+    const float margin = host->wide_menus(wide_menus ? 0x1fu & ~kMenus : 0x1fu);
     extern std::atomic<int64_t> world_drawn_at;
     extern int64_t presents_now;
     extern std::atomic<int64_t> wheel_drawn_at;
@@ -1097,8 +1108,10 @@ WideSides wide_sides() {
     // console: its sides are left as the game draws them)
     const bool no_world = presents_now - world_drawn_at.load(std::memory_order_relaxed) > 3 &&
                           presents_now - wheel_drawn_at.load(std::memory_order_relaxed) > 3;
-    wide_possible.store(opts.wide_menus && margin > 0.0f, std::memory_order_relaxed);
-    if (opts.wide_menus && margin > 0.0f && no_world) w.x0 = margin, w.side = opts.wide_menus;
+    // (3, Extended: the menus at their own size with their side panes at the screen's edges, game/hos_wide_ui.c: no sides of their own)
+    const bool centred = wide_menus == 1 || wide_menus == 2;
+    wide_possible.store(centred && margin > 0.0f, std::memory_order_relaxed);
+    if (centred && margin > 0.0f && no_world) w.x0 = margin, w.side = wide_menus;
     static int told = 0;
     if (w.side != told) {   // (each change logged: a report of blurred sides in play says when they came and went)
         logf("vk: ultrawide menu sides %s at present %lld (the world last drawn at present %lld)", w.side ? "on" : "off",
@@ -1129,7 +1142,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     if (pq && !scale.pq_tried) {
         scale.pq_tried = true;
         const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        if (!make_pipe(scale.pipe_pq, BUILTIN_SPV_ARGS(FG_SCALE_PQ_COMP_SPV), {S, I, S}, 20))
+        if (!make_pipe(scale.pipe_pq, BUILTIN_SPV_ARGS(FG_SCALE_PQ_COMP_SPV), {S, I, S}, 36))
             logf("vk: the 10-bit window scaling pass could not be made: Native HDR's picture is shown unscaled");
     }
     if (pq && !scale.pipe_pq.pipe) return VK_NULL_HANDLE;
@@ -1139,45 +1152,44 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     }
     const VkFormat format = pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
     const Pipe& pipe = pq ? scale.pipe_pq : scale.pipe;
-    // (the game draws into part of its window textures, 2048 x 1152 of 2560 x 1440 here: the filter was given the whole texture, and the
-    // picture came out in the top left corner of the window with black around it. The crop first, then the filter)
-    if (source.x || source.y || source.w != sw || source.h != sh) {
-        const uint32_t cw = source.w, ch = source.h;
-        if (scale.cropped_w != cw || scale.cropped_h != ch) {
-            {
-                std::lock_guard qk(dev.present_mu);
-                device_wait_idle_locked();
-            }
-            drop_img(scale.cropped);
-            scale.cropped_w = scale.cropped_h = 0;
-            if (!make_img(scale.cropped, cw, ch, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
-                drop_img(scale.cropped);
-                return VK_NULL_HANDLE;
-            }
-            scale.cropped_w = cw, scale.cropped_h = ch;
-            to_general(cmd, scale.cropped.image);
-        }
-        if (pq) {   // (the bits as they are: a blit converts from the image's own format, which is not always the picture's
-                    // (vk_texture.cpp format_class shares images by class); a copy keeps the game's 10-bit codes either way)
-            VkImageCopy c{};
-            c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            c.srcOffset = {(int)source.x, (int)source.y, 0};
-            c.extent = {cw, ch, 1};
-            vkCmdCopyImage(cmd, image, VK_IMAGE_LAYOUT_GENERAL, scale.cropped.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-        } else {
-            VkImageBlit b{};
-            b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            b.srcOffsets[0] = {(int)source.x, (int)source.y, 0};
-            b.srcOffsets[1] = {(int)(source.x + cw), (int)(source.y + ch), 1};
-            b.dstOffsets[1] = {(int)cw, (int)ch, 1};
-            vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_GENERAL, scale.cropped.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
-        }
-        full_barrier(cmd);
-        src = scale.cropped.view;
-    }
     // With no window effect, the CRT itself maps the finished game image to the output pixel grid.
-    // Avoid an otherwise redundant full-size scale image and dispatch.
-    if (!scaling) return record_crt(cmd, src, source.w, source.h, dw, dh, scale.output_view);
+    // CRT downsample has no crop UVs, so materialize scale.cropped only on this CRT-only cropped route.
+    if (!scaling) {
+        if (source.x || source.y || source.w != sw || source.h != sh) {
+            const uint32_t cw = source.w, ch = source.h;
+            if (scale.cropped_w != cw || scale.cropped_h != ch) {
+                {
+                    std::lock_guard qk(dev.present_mu);
+                    device_wait_idle_locked();
+                }
+                drop_img(scale.cropped);
+                scale.cropped_w = scale.cropped_h = 0;
+                if (!make_img(scale.cropped, cw, ch, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+                    drop_img(scale.cropped);
+                    return VK_NULL_HANDLE;
+                }
+                scale.cropped_w = cw, scale.cropped_h = ch;
+                to_general(cmd, scale.cropped.image);
+            }
+            if (pq) {
+                VkImageCopy c{};
+                c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                c.srcOffset = {(int)source.x, (int)source.y, 0};
+                c.extent = {cw, ch, 1};
+                vkCmdCopyImage(cmd, image, VK_IMAGE_LAYOUT_GENERAL, scale.cropped.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+            } else {
+                VkImageBlit b{};
+                b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                b.srcOffsets[0] = {(int)source.x, (int)source.y, 0};
+                b.srcOffsets[1] = {(int)(source.x + cw), (int)(source.y + ch), 1};
+                b.dstOffsets[1] = {(int)cw, (int)ch, 1};
+                vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_GENERAL, scale.cropped.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+            }
+            full_barrier(cmd);
+            src = scale.cropped.view;
+        }
+        return record_crt(cmd, src, source.w, source.h, dw, dh, scale.output_view);
+    }
     if (scale.scaled_w != dw || scale.scaled_h != dh) {
         {
             std::lock_guard qk(dev.present_mu);   // (the queue is idle only while nothing else submits to it)
@@ -1195,7 +1207,9 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         scale.scaled_w = dw, scale.scaled_h = dh;
         to_general(cmd, scale.scaled.image);
     }
-    struct { int mode; float sharp; float x0, x1; int side; } pc{opts.upscale, opts.sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side};
+    struct { int mode; float sharp; float x0, x1; int side; int crop[4]; } pc{
+        opts.upscale, opts.sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
+        {(int)source.x, (int)source.y, (int)source.w, (int)source.h}};
     if (wide.side == 1) {   // (the blurred sides: first the picture at 1/8, each pixel the mean of its 8 x 8, which they blur)
         // (the checked source rectangle, as the crop above: the picture src now holds)
         const uint32_t smw = std::max(1u, source.w / 8), smh = std::max(1u, source.h / 8);
@@ -1242,7 +1256,7 @@ VkImageView framegen_scaled_view() { return scale.output_view; }
 /// Native's scaled picture, else black).
 /// src is the SDR picture, expanded, or with pq the game's own HDR10 picture (Native); either graded by the HDR contrast row
 VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
-                     bool pq) {
+                     bool pq, int colour_vision) {
     if (!src || !sw || !sh || !dw || !dh) return VK_NULL_HANDLE;
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     if (!source.w || !source.h) return VK_NULL_HANDLE;
@@ -1274,10 +1288,10 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     }
     const float x0 = source.x / (float)sw, y0 = source.y / (float)sh;
     const float x1 = (source.x + source.w) / (float)sw, y1 = (source.y + source.h) / (float)sh;
-    // (hdr_encode.comp's push constants: the crop, paper white, peak, knee, mode, contrast, exposure (1: none), two pads)
-    const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, pad0, pad1; } pc{
+    // (hdr_encode.comp's push constants: the crop, paper white, peak, knee, mode, contrast, exposure (1: none), colour vision mode, pad)
+    const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, colour_vision, pad1; } pc{
         {x0, y0, x1, y1}, (float)std::clamp(opts.hdr_white, 80, 500), (float)std::clamp(opts.hdr_peak, 400, 10000), 0.6f,
-        pq ? 1.0f : 0.0f, std::clamp(opts.hdr_contrast, 50, 200) / 100.0f, 1.0f, 0.0f, 0.0f};
+        pq ? 1.0f : 0.0f, std::clamp(opts.hdr_contrast, 50, 200) / 100.0f, 1.0f, (float)colour_vision, 0.0f};
     pass(cmd, hdr.pipe, {{src, scale.linear}, {hdr.out.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
     return hdr.out.image;
 }
@@ -1326,10 +1340,11 @@ struct HudState {
     Img before[2], after[2];
     int k = 0;
     bool prev = false;
-    Pipe fit_pipe, over_pipe;
+    Pipe fit_pipe, over_pipe, fit_pipe_rgba8, over_pipe_rgba8;
     bool layer_failed = false;
+    bool layer_hdr = false;
     Img fit;     // (the HUD layer's fit, kept from frame to frame: the crop's size, RGBA16F)
-    Img layer;   // (the HUD's colour and how see-through it is, the crop's size, RGBA16F: fg_hud_layer.comp)
+    Img layer;   // (the HUD's colour and how see-through it is, the crop's size, RGBA8 in SDR / RGBA16F in HDR)
     bool layered = false;   // (this present's layer made: fsr3fi_frames lays the HUD over the made frames with it)
     uint64_t layers = 0;    // (presents with it: the 600-present line)
     Img source;          // (the interpolation source: the frame's crop, RGBA8, the HUD's alpha 0)
@@ -1382,7 +1397,10 @@ bool hud_layer_wanted() {
     }();
     return on;
 }
-bool hudless_wanted() {
+bool hudless_wanted(bool native_pq) {
+    // The game captures the HUD's linear target before its HDR encode. Treating that colour as PQ
+    // corrupts both the HUD-less input and the learned layer. Use the mask with the game's PQ present.
+    if (native_pq) return false;
     static const bool on = [] {
         const char* e = getenv("RX_VK_FSR_FG_HUDLESS");
         return !(e && *e && atoi(e) == 0);
@@ -1390,27 +1408,43 @@ bool hudless_wanted() {
     return on;
 }
 
+VkFormat hud_layer_format(bool hdr_active) {
+    return hdr_active ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+}
+
 /// The HUD layer of this present (hud.layer, shaders/fg_hud_layer.comp), from this frame's pictures and the frame before's:
 /// how see-through the HUD is where it is known. False: none (the HUD laid over the made frames whole, as presented)
-bool hud_layer(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h) {
-    if (hud.layer_failed || !hud_layer_wanted() || !hudless_wanted()) return false;
+bool hud_layer(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h, bool hdr_layer) {
+    if (hud.layer_failed || !hud_layer_wanted()) return false;
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    if (!hud.fit_pipe.pipe && (!make_pipe(hud.fit_pipe, BUILTIN_SPV_ARGS(FG_HUD_LAYER_COMP_SPV), {S, S, S, S, I, I}, 20) ||
-                               !make_pipe(hud.over_pipe, BUILTIN_SPV_ARGS(FG_HUD_COMPOSITE_COMP_SPV), {I, S, S}, 12))) {
-        hud.layer_failed = true;
-        logf("vk: fsr3fi: the HUD layer's pipelines were not made: the HUD laid over the made frames as presented");
-        return false;
+    Pipe& fit_pipe = hdr_layer ? hud.fit_pipe : hud.fit_pipe_rgba8;
+    Pipe& over_pipe = hdr_layer ? hud.over_pipe : hud.over_pipe_rgba8;
+    if (!fit_pipe.pipe) {
+        const bool ok = hdr_layer
+                            ? make_pipe(fit_pipe, BUILTIN_SPV_ARGS(FG_HUD_LAYER_COMP_SPV), {S, S, S, S, I, I}, 20) &&
+                                  make_pipe(over_pipe, BUILTIN_SPV_ARGS(FG_HUD_COMPOSITE_COMP_SPV), {I, S, S}, 12)
+                            : make_pipe(fit_pipe, BUILTIN_SPV_ARGS(FG_HUD_LAYER_RGBA8_COMP_SPV), {S, S, S, S, I, I}, 20) &&
+                                  make_pipe(over_pipe, BUILTIN_SPV_ARGS(FG_HUD_COMPOSITE_RGBA8_COMP_SPV), {I, S, S}, 12);
+        if (!ok) {
+            drop_pipe(fit_pipe);
+            drop_pipe(over_pipe);
+            hud.layer_failed = true;
+            logf("vk: fsr3fi: the HUD layer's pipelines were not made: the HUD laid over the made frames as presented");
+            return false;
+        }
     }
+    if (hud.layer.image && hud.layer_hdr != hdr_layer) hud_retire(hud.layer);
+    hud.layer_hdr = hdr_layer;
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (!hud_image(cmd, hud.fit, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, rw) ||
-        !hud_image(cmd, hud.layer, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, rw)) {
+        !hud_image(cmd, hud.layer, w, h, hud_layer_format(hdr_layer), rw)) {
         hud.layer_failed = true;
         logf("vk: fsr3fi: the HUD layer's images (%ux%u) were not made: the HUD laid over the made frames as presented", w, h);
         return false;
     }
     const int k = hud.k, j = hud.prev ? k ^ 1 : k;   // (no frame before: this frame's bound in its place, not read)
     const int32_t pc[5] = {x0, y0, (int32_t)w, (int32_t)h, hud.prev ? 1 : 0};
-    pass(cmd, hud.fit_pipe,
+    pass(cmd, fit_pipe,
          {{hud.before[k].view, fg.nearest},
           {hud.after[k].view, fg.nearest},
           {hud.before[j].view, fg.nearest},
@@ -1477,9 +1511,9 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
         logf("vk: fsr3fi: the HUD marked for it: what the game drew over its picture after the upscale (%ux%u, format %d)",
              sw, sh, (int)hud.format);
     }
-    hud.layered = hud_layer(cmd, x0, y0, w, h);
-    // (this frame's pictures are the next one's frame before; the next copies go into the other pair)
-    hud.prev = true;
+    hud.layered = hudless_wanted(pq) && hud_layer(cmd, x0, y0, w, h, pq || dev.hdr || opts.hdr != 0);
+    // (a fit uses the preceding pair only if its layer ran; a Native HDR capture must not feed the next sRGB fit)
+    hud.prev = hud.layered;
     hud.k ^= 1;
     hud.marked++;
     return hud.ready = true;
@@ -1540,7 +1574,7 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     fsr3fi::Inputs in;
     in.color = fg.frames[cur].view;
     in.color_image = fg.frames[cur].image;
-    const bool hudless = hudless_wanted();
+    const bool hudless = hudless_wanted(native_pq);
     // (the HUD layer: FSR 3.1 given the HUD-less colour as its present too, so it lays nothing over the made frames, and the
     // HUD goes over them below by how see-through it is)
     const bool layered = hud.ready && hudless && hud.layered;
@@ -1562,6 +1596,8 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     in.frame_time_ms = f.frame_ms;
     in.reset = f.reset;
     in.sequence = sequence;
+    // (its images in use this present from here, whatever generate makes of it: a reset, its history alone, none made)
+    fsr_given = true;
     if (count <= 0) return (void)fsr3fi::generate(cmd, in, t, 0), 0;   // (its history alone)
     if ((int)fsr3fi::generate(cmd, in, t, (uint32_t)count) != count) return 0;
     const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
@@ -1574,8 +1610,9 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     if (layered) {   // (this frame's HUD over each made frame's own scene: shaders/fg_hud_composite.comp)
         full_barrier(cmd);
         const int32_t pc[3] = {(int32_t)uw, (int32_t)uh, native_pq ? 1 : 0};
+        const Pipe& over = hud.layer_hdr ? hud.over_pipe : hud.over_pipe_rgba8;
         for (int i = 0; i < count; i++)
-            pass(cmd, hud.over_pipe,
+            pass(cmd, over,
                  {{set.frame[slot[i]].view, VK_NULL_HANDLE}, {fg.frames[cur].view, fg.nearest}, {hud.layer.view, fg.nearest}},
                  uw, uh, pc, sizeof pc);
     }

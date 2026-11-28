@@ -314,13 +314,19 @@ void write_store_record(uint32_t id, const std::string& folder) {
     std::string where;
     try {   // (a folder the file system's names can't hold, or no working folder to make it absolute: no record)
         std::error_code ec;
-        const std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(record_form(folder)), ec);
+        std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(record_form(folder)), ec);
         if (ec || !p.is_absolute()) return;   // (a drive-relative D:x stays relative: no record)
+#ifndef _WIN32
+        // (the folder as it is now, its links followed and its . and .. gone: a spelling through a folder removed later
+        // would not resolve at the next start. Not on Windows, where the system's answer is an extended \\?\ path)
+        std::error_code real;
+        if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;
+#endif
         where = record_form(p.string());
 #ifndef _WIN32
-        // (a folder whose name ends in a backslash: Store::open takes that backslash for its separator, so the store is not
-        // in the folder the name says; not recorded)
-        if (!where.empty() && where.back() == '\\') return;
+        // (a folder whose name ends in a backslash keeps a slash after it: Store::open would take that backslash for its
+        // separator)
+        if (!where.empty() && where.back() == '\\') where += '/';
 #endif
     } catch (const std::exception&) {
         return;
@@ -340,14 +346,6 @@ void write_store_record(uint32_t id, const std::string& folder) {
         return;
     }
     put_in_place(fresh, to);
-}
-/// Whether two folders are one: when both are there, whether they are the same folder (a link followed); else the same
-/// name, lexically (a separator at the end, `.` and `..`)
-bool same_folder(const std::string& a, const std::string& b) {
-    std::error_code ec;
-    const bool same = std::filesystem::equivalent(std::filesystem::path(a), std::filesystem::path(b), ec);
-    if (!ec) return same;
-    return std::filesystem::path(record_form(a)).lexically_normal() == std::filesystem::path(record_form(b)).lexically_normal();
 }
 /// Where the store the record names is, this start: open (in `store`), not there (its folder, or the folder above it, is
 /// there without it: deleted), or not known (a folder out of reach now, a drive not mounted, a file of it held)
@@ -458,24 +456,18 @@ void disk_init() {
         // so the store is chosen as before the record existed: the default, with its copy of a prepared cache)
         const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;
         bool from_record = false, record_unknown = false;   // (unknown: the recorded store's state can't be read this run)
-        // (the default store too, when it is the recorded one: a default folder not there at all (its drive not mounted, the
-        // mount point left) is not made again under it, and this run goes without a store, the file kept for the next)
-        bool default_unknown = false;
         if (rec_ok) {
-            bool is_default = false;
-            try {
-                is_default = same_folder(rec.folder, spirv_pack::default_dir());
-            } catch (const std::exception&) {
-            }
-            StoreRecord where = rec;
-            if (is_default) where.folder = spirv_pack::default_dir();   // (by its own name: the record's spelling may not resolve)
-            const RecordedStore at = open_recorded(where);
-            store_on = at == RecordedStore::opened;
-            from_record = store_on && !is_default;
+            const RecordedStore at = open_recorded(rec);
+            store_on = from_record = at == RecordedStore::opened;
             record_unknown = at == RecordedStore::unknown;
-            default_unknown = record_unknown && is_default;
         }
-        if (!disk_zstd && !store_on && !default_unknown) store_on = store.open(spirv_pack::default_dir());
+        // (the recorded store out of reach this run, not known to be gone: no store at all, not even the default (which,
+        // when it is the recorded one, would be made again under a mount point left empty). The file is then kept below, as
+        // for a store that did not open, for the start that reaches the store again)
+        if (record_unknown)
+            logf("vk: program cache %s: the shader store its longshot_shader_store.txt names (%08x, %s) is out of reach this "
+                 "run: no store, the cache kept for the next", path.c_str(), rec.id, rec.folder.c_str());
+        if (!disk_zstd && !store_on && !record_unknown) store_on = store.open(spirv_pack::default_dir());
         const uint32_t store_id = store_on ? store.id() : 0;
         uint32_t file_store = 0;   // (the store the file's records name: 0 none)
         // (longshot_programs.idx: the records' heads, 20 bytes each, in the file's order. The records follow one another in the
@@ -521,30 +513,15 @@ void disk_init() {
             uint32_t head[2]{};
             uint64_t kept = 0;
             const bool read_head = whole >= 16 && fread(head, 4, 2, f) == 2 && fread(&kept, 8, 1, f) == 1 && head[0] == magic && kept == stamp;
-            // (records naming a store that did not open this run (a file of it held by another program, the disk full): kept
-            // for the next run, which finds the store again, and this one goes without the cache rather than prepare it all)
+            // (records naming a store that did not open this run (a file of it held by another program, the disk full), or
+            // the store the cache's longshot_shader_store.txt names out of reach (no store opened then): kept for the next run,
+            // which finds the store again, and this one goes without the cache rather than prepare it all. With no record, or
+            // one of another store, nothing says where the file's store is: it starts over below against the store this start
+            // opened, as before the record existed, and the record is written, so the next start is warm)
             if (read_head && head[1] && !store_on && !disk_zstd && !spirv_pack::default_dir().empty()) {
                 fclose(f);
                 logf("vk: program cache %s: the shader store it names (%08x) did not open: this run without the cache, kept for "
                      "the next", path.c_str(), head[1]);
-                let_lock_go();
-                return;
-            }
-            // (records naming a store this start did not find, when the cache's record names that very store and it is out of
-            // reach this run (its folder not there, empty, or not readable), not known to be gone: kept as they are, for the
-            // start that reaches it again; this one goes without the cache rather than start the file over and lose every
-            // prepared program. With no record, or one of another store, nothing says where the cache's store is: the file
-            // starts over below against the store this start opened, as before the record existed, and the record is written,
-            // so the next start is warm. (A file just copied from the store's copy is never kept here: there was no cache of
-            // this translator, so no record was taken.) The record is taken against the head as read now: the file may have
-            // been made again since the store was chosen, by a Longshot that found no lock file it could open)
-            const bool recorded_out_of_reach = rec_ok && rec.id == head[1] && record_unknown;
-            if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && recorded_out_of_reach) {
-                fclose(f);
-                logf("vk: program cache %s: its programs are in another shader store (%08x, this one %08x), the one its "
-                     "longshot_shader_store.txt names, out of reach this run: %s: this run without the cache, the file kept as "
-                     "it is (LONGSHOT_SHADER_STORE names a store)", path.c_str(), head[1], store_id, rec.folder.c_str());
-                if (store_on) store.close(), store_on = false;
                 let_lock_go();
                 return;
             }
@@ -656,7 +633,7 @@ void disk_init() {
         // (the store this cache's records name from now on, for a later start with no variable)
         if (disk_on && store_on) write_store_record(store.id(), store.folder());
         logf("vk: program cache %s: %zu program keys kept, %lld KB", path.c_str(), disk_records.size(), (long long)(good >> 10));
-        if (from_record) logf("vk: shader store: the one the cache's longshot_shader_store.txt names (not the default)");
+        if (from_record) logf("vk: shader store: the one the cache's longshot_shader_store.txt names");
         if (store_on) logf("vk: shader store %s: %zu SPIR-V blobs, for every game folder", store.folder().c_str(), store.blob_count());
         else if (!disk_zstd) logf("vk: shader store: none (%s): each record keeps its SPIR-V", spirv_pack::default_dir().empty() ? "LONGSHOT_SHADER_STORE=0" : "not opened");
     });

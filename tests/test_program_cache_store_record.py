@@ -23,21 +23,21 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
   that store is out of reach;
 - the default store, the cache's own: every key kept, and the record names the default; the default made again: starts over;
 - a translator update (an old cache, a record of the build's store, the default holding this translator's copy): as main,
-  begun from the default's copy; the default spelled in the record through a removed folder (Linux): opened by its own
-  name; a recorded store reached through a link and .. (Linux): that store, not the default; a pipe where the record goes
-  (Linux): not read;
+  begun from the default's copy; a store named through a folder removed later (Linux): recorded canonical, found;
+  a recorded store reached through a link and .. (Linux): that store, not the
+  default; a pipe where the record goes (Linux): not read; a store folder ending in a backslash (Linux): recorded and reached;
 - as before: the variable naming another store (one made again) starts the file over; LONGSHOT_SHADER_STORE=0, no store and
   the file of a store started over; a cache of another stamp starts over; a store that does not open: kept, lock given back.
 
-Broken variants that must fail (the cut changed): a recorded store out of reach started over; a folder with no record kept
-(round 1's rule); a record taken with no cache of this translator (a translator update passing over the default's copy);
-the default store looked at by the record's spelling (Linux); two folders that are both there taken as one by their names
-(Linux: a link and ..); the record not read; the record not written; a record of another store taken; a
-store made in a recorded folder that has none; a folder out of reach taken as deleted; a lookup that failed taken as no
-store (Linux, not root); a recorded default folder not there made again; an empty folder taken as deleted; a record with a
-control character taken; a relative record taken; the writer taking a tab (Linux); the lock kept (two places); a relative
-folder recorded as given. --source runs it on another vk_progcache.cpp (main's before this change fails: no record read or
-written, a recorded store out of reach started over).
+Broken variants that must fail (the cut changed): a recorded store out of reach started over (a store opened anyway); a
+folder with no record kept (round 1's rule); a record taken with no cache of this translator (a translator update passing
+over the default's copy); the record not read; the record not written; a record of another store taken; a store made in a
+recorded folder that has none; a folder out of reach taken as deleted; a lookup that failed taken as no store (Linux, not
+root); an empty folder taken as deleted; a record with a control character taken; a relative record taken; the writer
+taking a tab (Linux); the lock kept when no store opened; a Linux folder ending in a backslash recorded without its slash;
+a spelling with .. recorded as given (Linux); a relative folder recorded as given. --source runs it on another
+vk_progcache.cpp (main's before this change fails: no record read or written, a recorded store out of reach started
+over).
 Synthetic data only. python -I -B tests/test_program_cache_store_record.py [--cxx <compiler>] [--source <vk_progcache.cpp>]
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -289,7 +289,8 @@ def run_cases(exe, tmp):
     check("the recorded default store not there: the cache file's bytes as they were",
           (c.cache / "longshot_programs.bin").read_bytes() == before, o)
     check("the recorded default store not there: no store made in its place", not c.default.exists(), o)
-    check("the recorded default store not there: kept for the next", "did not open" in o["log"], o["log"])
+    check("the recorded default store not there: kept for the next", "did not open" in o["log"] and "out of reach" in o["log"],
+          o["log"])
     # (d5) a record of a relative folder (not one this writes): taken as none (an empty folder of that name where the game
     # runs would be "out of reach" and keep the file)
     c = Case(exe, tmp, "relative-record")
@@ -337,6 +338,18 @@ def run_cases(exe, tmp):
         check("a store folder with a tab: opened, its keys kept, no record", o.get("keys") == "3" and c.record() is None,
               (o, c.record()))
 
+    # (a store folder whose name ends in a backslash, Linux, named with a slash after it: recorded, and reached by it)
+    if not WINDOWS:
+        c = Case(exe, tmp, "backslash")
+        c.store(c.default)
+        bs = str(c.home / "shaders") + chr(92) + "/"
+        a = c.store(bs)
+        cache_file(c.cache / "longshot_programs.bin", a)
+        o = c.start(LONGSHOT_SHADER_STORE=bs)
+        o2 = c.start()
+        check("a store folder ending in a backslash: recorded, the next start without the variable keeps the keys",
+              o.get("keys") == "3" and o2.get("keys") == "3" and o2.get("store_id") == "%08x" % a, (o2, c.record()))
+
     # (f) the default store, the cache's own: kept, the record names the default
     c = Case(exe, tmp, "default")
     b = c.store(c.default)
@@ -364,17 +377,20 @@ def run_cases(exe, tmp):
     o = c.start()
     check("a translator update: begun from the default store's copy, its 3 keys kept, as main",
           "begun from the shader store's copy" in o["log"] and o.get("keys") == "3" and o.get("store_id") == "%08x" % b, o)
-    # (f5) the record spells the default store another way that does not resolve (Linux: a folder since removed, then ..):
-    # the default is looked at by its own name, opened, the cache kept
+    # (f5) the store named through a folder removed later (Linux: anchor/.., anchor then removed): the record holds the
+    # folder as it was (links followed, .. gone), so the next start finds it
     if not WINDOWS:
         c = Case(exe, tmp, "default-spelling")
         b = c.store(c.default)
         cache_file(c.cache / "longshot_programs.bin", b)
-        spelled = str(c.default.parent / "gone-anchor" / ".." / c.default.name)
-        c.write_record(b, spelled)
+        anchor = c.default.parent / "anchor"
+        anchor.mkdir()
+        spelled = str(anchor / ".." / c.default.name)
+        o = c.start(LONGSHOT_SHADER_STORE=spelled)
+        anchor.rmdir()
         o = c.start()
-        check("the default spelled through a removed folder: opened by its own name, the 3 keys kept",
-              o.get("disk_on") == "1" and o.get("keys") == "3" and o.get("store_id") == "%08x" % b, o)
+        check("a store named through a folder removed later: recorded as it is (canonical), the next start keeps the keys",
+              o.get("disk_on") == "1" and o.get("keys") == "3" and o.get("store_id") == "%08x" % b, (o, c.record()))
     # (f7) the recorded store reached through a link and .. (Linux): lexically the default's name, another folder; the
     # recorded store opened, its keys kept, the default not taken for it
     if not WINDOWS:
@@ -443,20 +459,14 @@ def run_cases(exe, tmp):
 
 # (what is broken, the cut's exact text, what replaces it): each must make a case fail
 BROKEN = [
-    ("a recorded store out of reach started over",
-     "if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd && recorded_out_of_reach) {",
-     "if (false) {"),
+    ("a recorded store out of reach started over (a store opened anyway)",
+     "if (!disk_zstd && !store_on && !record_unknown) store_on", "if (!disk_zstd && !store_on) store_on"),
     ("a folder with no record kept (round 1's rule)",
-     "const bool recorded_out_of_reach = rec_ok && rec.id == head[1] && record_unknown;",
-     "const bool recorded_out_of_reach = !rec_ok || record_unknown;"),
+     "if (!disk_zstd && !store_on && !record_unknown) store_on",
+     "if (!disk_zstd && !store_on && !record_unknown && (rec_ok || !wanted)) store_on"),
     ("a record taken with no cache of this translator (a translator update: the default's copy passed over)",
      "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
      "const bool rec_ok = !rec.folder.empty() && (!wanted || rec.id == wanted);"),
-    ("two folders that are both there taken as one by their names", "    if (!ec) return same;\n", "",
-     not WINDOWS),
-    ("the default store looked at by the record's spelling",
-     "if (is_default) where.folder = spirv_pack::default_dir();", "if (false) where.folder = spirv_pack::default_dir();",
-     not WINDOWS),
     ("the record not read", "store_named || disk_zstd ? StoreRecord{} : store_record();", "StoreRecord{};"),
     ("the record not written", "if (disk_on && store_on) write_store_record(store.id(), store.folder());", ""),
     ("a record of another store taken", "const bool rec_ok = !rec.folder.empty() && wanted && rec.id == wanted;",
@@ -469,8 +479,6 @@ BROKEN = [
     ("a lookup that failed taken as no store", "if (pack < 0) return RecordedStore::unknown;",
      "if (pack < 0) return RecordedStore::gone;",
      NO_ACCESS_CASE),
-    ("a recorded default folder not there made again", "if (!disk_zstd && !store_on && !default_unknown) store_on",
-     "if (!disk_zstd && !store_on) store_on"),
     ("an empty recorded folder taken as a deleted store", "return left ? RecordedStore::gone : RecordedStore::unknown;",
      "return RecordedStore::gone;"),
     ("a record with a control character taken", "if ((unsigned char)ch < 0x20) return r;", ";"),
@@ -479,9 +487,10 @@ BROKEN = [
      not WINDOWS),
     ("the lock kept when no store opened",
      "the next\", path.c_str(), head[1]);\n                let_lock_go();\n", "the next\", path.c_str(), head[1]);\n"),
-    ("the lock kept by a start without the cache",
-     "                let_lock_go();\n                return;\n            }\n            // (records naming a store that is gone",
-     "                return;\n            }\n            // (records naming a store that is gone"),
+    ("a Linux folder ending in a backslash recorded without its slash",
+     "if (!where.empty() && where.back() == '\\\\') where += '/';", "if (false) where += '/';", not WINDOWS),
+    ("a spelling with .. recorded as given (Linux)",
+     "if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;", ";", not WINDOWS),
     ("a relative folder recorded as given", "where = record_form(p.string());", "where = record_form(folder);"),
 ]
 

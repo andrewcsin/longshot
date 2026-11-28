@@ -6,7 +6,7 @@
 //! builder owns.
 //!
 //! ```text
-//! game    {"id":1,"op":"hello","v":1}
+//! game    {"id":1,"op":"hello","v":1,"stamp":"<the stamp of the builder that built it>"}   (another builder's: refused)
 //! builder {"id":1,"ok":true,"result":{"v":1,"builder":"<stamp>","ops":["hello","profile",...]}}
 //! game    {"id":2,"op":"profile","args":{}}
 //! builder {"id":2,"ok":true,"result":{"dir":"...","name":"Ann",...}}
@@ -38,6 +38,13 @@ pub const VERSION: u64 = build_core::channel::VERSION;
 pub const LINE_MAX: usize = 1 << 20;
 /// The most requests waiting for their answers at once.
 pub const PENDING_MAX: usize = 16;
+/// Whether a game's `hello` stamp (the builder that built it) is this builder's own: the same, or either one empty
+/// (a build for no profile; a builder with no stamp).
+#[must_use]
+pub fn stamp_matches(game: &str, builder: &str) -> bool {
+    game.is_empty() || builder.is_empty() || game == builder
+}
+
 /// The ops the builder answers itself.
 pub const BUILT_IN: [&str; 5] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel"];
 /// How long `set_mods` waits for another edit of the profile to finish.
@@ -319,7 +326,15 @@ pub fn serve_with(
             }
         };
         if op == "hello" {
-            let reply = if req.get("v").and_then(Value::as_u64) == Some(VERSION) {
+            // (the game says the stamp of the builder that built it: another builder's game is refused. One without
+            // a stamp (a build for no profile, which play builds again anyway) is taken)
+            let stamp = req.get("stamp").and_then(Value::as_str).unwrap_or("");
+            let reply = if !stamp_matches(stamp, &shared.cfg.builder) {
+                Reply::err(
+                    "refused",
+                    format!("this game was built by builder {stamp:?}, not this one ({:?})", shared.cfg.builder),
+                )
+            } else if req.get("v").and_then(Value::as_u64) == Some(VERSION) {
                 said_hello = true;
                 let mut ops: Vec<&str> = BUILT_IN.to_vec();
                 ops.extend(hook_ops.iter().map(String::as_str));

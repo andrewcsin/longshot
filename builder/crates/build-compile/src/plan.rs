@@ -572,6 +572,9 @@ fn plan_host(
         f.extend(ffmpeg_cflags.iter().cloned());
         if name == "version.c" {
             f.push(i.version.clone());
+            if let Some(stamp) = &i.options.settings.build_stamp {
+                f.push(crate::generated::version::stamp_define(stamp));
+            }
         }
         if ZSTD_HOST.contains(&name.as_str()) {
             f.push(zstd_inc.clone());

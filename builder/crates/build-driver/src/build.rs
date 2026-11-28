@@ -524,6 +524,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let _read = st.game.read_exefs(&o.game, &p.work.exefs, &p.work.finish(), r)?;
     r.progress(0.3);
     let mut compile_opts = compile_options(p, &o.upscalers, fetched.ngx_sdk.as_deref())?;
+    // (the builder's stamp, which the game says in its hello: the builder that starts it refuses another's)
+    compile_opts.settings.build_stamp = o.stamp.as_ref().map(|s| s.builder.clone());
     let windows = compile_opts.settings.windows;
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links

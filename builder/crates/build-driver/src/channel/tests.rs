@@ -97,7 +97,11 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
     // (a version it does not speak)
     let r = g.ask(r#"{"id":2,"op":"hello","v":2}"#);
     assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("refused")));
-    assert_eq!(g.end().requests, 3);
+    // (the stamp of the builder that built the game: this one's is taken, another's refused)
+    assert_eq!(g.ask(r#"{"id":3,"op":"hello","v":1,"stamp":"test-builder"}"#)["ok"], true);
+    let r = g.ask(r#"{"id":4,"op":"hello","v":1,"stamp":"v0 other"}"#);
+    assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("refused")), "another builder's game");
+    assert_eq!(g.end().requests, 5);
     std::fs::remove_dir_all(d).unwrap();
 }
 

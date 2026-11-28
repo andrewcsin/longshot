@@ -246,6 +246,8 @@ unsafe extern "C" {
     pub static hos_present_count: AtomicI64;
     /// `"<release> (source <fingerprint>)"`.
     pub fn hos_version() -> *const c_char;
+    /// host/version.c: the stamp of the builder that built the game (its channel's `hello` says it), "" with none.
+    pub fn hos_build_stamp() -> *const c_char;
     /// host/zs.c: a host file read and decoded whole (with the game's zstd dictionaries), at most `limit` bytes decoded
     /// (malloc'd, freed with `hos_free`; `*n` its size); null when none, larger, or not zstd.
     pub fn hos_zs_read(path: *const c_char, n: *mut usize, limit: usize) -> *mut u8;

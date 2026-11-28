@@ -102,7 +102,7 @@ static void open_on_pipes(void) {
     assert(cloexec(to_game[0]) && cloexec(from_game[1]));
     assert(!getenv(LONGSHOT_BUILDER_CHANNEL));
     /* (hello went out) */
-    assert(read(from_game[0], line, sizeof line) > 0 && !strncmp(line, "{\"id\":1,\"op\":\"hello\",\"v\":1}\n", 28));
+    assert(read(from_game[0], line, sizeof line) > 0 && !strncmp(line, "{\"id\":1,\"op\":\"hello\",\"v\":1,\"stamp\":\"\"}\n", 39));   /* (version.c with no stamp) */
     /* (the event, then a request and the answer behind it) */
     assert(bc_read_line(&ch, line, sizeof line) == 1 && !strcmp(line, "{\"event\":\"profile_changed\"}"));
     assert(bc_request(&ch, "profile", NULL, &id) == 1 && id == 2);
@@ -201,8 +201,8 @@ def sources():
     if f'pub const ENV: &str = "{name}";' not in core:
         raise SystemExit("build_core::channel::ENV is not host/builder_channel.h's LONGSHOT_BUILDER_CHANNEL")
     version = re.search(r"#define BC_PROTOCOL (\d+)", header).group(1)
-    if f"pub const VERSION: u64 = {version};" not in driver:
-        raise SystemExit("build_driver::channel::VERSION is not host/builder_channel.h's BC_PROTOCOL")
+    if f"pub const VERSION: u64 = {version};" not in core or "pub const VERSION: u64 = build_core::channel::VERSION;" not in driver:
+        raise SystemExit("build_core::channel::VERSION (build_driver's) is not host/builder_channel.h's BC_PROTOCOL")
     if "pub const LINE_MAX: usize = 1 << 20;" not in driver or "#define BC_LINE_MAX (1u << 20)" not in header:
         raise SystemExit("the longest line is not the same on both sides")
     main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
@@ -221,7 +221,7 @@ def main():
         src, exe = Path(tmp) / "channel_test.c", Path(tmp) / "channel-test"
         src.write_text(CHANNEL_TEST, encoding="utf-8")
         subprocess.run([args.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(src),
-                        str(ROOT / "host" / "builder_channel.c"), "-o", str(exe)], check=True)
+                        str(ROOT / "host" / "builder_channel.c"), str(ROOT / "host" / "version.c"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
     print("PASS: the game's channel to its builder")
 

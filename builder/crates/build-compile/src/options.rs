@@ -173,6 +173,9 @@ pub struct Settings {
     pub jobs_env: Option<String>,
     /// `LONGSHOT_VERSION`: the release's name, else the tree's `VERSION` file or git's.
     pub version: Option<String>,
+    /// The builder's stamp the game says in its channel's `hello` (`LONGSHOT_BUILD_STAMP` in `host/version.c`): set by
+    /// the driver from the record's stamp, which the builder that starts the game compares it with. `None`: none.
+    pub build_stamp: Option<String>,
 }
 
 /// An on/off switch, the game's rule (`gpu/vk/compat/longshot_env.h`): unset or off ([`build_core::switch`]) is off,
@@ -241,6 +244,7 @@ impl Settings {
             third_party_objects,
             jobs_env: get("LONGSHOT_JOBS"),
             version: get("LONGSHOT_VERSION"),
+            build_stamp: None,
         }
     }
 }

@@ -1,6 +1,8 @@
 /* (longshot) The game's channel to its builder: builder_channel.h. Plain I/O on the two ends the builder passed. */
 #include "builder_channel.h"
 
+const char *hos_build_stamp(void);   /* (host/version.c) */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,8 +95,12 @@ int bc_open(bc_channel *c) {
     }
 #endif
     {
-        char hello[64];
-        snprintf(hello, sizeof hello, "{\"id\":1,\"op\":\"hello\",\"v\":%d}", BC_PROTOCOL);
+        /* (with the stamp of the builder that built this game: the one that starts it refuses another's. The define
+           holds no quote, backslash or control character: build_compile's stamp_define) */
+        char hello[512];
+        const char *stamp = hos_build_stamp();
+        if (strlen(stamp) > 256) stamp = "";
+        snprintf(hello, sizeof hello, "{\"id\":1,\"op\":\"hello\",\"v\":%d,\"stamp\":\"%s\"}", BC_PROTOCOL, stamp);
         c->id = 1;
         if (bc_send(c, hello) != 1) goto closed;
     }

@@ -170,7 +170,9 @@ impl Link {
     ) -> Result<Link, String> {
         let mut reader = BufReader::new(reader);
         let mut writer: Box<dyn Write + Send> = Box::new(writer);
-        let hello = json!({"id": 1, "op": "hello", "v": VERSION}).to_string() + "\n";
+        // (with the stamp of the builder that built this game: the one that starts it refuses another's)
+        let hello =
+            json!({"id": 1, "op": "hello", "v": VERSION, "stamp": host_sys::info::build_stamp()}).to_string() + "\n";
         writer.write_all(hello.as_bytes()).and_then(|()| writer.flush()).map_err(|e| format!("hello: {e}"))?;
         let ops = loop {
             let line = read_line(&mut reader).ok_or("the builder closed the channel before answering hello")?;

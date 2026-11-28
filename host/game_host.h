@@ -82,6 +82,7 @@ extern _Thread_local int64_t hos_slept_ns[2];   /* the FPS counter's Breakdown: 
 void hos_movie_stats(int64_t out[5]);   /* (host/nn_video.c) */
 int hos_camera_trace_enabled(void);
 const char *hos_version(void);          /* (host/version.c) */
+const char *hos_build_stamp(void);      /* (host/version.c: the builder's stamp the channel's hello says) */
 
 /* ---- input (host/nn_hid.c, host/display.c, host/mouse_native.c) */
 extern volatile uint64_t hos_hid_buttons;

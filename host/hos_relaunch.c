@@ -18,6 +18,7 @@
 #include <string.h>
 #include <windows.h>
 #include "hos_relaunch.h"
+#include "log_gate.h"   /* (whether the game wrote its own log over its stderr: hos_main.c's rule) */
 
 static volatile LONG relaunch_asked;
 
@@ -28,11 +29,13 @@ static wchar_t *start_env;   /* (the environment block at the start: hos_relaunc
 static HANDLE start_std[3];  /* (the standard handles the game was given, if it was given a stderr: hos_relaunch_keep_env) */
 
 void hos_relaunch_keep_env(void) {
-    /* (kept before hos_main.c opens longshot_log.txt as stderr for a game given none, by the same test as hos_main.c's:
-       only handles the game was started with are passed on to the game started again, never its own log, which the new
-       run moves to .1 and opens for itself) */
+    /* (kept before hos_main.c opens longshot_log.txt as stderr, by hos_main.c's rule (host/log_gate.h): only handles the
+       game was started with are passed on to the game started again, never its own log, which the new run moves to .1
+       and opens for itself, nor longshot-builder's relay or the launcher's file it wrote its log over (LONGSHOT_OWN_LOG=1):
+       the new run gets none, and opens its log again. A --prepare-shaders run never restarts: 0 for it) */
     const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN) {
+    const DWORD kind = (!err || err == INVALID_HANDLE_VALUE) ? FILE_TYPE_UNKNOWN : GetFileType(err);
+    if (!hos_log_gate(kind, 0, hos_own_log_env())) {
         start_std[0] = GetStdHandle(STD_INPUT_HANDLE);
         start_std[1] = GetStdHandle(STD_OUTPUT_HANDLE);
         start_std[2] = err;
@@ -141,10 +144,13 @@ extern char **environ;
 static int start_err_given = 1;   /* (whether the game was started with a stderr: hos_relaunch_keep_env) */
 
 void hos_relaunch_keep_env(void) {
-    /* (the environment is read again from /proc/self/environ; kept here, before hos_main.c opens longshot_log.txt as stderr
-       for a game given none, by the same test as hos_main.c's, is whether it was given one) */
+    /* (the environment is read again from /proc/self/environ; kept here, before hos_main.c opens longshot_log.txt as stderr,
+       by hos_main.c's rule (host/log_gate.h), is whether the game keeps the stderr it was given: not when it has none, nor
+       when it writes its own log over longshot-builder's relay (LONGSHOT_OWN_LOG=1) or Steam's Gaming-mode pipe. A
+       --prepare-shaders run never restarts: 0 for it) */
     const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    start_err_given = err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN;
+    const DWORD kind = (!err || err == INVALID_HANDLE_VALUE) ? FILE_TYPE_UNKNOWN : GetFileType(err);
+    start_err_given = !hos_log_gate(kind, 0, hos_own_log_env());
 }
 
 static void relaunch(void) {
@@ -165,7 +171,7 @@ static void relaunch(void) {
         closedir(d);
     }
     fflush(NULL);
-    /* (a game given no stderr has its own log there, which execve would keep: the new run would take it for a stderr it was
+    /* (a game given no stderr, or one it wrote its own log over, has its own log there, which execve would keep: the new run would take it for a stderr it was
        given, and neither move it to .1 nor name it for the crash window. It is given none again; its log back if the exec fails) */
     int log_err = -1;
     if (!start_err_given) {

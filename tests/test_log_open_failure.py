@@ -56,9 +56,7 @@ static int file_type = FILE_TYPE_UNKNOWN;   /* (what the run says stderr is: an 
 #define FILE_TYPE_PIPE 3
 /* (LONGSHOT_OWN_LOG=1 as the game read it at its start, before longshot_env.txt: host/hos_main.c's start_own_log) */
 int start_own_log;
-#if __has_include("log_gate.h")
 #include "log_gate.h"
-#endif
 /* (host/hos_paths.h: a release's diagnostics/logs/ or a developer's logs/; the cases here are a developer's) */
 static int hos_organized_build(void) { return 0; }
 /* (the block reads argv for --prepare-shaders: the fixture hands it a played game by default (argc 1: no build-step

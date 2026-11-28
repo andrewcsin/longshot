@@ -345,8 +345,9 @@ Only `stop: close work done ...` in the log **and** an observed exit code 0 mean
 
 ### Read the log
 
-The log is `logs/longshot_log.txt` in the game folder when the game has no stderr (started from its icon or the
-launcher); started from a terminal, it logs to stderr.
+The log is `logs/longshot_log.txt` in the game folder when the game has no stderr (started from its icon) or when
+longshot-builder says nobody keeps it (`play --output json`, the launcher: `LONGSHOT_OWN_LOG=1`); otherwise,
+started from a terminal, it logs to stderr.
 
 - The first line is the version; the next names the run's random `run_id`, which its crash records repeat.
 - `vk: switches set (n): ...` lists every switch the run set, and names any `RX_` or `HOS_` name that is no switch

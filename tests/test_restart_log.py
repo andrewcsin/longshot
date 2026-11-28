@@ -99,9 +99,7 @@ void hos_relaunch_keep_env(void) __attribute__((weak));
 static void (*volatile keep_env)(void) = hos_relaunch_keep_env;
 
 #include "hos_relaunch.h"
-#if __has_include("log_gate.h")
 #include "log_gate.h"
-#endif
 @CUT@
 
 static void fail(const char *why) {

@@ -63,6 +63,10 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <sys/stat.h>   /* (hand_over: the builder a regular file) */
 #endif
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
+#include "log_gate.h"   /* (whether the game writes its own longshot_log.txt, the rule its restart follows too) */
+/* (LONGSHOT_OWN_LOG=1 in the environment the game was started with: read once, beside hos_relaunch_keep_env and before
+   longshot_env.txt, so a file's line cannot make the log's opening and the restart disagree) */
+static int start_own_log;
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
 #define SEP 92
@@ -988,6 +992,7 @@ static int game_main(int argc, char **argv) {
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: game/game_layout.c) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: the environment before the file's lines, for a restart) */
+        start_own_log = hos_own_log_env();
         hos_relaunch_keep_env();
     }
     load_longshot_env();
@@ -1042,12 +1047,10 @@ static int game_main(int argc, char **argv) {
            the programs it starts /dev/null there (measured), while a developer's own terminal session has a tty and
            keeps its live stream even with Steam's markers in the environment. A player's `game | tee` carries neither
            marker; a terminal stderr streams; a redirect to a real file (DISK) is honored as it was) */
-        if (err_kind == FILE_TYPE_UNKNOWN
-#ifndef _WIN32
-            || (!prepare_only && err_kind == FILE_TYPE_PIPE &&
-                (getenv("SteamGameId") || getenv("SteamAppId")) && !isatty(STDIN_FILENO))
-#endif
-            ) {
+        /* (longshot-builder play's stderr is nobody's to keep either: its JSON relay's pipe, which the launcher turns into
+           its start-up screen and its own launch log, or the launcher's shortcut's temporary file. It says so with LONGSHOT_OWN_LOG=1, and
+           the game writes its own log over it as over Steam's pipe. The rule is host/log_gate.h's, the restart's too) */
+        if (hos_log_gate(err_kind, prepare_only, start_own_log)) {
             char path[HOS_PATH_CAP + 32];
             DWORD n = hos_game_path_a(path, HOS_PATH_CAP);
             while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
@@ -1451,6 +1454,7 @@ int main(int argc, char **argv) {
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there, --prepare-shaders too: game/game_layout.c) */
     {
         void hos_relaunch_keep_env(void);   /* (host/hos_relaunch.c: whether the game was given a stderr, for a restart) */
+        start_own_log = hos_own_log_env();
         hos_relaunch_keep_env();
     }
     load_longshot_env();

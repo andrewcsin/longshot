@@ -35,7 +35,8 @@ XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
 
 Broken variants that must fail, each in the case it names (the runner credits a variant only when that case fails): the
 recorded default store probed (its deletion kept); a record with a blank line taken; a record with a DEL taken; the writer
-taking a DEL (Linux); a Linux record ending in a backslash taken; a missing folder's . kept in its name (Linux); a link
+taking a DEL (Linux); a Linux record ending in a backslash taken; the record's own spelling not put in its form (Linux); a
+missing folder resolved only when all of it is there (Linux); a link
 ending in a backslash recorded by its target (Linux); a recorded store out of reach started over; a folder with no record
 kept (round 1's rule); a record taken with no cache of this translator; the record not read; the record not written; a
 record of another store taken; a store made in a recorded folder that has none; a recorded folder without its store taken
@@ -386,6 +387,29 @@ def run_cases(exe, tmp):
         o = c.start()
         check("the default spelled with /. and its folder deleted: as main, made again, the file starts over",
               o.get("keys") == "0" and "prepared again" in o["log"] and (dflt / "spirv.pack").is_file(), (o, c.record()))
+    if not WINDOWS:
+        for label, spell in (("a record spelled with /.", lambda d: str(d) + "/."),
+                             ("a record through a linked parent", None)):
+            c = Case(exe, tmp, "default-" + ("dot-record" if spell else "linked-parent"))
+            if spell is None:   # (XDG_CACHE_HOME a link to another folder: the game's record holds the link's target)
+                real = c.home / "real-cache"
+                real.mkdir()
+                os.symlink(real, c.home / "xdg-link")
+                c.env["XDG_CACHE_HOME"] = str(c.home / "xdg-link")
+                dflt = c.home / "xdg-link" / "longshot" / "shaders"
+                b = c.store(dflt)
+                cache_file(c.cache / "longshot_programs.bin", b)
+                c.start()
+            else:
+                c.env["XDG_CACHE_HOME"] = str(c.home / "xdg2")
+                dflt = c.home / "xdg2" / "longshot" / "shaders"
+                b = c.store(dflt)
+                cache_file(c.cache / "longshot_programs.bin", b)
+                c.write_record(b, spell(dflt))
+            shutil.rmtree(dflt)
+            o = c.start()
+            check("the default deleted, %s: as main, made again, the file starts over" % label,
+                  o.get("keys") == "0" and "prepared again" in o["log"] and (dflt / "spirv.pack").is_file(), (o, c.record()))
     # (d4b) a record with a blank line after it, and one with a DEL in its folder: taken as none (the build's store, which
     # it names and which is there, not opened; the file starts over against the default)
     for label, raw in (("a blank line", lambda a, f: ("%08x %s" % (a, f)).encode("mbcs" if WINDOWS else "utf-8") + b"\n\n"),
@@ -609,8 +633,12 @@ BROKEN = [
      "        if ((unsigned char)ch < 0x20) return;\n", "a store folder with a DEL", not WINDOWS),
     ("a Linux record ending in a backslash taken", "    if (s.back() == '\\\\') return r;", "",
      "a record ending in a backslash", not WINDOWS),
-    ("a missing folder's . kept in its name (Linux)", "        else p = p.lexically_normal();", "",
-     "the default spelled with /.", not WINDOWS),
+    ("the record's own spelling not put in its form (Linux)",
+     "(def_form == rec.folder || def_form == recorded_form(rec.folder))", "(def_form == rec.folder)",
+     "a record spelled with /.", not WINDOWS),
+    ("a missing folder resolved only when all of it is there (Linux)",
+     "std::filesystem::weakly_canonical(p, real); !real) p = c;", "std::filesystem::canonical(p, real); !real) p = c;",
+     "a record through a linked parent", not WINDOWS),
     ("a record with a DEL taken", "if ((unsigned char)ch < 0x20 || (unsigned char)ch == 0x7f) return r;",
      "if ((unsigned char)ch < 0x20) return r;", "a record with a DEL"),
     ("a link whose name ends in a backslash recorded by its target",
@@ -676,7 +704,7 @@ BROKEN = [
       ("        if (!where.empty() && where.back() == '\\\\') return std::string();\n", "")], None,
      'a store folder ending in a backslash', not WINDOWS),
     ("a spelling with .. recorded as given (Linux)",
-     [("if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;", ";"),
+     [("if (const std::filesystem::path c = std::filesystem::weakly_canonical(p, real); !real) p = c;", ";"),
       ("        else p = p.lexically_normal();", "")], None,
      'a store named through a folder removed later', not WINDOWS),
     ("a recorded store without its index opened (made again over its pack)",

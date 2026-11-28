@@ -314,9 +314,10 @@ std::string record_form(std::string folder) {
 #endif
     return folder;
 }
-/// A store's folder as the record keeps it: absolute, and on Linux canonical (its links followed, its . and .. gone: a
-/// spelling through a folder removed later would not resolve at the next start; not on Windows, where the system's answer
-/// is an extended \\?\ path). "" when it has none: a folder the file system's names can't hold, a drive-relative D:x,
+/// A store's folder as the record keeps it: absolute, and on Linux weakly canonical (the links of the part that is there
+/// followed, its . and .. gone: a spelling through a folder removed later would not resolve at the next start, and a folder
+/// deleted since keeps the form it was written in; not on Windows, where the system's answer is an extended \\?\ path).
+/// "" when it has none: a folder the file system's names can't hold, a drive-relative D:x,
 /// or (Linux) a name ending in a backslash, which Store::open takes for its separator, so its files are not in the folder
 /// the name says (looked at before any link is followed)
 std::string recorded_form(const std::string& folder) {
@@ -330,8 +331,8 @@ std::string recorded_form(const std::string& folder) {
         if (ec || !p.is_absolute()) return std::string();
 #ifndef _WIN32
         std::error_code real;
-        if (const std::filesystem::path c = std::filesystem::canonical(p, real); !real) p = c;
-        else p = p.lexically_normal();   // (not there now: its . and .. taken out by name)
+        if (const std::filesystem::path c = std::filesystem::weakly_canonical(p, real); !real) p = c;
+        else p = p.lexically_normal();
 #endif
         const std::string where = record_form(p.string());
 #ifndef _WIN32
@@ -488,9 +489,11 @@ void disk_init() {
             std::error_code ec;
             try {
                 const std::string def = spirv_pack::default_dir();
-                recorded_default = !def.empty() && (recorded_form(def) == rec.folder ||
-                                                    (std::filesystem::equivalent(std::filesystem::path(rec.folder),
-                                                                                 std::filesystem::path(def), ec) && !ec));
+                const std::string def_form = recorded_form(def);   // (both in the record's form: one spelling each)
+                const bool same_name = !def_form.empty() && (def_form == rec.folder || def_form == recorded_form(rec.folder));
+                recorded_default = !def.empty() && (same_name || (std::filesystem::equivalent(std::filesystem::path(rec.folder),
+                                                                                              std::filesystem::path(def), ec) &&
+                                                                  !ec));
             } catch (const std::exception&) {
             }
         }

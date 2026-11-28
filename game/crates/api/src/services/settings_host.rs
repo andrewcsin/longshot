@@ -106,6 +106,46 @@ fn placed(r: &MenuRow) -> bool {
     r.section.tab != "mods"
 }
 
+/// The settings service's rows looked up by key: each key's first placed row, the keys of a text row, and the placed
+/// rows that take a restart, in order. Made once for each list of rows (the list is swapped whole when a row changes),
+/// so a read of a page's rows looks each one up instead of scanning every mod's rows for each key.
+struct RowIndex {
+    rows: Arc<Vec<MenuRow>>,
+    placed: std::collections::HashMap<String, usize>,
+    text: std::collections::HashSet<String>,
+    restart: Vec<String>,
+}
+
+impl RowIndex {
+    fn of(rows: &Arc<Vec<MenuRow>>) -> std::rc::Rc<Self> {
+        thread_local! {
+            static KEPT: std::cell::RefCell<Option<std::rc::Rc<RowIndex>>> = const { std::cell::RefCell::new(None) };
+        }
+        KEPT.with(|kept| {
+            if let Some(i) = kept.borrow().as_ref().filter(|i| Arc::ptr_eq(&i.rows, rows)) {
+                return std::rc::Rc::clone(i);
+            }
+            let mut placed_at = std::collections::HashMap::new();
+            for (i, r) in rows.iter().enumerate().filter(|(_, r)| placed(r)) {
+                placed_at.entry(r.key.clone()).or_insert(i);
+            }
+            let i = std::rc::Rc::new(Self {
+                rows: Arc::clone(rows),
+                placed: placed_at,
+                text: rows.iter().filter(|r| kind_name_of(&r.kind) == "text").map(|r| r.key.clone()).collect(),
+                restart: rows.iter().filter(|r| r.restart && placed(r)).map(|r| r.key.clone()).collect(),
+            });
+            *kept.borrow_mut() = Some(std::rc::Rc::clone(&i));
+            i
+        })
+    }
+
+    /// `key`'s placed row.
+    fn placed(&self, key: &str) -> Option<&MenuRow> {
+        self.placed.get(key).and_then(|&i| self.rows.get(i))
+    }
+}
+
 /// The declarations' generation: the settings service's declarations' (a mod that started or stopped), moved on by the
 /// renderer's capabilities' (a list that grew, a card chosen) and by the menu's language (the menu's texts made again
 /// in it), so the mod reads them again when any changes.
@@ -728,14 +768,10 @@ impl Services {
     /// and hold another value than at the start, in the menu's order, then `"mods"` when the mods changed.
     fn restart_pending(&self) -> Vec<String> {
         let Some(at) = self.hosts().at_start else { return Vec::new() };
-        let rows = self.menu_rows();
-        let keys: Vec<&str> = rows
-            .iter()
-            // (every placed setting that takes a restart, a mod's too (Skip title screen), as the renderer's question
-            // asked for each of its rows that did)
-            .filter(|r| r.restart && placed(r))
-            .map(|r| r.key.as_str())
-            .collect();
+        // (every placed setting that takes a restart, a mod's too (Skip title screen), as the renderer's question asked
+        // for each of its rows that did)
+        let index = RowIndex::of(&self.menu_rows());
+        let keys: Vec<&str> = index.restart.iter().map(String::as_str).collect();
         let mut out = at.changed_since_start(&keys);
         // (a kept preview's size runs now: not one a restart applies)
         if let Some((started, now)) = at.output_sizes()
@@ -1053,7 +1089,7 @@ impl Services {
 
     /// The settings service's placed row of `key`.
     fn service_row(&self, key: &str) -> Option<MenuRow> {
-        self.menu_rows().iter().find(|r| r.key == key && placed(r)).cloned()
+        RowIndex::of(&self.menu_rows()).placed(key).cloned()
     }
 
     /// `settingsHost.changed` to each mod holding `settings.host` that was told another generation, menu state or
@@ -1135,7 +1171,7 @@ impl Services {
 
     /// The rows of `keys` now, before their words are looked up (null for a key with none).
     fn rows_raw<K: AsRef<str>>(&self, keys: &[K]) -> Vec<J> {
-        let rows = self.menu_rows();
+        let index = RowIndex::of(&self.menu_rows());
         let caps = link::capabilities();
         let status = link::status();
         let pending = self.restart_pending();
@@ -1145,7 +1181,7 @@ impl Services {
                 if super::recordings::owns(k) {
                     return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
-                let Some(r) = rows.iter().find(|r| r.key == k && placed(r)) else { return J::Null };
+                let Some(r) = index.placed(k) else { return J::Null };
                 let mut j = service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k));
                 self.game_state(k, &mut j, status.as_ref());
                 j
@@ -1304,7 +1340,8 @@ impl SettingsHostApi for Services {
                 w.rows.insert((*k).to_owned(), j.clone());
             }
         }
-        let typed = |k: &str| rows.iter().any(|r| r.key == k && kind_name_of(&r.kind) == "text");
+        let index = RowIndex::of(&rows);
+        let typed = |k: &str| index.text.contains(k);
         let out = keys.iter().zip(now).map(|(k, j)| self.said_row(cx.mod_id, typed(k), j)).collect();
         Json::from_value(&J::Array(out))
     }

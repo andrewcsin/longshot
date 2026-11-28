@@ -73,6 +73,8 @@ RUNTIME_DIR = ""   # (main: the compiler's folder)
 # (a lookup that fails, not one that finds nothing: a folder of mode 000 does it on Linux for a user that is not root; on
 # Windows a path not found is reported as an error code too, and no folder of the test's own denies its lookup)
 NO_ACCESS_CASE = not WINDOWS and os.geteuid() != 0
+# (the Windows case-fold case needs an ASCII temp folder: the fixture has not the game's UTF-8 manifest; its variant with it)
+CASE_FOLD_CASE = WINDOWS and tempfile.gettempdir().isascii()
 
 
 def cut(source):
@@ -379,7 +381,7 @@ def run_cases(exe, tmp):
     # LOCALAPPDATA in another case: the same folder (the file system ignores case): as main, made again, the file starts over
     # (only with an ASCII LOCALAPPDATA: the fixture has not the game's UTF-8 manifest, so a name of another code page there
     # is compared byte for byte, as the game compares a name that is not UTF-8)
-    if WINDOWS and str(Path(tmp)).isascii():
+    if CASE_FOLD_CASE:
         c = Case(exe, tmp, "default-case")
         b = c.store(c.default)
         cache_file(c.cache / "longshot_programs.bin", b)
@@ -648,7 +650,7 @@ BROKEN = [
     ("the default's name compared with its case (Windows)",
      "    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, TRUE) == CSTR_EQUAL;",
      "    return CompareStringOrdinal(wa.data(), na, wb.data(), nb, FALSE) == CSTR_EQUAL;",
-     "LOCALAPPDATA in another case", WINDOWS),
+     "LOCALAPPDATA in another case", CASE_FOLD_CASE),
     ("the recorded default store probed (its deletion kept as out of reach)", "if (rec_ok && !recorded_default) {",
      "if (rec_ok) {", "the default store's files deleted"),
     ("a record with a blank line after it taken",

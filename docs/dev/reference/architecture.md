@@ -184,10 +184,10 @@ A cache of this translator whose record names its store outside the default fold
 whole, and keeps its keys; when that store cannot be reached whole (its pack or index not there or not readable) the
 cache is left as it is and the start goes without it. A store that does not open at all this run (its lock file not
 writable, a file in its folder's place) keeps a cache of this translator for a later run, as before. In every other case
-the start opens the default, as before: a cache of this translator whose head names the default store keeps its keys and
-gains a record; one that names another store (no record of it, another store now in the recorded folder, or the default
-store's files deleted and made again) starts over against the default, and the record is written; a cache of another
-translator starts over as before.
+the start opens the default, when there is one (with no `LOCALAPPDATA` or `HOME` there is no store, as before), as
+before: a cache of this translator whose head names the default store keeps its keys and gains a record; one that names
+another store (no record of it, another store now in the recorded folder, or the default store's files deleted and made
+again) starts over against the default, and the record is written; a cache of another translator starts over as before.
 
 When shader preparation opens a shared pack larger than 8 GiB, it can compact it to at most
 6 GiB if no other current renderer has it open. Compaction keeps the most recently appended

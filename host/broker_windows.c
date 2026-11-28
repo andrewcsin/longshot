@@ -253,6 +253,16 @@ int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *
     return 1;
 }
 
+/* path made whole (GetFullPathNameW) as UTF-8: malloc'd, NULL when it cannot be or is longer than BROKER_URL_MAX */
+static char *whole_path(const char *path) {
+    wchar_t *w = wide_of(path), whole[MAX_PATH * 4];
+    const DWORD k = w ? GetFullPathNameW(w, MAX_PATH * 4, whole, NULL) : 0;
+    free(w);
+    char *full = k && k < MAX_PATH * 4 ? utf8_of(whole) : NULL;
+    if (full && strlen(full) > BROKER_URL_MAX) free(full), full = NULL;
+    return full;
+}
+
 /* The file channel: a connection of its own for BROKER_FILE (host/hos_file_windows.c), made at its first use. A request
    and its reply are one TransactNamedPipe (no polling: the broker answers an open at once, and a game's start opens many
    files); a broker gone breaks the pipe, and the call fails */
@@ -284,16 +294,6 @@ int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, si
     ReleaseSRWLockExclusive(&files_lock);
     free(frame), free(back);
     return r;
-}
-
-/* path made whole (GetFullPathNameW) as UTF-8: malloc'd, NULL when it cannot be or is longer than BROKER_URL_MAX */
-static char *whole_path(const char *path) {
-    wchar_t *w = wide_of(path), whole[MAX_PATH * 4];
-    const DWORD k = w ? GetFullPathNameW(w, MAX_PATH * 4, whole, NULL) : 0;
-    free(w);
-    char *full = k && k < MAX_PATH * 4 ? utf8_of(whole) : NULL;
-    if (full && strlen(full) > BROKER_URL_MAX) free(full), full = NULL;
-    return full;
 }
 
 // doc: docs/dev/reference/sandbox.md#the-broker

@@ -108,6 +108,8 @@ typedef struct {
     char path[SBXW_PATH_MAX];
     int access;
     int make;            /* (a folder the outer process makes before its grant, as the game would make it later) */
+    int brokered;        /* (no ACL: a root of the broker's file service, host/broker_files.h, which opens it for the game as
+                            the player; else an ACE of the container's on it, host/sandbox_windows.c grant) */
     const char *why;
 } SbxwGrant;
 typedef struct {
@@ -116,11 +118,15 @@ typedef struct {
     struct { char path[SBXW_PATH_MAX]; const char *why; } dropped[SBXW_DROPPED_MAX];
     int ndropped;
     int full;            /* (a grant did not fit: the plan is short of one, which only denies more) */
+    int brokering;       /* (sbxw_add's: the grants added now are the broker's roots) */
 } SbxwPlan;
 
 /* What the plan is made from: what host/sandbox_windows.c found, each NULL when it has none */
 typedef struct {
     const char *game_dir;        /* the game folder (bin\'s parent when the exe is in bin\: hos_game_path_w's) */
+    const char *program_dir;     /* the folder of the exe and its DLLs (the game folder's bin\; the game folder itself for a
+                                    development build): the one folder of the game's that keeps an ACL, read, as Windows'
+                                    loader reads the exe and its DLLs as the container */
     const char *user_dir;        /* the user folder: --user, else the game folder's user\ */
     const char *save_dir;        /* the profile's saves folder (host/save_dir.h): its save\ and save-work\ written; NULL none */
     const char *settings_dir;    /* the settings' own folder, a profile's settings\ or the game folder's (host/options_path.c):
@@ -190,6 +196,7 @@ static inline void sbxw_add(SbxwPlan *p, const SbxwInput *in, const char *path, 
     const int file = sbxw_access_is_file(access);
     for (int i = 0; i < p->n; i++) {
         SbxwGrant *g = &p->g[i];
+        if (g->brokered != p->brokering) continue;   /* (a root of the broker's covers no ACL, nor an ACL a root) */
         const int covers = !sbxw_access_is_file(g->access) && sbxw_under(norm, g->path) &&
                            (g->access == SBXW_WRITE || access == SBXW_READ || access == SBXW_FILE_READ);
         if (covers || (sbxw_same(norm, g->path) && g->access == access)) return;
@@ -209,7 +216,7 @@ static inline void sbxw_add(SbxwPlan *p, const SbxwInput *in, const char *path, 
     }
     SbxwGrant *g = &p->g[p->n++];
     snprintf(g->path, sizeof g->path, "%s", norm);
-    g->access = access, g->make = make && !file, g->why = why;
+    g->access = access, g->make = make && !file, g->why = why, g->brokered = p->brokering;
 }
 static inline void sbxw_add_in(SbxwPlan *p, const SbxwInput *in, const char *dir, const char *leaf, int access, int make,
                                const char *why) {
@@ -234,7 +241,13 @@ static const char *const sbxw_driver_caches[] = {"NVIDIA\\DXCache", "NVIDIA\\GLC
    place (the settings, the profile's profile.json, the mods' items journal, language.txt); its trust.json read alone; what the
    game reads from elsewhere (an image, a RomFS folder, the player's .nup, the profile's mods, the development mods). The user folder itself is not written:
    the launcher keeps its own launcher\ there, which the game neither reads nor writes. 1 when it has
-   the game folder's grant (without it there is nothing to confine the game to) */
+   the game folder's grant (without it there is nothing to confine the game to).
+   Two kinds: the player's folders and files (the game folder and everything of the game's, the user folder, the profile's)
+   are the broker's roots (brokered: no ACL is changed on them, the broker opens them for the game); what stays an ACL is
+   what Windows itself opens as the container, or what lives in the player's own %LOCALAPPDATA% and is opened too often to
+   ask for: the program folder (the exe and its DLLs, which the loader maps), the drivers' shader caches and the renderer's
+   shader store, the NFC tags' folder, DLSS's runtime (DLLs), and the files SDL and the environment's reader open
+   themselves */
 static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     memset(p, 0, sizeof *p);
     char game[SBXW_PATH_MAX];
@@ -242,6 +255,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
         sbxw_drop(p, in->game_dir, "the game folder is not a drive's whole path");
         return 0;
     }
+    p->brokering = 1;
     sbxw_add(p, in, game, SBXW_READ, 0, "the game folder (never written)");
     if (!p->n || strcmp(p->g[0].path, game)) return 0;
     /* (made first, but user\: the game makes the game folder's user\ only when it is the user folder, as Linux's) */
@@ -279,6 +293,8 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     sbxw_add(p, in, in->romfs, SBXW_READ, 0, "the RomFS");
     sbxw_add(p, in, in->image, SBXW_FILE_READ, 0, "the image");
     sbxw_add(p, in, in->nup, SBXW_FILE_READ, 0, "the player's .nup, its files read in place");
+    p->brokering = 0;
+    sbxw_add(p, in, in->program_dir ? in->program_dir : game, SBXW_READ, 0, "the program (the exe and its DLLs, which Windows loads as the container)");
     for (size_t i = 0; in->local_appdata && i < sizeof sbxw_driver_caches / sizeof *sbxw_driver_caches; i++)
         sbxw_add_in(p, in, in->local_appdata, sbxw_driver_caches[i], SBXW_WRITE, 1, "a driver's shader cache");
     sbxw_add(p, in, in->nfc_dir, SBXW_WRITE, 1, "the NFC tags");

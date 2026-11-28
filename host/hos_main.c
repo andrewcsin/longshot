@@ -1173,6 +1173,7 @@ static int game_main(int argc, char **argv) {
         hos_sandbox_log();
         game_set_confined(hos_sandbox_lets_scripts());
         game_set_held_why(hos_sandbox_held_why());
+        game_set_sandbox_note(hos_sandbox_note());
     }
 #endif
     void hos_crash_record_log_notes(void);

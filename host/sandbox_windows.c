@@ -70,6 +70,8 @@
 #include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's list, trust file and mods) */
 #include "save_dir.h"
 #include "sandbox_win_plan.h"
+#include "broker_files_windows.h"   /* (the broker's roots: the player's folders, opened for the game, no ACL changed) */
+#include "hos_file_windows.h"      /* (inside: the game's file layer, which asks the broker) */
 #include "sandbox_diag_windows.h"   /* (a confined game Windows could not load) */
 #include "log_redact.h"
 
@@ -107,6 +109,9 @@ const char *hos_sandbox_held_why(void) {
                                         "AppContainer, which this run is not in (the log's sandbox lines say why)";
 }
 int hos_sandbox_exit_code(void) { return exit_code; }
+/* (the Mods tab's first line: hos_sandbox_note) */
+static char note_text[640];
+const char *hos_sandbox_note(void) { return note_text; }
 
 static void say(const char *fmt, ...) {
     if (said_n + 2 >= sizeof said) return;
@@ -471,6 +476,42 @@ static void record_grants(const char *dir, const char *path, const SbxwPlan *pla
     static char out[SBXW_RECORD_MAX * (SBXW_PATH_MAX + 32) + 512];
     const size_t len = sbxw_record_write(&r, out, sizeof out);
     if (!len || !hos_atomic_write(path, out, len)) say("sandbox: the grants could not be recorded in %s: --sandbox-revoke will not know them", path);
+}
+/* The grants an older start added that the broker now serves instead (the player's folders: the game folder, the user
+   folder, the profile's), taken back once and dropped from the record: from this start on, no ACL of the container's is
+   left on the player's folders. What the plan still grants as an ACL stays */
+static void record_prune(const char *dir, const char *path, const SbxwPlan *plan, PSID sid) {
+    static SbxwRecord r;
+    size_t n = 0;
+    char *text = dir && path ? read_small(path, 1 << 20, &n) : NULL;
+    const int ok = text && sbxw_record_read(text, n, &r);
+    free(text);
+    if (!ok) return;
+    const char *never[12];
+    never_of(dir, never, 12);
+    int k = 0, taken = 0, kept_back = 0;
+    for (int i = 0; i < r.n; i++) {
+        int acl = 0, above = 0;
+        for (int j = 0; j < plan->n && !acl; j++)
+            acl = !plan->g[j].brokered && plan->g[j].access == r.g[i].access && sbxw_same(plan->g[j].path, r.g[i].path);
+        for (int v = 0; never[v] && !above; v++) {
+            char nv[SBXW_PATH_MAX];
+            above = sbxw_path_norm(never[v], nv, sizeof nv) && sbxw_under(nv, r.g[i].path);
+        }
+        if (acl || above) {
+            r.g[k++] = r.g[i];
+            continue;
+        }
+        if (revoke(r.g[i].path, sid)) taken++;
+        else r.g[k++] = r.g[i], kept_back++;
+    }
+    if (!taken) return;
+    r.n = k;
+    static char out[SBXW_RECORD_MAX * (SBXW_PATH_MAX + 32) + 512];
+    const size_t len = sbxw_record_write(&r, out, sizeof out);
+    if (len) hos_atomic_write(path, out, len);
+    say("sandbox: %d grants of an older start taken back (the broker opens those folders now)%s", taken,
+        kept_back ? "; some could not be, and stay in the record for --sandbox-revoke" : "");
 }
 /* `longshot --sandbox-revoke`: the grants the record lists taken back from the container (its SID derived from its name,
    never taken from the record), but what the never list holds; the record and the profile deleted. 0 done, 1 some could not
@@ -848,6 +889,14 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     SbxwInput in;
     memset(&in, 0, sizeof in);
     in.game_dir = game, in.user_dir = f.user;
+    {   /* (the exe's own folder: bin\, or the game folder for a development build) */
+        static char program[SBXW_PATH_MAX];
+        wchar_t wexe[MAX_PATH * 4];
+        DWORD e = GetModuleFileNameW(NULL, wexe, MAX_PATH * 4);
+        while (e && wexe[e - 1] != L'\\' && wexe[e - 1] != L'/') e--;
+        if (e > 1 && e < MAX_PATH * 4) wexe[e - 1] = 0;
+        if (e > 1 && utf8_into(wexe, program, sizeof program)) in.program_dir = program;
+    }
     in.save_dir = hos_save_dir_chosen();   /* (the profile's saves/: chosen and made before this, hos_main.c main) */
     if (in.save_dir && hos_save_dir_share_root(in.save_dir)) {   /* (a container has no network: its saves would fail) */
         *why = "the profile's saves folder is on a network share, which the AppContainer cannot reach (it has no network)";
@@ -915,15 +964,34 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     if (in.image) sbxw_needs_add(needs, sizeof needs, in.image);
     if (in.nup && nup_handle == INVALID_HANDLE_VALUE) sbxw_needs_add(needs, sizeof needs, in.nup);
 
-    /* the grants: each folder made first. A folder's that fails is a failure (the game would not run, or not save); a file's,
-       or a folder's that is not there, is said and left (that setting is then not kept) */
+    /* the broker's roots first (the player's folders: no ACL changed), each folder made first; then the grants that stay
+       ACLs. A folder's grant that fails is a failure (the game would not run, or not save); a file's, or a folder's that is
+       not there, is said and left (that setting is then not kept) */
     static int added[SBXW_GRANTS_MAX];
-    int fresh = 0, failed = 0;
+    int fresh = 0, failed = 0, rooted = 0;
+    bfw_roots_clear();
+    for (int i = 0; i < plan.n; i++) {
+        const SbxwGrant *g = &plan.g[i];
+        if (!g->brokered) continue;
+        if (g->make) make_dirs(g->path);
+        if (!exists(g->path) && !sbxw_access_is_file(g->access)) continue;
+        if (!bfw_root(g->path, g->access)) {
+            say("sandbox: not served: %s (its folder could not be opened here)", g->path);
+            continue;
+        }
+        rooted++;
+        wchar_t *w = wide_of(g->path);
+        if (w && !on_acl_drive(w)) sbxw_drive_note(unprotected, sizeof unprotected, g->path);
+        free(w);
+        say("sandbox: allowed %s %s (%s), through the broker", sbxw_access_name(g->access), g->path, g->why);
+    }
+    record_prune(record_dir, record, &plan, sid);
     for (int i = 0; i < plan.n && !failed; i++) {
         const SbxwGrant *g = &plan.g[i];
         added[i] = 0;
+        if (g->brokered) continue;
         if (g->make) make_dirs(g->path);
-        else if (!exists(g->path)) continue;   /* (the game folder's user\ with a --user elsewhere, a cache not made: nothing to grant) */
+        else if (!exists(g->path)) continue;   /* (a cache not made: nothing to grant) */
         DWORD err = 0;
         const int r = grant(g->path, g->access, sid, &err);
         added[i] = r == 1, fresh += r == 1;
@@ -931,7 +999,6 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
             say("sandbox: allowed %s %s (%s)%s", sbxw_access_name(g->access), g->path, g->why, r == 2 ? ", granted before" : "");
             continue;
         }
-        const int is_nup = in.nup && sbxw_same(g->path, in.nup);
         switch (sbxw_grant_failed(g->access, exists(g->path), (uint32_t)err)) {
         case SBXW_GF_NO_ACLS:   /* (no permissions there to grant, nor to keep anyone out: the confined game probes it reads them) */
             sbxw_drive_note(unprotected, sizeof unprotected, g->path);
@@ -939,12 +1006,13 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
                 "it as any program may, and files on that drive are NOT protected from mods", g->path);
             break;
         case SBXW_GF_SAY:
-            say("sandbox: not granted: %s (error %lu%s)%s", g->path, (unsigned long)err,
-                err == ERROR_ACCESS_DENIED ? ": this account may not change its permissions" : "",
-                is_nup && nup_handle != INVALID_HANDLE_VALUE ? "; the game reads it through a handle this process opened" : "");
+            say("sandbox: not granted: %s (error %lu%s)", g->path, (unsigned long)err,
+                err == ERROR_ACCESS_DENIED ? ": this account may not change its permissions" : "");
             break;
         default:
-            snprintf(reason, sizeof reason, "%s could not be granted to the AppContainer (error %lu)", g->path, (unsigned long)err);
+            snprintf(reason, sizeof reason, "%s could not be granted to the AppContainer (error %lu%s)", g->path, (unsigned long)err,
+                     err == ERROR_ACCESS_DENIED ? ": this account may not change the program folder's permissions, which Windows "
+                                                  "needs to load the game in the container" : "");
             *why = reason, failed = 1;
         }
     }
@@ -953,6 +1021,10 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     if (unprotected[0])
         say("sandbox: WARNING: files on %s are not protected from mods (a drive with no permissions: FAT32 or exFAT); the "
             "game runs confined, a player's script mods with it. NTFS keeps them out", unprotected);
+    if (!rooted) {
+        *why = "the broker could not open the game folder";
+        goto done;
+    }
     if (fresh && record) say("sandbox: %d grants added this start, recorded in %s (longshot --sandbox-revoke takes them back)", fresh, record);
 
     /* the broker's pipe, before the game: it connects at its first instructions */
@@ -965,8 +1037,9 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
         goto done;
     }
     const size_t before = said_n;
-    say("sandbox: confined (an AppContainer with no capabilities: no network; the game folder read, its own folders written; "
-        "HOS_SANDBOX=0 turns it off, for debugging; docs/dev/reference/sandbox.md)");
+    say("sandbox: confined (an AppContainer with no capabilities: no network; the player's folders opened through the broker, "
+        "no permission changed on them: the game folder read, its own folders written; HOS_SANDBOX=0 turns it off, for "
+        "debugging; docs/dev/reference/sandbox.md)");
     HANDLE job = NULL;
     const Launch launch = {sid, f.user ? keep("%s\\temp", f.user) : NULL, f.user_chosen ? f.user : NULL, name, game};
     HANDLE game_process = start_confined(sid, launch.temp, launch.user, name, &job, 0, NULL, why);
@@ -1006,9 +1079,18 @@ static void inside(void) {
             char *end = strchr(line, '\n');
             const size_t len = end ? (size_t)(end - line) : strlen(line);
             if (sbxw_note_line_ok(line, len)) say("%.*s", (int)len, line);
+            if (sbxw_note_line_ok(line, len) && len > 26 && !strncmp(line, "sandbox: WARNING: files on ", 27))
+                snprintf(note_text, sizeof note_text, "Sandbox partial: files on %.*s", (int)(len - 27 < 500 ? len - 27 : 500), line + 27);
             line = end ? end + 1 : NULL;
         }
-    /* (what it must read, before anything else: one it cannot ends it, and the outer process starts the game unconfined) */
+    confined = 1;
+    const int caps = token_capabilities();
+    network_closed = caps == 0;
+    const int broker = hos_broker_launch(NULL);
+    /* (the game's file layer: a file of the player's folders Windows refuses the container is asked of the broker. Before
+       anything opens a file of the game's: the log is opened after this) */
+    const int layer = broker && hos_file_hooks_install();
+    /* (what it must read, through the layer: one it cannot ends it, and the outer process starts the game unconfined) */
     static char list[SBXW_NEEDS_MAX];
     const DWORD ln = GetEnvironmentVariableA(SBXW_NEEDS_ENV, list, sizeof list);
     size_t at = 0;
@@ -1029,10 +1111,7 @@ static void inside(void) {
         TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);
     }
     SetEnvironmentVariableA(SBXW_NEEDS_ENV, NULL);
-    confined = 1;
-    const int caps = token_capabilities();
-    network_closed = caps == 0;
-    const int broker = hos_broker_launch(NULL);
+
 #if BROKER_HAS_NET
     bnet_use_broker(hos_broker_running, hos_broker_net_channel);   /* (no broker: running says 0, and no link) */
 #endif
@@ -1041,7 +1120,8 @@ static void inside(void) {
     else if (!broker)
         say("sandbox: the broker could not be reached: no links or mods' network and local IPC");
     else
-        say("sandbox: in the AppContainer, its broker reached (links and folders, mods' network and local IPC)");
+        say("sandbox: in the AppContainer, its broker reached (the player's files%s, links and folders, mods' network and local IPC)",
+            layer ? "" : ": NOT reached, this Windows lacks a file function the layer replaces");
     if (caps != 0)   /* (host/hos_main.c game_set_confined: a container with no capability, or none of a player's scripts) */
         say("sandbox: the AppContainer holds %d capabilities (or they could not be read): the network may be open, and a "
             "player's script mod is held (the game plays without it)", caps);
@@ -1070,6 +1150,8 @@ int hos_sandbox_start(int argc, char **argv) {
         if (prepare) return 0;
         say("sandbox: off (HOS_SANDBOX=%s): the game runs with everything its user can do, and so do a player's script mods",
             value);
+        snprintf(note_text, sizeof note_text, "Sandbox off (HOS_SANDBOX=%s): the game and a player's script mods run with "
+                 "everything your account can do", value ? value : "");
         return 0;
     default: break;
     }
@@ -1077,6 +1159,7 @@ int hos_sandbox_start(int argc, char **argv) {
     const char *why = "a step failed";
     if (relaunch(argc, argv, game, &why)) return 1;
     say("sandbox: not confined: %s (the game runs unconfined; HOS_SANDBOX=strict refuses that)", why);
+    snprintf(note_text, sizeof note_text, "Sandbox off: %s. The game runs unconfined and a player's script mods are held", why);
     if (!sbxw_failure_goes_on(mode)) {
         fprintf(stderr, "%s", said);
         fprintf(stderr, "sandbox: HOS_SANDBOX=strict and the game could not be confined: it does not start\n");

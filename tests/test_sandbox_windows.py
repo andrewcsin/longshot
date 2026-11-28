@@ -131,6 +131,7 @@ static SbxwInput layout(void) {
     SbxwInput in;
     memset(&in, 0, sizeof in);
     in.game_dir = "C:\\Games\\Longshot";
+    in.program_dir = "C:\\Games\\Longshot\\bin";
     in.user_dir = "C:\\Users\\p\\AppData\\Roaming\\Longshot";
     in.settings_dir = "C:\\Games\\Longshot\\settings";   /* (no profile: the game folder's settings\\, host/options_path.c) */
     in.mods_list = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\profile.json";
@@ -189,6 +190,21 @@ static void plan(void) {
     CHECK("plan: DLSS's runtime read", has(&p, in.dlss_dirs[0], SBXW_READ));
     CHECK("plan: the .nup read alone", has(&p, in.nup, SBXW_FILE_READ) && !find(&p, "C:\\Users\\p\\Downloads"));
     CHECK("plan: no grant on Longshot's own %LOCALAPPDATA% folder", !find(&p, "C:\\Users\\p\\AppData\\Local\\Longshot"));
+    {   /* (the player's folders are the broker's roots, no ACL; what Windows itself opens as the container keeps one) */
+        int roots = 1, acls = 1;
+        for (int i = 0; i < p.n; i++) {
+            const SbxwGrant *g = &p.g[i];
+            const int local = sbxw_under(g->path, "C:\\Users\\p\\AppData\\Local");
+            const int program = sbxw_same(g->path, "C:\\Games\\Longshot\\bin");
+            if (local || program) acls &= !g->brokered;
+            else roots &= g->brokered;
+        }
+        CHECK("plan: the game folder, the user folder and the profile's are the broker's (no ACL)", roots);
+        CHECK("plan: the program folder, the drivers' caches, the shader store, the NFC tags and DLSS keep their ACL", acls);
+        CHECK("plan: the program folder read by ACL, beside the game folder's root", find(&p, "C:\\Games\\Longshot\\bin") &&
+              find(&p, "C:\\Games\\Longshot\\bin")->access == SBXW_READ && !find(&p, "C:\\Games\\Longshot\\bin")->brokered &&
+              p.g[0].brokered);
+    }
     int above = 0;
     for (int i = 0; i < p.n; i++)
         for (int k = 0; k < 8 && in.never[k]; k++) above |= sbxw_under(in.never[k], p.g[i].path);
@@ -448,7 +464,7 @@ static void frames(void) {
     CHECK("win read: a reply with a handle", broker_win_read_result(1, 0, r, sizeof buf, buf, 1, &f) == BROKER_PARSE_OK &&
                                              f.length == 12 && broker_handle_take(f.payload + 4, f.length - 4, &h) && h == 0x1234);
     const size_t next = broker_frame_put(buf, sizeof buf, BROKER_TYPE_LAST + 1, NULL, 0);
-    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_PADS &&
+    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_FILE &&
                                             broker_win_read_result(1, 0, next, sizeof buf, buf, 0, &f) == BROKER_PARSE_TYPE);
 
     const char *roots[] = {"C:\\Games\\Longshot\\logs", "C:\\Games\\Longshot\\bug-reports"};
@@ -624,8 +640,13 @@ def test_source():
     check("SBXW_NEED_EXIT && !hos_broker_win_reached()" in relaunch_ and relaunch_.index("SBXW_NEED_EXIT") < relaunch_.index("served = 1;"),
           "a confined game that cannot read what it needs: the start goes on unconfined, never served as confined")
     inner = block(sbx, "static void inside(void) {")
-    check(inner.index("SBXW_NEEDS_ENV") < inner.index("confined = 1;") and "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
-          "the confined game probes what it needs before anything else")
+    check(inner.index("hos_file_hooks_install()") < inner.index("SBXW_NEEDS_ENV") < inner.index("bnet_use_broker") and
+          "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
+          "the confined game installs its file layer, then probes what it needs (through the broker) before anything else")
+    check("if (!g->brokered) continue;" in relaunch_ and "bfw_root(g->path, g->access)" in relaunch_ and
+          "if (g->brokered) continue;" in relaunch_ and "record_prune(" in relaunch_ and
+          relaunch_.index("bfw_root(") < relaunch_.index("grant(g->path"),
+          "the player's folders are the broker's roots, never granted; an older start's grants on them taken back")
     ix = (ROOT / "host/romfs_index.c").read_text(encoding="utf-8")
     check("SBXW_NUP_HANDLE_ENV" in ix and "FILE_TYPE_DISK" in ix and "nup_denied:" in ix and "ERROR_ACCESS_DENIED" in ix,
           "the .nup's reader takes the passed handle, and says denied apart from gone")
@@ -733,7 +754,8 @@ def test_mingw():
     if not clang or not clang.exists():
         print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
         return 0
-    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/sandbox_diag_windows.c"]
+    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/sandbox_diag_windows.c", "host/broker_files_windows.c",
+             "host/hos_file_windows.c"]
     files += ["host/broker_net.c"] if (ROOT / "host/broker_net.c").exists() else []
     for f in files:
         r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",

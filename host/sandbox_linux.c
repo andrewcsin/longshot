@@ -140,6 +140,10 @@ int hos_sandbox_confined(void) { return confined; }
 int hos_sandbox_network_closed(void) { return network_closed; }
 int hos_sandbox_lets_scripts(void) { return lets_scripts; }
 const char *hos_sandbox_held_why(void) { return lets_scripts ? "" : held_why; }
+const char *hos_sandbox_note(void) {
+    return lets_scripts ? "" : "Sandbox: not confined whole on this system, and a player's script mods are held (the log's "
+                               "sandbox lines say why; HOS_SANDBOX=0 turns the sandbox off)";
+}
 #ifdef HOS_SANDBOX_TEST
 const char *hos_sandbox_said(void) { return said; }
 #endif

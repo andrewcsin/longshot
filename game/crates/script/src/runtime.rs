@@ -58,7 +58,8 @@ pub trait HostHooks {
     }
     /// `on()` of a watched event (`filter_required`, by its path) with its filter: the service's own refusal, if any
     /// (`game.flagChanged`: a name too long, one this build lacks, one flag more than the game watches). `watched`:
-    /// every running mod's live subscription to the event with its filter, the one asked for not among them.
+    /// every running mod's live subscription to the event with its filter, the one asked for not among them. `Some`:
+    /// the filter to keep in place of the one given (`game.flagChanged`'s flag named by its id, as its game name).
     fn watch_refused(
         &self,
         services: &Services,
@@ -66,11 +67,10 @@ pub trait HostHooks {
         event: &str,
         filter: &api::Value,
         watched: &[(ModId, Option<api::Value>)],
-    ) -> api::ApiResult<()> {
-        let _ = id;
+    ) -> api::ApiResult<Option<api::Value>> {
         match event {
-            "game.flagChanged" => services.flag_watch_refused(filter, watched),
-            _ => Ok(()),
+            "game.flagChanged" => services.flag_watch_refused(id, filter, watched),
+            _ => Ok(None),
         }
     }
 }
@@ -1530,6 +1530,15 @@ mod tests {
         let r = h.watch_refused(&s, &a, "game.flagChanged", &empty, &[]);
         assert_eq!(r.map_err(|e| e.class), Err(api::ErrorClass::Argument));
         assert!(h.watch_refused(&s, &a, "game.mapLoaded", &empty, &[]).is_ok());
+        // (a flag named by its id is kept as its game name, the mod's own or another's; a ":" naming none is refused)
+        let named = |n: &str| api::Value::Record(vec![("flag".into(), api::Value::String(n.into()))]);
+        let kept = |n: &str| h.watch_refused(&s, &a, "game.flagChanged", &named(n), &[]);
+        let game_name = |n: &str| api::services::game::flag_name(&a, n).expect("a content flag").into_owned();
+        assert_ne!(game_name(":Seen"), ":Seen");
+        assert_eq!(kept(":Seen"), Ok(Some(named(&game_name(":Seen")))));
+        assert_eq!(kept("other/mod:Seen"), Ok(Some(named(&game_name("other/mod:Seen")))));
+        assert_eq!(kept("PlayerStatus.Life").ok().flatten(), None, "a game name: the filter as it is");
+        assert_eq!(kept(":9Seen").map_err(|e| e.class), Err(api::ErrorClass::UnknownName));
     }
 
     #[test]

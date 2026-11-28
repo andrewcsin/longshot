@@ -62,6 +62,14 @@ fn str_of<'a>(v: &'a J, what: &str) -> Result<&'a str, String> {
     v.as_str().ok_or_else(|| format!("{what} is a string"))
 }
 
+/// A flag's name as a test gives it: a game name as it is, or a content flag by its id (`":Seen"`, the mod's own;
+/// `"owner/name:Seen"`, another's) as its game name, as the mod's script names it.
+fn flag_name(g: &Game, name: &str, what: &str) -> Result<String, String> {
+    api::services::game::flag_name(&ModId::new(g.id.as_str()), name)
+        .map(std::borrow::Cow::into_owned)
+        .ok_or_else(|| format!("{what}(\"{name}\"): no flag of a mod's by that id (\":Seen\", \"owner/name:Seen\")"))
+}
+
 fn names(v: &J) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
@@ -405,7 +413,7 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "setFlag" => {
-            let name = str_of(&a["name"], "setFlag(name, value): the name")?;
+            let name = &flag_name(g, str_of(&a["name"], "setFlag(name, value): the name")?, "setFlag")?;
             let v = &a["value"];
             let n = v.as_f64();
             let value = match (a["kind"].as_str(), v) {
@@ -434,8 +442,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "flag" => {
-            let name = str_of(a, "flag(name): the name")?;
-            Ok(match g.world.flag(name) {
+            let given = str_of(a, "flag(name): the name")?;
+            let Some(name) = api::services::game::flag_name(&ModId::new(g.id.as_str()), given) else {
+                return Ok(J::Null);
+            };
+            Ok(match g.world.flag(&name) {
                 None => J::Null,
                 // (a switch reads 0 or 1, as flags.get gives it)
                 Some(FlagValue::Bool(b)) => json!(u8::from(b)),

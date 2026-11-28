@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 
 use crate::byml::Document;
 use crate::layers::{self, Builder};
-use crate::patch::{Patch, PatchKind, PatchUse};
+use crate::patch::{OpFailure, Patch, PatchKind, PatchUse};
 use crate::sarc::{self, Put, PutStatus};
 use crate::text::{self, Tags};
 
@@ -845,8 +845,8 @@ impl Step<'_, '_, '_> {
         }
     }
 
-    /// The patches of one target applied to `base` (a BYML document or a text archive): the bytes made, `None` when
-    /// nothing applied. Says the conflicts and the ops that failed, and counts each file.
+    /// The patches of one target applied to `base` (a BYML document, a text archive or an event flow): the bytes
+    /// made, `None` when nothing applied. Says the conflicts and the ops that failed, and counts each file.
     fn apply(&mut self, target: &str, base: &[u8], reads: &[&Read], parts: &Parts) -> Option<Vec<u8>> {
         let uses: Vec<PatchUse<'_>> = reads
             .iter()
@@ -855,32 +855,64 @@ impl Step<'_, '_, '_> {
                 layer: i32::try_from(parts.patches[r.file].layer).unwrap_or(i32::MAX),
             })
             .collect();
-        let texts = reads.iter().any(|r| r.patch.kind == PatchKind::Texts);
-        let (made, failures) = if texts {
-            let out = text::apply(base, &uses, Tags::game());
+        // (the target's own header picks the applier: an event flow takes the flow patches, any other file the rest; a
+        // patch of the other kind fails alone, and the others still apply)
+        let flow = crate::evfl::is_flow(base);
+        let fits = |u: &PatchUse<'_>| (u.patch.kind == PatchKind::Flow) == flow;
+        let index: Vec<usize> = (0..uses.len()).filter(|&i| fits(&uses[i])).collect();
+        let fit: Vec<PatchUse<'_>> = index.iter().map(|&i| uses[i]).collect();
+        let mut wrong: Vec<OpFailure> = Vec::new();
+        for (i, u) in uses.iter().enumerate().filter(|(_, u)| !fits(u)) {
+            let why = if flow {
+                format!(
+                    "{target} is an event flow: only flow patches apply to it ({} patches do not)",
+                    u.patch.kind.key()
+                )
+            } else {
+                format!("{target} is no event flow: a flow patch does not apply to it")
+            };
+            wrong.push(OpFailure { patch: i, op: 0, why });
+        }
+        let texts = fit.iter().any(|u| u.patch.kind == PatchKind::Texts);
+        let (made, failures) = if fit.is_empty() {
+            (None, Vec::new())
+        } else if flow {
+            // (each mod's new events named after it)
+            let names = self.names;
+            let mod_id = |layer: i32| usize::try_from(layer).map(names).unwrap_or_default();
+            let out = crate::evfl::apply(base, &fit, &mod_id);
+            (out.flow, out.failures)
+        } else if texts {
+            let out = text::apply(base, &fit, Tags::game());
             (out.archive, out.failures)
         } else {
             match Document::read(base) {
                 Ok(mut doc) => {
-                    let out = crate::patch::apply(&mut doc, &uses);
+                    let out = crate::patch::apply(&mut doc, &fit);
                     let made = if out.applied > 0 { doc.write().ok() } else { None };
                     (made, out.failures)
                 }
                 Err(e) => {
-                    for r in reads {
-                        let layer = parts.patches[r.file].layer;
+                    for &i in &index {
+                        let layer = parts.patches[reads[i].file].layer;
                         self.count(layer).patch_failed += 1;
                         let line = format!(
                             "{}'s {}: {target} is no BYML file ({e})",
                             (self.names)(layer),
-                            parts.patches[r.file].name
+                            parts.patches[reads[i].file].name
                         );
                         self.say(&line);
                     }
-                    return None;
+                    if wrong.is_empty() {
+                        return None;
+                    }
+                    (None, Vec::new())
                 }
             }
         };
+        let mut failures: Vec<OpFailure> =
+            failures.into_iter().map(|f| OpFailure { patch: index[f.patch], ..f }).collect();
+        failures.append(&mut wrong);
         for c in crate::patch::conflicts(&uses) {
             let (lose, win) = (parts.patches[reads[c.loser].file].layer, parts.patches[reads[c.winner].file].layer);
             let (a, b) = ((self.names)(lose), (self.names)(win));
@@ -1004,6 +1036,11 @@ impl Step<'_, '_, '_> {
         key = mix(key, &mix(SEED, &base).to_le_bytes());
         for r in &kept {
             key = mix(key, &r.text);
+            if r.patch.kind == PatchKind::Flow {
+                // (a flow patch's new events and its own flags are named after its mod: the same text of another mod
+                // makes another file)
+                key = mix_str(key, &(self.names)(parts.patches[r.file].layer));
+            }
         }
         self.serve(target, key, &made);
     }
@@ -1809,12 +1846,23 @@ mod tests {
 
     /// One merge over a new table: the bytes served at each path asked for (`None`: the game's own).
     fn run(rom: &MemRom, parts: &Parts, copies: &[(&str, usize, &str)], ask: &[&str]) -> Vec<Option<Vec<u8>>> {
+        run_named(rom, parts, copies, ask, &name)
+    }
+
+    /// [`run`], each layer's mod named by `names`.
+    fn run_named(
+        rom: &MemRom,
+        parts: &Parts,
+        copies: &[(&str, usize, &str)],
+        ask: &[&str],
+        names: &dyn Fn(usize) -> String,
+    ) -> Vec<Option<Vec<u8>>> {
         let layers = Layers::new();
         let mut b = layers.builder();
         for (rel, layer, host) in copies {
             b.add(&layers::key(rel), Path::new(host), rel, 1, 1, false, *layer);
         }
-        merge(&mut b, parts, rom, Path::new("/g/modcache"), &name);
+        merge(&mut b, parts, rom, Path::new("/g/modcache"), names);
         ask.iter()
             .map(|rel| {
                 let e = b.find(&layers::key(rel))?;
@@ -1961,6 +2009,88 @@ mod tests {
             |label: &[u8]| crate::text::tags::tagged_text(&file.get(label).unwrap().text, file.encoding, Tags::game());
         assert_eq!(text(b"Boots_Name"), "Bottes de fer");
         assert_eq!(text(b"Boots_Caption"), "Heavy.", "the labels it does not name are the game's");
+    }
+
+    #[test]
+    fn two_mods_flow_patches_add_their_events_to_the_served_event_flow_in_order() {
+        let target = "Event/EventFlow/MadeUp.bfevfl.zs";
+        let mut rom = MemRom::default();
+        rom.game.insert(target.into(), crate::evfl::tests::made_up_flow());
+        let mut parts = Parts::default();
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/tune.json",
+            r#"{"target": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+                {"op": "branch", "id": "TuneIfSung", "before": "Start", "flag": ":Sung", "then": "Tune"}]}"#,
+        );
+        patch(
+            &rom,
+            &mut parts,
+            2,
+            "patches/check.json",
+            r#"{"target": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "branch", "id": "Check", "before": "Start", "flag": "Other.Flag", "then": "End0"}]}"#,
+        );
+        let served = run(&rom, &parts, &[], &[target]);
+        let flow = served[0].as_ref().expect("the flow is made");
+        let has = |s: &str| flow.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(has("mod1.Tune") && has("mod1.TuneIfSung"), "the first mod's events, named after it");
+        assert!(has("mod2.Check"), "the second mod's, on what the first made");
+        assert!(has(&format!("{}.Sung", crate::plan::word("mod1"))), "\":Sung\": the patching mod's own flag");
+    }
+
+    #[test]
+    fn the_same_flow_patch_of_another_mod_is_made_again_for_it() {
+        // (a flow patch's new events and its own flags are named after its mod: another mod with the same patch text,
+        // or the mod renamed, must not be served the file made for the first)
+        let target = "Event/EventFlow/MadeUp.bfevfl.zs";
+        let mut rom = MemRom::default();
+        rom.game.insert(target.into(), crate::evfl::tests::made_up_flow());
+        let mut parts = Parts::default();
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/tune.json",
+            r#"{"target": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait", "next": "End1"},
+                {"op": "branch", "id": "TuneIfSung", "before": "Start", "flag": ":Sung", "then": "Tune"}]}"#,
+        );
+        let has = |b: &[u8], s: &str| b.windows(s.len()).any(|w| w == s.as_bytes());
+        let first = run_named(&rom, &parts, &[], &[target], &|l| format!("first{l}"));
+        assert!(has(first[0].as_ref().unwrap(), "first1.Tune"));
+        let second = run_named(&rom, &parts, &[], &[target], &|l| format!("second{l}"));
+        let second = second[0].as_ref().expect("the flow is made");
+        assert!(has(second, "second1.Tune") && !has(second, "first1.Tune"), "its own events, not the first mod's");
+        assert!(has(second, &format!("{}.Sung", crate::plan::word("second1"))), "and its own flag");
+    }
+
+    #[test]
+    fn a_flow_patch_on_a_file_that_is_no_event_flow_fails_alone() {
+        // (one mod's flow patch aimed at a parameter file leaves another mod's patch of it applied)
+        let rom = rebalance_game();
+        let mut parts = Parts::default();
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/o.json",
+            r#"{"target": "Param/Octorok.bgyml", "ops": [{"op": "set", "path": "Life", "value": 12}]}"#,
+        );
+        patch(
+            &rom,
+            &mut parts,
+            2,
+            "patches/wrong.json",
+            r#"{"target": "Param/Octorok.bgyml", "flow": [
+                {"op": "action", "id": "Tune", "actor": "EventSystemActor", "action": "EventWait"}]}"#,
+        );
+        let served = run(&rom, &parts, &[], &[OCTOROK]);
+        let made = served[0].as_ref().expect("the parameter patch still applies");
+        assert_eq!(field(made, "Life"), Node::Int(12));
     }
 
     /// The game's pack `Pack/Actor/A.pack.zs` (members a, b, c) and two mods' whole copies of it, each changing a

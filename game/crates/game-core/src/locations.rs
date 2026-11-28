@@ -187,6 +187,34 @@ locations! {
     rays_queryVtable = "rays.queryVtable",
     /// The ray filter's vtable slot.
     rays_filterVtableSlot = "rays.filterVtableSlot",
+    /// The every-hit ray query's constructor.
+    rays_allInit = "rays.allInit",
+    /// A hit list's vtable.
+    rays_hitsVtable = "rays.hitsVtable",
+    /// A hit list's clear.
+    rays_hitsClear = "rays.hitsClear",
+    /// The shape query's constructor.
+    shapes_queryInit = "shapes.queryInit",
+    /// The shape query's run.
+    shapes_execute = "shapes.execute",
+    /// A sphere built in a shape query.
+    shapes_sphereBuild = "shapes.sphereBuild",
+    /// A capsule built in a shape query.
+    shapes_capsuleBuild = "shapes.capsuleBuild",
+    /// A box built in a shape query.
+    shapes_boxBuild = "shapes.boxBuild",
+    /// The sphere query class's slot.
+    shapes_sphereClassSlot = "shapes.sphereClassSlot",
+    /// The capsule query class's slot.
+    shapes_capsuleClassSlot = "shapes.capsuleClassSlot",
+    /// The box query class's slot.
+    shapes_boxClassSlot = "shapes.boxClassSlot",
+    /// The sphere query's destructor.
+    shapes_sphereFree = "shapes.sphereFree",
+    /// The capsule query's destructor.
+    shapes_capsuleFree = "shapes.capsuleFree",
+    /// The box query's destructor.
+    shapes_boxFree = "shapes.boxFree",
 
     // ---- the player camera's mouse look (crate::camera::mouse) ----
     /// The guest word holding the object the player camera's inputs are in (what it eases to is made from): an input

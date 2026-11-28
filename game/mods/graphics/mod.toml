@@ -107,6 +107,27 @@ abi = ["renderer"]
 place = { tab = "graphics", section = "framegen" }
 
 [[settings]]
+id = "frame_generation_target"
+type = "choice"
+options = ["Display Hz", "60", "72", "90", "120"]
+hints = [
+  "Targets the display's refresh rate, stepping down automatically if the GPU is overloaded.",
+  "Caps Auto frame generation to this rate (never above the display's refresh).",
+  "Caps Auto frame generation to this rate (never above the display's refresh).",
+  "Caps Auto frame generation to this rate (never above the display's refresh).",
+  "Caps Auto frame generation to this rate (never above the display's refresh).",
+]
+default = 0
+label = "Visual FPS target"
+help = "Caps the frame rate Auto frame generation aims for. Display Hz targets the display's refresh rate; a lower target keeps GPU load and input delay down on high-refresh displays. Changes at once."
+store = "options"
+presetExempt = true
+shownIf = "frame_generation"
+shownIn = [1]
+abi = ["renderer"]
+place = { tab = "graphics", section = "framegen" }
+
+[[settings]]
 id = "frame_generation_by"
 type = "choice"
 options = ["DLSS FG", "Built-in FG", "FSR 3.1 FG"]

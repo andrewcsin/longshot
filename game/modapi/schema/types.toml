@@ -1251,12 +1251,56 @@ fields = [
 [[record]]
 name = "RayHit"
 since = "0.1"
-doc = "Where a ray against the game's collision first hit (`world.ray`). Frozen."
+doc = "Where a ray against the game's collision hit (`world.ray`, `world.rayAll`), and what. Frozen."
 fields = [
   { name = "hit", type = "bool", doc = "True when the ray hit something before its end." },
   { name = "position", type = "Vec3", doc = "Where it hit, in metres; the ray's end when it hit nothing." },
   { name = "normal", type = "Vec3?", doc = "The surface's direction there (unit length, away from the surface); null when it hit nothing." },
   { name = "distance", type = "number", doc = "Metres from the ray's start to `position`." },
+  { name = "kind", type = "RayKind?", doc = "What it hit; null when it hit nothing." },
+  { name = "actorKey", type = "string?", doc = "The key of the actor whose body it hit (as `actors.list` gives it), for a mod that holds `actors.read`; null for the ground, water, a body of no listed actor, or without the permission." },
+  { name = "inside", type = "bool", doc = "The ray started inside what it hit (its distance 0)." },
+]
+
+[[record]]
+name = "ShapeHit"
+since = "0.1"
+doc = "Where a swept or placed shape touched the game's collision, and what (`world.sphereCast` and the other shape casts and overlaps). Frozen."
+fields = [
+  { name = "hit", type = "bool", doc = "True when the shape touched something." },
+  { name = "position", type = "Vec3", doc = "Where it touched, on the surface of what it touched, in metres; the sweep's end when it touched nothing." },
+  { name = "normal", type = "Vec3?", doc = "The surface's direction there (unit length, away from the surface, toward the shape); null when it touched nothing." },
+  { name = "center", type = "Vec3", doc = "Where the shape's centre was when it touched (the place it can go to and no further); the sweep's end when it touched nothing." },
+  { name = "distance", type = "number", doc = "Metres the shape's centre went from the sweep's start to `center`: 0 for an overlap." },
+  { name = "kind", type = "RayKind?", doc = "What it touched; null when it touched nothing." },
+  { name = "actorKey", type = "string?", doc = "The key of the actor whose body it touched, as `RayHit.actorKey`." },
+  { name = "inside", type = "bool", doc = "True when the shape already touched it where it started (distance 0), and for every hit of an overlap." },
+]
+
+[[enum]]
+name = "RayKind"
+since = "0.1"
+doc = "What a ray hits, by kind: each the game's own collision layers of that kind."
+values = [
+  { name = "ground", doc = "The ground, floors, walls, buildings, trees and fixed furniture." },
+  { name = "object", doc = "Doors, chests, pots, rocks." },
+  { name = "character", doc = "Enemies and people." },
+  { name = "player", doc = "Link." },
+  { name = "water", doc = "Water's surface." },
+]
+
+[[record]]
+name = "RayOptions"
+since = "0.1"
+options = true
+doc = "What a ray or a shape hits (`world.ray`, `world.rayAll`, the shape casts and overlaps): each kind on or off, and an actor whose bodies it passes through."
+fields = [
+  { name = "ground", type = "bool", doc = "The ground, floors, walls, trees; left out, true." },
+  { name = "objects", type = "bool", doc = "Doors, chests, pots, rocks; left out, true." },
+  { name = "characters", type = "bool", doc = "Enemies and people; left out, true." },
+  { name = "water", type = "bool", doc = "Water's surface; left out, true." },
+  { name = "player", type = "bool", doc = "Link; left out, false (a ray cast from him would stop on him at once)." },
+  { name = "ignore", type = "string", doc = "An actor's key (`ActorInfo.key`): the ray passes through its bodies, as through the actor it is cast from. A key of no listed actor passes through nothing." },
 ]
 
 # ---- handles a call gives that the mod releases (the grammar: the handles above) ----

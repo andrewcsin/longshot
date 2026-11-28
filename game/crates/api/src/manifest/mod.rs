@@ -85,7 +85,7 @@ impl ManifestError {
     }
 }
 
-fn bad<T>(field: &'static str, message: impl Into<String>) -> Result<T, ManifestError> {
+pub(super) fn bad<T>(field: &'static str, message: impl Into<String>) -> Result<T, ManifestError> {
     Err(ManifestError { field, message: message.into() })
 }
 

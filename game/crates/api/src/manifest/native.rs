@@ -19,7 +19,7 @@ use std::borrow::Cow;
 
 use serde_json::{Map, Value as J};
 
-use super::{ManifestError, Reader, SettingType, setting};
+use super::{ManifestError, Reader, SettingType, bad, setting};
 use crate::mods::{Enabled, Manifest};
 use crate::settings::decl::decl_of;
 
@@ -30,10 +30,6 @@ pub struct Native {
     pub manifest: Manifest,
     /// Its description.
     pub description: String,
-}
-
-fn bad<T>(field: &'static str, message: impl Into<String>) -> Result<T, ManifestError> {
-    Err(ManifestError { field, message: message.into() })
 }
 
 /// A string leaked once: a built-in manifest is parsed once and lives as long as the game.

@@ -15,8 +15,6 @@ with the new striped Longshot logo), because the banner draws `assets/longshot.p
 and footer match the image before it (captured from `e78aa33d`); the logo, the version text and the text's
 antialiasing (another clang and SDL) differ.
 
-Source review against `34f862d293f9b99b14e2fd53ac5b7e0948d6e7e0`: `gpu/vk/vk_framegen.h` gives `framegen_record` the game's present time and wait, for frame generation's pacing. It does not change the pictured Graphics controls or the guide, so the existing image is retained. No new capture was made.
-
 Source review: the Graphics image is retained after the later UI-source changes, none of which touches a pictured row; [the queue priority and present probe sources](source-review-3a0339ab.md) and [the Game queue priority row and Frame generation's restart](source-review-36693701.md) say what each input is. No new capture was made.
 The [fullscreen-monitor source review](source-review-fullscreen-monitor.md) records the nightly 680 comparison and
 historical rc.8 comparisons. Earlier images remain in repository history.

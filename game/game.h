@@ -40,6 +40,10 @@ void game_set_confined(int on);
    confined, and what lets it: a sysctl, an AppArmor profile, a newer kernel), for the Mods tab and the log; "" or NULL
    when one may start. Copied; any thread, before or after game_init */
 void game_set_held_why(const char *why);
+/* the sandbox off or partial, in words (host/sandbox.h hos_sandbox_note: turned off, not confined and why, or files on a
+   drive with no permissions left unprotected), for the Mods tab's first line; "" or NULL when it confined the game
+   whole. Copied; any thread */
+void game_set_sandbox_note(const char *note);
 void hos_game_layout(void);                 /* the game folder's cache/ and logs/, before anything writes there */
 void hos_game_layout_log(void);             /* what it moved or made, once the log is open */
 /* `longshot --version [--json]` and `longshot --help`: the host's main calls it first, with its own argc and argv

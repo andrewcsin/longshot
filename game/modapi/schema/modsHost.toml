@@ -142,6 +142,8 @@ export interface ModsHostTab {
   readonly builder: boolean;
   /** 0 none, 1 set for the game (HOS_NO_MODS), 2 the builder's for this start. */
   readonly safeStart: number;
+  /** The sandbox off or partial, in words ("": the game is confined whole), for the list's first line. */
+  readonly sandbox: string;
   readonly reload: { readonly paths: number; readonly busy: boolean; readonly why: string };
   readonly keybinds: readonly { readonly modId: string; readonly action: string; readonly label: string;
     readonly key: string | null; readonly pad: string | null; readonly setting: boolean; readonly clashes: readonly number[] }[];

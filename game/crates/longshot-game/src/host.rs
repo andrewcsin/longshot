@@ -51,6 +51,32 @@ pub unsafe extern "C" fn game_set_held_why(why: *const std::ffi::c_char) {
     *HELD_WHY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = text;
 }
 
+static SANDBOX_NOTE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The sandbox off or partial, in words, as the host's sandbox said it (`game_set_sandbox_note`); empty when it confined
+/// the game whole.
+#[must_use]
+pub fn sandbox_note() -> String {
+    SANDBOX_NOTE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// The sandbox off or partial, from the host's sandbox (`hos_sandbox_note`): copied, at most 1 KB; NULL or "" when it
+/// confined the game whole. Any thread.
+///
+/// # Safety
+/// `note` is NULL or a NUL-terminated string readable for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_set_sandbox_note(note: *const std::ffi::c_char) {
+    let text = if note.is_null() {
+        String::new()
+    } else {
+        // SAFETY: the caller's NUL-terminated string, read for the call.
+        let s = unsafe { std::ffi::CStr::from_ptr(note) }.to_string_lossy();
+        s.chars().take(1024).collect()
+    };
+    *SANDBOX_NOTE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = text;
+}
+
 /// A host file read and decoded whole (a `.zs` file of a mod's layer), at most `limit` bytes.
 #[must_use]
 pub fn zs_read_file(path: &Path, limit: usize) -> Option<Vec<u8>> {

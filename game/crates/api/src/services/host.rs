@@ -768,6 +768,10 @@ pub trait ModsTabHost: Send + Sync {
     fn builder(&self) -> bool;
     /// The Safe start: 0 none, 1 set for the game (`HOS_NO_MODS`), 2 the builder's for this start.
     fn safe_start(&self) -> u8;
+    /// The sandbox off or partial, in words (empty: the game is confined whole), for the tab's first line.
+    fn sandbox(&self) -> String {
+        String::new()
+    }
     /// An edit queued for the loader's next acquire phase.
     fn edit(&self, e: crate::loader::Edit);
     /// The map reloaded (the list's Reload the map): whether it was asked.

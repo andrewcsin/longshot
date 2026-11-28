@@ -167,7 +167,7 @@ fn cheat_json(i: usize, c: &CheatLine) -> J {
 
 /// The whole tab as the mod reads it.
 #[must_use]
-pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, cheats: &[CheatLine]) -> J {
+pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, sandbox: &str, cheats: &[CheatLine]) -> J {
     let keybinds: Vec<J> = s
         .shared
         .keybinds
@@ -228,7 +228,7 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, cheats: &[CheatL
     json!({
         "mods": s.rows.iter().map(row_json).collect::<Vec<_>>(),
         "changed": s.changed, "rebuild": s.rebuild, "listBad": s.list_bad, "unsaved": s.unsaved,
-        "builder": builder, "safeStart": safe_start,
+        "builder": builder, "safeStart": safe_start, "sandbox": sandbox,
         "reload": { "paths": s.reload.paths, "busy": s.reload.busy, "why": s.reload.why },
         "keybinds": keybinds, "commands": commands, "hud": hud, "hudPlaces": places,
         "cheats": cheats.iter().enumerate().map(|(i, c)| cheat_json(i, c)).collect::<Vec<_>>(),
@@ -390,7 +390,7 @@ impl Services {
     /// `tab()`'s answer: the memo's when nothing it was made from changed, else made again (and remembered).
     fn mods_tab_json(&self) -> ApiResult<Json> {
         let Some(h) = self.mods_tab_host() else {
-            return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, &[]));
+            return Json::from_value(&tab_json(&TabSnapshot::default(), false, 0, "", &[]));
         };
         let snap = h.snapshot(host_sys::settings_link::menu_open());
         let (builder, safe_start, cheats) = (h.builder(), h.safe_start(), h.cheats());
@@ -413,7 +413,7 @@ impl Services {
                 (m.base, m.pages)
             }
             None => {
-                let base = tab_json(&snap, builder, safe_start, &cheats);
+                let base = tab_json(&snap, builder, safe_start, &h.sandbox(), &cheats);
                 let pages = base.get("mods").and_then(J::as_array).map_or_else(Vec::new, |mods| {
                     mods.iter()
                         .map(|m| m.get("page").and_then(|p| p.get("id")).and_then(J::as_str).map(str::to_owned))

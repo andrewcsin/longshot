@@ -131,6 +131,10 @@ impl ModsTabHost for Game {
         safe_start_of(&latest(false))
     }
 
+    fn sandbox(&self) -> String {
+        crate::host::sandbox_note()
+    }
+
     fn edit(&self, e: Edit) {
         queue(e);
     }

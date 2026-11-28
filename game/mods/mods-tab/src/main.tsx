@@ -236,6 +236,8 @@ function List({ cx, budget }: { cx: Cx; budget?: number }) {
   const after = 1 + slices;
   return (
     <Column>
+      {/* (the sandbox off or partial, in the host's words: turned off, not confined and why, files left unprotected) */}
+      {has(0) && tab.sandbox ? <Text style={look.danger}>{tab.sandbox}</Text> : null}
       {has(0) && reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
         help={reload.help} onPress={reload.offered && cx.writable ? () => edit("reloadMap", {}) : null} /> : null}
       {has(0) && restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}

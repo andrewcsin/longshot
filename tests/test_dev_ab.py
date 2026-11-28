@@ -141,13 +141,13 @@ class Scenes(unittest.TestCase):
 
     def test_title_skipped_straight_into_the_newest_save(self):
         # (the bench's skip_title_screen=1 is the setting's own key, the Skip title system mod's, which starts the run
-        # in the newest save with no title screen: storage.saves.skipTitle)
+        # in the newest save with no title screen: its system.titleSkip)
         self.assertEqual(ab.SKIP_TITLE, ("skip_title_screen", 1))
         src = os.path.join(ROOT, "game", "mods", "skip-title", "src")
         with open(os.path.join(src, "skip.ts"), encoding="utf-8") as f:
             self.assertIn('export const KEY = "skip_title_screen";', f.read())
-        with open(os.path.join(src, "main.ts"), encoding="utf-8") as f:
-            self.assertIn("saves.skipTitle()", f.read())
+        with open(os.path.join(ROOT, "game", "mods", "skip-title", "mod.toml"), encoding="utf-8") as f:
+            self.assertIn('titleSkip = "skip_title_screen"', f.read())
 
 
 class Trace(unittest.TestCase):

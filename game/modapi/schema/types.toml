@@ -65,7 +65,7 @@ values = [
 [[record]]
 name = "TitleSkip"
 since = "0.1"
-doc = """This run's title skip (`storage.saves.skipTitle`): where it is, and the save. Frozen."""
+doc = """This run's title skip (`storage.saves.titleSkip`): where it is, and the save. Frozen."""
 fields = [
   { name = "state", type = "TitleSkipState", doc = "Where the skip is." },
   { name = "slot", type = "int?", doc = "The save's slot, once one was chosen; else null." },

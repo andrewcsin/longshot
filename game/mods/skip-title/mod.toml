@@ -10,7 +10,7 @@ runtime = "js"
 entry = "src/main.ts"
 permissions = ["state.read", "state.write"]
 multiplayer = "all"
-system = { enabled = "always" }
+system = { enabled = "always", titleSkip = "skip_title_screen" }
 
 [game]
 builds = ["*"]

@@ -245,7 +245,7 @@ with the game's dictionaries, `bcett.byml.zsdic` for a frame that names none), i
 `Obj_Heart_Container` placement id, `game.flags.placement` reads their flags every 2 s, and `player.provideStat`
 gives the count to the core's map refresh (`game_core::travel`), which makes the pieces of heart from it; its BYML reader
 and count are the native ones', their tests its parity test (`test/parity.test.ts`, the native tests' cases and
-fixture). Skip title screen is TypeScript over `storage.saves.skipTitle()` (`api::title_skip`: the title graph served changed by
+fixture). Skip title screen is TypeScript over the engine's title skip, armed at `game_init` by its manifest's `system.titleSkip` (`api::title_skip`: the title graph served changed by
 `content::ainb::title`, the save picked by `game_core::title`, #2464's and #1577's way): no presses, no sites. Its Skip opening is two `rules.skips` of the
 opening's events, which leave their timelines (`Dm_Kokiri_0000`, `Dm_Kokiri_0030`, the only ones they start) unstarted
 as the core's own opening skip did. Damage taken is TypeScript over one last rule of `rules.damageTaken` (`last`: after the other mods' rules, at both of
@@ -1674,7 +1674,7 @@ hooks generic names (`hos_game_state` is `game_state`). The Rust exports those n
 | #2411's `game_core::fov` (`game/crates/game-core/src/fov.rs`), `game_core::options` | `mods/fov`, TypeScript over `camera.setFovScale`, and the core's lens `game_core::camera::lens` (game-core exports nothing) |
 | the C damage scale | `mods/damage`, TypeScript over `rules.damageTaken`'s last rule; heart protection the core's (`game_core::engine`) |
 | the C sprint, the walk rows | `mods/sprint-walk` |
-| the C autoload | `mods/skip-title`, TypeScript over `storage.saves.skipTitle` (`api::title_skip`: the title graph changed, the save picked as the file list does); the newest save and the launcher's slot `api::save_start` |
+| the C autoload | `mods/skip-title`, TypeScript over the engine's title skip (`system.titleSkip`, `api::title_skip`: the title graph changed, the save picked as the file list does); the newest save and the launcher's slot `api::save_start` |
 | `game/cheats.c`, the cheat rows | `mods/cheats` (its list through `hos_cheat_info`/`hos_cheat_set`'s successors) |
 | the C heart containers | `mods/heart-containers`, TypeScript over `romfs.load`, `game.flags.placement` and `player.provideStat`; the pieces' sum the core's (`game_core::travel`) |
 | the C shadow resolution and fit | `mods/shadows` |

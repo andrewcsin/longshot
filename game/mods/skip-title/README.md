@@ -8,8 +8,9 @@ Skip opening skips the new-game opening (the story movie and Navi waking Link) a
 
 ## How
 
-The mod asks for `storage.saves.skipTitle()` as it starts; the engine does the rest
-(`game/crates/api/src/title_skip.rs`):
+The engine does it (`game/crates/api/src/title_skip.rs`), armed at the game's start, before the game reads its title,
+by the mod's `system = { titleSkip = "skip_title_screen" }` in `mod.toml` while the row is on. The mod's script only
+reads the result (`saves.titleSkip()`) and turns the row off when there was no save to start in:
 
 1. **The save**: the launcher's slot (`HOS_START_SLOT`) when it set one, else the newest save the file list can load:
    a `slot_00` to `slot_05` folder with its `progress.sav` and `caption.sav`, the newest by `progress.sav`'s time.
@@ -37,8 +38,8 @@ way, with the row off too. A slot with no save the list can load leaves the titl
 
 ## API and permissions
 
-- `longshot/storage`'s `saves.skipTitle()` (**`state.write`**), `saves.titleSkip()` and `saves.start()`
-  (**`state.read`**).
+- `system.titleSkip` in `mod.toml` (system mods only): the engine's title skip, armed by its toggle.
+- `longshot/storage`'s `saves.titleSkip()` and `saves.start()` (**`state.read`**).
 - `longshot/rules`'s `skips`, under **`state.write`**: the opening's two events skipped.
 - `longshot/settings`, `longshot/log`.
 

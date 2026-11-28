@@ -195,9 +195,6 @@ impl StorageSavesApi for Services {
     fn start(&self, _cx: &mut CallCx<'_>) -> ApiResult<SaveStart> {
         Ok(crate::save_start::start_here())
     }
-    fn skip_title(&self, _cx: &mut CallCx<'_>) -> ApiResult<TitleSkip> {
-        Ok(crate::title_skip::skip())
-    }
     fn title_skip(&self, _cx: &mut CallCx<'_>) -> ApiResult<TitleSkip> {
         Ok(crate::title_skip::state())
     }

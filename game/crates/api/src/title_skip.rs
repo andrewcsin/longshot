@@ -1,8 +1,9 @@
-//! The title skip (`storage.saves.skipTitle`): a run that starts in a save, with no title screen, file list or check
+//! The title skip (`storage.saves.titleSkip`): a run that starts in a save, with no title screen, file list or check
 //! and no presses. Ported from #2464 (the Skip title row's direct load) and #1577 (`HOS_BOOT_SAVE`), as one mechanism
 //! for players and tests.
 //!
-//! 1. **The save** ([`skip`], as the mod starts): the launcher's slot (`HOS_START_SLOT`, a test's too), else the
+//! 1. **The save** ([`arm`], at `game_init`, before the game reads its title: a system mod's `system.titleSkip`
+//!    toggle on, or the launcher's slot): the launcher's slot (`HOS_START_SLOT`, a test's too), else the
 //!    newest save the file list can load: a `slot_00` to `slot_05` folder with its `progress.sav` and `caption.sav`,
 //!    the newest by `progress.sav`'s time. (A slot with no `caption.sav` has no record on the list, so the pick would
 //!    fail with the title already gone; slot_06 and up are Master Quest's, which the list's six records do not hold.)
@@ -116,8 +117,16 @@ pub fn choose(saves: &Path, asked: Option<u32>) -> Result<(u32, PathBuf), String
     }
 }
 
-/// Asks for this run's skip (`storage.saves.skipTitle`): the launcher's slot, else the newest. One a run: a later
-/// call gives the first one's state.
+/// Arms this run's skip at the start (`game_init`, and the fake game's mod start) when `on` (a system mod's
+/// `system.titleSkip` toggle) or the launcher chose a slot.
+pub fn arm(on: bool) {
+    if on || host_sys::paths::switch(save_start::SWITCH).is_some_and(|v| !v.trim().is_empty()) {
+        skip();
+    }
+}
+
+/// Asks for this run's skip: the launcher's slot, else the newest. One a run: a later call gives the first one's
+/// state.
 pub fn skip() -> TitleSkip {
     let mut s = lock();
     if s.state.is_some() {
@@ -207,10 +216,7 @@ pub fn step(caller: &mut impl game_core::call::Caller) {
     let opened = game_core::title::opened();
     match s.state {
         Some(TitleSkipState::Waiting) if opened => {
-            s.end(
-                TitleSkipState::Refused,
-                "the title started before its graph was asked for (call skipTitle as the mod starts)",
-            );
+            s.end(TitleSkipState::Refused, "the title started without its graph read through the mods' files");
         }
         Some(TitleSkipState::Changed) => {
             if !opened {

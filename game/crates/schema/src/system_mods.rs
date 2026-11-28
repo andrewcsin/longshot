@@ -331,17 +331,17 @@ pub fn read_leaving(schema: &Schema, leave_uncompiled: bool) -> Result<(SystemMo
         }
         let empty = J::Obj(Vec::new());
         let sysd = man.get("system").unwrap_or(&empty);
-        let allowed = ["enabled", "required"];
+        let allowed = ["enabled", "required", "titleSkip"];
         let J::Obj(sys_members) = sysd else {
             return fail(
                 at,
-                "\"system\" is an object of \"enabled\" and \"required\" (a run sets a setting with LONGSHOT_SET)",
+                "\"system\" is an object of \"enabled\", \"required\" and \"titleSkip\" (a run sets a setting with LONGSHOT_SET)",
             );
         };
         if sys_members.iter().any(|(k, _)| !allowed.contains(&k.as_str())) {
             return fail(
                 at,
-                "\"system\" is an object of \"enabled\" and \"required\" (a run sets a setting with LONGSHOT_SET)",
+                "\"system\" is an object of \"enabled\", \"required\" and \"titleSkip\" (a run sets a setting with LONGSHOT_SET)",
             );
         }
         let enabled = match sysd.get("enabled") {

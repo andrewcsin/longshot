@@ -109,6 +109,28 @@ pub fn choose_saves(loader: &Loader) -> profiles::Run {
     run
 }
 
+/// The title skip (`api::title_skip`), armed at `game_init` before the game reads its title: when a loading system
+/// mod's `system.titleSkip` toggle is on for this start (the run's own value, else its options line, else its
+/// default), or the launcher chose a slot.
+pub fn arm_title_skip(loader: &Loader) {
+    let options: Arc<dyn api::settings::OptionsFile> = match crate::settings_now::opened() {
+        Some(doc) => doc,
+        None => crate::options::options(),
+    };
+    let on = loader.rows().iter().filter(|r| r.system && loader.loads(&r.id)).any(|r| {
+        let Some(m) = loader.manifest(&r.id) else { return false };
+        let Some(key) = m.system.as_ref().and_then(|s| s.title_skip.clone()) else { return false };
+        let text = crate::mod_tests::setting_switch(&r.id, &key)
+            .or_else(|| crate::run_set::get(&r.id, &key))
+            .or_else(|| options.line(&key));
+        match text.as_deref().map(str::trim) {
+            Some(t) => matches!(t, "1" | "true" | "on"),
+            None => m.settings.iter().any(|s| s.id == key && s.default == serde_json::Value::Bool(true)),
+        }
+    });
+    api::title_skip::arm(on);
+}
+
 fn saves_in(mods: &[profiles::ProfileMod], base: Option<PathBuf>, disk: &dyn api::disk::Disk) -> profiles::Run {
     let names = base.as_deref().map(|b| profiles::read_names(disk, b).0).unwrap_or_default();
     let profile = profiles::choose(mods, &names);

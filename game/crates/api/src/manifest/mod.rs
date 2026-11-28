@@ -147,6 +147,9 @@ pub struct SystemBlock {
     pub always: bool,
     /// The player cannot switch it off.
     pub required: bool,
+    /// `"titleSkip"`: one of its toggle settings that, on at the start, starts the run in the newest save past the
+    /// title screen (`crate::title_skip`, armed at `game_init` before the game reads its title).
+    pub title_skip: Option<String>,
 }
 
 /// A mod's manifest, checked.
@@ -708,6 +711,11 @@ fn read(root: &serde_json::Map<String, J>, reader: Reader) -> Result<ModManifest
     }
     // ("system": read for Longshot's own system mods only; a player's mod.json's is never read)
     let system_block = if system { read_system(root.get("system"))? } else { None };
+    if let Some(t) = system_block.as_ref().and_then(|b| b.title_skip.as_deref())
+        && !settings.iter().any(|s| s.id == t && matches!(s.kind, setting::SettingType::Toggle))
+    {
+        return bad("system", format!("\"titleSkip\" names no toggle setting of the mod ({})", short(t, 40)));
+    }
     Ok(ModManifest {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -755,7 +763,14 @@ fn read_system(v: Option<&J>) -> Result<Option<SystemBlock>, ManifestError> {
             None => return bad("system", "\"required\" is true or false"),
         },
     };
-    Ok(Some(SystemBlock { always, required }))
+    let title_skip = match o.get("titleSkip") {
+        None => None,
+        Some(t) => match t.as_str() {
+            Some(t) if !t.is_empty() && t.len() <= 64 => Some(t.to_owned()),
+            _ => return bad("system", "\"titleSkip\" is a setting's id"),
+        },
+    };
+    Ok(Some(SystemBlock { always, required, title_skip }))
 }
 
 fn whole32(v: &J) -> Option<i64> {
@@ -897,7 +912,7 @@ mod tests {
         let t = "{\"id\":\"system/x\",\"name\":\"X\",\"version\":\"1.0.0\",\"system\":{\"enabled\":\"always\",\"required\":true}}";
         assert_eq!(parse(t.as_bytes(), Reader::Player).unwrap_err().field, "id");
         let s = parse(t.as_bytes(), Reader::System).unwrap();
-        assert_eq!(s.system, Some(SystemBlock { always: true, required: true }));
+        assert_eq!(s.system, Some(SystemBlock { always: true, required: true, title_skip: None }));
     }
 
     #[test]

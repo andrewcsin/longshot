@@ -131,6 +131,8 @@ pub extern "C" fn game_init() -> c_int {
     loader.scan();
     // (the save profile before the game reads a save: a mod's own keeps the player's saves unopened)
     let saves = runtime::choose_saves(&loader);
+    // (the title skip before the game reads its title graph: Skip title screen's row, or the launcher's slot)
+    runtime::arm_title_skip(&loader);
     // (the mods' ExeFS patches built in behind switches: set as their mods are at this start)
     switches::apply(&loader, &game_dir);
     // (the mods' content modules, before the layers: their outputs are served as the mods' own files)

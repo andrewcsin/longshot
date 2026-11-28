@@ -585,6 +585,15 @@ impl Session {
         for (key, json) in settings {
             self.services.menu_setting(&self.main, id.as_str(), &key, Some(json.as_str()));
         }
+        // (the title skip, as game_init arms it: the mod's system.titleSkip toggle as the game starts)
+        if let Some(key) = manifest.system.as_ref().and_then(|b| b.title_skip.as_deref()) {
+            let s = &self.services;
+            let on = s.settings.borrow().native_get(&self.main, &s.storage.borrow(), id.as_str(), key).ok();
+            api::title_skip::reset();
+            api::title_skip::arm(
+                on.is_some_and(|v| api::settings::service::to_json(&v) == serde_json::Value::Bool(true)),
+            );
+        }
         if entry.is_empty() {
             return Ok(());
         }

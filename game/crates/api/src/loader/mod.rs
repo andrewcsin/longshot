@@ -4067,7 +4067,8 @@ fn native_manifest(m: &crate::mods::Manifest) -> Result<ModManifest, String> {
         "multiplayer": "all",
     });
     let mut parsed = manifest::parse(text.to_string().as_bytes(), Reader::System).map_err(|e| e.to_string())?;
-    parsed.system = Some(manifest::SystemBlock { always: m.enabled == Enabled::Always, required: m.required });
+    parsed.system =
+        Some(manifest::SystemBlock { always: m.enabled == Enabled::Always, required: m.required, title_skip: None });
     Ok(parsed)
 }
 

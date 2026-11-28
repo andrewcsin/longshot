@@ -385,7 +385,9 @@ fn system() -> J {
         "properties": {
             "enabled": {"enum": ["always", "with-mods"], "description":
                 "always: loads with no mod of the player's too; with-mods (the default): only beside one"},
-            "required": {"type": "boolean", "description": "The player cannot switch it off"}
+            "required": {"type": "boolean", "description": "The player cannot switch it off"},
+            "titleSkip": {"type": "string", "description":
+                "One of its toggle settings: on at the start, the run starts in the newest save past the title screen"}
         }
     })
 }

@@ -4,7 +4,8 @@
 // mod's types/ folder (types/longshot-testing.d.ts). Types only: a test imports them with `import type`.
 declare module "longshot/testing" {
   import type { ActorInfo, ActorQuery, Age, ErrorName, Feature, GameState, GrantResult, ItemReason, LiftState,
-    PadButton, PadButtons, Permission, PlayerState, Rotation, Stick, Value, Vec3, Version } from "longshot";
+    PadButton, PadButtons, Permission, PlayerState, Rotation, Song, SongSource, Stick, Value, Vec3,
+    Version } from "longshot";
 
   /** longshot/stats' StatsDetail. */
   export type StatsDetail = "fps" | "frameTime" | "graph" | "breakdown" | "dev";
@@ -773,6 +774,10 @@ declare module "longshot/testing" {
     giftCountFor(item: string, where?: { map?: string | null; giver?: string | null }, count?: number): number;
     /** The mod's grants (items.grant) as the game's queue keeps them. */
     readonly grants: readonly GrantRecord[];
+    /** Confirm a Quick Select Items choice. Null selects native equipment. */
+    selectUsable(item: string | null, options?: { cancel?: boolean }): this;
+    /** Count and selection supplied by the item, or null if it is unregistered. */
+    usableDisplay(item: string): {count: number; selected: boolean} | null;
     /** An actor in the game's tree (a key of the test's): spawned at the next frame's poll, changed fields after. */
     setActor(key: string, actor?: FakeActorSpec): this;
     /** The actor is gone from the game: the next frame's poll reports it removed. */
@@ -902,6 +907,10 @@ declare module "longshot/testing" {
     setFlag(name: string | number, value: number, options?: { kind?: FlagKind }): this;
     /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
     flag(name: string | number): number | undefined;
+    /** The ocarina recognises a song, played on the note buttons (the default) or heard on the microphone: the running
+     *  mods' content flags bound to "ocarina.sung" are set at once (true heard, false on the buttons), and songPlayed is
+     *  told at the next frame, as in the game. */
+    playSong(song: Song, options?: { source?: SongSource }): this;
     /** One of the mod's declared settings (mod.toml "settings") changed as by the player in the Mods tab (null: its
      *  default): settings.changed (by "player") and useSetting see it at the next frame. Not one of its values: throws. */
     setSetting(id: string, value: Value): this;

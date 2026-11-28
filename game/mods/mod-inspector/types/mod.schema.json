@@ -1703,7 +1703,9 @@
                 "nfc",
                 "microphone",
                 "laptop",
-                "fsr4Lite"
+                "fsr4Lite",
+                "dlss5",
+                "dlss5Model"
               ]
             },
             "type": "array"
@@ -1855,7 +1857,9 @@
               "nfc",
               "microphone",
               "laptop",
-              "fsr4Lite"
+              "fsr4Lite",
+              "dlss5",
+              "dlss5Model"
             ]
           },
           "notPickable": {
@@ -2091,6 +2095,10 @@
         "required": {
           "description": "The player cannot switch it off",
           "type": "boolean"
+        },
+        "titleSkip": {
+          "description": "One of its toggle settings: on at the start, the run starts in the newest save past the title screen",
+          "type": "string"
         }
       },
       "type": "object"

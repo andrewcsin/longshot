@@ -1,0 +1,35 @@
+# Graphics guide image: what the menu says while NVIDIA Streamline makes DLSS FG's frames
+
+Retain `settings-graphics.png` after the menu's wording for NVIDIA Streamline, stacked on #2183: the Frame generation by
+row's choice and the FPS counter read DLSS FG (Streamline) while Streamline makes DLSS FG's frames, the row's line says
+so (or, where the Upscaler row alone keeps Streamline out, that NVIDIA DLSS or DLAA brings it in), NVIDIA Reflex's line
+says Streamline keeps Reflex on, and the row's restart is named Frame generation (Streamline). Five recorded inputs
+change, so `scripts/check_guide_screenshots.py --review-sources` asked for this review. The PNG, its dimensions and
+SHA-256, its caption, capture date, version, `captured_source` and capture conditions are unchanged; no new capture was
+made.
+
+| Source | Change | In the picture? |
+|---|---|---|
+| `gpu/vk/menu/framegen.cpp` | The Frame generation by row's choice at DLSS FG (`framegen_dlss_name`), its help, its two restart lines and two new lines (`hn_framegen_by`), its `restart_name`; NVIDIA Reflex's two lines under Streamline (`hn_reflex`) | No |
+| `gpu/vk/menu/framegen.h` | Declares `framegen_dlss_name` | No |
+| `gpu/vk/menu_model.h` | A Setting's `restart_name` (nullptr by default: the label, as before) | No |
+| `gpu/vk/vk_menu.cpp` | `restart_name_of` for the restart line and question; the FPS counter's DLSS FG name through `framegen_dlss_name` | No |
+| `scripts/screenshots/menu.cpp` (fixture) | A stand-in for `dlssg_upscaler_keeps_out` (false), and the restart names through `restart_name_of` | No |
+
+The capture has Frame generation Off, so the Frame generation by row is hidden, and the fixture has no Reflex
+(`reflex_available()` is false), so the NVIDIA Reflex row is hidden too, before and after this change. Without NVIDIA
+Streamline (the fixture's `dlssg_active()` is false) the choice still reads DLSS FG or FSR 3.1 FG and every new line
+stays unsaid; the FPS counter and the restart line are not pictured. The help box keeps its height: `measure_help`,
+which reserves the tallest help and line of every row, gives the same height before and after this change at help
+widths from 240 to 1066 pt, in English and in the nine Latin and Cyrillic translations (measured with the fixture's
+stand-ins, real ImGui and the bundled Libertinus fonts, without SDL); the Frame generation by row's own box grows
+(136 to 160 pt at 476 pt) and stays below the tallest (332 pt in English).
+
+`gpu/vk/menu_i18n.h` changes here too (the new texts' translations, which the English capture does not read), but it is
+among the twelve `REVIEW REQUIRED` inputs #2183 leaves, all among the fourteen `main` 22d0d200 reports for changes it
+made without a review of this image, so its recorded fingerprint is left as it was. The other eleven are unchanged
+here, and `scripts/check_guide_screenshots.py --review-sources` reports these twelve, as on #2183. The review revision in `manifest.json` is,
+as in #2183's reviews, the SHA-256 of the sorted `<path> <sha256>` lines (UTF-8, final newline) for every entry in
+`reviewed_source.files`.
+
+The pictured rows, values, help, tab strip and footer stay as the earlier reviews found them.

@@ -921,7 +921,7 @@ impl Inner {
             }
             Note::Read(slot) => {
                 if let Some(j) = journal {
-                    j.loaded();
+                    j.loaded(slot);
                 }
                 for k in 0..self.stores.len() {
                     self.work_from_slot(writer, k, slot);
@@ -931,7 +931,7 @@ impl Inner {
             }
             Note::Written(slot) => {
                 if let Some(j) = journal {
-                    j.saved();
+                    j.saved(slot);
                 }
                 for k in 0..self.stores.len() {
                     self.commit(writer, k, slot);

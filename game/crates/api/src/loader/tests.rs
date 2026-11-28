@@ -84,7 +84,7 @@ fn not_sandboxed() -> bool {
     false
 }
 
-fn config(disk: &Arc<MemDisk>, native: &'static [NativeMod]) -> LoaderConfig {
+pub(super) fn config(disk: &Arc<MemDisk>, native: &'static [NativeMod]) -> LoaderConfig {
     LoaderConfig {
         disk: Arc::clone(disk) as Arc<dyn Disk>,
         packages: Arc::new(NoPackages),
@@ -740,77 +740,6 @@ fn no_mods_folder_publishes_an_empty_tab() {
     assert!(disk.get("/g/modcache/mods_json.txt").is_none(), "nothing written into the game folder");
 }
 
-/// The builder writes `exefs_patches.txt` (game-files' `list_text`); the loader reads that writer's own lines as the
-/// hand-made list above.
-#[test]
-fn exefs_patches_from_the_builders_own_writer() {
-    use game_files::patches::{Kind, PatchFile, fnv32 as builder_fnv, list_text};
-    let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
-    disk.put("/p/mods/fps/exefs/b.pchtxt", "BBBB");
-    disk.put("/p/mods/fps/exefs/c.IPS", "CCCC");
-    let file = |m: &str, f: &str, data: &str, kind, note: &str| PatchFile {
-        mod_name: m.into(),
-        file: f.into(),
-        hash: format!("{:08x}", builder_fnv(data.as_bytes())),
-        kind,
-        note: note.into(),
-        on: true,
-        writes: Vec::new(),
-        switch: None,
-    };
-    let files = [
-        file("local/fps", "a.ips", "AAAA", Kind::Code, ""),
-        file("local/fps", "b.pchtxt", "BBBB", Kind::Unsupported, "a write falls outside main"),
-    ];
-    disk.put("/g/exefs_patches.txt", list_text(&files));
-    let mut l = Loader::new(config(&disk, &[]));
-    l.scan();
-    let fps = &l.rows()[l.row("local/fps").unwrap()];
-    assert_eq!(
-        fps.exefs,
-        Some(Exefs { files: 3, built: 1, waiting: 1, other: 0, bad: 1, note: "a write falls outside main".into() })
-    );
-}
-
-#[test]
-fn exefs_patches_against_the_builds_list() {
-    let disk = Arc::new(MemDisk::new());
-    disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
-    disk.put("/p/mods/fps/exefs/b.pchtxt", "BBBB");
-    disk.put("/p/mods/fps/exefs/c.IPS", "CCCC");
-    disk.put("/p/mods/fps/exefs/readme.txt", "not a patch");
-    disk.put("/p/mods/old/exefs/x.ips", "XXXX");
-    let line = |m: &str, f: &str, data: &str, kind: &str, note: &str| {
-        format!("{m}\t{f}\t{:08x}\t{kind}\t{note}\n", fnv32(data.as_bytes()))
-    };
-    let list = format!(
-        "# The mods' ExeFS patch files this game was built with\n{}{}{}{}",
-        line("local/fps", "a.ips", "AAAA", "code", ""),
-        line("local/fps", "b.pchtxt", "BBBB", "unsupported", "a write falls outside main"),
-        line("local/old", "x.ips", "XXXX", "data", ""),
-        line("local/gone", "y.ips", "YYYY", "code", ""),
-    );
-    disk.put("/g/exefs_patches.txt", list);
-    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/old\",\"on\":false}]}");
-    let mut l = Loader::new(config(&disk, &[]));
-    l.scan();
-    let fps = &l.rows()[l.row("local/fps").unwrap()];
-    assert_eq!(
-        fps.exefs,
-        Some(Exefs { files: 3, built: 1, waiting: 1, other: 0, bad: 1, note: "a write falls outside main".into() })
-    );
-    let services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let (detail, note) = l.texts(l.row("local/fps").unwrap(), Some(&services));
-    assert_eq!(detail, "A mod of the emulators' layout: ExeFS: 3 patch files, some built into the game.");
-    assert_eq!(
-        note,
-        "1 ExeFS patch file is not in the game yet: build the game again (Longshot Builder) to apply it. ExeFS: a write falls outside main."
-    );
-    let (_, note) = l.texts(l.row("local/old").unwrap(), None);
-    assert_eq!(note, "Its ExeFS patches stay in the game until it is built again.");
-}
-
 /// A switch of the build's table names a mod by its id: no `local/` guessed in front of a folder's name, and only a
 /// manifest mod is a switch (the builder takes no other mod's ExeFS patches).
 #[test]
@@ -825,16 +754,6 @@ fn a_switch_names_a_mod_by_its_id() {
     assert!(!l.switch_on("fps"), "a folder's name is no id");
     assert!(!l.switch_on("local/fps"), "a mod of the emulators' layout is no switch");
     assert!(!l.switch_on("a/gone"), "a mod no longer in the mods folder is off");
-}
-
-#[test]
-fn exefs_notes() {
-    let e = Exefs { files: 2, built: 0, waiting: 2, other: 0, bad: 0, note: String::new() };
-    assert_eq!(exefs_note(&e, false), "Its ExeFS patches are not applied while it is off. ");
-    assert!(exefs_note(&e, true).starts_with("2 ExeFS patch files are not in the game yet"));
-    let e = Exefs { files: 3, built: 0, waiting: 0, other: 3, bad: 0, note: String::new() };
-    assert_eq!(exefs_note(&e, true), "3 ExeFS patch files are for another game version. ");
-    assert_eq!(fnv32(b""), 0x811C_9DC5);
 }
 
 #[test]

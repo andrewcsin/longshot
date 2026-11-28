@@ -556,11 +556,11 @@ def job_env(environ, name, mode, s, me_pid, desc=None):
         nv = s["LONGSHOT_QUEUE_NV_CACHE"] or os.path.join(state, "nvcache")
         try:
             os.makedirs(nv, exist_ok=True)   # (NVIDIA keeps no cache at all in a folder that isn't there)
-            env["__GL_SHADER_DISK_CACHE_PATH"] = nv
-            env.setdefault("__GL_SHADER_DISK_CACHE_SIZE", str(10 << 30))
-            env.setdefault("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "1")
-        except OSError:
-            pass
+        except OSError as e:
+            sys.exit("dev.py queue: can't create NVIDIA shader cache at %s (%s)" % (nv, e))
+        env["__GL_SHADER_DISK_CACHE_PATH"] = nv
+        env.setdefault("__GL_SHADER_DISK_CACHE_SIZE", str(10 << 30))
+        env.pop("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", None)
     return env
 
 

@@ -26,15 +26,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
-pub const BUILDER_CAPABILITIES: [&str; 12] = [
+pub const BUILDER_CAPABILITIES: [&str; 10] = [
     "play",
     "profiles",
     "fetch",
-    "self_update",
     "from_source",
     "info",
     "verify",
-    "steam_shortcut",
     "doctor",
     "mod",
     "channel",

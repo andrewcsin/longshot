@@ -2,7 +2,6 @@
 //!
 //! ```text
 //! longshot-builder build --game <file.nup | dump folder> --out <folder> [options]
-//! longshot-builder update <folder> [options]
 //! longshot-builder check --game <file.nup | dump folder>
 //! longshot-builder image --game <...> --work <dir> [--out <folder>]     (developers: one stage at a time)
 //! longshot-builder index --game <file.nup> --out <folder>
@@ -14,8 +13,6 @@
 //! longshot-builder stamps [--root <tools>]                            (what a launcher keys shader caches by)
 //! longshot-builder storage [--prune]                                  (the cache by kind, pruned to its budget)
 //! longshot-builder verify --out <folder> [--repair]                   (its files checked against what the build put there)
-//! longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
-//!                                                     (Longshot as a non-Steam game in Steam's library: steam_cmd.rs)
 //! longshot-builder doctor [--profile <dir>]           (what on this PC could stop Longshot, each with its fix: doctor.rs)
 //! longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
 //!                              [--name <version>] [--jobs N]
@@ -24,7 +21,6 @@
 //!                       [game arguments]              (the profile's game folder updated when needed, the game started)
 //! longshot-builder fetch <tag | stable | nightly> --out <version folder> [--from <version folder> ...]
 //!                                                     (a release's builder into a version folder: fetch_cmd.rs)
-//! longshot-builder self-update [--channel stable|nightly]   (a portable copy updates itself: self_update.rs)
 //! longshot-builder info [--profile <dir>]             (what a launcher reads instead of game files: info.rs)
 //! longshot-builder mod [--profile <dir>] [--output ..] [--cache <folder>] <command> [arguments]
 //!                                                     (the mod tools, built in by the Mod API's crate: modhook.rs)
@@ -60,9 +56,7 @@ mod output;
 mod play;
 mod progress;
 mod romfs;
-mod self_update;
 mod single;
-mod steam_cmd;
 
 const USAGE: &str =
     "usage: longshot-builder build --game <file.nup | dump folder> --out <folder> [--work <dir>] [--store <dir>]
@@ -73,10 +67,6 @@ const USAGE: &str =
        longshot-builder build --profile <dir> [--game <file.nup | dump folder>] [the same options]
                             (the profile's profile.json written from --game and --upscaler, then its game folder
                             builds/default beside this program built)
-       longshot-builder update <folder> [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
-                            [--upscaler ..] [--compile-shaders most|all] [--no-prepare-shaders] [--log <file>]
-                            [--accept-licenses ..]
-       longshot-builder update --profile <dir> [the same options]
        longshot-builder check --game <file.nup | dump folder>
        longshot-builder image --game <...> --work <dir> [--out <folder>] [--root <tools>]
        longshot-builder index --game <file.nup | dump folder> --out <folder>
@@ -93,8 +83,6 @@ const USAGE: &str =
                             (the builder's cache by kind against its budget; --prune lets the least recently used go)
        longshot-builder verify --out <folder> [--repair] [--work <dir>] [--store <dir>] [--root <tools>] [--jobs N]
                             [--profile <dir>] [--accept-licenses ..]   (the licences of a repair's update)
-       longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
-                            (this program added to Steam's library as a non-Steam game that plays the profile)
        longshot-builder doctor [--profile <dir>]
                             (what on this PC could stop Longshot building or running, each with its fix)
        longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
@@ -110,8 +98,6 @@ const USAGE: &str =
                             [--platform linux-x64|windows-x64]
                             (a release's builder installed into a version folder: by a delta or a chain of them from a
                             --from folder's when the release has one, else the full file; its signature checked)
-       longshot-builder self-update [--channel stable|nightly]
-                            (this copy updated to its channel's newest, asked once with --output user)
        longshot-builder info [--profile <dir>]
                             (this builder's version and capabilities, the profile and its game folder)
        longshot-builder mod [--profile <dir>] [--output ..] [--cache <folder>] <command> [its arguments]
@@ -163,12 +149,8 @@ struct Args {
     repair: bool,
     /// `storage --prune`: the cache pruned to its budget.
     prune: bool,
-    /// `steam-shortcut --name <text>`: the tile's name.
+    /// `from-source --name <version>`.
     name: Option<String>,
-    /// `steam-shortcut --remove`: the tile taken out.
-    remove: bool,
-    /// `steam-shortcut --quit-steam`: Steam asked to quit before the library is written.
-    quit_steam: bool,
     /// `doctor --vulkan-probe`: the process doctor asks Vulkan in (doctor.rs).
     vulkan_probe: bool,
     /// `from-source --archive <file>`: the commit's archive, given.
@@ -247,11 +229,10 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             "--third-party-objects" if a.command == "compile" => a.third_party_objects = Some(value()?.into()),
             "--vulkan-probe" if a.command == "doctor" => a.vulkan_probe = true,
             "--profile"
-                if matches!(a.command.as_str(), "build" | "update" | "steam-shortcut" | "doctor" | "verify") =>
+                if matches!(a.command.as_str(), "build" | "doctor" | "verify") =>
             {
                 a.profile = Some(value()?.into())
             }
-            "--name" if a.command == "steam-shortcut" => a.name = Some(value()?),
             "--name" if a.command == "from-source" => {
                 let n = value()?;
                 if !from_source::name_ok(&n) {
@@ -272,8 +253,6 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
                 from_source::source::archive_url(&u, &"0".repeat(40)).map_err(Usage)?;
                 a.url = Some(u)
             }
-            "--remove" if a.command == "steam-shortcut" => a.remove = true,
-            "--quit-steam" if a.command == "steam-shortcut" => a.quit_steam = true,
             "--guest-profile" if a.command == "build" => a.guest_profile = Some(GuestProfile::parse(&value()?)),
             "--send" if a.command == "perf-report" => a.send = true,
             "--repair" if a.command == "verify" => a.repair = true,
@@ -288,7 +267,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
             }
             other
                 if !other.starts_with("--")
-                    && matches!(a.command.as_str(), "update" | "share" | "perf-report" | "prepare")
+                    && matches!(a.command.as_str(), "share" | "perf-report" | "prepare")
                     && a.folder.is_none() =>
             {
                 a.folder = Some(other.into())
@@ -300,12 +279,10 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         |what: &Option<PathBuf>, name: &str| what.is_none().then(|| Usage(format!("{} needs {name}", a.command)));
     let profile = a.profile.is_some();
     let missing = match a.command.as_str() {
-        "build" | "update" if profile && (a.out.is_some() || a.folder.is_some()) => {
-            Some(Usage(format!("{}: --profile or a game folder, not both", a.command)))
-        }
-        "build" | "update" if profile => None,
+        "build" if profile && a.out.is_some() => Some(Usage("build: --profile or --out, not both".into())),
+        "build" if profile => None,
         "build" => need(&a.game, "--game").or_else(|| need(&a.out, "--out")),
-        "update" | "share" | "prepare" => need(&a.folder, "a game folder"),
+        "share" | "prepare" => need(&a.folder, "a game folder"),
         "perf-report" if a.send && a.tick.is_some() => Some(Usage("perf-report: --send or --tick, not both".into())),
         "perf-report" if a.keep_sent.is_some() && a.tick.is_none() => {
             Some(Usage("perf-report: --keep-sent goes with --tick".into()))
@@ -319,7 +296,6 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "sources" => None,
         "stamps" => None,
         "storage" => None,
-        "steam-shortcut" => None,
         "doctor" => None,
         "from-source" if a.archive.is_none() && a.commit.is_none() => {
             Some(Usage("from-source needs --archive <file> or --commit <40 hex>".into()))
@@ -406,11 +382,9 @@ fn build_options(a: &Args, builder: &str, version: &Path) -> Result<BuildOptions
             .map_err(|(_, text)| Error::player("profile_unreadable", text))?;
         let mut o = build_driver::play::options(version, &dir, &p, builder)?;
         // (a build: as asked, its language among it; an update: the folder's kept)
-        o.update &= a.command == "update";
+        o.update = false;
         o.language = a.language.clone();
         o
-    } else if a.command == "update" {
-        build::update_options(a.folder.as_deref().unwrap_or(Path::new(".")))?
     } else {
         let game = GameSource::from_path(a.game.as_deref().unwrap_or(Path::new("")))?;
         let mut o = BuildOptions::new(game, a.out.clone().unwrap_or_default());
@@ -438,9 +412,7 @@ fn build_cmd(a: &Args, release: Option<&str>, builder: &str, version: &Path) -> 
     let done = match build_options(a, builder, version) {
         // (with --output user: shown to a person as it goes; its end sent with --send-build-statistics, as play's)
         Ok(o) => {
-            let kind =
-                if a.command == "build" { crash::build_report::FIRST_BUILD } else { crash::build_report::UPDATE };
-            after::build_began(&o, kind);
+            after::build_began(&o, crash::build_report::FIRST_BUILD);
             let done = play::shown_build(&o, run_build, format(a), Some("Longshot is building the game"), false);
             after::build_ended(&done, release, builder);
             after::wait_sent();
@@ -465,7 +437,7 @@ fn build_cmd(a: &Args, release: Option<&str>, builder: &str, version: &Path) -> 
 /// a first `check` said "Unpacking the builder's tools" and unpacked nothing, and said it again at each run.
 fn unpacks_carried(a: &Args, get: impl Fn(&str) -> Option<String>) -> bool {
     let named = a.root.is_some() || get("LONGSHOT_ROOT").is_some_and(|v| !v.trim().is_empty());
-    !named && matches!(a.command.as_str(), "build" | "update" | "image" | "lift" | "compile" | "stamps" | "perf-report")
+    !named && matches!(a.command.as_str(), "build" | "image" | "lift" | "compile" | "stamps" | "perf-report")
 }
 
 /// A build or an update with options `o`, said in `format` on stdout and in the logs (the work folder's, `o.log`):
@@ -549,34 +521,6 @@ fn verify_cmd(a: &Args) -> ExitCode {
         Ok(v.intact())
     })();
     if checked == Ok(true) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
-}
-
-/// `steam-shortcut` (steam_cmd.rs) for the program at `exe`: said as an event, and in a message box with `--output
-/// user`. Exit status 0 done, 1 not.
-fn steam_shortcut_cmd(a: &Args, exe: &Path) -> ExitCode {
-    let r = Reporter::stdout(format(a));
-    let asked = steam_cmd::Asked {
-        profile: a.profile.as_deref(),
-        name: a.name.as_deref(),
-        remove: a.remove,
-        quit_steam: a.quit_steam,
-    };
-    match steam_cmd::run(&asked, exe, &r) {
-        Ok(()) => {
-            if output::chosen().windows() {
-                let what = if a.remove { "taken out of" } else { "in" };
-                play::say(&format!("Longshot is {what} your Steam library."), false, true);
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            let text = say_error(&r, e, None);
-            if output::chosen().windows() {
-                progress::open().error(&text);
-            }
-            ExitCode::FAILURE
-        }
-    }
 }
 
 /// `mod`'s command line: the builder's own flags (`--profile`, `--output`, `--cache`) taken from the front, before the
@@ -994,7 +938,7 @@ fn main() -> ExitCode {
     // (a program cut short or damaged does nothing but say so, as an `error` event with `--output json`, so a launcher
     // downloads it again; `dev`, `self-update` and the usage still run)
     if let Some(e) = damaged
-        && !matches!(args.first().map(String::as_str), Some("dev" | "self-update" | "--help" | "-h" | "help"))
+        && !matches!(args.first().map(String::as_str), Some("dev" | "--help" | "-h" | "help"))
     {
         say_error(&Reporter::stdout(if json { Format::Json } else { Format::Text }), e, None);
         return ExitCode::FAILURE;
@@ -1016,14 +960,6 @@ fn main() -> ExitCode {
             }
         }
     }
-    // (what the last self-update left: the program before it deleted, or put back after an update cut short)
-    if let Some(done) = release::swap::tidy(&exe) {
-        if json {
-            Reporter::stdout(Format::Json).log(done);
-        } else {
-            eprintln!("longshot-builder: {done}");
-        }
-    }
     if let Some(game_args) = play::wanted(&exe, &args) {
         let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
         let builder = builder_stamp(&exe, carried);
@@ -1035,10 +971,6 @@ fn main() -> ExitCode {
         Some("mod") => return mod_cmd(&exe, &args[1..], &build_driver::modhook::run),
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("fetch") => return fetch_cmd::run(&args[1..]),
-        Some("self-update") => {
-            let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
-            return self_update::run(&args[1..], release.as_deref());
-        }
         Some("info") => {
             let carries = build_driver::sources::carried_release(carried);
             let stamp = builder_stamp(&exe, carried);
@@ -1060,9 +992,9 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
-    // (the player's yes to build statistics, which a launcher passes to build and update as to play: after.rs)
+    // (the player's yes to build statistics, which a launcher passes to build as to play: after.rs)
     let mut args = args;
-    if matches!(args.first().map(String::as_str), Some("build" | "update")) {
+    if matches!(args.first().map(String::as_str), Some("build")) {
         after::take_statistics(&mut args);
     }
     let a = match parse(&args) {
@@ -1074,14 +1006,14 @@ fn main() -> ExitCode {
         build_driver::set_flag(var, value);
     }
     // (the first run of a release unpacks what it carries before anything: said, so a launcher shows it)
-    if !matches!(a.command.as_str(), "build" | "update")
+    if a.command != "build"
         && unpacks_carried(&a, env)
         && build_driver::sources::unpacks_now(carried, &layout::cache_root(build_driver::env_os))
         && !carried.is_empty()
     {
         Reporter::stdout(format(&a)).stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
     }
-    if matches!(a.command.as_str(), "build" | "update") {
+    if a.command == "build" {
         let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
         let builder = builder_stamp(&exe, carried);
         return build_cmd(&a, release.as_deref(), &builder, exe.parent().unwrap_or(Path::new(".")));
@@ -1089,9 +1021,6 @@ fn main() -> ExitCode {
     if a.command == "verify" {
         on_panic(format(&a), a.log.iter().cloned().collect());
         return verify_cmd(&a);
-    }
-    if a.command == "steam-shortcut" {
-        return steam_shortcut_cmd(&a, &exe);
     }
     if a.command == "doctor" {
         return doctor_cmd(&a, &exe);
@@ -1135,7 +1064,7 @@ mod tests {
     #[test]
     fn only_a_command_that_reads_the_tree_says_it_unpacks_it() {
         let none = |_: &str| None;
-        for line in ["build --game g.nup --out o", "update /g/L", "lift --work w", "compile --work w", "stamps"] {
+        for line in ["build --game g.nup --out o", "lift --work w", "compile --work w", "stamps"] {
             assert!(unpacks_carried(&args(line).ok().unwrap(), none), "{line}");
         }
         for line in ["check --game g.nup", "index --game g.nup --out o", "sources", "prepare /g/L", "share /g/L"] {
@@ -1143,7 +1072,7 @@ mod tests {
         }
         assert!(!unpacks_carried(&args("build --game g.nup --out o --root /src").ok().unwrap(), none), "--root");
         let root = |k: &str| (k == "LONGSHOT_ROOT").then(|| "/src".to_string());
-        assert!(!unpacks_carried(&args("update /g/L").ok().unwrap(), root), "LONGSHOT_ROOT");
+        assert!(!unpacks_carried(&args("lift --work w").ok().unwrap(), root), "LONGSHOT_ROOT");
     }
 
     #[test]
@@ -1170,7 +1099,6 @@ mod tests {
         assert!(args("build --game g --out o --progress-lines").is_err());
         assert!(args("build --game g --out o --output lines").is_err());
         assert_eq!(a.upscalers, Some(vec![Upscaler::Fsr4]));
-        assert_eq!(args("update /games/L").ok().unwrap().folder, Some(PathBuf::from("/games/L")));
         assert!(args("build --game g.nup").is_err(), "--out is needed");
         assert!(args("build --game g.nup --out o --frobnicate").is_err());
         assert!(args("lift").is_err());
@@ -1200,7 +1128,6 @@ mod tests {
         let g = |s: &str| args(s).ok().unwrap().guest_profile;
         assert_eq!(g("build --game g --out o --guest-profile generate"), Some(GuestProfile::Generate));
         assert_eq!(g("build --game g --out o --guest-profile p.txt"), Some(GuestProfile::File("p.txt".into())));
-        assert!(args("update /games/L --guest-profile generate").is_err(), "a build's alone");
         let a = args(
             "build --game g --out o --upscaler dlss --accept-licenses nvidia --upscaler xess --accept-licenses intel",
         )
@@ -1210,12 +1137,9 @@ mod tests {
         assert_eq!(a.licenses.map(|l| l.len()), Some(2));
         assert!(args("verify --out /games/L --repair --output json").ok().unwrap().repair);
         assert!(args("verify --repair").is_err(), "--out is needed");
-        assert!(args("update /games/L --repair").is_err(), "verify's alone");
-        let s = args("steam-shortcut --profile /p --name Ann --remove --quit-steam --output json").ok().unwrap();
-        assert_eq!((s.profile.as_deref(), s.name.as_deref()), (Some(Path::new("/p")), Some("Ann")));
-        assert!(s.remove && s.quit_steam);
-        assert!(args("steam-shortcut").is_ok(), "the default profile, the default name");
-        assert!(args("build --game g --out o --name x").is_err(), "steam-shortcut's alone");
+        assert!(args("build --game g --out o --repair").is_err(), "verify's alone");
+        assert!(args("build --game g --out o --name x").is_err(), "from-source's alone");
+        assert!(args("steam-shortcut").is_err() && args("update /g").is_err() && args("self-update").is_err(), "gone");
         let d = args("doctor --profile /p --output json").ok().unwrap();
         assert_eq!((d.profile.as_deref(), d.output), (Some(Path::new("/p")), Some(output::Output::Json)));
         assert!(args("doctor --vulkan-probe").ok().unwrap().vulkan_probe);
@@ -1264,7 +1188,6 @@ mod tests {
             "diagnostics",
             "mod",
             "fetch",
-            "self-update",
             "info",
             "--version",
             "--help",
@@ -1366,11 +1289,8 @@ mod tests {
         let a = args("build --profile /p --game g").ok().unwrap();
         assert_eq!(a.profile.as_deref(), Some(Path::new("/p")));
         assert!(args("build --profile /p").is_ok(), "the copy the profile's");
-        assert!(args("update --profile /p").is_ok());
-        assert!(args("update /g").is_ok());
         assert!(args("build --profile /p --out o").is_err(), "one or the other");
         assert!(args("build --profile /p --user u").is_err(), "no --user: the mods are the profile's");
-        assert!(args("update /g --profile /p").is_err());
         assert!(args("index --game g --out o --profile /p").is_err(), "a build's or an update's");
         assert!(args("build --profile /p --launcher recomplauncher=/r").is_err(), "the builder knows no launcher");
     }
@@ -1403,8 +1323,8 @@ mod tests {
         assert_eq!(o.out, build_driver::layout::game_folder(&version.join("builds/default")));
         assert!(o.stamp.as_ref().is_some_and(|s| s.builder == "b1"), "stamped for the fast check");
         assert!(!o.update);
-        // (an update for it: the profile's, nothing written)
-        let a = line(format!("update --profile {}", prof.display()));
+        // (a build again for it: the profile's, nothing written)
+        let a = line(format!("build --profile {}", prof.display()));
         assert_eq!(build_options(&a, "b1", &version).unwrap().upscalers, [Upscaler::Fsr4]);
         std::fs::remove_dir_all(&d).unwrap();
     }

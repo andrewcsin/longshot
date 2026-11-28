@@ -44,9 +44,8 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 30] = [
+pub const COMMANDS: [&str; 27] = [
     "build",
-    "update",
     "check",
     "image",
     "index",
@@ -62,11 +61,9 @@ pub const COMMANDS: [&str; 30] = [
     "storage",
     "dev",
     "play",
-    "steam-shortcut",
     "doctor",
     "from-source",
     "fetch",
-    "self-update",
     "info",
     "diagnostics",
     "mod",
@@ -661,7 +658,6 @@ pub fn run_with(
         env.push(("LONGSHOT_NFC_DIR".into(), tags.into_os_string()));
     }
     let env = env.as_slice();
-    // (a portable copy's daily update check, in the background; none with --no-self-update: a launcher's version)
     let options_end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let managed = if let Some(pos) = args[..options_end].iter().position(|a| a == "--profile-id") {
         let result = args
@@ -682,9 +678,6 @@ pub fn run_with(
     } else {
         None
     };
-    if managed.is_none() {
-        crate::self_update::in_background(exe, release, &mut args);
-    }
     crate::after::set_builder(release, builder);
     let PlayArgs { game, upscalers, profile, cache, rest } = split_args(&args);
     let cache = managed.as_ref().map(|m| &m.1).or(cache.as_ref());
@@ -766,7 +759,6 @@ pub fn run_with(
     };
     build_driver::storage::prune_if_due(&said);
     crate::after::wait_sent();
-    crate::self_update::wait_swap();
     status
 }
 

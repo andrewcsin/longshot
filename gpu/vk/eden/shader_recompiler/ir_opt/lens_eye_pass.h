@@ -11,6 +11,11 @@
 // game's constants again, 2.37 (5120x2160) an eye 1.4 half heights wide that meets the reveal. A projection that gives no
 // sane shape keeps the game's constants.
 //
+// Outside the eye its swirl glows by how far from the eye's edge it is, from the same x: the edge's 0.9 (1 - (x / 1.4)^2) and its
+// square, unclamped. 16:9 never takes x past 16:9; 32:9 takes it to twice that, the glow nine times what the game ever drew there,
+// burnt out white streaks at the sides that shimmered under DLSS while turning. The eye's x is held at 16:9's side for it: past
+// there the swirl keeps the glow of 16:9's side, out to the picture's own.
+//
 // The eye is drawn on a ring of the picture: its vertex program places each vertex at its UV, x and y from -1 to 1, its inner
 // edge a hole inside the eye that the fragment program then has nothing to draw in. A weight in the vertex (attribute 0's x:
 // 0 on the hole's edge, 1 at the picture's) has y take the eye's opening, c16[2], on the hole and 1 at the picture's edge. The
@@ -104,6 +109,24 @@ inline const char* LensEyePass(IR::Program& program) {
     const IR::F32 twice{ir.FPAdd(shape, shape)};
     const IR::F32 minus{ir.FPNeg(shape)};
     eye->SetArg(IsImm(eye->Arg(0), kEyeScale) ? 0 : 1, scale);
+    // (the eye's x, x / 1.4 in half heights, held at 16:9's side, 16:9 / 1.4: the swirl's glow outside the eye grows as the
+    // square of it, unclamped, and past 16:9's side, where the game never drew it, burnt out white at 32:9 and shimmered under
+    // DLSS while turning. Past there it keeps 16:9's side's, as wide as the picture is; up to there, at 16:9 everywhere, as before)
+    {
+        std::vector<std::pair<IR::Inst*, size_t>> uses;
+        for (IR::Block* b : program.blocks)
+            for (IR::Inst& inst : b->Instructions())
+                for (size_t i = 0; i < inst.NumArgs(); i++)
+                    if (!inst.Arg(i).IsImmediate() && inst.Arg(i).InstRecursive() == eye && inst.GetOpcode() != IR::Opcode::Identity)
+                        uses.emplace_back(&inst, i);
+        IR::Block* eb{};
+        for (IR::Block* b : program.blocks)
+            for (IR::Inst& inst : b->Instructions())
+                if (&inst == eye) eb = b;
+        IR::IREmitter at_eye{*eb, std::next(eb->Instructions().iterator_to(*eye))};
+        const IR::F32 held{at_eye.FPClamp(IR::F32{IR::Value{eye}}, ir.Imm32(-kEyeScale), ir.Imm32(kEyeScale))};
+        for (const auto& [inst, i] : uses) inst->SetArg(i, held);
+    }
     // (the program's 16:9s: each immediate +-16:9 and 2 x 16:9 of its float arithmetic)
     for (IR::Block* b : program.blocks) {
         for (IR::Inst& inst : b->Instructions()) {

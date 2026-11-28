@@ -1,6 +1,6 @@
 """The Lens of Truth eye pass (gpu/vk/eden/shader_recompiler/ir_opt/lens_eye_pass.h) on synthetic IR: the eye's edge takes the
 picture's shape over 1.4 from the camera bank's projection and the program's other 16:9s that shape, the game's constants at 16:9 and with no sane projection, the eye 1.4
-half heights wide at every shape, its ring's hole narrowed with it; the shapes it must not take are left as they are (tests/lens_eye_ir.cpp). And the wiring: every
+half heights wide at every shape, its ring's hole narrowed with it, its glow's x held at 16:9's side; the shapes it must not take are left as they are (tests/lens_eye_ir.cpp). And the wiring: every
 graphics fragment translation runs it.
 
 python -I -B tests/test_lens_eye_pass.py [--cxx clang++]

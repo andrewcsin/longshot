@@ -95,6 +95,7 @@ struct Eval {
         case IR::Opcode::FPFma32: r = std::fma(a(0), a(1), a(2)); break;
         case IR::Opcode::FPAbs32: r = std::fabs(a(0)); break;
         case IR::Opcode::FPNeg32: r = -a(0); break;
+        case IR::Opcode::FPClamp32: r = std::fmin(std::fmax(a(0), a(1)), a(2)); break;
         case IR::Opcode::FPRecip32: r = 1.0f / a(0); break;
         case IR::Opcode::SelectF32: r = a(0) != 0.0f ? a(1) : a(2); break;
         case IR::Opcode::FPOrdGreaterThan32: r = a(0) > a(1); break;
@@ -181,6 +182,17 @@ int main() {
             const float w = half_width(b, py / shape, py);
             if (std::fabs(w - 1.4f) > 1e-4f) std::fprintf(stderr, "shape %g: half width %g\n", shape, w);
             CHECK(std::fabs(w - 1.4f) <= 1e-4f);
+        }
+        // (the glow's x held at 16:9's side: the edge's value at the picture's side 16:9's at every wider shape, the game's to the
+        // bit at 16:9; inside 16:9's side the same at every shape)
+        const float side169 = std::fma(1.26984131f * 1.26984131f, -0.9f, 0.9f);
+        for (const float shape : {16.0f / 9.0f, 2.37037037f, 32.0f / 9.0f}) {
+            Eval side{1.0f, 0.0f, py / shape, py, 0.0f, {}};
+            const float v = float(side(IR::Value{b.edge}));
+            if (std::fabs(v - side169) > 1e-5f) std::fprintf(stderr, "shape %g: the side's edge value %g, not %g\n", shape, v, side169);
+            CHECK(std::fabs(v - side169) <= 1e-5f);
+            Eval inner{1.5f / shape, 0.0f, py / shape, py, 0.0f, {}};   // (1.5 half heights out)
+            CHECK(std::fabs(float(inner(IR::Value{b.edge})) - 0.9f * (1.0f - (1.5f / 1.4f) * (1.5f / 1.4f))) <= 1e-5f);
         }
         // (the place in half heights and its slope term: the picture's shape for 16:9, the game's at 16:9 to the bit)
         for (const float shape : {16.0f / 9.0f, 2.37037037f}) {

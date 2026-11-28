@@ -134,6 +134,7 @@
 
   const nodes = new MapC();       // node id -> host fiber
   const dirty = new SetC();       // fibers to render again
+  const hostStale = new SetC();   // useHost hooks an event or a deps change marked, read at the next flush
   const deferred = new SetC();    // components left for the next flush, the slice spent (rendered then, as dirty)
   let sliceEnd = 0;
   let sliceRenders = 0;   // (the components rendered in this slice: SLICE_FIBERS's count)
@@ -1304,8 +1305,27 @@
     return same ? was : out;
   }
 
-  /** read()'s value, read again when one of `events` fires (an event of the API, or a list of them) and when `deps`
-   *  change; shared with the value before (shareValue), the component drawn again only when it changed */
+  /** The useHost hooks an event or a deps change marked since the last flush, read again there (a throw is the component's fault) */
+  function readStaleHosts() {
+    for (const hk of hostStale) {
+      hostStale.delete(hk);
+      if (!hk.f.alive || (hk.f.root && hk.f.root.dead))
+        continue;
+      try {
+        const next = shareValue(hk.value, hk.read());
+        if (next !== hk.value) {
+          hk.value = next;
+          markDirty(hk.f);
+        }
+      } catch (e) {
+        errors.push(uiError(e, hk.f, "useHost's function threw"));
+      }
+    }
+  }
+
+  /** read()'s value: read at the first render, then again at the next flush once one of `events` fired (an event of
+   *  the API, or a list of them) or `deps` changed, at most once a frame however many; shared with the value before
+   *  (shareValue), the component drawn again only when it changed */
   function useHost(read, events, deps) {
     const [hk, first] = hook("useHost", "useHost");
     if (typeof read !== "function")
@@ -1315,19 +1335,20 @@
       if (e === null || typeof e !== "object" || typeof e.on !== "function")
         throw new TypeErrorC("useHost takes after its function an event of the API (such as changed from \"longshot/settings-host\"), or a list of them");
     hk.read = read;
-    if (first || depsChanged(hk.deps, deps)) {
-      hk.value = shareValue(hk.value, read());
+    if (first) {
+      hk.value = read();
       hk.deps = deps;
+    } else if (depsChanged(hk.deps, deps)) {   // (read at the next flush, as for an event: one read a frame)
+      hk.deps = deps;
+      hostStale.add(hk);
+      request();
     }
     if (first || list.length !== hk.events.length || list.some((e, i) => e !== hk.events[i])) {
       hk.events = list;
       hk.pending = () => {
-        const heard = () => {
-          const next = shareValue(hk.value, hk.read());
-          if (next !== hk.value) {
-            hk.value = next;
-            markDirty(hk.f);
-          }
+        const heard = () => {   // (read at the next flush: once a frame however many events fire)
+          hostStale.add(hk);
+          request();
         };
         const subs = list.map((e) => e.on(heard));
         return () => subs.forEach((sub) => sub.off());
@@ -1763,6 +1784,7 @@
       }
       // (what the last slice left, rendered first, in the order it was left (the page's order: its top first); then
       //  what changed since, parents first)
+      readStaleHosts();
       let carried = deferred.size ? [...deferred] : null;
       for (const f of deferred)
         dirty.add(f);

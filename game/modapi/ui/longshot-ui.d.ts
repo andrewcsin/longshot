@@ -399,8 +399,9 @@ declare module "longshot/ui" {
   export function useGame<T>(selector: () => T, isEqual?: (previous: T, next: T) => boolean): T;
   export function useSetting<K extends SettingId>(id: K): [SettingValue<K>, (value: SettingValue<K> | null) => void];
   export function useEvent<T>(event: Event<T>, fn: (payload: T) => void): void;
-  /** read()'s value, read again when one of `events` fires and when `deps` change: a game's data that the engine says
-   *  changed (`changed` of `longshot/settings-host`, `stateChanged` of `longshot/mods-host`), never polled. Shared with
+  /** read()'s value, read again at the next frame once one of `events` fired or `deps` changed (once a frame, however
+   *  many): a game's data that the engine says changed (`changed` of `longshot/settings-host`, `stateChanged` of
+   *  `longshot/mods-host`), never polled. Until then the value read before. Shared with
    *  the value before by value: what did not change keeps its objects (a memo'd line given it is not drawn again), and
    *  a read that changed nothing draws nothing. */
   export function useHost<T>(read: () => T, events: Event<any> | readonly Event<any>[], deps?: readonly unknown[]): T;

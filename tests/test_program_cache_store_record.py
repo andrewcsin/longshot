@@ -1,0 +1,261 @@
+"""A game started by itself keeps the program cache its build prepared in another shader store (gpu/vk/vk_progcache.cpp
+disk_init, longshot_shader_store.txt).
+
+Since #2629 / #2632 longshot-builder prepares in a store of its own and names it to the games it starts
+(LONGSHOT_SHADER_STORE). A game started without the variable opened the player's default store, found the cache "in another
+shader store" and started it over: every prepared program of the build gone. The real disk_init (cut from
+vk_progcache.cpp from its globals to its end, built with tests/program_cache_store_record_test.cpp) runs once a case, in a
+folder of its own, with the default store made where the game looks for it (Windows: LOCALAPPDATA; Linux: HOME, no
+XDG_CACHE_HOME, so ~/.cache/longshot/shaders) and the build's store elsewhere:
+
+- no variable, the cache's longshot_shader_store.txt naming the build's store: that store opened, every key kept;
+- no variable and no record (a folder prepared before the record): the cache file's bytes as they were, no index written,
+  this run without the cache, and the log names the store it wants;
+- no variable, the record naming a store made again since (another id): the file starts over (its SPIR-V is gone);
+- no variable, the record naming a folder with no store any more: the file starts over, and no store made in that folder;
+- the variable naming the build's store, no record: every key kept, and the record written (the builder's starts);
+- the default store, the cache's own: every key kept, and the record names the default;
+- as before: the variable naming another store (one made again) starts the file over; LONGSHOT_SHADER_STORE=0, no store and
+  the file of a store started over; a cache of another stamp starts over.
+
+Broken variants that must fail (the cut changed): the file started over when its store was found nowhere; the record not
+read; the record not written; a store made in a recorded folder that has none. --source runs it on another
+vk_progcache.cpp (main's before this change fails: no record, the file started over).
+Synthetic data only. python -I -B tests/test_program_cache_store_record.py [--cxx <compiler>] [--source <vk_progcache.cpp>]
+"""
+# SPDX-License-Identifier: GPL-3.0-or-later
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+STAMP = 0x5354414D50303031   # (program_cache_store_record_test.cpp program_cache_stamp)
+MAGIC = 0x31505348           # (vk_progcache.cpp kDiskMagic)
+WINDOWS = os.name == "nt"
+RUNTIME_DIR = ""   # (main: the compiler's folder)
+
+
+def cut(source):
+    text = Path(source).read_text(encoding="utf-8")
+    for anchor in ("std::mutex disk_mu;", "void put_bytes("):
+        if anchor not in text:
+            raise SystemExit("FAIL: %s has no '%s' (the cut's ends)" % (source, anchor))
+    return text[text.index("std::mutex disk_mu;"):text.index("void put_bytes(")]
+
+
+def build(cxx, text, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "progcache_cut.inc").write_text(text, encoding="utf-8")
+    exe = folder / ("check.exe" if WINDOWS else "check")
+    flags = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter",
+             "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(folder), "-I" + str(ROOT / "gpu/vk")]
+    if not WINDOWS:
+        flags.append("-I" + str(ROOT / "host/posix"))
+    r = subprocess.run([cxx] + flags + [str(ROOT / "tests/program_cache_store_record_test.cpp"), "-o", str(exe)],
+                       capture_output=True, text=True, cwd=folder)
+    if r.returncode:
+        raise SystemExit("FAIL: the cut did not build:\n" + (r.stdout + r.stderr)[-4000:])
+    return exe
+
+
+def cache_file(path, store_id, stamp=STAMP, records=3):
+    """A program cache: its head (magic, store id, stamp), then records of [key][size][the payload]"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = struct.pack("<IIQ", MAGIC, store_id, stamp)
+    for k in range(records):
+        payload = struct.pack("<II", 0, k)   # (its first word: the record's flags, the index's kind)
+        data += struct.pack("<QQ", 0x1000 + k, len(payload)) + payload
+    path.write_bytes(data)
+    return data
+
+
+class Case:
+    def __init__(self, exe, tmp, name):
+        self.exe, self.home = exe, Path(tmp) / name
+        self.home.mkdir(parents=True)
+        self.cache = self.home / "game" / "cache"
+        self.cache.mkdir(parents=True)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("LONGSHOT_", "RX_VK_")) and k not in ("XDG_CACHE_HOME", "LOCALAPPDATA", "HOME")}
+        if RUNTIME_DIR:   # (the compiler's own runtime libraries, for an exe that needs them: llvm-mingw's libc++)
+            self.env["PATH"] = RUNTIME_DIR + os.pathsep + self.env.get("PATH", "")
+        if WINDOWS:
+            self.env["LOCALAPPDATA"] = str(self.home / "local")
+            self.default = self.home / "local" / "Longshot" / "shaders"
+        else:
+            self.env["HOME"] = str(self.home / "user")
+            self.default = self.home / "user" / ".cache" / "longshot" / "shaders"
+        self.built = self.home / "builder" / "shader-store"
+
+    def store(self, folder):
+        r = subprocess.run([str(self.exe), "make-store", str(folder)], capture_output=True, text=True, env=self.env, timeout=60)
+        m = re.search(r"store ([0-9a-f]{8})", r.stdout)
+        if r.returncode or not m:
+            raise SystemExit("FAIL: make-store %s: exit %d %s" % (folder, r.returncode, r.stdout + r.stderr))
+        return int(m.group(1), 16)
+
+    def start(self, **env):
+        e = dict(self.env, **env)
+        r = subprocess.run([str(self.exe), "start", str(self.cache)], capture_output=True, text=True, env=e, timeout=60)
+        if r.returncode:
+            raise SystemExit("FAIL: start: exit %d %s" % (r.returncode, r.stdout + r.stderr))
+        out = dict(re.findall(r"^(disk_on|store_on|store_id|store_folder|keys) ?(.*)$", r.stdout, re.M))
+        out["log"] = r.stdout.split("log-begin\n", 1)[-1].split("log-end", 1)[0]
+        return out
+
+    def record(self):
+        p = self.cache / "longshot_shader_store.txt"
+        return p.read_text(encoding="utf-8").strip() if p.is_file() else None
+
+
+def same(a, b):
+    return os.path.normcase(os.path.normpath(str(a).rstrip("/\\"))) == os.path.normcase(os.path.normpath(str(b).rstrip("/\\")))
+
+
+def run_cases(exe, tmp):
+    """The failures, one line each"""
+    bad = []
+
+    def check(what, ok, got=None):
+        if not ok:
+            bad.append("%s%s" % (what, "" if got is None else " (got %r)" % (got,)))
+
+    # (a) the record names the build's store: kept, that store opened
+    c = Case(exe, tmp, "record")
+    c.store(c.default)
+    a = c.store(c.built)
+    cache_file(c.cache / "longshot_programs.bin", a)
+    (c.cache / "longshot_shader_store.txt").write_text(str(c.built) + "\n")
+    o = c.start()
+    check("the record: the cache on, its 3 keys kept", o.get("disk_on") == "1" and o.get("keys") == "3", o)
+    check("the record: the build's store opened", o.get("store_id") == "%08x" % a and same(o.get("store_folder"), c.built), o)
+    check("the record: the log says so", "longshot_shader_store.txt names" in o["log"], o["log"])
+
+    # (b) no record: the file as it was, this run without it, the log names the store
+    c = Case(exe, tmp, "no-record")
+    b = c.store(c.default)
+    a = c.store(c.built)
+    before = cache_file(c.cache / "longshot_programs.bin", a)
+    o = c.start()
+    check("no record: the cache file's bytes as they were", (c.cache / "longshot_programs.bin").read_bytes() == before)
+    check("no record: no index written", not (c.cache / "longshot_programs.idx").exists())
+    check("no record: this run without the cache", o.get("disk_on") == "0" and o.get("store_on") == "0", o)
+    check("no record: the log names the store the cache wants",
+          "another shader store (%08x, this one %08x), which this start did not find" % (a, b) in o["log"], o["log"])
+    check("no record: none written", c.record() is None, c.record())
+    # (and the next start with the variable, as the builder's: every key there, the record written)
+    o = c.start(LONGSHOT_SHADER_STORE=str(c.built))
+    check("no record, then the builder's start: the 3 keys kept", o.get("disk_on") == "1" and o.get("keys") == "3", o)
+    check("no record, then the builder's start: the record written", same(c.record() or "", c.built), c.record())
+
+    # (c) the record names a store made again since: the file starts over
+    c = Case(exe, tmp, "remade")
+    c.store(c.default)
+    a = c.store(c.built)
+    cache_file(c.cache / "longshot_programs.bin", a ^ 0x5A5A5A5A)   # (an id that store no longer has)
+    (c.cache / "longshot_shader_store.txt").write_text(str(c.built) + "\n")
+    o = c.start()
+    check("a store made again: the file starts over", o.get("disk_on") == "1" and o.get("keys") == "0" and
+          "prepared again" in o["log"], o)
+
+    # (d) the record names a folder with no store any more: starts over, no store made there
+    c = Case(exe, tmp, "gone")
+    c.store(c.default)
+    cache_file(c.cache / "longshot_programs.bin", 0x12345678)
+    gone = c.home / "deleted" / "shader-store"
+    (c.cache / "longshot_shader_store.txt").write_text(str(gone) + "\n")
+    o = c.start()
+    check("a recorded store deleted: the file starts over", o.get("keys") == "0" and "prepared again" in o["log"], o)
+    check("a recorded store deleted: no store made in its folder", not gone.exists())
+    check("a recorded store deleted: the record now names the default", same(c.record() or "", c.default), c.record())
+
+    # (e) the variable names the build's store (the builder's starts): kept, the record written
+    c = Case(exe, tmp, "named")
+    c.store(c.default)
+    a = c.store(c.built)
+    cache_file(c.cache / "longshot_programs.bin", a)
+    o = c.start(LONGSHOT_SHADER_STORE=str(c.built))
+    check("the variable: the 3 keys kept", o.get("disk_on") == "1" and o.get("keys") == "3", o)
+    check("the variable: the record names its store", same(c.record() or "", c.built), c.record())
+
+    # (f) the default store, the cache's own: kept, the record names the default
+    c = Case(exe, tmp, "default")
+    b = c.store(c.default)
+    cache_file(c.cache / "longshot_programs.bin", b)
+    o = c.start()
+    check("the default store: the 3 keys kept", o.get("disk_on") == "1" and o.get("keys") == "3", o)
+    check("the default store: the record names it", same(c.record() or "", c.default), c.record())
+
+    # (g) as before: the variable naming another store, =0, another stamp
+    c = Case(exe, tmp, "named-other")
+    a = c.store(c.built)
+    cache_file(c.cache / "longshot_programs.bin", a)
+    o = c.start(LONGSHOT_SHADER_STORE=str(c.home / "elsewhere"))
+    check("the variable naming another store: the file starts over", o.get("keys") == "0" and "prepared again" in o["log"], o)
+    c = Case(exe, tmp, "zero")
+    a = c.store(c.built)
+    cache_file(c.cache / "longshot_programs.bin", a)
+    (c.cache / "longshot_shader_store.txt").write_text(str(c.built) + "\n")
+    o = c.start(LONGSHOT_SHADER_STORE="0")
+    check("LONGSHOT_SHADER_STORE=0: no store, the record not taken", o.get("store_on") == "0" and
+          "LONGSHOT_SHADER_STORE=0" in o["log"], o)
+    check("LONGSHOT_SHADER_STORE=0: a file of a store starts over, as before", o.get("keys") == "0", o)
+    check("LONGSHOT_SHADER_STORE=0: the record left as it is", same(c.record() or "", c.built), c.record())
+    c = Case(exe, tmp, "stamp")
+    a = c.store(c.built)
+    c.store(c.default)
+    cache_file(c.cache / "longshot_programs.bin", a, stamp=STAMP ^ 1)
+    o = c.start()
+    check("another stamp: the file starts over", o.get("disk_on") == "1" and o.get("keys") == "0", o)
+    return bad
+
+
+# (what is broken, the cut's exact text, what replaces it): each must make a case fail
+BROKEN = [
+    ("the file started over when its store is found nowhere",
+     "if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd &&", "if (false &&"),
+    ("the record not read", "store_named || disk_zstd ? std::string() : store_record();", "std::string();"),
+    ("the record not written", "if (disk_on && store_on) write_store_record(store.folder());", ""),
+    ("a store made in a recorded folder that has none",
+     'if (std::filesystem::is_regular_file(std::filesystem::path(recorded) / "spirv.pack", ec)) {', "if (true) {"),
+]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--cxx", default=shutil.which("clang++") or shutil.which("g++") or "c++")
+    ap.add_argument("--source", default=str(ROOT / "gpu/vk/vk_progcache.cpp"))
+    ap.add_argument("--no-variants", action="store_true")
+    args = ap.parse_args()
+    global RUNTIME_DIR
+    found = shutil.which(args.cxx)
+    RUNTIME_DIR = os.path.dirname(os.path.abspath(found)) if found else ""
+    text = cut(args.source)
+    with tempfile.TemporaryDirectory(prefix="store-record-") as tmp:
+        exe = build(args.cxx, text, Path(tmp) / "build")
+        bad = run_cases(exe, Path(tmp) / "cases")
+        if bad:
+            raise SystemExit("FAIL:\n  " + "\n  ".join(bad))
+        if not args.no_variants:
+            for i, (what, old, new) in enumerate(BROKEN):
+                if text.count(old) != 1:
+                    raise SystemExit("FAIL: broken variant '%s': its text is not once in the cut: %s" % (what, old))
+                exe = build(args.cxx, text.replace(old, new), Path(tmp) / ("broken%d" % i))
+                found = run_cases(exe, Path(tmp) / ("cases%d" % i))
+                if not found:
+                    raise SystemExit("FAIL: broken variant passes: " + what)
+                print("broken variant fails as it should: %s (%s)" % (what, found[0][:160]))
+    print("PASS: a game started without LONGSHOT_SHADER_STORE opens the store its cache's record names, keeps a cache whose "
+          "store it finds nowhere, and writes the record at every start with a store; the old cases as before")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

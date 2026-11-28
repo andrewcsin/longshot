@@ -128,7 +128,9 @@ bool disk_zstd = false;   // (longshot) RX_VK_PROGRAM_CACHE_ZSTD=1: records comp
 // (longshot) The shader store (spirv_pack.h): each stage's SPIR-V kept once for all the player's game folders, the record naming
 // its place. A stage's code in a record is [u64 words][the words], as format 1 had it, or [u64 words | kStoreWords][i64 place]
 // [u64 hash a][u64 hash b] for words in the store (spirv_pack::hash_words: the store gives only those words for it). The file's head names the store its records name (its second word, 0: none), and a file of another
-// store starts over. Not with RX_VK_PROGRAM_CACHE_ZSTD, whose records are compressed whole
+// store starts over (a store made again, or the variable naming another), except a file whose store this start finds nowhere
+// with nothing saying where it is: kept as it is, this run without it (disk_init, longshot_shader_store.txt). Not with
+// RX_VK_PROGRAM_CACHE_ZSTD, whose records are compressed whole
 // (never destroyed, as the other globals here: its files closed at a DLL's detach after ExitProcess could wait on a stream lock
 // a compile thread ended holding)
 spirv_pack::Store& store = *new spirv_pack::Store;
@@ -233,6 +235,61 @@ bool cache_of_stamp(const std::string& path, uint32_t magic, uint64_t stamp) {
     fclose(f);
     return same;
 }
+/// The store the cache at path names in its head (its second word) when the head is of this stamp: 0 for none, or another stamp
+uint32_t cache_store_of(const std::string& path, uint32_t magic, uint64_t stamp) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return 0;
+    uint32_t head[2]{};
+    uint64_t kept = 0;
+    const bool same = fread(head, 4, 2, f) == 2 && fread(&kept, 8, 1, f) == 1 && head[0] == magic && kept == stamp;
+    fclose(f);
+    return same ? head[1] : 0;
+}
+
+// (longshot) The shader store a folder's cache was written with: <cache folder>/longshot_shader_store.txt, one line, the
+// store's folder. Since #2629 / #2632 longshot-builder prepares in a store of its own (<its cache>/shader-store) and names
+// it to the games it starts (LONGSHOT_SHADER_STORE). A game started by itself (from its folder, a developer's tools, a test
+// harness) has no variable and opens the player's default store (spirv_pack::default_dir), where the cache's programs are
+// not: the cache started over, every prepared program of the build lost. So every start that opens a store writes its
+// folder here, and a start with no variable opens the folder written here first (disk_init). Written through a file of
+// this process's own and a rename, and only when it changes
+std::string store_record_path() { return cache_path("longshot_shader_store.txt"); }
+/// The folder the record names, without its line end; "" for none (no record, an empty one, or more than one line)
+std::string store_record() {
+    std::string s;
+    if (FILE* f = fopen(store_record_path().c_str(), "rb")) {
+        char buf[4096];
+        const size_t n = fread(buf, 1, sizeof buf, f);
+        fclose(f);
+        if (n < sizeof buf) s.assign(buf, n);
+    }
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    return s.find_first_of("\r\n") == std::string::npos ? s : std::string();
+}
+/// A store's folder as the record keeps it: without the separator Store::open puts at its end
+std::string record_form(std::string folder) {
+    while (folder.size() > 1 && (folder.back() == '/' || folder.back() == '\\')) folder.pop_back();
+    return folder;
+}
+void write_store_record(const std::string& folder) {
+    const std::string line = record_form(folder);
+    if (line.empty() || line.find_first_of("\r\n") != std::string::npos || store_record() == line) return;
+    const std::string to = store_record_path(), fresh = fresh_name(to);
+    FILE* f = fopen(fresh.c_str(), "wb");
+    if (!f) return;
+    const bool ok = fwrite(line.data(), 1, line.size(), f) == line.size() && fputc('\n', f) != EOF;
+    if (fclose(f) != 0 || !ok) {
+        remove(fresh.c_str());
+        return;
+    }
+    put_in_place(fresh, to);
+}
+/// Whether two folders are one: both there and the same, else the same name but for the separator at the end
+bool same_folder(const std::string& a, const std::string& b) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(std::filesystem::path(a), std::filesystem::path(b), ec)) return true;
+    return record_form(a) == record_form(b);
+}
 
 void disk_init() {
     static std::once_flag once;
@@ -267,18 +324,29 @@ void disk_init() {
                 return;
             }
         }
-        // (the shader store: one for every game folder of the player; none for the compressed cache)
-        if (!disk_zstd) {
-            // Do the disk work during shader preparation, outside ordinary Play startup.
-            constexpr uint64_t gib = 1ull << 30;
-            const std::string folder = spirv_pack::default_dir();
-            store_on = env_on("LONGSHOT_PREPARE_ONLY") ? store.open(folder, 8 * gib, 6 * gib) : store.open(folder);
-        }
-        const uint32_t store_id = store_on ? store.id() : 0;
-        uint32_t file_store = 0;   // (the store the file's records name: 0 none)
         const uint64_t stamp = program_cache_stamp();
         const size_t head_size = disk_zstd ? kZstdHead : 16;   // (the zstd cache's head has the record's kind too)
         const uint32_t magic = disk_zstd ? kDiskMagicZstd : kDiskMagic;
+        // (the shader store: one for every game folder of the player; none for the compressed cache. LONGSHOT_SHADER_STORE
+        // names it (0: none). Without it: the folder the cache's record names (longshot_shader_store.txt), when a store is
+        // there and it is the one the cache's head names (or the head names none); else the player's default. A recorded
+        // folder with no store in it now is not made again there)
+        const char* named = std::getenv("LONGSHOT_SHADER_STORE");
+        const bool store_named = named && *named;
+        const std::string recorded = store_named || disk_zstd ? std::string() : store_record();
+        bool from_record = false, record_held = false;   // (held: the recorded store is there and did not open this run)
+        if (!recorded.empty() && !same_folder(recorded, spirv_pack::default_dir())) {
+            const uint32_t wanted = cache_store_of(path, magic, stamp);
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(std::filesystem::path(recorded) / "spirv.pack", ec)) {
+                if (!store.open(recorded)) record_held = true;
+                else if (wanted && store.id() != wanted) store.close();   // (made again since: the cache's SPIR-V is not in it)
+                else store_on = from_record = true;
+            }
+        }
+        if (!disk_zstd && !store_on) store_on = store.open(spirv_pack::default_dir());
+        const uint32_t store_id = store_on ? store.id() : 0;
+        uint32_t file_store = 0;   // (the store the file's records name: 0 none)
         // (longshot_programs.idx: the records' heads, 20 bytes each, in the file's order. The records follow one another in the
         // file, so finding them was a read of each one's head, 22000 of them over the 4 GB: seconds at every start, each a read
         // somewhere else on the disk (and on a compressed file system a block of 128 KB unpacked for those 20 bytes). The index
@@ -328,6 +396,21 @@ void disk_init() {
                 fclose(f);
                 logf("vk: program cache %s: the shader store it names (%08x) did not open: this run without the cache, kept for "
                      "the next", path.c_str(), head[1]);
+                return;
+            }
+            // (records naming a store this start did not find, and nothing to say it is gone: no variable, and no record (a
+            // folder prepared before longshot_shader_store.txt was written, or by an older Longshot), or the recorded store is
+            // there and did not open this run. Kept as they are, for a start that names or finds that store (the builder's
+            // starts name it); this one goes without the cache rather than start the file over and lose every prepared program)
+            if (read_head && head[1] && head[1] != store_id && !store_named && !disk_zstd &&
+                (recorded.empty() || record_held)) {
+                fclose(f);
+                logf("vk: program cache %s: its programs are in another shader store (%08x, this one %08x), which this start "
+                     "did not find%s%s: this run without the cache, the file kept as it is (LONGSHOT_SHADER_STORE names a store)",
+                     path.c_str(), head[1], store_id,
+                     record_held ? "; the one longshot_shader_store.txt names did not open: " : "",
+                     record_held ? recorded.c_str() : "");
+                if (store_on) store.close(), store_on = false;
                 return;
             }
             // (records naming a store that is gone, or another: their SPIR-V is not there to read. The whole file starts over,
@@ -435,7 +518,10 @@ void disk_init() {
         disk_in = disk_out ? fopen(path.c_str(), "rb") : nullptr;
         disk_path = path;
         disk_on = disk_out != nullptr && disk_in != nullptr;
+        // (the store this cache's records name from now on, for a later start with no variable)
+        if (disk_on && store_on) write_store_record(store.folder());
         logf("vk: program cache %s: %zu program keys kept, %lld KB", path.c_str(), disk_records.size(), (long long)(good >> 10));
+        if (from_record) logf("vk: shader store: the one the cache's longshot_shader_store.txt names (not the default)");
         if (store_on) logf("vk: shader store %s: %zu SPIR-V blobs, for every game folder", store.folder().c_str(), store.blob_count());
         else if (!disk_zstd) logf("vk: shader store: none (%s): each record keeps its SPIR-V", spirv_pack::default_dir().empty() ? "LONGSHOT_SHADER_STORE=0" : "not opened");
     });

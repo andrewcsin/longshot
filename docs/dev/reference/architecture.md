@@ -178,6 +178,10 @@ the store while no game runs is safe: each game folder prepares again. A store m
 ones' place, never the old ones cut short, so a game still reading them keeps them (Linux), and while one has them open
 they are not replaced (Windows). `longshot-builder` and the launcher keep `LONGSHOT_SHADER_STORE` for the game they start (the
 shaders' preparation at the build, the launcher's Play), so the shaders are prepared in the store the game plays with.
+Every start that opens a store also writes its folder beside the cache (`longshot_shader_store.txt`), and a game started
+by itself (no `LONGSHOT_SHADER_STORE`) opens that folder first when the store there is the one the cache names. A cache
+that names a store this start finds nowhere, with no record of where it is, is left as it is and the start goes without
+it.
 
 When shader preparation opens a shared pack larger than 8 GiB, it can compact it to at most
 6 GiB if no other current renderer has it open. Compaction keeps the most recently appended

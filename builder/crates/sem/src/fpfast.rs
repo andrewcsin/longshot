@@ -15,7 +15,7 @@
 //! been right. That is rare (and slow on the host's own float unit anyway), and it keeps the check short: one
 //! `is.fpclass` per operand, one for the result (NaN or subnormal), ORed, and for a vector one reduction.
 //!
-//! **The middle path** ([`nan_mid`], a lift with `LONGSHOT_FP_NAN_MID=1`). A vector with a NaN in one lane takes the
+//! **The middle path** ([`nan_mid`], in a lift's hot units by default). A vector with a NaN in one lane takes the
 //! slow path at every operation, the helper's whole computation for every lane. For FPAdd, FPSub, FPMul, FPDiv,
 //! FPMulX and FPMulAdd the helper is: flush(operands), the host's operation, Arm's NaN, flush(result) (fp.rs). Where
 //! no operand lane and no lane of the fast value is subnormal, every flush is the identity whatever FZ says: an

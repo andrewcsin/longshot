@@ -83,11 +83,12 @@ pub struct LiftOptions {
     /// The guest state's reads and writes left as the semantics made them.
     pub no_simplify: bool,
     /// The float operations' slow paths with a middle path where a NaN lane and no subnormal lane is why they were
-    /// taken ([`sem::nan_mid`]; `LONGSHOT_FP_NAN_MID=1`), in the hot units' functions (where the profile says the time
-    /// goes; inline, it is code of every slow path that has it), except those of these entries
-    /// (`LONGSHOT_FP_NAN_MID_SKIP`, to find a function it changes by halves). None (the default): off, the IR and every
-    /// key as without it. On, it is in the hot units' keys (with the entries left out among each one's functions) and
-    /// in the lift's whole key, not in the other units' keys: their IR is the same.
+    /// taken ([`sem::nan_mid`]; on by default, `LONGSHOT_FP_NAN_MID=0` turns it off), in the hot units' functions
+    /// (where the profile says the time goes; inline, it is code of every slow path that has it), except those of
+    /// these entries (`LONGSHOT_FP_NAN_MID_SKIP`, to find a function it changes by halves). The default: on, none left
+    /// out. None: off, the IR and every key as before the option. On, it is in the hot units' keys (with the entries
+    /// left out among each one's functions) and in the lift's whole key, not in the other units' keys: their IR is the
+    /// same.
     pub fp_nan_mid: Option<BTreeSet<u64>>,
     /// Which functions are split into pieces for the compiler, and how ([`passes::split`]).
     pub split: passes::SplitOptions,
@@ -120,7 +121,7 @@ impl LiftOptions {
             codegen: llvm::Options::default(),
             mark_each: false,
             no_simplify: false,
-            fp_nan_mid: None,
+            fp_nan_mid: Some(BTreeSet::new()),
             split: passes::SplitOptions::default(),
             sizing: Sizing::default(),
             jobs: build_core::jobs::default_jobs(),

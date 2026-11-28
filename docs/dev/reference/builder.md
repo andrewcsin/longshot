@@ -542,7 +542,7 @@ check is a NaN result or any subnormal (FZ or not: rare, and it keeps the check 
 branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
 `cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran.
 
-With `LONGSHOT_FP_NAN_MID=1` (off by default: [build switches](build.md#build-switches)), the slow path of an add,
+By default (`LONGSHOT_FP_NAN_MID=0` turns it off: [build switches](build.md#build-switches)), the slow path of an add,
 subtract, multiply, divide, FMULX or fused multiply-add in a hot unit has a middle path (`nan_mid` in
 `crates/sem/src/fpfast.rs`, after `simplify`): where no operand lane and no lane of the fast value is subnormal, every
 flush of the exact semantics is the identity, so their value is the NaN choice applied to the host's operation, inline;

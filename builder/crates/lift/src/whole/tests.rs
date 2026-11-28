@@ -464,18 +464,26 @@ fn float_image(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn the_float_middle_path_is_off_by_default_in_the_hot_units_and_their_keys_only() {
+fn the_float_middle_path_is_on_by_default_in_the_hot_units_and_their_keys_only() {
     let dir = scratch("fp-nan-mid");
     let mut o = options(&dir);
     let (image, profile) = float_image(&dir);
     o.image = image;
     o.profiling = Profiling::Use { path: profile, share: 0.95, max: 10 };
-    assert_eq!(o.fp_nan_mid, None, "off by default");
+    assert_eq!(o.fp_nan_mid, Some(BTreeSet::new()), "on by default, no function left out");
+    // (the default lift: the hot unit's float slow path has its middle path, the cold one's not)
+    let default = run(&o, &quiet()).unwrap();
+    let hot_text = std::fs::read_to_string(o.gen_dir.join(format!("lifted_hot_{F0:08x}.ll"))).unwrap();
+    let cold_text = std::fs::read_to_string(o.gen_dir.join(format!("lifted_cold_{F1:08x}.ll"))).unwrap();
+    assert!(hot_text.contains("call float @lifter.fp.mid.add.f32.f32.i64(float "), "{hot_text}");
+    assert!(!cold_text.contains("lifter.fp.mid"), "{cold_text}");
+    let _ = std::fs::remove_dir_all(&o.gen_dir);
     // (the option is never in the options every unit's key holds)
     let options_text = codegen_text(&o);
     o.fp_nan_mid = Some(BTreeSet::from([F0]));
     assert_eq!(codegen_text(&o), options_text);
     o.fp_nan_mid = None;
+    assert_eq!(codegen_text(&o), options_text);
     let text = |o: &LiftOptions, u: &Listed| std::fs::read_to_string(o.gen_dir.join(format!("{}.ll", u.name))).unwrap();
     let texts = |o: &LiftOptions, units: &[Listed]| -> BTreeMap<String, String> {
         units.iter().map(|u| (u.name.clone(), text(o, u))).collect()
@@ -495,6 +503,9 @@ fn the_float_middle_path_is_off_by_default_in_the_hot_units_and_their_keys_only(
     assert!(log.contains("LONGSHOT_FP_NAN_MID, in the 1 units made now (not those kept from before): 1 of the 1 float fast paths of the functions given it"), "{log}");
     assert_eq!((on.how, on.units_lifted), (How::Lifted, 1));
     assert_ne!(on.key, off.key);
+    // (the default's lift is this one: the same whole key and units)
+    assert_eq!(on.key, default.key, "the default is on");
+    assert_eq!(by_name(&on.units), by_name(&default.units));
     let (off_units, on_units) = (by_name(&off.units), by_name(&on.units));
     assert_ne!(on_units[&hot].key, off_units[&hot].key);
     assert_eq!(on_units[&cold].key, off_units[&cold].key, "the cold unit's key as without the option");
@@ -582,6 +593,7 @@ fn a_hot_unit_s_key_holds_which_of_its_functions_the_middle_path_leaves_out() {
         (u, text)
     };
     let mids = |text: &str| text.matches("call float @lifter.fp.mid.add.f32.f32.i64(").count();
+    o.fp_nan_mid = None;
     let off = run(&o, &quiet()).unwrap();
     let (off_unit, off_text) = unit(&o, &off);
     assert_eq!(off.units.len(), 1, "{:?}", off.units);

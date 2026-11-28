@@ -85,7 +85,7 @@ pub enum CascadeSize {
 
 impl CascadeSize {
     /// The size for the row's resolution, `HOS_SHADOW_RES` and the size past 3072 the render targets' pool has room
-    /// for (`granted`, 0 for none; host/nn_applet.c), `None` for the game's. Highest takes the room: 4096 at 16:9, more
+    /// for (`granted`, 0 for none; host/nn_applet.c), `None` for the game's. Highest takes the room: none at 16:9 (3072), more
     /// on a wider picture ([`crate::wide`]); with none (the pool already near its 900 MB) it stays 3072.
     #[must_use]
     pub fn of(res: ShadowRes, switch: ResSwitch, granted: u32) -> Option<Self> {

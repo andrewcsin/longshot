@@ -13,7 +13,7 @@
 //! **Steady sun shadows** (`shadow_steady_fit`, new): where the steady fit of the nearest cascade runs: Off, With
 //! Highest (the default) or Always. It took the place of the C's switch `HOS_SHADOW_STABLE`, which is gone.
 //!
-//! **Wide pictures** (issue 2274, [`wide`] and [`splits`]): Highest is 4096 at 16:9 and grows with a wider picture
+//! **Wide pictures** (issue 2274, [`wide`] and [`splits`]): Highest is the game's 3072 at 16:9 and grows with a wider picture
 //! (5120 at 32:9) when the render targets' pool was given room for it at boot (host/nn_applet.c), and the sun's
 //! cascade splits move (cascade 0 ends at 15 m at 16:9, 12 m at 32:9; cascade 1 at 45 m) at a fourth site,
 //! `shadow.fitSplits`. The switches `HOS_SHADOW_RES` and `HOS_SHADOW_SPLITS` (gpu/vk/switches.def), read at start,

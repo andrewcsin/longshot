@@ -253,11 +253,11 @@ mod tests {
 
     #[test]
     fn the_pool_reads_the_shadows_mods_sizes() {
-        // (16:9 and narrower 4096, 21:9 about 4512, 32:9 5120, capped past it)
+        // (16:9 and narrower 3072 (the game's), 21:9 about 4512, 32:9 5120, capped past it)
         for ((w, h), want) in [
-            ((0, 0), 4096),
-            ((2560, 1440), 4096),
-            ((1920, 1200), 4096),
+            ((0, 0), 3072),
+            ((2560, 1440), 3072),
+            ((1920, 1200), 3072),
             ((3440, 1440), 4512),
             ((2560, 1080), 4496),
             ((5120, 2160), 4496),

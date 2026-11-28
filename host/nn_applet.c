@@ -207,7 +207,7 @@ uint32_t hos_output_size(int height) {
    5120 x 2880 scales to 1220 MB and 7680 x 2160 to about 1373 MB, and 1220 and 1000 MB both failed the game's own reservation
    at boot; at 900 MB 5120 x 2880 boots and plays with the 3D at the full size. 7680 x 2160 uses that same 900 MB. */
 /* (issue 2274) The sun's shadow size past 3072 the pool has room for (game/mods/shadows, host/shadow_res.h): Highest's
-   for the picture's shape (4096 at 16:9, 5120 at 32:9), or HOS_SHADOW_RES's; 0 none. Set with the pool's size. */
+   for the picture's shape (none at 16:9 and narrower, the game's 3072; 4512 at 21:9, 5120 at 32:9), or HOS_SHADOW_RES's; 0 none. Set with the pool's size. */
 volatile uint32_t hos_shadow_res_granted;
 uint64_t hos_rt_pool_size(uint64_t game) {
     const char *e = getenv("HOS_RT_POOL_MB");

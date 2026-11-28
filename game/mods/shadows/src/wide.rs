@@ -5,14 +5,15 @@
 //!
 //! The game fits each cascade around its slice of the view, and its view is wider at the sides on a picture wider than
 //! 16:9: the nearest cascade covers more ground with the same texels, and its shadows came out coarse and flickering,
-//! worst at 32:9. On Highest the size is 4096 at 16:9 and narrower, and grows with a wider picture's shape:
-//! 4096 x (shape / 16:9)^0.3219 (the power that makes 32:9 5120), rounded up to a multiple of 8, at most 5120: 4512 at
-//! 3440 x 1440, 5120 at 32:9. The splits: cascade 1 ends at 45 m, and cascade 0 at 15 m at 16:9 and narrower, 12 m at
+//! worst at 32:9. On Highest the size is the game's 3072 at 16:9 and narrower, as on main: 4096 there drew the same
+//! shadows a little sharper for the GPU time and memory of a third more texels a side. Past 16:9 it grows with the
+//! picture's shape: 4096 x (shape / 16:9)^0.3219 (the power that makes 32:9 5120), rounded up to a multiple of 8, at
+//! most 5120: 4512 at 3440 x 1440, 5120 at 32:9. The splits: cascade 1 ends at 45 m, and cascade 0 at 15 m at 16:9 and narrower, 12 m at
 //! 32:9 and wider, along the shape in between (13.97 m at 3440 x 1440).
 
 /// The game's highest size, Highest's with no room for more.
 pub const RES_GAME: u32 = 3072;
-/// Highest at 16:9.
+/// Highest just past 16:9, where the wide sizes start (16:9 and narrower keep [`RES_GAME`]).
 pub const RES_HIGHEST: u32 = 4096;
 /// The most a wide picture's Highest takes, at 32:9.
 pub const RES_WIDE: u32 = 5120;
@@ -88,7 +89,7 @@ pub fn shape(w: u32, h: u32) -> f64 {
 pub fn res_wide(w: u32, h: u32) -> u32 {
     let s = shape(w, h);
     if s <= 1.0 {
-        return RES_HIGHEST;
+        return RES_GAME;
     }
     let power = 1.25f64.ln() / 2.0f64.ln(); // (5120 / 4096 at twice 16:9's width)
     let n = (f64::from(RES_HIGHEST) * s.powf(power) / 8.0).ceil();
@@ -111,11 +112,11 @@ mod tests {
 
     #[test]
     fn highest_grows_with_the_pictures_shape() {
-        assert_eq!(res_wide(0, 0), 4096);
-        assert_eq!(res_wide(1920, 1080), 4096);
-        assert_eq!(res_wide(2560, 1440), 4096);
-        assert_eq!(res_wide(1920, 1200), 4096, "narrower: 16:9's");
-        assert_eq!(res_wide(1440, 1080), 4096);
+        assert_eq!(res_wide(0, 0), 3072);
+        assert_eq!(res_wide(1920, 1080), 3072, "16:9: the game's, as on main");
+        assert_eq!(res_wide(2560, 1440), 3072);
+        assert_eq!(res_wide(1920, 1200), 3072, "narrower: 16:9's");
+        assert_eq!(res_wide(1440, 1080), 3072);
         assert_eq!(res_wide(3440, 1440), 4512, "21:9");
         assert_eq!(res_wide(2560, 1080), 4496);
         assert_eq!(res_wide(5120, 1440), 5120, "32:9");

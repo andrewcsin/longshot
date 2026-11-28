@@ -254,6 +254,10 @@ opt-level = 3
 [profile.game]
 inherits = "release"
 panic = "abort"
+# (unlike the builder's: an overflow there stops a build with an error, here it would abort the game mid-frame, a
+# player's run lost to a guest value no check foresaw. The game wraps, as its C did; where a guest value's arithmetic
+# matters (a size, an address), the code says so with checked_*/wrapping_*)
+overflow-checks = false
 
 # oxc's crates from the repository at the compiler's release: the same source as crates.io's 0.157.0, one copy with the
 # formatter's (game/DESIGN.md "Libraries")

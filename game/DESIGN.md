@@ -1640,6 +1640,20 @@ Ported, not fixed here: #2272's self-review fixes, which #2286's head has in C, 
 - **Skip title's hook path pressed on after the load began** (#2272 self-review). Once the check's A was taken and a
    load began, further presses landed on the load and the spawn. They stop once the loading flag rises after the press.
 
+## Behaviour changes players see
+
+Not fixes: what the clean break changes on purpose, for the release notes.
+
+- **Cheats' old switches.** The C kept each cheat's on/off in `mods.json`'s `"cheats"`. The cheats system mod keeps them
+  in its own global storage and does not read `mods.json`'s list: a player's cheats switched on before this build start
+  off once, and are switched on again in the Mods tab ([system mods](../docs/modding/system-mods.md#settings-and-switches-that-were-the-engines)).
+- **Discord's `discord_status`.** The Discord status is the `discord` system mod's switch in the Mods tab
+  (`profile.json`); the old `longshot_options.ini` line `discord_status=` is not read, and the key is retired, never
+  reused (`tests/test_menu_ini_keys.py`'s `RETIRED`).
+- **A stricter cheat parser** (`mods/cheats/src/parse.rs` `word`). A cheat's word is exactly eight hex digits. The C took
+  any eight characters `strtoul` read whole, so `0x123456`, `+1234567` and `-1234567` (negated) were words; a line with
+  one no longer reads as a word.
+
 ## Where each C file went
 
 The C is replaced, not kept beside the Rust: every file on the left is deleted. None of the game side's C is left: the

@@ -458,25 +458,41 @@ pub fn site_built(g: &GuestCtx<'_>) -> Layout {
 /// The most bytes of a layout's or a pane's name read.
 pub const NAME_MAX: usize = 64;
 
-/// A guest string, at most [`NAME_MAX`] bytes before its NUL: `None` when it cannot be read or is longer.
-fn name_at(ptr: u64) -> Option<Vec<u8>> {
+/// A guest string, at most [`NAME_MAX`] bytes before its NUL, read into `buf`: its length, `None` when it cannot be
+/// read or is longer. At most two reads (the bytes to the page's end, then the rest), not a read a byte.
+fn name_into(ptr: u64, buf: &mut [u8; NAME_MAX + 1]) -> Option<usize> {
     if ptr == 0 {
         return None;
     }
-    let mut out = Vec::new();
-    for i in 0..NAME_MAX as u64 {
-        match mem::read::<u8>(ptr, i)? {
-            0 => return Some(out),
-            b => out.push(b),
+    // (a name may end just before a page that may not be read: never read past the page the first read ends in)
+    let to_page = usize::try_from(0x1000 - (ptr & 0xfff)).unwrap_or(NAME_MAX + 1).min(NAME_MAX + 1);
+    let mut got = 0;
+    for chunk in [to_page, NAME_MAX + 1 - to_page] {
+        if chunk == 0 {
+            continue;
         }
+        if !mem::read_bytes(ptr, got as u64, &mut buf[got..got + chunk]) {
+            return None;
+        }
+        if let Some(n) = buf[got..got + chunk].iter().position(|&b| b == 0) {
+            return Some(got + n);
+        }
+        got += chunk;
     }
     None
 }
 
-/// Whether the guest string at `ptr` is `s` (`guest_is`: 64 characters at most).
+/// A guest string, at most [`NAME_MAX`] bytes before its NUL: `None` when it cannot be read or is longer.
+fn name_at(ptr: u64) -> Option<Vec<u8>> {
+    let mut buf = [0u8; NAME_MAX + 1];
+    name_into(ptr, &mut buf).map(|n| buf[..n].to_vec())
+}
+
+/// Whether the guest string at `ptr` is `s` (`guest_is`: 64 characters at most), with no allocation.
 #[must_use]
 pub fn guest_is(ptr: u64, s: &str) -> bool {
-    name_at(ptr).is_some_and(|n| n == s.as_bytes())
+    let mut buf = [0u8; NAME_MAX + 1];
+    name_into(ptr, &mut buf).is_some_and(|n| &buf[..n] == s.as_bytes())
 }
 
 /// A pane's type (`(flags >> 22) & 0xf`).

@@ -601,16 +601,6 @@ impl Ui {
         self.s.rest[i]
     }
 
-    fn children(&self, p: usize) -> Vec<usize> {
-        let mut out = Vec::new();
-        let mut c = self.s.first_child[p];
-        while c != NONE {
-            out.push(c);
-            c = self.s.next_sibling[c];
-        }
-        out
-    }
-
     /// How far a pane and what is in it reach across: its origin, its own rectangle when it is drawn and not wider
     /// than [`SIZE_CAP`], and its children's (as `rules.py`'s extents).
     fn extents(&mut self, i: usize, depth: u32) {
@@ -625,7 +615,11 @@ impl Ui {
             hi = hi.max(n.x1 - r);
         }
         if depth < DEPTH {
-            for c in self.children(i) {
+            // (the sibling links walked in place: no list made for each pane, every frame)
+            let mut next = self.s.first_child[i];
+            while next != NONE {
+                let c = next;
+                next = self.s.next_sibling[c];
                 self.extents(c, depth + 1);
                 lo = lo.min(self.s.ext_lo[c]);
                 hi = hi.max(self.s.ext_hi[c]);
@@ -648,7 +642,11 @@ impl Ui {
             hi = hi.max(n.y1);
         }
         if depth < DEPTH {
-            for c in self.children(i) {
+            // (the sibling links walked in place: no list made for each pane, every frame)
+            let mut next = self.s.first_child[i];
+            while next != NONE {
+                let c = next;
+                next = self.s.next_sibling[c];
                 self.extents_y(c, depth + 1);
                 lo = lo.min(self.s.ext_ylo[c]);
                 hi = hi.max(self.s.ext_yhi[c]);
@@ -682,10 +680,15 @@ impl Ui {
             return;
         }
         let e = CANVAS_HALF;
-        let mut group: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        let mut group = [[0usize; 64]; 2];
+        let mut glen = [0usize; 2];
         let mut glo = [f32::INFINITY; 2];
         let mut ghi = [f32::NEG_INFINITY; 2];
-        for c in self.children(p) {
+        // (the sibling links walked in place: no list made for each pane, every frame)
+        let mut next = self.s.first_child[p];
+        while next != NONE {
+            let c = next;
+            next = self.s.next_sibling[c];
             let n = self.nodes[c];
             if n.live_map_anchor() {
                 continue;
@@ -779,19 +782,20 @@ impl Ui {
                 continue;
             }
             let s = usize::from(lo + hi >= 0.0);
-            if group[s].len() < 64 {
-                group[s].push(c);
+            if glen[s] < 64 {
+                group[s][glen[s]] = c;
+                glen[s] += 1;
             }
             glo[s] = glo[s].min(lo);
             ghi[s] = ghi[s].max(hi);
         }
         for s in 0..2 {
-            if group[s].is_empty() {
+            if glen[s] == 0 {
                 continue;
             }
             let outer = if s == 1 { ghi[s] } else { -glo[s] };
             let out = outer >= e - EDGE_NEAR || (glo[s] + ghi[s]).abs() * 0.5 >= SIDE;
-            for &k in &group[s] {
+            for &k in &group[s][..glen[s]] {
                 if out {
                     self.push(k, if s == 1 { 1.0 } else { -1.0 });
                 } else {
@@ -808,7 +812,11 @@ impl Ui {
             return;
         }
         let e = CANVAS_HALF_Y;
-        for c in self.children(p) {
+        // (the sibling links walked in place: no list made for each pane, every frame)
+        let mut next = self.s.first_child[p];
+        while next != NONE {
+            let c = next;
+            next = self.s.next_sibling[c];
             let n = self.nodes[c];
             if n.class.lkind != LayoutKind::Plain || n.class.rule == Rule::Keep {
                 continue;

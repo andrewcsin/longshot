@@ -184,7 +184,9 @@ not, and nothing more:
 - **Taking a grant back** (`BROKER_TRUST`) in the profile's `trust.json` ([below](#the-trust-file)).
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): https links under
   the issue address the version's stamp names (`crash_issue=`) and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
-  folder's `logs/` and `bug-reports/` (links followed first, so one pointing out of them is refused); one a second.
+  folder's `logs/` and `bug-reports/` (links followed first, so one pointing out of them is refused; a file is opened without following a link, checked to be the
+  one checked, and copied into a folder of the broker's own, `$XDG_RUNTIME_DIR/longshot-open-*`, which `xdg-open` is
+  handed, so a link swapped in after the check is never opened); one a second.
   Nothing else: opening an arbitrary file would let `xdg-open` run a program.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
   [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the

@@ -142,6 +142,8 @@ struct WriteEntry {
     /// Its undo was asked (its mod stopped): the next frames put it back, and a write made since (the mod started
     /// again) is never merged into it.
     undoing: bool,
+    /// The save slot it was written to, once saved.
+    slot: Option<i32>,
 }
 
 /// A live effect's undo: given the services (to take its part down) on the main thread.
@@ -237,22 +239,26 @@ impl Journal {
             self.publish();
             return;
         }
-        // (the same mod writing the same flag again before a save took it: one entry, its first "before" kept, so a
-        // flag written every frame does not fill the journal; back to where it started, nothing to undo)
-        if let Write::Flag { hash, after, .. } = &write
-            && let Some(at) = self.writes.iter().rposition(|e| {
-                e.id == *id
-                    && e.state == SaveState::Made
-                    && !e.undoing
-                    && matches!(&e.write, Write::Flag { hash: h, .. } if h == hash)
-            })
+        // (the same mod writing the same place again before a save took it: one entry, its first "before" kept, so
+        // a flag or a cheat's bytes written every frame do not fill the journal; back to where it started, nothing to
+        // undo. Only while no other mod wrote that place since: merged past another mod's entry, the first "before"
+        // would undo that mod's live change, so a new entry is pushed instead)
+        if let Some(at) = self
+            .writes
+            .iter()
+            .rposition(|e| e.id == *id && e.state == SaveState::Made && !e.undoing && same_kind(&e.write, &write))
+            && !self.writes.iter().skip(at + 1).any(|e| e.id != *id && overlaps(&e.write, &write))
         {
             let e = &mut self.writes[at];
             e.frame = self.frame;
-            let back = match &mut e.write {
-                Write::Flag { before, after: kept, .. } => {
+            let back = match (&mut e.write, &write) {
+                (Write::Flag { before, after: kept, .. }, Write::Flag { after, .. }) => {
                     *kept = *after;
                     *before == *after
+                }
+                (Write::Memory { was, now: kept, .. }, Write::Memory { now, .. }) => {
+                    kept.clone_from(now);
+                    was == kept
                 }
                 _ => false,
             };
@@ -261,22 +267,6 @@ impl Journal {
                 self.change(id, -1, 0);
                 self.publish();
             }
-            return;
-        }
-        // (the same mod writing the same bytes again before a save took them: one entry, its first "before" kept,
-        // so a write made every frame, a cheat's, does not fill the journal)
-        if let Write::Memory { addr, was, now } = &write
-            && let Some(e) = self.writes.iter_mut().rev().find(|e| {
-                e.id == *id
-                    && e.state == SaveState::Made
-                    && !e.undoing
-                    && matches!(&e.write, Write::Memory { addr: a, was: w, .. } if a == addr && w.len() == was.len())
-            })
-        {
-            if let Write::Memory { now: kept, .. } = &mut e.write {
-                kept.clone_from(now);
-            }
-            e.frame = self.frame;
             return;
         }
         if self.writes.len() == WRITES_MAX
@@ -301,6 +291,7 @@ impl Journal {
             state: SaveState::Made,
             frame: self.frame,
             undoing: false,
+            slot: None,
         });
         self.change(id, 1, 0);
         self.publish();
@@ -328,30 +319,34 @@ impl Journal {
 
     /// A save was asked: what was made so far is marked.
     pub fn save_asked(&mut self) {
-        self.mark(SaveState::Made, SaveState::Asked);
+        for e in &mut self.writes {
+            if e.state == SaveState::Made {
+                e.state = SaveState::Asked;
+            }
+        }
     }
 
-    /// That save was written: what was marked is saved.
-    pub fn saved(&mut self) {
-        self.mark(SaveState::Asked, SaveState::Saved);
+    /// That save was written, to a slot: what was marked is saved there. An entry saved while its undo was asked is
+    /// no longer undone, so it no longer counts as undoing.
+    pub fn saved(&mut self, slot: i32) {
+        for e in &mut self.writes {
+            if e.state == SaveState::Asked {
+                e.state = SaveState::Saved;
+                e.slot = Some(slot);
+                e.undoing = false;
+            }
+        }
         self.recount();
     }
 
-    /// A save was loaded: every write not saved describes a state now gone, and is dropped.
-    pub fn loaded(&mut self) {
-        self.writes.retain(|e| e.state == SaveState::Saved);
+    /// A save was loaded from a slot: every write not saved describes a state now gone, and is dropped, and so is
+    /// every write saved to another slot (that slot's state is not the game's now).
+    pub fn loaded(&mut self, slot: i32) {
+        self.writes.retain(|e| e.state == SaveState::Saved && e.slot == Some(slot));
         self.undo_asked.clear();
         self.lost.clear();
         self.stops.clear();
         self.recount();
-    }
-
-    fn mark(&mut self, from: SaveState, to: SaveState) {
-        for e in &mut self.writes {
-            if e.state == from {
-                e.state = to;
-            }
-        }
     }
 
     /// Asks for the mod's unsaved writes to be put back at the next frame's writes: `true` when it has some. Only
@@ -479,6 +474,27 @@ impl Journal {
     #[must_use]
     pub fn frames(&self, id: &ModId) -> Vec<u64> {
         self.writes.iter().rev().filter(|e| &e.id == id).map(|e| e.frame).collect()
+    }
+}
+
+/// Whether a new write merges into an entry: the same flag, or the same bytes (address and length).
+fn same_kind(kept: &Write, new: &Write) -> bool {
+    match (kept, new) {
+        (Write::Flag { hash: a, .. }, Write::Flag { hash: b, .. }) => a == b,
+        (Write::Memory { addr: a, was: w, .. }, Write::Memory { addr: b, was: v, .. }) => a == b && w.len() == v.len(),
+        _ => false,
+    }
+}
+
+/// Whether an entry wrote any of the place a new flag or memory write writes.
+fn overlaps(other: &Write, new: &Write) -> bool {
+    match (other, new) {
+        (Write::Flag { hash: a, .. }, Write::Flag { hash: b, .. }) => a == b,
+        (Write::Memory { addr: a, was: w, .. }, Write::Memory { addr: b, was: v, .. }) => {
+            let (a_end, b_end) = (a.saturating_add(w.len() as u64), b.saturating_add(v.len() as u64));
+            *a < b_end && *b < a_end
+        }
+        _ => false,
     }
 }
 
@@ -631,7 +647,7 @@ mod tests {
         // (a save between: a new entry from there)
         j.write(&main, &a, flag(1, 0, 1));
         j.save_asked();
-        j.saved();
+        j.saved(0);
         j.write(&main, &a, flag(1, 1, 2));
         assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false, ..Counts::default() });
         assert_eq!(j.counts().lock().unwrap()[&a].unsaved, 1, "published");
@@ -671,9 +687,9 @@ mod tests {
         j.write(&main, &a, flag(1, 0, 1));
         j.save_asked();
         j.write(&main, &a, flag(2, 0, 1));
-        j.saved();
+        j.saved(0);
         assert_eq!(j.count(&a), Counts { unsaved: 1, saved: 1, partial: false, ..Counts::default() });
-        j.loaded();
+        j.loaded(0);
         assert_eq!(j.count(&a), Counts { unsaved: 0, saved: 1, partial: false, ..Counts::default() });
     }
 
@@ -689,7 +705,7 @@ mod tests {
         j.write(&main, &a, flag(1, 0, 1));
         g.flags.insert(1, 1);
         j.save_asked();
-        j.saved();
+        j.saved(0);
         j.write(&main, &a, flag(2, 0, 4));
         g.flags.insert(2, 4);
         j.write(&main, &a, flag(3, 0, 6));
@@ -703,7 +719,7 @@ mod tests {
         // (a load: what it dropped is not the game's any more, and a later stop puts nothing back)
         j.write(&main, &a, flag(4, 0, 2));
         g.flags.insert(4, 2);
-        j.loaded();
+        j.loaded(0);
         assert!(!j.undo(&a), "nothing left to undo");
         assert!(j.frame(&main, 2, &mut g).is_empty());
         assert_eq!(g.flags[&4], 2);
@@ -752,5 +768,72 @@ mod tests {
         let order: Vec<_> = j.take_live(&a).into_iter().map(|l| l.what).collect();
         assert_eq!(order, ["three", "one"]);
         assert!(j.take_live(&a).is_empty());
+    }
+
+    /// A writes X 0→1, B 1→2, A 2→3: A's second write is a new entry, so stopping A puts back only its own last
+    /// write (3→2), and B's change stays B's to undo.
+    #[test]
+    fn a_write_is_not_merged_past_another_mods_write_of_the_same_place() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let (a, b) = (ModId::new("a/mod"), ModId::new("b/mod"));
+        let mut j = Journal::new();
+        let mut g = Game::default();
+        j.write(&main, &a, flag(1, 0, 1));
+        j.write(&main, &b, flag(1, 1, 2));
+        j.write(&main, &a, flag(1, 2, 3));
+        g.flags.insert(1, 3);
+        assert_eq!(j.count(&a).unsaved, 2, "a new entry past B's");
+        assert!(j.undo(&a));
+        let r = j.frame(&main, 1, &mut g);
+        assert_eq!((r[0].undone, r[0].left), (1, 1));
+        assert_eq!(g.flags[&1], 2, "B's live change kept");
+        assert!(j.undo(&b));
+        let r = j.frame(&main, 2, &mut g);
+        assert_eq!((r[0].undone, r[0].left), (1, 0), "B's change is B's to undo");
+        assert_eq!(g.flags[&1], 1);
+        // (memory: the same rule, over overlapping bytes)
+        j.write(&main, &a, Write::Memory { addr: 0x10, was: vec![0, 0], now: vec![1, 1] });
+        j.write(&main, &b, Write::Memory { addr: 0x11, was: vec![1], now: vec![2] });
+        j.write(&main, &a, Write::Memory { addr: 0x10, was: vec![1, 2], now: vec![3, 3] });
+        assert_eq!(j.count(&a).unsaved, 2);
+    }
+
+    #[test]
+    fn a_memory_write_back_to_its_first_bytes_is_dropped() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        j.write(&main, &a, Write::Memory { addr: 0x10, was: vec![0], now: vec![1] });
+        j.write(&main, &a, Write::Memory { addr: 0x10, was: vec![1], now: vec![0] });
+        assert_eq!(j.count(&a), Counts::default());
+    }
+
+    #[test]
+    fn a_load_keeps_only_the_loaded_slots_saved_writes() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        j.write(&main, &a, flag(1, 0, 1));
+        j.save_asked();
+        j.saved(0);
+        j.write(&main, &a, flag(2, 0, 1));
+        j.save_asked();
+        j.saved(1);
+        assert_eq!(j.count(&a).saved, 2);
+        j.loaded(1);
+        assert_eq!(j.count(&a), Counts { saved: 1, ..Counts::default() });
+    }
+
+    #[test]
+    fn a_write_saved_while_undoing_is_not_undoing_any_more() {
+        let main = MainThread::for_tests();
+        let a = ModId::new("a/mod");
+        let mut j = Journal::new();
+        j.write(&main, &a, Write::ItemGiven { item: "Bomb".into(), count: 1 });
+        j.save_asked();
+        assert!(j.undo(&a));
+        j.saved(0);
+        assert!(j.writes.iter().all(|e| !e.undoing));
     }
 }

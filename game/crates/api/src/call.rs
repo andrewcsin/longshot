@@ -56,12 +56,6 @@ impl ModId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// Whether it is a system mod's.
-    #[must_use]
-    pub fn is_system(&self) -> bool {
-        self.0.starts_with("system/")
-    }
 }
 
 impl std::fmt::Display for ModId {

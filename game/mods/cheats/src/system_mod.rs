@@ -248,11 +248,14 @@ pub struct CheatsMod {
     amount_shown: Option<(i64, i32)>,
     /// The inventory section whose row was chosen last: Amount is its item's.
     inventory_section: usize,
+    /// The rows as last applied (at the start and each setting's change): read every frame without asking the
+    /// settings five times.
+    rows: Rows,
 }
 
 impl CheatsMod {
     pub(crate) fn new() -> Self {
-        CheatsMod { cheats: None, amount_shown: None, inventory_section: 0 }
+        CheatsMod { cheats: None, amount_shown: None, inventory_section: 0, rows: Rows::default() }
     }
 
     fn rows(&self, cx: &mut ModCx<'_>) -> Rows {
@@ -269,8 +272,9 @@ impl CheatsMod {
         }
     }
 
-    fn apply(&self, cx: &mut ModCx<'_>) {
-        Knobs::of(self.rows(cx)).apply();
+    fn apply(&mut self, cx: &mut ModCx<'_>) {
+        self.rows = self.rows(cx);
+        Knobs::of(self.rows).apply();
     }
 
     /// The cheat rows back to their defaults: they hold for the run.
@@ -427,7 +431,7 @@ impl Mod for CheatsMod {
 
     fn frame(&mut self, cx: &mut ModCx<'_>) {
         self.switch_asked(cx);
-        if self.rows(cx).tools {
+        if self.rows.tools {
             self.show_amount(cx);
         }
         let Some((cheats, bases)) = self.cheats.as_mut() else { return };

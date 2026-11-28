@@ -180,6 +180,13 @@ static int dir_take(ModWatch *w, Dir *d, int what, ModWatchFn *fn, void *user) {
                 } else if (!mod_watch_hidden(rel)) {
                     fn(user, MOD_WATCH_ROOT, rel), n++;
                 }
+            } else if (what == MOD_WATCH_ROOT && !w->root_waits) {
+                /* (a name too long for rel (2047 bytes of UTF-8 or more): a change not told by name, so everything is
+                   looked at again rather than the change missed) */
+                w->st.overflows++;
+                fn(user, MOD_WATCH_OVERFLOW, ""), n++;
+            } else if (what == MOD_WATCH_LIST) {
+                fn(user, MOD_WATCH_LIST, ""), n++;   /* (the list's folder: the list may be what changed) */
             }
             if (!f->NextEntryOffset) break;
             p += f->NextEntryOffset;

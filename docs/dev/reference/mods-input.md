@@ -9,7 +9,7 @@ presses, rumble and the pointer's capture. The player's own input (the controlle
 | The API: actions, `pad.state`, `pad.intercept`, `press`, `rumble`, `pointer.capture` | `game/crates/api/src/services/input.rs` |
 | The game side's hand-over to the host | `game/crates/game-core/src/pad.rs` |
 | The host's half, applied at every controller read | [`host/pad_mods.c`](../../../host/pad_mods.c), [`host/pad_mods.h`](../../../host/pad_mods.h), `host/nn_hid.c`'s `npad_states` |
-| Keys, rumble and the pointer as the host gives them | `game/crates/host-sys/src/lib.rs` (`host_sys::input`) |
+| Keys, rumble and the pointer as the host gives them | `game/crates/host-sys/src/input.rs` (`host_sys::input`) |
 | The checks | `cargo test -p api` (input), `cargo test -p game-core` (pad) |
 
 ## The frame

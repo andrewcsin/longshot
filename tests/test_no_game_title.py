@@ -43,6 +43,8 @@ ALLOWED_SPANS = re.compile("|".join((
     r"EvilO{2}T",                     # a contributor's handle
     r"NV_USen_Custom_" + _Z + r"\w*",  # the game's voice files' names
     r"Item_\w*" + _Z + r"\w*",        # the game's item keys
+    _Z.lower() + r"sLullaby",           # the song's name in the Mod API (playSong, the songs' enum): the game's
+    _Z + r"'s Lullaby",                # that song as the game names it
     r"GONE\((?:HOS|RX_VK)_O{2}T\w*",  # switches gone: kept so a player who still sets one is told
     r"`HOS_O{2}T_[A-Z_*]*`",          # those switches in switches.md's list of the gone ones, by the names players set
 )))

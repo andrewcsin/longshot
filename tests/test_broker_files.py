@@ -97,9 +97,9 @@ static int refused(const char *in) {
     return !bfile_norm(in, out, sizeof out);
 }
 static void paths(void) {
-    CHECK("a drive's path", norm_is("c:/Games//Zelda/", "C:\\Games\\Zelda"));
+    CHECK("a drive's path", norm_is("c:/Games//Longshot/", "C:\\Games\\Longshot"));
     CHECK("\\\\?\\ dropped", norm_is("\\\\?\\D:\\x\\y", "D:\\x\\y"));
-    CHECK("a share", norm_is("\\\\nas\\games\\Zelda\\save", "\\\\nas\\games\\Zelda\\save"));
+    CHECK("a share", norm_is("\\\\nas\\games\\Longshot\\save", "\\\\nas\\games\\Longshot\\save"));
     CHECK("a share's root", norm_is("//nas/games/", "\\\\nas\\games"));
     CHECK("\\\\?\\UNC\\", norm_is("\\\\?\\UNC\\nas\\games\\a", "\\\\nas\\games\\a"));
     CHECK("a server alone", refused("\\\\nas") && refused("\\\\nas\\"));
@@ -117,7 +117,7 @@ static void paths(void) {
     CHECK("a \\\\.\\ device path", refused("\\\\.\\C:\\x") && refused("\\\\.\\pipe\\longshot") && refused("//./PhysicalDrive0"));
     CHECK("wildcards and quotes", refused("C:\\G\\*") && refused("C:\\G\\a?b") && refused("C:\\G\\a\"b") && refused("C:\\G\\a|b"));
     char out[SBXW_PATH_MAX];
-    CHECK("a final path", bfile_final_form("\\\\?\\C:\\Games\\Zelda\\cache\\a", out, sizeof out) && !strcmp(out, "C:\\Games\\Zelda\\cache\\a"));
+    CHECK("a final path", bfile_final_form("\\\\?\\C:\\Games\\Longshot\\cache\\a", out, sizeof out) && !strcmp(out, "C:\\Games\\Longshot\\cache\\a"));
     CHECK("a final share path", bfile_final_form("\\\\?\\UNC\\nas\\games\\a", out, sizeof out) && !strcmp(out, "\\\\nas\\games\\a"));
     CHECK("a final path not in that form", !bfile_final_form("C:\\x", out, sizeof out) &&
                                            !bfile_final_form("\\\\?\\Volume{1234}\\x", out, sizeof out));
@@ -133,38 +133,38 @@ static BfileRoots rs;
 static void roots(void) {
     memset(&rs, 0, sizeof rs);
     CHECK("a drive's root never a root", !bfile_root_add(&rs, "C:\\", NULL, SBXW_READ));
-    CHECK("roots added", bfile_root_add(&rs, "D:\\Games\\Zelda", "E:\\Real\\Zelda", SBXW_READ) &&
-                         bfile_root_add(&rs, "D:\\Games\\Zelda\\cache", "E:\\Real\\Zelda\\cache", SBXW_WRITE) &&
+    CHECK("roots added", bfile_root_add(&rs, "D:\\Games\\Longshot", "E:\\Real\\Longshot", SBXW_READ) &&
+                         bfile_root_add(&rs, "D:\\Games\\Longshot\\cache", "E:\\Real\\Longshot\\cache", SBXW_WRITE) &&
                          bfile_root_add(&rs, "C:\\Users\\p\\AppData\\Roaming\\Longshot", NULL, SBXW_FILE_READ) &&
                          bfile_root_add(&rs, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\save", NULL, SBXW_WRITE) &&
-                         bfile_root_add(&rs, "D:\\Games\\Zelda\\language.txt", "E:\\Real\\Zelda\\language.txt", SBXW_FILE_RW) &&
+                         bfile_root_add(&rs, "D:\\Games\\Longshot\\language.txt", "E:\\Real\\Longshot\\language.txt", SBXW_FILE_RW) &&
                          bfile_root_add(&rs, "\\\\nas\\saves\\p", NULL, SBXW_WRITE));
     CHECK("a bad root refused", !bfile_root_add(&rs, "D:\\G\\..\\x", NULL, SBXW_READ) && !bfile_root_add(&rs, "D:\\G", NULL, 9));
     char n[SBXW_PATH_MAX];
-    bfile_norm("d:\\games\\zelda\\CACHE\\p.bin", n, sizeof n);
+    bfile_norm("d:\\games\\longshot\\CACHE\\p.bin", n, sizeof n);
     CHECK("the most specific root", bfile_root_of(&rs, n) == 1);
-    bfile_norm("D:\\Games\\Zelda\\image.bin", n, sizeof n);
+    bfile_norm("D:\\Games\\Longshot\\image.bin", n, sizeof n);
     CHECK("the game folder's file", bfile_root_of(&rs, n) == 0);
-    bfile_norm("D:\\Games\\Zelda\\language.txt", n, sizeof n);
+    bfile_norm("D:\\Games\\Longshot\\language.txt", n, sizeof n);
     CHECK("a file root", bfile_root_of(&rs, n) == 4);
     bfile_norm("C:\\Users\\p\\AppData\\Roaming\\Longshot", n, sizeof n);
     CHECK("a folder listed", bfile_root_of(&rs, n) == 2);
     bfile_norm("C:\\Users\\p\\AppData\\Roaming\\Longshot\\launcher\\settings.json", n, sizeof n);
     CHECK("not what a listed folder holds", bfile_root_of(&rs, n) == -1);
-    bfile_norm("D:\\Games\\Zelda2\\x", n, sizeof n);
+    bfile_norm("D:\\Games\\Longshot2\\x", n, sizeof n);
     CHECK("a sibling with the root's prefix", bfile_root_of(&rs, n) == -1);
     bfile_norm("\\\\nas\\saves\\p\\a.sav", n, sizeof n);
     CHECK("a share's root", bfile_root_of(&rs, n) == 5);
     char f[SBXW_PATH_MAX];
-    bfile_norm("E:\\Real\\Zelda\\cache\\p.bin", f, sizeof f);
+    bfile_norm("E:\\Real\\Longshot\\cache\\p.bin", f, sizeof f);
     CHECK("after the open: under the real path", bfile_final_ok(&rs.r[1], f));
     bfile_norm("E:\\Elsewhere\\p.bin", f, sizeof f);
     CHECK("after the open: a junction out of the root", !bfile_final_ok(&rs.r[1], f) && !bfile_final_ok(&rs.r[0], f));
-    bfile_norm("D:\\Games\\Zelda\\cache\\p.bin", f, sizeof f);
+    bfile_norm("D:\\Games\\Longshot\\cache\\p.bin", f, sizeof f);
     CHECK("after the open: the root's path not its real one", !bfile_final_ok(&rs.r[1], f));
-    bfile_norm("E:\\Real\\Zelda\\language.txt", f, sizeof f);
+    bfile_norm("E:\\Real\\Longshot\\language.txt", f, sizeof f);
     CHECK("after the open: a file root's own file", bfile_final_ok(&rs.r[4], f));
-    bfile_norm("E:\\Real\\Zelda\\language.txt2", f, sizeof f);
+    bfile_norm("E:\\Real\\Longshot\\language.txt2", f, sizeof f);
     CHECK("after the open: not another", !bfile_final_ok(&rs.r[4], f) && !bfile_final_ok(&rs.r[4], ""));
 }
 
@@ -182,16 +182,16 @@ static int decide(int op, uint32_t access, uint32_t disp, uint32_t flags, const 
 #define GW 0x40000000u
 static void policy(void) {
     uint32_t m = 0;
-    const char *img = "D:\\Games\\Zelda\\image.bin", *cache = "D:\\Games\\Zelda\\cache\\p.bin", *lang = "D:\\Games\\Zelda\\language.txt";
+    const char *img = "D:\\Games\\Longshot\\image.bin", *cache = "D:\\Games\\Longshot\\cache\\p.bin", *lang = "D:\\Games\\Longshot\\language.txt";
     CHECK("read the game folder", decide(BFILE_OPEN, GR, 3, 0, img, NULL, &m) == BROKER_OK && m == 0x120089u);
     CHECK("write the game folder: no", decide(BFILE_OPEN, GR | GW, 3, 0, img, NULL, NULL) == BROKER_E_POLICY);
-    CHECK("create in the game folder: no", decide(BFILE_OPEN, GR, 2, 0, "D:\\Games\\Zelda\\new.txt", NULL, NULL) == BROKER_E_POLICY &&
-                                           decide(BFILE_OPEN, GR, 4, 0, "D:\\Games\\Zelda\\new.txt", NULL, NULL) == BROKER_E_POLICY);
+    CHECK("create in the game folder: no", decide(BFILE_OPEN, GR, 2, 0, "D:\\Games\\Longshot\\new.txt", NULL, NULL) == BROKER_E_POLICY &&
+                                           decide(BFILE_OPEN, GR, 4, 0, "D:\\Games\\Longshot\\new.txt", NULL, NULL) == BROKER_E_POLICY);
     CHECK("delete-on-close in the game folder: no", decide(BFILE_OPEN, GR, 3, BFILE_DELETE_ON_CLOSE, img, NULL, NULL) == BROKER_E_POLICY);
     CHECK("DELETE in the game folder: no", decide(BFILE_OPEN, 0x10000u, 3, 0, img, NULL, NULL) == BROKER_E_POLICY);
     CHECK("write the cache", decide(BFILE_OPEN, GR | GW, 2, 0x80, cache, NULL, &m) == BROKER_OK && m == 0x12019fu);
     CHECK("delete-on-close in the cache", decide(BFILE_OPEN, GW | 0x10000u, 1, BFILE_DELETE_ON_CLOSE | 0x100, cache, NULL, NULL) == BROKER_OK);
-    CHECK("the cache root itself: not deleted", decide(BFILE_OPEN, 0x10000u, 3, 0x02000000u, "D:\\Games\\Zelda\\cache", NULL, NULL) == BROKER_E_POLICY);
+    CHECK("the cache root itself: not deleted", decide(BFILE_OPEN, 0x10000u, 3, 0x02000000u, "D:\\Games\\Longshot\\cache", NULL, NULL) == BROKER_E_POLICY);
     CHECK("language.txt in place", decide(BFILE_OPEN, GR | GW, 4, 0, lang, NULL, NULL) == BROKER_OK &&
                                    decide(BFILE_OPEN, GW, 5, 0, lang, NULL, NULL) == BROKER_OK);
     CHECK("language.txt: no DELETE", decide(BFILE_OPEN, GW | 0x10000u, 3, 0, lang, NULL, NULL) == BROKER_E_POLICY &&
@@ -220,26 +220,26 @@ static void policy(void) {
     }
     CHECK("outside every root", decide(BFILE_OPEN, GR, 3, 0, "C:\\Windows\\win.ini", NULL, NULL) == BROKER_E_POLICY &&
                                 decide(BFILE_STAT, 0, 0, 0, "C:\\Users\\p\\Documents\\x", NULL, NULL) == BROKER_E_POLICY);
-    CHECK("an escape refused before any root", decide(BFILE_OPEN, GR, 3, 0, "D:\\Games\\Zelda\\cache\\..\\..\\..\\Windows", NULL, NULL) == BROKER_E_POLICY &&
-                                              decide(BFILE_OPEN, GR | GW, 2, 0, "D:\\Games\\Zelda\\cache\\a:s", NULL, NULL) == BROKER_E_POLICY);
+    CHECK("an escape refused before any root", decide(BFILE_OPEN, GR, 3, 0, "D:\\Games\\Longshot\\cache\\..\\..\\..\\Windows", NULL, NULL) == BROKER_E_POLICY &&
+                                              decide(BFILE_OPEN, GR | GW, 2, 0, "D:\\Games\\Longshot\\cache\\a:s", NULL, NULL) == BROKER_E_POLICY);
     CHECK("stat and list anywhere in a root", decide(BFILE_STAT, 0, 0, 0, img, NULL, NULL) == BROKER_OK &&
-                                              decide(BFILE_LIST, 0, 0, 0, "D:\\Games\\Zelda", NULL, NULL) == BROKER_OK &&
+                                              decide(BFILE_LIST, 0, 0, 0, "D:\\Games\\Longshot", NULL, NULL) == BROKER_OK &&
                                               decide(BFILE_LIST, 0, 0, 0, "C:\\Users\\p\\AppData\\Roaming\\Longshot", NULL, NULL) == BROKER_OK);
-    CHECK("mkdir: a write root's", decide(BFILE_MKDIR, 0, 0, 0, "D:\\Games\\Zelda\\cache\\sub", NULL, NULL) == BROKER_OK &&
-                                   decide(BFILE_MKDIR, 0, 0, 0, "D:\\Games\\Zelda\\sub", NULL, NULL) == BROKER_E_POLICY &&
+    CHECK("mkdir: a write root's", decide(BFILE_MKDIR, 0, 0, 0, "D:\\Games\\Longshot\\cache\\sub", NULL, NULL) == BROKER_OK &&
+                                   decide(BFILE_MKDIR, 0, 0, 0, "D:\\Games\\Longshot\\sub", NULL, NULL) == BROKER_E_POLICY &&
                                    decide(BFILE_MKDIR, 0, 0, 0, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\launcher", NULL, NULL) == BROKER_E_POLICY);
     CHECK("delete and rmdir: a write root's, never the root", decide(BFILE_DELETE, 0, 0, 0, cache, NULL, NULL) == BROKER_OK &&
-                                                              decide(BFILE_RMDIR, 0, 0, 0, "D:\\Games\\Zelda\\cache", NULL, NULL) == BROKER_E_POLICY &&
+                                                              decide(BFILE_RMDIR, 0, 0, 0, "D:\\Games\\Longshot\\cache", NULL, NULL) == BROKER_E_POLICY &&
                                                               decide(BFILE_DELETE, 0, 0, 0, img, NULL, NULL) == BROKER_E_POLICY);
-    CHECK("rename within write roots", decide(BFILE_RENAME, 1, 0, 0, "D:\\Games\\Zelda\\cache\\a.tmp", cache, NULL) == BROKER_OK &&
+    CHECK("rename within write roots", decide(BFILE_RENAME, 1, 0, 0, "D:\\Games\\Longshot\\cache\\a.tmp", cache, NULL) == BROKER_OK &&
                                        decide(BFILE_RENAME, 0, 0, 0, cache, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\save\\x", NULL) == BROKER_OK);
     CHECK("rename out of the write roots", decide(BFILE_RENAME, 1, 0, 0, cache, img, NULL) == BROKER_E_POLICY &&
                                            decide(BFILE_RENAME, 1, 0, 0, cache, "C:\\Windows\\x", NULL) == BROKER_E_POLICY &&
                                            decide(BFILE_RENAME, 1, 0, 0, cache, lang, NULL) == BROKER_E_POLICY &&
                                            decide(BFILE_RENAME, 1, 0, 0, img, cache, NULL) == BROKER_E_POLICY);
-    CHECK("rename onto or of a root", decide(BFILE_RENAME, 1, 0, 0, cache, "D:\\Games\\Zelda\\cache", NULL) == BROKER_E_POLICY &&
-                                      decide(BFILE_RENAME, 1, 0, 0, "D:\\Games\\Zelda\\cache", "D:\\Games\\Zelda\\cache\\x", NULL) == BROKER_E_POLICY);
-    CHECK("rename: a flag past 1", decide(BFILE_RENAME, 2, 0, 0, "D:\\Games\\Zelda\\cache\\a.tmp", cache, NULL) == BROKER_E_POLICY);
+    CHECK("rename onto or of a root", decide(BFILE_RENAME, 1, 0, 0, cache, "D:\\Games\\Longshot\\cache", NULL) == BROKER_E_POLICY &&
+                                      decide(BFILE_RENAME, 1, 0, 0, "D:\\Games\\Longshot\\cache", "D:\\Games\\Longshot\\cache\\x", NULL) == BROKER_E_POLICY);
+    CHECK("rename: a flag past 1", decide(BFILE_RENAME, 2, 0, 0, "D:\\Games\\Longshot\\cache\\a.tmp", cache, NULL) == BROKER_E_POLICY);
 }
 
 static void rate(void) {

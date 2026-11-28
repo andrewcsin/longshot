@@ -369,4 +369,41 @@ mod tests {
             );
         }
     }
+
+    /// The settings a Quality preset sets (its columns, the Shadow resolution's Auto, the memory budget and the preset
+    /// itself) turn the preset to Custom when they change, and every other saved setting is presetExempt and leaves it:
+    /// but the Upscaler, which moves Render resolution to its own steps, so the preset's resolution may not hold.
+    #[test]
+    fn a_setting_no_preset_sets_leaves_the_preset_alone() {
+        use api::settings::{SettingDecl, Store};
+        let set: Vec<&str> =
+            PRESET_KEYS.iter().copied().chain([SHADOW_RESOLUTION.0, "memory_budget", "quality_preset"]).collect();
+        let decls: Vec<SettingDecl> =
+            crate::options_store::area_decls().into_iter().filter(|d| d.store == Store::Options).collect();
+        assert!(decls.len() >= 30, "{} saved settings", decls.len());
+        for d in &decls {
+            let wanted = !set.contains(&&*d.key) && d.key != "dlss";
+            assert_eq!(d.preset_exempt, wanted, "{}: presetExempt", d.key);
+        }
+    }
+
+    /// Frame generation, its multiplier, who makes the frames and the Game frame rate cap are no preset's: presetExempt,
+    /// at once (no restart), and set by no preset's lines.
+    #[test]
+    fn presets_leave_frame_generation_and_the_frame_rate_cap() {
+        let decls = crate::options_store::area_decls();
+        for key in ["frame_generation", "frame_generation_multiplier", "frame_generation_by", "frame_rate_cap"] {
+            let d = decls.iter().find(|d| d.key == key).unwrap_or_else(|| panic!("{key} declared"));
+            assert!(d.preset_exempt && !d.restart, "{key}: a row a preset leaves alone, at once");
+            for p in 0..=5 {
+                assert!(
+                    preset_lines(p, 0, |_| true, AutoChoice::default()).iter().all(|l| l.0 != key),
+                    "{p} sets {key}"
+                );
+            }
+            let auto = AutoChoice { tier: 3, upscaler: 1, resolution: 2 };
+            assert!(preset_lines(AUTO_PRESET, 1, |_| true, auto).iter().all(|l| l.0 != key), "Auto sets {key}");
+        }
+        assert_eq!(decls.iter().find(|d| d.key == "frame_rate_cap").map(|d| &*d.label), Some("Game frame rate cap"));
+    }
 }

@@ -165,11 +165,13 @@ def main():
         block(api, "enum { HOS_SW_A") + ";", block(api, "enum { HOS_PAD_SOUTH") + ";",
         block(api, "enum { HOS_KEY_MOVE_UP") + ";",
         re.search(r"^enum \{ HOS_PAD_TOUCHPAD = \d+ \};", api, re.M).group(0),
+        re.search(r"^enum \{ HOS_OPT_STICK_RANGE = \d+ \};", api, re.M).group(0),
         PRELUDE,
         block(hid, "static const signed char pad_default[HOS_SW_N] =") + ";",
         block(hid, "static void stick_max("), block(hid, "static uint64_t hud_pad_mask("),
         block(hid, "static uint64_t bound_pad_buttons("), state,
         block(hid, "void hos_filter_stick("),
+        block(hid, "static volatile LONG pad_left_raw["),
         xinput,
         block(hid, "static void pads_read("),
         MAIN))

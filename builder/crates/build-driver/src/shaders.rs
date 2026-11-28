@@ -684,7 +684,34 @@ pub fn would_prepare(
         return false;
     }
     let cache = cache_of(folder, &get);
-    !Preparation::check(folder, &cache, windows, level, &get).is_some_and(|p| p.reuse.is_some())
+    match Preparation::check(folder, &cache, windows, level, &get) {
+        Some(p) if p.reuse.is_some() => false,
+        // (tried for these very inputs and failed: not again at each start, which rebuilt the folder each time to
+        // fail the same way. The game prepares what it needs at its first start; a new driver or renderer tries again)
+        Some(p) => !failed_before(folder, &p.record.key),
+        None => true,
+    }
+}
+
+/// The key of the last preparation that failed in a game folder ([`note_failed`]), beside [`PREPARED_KEY`].
+pub const FAILED_KEY: &str = "cache/longshot_prepare_failed_key.txt";
+
+/// Whether game folder `folder`'s last preparation failed for `key`.
+fn failed_before(folder: &Path, key: &str) -> bool {
+    !key.is_empty() && std::fs::read_to_string(folder.join(FAILED_KEY)).is_ok_and(|k| k.trim() == key)
+}
+
+/// A preparation of game folder `folder` that failed, noted with its inputs' key (best effort), so the fast check
+/// ([`would_prepare`]) does not build again for it until a driver, the renderer, the shader list or the level changes.
+pub fn note_failed(folder: &Path, windows: bool, level: CompileShaders, get: impl Fn(&str) -> Option<String>) {
+    let cache = cache_of(folder, &get);
+    if let Some(p) = Preparation::check(folder, &cache, windows, level, &get) {
+        let path = folder.join(FAILED_KEY);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = build_core::fsx::write_if_changed(&path, p.record.key.as_bytes());
+    }
 }
 
 /// [`prepare`], unless the game folder's last preparation was made from the same renderer, shader list, pipeline
@@ -894,6 +921,8 @@ impl Record {
         text.push_str(&format!("key {}\n", self.key));
         let path = folder.join(PREPARED_KEY);
         let _ = build_core::fsx::write_if_changed(&path, text.as_bytes());
+        // (prepared: an earlier failure's note no longer stands)
+        let _ = std::fs::remove_file(folder.join(FAILED_KEY));
     }
 
     /// The record let go before a preparation starts: one stopped half-way must not count.
@@ -1595,6 +1624,21 @@ mod tests {
         assert_eq!(would_prepare(&d, false, CompileShaders::Most, |_| None), driver_id(|_| None).is_none());
         assert!(would_prepare(&d, false, CompileShaders::All, |_| None), "another level");
         assert!(!would_prepare(&d, false, CompileShaders::Most, |k| (k == "LONGSHOT_NO_PREPARE").then(|| "1".into())));
+    }
+
+    /// A preparation that failed is not tried again at each start for the same inputs (each start rebuilt the folder
+    /// for it, to fail again), and is again once they change or it succeeds.
+    #[test]
+    fn a_failed_preparation_is_not_retried_for_the_same_inputs() {
+        let d = prepared_folder("shaders-failed", false);
+        let none = |_: &str| None;
+        assert!(would_prepare(&d, false, CompileShaders::Most, none), "never prepared");
+        note_failed(&d, false, CompileShaders::Most, none);
+        // (no driver id on this system: nothing to key it by, and it is coming as before)
+        assert_eq!(would_prepare(&d, false, CompileShaders::Most, none), driver_id(none).is_none());
+        assert!(would_prepare(&d, false, CompileShaders::All, none), "another level: tried again");
+        remember(&d, false, CompileShaders::Most, none);
+        assert!(!d.join(FAILED_KEY).exists(), "prepared: the failure's note gone");
     }
 
     /// A buffer a test's reporter writes to.

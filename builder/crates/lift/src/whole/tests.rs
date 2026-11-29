@@ -589,10 +589,16 @@ fn a_function_a_switch_changes_keeps_the_counts_of_a_profile_of_the_game_s_own_c
         .expect("f0's unit");
     assert!(name.starts_with("lifted_hot_"), "f0 is hot by the profile's counts: {name}");
     let unit = std::fs::read_to_string(o.gen_dir.join(&name)).unwrap();
+    // (each definition's `!prof` node, as the module writes them at its end: the counts a function's entry carries)
+    let entry_count = |symbol: &str| -> Option<&str> {
+        let line = unit[unit.find(&format!("define void @{symbol}("))?..].lines().next()?;
+        let node = line.split("!prof ").nth(1)?.split_whitespace().next()?;
+        unit.lines().find(|l| l.starts_with(&format!("{node} = ")))
+    };
     let version = mir::version_symbol(F0, 0);
-    let (body, other) = unit.split_at(unit.find(&format!("define void @{version}(")).unwrap());
-    assert!(body.contains("function_entry_count\", i64 4242"), "the function keeps its counts: {body}");
-    assert!(other.contains("function_entry_count\", i64 4242"), "and its version, which runs switched off: {other}");
+    let counts = "function_entry_count\", i64 4242";
+    assert!(entry_count(&format!("f_{F0:08x}")).is_some_and(|n| n.contains(counts)), "the function keeps its counts: {unit}");
+    assert!(entry_count(&version).is_some_and(|n| n.contains(counts)), "and its version, which runs switched off: {unit}");
 }
 
 #[test]

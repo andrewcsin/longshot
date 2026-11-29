@@ -529,6 +529,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         &p.work.finish(),
         &p.work.dir.join("prepare"),
         &fetched.files,
+        o.profile.as_deref(),
         &p.root,
         level,
         p.jobs,
@@ -787,7 +788,16 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let prepared = match shaders::skipped(o.prepare_shaders, windows, env) {
         Some(why) => shaders::not_prepared(r, why),
         None => early.as_ref().and_then(|e| e.finish(r)).unwrap_or_else(|| {
-            shaders::prepare_unless_kept(&exe, exe.parent().unwrap_or(&p.out), windows, level, p.jobs, env, r)
+            shaders::prepare_unless_kept(
+                &exe,
+                exe.parent().unwrap_or(&p.out),
+                o.profile.as_deref(),
+                windows,
+                level,
+                p.jobs,
+                env,
+                r,
+            )
         }),
     };
     if !prepared && shaders::skipped(o.prepare_shaders, windows, env).is_none() {
@@ -852,7 +862,7 @@ fn shaders_again(o: &BuildOptions, p: &Places, r: &Reporter) -> Result<Built> {
         }
         None => {
             let dir = exe.parent().unwrap_or(&p.out);
-            if !shaders::prepare_unless_kept(&exe, dir, windows, level, p.jobs, env, r) {
+            if !shaders::prepare_unless_kept(&exe, dir, o.profile.as_deref(), windows, level, p.jobs, env, r) {
                 shaders::note_failed(dir, windows, level, env);
             }
         }
@@ -1033,6 +1043,47 @@ pub fn compile_only(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shader_only_build_reads_the_selected_profiles_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::scratch("shaders-only-profile");
+        let out = root.join("game");
+        let profile = root.join("selected profile");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        let exe = out.join("longshot");
+        std::fs::write(profile.join("settings.ini"), "hdr=2\nhdr_tone_mapper=1\n").unwrap();
+        std::fs::write(out.join("longshot_options.ini"), "hdr=0\n").unwrap();
+        std::fs::write(
+            &exe,
+            r#"#!/bin/sh
+if [ -n "$LONGSHOT_PROFILE" ]; then
+    cat "$LONGSHOT_PROFILE/settings.ini" > settings-seen || exit 1
+else
+    cat longshot_options.ini > settings-seen || exit 1
+fi
+echo '@@done shaders'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let places = Places {
+            root: root.clone(),
+            out: out.clone(),
+            work: Work::at(root.join("work")),
+            stores: Stores { root: root.join("stores") },
+            jobs: 1,
+        };
+        let mut options = BuildOptions::new(GameSource::Nup(root.join("unused.nup")), &out);
+        let reporter = Reporter::to(Format::Text, Box::new(std::io::sink()));
+        for (selected, expected) in [(Some(profile), "hdr=2\nhdr_tone_mapper=1\n"), (None, "hdr=0\n")] {
+            options.profile = selected;
+            shaders_again(&options, &places, &reporter).unwrap();
+            assert_eq!(std::fs::read_to_string(out.join("settings-seen")).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn the_nvidia_sdks_set_on_the_pc_are_taken_only_by_a_build_with_dlss() {

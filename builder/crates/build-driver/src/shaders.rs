@@ -152,7 +152,7 @@ fn said(r: &Reporter, stream: Option<&'static str>, line: &str) {
 }
 
 /// The preparation, run: the game at `exe` in `folder`, on at most `jobs` CPUs' worth of its pools (its own
-/// `LONGSHOT_JOBS`, the one build switch it is given), supervised ([`crate::supervisor`]): a run that dies or hangs
+/// `LONGSHOT_JOBS`), supervised ([`crate::supervisor`]): a run that dies or hangs
 /// inside the driver's compiler is started again without that shader, which a crash also puts in the game's list of
 /// programs that driver is not asked for (`cache/longshot_driver_faults.txt`). Whether the shaders were prepared.
 pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
@@ -165,12 +165,12 @@ pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r:
     } else {
         None
     };
-    prepare_in(exe, folder, &cache, level, jobs, r)
+    prepare_in(exe, folder, &cache, None, level, jobs, r)
 }
 
-fn prepare_in(exe: &Path, folder: &Path, cache: &Path, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
+fn prepare_in(exe: &Path, folder: &Path, cache: &Path, profile: Option<&Path>, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    match supervised(exe, folder, cache, level, jobs, &|stream, line| said(r, stream, line), &|_| {}, &|| false) {
+    match supervised(exe, folder, cache, profile, level, jobs, &|stream, line| said(r, stream, line), &|_| {}, &|| false) {
         Ok(()) => {
             r.progress(1.0);
             true
@@ -189,6 +189,7 @@ fn supervised(
     exe: &Path,
     folder: &Path,
     cache: &Path,
+    profile: Option<&Path>,
     level: CompileShaders,
     jobs: usize,
     line: &dyn Fn(Option<&'static str>, &str),
@@ -213,7 +214,7 @@ fn supervised(
     };
     let start = |extra: &[String]| {
         cache_unavailable.set(false);
-        run_once(exe, folder, shared, level, jobs, extra, &report, started, stop)
+        run_once(exe, folder, shared, profile, level, jobs, extra, &report, started, stop)
     };
     let say = |text: String| line(None, &text);
     match crate::supervisor::supervise(start, cache, say, limit, crate::supervisor::Policy::default()) {
@@ -249,6 +250,7 @@ fn run_once(
     exe: &Path,
     folder: &Path,
     shared: Option<&Path>,
+    profile: Option<&Path>,
     level: CompileShaders,
     jobs: usize,
     extra: &[String],
@@ -259,6 +261,9 @@ fn run_once(
     let mut cmd = build_core::child::command(exe);
     cmd.args(["--prepare-shaders", "--compile-shaders", level.name()]).args(extra).current_dir(folder);
     game_env(&mut cmd);
+    if let Some(profile) = profile {
+        cmd.env(crate::play::PROFILE_VAR, profile);
+    }
     cmd.env("LONGSHOT_JOBS", jobs.to_string());
     if let Some(dir) = shared {
         cmd.env(SHADER_CACHE_VAR, dir);
@@ -338,6 +343,7 @@ pub struct Early {
     cache_lock: std::sync::Mutex<Option<std::fs::File>>,
     /// The shared shader cache folder the game folder's caches are in ([`cache_dir`]), or `None`: its own `cache/`.
     shared: Option<PathBuf>,
+    profile: Option<PathBuf>,
     /// The finish's assets' folder, and the files fetched for the game folder (source, its place there).
     finish: PathBuf,
     out: PathBuf,
@@ -384,6 +390,7 @@ impl Early {
         finish: &Path,
         staging: &Path,
         fetched: &[(PathBuf, PathBuf)],
+        profile: Option<&Path>,
         root: &Path,
         level: CompileShaders,
         jobs: usize,
@@ -401,6 +408,7 @@ impl Early {
         Some(std::sync::Arc::new(Early {
             cache_lock: std::sync::Mutex::new(cache_lock),
             staging: staging.to_path_buf(),
+            profile: profile.map(Path::to_path_buf),
             shared: shared.map(Path::to_path_buf),
             finish: finish.to_path_buf(),
             out: out.to_path_buf(),
@@ -525,7 +533,17 @@ impl Early {
             // (each run's game given to the ticket: the gate then counts what it holds as it grows, and only the rest
             // of its need on top, not its whole need on top of the memory it already took from the free)
             let started = |pid| room.started(pid);
-            let result = supervised(&exe, &me.staging, &cache, me.level, me.jobs, &line, &started, &|| me.stopping());
+            let result = supervised(
+                &exe,
+                &me.staging,
+                &cache,
+                me.profile.as_deref(),
+                me.level,
+                me.jobs,
+                &line,
+                &started,
+                &|| me.stopping(),
+            );
             set_progress(result.is_ok().then_some(1.0));
             Prepared { result, seconds: t.elapsed().as_secs_f64(), unstaged: false }
         });
@@ -720,6 +738,7 @@ pub fn note_failed(folder: &Path, windows: bool, level: CompileShaders, get: imp
 pub fn prepare_unless_kept(
     exe: &Path,
     folder: &Path,
+    profile: Option<&Path>,
     windows: bool,
     level: CompileShaders,
     jobs: usize,
@@ -752,7 +771,7 @@ pub fn prepare_unless_kept(
         return true;
     }
     Record::forget(folder);
-    let done = prepare_in(exe, folder, &cache, level, jobs, r);
+    let done = prepare_in(exe, folder, &cache, profile, level, jobs, r);
     if let (true, Some(p)) = (done, checked) {
         p.remember(folder, &cache, &get);
     }
@@ -1280,6 +1299,15 @@ mod tests {
     #[test]
     fn an_early_preparation_runs_in_its_staging_folder_and_its_caches_are_moved_into_the_game_folder() {
         let (out, finish, module, driver) = early_folder("shaders-early", 0);
+        let profile = out.parent().unwrap().join("selected profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("settings.ini"), "hdr=2\nhdr_tone_mapper=1\n").unwrap();
+        let fixture = std::fs::read_to_string(&driver).unwrap();
+        let fixture = fixture.replace(
+            "echo made > cache/longshot_programs.bin",
+            r#"cat "${LONGSHOT_PROFILE:?}/settings.ini" > cache/longshot_programs.bin || exit 10"#,
+        );
+        std::fs::write(&driver, fixture).unwrap();
         let staging = out.parent().unwrap().join("work/prepare");
         let r = Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
         let new = |asked: bool, windows: bool| {
@@ -1292,6 +1320,7 @@ mod tests {
                 &finish,
                 &staging,
                 &[],
+                Some(&profile),
                 &out,
                 CompileShaders::Most,
                 2,
@@ -1305,7 +1334,7 @@ mod tests {
         early.start(&module, &driver);
         early.assets_made(true);
         assert_eq!(early.finish(&r), Some(true));
-        assert_eq!(std::fs::read(out.join("cache/longshot_programs.bin")).unwrap(), b"made\n");
+        assert_eq!(std::fs::read(out.join("cache/longshot_programs.bin")).unwrap(), b"hdr=2\nhdr_tone_mapper=1\n");
         assert_eq!(std::fs::read(out.join("cache/longshot_pipelines.bin")).unwrap(), b"notes more\n");
         assert_eq!(
             std::fs::read(finish.join("cache/longshot_pipelines.bin")).unwrap(),
@@ -1332,6 +1361,7 @@ mod tests {
             &finish,
             &staging,
             &[],
+            None,
             &out,
             CompileShaders::Most,
             2,
@@ -1351,6 +1381,7 @@ mod tests {
             &finish,
             &staging,
             &[],
+            None,
             &out,
             CompileShaders::Most,
             2,
@@ -1373,6 +1404,7 @@ mod tests {
             &finish,
             &blocked.join("prepare"),
             &[],
+            None,
             &out,
             CompileShaders::Most,
             2,
@@ -1416,6 +1448,7 @@ mod tests {
             &finish,
             &staging,
             &[],
+            None,
             &out,
             CompileShaders::Most,
             2,
@@ -1480,6 +1513,7 @@ mod tests {
                 &finish,
                 &staging,
                 &[],
+                None,
                 &out,
                 CompileShaders::Most,
                 2,

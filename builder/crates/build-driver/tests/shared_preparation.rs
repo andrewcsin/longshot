@@ -94,6 +94,7 @@ fn a_second_instance_reuses_only_matching_successful_shader_preparation() {
     assert!(shaders::prepare_unless_kept(
         &first.join("no executable"),
         &first,
+        None,
         cfg!(windows),
         CompileShaders::Most,
         1,

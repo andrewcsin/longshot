@@ -2646,10 +2646,9 @@ bool state_v2_resolve(const StateRec2& v, StateRec& r) {
 /// Whether play makes the game's R11G11B10F render targets RGBX16F (host/scene_format.h, nvn_native.c made_desc): HDR Native with
 /// the PsychoV35 tone mapper, unless HOS_SCENE_RGBA16F=0. The shader preparation then builds a list's pipelines for both formats
 bool scene_targets_rgba16f() {
-    const char* e = getenv("HOS_SCENE_RGBA16F");
     // (the rows, not scene_tonemap_on: the Builder's preparation has no swapchain to say the display is HDR; on an SDR display the
     // extra pipelines are only unused)
-    return (!e || strcmp(e, "0") != 0) && opts.hdr == 2 && opts.hdr_tonemap == 1;
+    return env_on_or("HOS_SCENE_RGBA16F", 1) && opts.hdr == 2 && opts.hdr_tonemap == 1;
 }
 /// The records of a state list of either version, each resolved for this device (none when it is not one). *version: the file's
 /// (0: not a list). Only its pipelines: the compute programs it names (StateRec2::kCompute) have nothing to resolve and are read by

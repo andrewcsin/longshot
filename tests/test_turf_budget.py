@@ -1,4 +1,4 @@
-"""Check the actor turf fade, footprint scaling, and storage capacity.
+"""Check the actor turf fade, footprint scaling, storage capacity, and submission snapshot.
 
 python -I -B tests/test_turf_budget.py [--cxx clang++]
 """
@@ -157,10 +157,36 @@ int main() {
 """
 
 
+def check_replay_snapshot():
+    replay = (RENDERER / "vk_replay.cpp").read_text(encoding="utf-8")
+    draw = (RENDERER / "vk_draw.cpp").read_text(encoding="utf-8")
+    turf = (RENDERER / "sim_turf_dispatch.h").read_text(encoding="utf-8")
+    if "host->turf_actor_position" in turf:
+        raise SystemExit("FAIL: actor turf reads Link's live position during replay")
+    submit = block(replay, "void submit_q(")
+    job = block(replay, "void submit_job(")
+    run = block(replay, "bool run_submit(")
+    resume = block(replay, "void resume_queue(")
+    for name, source, markers in (
+        ("submitting thread", submit, ("capture_turf_actor()", "submit_job(h, value, queue, turf_actor)",
+                                       "return do_submit(handles, n, turf_actor)", "j.turf_actor = capture_turf_actor()")),
+        ("replay thread", replay, ("submit_job(j.handles, j.value, j.queue, j.turf_actor)",)),
+        ("blocked queue", job, ("push_back({std::move(handles), value, turf_actor})",)),
+        ("stopped submission", run, ("q.turf_actor = turf_actor", "replay_handle(cmd,", "turf_actor, may_stop);")),
+        ("resume", resume, ("q.turf_actor, q.cb", "s.turf_actor, 0")),
+        ("benchmark", block(replay, "void bench_replay("), ("submit.turf_actor",)),
+        ("population", draw, ("turf_populate(cmd, s, stage, indirect, turf_actor",)),
+    ):
+        if any(marker not in source for marker in markers):
+            raise SystemExit(f"FAIL: actor turf snapshot is missing from {name}")
+    print("PASS: actor turf position follows the submitted work")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="clang++")
     args = parser.parse_args()
+    check_replay_snapshot()
     source = SHADER.read_text(encoding="utf-8")
     constants = "\n".join(line for line in source.splitlines()
                           if line.startswith(("const uint ring_capacity ", "const uint dither_bins ",

@@ -147,9 +147,14 @@ pub(crate) fn read(cx: &BuilderCx<'_>) -> ModsState {
 /// The player's mods the game's next start loads, as its loader decides it (installed, switched on in the profile, not
 /// held: its code accepted in the trust file), the development mods `dev` too: each id with the manifest of the copy
 /// the loader chose, or `None` when more than one copy of that id would be taken (refused, never added together).
-/// System mods are not among them (their manifests are the build's).
-pub fn loading_mods(cx: &BuilderCx<'_>, dev: Vec<PathBuf>) -> Vec<(String, Option<Arc<api::manifest::ModManifest>>)> {
-    let state = read_dev(cx, cx.profile_dir.clone(), &[], dev);
+/// System mods are not among them (their manifests are the build's). `list`: the `profile.json` bytes to read in place
+/// of the file's (the builder's own copy of the list), `None` the file.
+pub fn loading_mods(
+    cx: &BuilderCx<'_>,
+    dev: Vec<PathBuf>,
+    list: Option<Vec<u8>>,
+) -> Vec<(String, Option<Arc<api::manifest::ModManifest>>)> {
+    let state = read_dev(cx, cx.profile_dir.clone(), &[], dev, list);
     let l = &state.loader;
     let copies = l.copies();
     let mut out: Vec<(String, Option<Arc<api::manifest::ModManifest>>)> = Vec::new();
@@ -167,14 +172,23 @@ pub fn loading_mods(cx: &BuilderCx<'_>, dev: Vec<PathBuf>) -> Vec<(String, Optio
 /// --off`: its `profile.json` read with those switches, an entry `{"id", "on"}` added for a mod it does not name; the
 /// file itself is never written).
 pub(crate) fn read_with(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: &[(String, bool)]) -> ModsState {
-    read_dev(cx, profile, switched, Vec::new())
+    read_dev(cx, profile, switched, Vec::new(), None)
 }
 
 /// [`read_with`] with the development mods `dev` loaded beside the profile's.
-fn read_dev(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: &[(String, bool)], dev: Vec<PathBuf>) -> ModsState {
+fn read_dev(
+    cx: &BuilderCx<'_>,
+    profile: Option<PathBuf>,
+    switched: &[(String, bool)],
+    dev: Vec<PathBuf>,
+    list: Option<Vec<u8>>,
+) -> ModsState {
     let places = Places::of(cx, profile);
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
     let mut base: Arc<dyn Disk> = Arc::new(api::store_disk::StoreDisk::new(os, &places.store));
+    if let (Some(p), Some(bytes)) = (places.profile.as_deref(), list) {
+        base = Arc::new(Overlay { inner: base, path: p.join(profile_mods::FILE), bytes });
+    }
     if let Some(p) = places.profile.as_deref().filter(|_| !switched.is_empty()) {
         let path = p.join(profile_mods::FILE);
         let text = std::fs::read(&path).ok();

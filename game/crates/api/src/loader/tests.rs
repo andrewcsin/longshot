@@ -295,7 +295,7 @@ fn with_a_list_sink_the_tab_sends_its_switches_and_writes_nothing() {
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let cfg = config(&disk, &[]);
     let mut l = Loader::new(cfg);
-    type Sent = Vec<Vec<(String, bool)>>;
+    type Sent = Vec<Vec<(String, bool, Option<String>)>>;
     let sent: Arc<std::sync::Mutex<Sent>> = Arc::default();
     let s = Arc::clone(&sent);
     l.set_list_sink(Box::new(move |m| {
@@ -308,7 +308,7 @@ fn with_a_list_sink_the_tab_sends_its_switches_and_writes_nothing() {
     l.frame(&main, &mut services, &mut scripts);
     assert_eq!(
         sent.lock().unwrap().last().cloned(),
-        Some(vec![("local/trees".to_owned(), false), ("local/grass".to_owned(), true)])
+        Some(vec![("local/trees".to_owned(), false, None), ("local/grass".to_owned(), true, None)])
     );
     assert_eq!(disk.text("/p/profile.json").unwrap(), profile, "the builder writes the profile");
     assert!(!l.tab().snapshot(false).unsaved);

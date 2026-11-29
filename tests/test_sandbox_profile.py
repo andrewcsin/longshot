@@ -1,7 +1,7 @@
 """Game-free: a launcher profile's folder (LONGSHOT_PROFILE=<p>, docs/dev/reference/profiles.md) is granted to the confined
 game as the profile needs it and no more: its mods/ read, its saves/ save tree written (save/, save-work/, modstore/, the
 folder itself listed), its settings/ folder read alone (the builder writes its file, the channel's settings_write), its
-profile.json written in place, its trust.json read alone (the builder
+profile.json read alone (the builder writes it: set_mods; Windows: written in place until its plan follows), its trust.json read alone (the builder
 writes it), and nothing else of <p>.
 
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
@@ -83,7 +83,7 @@ def test_linux():
     check('r.add_p(Some(s), FS_READ_DIR, "the save folder' in src, "Linux: the profile's saves/ itself no longer listed alone")
     test = src[src.index("fn the_input_for_a_played_game()"):]
     test = test[:test.index("\n    }\n")]
-    for want in ('i.writable_files.contains(&profile.join("profile.json"))', 'i.read_only.contains(&profile.join("trust.json"))',
+    for want in ('i.read_only.contains(&profile.join("profile.json"))', 'i.read_only.contains(&profile.join("trust.json"))',
                  '!i.writable.contains(&profile.join("settings"))', '!allows(&r, &format!("{}/trust.json", profile.display()), W)',
                  '!allows(&r, &format!("{}/settings/settings.toml", profile.display()), W)'):
         check(want in test, "Linux: the builder's test no longer checks %s" % want)

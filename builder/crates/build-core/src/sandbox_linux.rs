@@ -1049,9 +1049,13 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     if is_dir(&settings_dir) {
         if profile.is_some() { i.read_only.push(settings_dir) } else { i.writable.push(settings_dir) }
     }
+    // (the profile's list, read alone: its switches, order and grants are the builder's to write (the channel's
+    // set_mods), so a game taken over cannot switch a mod on for the next start behind the player)
     if let Some(list) = part("profile.json") {
         prepare_file(&list, "{\n  \"mods\": []\n}\n");
-        writable_file(&mut i, list);
+        if list.exists() {
+            i.read_only.push(list);
+        }
     }
     if let Some(u) = i.user_dirs.first().cloned() {
         let items = u.join("longshot_mod_items.txt");
@@ -1785,13 +1789,14 @@ mod tests {
         assert_eq!(i.save_dir.as_deref(), Some(profile.join("saves").as_path()));
         assert!(profile.join("saves/save-work").is_dir() && profile.join("settings").is_dir());
         assert!(i.read_only.contains(&profile.join("settings")) && !i.writable.contains(&profile.join("settings")));
-        assert!(i.writable_files.contains(&profile.join("profile.json")));
+        assert!(i.read_only.contains(&profile.join("profile.json")) && !i.writable_files.contains(&profile.join("profile.json")));
         assert!(i.read_only.contains(&profile.join("trust.json")) && i.read_only.contains(&game.join("romfs")));
         let (r, _) = rules(&i, u64::MAX);
         assert!(!allows(&r, &format!("{}/settings/settings.toml", profile.display()), W), "the builder writes it");
         assert!(!allows(&r, &format!("{}/settings/x", profile.display()), FS_MAKE_REG));
         assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), FS_READ_FILE));
         assert!(!allows(&r, &format!("{}/trust.json", profile.display()), W));
+        assert!(!allows(&r, &format!("{}/profile.json", profile.display()), W), "the builder writes it (set_mods)");
         let _ = std::fs::remove_dir_all(&root);
     }
 

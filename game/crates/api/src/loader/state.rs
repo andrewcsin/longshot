@@ -128,10 +128,14 @@ impl Loader {
             }
         }
         if let Some(sink) = &self.list_sink {
-            // (the builder writes the profile under its edit lock: the entries it has, the tab's switches and order.
-            // A mod the profile does not name, and a grant, are not the builder's to take from the game)
-            let mods: Vec<(String, bool)> =
-                out.iter().filter(|m| old.iter().any(|o| o.id == m.id)).map(|m| (m.id.clone(), m.enabled)).collect();
+            // (the builder writes the profile under its edit lock: the entries it has, the tab's switches, order and
+            // grants (never the unsafe tier's, the trust file's). A mod the profile does not name is not the builder's
+            // to take from the game)
+            let mods: Vec<(String, bool, Option<String>)> = out
+                .iter()
+                .filter(|m| old.iter().any(|o| o.id == m.id))
+                .map(|m| (m.id.clone(), m.enabled, m.raw("granted").map(str::to_owned)))
+                .collect();
             if sink(&mods) {
                 self.list.mods = out;
                 self.sync_tab();

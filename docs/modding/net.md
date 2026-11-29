@@ -36,6 +36,14 @@ optionalPermissions = ["net:https://api.example.org"]
   same way. One granted while the mod runs works from its next call (`permissions.changed` fires with its name); one
   taken back is refused from then on, and the engine closes the mod's connections there; at every start and
   reload the mod has exactly the origins granted then. A mod keeps at most 64.
+- **In a confined game the builder confirms the network itself.** When the player switches on a mod whose manifest
+  requires `net:*`, `net.lan` or a `net:<origin>`, the builder (not the game) shows its own window: "A mod asks for the
+  network", with the mod and the permissions. A yes is kept in the profile's `trust.json` as the mod's `"net"`
+  (`"net": ["net:*", "net.lan"]`), a file the confined game can read and never write; until then the mod gets no
+  network at all, this start or the next, whatever the game's own prompt said. A mod that was on before this check
+  existed is asked about when it is switched off and on again. A new version that requires more asks for the new
+  ones only. The builder reads which mods are on from its own copy of the list, taken when the game started and
+  changed only by its own `set_mods`: the confined game cannot write `profile.json`.
 
 ## WebSockets
 

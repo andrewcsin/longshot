@@ -51,6 +51,11 @@ With the game closed you can also rename a mod's folder so that it starts with `
 `_02-new-music`. Everything inside it is then left out, and the mod is not on the tab. Remove the `_` to bring it
 back. Delete the folder to remove the mod for good.
 
+When you switch on a mod that talks to the internet or to your home network, Longshot asks you first in a window of
+its own (not the game's menu): "A mod asks for the network", naming the mod and what it wants to reach. Say yes only
+for a mod you trust. Until you say yes it has no network, even after a restart; to be asked again, switch it off and on.
+Your answer is kept in your profile's `trust.json`.
+
 The tab's switches and order are kept in your profile's `profile.json`, in the profile's folder with its `mods/` and
 its saves, so an update of the game keeps them. A game started without a profile loads none of your mods (only
 Longshot's own).

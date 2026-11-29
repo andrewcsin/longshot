@@ -4,19 +4,25 @@
 //! builder's with every rule of the engine, each grant held to its mod's own manifest ([`Bounds`]). One at a time, as
 //! the C broker served it.
 //!
-//! A player's mod is bounded only when the game's next start loads it, as the game's own loader decides it
-//! ([`modtool::loading_mods`]: installed, switched on in the profile's `profile.json`, not held, its code accepted in
-//! `trust.json`; the development mods `LONGSHOT_DEV_MODS` names too), by the manifest of the one copy the loader
-//! chose. An id two copies claim is refused, never added together; a disabled or untrusted mod's manifest bounds
-//! nothing. The mods are read once a run and again after the profile's mods change (the `mods_watch` events,
-//! [`Bounds::stale`]), never at each grant. A system mod's (`system/<name>`, its `"ipc"` too) is the one the build
+//! A player's mod is bounded only when the game's start loads it, as the game's own loader decides it
+//! ([`modtool::loading_mods`]: installed, switched on in the builder's own copy of `profile.json`, taken when the
+//! game started and changed only by the builder's `set_mods`; not held, its code accepted in `trust.json`; the
+//! development mods `LONGSHOT_DEV_MODS` names too), by the manifest of the one copy the loader chose, and only as far
+//! as the player confirmed its network in the builder's own window (the trust file's `"net"`,
+//! `api::loader::trust::net_confirmed`, which the game cannot write). An id two copies claim is refused, never added
+//! together; a disabled or untrusted mod's manifest bounds nothing. The mods are read once a run and again after the
+//! profile's mods change (the `mods_watch` events, [`Bounds::stale`]), never at each grant. A system mod's (`system/<name>`, its `"ipc"` too) is the one the build
 //! embeds in the program ([`api::system_manifests`]), as the loader reads it: the game folder holds none.
 
 use net_broker::{Bound, GrantBounds};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A player's mods as the game's next start loads them: each id, its manifest (`None`: refused, two copies).
 pub type Loading = Vec<(String, Option<std::sync::Arc<api::manifest::ModManifest>>)>;
+
+/// What says the network permissions the player confirmed for a mod.
+type Confirmed = dyn Fn(&str) -> Vec<String> + Send + Sync;
 
 /// The grants' bounds: the mods the start loads, read once and again when they change.
 pub struct Bounds {
@@ -26,23 +32,35 @@ pub struct Bounds {
     cached: std::sync::Mutex<Option<Loading>>,
     /// System mods' manifests from the build ([`api::system_manifests`]); `false`: none (tests).
     pub system: bool,
+    /// The network permissions the player confirmed for a mod (the trust file's `"net"`).
+    confirmed: Box<Confirmed>,
 }
 
 /// `text` (a manifest as JSON) for `id`: what its required permissions bound (and a system mod's `"ipc"`).
 fn take(text: &[u8], id: &str, system: bool, b: &mut Bound) -> bool {
     use api::manifest::Reader;
     let Ok(m) = api::manifest::parse(text, if system { Reader::System } else { Reader::Player }) else { return false };
-    take_manifest(&m, id, system, b)
+    take_manifest(&m, id, system, None, b)
 }
 
-/// A manifest for `id`: what its required permissions bound (and a system mod's `"ipc"`).
-fn take_manifest(m: &api::manifest::ModManifest, id: &str, system: bool, b: &mut Bound) -> bool {
+/// A manifest for `id`: what its required permissions bound (and a system mod's `"ipc"`), of a player's mod only
+/// those `confirmed` names.
+fn take_manifest(
+    m: &api::manifest::ModManifest,
+    id: &str,
+    system: bool,
+    confirmed: Option<&[String]>,
+    b: &mut Bound,
+) -> bool {
     use api::bindings::Permission;
     if m.id != id {
         return false;
     }
     for p in &m.permissions {
         let p_text = p.to_string();
+        if confirmed.is_some_and(|c| !c.contains(&p_text)) {
+            continue;
+        }
         if *p == Permission::NetAny {
             b.any = true;
         } else if *p == Permission::NetLan {
@@ -76,7 +94,8 @@ impl GrantBounds for Bounds {
         let (_, m) = loading.iter().find(|(i, _)| i == id)?;
         // (two copies of one id: refused, whichever the game would say it loads)
         let m = m.as_ref()?;
-        take_manifest(m, id, false, &mut b).then_some(b)
+        let confirmed = (self.confirmed)(id);
+        take_manifest(m, id, false, Some(&confirmed), &mut b).then_some(b)
     }
 }
 
@@ -84,11 +103,21 @@ impl Bounds {
     /// The bounds of the profile `profile` (the mods its next start loads, the development mods and the build's system
     /// mods), the game's version folder `version` and the builder's cache `cache`.
     #[must_use]
-    pub fn of(profile: &Path, version: &Path, cache: &Path) -> Bounds {
+    pub fn of(
+        profile: &Path,
+        version: &Path,
+        cache: &Path,
+        list: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    ) -> Bounds {
         let dev: Vec<PathBuf> = std::env::var_os("LONGSHOT_DEV_MODS")
             .map(|v| std::env::split_paths(&v).filter(|p| p.is_absolute()).collect())
             .unwrap_or_default();
+        let trust = api::loader::trust::path(profile);
         let (profile, version, cache) = (profile.to_path_buf(), version.to_path_buf(), cache.to_path_buf());
+        let confirmed = move |id: &str| {
+            let text = std::fs::read(&trust).ok().filter(|t| t.len() < api::loader::list::LIST_MAX);
+            api::loader::trust::net_confirmed(text.as_deref(), id)
+        };
         Bounds::with(
             move || {
                 let play = |_: modtool::PlayRequest| std::process::ExitCode::FAILURE;
@@ -102,15 +131,21 @@ impl Bounds {
                     play: &play,
                     confirm: &confirm,
                 };
-                modtool::loading_mods(&cx, dev.clone())
+                let list = list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                modtool::loading_mods(&cx, dev.clone(), list)
             },
+            confirmed,
             true,
         )
     }
 
     /// Bounds over what `read` says the start loads.
-    pub fn with(read: impl Fn() -> Loading + Send + Sync + 'static, system: bool) -> Bounds {
-        Bounds { read: Box::new(read), cached: std::sync::Mutex::new(None), system }
+    pub fn with(
+        read: impl Fn() -> Loading + Send + Sync + 'static,
+        confirmed: impl Fn(&str) -> Vec<String> + Send + Sync + 'static,
+        system: bool,
+    ) -> Bounds {
+        Bounds { read: Box::new(read), cached: std::sync::Mutex::new(None), system, confirmed: Box::new(confirmed) }
     }
 
     /// The profile's mods changed (a `mods_changed` event): the next grant reads them again.
@@ -194,7 +229,19 @@ mod tests {
         )
         .unwrap();
         list(&[("mooki/chat", true), ("mooki/off", false), ("mooki/dup", true), ("mooki/packed", true)]);
-        let b = Bounds::of(&d.join("profile"), &d.join("version"), &d.join("cache"));
+        // (the trust file: the player confirmed each mod's network but mooki/off's net:*, asked below)
+        let confirm = |id: &str, net: &str| {
+            let t = std::fs::read(d.join("profile/trust.json")).ok();
+            let out = api::loader::trust::edit(t.as_deref(), id, "net", net).unwrap();
+            std::fs::write(d.join("profile/trust.json"), out).unwrap();
+        };
+        confirm("mooki/chat", r#"["net:https://chat.example.org","net.lan"]"#);
+        confirm("mooki/dup", r#"["net:*"]"#);
+        confirm("mooki/packed", r#"["net:https://api.example.org"]"#);
+        // (the builder's copy of the list: what the bounds read, never the file the game may have written since)
+        let snapshot = || Arc::new(std::sync::Mutex::new(std::fs::read(d.join("profile/profile.json")).ok()));
+        let copy = snapshot();
+        let b = Bounds::of(&d.join("profile"), &d.join("version"), &d.join("cache"), copy.clone());
         let chat = b.bound_of("mooki/chat").expect("an enabled mod's manifest");
         assert!(chat.lan && !chat.any && chat.origins == vec!["https://chat.example.org".to_owned()], "{chat:?}");
         assert!(b.bound_of("mooki/off").is_none(), "a disabled mod bounds nothing");
@@ -202,12 +249,20 @@ mod tests {
         assert!(b.bound_of("mooki/none").is_none());
         let p = b.bound_of("mooki/packed").expect("a packaged mod's manifest");
         assert_eq!(p.origins, vec!["https://api.example.org".to_owned()]);
-        // (read once: a change counts only after mods_changed)
+        // (the file written behind the builder's back changes nothing, even read again)
         list(&[("mooki/chat", false), ("mooki/off", true)]);
-        assert!(b.bound_of("mooki/chat").is_some() && b.bound_of("mooki/off").is_none(), "the run's reading kept");
+        b.stale();
+        assert!(b.bound_of("mooki/chat").is_some() && b.bound_of("mooki/off").is_none(), "the builder's copy counts");
+        // (the builder's own set_mods: its copy follows, read again)
+        *copy.lock().unwrap() = std::fs::read(d.join("profile/profile.json")).ok();
         b.stale();
         assert!(b.bound_of("mooki/chat").is_none(), "switched off");
-        assert!(b.bound_of("mooki/off").is_some_and(|x| x.any), "switched on");
+        let none = |x: Option<Bound>| x.is_none_or(|x| !x.any && !x.lan && x.origins.is_empty());
+        assert!(none(b.bound_of("mooki/off")), "switched on, its network not confirmed: none");
+        confirm("mooki/off", r#"["net:*"]"#);
+        assert!(b.bound_of("mooki/off").is_some_and(|x| x.any), "confirmed in the builder's window: its network");
+        confirm("mooki/off", "[]");
+        assert!(b.bound_of("mooki/off").is_some_and(|x| !x.any), "taken back");
         // (a system mod: the manifest the build embeds, never a folder of the game's)
         for (name, _) in api::system_manifests::SYSTEM_MANIFESTS {
             assert!(b.bound_of(&format!("system/{name}")).is_some(), "system/{name}: the build's manifest");

@@ -9,7 +9,9 @@
 //      the copy sits between two full barriers, and the pass start right after the second is left out (full_barrier's dedupe)
 //   2  as 1, and at each barrier of the game's (already a full one, with the pass ended), the indirect mesh draws up to the next
 //      barrier are converted there at once, one full barrier after their copies: those draws no longer end their passes.
-//      A draw the batch could not see (after an op that may write memory, a part's end) converts as in 1.
+//      After an op that may write memory (the scan's end) or a draw that may write memory (which drops the batch), the draws
+//      after it up to the next barrier are batched again right after it. A draw the batch could not see (a part's end)
+//      converts as in 1.
 #pragma once
 
 #include <cstddef>
@@ -57,8 +59,9 @@ struct Item {
 /// table entry nobody set is Stop)
 enum class OpKind : uint8_t {
     Stop,   // may write buffer memory on the GPU, or ends the stretch: a barrier, a dispatch, a copy, a buffer or texture clear,
-            // an event's signal or wait, a counter's report, the stream's end; and any op not known here
-    Pass,   // records no GPU write to buffers in stream order: state, binds, draws, attachment clears, uniform updates (below)
+            // an event's signal or wait, the stream's end; and any op not known here
+    Pass,   // records no GPU write to buffers in stream order: state, binds, draws, attachment clears, uniform updates, counters'
+            // resets and reports (below)
     Draw,   // an indirect mesh draw (if it has an indirect address): converted with the batch
 };
 /// The opcodes the table answers: rx_nvn.h's NOP_COUNT_ must not pass it (vk_replay.cpp asserts it); an op at or past it is Stop

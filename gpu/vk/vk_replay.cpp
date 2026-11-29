@@ -1862,17 +1862,21 @@ bool buf_unchanged(int32_t stage, int32_t index, uint64_t addr, uint64_t size, i
 std::atomic<int64_t> st_mc_stops[mesh_conv::kStops];
 std::atomic<int64_t> st_mc_stop_ops[64];
 thread_local const uint8_t* mesh_rescan_at = nullptr;   // (the op the last scan ended at, with mesh draws after it: replay())
-/// Right after a barrier of the game's (the pass ended, a full barrier recorded), or right after the op that ended the scan
-/// before with indirect mesh draws after it (a counter's report, an event's wait, a dispatch, a copy: replay() once the op is
-/// recorded): the indirect mesh draws from next up to the next barrier, the first op that may write buffer memory or the
-/// stream's end, converted here at once (vk_draw.cpp mesh_conv_batch: after a full barrier, which leaves out itself after the
+/// Right after a barrier of the game's (the pass ended, a full barrier recorded), right after the op that ended the scan
+/// before with indirect mesh draws after it (an event's wait, a dispatch, a copy: replay() once the op is recorded), or right
+/// after a draw that may write memory dropped the batch (replay(), the same): the indirect mesh draws from next up to the next
+/// barrier, the first op that may write buffer memory or the stream's end, converted here at once (vk_draw.cpp mesh_conv_batch: after a full barrier, which leaves out itself after the
 /// game's)
 void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end, bool after_op = false) {
     mesh_rescan_at = nullptr;
     if (!mesh_conv_batching()) return mesh_conv_batch(cmd, nullptr, 0);
     // (records no GPU write to buffer memory in stream order: state, binds, draws (one whose program writes memory drops the
     // batch as it is drawn: vk_draw.cpp), attachment clears (images), uniform updates (kept in the replay's list, written to
-    // memory at the recording's end), counters' resets, render conditions (read on the CPU))
+    // memory at the recording's end), counters' resets and reports, render conditions (read on the CPU). A report is written
+    // on the CPU as it is replayed (NOP_REPORT_COUNTER): the batch's copies and the draws that take from it are in one command
+    // buffer (mesh_conv::Batch::take), so both read what the CPU wrote while it was recorded. Stopped at, the occlusion pass's
+    // reports, ~200 a frame in Kokiri Forest, cut the batch at each: every indirect mesh draw after one was converted in a
+    // batch of its own, its pass ended for it: 25 batches a frame, 6 with reports passed over (Apple M5, Borealis))
     static constexpr uint32_t pass_ops[] = {NOP_BEGIN, NOP_JUMP, NOP_CALL, NOP_UPDATE_UB, NOP_SET_RT, NOP_CLEAR_COLOR,
                                             NOP_CLEAR_DS, NOP_VIEWPORTS, NOP_SCISSOR, NOP_DEPTH_RANGE, NOP_BIND_PROGRAM,
                                             NOP_BIND_STATE, NOP_BIND_VATTR, NOP_BIND_VSTREAM, NOP_BIND_VBUF, NOP_BIND_UBO,
@@ -1880,7 +1884,7 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
                                             NOP_DRAW_IDX, NOP_SET_TEX_POOL, NOP_SET_SAMP_POOL, NOP_COPY_STRIDE, NOP_BLEND_COLOR,
                                             NOP_BIND_IMG, NOP_RESET_COUNTER, NOP_DEPTH_CLAMP, NOP_RENDER_ENABLE,
                                             NOP_RASTER_DISCARD, NOP_RENDER_COND, NOP_PRIMITIVE_RESTART, NOP_BIND_BUFS,
-                                            NOP_DRAW_INDIRECT, NOP_PUSH_CONST};
+                                            NOP_DRAW_INDIRECT, NOP_PUSH_CONST, NOP_REPORT_COUNTER};
     // (each op's kind in a table made from the list at compile time: the scan looks an op up, it does not walk the list)
     static_assert(NOP_COUNT_ <= mesh_conv::kOpTable, "mesh_conv.h kOpTable: an op past it would be Stop");
     static constexpr mesh_conv::Ops ops =
@@ -2432,6 +2436,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         // (RX_VK_MESH_CONV=2: the op that ended the last scan, with indirect mesh draws after it before the next barrier, is
         // recorded, and the part's end if any: those draws converted here at once, after a full barrier of their own)
         if (p == mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);
+        // (a draw that may write memory dropped the batch: the indirect mesh draws after it batched again here, after it, at
+        // the cost of one pass end, not converted one by one at a pass end each)
+        else if (mesh_batch_take_dropped()) mesh_conv_at_barrier(cmd, p + h.size, end, true);
         p += h.size;
     }
 }

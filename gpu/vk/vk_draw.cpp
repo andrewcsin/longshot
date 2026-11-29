@@ -9773,10 +9773,12 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
 }
 /// (draw(), dispatch()) GPU work that may write buffer memory is recorded: the batch's counts, read before it, may not be the
 /// draws' any more. Its draws not yet drawn convert one by one again
+thread_local bool mesh_batch_dropped = false;   // (mesh_batch_take_dropped)
 void mesh_batch_drop() {
     if (!mesh_batch.live()) return;
     st_mc[kMcDropped].fetch_add((int64_t)(mesh_batch.e.size() - mesh_batch.next), std::memory_order_relaxed);
     mesh_batch.clear();
+    mesh_batch_dropped = true;
 }
 void mesh_conv_begin_recording() {
     static const int env = std::clamp(env_int("RX_VK_MESH_CONV", 2), 0, 2);
@@ -9784,8 +9786,10 @@ void mesh_conv_begin_recording() {
     const int v = host && host->ab_value ? host->ab_value("RX_VK_MESH_CONV", env) : env;
     mesh_mode = std::clamp(v, 0, 2);
     mesh_batch.clear();
+    mesh_batch_dropped = false;
 }
 } // namespace
+bool mesh_batch_take_dropped() { return std::exchange(mesh_batch_dropped, false); }
 /// (vk_replay.cpp) RX_VK_MESH_CONV=2 on a GPU with mesh shaders: the replay scans after each barrier of the game's
 bool mesh_conv_batching() { return mesh_mode >= 2 && dev.mesh_shader && !mesh_args_rewrite(); }
 /// this recording's RX_VK_MESH_CONV (the recording thread's)

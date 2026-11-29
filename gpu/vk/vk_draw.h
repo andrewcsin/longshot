@@ -89,6 +89,9 @@ void clear_stats(int64_t* clears, int64_t* masked);
 bool mesh_conv_batching();
 int mesh_conv_mode();
 void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n);
+/// (vk_replay.cpp replay(), after each op) whether the op just recorded dropped the batch (a dispatch, a draw that may write
+/// memory), once: the draws after it are then batched again right after it, not converted one by one
+bool mesh_batch_take_dropped();
 void mesh_conv_stats(int64_t out[7]);
 struct TurfActorSnapshot {
     float position[3]{};

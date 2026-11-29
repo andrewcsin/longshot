@@ -44,6 +44,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -411,7 +412,7 @@ def cmd_vk(a):
     if not os.path.isfile(so):
         die("no %s after the build" % so)
     if common.WINDOWS:
-        check_dll_exports(so, env)
+        check_dll_exports(so)
     else:
         # (a renderer function left in an anonymous namespace is an undefined symbol: the game finds no renderer, opens no window)
         nm = subprocess.run("nm -D --undefined-only '%s' | c++filt | grep mkwvk" % so, shell=True, capture_output=True, text=True)
@@ -438,7 +439,7 @@ def cmd_d3d12(a):
     queued("d3d12-" + pack_name(), "light", [sys.executable, "-I", "gpu/d3d12/build.py", "--out", work] + jobs, env)
     if not os.path.isfile(dll):
         die("no %s after the build" % dll)
-    check_dll_exports(dll, env)
+    check_dll_exports(dll)
     say("renderer: %s (export checked)" % dll)
     if a.copy_to:
         bin_dir = os.path.join(a.copy_to, "bin")
@@ -451,35 +452,53 @@ def cmd_d3d12(a):
     return 0
 
 
-def dll_exports(text):
-    """The names in llvm-objdump -p's export table (its lines "  <ordinal> 0x<RVA> <name>" after "Export Table:")"""
-    names, inside = set(), False
-    for line in text.splitlines():
-        if line.startswith("Export Table:"):
-            inside = True
-        elif inside and line.strip() and not line.startswith((" ", "\t")):
-            inside = False
-        elif inside:
-            w = line.split()
-            if len(w) >= 3 and w[0].isdigit() and w[1].lower().startswith("0x"):
-                names.add(w[-1])
-    return names
+def dll_exports(path):
+    """The names in a PE32+ DLL's export table, read from the file itself (tools.lock's llvm-mingw has no llvm-objdump):
+    the optional header's export directory, its name pointers, each an RVA mapped to the file through the section that
+    holds it. ValueError or struct.error for a file that is not such a DLL"""
+    with open(path, "rb") as f:
+        d = f.read()
+
+    def u16(o):
+        return struct.unpack_from("<H", d, o)[0]
+
+    def u32(o):
+        return struct.unpack_from("<I", d, o)[0]
+
+    pe = u32(0x3C)
+    if d[:2] != b"MZ" or d[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("not a PE file")
+    sections, opt_size, opt = u16(pe + 6), u16(pe + 20), pe + 24
+    if u16(opt) != 0x20B:
+        raise ValueError("not a 64-bit (PE32+) image")
+    if u32(opt + 108) < 1 or not u32(opt + 112):   # (NumberOfRvaAndSizes, the export directory's RVA)
+        return set()
+    spans = [struct.unpack_from("<IIII", d, opt + opt_size + 40 * i + 8) for i in range(sections)]   # (size, RVA, raw size, offset)
+
+    def at(rva):
+        for size, va, raw_size, offset in spans:
+            if va <= rva < va + max(size, raw_size):
+                return rva - va + offset
+        raise ValueError("RVA 0x%x is in no section" % rva)
+
+    e = at(u32(opt + 112))
+    names = at(u32(e + 32))
+    out = set()
+    for i in range(u32(e + 24)):
+        s = at(u32(names + 4 * i))
+        out.add(d[s:d.index(b"\0", s)].decode("ascii", "replace"))
+    return out
 
 
-def check_dll_exports(dll, env):
+def check_dll_exports(dll):
     """(Windows) the DLL exports the renderer's entry points. An undefined symbol fails the link there, so nm's check has
     nothing to find; an entry point without __declspec(dllexport) is a DLL the game finds no renderer in"""
-    mingw = env.get("LONGSHOT_MINGW", "")
-    objdump = os.path.join(mingw, "bin", "llvm-objdump.exe") if mingw else ""
-    objdump = objdump if os.path.isfile(objdump) else shutil.which("llvm-objdump")
-    if not objdump:
-        die("no llvm-objdump to check %s's exports with (LONGSHOT_MINGW's bin)" % dll)
-    r = subprocess.run([objdump, "-p", dll], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    missing = [n for n in RENDERER_EXPORTS if n not in dll_exports(r.stdout)]
-    if r.returncode or missing:
-        die("%s does not export %s: the game would find no renderer%s" % (
-            os.path.basename(dll), ", ".join(missing or RENDERER_EXPORTS),
-            " (%s)" % r.stderr.strip()[-300:] if r.returncode else ""))
+    try:
+        missing = [n for n in RENDERER_EXPORTS if n not in dll_exports(dll)]
+    except (OSError, ValueError, struct.error) as e:
+        die("%s: its export table could not be read (%s)" % (dll, e))
+    if missing:
+        die("%s does not export %s: the game would find no renderer" % (os.path.basename(dll), ", ".join(missing)))
 
 
 def cmd_env(a):

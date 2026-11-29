@@ -473,7 +473,7 @@ class Windows(OnSystem):
             self.assertEqual(mode, "light")
             self.assertEqual(cmd, [sys.executable, "-I", "gpu/d3d12/build.py", "--out", work] +
                              (["--jobs", "4"] if "LONGSHOT_JOBS" in env else []))
-            exports.assert_called_once_with(os.path.join(work, "longshot_d3d12.dll"), env)
+            exports.assert_called_once_with(os.path.join(work, "longshot_d3d12.dll"))
             if dst:
                 with open(os.path.join(dst, "longshot_d3d12.dll")) as f:
                     self.assertEqual(f.read(), "built")

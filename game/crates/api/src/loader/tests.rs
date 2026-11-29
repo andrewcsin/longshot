@@ -579,6 +579,32 @@ fn a_switch_while_the_game_runs_never_starts_a_mod_that_waits_for_its_permission
     );
 }
 
+/// In a game the sandbox did not confine, a switch's pass starts no player's script: two listed mods held by the
+/// sandbox (`Cannot`), one switched off while the game runs; the other stays held, never started.
+#[test]
+fn a_switch_in_a_game_not_confined_never_starts_a_held_script() {
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a/one", "a/two"] {
+        disk.put(format!("/p/mods/{id}/mod.toml"), script_mod(id, ""));
+        disk.put(format!("/p/mods/{id}/main.js"), "");
+    }
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/one","on":true},{"id":"a/two","on":true}]}"#);
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(LoaderConfig { confined: || false, ..config(&disk, &[]) });
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    let one = l.row("a/one").expect("its row");
+    assert_eq!(l.rows()[one].state, State::Cannot, "held by the sandbox: {}", l.rows()[one].why);
+    l.tab().edit(Edit::Switch { id: "a/two".into(), on: false });
+    l.frame(&main, &mut services, &mut s);
+    l.frame(&main, &mut services, &mut s);
+    assert_eq!(l.rows()[one].state, State::Cannot, "a/one still held: {}", l.rows()[one].why);
+    assert!(s.started.is_empty() && !s.calls.iter().any(|c| c.starts_with("start")), "nothing started: {:?}", s.calls);
+}
+
 #[test]
 fn a_native_built_in_mod_switched_off_hides_its_rows_and_keeps_their_values() {
     let disk = Arc::new(MemDisk::new());

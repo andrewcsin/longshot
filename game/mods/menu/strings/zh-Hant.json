@@ -38,6 +38,7 @@
  "AMD's smaller FSR 4 network. On a GPU AMD already runs Lite on, this setting does nothing.": "AMD 較小的 FSR 4 網路。在 AMD 已使用 Lite 的 GPU 上，此設定沒有作用。",
  "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.": "AMD的方案，從較小的3D畫面放大，可在任何GPU上執行：以AMD自己的著色器建置。目前自行移動的物體可能會有拖影。",
  "ASTC as RGBA8": "ASTC以RGBA8",
+ "Accessibility": "無障礙",
  "Adjust capture for Longshot only; system volume is unchanged. Use the microphone test to see live levels while adjusting gain. Changes apply to new samples.": "僅調整 Longshot 的擷取訊號，不改變系統音量。調整增益時可透過麥克風測試查看即時電平。變更僅對新取樣生效。",
  "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch. Works with Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4. Shown beside it: whether the connected pad has one.": "在遊戲使用體感的場合，像在Switch上一樣用控制器的陀螺儀瞄準和觀看。支援Switch Pro控制器、Switch模式下的控制器、DualSense和DualShock 4。旁邊會顯示已連接的控制器是否有陀螺儀。",
  "All sound": "全部聲音",

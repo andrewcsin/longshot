@@ -279,7 +279,7 @@ export default {
     assert.deepEqual(keys("controls"), ["invert_camera_y", "motion", "walk_mode", "sprint", "controls_page",
       "menu_shortcut"], "before the link, each in its order");
     assert.deepEqual(keys("graphics"), ["resolution", "dlss5_settings", "framegen", "screen", "vsync", "crt_filter", "hdr", "hdr",
-      "post_processing", "detail", "sim_turf_settings", "gpu"], "at its section's end (the headings are the layout's)");
+      "accessibility", "post_processing", "detail", "sim_turf_settings", "gpu"], "at its section's end (the headings are the layout's)");
     assert.equal(out.find((d) => d.key === "crt_filter")?.section, "screen", "in that section");
     assert.deepEqual(keys("gameplay").slice(-2), ["discord_settings", "area_name_banner"], "at its tab's end");
     assert.ok(!out.some((d) => d.key === "lost"), "a page the menu has not: not shown");

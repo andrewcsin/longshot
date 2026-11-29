@@ -38,6 +38,7 @@
  "AMD's smaller FSR 4 network. On a GPU AMD already runs Lite on, this setting does nothing.": "AMD의 더 작은 FSR 4 네트워크. AMD가 이미 Lite를 사용하는 GPU에서는 이 설정이 아무 효과가 없습니다.",
  "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.": "AMD 업스케일러로, 더 작은 3D에서 확대하며 모든 GPU에서 작동합니다. AMD 자체 셰이더로 만들어졌습니다. 스스로 움직이는 물체는 당분간 잔상이 남을 수 있습니다.",
  "ASTC as RGBA8": "ASTC를 RGBA8로",
+ "Accessibility": "접근성",
  "Adjust capture for Longshot only; system volume is unchanged. Use the microphone test to see live levels while adjusting gain. Changes apply to new samples.": "Longshot의 캡처만 조정하며 시스템 음량은 바뀌지 않습니다. 게인을 조정하는 동안 마이크 테스트로 레벨을 확인하세요. 변경 사항은 새 샘플에 적용됩니다.",
  "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch. Works with Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4. Shown beside it: whether the connected pad has one.": "Switch처럼 게임이 모션을 사용하는 곳에서 컨트롤러의 자이로로 조준하고 둘러봅니다. Switch Pro 컨트롤러, Switch 모드의 패드, DualSense, DualShock 4에서 작동합니다. 옆에는 연결된 패드에 자이로가 있는지 표시됩니다.",
  "All sound": "모든 소리",

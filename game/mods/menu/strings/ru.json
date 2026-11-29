@@ -38,6 +38,7 @@
  "AMD's smaller FSR 4 network. On a GPU AMD already runs Lite on, this setting does nothing.": "Меньшая сеть FSR 4 от AMD. На GPU, где AMD уже использует Lite, эта настройка ничего не делает.",
  "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.": "От AMD, из 3D меньшего размера, на любом GPU: собран из собственных шейдеров AMD. Объекты, движущиеся сами по себе, пока могут оставлять шлейф.",
  "ASTC as RGBA8": "ASTC как RGBA8",
+ "Accessibility": "Специальные возможности",
  "Adjust capture for Longshot only; system volume is unchanged. Use the microphone test to see live levels while adjusting gain. Changes apply to new samples.": "Настраивает захват только для Longshot; системная громкость не меняется. Используйте проверку микрофона, чтобы видеть уровни при настройке усиления. Изменения применяются к новым отсчётам.",
  "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch. Works with Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4. Shown beside it: whether the connected pad has one.": "Прицеливание и обзор гироскопом контроллера там, где игра использует движение, как на Switch. Работает с контроллерами Switch Pro и геймпадами в режиме Switch, DualSense и DualShock 4. Рядом показано, есть ли гироскоп у подключённого геймпада.",
  "All sound": "Весь звук",

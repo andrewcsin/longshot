@@ -141,8 +141,8 @@ void turf_clip_mesh(VkCommandBuffer cmd, const TurfPopulation& population) {
     full_barrier(cmd, "barrier (after turf mesh limit)");
 }
 
-bool turf_populate(VkCommandBuffer cmd, const NvnState& s, const Stage& stage, uint64_t indirect, uint32_t& budget,
-                   TurfPopulation& population) {
+bool turf_populate(VkCommandBuffer cmd, const NvnState& s, const Stage& stage, uint64_t indirect,
+                   const TurfActorSnapshot& turf_actor, uint32_t& budget, TurfPopulation& population) {
     const auto& descriptors = stage.info.storage_buffers_descriptors;
     const auto input = std::find_if(descriptors.begin(), descriptors.end(), [](const auto& d) {
         return Shader::IsSimTurfStorage(d) && !(d.cbuf_offset & Shader::kSimTurfStoragePool);
@@ -156,8 +156,8 @@ bool turf_populate(VkCommandBuffer cmd, const NvnState& s, const Stage& stage, u
     const uint64_t prefix = indirect & (align - 1);
     const BufferRef header = gpu_buffer_bind(indirect - prefix, prefix + Shader::Optimization::kSimTurfListHeader, true);
     if (!header || header.offset % dev.props.limits.minStorageBufferOffsetAlignment) return false;
-    float actor[3]{};
-    const bool actor_valid = host->turf_actor_position && host->turf_actor_position(actor);
+    const auto& actor = turf_actor.position;
+    const bool actor_valid = turf_actor.valid;
     SimTurfPrivate list{false, Shader::Optimization::kSimTurfBladeCap};
     {
         std::lock_guard lock(sim_turf_mu);

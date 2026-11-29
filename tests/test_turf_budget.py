@@ -21,9 +21,16 @@ DRIVER = r"""
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
 #include "sim_turf_population.h"
 using uint = unsigned;
 @CONSTANTS@
@@ -39,8 +46,10 @@ struct {
 float clamp(float x, float lo, float hi) { return std::clamp(x, lo, hi); }
 float max(float a, float b) { return std::max(a, b); }
 @SHADER@
+@SNAPSHOT@
 
 int main() {
+    snapshot_test::check();
     pc = {80, 10000000, 0.25f};
     for (float reach : {64.0f, 100.0f}) {
         assert(density_at(0.0f) == 80.0f);
@@ -156,8 +165,85 @@ int main() {
 }
 """
 
+SNAPSHOT_DRIVER = r"""
+namespace mkwvk::cxx_escape {
+void spawn_needed(const char*, void(*)()) {}
+}
+namespace snapshot_test {
+@ACTOR@;
+enum JobKind { JOB_SUBMIT };
+struct nvn_tex {};
+struct nvn_view {};
+struct nvn_samp_par {};
+struct nvn_prog {};
+@JOB@;
 
-def check_replay_snapshot():
+float live_x = 0;
+bool live_valid = false;
+bool actor_path = true, asynchronous = false, ordered = true;
+int reads = 0;
+int read_actor(float position[3]) {
+    reads++;
+    if (!live_valid) return 0;
+    position[0] = live_x;
+    position[1] = live_x + 1;
+    position[2] = live_x + 2;
+    return 1;
+}
+struct Host { int (*turf_actor_position)(float[3]) = read_actor; } test_host, *host = &test_host;
+bool sim_turf_pools_on() { return actor_path; }
+bool async_on() { return asynchronous; }
+bool sync_waits_on() { return ordered; }
+struct FpsRender {};
+struct ReplayPin {};
+std::mutex sync_order_mu, submit_order_mu;
+std::map<uint64_t, uint64_t> q_last, value_queue;
+uint64_t q_values = 0;
+void memory_capture_submit() { live_x += 100; live_valid = false; }
+uint64_t memory_check_capture_seq() { return 0; }
+void memory_check_expect_capture(uint64_t) {}
+void gf_note_value(uint64_t) {}
+void sync_watch() {}
+void update_blocked() {}
+void bh_note_waits(const uint64_t*, int) {}
+TurfActorSnapshot synchronous_snapshot;
+void submit_job(std::vector<uint64_t>&, uint64_t, uint64_t, const TurfActorSnapshot& snapshot) {
+    synchronous_snapshot = snapshot;
+}
+void do_submit(const uint64_t*, int, const TurfActorSnapshot& snapshot) { synchronous_snapshot = snapshot; }
+Job pending{JOB_SUBMIT};
+void enqueue(Job job) { pending = std::move(job); }
+@SUBMIT@
+
+void check() {
+    const uint64_t commands = 123;
+    live_x = 10;
+    live_valid = true;
+    submit_q(&commands, 1, 7);
+    assert(synchronous_snapshot.valid && synchronous_snapshot.position[0] == 10 &&
+           synchronous_snapshot.position[1] == 11 && synchronous_snapshot.position[2] == 12);
+    ordered = false;
+    live_x = 20;
+    live_valid = true;
+    submit_q(&commands, 1, 7);
+    assert(synchronous_snapshot.valid && synchronous_snapshot.position[0] == 20);
+    asynchronous = true;
+    live_x = 30;
+    live_valid = true;
+    submit_q(&commands, 1, 7);
+    const Job first = std::move(pending);
+    submit_q(&commands, 1, 7);
+    assert(first.turf_actor.valid && first.turf_actor.position[0] == 30 && first.handles[0] == commands);
+    assert(!pending.turf_actor.valid);
+    actor_path = false;
+    submit_q(&commands, 1, 7);
+    assert(reads == 4 && !pending.turf_actor.valid);
+}
+}
+"""
+
+
+def cut_replay_snapshot():
     replay = (RENDERER / "vk_replay.cpp").read_text(encoding="utf-8")
     draw = (RENDERER / "vk_draw.cpp").read_text(encoding="utf-8")
     turf = (RENDERER / "sim_turf_dispatch.h").read_text(encoding="utf-8")
@@ -179,14 +265,18 @@ def check_replay_snapshot():
     ):
         if any(marker not in source for marker in markers):
             raise SystemExit(f"FAIL: actor turf snapshot is missing from {name}")
-    print("PASS: actor turf position follows the submitted work")
+    header = (RENDERER / "vk_draw.h").read_text(encoding="utf-8")
+    capture = block(replay, "TurfActorSnapshot capture_turf_actor(")
+    return (SNAPSHOT_DRIVER.replace("@ACTOR@", block(header, "struct TurfActorSnapshot {"))
+            .replace("@JOB@", block(replay, "struct Job {"))
+            .replace("@SUBMIT@", capture + "\n" + submit))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="clang++")
     args = parser.parse_args()
-    check_replay_snapshot()
+    snapshot = cut_replay_snapshot()
     source = SHADER.read_text(encoding="utf-8")
     constants = "\n".join(line for line in source.splitlines()
                           if line.startswith(("const uint ring_capacity ", "const uint dither_bins ",
@@ -197,7 +287,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="turf-budget-") as tmp:
         src = Path(tmp) / "budget.cpp"
         exe = Path(tmp) / ("budget.exe" if os.name == "nt" else "budget")
-        src.write_text(DRIVER.replace("@CONSTANTS@", constants).replace("@SHADER@", functions), encoding="utf-8")
+        src.write_text(DRIVER.replace("@CONSTANTS@", constants).replace("@SHADER@", functions)
+                       .replace("@SNAPSHOT@", snapshot), encoding="utf-8")
         env = os.environ.copy()
         env["PATH"] = str(Path(args.cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
         subprocess.run([args.cxx, "-std=c++20", "-O2", "-I", str(RENDERER), str(src), "-o", str(exe)], check=True, env=env)

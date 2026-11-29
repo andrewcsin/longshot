@@ -455,7 +455,7 @@ struct SimTurfPrivate {
     VmaAllocation mem = nullptr;
     uint64_t size = 0;   // the exact descriptor range: address prefix, header, then capacity() records
     uint64_t rings = 0;
-    uint32_t actor_growth_target = 0;
+    uint64_t retry_growth_at_frame = 0;
     sim_turf_capacity::Policy policy;
     // Keep at least the game's capacity ready for the first frame in an area with turf.
     SimTurfPrivate(bool pool, uint32_t maximum)
@@ -526,6 +526,8 @@ bool sim_turf_resize(SimTurfPrivate& g, bool pool, uint64_t salign) {
         !create_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                          (rings ? VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0), buf, mem)) {
         g.policy.install_failed();
+        // Keep the existing allocation and retry persistent demand after a cooldown.
+        g.retry_growth_at_frame = texture_frame_no() + 1 + 120;
         return false;
     }
     sim_turf_retire(g);
@@ -544,10 +546,10 @@ void sim_turf_grow_actor(const SimTurfSample* samples, uint32_t demand) {
     const uint32_t target = static_cast<uint32_t>(std::min<uint64_t>(
         UINT32_MAX, (demand + uint64_t(demand) / 8 + step - 1) & ~(step - 1)));
     std::lock_guard lock(sim_turf_mu);
+    const uint64_t frame = texture_frame_no() + 1;
     for (size_t i = 0; i < 3; ++i) {
         for (auto& list : sim_turf_private[samples[i].pool]) {
-            if (list.addr != samples[i].addr || demand <= list.policy.target() || target <= list.actor_growth_target) continue;
-            list.actor_growth_target = target;
+            if (list.addr != samples[i].addr || demand <= list.policy.target() || frame < list.retry_growth_at_frame) continue;
             list.policy.reserve(target);
         }
     }
@@ -12579,7 +12581,8 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
-void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
+void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,
+              const TurfActorSnapshot& turf_actor) {
     PROF(PROF_DISPATCH);
     mesh_batch_drop();   // (RX_VK_MESH_CONV=2: it may write the counts of the draws after it)
     DispatchClock dclock;
@@ -12875,7 +12878,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (sim_turf_pools_on() && !p.stages.empty()) {
         const Stage& stage = p.stages[0];
         if (std::find(std::begin(kSimTurfPoolKeys), std::end(kSimTurfPoolKeys), p.key) != std::end(kSimTurfPoolKeys) &&
-            (!indirect || !turf_populate(cmd, s, stage, indirect, actor_budget, population))) {
+            (!indirect || !turf_populate(cmd, s, stage, indirect, turf_actor, actor_budget, population))) {
             static std::atomic<bool> reported{false};
             if (!reported.exchange(true)) logf("vk: actor turf population did not receive a matching terrain list");
             SKIP_HERE();

@@ -208,8 +208,8 @@ pub fn make(s: &Settings, root: &Path, work: &Path, cache: &Path, out: &Path, r:
     r.log(NOTICE);
     // ---- 1, 2: AMD's DLL and license, fsr4up-vk's sources (the cache's files, linked into the sources' layout)
     let dir = cache.join("runtimes");
-    let dll = runtimes::cached(&dir, runtimes::FSR_REPO, &runtimes::FSR_UPSCALER, out, r)?;
-    let amd_license = runtimes::cached(&dir, runtimes::FSR_REPO, &runtimes::FSR_LICENSE, out, r)?;
+    let dll = runtimes::cached_fsr(&dir, &runtimes::FSR_UPSCALER, out, r)?;
+    let amd_license = runtimes::cached_fsr(&dir, &runtimes::FSR_LICENSE, out, r)?;
     let src = dir.join(format!("fsr4up-vk-{}", &REPO.1[..12]));
     for file in FILES {
         let from = runtimes::cached(&dir, REPO, file, out, r)?;

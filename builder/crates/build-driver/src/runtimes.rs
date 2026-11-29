@@ -37,8 +37,7 @@ pub enum Vendor {
 /// NVIDIA's DLSS SDK, v310.9.16.
 const DLSS_REPO: (&str, &str) = ("NVIDIA/DLSS", "9981c6350dc58c0ce21f024fd65e31e851c31689");
 /// AMD's FidelityFX SDK v2.4.0: FSR 4.1.2.
-pub(crate) const FSR_REPO: (&str, &str) =
-    ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
+const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
 /// Intel's XeSS, main after v3.0.2: libxess.dll 2.0.2.68 (third_party/xess's headers' commit).
 const XESS_REPO: (&str, &str) = ("intel/xess", "de0fb9c1c510661c571164e1418ceca8101dab69");
 
@@ -473,6 +472,12 @@ pub(crate) fn cached(dir: &Path, repo: (&str, &str), file: &File, out: &Path, r:
     }
     fsx::rename(&part, &at).at(&at)?;
     Ok(at)
+}
+
+/// A file of AMD's FSR pin in the cache ([`cached`] of AMD's repository): the DLL and the license a Linux build's
+/// `--build-fsr4-linux` reads ([`FSR_UPSCALER`], [`FSR_LICENSE`]; crate::fsr4_linux).
+pub(crate) fn cached_fsr(dir: &Path, file: &File, out: &Path, r: &Reporter) -> Result<PathBuf> {
+    cached(dir, FSR_REPO, file, out, r)
 }
 
 /// Where a DLSS runtime goes in the game folder.

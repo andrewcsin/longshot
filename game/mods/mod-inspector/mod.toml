@@ -24,6 +24,7 @@ help = "Opens every mod's state, time, memory, faults and log over the whole scr
 [[settings]]
 id = "overlay"
 type = "toggle"
-label = "Corner line"
+label = "Mod inspector corner line"
 default = false
 help = "A line in the screen's corner, always shown: the mods' script time and their faults."
+place = { tab = "debug", section = "developer", order = 900 }

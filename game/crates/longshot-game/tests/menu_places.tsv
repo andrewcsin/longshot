@@ -18,6 +18,10 @@ hud_minimap_scale	system/widescreen	graphics	screen	69	fullscreen_monitor
 reset_hud_placement	system/widescreen	graphics	screen	70	fullscreen_monitor	
 shadow_resolution	system/shadows	graphics	detail	0	grass_distance	
 shadow_steady_fit	system/shadows	graphics	detail	10	shadow_resolution	
+tree_shadow_smoothing	system/shadows	graphics	detail	20	shadow_steady_fit	
+tree_shadow_radius	system/shadows	graphics	detail	30	tree_shadow_smoothing	
+character_shadow_bias	system/shadows	graphics	detail	40	tree_shadow_radius	
+sun_shadow_bias	system/shadows	graphics	detail	50	character_shadow_bias	
 hdr	system/hdr	graphics	hdr	10		
 hdr_paper_white	system/hdr	graphics	hdr	20		
 hdr_peak_brightness	system/hdr	graphics	hdr	30		
@@ -79,3 +83,9 @@ sim_turf_density	system/grass	sim_turf_settings		30
 sim_turf_minimum_blades	system/grass	sim_turf_settings		40		
 sim_turf_far_power	system/grass	sim_turf_settings		50		
 sim_turf_reset_area	system/grass	sim_turf_settings		70		
+text	system/discord	discord_settings		10		
+image	system/discord	discord_settings		20		
+imageText	system/discord	discord_settings		30		
+appId	system/discord	discord_settings		40		
+modsMaySet	system/discord	discord_settings		50		
+overlay	system/mod-inspector	debug	developer	900		

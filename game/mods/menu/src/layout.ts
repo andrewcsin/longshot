@@ -96,6 +96,8 @@ export const TABS: readonly Panel[] = [
     "game_speed",
     "game_language",
     "menu_language",
+    { link: "discord_settings", opens: "discord_settings", label: "Discord status",
+      help: "Opens the Discord status page: the status's text, its picture and the picture's text, the Discord application it shows as, and whether other mods may set it. The Discord status mod's switch is its line on the Mods tab." },
     "bug_report",
     "restart",
     "quit",
@@ -245,6 +247,8 @@ export const PAGES: readonly Panel[] = [
     "sim_turf_far_power_multiplier",
     "sim_turf_far_power",
     "sim_turf_reset_area",
+  ] },
+  { key: "discord_settings", label: "Discord status", entries: [
   ] },
   { key: "controls_page", label: "Controls", entries: [
     "layout_preset",

@@ -1,4 +1,4 @@
-//! The control bridge's endpoint, the builder's (docs/dev/reference/control-bridge.md): with `HOS_CONTROL` set, the
+//! The control bridge's endpoint, the builder's (docs/dev/reference/control-bridge.md): with `HOS_CONTROL` set ([`path_for`]), the
 //! builder listens where it names, and hands each client's connection to the game over the game's channel
 //! (`{"event":"control_client"}`: Linux the socket beside the frame, Windows the pipe's handle duplicated into the
 //! game, `"handle"`). The game speaks the bridge's protocol on it as before (host/control.c, `hos_control_adopt`);
@@ -12,8 +12,54 @@
 //!   remote clients refused, the first instance the builder's; each client's instance overlapped, as the game reads
 //!   it.
 
-/// What the game's environment is told: the builder listens, the game only takes the clients it hands over.
+/// What the game's environment is told, at every start through the builder: the builder listens (when anything
+/// does), the game only takes the clients it hands over and never listens itself.
 pub const BY_BUILDER_VAR: &str = "LONGSHOT_CONTROL_BY_BUILDER";
+
+/// `HOS_CONTROL` as the game started by `cmd` would take it (host/hos_main.c load_longshot_env): its environment
+/// first, else its file of switches (`HOS_ENV_FILE`'s, else the profile's `longshot_env.txt`, else the game folder's
+/// `config/` one or its own; a player's file gives only a name with no `/` or `\`). A relative path is the game's
+/// working folder's (`cmd`'s, else its program's). `None` when unset, empty or `0`.
+#[must_use]
+pub fn path_for(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    let get = |name: &str| -> Option<std::ffi::OsString> {
+        match cmd.get_envs().find(|(k, _)| *k == name) {
+            Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
+            None => std::env::var_os(name),
+        }
+        .filter(|v| !v.is_empty())
+    };
+    let program = Path::new(cmd.get_program());
+    let value = get("HOS_CONTROL").or_else(|| {
+        let (file, any) = if let Some(f) = get("HOS_ENV_FILE") {
+            (PathBuf::from(f), true)
+        } else {
+            let mut at: Vec<PathBuf> = get("LONGSHOT_PROFILE").map(|p| PathBuf::from(p).join("longshot_env.txt")).into_iter().collect();
+            if let Some(d) = program.parent() {
+                at.extend([d.join("config/longshot_env.txt"), d.join("longshot_env.txt")]);
+            }
+            (at.into_iter().find(|p| p.exists())?, false)
+        };
+        let text = std::fs::read_to_string(file).ok()?;
+        text.lines().find_map(|line| {
+            let line = line.trim_start_matches('\u{feff}').trim();
+            let (name, value) = line.split_once('=').filter(|_| !line.starts_with('#'))?;
+            let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
+            (name.trim() == "HOS_CONTROL" && !value.is_empty() && (any || !value.contains(['/', '\\'])))
+                .then(|| value.into())
+        })
+    })?;
+    if value == "0" {
+        return None;
+    }
+    let p = PathBuf::from(value);
+    if cfg!(windows) || p.is_absolute() {
+        return Some(p);
+    }
+    let cwd = cmd.get_current_dir().map(Path::to_path_buf).or_else(|| program.parent().map(Path::to_path_buf))?;
+    Some(cwd.join(p))
+}
 
 /// A client's connection, for the game: Linux its socket; Windows its pipe instance.
 pub type Client = std::fs::File;

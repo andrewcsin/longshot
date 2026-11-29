@@ -22,7 +22,6 @@ pub mod broker;
 pub mod build;
 pub mod channel;
 pub mod clashes;
-pub mod control;
 pub mod folder;
 pub mod hle;
 pub mod layout;

@@ -85,30 +85,76 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
 /// A channel for a start of the game that asks the builder nothing (the build's shader preparation, `dev run`): the
 /// game runs only with one (host/hos_main.c's `started_by_builder`). `hello` is answered, every other op is
 /// `unknown_op`, on a thread of its own until the game's end closes. Drop the [`ChildEnd`] once the game is started.
-pub fn hello_only(cmd: &mut std::process::Command) -> std::io::Result<ChildEnd> {
+///
+/// The control bridge's endpoint is the builder's here too ([`crate::control`]): with `HOS_CONTROL` the builder listens
+/// once the game said hello and hands it each client (`passed.pid`: the game's, set by the caller once it is started,
+/// for Windows' handle).
+pub fn hello_only(cmd: &mut std::process::Command, passed: &Passed) -> std::io::Result<ChildEnd> {
     let (server, child) = open()?;
     child.prepare(cmd);
-    std::thread::Builder::new().name("game-channel".into()).spawn(move || answer_hello(server))?;
+    let control = crate::control::path_for(cmd);
+    cmd.env(crate::control::BY_BUILDER_VAR, "1");
+    let passed = passed.clone();
+    std::thread::Builder::new().name("game-channel".into()).spawn(move || answer_hello(server, control, passed))?;
     Ok(child)
 }
 
+/// A control bridge client handed to the game on `writer` (`{"event":"control_client"}`: Linux the socket beside the
+/// frame, Windows its handle duplicated into the game `pid`): whether it went.
+pub fn give_control_client(writer: &std::sync::Mutex<File>, client: &crate::control::Client, pid: u32) -> bool {
+    #[cfg_attr(unix, allow(unused_mut))]
+    let mut w = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let _ = pid;
+        let msg = serde_json::json!({"event": "control_client"}).to_string();
+        let Some(f) = frame::put(frame::BUILDER_JSON | frame::REPLY, 0, msg.as_bytes()) else { return false };
+        send_with_fd(w.as_fd(), &f, Some(client.as_fd())).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        let Some(h) = crate::control::into_game(client, pid) else { return false };
+        let msg = serde_json::json!({"event": "control_client", "handle": h}).to_string();
+        frame::write_message(&mut *w, frame::BUILDER_JSON | frame::REPLY, msg.as_bytes()).is_ok()
+    }
+}
+
 /// [`hello_only`]'s answers, until the game's end closes or breaks the framing.
-fn answer_hello(server: ServerEnd) {
-    let ServerEnd { reader, mut writer } = server;
+fn answer_hello(server: ServerEnd, control: Option<std::path::PathBuf>, passed: Passed) {
+    let ServerEnd { reader, writer } = server;
+    let writer = std::sync::Arc::new(std::sync::Mutex::new(writer));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut control = control;
     let mut reader = frame::MessageReader::new(reader, false);
     while let Ok(Some(msg)) = reader.next_message() {
-        let Ok(req) = serde_json::from_slice::<serde_json::Value>(&msg) else { return };
+        let Ok(req) = serde_json::from_slice::<serde_json::Value>(&msg) else { break };
         let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
-        let reply = if req.get("op").and_then(|o| o.as_str()) == Some("hello") {
+        let hello = req.get("op").and_then(|o| o.as_str()) == Some("hello");
+        if hello && let Some(path) = control.take() {
+            let (w, d, p) = (writer.clone(), done.clone(), passed.clone());
+            let take = move |c: crate::control::Client| {
+                if !give_control_client(&w, &c, p.pid.load(std::sync::atomic::Ordering::SeqCst)) {
+                    eprintln!("control: a client could not be handed to the game");
+                }
+            };
+            match crate::control::start(&path, move || d.load(std::sync::atomic::Ordering::SeqCst), take) {
+                Ok(()) => eprintln!("control: the builder listens at {} for the game", path.display()),
+                Err(why) => eprintln!("control: {why}: the game has no control bridge"),
+            }
+        }
+        let reply = if hello {
             serde_json::json!({"id": id, "ok": true, "result": {"v": VERSION, "ops": ["hello"]}})
         } else {
             serde_json::json!({"id": id, "ok": false, "code": "unknown_op", "text": "this run of the game is served nothing"})
         };
         let reply = reply.to_string();
-        if frame::write_message(&mut writer, frame::BUILDER_JSON | frame::REPLY, reply.as_bytes()).is_err() {
-            return;
+        let mut w = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if frame::write_message(&mut *w, frame::BUILDER_JSON | frame::REPLY, reply.as_bytes()).is_err() {
+            break;
         }
     }
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The protocol's version (build_driver::channel::VERSION's).
@@ -408,7 +454,7 @@ mod tests {
     fn hello_only_answers_hello_in_frames() {
         let (server, child) = open().unwrap();
         let mut game = File::from(child.sock);
-        std::thread::spawn(move || answer_hello(server));
+        std::thread::spawn(move || answer_hello(server, None, Passed::default()));
         let hello = br#"{"id":1,"op":"hello","v":1,"stamp":""}"#;
         frame::write_message(&mut game, frame::BUILDER_JSON, hello).unwrap();
         let mut from = frame::MessageReader::new(game.try_clone().unwrap(), true);

@@ -251,7 +251,7 @@ impl Shared {
     }
 
     /// A control bridge's client handed to the game (`control_client`).
-    fn give_control_client(&self, client: crate::control::Client) {
+    fn give_control_client(&self, client: build_core::control::Client) {
         #[cfg(unix)]
         {
             use std::os::fd::AsFd;
@@ -260,7 +260,7 @@ impl Shared {
             }
         }
         #[cfg(windows)]
-        match crate::control::into_game(&client, self.cfg.passed.pid.load(Ordering::SeqCst)) {
+        match build_core::control::into_game(&client, self.cfg.passed.pid.load(Ordering::SeqCst)) {
             Some(h) => self.send(&json!({"event": "control_client", "handle": h})),
             None => eprintln!("control: a client could not be handed to the game"),
         }
@@ -376,7 +376,7 @@ pub fn serve_with(
             } else if req.get("v").and_then(Value::as_u64) == Some(VERSION) {
                 if !said_hello && let Some(path) = shared.cfg.control.clone() {
                     let (done, take) = (shared.clone(), shared.clone());
-                    let started = crate::control::start(
+                    let started = build_core::control::start(
                         &path,
                         move || done.closed.load(Ordering::SeqCst),
                         move |c| take.give_control_client(c),

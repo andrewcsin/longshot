@@ -16,6 +16,7 @@
 //! - [`curl`]: the system's curl, its options and where it is found.
 
 pub mod channel;
+pub mod control;
 pub mod child;
 pub mod curl;
 pub mod driver_caches;

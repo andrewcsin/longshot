@@ -32,12 +32,13 @@ HOS_CONTROL=$XDG_RUNTIME_DIR/longshot/control.sock ./Longshot
 ```
 
 Under `longshot-builder` (every player's start, and `longshot-builder game`), the **builder** listens at `HOS_CONTROL`
-(`build_driver::control`) and hands each client's connection to the game over the game's channel (Linux the socket
+(`build_core::control`) and hands each client's connection to the game over the game's channel (Linux the socket
 beside a `control_client` event, Windows the pipe instance's handle duplicated into the game); the game is told
-`LONGSHOT_CONTROL_BY_BUILDER=1` and listens nowhere itself, so a confined game needs no socket or pipe of its own. The
-builder's stderr says `control: the builder listens at <path> for the game`. A game started without a builder listens
-itself, as below. `HOS_CONTROL` set only in `longshot_env.txt` is the game's own too (the builder reads its
-environment).
+`LONGSHOT_CONTROL_BY_BUILDER=1` at every start through the builder and never listens itself, so a confined game needs
+no socket or pipe of its own. The builder takes `HOS_CONTROL` as the game would (its environment, else its file of
+switches: `HOS_ENV_FILE`'s or `longshot_env.txt`, `build_core::control::path_for`), and its stderr says `control: the
+builder listens at <path> for the game`. `longshot-builder game` (the tools' start) does the same. A game started
+without a builder listens itself, as below.
 
 The log says `control: listening on <path> (...)` once it serves, or `control: off (...)` and why it could not. The
 easiest way to get a correctly set-up socket is `longshot_ctl.py launch` ([below](#the-client)).

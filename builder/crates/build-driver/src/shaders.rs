@@ -266,9 +266,11 @@ fn run_once(
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // (the game runs only with the builder's channel; this run asks it nothing)
-    let ends = build_core::channel::hello_only(&mut cmd)?;
+    let passed = build_core::channel::Passed::default();
+    let ends = build_core::channel::hello_only(&mut cmd, &passed)?;
     let mut child = build_core::child::spawn(&mut cmd)?;
     drop(ends);
+    passed.pid.store(child.id(), std::sync::atomic::Ordering::SeqCst);
     started(child.id());
     let (tx, rx) = mpsc::channel();
     for (stream, pipe) in [

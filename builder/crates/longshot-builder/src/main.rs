@@ -1036,7 +1036,8 @@ fn game_cmd(args: &[String]) -> ExitCode {
     if wait {
         cmd.env(build_driver::play::WAIT_FOR_DEBUGGER_VAR, "1");
     }
-    let ends = match build_core::channel::hello_only(&mut cmd) {
+    let passed = build_core::channel::Passed::default();
+    let ends = match build_core::channel::hello_only(&mut cmd, &passed) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("longshot-builder: no channel for the game: {e}");
@@ -1046,6 +1047,7 @@ fn game_cmd(args: &[String]) -> ExitCode {
     let mut ends = Some(ends);
     let status = build_core::run_game_with(&mut cmd, &mut |pid| {
         ends = None;
+        passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
         if wait {
             eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
         }

@@ -348,8 +348,13 @@ using CacheFiles = std::map<std::string, std::vector<uint8_t>>;
 CacheFiles cache_files() {
     CacheFiles files;
     for (const auto& e : std::filesystem::directory_iterator(pcache_dir)) {
-        std::ifstream in(e.path(), std::ios::binary);
-        files[e.path().filename().string()] = {std::istreambuf_iterator<char>(in), {}};
+        std::vector<uint8_t> data;
+        if (FILE* f = std::fopen(e.path().c_str(), "rb")) {
+            uint8_t buf[4096];
+            for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
+            std::fclose(f);
+        }
+        files[e.path().filename().string()] = std::move(data);
     }
     return files;
 }

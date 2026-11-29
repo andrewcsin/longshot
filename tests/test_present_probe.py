@@ -518,7 +518,8 @@ def build(args, tmp):
     cpp, exe = tmp / "fixture.cpp", tmp / ("fixture.exe" if sys.platform == "win32" else "fixture")
     cpp.write_text(source, encoding="utf-8")
     r = subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
-                        "-pthread", "-I" + str(args.headers), str(cpp), "-o", str(exe)],
+                        "-pthread", "-include", str(ROOT / "gpu/vk/thread_stack.h"),
+                        "-I" + str(args.headers), str(cpp), "-o", str(exe)],
                        capture_output=True, text=True, timeout=300)
     if r.returncode:
         print(r.stdout + r.stderr)

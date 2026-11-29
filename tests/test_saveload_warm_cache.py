@@ -557,6 +557,7 @@ def main():
         exe = tmp / ("fixture.exe" if os.name == "nt" else "fixture")
         cpp.write_text(FIXTURE, encoding="utf-8")
         cmd = [args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread",
+               "-include", str(src_root / "gpu/vk/thread_stack.h"),
                "-I", str(tmp), "-I", str(src_root / "gpu/vk"), str(cpp), "-o", str(exe)]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if res.returncode != 0:

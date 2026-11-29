@@ -452,7 +452,8 @@ def main():
         cpp, exe = Path(tmp) / "bind.cpp", Path(tmp) / "bind.exe"
         cpp.write_text(code, encoding="utf-8")
         extra = ["-static"] if os.name == "nt" else ["-pthread"]
-        subprocess.run([a.cxx, "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+        subprocess.run([a.cxx, "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-c++20-extensions", "-Wno-missing-field-initializers",
+                        "-include", str(ROOT / "gpu/vk/thread_stack.h"),
                         "-I" + a.headers, "-I" + str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)] + extra, check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         if r.returncode:

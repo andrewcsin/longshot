@@ -391,8 +391,8 @@ def main():
         program = Path(directory) / 'trial.exe'
         source.write_text(STUBS + actual + CASES, encoding='utf-8')
         static = ['-static'] if os.name == 'nt' else []
-        subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *static, source, '-o', program],
-                       check=True)
+        subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread', *static,
+                        '-include', str(args.repo / 'gpu/vk/thread_stack.h'), source, '-o', program], check=True)
         subprocess.run([program], check=True, timeout=10)
 
 

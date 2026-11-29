@@ -376,7 +376,8 @@ def main():
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-Wno-unused-function", "-Wno-unused-variable", "-pthread", str(cpp), "-o", str(exe)], check=True)
+                        "-Wno-unused-function", "-Wno-unused-variable", "-pthread",
+                        "-include", str(ROOT / "gpu/vk/thread_stack.h"), str(cpp), "-o", str(exe)], check=True)
         for mode in ([], ["off"]):
             r = subprocess.run([str(exe)] + mode, timeout=120)
             if r.returncode:

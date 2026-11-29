@@ -102,6 +102,11 @@ template <class CI>
 VkResult create_cached(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
     return create(nullptr, ci, pl);
 }
+bool compiles_watched() { return false; }
+template <class CI>
+VkResult create_watched(VkResult (*create)(VkPipelineCache, const CI*, VkPipeline*), const CI* ci, VkPipeline* pl) {
+    return create_cached(create, ci, pl);
+}
 """
 
 MAIN = r"""

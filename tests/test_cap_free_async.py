@@ -106,7 +106,8 @@ def main():
         c = os.path.join(d, "t.cpp")
         exe = os.path.join(d, "t.exe")
         open(c, "w", encoding="utf-8").write(code)
-        r = subprocess.run([a.cxx, "-std=c++20", "-O1", "-pthread", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), c, "-o", exe],
+        r = subprocess.run([a.cxx, "-std=c++20", "-O1", "-pthread", "-Wall", "-Wextra", "-Werror",
+                           "-include", str(ROOT / "gpu/vk/thread_stack.h"), "-I", str(ROOT), c, "-o", exe],
                            capture_output=True, text=True)
         if r.returncode:
             print(r.stdout + r.stderr)

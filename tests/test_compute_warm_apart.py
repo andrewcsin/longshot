@@ -178,7 +178,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="compute-warm-apart-") as tmp:
         src, exe = Path(tmp) / "t.cpp", Path(tmp) / "t"
         src.write_text(HEAD + fn + "\n" + MAIN, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-pthread", str(src), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-pthread",
+                        "-include", str(ROOT / "gpu/vk/thread_stack.h"), str(src), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True, timeout=120)
 
 

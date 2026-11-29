@@ -32,7 +32,7 @@ def state_header(rec, prof):
     # Test-only adapter lets the identical consumers exercise the old variable
     # and the new accessor, without rewriting either production implementation.
     arena = "rec::t_arena()" if "inline Arena& t_arena()" in rec else "rec::t_arena"
-    return "#pragma once\n#include <cassert>\n" + includes + '''
+    return "#pragma once\n#include <cassert>\n#include \"thread_stack.h\"\n" + includes + '''
 #include "longshot_env.h"
 #include "vk_new.h"
 namespace mkwvk {
@@ -129,6 +129,7 @@ def main():
         (path / "state.h").write_text(header, encoding="utf-8")
         (path / "longshot_env.h").write_text(source("gpu/vk/compat/longshot_env.h", args.source_ref), encoding="utf-8")
         (path / "vk_new.h").write_text(source("gpu/vk/vk_new.h", args.source_ref), encoding="utf-8")
+        (path / "thread_stack.h").write_text(source("gpu/vk/thread_stack.h", args.source_ref), encoding="utf-8")
         for name, text in (("a.cpp", A), ("b.cpp", B), ("main.cpp", DRIVER)):
             (path / name).write_text(text, encoding="utf-8")
         for mode, flags in (("native", []), ("thin", ["-flto=thin", "-fuse-ld=lld"])):

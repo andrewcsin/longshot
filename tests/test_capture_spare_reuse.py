@@ -170,7 +170,8 @@ int main() {
         for program in (harness, worker):
             (path / "test.cpp").write_text(program)
             exe = path / "test.exe"
-            subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pthread",
+            subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-c++20-extensions", "-pthread",
+                            "-include", str(ROOT / "gpu/vk/thread_stack.h"),
                             str(path / "test.cpp"), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True, timeout=15)
 

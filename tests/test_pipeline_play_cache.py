@@ -97,7 +97,8 @@ def main():
         (temp / "pcache_saved_now.inc").write_text(saved_now_block(source), encoding="utf-8")
         (temp / "pipeline_cache_save.inc").write_text(save_function(source), encoding="utf-8")
         exe = temp / "check.exe"
-        cmd = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread", "-I" + str(temp), "-I" + str(ROOT / "gpu/vk"),
+        cmd = [a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread",
+               "-include", str(ROOT / "gpu/vk/thread_stack.h"), "-I" + str(temp), "-I" + str(ROOT / "gpu/vk"),
                str(ROOT / "tests/pipeline_play_cache_test.cpp"), "-o", str(exe)]
         if os.name == "nt":
             cmd += ["-D_CRT_SECURE_NO_WARNINGS"]

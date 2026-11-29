@@ -12,6 +12,23 @@
 #include <stdint.h>
 #include <wchar.h>
 const char *hos_options_file(void) { return "./longshot_options.ini"; }
+/* (the game's settings line, game/crates/longshot-game/src/options.rs in the game: here the file's key=text line) */
+int game_setting_line(const char *key, char *out, size_t cap) {
+    FILE *f = fopen(hos_options_file(), "r");
+    char line[512];
+    size_t n = strlen(key);
+    int found = 0;
+    if (!f) return 0;
+    while (!found && fgets(line, sizeof line, f)) {
+        if (strncmp(line, key, n) || line[n] != '=') continue;
+        line[strcspn(line, "\r\n")] = 0;
+        snprintf(out, cap, "%s", line + n + 1);
+        found = 1;
+    }
+    fclose(f);
+    return found;
+}
+int game_setting_by_run(const char *key) { (void)key; return 0; }
 static unsigned synthetic_count = 80;
 static int reordered;
 static UINT WINAPI fake_count(void) { return synthetic_count; }

@@ -430,6 +430,7 @@ class GamescopeAndFaults(unittest.TestCase):
             self.assertEqual(b.log_fault(log + ".none"), (None, 0))
 
 
+@unittest.skipIf(WINDOWS, "a named pipe has no folder: the game writes the asked path itself, nothing is staged")
 class ShotStaging(unittest.TestCase):
     """A confined game writes only its own folders (never the control socket's): a shot is staged in the game's user
     folder's temp/ under the client's name and moved by the client, through no link the game could leave, and a path
@@ -1093,9 +1094,14 @@ class Sessions(unittest.TestCase):
         reply = session.request("shot")
         # (the game wrote it in its user folder's temp/, the confined game's; the client moved it to the run's shots/)
         self.assertEqual(Path(reply["path"]).parent, session.folder / "shots")
-        self.assertEqual(Path(reply["game_path"]).parent.name, "temp")
-        self.assertFalse(os.path.exists(reply["game_path"]), "the staged shot is taken, not left")
-        line = "vk: present %d written to %s (the control bridge)" % (reply["present"], reply["game_path"])
+        if WINDOWS:   # (a named pipe has no folder: nothing staged, the game wrote the asked path itself)
+            self.assertNotIn("game_path", reply)
+            written = reply["path"]
+        else:
+            self.assertEqual(Path(reply["game_path"]).parent.name, "temp")
+            self.assertFalse(os.path.exists(reply["game_path"]), "the staged shot is taken, not left")
+            written = reply["game_path"]
+        line = "vk: present %d written to %s (the control bridge)" % (reply["present"], written)
         self.assertTrue(session.expect_log(line, cursor, timeout=1)["matched"])
         data = Path(reply["path"]).read_bytes()
         self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")

@@ -1747,7 +1747,7 @@ bool control_column_enabled(int row, int col) {
                ((has_toggle(button) && toggle_on(button) != toggle_default(button)) || !host->binding_is_default(button));
     }
     if (col == kCtlToggle) return has_toggle(controls[row].button);
-    return col == kCtlKeyboard || !keys_only(row);
+    return col == kCtlKeyPrimary || col == kCtlKeyAlternate || !keys_only(row);
 }
 // (Layout preset and Button prompts: a preset shows in the grid at once. Counted the first time it is asked, not while the
 // DLL starts: the rows are built then, after every module registered)
@@ -1773,11 +1773,9 @@ int next_control_selection(int selection, int col, int direction) {
 int listening = 0;     // waiting for the new input: 1 a gamepad's, 2 a key
 bool listen_armed = false;   // (once what started it was let go)
 int64_t listen_end = 0;
-std::string keys_text(int button) {
-    const int a = host->binding(HOS_BIND_KEY, button, 0), b = host->binding(HOS_BIND_KEY, button, 1);
-    std::string t = a ? key_name(a) : "";
-    if (b) t += std::string(a ? ", " : "") + key_name(b);
-    return t.empty() ? "None" : t;
+const char* key_slot_text(int button, int slot) {
+    const int k = host->binding(HOS_BIND_KEY, button, slot);
+    return k ? key_name(k) : "None";
 }
 
 // ---- what is drawn: Dear ImGui over the window's image (vk_imgui.h) in the game's own style (vk_ui.h). Built anew at each
@@ -2977,7 +2975,7 @@ void draw_controls(ui::Ctx& c) {
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
     const int n = top_rows() + kControls + 1, sel_i = csel - top_rows();   // (sel_i: the control's, kControls Reset; negative: a page row)
-    const int selected_col = sel_i >= 0 && sel_i < kControls && !control_column_enabled(sel_i, ccol) ? kCtlKeyboard : ccol;
+    const int selected_col = sel_i >= 0 && sel_i < kControls && !control_column_enabled(sel_i, ccol) ? kCtlKeyPrimary : ccol;
     const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kClear, "Clear"},
                                {ui::kBack, "Back"}};
     const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
@@ -3036,10 +3034,11 @@ void draw_controls(ui::Ctx& c) {
     const float reset_side = std::min(rh, width * 0.105f);
     const float reset_x = rx1 - reset_side;
     const float bindings_width = reset_x - gutter - action_gap - rx0;
-    const float pad_x = rx0 + bindings_width * (0.27f / 0.895f);
-    const float key_x = rx0 + bindings_width * (0.59f / 0.895f);
-    const float toggle_x = rx0 + bindings_width * (0.79f / 0.895f) + action_gap;
-    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, toggle_x, reset_x - gutter, rx1};
+    const float pad_x = rx0 + bindings_width * (0.24f / 0.90f);
+    const float key_x = rx0 + bindings_width * (0.53f / 0.90f);
+    const float toggle_x = rx0 + bindings_width * (0.81f / 0.90f) + action_gap;
+    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, (key_x + (toggle_x - action_gap)) * 0.5f, toggle_x,
+                           reset_x - gutter, rx1};
     const float top = hh + 22 * s, header_height = 43 * s;
     int shown = 0;
     const float first = scroll_rows(kControlsSlot, n, csel, top + header_height, bottom, pitch, &shown);
@@ -3048,11 +3047,12 @@ void draw_controls(ui::Ctx& c) {
     scroll_bar(c, cx0 + 20 * s, top, top + header_height + shown * pitch - (pitch - rh), n, shown, first);
     c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
     ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlAlternate], header_top + 8 * s, ui::kDim, "Gamepad");
+    ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlKeyAlternate], header_top + 8 * s, ui::kDim, "Keyboard");
     ui::text_mid(c, c.f.body, 15 * s, rx0 + 20 * s, header_top + 27 * s, ui::kDim, "Button");
-    const char* titles[kCtlReset] = {"Input 1", "Input 2", "Keyboard", "Toggle"};
+    const char* titles[kCtlReset] = {"Input 1", "Input 2", "Input 1", "Input 2", "Toggle"};
     for (int col = kCtlPrimary; col < kCtlReset; col++) {
         const float left = col_x[col];
-        const float right = col_x[col + 1] - (col == kCtlKeyboard ? action_gap : 0.0f);
+        const float right = col_x[col + 1] - (col == kCtlKeyAlternate ? action_gap : 0.0f);
         const auto title = fit(c, c.f.body, 15 * s, right - left - 2 * gutter, i18n::tr(titles[col]), false);
         ui::text_mid_centre(c, c.f.body, 15 * s, (left + right) * 0.5f, header_top + 27 * s, ui::kDim, title.c_str());
     }
@@ -3074,7 +3074,7 @@ void draw_controls(ui::Ctx& c) {
             continue;
         }
         if (i == kControls) {
-            const float end = col_x[kCtlKeyboard] - 3 * s;
+            const float end = col_x[kCtlKeyPrimary] - 3 * s;
             choice_cell(c, ImVec2(rx0, y), ImVec2(end, y + rh), i18n::tr("Reset to defaults"), sel, false, false);
             hits.add(rx0, y0, end, y1, menu_hit::kCtlRow, i);
             continue;
@@ -3083,7 +3083,7 @@ void draw_controls(ui::Ctx& c) {
         name_cell(c, ImVec2(rx0, y), ImVec2(pad_x, y + rh), ctl.name, sel, false, 17, false);   // (its cells stand apart)
         hits.add(rx0, y0, pad_x, y1, menu_hit::kCtlRow, i);
         for (int col = kCtlPrimary; col < kCtlColumns; col++) {
-            const bool keyboard = col == kCtlKeyboard, toggle = col == kCtlToggle;
+            const bool keyboard = col == kCtlKeyPrimary || col == kCtlKeyAlternate, toggle = col == kCtlToggle;
             const bool disabled = !control_column_enabled(i, col);
             if (col == kCtlReset) {
                 const float reset_y = y + (rh - reset_side) * 0.5f;
@@ -3097,9 +3097,9 @@ void draw_controls(ui::Ctx& c) {
                 continue;
             }
             const float a = col_x[col] + (col == kCtlPrimary ? 0 : gutter);
-            const float b = col_x[col + 1] - gutter - (keyboard ? action_gap : 0.0f);
-            const std::string v = disabled ? "-" : keyboard ? keys_text(ctl.button) : toggle
-                ? tx_onoff(toggle_on(ctl.button)) : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col));
+            const float b = col_x[col + 1] - gutter - (col == kCtlKeyAlternate ? action_gap : 0.0f);
+            const std::string v = disabled ? "-" : keyboard ? key_slot_text(ctl.button, col == kCtlKeyAlternate ? 1 : 0)
+                : toggle ? tx_onoff(toggle_on(ctl.button)) : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col));
             const bool here = sel && !disabled && col == selected_col;
             const ImVec2 va(a, y), vb(b, y + rh);
             if (here && listening) {   // (waiting for the new input: amber, the outline as a selected value's)
@@ -5627,7 +5627,8 @@ void menu_tick() {
                     }
                 if (!listen_armed) listen_armed = !down;
                 else if (down) {
-                    rebind_control(csel - top_rows(), HOS_BIND_KEY, 0, down);
+                    const int key_slot = ccol == menu_hit::kCtlKeyAlternate ? 1 : 0;
+                    rebind_control(csel - top_rows(), HOS_BIND_KEY, key_slot, down);
                     listening = 0, changed = true;
                 }
             }
@@ -5663,7 +5664,7 @@ void menu_tick() {
                 set_row(r, *r.value + (press[3] ? -r.step : r.step), press[3] ? -1 : 1);
                 changed = true;
             } else if (i >= 0) {
-                if (i < kControls && !control_column_enabled(i, ccol)) ccol = kCtlKeyboard, changed = true;
+                if (i < kControls && !control_column_enabled(i, ccol)) ccol = kCtlKeyPrimary, changed = true;
                 if ((press[3] || press[4]) && i < kControls) {
                     do ccol = (ccol + kCtlColumns + (press[3] ? -1 : 1)) % kCtlColumns;
                     while (!control_column_enabled(i, ccol));
@@ -5678,16 +5679,18 @@ void menu_tick() {
                         save();
                     }
                     else if (col == kCtlReset) control_confirmation = {ControlAction::ResetRow, i};
-                    else listening = col == kCtlKeyboard ? 2 : 1, listen_armed = false, listen_end = prof_now() + 6000000000LL;
+                    else listening = (col == kCtlKeyPrimary || col == kCtlKeyAlternate) ? 2 : 1, listen_armed = false,
+                                   listen_end = prof_now() + 6000000000LL;
                     changed = true;
                 }
                 if (!press[7] && (press[8] || press[9]) && i < kControls && col != kCtlReset) {
                     if (col == kCtlToggle) toggle_set(controls[i].button, false);
-                    else if (col != kCtlKeyboard) {
+                    else if (col == kCtlKeyPrimary || col == kCtlKeyAlternate)
+                        host->bind(HOS_BIND_KEY, controls[i].button, col == kCtlKeyAlternate ? 1 : 0, 0);
+                    else {
                         host->bind(HOS_BIND_PAD, controls[i].button, col, -1);
                         opts.pad_layout = detect_pad_layout();
                     }
-                    else for (int k = 0; k < 2; k++) host->bind(HOS_BIND_KEY, controls[i].button, k, 0);
                     changed = true;
                     save();
                 }

@@ -911,8 +911,9 @@ int hos_rebind_control(int set, int button, int slot, int code, uint64_t approve
             bind_one(HOS_BIND_PAD, button, 1 - slot, -1);
         bind_one(set, button, slot, code);
     } else {
-        bind_one(set, button, 0, code);
-        bind_one(set, button, 1, 0);
+        if (!shared && key_bind[button][1 - slot] == code)
+            bind_one(HOS_BIND_KEY, button, 1 - slot, 0);
+        bind_one(set, button, slot, code);
     }
     ReleaseSRWLockExclusive(&input_bind_lock);
     return 1;

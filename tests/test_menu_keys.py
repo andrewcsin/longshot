@@ -174,8 +174,8 @@ int main(int argc, char** argv) {
     CHECK(next_control_selection(7, kCtlReset, 1) == 2);    // wrap in the same column
     reset_rows = 1;
     CHECK(next_control_selection(2, kCtlReset, 1) == 2);    // no other enabled cell
-    CHECK(next_control_selection(7, kCtlKeyboard, 1) == 8); // Reset to defaults still reachable
-    CHECK(next_control_selection(8, kCtlKeyboard, 1) == 0); // Layout preset still reachable
+    CHECK(next_control_selection(7, kCtlKeyPrimary, 1) == 8); // Reset to defaults still reachable
+    CHECK(next_control_selection(8, kCtlKeyPrimary, 1) == 0); // Layout preset still reachable
     test_confirmations();
     expect(kEast, kSouth, kEast, kSouth, __LINE__);    // (Nintendo, the default: A right, B bottom)
     expect(kSouth, kEast, kSouth, kEast, __LINE__);    // (Xbox / PC)
@@ -317,6 +317,8 @@ static std::atomic<bool> open_now;
 static int page, ask_sel, listening;
 static bool quick_debug, debug_warning, editing, tab_left, tab_right;
 namespace reshade_menu { static bool comparing() { return false; } }
+namespace i18n { static const char* game_language_choice() { return nullptr; } }
+static int pause_background_now;
 static constexpr int TAB_DEBUG = 1;
 static int cur_tab, tab_selected[2];
 [[maybe_unused]] static int warp_warning_action;

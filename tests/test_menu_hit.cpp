@@ -62,7 +62,8 @@ int main() {
         m.add(100, y, 400, y + 36, kCtlRow, i);
         m.add(400, y, 547, y + 36, kCtlCell, i, 0, 0, 0, 0, kCtlPrimary);
         m.add(553, y, 697, y + 36, kCtlCell, i, 0, 0, 0, 0, kCtlAlternate);
-        m.add(703, y, 897, y + 36, kCtlCell, i, 0, 0, 0, 0, kCtlKeyboard);
+        m.add(703, y, 797, y + 36, kCtlCell, i, 0, 0, 0, 0, kCtlKeyPrimary);
+        m.add(803, y, 897, y + 36, kCtlCell, i, 0, 0, 0, 0, kCtlKeyAlternate);
         m.add(903, y, 1000, y + 36, kCtlCell, i, 0, 0, 0, 0, kCtlToggle);
         m.add(1006, y, 1100, y + 36, kCtlCell, i, 0, 0, 0, 0, kCtlReset);
     }
@@ -74,8 +75,10 @@ int main() {
     h = m.at(620, 130 + 84);
     CHECK("its alternate gamepad cell", h.part == kCtlCell && h.index == 2 && h.side == kCtlAlternate);
     CHECK("the gap between gamepad cells", m.at(550, 130 + 84).part == kNone);
-    h = m.at(800, 130);
-    CHECK("its keyboard cell", h.part == kCtlCell && h.index == 0 && h.side == kCtlKeyboard);
+    h = m.at(750, 130);
+    CHECK("its primary keyboard cell", h.part == kCtlCell && h.index == 0 && h.side == kCtlKeyPrimary);
+    h = m.at(850, 130);
+    CHECK("its alternate keyboard cell", h.part == kCtlCell && h.index == 0 && h.side == kCtlKeyAlternate);
     h = m.at(950, 130);
     CHECK("its toggle cell", h.part == kCtlCell && h.index == 0 && h.side == kCtlToggle);
     CHECK("the gap before toggle", m.at(900, 130).part == kNone);

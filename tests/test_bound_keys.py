@@ -293,6 +293,12 @@ int main(int argc, char **argv) {
     CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_Y, 0) == 'E' && hos_binding(HOS_BIND_KEY, HOS_SW_X, 0) == VK_SPACE);
     CHECK(hos_rebind_control(HOS_BIND_KEY, HOS_SW_X, 0, 'E', conflicts, &conflicts));
     CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_X, 0) == 'E' && hos_binding(HOS_BIND_KEY, HOS_SW_Y, 0) == 0);
+    CHECK(hos_rebind_control(HOS_BIND_KEY, HOS_SW_A, 1, 'U', 0, &conflicts) && conflicts == 0);
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_A, 1) == 'U');
+    CHECK(hos_rebind_control(HOS_BIND_KEY, HOS_SW_A, 0, 'T', 0, &conflicts) && conflicts == 0);
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_A, 0) == 'T' && hos_binding(HOS_BIND_KEY, HOS_SW_A, 1) == 'U');
+    CHECK(hos_rebind_control(HOS_BIND_KEY, HOS_SW_A, 1, 'T', 0, &conflicts) && conflicts == 0);
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_A, 0) == 0 && hos_binding(HOS_BIND_KEY, HOS_SW_A, 1) == 'T');
     hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
     CHECK(!hos_rebind_control(HOS_BIND_PAD, HOS_SW_X, 0, HOS_PAD_EAST, 0, &conflicts) && conflicts == a_row);
     CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_X, 0) == HOS_PAD_NORTH && hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == HOS_PAD_EAST);

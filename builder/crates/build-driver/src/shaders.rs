@@ -168,9 +168,27 @@ pub fn prepare(exe: &Path, folder: &Path, level: CompileShaders, jobs: usize, r:
     prepare_in(exe, folder, &cache, None, level, jobs, r)
 }
 
-fn prepare_in(exe: &Path, folder: &Path, cache: &Path, profile: Option<&Path>, level: CompileShaders, jobs: usize, r: &Reporter) -> bool {
+fn prepare_in(
+    exe: &Path,
+    folder: &Path,
+    cache: &Path,
+    profile: Option<&Path>,
+    level: CompileShaders,
+    jobs: usize,
+    r: &Reporter,
+) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    match supervised(exe, folder, cache, profile, level, jobs, &|stream, line| said(r, stream, line), &|_| {}, &|| false) {
+    match supervised(
+        exe,
+        folder,
+        cache,
+        profile,
+        level,
+        jobs,
+        &|stream, line| said(r, stream, line),
+        &|_| {},
+        &|| false,
+    ) {
         Ok(()) => {
             r.progress(1.0);
             true

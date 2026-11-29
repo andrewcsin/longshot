@@ -502,7 +502,9 @@ bool make_pipelines() {
     static const VkSpecializationMapEntry out_hdr_entry{0, 0, sizeof(VkBool32)};
     static const VkSpecializationInfo out_hdr_spec{1, &out_hdr_entry, sizeof out_hdr_square, &out_hdr_square};
     static_assert(sizeof(PrepSpec) == sizeof(float) + sizeof(VkBool32), "dlss_prep.comp's constants, packed");
-    if (!s.prep_hdr && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_COMP_SPV), prep_types, 5, 84, s.prep_hdr_set,
+    // (the push constants are the shader's own: 104 bytes now, the ambient occlusion's terms included. A range
+    // smaller than the shader's block is not what the shader declared)
+    if (!s.prep_hdr && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_COMP_SPV), prep_types, 5, 104, s.prep_hdr_set,
                                       s.prep_hdr_layout, s.prep_hdr, &prep_hdr_spec))
         return false;
     if (!s.out && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_OUT_COMP_SPV), out_types, 2, 8, s.out_set, s.out_layout, s.out))
@@ -514,7 +516,7 @@ bool make_pipelines() {
     // ceiling, for a feature made for HDR colour; its picture goes back by out_hdr, as it is
     static const PrepSpec prep_lin_data{16384.0f, VK_FALSE};
     static const VkSpecializationInfo prep_lin_spec{2, prep_hdr_entries, sizeof prep_lin_data, &prep_lin_data};
-    if (!s.prep_lin && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_COMP_SPV), prep_types, 5, 84, s.prep_lin_set,
+    if (!s.prep_lin && !make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_COMP_SPV), prep_types, 5, 104, s.prep_lin_set,
                                       s.prep_lin_layout, s.prep_lin, &prep_lin_spec))
         return false;
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -567,7 +569,9 @@ bool make_packed_prep() {
     s.prep_packed_tried = true;
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkDescriptorType prep_types[5] = {S, S, I, I, I};
-    return make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_PACKED_COMP_SPV), prep_types, 5, 84,
+    // (the push constants are dlss_prep.comp's, the ambient occlusion's terms included: 104 bytes, not the 84 the
+    // shader had before the ray tracing's terms)
+    return make_pipeline(BUILTIN_SPV_ARGS(DLSS_PREP_PACKED_COMP_SPV), prep_types, 5, 104,
                          s.prep_packed_set, s.prep_packed_layout, s.prep_packed);
 }
 
@@ -1504,7 +1508,10 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
         float jitter[2];
         int32_t size[2];
         int32_t flags;
+        float ao;         // (miojo: the menu's Ambient occlusion row, 0 to 1)
+        float proj[4];
     } pc{};
+    static_assert(sizeof pc == 104, "dlss_prep.comp's push constants");
     const bool history = s.fg_last_frame && now - s.fg_last_frame <= 2;
     const bool motion = history && dlss_math::reprojection(cam.current, previous, pc.reproject);
     pc.jitter[0] = cam.jitter[0], pc.jitter[1] = cam.jitter[1];
@@ -1820,13 +1827,10 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
                       VK_ACCESS_2_TRANSFER_READ_BIT);   // (the scene's colour, depth, and actor buffers, written before)
     texture_transition_layout(cmd, cam.depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     prep();
-    stage_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                  VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
-                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
-                      VK_ACCESS_2_TRANSFER_READ_BIT);
     // (miojo: the scene's ray-tracing structures, drawn over the picture: RX_VK_RT)
+    // (the barrier before it is the full one, as miojo had it: the pass reads the scene's colour and depth and writes
+    // over the picture, and the narrower barrier left the writes unordered against the scene's own)
+    full_barrier(cmd);
     rt_frame(cmd, cam.current, s.color.view, dview, s.point, rw, rh, (float)opts.ao / 100.0f,
              cam.jitter[0] * (float)rw * 47.0f + cam.jitter[1] * (float)rh * 91.0f, in_view, (float)opts.gi / 100.0f, s.depth.view);
     // (what moves by itself: the skinned draws drawn again over the camera's motion, with their own)

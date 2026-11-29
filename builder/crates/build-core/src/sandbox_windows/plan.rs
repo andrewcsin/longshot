@@ -55,6 +55,9 @@ pub struct Input {
     pub dev_mods: Vec<String>,
     /// The builder's mod store's `blobs\` and `versions\` (`LONGSHOT_MOD_STORE`), read: two at most.
     pub mod_store: Vec<String>,
+    /// The test mode's results folder (`HOS_MOD_TESTS_OUT`: dev.py game-tests names one outside the game folder),
+    /// written: the game writes `results.json` and `junit.xml` there.
+    pub tests_out: Option<String>,
     /// `--romfs`, else the game folder's `romfs\`.
     pub romfs: Option<String>,
     /// The image's file, when it is not the game folder's image.bin.
@@ -399,6 +402,7 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     for d in i.mod_store.iter().take(2) {
         p.add(i, Some(d), Access::Read, false, "the mod store, read");
     }
+    p.add(i, i.tests_out.as_deref(), Access::Write, true, "the test mode's results");
     p.add(i, i.romfs.as_deref(), Access::Read, false, "the RomFS");
     p.add(i, i.image.as_deref(), Access::FileRead, false, "the image");
     p.add(i, i.nup.as_deref(), Access::FileRead, false, "the player's .nup, its files read in place");

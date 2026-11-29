@@ -479,6 +479,8 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         .filter_map(|s| store.as_ref().map(|d| format!("{d}\\{s}")))
         .filter(|d| is_dir(Some(d)))
         .collect();
+    // (the test mode's results: dev.py game-tests names one outside the game folder, where the game writes its reports)
+    let tests_out = whole(env.get("HOS_MOD_TESTS_OUT"), &cwd);
     let shader_store = match env.get("LONGSHOT_SHADER_STORE") {
         Some("0") => None,
         Some(s) => whole(Some(s), &cwd),
@@ -506,6 +508,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         mods_dir,
         dev_mods,
         mod_store,
+        tests_out,
         romfs: romfs.filter(|r| is_dir(Some(r))),
         image: image.filter(|i| exists(i)),
         nup: nup_of(image_arg(&a, &cwd).as_deref(), &game, &cwd),

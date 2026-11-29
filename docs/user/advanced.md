@@ -18,7 +18,7 @@ These are in the launcher's build settings.
   changed: a new version that changes little takes seconds to build. The builder keeps its files within 12 GB by
   itself, the ones used longest ago let go first. The launcher keeps them in its own folder; its **Storage** page shows them and **Remove**
   deletes them. A build from the command line keeps them in `~/.cache/longshot-builder` (Linux) or
-  `%LOCALAPPDATA%\Longshot\Builder` (Windows), or the folder a launcher gives `--cache`. Deleting them is safe: the next build then takes as
+  `%LOCALAPPDATA%\Longshot\Builder` (Windows), or the folder a launcher gives `LONGSHOT_CACHE`. Deleting them is safe: the next build then takes as
   long as the first.
 
 ## Optional upscalers
@@ -38,7 +38,7 @@ whether each started, and why not.
   menu says so; copy `libnvidia-ngx-dlss*.so.*` from its `ngx` folder into `~/.local/share/longshot/ngx`.
 - **AMD FSR 4** (Windows): turn on **FSR 4** in the launcher's build settings. It shows AMD's license first, then
   fetches AMD's two DLLs into the game folder. AMD publishes no FSR 4 library for Linux. There, the builder can make
-  one on your PC: `--upscaler fsr4 --accept-licenses amd --build-fsr4-linux` on
+  one on your PC: `build --profile <your profile> --upscaler fsr4 --accept-licenses amd --build-fsr4-linux` on
   [its command line](#the-builder-from-the-command-line) downloads AMD's Windows DLL from AMD's repository and builds
   `amd_fidelityfx_upscaler_vk.so` from it with [fsr4up-vk](https://github.com/auz466/fsr4up-vk), an independent project
   that is not AMD's and that AMD does not support. The library holds AMD's shaders and network data, so it stays in

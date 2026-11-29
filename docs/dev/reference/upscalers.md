@@ -60,8 +60,8 @@ files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players
   folder that has Streamline's runtime beside `longshot.exe` then runs as without it. Streamline has no Linux runtime.
   No launcher builds with it yet: a player's build has no way to ask for it.
 
-- `longshot-builder update` keeps the folder's upscalers; `--upscaler` given to it changes them (`--upscaler none` takes
-  them out).
+- A profile keeps its upscalers in `profile.json`; `build --profile <id | dir> --upscaler ..` changes them
+  (`--upscaler none` takes them out), and the next build or play builds the folder again with them.
 - On Linux AMD publishes no FSR 4 runtime (a Vulkan `amd_fidelityfx_upscaler_vk.so` beside the game stands in: the
   player's own, or the one `--build-fsr4-linux` makes, [below](#fsr-4-on-linux)), and there is no XeSS for Linux.
 - `RX_VK_FSR_DIR` and `RX_VK_XESS_DIR` are paths, which `longshot_env.txt` leaves out: set them in the environment or a
@@ -72,9 +72,9 @@ files for a developer ([setup](../setup.md#upscaler-sdks-optional)). How players
 
 ### FSR 4 on Linux
 
-AMD ships FSR 4 for Vulkan as a Windows DLL only. `longshot-builder build` or `update` with `--build-fsr4-linux`
-(`builder/crates/build-driver/src/fsr4_linux.rs`; with `--upscaler fsr4` and `--accept-licenses amd`, Linux only, off
-unless asked) makes a native library on the player's PC:
+AMD ships FSR 4 for Vulkan as a Windows DLL only. `longshot-builder build --profile <id | dir>` or `dev build` with
+`--build-fsr4-linux` (`builder/crates/build-driver/src/fsr4_linux.rs`; with AMD FSR 4 among the upscalers and
+`--accept-licenses amd`, Linux only, off unless asked) makes a native library on the player's PC:
 
 1. AMD's `amd_fidelityfx_upscaler_vk.dll` and license from AMD's repository, at the pin and SHA-256 a Windows build's
    FSR 4 uses (`runtimes.rs`), into the builder's cache.
@@ -102,8 +102,9 @@ accepted.
   and the log names the file to delete to get fsr4up-vk's.
 - The built library is kept in the work folder with a stamp (fsr4up-vk's commit, the DLL's SHA-256, the asset step's
   `VERSION`, the compiler's version) and made again only when one of the four changed.
-- The option is that run's alone, not kept in `longshot_build.json`: an update without it leaves the library it finds,
-  and `--upscaler none` takes the builder's one out.
+- The option is that run's alone, not kept in the profile or in `longshot_build.json`: a later build or play without
+  it leaves the library it finds, and `--upscaler none` takes the builder's one out. `build --profile` with it builds
+  a folder that is current again (`RebuildReason::Fsr4Linux`, an update: only what changed is compiled).
 - A failed download fails the build, as any vendor file's does. A failed step after it (the DLL's read, the compile) is
   a warning (`fsr4_linux_not_built`) and the build goes on without the library.
 - To move to a newer fsr4up-vk, change `REPO`'s commit and `FILES`' SHA-256s together, and compare its `tools/` scripts

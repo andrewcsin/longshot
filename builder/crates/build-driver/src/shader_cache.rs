@@ -16,10 +16,16 @@ fn opened(path: &Path, magic: &[u8; 4]) -> Option<(File, [u8; 16])> {
     (&bytes[..4] == magic).then_some((file, bytes))
 }
 
+/// The SPIR-V store the game is given (shaders.rs's `shader_store`, as `configure_store` passes it): the same one when
+/// LONGSHOT_SHADER_STORE is unset, so a direct start and a launcher's (its cache's `shader-store`) read one receipt.
+/// None: the store is off.
 fn store_dir(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(value) = get("LONGSHOT_SHADER_STORE").filter(|v| !v.is_empty()) {
-        return (value != "0").then(|| PathBuf::from(value));
-    }
+    let selected = super::shader_store(cfg!(windows), |k| get(k).map(std::ffi::OsString::from));
+    (selected != Path::new("0")).then(|| std::path::absolute(&selected).unwrap_or(selected))
+}
+
+/// The per-user store of builders before the store followed the cache: a place an older preparation may name.
+fn old_store_dir(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     if cfg!(windows) {
         return get("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|p| Path::new(&p).join("Longshot/shaders"));
     }
@@ -30,24 +36,34 @@ fn store_dir(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(|p| p.join("longshot/shaders"))
 }
 
-/// Minimum pack/index lengths a preparation saw. The renderer appends both files;
-/// restoring a shorter copy of the same generation must invalidate its receipt.
-pub(super) fn store_bounds(cache: &Path, get: impl Fn(&str) -> Option<String>) -> Option<(u64, u64)> {
+pub(super) struct StoreBounds {
+    pub(super) pack: u64,
+    pub(super) index: u64,
+    pub(super) revision: u32,
+}
+
+/// Minimum lengths and compaction revision a preparation saw. Restoring shorter files
+/// or replacing a pack with compacted offsets must invalidate its receipt.
+pub(super) fn store_bounds(cache: &Path, get: impl Fn(&str) -> Option<String>) -> Option<StoreBounds> {
     let (programs, head) = opened(&cache.join("longshot_programs.bin"), b"HSP1")?;
     if programs.metadata().ok()?.len() <= 16 {
         return None;
     }
     let id = &head[4..8];
     if id == [0; 4] {
-        return Some((0, 0));
+        return Some(StoreBounds { pack: 0, index: 0, revision: 0 });
     } // SPIR-V embedded in each program.
     let dir = store_dir(&get)?;
     let store = |name: &str, magic| {
         let (file, h) = opened(&dir.join(name), magic)?;
-        (h[4..8] == 1u32.to_le_bytes() && &h[8..12] == id).then_some(file)
+        (h[4..8] == 1u32.to_le_bytes() && &h[8..12] == id)
+            .then(|| (file, u32::from_le_bytes(h[12..16].try_into().unwrap())))
     };
-    let mut pack = store("spirv.pack", b"LSPK")?;
-    let mut index = store("spirv.idx", b"LSPI")?;
+    let (mut pack, revision) = store("spirv.pack", b"LSPK")?;
+    let (mut index, index_revision) = store("spirv.idx", b"LSPI")?;
+    if revision != index_revision {
+        return None;
+    }
     let index_len = index.metadata().ok()?.len();
     let pack_len = pack.metadata().ok()?.len();
     if index_len < 48 || !(index_len - 16).is_multiple_of(32) || pack_len < 44 || !pack_len.is_multiple_of(4) {
@@ -66,7 +82,11 @@ pub(super) fn store_bounds(cache: &Path, get: impl Fn(&str) -> Option<String>) -
     let mut blob = [0u8; 24];
     pack.seek(SeekFrom::Start(offset - 24)).ok()?;
     pack.read_exact(&mut blob).ok()?;
-    (blob[..16] == entry[..16] && blob[16..] == entry[24..]).then_some((pack_len, index_len))
+    (blob[..16] == entry[..16] && blob[16..] == entry[24..]).then_some(StoreBounds {
+        pack: pack_len,
+        index: index_len,
+        revision,
+    })
 }
 
 pub(super) fn store_matches(cache: &Path, get: impl Fn(&str) -> Option<String>) -> bool {
@@ -99,12 +119,7 @@ fn legacy_store(cache: &Path, driver: &str, get: &impl Fn(&str) -> Option<String
         // Older builders only kept a hash of the original path and driver. Hash candidate
         // locations; never open the old path or accept a matching SPIR-V generation alone.
         .or_else(|| get("LONGSHOT_PREVIOUS_SHADER_STORE").filter(matches))
-        .or_else(|| {
-            store_dir(&|k| (k != "LONGSHOT_SHADER_STORE").then(|| get(k)).flatten())?
-                .to_str()
-                .map(str::to_owned)
-                .filter(matches)
-        })
+        .or_else(|| old_store_dir(get)?.to_str().map(str::to_owned).filter(matches))
 }
 
 pub(super) fn legacy_driver(cache: &Path, driver: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
@@ -162,6 +177,17 @@ fn resolve(cache: &Path, translator: &str, driver: &str, get: &impl Fn(&str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With LONGSHOT_SHADER_STORE unset, the receipt is looked for in the store the game is given: the cache's
+    /// `shader-store`, as the launcher sets it, not the older per-user folder.
+    #[test]
+    fn the_receipt_s_store_is_the_game_s_when_none_is_named() {
+        let cache = std::env::temp_dir().join("longshot-store-default");
+        let get = |k: &str| (k == "LONGSHOT_CACHE").then(|| cache.display().to_string());
+        assert_eq!(store_dir(&get), Some(cache.join("shader-store")));
+        let off = |k: &str| (k == "LONGSHOT_SHADER_STORE").then(|| "0".to_string());
+        assert_eq!(store_dir(&off), None);
+    }
 
     fn file(dir: &Path, name: &str, magic: &[u8; 4], a: u32, b: u32) {
         fs::create_dir_all(dir).unwrap();
@@ -260,21 +286,34 @@ mod tests {
         file(&root, "longshot_programs.bin", b"HSP1", 7, 0);
         for (name, len) in [("spirv.pack", 16), ("spirv.idx", 16), ("spirv.idx", 47), ("spirv.pack", 40)] {
             store(&dir, 7);
-            assert_eq!(store_bounds(&root, get), Some((44, 48)));
+            let current = store_bounds(&root, get).unwrap();
+            assert_eq!((current.pack, current.index, current.revision), (44, 48, 0));
             fs::OpenOptions::new().write(true).open(dir.join(name)).unwrap().set_len(len).unwrap();
-            assert_eq!(store_bounds(&root, get), None);
+            assert!(store_bounds(&root, get).is_none());
         }
         store(&dir, 7);
         let idx = dir.join("spirv.idx");
         let mut entry = fs::read(&idx).unwrap();
         entry[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
         fs::write(&idx, entry).unwrap();
-        assert_eq!(store_bounds(&root, get), None);
+        assert!(store_bounds(&root, get).is_none());
         store(&dir, 7);
         let mut entry = fs::read(&idx).unwrap();
         entry[16] ^= 8;
         fs::write(idx, entry).unwrap();
-        assert_eq!(store_bounds(&root, get), None);
+        assert!(store_bounds(&root, get).is_none());
+
+        store(&dir, 7);
+        let pack = dir.join("spirv.pack");
+        let mut bytes = fs::read(&pack).unwrap();
+        bytes[12..16].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(pack, bytes).unwrap();
+        assert!(store_bounds(&root, get).is_none());
+        let index = dir.join("spirv.idx");
+        let mut bytes = fs::read(&index).unwrap();
+        bytes[12..16].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(index, bytes).unwrap();
+        assert_eq!(store_bounds(&root, get).unwrap().revision, 2);
     }
 
     #[test]

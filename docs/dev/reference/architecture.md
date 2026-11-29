@@ -164,7 +164,9 @@ it was. What the game writes at run time goes in two subfolders, which the host 
   translator on this driver sharing it; `vk_paths.h` `cache_path`), and its `cache/` holds only what the build put
   there. Deleting the driver faults file sends the programs that crashed the driver's compiler to it again, and
   deleting the state list loses the pipelines this PC's play recorded.
-- `logs/`: logs and traces.
+- `logs/`: logs and traces. In a folder the builder organized (its image in `data/image.bin`), it is
+  `diagnostics/logs/`, beside the crash records' `diagnostics/bug-reports/`; the host makes `diagnostics/` again when
+  it is missing.
 
 The programs' SPIR-V is not in `longshot_programs.bin` but in the player's **shader store** (`gpu/vk/spirv_pack.h`):
 `%LOCALAPPDATA%\Longshot\shaders` on Windows, `$XDG_CACHE_HOME/longshot/shaders` (else `~/.cache/longshot/shaders`) on
@@ -176,6 +178,20 @@ the store while no game runs is safe: each game folder prepares again. A store m
 ones' place, never the old ones cut short, so a game still reading them keeps them (Linux), and while one has them open
 they are not replaced (Windows). `longshot-builder` and the launcher keep `LONGSHOT_SHADER_STORE` for the game they start (the
 shaders' preparation at the build, the launcher's Play), so the shaders are prepared in the store the game plays with.
+The primary program cache records its store's id and folder in `longshot_shader_store_ref.txt`. A
+game started directly with no `LONGSHOT_SHADER_STORE` can reopen that store to keep its prepared
+programs. The check runs off the startup thread with a 750 ms deadline. If the store is missing,
+unreadable, or too slow, the original cache and record stay intact. The game releases their lock
+and uses `longshot_programs.fallback.bin` with its own index and lock. It uses the standard store
+for the fallback when available and keeps SPIR-V inline otherwise. Later starts can reuse the
+fallback until the original store returns. An explicit `LONGSHOT_SHADER_STORE` still selects the
+store the builder or player requested. A deleted standard store is recreated, which invalidates
+caches that still name its old generation.
+
+When shader preparation opens a shared pack larger than 8 GiB, it can compact it to at most
+6 GiB if no other current renderer has it open. Compaction keeps the most recently appended
+blobs and verifies their hashes. Existing program caches resolve moved blobs by hash and
+retranslate evicted ones as needed. Normal launches don't perform the compaction.
 
 ### The host
 

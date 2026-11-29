@@ -115,8 +115,8 @@ game's, never a fall back to another profile's saves.
 
 Steam starts the builder in the chosen installation with `play --profile <id>`: a launcher's profile id, `default` or
 `p-` and 8 lowercase hex digits. The launcher writes `launcher-instance.json` beside that executable. Format 1 records
-the absolute `profiles` and `cache` directories and the installation’s `upscalers` array. `--profile <id>` (on `play`, `build`, `verify`,
-`doctor`, `info` and `mod`) reads these on every start and resolves the id to `<profiles>/<id>`, which must hold a
-`profile.json`. The profile directory supplies the game source, saves and player settings. `--profile` also takes a
-profile directory, which is not managed: none of the installation's cache. Either way, an installed version's
-`version.json` selects its upscalers ([play](build.md#play)).
+the absolute `profiles` and `cache` directories and the installation’s `upscalers` array. `--profile <id>` (on `play`,
+`build`, `verify`, `doctor`, `info` and `mod`) reads these on every start and resolves the id to `<profiles>/<id>`,
+which must hold a `profile.json`. The profile directory supplies the game source, saves and player settings.
+`--profile` also takes a profile directory, which reads no `launcher-instance.json`: its `cache` and `upscalers` are a
+launcher id's alone. Either way, an installed version's `version.json` selects its upscalers ([play](build.md#play)).

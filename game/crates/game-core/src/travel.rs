@@ -1384,7 +1384,7 @@ pub fn bag_needed(name: &str, counts: [Option<i32>; 3]) -> Option<&'static str> 
     (known && !held).then_some(bags[0])
 }
 
-/// Adds or removes ammunition or any other pouch content (the C's `oot_pouch_add`): the event's status, `None` when
+/// Adds or removes ammunition or any other pouch content (the C's pouch add): the event's status, `None` when
 /// nothing was sent. An add of ammunition with none of its bags held gives the smallest bag first (the add alone would
 /// be clamped to nothing), then the add, which the game applies after it. A removal is cut to what Link holds
 /// ([`removal_cut`]).

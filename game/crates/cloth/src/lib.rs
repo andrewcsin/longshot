@@ -54,7 +54,7 @@
 //! put none in. Every page a kernel wrote is marked for the renderer's write watch, as the lifted stores mark theirs.
 //! Memory: the u16 particle indices reach 1 MB from each base, so that whole reach must be guest memory.
 //!
-//! The log: an `oot: cloth` line at most every 10 s while calls come ([`stats`]), and the first mismatch's detail.
+//! The log: an `cloth` line at most every 10 s while calls come ([`stats`]), and the first mismatch's detail.
 //! `HOS_CLOTH_DECLINES=1` and `HOS_CLOTH_CAPTURE=<folder>` say why records run lifted ([`declines`]).
 #![allow(unsafe_code)]
 
@@ -150,7 +150,7 @@ fn mode_at_call() -> Mode {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "oot: cloth: thirteen pieces of the cloth on the host (HOS_NATIVE_CLOTH{})",
+                "cloth: thirteen pieces of the cloth on the host (HOS_NATIVE_CLOTH{})",
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {
@@ -160,7 +160,7 @@ fn mode_at_call() -> Mode {
             let missing = *ENDS_MISSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let (Mode::Check, (Some(first), n)) = (mode, missing) {
                 host_sys::log::info(&format!(
-                    "oot: cloth: the host has no site for {n} of check mode's compares (the first: {first}): those \
+                    "cloth: the host has no site for {n} of check mode's compares (the first: {first}): those \
                      passes are not compared"
                 ));
             }

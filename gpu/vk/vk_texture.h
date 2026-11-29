@@ -199,7 +199,7 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
 VkFormat image_format_of(VkFormat vf, bool astc_decoded);
 VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn, ViewUse use, VkFormat force_format);
 /// (longshot) A view's NVN format over a texture of NVN format tex_nvn: R11G11B10F over one of the game's R11G11B10F targets that
-/// the host made RGBX16F (host/scene_format.h: the scene's light with PsychoV35) is the texture's own, the format it holds; any
+/// the host made RGBX16F (host/scene_format.h: the scene's light, when a mod's tone map asks for it) is the texture's own, the format it holds; any
 /// other as it is
 inline int scene_view_format(int tex_nvn, int view_nvn) {
     return view_nvn == NVN_FORMAT_R11G11B10F && tex_nvn == NVN_FORMAT_RGBX16F ? tex_nvn : view_nvn;

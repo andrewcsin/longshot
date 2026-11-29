@@ -2,7 +2,7 @@
 //! the records each way, and in check mode the calls compared, not compared and the mismatches.
 //!
 //! Each thread counts in its own table and adds it to the totals every 256 calls; the totals go to the log at most
-//! every 10 s, as `oot: cloth (HOS_NATIVE_CLOTH=...) <pass>: calls ...; ...` lines of whole passes.
+//! every 10 s, as `cloth (HOS_NATIVE_CLOTH=...) <pass>: calls ...; ...` lines of whole passes.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
@@ -178,7 +178,7 @@ pub(crate) fn total(k: Pass, s: S) -> i64 {
 /// The log's line (or lines: each holds whole passes and stays under the logger's 1023 characters).
 pub(crate) fn log_line() {
     let check = crate::mode() == crate::Mode::Check;
-    let head = format!("oot: cloth (HOS_NATIVE_CLOTH={})", if check { "check" } else { "1" });
+    let head = format!("cloth (HOS_NATIVE_CLOTH={})", if check { "check" } else { "1" });
     let mut line = head.clone();
     let mut mism = 0;
     for k in Pass::ALL {
@@ -224,7 +224,7 @@ pub(crate) fn mismatch(k: Pass, records: u64, what: &str) {
     TOTAL[k as usize][S::Mismatch as usize].fetch_add(1, Relaxed);
     if REPORTED.compare_exchange(false, true, Relaxed, Relaxed).is_ok() {
         host_sys::log::info(&format!(
-            "oot: cloth: MISMATCH (the first) in {}, a call of {records} records: {what}",
+            "cloth: MISMATCH (the first) in {}, a call of {records} records: {what}",
             k.name()
         ));
     }
@@ -234,7 +234,7 @@ pub(crate) fn mismatch(k: Pass, records: u64, what: &str) {
 pub(crate) fn anchor_mismatch(what: &str) {
     TOTAL[Pass::Anchor as usize][S::Mismatch as usize].fetch_add(1, Relaxed);
     if REPORTED.compare_exchange(false, true, Relaxed, Relaxed).is_ok() {
-        host_sys::log::info(&format!("oot: cloth: MISMATCH (the first) in {}: the kernel {what}", Pass::Anchor.name()));
+        host_sys::log::info(&format!("cloth: MISMATCH (the first) in {}: the kernel {what}", Pass::Anchor.name()));
     }
 }
 

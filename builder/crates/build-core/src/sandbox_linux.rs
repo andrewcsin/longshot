@@ -537,6 +537,49 @@ pub fn x11_path_display(display: &[u8]) -> Option<Vec<u8>> {
     Some([b"/tmp/.X11-unix/X".as_slice(), num].concat())
 }
 
+/// The file of switches the game reads before anything else (host/hos_main.c load_longshot_env): HOS_ENV_FILE's (every
+/// name but the sandbox's own: true), else the profile's longshot_env.txt, else the one in the game's folder (its config/
+/// first): the game's switches only (false).
+fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
+    if let Some(f) = var(env, "HOS_ENV_FILE").filter(|f| !f.is_empty()) {
+        return Some((PathBuf::from(f), true));
+    }
+    let in_profile =
+        var(env, "LONGSHOT_PROFILE").filter(|p| !p.is_empty()).map(|p| Path::new(p).join("longshot_env.txt"));
+    if let Some(p) = in_profile {
+        if p.exists() {
+            return Some((p, false));
+        }
+    }
+    let dir = program.parent()?;
+    [dir.join("config/longshot_env.txt"), dir.join("longshot_env.txt")]
+        .into_iter()
+        .find(|p| p.exists())
+        .map(|p| (p, false))
+}
+
+/// What the builder's confinement takes from the game's file of switches into `env`, as the game will set them: the
+/// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder, and HOS_CONTROL, a
+/// switch; HOS_ENV_FILE's file gives any but the sandbox's own). The environment goes first, as in the game.
+pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
+    const OWN: [&str; 3] = ["HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_SANDBOX_BY_BUILDER"];
+    for line in text.lines() {
+        let line = line.trim_start_matches('\u{feff}').trim();
+        let Some((name, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { continue };
+        let name = name.trim();
+        let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
+        let taken = if any {
+            !OWN.contains(&name) && !name.starts_with("LONGSHOT_SANDBOX_")
+        } else {
+            (name == "HOS_CONTROL" && !value.contains(['/', '\\']))
+                || (name == "RX_VK_DLSS_DIR" && !(value.starts_with("//") || value.starts_with("\\\\")))
+        };
+        if taken && !env.contains_key(OsStr::new(name)) {
+            env.insert(name.into(), value.into());
+        }
+    }
+}
+
 /// `cmd`'s environment as the child will have it (the builder's own, then the command's changes).
 #[must_use]
 pub fn env_of(cmd: &std::process::Command) -> Env {
@@ -1094,7 +1137,11 @@ pub fn landlock_abi() -> i32 {
 /// (below ABI 9, the private folders) or not at all (off), the reason in the log.
 #[must_use]
 pub fn confine(cmd: &mut std::process::Command) -> Option<Confinement> {
-    let env = env_of(cmd);
+    let mut env = env_of(cmd);
+    let file = env_file_of(&env, Path::new(cmd.get_program()));
+    if let Some(text) = file.as_ref().and_then(|(p, _)| std::fs::read_to_string(p).ok()) {
+        env_file_overlay(&mut env, &text, file.as_ref().is_some_and(|(_, any)| *any));
+    }
     if mode_of(var(&env, "HOS_SANDBOX")) == Mode::Off {
         return None;
     }
@@ -1434,6 +1481,22 @@ mod tests {
     }
 
     /// The made-up layout of host/sandbox_plan.h's test (tests/test_sandbox_linux.py's PLAN_DRIVER).
+    #[test]
+    fn env_file_as_the_game_reads_it() {
+        let mut env = Env::new();
+        env.insert("HOS_CONTROL".into(), "0".into());
+        let text =
+            "\u{feff}# note\nRX_VK_DLSS_DIR=/opt/dlss  # mine\nHOS_CONTROL=1\nHOS_SANDBOX=0\nHOS_SAMPLE_FILE=x\n";
+        env_file_overlay(&mut env, text, false);
+        assert_eq!(var(&env, "RX_VK_DLSS_DIR"), Some(OsStr::new("/opt/dlss")));
+        assert_eq!(var(&env, "HOS_CONTROL"), Some(OsStr::new("0")), "the environment first");
+        assert!(var(&env, "HOS_SANDBOX").is_none() && var(&env, "HOS_SAMPLE_FILE").is_none());
+        let mut env = Env::new();
+        env_file_overlay(&mut env, "HOS_SAMPLE_FILE=/s/x\nHOS_SANDBOX=0\nLONGSHOT_SANDBOX_NOTE=x\n", true);
+        assert_eq!(var(&env, "HOS_SAMPLE_FILE"), Some(OsStr::new("/s/x")));
+        assert!(var(&env, "HOS_SANDBOX").is_none() && var(&env, "LONGSHOT_SANDBOX_NOTE").is_none());
+    }
+
     #[test]
     fn x11_display_as_its_socket() {
         let x = |d: &str| x11_path_display(d.as_bytes()).map(|v| String::from_utf8(v).unwrap());

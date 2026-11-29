@@ -146,7 +146,10 @@ mod tests {
         let w = &doc["result"];
         assert_eq!(w["running"]["state"], "menu");
         assert_eq!(w["store"], b.cache.path().join("mods").display().to_string());
-        assert_eq!(w["exe"], s.path().join(format!("game/{}", build_core::game_layout::program_name_here())).display().to_string());
+        assert_eq!(
+            w["exe"],
+            s.path().join(format!("game/{}", build_core::game_layout::program_name_here())).display().to_string()
+        );
         assert_eq!(w["bridge"], fake.arg());
     }
 

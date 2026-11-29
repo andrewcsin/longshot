@@ -129,7 +129,10 @@ impl Grants {
     pub fn add(&mut self, input: &Input, path: Option<&str>, access: Access, make: bool, why: &'static str) {
         let Some(path) = path.filter(|p| !p.is_empty()) else { return };
         let Some(norm) = path_norm(path) else {
-            self.drop_path(path, "not a drive's whole path (a share, a relative path, or a name Windows takes otherwise)");
+            self.drop_path(
+                path,
+                "not a drive's whole path (a share, a relative path, or a name Windows takes otherwise)",
+            );
             return;
         };
         if norm.len() <= 3 {
@@ -176,7 +179,15 @@ impl Grants {
     }
 
     /// `dir\leaf` added ([`Self::add`]); nothing when `dir` is none or the path does not fit.
-    pub fn add_in(&mut self, input: &Input, dir: Option<&str>, leaf: &str, access: Access, make: bool, why: &'static str) {
+    pub fn add_in(
+        &mut self,
+        input: &Input,
+        dir: Option<&str>,
+        leaf: &str,
+        access: Access,
+        make: bool,
+        why: &'static str,
+    ) {
         let Some(dir) = dir.filter(|d| !d.is_empty()) else { return };
         let path = format!("{dir}\\{leaf}");
         if path.len() < PATH_MAX {
@@ -285,7 +296,14 @@ pub fn plan(input: &Input) -> (bool, Grants) {
             }
             p.add_in(i, saves.as_deref(), "save", Access::Write, true, "the save folder's (the profile's saves)");
             p.add_in(i, saves.as_deref(), "save-work", Access::Write, true, "the save folder's (the profile's saves)");
-            p.add_in(i, saves.as_deref(), "modstore", Access::Write, true, "the mods' per-save data (the profile's saves)");
+            p.add_in(
+                i,
+                saves.as_deref(),
+                "modstore",
+                Access::Write,
+                true,
+                "the mods' per-save data (the profile's saves)",
+            );
         }
         Some(s) => p.drop_path(s, "the save folder is not a drive's whole path"),
         None => {}
@@ -302,7 +320,13 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         );
     }
     p.add(i, i.mods_list.as_deref(), Access::FileWrite, false, "the profile's profile.json, written in place");
-    p.add(i, i.mods_trust.as_deref(), Access::FileRead, false, "the profile's trust.json, read (the builder writes it)");
+    p.add(
+        i,
+        i.mods_trust.as_deref(),
+        Access::FileRead,
+        false,
+        "the profile's trust.json, read (the builder writes it)",
+    );
     let items = items_file(i.user_dir.as_deref());
     p.add(i, items.as_deref(), Access::FileWrite, false, "the mods' items journal, written in place");
     let language = if i.organized { "config\\language.txt" } else { "language.txt" };
@@ -398,7 +422,10 @@ mod tests {
         assert!(first.path == r"C:\Games\Longshot" && first.access == Access::Read, "the game folder read, first");
         for sub in GAME_SUBDIRS {
             let g = p.find(&format!(r"C:\Games\Longshot\{sub}")).unwrap_or_else(|| panic!("{sub}"));
-            assert!(g.access == Access::Write && g.make == (sub != "user"), "the game folder's {sub} written, made first");
+            assert!(
+                g.access == Access::Write && g.make == (sub != "user"),
+                "the game folder's {sub} written, made first"
+            );
         }
         assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot", Access::FileRead), "the user folder only listed");
         for sub in USER_SUBDIRS {
@@ -486,11 +513,8 @@ mod tests {
         };
         let p = made(&i);
         assert!(p.dropped.is_empty(), "a grant dropped: {:?}", p.dropped);
-        let mut mine: Vec<(String, &str)> = p
-            .live()
-            .filter(|g| under(&g.path, P))
-            .map(|g| (g.path[P.len()..].to_owned(), g.access.name()))
-            .collect();
+        let mut mine: Vec<(String, &str)> =
+            p.live().filter(|g| under(&g.path, P)).map(|g| (g.path[P.len()..].to_owned(), g.access.name())).collect();
         mine.sort();
         let mut want = vec![
             (r"\saves".to_owned(), "file-read"),
@@ -589,12 +613,10 @@ mod tests {
         i.settings_dir = Some(r"C:\Games\Longshot\user\settings".into());
         i.mods_list = Some(r"C:\Games\Longshot\user\mods.json".into());
         let (_, p) = plan(&i);
+        assert!(p.find(r"C:\Games\Longshot\user").is_none_or(|g| g.access == Access::Write), "not listed apart");
         assert!(
-            p.find(r"C:\Games\Longshot\user").is_none_or(|g| g.access == Access::Write),
-            "not listed apart"
-        );
-        assert!(
-            p.find(r"C:\Games\Longshot\user\settings").is_none() && p.find(r"C:\Games\Longshot\user\mods.json").is_none(),
+            p.find(r"C:\Games\Longshot\user\settings").is_none()
+                && p.find(r"C:\Games\Longshot\user\mods.json").is_none(),
             "files under a written folder: no grant of their own"
         );
         assert!(p.find(r"C:\Games\Longshot\user\save").is_none(), "a folder under a written one: none of its own");

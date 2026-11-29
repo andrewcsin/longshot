@@ -259,7 +259,10 @@ mod tests {
     #[test]
     fn the_address_is_the_sessions_or_the_runtime_folders() {
         assert_eq!(address(Some("unix:path=/run/user/1/bus"), None), Some((b"/run/user/1/bus".to_vec(), false)));
-        assert_eq!(address(Some("tcp:host=x;unix:abstract=/tmp/dbus-%41b,guid=1"), None), Some((b"/tmp/dbus-Ab".to_vec(), true)));
+        assert_eq!(
+            address(Some("tcp:host=x;unix:abstract=/tmp/dbus-%41b,guid=1"), None),
+            Some((b"/tmp/dbus-Ab".to_vec(), true))
+        );
         assert_eq!(address(Some("unix:path=relative"), None), None);
         assert_eq!(address(None, Some("/run/user/7")), Some((b"/run/user/7/bus".to_vec(), false)));
         assert_eq!(address(Some("unix:path=/x%zz"), None), None);

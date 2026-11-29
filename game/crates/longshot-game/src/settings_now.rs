@@ -540,8 +540,8 @@ impl OptionsFile for DocOptions {
 fn keep_unreadable(path: Option<&Path>, bytes: &[u8], why: &str) {
     let kept = path.map(|p| p.with_extension("toml.unreadable"));
     // (the profile's file: kept by the builder, whose settings folder the confined game reads alone)
-    let copied = kept_by_builder(path)
-        .unwrap_or_else(|| kept.as_ref().is_some_and(|k| std::fs::write(k, bytes).is_ok()));
+    let copied =
+        kept_by_builder(path).unwrap_or_else(|| kept.as_ref().is_some_and(|k| std::fs::write(k, bytes).is_ok()));
     host_sys::log::warn(&format!(
         "game: the settings file is {why}: every setting at its default{}",
         kept.filter(|_| copied).map(|k| format!(", the file kept as {}", k.display())).unwrap_or_default()

@@ -476,7 +476,10 @@ pub(crate) mod tests {
         let mut sv = [-1; 2];
         // SAFETY: two new descriptors written into sv, each owned once below.
         unsafe {
-            assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()), 0);
+            assert_eq!(
+                libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()),
+                0
+            );
         }
         let mut c = Conn::new();
         c.adopt(sv[0]);

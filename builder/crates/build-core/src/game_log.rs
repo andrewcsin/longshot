@@ -230,7 +230,15 @@ impl StderrTee {
             let mut dup: HANDLE = std::ptr::null_mut();
             let out = (!before.is_null()
                 && unsafe {
-                    DuplicateHandle(GetCurrentProcess(), before, GetCurrentProcess(), &raw mut dup, 0, 0, DUPLICATE_SAME_ACCESS)
+                    DuplicateHandle(
+                        GetCurrentProcess(),
+                        before,
+                        GetCurrentProcess(),
+                        &raw mut dup,
+                        0,
+                        0,
+                        DUPLICATE_SAME_ACCESS,
+                    )
                 } != 0)
                 .then(|| File::from(unsafe { OwnedHandle::from_raw_handle(dup as _) }));
             if unsafe { SetStdHandle(STD_ERROR_HANDLE, writer.as_raw_handle() as _) } == 0 {
@@ -284,7 +292,9 @@ fn pump(mut game: impl std::io::Read, mut log: Capped, copy_to: Option<impl std:
                 log.write(&buf[..n]);
                 let Some(tx) = copy.as_ref() else { continue };
                 if dropped > 0 {
-                    let line = format!("[longshot-builder: {dropped} bytes of the game's output not copied here: this reader was too slow; the log has them]\n");
+                    let line = format!(
+                        "[longshot-builder: {dropped} bytes of the game's output not copied here: this reader was too slow; the log has them]\n"
+                    );
                     match tx.try_send(line.into_bytes()) {
                         Ok(()) => dropped = 0,
                         Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -417,7 +427,10 @@ mod tests {
     #[test]
     fn the_tail_of_a_run_that_did_not_end_cleanly_is_on_disk_and_joined_at_the_next_start() {
         let (out, d) = capped("killed", &[b"hh", b"0123456789abcdef"], 2, 2, false);
-        assert!(out.starts_with("hh\n[longshot-builder: the log is capped: bytes cut here (the run did not end"), "{out}");
+        assert!(
+            out.starts_with("hh\n[longshot-builder: the log is capped: bytes cut here (the run did not end"),
+            "{out}"
+        );
         assert!(out.ends_with("]\ncdef"), "{out}");
         assert!(tail_paths(&d).iter().all(|p| !p.exists()));
         let _ = std::fs::remove_dir_all(d);

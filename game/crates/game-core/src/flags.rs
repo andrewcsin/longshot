@@ -415,7 +415,10 @@ impl GameData {
         if hash == 0 {
             return Err(FlagError::NoFlag(hash));
         }
-        #[allow(clippy::cast_sign_loss, reason = "the adder takes the delta's 32 bits, as the C passed (uint32_t)delta")]
+        #[allow(
+            clippy::cast_sign_loss,
+            reason = "the adder takes the delta's 32 bits, as the C passed (uint32_t)delta"
+        )]
         call::at(caller, Location::flags_addInt, &[self.0, u64::from(delta as u32), u64::from(hash)])?;
         Ok(())
     }

@@ -202,7 +202,10 @@ mod tests {
         assert_eq!((&b[20..22], &b[22..24]), (&16u16.to_le_bytes()[..], &12u16.to_le_bytes()[..]));
         assert_eq!(&b[HEAD..n], br"C:\G\cache\a.tmpC:\G\cache\a");
         let n = put_request(&mut b, 1, 0x8000_0000, 7, 3, 0x80, br"C:\G\x", b"").unwrap();
-        assert_eq!((n, &b[8..12], &b[12..16], &b[16..20]), (HEAD + 6, &7u32.to_le_bytes()[..], &3u32.to_le_bytes()[..], &0x80u32.to_le_bytes()[..]));
+        assert_eq!(
+            (n, &b[8..12], &b[12..16], &b[16..20]),
+            (HEAD + 6, &7u32.to_le_bytes()[..], &3u32.to_le_bytes()[..], &0x80u32.to_le_bytes()[..])
+        );
         // (the builder's parse takes what this puts: build_core::files_rules::Req::parse, its own tests)
     }
 
@@ -225,7 +228,9 @@ mod tests {
     #[test]
     fn patterns_match_as_windows_does() {
         assert!(matches(b"*", b"a.json") && matches(b"*.JSON", b"mod.json") && !matches(b"*.json", b"mod.jsonx"));
-        assert!(matches(b"a?c", b"ABC") && !matches(b"a?c", b"ac") && matches(b"a*b*c", b"axxbyyc") && matches(b"x", b"X"));
+        assert!(
+            matches(b"a?c", b"ABC") && !matches(b"a?c", b"ac") && matches(b"a*b*c", b"axxbyyc") && matches(b"x", b"X")
+        );
         assert!(matches(b"**", b"") && !matches(b"", b"a") && matches(b"", b""));
     }
 }

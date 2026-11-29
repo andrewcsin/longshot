@@ -59,7 +59,13 @@ fn main() {
         Ok((mods, _)) => mods
             .mods
             .iter()
-            .map(|m| format!("    ({:?}, include_bytes!({:?})),\n", m.name, root.join(&m.rel).join("mod.toml").display().to_string()))
+            .map(|m| {
+                format!(
+                    "    ({:?}, include_bytes!({:?})),\n",
+                    m.name,
+                    root.join(&m.rel).join("mod.toml").display().to_string()
+                )
+            })
             .collect::<String>(),
         Err(e) => panic!("the system mods' manifests: {e}"),
     };

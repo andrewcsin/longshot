@@ -26,9 +26,9 @@
 //! unconfined. The plan's rules, the record's and the path form are host/sandbox_win_plan.h's, ported one for one
 //! (the C keeps the path form alone, for the game's file layer).
 
-pub mod plan;
 #[cfg(windows)]
 mod gather;
+pub mod plan;
 
 /// The AppContainer's name (its profile is made once, its SID derived from the name after).
 pub const CONTAINER: &str = "Longshot.Game";
@@ -313,7 +313,9 @@ pub fn reconnect(slot: &str) -> Result<u64, String> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod os {
-    use super::{Access, CONTAINER, GrantFailed, Record, above_any, grant_failed, loader_status, path_norm, quote_arg, same};
+    use super::{
+        Access, CONTAINER, GrantFailed, Record, above_any, grant_failed, loader_status, path_norm, quote_arg, same,
+    };
     use std::ffi::OsString;
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
@@ -1695,7 +1697,8 @@ mod tests {
              grant\tread\tC:\\Users\\p\\AppData\\Local\\Packages\\other.app\ngrant\tread\tC:\\Games\\Longshot\n\
              grant\twrite\tC:\\Users\\p\\AppData\\Local\\Longshot\n"
         );
-        let never = [r"C:\Users\p", r"C:\Users\p\AppData\Local", r"C:\Users\p\AppData\Local\Longshot\sandbox"].map(String::from);
+        let never = [r"C:\Users\p", r"C:\Users\p\AppData\Local", r"C:\Users\p\AppData\Local\Longshot\sandbox"]
+            .map(String::from);
         let mut back = Record::read(&text).expect("read");
         assert_eq!((back.grants.len(), back.keep(&never)), (5, 3));
         let kept: Vec<&str> = back.grants.iter().map(|(_, p)| p.as_str()).collect();

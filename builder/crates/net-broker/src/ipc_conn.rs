@@ -55,9 +55,8 @@ fn peer_uid(fd: std::os::fd::RawFd) -> std::io::Result<u32> {
         let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
         let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
         // SAFETY: fd is a connected socket of ours for the call; cred and len are locals of the sizes passed.
-        let r = unsafe {
-            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &raw mut len)
-        };
+        let r =
+            unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &raw mut len) };
         if r != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -357,14 +356,7 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
         let mut avail: u32 = 0;
         // SAFETY: the handle is the open pipe's, alive for the call; the out pointers are a local's or null.
         let ok = unsafe {
-            PeekNamedPipe(
-                h,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                &mut avail,
-                std::ptr::null_mut(),
-            )
+            PeekNamedPipe(h, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut())
         };
         if ok == 0 {
             let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;

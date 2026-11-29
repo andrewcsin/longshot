@@ -151,11 +151,7 @@ impl Bounds {
         let dev = std::env::var_os("LONGSHOT_DEV_MODS")
             .map(|v| std::env::split_paths(&v).filter(|p| p.is_absolute()).collect())
             .unwrap_or_default();
-        Bounds {
-            mods: Some(profile.join(launcher_profile::MODS)),
-            system: true,
-            dev,
-        }
+        Bounds { mods: Some(profile.join(launcher_profile::MODS)), system: true, dev }
     }
 
     /// The `"ipc"` patterns the build's system mods declare: the only local endpoints the engine opens.
@@ -182,7 +178,11 @@ impl Bounds {
 
 /// The builder's end of one net channel served until the game closes it (or breaks its framing): its frames into the
 /// engine, the engine's out. `read` gives one frame a call (a datagram; a pipe's message), 0 at the end.
-pub fn serve(cfg: net_broker::Config, mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>, put: net_broker::PutFrame) {
+pub fn serve(
+    cfg: net_broker::Config,
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+    put: net_broker::PutFrame,
+) {
     let mut link = net_broker::FrameLink::new(cfg, put);
     let mut buf = vec![0u8; net_broker::wire::FRAME_MAX + 1];
     loop {
@@ -212,7 +212,9 @@ mod tests {
             std::fs::write(d.join(rel).join("mod.toml"), text).unwrap();
         };
         let manifest = |id: &str, perms: &str| {
-            format!("id = \"{id}\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nentry = \"main.js\"\npermissions = [{perms}]\n")
+            format!(
+                "id = \"{id}\"\nname = \"X\"\nversion = \"1.0.0\"\napi = \"0.3\"\nruntime = \"js\"\nentry = \"main.js\"\npermissions = [{perms}]\n"
+            )
         };
         put("profile/mods/chat", &manifest("mooki/chat", r#""net:https://chat.example.org", "net.lan""#));
         put("profile/mods/other/mooki/deep", &manifest("mooki/deep", r#""net:*""#));

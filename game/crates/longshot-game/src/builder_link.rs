@@ -26,16 +26,16 @@ pub const VERSION: u64 = 1;
 /// The most bytes of a message either way (`build_driver::channel::LINE_MAX`): a longer answer closes the channel.
 pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 
+/// (Windows) The confined game's files through the builder.
+pub mod files;
 /// The channel's frames: build-core's own module, the same file (it is plain std), so both ends frame alike.
 #[allow(dead_code)]
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
-/// The builder's connections beside the channel: the pads' and, on Windows, the files' and the main one.
-pub mod slots;
-/// (Windows) The confined game's files through the builder.
-pub mod files;
 /// The confined game's controllers through the builder.
 pub mod pads;
+/// The builder's connections beside the channel: the pads' and, on Windows, the files' and the main one.
+pub mod slots;
 
 /// game/game.h `game_builder_connect`: (Windows) the builder's main connection made and greeted, what it serves kept
 /// for [`pads::game_builder_pads_remote`]: 1 the builder serves this game, 0 not (no pipes, or no answer). Linux: 1 (the
@@ -658,7 +658,9 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
                 || !(a.get("text").and_then(Value::as_str).is_some_and(|t| t.len() <= SETTINGS_MAX)
                     || a.get("keep").and_then(Value::as_str) == Some("unreadable")) =>
         {
-            return refused(format!("settings_write takes text alone, at most {SETTINGS_MAX} bytes, or keep: unreadable"));
+            return refused(format!(
+                "settings_write takes text alone, at most {SETTINGS_MAX} bytes, or keep: unreadable"
+            ));
         }
         "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
             return refused("perf_send takes path alone, a summary's file".into());

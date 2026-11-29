@@ -806,7 +806,8 @@ fn read_fields(f: &Fields, system: bool, store: Option<Store>, id: String) -> Re
 /// to [`HELP_MAX`] bytes, and its value one the setting takes. Not for a button (nothing to lock).
 fn locked_by_of(f: &Fields, spec: &SettingSpec) -> Result<Option<LockedBy>, String> {
     let Some(v) = f.get("lockedBy") else { return Ok(None) };
-    let shape = || "\"lockedBy\" is { setting = <id, or \"owner/name:id\">, why = <text>, value? = <a value> }".to_owned();
+    let shape =
+        || "\"lockedBy\" is { setting = <id, or \"owner/name:id\">, why = <text>, value? = <a value> }".to_owned();
     let o = v.as_object().ok_or_else(shape)?;
     if o.keys().any(|k| !matches!(k.as_str(), "setting" | "why" | "value")) {
         return Err(shape());

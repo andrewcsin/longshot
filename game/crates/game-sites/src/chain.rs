@@ -268,8 +268,7 @@ pub(crate) fn plain(i: usize, c: *mut Ctx) -> c_int {
     let f: SiteFn = unsafe { core::mem::transmute::<*mut (), SiteFn>(p) };
     // SAFETY: c is the context the lifted code handed this hook.
     let Some(guest) = (unsafe { GuestCtx::from_raw(c) }) else { return 0 };
-    let mut cx =
-        SiteCx { guest, site: i, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: hit_callee(i) };
+    let mut cx = SiteCx { guest, site: i, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: hit_callee(i) };
     f(&mut cx)
 }
 

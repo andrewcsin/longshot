@@ -182,7 +182,8 @@ pub struct Request {
 }
 
 impl Request {
-    const NONE: Request = Request { version: 0, pads: [Command { id: 0, flags: 0, low: 0, high: 0, ms: 0, enabled: 0 }; PADS_MAX] };
+    const NONE: Request =
+        Request { version: 0, pads: [Command { id: 0, flags: 0, low: 0, high: 0, ms: 0, enabled: 0 }; PADS_MAX] };
 
     /// The request's bytes into `out` (at least [`REQUEST_BYTES`]).
     pub fn put(&self, out: &mut [u8]) {
@@ -439,11 +440,7 @@ pub extern "C" fn game_builder_pads_remote() -> c_int {
     static REMOTE: AtomicU8 = AtomicU8::new(0); // (0 not decided, 1 no, 2 yes)
     let mut s = REMOTE.load(Ordering::Acquire);
     if s == 0 {
-        let serves = if cfg!(windows) {
-            SERVES.load(Ordering::Acquire) & 1 << PADS != 0
-        } else {
-            client().x.connect()
-        };
+        let serves = if cfg!(windows) { SERVES.load(Ordering::Acquire) & 1 << PADS != 0 } else { client().x.connect() };
         s = if host_sys::builder::confined() && serves { 2 } else { 1 };
         REMOTE.store(s, Ordering::Release);
     }
@@ -470,7 +467,8 @@ pub unsafe extern "C" fn game_builder_pads_list(ids: *mut i32, opens: *mut c_int
         return 0;
     }
     // SAFETY: the caller's contract.
-    let (ids, opens) = unsafe { (core::slice::from_raw_parts_mut(ids, max), core::slice::from_raw_parts_mut(opens, max)) };
+    let (ids, opens) =
+        unsafe { (core::slice::from_raw_parts_mut(ids, max), core::slice::from_raw_parts_mut(opens, max)) };
     client().list(ids, opens) as c_int
 }
 
@@ -713,7 +711,10 @@ mod tests {
         let bad = |f: &dyn Fn(&mut Pad)| {
             let mut s = pads_of(1);
             f(&mut s.pads[0]);
-            !{ let mut e = Snapshot::EMPTY; e.read(&wire(&s)) }
+            !{
+                let mut e = Snapshot::EMPTY;
+                e.read(&wire(&s))
+            }
         };
         assert!(bad(&|p| p.name = [b'x'; NAME_BYTES]), "a name with no NUL");
         assert!(bad(&|p| p.id = 0), "id 0");

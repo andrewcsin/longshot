@@ -16,8 +16,8 @@
 //! - [`curl`]: the system's curl, its options and where it is found.
 
 pub mod channel;
-pub mod control;
 pub mod child;
+pub mod control;
 pub mod curl;
 pub mod driver_caches;
 pub mod files_rules;
@@ -30,12 +30,12 @@ pub mod game_log;
 pub mod jobs;
 pub mod key;
 pub mod lock;
-pub mod pads;
 pub mod memory;
-pub mod report;
-pub mod res;
+pub mod pads;
 #[cfg(target_os = "linux")]
 pub mod private_folders;
+pub mod report;
+pub mod res;
 #[cfg(target_os = "linux")]
 pub mod sandbox_linux;
 pub mod sandbox_windows;

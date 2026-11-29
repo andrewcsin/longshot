@@ -597,8 +597,14 @@ fn a_function_a_switch_changes_keeps_the_counts_of_a_profile_of_the_game_s_own_c
     };
     let version = mir::version_symbol(F0, 0);
     let counts = "function_entry_count\", i64 4242";
-    assert!(entry_count(&format!("f_{F0:08x}")).is_some_and(|n| n.contains(counts)), "the function keeps its counts: {unit}");
-    assert!(entry_count(&version).is_some_and(|n| n.contains(counts)), "and its version, which runs switched off: {unit}");
+    assert!(
+        entry_count(&format!("f_{F0:08x}")).is_some_and(|n| n.contains(counts)),
+        "the function keeps its counts: {unit}"
+    );
+    assert!(
+        entry_count(&version).is_some_and(|n| n.contains(counts)),
+        "and its version, which runs switched off: {unit}"
+    );
 }
 
 #[test]

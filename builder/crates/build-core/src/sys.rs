@@ -159,7 +159,9 @@ mod imp {
             Ok(c) => c,
             Err(e) => match sandbox.take() {
                 Some(s) => {
-                    tracing::warn!("sandbox: the game did not start confined by the builder ({e}): its files stay open (seccomp alone)");
+                    tracing::warn!(
+                        "sandbox: the game did not start confined by the builder ({e}): its files stay open (seccomp alone)"
+                    );
                     s.withdraw(cmd);
                     cmd.spawn()?
                 }
@@ -719,7 +721,10 @@ mod imp {
         // SAFETY: the job is the builder's own, open for the process; the process's handle is open across the call.
         // (refused, the child is not tied: a builder already in a job that takes none inside it, before Windows 8)
         unsafe {
-            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(job, process as windows_sys::Win32::Foundation::HANDLE);
+            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
+                job,
+                process as windows_sys::Win32::Foundation::HANDLE,
+            );
         }
     }
 }

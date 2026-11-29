@@ -260,10 +260,17 @@ impl Plan {
                 return Err(Failed::Unshare(errno()));
             }
             write_file(c"/proc/self/setgroups", b"deny").map_err(|e| Failed::Step(e.raw_os_error().unwrap_or(0)))?;
-            write_file(c"/proc/self/uid_map", &self.uid_map).map_err(|e| Failed::Step(e.raw_os_error().unwrap_or(0)))?;
-            write_file(c"/proc/self/gid_map", &self.gid_map).map_err(|e| Failed::Step(e.raw_os_error().unwrap_or(0)))?;
-            if libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null())
-                != 0
+            write_file(c"/proc/self/uid_map", &self.uid_map)
+                .map_err(|e| Failed::Step(e.raw_os_error().unwrap_or(0)))?;
+            write_file(c"/proc/self/gid_map", &self.gid_map)
+                .map_err(|e| Failed::Step(e.raw_os_error().unwrap_or(0)))?;
+            if libc::mount(
+                std::ptr::null(),
+                c"/".as_ptr(),
+                std::ptr::null(),
+                libc::MS_REC | libc::MS_PRIVATE,
+                std::ptr::null(),
+            ) != 0
             {
                 return err();
             }
@@ -484,7 +491,14 @@ mod tests {
     fn the_binds() {
         let hidden = hidden_dirs(None);
         let got = binds(
-            &[p("/run/user/1/wayland-0"), p("/tmp/.X11-unix"), p("/tmp/.X11-unix/X0"), p("/usr/lib"), p("/run"), p("/tmp/.X11-unix")],
+            &[
+                p("/run/user/1/wayland-0"),
+                p("/tmp/.X11-unix"),
+                p("/tmp/.X11-unix/X0"),
+                p("/usr/lib"),
+                p("/run"),
+                p("/tmp/.X11-unix"),
+            ],
             &hidden,
         );
         assert_eq!(got, Some(vec![p("/run/user/1/wayland-0"), p("/tmp/.X11-unix")]));

@@ -29,9 +29,9 @@ use build_driver::BuildOptions;
 use build_driver::Upscaler;
 use build_driver::folder::Record;
 use build_driver::modhook::{self, PlayRequest};
+pub use build_driver::play::NAMES;
 use build_driver::play::is_profile_id;
 use build_driver::play::{self, Host, Played, Profile, RebuildReason};
-pub use build_driver::play::NAMES;
 pub use release::OLD_LINUX_NAME;
 use std::path::{Path, PathBuf};
 

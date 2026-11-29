@@ -18,11 +18,11 @@
 //! a person otherwise (docs/dev/reference/build-events.md).
 
 pub mod assets;
-pub mod game_ops;
 pub mod build;
 pub mod channel;
 pub mod clashes;
 pub mod folder;
+pub mod game_ops;
 pub mod hle;
 pub mod layout;
 pub mod log;

@@ -539,7 +539,8 @@ const SETTINGS_MAX: usize = 512 << 10;
 /// (a file the game could not read, kept before its next write replaces it). The confined game's writes in the
 /// profile's settings folder are the builder's: it reads that folder alone (docs/dev/reference/sandbox.md).
 fn settings_write(profile: &std::path::Path, args: &Value) -> Result<Value, OpError> {
-    if args.get("keep").and_then(Value::as_str) == Some("unreadable") && args.as_object().is_some_and(|o| o.len() == 1) {
+    if args.get("keep").and_then(Value::as_str) == Some("unreadable") && args.as_object().is_some_and(|o| o.len() == 1)
+    {
         let path = launcher_profile::Layout::new(profile).settings();
         let bytes = std::fs::read(&path).map_err(|e| OpError::new("failed", e.to_string()))?;
         build_core::fsx::write_atomic(&path.with_extension("toml.unreadable"), &bytes)

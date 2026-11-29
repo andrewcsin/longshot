@@ -668,7 +668,10 @@ mod tests {
         assert_eq!(d(1, gr, 2, 0, new, "").err(), Some(Refused::Policy), "create in the game folder");
         assert_eq!(d(1, gr, 4, 0, new, "").err(), Some(Refused::Policy));
         assert_eq!(d(1, ACCESS_DELETE, 3, 0, img, "").err(), Some(Refused::Policy), "DELETE in the game folder");
-        assert!(d(1, gw | ACCESS_DELETE, 1, DELETE_ON_CLOSE | 0x100, cache, "").is_ok(), "delete-on-close in the cache");
+        assert!(
+            d(1, gw | ACCESS_DELETE, 1, DELETE_ON_CLOSE | 0x100, cache, "").is_ok(),
+            "delete-on-close in the cache"
+        );
         assert_eq!(d(1, ACCESS_DELETE, 3, 0x0200_0000, r"D:\Games\Longshot\cache", "").err(), Some(Refused::Policy));
         assert!(d(1, gr | gw, 4, 0, lang, "").is_ok() && d(1, gw, 5, 0, lang, "").is_ok(), "language.txt in place");
         assert_eq!(d(1, gw | ACCESS_DELETE, 3, 0, lang, "").err(), Some(Refused::Policy));
@@ -705,8 +708,15 @@ mod tests {
             assert_eq!(d(6, 1, 0, 0, cache, to).err(), Some(Refused::Policy), "rename onto {to}");
         }
         assert_eq!(d(6, 1, 0, 0, img, cache).err(), Some(Refused::Policy), "rename out of a read root");
-        assert_eq!(d(6, 1, 0, 0, r"D:\Games\Longshot\cache", r"D:\Games\Longshot\cache\x").err(), Some(Refused::Policy));
-        assert_eq!(d(6, 2, 0, 0, r"D:\Games\Longshot\cache\a.tmp", cache).err(), Some(Refused::Policy), "a flag past 1");
+        assert_eq!(
+            d(6, 1, 0, 0, r"D:\Games\Longshot\cache", r"D:\Games\Longshot\cache\x").err(),
+            Some(Refused::Policy)
+        );
+        assert_eq!(
+            d(6, 2, 0, 0, r"D:\Games\Longshot\cache\a.tmp", cache).err(),
+            Some(Refused::Policy),
+            "a flag past 1"
+        );
 
         let mut r = Rate::default();
         assert!((0..4096).all(|_| r.take(1000)) && !r.take(1000));

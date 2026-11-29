@@ -56,7 +56,11 @@ impl Fed {
     /// A queue whose watching starts with `begin` (the builder asked: whether it said yes).
     #[must_use]
     pub fn new(begin: Box<dyn Fn() -> bool + Send + Sync>) -> Arc<Fed> {
-        Arc::new(Fed { queue: Mutex::new((std::collections::VecDeque::new(), false)), told: std::sync::Condvar::new(), begin })
+        Arc::new(Fed {
+            queue: Mutex::new((std::collections::VecDeque::new(), false)),
+            told: std::sync::Condvar::new(),
+            begin,
+        })
     }
 
     /// Notices the builder sent, for the watch's thread (at most 4096 waiting: past that, one overflow).
@@ -80,7 +84,10 @@ impl Fed {
                 self.told.wait(q).unwrap_or_else(PoisonError::into_inner)
             } else {
                 let ms = u64::try_from(timeout_ms).unwrap_or(0);
-                self.told.wait_timeout(q, std::time::Duration::from_millis(ms)).unwrap_or_else(PoisonError::into_inner).0
+                self.told
+                    .wait_timeout(q, std::time::Duration::from_millis(ms))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
             };
         }
         q.1 = false;

@@ -457,10 +457,8 @@ fn a_redirect_to_another_granted_origin_is_checked_and_followed() {
 #[test]
 fn a_redirect_to_another_origin_drops_the_mods_credentials() {
     let seen = |r: &Req| {
-        let mut v: Vec<&str> = ["authorization", "cookie", "x-mine"]
-            .into_iter()
-            .filter(|k| r.headers.contains_key(*k))
-            .collect();
+        let mut v: Vec<&str> =
+            ["authorization", "cookie", "x-mine"].into_iter().filter(|k| r.headers.contains_key(*k)).collect();
         v.sort_unstable();
         v.join(",")
     };
@@ -976,12 +974,7 @@ mod local {
     }
 
     fn grant_id(h: &H, mod_num: u32, id: &str, ipc: &[&str]) {
-        let g = Grant {
-            mod_num,
-            ipc: ipc.iter().map(|s| s.to_string()).collect(),
-            id: id.into(),
-            ..Grant::default()
-        };
+        let g = Grant { mod_num, ipc: ipc.iter().map(|s| s.to_string()).collect(), id: id.into(), ..Grant::default() };
         assert!(h.engine.handle(0, GameMsg::Grant(g)));
     }
 
@@ -1091,7 +1084,16 @@ mod pipe {
         let wide: Vec<u16> = format!("\\\\.\\pipe\\{name}").encode_utf16().chain([0]).collect();
         // SAFETY: wide is a NUL-ended name; the handle is kept, never closed, for the test's life.
         let h = unsafe {
-            CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, std::ptr::null())
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null(),
+            )
         };
         assert!(!h.is_null() && h as isize != -1);
         let h = h as usize;
@@ -1107,7 +1109,8 @@ mod pipe {
         let name = format!("l84-stall-{}", std::process::id() % 10);
         stalled(&name);
         let mut h = H::new(Config { system_ipc: vec!["pipe:l84-stall-{0-9}".into()], ..Config::default() });
-        let g = Grant { mod_num: 1, ipc: vec!["pipe:l84-stall-{0-9}".into()], id: "system/x".into(), ..Grant::default() };
+        let g =
+            Grant { mod_num: 1, ipc: vec!["pipe:l84-stall-{0-9}".into()], id: "system/x".into(), ..Grant::default() };
         assert!(h.engine.handle(0, GameMsg::Grant(g)));
         let o = Open {
             mod_num: 1,

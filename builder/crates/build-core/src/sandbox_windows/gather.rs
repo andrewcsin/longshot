@@ -45,10 +45,12 @@ impl Env {
         let other = self.get("HOS_ENV_FILE").map(PathBuf::from);
         let any = other.is_some();
         let file = other.or_else(|| {
-            let in_profile = self.get("LONGSHOT_PROFILE").map(|p| Path::new(p.trim_end_matches(['\\', '/'])).join("longshot_env.txt"));
-            in_profile.filter(|p| p.exists()).or_else(|| {
-                Some(game.join(if organized { "config\\longshot_env.txt" } else { "longshot_env.txt" }))
-            })
+            let in_profile = self
+                .get("LONGSHOT_PROFILE")
+                .map(|p| Path::new(p.trim_end_matches(['\\', '/'])).join("longshot_env.txt"));
+            in_profile
+                .filter(|p| p.exists())
+                .or_else(|| Some(game.join(if organized { "config\\longshot_env.txt" } else { "longshot_env.txt" })))
         });
         let Some(text) = file.and_then(|f| std::fs::read(f).ok()) else { return };
         let text = String::from_utf8_lossy(&text);
@@ -61,9 +63,10 @@ impl Env {
             }
             let Some((name, value)) = s.split_once('=') else { continue };
             // (a note after the value: cut at a '#' that follows a space or a tab, and the spaces before it)
-            let value = match value.char_indices().find(|&(i, c)| {
-                c == '#' && i > 0 && matches!(value.as_bytes()[i - 1], b' ' | b'\t')
-            }) {
+            let value = match value
+                .char_indices()
+                .find(|&(i, c)| c == '#' && i > 0 && matches!(value.as_bytes()[i - 1], b' ' | b'\t'))
+            {
                 Some((i, _)) => value[..i].trim_end_matches([' ', '\t']),
                 None => value,
             };
@@ -267,9 +270,8 @@ fn user_early(args: &[String], game: &str, env: &Env, notes: &mut Vec<String>) -
             it.next();
             continue;
         }
-        let settings_arg = matches!(a.as_str(), "--set" | "--settings")
-            || a.starts_with("--set=")
-            || a.starts_with("--settings=");
+        let settings_arg =
+            matches!(a.as_str(), "--set" | "--settings") || a.starts_with("--set=") || a.starts_with("--settings=");
         if a != "--trace" && !settings_arg {
             return None; // (an image named: the game's later choice)
         }
@@ -343,12 +345,8 @@ fn user_early(args: &[String], game: &str, env: &Env, notes: &mut Vec<String>) -
         let _ = std::fs::remove_file(&moving);
     }
     clear_moving();
-    let entries: Vec<_> = std::fs::read_dir(b)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_name() != "save-work")
-        .collect();
+    let entries: Vec<_> =
+        std::fs::read_dir(b).into_iter().flatten().flatten().filter(|e| e.file_name() != "save-work").collect();
     if entries.is_empty() {
         let _ = std::fs::remove_dir(b);
         return Some(dir);
@@ -465,10 +463,19 @@ fn clean(s: Option<String>) -> Option<String> {
 /// The folders never granted, nor anything above them: the player's own folders, Windows', Program Files,
 /// ProgramData (host/sandbox_windows.c `never_of`), as the game's environment has them.
 fn never_of(env: &Env) -> Vec<String> {
-    ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "PUBLIC"]
-        .iter()
-        .filter_map(|n| env.get(n).map(str::to_owned))
-        .collect()
+    [
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "PUBLIC",
+    ]
+    .iter()
+    .filter_map(|n| env.get(n).map(str::to_owned))
+    .collect()
 }
 
 /// The plan for the game `cmd` starts: what it is given and how, the folders and files the game would make at its
@@ -521,9 +528,11 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
 
     let save_dir = saves_of(&env);
     if save_dir.as_deref().is_some_and(|s| share_root(s) > 0) {
-        return Err("the profile's saves folder is on a network share, which the AppContainer cannot reach (it has no \
+        return Err(
+            "the profile's saves folder is on a network share, which the AppContainer cannot reach (it has no \
                     network)"
-            .into());
+                .into(),
+        );
     }
     let local = env.get("LOCALAPPDATA").map(str::to_owned);
     let settings_dir = settings_folder_of(&options).filter(|d| is_dir(Some(d)));

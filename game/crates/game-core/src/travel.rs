@@ -1543,9 +1543,8 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
     if taken > 0 && held > 0 {
         fail(mgr.add_int_queued(g, BOTTLES_HELD, -(held.min(i64::from(taken)) as i32)));
     }
-    let line: String = (0..5)
-        .map(|i| if now.valid[i] { char::from(b'A' + now.from[i].unwrap_or(0) as u8) } else { '.' })
-        .collect();
+    let line: String =
+        (0..5).map(|i| if now.valid[i] { char::from(b'A' + now.from[i].unwrap_or(0) as u8) } else { '.' }).collect();
     log::info(&format!(
         "cheats: bottles: took {taken} empty of {n} asked (slots now {line}, by the slot each came from; bottles held \
          before {held}){}",

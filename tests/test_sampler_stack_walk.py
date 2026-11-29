@@ -39,9 +39,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(ROOT / "third_party" / "a64-kit" / "tools"))
 from srccut import block  # noqa: E402
-import toolchain  # noqa: E402
 
 
 def need(ok, what):
@@ -50,12 +48,13 @@ def need(ok, what):
 
 
 def compiler(given):
-    """--cc, then $CC, then the configured llvm-mingw's clang, then clang / gcc on PATH (as tests/test_fastfp_regions.py)"""
+    """--cc, then $CC, then the configured llvm-mingw's clang (LONGSHOT_MINGW), then clang / gcc on PATH"""
     for c in (given, os.environ.get("CC")):
         if c:
             return shutil.which(c) or (c if os.path.isfile(c) else None)
-    if toolchain.mingw(host=True):
-        c = toolchain.find("clang", host=True)
+    mingw = os.environ.get("LONGSHOT_MINGW", "") if os.name == "nt" else ""
+    if mingw:
+        c = os.path.join(mingw, "bin", "clang.exe")
         if os.path.isfile(c):
             return c
     for n in ("clang", "gcc", "cc"):

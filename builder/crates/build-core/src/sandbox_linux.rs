@@ -616,6 +616,36 @@ fn narrow(p: &Path, home: Option<&Path>) -> bool {
 }
 
 /// A file the game writes in place made, with `text`, when it is not there (host/sandbox_linux.c prepare_file).
+/// language.txt's first text, as the game writes it (host/nn_applet.c language_template): the line to change and the
+/// codes to choose from.
+fn language_template() -> String {
+    const LANGUAGES: [(&str, &str); 16] = [
+        ("en-US", "English (US)"),
+        ("en-GB", "English (UK)"),
+        ("fr", "French (France)"),
+        ("fr-CA", "French (Canada)"),
+        ("de", "German"),
+        ("it", "Italian"),
+        ("es", "Spanish (Spain)"),
+        ("es-419", "Spanish (Latin America)"),
+        ("pt-BR", "Portuguese (Brazil)"),
+        ("nl", "Dutch"),
+        ("pl", "Polish"),
+        ("ru", "Russian"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("zh-Hans", "Chinese (Simplified)"),
+        ("zh-Hant", "Chinese (Traditional)"),
+    ];
+    let mut t = String::from(
+        "# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\nen-US\n\n",
+    );
+    for (code, name) in LANGUAGES {
+        t.push_str(&format!("# {code:<8} {name}\n"));
+    }
+    t
+}
+
 fn prepare_file(path: &Path, text: &str) {
     if !path.exists() {
         let _ = std::fs::write(path, text);
@@ -983,9 +1013,12 @@ pub fn gather(
             i.read_only.push(trust);
         }
     }
-    // (language.txt: the game makes it from its own template at its start, which the builder cannot; one that is
-    // there is written in place)
+    // (language.txt: made now from the game's template when it is not there, as the game's first start would: the rule
+    // gives that file alone, written in place, and must find it there)
     let language = game.join(if i.organized { "config/language.txt" } else { "language.txt" });
+    if language.parent().is_some_and(Path::is_dir) {
+        prepare_file(&language, &language_template());
+    }
     writable_file(&mut i, language);
     for u in i.user_dirs.clone() {
         writable_file(&mut i, u.join("mouse_sens.txt"));
@@ -1495,6 +1528,14 @@ mod tests {
         env_file_overlay(&mut env, "HOS_SAMPLE_FILE=/s/x\nHOS_SANDBOX=0\nLONGSHOT_SANDBOX_NOTE=x\n", true);
         assert_eq!(var(&env, "HOS_SAMPLE_FILE"), Some(OsStr::new("/s/x")));
         assert!(var(&env, "HOS_SANDBOX").is_none() && var(&env, "LONGSHOT_SANDBOX_NOTE").is_none());
+    }
+
+    #[test]
+    fn language_template_as_the_game_writes_it() {
+        let t = language_template();
+        assert!(t.starts_with("# The game's language.") && t.contains("\n\nen-US\n\n"));
+        assert!(t.contains("# es-419   Spanish (Latin America)\n") && t.contains("# zh-Hant  Chinese (Traditional)\n"));
+        assert_eq!(t.lines().filter(|l| l.starts_with("# ") && l.len() > 11).count(), 17);
     }
 
     #[test]

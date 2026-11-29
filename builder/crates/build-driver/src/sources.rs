@@ -547,7 +547,7 @@ pub fn unpack(pack: &[u8], cache: &Path) -> Result<Unpacked> {
         current.push(cache.join("tools").join(format!("{}-{}", &m.name["tools/".len()..], &m.sha[..16])));
     }
     for d in &current {
-        let _ = std::fs::write(d.join(USED), b"");
+        crate::storage::mark_used(d);
     }
     Ok(Unpacked { dir, hash, files, tools, fresh })
 }
@@ -660,7 +660,7 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
 /// The tree a player's build reads, as tracked: the game's sources (`host/`, `game/`, `gpu/`, and the game's Rust, whose
 /// key says whether the prebuilt `liblongshot_rs.a` added with `--add` is theirs: build-compile's `rust`), the
 /// third-party code it compiles and the licences the game folder gets, the assets the finish makes its files from.
-pub const TREE: [&str; 15] = [
+pub const TREE: [&str; 18] = [
     "Cargo.toml",
     "Cargo.lock",
     "longshot-rs",
@@ -673,6 +673,9 @@ pub const TREE: [&str; 15] = [
     "assets/prompt_faces",
     "assets/longshot.png",
     "assets/longshot.ico",
+    "assets/longshot-window.png",
+    "assets/longshot-window.ico",
+    "assets/longshot-desktop.ico",
     "assets/addresses.ini",
     "LICENSE",
     "tools.lock",

@@ -109,6 +109,8 @@ HWND app_window();
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR, bypassing the SDR CRT filters)
 
 Options opts;
+std::atomic<int> keyboard_policy{1};   // (the row's value, for the window thread: see vk_menu.h)
+int pause_background_now = 0;
 
 namespace {
 enum MenuTab {
@@ -198,6 +200,11 @@ unsigned upscalers_available() {
 }
 /// (FSR 3.1 has inputs of its own; DLSS, FSR 4 and XeSS run on the frame chain they share, temporal_mode; Off is neither)
 int upscaler() { return fsr3_wanted() ? (int)ur::FSR3 : temporal_off() ? (int)ur::OFF : temporal_mode(); }
+/// (longshot) Under NVIDIA Streamline a change of the Upscaler to another than DLSS or DLAA waits for the restart (vk_temporal.h
+/// temporal_row): the row says After restart, and shows and steps from the value chosen, while what runs (upscaler) and the
+/// rows that follow it stay as they are until then
+bool upscaler_waits() { return temporal_row() != opts.dlss; }
+int upscaler_row() { return upscaler_waits() ? opts.dlss : upscaler(); }
 bool dlss5_offered() { return dlss_nr_offered(); }   // (vk_dlss.cpp: its DLL looked for once a run)
 bool dlss5_model_offered() { return dlss_nr_model_offered(); }   // (vk_dlss.cpp: an RTX 50 with both of DLSS 5's files)
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
@@ -1287,7 +1294,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.setting && r.setting->step_fn && dir && v == *r.value + dir * r.step) v = r.setting->step_fn(*r.value, dir);
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own ascending fixed stops)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
-    if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
+    if (r.value == &opts.dlss) v = ur::step_engine(upscaler_row(), dir, upscalers_available());
     if (r.value == &opts.resolution) {
         int up = upscaler(), res = *r.value;
         if (dir) {
@@ -1304,6 +1311,14 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.output_res) {   // (smallest to largest: step_output_choice)
         v = step_output_choice(*r.value, dir);
         if (v == *r.value || (keep && request_native_preview(picture_for(v)))) return;
+    }
+    if (r.value == &opts.fps_cap && dir) {
+        // Keep saved cap values while cycling in increasing FPS order.
+        static constexpr int order[] = {-1, -2, 0, 1, 2, 3, 4, 5, 6};
+        constexpr int count = sizeof order / sizeof order[0];
+        const auto current = std::find(order, order + count, *r.value);
+        const int index = current == order + count ? 2 : (int)(current - order);
+        v = order[(index + dir + count) % count];
     }
     // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
     if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
@@ -1536,7 +1551,7 @@ const char* output_field_apply() {
         if (!size_text(output_field.text, &w, &h)) return "Type the width, an x, then the height: 3440x1440.";
         w &= ~7u, h &= ~7u;
         if (!hos_output_size_valid(w, h))
-            return "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.";
+            return "Not a size the game can draw: at least 640x360, at most 7680x2160's pixels, from 5:4 to 48:9 in shape.";
     }
     if (request_native_preview({w, h}, true)) {
         output_field_show();
@@ -4347,6 +4362,7 @@ void menu_init() {
         // default then, whether chosen or not)
         if (version < 7) opts.sprint_toggle = 1;
     }
+    __atomic_store_n(&pause_background_now, opts.pause_background, __ATOMIC_RELAXED);
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as loaded: the default with no line)
     first_start = !has_options;
     sim_turf_settings_init();
@@ -4725,6 +4741,10 @@ void menu_option_set(int id, int value) {
         vibration_status_cache.store(value, std::memory_order_relaxed);
         return;
     }
+    if (id == HOS_OPT_BACKGROUND_PAUSED) {   // (longshot: the game held by Pause in background goes on, host/background_pause.c)
+        fps_hold_gap();
+        return;
+    }
     if (id != 7) return;
     std::lock_guard lk(menu_mu);   // (the counts above are atomics: the game's thread waits for no menu frame for them)
     opts.mouse_sens = std::min(std::max(value, 10), 500);   // (the keys work while the menu is closed: it shows it when opened)
@@ -4908,8 +4928,9 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
         }
         save();
     } else if (want != *r.value) {
-        // (Frame generation: the value as asked, dir 0, not an arrow's step from the value shown (set_row: DLSS FG's top))
-        set_row(r, want, r.value == &opts.framegen ? 0 : want > *r.value ? 1 : -1);
+        // Absolute cap and frame generation values keep the saved ID when set through the bridge.
+        const bool absolute = r.value == &opts.framegen || r.value == &opts.fps_cap;
+        set_row(r, want, absolute ? 0 : want > *r.value ? 1 : -1);
     }
     menu_refresh = true;
     bridge_fill(i, out);
@@ -5076,6 +5097,9 @@ void outputs_follow_screen() {
 
 void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
+    // (longshot, issue #1563) the row may be changed by this frame's UI or its bindings; publish it once, atomically,
+    // for the window thread that reads it through vk_replay.cpp's option callback
+    keyboard_policy.store(opts.keyboard, std::memory_order_relaxed);
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
     game_lang_tick();
@@ -5106,6 +5130,7 @@ void menu_tick() {
     }
     enum { K_N = 18 };
     static bool held[K_N];
+    static bool held_ok[K_N];   // (its press was accepted: repeats follow an accepted hold, never a policy flip)
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
@@ -5116,13 +5141,30 @@ void menu_tick() {
     const bool mine = pid == GetCurrentProcessId();
     struct MicTick { bool focused; ~MicTick() { mic_test_tick(focused); } } mic_tick{mine};
     bool press[K_N] = {};
+    bool keyboard_enabled[K_N] = {};
     for (int i = 0; i < K_N; i++) {
         const bool down = mine && (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
         const bool queued = host && host->take_key_press && host->take_key_press(keys[i]);
         // Read both keys even if one is disabled, so old presses cannot toggle the menu after a change.
         // (F1 always opens the menu; Menu shortcut's F1 only leaves Insert to an overlay)
-        const bool enabled = keys[i] != VK_INSERT || opts.menu_shortcut != 1;   // (Insert: all but F1 only)
-        press[i] = enabled && (host && host->take_key_press ? mine && queued : down && !held[i]);
+        // Drain queued events and track key edges even when the keyboard policy suppresses them (issue #1563):
+        // the same Auto/On/Off rule as gameplay's key(); F1 and the enabled Insert shortcut stay exempt.
+        const bool emergency = keys[i] == VK_INSERT || keys[i] == VK_F1;
+        const bool enabled = (keys[i] != VK_INSERT || opts.menu_shortcut != 1) &&
+                             (emergency || !host || !host->keyboard_counts || host->keyboard_counts(keys[i]));
+        keyboard_enabled[i] = enabled;
+        // A queued press carries the verdict of the moment the window made it: the window's thread records a press
+        // only when the row allowed it then (host/display.c WM_KEYDOWN), so the drain does not ask the row again: a
+        // pad hot-plugged between the press and this frame would otherwise swallow a press the player was allowed.
+        // The menu's own Insert-shortcut row still decides an Insert here. The polled path has no queue, so the check
+        // above is its event and enabled governs it.
+        press[i] = host && host->take_key_press
+                       ? mine && queued && (keys[i] != VK_INSERT || opts.menu_shortcut != 1)
+                       : keyboard_enabled[i] && down && !held[i];
+        // (issue #1563) whether this hold was accepted when it went down: a press refused then must not start repeating
+        // because a controller disconnected while the key stayed down (Auto's policy flipped under the hold)
+        // The polled down state can precede the window's queued press by a frame on Windows.
+        if (down && (!held[i] || press[i])) held_ok[i] = press[i];
         held[i] = down;
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }
@@ -5180,7 +5222,7 @@ void menu_tick() {
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
-            const bool down = held[i] || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
+            const bool down = (keyboard_enabled[i] && held[i] && held_ok[i]) || (open_now.load() && listening != 1 && (raw >> pads[i] & 1));
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {

@@ -39,6 +39,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "debug_tools": "&opts.debug_tools",
     "drift_correction": "&opts.input_replay_sync",
     "descriptor_reuse": "&opts.descriptor_reuse",
+    "keyboard": "&opts.keyboard",   # (issue #1563: the Controls Keyboard row, Auto/On/Off)
     "disable_camera_centering": "&opts.disable_camera_centering",
     "discord_status": "&opts.discord",
     "dispatches_line": "&opts.fps_dev_show[3]",
@@ -147,6 +148,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "nvidia_reflex": "&opts.reflex",
     "output_device": "&output_pick",
     "output_res": "&opts.output_res",
+    "pause_in_background": "&opts.pause_background",   # (2026-11-28)
     "pipelines_built_line": "&opts.fps_dev_show[7]",
     "present_queue": "&opts.present_queue",
     "quality_preset": "&opts.preset",

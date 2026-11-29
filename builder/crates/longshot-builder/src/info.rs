@@ -1,4 +1,4 @@
-//! `longshot-builder info [--profile <dir>] [--output json|text]`: everything a launcher wanted to read from game files,
+//! `longshot-builder info [--profile <id | dir>] [--output json|text]`: everything a launcher wanted to read from game files,
 //! so it reads none (docs/dev/reference/build.md, "info"). A few file reads and no hashing: the version this program
 //! is, what it and the game it built can do (`capabilities`), the profile's game folder and whether play's fast check
 //! finds it up to date, and the profile's keys this builder knows.
@@ -7,6 +7,7 @@
 //! {"v":1,"type":"info",
 //!  "version": {"tag": "nightly-2101-1a2b3c4d" | null, "channel": "nightly" | "stable" | null,
 //!              "source": "<the sources' hash>" | null, "stamp": "<play's builder stamp>"},
+//!  "protocol": 2,                            (PROTOCOL: a launcher refuses a builder of another)
 //!  "program": "<this program>", "platform": "linux-x64",
 //!  "capabilities": {"builder": ["fetch", ...], "game": ["save_dir", "profile", ...]},
 //!  "profile": {"dir", "exists", "name", "color", "version", "game", "last_played", "copy_of", "start_slot",
@@ -15,31 +16,24 @@
 //!            "game", "upscalers"},
 //!  "features": [...],                        (the game's, as capabilities.game: longshot_version.txt's features= today)
 //!  "game": {"path": "<the profile's copy, resolved>" | null, "exists": bool},
-//!  "upscalers": [...]}                       (the profile's)
+//!  "upscalers": [...]}                       (the choices used for this build)
 //! ```
 
 use build_core::report::{Event, Reporter};
 use build_driver::folder::Record;
 use build_driver::play::{self, Profile};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
+/// The command-line protocol of this builder: its commands, their flags and their events as a launcher calls and reads
+/// them (docs/dev/reference/build.md, "Protocol"). A launcher checks it once, from `info`, and refuses a builder of
+/// another: 2 is the one of `build --profile`/`play --profile <id | dir>`, the environment's places and `dev`.
+pub const PROTOCOL: u32 = 2;
+
 /// What this builder can do that a launcher may ask of it, a name a capability (never reused for something else).
-pub const BUILDER_CAPABILITIES: [&str; 12] = [
-    "play",
-    "profiles",
-    "fetch",
-    "self_update",
-    "from_source",
-    "info",
-    "verify",
-    "steam_shortcut",
-    "doctor",
-    "mod",
-    "channel",
-    "storage",
-];
+pub const BUILDER_CAPABILITIES: [&str; 10] =
+    ["play", "profiles", "fetch", "from_source", "info", "verify", "doctor", "mod", "channel", "storage"];
 
 /// Who is asked: this program and what it carries.
 pub struct Me<'a> {
@@ -68,22 +62,32 @@ fn game_features(folder: &Path, rec: Option<&Record>) -> Vec<String> {
 }
 
 /// The answer's fields for profile folder `profile`, `get` the environment.
-pub fn answer(me: &Me<'_>, profile: &Path, get: &dyn Fn(&str) -> Option<String>) -> serde_json::Map<String, Value> {
+fn answer(
+    me: &Me<'_>,
+    profile: &Path,
+    upscalers: Option<Vec<build_driver::Upscaler>>,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> serde_json::Map<String, Value> {
     let version = me.exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let read = Profile::read(profile);
-    let p = read.as_ref().ok().cloned().flatten();
+    let readable = read.is_ok();
+    let mut p = read.ok().flatten();
     let file = p.as_ref().map(|p| &p.file);
     let s = |k: &str| file.and_then(|f| f.string(k));
     let profile_json = json!({
         "dir": profile.display().to_string(),
         "exists": profile.join(play::PROFILE_FILE).is_file(),
-        "readable": read.is_ok(),
+        "readable": readable,
         "name": s("name"), "color": s("color"), "version": s("version"), "game": s("game"),
         "last_played": s("last_played"), "copy_of": s("copy_of"),
         "start_slot": file.and_then(|f| f.start_slot()).and_then(Result::ok),
         "upscalers": file.map(|f| f.upscaler_names()).unwrap_or_default(),
         "keys": file.map(|f| f.keys().map(str::to_string).collect::<Vec<_>>()).unwrap_or_default(),
     });
+    if let (Some(p), Some(modules)) = (&mut p, &upscalers) {
+        p.upscalers.clone_from(modules);
+    }
+    let effective = p.as_ref().map(|p| p.upscalers.as_slice()).or(upscalers.as_deref()).unwrap_or_default();
     let mods = play::mods_stamp(profile, &version);
     let folder = play::game_folder(&version, mods.as_deref());
     let rec = Record::read(&folder).ok();
@@ -109,6 +113,7 @@ pub fn answer(me: &Me<'_>, profile: &Path, get: &dyn Fn(&str) -> Option<String>)
         json!({"tag": me.release, "channel": me.release.and_then(release::Channel::of).map(release::Channel::name),
                "source": me.source, "stamp": me.stamp}),
     );
+    m.insert("protocol".into(), PROTOCOL.into());
     m.insert("program".into(), me.exe.display().to_string().into());
     m.insert("platform".into(), release::platform().into());
     m.insert("capabilities".into(), json!({"builder": BUILDER_CAPABILITIES, "game": features}));
@@ -119,10 +124,7 @@ pub fn answer(me: &Me<'_>, profile: &Path, get: &dyn Fn(&str) -> Option<String>)
         "game".into(),
         json!({"path": game.as_ref().map(|g| g.display().to_string()), "exists": game.as_ref().is_some_and(|g| g.exists())}),
     );
-    m.insert(
-        "upscalers".into(),
-        json!(p.as_ref().map(|p| p.upscalers.iter().map(|u| u.name()).collect::<Vec<_>>()).unwrap_or_default()),
-    );
+    m.insert("upscalers".into(), json!(effective.iter().map(|u| u.name()).collect::<Vec<_>>()));
     m
 }
 
@@ -134,24 +136,24 @@ pub fn run(args: &[String], me: &Me<'_>) -> ExitCode {
         Err(why) => return crate::usage_error(why, false),
     };
     let json = asked == Some(crate::output::Output::Json);
-    let mut profile: Option<PathBuf> = None;
+    let mut profile: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--profile" => match it.next() {
-                Some(p) => profile = Some(p.into()),
+                Some(p) => profile = Some(p.clone()),
                 None => return crate::usage_error("--profile needs a value".into(), json),
             },
             other => return crate::usage_error(format!("info: unknown argument {other:?}"), json),
         }
     }
-    let version = me.exe.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let profile = match profile {
-        Some(p) => std::path::absolute(&p).unwrap_or(p),
-        None => play::default_profile(&version),
+    let profile = match crate::play::resolve_profile(me.exe, profile.as_deref()) {
+        Ok(r) => r,
+        Err(why) => return crate::usage_error(why, json),
     };
     let o = crate::output::set(asked.or(Some(crate::output::Output::Text)));
-    let fields = answer(me, &profile, &build_driver::env);
+    let version = me.exe.parent().unwrap_or(Path::new("."));
+    let fields = answer(me, &profile.dir, profile.upscalers(version), &build_driver::env);
     Reporter::stdout(o.format()).send(Event::Info { fields });
     ExitCode::SUCCESS
 }
@@ -159,6 +161,7 @@ pub fn run(args: &[String], me: &Me<'_>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
         let d = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -191,13 +194,14 @@ mod tests {
             source: Some("abc"),
             stamp: "nightly-12-aaaaaaaa abc",
         };
-        let m = answer(&me, &profile, &|_| None);
+        let m = answer(&me, &profile, None, &|_| None);
         let keys: Vec<&str> = m.keys().map(String::as_str).collect();
         for k in ["version", "program", "platform", "capabilities", "profile", "build", "features", "game", "upscalers"]
         {
             assert!(keys.contains(&k), "{k} in {keys:?}");
         }
         assert_eq!(m["version"]["channel"], "nightly");
+        assert_eq!(m["protocol"], 2, "the one number a launcher checks");
         assert_eq!(m["capabilities"]["game"], json!(["save_dir", "profile"]));
         assert!(m["capabilities"]["builder"].as_array().unwrap().contains(&json!("fetch")));
         assert_eq!(m["profile"]["name"], "Ann");
@@ -211,7 +215,7 @@ mod tests {
         let line = serde_json::to_string(&Event::Info { fields: m }).unwrap();
         assert!(line.starts_with(r#"{"type":"info","#) && line.contains(r#""capabilities":{"#), "{line}");
         // (no profile: an answer still)
-        let m = answer(&me, &d.join("none"), &|_| None);
+        let m = answer(&me, &d.join("none"), None, &|_| None);
         assert_eq!(m["profile"]["exists"], false);
         assert_eq!(m["capabilities"]["game"], json!(["save_dir", "profile"]));
         std::fs::remove_dir_all(&d).unwrap();

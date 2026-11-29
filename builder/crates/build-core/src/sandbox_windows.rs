@@ -1307,7 +1307,8 @@ mod tests {
             assert_eq!(Record::read(bad), None, "{bad:?}");
         }
         let mut r = r;
-        assert_eq!(r.keep(&[r"C:\U".into()]), 1);
+        assert_eq!(r.keep(&[r"C:\U".into()]), 0, "a grant below a never folder stays");
+        assert_eq!(r.keep(&[r"C:\U\x.txt".into()]), 1, "a grant at one goes");
         assert_eq!(r.grants.len(), 1);
         assert_eq!(r.keep(&[r"C:\G\bin\deeper".into()]), 1, "a grant above a never folder goes too");
     }

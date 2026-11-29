@@ -88,8 +88,8 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
-        # handed over to the builder, and the game thread's end
-        "hos_main.c": ["ExitProcess(0);", "ExitProcess(result);"],
+        # the game thread's end (the builder starts the confined game itself: no first process hands over)
+        "hos_main.c": ["ExitProcess(result);"],
         # the game's own quit (hos_quit: the test mode's end), from its thread or from here, and the window closed (a
         # restart through the builder too: game_restart_via_builder, then a normal exit)
         "hos_relaunch.c": ["ExitProcess((UINT)quit_code);", "ExitProcess((UINT)code);", "ExitProcess(0);"],

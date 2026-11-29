@@ -521,8 +521,14 @@ def test_source():
     check("FILE_FLAG_FIRST_PIPE_INSTANCE" in pipe and "PIPE_REJECT_REMOTE_CLIENTS" in pipe and '"D:P(A;;GA;;;OW)"' in pipe and
           "GetNamedPipeClientProcessId" in pipe and "SECURITY_IDENTIFICATION" in pipe,
           "each broker pipe: the first instance, local only, its owner's DACL, its client the builder's own end")
-    check("CreateNamedPipe" not in broker and "ConnectNamedPipe" not in broker and "LONGSHOT_BROKER_PIPE" not in broker + sbx,
-          "the game and its broker make and name no pipe")
+    # (the broker's own pipe pairs, mods' network channels, are unnamed to anyone else and connected at once; they go with
+    # the network engine into the builder, item 7)
+    served = re.sub(r"static int pipe_pair\(.*?\n}\n", "", broker, flags=re.S)
+    pp = between(broker, "static int pipe_pair(", "\n}\n")
+    check("FILE_FLAG_FIRST_PIPE_INSTANCE" in pp and "PIPE_REJECT_REMOTE_CLIENTS" in pp and "SECURITY_IDENTIFICATION" in pp,
+          "the broker's channel pairs: the first instance, local only, connected by the broker at once")
+    check("CreateNamedPipe" not in served and "ConnectNamedPipe" not in served and "LONGSHOT_BROKER_PIPE" not in broker + sbx,
+          "the game and its broker listen on no pipe and name none (only pipe_pair's own pairs)")
     # (the .nup: opened by the builder and passed; a confined game that cannot read what it needs ends)
     check("LONGSHOT_NUP_HANDLE" in confined and "LONGSHOT_SANDBOX_NEEDS" in confined and "code == 72" in confined,
           "the .nup's handle and the needs list passed; a confined game that could not read what it needs is said")

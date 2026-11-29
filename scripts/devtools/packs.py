@@ -75,6 +75,8 @@ CROSS = TARGET_WINDOWS and os.name != "nt"   # (the Windows game built on Linux:
 # renderer names that is not here)
 CACHE_DIR = "cache"
 CACHES = ("longshot_programs.bin", "longshot_programs.idx", "longshot_programs.zst.bin", "longshot_programs.zst.idx",
+          # The program cache stores offsets into the SPIR-V store this record identifies.
+          "longshot_shader_store_ref.txt", "longshot_programs.fallback.bin", "longshot_programs.fallback.idx",
           "longshot_module_ids.bin", "longshot_pipelines.bin", "longshot_pipelines.bin.predicted", "longshot_pipelines.bin.predicted_keys",
           "longshot_pipelines.bin.built",
           "longshot_computes.bin", "longshot_compute_variants.bin", "longshot_pipeline_states.bin",
@@ -104,7 +106,8 @@ STAMPED_SOURCES = ("host/version.c", "gpu/vk/vk_version.cpp")
 # folder's files from, the files it puts in it, the release's name and the hook sites' addresses. Anything else (docs,
 # checks, CI, the website, scripts/: the developer tools) no build reads)
 BUILT = ("builder/", "Cargo.toml", "Cargo.lock", "longshot-rs/", "host/", "game/", "gpu/", "third_party/", "assets/profiles/", "assets/pipeline_states/", "assets/prompt_faces/",
-         "assets/longshot.png", "assets/longshot.ico", "assets/addresses.ini", "VERSION")
+         "assets/longshot.png", "assets/longshot.ico", "assets/longshot-window.png", "assets/longshot-window.ico",
+         "assets/longshot-desktop.ico", "assets/addresses.ini", "VERSION")
 HEADERS = (".h", ".hpp", ".hh", ".inc", ".inl")
 SOURCES = (".c", ".cc", ".cpp") + HEADERS
 # (what the game writes beside itself while it runs, never a build's output: settings, logs and reports, and the markers of a

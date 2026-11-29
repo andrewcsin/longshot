@@ -60,7 +60,7 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 
 | Option | What it does |
 |---|---|
-| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--upscaler`, `--language`, `--accept-licenses`, `--prepare-shaders`) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods (its manifest mods; one in an emulator's layout in its `mods/` said, `mod_needs_import`, and left out), the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
+| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--language`, `--accept-licenses`, `--prepare-shaders`, and `--upscaler` for standalone builds) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods (its manifest mods; one in an emulator's layout in its `mods/` said, `mod_needs_import`, and left out), the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
 | `--prepare-shaders on\|off` | (`build`) The profile's `prepare_shaders`: `off` leaves the shader preparation to the game's first start |
 | `--send-build-statistics` | (`build`, play) The player's yes, which a launcher passes: each build's end sent, with no log |
 | `--work <dir>` | (`dev`) The work folder. Default: one per game folder in the per-user cache ([where things are](#where-things-are)) |
@@ -68,8 +68,8 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 | `--root <tools>` | (`dev`) The tree to build from. Default: `LONGSHOT_ROOT`, else the pack the program carries, else the checkout above it |
 | `--jobs N` | Workers for every step that runs side by side: the lift's units, the compilers, the prompts' textures, the shader preparation. Default: `LONGSHOT_JOBS`, else one per CPU thread but one; `0` is the default. The [memory gate](#the-compiler-memory-gate) holds back the big compiles either way |
 | `--output json\|text\|user\|recomplauncher` | How it speaks ([below](#output)): `json`, the [events](build-events.md) as JSON Lines on stdout and nothing else there; `text`, text for a person; `user`, text and a person's windows; `recomplauncher`, RecompLauncher's lines. Every command that builds or plays takes it |
-| `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: the folder's, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. With `--profile`, kept in its `profile.json` (`language`) |
-| `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). With `--profile`, kept in its `profile.json` |
+| `--language <code>` | The game's language (`en-US`, `en-GB`, `fr`, `fr-CA`, `de`, `it`, `es`, `es-419`, `pt-BR`, `nl`, `pl`, `ru`, `ja`, `ko`, `zh-Hans`, `zh-Hant`). Default: a leftover `language.txt`'s on an update, else the system's (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), else `en-US`. With `--profile`, kept in its `profile.json` (`language`). A build writes no `language.txt` (the maintainer's call: the launcher plays only builds of a builder that has `game_language=`). The language goes into the settings as `game_language=<code>`, only when they hold none: the profile's `settings.ini`, or without `--profile` the settings the game then reads (`config/settings.ini`, a flat folder's `longshot_options.ini`). A choice there, the Insert menu's or the launcher's, is never written over, and the language is not part of the build's key (a change needs no build). A folder built by a game from before (its `longshot_build.json` without the `game_language` feature) whose `language.txt` was written after that record, so by that game's menu (a build writes the record after `language.txt`, and one no newer is the build's own language), gives that language instead, whatever the update asks for. The old `language.txt` is read before the install, so a flat folder's counts too, and removed after it |
+| `--upscaler dlss,fsr4,xess\|none` | Upscalers built in and their vendors' runtimes put in the game folder ([below](#the-upscalers-runtimes)). For a standalone build with `--profile`, kept in its `profile.json`. For an installed version, this option overrides the version's choices for this build |
 | `--accept-licenses nvidia,amd,intel` | The vendors' licenses the player accepted: a runtime is downloaded only with its vendor's (`license_not_accepted` otherwise). With `--profile`, kept in its `profile.json` (`licenses`: each vendor's name and the pin it was accepted for, [below](#play-the-version-folder-and-the-profile)), so its rebuilds and plays need no new answer; without one (a developer's `dev build`), for that run only. A rebuild takes a license only when the profile accepted it at the builder's pin, and leaves out (`upscaler_dropped`, a warning) an upscaler whose license it can't take, rather than stop |
 | `--compile-shaders most\|all` | What the shader preparation builds, written to `longshot_options.ini` (`compile_shaders=`): `most` (default), or `all`, the predicted pipelines too (about 40 % more time) |
 | `--no-prepare-shaders` | (`dev build`) Leave the shader preparation to the game's first start |
@@ -92,7 +92,7 @@ the folder is written, not even its lock. Exit status 0 when every file is as th
 - **Extra**: a file neither the build's nor the game's or the player's data (a `<name>.old` a stopped swap left, a
   ReShade preset): listed, never touched.
 - **Excluded**: what the game and the player write there, never read nor touched: the saves (`user/`), the mods
-  (`mods/`, `mods.json`, `modcache/`), the settings (`longshot_options.ini`, `language.txt`, `longshot_env.txt`,
+  (`mods/`, `mods.json`, `modcache/`), the settings (`longshot_options.ini`, `longshot_env.txt`,
   `mouse_sens.txt`), the caches and logs the game makes (`cache/`, `logs/`, `bug-reports/`, `saves-moved.txt`), the
   performance statistics (`longshot_perf.ini`, `perf_pending/`, `perf_sent/`), and any `<name>.hosnew`
   (`build_driver::verify::USER_DATA`).
@@ -211,7 +211,17 @@ Started with no arguments in a version folder (a `builds/` or `profile/` beside 
 `longshot-builder play`, with `--profile <id | dir>` first, or as `Longshot.exe` or `Longshot.x86_64` with no builder
 command first, the builder plays:
 
-1. The builder reads `profile.json` from `--profile` when supplied (an id resolved through `launcher-instance.json`, or a folder). On fresh Linux installations the default is `$XDG_DATA_HOME/longshot/profiles/default` (usually `~/.local/share/longshot/profiles/default`). Fresh Windows versions use `%LOCALAPPDATA%\Longshot\data\profiles\default`. A portable launcher's versions share the profile under its data directory. Previously populated per-version profiles stay in place when starting the standalone builder.
+1. The builder reads `profile.json` from `--profile` when supplied (an id resolved through
+   `launcher-instance.json`, or a folder). For a version in the launcher's library, it tries the launcher's
+   start-up profile, last selected profile, and Default in that order. These versions also use the launcher's
+   build cache, including its shader store, when started directly. `LONGSHOT_CACHE` and `LONGSHOT_SHADER_STORE`
+   can override their respective locations. The installed version's `version.json` selects the built-in
+   upscalers for Play and the fast check. Older version records without module flags use the default
+   build's modules. Standalone copies keep their upscaler choices in their profile and use `profile/`
+   beside `builds/`. Set `LONGSHOT_PROFILE_DIR` or `LONGSHOT_BUILDS_DIR` to change those standalone paths.
+   A relative override starts at the version folder. With `build` and `play`, `--builds-dir <dir>` takes
+   precedence over `LONGSHOT_BUILDS_DIR`. If the builds directory is elsewhere, start the game through the
+   builder so it can locate the executable and pass it the player profile.
 2. **The fast check** (`build_driver::play::check`): the game folder's record keeps a stamp that each build or update
    for a profile writes (`stamp`: the builder's release and sources' hash, or a developer's build's version, size and
    time; the key of the profile's copy (by its canonical path), upscalers and language; the copy's size and time; the
@@ -234,10 +244,9 @@ command first, the builder plays:
    cache folder>` ([where things are](#where-things-are)) in its environment; nothing else. The builder waits for it (on Linux SIGTERM
    and SIGINT another program sends the builder are passed on) and exits with its status.
 
-**The launcher.** The builder knows nothing of launchers: no `--launcher`, no variable naming one in the game's
-environment, no launcher in the record. A launcher and the game both use the builder, and nothing points back; what the
-builder does for a launcher comes from the generic flags it passes (`--output json`, `--send-build-statistics`) and
-the environment (`LONGSHOT_CACHE`). With `--output json`, play sets `LONGSHOT_LAUNCHER_STARTUP=1` for the game when the
+**The launcher.** When the launcher starts the builder, it passes generic flags (`--output json`,
+`--send-build-statistics`) and environment variables such as `LONGSHOT_CACHE`. The game environment and build record
+carry no launcher location. With `--output json`, play sets `LONGSHOT_LAUNCHER_STARTUP=1` for the game when the
 game folder's record has the `launcher_startup` feature and `HOS_HEADLESS` is not set; the builder reads no such
 variable of its own.
 
@@ -359,7 +368,7 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 | `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer), `stale` (why not, in its words), the record's `builder`, `stamp`, `game` and `upscalers` |
 | `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
 | `game` | the profile's copy, resolved (`path`), and whether it is there (`exists`) |
-| `upscalers` | the profile's |
+| `upscalers` | the effective build choices from the installed version or standalone profile |
 
 ### Building again for the game
 
@@ -502,7 +511,7 @@ It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
    --locked`.
 5. **What the builder carries** (`pack`): RenHDrum's library compiled from `third_party/renhdrum` and libopus as
    `scripts/renhdrum.py` builds it (kept by the hash of what it is made from); the third-party objects
-   (`compile --third-party-objects`, by the running builder, from the source's tree and its tools, into an object
+   (`dev compile --third-party-objects`, by the running builder, from the source's tree and its tools, into an object
    store kept in the cache: a player's build takes each object by its key, so one the source's own compile would key
    otherwise is compiled at that build). Sources with Rust game code also get a `liblongshot_rs.a` built with the
    pinned toolchain and its source key. Build these commits with a version of `from-source` that can package the archive.

@@ -55,11 +55,11 @@ mod romfs;
 mod single;
 
 const USAGE: &str =
-    "usage: longshot-builder [play] [--profile <id | dir>] [--output ..] [--safe-start] [--] [game arguments]
+    "usage: longshot-builder [play] [--profile <id | dir>] [--builds-dir <dir>] [--output ..] [--safe-start] [--] [game arguments]
                             (the profile's game folder built when it must be (build's routine, its events the
                             same), then the game started; by the name Longshot.exe or Longshot.x86_64, or with no
                             arguments in a version folder, it plays)
-       longshot-builder build --profile <id | dir> [--game <file.nup | dump folder>] [--upscaler dlss,fsr4,xess|none]
+       longshot-builder build --profile <id | dir> [--builds-dir <dir>] [--game <file.nup | dump folder>] [--upscaler dlss,fsr4,xess|none]
                             [--language <code>] [--accept-licenses nvidia,amd,intel] [--prepare-shaders on|off]
                             [--compile-shaders most|all] [--jobs N]
                             (the settings given written into the profile's profile.json, then its game folder made
@@ -263,6 +263,19 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
             }
             "--third-party-objects" if cmd == "compile" => a.third_party_objects = Some(value()?.into()),
             "--vulkan-probe" if cmd == "doctor" => a.vulkan_probe = true,
+            flag if !dev
+                && matches!(cmd, "build" | "doctor" | "verify")
+                && (flag == "--builds-dir" || flag.starts_with("--builds-dir=")) =>
+            {
+                let dir = match flag.strip_prefix("--builds-dir=") {
+                    Some(dir) => dir.to_owned(),
+                    None => value()?,
+                };
+                if dir.is_empty() {
+                    return Err(Usage("--builds-dir needs a directory".into()));
+                }
+                a.flags.push((build_driver::play::BUILDS_DIR_VAR, dir));
+            }
             "--profile" if !dev && matches!(cmd, "build" | "doctor" | "verify") => a.profile = Some(value()?),
             flag if !dev && matches!(cmd, "build" | "doctor" | "verify") && flag.starts_with("--profile=") => {
                 a.profile = Some(flag["--profile=".len()..].to_string())
@@ -445,15 +458,24 @@ fn settings(a: &Args) -> play::Settings {
 /// resolved (a managed one's cache and upscalers set from its installation), the settings given written into it.
 fn profile_of(a: &Args, exe: &Path) -> std::result::Result<(PathBuf, PathBuf, build_driver::play::Profile), String> {
     let r = play::resolve_profile(exe, a.profile.as_deref())?;
-    let p = play::profile_for(&r.dir, &settings(a), &|| None).map_err(|(_, text)| text)?;
-    let mut p = p;
-    if let Some((cache, ups)) = r.managed {
+    let version = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let mut settings = settings(a);
+    let installed = build_driver::play::installed_upscalers(&version);
+    let effective = if let Some(modules) = installed {
+        Some(settings.upscalers.take().unwrap_or(modules))
+    } else if settings.upscalers.is_none() {
+        r.managed.as_ref().map(|(_, modules)| modules.clone())
+    } else {
+        None
+    };
+    let mut p = play::profile_for(&r.dir, &settings, &|| None).map_err(|(_, text)| text)?;
+    if let Some((cache, _)) = r.managed {
         build_driver::set_flag("LONGSHOT_CACHE", &cache.to_string_lossy());
-        if a.upscalers.is_none() {
-            p.upscalers = ups;
-        }
     }
-    Ok((exe.parent().unwrap_or(Path::new(".")).to_path_buf(), r.dir, p))
+    if let Some(modules) = effective {
+        p.upscalers = modules;
+    }
+    Ok((version, r.dir, p))
 }
 
 /// `build --profile` (`ensure_built`, play's routine) or `dev build`, by the builder of stamp `builder` (play's fast
@@ -977,9 +999,9 @@ fn builder_stamp(exe: &Path, pack: &[u8]) -> String {
     }
 }
 
-/// Use a marked launcher's cache for its versions. Standalone releases keep older populated
-/// sibling caches; fresh Windows and Linux releases use the installed launcher's cache.
-fn portable_cache(
+/// Share the launcher's cache for its versions. Standalone releases keep older populated
+/// sibling caches; fresh Windows and Linux releases use the per-user cache.
+fn installation_cache(
     exe: &Path,
     args: &[String],
     carries: bool,
@@ -987,12 +1009,15 @@ fn portable_cache(
 ) -> Option<PathBuf> {
     let named = get("LONGSHOT_CACHE").is_some_and(|v| !v.is_empty());
     let own = matches!(args.first().map(String::as_str), Some("dev" | "--version" | "--help" | "-h" | "help"));
-    if !carries || named || own {
+    if named || own {
         return None;
     }
     let version = exe.parent()?;
-    if let Some((_, cache)) = build_driver::layout::portable_launcher_folders(version) {
+    if let Some(cache) = build_driver::play::launcher_cache(version, get) {
         return Some(cache);
+    }
+    if !carries {
+        return None;
     }
     let dir = version.join("cache");
     if cfg!(any(target_os = "linux", windows)) {
@@ -1040,7 +1065,7 @@ fn main() -> ExitCode {
     }
     let carried = build_driver::sources::embedded();
     let exe = std::env::current_exe().unwrap_or_default();
-    if let Some(cache) = portable_cache(&exe, &args, !carried.is_empty(), |k| std::env::var_os(k)) {
+    if let Some(cache) = installation_cache(&exe, &args, !carried.is_empty(), |k| std::env::var_os(k)) {
         // (a folder whose name is not Unicode: said, not changed into another folder's name)
         match cache.to_str() {
             Some(c) => build_driver::set_flag("LONGSHOT_CACHE", c),
@@ -1287,6 +1312,11 @@ mod tests {
         assert_eq!((a.profile.as_deref(), a.language.as_deref(), a.dev), (Some("p-0123abcd"), Some("fr"), false));
         assert_eq!(args("build --profile=/p --prepare-shaders off").ok().unwrap().prepare_shaders, Some(false));
         assert!(args("build --profile /p --prepare-shaders maybe").is_err());
+        for setting in ["--builds-dir output", "--builds-dir=output"] {
+            let a = args(&format!("build --profile /p {setting}")).ok().unwrap();
+            assert_eq!(a.flags, [(build_driver::play::BUILDS_DIR_VAR, String::from("output"))]);
+        }
+        assert!(args("build --profile /p --builds-dir=").is_err());
         for flag in ["--out o", "--work w", "--store s", "--root r", "--cache c", "--ngx-sdk n", "--no-prepare-shaders"]
         {
             assert!(args(&format!("build --profile /p {flag}")).is_err(), "{flag}: not a player's");
@@ -1320,6 +1350,32 @@ mod tests {
         for c in play::COMMANDS.iter().filter(|c| !c.starts_with('-') && **c != "help" && **c != "play") {
             assert!(taken.contains(c), "{c} in COMMANDS is no command parse takes");
         }
+    }
+
+    /// `from-source` compiles the third-party objects with this program again, which a launcher installs as
+    /// `Longshot.exe`: that command line is one main runs as the third-party compile (not a game it plays, not a
+    /// usage error) under a play name and under its own.
+    #[test]
+    fn from_source_s_third_party_compile_is_a_command_this_builder_runs() {
+        let (src, fs, cache, set) =
+            (Path::new("/c/src"), Path::new("/c/fs"), Path::new("/c/cache"), Path::new("/c/set"));
+        let line: Vec<String> = from_source::third_party_args(src, fs, cache, 4, set)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        for exe in ["/v/Longshot.exe", "/v/Longshot.x86_64", "/w/longshot-builder.exe"] {
+            assert_eq!(play::wanted(Path::new(exe), &line), None, "{exe} {line:?}: run, not played");
+        }
+        let dev = line.first().is_some_and(|a| a == "dev");
+        let a = match parse(if dev { &line[1..] } else { &line }, dev) {
+            Ok(a) => a,
+            Err(Usage(why)) => panic!("{line:?}: {why}"),
+        };
+        assert_eq!(a.command, "compile");
+        assert_eq!(a.third_party_objects.as_deref(), Some(set));
+        assert_eq!((a.root.as_deref(), a.work.as_deref()), (Some(src), Some(fs.join("third-party-work").as_path())));
+        assert_eq!(a.flags, [("LONGSHOT_CACHE", "/c/cache".to_string())]);
+        assert_eq!(a.output, Some(output::Output::Json));
     }
 
     #[test]
@@ -1373,36 +1429,81 @@ mod tests {
         let none = |_: &str| None;
         let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         if cfg!(any(target_os = "linux", windows)) {
-            assert!(portable_cache(&exe, &[], true, none).is_none(), "a first release uses the shared launcher cache");
+            assert!(
+                installation_cache(&exe, &[], true, none).is_none(),
+                "a first release uses the shared launcher cache"
+            );
             std::fs::create_dir(d.join("cache")).unwrap();
-            assert!(portable_cache(&exe, &[], true, none).is_none(), "an empty folder carries no cache");
+            assert!(installation_cache(&exe, &[], true, none).is_none(), "an empty folder carries no cache");
             std::fs::write(d.join("cache/existing"), b"keep").unwrap();
         }
-        assert_eq!(portable_cache(&exe, &[], true, none), Some(d.join("cache")), "existing portable cache");
+        assert_eq!(installation_cache(&exe, &[], true, none), Some(d.join("cache")), "existing portable cache");
         assert!(d.join("cache").is_dir());
-        assert_eq!(portable_cache(&exe, &w("build --profile p"), true, none), Some(d.join("cache")));
-        assert_eq!(portable_cache(&exe, &w("-- --cache x"), true, none), Some(d.join("cache")), "the game's argument");
-        assert_eq!(portable_cache(&exe, &[], false, none), None, "a developer's build: the per-user cache");
+        assert_eq!(installation_cache(&exe, &w("build --profile p"), true, none), Some(d.join("cache")));
         assert_eq!(
-            portable_cache(&exe, &w("build --profile p --cache /c"), true, none),
+            installation_cache(&exe, &w("-- --cache x"), true, none),
+            Some(d.join("cache")),
+            "the game's argument"
+        );
+        assert_eq!(installation_cache(&exe, &[], false, none), None, "a developer's build: the per-user cache");
+        assert_eq!(
+            installation_cache(&exe, &w("build --profile p --cache /c"), true, none),
             Some(d.join("cache")),
             "no flag"
         );
         let set = |k: &str| (k == "LONGSHOT_CACHE").then(|| "/dev-cache".into());
-        assert_eq!(portable_cache(&exe, &[], true, set), None, "dev.py's LONGSHOT_CACHE");
+        assert_eq!(installation_cache(&exe, &[], true, set), None, "dev.py's LONGSHOT_CACHE");
         let portable = d.join("Longshot");
         let version = portable.join("data/versions/nightly");
         std::fs::create_dir_all(&version).unwrap();
         std::fs::write(portable.join(".portable"), "").unwrap();
         let carried = version.join("Longshot");
-        assert_eq!(portable_cache(&carried, &[], true, none), Some(portable.join("cache/longshot-builder")));
+        assert_eq!(installation_cache(&carried, &[], true, none), Some(portable.join("cache/longshot-builder")));
         let named = |k: &str| (k == "LONGSHOT_CACHE").then(|| "/explicit".into());
-        assert_eq!(portable_cache(&carried, &[], true, named), None, "the environment's");
+        assert_eq!(installation_cache(&carried, &[], true, named), None, "the environment's");
         for own in ["dev tools check", "--version", "help"] {
-            assert_eq!(portable_cache(&exe, &w(own), true, none), None, "{own}");
+            assert_eq!(installation_cache(&exe, &w(own), true, none), None, "{own}");
         }
-        assert_eq!(portable_cache(&d.join("missing/Longshot.x86_64"), &[], true, none), None, "can't be made there");
+        assert_eq!(
+            installation_cache(&d.join("missing/Longshot.x86_64"), &[], true, none),
+            None,
+            "can't be made there"
+        );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn installed_versions_use_the_launcher_work_folder_on_direct_start() {
+        let home = std::env::temp_dir().join(format!("longshot-launcher-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let control = home.join("control");
+        let data = home.join("data");
+        let version = data.join("versions/nightly/Longshot");
+        let work = home.join("chosen cache");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&control).unwrap();
+        let prefs = serde_json::json!({ "dataFolder": &data, "work": &work });
+        std::fs::write(control.join("launcher-settings.json"), prefs.to_string()).unwrap();
+
+        let get = |key: &str| (key == "LONGSHOT_LAUNCHER_HOME").then(|| control.clone().into_os_string());
+        let expected = Some(work.join("longshot-builder"));
+        assert_eq!(installation_cache(&version, &[], true, get), expected);
+        assert_eq!(installation_cache(&version, &[], false, get), expected);
+        assert_eq!(installation_cache(&home.join("standalone/Longshot"), &[], false, get), None);
+
+        let explicit = |key: &str| {
+            if key == "LONGSHOT_CACHE" { Some(home.join("explicit").into_os_string()) } else { get(key) }
+        };
+        assert_eq!(installation_cache(&version, &[], true, explicit), None);
+
+        let portable = home.join("Longshot");
+        let data = portable.join("data");
+        let version = data.join("versions/nightly/Longshot");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        std::fs::write(portable.join(".portable"), "").unwrap();
+        std::fs::write(data.join("launcher-settings.json"), prefs.to_string()).unwrap();
+        assert_eq!(installation_cache(&version, &[], true, |_| None), expected);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

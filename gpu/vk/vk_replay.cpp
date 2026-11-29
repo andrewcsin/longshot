@@ -1836,7 +1836,8 @@ void texture_admit(VkCommandBuffer& cmd, std::initializer_list<const nvn_tex*> t
     if (n) op_admit(cmd, d, n);
 }
 
-void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
+void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor,
+            const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
     perf_lines::OpScope perf_op_scope;   // (PerfInstr L1: a pass end after the replay names no op of it)
@@ -2370,12 +2371,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         case NOP_DISPATCH: {
             const auto d = payload<nvn_p_dispatch>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
+            if (s.render_enabled) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0, turf_actor);
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
             const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, 1, 1, 1, d.addr);
+            if (s.render_enabled) dispatch(cmd, s, 1, 1, 1, d.addr, turf_actor);
             break;
         }
         default: break;
@@ -2649,7 +2650,7 @@ namespace {
 }
 /// A command buffer of the submission from h (its start, or where it stopped at a wait), recorded on this thread.
 /// may_stop: up to a wait not met, which it returns (null: the command buffer done)
-const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_stop = false) {
+const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, const TurfActorSnapshot& turf_actor, bool may_stop) {
     NvnState& state = *cur_state;
     suspend_at = nullptr;
     // (longshot) the occlusion queries this command buffer may take (RX_VK_OCC_QUERIES), numbered from the counter all the
@@ -2660,7 +2661,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
         ~OccEnd() { occ_end_buffer(s); }
     } occ_end{state};
     suspend_ok = may_stop;
-    replay(cmd, state, h);
+    replay(cmd, state, h, turf_actor);
     suspend_ok = false;
     return suspend_at;
 }
@@ -2671,11 +2672,16 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
 // again, the game held (its next present waits) and the recordings kept (the replayed value the host frees them by
 // is held at the frame's start); the replay's CPU time each time, logged. The same frame every time: what a change to
 // the replay costs or saves, without the title scenes' differences. ----
-std::vector<std::vector<uint64_t>> frame_submits;   // (this frame's submits' handles)
+struct CapturedSubmit {
+    std::vector<uint64_t> handles;
+    uint64_t value = 0;
+    TurfActorSnapshot turf_actor;
+};
+std::vector<CapturedSubmit> frame_submits;
 uint64_t frame_first_value = 0;
 std::atomic<uint64_t> replayed_hold{0};             // (0: none)
 
-void bench_replay(const std::vector<uint64_t>& handles, Texture* hash_tex = nullptr) {
+void bench_replay(const CapturedSubmit& submit) {
     const uint64_t value = pushed.load();   // (reached already: no slot waits on it)
     rec_value_now = value;
     ub_first_of_recording = ub_updates.size();
@@ -2686,10 +2692,10 @@ void bench_replay(const std::vector<uint64_t>& handles, Texture* hash_tex = null
     rec_cur = &first, rec_cur_value = value, rec_parts = 0, part_work = 0, part_end_wanted = false;
     rec_open(value);
     VkCommandBuffer cmd = first.cmd;
-    for (uint64_t h : handles)
+    for (uint64_t h : submit.handles)
         if (h) {
             occ_begin_buffer(*cur_state, value, occ_open_oldest(cur_state));   // (longshot: as replay_handle)
-            replay(cmd, *cur_state, reinterpret_cast<const uint8_t*>(h));
+            replay(cmd, *cur_state, reinterpret_cast<const uint8_t*>(h), submit.turf_actor);
             occ_end_buffer(*cur_state);
         }
     Recording& r = *rec_cur;
@@ -2901,17 +2907,14 @@ void submit_memory_work(uint64_t value) {
 // ones go on as their waits allow, the oldest past its wait whenever all of them wait. The timeline is signalled as
 // far as no older submission is unfinished. (Holding a whole submission until the other queue's came, as this did
 // first, had the registrations made meanwhile reach its draws before it: the menus' scenes in rectangles of fog.)
-struct LaterSubmit {
-    std::vector<uint64_t> handles;
-    uint64_t value = 0;
-};
 struct QueueRun {   // (a queue stopped at a wait)
     bool waiting = false;
     std::vector<uint64_t> handles;   // (the submission it stopped in)
     int cb = 0;                      // (its command buffer, and the wait there)
     const uint8_t* p = nullptr;
     uint64_t value = 0;
-    std::deque<LaterSubmit> later;   // (its queue's submits since)
+    TurfActorSnapshot turf_actor;   // (the stopped submission's original snapshot)
+    std::deque<CapturedSubmit> later;   // (its queue's submits since)
     uint64_t ahead_upto = 0;         // (longshot: its submissions up to this value walked by occ_visible_ahead already)
     bool blocked() const { return waiting || !later.empty(); }
     uint64_t oldest() const { return waiting ? value : later.front().value; }
@@ -3114,7 +3117,7 @@ struct ReplayPin {
 /// A submission's command buffers from command buffer cb (op p; null: its start) on, into recordings of its own,
 /// submitted: true when it finished; false when it stopped at a wait not met (may_stop), its place kept in qruns.
 /// memory_work: its memory work first (else done as it came)
-bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, bool memory_work, int cb = 0,
+bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, bool memory_work, TurfActorSnapshot turf_actor, int cb = 0,
                 const uint8_t* p = nullptr, bool may_stop = false) {
     std::lock_guard lk(replay_mu);
     ReplayPin pin;
@@ -3123,7 +3126,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     if (readback_early_on()) (void)memory_split_wanted(), early_split_pending = early_end_asked = false;   // (the last op's: its part has ended since)
     if (memory_work) {
         if (frame_submits.empty()) frame_first_value = value;
-        frame_submits.emplace_back(handles, handles + std::max(n, 0));
+        frame_submits.push_back({{handles, handles + std::max(n, 0)}, value, turf_actor});
         submit_memory_work(value);
     }
     if (burst_open && rec_cur) {   // (the burst's recording goes on: what the piece before did, done first)
@@ -3151,7 +3154,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     const uint8_t* stop = nullptr;
     for (; cb < n; cb++, p = nullptr) {
         if (!handles[cb]) continue;
-        stop = replay_handle(cmd, p ? p : reinterpret_cast<const uint8_t*>(handles[cb]), may_stop);
+        stop = replay_handle(cmd, p ? p : reinterpret_cast<const uint8_t*>(handles[cb]), turf_actor, may_stop);
         if (stop) break;
     }
     if (stop) {
@@ -3159,6 +3162,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         q.waiting = true;
         q.handles.assign(handles, handles + n);
         q.cb = cb, q.p = stop, q.value = value;
+        q.turf_actor = turf_actor;
         if (value > q.ahead_upto) {   // (longshot: its reports "visible" until they are replayed; once a submission: a later
             occ_visible_ahead(handles, n, cb, stop);   // stop in it holds back less of it)
             q.ahead_upto = value;
@@ -3181,8 +3185,8 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     if (!burst_open && dump_pending()) wait_value(value), dump_write();
     return true;
 }
-void do_submit(const uint64_t* handles, int n) {   // (RX_VK_ASYNC=0: on the submitting thread, in its order)
-    run_submit(handles, n, ++q_values, 0, true);
+void do_submit(const uint64_t* handles, int n, const TurfActorSnapshot& turf_actor) {   // (RX_VK_ASYNC=0: on the submitting thread)
+    run_submit(handles, n, ++q_values, 0, true, turf_actor);
 }
 
 /// A stopped queue on (forced: past the wait it stopped at), then its later submits, as far as their waits allow
@@ -3211,15 +3215,15 @@ void resume_queue(uint64_t queue, bool forced) {
             const uint8_t* from = forced ? op_next(q.p) : q.p;
             (forced ? st_forced_waits : st_resumed)++;
             met_resumed_at = forced ? nullptr : from;   // (its wait: met, and its capture taken or not wanted)
-            const bool went = run_submit(handles.data(), (int)handles.size(), q.value, queue, false, q.cb, from, true);
+            const bool went = run_submit(handles.data(), (int)handles.size(), q.value, queue, false, q.turf_actor, q.cb, from, true);
             met_resumed_at = nullptr;
             if (!went) return;
             continue;
         }
         if (q.later.empty()) return;
-        LaterSubmit s = std::move(q.later.front());
+        CapturedSubmit s = std::move(q.later.front());
         q.later.pop_front();
-        if (!run_submit(s.handles.data(), (int)s.handles.size(), s.value, queue, false, 0, nullptr, true)) return;
+        if (!run_submit(s.handles.data(), (int)s.handles.size(), s.value, queue, false, s.turf_actor, 0, nullptr, true)) return;
     }
 }
 /// (longshot, the render thread) Whether a queue is stopped at a wait for an event the CPU signals (nvnEventSignal has set
@@ -3375,7 +3379,7 @@ void sync_watch() {
 
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 1: cross-queue event waits are honoured)
 /// A submit on the replay thread: replayed as far as its waits allow, or (its queue stopped) after its queue's
-void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue) {
+void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue, const TurfActorSnapshot& turf_actor) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("submit_job");
 #endif
@@ -3385,15 +3389,15 @@ void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue) 
     if (it != qruns.end() && it->second.blocked()) {   // (its memory work now, in the order of the submits)
         std::lock_guard lk(replay_mu);
         if (frame_submits.empty()) frame_first_value = value;
-        frame_submits.emplace_back(handles);
+        frame_submits.push_back({handles, value, turf_actor});
         submit_memory_work(value);
         occ_visible_ahead(handles.data(), (int)handles.size(), 0, nullptr);   // (longshot: as run_submit's stop)
         it->second.ahead_upto = std::max(it->second.ahead_upto, value);
-        it->second.later.push_back({std::move(handles), value});
+        it->second.later.push_back({std::move(handles), value, turf_actor});
         return;
     }
     if (may_stop) burst_begin(value);   // (its piece and what it lets on: one recording)
-    run_submit(handles.data(), (int)handles.size(), value, queue, true, 0, nullptr, may_stop);
+    run_submit(handles.data(), (int)handles.size(), value, queue, true, turf_actor, 0, nullptr, may_stop);
     schedule();   // (what it signalled may let the stopped ones on)
     burst_end();
 }
@@ -8008,6 +8012,7 @@ enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEAS
 struct Job {
     JobKind kind;
     std::vector<uint64_t> handles;
+    TurfActorSnapshot turf_actor;
     nvn_tex tex;
     bool has_tex = false;
     int id = 0;                 // (a registration's slot, its view and sampler)
@@ -8498,7 +8503,7 @@ void replay_thread_main() {
         switch (j.kind) {
         case JOB_SUBMIT:
             memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK: its take is of the capture its submit made)
-            submit_job(j.handles, j.value, j.queue);
+            submit_job(j.handles, j.value, j.queue, j.turf_actor);
             break;
         case JOB_PRESENT:   // (the frame's work whole before it is shown)
             if (present_held) held_present_run(true);   // (two presents ahead: the one before it first)
@@ -8725,6 +8730,13 @@ bool bh_cpu_wait_open() {
     }
     return false;
 }
+TurfActorSnapshot capture_turf_actor() {
+    TurfActorSnapshot snapshot;
+    snapshot.actor_turf = sim_turf_pools_on();
+    if (snapshot.actor_turf && host->turf_actor_position)
+        snapshot.valid = host->turf_actor_position(snapshot.position) != 0;
+    return snapshot;
+}
 void submit_q(const uint64_t* handles, int n, uint64_t queue) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx submit_q (game thread)");
@@ -8733,6 +8745,7 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
     if (!async_on()) {
         std::lock_guard order(sync_order_mu);
         ReplayPin pin;   // (the capture and the replay on the replay's core)
+        const TurfActorSnapshot turf_actor = capture_turf_actor();
         // (the replay here is on the submitting thread, but the game's other threads go on writing their next frames: a pool
         // synced from guest memory later in the frame read those. The capture is taken here too)
         // (EvilOOT) on by default: without it every mirror sync read guest memory as it was at the replay, the game's later
@@ -8759,16 +8772,17 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
                 value_queue[value] = queue;
                 while (value_queue.size() > 8192) value_queue.erase(value_queue.begin());
             }
-            submit_job(h, value, queue);
+            submit_job(h, value, queue, turf_actor);
             update_blocked();
             return;
         }
-        return do_submit(handles, n);
+        return do_submit(handles, n, turf_actor);
     }
     std::lock_guard lk(submit_order_mu);
+    Job j{JOB_SUBMIT};
+    j.turf_actor = capture_turf_actor();
     memory_capture_submit();   // (the pages as they are now, on the game's thread: vk_memory.cpp)
     bh_note_waits(handles, n);
-    Job j{JOB_SUBMIT};
     j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK: 0 unless it is set)
     j.handles.assign(handles, handles + std::max(n, 0));
     j.queue = queue;
@@ -9153,6 +9167,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_finish = finish;
     t.nvn_present = [](const nvn_tex* tex, const int crop[4]) { present_tagged(tex, crop, 0); };
     t.nvn_present_trial = present_tagged;
+    t.turf_stats = turf_stats;
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
     t.option = [](int id) -> int {   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
@@ -9174,11 +9189,16 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_HDR_WHITE) return std::clamp(opts.hdr_white, 80, 500);
         if (id == HOS_OPT_VOLUME) return opts.volume;
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;
-        if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background;
+        // (Mute in background and Pause in background: read on the game's thread and the mixer's while the menu may set
+        // them, atomically; Pause in background turns Mute in background on, gpu/vk/menu/gameplay.cpp)
+        const auto load = [](const int& v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); };
+        if (id == HOS_OPT_MUTE_BACKGROUND) return load(opts.mute_background) || load(pause_background_now);
+        if (id == HOS_OPT_PAUSE_BACKGROUND) return load(pause_background_now);
         if (id == HOS_OPT_DISABLE_CAMERA_CENTERING) return opts.disable_camera_centering;
         if (id == HOS_OPT_SPRINT) return opts.sprint;
         if (id == HOS_OPT_SPRINT_TOGGLE)
             return host && host->binding ? host->binding(HOS_BIND_SPRINT_TOGGLE, 0, 0) : 0;
+        if (id == HOS_OPT_KEYBOARD) return keyboard_policy.load(std::memory_order_relaxed);
         if (id == HOS_OPT_CAMERA_SPEED) return opts.camera_speed;
         if (id == HOS_OPT_PROMPTS) return opts.prompts;
         if (id == HOS_OPT_TRANSITION_AUTOSAVE) return menu_transition_autosave();

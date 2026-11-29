@@ -133,6 +133,13 @@ bool give_up(const char* why, int result = 0) {
     return let_go(), false;
 }
 
+/// The runtime could not be reached: the sandbox's part said (a confined game starts no process, so a runtime whose
+/// client starts its own service, as SteamVR's starts vrstartup, does not start from the game; docs/dev/reference/sandbox.md)
+void say_no_process() {
+    logf_at(log_warn, "vk: headset: with the sandbox on the game starts no process: a runtime that starts its own service "
+                      "from the game (SteamVR) does not start; start it before the game");
+}
+
 // ---- the start ----
 
 /// The Headset row from the game's settings, before the menu is loaded.
@@ -173,6 +180,7 @@ bool connect() {
     ci.enabledExtensionNames = &ext;
     if (const XrResult r = create(&ci, &s.instance); XR_FAILED(r)) {
         s.instance = XR_NULL_HANDLE;
+        say_no_process();
 #ifdef _WIN32
         return give_up("no OpenXR runtime is active, or it cannot be reached", (int)r);
 #else
@@ -189,7 +197,8 @@ bool connect() {
     }
     XrSystemGetInfo sg{XR_TYPE_SYSTEM_GET_INFO};
     sg.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
-    if (const XrResult r = xrGetSystem(s.instance, &sg, &s.system); XR_FAILED(r)) return give_up("the OpenXR runtime has no headset", (int)r);
+    if (const XrResult r = xrGetSystem(s.instance, &sg, &s.system); XR_FAILED(r))
+        return say_no_process(), give_up("the OpenXR runtime has no headset", (int)r);
     XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
     xrGetInstanceProperties(s.instance, &ip);
     logf("vk: headset: OpenXR runtime %s %u.%u.%u", ip.runtimeName, (unsigned)XR_VERSION_MAJOR(ip.runtimeVersion),

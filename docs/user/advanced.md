@@ -72,6 +72,9 @@ The game's sandbox (on by default) decides what the runtime can reach:
   runtime's service (Monado's, WiVRn's) before the game. A runtime other than Monado or WiVRn may not be reached with the
   sandbox on; `HOS_SANDBOX=0` then.
 
+Start your headset's runtime (SteamVR, Monado, WiVRn) before the game: with the sandbox on the game cannot start
+other programs, so a runtime that would start itself from the game (SteamVR does when it is not running) does not.
+
 The log's `vk: headset:` lines say whether it started, and why not.
 
 ## The sandbox

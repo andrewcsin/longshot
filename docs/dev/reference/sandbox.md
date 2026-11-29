@@ -197,7 +197,11 @@ Not given: the rest of `$XDG_RUNTIME_DIR` (not the socket's folder), `/dev/shm` 
 there and hands it to the game as a file descriptor over the socket), the OpenXR API layers' folders (an API layer in
 the home is not seen), and anything more for SteamVR: its client's source is not open, so it gets its manifest and its
 library's folder alone, and until it is run confined it needs `HOS_SANDBOX=0`. Start the runtime's service before the
-game: a socket made later is not reached. With the sandbox on, quit and start the game after turning the row on: a restart
+game: a socket made later is not reached. The confined game also starts no process (Linux: seccomp refuses `execve`;
+Windows: `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`), so a runtime whose client starts its own service from the game
+does not start: SteamVR's client starts `vrstartup` when SteamVR is not running, and that start fails without a word.
+When the runtime cannot be reached the log says so (`vk: headset: with the sandbox on the game starts no process ...`).
+With the sandbox on, quit and start the game after turning the row on: a restart
 from the Insert menu keeps the rules of the run before.
 
 The row is in the settings file, whose text the confined game hands the builder to write: a run taken over can turn it

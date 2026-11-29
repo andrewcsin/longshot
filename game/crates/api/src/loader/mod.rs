@@ -855,6 +855,9 @@ impl Loader {
         self.exefs_status();
         for r in &mut self.rows {
             r.start_enabled = r.enabled;
+            // (the live switch too: a player's and a development mod's row is made off and the list or the run turns
+            // it on, so its switch_on was still the made row's, and the first switch's pass stopped it)
+            r.switch_on = r.enabled;
         }
         self.start_key = self.state_key();
         self.publish_rows(None);

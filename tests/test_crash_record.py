@@ -63,7 +63,9 @@ def source_contract():
     prepare = main.index("hos_crash_record_prepare(path);")
     rotate = main.index("MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING);")
     assert main.index('memcpy(path + n, "longshot_log.txt", 17);') < prepare < rotate < main.index('freopen(path, "w", stderr)')
-    assert "else hos_crash_record_prepare(NULL);" in main
+    # (every start prepares the record: the game's own log, else the one the builder made for it, else none)
+    given = main[main.index("} else {", prepare):]
+    assert given.index('getenv("LONGSHOT_LOG_PATH")') < given.index("hos_crash_record_prepare(given && *given ? given : NULL);") < 600
     assert "hos_crash_record_start(path, hos_version(), log_path);" in block(glue, "void hos_crash_record_prepare(")
     banner = main[main.index('    hos_log("longshot %s", LONGSHOT_VERSION);'):main.index("    removed_switch_notes();")]
     assert re.findall(r'hos_log\("([^"]+)"', banner)[:2] == ["longshot %s", "run_id: %s"]

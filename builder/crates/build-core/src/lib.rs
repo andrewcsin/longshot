@@ -20,6 +20,7 @@ pub mod control;
 pub mod child;
 pub mod curl;
 pub mod driver_caches;
+pub mod files_rules;
 pub mod frame;
 pub mod fsx;
 pub mod game_layout;

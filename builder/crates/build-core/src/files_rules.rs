@@ -555,6 +555,33 @@ mod tests {
         assert_eq!((parent_len(r"C:\a\b"), parent_len(r"C:\a"), parent_len(r"\\n\s\x")), (4, 3, 5));
     }
 
+    /// The confined game's file layer hands on a path with Windows' extended-length prefix (Rust's form past MAX_PATH,
+    /// host/hos_file_windows.c's whole_utf8). Under the prefix Windows takes a name as it is (`..`, a trailing dot or
+    /// space, `:` are names), so each of those stays refused in that form too, never read as the plain path's meaning;
+    /// and a `\\?\` path that is not a drive's or a share's (a volume's, the object namespace's) is none of the service's.
+    #[test]
+    fn the_extended_length_form_keeps_every_refusal() {
+        for bad in [
+            r"\\?\C:\G\cache\..\image.bin",
+            r"\\?\C:\G\..",
+            r"\\?\C:\G\.\x",
+            r"\\?\C:\G\cache\a.bin:evil",
+            r"\\?\C:\G\cache.",
+            r"\\?\C:\G\cache \x",
+            r"\\?\C:\G\CON",
+            r"\\?\C:\G\cache\nul.txt",
+            r"\\?\C:\G\*",
+            r"\\?\UNC\nas\games\..\other",
+            r"\\?\UNC\nas\games\x.bin:evil",
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\x",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\x",
+            r"\\?\pipe\longshot",
+        ] {
+            assert_eq!(norm(bad), None, "{bad}");
+        }
+        assert_eq!(norm(r"\\?\C:\G\cache\x.bin").as_deref(), Some(r"C:\G\cache\x.bin"));
+    }
+
     fn roots() -> Roots {
         let mut rs = Roots::default();
         assert!(!rs.add(r"C:\", None, Access::Read), "a drive's root never a root");

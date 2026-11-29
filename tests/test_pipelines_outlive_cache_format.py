@@ -55,6 +55,9 @@ HARNESS = r"""
 static const char* g_dir = nullptr;
 static uint64_t translator_stamp() { return TRANSLATOR; }
 constexpr uint32_t kProgramCacheFormat = FORMAT;
+// (program_cache_stamp_of folds the records' layout, their sizes as the builds have them: the same in every build here)
+namespace Shader { struct Info { uint8_t bytes[200]; }; }
+struct Program { uint8_t bytes[300]; };
 static std::string cache_path(const char* name) { return std::string(g_dir) + "/" + name; }
 static std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }
 static void logf(const char* fmt, ...) {

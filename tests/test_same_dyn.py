@@ -34,7 +34,9 @@ def main():
         if needle not in pack:
             raise SystemExit(f"dynamic state is remembered without {needle}")
     reads = lambda text: set(re.findall(r"info\.(\w+)", text))
-    mask, sig = block(source, "uint32_t target_write_mask("), block(source, "uint64_t program_wm_sig(")
+    # (the mask and the components it is cut to: fragment_components, which the C interface reports too)
+    mask = block(source, "uint32_t fragment_components(") + block(source, "uint32_t target_write_mask(")
+    sig = block(source, "uint64_t program_wm_sig(")
     if reads(mask) != reads(sig):
         raise SystemExit(f"target_write_mask reads {sorted(reads(mask))} but the program's write mask word is made from {sorted(reads(sig))}")
     body = block(source, "void dynamic_state(")

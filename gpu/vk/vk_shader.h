@@ -12,6 +12,7 @@
 #include "shader_recompiler/runtime_info.h"
 #include "shader_recompiler/shader_info.h"
 
+#include "lsr_types.h"
 #include "vk_internal.h"
 #include "vk_state.h"
 
@@ -234,5 +235,6 @@ CreatedProgram program_created_read(const nvn_prog& prog);   // (the game's thre
 uint64_t program_created_key(uint64_t serial, const uint32_t vattr[16], const uint8_t color_types[8]);
 void program_created_forget(uint64_t serial);
 int64_t shader_translated();   // (programs translated so far, by any thread)
+
 
 } // namespace mkwvk

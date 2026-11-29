@@ -148,6 +148,7 @@ thread_local VkBuffer grid_patch_buf{};
 thread_local int bank_fills = 0;
 void driver_bank_fill(const NvnState& s, int, int, void* out, size_t n) { ++bank_fills; std::memset(out, s.value, n); }
 uint32_t driver_bank_word(const NvnState& s, int, int, uint32_t) { return uint32_t(s.value) * 0x01010101u; }
+/* BIND_BYTES */
 VkDescriptorBufferInfo cached_bank(const NvnState& s, const Stage& st) {
     const uint32_t index = 0, used = 16;
     const uint64_t align = 256;

@@ -368,7 +368,8 @@ def main():
              .replace("@KEYS@", "\n".join(inputs_code(c, pipeline_key(c)) for c in cases)))
     from_a_draw = (FROM_A_DRAW.replace("@NVN_STATES@", states)
                    .replace("@TARGETS@", block(draw, "struct Targets {"))
-                   .replace("@TARGET_WRITE_MASK@", block(draw, "uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {"))
+                   .replace("@TARGET_WRITE_MASK@", block(draw, "uint32_t fragment_components(const Shader::Info& info, int i) {") + "\n" +
+                             block(draw, "uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {"))
                    .replace("@VERTEX_INFO@", block(draw, "const Shader::Info* vertex_info(const Program& p) {"))
                    .replace("@KEY_INPUTS@", reads).replace("@PIPELINE_KEY@", wrapper)
                    .replace("@KEYS@", "\n".join(draw_code(c, pipeline_key(c)) for c in cases)))

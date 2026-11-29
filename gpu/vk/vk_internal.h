@@ -14,6 +14,7 @@
 #include "compat/longshot_env.h"
 #endif
 #include "device_policy.h"
+#include "lsr_types.h"   // (lsr_pins_32)
 #include "gpu_choice.h"
 
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -37,6 +38,9 @@ void logf(const char* fmt, ...);
 // (longshot) A line at another level than info, as host/hos.h's hos_log_at: "[trace] " leads its text, after the host's thread tag
 enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };
 void logf_at(LogLevel level, const char* fmt, ...);
+/// (longshot) Where log lines go while no renderer of this library runs (host unset): the translator called through the C
+/// interface by another renderer, vk_lsr.cpp. Set once, before any translation; null: dropped, as before
+void log_sink_set(void (*sink)(void* ctx, const char* line), void* ctx);
 void new_refused();                       // (vk_main.cpp: the renderer's new_handler)
 void new_refuse_test(int64_t presents);   // (vk_main.cpp: HOS_TEST_ALLOC_REFUSE's allocation, at the replay's present)
 void queue_flush_locked();   // (vk_replay.cpp, RX_VK_BATCH: held submits out; dev.present_mu held)
@@ -258,11 +262,10 @@ struct IntelDriverGate {
 /// the GPU pins, and for a stage with a workgroup (compute, task, mesh) 32-lane subgroups that cover it, at most
 /// requiredSubgroupSize * maxComputeWorkgroupSubgroups invocations (VUID-VkPipelineShaderStageCreateInfo-pNext-02756), a
 /// limit the spec sets no minimum for. The default, 64: a task or mesh workgroup has 63 threads at most (a 6-bit count), and
-/// the mesh fallback runs the same workgroups as compute shaders
+/// the mesh fallback runs the same workgroups as compute shaders. The rule is lsr_types.h's lsr_pins_32, which the translator's
+/// profiles follow from its caps
 inline bool pins_32(VkShaderStageFlags stage, uint64_t invocations = 64) {
-    if (!(dev.sg32_stages & stage)) return false;
-    const VkShaderStageFlags workgroup = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
-    return !(stage & workgroup) || invocations <= 32ull * dev.max_workgroup_subgroups;
+    return lsr_pins_32(dev.sg32_stages, dev.max_workgroup_subgroups, stage, invocations) != 0;
 }
 
 /// (longshot) Where a storage buffer binding starts: the address rounded down to this, the shaders' offsets counted from there
@@ -341,6 +344,12 @@ void checkpoints_report();
 /// VK_AMD_buffer_marker's buffer, for RX_VK_CHECKPOINTS on a device without the NV checkpoints (vk_draw.cpp)
 void buffer_markers_init();
 void coopmat_init();   // vk_coopmat.cpp (once the device is made)
+// vk_draw.cpp: whether a compute program whose matrix multiplies run slowly here is translated all the same (the game's
+// networks it cannot do without: lsr_types.h LSR_SLOW_MATRIX)
+bool slow_matrix_wanted(uint64_t key);
+// vk_draw.cpp: whether a vertex program's 128-bit global loads are inlined where the driver needs it (lsr_types.h
+// LSR_INLINE_GLOBAL_LOADS: the game's programs it miscompiles)
+bool inline_global_loads_wanted(uint64_t vertex_key);
 /// Whether create_device asks for VK_VALVE_shader_mixed_float_dot_product: where the software multiplies' Dot2 form can be tried,
 /// by the same rules choose_software_form uses (vk_coopmat.cpp software_unroll_wanted, software_dot2_wanted: RX_VK_MMA_UNROLL,
 /// RX_VK_MMA_DOT2), as whether they run in software is known only once the device is made

@@ -104,6 +104,8 @@ void ptr_diag_log(uint64_t key, const char* kind) {
 }
 } // namespace
 #include "vk_shader.h"
+#include "vk_handle_table.h"
+#include "vk_translate.h"
 #include "mesh_mode.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
@@ -122,7 +124,9 @@ uint64_t hash_bytes(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull)
     return h;
 }
 
-/// A stage's package, read from guest memory and lowered to Maxwell
+} // namespace
+
+/// A stage's package, read from guest memory and lowered to Maxwell (vk_translate.h names it: lsr::parse, lsr::Stages)
 struct Code {
     int stage = -1;   // NVN stage: 0 vertex, 1 fragment, 5 compute
     uint64_t key = 0;
@@ -147,6 +151,8 @@ struct Code {
     bool ok = false;
     std::string why;   // (longshot) not ok: why, for the log ("1 failed" alone said nothing of which program, or why)
 };
+
+namespace {
 
 /// Whether this is a control section, and how much code it says there is
 bool control_end(const uint8_t* ctl, uint32_t* end_out) {
@@ -305,7 +311,7 @@ Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t k
     // (compute only: the host's cooperative matrices are, vk_coopmat.cpp)
     // (longshot) and for every compute program: one left without them is expanded only with EDEN_NX2_TENSOR set, and is
     // otherwise not lowered at all (a list of programs by key dropped OoT's other gameplay networks, e409733c and others)
-    Shader::Ampere::native_matrix_multiply = dev.native_mma && !graphics;
+    Shader::Ampere::native_matrix_multiply = lsr::caps().native_mma && !graphics;
     {   // (super build) RX_VK_LOWER_SKIP=<key prefix,...>: those programs left unlowered, as if they did not lower (a bisection)
         static const std::string skip = getenv("RX_VK_LOWER_SKIP") ? getenv("RX_VK_LOWER_SKIP") : "";
         if (!skip.empty()) {
@@ -494,9 +500,10 @@ struct QuestionsNoted {
 };
 thread_local const std::vector<Program::Answer>* answers_in = nullptr;   // (and the variant's answers then)
 
+/// What Eden asks while it translates a stage: the code from the stage itself, the draw's state through the caller's LsrEnv
 class Env final : public Shader::Environment {
 public:
-    Env(const NvnState& state, const Code& c, Shader::Stage st) : s{state}, nvn{c} {
+    Env(const LsrEnv& questions, const Code& c, Shader::Stage st) : draw{questions}, nvn{c} {
         stage = st;
         start_address = st == Shader::Stage::Compute ? static_cast<u32>(sizeof(Shader::ProgramHeader)) : 0;
         if (st != Shader::Stage::Compute) {
@@ -520,29 +527,21 @@ public:
             if ((size_t)offset + 4 <= nvn.c1.size()) std::memcpy(&v, nvn.c1.data() + offset, 4);
             return v;
         }
-        if (forced && index == 0 && nvn.stage == 5 && offset >= forced->lo && offset < forced->hi && !(offset & 7))
-            return 0x8000 | offset;   // (a slot's token: nothing is bound in the seed)
-        if (index == 0 || index == 2) return driver_bank_word(s, (int)index, nvn.stage, offset);
-        if (index >= 3 && index < 3 + 16) {
-            const nvn_p_bind_buf& u = s.ubo[nvn.stage][index - 3];
-            uint32_t v = 0;
-            if (u.addr && (uint64_t)offset + 4 <= (uint64_t)u.size) host->gpu_read(u.addr + offset, &v, 4);
-            return v;
-        }
-        return 0;
+        if (index > 2 + 16) return 0;   // (c0, c2 the driver's banks, c3..c18 the uniform buffers: no other bank)
+        return draw.read_cbuf(draw.ctx, (uint32_t)nvn.stage, index, offset);
     }
     Shader::TextureType ReadTextureType(u32 handle) override {
         texture_questions++;
-        if (forced && handle) return (Shader::TextureType)forced->answer(handle, 0, (uint8_t)Shader::TextureType::Color2D);
-        return static_cast<Shader::TextureType>(question_answer(static_cast<uint8_t>(handle_texture_type(handle))));
+        const uint32_t type = draw.texture_type(draw.ctx, (uint32_t)nvn.stage, handle);
+        if (type >= Shader::NUM_TEXTURE_TYPES) throw Shader::LogicError("the draw answered texture type {} for handle {:#x}", type, handle);
+        return static_cast<Shader::TextureType>(type);
     }
     Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
         return Shader::TexturePixelFormat{};   // (only for formatless image loads, which the device has)
     }
     bool IsTexturePixelFormatInteger(u32 handle) override {
         texture_questions++;
-        if (forced && handle) return forced->answer(handle, 1, 0) != 0;
-        return question_answer(handle_is_integer(handle) ? 1 : 0) != 0;
+        return draw.texture_is_integer(draw.ctx, (uint32_t)nvn.stage, handle) != 0;
     }
     int texture_questions = 0;   // (the variant then depends on the bound textures: Program::answers)
     u32 ReadViewportTransformState() override {
@@ -579,13 +578,9 @@ public:
     /// anything in c1, the program's own constants. Answered once per word (the pass asks per access).
     bool IsCbufStorageBufferPointer(u32 index, u32 offset) override {
         if (index == 1) return false;
-        // (the seed's compute programs, before anything is bound: c0's buffer tables, as play has them)
-        if (seed_cs_control && stage == Shader::Stage::Compute) return index == 0 && seed_cs_buffer_word(offset);
         const uint64_t key = (uint64_t)index << 32 | offset;
         if (const auto it = pointer_answers.find(key); it != pointer_answers.end()) return it->second;
-        const uint64_t v = ReadCbufValue(index, offset) | (uint64_t)ReadCbufValue(index, offset + 4) << 32;
-        // (4-byte aligned: a pointer the program reads words through. vk_bank.cpp's pointer table asks the same)
-        const bool pointer = v && !(v & 3) && host->gpu_guest(v) && gpu_pool_end(v) > v;
+        const bool pointer = draw.cbuf_is_storage_pointer(draw.ctx, (uint32_t)nvn.stage, index, offset) != 0;
         pointer_answers.emplace(key, pointer);
         return pointer;
     }
@@ -608,7 +603,7 @@ public:
     }
 
 private:
-    const NvnState& s;
+    const LsrEnv& draw;
     const Code& nvn;
     uint32_t local_memory = 0;
     std::unordered_map<uint64_t, bool> pointer_answers;   // (IsCbufStorageBufferPointer's)
@@ -624,20 +619,20 @@ private:
 /// (a test; in the cache's stamp). The log line names the check that turned them off
 bool handle_tables_on() {
     static const bool on = [] {
-        const VkPhysicalDeviceLimits& l = dev.props.limits;
+        const LsrCaps& c = lsr::caps();
         // (the first check that fails, with the device's value, so a tester's log says which; empty when all pass)
         char why[160] = "";
         const auto need = [&why](const char* what, uint64_t have, uint64_t least) {
             if (!why[0] && have < least)
                 snprintf(why, sizeof why, "%s is %llu, under %llu", what, (unsigned long long)have, (unsigned long long)least);
         };
-        if (!dev.vk12.shaderSampledImageArrayNonUniformIndexing)
+        if (!c.sampled_image_nonuniform)
             snprintf(why, sizeof why, "no shaderSampledImageArrayNonUniformIndexing");
-        need("maxPerStageDescriptorSampledImages", l.maxPerStageDescriptorSampledImages, 256);
-        need("maxPerStageDescriptorSamplers", l.maxPerStageDescriptorSamplers, 256);
-        need("maxPerStageResources", l.maxPerStageResources, 256);
-        need("maxDescriptorSetSampledImages", l.maxDescriptorSetSampledImages, 512);
-        need("maxDescriptorSetSamplers", l.maxDescriptorSetSamplers, 512);
+        need("maxPerStageDescriptorSampledImages", c.max_stage_sampled_images, 256);
+        need("maxPerStageDescriptorSamplers", c.max_stage_samplers, 256);
+        need("maxPerStageResources", c.max_stage_resources, 256);
+        need("maxDescriptorSetSampledImages", c.max_set_sampled_images, 512);
+        need("maxDescriptorSetSamplers", c.max_set_samplers, 512);
         const bool can = !why[0];
         const char* e = getenv("RX_VK_HANDLE_TABLES");
         const bool want = !e || atoi(e) != 0;
@@ -649,7 +644,7 @@ bool handle_tables_on() {
     return on;
 }
 
-Shader::Profile make_profile() {
+Shader::Profile make_profile(const LsrCaps& c) {
     Shader::Profile p{};
     p.supported_spirv = 0x00010600;
     p.unified_descriptor_binding = true;
@@ -662,14 +657,13 @@ Shader::Profile make_profile() {
     // (the float execution modes the GPU takes, VkPhysicalDeviceFloatControlsProperties: each one declared without it is invalid
     // SPIR-V, VUID-RuntimeSpirv-shaderSignedZeroInfNanPreserveFloat32-06294 and the denorm ones. With no independence, every float
     // type must have the same denorm mode (06290): none is declared then)
-    const auto& fc = dev.float_controls;
-    p.support_separate_denorm_behavior = fc.denormBehaviorIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
-    p.support_separate_rounding_mode = fc.roundingModeIndependence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
-    const bool denorm_modes = fc.denormBehaviorIndependence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
-    p.support_fp32_denorm_preserve = denorm_modes && fc.shaderDenormPreserveFloat32 != VK_FALSE;
-    p.support_fp32_denorm_flush = denorm_modes && fc.shaderDenormFlushToZeroFloat32 != VK_FALSE;
-    p.support_fp16_signed_zero_nan_preserve = fc.shaderSignedZeroInfNanPreserveFloat16 != VK_FALSE;
-    p.support_fp32_signed_zero_nan_preserve = fc.shaderSignedZeroInfNanPreserveFloat32 != VK_FALSE;
+    p.support_separate_denorm_behavior = c.denorm_independence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
+    p.support_separate_rounding_mode = c.rounding_independence == VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
+    const bool denorm_modes = c.denorm_independence != VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+    p.support_fp32_denorm_preserve = denorm_modes && c.denorm_preserve_f32 != 0;
+    p.support_fp32_denorm_flush = denorm_modes && c.denorm_flush_f32 != 0;
+    p.support_fp16_signed_zero_nan_preserve = c.signed_zero_inf_nan_f16 != 0;
+    p.support_fp32_signed_zero_nan_preserve = c.signed_zero_inf_nan_f32 != 0;
     p.support_vote = true;
     // (subgroup operations only in the stages of subgroupSupportedStages, VUID-RuntimeSpirv-None-06343; the translator's stages
     // are bits by Shader::Stage)
@@ -683,13 +677,13 @@ Shader::Profile make_profile() {
             {Stage::Fragment, VK_SHADER_STAGE_FRAGMENT_BIT}, {Stage::Compute, VK_SHADER_STAGE_COMPUTE_BIT},
             {Stage::Task, VK_SHADER_STAGE_TASK_BIT_EXT}, {Stage::Mesh, VK_SHADER_STAGE_MESH_BIT_EXT}};
         for (const auto& s : stages)
-            if (dev.subgroup_stages & s.vk) p.supported_subgroup_stages |= 1u << static_cast<uint32_t>(s.stage);
+            if (c.subgroup_stages & s.vk) p.supported_subgroup_stages |= 1u << static_cast<uint32_t>(s.stage);
     }
     p.support_viewport_index_layer_non_geometry = true;
     p.support_typeless_image_loads = true;
     p.support_demote_to_helper_invocation = true;
-    p.support_int64_atomics = dev.vk12.shaderBufferInt64Atomics != VK_FALSE;   // (VUID-RuntimeSpirv-None-06278)
-    p.support_float32_atomic_add = dev.float_atomic_add;   // (one OpAtomicFAddEXT for a float add, not a compare-exchange loop: vk_main.cpp)
+    p.support_int64_atomics = c.int64_atomics != 0;   // (VUID-RuntimeSpirv-None-06278)
+    p.support_float32_atomic_add = c.float32_atomic_add != 0;   // (one OpAtomicFAddEXT for a float add, not a compare-exchange loop: vk_main.cpp)
     p.support_derivative_control = true;
     p.support_native_ndc = false;   // (the vertex stage converts NVN's -1..1 depth: RuntimeInfo::convert_depth_mode)
     p.support_scaled_attributes = false;   // (*_UI2F / *_I2F read as integers, converted in the shader: R32 has no scaled format)
@@ -699,36 +693,34 @@ Shader::Profile make_profile() {
     // index and what it reaches, as for sampled images, where the GPU indexes that kind of array nonuniformly (Vulkan 1.2's
     // descriptor indexing; vk_main.cpp creates the device with every feature it reports). Without the feature the index is taken
     // as the same in every invocation, as before: there an index that differs is undefined. In the cache's stamp)
-    p.support_storage_image_array_nonuniform_indexing = dev.vk12.shaderStorageImageArrayNonUniformIndexing;
-    p.support_uniform_texel_buffer_array_nonuniform_indexing = dev.vk12.shaderUniformTexelBufferArrayNonUniformIndexing;
-    p.support_storage_texel_buffer_array_nonuniform_indexing = dev.vk12.shaderStorageTexelBufferArrayNonUniformIndexing;
+    p.support_storage_image_array_nonuniform_indexing = c.storage_image_nonuniform != 0;
+    p.support_uniform_texel_buffer_array_nonuniform_indexing = c.uniform_texel_nonuniform != 0;
+    p.support_storage_texel_buffer_array_nonuniform_indexing = c.storage_texel_nonuniform != 0;
     // Unpinned SPIR-V 1.6 stages can use any supported subgroup size, even when the default is 32.
     // The stage-specific profiles below keep the short path only where pin_subgroup actually pins 32 lanes.
     // (device_policy.h warp64: a subgroup can have more than 32 lanes)
-    p.warp_size_potentially_larger_than_guest = dev.policy.warp64;
+    p.warp_size_potentially_larger_than_guest = c.warp64 != 0;
     // (RX_VK_WARP64=0 or 1, a test: the graphics stages' long warp path off or on, whatever the GPU; in the cache's stamp)
     if (const char* e = getenv("RX_VK_WARP64")) p.warp_size_potentially_larger_than_guest = e[0] == '1';
     p.lower_left_origin_mode = false;
     p.need_declared_frag_colors = false;
     // (the lanes the broadcast fallbacks walk: all of the host's when a warp may be larger than the guest's)
-    p.max_subgroup_size = p.warp_size_potentially_larger_than_guest ? dev.subgroup_max : 32;
+    p.max_subgroup_size = p.warp_size_potentially_larger_than_guest ? c.subgroup_max : 32;
     // (device_policy.h frag_shuffle_fallback: AMD's Windows driver) fragment-stage subgroup shuffles through
     // broadcasts and selects
-    p.has_broken_spirv_fragment_shuffle = dev.policy.frag_shuffle_fallback;
+    p.has_broken_spirv_fragment_shuffle = c.frag_shuffle_fallback != 0;
     // (RX_VK_FRAG_SHUFFLE_FALLBACK=0 or 1, a test: the fragment stages' shuffles native or through broadcasts, whatever the
     // driver; in the cache's stamp)
     if (const char* e = getenv("RX_VK_FRAG_SHUFFLE_FALLBACK")) p.has_broken_spirv_fragment_shuffle = e[0] == '1';
-    // Mesa encodes driverVersion with VK_MAKE_VERSION; an unknown version keeps the workaround on for RADV.
-    p.need_mesh_num_workgroups = dev.driver_id == VK_DRIVER_ID_MESA_RADV &&
-                                dev.props.driverVersion < VK_MAKE_VERSION(26, 2, 5);
+    p.need_mesh_num_workgroups = c.mesh_num_workgroups != 0;
     // (longshot) gathers nudged by 1/512 of a texel on AMD's and Intel's drivers, as Eden and Lichii have it (device_policy.h
     // gather_offset, RX_VK_GATHER_OFFSET read there; in the cache's stamp)
-    p.need_gather_subpixel_offset = dev.policy.gather_offset;
-    p.min_ssbo_alignment = storage_binding_align();   // (at least 16: vk_internal.h)
+    p.need_gather_subpixel_offset = c.gather_offset != 0;
+    p.min_ssbo_alignment = c.storage_align;   // (at least 16: vk_internal.h storage_binding_align)
     return p;
 }
 
-Shader::HostTranslateInfo host_info() {
+Shader::HostTranslateInfo host_info(const LsrCaps& c) {
     Shader::HostTranslateInfo h{};
     h.support_handle_table_arrays = handle_tables_on();
     h.support_float64 = true;
@@ -736,12 +728,12 @@ Shader::HostTranslateInfo host_info() {
     // lowering made a picture of noise of Kokiri on an RTX card, so it is not used by itself)
     // (k10) and only where the GPU runs f16 shaders: RADV gives Polaris (RX 400/500) none (shaderFloat16 false), and f16 SPIR-V
     // there drew Kokiri Forest as coloured noise on an RX 580. Eden's lowering to f32 is what Pascal takes as well
-    h.support_float16 = !env_on("RX_VK_NO_F16") && dev.vk12.shaderFloat16;
+    h.support_float16 = !env_on("RX_VK_NO_F16") && c.float16;
     h.support_int64 = true;
     h.needs_demote_reorder = false;
     h.support_snorm_render_buffer = true;
     h.support_viewport_index_layer = true;
-    h.min_ssbo_alignment = storage_binding_align();
+    h.min_ssbo_alignment = c.storage_align;
     h.support_geometry_shader_passthrough = false;
     h.support_conditional_barrier = true;   // (barriers in loops kept: see the WebGPU renderer's 4f5e3e6)
     return h;
@@ -799,7 +791,7 @@ std::unique_ptr<Translation> translate(Env& env, bool graphics, bool one_exit = 
     Shader::Maxwell::Flow::CFG cfg{env, t->pools->flow_blocks,
                                    env.StartAddress() + (graphics ? static_cast<u32>(sizeof(Shader::ProgramHeader)) : 0u),
                                    one_exit};
-    t->program = Shader::Maxwell::TranslateProgram(t->pools->insts, t->pools->blocks, env, cfg, host_info());
+    t->program = Shader::Maxwell::TranslateProgram(t->pools->insts, t->pools->blocks, env, cfg, host_info(lsr::caps()));
     // (longshot) the Lens of Truth's eye at the picture's shape (lens_eye_pass.h): its fragment program, whichever pipeline draws it
     if (graphics && t->program.stage == Shader::Stage::Fragment && !Shader::Optimization::LensEyePass(t->program)) t->lens_eye = true;
     return t;
@@ -807,9 +799,7 @@ std::unique_ptr<Translation> translate(Env& env, bool graphics, bool one_exit = 
 
 } // namespace
 
-thread_local uint64_t module_program = 0;   // (translate_into's program, for make_module's callers that do not name it)
 VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program, bool* busy) {
-    if (!program) program = module_program;
     if (driver_faulted_program(program)) return VK_NULL_HANDLE;
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = spirv.size() * 4;
@@ -907,16 +897,7 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
         return;
     }
     // (the constant words and storage buffer addresses the program reads are the same for every element: read once)
-    struct Word { u32 index, offset, value; };
-    std::array<Word, 16> words;
-    size_t num_words = 0;
-    const auto read_cbuf = [&](u32 index, u32 offset) -> u32 {
-        for (size_t w = 0; w < num_words; w++)
-            if (words[w].index == index && words[w].offset == offset) return words[w].value;
-        const u32 value = stage_cbuf_word(s, st, index, offset);
-        if (num_words < words.size()) words[num_words++] = {index, offset, value};
-        return value;
-    };
+    HandleCbufWords read_cbuf{[&](u32 index, u32 offset) { return stage_cbuf_word(s, st, index, offset); }};
     static_assert(Shader::Info::MAX_SSBOS <= 64, "one bit a binding");
     std::array<uint64_t, Shader::Info::MAX_SSBOS> bases;
     uint64_t known = 0;
@@ -927,51 +908,19 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
     const auto read_storage = [&](u32 binding, u32 offset) -> u32 {
         return binding < bases.size() ? stage_storage_word(storage_base(binding), offset) : 0U;
     };
-    const auto& code = st.info.handle_programs[program];
-    // (longshot) the elements behind the game's own count of its table name nothing: handle_table_live. The count first, so
-    // that only the game's elements are computed
+    const auto base_of = [&](u32 binding) -> uint64_t {
+        return binding < st.info.storage_buffers_descriptors.size() && binding < bases.size() ? storage_base(binding) : 0;
+    };
+    const auto header = [&](u32 binding, uint64_t& size, uint32_t (&words)[3]) -> bool {
+        const auto& d = st.info.storage_buffers_descriptors[binding];
+        size = read_cbuf(d.cbuf_index, Shader::SimTurfStorageOrig(d) + 8);
+        return ub_read(storage_base(binding), words, sizeof words);
+    };
+    // (longshot) the elements behind the game's own count of its table name nothing: handle_table_live
     uint32_t capacity = 0;
-    const uint32_t live = [&]() -> uint32_t {
-        if (count < 2 || !handle_table_count_on()) return count;
-        // (the layout: the program run with each storage read's offset for its word, so no memory is read. One storage read
-        // in each run (the program has no branches: a nested read shows as two); elements 0 and 1 give the record's size,
-        // element 2 and the last must lie on the same line, so a masked or clamped index ((k & 7) * 96 + 16, min(k, 39) * 96
-        // + 16), which would name live records from elements behind the count, is bound whole)
-        u32 table = ~0U, reads = 0;
-        const auto read_offset = [&](u32 binding, u32 offset) -> u32 {
-            table = binding, ++reads;
-            return offset;
-        };
-        const auto offset_of = [&](u32 k) -> std::optional<u32> {
-            reads = 0;
-            const auto off = Shader::EvaluateHandleProgram(code, read_cbuf, read_offset, k);
-            return reads == 1 ? off : std::nullopt;
-        };
-        const auto first = offset_of(0), second = offset_of(1);
-        if (!first || !second || *second <= *first) return count;
-        const u32 off0 = *first, off1 = *second;
-        for (const u32 k : {2U, count - 1}) {
-            if (k < 2 || k >= count) continue;
-            const auto off = offset_of(k);
-            if (!off || *off != off0 + k * (off1 - off0)) return count;
-        }
-        if (table >= st.info.storage_buffers_descriptors.size() || table >= bases.size()) return count;
-        // (the layout first, as handle_table_live asks it: for a table of another shape nothing more is read)
-        if (off0 < 16 || off0 - 16 >= off1 - off0) return count;
-        const uint64_t base = storage_base(table);
-        if (!base || (base & 15)) return count;   // (the offsets are from the address rounded down to 16)
-        const auto& d = st.info.storage_buffers_descriptors[table];
-        const uint64_t size = read_cbuf(d.cbuf_index, Shader::SimTurfStorageOrig(d) + 8);
-        // (words 0 to 2 in one read, and only from a read that succeeded: a failed one gives zeros, which would pass for an
-        // empty table and leave every element unbound)
-        uint32_t header[3]{};
-        if (!ub_read(base, header, sizeof header)) return count;
-        capacity = header[2];
-        return handle_table_live(count, off0, off1, size, header[0], capacity);
-    }();
-    for (uint32_t k = 0; k < live; k++) out[k] = Shader::EvaluateHandleProgram(code, read_cbuf, read_storage, k).value_or(0U);
+    const uint32_t live =
+        eval_handle_table(st.info.handle_programs[program], count, out, read_cbuf, read_storage, base_of, header, capacity);
     if (live >= count) return;
-    std::fill(out + live, out + count, 0u);
     // (once a program: which programs the count cuts, for a tester's log)
     static thread_local uint64_t last_told = ~0ULL;
     if (key == last_told) return;
@@ -1172,8 +1121,13 @@ std::mutex shader_mu;
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;   // by the stages' code keys
 namespace {
 std::unordered_map<uint64_t, std::vector<SharedCode>> codes;                          // by program serial
+/// (pins_32, by the translator's caps: the stages its profiles keep the short warp path in)
+bool caps_pins_32(VkShaderStageFlags stage, uint64_t invocations = 64) {
+    const LsrCaps& c = lsr::caps();
+    return lsr_pins_32(c.sg32_stages, c.max_workgroup_subgroups, stage, invocations) != 0;
+}
 const Shader::Profile& profile() {
-    static const Shader::Profile p = make_profile();
+    static const Shader::Profile p = make_profile(lsr::caps());
     return p;
 }
 
@@ -1185,7 +1139,7 @@ const Shader::Profile& profile_pinned(uint64_t invocations = 64) {
     static const auto as_compute = [](Shader::Profile q) {
         for (const Shader::Stage s : {Shader::Stage::Task, Shader::Stage::Mesh}) {
             const uint32_t bit = 1u << static_cast<uint32_t>(s);
-            q.supported_subgroup_stages = (dev.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT) ? q.supported_subgroup_stages | bit
+            q.supported_subgroup_stages = (lsr::caps().subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT) ? q.supported_subgroup_stages | bit
                                                                                              : q.supported_subgroup_stages & ~bit;
         }
         return q;
@@ -1197,7 +1151,7 @@ const Shader::Profile& profile_pinned(uint64_t invocations = 64) {
     }();
     static const Shader::Profile u = as_compute(profile());
     // (a workgroup 32-lane subgroups cannot cover is not pinned, pins_32: its program takes the long path)
-    return pins_32(VK_SHADER_STAGE_COMPUTE_BIT, invocations) ? p : u;
+    return caps_pins_32(VK_SHADER_STAGE_COMPUTE_BIT, invocations) ? p : u;
 }
 
 /// The profile of a graphics stage: one the GPU pins to 32 lanes as well (pin_subgroup: RDNA2's and RDNA3's fragment, task
@@ -1211,7 +1165,7 @@ const Shader::Profile& profile_graphics(VkShaderStageFlags stage) {
         return q;
     }();
     static const bool forced = getenv("RX_VK_WARP64") != nullptr;
-    return !forced && pins_32(stage) ? pinned : profile();
+    return !forced && caps_pins_32(stage) ? pinned : profile();
 }
 
 const std::vector<SharedCode>& codes_of(const NvnState& s) {
@@ -1318,11 +1272,11 @@ namespace {
 
 /// RX_VK_IR=<program key>[,...] (hex, a prefix is enough): the stages' Eden IR written to ir_<key>_<stage>.txt in the
 /// working folder when the program is translated (diagnostics)
-void dump_ir(const Program& p, const char* stage, const Shader::IR::Program& prog, uint64_t code_key = 0) {
+void dump_ir(uint64_t program_key, const char* stage, const Shader::IR::Program& prog, uint64_t code_key = 0) {
     static const char* want = getenv("RX_VK_IR");
     if (!want) return;
     char key[24], alt[24];
-    snprintf(key, sizeof key, "%016llx", (unsigned long long)p.key);
+    snprintf(key, sizeof key, "%016llx", (unsigned long long)program_key);
     snprintf(alt, sizeof alt, "%016llx", (unsigned long long)code_key);   // (longshot: or the stage code's own key)
     bool match = false;
     for (const char* q = want; *q;) {
@@ -1341,8 +1295,6 @@ void dump_ir(const Program& p, const char* stage, const Shader::IR::Program& pro
         logf("vk: IR of program %s, %s stage, written to %s", key, stage, path);
     }
 }
-
-/// Translates a program variant's stages into p (on a worker for graphics programs: s and the codes are copies)
 
 // (longshot) RX_VK_MESH_NOCULL=<task shader code key prefixes,...>, off unless set. OoT's meshlet
 // culling task shader walks every cell of a coarse depth grid its meshlet covers, reading four words a cell from c3 by a
@@ -1447,6 +1399,7 @@ void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key) {
 // every player's translated programs away
 } // namespace
 uint64_t translator_stamp() {
+    const LsrCaps& c = lsr::caps();
     uint64_t h = 0xCBF29CE484222325ull;
     const auto add = [&h](const void* d, size_t n) {
         for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 1099511628211ull;
@@ -1455,11 +1408,11 @@ uint64_t translator_stamp() {
     // lost it)
     const uint64_t translator = LONGSHOT_SHADER_STAMP;
     add(&translator, sizeof translator);
-    const uint32_t depth = host->depth_minus_w() != 0;   // (d3zessete's PR 54: programs made in either depth mode are kept apart)
+    const uint32_t depth = c.depth_minus_w != 0;   // (d3zessete's PR 54: programs made in either depth mode are kept apart)
     add(&depth, sizeof depth);
     // (and a GPU's mesh shaders: a file of native task and mesh programs is no use to the compute fallback, nor its to one)
-    const uint32_t mesh = (dev.mesh_shader ? 1u : 0u) | (dev.mesh_fallback ? 2u : 0u) |
-                          (dev.task_mesh_fallback ? 4u : 0u) | (dev.mesh_only_fallback ? 8u : 0u) |
+    const uint32_t mesh = (c.mesh_shader ? 1u : 0u) | (c.mesh_fallback ? 2u : 0u) |
+                          (c.task_mesh_fallback ? 4u : 0u) | (c.mesh_only_fallback ? 8u : 0u) |
                           (profile().need_mesh_num_workgroups ? 16u : 0u);
     add(&mesh, sizeof mesh);
     // (and what of the GPU the translator is told (make_profile): its warps' lanes and the driver's shuffle workaround, and
@@ -1467,32 +1420,20 @@ uint64_t translator_stamp() {
     // the pinned graphics profile even if the base profile already has the requested width. The first three are the device
     // policy's (device_policy.h warp64, frag_shuffle_fallback) with their switches over them, as the profile has them)
     const uint32_t lanes[] = {profile().warp_size_potentially_larger_than_guest ? 1u : 0u, profile().max_subgroup_size,
-                              profile().has_broken_spirv_fragment_shuffle ? 1u : 0u, (uint32_t)dev.sg32_stages,
+                              profile().has_broken_spirv_fragment_shuffle ? 1u : 0u, c.sg32_stages,
                               getenv("RX_VK_WARP64") ? 1u : 0u,
                               // (and where the translation starts a storage binding: offsets are counted from there, so a cache
                               // made on a 16-aligned GPU is no use on a 64-aligned one in the same folder, a laptop's two GPUs)
-                              (uint32_t)storage_binding_align()};
+                              (uint32_t)c.storage_align};
     add(lanes, sizeof lanes);
     // (and a GPU whose 32-lane subgroups cannot cover the largest guest workgroup, 1024 invocations: its larger compute programs
     // are not pinned, pins_32, and take the long path. Only then, so other GPUs keep their caches)
-    if (dev.sg32_stages && 32ull * dev.max_workgroup_subgroups < 1024) add(&dev.max_workgroup_subgroups, sizeof dev.max_workgroup_subgroups);
+    if (c.sg32_stages && 32ull * c.max_workgroup_subgroups < 1024) add(&c.max_workgroup_subgroups, sizeof c.max_workgroup_subgroups);
     // (k10) f16 lowered to f32 on a GPU without f16 shaders (host_info): only then, so other GPUs keep their caches
-    if (!dev.vk12.shaderFloat16) {
+    if (!c.float16) {
         const uint32_t no_f16 = 0x6e663136u;   // ("nf16")
         add(&no_f16, sizeof no_f16);
     }
-    // (the records keep Shader::Info as it lies in memory: a cache written by another C++ library (the MSVC build's, then the
-    // llvm-mingw one's libc++) has other layouts, and reading it crashed at start. The library and the sizes, so it starts again)
-    const uint32_t abi[] = {(uint32_t)sizeof(Shader::Info), (uint32_t)sizeof(Program), (uint32_t)sizeof(std::vector<uint32_t>),
-#if defined(_LIBCPP_VERSION)
-                            1u, (uint32_t)_LIBCPP_VERSION
-#elif defined(_MSVC_STL_VERSION)
-                            2u, (uint32_t)_MSVC_STL_VERSION
-#else
-                            3u, 0u
-#endif
-    };
-    add(abi, sizeof abi);
     // (longshot: and simulated turf's lists left as the game has them, RX_VK_SIM_TURF_POOLS=0: only then, so the default keeps one cache)
     if (!sim_turf_pools_on()) {
         const uint32_t no_sim_turf = 0x6e677270u;   // ("ngrp")
@@ -1531,7 +1472,7 @@ uint64_t translator_stamp() {
     {   // (and the two rules translate_into reads from the device policy by themselves: the Deku Tree web's inlined loads and
         // the networks left out. Their rule was this file's text, so LONGSHOT_SHADER_STAMP held it; device_policy.h is no
         // file of that stamp, so the values are held here, or a rule changed there would leave the programs made by the old one)
-        const uint32_t policy[] = {dev.policy.inline_deku_web_loads ? 1u : 0u, dev.policy.networks_left_out ? 1u : 0u};
+        const uint32_t policy[] = {c.inline_global_loads ? 1u : 0u, c.matrix_runs_slowly ? 1u : 0u};
         add(policy, sizeof policy);
     }
     // (and whether a float add is the GPU's own atomic (make_profile): a program made with OpAtomicFAddEXT is no use to a GPU
@@ -1554,7 +1495,7 @@ uint64_t translator_stamp() {
         // (separate denorm behaviour gates only fp16 denorm modes, which the profile never turns on: not counted. Without native
         // mesh shaders, the fallback translates task and mesh programs with profile_pinned, the compute stage's: not counted)
         const uint32_t task_mesh = (1u << static_cast<uint32_t>(Shader::Stage::Task)) | (1u << static_cast<uint32_t>(Shader::Stage::Mesh));
-        const uint32_t all_stages = ((1u << static_cast<uint32_t>(Shader::Stage::Mesh) << 1) - 1) & (dev.mesh_shader ? ~0u : ~task_mesh);
+        const uint32_t all_stages = ((1u << static_cast<uint32_t>(Shader::Stage::Mesh) << 1) - 1) & (c.mesh_shader ? ~0u : ~task_mesh);
         if (const uint32_t missing = (p.support_fp32_signed_zero_nan_preserve ? 0u : 1u) |
                                      (p.support_fp16_signed_zero_nan_preserve ? 0u : 2u) | (p.support_fp32_denorm_preserve ? 0u : 4u) |
                                      (p.support_fp32_denorm_flush ? 0u : 8u) |
@@ -1585,225 +1526,187 @@ uint64_t translator_stamp() {
 }
 namespace {
 
-void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
-                    const uint8_t color_types[8]) {
-    const auto t0 = std::chrono::steady_clock::now();
-    QuestionsNoted noted{p};
-    ptr_diag_reset();
-    struct ModuleProgram {
-        explicit ModuleProgram(uint64_t key) { module_program = key; }
-        ~ModuleProgram() { module_program = 0; }
-    } module_for{p.key};
-    try {
-        // (an allocation refused in the translation fails this program (NewNothrow), rather than wait 5 s in the renderer's
-        // new_handler and stop the game: a bad shader can ask for a size no PC has)
-        const NewNothrow nothrow;
-        if (driver_faulted_program(p.key)) throw std::runtime_error("the driver faulted on this program before: not asked of it again");
-        Shader::Backend::Bindings bindings{};
-        int questions = 0;
-        std::vector<std::vector<uint32_t>> kept;   // (each stage's SPIR-V, for the program cache)
-        if (csc) {
-            Env env{s, *csc, Shader::Stage::Compute};
-            {   // (EvilOOT) where this program's storage buffer table is in c0 (NVN2's layout, not Maxwell's 0x310)
-                uint32_t count = 0, end = 0;
-                const uint32_t base = compute_ssbo_table(s, &count, &end);
-                Shader::Optimization::g_nvn2_compute_ssbo_base = count ? base : 0;   // (no table found: Maxwell's, as before)
-                Shader::Optimization::g_nvn2_compute_ssbo_count = count ? count : 16;
-                Shader::Optimization::g_nvn2_compute_layout_end = count ? end : 0;
-                // (RX_VK_MISS_LOG_PROG=<key prefix>: the miss log for that program only)
-                static const char* only = getenv("RX_VK_MISS_LOG_PROG");
-                char hex[24];
-                snprintf(hex, sizeof hex, "%016llx", (unsigned long long)p.key);
-                Shader::Optimization::g_nvn2_miss_log_this = !only || !strncmp(hex, only, strlen(only));
-                // (RX_VK_ALL_GLOBAL_PROGS=<key prefix>[,...], a test: no access of those programs bound to a descriptor)
-                bool all_global = false;
-                if (const char* ag = getenv("RX_VK_ALL_GLOBAL_PROGS"))
-                    for (const char* q = ag; *q;) {
-                        const char* e = strchr(q, ',');
-                        const size_t len = e ? (size_t)(e - q) : strlen(q);
-                        if (len && !strncmp(hex, q, len)) all_global = true;
-                        q = e ? e + 1 : q + len;
-                    }
-                Shader::Optimization::g_all_global_this = all_global;
-                if (all_global) logf("vk: program %s: every memory access left global (RX_VK_ALL_GLOBAL_PROGS)", hex);
-                Shader::Optimization::g_gm_port_this = key_listed(hex, "EDEN_NX2_GM_PORT_PROGS");
-                if (Shader::Optimization::g_gm_port_this) logf("vk: program %s: the Fritchii tracking (EDEN_NX2_GM_PORT_PROGS)", hex);
-            }
-            struct ResetTable {
-                ~ResetTable() {
-                    Shader::Optimization::g_nvn2_compute_ssbo_base = 0, Shader::Optimization::g_nvn2_compute_ssbo_count = 16;
-                    Shader::Optimization::g_nvn2_compute_layout_end = 0;
-                    Shader::Optimization::g_all_global_this = false;
-                    Shader::Optimization::g_gm_port_this = false;
+/// A graphics or compute program's stages translated into out (lsr::translate's; a throw says why it does not translate)
+void translate_program(lsr::Translated& out, const LsrRequest& req, const lsr::Stages& in, const LsrEnv& draw) {
+    const LsrCaps& c = lsr::caps();
+    const Code* const vsc = in.vertex;
+    const Code* const fsc = in.fragment;
+    const Code* const csc = req.kind == LSR_COMPUTE ? in.compute : nullptr;
+    Shader::Backend::Bindings bindings{};
+    int questions = 0;
+    if (csc) {
+        // (a compute program is named by its stage's code key, which also picks the per-program switches below)
+        Env env{draw, *csc, Shader::Stage::Compute};
+        {   // (EvilOOT) where this program's storage buffer table is in c0 (NVN2's layout, not Maxwell's 0x310)
+            const uint32_t base = req.ssbo_base, count = req.ssbo_count, end = req.layout_end;
+            Shader::Optimization::g_nvn2_compute_ssbo_base = count ? base : 0;   // (no table found: Maxwell's, as before)
+            Shader::Optimization::g_nvn2_compute_ssbo_count = count ? count : 16;
+            Shader::Optimization::g_nvn2_compute_layout_end = count ? end : 0;
+            // (RX_VK_MISS_LOG_PROG=<key prefix>: the miss log for that program only)
+            static const char* only = getenv("RX_VK_MISS_LOG_PROG");
+            char hex[24];
+            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)csc->key);
+            Shader::Optimization::g_nvn2_miss_log_this = !only || !strncmp(hex, only, strlen(only));
+            // (RX_VK_ALL_GLOBAL_PROGS=<key prefix>[,...], a test: no access of those programs bound to a descriptor)
+            bool all_global = false;
+            if (const char* ag = getenv("RX_VK_ALL_GLOBAL_PROGS"))
+                for (const char* q = ag; *q;) {
+                    const char* e = strchr(q, ',');
+                    const size_t len = e ? (size_t)(e - q) : strlen(q);
+                    if (len && !strncmp(hex, q, len)) all_global = true;
+                    q = e ? e + 1 : q + len;
                 }
-            } reset_table;
-            auto t = translate(env, false);
-            questions += env.texture_questions;
-            sim_turf_pools(t->program, p.key);
-            Shader::RuntimeInfo rt{};
-            dump_ir(p, "compute", t->program);   // (before the SPIR-V: the programs it fails on are the ones to read)
-            if (getenv("RX_VK_IR"))
-                logf("vk: compute %016llx: workgroup %ux%ux%u, shared memory %u bytes, local memory %u", (unsigned long long)p.key,
-                     t->program.workgroup_size[0], t->program.workgroup_size[1], t->program.workgroup_size[2],
-                     t->program.shared_memory_size, t->program.local_memory_size);
-            // (longshot) The movie upscaler's dozen networks, on a card that cannot run them as the console does: their software matrix multiplies
-            // took minutes each for AMD's compiler (the black screen with sound, Longshot issue 26: JaredEzz's analysis) and the movies ran at 10 fps
-            // (issues 38, 43). Left out, the last pass becomes a linear upscale of the movie (upscale_stub in vk_draw.cpp): the same picture at 60
-            // fps, a little softer. The gameplay TAAU network stays. RX_VK_NETWORK_KEEP=<key prefixes>, "all": every one runs
-            if (t->program.info.uses_cooperative_matrix) {
-                static const std::string keep = getenv("RX_VK_NETWORK_KEEP") ? getenv("RX_VK_NETWORK_KEEP") : "fd029a317a9a4b94,9dc98871eb7fc101";   // (amd-fix: 9dc98871 resolves the dynamic-resolution scene to 2048x1152; left out, the 3D picture is black under the HUD)
-                char hex[24];
-                snprintf(hex, sizeof hex, "%016llx", (unsigned long long)p.key);
-                bool kept_one = keep == "all";
-                for (size_t at = 0; !kept_one && at < keep.size();) {
-                    const size_t e = keep.find(',', at);
-                    const std::string k = keep.substr(at, e == std::string::npos ? std::string::npos : e - at);
-                    kept_one = !k.empty() && !strncmp(hex, k.c_str(), k.size());
-                    at = e == std::string::npos ? keep.size() : e + 1;
-                }
-                // (device_policy.h networks_left_out: every vendor but NVIDIA; and where the multiplies run in software, whoever made the GPU;
-                // kept where the WMMA 16x16x16 tiles run them: Wmma16Fits, or EmitSPIRV would compile the software multiply)
-                const auto& wg = t->program.workgroup_size;
-                if ((!kept_one && (Shader::Backend::SPIRV::mma_software || (dev.policy.networks_left_out && !(Shader::Backend::SPIRV::mma_wmma16 && Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program))))) || env_on("RX_VK_NO_F16") || !dev.vk12.shaderFloat16)
-                    throw std::runtime_error(network_left_out);
-            }
-            // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
-            const auto& wg = t->program.workgroup_size;
-            const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), rt, t->program, bindings);
-            // (EvilOOT) RX_VK_DUMP_SPV=<folder>: the SPIR-V of the programs RX_VK_MISS_LOG_PROG names (all: unset), for spirv-val
-            if (const char* dir = getenv("RX_VK_DUMP_SPV"); dir && Shader::Optimization::g_nvn2_miss_log_this) {
-                char path[512];
-                snprintf(path, sizeof path, "%s/%016llx.spv", dir, (unsigned long long)p.key);
-                if (FILE* f = fopen(path, "wb")) fwrite(spirv.data(), 4, spirv.size(), f), fclose(f);
-            }
-            if (const char* d = getenv("RX_VK_IR")) {   // (the SPIR-V too, for spirv-val)
-                char name[64];
-                snprintf(name, sizeof name, "spv_%016llx.spv", (unsigned long long)p.key);
-                if (strstr(d, name + 4 > name ? name + 4 : name) || true)
-                    if (std::string(d).find(std::string(name + 4, 16)) != std::string::npos)
-                        if (FILE* f = fopen(name, "wb")) fwrite(spirv.data(), 4, spirv.size(), f), fclose(f);
-            }
-            Stage st;
-            st.nvn_stage = 5;
-            st.info = t->program.info;
-            st.module = make_module(spirv);
-            kept.push_back(spirv);
-            st.vk_stage = VK_SHADER_STAGE_COMPUTE_BIT;
-            st.c1 = csc->c1;
-            p.workgroup = {t->program.workgroup_size[0], t->program.workgroup_size[1], t->program.workgroup_size[2]};
-            p.shared_memory = t->program.shared_memory_size;
-            p.stages.push_back(std::move(st));
-        } else {
-            Env vs_env{s, *vsc, Shader::Stage::VertexB};
-            auto vs = translate(vs_env, true);
-            questions += vs_env.texture_questions;
-            std::unique_ptr<Translation> fs;
-            if (fsc) {
-                Env fs_env{s, *fsc, Shader::Stage::Fragment};
-                fs = translate(fs_env, true);
-                questions += fs_env.texture_questions;
-            }
-            if (fs && fs->lens_eye) {   // (the eye's ring narrowed with it: lens_eye_pass.h)
-                const char* swirl = nullptr;
-                const char* why = Shader::Optimization::LensEyeVertexPass(vs->program, &swirl);
-                static std::atomic<int> told{0};
-                if (told++ < 4)
-                    logf("vk: program %016llx: the Lens of Truth's eye at the picture's shape%s%s%s%s", (unsigned long long)p.key,
-                         why ? ", its ring left as the game's: " : ", its ring with it", why ? why : "",
-                         why ? "" : swirl ? ", its swirl left as the game's: " : ", its swirl too", why || !swirl ? "" : swirl);
-            }
-            Shader::RuntimeInfo vrt{};
-            Shader::RuntimeInfo frt{};
-            if (!vs->program.info.stores[Shader::IR::Attribute::PointSize]) vrt.fixed_state_point_size = 1.0f;
-            // (an attribute the draw leaves unset: build_graphics gives it a stream of (0, 0, 0, 1). It took Disabled here, under the
-            // same key)
-            for (int i = 0; i < 16; i++) vrt.generic_input_types[i] = attribute_type_of(s.vattr[i]);
-            vrt.previous_stage_stores.mask.set();
-            vrt.convert_depth_mode = host->depth_minus_w() != 0;
-            // Deku Tree web: with DontInline, NVIDIA's compiled vertex shader substitutes the grid-origin
-            // load result for the grid dimensions in the coordinate clamps. The SPIR-V names the right result.
-            // (device_policy.h inline_deku_web_loads: NVIDIA)
-            constexpr uint64_t kDekuWebVertexCode = 0xb449bcdb69b36a8aull;
-            vrt.inline_global_128_loads = dev.policy.inline_deku_web_loads && vsc->key == kDekuWebVertexCode;
-            // (OoT's Royal Family Tomb water writes clip.xy/clip.w as a noperspective varying. Clipping a
-            // vertex with w close to zero then makes AMD interpolate the wrong depth, whose exp2 overflows
-            // into the red dotted line. Write it times Position.w and interpolate perspective-correct in
-            // the fragment stage, where multiplying by FragCoord.w restores the screen-linear value.)
-            // Indexed fragment reads cannot undo that multiply, transform feedback would capture the
-            // scaled value, and mesh pipelines keep their existing per-primitive interpolation.
-            if (fs && !fs->program.info.loads_indexed_attributes && vrt.xfb_count == 0) {
-                for (size_t i = 0; i < fs->program.info.interpolation.size(); ++i) {
-                    if (fs->program.info.interpolation[i] == Shader::Interpolation::NoPerspective) {
-                        vrt.noperspective_outputs.set(i);
-                    }
-                }
-                frt.scaled_noperspective_inputs = vrt.noperspective_outputs.any();
-            }
-            Stage v;
-            v.nvn_stage = 0;
-            const std::vector<uint32_t> vspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, vs->program, bindings);
-            dump_ir(p, "vertex", vs->program);
-            {   // (the programs that read the draw's parameters from the driver bank, each once)
-                const auto& ld = vs->program.info.loads;
-                const bool bi = ld[Shader::IR::Attribute::BaseInstance], bv = ld[Shader::IR::Attribute::BaseVertex],
-                           di = ld[Shader::IR::Attribute::DrawID];
-                static std::atomic<int> logged{0};
-                if ((bi || bv || di) && logged++ < 64)
-                    logf("vk: program %016llx reads the draw's%s%s%s", (unsigned long long)p.key, bv ? " base vertex" : "",
-                         bi ? " base instance" : "", di ? " draw index" : "");
-            }
-            v.info = vs->program.info;
-            v.module = make_module(vspirv);
-            kept.push_back(vspirv);
-            v.vk_stage = VK_SHADER_STAGE_VERTEX_BIT;
-            v.c1 = vsc->c1;
-            p.stages.push_back(std::move(v));
-            if (fs) {
-                frt.previous_stage_stores = vs->program.info.stores;
-                for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
-                if (p.scene_tonemap) {   // (the HDR tone mapper row: PsychoV35; before the NaN guard, which then guards it)
-                    const char* why = Shader::Optimization::SceneToneMapPass(fs->program);
-                    static std::atomic<int> told{0};
-                    if (told++ < 64)
-                        logf("vk: program %016llx: scene tone map %s%s", (unsigned long long)p.key, why ? "left as the game's: " : "PsychoV35",
-                             why ? why : "");
-                }
-                if (Shader::Backend::SPIRV::frag_nan_guard) {   // (RX_VK_NAN_GUARD=0: off, vk_coopmat.cpp coopmat_init)
-                    uint32_t float_targets = 0;
-                    for (int i = 0; i < 8; i++)
-                        if (frt.color_output_types[i] == Shader::AttributeType::Float) float_targets |= 1u << i;
-                    Shader::Optimization::GuardFragmentOutputs(fs->program, float_targets);
-                }
-                const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
-                dump_ir(p, "fragment", fs->program);
-                Stage f;
-                f.nvn_stage = 1;
-                f.info = fs->program.info;
-                f.module = make_module(fspirv);
-                kept.push_back(fspirv);
-                f.vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-                f.c1 = fsc->c1;
-                p.stages.push_back(std::move(f));
-            }
+            Shader::Optimization::g_all_global_this = all_global;
+            if (all_global) logf("vk: program %s: every memory access left global (RX_VK_ALL_GLOBAL_PROGS)", hex);
+            Shader::Optimization::g_gm_port_this = key_listed(hex, "EDEN_NX2_GM_PORT_PROGS");
+            if (Shader::Optimization::g_gm_port_this) logf("vk: program %s: the Fritchii tracking (EDEN_NX2_GM_PORT_PROGS)", hex);
         }
-        for (const Stage& st : p.stages)
-            if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
-        if (questions || answers_in) record_answers(p, s);
-        st_translated++;
-        ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
-        if (seed_capture) *seed_capture = std::move(kept);
-        else program_cache_save(p, kept);
-    } catch (const std::exception& e) {
-        p.failed = true;
-        const bool trial = forced && !forced->want.empty();   // (an answer seed_compute tries: it may well not translate)
-        if (!trial) st_failed++;
-        // (a network left out on purpose is a trace line, counted apart: the dozen of them on every AMD card took the 30 lines a failure gets)
-        if (!strcmp(e.what(), network_left_out)) {
-            if (!trial && st_left_out++ < kFailNamed) logf_at(log_trace, "vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
-        } else if (!trial && st_not_translated++ < kFailNamed) logf("vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
+        struct ResetTable {
+            ~ResetTable() {
+                Shader::Optimization::g_nvn2_compute_ssbo_base = 0, Shader::Optimization::g_nvn2_compute_ssbo_count = 16;
+                Shader::Optimization::g_nvn2_compute_layout_end = 0;
+                Shader::Optimization::g_all_global_this = false;
+                Shader::Optimization::g_gm_port_this = false;
+            }
+        } reset_table;
+        auto t = translate(env, false);
+        questions += env.texture_questions;
+        sim_turf_pools(t->program, csc->key);
+        Shader::RuntimeInfo rt{};
+        dump_ir(csc->key, "compute", t->program);   // (before the SPIR-V: the programs it fails on are the ones to read)
+        if (getenv("RX_VK_IR"))
+            logf("vk: compute %016llx: workgroup %ux%ux%u, shared memory %u bytes, local memory %u", (unsigned long long)csc->key,
+                 t->program.workgroup_size[0], t->program.workgroup_size[1], t->program.workgroup_size[2],
+                 t->program.shared_memory_size, t->program.local_memory_size);
+        // (longshot) A program whose matrix multiplies run slowly on this device: in software (the software multiplies of a movie
+        // network took minutes each for AMD's compiler, Longshot issue 26, and the movies ran at 10 fps, issues 38, 43), or where the
+        // device's policy leaves matrix programs out (device_policy.h networks_left_out: every vendor but NVIDIA) and the WMMA
+        // 16x16x16 tiles do not run it (Wmma16Fits, or EmitSPIRV would compile the software multiply). Translated only where the
+        // request wants it (LSR_SLOW_MATRIX: which such programs the game cannot do without is the caller's knowledge, lsr_types.h);
+        // a caller that has not decided gets slow_matrix_wanted's (transitional)
+        if (t->program.info.uses_cooperative_matrix) {
+            const bool kept_one =
+                (req.flags & LSR_GAME_DECIDED) ? (req.flags & LSR_SLOW_MATRIX) != 0 : slow_matrix_wanted(csc->key);
+            const auto& wg = t->program.workgroup_size;
+            if ((!kept_one && (Shader::Backend::SPIRV::mma_software || (c.matrix_runs_slowly && !(Shader::Backend::SPIRV::mma_wmma16 && Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program))))) || env_on("RX_VK_NO_F16") || !c.float16)
+                throw std::runtime_error(network_left_out);
+        }
+        // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
+        const auto& wg = t->program.workgroup_size;
+        std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), rt, t->program, bindings);
+        // (EvilOOT) RX_VK_DUMP_SPV=<folder>: the SPIR-V of the programs RX_VK_MISS_LOG_PROG names (all: unset), for spirv-val
+        if (const char* dir = getenv("RX_VK_DUMP_SPV"); dir && Shader::Optimization::g_nvn2_miss_log_this) {
+            char path[512];
+            snprintf(path, sizeof path, "%s/%016llx.spv", dir, (unsigned long long)csc->key);
+            if (FILE* f = fopen(path, "wb")) fwrite(spirv.data(), 4, spirv.size(), f), fclose(f);
+        }
+        if (const char* d = getenv("RX_VK_IR")) {   // (the SPIR-V too, for spirv-val)
+            char name[64];
+            snprintf(name, sizeof name, "spv_%016llx.spv", (unsigned long long)csc->key);
+            if (strstr(d, name + 4 > name ? name + 4 : name) || true)
+                if (std::string(d).find(std::string(name + 4, 16)) != std::string::npos)
+                    if (FILE* f = fopen(name, "wb")) fwrite(spirv.data(), 4, spirv.size(), f), fclose(f);
+        }
+        lsr::TranslatedStage st;
+        st.nvn_stage = 5;
+        st.info = t->program.info;
+        st.spirv = std::move(spirv);
+        st.vk_stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        st.c1 = csc->c1;
+        out.workgroup = {t->program.workgroup_size[0], t->program.workgroup_size[1], t->program.workgroup_size[2]};
+        out.shared_memory = t->program.shared_memory_size;
+        out.stages.push_back(std::move(st));
+    } else {
+        Env vs_env{draw, *vsc, Shader::Stage::VertexB};
+        auto vs = translate(vs_env, true);
+        questions += vs_env.texture_questions;
+        std::unique_ptr<Translation> fs;
+        if (fsc) {
+            Env fs_env{draw, *fsc, Shader::Stage::Fragment};
+            fs = translate(fs_env, true);
+            questions += fs_env.texture_questions;
+        }
+        if (fs && fs->lens_eye) {   // (the eye's ring narrowed with it: lens_eye_pass.h)
+            const char* swirl = nullptr;
+            const char* why = Shader::Optimization::LensEyeVertexPass(vs->program, &swirl);
+            static std::atomic<int> told{0};
+            if (told++ < 4)
+                logf("vk: program %016llx: the Lens of Truth's eye at the picture's shape%s%s%s%s", (unsigned long long)req.key,
+                     why ? ", its ring left as the game's: " : ", its ring with it", why ? why : "",
+                     why ? "" : swirl ? ", its swirl left as the game's: " : ", its swirl too", why || !swirl ? "" : swirl);
+        }
+        Shader::RuntimeInfo vrt{};
+        Shader::RuntimeInfo frt{};
+        if (!vs->program.info.stores[Shader::IR::Attribute::PointSize]) vrt.fixed_state_point_size = 1.0f;
+        // (an attribute the draw leaves unset: build_graphics gives it a stream of (0, 0, 0, 1). It took Disabled here, under the
+        // same key)
+        for (int i = 0; i < 16; i++) vrt.generic_input_types[i] = static_cast<Shader::AttributeType>(req.input_types[i]);
+        vrt.previous_stage_stores.mask.set();
+        vrt.convert_depth_mode = (req.flags & LSR_DEPTH_MINUS_W) != 0;
+        // (the vertex stage's 128-bit global loads inlined where the driver miscompiles them under DontInline, in a program the
+        // request names: LSR_INLINE_GLOBAL_LOADS; an undecided request gets inline_global_loads_wanted's, transitional)
+        vrt.inline_global_128_loads = c.inline_global_loads && ((req.flags & LSR_GAME_DECIDED) ? (req.flags & LSR_INLINE_GLOBAL_LOADS) != 0
+                                                                                               : inline_global_loads_wanted(vsc->key));
+        // (OoT's Royal Family Tomb water writes clip.xy/clip.w as a noperspective varying. Clipping a
+        // vertex with w close to zero then makes AMD interpolate the wrong depth, whose exp2 overflows
+        // into the red dotted line. Write it times Position.w and interpolate perspective-correct in
+        // the fragment stage, where multiplying by FragCoord.w restores the screen-linear value.)
+        // Indexed fragment reads cannot undo that multiply, transform feedback would capture the
+        // scaled value, and mesh pipelines keep their existing per-primitive interpolation.
+        if (fs && !fs->program.info.loads_indexed_attributes && vrt.xfb_count == 0) {
+            for (size_t i = 0; i < fs->program.info.interpolation.size(); ++i) {
+                if (fs->program.info.interpolation[i] == Shader::Interpolation::NoPerspective) {
+                    vrt.noperspective_outputs.set(i);
+                }
+            }
+            frt.scaled_noperspective_inputs = vrt.noperspective_outputs.any();
+        }
+        lsr::TranslatedStage v;
+        v.nvn_stage = 0;
+        std::vector<uint32_t> vspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, vs->program, bindings);
+        dump_ir(req.key, "vertex", vs->program);
+        {   // (the programs that read the draw's parameters from the driver bank, each once)
+            const auto& ld = vs->program.info.loads;
+            const bool bi = ld[Shader::IR::Attribute::BaseInstance], bv = ld[Shader::IR::Attribute::BaseVertex],
+                       di = ld[Shader::IR::Attribute::DrawID];
+            static std::atomic<int> logged{0};
+            if ((bi || bv || di) && logged++ < 64)
+                logf("vk: program %016llx reads the draw's%s%s%s", (unsigned long long)req.key, bv ? " base vertex" : "",
+                     bi ? " base instance" : "", di ? " draw index" : "");
+        }
+        v.info = vs->program.info;
+        v.spirv = std::move(vspirv);
+        v.vk_stage = VK_SHADER_STAGE_VERTEX_BIT;
+        v.c1 = vsc->c1;
+        out.stages.push_back(std::move(v));
+        if (fs) {
+            frt.previous_stage_stores = vs->program.info.stores;
+            for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(req.color_types[i]);
+            if (req.flags & LSR_SCENE_TONEMAP) {   // (the HDR tone mapper row: PsychoV35; before the NaN guard, which then guards it)
+                const char* why = Shader::Optimization::SceneToneMapPass(fs->program);
+                static std::atomic<int> told{0};
+                if (told++ < 64)
+                    logf("vk: program %016llx: scene tone map %s%s", (unsigned long long)req.key, why ? "left as the game's: " : "PsychoV35",
+                         why ? why : "");
+            }
+            if (Shader::Backend::SPIRV::frag_nan_guard) {   // (RX_VK_NAN_GUARD=0: off, vk_coopmat.cpp coopmat_init)
+                uint32_t float_targets = 0;
+                for (int i = 0; i < 8; i++)
+                    if (frt.color_output_types[i] == Shader::AttributeType::Float) float_targets |= 1u << i;
+                Shader::Optimization::GuardFragmentOutputs(fs->program, float_targets);
+            }
+            std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
+            dump_ir(req.key, "fragment", fs->program);
+            lsr::TranslatedStage f;
+            f.nvn_stage = 1;
+            f.info = fs->program.info;
+            f.spirv = std::move(fspirv);
+            f.vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+            f.c1 = fsc->c1;
+            out.stages.push_back(std::move(f));
+        }
     }
-    st_translate_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
-    p.ready.store(true, std::memory_order_release);
+    out.texture_questions = questions;
 }
 
 } // namespace
@@ -1847,202 +1750,570 @@ int bank_stage(const Code& c) {
     return c.stage >= 0 && c.stage < kNvnStages ? c.stage : 0;   // (NVN2: task 6, mesh 7, with their own bindings)
 }
 
-void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const Code& mesh, const Code* prim,
-                         const Code* fsc, const uint8_t color_types[8]) {
-    const auto t0 = std::chrono::steady_clock::now();
-    QuestionsNoted noted{p};
-    ptr_diag_reset();
+/// A task and mesh program's stages translated into out (lsr::translate's; a throw says why it does not translate)
+void translate_mesh_program(lsr::Translated& out, const LsrRequest& req, const lsr::Stages& in, const LsrEnv& draw) {
+    const LsrCaps& c = lsr::caps();
+    const Code* const task = in.task;
+    const Code& mesh = *in.mesh;
+    const Code* const prim = in.primitive;
+    const Code* const fsc = in.fragment;
     {   // (EvilOOT, RX_VK_MISS_LOG_PROG=<key prefix>: the miss log for that program only)
         static const char* only = getenv("RX_VK_MISS_LOG_PROG");
         char hex[24];
-        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)p.key);
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)req.key);
         Shader::Optimization::g_nvn2_miss_log_this = !only || !strncmp(hex, only, strlen(only));
     }
+    Shader::Backend::Bindings bindings{};
+    const bool fallback = (req.flags & LSR_MESH_FALLBACK) != 0;
+    int questions = 0;
+    std::unique_ptr<Translation> task_t;
+    const std::array<u32, 3> mesh_regs = mesh_registers_of(task, mesh);
+    if (task) {
+        Env env{draw, *task, Shader::Stage::Task};
+        env.set_mesh(mesh_regs, nullptr);
+        task_t = translate(env, true, true);
+        questions += env.texture_questions;
+        mesh_nocull(task_t->program, task->key);
+        dump_ir(req.key, "task", task_t->program, task->key);
+        Shader::RuntimeInfo rt{};
+        rt.previous_stage_stores.mask.set();
+        rt.mesh_fallback = fallback;
+        rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+        std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
+        lsr::TranslatedStage st;
+        st.nvn_stage = bank_stage(*task);
+        st.info = task_t->program.info;
+        st.spirv = std::move(spirv);
+        st.vk_stage = fallback ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_TASK_BIT_EXT;
+        st.c1 = task->c1;
+        out.stages.push_back(std::move(st));
+    }
+    Env menv{draw, mesh, Shader::Stage::Mesh};
+    menv.set_mesh(mesh_regs, prim ? prim->sph : nullptr);
+    auto mesh_t = translate(menv, true, true);
+    sim_turf_pools(mesh_t->program, mesh.key);
+    dump_ir(req.key, "mesh", mesh_t->program, mesh.key);
+    {
+        static std::atomic<int> told{0};
+        if (told++ < 400) {
+            const auto& mi = mesh_t->program.mesh;
+            char l[300];
+            int k = snprintf(l, sizeof l, "vk: mesh %016llx: threads %u max v %u p %u payload %u, %zu vertex lines:", (unsigned long long)req.key,
+                             mesh_t->program.workgroup_size[0], mi.max_vertices, mi.max_primitives, mi.payload_words, mi.vertex_lines.size());
+            for (const u32 line : mi.vertex_lines)
+                if (k < 270) k += snprintf(l + k, sizeof l - k, " %x", line);
+            k += snprintf(l + k, sizeof l - k, "; %zu primitive", mi.primitive_lines.size());
+            logf("%s", l);
+        }
+    }
+    questions += menv.texture_questions;
+    Shader::RuntimeInfo mrt{};
+    if (task_t) mrt.previous_stage_stores = task_t->program.info.stores;
+    else mrt.previous_stage_stores.mask.set();
+    mrt.convert_depth_mode = (req.flags & LSR_DEPTH_MINUS_W) != 0;
+    mrt.mesh_fallback = fallback;
+    mrt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+    mrt.mesh_fallback_task = task_t != nullptr;
+    mrt.mesh_fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 0;
+    mrt.mesh_fallback_layout = fallback ? mesh_fallback_layout() : 0;
+    std::vector<uint32_t> mspirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_MESH_BIT_EXT), mrt, mesh_t->program, bindings);
+    lsr::TranslatedStage ms;
+    ms.nvn_stage = bank_stage(mesh);
+    ms.info = mesh_t->program.info;
+    ms.spirv = std::move(mspirv);
+    ms.vk_stage = fallback ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_MESH_BIT_EXT;
+    ms.c1 = mesh.c1;
+    out.stages.push_back(std::move(ms));
+    if (fallback) {   // (the ordinary vertex stage that reads the mesh epilogue's records)
+        const Shader::MeshInfo& mi = mesh_t->program.mesh;
+        Shader::RuntimeInfo vrt{};
+        vrt.mesh_fallback = true;
+        vrt.mesh_fallback_vertex = true;
+        vrt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+        vrt.mesh_fallback_layout = mrt.mesh_fallback_layout;
+        vrt.convert_depth_mode = (req.flags & LSR_DEPTH_MINUS_W) != 0;
+        const Shader::Stage saved_stage{mesh_t->program.stage};
+        // (the generated vertex stage has no descriptors of its own: its inputs are the records. Only the stores
+        // (the outputs) are kept from the mesh program's info.)
+        Shader::Info saved_info{std::move(mesh_t->program.info)};
+        mesh_t->program.info = Shader::Info{};
+        mesh_t->program.info.stores = saved_info.stores;
+        mesh_t->program.stage = Shader::Stage::VertexB;
+        for (const u32 line : mi.primitive_lines) {
+            const auto attribute = static_cast<Shader::IR::Attribute>(line);
+            if (Shader::IR::IsGeneric(attribute))
+                vrt.per_primitive_generics.set(Shader::IR::GenericAttributeIndex(attribute));
+        }
+        std::vector<uint32_t> vspirv =
+            Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, mesh_t->program, bindings);
+        mesh_t->program.info = std::move(saved_info);
+        mesh_t->program.stage = saved_stage;
+        lsr::TranslatedStage v;
+        v.nvn_stage = 0;
+        v.vk_stage = VK_SHADER_STAGE_VERTEX_BIT;
+        v.spirv = std::move(vspirv);
+        v.c1 = mesh.c1;
+        out.stages.push_back(std::move(v));
+        const u32 topo{mesh.topology == 3 ? 4u : mesh.topology == 1 ? 0u : mesh.topology};
+        out.fallback = true;
+        out.fallback_task = task_t != nullptr;
+        out.fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 1;
+        out.fallback_topology = topo == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                              : topo == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                                          : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        out.fallback_vertices_per_workgroup = mi.max_primitives * mi.Corners();
+        out.fallback_record_words = 1 + static_cast<u32>(mi.vertex_lines.size()) +
+                                    static_cast<u32>(mi.primitive_lines.size());
+        out.fallback_payload_words = mi.payload_words;
+    }
+    if (fsc) {
+        Env fenv{draw, *fsc, Shader::Stage::Fragment};
+        auto fs = translate(fenv, true);
+        questions += fenv.texture_questions;
+        Shader::RuntimeInfo frt{};
+        // (what the mesh program stores, and its per-primitive generics: Eden's MakeRuntimeInfo)
+        frt.previous_stage_stores = mesh_t->program.info.stores;
+        for (const u32 line : mesh_t->program.mesh.primitive_lines) {
+            const auto attribute = static_cast<Shader::IR::Attribute>(line);
+            if (!Shader::IR::IsGeneric(attribute)) continue;
+            const u32 index = Shader::IR::GenericAttributeIndex(attribute);
+            if (fallback)   // (a vertex pipeline has no PerPrimitiveEXT: Flat the same values, as the generated stage writes them)
+                fs->program.info.interpolation[index] = Shader::Interpolation::Flat;
+            else
+                frt.per_primitive_generics.set(index);
+        }
+        // (points: a generic the fragment program reads and the mesh program never writes is the point sprite's coordinate,
+        // as the hardware replaces it. OoT's simulated-turf shadow reads its alpha mask at generic 5's (s, t): left at (0, 0, 0, 1),
+        // each point was a filled square in the shadow map instead of a tuft)
+        if (mesh_t->program.mesh.topology == 0)
+            for (size_t i = 0; i < Shader::IR::NUM_GENERICS; i++)
+                if (fs->program.info.loads.Generic(i) && !mesh_t->program.info.stores.Generic(i))
+                    frt.point_coord_generics.set(i);
+        for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(req.color_types[i]);
+        std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
+        lsr::TranslatedStage f;
+        f.nvn_stage = 1;
+        f.info = fs->program.info;
+        f.spirv = std::move(fspirv);
+        f.vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        f.c1 = fsc->c1;
+        out.stages.push_back(std::move(f));
+    }
+    // (RX_VK_DUMP_MESH_SPV=<folder>: each stage's SPIR-V of the mesh programs translated, <key>_<n>_<stage>.spv, for
+    // spirv-val; the fallback's compute and generated vertex stages too. A program the cache holds is not translated)
+    if (const char* dir = getenv("RX_VK_DUMP_MESH_SPV")) {
+        static std::atomic<uint32_t> dumped{0};
+        const uint32_t n = dumped++;
+        for (size_t k = 0; k < out.stages.size(); k++) {
+            const VkShaderStageFlags vs = out.stages[k].vk_stage;
+            const char* name = vs == VK_SHADER_STAGE_COMPUTE_BIT     ? (out.fallback_task && k == 0 ? "task_cs" : "mesh_cs")
+                               : vs == VK_SHADER_STAGE_TASK_BIT_EXT  ? "task"
+                               : vs == VK_SHADER_STAGE_MESH_BIT_EXT  ? "mesh"
+                               : vs == VK_SHADER_STAGE_VERTEX_BIT    ? "vert"
+                               : vs == VK_SHADER_STAGE_FRAGMENT_BIT ? "frag"
+                                                                     : "stage";
+            char path[512];
+            snprintf(path, sizeof path, "%s/%016llx_%u_%s.spv", dir, (unsigned long long)req.key, n, name);
+            if (FILE* f = fopen(path, "wb")) fwrite(out.stages[k].spirv.data(), 4, out.stages[k].spirv.size(), f), fclose(f);
+        }
+    }
+    out.texture_questions = questions;
+}
+
+} // namespace
+
+namespace lsr {
+namespace {
+LsrCaps given{};
+std::atomic<bool> given_set{false};   // (stored after `given`, with release)
+std::mutex given_mu;
+
+/// Why a request cannot be translated (null: it can): what a caller in another library can get wrong, refused before Eden
+/// reads it
+const char* request_fault(const LsrRequest& req, const Stages& in, const LsrEnv& draw) {
+    if (!given_set.load(std::memory_order_acquire)) return "the translator was not told the GPU (lsr::init)";
+    if (!draw.read_cbuf || !draw.texture_type || !draw.texture_is_integer || !draw.cbuf_is_storage_pointer)
+        return "the env lacks a callback";
+    for (const uint8_t t : req.color_types)
+        if (t > LSR_ATTRIBUTE_DISABLED) return "a colour output type is no LsrAttributeType";
+    for (const uint8_t t : req.input_types)
+        if (t > LSR_ATTRIBUTE_DISABLED) return "a vertex input type is no LsrAttributeType";
+    if (req.flags & ~(uint32_t)(LSR_SCENE_TONEMAP | LSR_MESH_FALLBACK | LSR_DEPTH_MINUS_W | LSR_SLOW_MATRIX | LSR_GAME_DECIDED |
+                                LSR_INLINE_GLOBAL_LOADS))
+        return "a request flag lsr_types.h has not";
+    if ((req.flags & (LSR_SLOW_MATRIX | LSR_INLINE_GLOBAL_LOADS)) && !(req.flags & LSR_GAME_DECIDED))
+        return "a game's choice without LSR_GAME_DECIDED";
+    if ((req.flags & LSR_INLINE_GLOBAL_LOADS) && req.kind != LSR_GRAPHICS) return "LSR_INLINE_GLOBAL_LOADS on a program that is not LSR_GRAPHICS";
+    for (const uint8_t b : req.reserved)
+        if (b) return "a request's reserved bytes not 0";
+    if (req.ssbo_count > 255) return "a storage buffer table of more than 255 buffers";
+    // (each slot a stage of its own kind that parsed, with code; the primitive slot a header alone)
+    const auto parsed = [](const Code* c, int stage) { return c && c->ok && !c->header_only && c->stage == stage; };
+    const auto none_or = [&](const Code* c, int stage) { return !c || parsed(c, stage); };
+    switch (req.kind) {
+    case LSR_GRAPHICS:
+        return parsed(in.vertex, 0) && none_or(in.fragment, 1) ? nullptr : "a graphics program without a vertex stage that parsed";
+    case LSR_COMPUTE: return parsed(in.compute, 5) ? nullptr : "a compute program without a compute stage that parsed";
+    case LSR_MESH:
+        return parsed(in.mesh, 7) && none_or(in.task, 6) && none_or(in.fragment, 1) &&
+                       (!in.primitive || (in.primitive->ok && in.primitive->header_only))
+                   ? nullptr
+                   : "a mesh program without a mesh stage that parsed";
+    default: return "no such kind of program";
+    }
+}
+} // namespace
+
+namespace {
+/// Eden's matrix settings (mma_layout.h) from the caps: the path taken, everything of the others off and the orders the
+/// identity, so nothing a decision left behind (a failed test's orders or tile limits) reaches the emitter or the stamp
+void set_mma(const LsrCaps& c) {
+    namespace spirv = Shader::Backend::SPIRV;
+    const LsrMma& m = c.mma;
+    const bool software = m.path == LSR_MMA_SOFTWARE, coop = m.path == LSR_MMA_COOP_16X8X16, tiles = m.path == LSR_MMA_COOP_16X16X16;
+    spirv::mma_software = software;
+    spirv::mma_software_form = software ? m.form : 0;
+    spirv::mma_software_quad = software && m.quad;
+    spirv::mma_software_staged_b = software && m.stage_b ? m.shared_memory : 0;
+    spirv::mma_software_full_subgroups = software && m.stage_b;
+    for (uint32_t e = 0; e < spirv::mma_order_a.size(); e++) spirv::mma_order_a[e] = coop ? m.order_a[e] : e;
+    for (uint32_t e = 0; e < spirv::mma_order_b.size(); e++) spirv::mma_order_b[e] = coop ? m.order_b[e] : e;
+    for (uint32_t e = 0; e < spirv::mma_order_c.size(); e++) spirv::mma_order_c[e] = coop ? m.order_c[e] : e;
+    spirv::mma_wmma16 = tiles;
+    spirv::mma_wmma16_fast = tiles && m.fast;
+    spirv::mma_wmma16_fused = tiles && m.fused;
+    spirv::mma_wmma16_shared_limit = tiles ? m.shared_memory : 0;
+    spirv::mma_wmma16_full_subgroups = tiles;
+    spirv::mma_wmma16_max_subgroups = tiles ? c.max_workgroup_subgroups : 0;
+}
+
+/// Whether order is a permutation of 0 .. N-1 (with identity: that permutation itself)
+template <size_t N>
+bool order_is(const uint8_t (&order)[N], bool identity) {
+    bool seen[N]{};
+    for (size_t e = 0; e < N; e++) {
+        if (order[e] >= N || seen[order[e]] || (identity && order[e] != e)) return false;
+        seen[order[e]] = true;
+    }
+    return true;
+}
+} // namespace
+
+const char* mma_fault(const LsrCaps& c) {
+    const LsrMma& m = c.mma;
+    if (m.path > LSR_MMA_COOP_16X16X16) return "a matrix multiply path lsr_types.h has not";
+    if ((c.native_mma != 0) != (m.path != LSR_MMA_NONE)) return "native_mma without a matrix multiply path, or a path without it";
+    if (m.form > LSR_MMA_FORM_DOT2) return "a software multiply form lsr_types.h has not";
+    for (const uint8_t b : {m.full_subgroups, m.quad, m.stage_b, m.fast, m.fused})
+        if (b > 1) return "a matrix multiply flag not 0 or 1";
+    for (const uint8_t b : m.reserved)
+        if (b) return "the matrix multiply's reserved bytes not 0";
+    const bool software = m.path == LSR_MMA_SOFTWARE, coop = m.path == LSR_MMA_COOP_16X8X16, tiles = m.path == LSR_MMA_COOP_16X16X16;
+    if (!software && (m.form || m.quad || m.stage_b)) return "a software multiply's form, quad or staging on another path";
+    if (software && m.form == LSR_MMA_FORM_LOOP && (m.quad || m.stage_b)) return "the looped software multiply with quad or staging";
+    if (!tiles && (m.fast || m.fused)) return "the 16x16x16 tiles' fast or fused on another path";
+    // (the tiles are a 32-lane subgroup's: the compute stage pinned to 32 lanes, VK_SHADER_STAGE_COMPUTE_BIT)
+    const bool pinned_compute = (c.sg32_stages & 0x20u) != 0;
+    if ((m.stage_b || tiles) && !(m.full_subgroups && m.shared_memory && pinned_compute))
+        return "workgroup-memory tiles without full 32-lane compute subgroups and a shared-memory size";
+    if (tiles && !c.max_workgroup_subgroups) return "the 16x16x16 tiles without a workgroup's subgroup count";
+    const bool f16_form = software && (m.form == LSR_MMA_FORM_UNROLLED_F16 || m.form == LSR_MMA_FORM_DOT2);
+    if ((f16_form || coop || tiles) && !c.float16) return "an f16 matrix multiply without f16 shaders";
+    if (!order_is(m.order_a, !coop) || !order_is(m.order_b, !coop) || !order_is(m.order_c, !coop))
+        return coop ? "a cooperative matrix order that is no permutation" : "element orders other than the identity off the 16x8x16 path";
+    return nullptr;
+}
+
+bool init(const LsrCaps& c, void (*sink)(void* ctx, const char* line), void* sink_ctx) {
+    std::lock_guard lk(given_mu);
+    if (given_set.load(std::memory_order_relaxed)) return std::memcmp(&given, &c, sizeof c) == 0;
+    log_sink_set(sink, sink_ctx);   // (before the first line below: the handle tables' says whether they are on)
+    given = c;
+    set_mma(c);   // (before the flag below lets a translation start)
+    // (mma_layout.h graphics_table_loads, as set_mma: the C++ renderer's own value comes back, coopmat_table_loads)
+    Shader::Backend::SPIRV::graphics_table_loads = c.table_loads;
+    // (mma_layout.h frag_nan_guard, the same way: the C++ renderer's own value comes back, coopmat_nan_guard)
+    Shader::Backend::SPIRV::frag_nan_guard = c.nan_guard != 0;
+    given_set.store(true, std::memory_order_release);
+    // (the profiles made from these caps now, before any translation: each is made once a process, at its first use)
+    (void)profile(), (void)profile_pinned(), (void)profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), (void)handle_tables_on();
+    return true;
+}
+
+bool ready() { return given_set.load(std::memory_order_acquire); }
+
+const LsrCaps& caps() { return given; }
+
+std::unique_ptr<Code, void (*)(Code*)> parse(const uint8_t* control, size_t control_size, const uint8_t* area, size_t area_size) {
+    const auto free_code = [](Code* c) { delete c; };
+    auto code = std::unique_ptr<Code, void (*)(Code*)>(new Code(), free_code);
+    if (!ready()) {   // (parse_code lowers for the caps' native matrix multiplies)
+        code->why = "the translator was not told the GPU (lsr::init)";
+        return code;
+    }
+    uint32_t end = 0;
+    if (!control || control_size < kControlSize || !control_end(control, &end)) {
+        code->why = "no NVN2 control section";
+        return code;
+    }
+    if (!area || area_size < end) {
+        code->why = "a code area shorter than its control section says";
+        return code;
+    }
+    *code = parse_code(control, std::vector<uint8_t>(area, area + end));
+    return code;
+}
+
+CodeFacts facts(const Code& c) {
+    return {c.key, c.stage, c.ok, c.header_only, c.why.c_str()};
+}
+
+Translated translate(const LsrRequest& req, const Stages& in, const LsrEnv& draw) {
+    Translated out;
+    ptr_diag_reset();
     try {
         // (an allocation refused in the translation fails this program (NewNothrow), rather than wait 5 s in the renderer's
         // new_handler and stop the game: a bad shader can ask for a size no PC has)
         const NewNothrow nothrow;
-        Shader::Backend::Bindings bindings{};
-        std::vector<std::vector<uint32_t>> kept;   // (each stage's SPIR-V, for the program cache: mesh programs were never kept,
-                                                   // so each was translated and its pipeline built in the middle of play, every run)
-        const bool fallback = p.fallback;
-        std::unique_ptr<Translation> task_t;
-        const std::array<u32, 3> mesh_regs = mesh_registers_of(task, mesh);
-        if (task) {
-            Env env{s, *task, Shader::Stage::Task};
-            env.set_mesh(mesh_regs, nullptr);
-            task_t = translate(env, true, true);
-            mesh_nocull(task_t->program, task->key);
-            dump_ir(p, "task", task_t->program, task->key);
-            Shader::RuntimeInfo rt{};
-            rt.previous_stage_stores.mask.set();
-            rt.mesh_fallback = fallback;
-            rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-            const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
-            kept.push_back(spirv);
-            Stage st;
-            st.nvn_stage = bank_stage(*task);
-            st.info = task_t->program.info;
-            st.module = make_module(spirv);
-            st.vk_stage = fallback ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_TASK_BIT_EXT;
-            st.c1 = task->c1;
-            p.stages.push_back(std::move(st));
-        }
-        Env menv{s, mesh, Shader::Stage::Mesh};
-        menv.set_mesh(mesh_regs, prim ? prim->sph : nullptr);
-        auto mesh_t = translate(menv, true, true);
-        sim_turf_pools(mesh_t->program, mesh.key);
-        dump_ir(p, "mesh", mesh_t->program, mesh.key);
-        {
-            static std::atomic<int> told{0};
-            if (told++ < 400) {
-                const auto& mi = mesh_t->program.mesh;
-                char l[300];
-                int k = snprintf(l, sizeof l, "vk: mesh %016llx: threads %u max v %u p %u payload %u, %zu vertex lines:", (unsigned long long)p.key,
-                                 mesh_t->program.workgroup_size[0], mi.max_vertices, mi.max_primitives, mi.payload_words, mi.vertex_lines.size());
-                for (const u32 line : mi.vertex_lines)
-                    if (k < 270) k += snprintf(l + k, sizeof l - k, " %x", line);
-                k += snprintf(l + k, sizeof l - k, "; %zu primitive", mi.primitive_lines.size());
-                logf("%s", l);
-            }
-        }
-        int questions = menv.texture_questions;
-        Shader::RuntimeInfo mrt{};
-        if (task_t) mrt.previous_stage_stores = task_t->program.info.stores;
-        else mrt.previous_stage_stores.mask.set();
-        mrt.convert_depth_mode = host->depth_minus_w() != 0;
-        mrt.mesh_fallback = fallback;
-        mrt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-        mrt.mesh_fallback_task = task_t != nullptr;
-        mrt.mesh_fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 0;
-        mrt.mesh_fallback_layout = fallback ? mesh_fallback_layout() : 0;
-        const std::vector<uint32_t> mspirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_MESH_BIT_EXT), mrt, mesh_t->program, bindings);
-        kept.push_back(mspirv);
-        Stage ms;
-        ms.nvn_stage = bank_stage(mesh);
-        ms.info = mesh_t->program.info;
-        ms.module = make_module(mspirv);
-        ms.vk_stage = fallback ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_MESH_BIT_EXT;
-        ms.c1 = mesh.c1;
-        p.stages.push_back(std::move(ms));
-        if (fallback) {   // (the ordinary vertex stage that reads the mesh epilogue's records)
-            const Shader::MeshInfo& mi = mesh_t->program.mesh;
-            Shader::RuntimeInfo vrt{};
-            vrt.mesh_fallback = true;
-            vrt.mesh_fallback_vertex = true;
-            vrt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-            vrt.mesh_fallback_layout = mrt.mesh_fallback_layout;
-            vrt.convert_depth_mode = host->depth_minus_w() != 0;
-            const Shader::Stage saved_stage{mesh_t->program.stage};
-            // (the generated vertex stage has no descriptors of its own: its inputs are the records. Only the stores
-            // (the outputs) are kept from the mesh program's info.)
-            Shader::Info saved_info{std::move(mesh_t->program.info)};
-            mesh_t->program.info = Shader::Info{};
-            mesh_t->program.info.stores = saved_info.stores;
-            mesh_t->program.stage = Shader::Stage::VertexB;
-            for (const u32 line : mi.primitive_lines) {
-                const auto attribute = static_cast<Shader::IR::Attribute>(line);
-                if (Shader::IR::IsGeneric(attribute))
-                    vrt.per_primitive_generics.set(Shader::IR::GenericAttributeIndex(attribute));
-            }
-            const std::vector<uint32_t> vspirv =
-                Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_VERTEX_BIT), vrt, mesh_t->program, bindings);
-            mesh_t->program.info = std::move(saved_info);
-            mesh_t->program.stage = saved_stage;
-            kept.push_back(vspirv);
-            Stage v;
-            v.nvn_stage = 0;
-            v.vk_stage = VK_SHADER_STAGE_VERTEX_BIT;
-            v.module = make_module(vspirv);
-            v.c1 = mesh.c1;
-            p.stages.push_back(std::move(v));
-            const u32 topo{mesh.topology == 3 ? 4u : mesh.topology == 1 ? 0u : mesh.topology};
-            p.fallback = true;
-            p.fallback_task = task_t != nullptr;
-            p.fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 1;
-            p.fallback_topology = topo == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
-                                 : topo == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-                                             : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-            p.fallback_vertices_per_workgroup = mi.max_primitives * mi.Corners();
-            p.fallback_record_words = 1 + static_cast<u32>(mi.vertex_lines.size()) +
-                                      static_cast<u32>(mi.primitive_lines.size());
-            p.fallback_payload_words = mi.payload_words;
-        }
-        if (fsc) {
-            Env fenv{s, *fsc, Shader::Stage::Fragment};
-            auto fs = translate(fenv, true);
-            questions += fenv.texture_questions;
-            Shader::RuntimeInfo frt{};
-            // (what the mesh program stores, and its per-primitive generics: Eden's MakeRuntimeInfo)
-            frt.previous_stage_stores = mesh_t->program.info.stores;
-            for (const u32 line : mesh_t->program.mesh.primitive_lines) {
-                const auto attribute = static_cast<Shader::IR::Attribute>(line);
-                if (!Shader::IR::IsGeneric(attribute)) continue;
-                const u32 index = Shader::IR::GenericAttributeIndex(attribute);
-                if (fallback)   // (a vertex pipeline has no PerPrimitiveEXT: Flat the same values, as the generated stage writes them)
-                    fs->program.info.interpolation[index] = Shader::Interpolation::Flat;
-                else
-                    frt.per_primitive_generics.set(index);
-            }
-            // (points: a generic the fragment program reads and the mesh program never writes is the point sprite's coordinate,
-            // as the hardware replaces it. OoT's simulated-turf shadow reads its alpha mask at generic 5's (s, t): left at (0, 0, 0, 1),
-            // each point was a filled square in the shadow map instead of a tuft)
-            if (mesh_t->program.mesh.topology == 0)
-                for (size_t i = 0; i < Shader::IR::NUM_GENERICS; i++)
-                    if (fs->program.info.loads.Generic(i) && !mesh_t->program.info.stores.Generic(i))
-                        frt.point_coord_generics.set(i);
-            for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
-            const std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
-            kept.push_back(fspirv);
-            Stage f;
-            f.nvn_stage = 1;
-            f.info = fs->program.info;
-            f.module = make_module(fspirv);
-            f.vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-            f.c1 = fsc->c1;
-            p.stages.push_back(std::move(f));
-        }
-        // (RX_VK_DUMP_MESH_SPV=<folder>: each stage's SPIR-V of the mesh programs translated, <key>_<n>_<stage>.spv, for
-        // spirv-val; the fallback's compute and generated vertex stages too. A program the cache holds is not translated)
-        if (const char* dir = getenv("RX_VK_DUMP_MESH_SPV"); dir && kept.size() == p.stages.size()) {
-            static std::atomic<uint32_t> dumped{0};
-            const uint32_t n = dumped++;
-            for (size_t k = 0; k < kept.size(); k++) {
-                const VkShaderStageFlags vs = p.stages[k].vk_stage;
-                const char* name = vs == VK_SHADER_STAGE_COMPUTE_BIT     ? (p.fallback_task && k == 0 ? "task_cs" : "mesh_cs")
-                                   : vs == VK_SHADER_STAGE_TASK_BIT_EXT  ? "task"
-                                   : vs == VK_SHADER_STAGE_MESH_BIT_EXT  ? "mesh"
-                                   : vs == VK_SHADER_STAGE_VERTEX_BIT    ? "vert"
-                                   : vs == VK_SHADER_STAGE_FRAGMENT_BIT ? "frag"
-                                                                         : "stage";
-                char path[512];
-                snprintf(path, sizeof path, "%s/%016llx_%u_%s.spv", dir, (unsigned long long)p.key, n, name);
-                if (FILE* f = fopen(path, "wb")) fwrite(kept[k].data(), 4, kept[k].size(), f), fclose(f);
-            }
-        }
-        for (const Stage& st : p.stages)
-            if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
-        record_answers(p, s);   // (task questions not counted: kept conservative)
-        (void)questions;
-        ptr_diag_log(p.key, task ? "task+mesh" : "mesh");
-        program_cache_save(p, kept);
-        // (where its stages read their storage buffers: the driver bank layout of NVN2's stages 6 and 7)
-        static std::atomic<int> logged_ssbo;
-        for (const Stage& st : p.stages)
-            if (!st.info.storage_buffers_descriptors.empty() && logged_ssbo++ < 12)
-                logf("vk: mesh program %016llx, NVN stage %d: %zu storage buffers, first in c%u at %#x, base %#x",
-                     (unsigned long long)p.key, st.nvn_stage, st.info.storage_buffers_descriptors.size(),
-                     st.info.storage_buffers_descriptors[0].cbuf_index, st.info.storage_buffers_descriptors[0].cbuf_offset,
-                     st.info.nvn_buffer_base);
-        st_translated++;
+        if (const char* fault = request_fault(req, in, draw)) throw std::invalid_argument(fault);
+        if (req.kind == LSR_MESH) translate_mesh_program(out, req, in, draw);
+        else translate_program(out, req, in, draw);
+        out.outcome = Outcome::Translated;
     } catch (const std::exception& e) {
+        out.stages.clear();
+        out.outcome = !strcmp(e.what(), network_left_out) ? Outcome::LeftOut : Outcome::Failed;
+        try {
+            out.why = e.what();
+        } catch (...) {   // (only when memory has run out: the outcome stands without its reason)
+        }
+    } catch (...) {
+        out.stages.clear();
+        out.outcome = Outcome::Failed;
+        try {
+            out.why = "an exception that is no std::exception";
+        } catch (...) {   // (as above)
+        }
+    }
+    return out;
+}
+
+} // namespace lsr
+
+static_assert(LSR_ATTRIBUTE_FLOAT == (int)Shader::AttributeType::Float && LSR_ATTRIBUTE_SINT == (int)Shader::AttributeType::SignedInt &&
+              LSR_ATTRIBUTE_UINT == (int)Shader::AttributeType::UnsignedInt &&
+              LSR_ATTRIBUTE_SSCALED == (int)Shader::AttributeType::SignedScaled &&
+              LSR_ATTRIBUTE_USCALED == (int)Shader::AttributeType::UnsignedScaled &&
+              LSR_ATTRIBUTE_DISABLED == (int)Shader::AttributeType::Disabled, "lsr_types.h: Eden's AttributeType");
+static_assert(LSR_TEXTURE_1D == (int)Shader::TextureType::Color1D && LSR_TEXTURE_1D_ARRAY == (int)Shader::TextureType::ColorArray1D &&
+              LSR_TEXTURE_2D == (int)Shader::TextureType::Color2D && LSR_TEXTURE_2D_ARRAY == (int)Shader::TextureType::ColorArray2D &&
+              LSR_TEXTURE_3D == (int)Shader::TextureType::Color3D && LSR_TEXTURE_CUBE == (int)Shader::TextureType::ColorCube &&
+              LSR_TEXTURE_CUBE_ARRAY == (int)Shader::TextureType::ColorArrayCube && LSR_TEXTURE_BUFFER == (int)Shader::TextureType::Buffer &&
+              LSR_TEXTURE_2D_RECT == (int)Shader::TextureType::Color2DRect && Shader::NUM_TEXTURE_TYPES == 9, "lsr_types.h: Eden's TextureType");
+static_assert(VK_SHADER_STAGE_COMPUTE_BIT == 0x20 && VK_SHADER_STAGE_TASK_BIT_EXT == 0x40 && VK_SHADER_STAGE_MESH_BIT_EXT == 0x80,
+              "lsr_types.h lsr_pins_32: Vulkan's stage bits");
+static_assert(static_cast<uint32_t>(lsr::Outcome::Translated) == 0, "lsr.h LSR_TRANSLATED");
+
+LsrCaps device_caps() {
+    LsrCaps c{};
+    c.storage_align = storage_binding_align();
+    c.denorm_independence = (uint32_t)dev.float_controls.denormBehaviorIndependence;
+    c.rounding_independence = (uint32_t)dev.float_controls.roundingModeIndependence;
+    c.subgroup_stages = dev.subgroup_stages;
+    c.sg32_stages = dev.sg32_stages;
+    c.subgroup_max = dev.subgroup_max;
+    c.max_workgroup_subgroups = dev.max_workgroup_subgroups;
+    const VkPhysicalDeviceLimits& l = dev.props.limits;
+    c.max_stage_sampled_images = l.maxPerStageDescriptorSampledImages, c.max_stage_samplers = l.maxPerStageDescriptorSamplers;
+    c.max_stage_resources = l.maxPerStageResources;
+    c.max_set_sampled_images = l.maxDescriptorSetSampledImages, c.max_set_samplers = l.maxDescriptorSetSamplers;
+    c.denorm_preserve_f32 = dev.float_controls.shaderDenormPreserveFloat32 != VK_FALSE;
+    c.denorm_flush_f32 = dev.float_controls.shaderDenormFlushToZeroFloat32 != VK_FALSE;
+    c.signed_zero_inf_nan_f16 = dev.float_controls.shaderSignedZeroInfNanPreserveFloat16 != VK_FALSE;
+    c.signed_zero_inf_nan_f32 = dev.float_controls.shaderSignedZeroInfNanPreserveFloat32 != VK_FALSE;
+    c.float16 = dev.vk12.shaderFloat16 != VK_FALSE;
+    c.int64_atomics = dev.vk12.shaderBufferInt64Atomics != VK_FALSE;
+    c.float32_atomic_add = dev.float_atomic_add;
+    c.sampled_image_nonuniform = dev.vk12.shaderSampledImageArrayNonUniformIndexing != VK_FALSE;
+    c.storage_image_nonuniform = dev.vk12.shaderStorageImageArrayNonUniformIndexing != VK_FALSE;
+    c.uniform_texel_nonuniform = dev.vk12.shaderUniformTexelBufferArrayNonUniformIndexing != VK_FALSE;
+    c.storage_texel_nonuniform = dev.vk12.shaderStorageTexelBufferArrayNonUniformIndexing != VK_FALSE;
+    c.native_mma = dev.native_mma;
+    c.mesh_shader = dev.mesh_shader, c.mesh_fallback = dev.mesh_fallback, c.task_mesh_fallback = dev.task_mesh_fallback;
+    c.mesh_only_fallback = dev.mesh_only_fallback;
+    // (RADV before 26.2.5 needs NumWorkgroups kept live in native mesh shaders. Mesa encodes driverVersion with
+    // VK_MAKE_VERSION; an unknown version keeps the workaround on for RADV)
+    c.mesh_num_workgroups = dev.driver_id == VK_DRIVER_ID_MESA_RADV && dev.props.driverVersion < VK_MAKE_VERSION(26, 2, 5);
+    c.warp64 = dev.policy.warp64, c.frag_shuffle_fallback = dev.policy.frag_shuffle_fallback, c.gather_offset = dev.policy.gather_offset;
+    c.matrix_runs_slowly = dev.policy.networks_left_out, c.inline_global_loads = dev.policy.inline_deku_web_loads;
+    // (the host starts in OoT's mode, before the game makes its device: host/nvn_native.c, whose nvnDeviceSetDepthMode says when a
+    // game asks another, as the programs prepared before it are made in this one)
+    c.depth_minus_w = host->depth_minus_w() != 0;
+    return c;
+}
+
+namespace {
+
+/// The questions of a translation answered from the NVN state the draw has; before the game (the seed, the pipeline state list)
+/// a blank one, with the seed's forced answers and the state list's recorded ones in front of it
+struct StateEnv {
+    const NvnState& s;
+    /// A word of bank 0 or 2..18 as the stage sees it: c0 / c2 the driver's banks, c3.. its uniform buffers in guest memory
+    static uint32_t word(const NvnState& s, uint32_t stage, uint32_t index, uint32_t offset) {
+        if (forced && index == 0 && stage == 5 && offset >= forced->lo && offset < forced->hi && !(offset & 7))
+            return 0x8000 | offset;   // (a slot's token: nothing is bound in the seed)
+        if (index == 0 || index == 2) return driver_bank_word(s, (int)index, (int)stage, offset);
+        if (index >= 3 && index < 3 + 16) {
+            const nvn_p_bind_buf& u = s.ubo[stage][index - 3];
+            uint32_t v = 0;
+            if (u.addr && (uint64_t)offset + 4 <= (uint64_t)u.size) host->gpu_read(u.addr + offset, &v, 4);
+            return v;
+        }
+        return 0;
+    }
+    static uint32_t read_cbuf(void* ctx, uint32_t stage, uint32_t index, uint32_t offset) {
+        return word(static_cast<const StateEnv*>(ctx)->s, stage, index, offset);
+    }
+    static uint32_t texture_type(void*, uint32_t, uint32_t handle) {
+        if (forced && handle) return forced->answer(handle, 0, (uint8_t)Shader::TextureType::Color2D);
+        return question_answer(static_cast<uint8_t>(handle_texture_type(handle)));
+    }
+    static uint32_t texture_is_integer(void*, uint32_t, uint32_t handle) {
+        if (forced && handle) return forced->answer(handle, 1, 0) != 0;
+        return question_answer(handle_is_integer(handle) ? 1 : 0) != 0;
+    }
+    /// (Fritchii's storage buffer pass) in a memory pool the game made. A texture handle and a float next to it (0x10001c00a,
+    /// c5+0x60 of OoT's mesh programs) are not
+    static uint32_t cbuf_is_storage_pointer(void* ctx, uint32_t stage, uint32_t index, uint32_t offset) {
+        // (the seed's compute programs, before anything is bound: c0's buffer tables, as play has them)
+        if (seed_cs_control && stage == 5) return index == 0 && seed_cs_buffer_word(offset);
+        const NvnState& s = static_cast<const StateEnv*>(ctx)->s;
+        const uint64_t v = word(s, stage, index, offset) | (uint64_t)word(s, stage, index, offset + 4) << 32;
+        // (4-byte aligned: a pointer the program reads words through. vk_bank.cpp's pointer table asks the same)
+        return v && !(v & 3) && host->gpu_guest(v) && gpu_pool_end(v) > v;
+    }
+    LsrEnv env() const {
+        return {const_cast<StateEnv*>(this), read_cbuf, texture_type, texture_is_integer, cbuf_is_storage_pointer};
+    }
+};
+
+/// Translates a program variant's stages into p (on a worker for graphics programs: s and the codes are copies): the translation,
+/// then its modules, its answers, the counts and the program cache
+void translate_with(Program& p, const NvnState& s, LsrKind kind, const lsr::Stages& in, const uint8_t color_types[8]) {
+    const auto t0 = std::chrono::steady_clock::now();
+    QuestionsNoted noted{p};
+    lsr::Translated t;
+    // (an allocation refused before the translation, or for a reason, fails this program, which is still marked ready)
+    const auto why = [&t](const char* text) {
+        try {
+            t.why = text;
+        } catch (...) {
+        }
+    };
+    if (kind != LSR_MESH && driver_faulted_program(p.key)) {
+        why("the driver faulted on this program before: not asked of it again");
+    } else try {
+        const NewNothrow nothrow;
+        LsrRequest req{};
+        req.key = p.key;
+        req.kind = kind;
+        req.flags = (p.scene_tonemap ? LSR_SCENE_TONEMAP : 0u) | (p.fallback ? LSR_MESH_FALLBACK : 0u) |
+                    (host->depth_minus_w() ? LSR_DEPTH_MINUS_W : 0u) |
+                    // (the game's choices, from the C++ renderer's lists, vk_draw.cpp: the networks it cannot do without where their
+                    // multiplies run slowly, and the vertex program whose loads the driver needs inlined)
+                    LSR_GAME_DECIDED | (kind == LSR_COMPUTE && slow_matrix_wanted(p.key) ? LSR_SLOW_MATRIX : 0u) |
+                    (kind == LSR_GRAPHICS && in.vertex && inline_global_loads_wanted(in.vertex->key) ? LSR_INLINE_GLOBAL_LOADS : 0u);
+        if (kind == LSR_COMPUTE) req.ssbo_base = compute_ssbo_table(s, &req.ssbo_count, &req.layout_end);
+        for (int i = 0; i < 16; i++) req.input_types[i] = static_cast<uint8_t>(attribute_type_of(s.vattr[i]));
+        std::memcpy(req.color_types, color_types, sizeof req.color_types);
+        const StateEnv state{s};
+        t = lsr::translate(req, in, state.env());
+    } catch (const std::exception& e) {
+        t.outcome = lsr::Outcome::Failed;
+        why(e.what());
+    }
+    if (t.outcome == lsr::Outcome::Translated) {
+        try {
+            const NewNothrow nothrow;
+            std::vector<std::vector<uint32_t>> kept;   // (each stage's SPIR-V, for the program cache)
+            kept.reserve(t.stages.size());
+            for (lsr::TranslatedStage& ts : t.stages) {
+                Stage st;
+                st.nvn_stage = ts.nvn_stage;
+                st.vk_stage = static_cast<VkShaderStageFlagBits>(ts.vk_stage);
+                st.info = std::move(ts.info);
+                // (a mesh program's modules name no program: the driver's quarantine of faulted programs is the graphics
+                // and compute programs', as before the translator's interface)
+                st.module = make_module(ts.spirv, kind == LSR_MESH ? 0 : p.key);
+                st.c1 = std::move(ts.c1);
+                kept.push_back(std::move(ts.spirv));
+                p.stages.push_back(std::move(st));
+            }
+            if (kind == LSR_COMPUTE) p.workgroup = t.workgroup, p.shared_memory = t.shared_memory;
+            if (t.fallback) {
+                p.fallback = true, p.fallback_task = t.fallback_task, p.fallback_task_threads = t.fallback_task_threads;
+                p.fallback_topology = static_cast<VkPrimitiveTopology>(t.fallback_topology);
+                p.fallback_vertices_per_workgroup = t.fallback_vertices_per_workgroup;
+                p.fallback_record_words = t.fallback_record_words, p.fallback_payload_words = t.fallback_payload_words;
+            }
+            for (const Stage& st : p.stages)
+                if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
+            if (kind == LSR_MESH) {
+                record_answers(p, s);   // (always: kept conservative)
+                ptr_diag_log(p.key, in.task ? "task+mesh" : "mesh");
+                program_cache_save(p, kept);
+                // (where its stages read their storage buffers: the driver bank layout of NVN2's stages 6 and 7)
+                static std::atomic<int> logged_ssbo;
+                for (const Stage& st : p.stages)
+                    if (!st.info.storage_buffers_descriptors.empty() && logged_ssbo++ < 12)
+                        logf("vk: mesh program %016llx, NVN stage %d: %zu storage buffers, first in c%u at %#x, base %#x",
+                             (unsigned long long)p.key, st.nvn_stage, st.info.storage_buffers_descriptors.size(),
+                             st.info.storage_buffers_descriptors[0].cbuf_index, st.info.storage_buffers_descriptors[0].cbuf_offset,
+                             st.info.nvn_buffer_base);
+                st_translated++;
+            } else {
+                if (t.texture_questions || answers_in) record_answers(p, s);
+                st_translated++;
+                ptr_diag_log(p.key, in.compute ? "compute" : in.fragment ? "graphics" : "vertex");
+                if (seed_capture) *seed_capture = std::move(kept);
+                else program_cache_save(p, kept);
+            }
+        } catch (const std::exception& e) {
+            t.outcome = lsr::Outcome::Failed;
+            why(e.what());
+        }
+    }
+    if (t.outcome != lsr::Outcome::Translated) {
         p.failed = true;
-        st_failed++;
-        if (st_mesh_not_translated++ < kFailNamed) logf("vk: mesh program %016llx not translated: %s", (unsigned long long)p.key, e.what());
+        if (kind == LSR_MESH) {
+            st_failed++;
+            if (st_mesh_not_translated++ < kFailNamed) logf("vk: mesh program %016llx not translated: %s", (unsigned long long)p.key, t.why.c_str());
+        } else {
+            const bool trial = forced && !forced->want.empty();   // (an answer seed_compute tries: it may well not translate)
+            if (!trial) st_failed++;
+            // (a network left out on purpose is a trace line, counted apart: the dozen of them on every AMD card took the 30 lines a failure gets)
+            if (t.outcome == lsr::Outcome::LeftOut) {
+                if (!trial && st_left_out++ < kFailNamed) logf_at(log_trace, "vk: program %016llx not translated: %s", (unsigned long long)p.key, t.why.c_str());
+            } else if (!trial && st_not_translated++ < kFailNamed) logf("vk: program %016llx not translated: %s", (unsigned long long)p.key, t.why.c_str());
+        }
     }
     st_translate_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     p.ready.store(true, std::memory_order_release);
 }
+
+void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
+                    const uint8_t color_types[8]) {
+    lsr::Stages in;
+    in.vertex = vsc, in.fragment = fsc, in.compute = csc;
+    translate_with(p, s, csc ? LSR_COMPUTE : LSR_GRAPHICS, in, color_types);
+}
+
+void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const Code& mesh, const Code* prim,
+                         const Code* fsc, const uint8_t color_types[8]) {
+    lsr::Stages in;
+    in.task = task, in.mesh = &mesh, in.primitive = prim, in.fragment = fsc;
+    translate_with(p, s, LSR_MESH, in, color_types);
+}
+
 
 /// An NVN2 mesh program: the stages that write the internal stage buffer are its task (attribute writes only, when
 /// there are two) and mesh programs; a header-only stage, its per-primitive outputs (shader_lock held)

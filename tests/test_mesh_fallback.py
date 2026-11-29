@@ -59,7 +59,22 @@ def main():
             raise SystemExit("Program has no %s" % field)
 
     mesh_shader = _with_cache(SHADER)
-    translate = block(mesh_shader, "void translate_mesh_into(")
+    # (the translator's core, lsr::translate's, makes the stages into out; translate_mesh_into hands translate_with the
+    # program, whose request carries its fallback and which keeps what the translation gives back in the Program)
+    translate = block(mesh_shader, "void translate_mesh_program(")
+    kept = block(mesh_shader, "void translate_with(")
+    if "translate_with(p, s, LSR_MESH, in, color_types);" not in block(mesh_shader, "void translate_mesh_into(") or \
+            "if (req.kind == LSR_MESH) translate_mesh_program(out, req, in, draw);" not in mesh_shader:
+        raise SystemExit("a mesh program is not translated by the mesh translation")
+    if "(p.fallback ? LSR_MESH_FALLBACK : 0u)" not in kept or \
+            "const bool fallback = (req.flags & LSR_MESH_FALLBACK) != 0;" not in translate:
+        raise SystemExit("the translation is not told the program takes the fallback")
+    for field in ("p.fallback = true", "p.fallback_task = t.fallback_task", "p.fallback_task_threads = t.fallback_task_threads",
+                  "p.fallback_topology = static_cast<VkPrimitiveTopology>(t.fallback_topology);",
+                  "p.fallback_vertices_per_workgroup = t.fallback_vertices_per_workgroup;",
+                  "p.fallback_record_words = t.fallback_record_words", "p.fallback_payload_words = t.fallback_payload_words"):
+        if field not in kept:
+            raise SystemExit("the Program does not keep the translation's %s" % field)
     if "rt.mesh_fallback = fallback;" not in translate or "mrt.mesh_fallback = fallback;" not in translate:
         raise SystemExit("the task and mesh stages are not emitted as fallback stages")
     if "vrt.mesh_fallback_vertex = true;" not in translate or "vrt.mesh_fallback = true;" not in translate:
@@ -78,7 +93,7 @@ def main():
     if "VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_TASK_BIT_EXT" not in translate or \
             "VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_MESH_BIT_EXT" not in translate:
         raise SystemExit("the task and mesh stages are not compute stages in the fallback")
-    if "p.fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 1;" not in translate:
+    if "out.fallback_task_threads = task_t ? task_t->program.workgroup_size[0] : 1;" not in translate:
         raise SystemExit("the task's threads are not kept for the mesh slot range")
 
     emit = EMIT.read_text(encoding="utf-8")

@@ -15,12 +15,13 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--cxx',default='clang++');a=p.parse_args()
     source=(ROOT/'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
-    start=source.index('VkDescriptorBufferInfo uniform_range(')
-    start=source.index('uint32_t used = index < Shader::Info::MAX_CBUFS',start)
-    stop=source.index('if (index == 0 || index == 2)',start)
-    used=source[start:stop]
-    begin=source.index('const uint32_t n =',stop);end=source.index(';',begin)+1
-    rounded=source[begin:end]
+    def block(signature):   # (a function's text, from its signature to its closing brace)
+        start=source.index(signature);end=source.index('{',start)+1;depth=1
+        while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1
+        return source[start:end]
+    # (what uniform_range binds of a driver bank: the bytes the stage reads, rounded as uniform_bind_bytes rounds bank 0)
+    used=block('uint32_t uniform_bytes_read(const Shader::Info& info, uint32_t index)')
+    rounded=block('uint64_t uniform_bind_bytes(')
     # (the simulated-turf private storage buffers' encoding, which the range reads through: ir_opt/sim_turf_pool_pass.h)
     info_h=(ROOT/'gpu/vk/eden/shader_recompiler/shader_info.h').read_text(encoding='utf-8')
     private=info_h[info_h.index('inline constexpr u32 kSimTurfStorageBit'):]
@@ -38,9 +39,9 @@ namespace Shader { using Info=::Info; using u32=uint32_t; using StorageBufferDes
 ''' + private + r'''
 }
 struct Stage { Info info; };
+''' + used + '\n' + rounded + r'''
 uint32_t extent(const Stage& st,uint32_t index) {
-''' + used + rounded + r'''
-    return n;
+    return (uint32_t)uniform_bind_bytes(0,uniform_bytes_read(st.info,index),0,0,0);
 }
 int main() {
     unsigned cases=0;

@@ -2,9 +2,9 @@
 
 prepare_run's "vk: prepared N shader programs (... M failed ...)" counts st_failed, which vk_shader.cpp adds to in four places,
 each with its own "not translated" line that names 30 programs, so that a log is not flooded: a network left out on purpose
-(a trace line) and any other failure in translate_into's catch (not for an answer seed_compute only tries), a mesh program in
-translate_mesh_into's catch, and a seed stage that does not parse (seed_stage_failed's two callers). Past 30 the rest went
-uncounted: a Mac start's "70 failed" named 31 programs. shader_fail_lines, right after the preparation's line, now gives each
+(a trace line) and any other failure of translate_into (not for an answer seed_compute only tries), a mesh program of
+translate_mesh_into (both told apart by lsr::translate's catch, named and counted by translate_with), and a seed stage that
+does not parse (seed_stage_failed's two callers). Past 30 the rest went uncounted: a Mac start's "70 failed" named 31 programs. shader_fail_lines, right after the preparation's line, now gives each
 reason's whole count. Checked here, with the catch blocks, seed_stage_failed, the counters and shader_fail_lines cut from the
 source and run against small stand-ins:
 - 69 networks, 40 other failures, 2 mesh failures and 1 stage that does not parse: still 30, 30, 2 and 1 lines naming them,
@@ -83,16 +83,24 @@ struct Code { int stage = -1; uint64_t key = 0; std::string why; };
 struct Forced { std::map<int, int> want; };
 Forced* forced = nullptr;
 
-void translate_into(Program& p, const char* what) {
+namespace lsr {   // (the translator: what failed, told apart in its catch)
+@@OUTCOME@@
+struct Translated { Outcome outcome = Outcome::Failed; std::string why; std::vector<int> stages; };
+Translated translate(const char* what) {
+    Translated out;
     try {
         throw std::runtime_error(what);
     } @@TRANSLATE_CATCH@@
+    return out;
 }
-void translate_mesh_into(Program& p, const char* what) {
-    try {
-        throw std::runtime_error(what);
-    } @@MESH_CATCH@@
+}  // namespace lsr
+enum LsrKind { LSR_GRAPHICS = 0, LSR_COMPUTE = 1, LSR_MESH = 2 };
+void translate_with(Program& p, LsrKind kind, const char* what) {   // (the renderer's: the lines and the counts)
+    lsr::Translated t = lsr::translate(what);
+    @@NOT_TRANSLATED@@
 }
+void translate_into(Program& p, const char* what) { translate_with(p, LSR_GRAPHICS, what); }
+void translate_mesh_into(Program& p, const char* what) { translate_with(p, LSR_MESH, what); }
 @@SEED_STAGE_FAILED@@
 const Program* seed_translate(const Code& c, uint64_t key) {   // (seed_translate's and seed_compute's return)
     return seed_stage_failed(c, key), st_failed++, nullptr;
@@ -154,7 +162,7 @@ WANT = [
 ]
 
 
-def cut(shader, draw, fails):
+def cut(shader, translate_h, draw, fails):
     """The pieces the fixture runs, and the checks on where they sit"""
     parts = {}
     network = re.findall(r'constexpr char network_left_out\[\] = "[^"]*";', shader)
@@ -173,8 +181,22 @@ def cut(shader, draw, fails):
         return None
     parts["@@NETWORK@@"] = network[0]
     parts["@@COUNTERS@@"] = "\n".join([failed[0], named[0], counts[0]])
-    parts["@@TRANSLATE_CATCH@@"] = block(shader, "catch (const std::exception& e) {", shader.index("void translate_into(Program& p, const NvnState& s,"))
-    parts["@@MESH_CATCH@@"] = block(shader, "catch (const std::exception& e) {", shader.index("void translate_mesh_into(Program& p,"))
+    # (lsr::translate's catch says a failure's outcome, a network left out or not; translate_with, which translate_into and
+    # translate_mesh_into call, names and counts the program by it)
+    outcome = re.findall(r"enum class Outcome : uint32_t \{[^}]*\};", translate_h)
+    if len(outcome) != 1:
+        fails.append("vk_translate.h: no lsr::Outcome")
+        return None
+    parts["@@OUTCOME@@"] = outcome[0]
+    parts["@@TRANSLATE_CATCH@@"] = block(shader, "catch (const std::exception& e) {",
+                                         shader.index("Translated translate(const LsrRequest& req, const Stages& in, const LsrEnv& draw) {"))
+    with_ = block(shader, "void translate_with(Program& p, const NvnState& s, LsrKind kind,")
+    parts["@@NOT_TRANSLATED@@"] = block(with_, "if (t.outcome != lsr::Outcome::Translated) {")
+    if "t = lsr::translate(req, in, state.env());" not in with_:
+        fails.append("translate_with does not take the translation's outcome")
+    if "translate_with(p, s, csc ? LSR_COMPUTE : LSR_GRAPHICS, in, color_types);" not in block(shader, "void translate_into(Program& p,") \
+            or "translate_with(p, s, LSR_MESH, in, color_types);" not in block(shader, "void translate_mesh_into(Program& p,"):
+        fails.append("translate_into or translate_mesh_into does not count through translate_with")
     parts["@@SEED_STAGE_FAILED@@"] = block(shader, "void seed_stage_failed(const Code& c, uint64_t program) {")
     parts["@@FAIL_LINES@@"] = block(shader, "void shader_fail_lines() {")
     # (each failure counted goes with one count: 4 st_failed++, each count compared with the 30 once)
@@ -202,7 +224,8 @@ def main():
     shader = (vk / "vk_shader.cpp").read_text(encoding="utf-8")
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     fails = []
-    parts = cut(shader, draw, fails)
+    translate_h = (vk / "vk_translate.h").read_text(encoding="utf-8")
+    parts = cut(shader, translate_h, draw, fails)
     if parts:
         code = FIXTURE
         for key, value in parts.items():

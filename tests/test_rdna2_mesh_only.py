@@ -18,6 +18,7 @@ VK = ROOT / "gpu" / "vk"
 
 HARNESS = r'''
 #include "mesh_mode.h"
+#include "lsr_types.h"
 #include <cstdio>
 #include <initializer_list>
 #include <cstdlib>
@@ -47,6 +48,8 @@ struct Profile { bool need_mesh_num_workgroups = false; } the_profile;
 const Profile& profile() { return the_profile; }
 
 uint32_t cache_mesh_key(const Device& dev) {
+    LsrCaps c{};   // (what device_caps tells the translator of the device's mesh shaders; translator_stamp reads it)
+    @CAPS@
     @STAMP@;
     return mesh;
 }
@@ -101,8 +104,11 @@ def main():
         "bool task_mesh_fallback = false;",
         "if (dev.task_mesh_fallback)",
     ).replace("#ifdef _WIN32", "#if TEST_WINDOWS")
-    stamp = between((VK / "vk_shader.cpp").read_text(encoding="utf-8"), "const uint32_t mesh =", ";")
-    code = HARNESS.replace("@SELECTOR@", selector).replace("@SETUP@", setup).replace("@STAMP@", stamp)
+    shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
+    # (to the RADV NumWorkgroups rule, which reads the driver: the harness has none, the stamp's profile() stands for it)
+    caps = between(block(shader, "LsrCaps device_caps() {"), "c.mesh_shader = dev.mesh_shader", "\n    // (RADV")
+    stamp = between(block(shader, "uint64_t translator_stamp() {"), "const uint32_t mesh =", ";")
+    code = HARNESS.replace("@SELECTOR@", selector).replace("@SETUP@", setup).replace("@CAPS@", caps).replace("@STAMP@", stamp)
     with tempfile.TemporaryDirectory(prefix="rdna2-mesh-only-") as temporary:
         source = Path(temporary) / "routing.cpp"
         executable = Path(temporary) / "routing.exe"

@@ -72,7 +72,11 @@ def wiring():
     switches = (VK / "switches.def").read_text(encoding="utf-8")
     fails = []
     # (the producers are compute programs found by key, the readers mesh programs: both translations run the pass)
-    if "sim_turf_pools(t->program, p.key);" not in shader:
+    # (translate_program names a compute program by its stage's code key, which is the program's key: compute_locked's and
+    # the seed's)
+    if "sim_turf_pools(t->program, csc->key);" not in shader or \
+            "const uint64_t key = compute ? stage_code[5]->key :" not in shader or \
+            "const uint64_t key = by_stage[5] ? by_stage[5]->key" not in shader:
         fails.append("the compute programs do not go through sim_turf_pools")
     if "sim_turf_pools(mesh_t->program, mesh.key);" not in shader:
         fails.append("the mesh programs do not go through sim_turf_pools")

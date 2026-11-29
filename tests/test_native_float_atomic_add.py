@@ -221,9 +221,13 @@ def check_source():
     if not device.index("*tail = &afloat") < query < reset < device.index("vkCreateDevice("):
         raise SystemExit("FAIL: create_device: the features are not queried, then cut to the one used, before vkCreateDevice")
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
-    profile = shader[shader.index("Shader::Profile make_profile()"):shader.index("Shader::HostTranslateInfo host_info()")]
-    if "p.support_float32_atomic_add = dev.float_atomic_add;" not in profile:
-        raise SystemExit("FAIL: the translator is not told the device's float add (make_profile)")
+    # (the translator is told the device once, in its caps, gpu/vk/lsr_types.h: device_caps fills them from dev, make_profile
+    # reads them)
+    profile = shader[shader.index("Shader::Profile make_profile(const LsrCaps& c)"):shader.index("Shader::HostTranslateInfo host_info(")]
+    caps = cut(shader, "LsrCaps device_caps() {", "vk_shader.cpp")
+    if "p.support_float32_atomic_add = c.float32_atomic_add != 0;" not in profile or \
+            "c.float32_atomic_add = dev.float_atomic_add;" not in caps:
+        raise SystemExit("FAIL: the translator is not told the device's float add (device_caps, make_profile)")
     # (the program cache's stamp: program_cache_stamp, vk_progcache.cpp, hashes translator_stamp's, which says what the
     # translator is told; it was disk_stamp's before #2323)
     progcache = (VK / "vk_progcache.cpp").read_text(encoding="utf-8")

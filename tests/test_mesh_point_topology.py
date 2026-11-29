@@ -109,7 +109,8 @@ def main():
     # The point sprite's coordinate in place of the generics a point mesh program leaves unwritten
     if "std::bitset<32> point_coord_generics{};" not in RUNTIME.read_text(encoding="utf-8"):
         raise SystemExit("RuntimeInfo has no point_coord_generics")
-    mesh_translation = shader[shader.index("void translate_mesh_into("):]
+    # (the mesh translation's core, lsr::translate's; translate_mesh_into hands it the program)
+    mesh_translation = shader[shader.index("void translate_mesh_program("):]
     fragment = mesh_translation[mesh_translation.index("Shader::RuntimeInfo frt{};"):]
     fragment = fragment[:fragment.index("EmitSPIRV(")]
     found = re.search(r"if \(mesh_t->program\.mesh\.topology == 0\)(.*?)frt\.point_coord_generics\.set\(i\);", fragment, re.S)

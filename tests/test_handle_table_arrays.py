@@ -53,6 +53,7 @@ def main():
     texture_pass = (root / 'gpu/vk/eden/shader_recompiler/ir_opt/texture_pass.cpp').read_text(encoding='utf-8')
     shader = (root / 'gpu/vk/vk_shader.cpp').read_text(encoding='utf-8')
     draw = (root / 'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
+    table = (root / 'gpu/vk/vk_handle_table.h').read_text(encoding='utf-8')
 
     extracted = '\n'.join([
         'namespace Shader {',
@@ -72,6 +73,9 @@ def main():
         # (stage_handles asks them for the table's own count: tests/test_handle_table_count.py)
         block(shader, 'uint32_t handle_table_live('),
         block(shader, 'bool handle_table_count_on()'),
+        # (the rule stage_handles and the C interface's eval_handles share)
+        block(table, 'template <typename Read>\nclass HandleCbufWords {'),
+        block(table, 'template <typename ReadCbuf, typename ReadStorage, typename BaseOf, typename Header>\nuint32_t eval_handle_table('),
         block(shader, 'void stage_handles('),
     ])
     prelude = r'''
@@ -107,7 +111,11 @@ uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t index, uint32_t
 bool env_on(const char*) { return false; }
 void logf(const char*, ...) {}
 bool ub_read(uint64_t addr, void* out, size_t n) {
- ++memory_reads; uint32_t v = addr >= 0x10000 && addr < 0x10000 + 4096 ? memory[(addr - 0x10000) / 4] : 0; std::memcpy(out, &v, n);
+ ++memory_reads;
+ for (size_t at = 0; at < n; at += 4) {   // (word by word: a read of a table's header asks for three)
+  const uint64_t a = addr + at; uint32_t v = a >= 0x10000 && a < 0x10000 + 4096 ? memory[(a - 0x10000) / 4] : 0;
+  std::memcpy(static_cast<char*>(out) + at, &v, std::min<size_t>(4, n - at));
+ }
  return true;
 }
 struct Host { void gpu_read(uint64_t addr, void* out, size_t n) { ub_read(addr, out, n); } } host_object;
@@ -208,14 +216,23 @@ int main() {
     require(tp, 'g_handle_tables = host_info.support_handle_table_arrays;', 'the handle builder sees the host\'s switch')
 
     # The host's switch and the draw's binding
-    host = block(shader, 'Shader::HostTranslateInfo host_info() {')
+    host = block(shader, 'Shader::HostTranslateInfo host_info(const LsrCaps& c) {')
     require(host, 'h.support_handle_table_arrays = handle_tables_on();', 'host_info must give the translation the switch')
+    # (the device's answers reach the translator as its caps: device_caps copies them, handle_tables_on reads lsr::caps())
+    caps = block(shader, 'LsrCaps device_caps() {')
     tables = block(shader, 'bool handle_tables_on() {')
-    require(tables, 'shaderSampledImageArrayNonUniformIndexing', 'handle tables need nonuniform sampled image array indexing')
+    require(tables, 'const LsrCaps& c = lsr::caps();', 'handle tables are decided by the device the translator is told of')
+    require(caps, 'c.sampled_image_nonuniform = dev.vk12.shaderSampledImageArrayNonUniformIndexing != VK_FALSE;',
+            'handle tables need nonuniform sampled image array indexing')
+    require(tables, 'if (!c.sampled_image_nonuniform)', 'handle tables need nonuniform sampled image array indexing')
     require(tables, 'RX_VK_HANDLE_TABLES', 'RX_VK_HANDLE_TABLES=0 turns them off')
-    for limit in ('maxPerStageDescriptorSampledImages', 'maxPerStageDescriptorSamplers', 'maxPerStageResources',
-                  'maxDescriptorSetSampledImages', 'maxDescriptorSetSamplers'):
-        require(tables, f'need("{limit}", l.{limit}, ', 'the log line names the limit that turned handle tables off')
+    require(caps, 'const VkPhysicalDeviceLimits& l = dev.props.limits;', 'the limits are the device\'s')
+    for limit, field in (('maxPerStageDescriptorSampledImages', 'max_stage_sampled_images'),
+                         ('maxPerStageDescriptorSamplers', 'max_stage_samplers'), ('maxPerStageResources', 'max_stage_resources'),
+                         ('maxDescriptorSetSampledImages', 'max_set_sampled_images'),
+                         ('maxDescriptorSetSamplers', 'max_set_samplers')):
+        require(caps, f'c.{field} = l.{limit}', 'the translator is told the device\'s limit')
+        require(tables, f'need("{limit}", c.{field}, ', 'the log line names the limit that turned handle tables off')
     stamp = block(shader, 'uint64_t translator_stamp() {')
     require(stamp, 'if (!handle_tables_on()) {', 'programs translated without handle tables must not share the cache')
     pointer = block(draw, 'bool handle_is_storage_pointer(')

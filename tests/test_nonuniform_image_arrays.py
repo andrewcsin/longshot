@@ -74,19 +74,32 @@ def section(text, start, end, what):
 
 def profile_cut(tree):
     """nonuniform_profile.inc for tree: its storage_binding_align, make_profile and translator_stamp's nonuniform word (empty,
-    STAMP_SECTION 0, where it has none)"""
+    STAMP_SECTION 0, where it has none). Since the translator's C interface (lsr.h), make_profile takes the caps device_caps
+    fills from dev: then device_caps is cut too, and PROFILE_OF_DEV() is make_profile(device_caps()); a tree before it
+    (--base-tree) has make_profile() read dev itself"""
     vk = tree / 'gpu/vk'
     shader = (vk / 'vk_shader.cpp').read_text(encoding='utf-8')
     internal = (vk / 'vk_internal.h').read_text(encoding='utf-8')
     stamp = section(shader, 'uint64_t translator_stamp() {', '    return h;\n}', 'vk_shader.cpp translator_stamp')
     word = section(stamp, STAMP_START, STAMP_END, 'translator_stamp') if STAMP_START in stamp else ''
+    caps = 'LsrCaps device_caps() {' in shader
+    if caps:
+        end = '\n    return c;\n}\n'
+        through_caps = ('#include "%s"\n' % (vk / 'lsr_types.h').as_posix()
+                        + section(shader, 'LsrCaps device_caps() {', end, 'vk_shader.cpp device_caps') + end
+                        + '#define PROFILE_OF_DEV() make_profile(device_caps())\n')
+        stamp_caps = '    const LsrCaps c = device_caps();   // (translator_stamp reads lsr::caps(): the same)\n    (void)c;\n'
+    else:
+        through_caps, stamp_caps = '#define PROFILE_OF_DEV() make_profile()\n', ''
     return ('// (cut out of %s by tests/test_nonuniform_image_arrays.py)\n' % tree
             + section(internal, 'inline uint64_t storage_binding_align()', '/// A range of guest memory', 'vk_internal.h')
-            + section(shader, 'Shader::Profile make_profile(', 'Shader::HostTranslateInfo host_info()', 'vk_shader.cpp')
+            + (through_caps if caps else '')
+            + section(shader, 'Shader::Profile make_profile(', 'Shader::HostTranslateInfo host_info(', 'vk_shader.cpp')
+            + ('' if caps else through_caps)
             + 'const Shader::Profile* current_profile = nullptr;\n'
             + 'const Shader::Profile& profile() { return *current_profile; }\n'
             + '#define STAMP_SECTION %d\n' % bool(word)
-            + 'template <class Add> void stamp_section(Add&& add) {\n    (void)add;\n' + word + '}\n')
+            + 'template <class Add> void stamp_section(Add&& add) {\n    (void)add;\n' + stamp_caps + word + '}\n')
 
 
 def build_fixture(cxx, flags, sources, exe, jobs):

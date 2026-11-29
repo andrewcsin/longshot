@@ -17,6 +17,7 @@
 
 #include "vk_internal.h"
 #include "vk_draw.h"   // (extern_guarded_shader_module, extern_guarded_compute)
+#include "vk_translate.h"   // (coopmat_caps: the decision as the translator is told it)
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/backend/spirv/mma_software.h"
 #include <sirit/sirit.h>
@@ -825,6 +826,37 @@ bool shared_warp_wanted(bool by_policy, const char* env) {
 }
 } // namespace
 
+uint8_t coopmat_table_loads() {
+    return (uint8_t)Shader::Backend::SPIRV::graphics_table_loads;
+}
+
+uint8_t coopmat_nan_guard() {
+    return Shader::Backend::SPIRV::frag_nan_guard ? 1 : 0;
+}
+
+LsrMma coopmat_caps() {
+    namespace spirv = Shader::Backend::SPIRV;
+    LsrMma m{};
+    m.shared_memory = dev.props.limits.maxComputeSharedMemorySize;
+    m.full_subgroups = dev.vk13.computeFullSubgroups != VK_FALSE;
+    for (uint8_t e = 0; e < 8; e++) m.order_a[e] = e;
+    for (uint8_t e = 0; e < 4; e++) m.order_b[e] = m.order_c[e] = e;
+    if (!dev.native_mma) return m;   // (LSR_MMA_NONE)
+    if (spirv::mma_software) {
+        m.path = LSR_MMA_SOFTWARE, m.form = spirv::mma_software_form;
+        m.quad = m.form != LSR_MMA_FORM_LOOP && spirv::mma_software_quad;
+        m.stage_b = m.form != LSR_MMA_FORM_LOOP && spirv::mma_software_staged_b != 0;
+    } else if (spirv::mma_wmma16) {
+        m.path = LSR_MMA_COOP_16X16X16, m.fast = spirv::mma_wmma16_fast, m.fused = spirv::mma_wmma16_fused;
+    } else {
+        m.path = LSR_MMA_COOP_16X8X16;
+        for (size_t e = 0; e < 8; e++) m.order_a[e] = static_cast<uint8_t>(spirv::mma_order_a[e]);
+        for (size_t e = 0; e < 4; e++)
+            m.order_b[e] = static_cast<uint8_t>(spirv::mma_order_b[e]), m.order_c[e] = static_cast<uint8_t>(spirv::mma_order_c[e]);
+    }
+    return m;
+}
+
 bool software_dot2_extension_wanted(VkDriverId driver, const VkPhysicalDeviceProperties& props) {
     return software_unroll_wanted(driver, is_rdna4(props.vendorID, props.deviceID, props.deviceName), std::getenv("RX_VK_MMA_UNROLL")) &&
            software_dot2_wanted(true, std::getenv("RX_VK_MMA_DOT2"));
@@ -936,6 +968,21 @@ void coopmat_init() {
     override_order("RX_VK_MMA_A_ORDER", Shader::Backend::SPIRV::mma_order_a);
     override_order("RX_VK_MMA_B_ORDER", Shader::Backend::SPIRV::mma_order_b);
     override_order("RX_VK_MMA_C_ORDER", Shader::Backend::SPIRV::mma_order_c);
+    // (a given order must still be a permutation: an element past the fragment's is invalid SPIR-V, a repeat a wrong multiply,
+    // and the translator takes no other, lsr::mma_fault)
+    const auto permutation = [](const auto& order) {
+        std::vector<bool> seen(order.size());
+        for (const uint32_t e : order) {
+            if (e >= order.size() || seen[e]) return false;
+            seen[e] = true;
+        }
+        return true;
+    };
+    if (ok && !(permutation(Shader::Backend::SPIRV::mma_order_a) && permutation(Shader::Backend::SPIRV::mma_order_b) &&
+                permutation(Shader::Backend::SPIRV::mma_order_c))) {
+        software_multiplies("an RX_VK_MMA_*_ORDER given is no permutation of the fragment's elements");
+        return;
+    }
     if (!ok) {
         software_multiplies("the cooperative matrix layout is not the console's");
         return;

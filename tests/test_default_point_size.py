@@ -20,7 +20,7 @@ def block(text,marker):
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--headers',type=Path,required=True);p.add_argument('--cxx',default='clang++');p.add_argument('--spirv-val',default='spirv-val');a=p.parse_args()
     source=(ROOT/'gpu/vk/vk_shader.cpp').read_text(encoding='utf-8')
-    start=source.index('            Shader::RuntimeInfo vrt{};');end=source.index('            //',start)
+    start=source.index('        Shader::RuntimeInfo vrt{};');end=source.index('        //',start)
     setup=source[start:end]
     helper=block((ROOT/'gpu/vk/eden/shader_recompiler/backend/spirv/emit_spirv_special.cpp').read_text(encoding='utf-8'),'void SetFixedPipelinePointSize(')
     fixture=r'''#include <array>

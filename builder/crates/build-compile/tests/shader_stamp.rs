@@ -14,6 +14,9 @@ fn tree(name: &str) -> PathBuf {
         ("vk_shader.cpp", "#include \"vk_state.h\"\nint shader;\n"),
         ("vk_bank.cpp", "int bank;\n"),
         ("vk_state.h", "struct State { int a; };\n"),
+        ("lsr_types.h", "struct LsrCaps { int a; };\n"),
+        ("vk_translate.h", "struct Translated;\n"),
+        ("lsr.h", "struct LsrApi;\n"),
         ("vk_menu.cpp", "int menu = 1;\n"),
     ] {
         let p = vk.join(rel);
@@ -35,13 +38,23 @@ fn the_stamp_covers_the_translator_and_nothing_else() {
         files(&vk).iter().map(|f| f.strip_prefix(&vk).unwrap().to_string_lossy().replace('\\', "/")).collect();
     assert_eq!(
         names,
-        ["compat/notes.txt", "eden/recompiler.cpp", "sirit/emit.h", "vk_shader.cpp", "vk_bank.cpp", "vk_state.h"]
+        [
+            "compat/notes.txt",
+            "eden/recompiler.cpp",
+            "sirit/emit.h",
+            "vk_shader.cpp",
+            "vk_bank.cpp",
+            "vk_state.h",
+            "lsr_types.h",
+            "vk_translate.h"
+        ]
     );
     let first = stamp(&vk).unwrap();
     assert_eq!(first.len(), 16);
     assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
 
     assert_eq!(edit(&vk, "vk_menu.cpp", "int menu = 2;\n"), first, "vk_menu.cpp is not stamped");
+    assert_eq!(edit(&vk, "lsr.h", "struct LsrApi { int v; };\n"), first, "lsr.h, the Rust renderer's door, is not");
     let comment = "// the translator\nint translate(int x) {\n  return x + 1; /* one more */\n}\n";
     assert_eq!(edit(&vk, "eden/recompiler.cpp", comment), first, "comments and indentation are not code");
     let crlf = "int translate(int x) {\r\n    return x + 1;\r\n}\r\n";
@@ -52,5 +65,11 @@ fn the_stamp_covers_the_translator_and_nothing_else() {
     assert_ne!(changed, first, "a stamped file's code moves it");
     let notes = edit(&vk, "compat/notes.txt", "a b\n");
     assert_ne!(notes, changed, "a file that is not C, byte for byte");
-    assert_ne!(edit(&vk, "vk_state.h", "struct State { int a, b; };\n"), notes);
+    let state = edit(&vk, "vk_state.h", "struct State { int a, b; };\n");
+    assert_ne!(state, notes);
+    assert_ne!(
+        edit(&vk, "lsr_types.h", "struct LsrCaps { int a, b; };\n"),
+        state,
+        "what the translator is told moves it"
+    );
 }

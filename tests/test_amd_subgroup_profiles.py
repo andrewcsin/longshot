@@ -18,6 +18,7 @@ FIXTURE = r'''
 #include <cstdlib>
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/stage.h"
+#include "lsr_types.h"
 
 enum VkShaderStageFlagBits : uint32_t {
     VK_SHADER_STAGE_VERTEX_BIT = 1,
@@ -37,6 +38,11 @@ constexpr VkBool32 VK_FALSE = 0;
 enum VkShaderFloatControlsIndependence { VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL = 1, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE = 2 };
 constexpr uint32_t VK_DRIVER_ID_AMD_PROPRIETARY = 1, VK_DRIVER_ID_MESA_RADV = 3;
 #define VK_MAKE_VERSION(major, minor, patch) ((((uint32_t)(major)) << 22U) | (((uint32_t)(minor)) << 12U) | ((uint32_t)(patch)))
+struct VkPhysicalDeviceLimits {
+    uint64_t minStorageBufferOffsetAlignment = 16;
+    uint32_t maxPerStageDescriptorSampledImages = 0, maxPerStageDescriptorSamplers = 0, maxPerStageResources = 0,
+             maxDescriptorSetSampledImages = 0, maxDescriptorSetSamplers = 0;   // (device_caps: handle tables, not read here)
+};
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0;
     uint32_t max_workgroup_subgroups = 32;   // (pins_32: 32-lane subgroups cover the 64 invocations profile_pinned assumes)
@@ -52,16 +58,30 @@ struct {
         // (make_profile: storage image and texel buffer arrays indexed nonuniformly where the GPU can)
         bool shaderStorageImageArrayNonUniformIndexing = true, shaderUniformTexelBufferArrayNonUniformIndexing = true,
              shaderStorageTexelBufferArrayNonUniformIndexing = true;
+        bool shaderSampledImageArrayNonUniformIndexing = true;
         VkBool32 shaderBufferInt64Atomics = 1;
     } vk12;
     bool float_atomic_add = false;
-    // (driverVersion: make_profile's RADV mesh workaround, need_mesh_num_workgroups, reads it)
-    struct { uint32_t driverVersion = 0; struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
-    // (device_policy.h, as make_profile reads it: the long warp path where a subgroup can have more than 32 lanes, the
-    // fragment shuffles' fallback on AMD's Windows driver, the gather offset. main() fills the first two by those rules,
-    // which tests/test_device_policy.py holds device_policy() to)
-    struct { bool warp64 = false, frag_shuffle_fallback = false, gather_offset = false; } policy;
+    bool native_mma = false, mesh_shader = false, mesh_fallback = false, task_mesh_fallback = false, mesh_only_fallback = false;
+    // (driverVersion: device_caps' RADV mesh workaround, mesh_num_workgroups, reads it)
+    struct { uint32_t driverVersion = 0; VkPhysicalDeviceLimits limits; } props;
+    // (device_policy.h, as make_profile reads it through device_caps: the long warp path where a subgroup can have more than
+    // 32 lanes, the fragment shuffles' fallback on AMD's Windows driver, the gather offset. main() fills the first two by those
+    // rules, which tests/test_device_policy.py holds device_policy() to)
+    struct {
+        bool warp64 = false, frag_shuffle_fallback = false, gather_offset = false, networks_left_out = false,
+             inline_deku_web_loads = false;
+    } policy;
 } dev;
+struct { int depth_minus_w() const { return 0; } } host_stand_in, *host = &host_stand_in;   // (device_caps: the host's depth mode)
+LsrCaps device_caps();
+namespace lsr {
+// (lsr::init(device_caps()) once a process, as vk_main.cpp create_device: here at the first profile, after main's dev)
+const LsrCaps& caps() {
+    static const LsrCaps given = device_caps();
+    return given;
+}
+}
 
 using Shader::Stage;
 using Id = uint32_t;
@@ -132,9 +152,11 @@ def main():
     args = parser.parse_args()
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
     warp = (VK / "eden/shader_recompiler/backend/spirv/emit_spirv_warp.cpp").read_text(encoding="utf-8")
-    stamp = section(shader, "    const uint32_t lanes[]", "    // (the records keep Shader::Info")
+    # (the lanes, and the two blocks after them that add nothing for this device: up to the simulated turf's)
+    stamp = section(shader, "    const uint32_t lanes[]", "    // (longshot: and simulated turf's lists left as the game has them")
     check_stamp = r'''
 void check_stamp(uint32_t size, uint32_t pinned, bool workaround, bool forced) {
+    const LsrCaps& c = lsr::caps();   // (translator_stamp's)
     bool added = false;
     const auto add = [&](const uint32_t* values, size_t bytes) {
         assert(bytes == 6 * sizeof(uint32_t));
@@ -151,14 +173,15 @@ void check_stamp(uint32_t size, uint32_t pinned, bool workaround, bool forced) {
     internal = (VK / "vk_internal.h").read_text(encoding="utf-8")
     fixture = (FIXTURE + section(internal, "inline bool pins_32(", "/// (longshot) Where a storage buffer binding starts")
                + section(internal, "inline uint64_t storage_binding_align()", "/// A range of guest memory")
-               + section(shader, "Shader::Profile make_profile(", "Shader::HostTranslateInfo host_info()")
-               + section(shader, "const Shader::Profile& profile()", "const std::vector<SharedCode>& codes_of(")
+               + section(shader, "LsrCaps device_caps() {", "\n}\n") + "\n}\n"
+               + section(shader, "Shader::Profile make_profile(", "Shader::HostTranslateInfo host_info(")
+               + section(shader, "bool caps_pins_32(", "const std::vector<SharedCode>& codes_of(")
                + section(warp, "Id HostThreadId(", "Id GuestLane(")
                + section(warp, "bool UseShuffleFallback(", "Id ShuffleAbsolute(") + check_stamp + CASES)
     with tempfile.TemporaryDirectory(prefix="longshot-subgroup-profile-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-I", str(VK / "eden"), "-I", str(ROOT / "gpu/third_party/suyu"),
+        subprocess.run([args.cxx, "-std=c++20", "-I", str(VK / "eden"), "-I", str(VK), "-I", str(ROOT / "gpu/third_party/suyu"),
                         str(cpp), "-o", str(exe)], check=True, timeout=60)
         # A fresh process per device: the real profiles are cached once for the selected GPU.
         # Inputs: default lanes, maximum lanes, pinned-stage mask, proprietary AMD driver.

@@ -52,6 +52,8 @@ def main():
     fixture = fixture.replace('/* POOL */', pool)
     fixture = fixture.replace('/* BEGIN */', block(draw, 'void draw_begin_recording(')).replace('/* DESCRIPTORS */', draw[start:end])
     fixture = fixture.replace('/* BANK_CACHE */', block(draw, 'struct BankCache {') + ';')
+    # (the bytes the branch binds of a bank: uniform_range's rule, which the shader translator's C interface reports too)
+    fixture = fixture.replace('/* BIND_BYTES */', block(draw, 'uint64_t uniform_bind_bytes('))
     fixture = fixture.replace('/* BANK_BRANCH */', block(block(draw, 'VkDescriptorBufferInfo uniform_range('), 'if (index == 0 || index == 2)'))
     cases = ['healthy', 'no-recording', 'initial-buffer', 'initial-map', 'initial-commit', 'pool-retry', 'parallel',
              'growth-buffer', 'growth-map', 'growth-commit', 'overflow', 'rounding', 'alignment-zero',

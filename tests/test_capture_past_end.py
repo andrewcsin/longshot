@@ -86,6 +86,14 @@ void logf(const char* fmt, ...) {
     logged.push_back(line);
 }
 struct { bool native_mma = false; } dev;
+// (parse_code reads the device's matrix multiplies from the translator's caps, vk_translate.h lsr::caps; dev before that)
+namespace lsr {
+struct Caps { bool native_mma = false; };
+const Caps& caps() {
+    static const Caps given;
+    return given;
+}
+}
 
 @CONSTANTS@
 @HASH_BYTES@

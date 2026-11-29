@@ -49,19 +49,30 @@ constexpr uint32_t VK_SHADER_STAGE_VERTEX_BIT = 0x1, VK_SHADER_STAGE_TESSELLATIO
                    VK_SHADER_STAGE_MESH_BIT_EXT = 0x80;
 enum VkShaderFloatControlsIndependence { VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_32_BIT_ONLY = 0,
                                          VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL = 1, VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE = 2 };
+// (the descriptor limits device_caps reads for the handle tables, which make_profile does not use)
+struct VkPhysicalDeviceLimits {
+    uint64_t minStorageBufferOffsetAlignment = 16;
+    uint32_t maxPerStageDescriptorSampledImages = 0, maxPerStageDescriptorSamplers = 0, maxPerStageResources = 0,
+             maxDescriptorSetSampledImages = 0, maxDescriptorSetSamplers = 0;
+};
+// (since lsr.h, make_profile takes the caps device_caps fills from this, so the fields device_caps reads are here too)
 struct {
-    uint32_t subgroup_max = 32, driver_id = 0;
-    bool float_atomic_add = false;
+    uint32_t subgroup_max = 32, driver_id = 0, sg32_stages = 0, max_workgroup_subgroups = 32;
+    bool float_atomic_add = false, native_mma = false;
     struct {
         bool shaderFloat16 = true;
         VkBool32 shaderBufferInt64Atomics = 1;
+        bool shaderSampledImageArrayNonUniformIndexing = true;
         bool shaderStorageImageArrayNonUniformIndexing = false, shaderUniformTexelBufferArrayNonUniformIndexing = false,
              shaderStorageTexelBufferArrayNonUniformIndexing = false;
     } vk12;
-    // (driverVersion: make_profile's RADV mesh workaround, need_mesh_num_workgroups, reads it)
-    struct { uint32_t driverVersion = 0; struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
-    // (device_policy.h's fields make_profile reads: no long warp path, no fragment shuffle fallback, no gather offset)
-    struct { bool warp64 = false, frag_shuffle_fallback = false, gather_offset = false; } policy;
+    // (driverVersion: the RADV mesh workaround, need_mesh_num_workgroups, reads it)
+    struct { uint32_t driverVersion = 0; VkPhysicalDeviceLimits limits; } props;
+    // (device_policy.h's fields: no long warp path, no fragment shuffle fallback, no gather offset, NVIDIA's networks and loads)
+    struct {
+        bool warp64 = false, frag_shuffle_fallback = false, gather_offset = false, networks_left_out = false,
+             inline_deku_web_loads = true;
+    } policy;
     struct {
         VkShaderFloatControlsIndependence denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL,
                                           roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_ALL;
@@ -70,7 +81,13 @@ struct {
     } float_controls;
     VkShaderStageFlags subgroup_stages = 0xff;
     bool mesh_shader = true;   // (native task and mesh shaders: translator_stamp counts their subgroup stages)
+    bool mesh_fallback = false, task_mesh_fallback = false, mesh_only_fallback = false;
 } dev;
+// (device_caps asks the host its depth mode)
+struct FixtureHost {
+    int (*depth_minus_w)();
+};
+const FixtureHost fixture_host{[] { return 1; }}, *const host = &fixture_host;
 
 #include "nonuniform_profile.inc"   // (storage_binding_align, make_profile, profile(), stamp_section and STAMP_SECTION)
 
@@ -239,7 +256,7 @@ int main(int argc, char** argv) {
         dev.vk12.shaderStorageImageArrayNonUniformIndexing = device.storage_image;
         dev.vk12.shaderUniformTexelBufferArrayNonUniformIndexing = device.uniform_texel_buffer;
         dev.vk12.shaderStorageTexelBufferArrayNonUniformIndexing = device.storage_texel_buffer;
-        const Profile device_profile{make_profile()};
+        const Profile device_profile{PROFILE_OF_DEV()};
         current_profile = &device_profile;
         std::string words;
         stamp_section([&words](const void* data, size_t bytes) {

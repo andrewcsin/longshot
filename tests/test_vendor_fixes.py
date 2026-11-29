@@ -118,7 +118,9 @@ def check_source():
         if text not in cut(coop, "void coopmat_init() {"):
             raise SystemExit("FAIL: coopmat_init does not set %s" % text)
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
-    if "p.need_gather_subpixel_offset = dev.policy.gather_offset;" not in cut(shader, "Shader::Profile make_profile() {"):
+    # (the policy's gather offset reaches make_profile through the translator's caps: device_caps copies it)
+    if "c.gather_offset = dev.policy.gather_offset" not in cut(shader, "LsrCaps device_caps() {") or \
+            "p.need_gather_subpixel_offset = c.gather_offset != 0;" not in cut(shader, "Shader::Profile make_profile(const LsrCaps& c) {"):
         raise SystemExit("FAIL: make_profile does not set the gather offset")
     stamp = cut(shader, "uint64_t translator_stamp() {")
     for text in ("fetch_bounds ? 16u : 0u", "nan_bits ? 32u : 0u", "profile().need_gather_subpixel_offset ? 64u : 0u",

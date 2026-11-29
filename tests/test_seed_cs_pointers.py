@@ -70,10 +70,16 @@ int main() {
         if got.returncode or got.stdout.strip() != "ok":
             raise SystemExit("seed_cs_buffer_word:\n" + got.stdout + got.stderr)
     shader = SHADER.read_text(encoding="utf-8")
-    ask = block(shader, "bool IsCbufStorageBufferPointer(u32 index, u32 offset) override {")
+    # (Env asks the draw's LsrEnv, which for the C++ renderer is StateEnv over the NVN state: its cbuf_is_storage_pointer,
+    # stage 5 the compute stage)
+    env = block(shader, "bool IsCbufStorageBufferPointer(u32 index, u32 offset) override {")
+    if "draw.cbuf_is_storage_pointer(draw.ctx, (uint32_t)nvn.stage, index, offset)" not in env or \
+            "return {const_cast<StateEnv*>(this), read_cbuf, texture_type, texture_is_integer, cbuf_is_storage_pointer};" not in shader:
+        raise SystemExit("IsCbufStorageBufferPointer does not ask the NVN state's answer")
+    ask = block(shader, "static uint32_t cbuf_is_storage_pointer(void* ctx, uint32_t stage, uint32_t index, uint32_t offset) {")
     seed = ask.find("seed_cs_buffer_word(offset)")
-    read = ask.find("ReadCbufValue(")
-    if seed < 0 or read < 0 or seed > read or "seed_cs_control" not in ask[:seed]:
+    read = ask.find("word(s, stage, index, offset)")
+    if seed < 0 or read < 0 or seed > read or "seed_cs_control && stage == 5" not in ask[:seed]:
         raise SystemExit("IsCbufStorageBufferPointer does not answer the seed's compute programs from their layout before reading c0")
     print("PASS: the seed's compute programs take c0's buffer table entries for pointers, and nothing else")
 

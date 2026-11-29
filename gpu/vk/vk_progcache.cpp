@@ -81,7 +81,23 @@ static_assert(std::is_same_v<decltype(Program::workgroup), std::array<uint32_t, 
 /// The program cache's stamp for this translator had its format been `format`
 uint64_t program_cache_stamp_of(uint32_t format) {
     uint64_t h = translator_stamp();
-    for (size_t i = 0; i < sizeof format; i++) h = (h ^ ((const uint8_t*)&format)[i]) * 1099511628211ull;
+    const auto add = [&h](const void* d, size_t n) {
+        for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)d)[i]) * 1099511628211ull;
+    };
+    add(&format, sizeof format);
+    // (the records keep Shader::Info as it lies in memory (put_info): a cache written by another C++ library (the MSVC build's,
+    // then the llvm-mingw one's libc++) has other layouts, and reading it crashed at start. The library and the sizes, so it
+    // starts again. Here, not in translator_stamp: they are this file's record layout, not what a program translates to)
+    const uint32_t abi[] = {(uint32_t)sizeof(Shader::Info), (uint32_t)sizeof(Program), (uint32_t)sizeof(std::vector<uint32_t>),
+#if defined(_LIBCPP_VERSION)
+                            1u, (uint32_t)_LIBCPP_VERSION
+#elif defined(_MSVC_STL_VERSION)
+                            2u, (uint32_t)_MSVC_STL_VERSION
+#else
+                            3u, 0u
+#endif
+    };
+    add(abi, sizeof abi);
     return h;
 }
 
@@ -1441,7 +1457,7 @@ void program_cache_borrow(uint64_t key, const std::function<void(Program&)>& fn)
 }
 
 // (longshot) Which programs' graphics modules program_cache_drop_modules let go, and which of those did not make again: kept
-// here and not in Program, whose size is part of the translator's stamp (vk_shader.cpp translator_stamp, abi[]): members added
+// here and not in Program, whose size is part of the program cache's stamp (program_cache_stamp_of, abi[]): members added
 // there made every player prepare every shader again at the first start after the update (251.6 s on a Steam Deck). By key and
 // variant, with the program let go beside them: one borrowed for the prepare (program_cache_borrow) has the same key and
 // variant as the one in play, and its own modules. The programs in play live for the session, so an entry does not outlive

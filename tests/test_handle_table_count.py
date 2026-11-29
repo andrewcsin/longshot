@@ -169,6 +169,8 @@ def main():
     root = a.source_root
     info_h = (root / 'gpu/vk/eden/shader_recompiler/shader_info.h').read_text(encoding='utf-8')
     shader = (root / 'gpu/vk/vk_shader.cpp').read_text(encoding='utf-8')
+    table_h = root / 'gpu/vk/vk_handle_table.h'   # (where the rule is shared with the C interface's eval_handles)
+    table = table_h.read_text(encoding='utf-8') if table_h.exists() else ''
     # (the count's two functions are cut where the source has them: without them stage_handles is main's, and the check
     # fails on the leftovers, which is the bug)
     optional = [block(shader, sig) for sig in ('uint32_t handle_table_live(', 'bool handle_table_count_on()') if sig in shader]
@@ -182,6 +184,9 @@ def main():
         block(shader, 'uint64_t stage_storage_base('),
         block(shader, 'uint32_t stage_storage_word('),
         *optional,
+        *([block(table, 'template <typename Read>\nclass HandleCbufWords {') + ';',
+           block(table, 'template <typename ReadCbuf, typename ReadStorage, typename BaseOf, typename Header>\n'
+                        'uint32_t eval_handle_table(')] if table else []),
         # (vk_shader.h's default for the program key, where the source's stage_handles takes one; main's has five arguments)
         *(['void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key = 0);']
           if 'uint64_t key)' in block(shader, 'void stage_handles(').split('{', 1)[0] else []),

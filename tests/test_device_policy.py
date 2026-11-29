@@ -784,21 +784,32 @@ def check_source():
     # (the translation's own rules are read from the policy by vk_shader.cpp, and by no other file of the stamp. A rule
     # changed in device_policy.h does not change LONGSHOT_SHADER_STAMP, so it reaches the program cache only through the
     # values translator_stamp folds: each field vk_shader.cpp reads is folded there, itself or as the profile's value
-    # made from it and its switch)
+    # made from it and its switch. vk_shader.cpp's device_caps copies each into the translator's caps, LsrCaps, which
+    # vk_main.cpp's create_device gives lsr::init; the translation and translator_stamp read them there, lsr::caps())
     folded = {
-        "warp64": ("p.warp_size_potentially_larger_than_guest = dev.policy.warp64;",
+        "warp64": ("c.warp64 = dev.policy.warp64",
+                   "p.warp_size_potentially_larger_than_guest = c.warp64 != 0;",
                    "profile().warp_size_potentially_larger_than_guest ? 1u : 0u"),
-        "frag_shuffle_fallback": ("p.has_broken_spirv_fragment_shuffle = dev.policy.frag_shuffle_fallback;",
+        "frag_shuffle_fallback": ("c.frag_shuffle_fallback = dev.policy.frag_shuffle_fallback",
+                                  "p.has_broken_spirv_fragment_shuffle = c.frag_shuffle_fallback != 0;",
                                   "profile().has_broken_spirv_fragment_shuffle ? 1u : 0u"),
-        "gather_offset": ("p.need_gather_subpixel_offset = dev.policy.gather_offset;",
+        "gather_offset": ("c.gather_offset = dev.policy.gather_offset",
+                          "p.need_gather_subpixel_offset = c.gather_offset != 0;",
                           "profile().need_gather_subpixel_offset ? 64u : 0u"),
-        "inline_deku_web_loads": ("vrt.inline_global_128_loads = dev.policy.inline_deku_web_loads && vsc->key == kDekuWebVertexCode;",
-                                  "dev.policy.inline_deku_web_loads ? 1u : 0u"),
-        "networks_left_out": ("(Shader::Backend::SPIRV::mma_software || (dev.policy.networks_left_out && "
+        "inline_deku_web_loads": ("c.inline_global_loads = dev.policy.inline_deku_web_loads",
+                                  "vrt.inline_global_128_loads = c.inline_global_loads && ",
+                                  "c.inline_global_loads ? 1u : 0u"),
+        "networks_left_out": ("c.matrix_runs_slowly = dev.policy.networks_left_out",
+                              "(Shader::Backend::SPIRV::mma_software || (c.matrix_runs_slowly && "
                               "!(Shader::Backend::SPIRV::mma_wmma16 && "
                               "Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program))))",
-                              "dev.policy.networks_left_out ? 1u : 0u"),
+                              "c.matrix_runs_slowly ? 1u : 0u"),
     }
+    # (the device's caps, with how it multiplies from coopmat_init's decision: lsr.h version 4's LsrMma)
+    create = block(main, "bool create_device() {")
+    if not all(s in create for s in ("LsrCaps caps = device_caps();", "caps.mma = coopmat_caps();", "lsr::init(caps)")):
+        raise SystemExit("FAIL: create_device does not give the translator the device's caps "
+                         "(device_caps() with coopmat_caps() as its mma, to lsr::init)")
     for path in stamp_files(VK):
         text = Path(path).read_text(encoding="utf-8", errors="replace")
         if Path(path).name == "device_policy.h":
@@ -811,11 +822,18 @@ def check_source():
         if "dev.facts" in text:
             raise SystemExit("FAIL: vk_shader.cpp reads the device's facts: a rule by them is device_policy.h's")
         stamp = block(text, "uint64_t translator_stamp() {")
+        if "const LsrCaps& c = lsr::caps();" not in stamp:
+            raise SystemExit("FAIL: translator_stamp does not fold the caps the translation is made for (lsr::caps())")
+        caps = block(text, "LsrCaps device_caps() {")
         read = sorted(set(re.findall(r"dev\.policy\.(\w+)", text)))
         if read != sorted(folded):
             raise SystemExit("FAIL: vk_shader.cpp reads the policy's %s and the check knows %s: a field the translation reads "
                              "is folded into translator_stamp and named here" % (", ".join(read), ", ".join(sorted(folded))))
-        for name, (site, fold) in folded.items():
+        if "dev.policy" in text.replace(caps, ""):
+            raise SystemExit("FAIL: vk_shader.cpp reads the policy outside device_caps: the translation reads it from its caps")
+        for name, (copy, site, fold) in folded.items():
+            if copy not in caps:
+                raise SystemExit("FAIL: device_caps no longer has %s" % copy)
             if site not in text:
                 raise SystemExit("FAIL: vk_shader.cpp no longer has %s" % site)
             if fold not in stamp:

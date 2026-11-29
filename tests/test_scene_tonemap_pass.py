@@ -58,7 +58,9 @@ def wiring():
             fails.append("graphics_key(%s) without the tone mapper" % args)
     if shader.count("p->scene_tonemap = ") < 2:
         fails.append("a program made without its scene_tonemap")
-    if "if (p.scene_tonemap) {" not in shader or "SceneToneMapPass(fs->program)" not in shader:
+    # (translate_with tells the translation in its request, LSR_SCENE_TONEMAP; translate_program runs the pass by it)
+    if "(p.scene_tonemap ? LSR_SCENE_TONEMAP : 0u)" not in shader or "if (req.flags & LSR_SCENE_TONEMAP) {" not in shader \
+            or "SceneToneMapPass(fs->program)" not in shader:
         fails.append("translate_into does not run the pass for p.scene_tonemap")
     guard = shader.find("Shader::Optimization::GuardFragmentOutputs(fs->program")
     if not (0 <= shader.find("SceneToneMapPass(fs->program)") < guard):

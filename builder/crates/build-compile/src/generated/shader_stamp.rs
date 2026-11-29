@@ -4,7 +4,11 @@
 //! change a translated program and nothing else:
 //!
 //! - `gpu/vk/eden`, `gpu/vk/sirit`, `gpu/vk/compat`, every file: the recompiler, the SPIR-V emitter, what they build with;
-//! - `vk_shader.cpp` (what drives them), `vk_bank.cpp` (the constant banks they read), `vk_state.h` (what those read).
+//! - `vk_shader.cpp` (what drives them), `vk_bank.cpp` (the constant banks they read), `vk_state.h` (what those read);
+//! - `lsr_types.h`, `vk_translate.h`: what the translator is told (the GPU's caps, a program's request, the questions it
+//!   asks the draw) and what it gives back, the types both renderers translate through. Not `lsr.h` and `vk_lsr.cpp`, the C
+//!   interface over them for the Rust renderer: the C++ renderer never calls it, and its growth must not make every
+//!   player translate again.
 //!
 //! A C or C++ file is stamped by its tokens ([`normal`]): its comments, blank lines and indentation leave the stamp as
 //! it is, as they leave the compiled translator. Any other file, and one the scanner is not sure of, byte for byte, so a
@@ -15,7 +19,7 @@ use build_core::{IoContext, Result};
 use std::path::{Path, PathBuf};
 
 const DIRS: [&str; 3] = ["eden", "sirit", "compat"];
-const FILES: [&str; 3] = ["vk_shader.cpp", "vk_bank.cpp", "vk_state.h"];
+const FILES: [&str; 5] = ["vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "lsr_types.h", "vk_translate.h"];
 const C_FAMILY: [&str; 9] = [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".inl"];
 /// Before a normal form in the hash, so it is never taken for a file's bytes.
 const NORMAL_TAG: &[u8] = b"\0tokens 1\0";

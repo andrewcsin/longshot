@@ -34,6 +34,7 @@ FIXTURE = r'''
 #include <cstdlib>
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/stage.h"
+#include "lsr_types.h"
 
 enum VkShaderStageFlagBits : uint32_t {
     VK_SHADER_STAGE_VERTEX_BIT = 1,
@@ -56,6 +57,11 @@ enum VkShaderFloatControlsIndependence {
 };
 constexpr uint32_t VK_DRIVER_ID_AMD_PROPRIETARY = 1, VK_DRIVER_ID_MESA_RADV = 3;
 #define VK_MAKE_VERSION(major, minor, patch) ((((uint32_t)(major)) << 22U) | (((uint32_t)(minor)) << 12U) | ((uint32_t)(patch)))
+struct VkPhysicalDeviceLimits {
+    uint64_t minStorageBufferOffsetAlignment = 16;
+    uint32_t maxPerStageDescriptorSampledImages = 0, maxPerStageDescriptorSamplers = 0, maxPerStageResources = 0,
+             maxDescriptorSetSampledImages = 0, maxDescriptorSetSamplers = 0;   // (device_caps: handle tables, not read here)
+};
 struct {
     uint32_t sg32_stages = 0, subgroup_size = 32, subgroup_max = 32, driver_id = 0, max_workgroup_subgroups = 32;
     VkShaderStageFlags subgroup_stages = 0;
@@ -70,13 +76,27 @@ struct {
         bool shaderFloat16 = true;
         bool shaderStorageImageArrayNonUniformIndexing = true, shaderUniformTexelBufferArrayNonUniformIndexing = true,
              shaderStorageTexelBufferArrayNonUniformIndexing = true;
+        bool shaderSampledImageArrayNonUniformIndexing = true;
         VkBool32 shaderBufferInt64Atomics{};
     } vk12;
     bool float_atomic_add = false;
-    // (driverVersion: make_profile's RADV mesh workaround, need_mesh_num_workgroups, reads it)
-    struct { uint32_t driverVersion = 0; struct { uint64_t minStorageBufferOffsetAlignment = 16; } limits; } props;
-    struct { bool gather_offset = false, warp64 = false, frag_shuffle_fallback = false; } policy;
+    bool native_mma = false, mesh_shader = false, mesh_fallback = false, task_mesh_fallback = false, mesh_only_fallback = false;
+    // (driverVersion: device_caps' RADV mesh workaround, mesh_num_workgroups, reads it)
+    struct { uint32_t driverVersion = 0; VkPhysicalDeviceLimits limits; } props;
+    struct {
+        bool gather_offset = false, warp64 = false, frag_shuffle_fallback = false, networks_left_out = false,
+             inline_deku_web_loads = false;
+    } policy;
 } dev;
+struct { int depth_minus_w() const { return 0; } } host_stand_in, *host = &host_stand_in;   // (device_caps: the host's depth mode)
+LsrCaps device_caps();
+namespace lsr {
+// (lsr::init(device_caps()) once a process, as vk_main.cpp create_device: here at the first profile, after main's dev)
+const LsrCaps& caps() {
+    static const LsrCaps given = device_caps();
+    return given;
+}
+}
 '''
 
 CASES = r'''
@@ -128,12 +148,14 @@ def main():
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
     internal = (VK / "vk_internal.h").read_text(encoding="utf-8")
     fixture = (FIXTURE + between(internal, "inline bool pins_32(" if "inline bool pins_32(" in internal else "inline uint64_t storage_binding_align()", "/// A range of guest memory")
-               + between(shader, "Shader::Profile make_profile(", "Shader::HostTranslateInfo host_info()")
-               + between(shader, "const Shader::Profile& profile()", "/// The profile of a graphics stage") + CASES)
+               # (the device as the translator is told it, device_caps, which make_profile and the profiles read: lsr::caps())
+               + between(shader, "LsrCaps device_caps() {", "\n}\n") + "\n}\n"
+               + between(shader, "Shader::Profile make_profile(", "Shader::HostTranslateInfo host_info(")
+               + between(shader, "bool caps_pins_32(", "/// The profile of a graphics stage") + CASES)
     with tempfile.TemporaryDirectory(prefix="longshot-profile-caps-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-I", str(VK / "eden"), "-I", str(ROOT / "gpu/third_party/suyu"),
+        subprocess.run([args.cxx, "-std=c++20", "-I", str(VK / "eden"), "-I", str(VK), "-I", str(ROOT / "gpu/third_party/suyu"),
                         str(cpp), "-o", str(exe)], check=True, timeout=60)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_")}
         # (a fresh process per device: the profiles are made once. Inputs: the float controls, 64-bit atomics and supportedStages)

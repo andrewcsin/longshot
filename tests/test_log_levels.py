@@ -82,6 +82,7 @@ std::string got;
 struct Host { void (*log)(const char*); };
 const Host the_host{[](const char* line) { got = line; }};
 const Host* host = &the_host;
+%(log_sink)s
 %(vlogf)s
 %(logf)s
 %(logf_at)s
@@ -124,6 +125,13 @@ int main() {
     want(got, "y", "renderer: logf_at info is untagged");
     logf_at((LogLevel)42, "z");
     want(got, "z", "renderer: a level out of range is info");
+    // (no renderer of this library: the translator's lines go to the sink another renderer set, tagged the same)
+    host = nullptr;
+    logf_at(log_trace, "dropped");
+    want(got, "z", "renderer: no host and no sink: the line is dropped");
+    log_sink_set([](void* ctx, const char* line) { *static_cast<std::string*>(ctx) = line; }, &got);
+    logf_at(log_trace, "vk: program %%016llx not translated", 0x95fca6f01e3030aull);
+    want(got, "[trace] vk: program 095fca6f01e3030a not translated", "renderer: no host: the sink, tagged");
     if (!fails) std::printf("PASS: the log's levels\n");
     return fails != 0;
 }
@@ -143,6 +151,8 @@ def main():
                    "tag": block(thread, "static const char *log_level_tag(int level) {"),
                    "hos_vlog": block(thread, "static void hos_vlog(int level, const char *fmt, va_list ap) {"),
                    "enum": statement(internal, "enum LogLevel"),
+                   # (the sink, its pair published whole, and log_sink_set: what comes before vlogf)
+                   "log_sink": vk_main[vk_main.index("// (log_sink_set: set once"):vk_main.index("static void vlogf(")],
                    "vlogf": block(vk_main, "static void vlogf("),
                    "logf": block(vk_main, "void logf(const char* fmt, ...) {"),
                    "logf_at": block(vk_main, "void logf_at(LogLevel level, const char* fmt, ...) {")}
@@ -157,9 +167,14 @@ def main():
             raise SystemExit("FAIL: the log's levels")
     # (the shader's catch: the network left out is told apart from a failure, at trace, on a count of its own: st_left_out, which
     # also counts the ones past its 30 lines, tests/test_not_translated_counts.py)
+    # (lsr::translate tells it apart, as its outcome LeftOut; translate_with logs and counts by the outcome)
+    told = block(shader[shader.index("Translated translate(const LsrRequest& req, const Stages& in, const LsrEnv& draw) {"):],
+                 "catch (const std::exception& e) {")
+    if "out.outcome = !strcmp(e.what(), network_left_out) ? Outcome::LeftOut : Outcome::Failed;" not in told:
+        raise SystemExit("FAIL: a network left out is not told apart from a failure")
     catch = shader[shader.index("// (a network left out on purpose is a trace line, counted apart"):]
     catch = catch[:catch.index("st_translate_ns")]
-    if "strcmp(e.what(), network_left_out)" not in catch or "!trial && st_left_out++ < kFailNamed) logf_at(log_trace" not in catch:
+    if "if (t.outcome == lsr::Outcome::LeftOut) {" not in catch or "!trial && st_left_out++ < kFailNamed) logf_at(log_trace" not in catch:
         raise SystemExit("FAIL: a network left out is not a trace line counted apart")
     if 'throw std::runtime_error(network_left_out);' not in shader:
         raise SystemExit("FAIL: the network left out is not thrown with the text the catch compares")

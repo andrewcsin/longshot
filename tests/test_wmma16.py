@@ -62,7 +62,10 @@ def wiring():
     need("(mma_wmma16 ? 65536u : 0u)" in shader and "(mma_wmma16_fast ? 131072u : 0u)" in shader and
          "(mma_wmma16 && mma_wmma16_fused ? 262144u : 0u)" in shader,
          "the program cache's stamp does not tell WMMA16 programs apart")
-    gate_line = [l for l in shader.split("\n") if "dev.policy.networks_left_out &&" in l and "network_left_out" not in l]
+    # (the policy's networks_left_out, as the translator's caps have it: device_caps copies it)
+    need("c.matrix_runs_slowly = dev.policy.networks_left_out" in block(shader, "LsrCaps device_caps() {"),
+         "the translator is not told which GPUs leave the networks out")
+    gate_line = [l for l in shader.split("\n") if "c.matrix_runs_slowly &&" in l and "network_left_out" not in l]
     need(len(gate_line) == 1, "the network gate was not found (%d)" % len(gate_line))
     need("Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program)" in gate_line[0],
          "a network the WMMA16 tiles do not run is kept on AMD, and compiled as the software multiply the gate leaves out")

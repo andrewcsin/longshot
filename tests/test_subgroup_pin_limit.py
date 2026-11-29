@@ -27,6 +27,7 @@ HEAD = r'''
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include "lsr_types.h"   // (pins_32's rule: lsr_pins_32, the translator's too)
 using VkShaderStageFlags = uint32_t;
 using VkShaderStageFlagBits = uint32_t;
 constexpr uint32_t VK_SHADER_STAGE_VERTEX_BIT = 1, VK_SHADER_STAGE_FRAGMENT_BIT = 16, VK_SHADER_STAGE_COMPUTE_BIT = 32,
@@ -132,12 +133,22 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-subgroup-pin-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", str(cpp), "-o", str(exe)], check=True, timeout=120)
+        subprocess.run([args.cxx, "-std=c++20", "-I", str(VK), str(cpp), "-o", str(exe)], check=True, timeout=120)
         subprocess.run([str(exe)], check=True, timeout=30)
     # (the translator is told the same: a compute program its pipeline does not pin is not translated for 32 lanes)
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
     assert "EmitSPIRV(profile_pinned(), rt, t->program, bindings)" not in shader, \
         "the compute translation takes the pinned profile whatever its workgroup"
+    # (the translator's profiles pin by the same rule, lsr_pins_32, over the caps device_caps copies from dev)
+    caps = block(shader, "LsrCaps device_caps() {")
+    assert "c.sg32_stages = dev.sg32_stages;" in caps and "c.max_workgroup_subgroups = dev.max_workgroup_subgroups;" in caps, \
+        "the translator is not told the pinned stages and maxComputeWorkgroupSubgroups"
+    assert "lsr_pins_32(c.sg32_stages, c.max_workgroup_subgroups, stage, invocations)" in block(shader, "bool caps_pins_32("), \
+        "the translator's profiles pin by another rule than the pipelines'"
+    assert "caps_pins_32(VK_SHADER_STAGE_COMPUTE_BIT, invocations) ? p : u" in block(shader, "const Shader::Profile& profile_pinned("), \
+        "a compute program its pipeline does not pin is translated for 32 lanes"
+    assert "lsr_pins_32(dev.sg32_stages, dev.max_workgroup_subgroups, stage, invocations)" in helper, \
+        "the pipelines' pins_32 is not lsr_pins_32"
     main_cpp = (VK / "vk_main.cpp").read_text(encoding="utf-8")
     assert "sc.maxComputeWorkgroupSubgroups" in main_cpp, "maxComputeWorkgroupSubgroups is never read"
     print("32-lane pins follow maxComputeWorkgroupSubgroups for compute, task and mesh stages ok")

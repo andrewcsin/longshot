@@ -362,6 +362,8 @@ def check_watchdog(cxx, tmp):
     internal = (ROOT / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
     pieces = [block(main, "int64_t steady_ms() {"), "std::atomic<int64_t> last_log_ms{0};\n",
               internal[internal.index("enum LogLevel"):internal.index(";", internal.index("enum LogLevel")) + 1],
+              # (the sink vlogf writes to with no host: the translator's lines for another renderer, log_sink_set)
+              main[main.index("// (log_sink_set: set once"):main.index("static void vlogf(")],
               block(main, "static void vlogf("), block(main, "void logf(const char* fmt, ...) {"), watch]
     exe = compile_run(cxx, "watchdog", WATCH_HEAD + "\n".join(pieces) + WATCH_MAIN, tmp)
     for case, code, need, never in (

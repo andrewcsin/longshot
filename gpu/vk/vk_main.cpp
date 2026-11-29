@@ -45,6 +45,7 @@
 #include "vk_progress.h"
 #include "vk_programs.h"
 #include "vk_progcache.h"   // (program_cache_publish: the prepare run's end)
+#include "vk_translate.h"   // (lsr::init, device_caps)
 #include "mesh_mode.h"
 #include "crash_markers.h"   // (mkwvk_close_asked: a close is not a crash)
 #include "prepare_journal.h"   // (kExitEntryLimit: the journalled preparation's exit status for one entry past its limit)
@@ -157,6 +158,18 @@ int64_t steady_ms() {
 }
 std::atomic<int> native_zstd_default{0};
 std::atomic<int64_t> last_log_ms{0};   // (when logf last wrote: the preparation's status line comes after a silence)
+// (log_sink_set: set once, before it is read by any thread that logs; the pair is published whole)
+struct LogSink {
+    void (*fn)(void* ctx, const char* line);
+    void* ctx;
+};
+static std::atomic<const LogSink*> log_sink{nullptr};
+void log_sink_set(void (*sink)(void* ctx, const char* line), void* ctx) {
+    static LogSink once;
+    if (!sink || log_sink.load(std::memory_order_acquire)) return;
+    once = {sink, ctx};
+    log_sink.store(&once, std::memory_order_release);
+}
 static void vlogf(LogLevel level, const char* fmt, std::va_list a) {
     static const char* const tags[] = {"[error] ", "[warn] ", "", "[debug] ", "[trace] "};
     char b[1024];
@@ -164,6 +177,7 @@ static void vlogf(LogLevel level, const char* fmt, std::va_list a) {
     std::vsnprintf(b + n, sizeof b - n, fmt, a);
     last_log_ms.store(steady_ms(), std::memory_order_relaxed);
     if (host) host->log(b);
+    else if (const LogSink* sink = log_sink.load(std::memory_order_acquire)) sink->fn(sink->ctx, b);
 }
 void logf(const char* fmt, ...) {
     std::va_list a;
@@ -1031,6 +1045,21 @@ bool create_device() {
     }
     if (dev.buffer_marker) buffer_markers_init();
     coopmat_init();
+    // (the translator told what this device is, after coopmat_init's settings: vk_translate.h. It refuses other caps than the
+    // first ones a process gave it, as its profiles are made once: then a renderer of another library translated here first)
+    // (its profiles would follow that GPU, the pipelines this one: the renderer declines, and the game does not go on with it)
+    LsrCaps caps = device_caps();
+    caps.mma = coopmat_caps();   // (and how it multiplies: coopmat_init's decision, the path taken only)
+    caps.table_loads = coopmat_table_loads();   // (and its guest page table's loads: lsr::init writes the value back)
+    caps.nan_guard = coopmat_nan_guard();       // (and the colour NaN guard, RX_VK_NAN_GUARD: written back the same way)
+    if (const char* why = lsr::mma_fault(caps)) {   // (coopmat_init's decision as the translator takes it: never, but not unseen)
+        logf_at(log_error, "vk: the shader translator refuses how this device multiplies (%s): the renderer does not start", why);
+        return false;
+    }
+    if (!lsr::init(caps)) {
+        logf_at(log_error, "vk: the shader translator was told another GPU before this one: the renderer does not start");
+        return false;
+    }
     reflex_device_created();
     dlssg_device_made();   // (longshot: Streamline's plugins are loaded now: their functions, vk_dlssg.cpp)
     antilag_device_created();

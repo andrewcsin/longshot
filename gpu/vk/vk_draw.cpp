@@ -43,6 +43,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
+#include "vk_descriptor_facts.h"   // (the descriptor rules this file gives the C interface)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -2186,17 +2187,22 @@ VkResult graphics_with(VkPipelineCache cache, const VkGraphicsPipelineCreateInfo
     return guarded_graphics_held(cache, ci, pl);
 }
 
-/// A target's write mask: the state's channel mask, nothing for a target the fragment shader leaves unwritten
-/// (Maxwell keeps its texels; Vulkan writes undefined values: TOTK's maxwell.md 1.1)
+/// The components of colour target i a fragment stage writes: none for a target it leaves unwritten (Maxwell keeps its
+/// texels; Vulkan writes undefined values: TOTK's maxwell.md 1.1), all four where the translation counted none
+uint32_t fragment_components(const Shader::Info& info, int i) {
+    if (i >= 8 || !info.stores_frag_color[i]) return 0;
+    const uint32_t written = info.frag_color_components[i];
+    return !written ? 0xFu : written;
+}
+/// A target's write mask: the state's channel mask, cut to the components the fragment shader writes ((amd-fix) Vulkan
+/// writes undefined values in the others, AMD its export registers' garbage: NaN and saturated pixels above OoT's
+/// horizon, which the bloom spread)
 uint32_t target_write_mask(const Program& p, const NvnState& s, int i) {
     const Stage* fs = nullptr;
     for (const Stage& st : p.stages)
         if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) fs = &st;
-    if (!fs || i >= 8 || !fs->info.stores_frag_color[i]) return 0;
-    // (amd-fix) and none of the components it does not write: Vulkan writes undefined values there, AMD its
-    // export registers' garbage (NaN and saturated pixels above OoT's horizon, which the bloom spread)
-    const uint32_t written = fs->info.frag_color_components[i];
-    return (s.chmask.mask >> (4 * i)) & 0xF & (!written ? 0xFu : (uint32_t)written);
+    const uint32_t components = fs ? fragment_components(fs->info, i) : 0;
+    return components ? (s.chmask.mask >> (4 * i)) & 0xF & components : 0;
 }
 /// (longshot) What target_write_mask reads of a program, as one word: whether its fragment stage stores each output and which
 /// components it writes of it (6 bits each). Two programs with the same word make the same masks from the same state
@@ -4119,6 +4125,12 @@ bool handle_is_storage_pointer(const Shader::Info& info, const Shader::TextureDe
     }
     return false;
 }
+/// Whether element k of a texture binds nothing: in a fragment stage only, its handle word is a storage buffer's address
+/// (handle_is_storage_pointer). Fragment stages only, the water's case: in other stages (the foliage culling's) the textures
+/// went missing and the foliage was culled whenever Link swung his sword
+bool binds_nothing(const Shader::Info& info, VkShaderStageFlags stage, const Shader::TextureDescriptor& d, uint32_t k) {
+    return stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k);
+}
 
 /// The view a texture handle samples (null: nothing resolves)
 /// The handles a recording resolved, with what they gave (draws bind the same textures again and again: the slot
@@ -4386,18 +4398,34 @@ float grass_reach() {
     const int v = menu_grass_distance();
     return v >= 0 && v < 4 ? times[v] : 1.0f;
 }
+/// The bytes of constant bank `index` a stage reads: the IR's usage, and the storage buffers' address words in it, which the
+/// global fallbacks read after that usage was collected
+uint32_t uniform_bytes_read(const Shader::Info& info, uint32_t index) {
+    uint32_t used = index < Shader::Info::MAX_CBUFS ? info.constant_buffer_used_sizes[index] : 0;
+    if (info.uses_global_memory)
+        for (const auto& d : info.storage_buffers_descriptors)
+            if (d.cbuf_index == index) used = std::max(used, Shader::SimTurfStorageOrig(d) + d.count * 16u);
+    return used;
+}
+/// The bytes a uniform binding of bank `index` binds, from the bytes the stage reads of it (uniform_bytes_read): of the
+/// driver's banks (0, 2) those, rounded up to 16, from 16 to 0xA00; of c1 (1) its constants (c1_size bytes), rounded up
+/// to 16, at least 16; of a game buffer (3..18) those, or all of it where the stage's usage is not known, within the
+/// buffer's bound_size, at least 16 and at most max_range. 0 for another bank
+uint64_t uniform_bind_bytes(uint32_t index, uint32_t used, uint64_t c1_size, uint64_t bound_size, uint64_t max_range) {
+    if (index == 0 || index == 2) return std::clamp<uint32_t>((used + 15) & ~15u, 16, 0xA00);
+    if (index == 1) return std::max<uint64_t>((c1_size + 15) & ~15ull, 16);
+    if (index < 3 || index >= 3 + 16) return 0;
+    const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(bound_size, 16);
+    return std::min<uint64_t>(std::min<uint64_t>(want, bound_size ? std::max<uint64_t>(bound_size, 16) : want), max_range);
+}
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
-    uint32_t used = index < Shader::Info::MAX_CBUFS ? st.info.constant_buffer_used_sizes[index] : 0;
-    // Global fallbacks read descriptor words added after the IR's constant-bank usage was collected.
-    if (st.info.uses_global_memory)
-        for (const auto& d : st.info.storage_buffers_descriptors)
-            if (d.cbuf_index == index) used = std::max(used, Shader::SimTurfStorageOrig(d) + d.count * 16u);
+    const uint32_t used = uniform_bytes_read(st.info, index);
     if (index == 0 || index == 2) {   // the driver's banks: only what the program reads of them
         FINE_SCOPE(FT_BANK);
         FINE_N(FC_BANK_CALLS, 1);
-        const uint32_t n = std::clamp<uint32_t>((used + 15) & ~15u, 16, 0xA00);
+        const auto n = static_cast<uint32_t>(uniform_bind_bytes(index, used, 0, 0, 0));
         BankCache& c = bank_cache()[index == 2][std::clamp(st.nvn_stage, 0, kNvnStages - 1)];
         if (index == 0 && st.nvn_stage == 5 && grid_patch_want) {   // an upload of its own, patched on the GPU
             const uint64_t at = stream_alloc(n, align);
@@ -4453,7 +4481,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_C1_CALLS, 1);
         const uintptr_t key = (uintptr_t)&st;
         auto it = cur->c1_at.find(key);
-        const uint64_t n = std::max<uint64_t>((st.c1.size() + 15) & ~15ull, 16);
+        const uint64_t n = uniform_bind_bytes(1, used, st.c1.size(), 0, 0);
         if (it != cur->c1_at.end()) return {it->second.first, it->second.second, n};
         const uint64_t at = stream_alloc(n, align);
         if (at == UINT64_MAX) return bi;
@@ -4467,9 +4495,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_UBO_CALLS, 1);
         const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
         if (!u.addr) return bi;
-        const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
-        const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
-                                              dev.props.limits.maxUniformBufferRange);
+        const uint64_t n = uniform_bind_bytes(index, used, 0, u.size, dev.props.limits.maxUniformBufferRange);
         {   // (the Grass distance row: grass_reach)
             uint16_t words[2];
             int power[2];
@@ -5149,8 +5175,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (Handle tables now give those samples their own textures: this is for what the translation still cannot
                 // compute per draw)
                 const uint32_t handle = is_table ? table[k]
-                                        : (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k))
-                                            ? 0u : handle_of(s, st, d, k);
+                                        : binds_nothing(info, st.vk_stage, d, k) ? 0u : handle_of(s, st, d, k);
                 desc_fp_note(handle);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 VkImageView view = VK_NULL_HANDLE;
@@ -10077,6 +10102,30 @@ bool movie_upscale(VkCommandBuffer cmd, uint32_t in_handle, uint32_t out_handle,
 // softer. The gameplay networks are never left out. RX_VK_NETWORK_KEEP=all: never
 std::atomic<bool> movie_networks_slow{false};
 bool gameplay_network(uint64_t key) { return key == 0xfd029a317a9a4b94ull || key == 0x9dc98871eb7fc101ull; }
+/// (longshot) Whether a vertex program's 128-bit global loads are inlined where the driver needs it (lsr_types.h
+/// LSR_INLINE_GLOBAL_LOADS; device_policy.h inline_deku_web_loads: NVIDIA): OoT's Deku Tree web, whose compiled vertex
+/// shader, with DontInline, takes the grid origin's load for the grid's dimensions in the coordinate clamps
+bool inline_global_loads_wanted(uint64_t vertex_key) { return vertex_key == 0xb449bcdb69b36a8aull; }
+/// (longshot) Whether the translator is to translate a compute program whose matrix multiplies run slowly on this device
+/// (lsr_types.h LSR_SLOW_MATRIX): OoT's gameplay networks, which its pictures cannot do without (left out, 9dc98871's 3D
+/// picture is black under the HUD); not its movie networks, which upscale_stub stands in for. RX_VK_NETWORK_KEEP=<program
+/// key prefixes, comma-separated> in place of the gameplay ones, "all": every one. Read once, after longshot_env.txt
+bool slow_matrix_wanted(uint64_t key) {
+    static const char* const set = getenv("RX_VK_NETWORK_KEEP");
+    static const std::string keep = set ? set : "";   // (a copy: the variable's own text may change after)
+    if (!set) return gameplay_network(key);
+    const std::string_view list{keep};
+    if (list == "all") return true;
+    char hex[24];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
+    for (size_t at = 0; at < list.size();) {
+        const size_t e = std::min(list.find(',', at), list.size());
+        const std::string_view k = list.substr(at, e - at);
+        if (!k.empty() && std::string_view{hex}.starts_with(k)) return true;
+        at = e + 1;
+    }
+    return false;
+}
 
 static movie_upscale_policy::Mode movie_upscale_mode() {
     // Read on first dispatch, after host/hos_main.c has loaded longshot_env.txt.
@@ -13418,4 +13467,18 @@ UniformUpload uniform_upload(uint64_t size) {
 }
 
 bool note_key_holds(const Program& p, const PipeNote& n) { return note_key_check(p, n); }   // (vk_pipelines.h)
+
+// (the descriptor rules above for the shader translator's C interface, vk_descriptor_facts.h: the same functions, not a copy)
+uint32_t descriptor_view_type(Shader::TextureType t) { return (uint32_t)view_type(t); }
+uint32_t descriptor_image_format(Shader::ImageFormat f) { return (uint32_t)image_format(f); }
+bool descriptor_binds_nothing(const Shader::Info& info, uint32_t vk_stage, const Shader::TextureDescriptor& d, uint32_t k) {
+    return binds_nothing(info, vk_stage, d, k);
+}
+uint32_t descriptor_uniform_bytes(const Shader::Info& info, uint32_t index) { return uniform_bytes_read(info, index); }
+uint64_t descriptor_uniform_bind_bytes(uint32_t bank, uint32_t bytes_read, uint64_t c1_size, uint64_t bound_size, uint64_t max_range) {
+    return uniform_bind_bytes(bank, bytes_read, c1_size, bound_size, max_range);
+}
+uint32_t descriptor_color_components(const Shader::Info& info, uint32_t target) {
+    return target < 8 ? fragment_components(info, static_cast<int>(target)) : 0;
+}
 } // namespace mkwvk

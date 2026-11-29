@@ -26,6 +26,7 @@
 //! unconfined. The plan's rules, the record's and the path form are host/sandbox_win_plan.h's, ported one for one
 //! (the C keeps the path form alone, for the game's file layer).
 
+pub mod env_line;
 pub mod plan;
 #[cfg(windows)]
 mod gather;

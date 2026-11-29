@@ -6,6 +6,7 @@
 //! environment and its file of switches.
 
 use super::plan::{self, Grants, Input};
+use super::env_line::{line_allowed, sandbox_own};
 use super::{Plan, path_norm};
 use std::path::{Path, PathBuf};
 
@@ -85,80 +86,6 @@ impl Env {
             }
         }
     }
-}
-
-/// The sandbox's own switches: from the real environment only (host/hos_main.c `env_sandbox_own`).
-fn sandbox_own(name: &str) -> bool {
-    matches!(
-        name,
-        "HOS_SANDBOX"
-            | "LONGSHOT_BUILDER_PIPES"
-            | "LONGSHOT_PADS_FD"
-            | "LONGSHOT_CRASH_BY_BUILDER"
-            | "LONGSHOT_CRASH_DUMP"
-            | "LONGSHOT_SANDBOX_NOTE"
-            | "LONGSHOT_SANDBOX_USER"
-            | "LONGSHOT_NUP_HANDLE"
-            | "LONGSHOT_SANDBOX_NEEDS"
-            | "LONGSHOT_SANDBOX_BY_BUILDER"
-            | "LONGSHOT_SANDBOX_PRIVATE"
-            | "LONGSHOT_LOG_PATH"
-    )
-}
-
-/// A player's longshot_env.txt line the game takes (host/hos_main.c `env_line_allowed`).
-fn line_allowed(name: &str, value: &str) -> bool {
-    let ours = ["RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"].iter().any(|p| name.starts_with(p));
-    if !ours || matches!(name, "HOS_ENV_FILE" | "SDL_DYNAMIC_API" | "HOS_CONTROL_PEER_SID") || sandbox_own(name) {
-        return false;
-    }
-    if name.starts_with("SDL_") && (name.contains("_LIB") || name.contains("GL_DRIVER")) {
-        return false;
-    }
-    if !name.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_') {
-        return false;
-    }
-    const BY_NAME: [&str; 27] = [
-        "HOS_AUDIO_DUMP",
-        "HOS_AUDIO_WB_DUMP",
-        "HOS_SHADER_DUMP",
-        "HOS_FS_OVERLAY",
-        "HOS_INPUT_LIVE",
-        "HOS_INPUT_SCRIPT",
-        "HOS_SAMPLE_ALL",
-        "HOS_SLOW_FRAMES",
-        "HOS_CHAIN",
-        "HOS_WATCH",
-        "HOS_CRASH_TEST",
-        "LONGSHOT_BUILDER_HOME",
-        "LONGSHOT_BUILDER_CHANNEL",
-        "LONGSHOT_DEV_MODS",
-        "LONGSHOT_PROFILE",
-        "LONGSHOT_SHADER_CACHE",
-        "RX_VK_SHOTS",
-        "RX_VK_SHOT_GO",
-        "RX_VK_FRAMELOG",
-        "RX_VK_HANG_DUMP",
-        "RX_VK_DUMP",
-        "RX_VK_DUMP_SPV",
-        "RX_VK_DUMP_MESH_SPV",
-        "RX_VK_DUMP_STAGES",
-        "RX_VK_DUMP_FAILED",
-        "RX_VK_IR",
-        "RX_VK_MENU_SCRIPT",
-    ];
-    let names_file = (name.len() > 5 && (name.ends_with("_FILE") || name.ends_with("_DIR")))
-        || matches!(name, "RX_VK_FRAME_LOG" | "HOS_PRESENT_TRACE")
-        || BY_NAME.contains(&name);
-    let v = value.as_bytes();
-    if name == "RX_VK_DLSS_DIR" {
-        return !(v.len() >= 2 && matches!(v[0], b'\\' | b'/') && matches!(v[1], b'\\' | b'/'));
-    }
-    if names_file {
-        return false;
-    }
-    let drive = v.len() >= 2 && v[0].is_ascii_alphabetic() && v[1] == b':';
-    !value.contains(['/', '\\']) && !drive && !value.starts_with('~') && value != "." && value != ".."
 }
 
 /// `p` made whole against `cwd`, as the game's `GetFullPathNameW` would (its working folder is the command's).

@@ -693,17 +693,22 @@ static int env_line_allowed(const char *name, const char *value) {
     for (const char *p = name; *p; p++)
         if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
     /* (longshot) the switches that name a file to write or a folder take no value here, not even a bare name: one
-       resolves in the game's folder (HOS_SAMPLE_FILE=longshot_vk.dll emptied the renderer) */
+       resolves in the game's folder (HOS_SAMPLE_FILE=longshot_vk.dll emptied the renderer). A path's is the real
+       environment's or the builder's alone: the Windows sandbox grants what it names (LONGSHOT_SHADER_STORE=... was the
+       game folder, written: GetFullPathNameW drops a name's trailing dots). build_core sandbox_windows/env_line.rs */
+    static const char *const tails[] = {"_FILE", "_DIR", "_DIRS", "_PATH", "_STORE", "_ROOT", "_HOME"};
     const size_t nl = strlen(name);
-    int names_file = (nl > 5 && (!strcmp(name + nl - 5, "_FILE") || !strcmp(name + nl - 4, "_DIR"))) ||
-                     !strcmp(name, "RX_VK_FRAME_LOG") || !strcmp(name, "HOS_PRESENT_TRACE");
+    int names_file = !strcmp(name, "RX_VK_FRAME_LOG") || !strcmp(name, "HOS_PRESENT_TRACE");
+    for (size_t i = 0; i < sizeof tails / sizeof *tails; i++)
+        names_file |= nl > strlen(tails[i]) && !strcmp(name + nl - strlen(tails[i]), tails[i]);
     /* (longshot) and the test switches whose value is a file or folder under another name (HOS_AUDIO_DUMP=image.bin
        overwrote the game's image), or that press buttons and menu keys on a timer (a shared file erased a save from
        the file select) */
     static const char *const by_name[] = {
         "HOS_AUDIO_DUMP", "HOS_AUDIO_WB_DUMP", "HOS_SHADER_DUMP", "HOS_FS_OVERLAY", "HOS_INPUT_LIVE",
-        "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "LONGSHOT_BUILDER_HOME",
-        "LONGSHOT_BUILDER_CHANNEL", "LONGSHOT_DEV_MODS", "LONGSHOT_PROFILE", "LONGSHOT_SHADER_CACHE",
+        "HOS_INPUT_SCRIPT", "HOS_SAMPLE_ALL", "HOS_SLOW_FRAMES", "HOS_CHAIN", "HOS_WATCH", "HOS_CRASH_TEST", "HOS_MOD_TESTS_OUT",
+        "LONGSHOT_BUILDER_HOME", "LONGSHOT_BUILDER_CHANNEL", "LONGSHOT_DEV_MODS", "LONGSHOT_PROFILE", "LONGSHOT_SHADER_CACHE",
+        "LONGSHOT_SHADER_STORE", "LONGSHOT_MOD_STORE",
         "RX_VK_SHOTS", "RX_VK_SHOT_GO",
         "RX_VK_FRAMELOG", "RX_VK_HANG_DUMP", "RX_VK_DUMP", "RX_VK_DUMP_SPV", "RX_VK_DUMP_MESH_SPV", "RX_VK_DUMP_STAGES",
         "RX_VK_DUMP_FAILED", "RX_VK_IR", "RX_VK_MENU_SCRIPT"};
@@ -713,7 +718,11 @@ static int env_line_allowed(const char *name, const char *value) {
         return !((value[0] == '\\' || value[0] == '/') && (value[1] == '\\' || value[1] == '/'));
     if (names_file) return 0;
     const int drive = ((value[0] | 0x20) >= 'a' && (value[0] | 0x20) <= 'z' && value[1] == ':');
-    return !strpbrk(value, "/\\") && !drive && value[0] != '~' && strcmp(value, ".") && strcmp(value, "..");
+    /* (nor a value Windows reads as a folder: one ending in a dot or a space is the name without them, ... the
+       current folder) */
+    const size_t vl = strlen(value);
+    const int dotted = vl && (value[vl - 1] == '.' || value[vl - 1] == ' ');
+    return !strpbrk(value, "/\\") && !drive && value[0] != '~' && !dotted;
 }
 static void load_longshot_env(void) {
     char path[HOS_PATH_CAP + 32];

@@ -104,6 +104,9 @@ pub struct Grants {
     pub full: bool,
     /// The grants added now are the builder's roots.
     serving: bool,
+    /// The game folder and the program folder, once the program's own ACL is added: no other ACL at, above or under
+    /// them (the container writing the exe, its DLLs or the image would run its code unconfined at the next start).
+    guard: Vec<String>,
 }
 
 impl Grants {
@@ -145,6 +148,10 @@ impl Grants {
                 &norm,
                 "the grants' record's folder, or one above it (the container must never write the record)",
             );
+            return;
+        }
+        if !self.serving && self.guard.iter().any(|x| under(&norm, x) || under(x, &norm)) {
+            self.drop_path(&norm, "the game's or the program's folder, or one above or under it (never an ACL of its own)");
             return;
         }
         let file = access.is_file();
@@ -325,6 +332,7 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         false,
         "the program (the exe and its DLLs, which Windows loads as the container)",
     );
+    p.guard = [Some(g), i.program_dir.as_deref()].into_iter().flatten().filter_map(path_norm).collect();
     if i.local_appdata.is_some() {
         for c in DRIVER_CACHES {
             p.add_in(i, i.local_appdata.as_deref(), c, Access::Write, true, "a driver's shader cache");
@@ -529,6 +537,63 @@ mod tests {
         i.nfc_dir = Some(r"C:\Users\p\AppData\Local\Longshot\sandbox".into());
         let (_, p) = plan(&i);
         assert!(p.find(r"C:\Users\p\AppData\Local\Longshot\sandbox").is_none() && !p.dropped.is_empty());
+    }
+
+    /// No ACL at, above or under the game folder or the program's but the program's own: a shader store, NFC or DLSS
+    /// folder there (`LONGSHOT_SHADER_STORE=...` made whole by Windows is the game folder) is dropped.
+    #[test]
+    fn no_acl_at_above_or_under_the_game_folder() {
+        for at in [
+            r"C:\Games\Longshot",
+            r"C:\Games",
+            r"C:\Games\Longshot\x",
+            r"C:\Games\Longshot\bin",
+            r"C:\Games\Longshot\bin\x",
+            r"C:\Games\Longshot\cache",
+        ] {
+            let mut i = layout();
+            i.shader_store = Some(at.into());
+            i.nfc_dir = Some(format!(r"{at}\nfc"));
+            i.dlss_dirs = vec![at.into()];
+            let (ok, p) = plan(&i);
+            assert!(ok, "{at}");
+            for g in p.live().filter(|g| !g.served) {
+                assert!(
+                    same(&g.path, r"C:\Games\Longshot\bin") && g.access == Access::Read
+                        || !(under(&g.path, r"C:\Games\Longshot") || under(r"C:\Games\Longshot", &g.path)),
+                    "{at}: an ACL {} on {}",
+                    g.access.name(),
+                    g.path
+                );
+            }
+            assert!(!p.dropped.is_empty(), "{at}: said");
+        }
+        // (a development build: the program folder is the game folder)
+        let mut i = layout();
+        i.program_dir = Some(r"C:\Games\Longshot".into());
+        i.shader_store = Some(r"C:\Games\Longshot".into());
+        let (_, p) = plan(&i);
+        let acl: Vec<_> = p.live().filter(|g| !g.served && same(&g.path, r"C:\Games\Longshot")).collect();
+        assert!(acl.len() == 1 && acl[0].access == Access::Read, "the program's read alone: {acl:?}");
+        // (the plan's own grants there stay: a portable user folder's, the settings', the organized diagnostics\, all
+        // the builder's roots, not ACLs)
+        let mut i = layout();
+        i.organized = true;
+        i.user_dir = Some(r"C:\Games\Longshot\user".into());
+        i.shader_store = Some(r"C:\Games\Longshot".into());
+        let (ok, p) = plan(&i);
+        assert!(ok);
+        for (d, a) in [
+            (r"C:\Games\Longshot\user", Access::Write),
+            (r"C:\Games\Longshot\cache", Access::Write),
+            (r"C:\Games\Longshot\diagnostics\logs", Access::Write),
+            (r"C:\Games\Longshot\diagnostics\bug-reports", Access::Write),
+            (r"C:\Games\Longshot\settings", Access::Write),
+            (r"C:\Games\Longshot\config\language.txt", Access::FileWrite),
+        ] {
+            let g = p.find(d).unwrap_or_else(|| panic!("{d} kept"));
+            assert!(g.access == a && g.served, "{d}");
+        }
     }
 
     #[test]

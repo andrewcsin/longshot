@@ -294,8 +294,9 @@ mod tests {
         let v = verify(&out, 4).unwrap();
         assert!(v.intact(), "{v:?}");
         assert_eq!(v.checked, 3);
-        assert!(v.extra.is_empty(), "{v:?}");
-        assert_eq!(v.excluded, ["cache/", "language.txt", "logs/", "longshot_options.ini", "mods/", "user/"]);
+        // (a leftover language.txt, a folder from before: no longer the player's, said as an extra and left as it is)
+        assert_eq!(v.extra, ["language.txt"], "{v:?}");
+        assert_eq!(v.excluded, ["cache/", "logs/", "longshot_options.ini", "mods/", "user/"]);
     }
 
     #[test]

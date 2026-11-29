@@ -1,7 +1,8 @@
 """The game's language is the player's, kept with their settings: game_language=<code> in the settings file (the profile's
 settings.ini: host/options_path.c), which an update or a rebuild never writes. language.txt, which every build writes into its
-game folder, is the language until the player chooses one. A player's report: "after an update the game is in English again",
-because the update wrote language.txt with the launcher's language over the one chosen in the game's menu.
+game folder by a build from before (none writes it now: the maintainer's call), is moved into the settings once. A player's
+report: "after an update the game is in English again", because the update wrote language.txt with the launcher's language over
+the one chosen in the game's menu.
 
 - host/nn_applet.c desired_language (what the game shows): HOS_LANGUAGE, else the settings' game_language, else language.txt,
   else English (US); a code any case, one the game does not have passed over;
@@ -12,7 +13,9 @@ because the update wrote language.txt with the launcher's language over the one 
   (a read-only file), the choice and the row put back, so the row never shows a language the next start would not have;
 - host/options_path.c: a profile's settings.ini that holds only game_language= (the launcher's Game language, written before the
   game ever started with that profile) is not yet the player's settings: the game folder's file from before is still copied in
-  once, and the choice is kept in it; a read of the game folder's file that fails part way writes nothing (copy_adding).
+  once, and the choice is kept in it; a read of the game folder's file that fails part way writes nothing (copy_adding); a
+  leftover language.txt (a folder built before) is moved into the settings once (hos_language_move): its language added as
+  game_language= when they have none, then the file removed. No language.txt is written at the start.
 
 Cut out of the real sources (tests/srccut.py) and compiled with stand-ins. No game: authored placeholder files only.
 
@@ -157,6 +160,7 @@ void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("log:
 int main(void) {
     hos_options_choose();
     hos_options_carry();
+    @MOVE@
     printf("file: %s\n", hos_options_file());
     return 0;
 }
@@ -273,6 +277,10 @@ def main():
         expect(got, "zh-Hans", "the settings' game_language over language.txt's en-US (what an update wrote)")
         expect("game_language" in out, True, "the log line says the language came from the settings' game_language")
         expect(shown("game_language=zh-hant\r\n")[0], "zh-Hant", "a code in any case, a CRLF line end")
+        txt.unlink()
+        options.unlink(missing_ok=True)
+        expect(line(run(host, str(fake_exe), T_OPTIONS=str(options)), "language"), "en-US", "no settings, no language.txt: English (US)")
+        expect(txt.exists(), False, "no language.txt is written at the start (no template: the language is the settings')")
         expect(shown("fps=60\n", language="fr")[0], "fr", "no game_language in the settings: language.txt's")
         expect(shown(None, language="fr")[0], "fr", "no settings file: language.txt's")
         expect(shown("game_language=xx\n", language="de")[0], "de", "a code the game does not have: passed over, language.txt's")
@@ -321,7 +329,8 @@ def main():
                "from before is kept, the row on it")
 
         # ---- host/options_path.c: a profile file with only the launcher's game_language= is not yet the player's settings
-        (tmp / "carry.c").write_text(CARRY)
+        has_move = "hos_language_move" in (ROOT / "host" / "options_path.h").read_text(encoding="utf-8")
+        (tmp / "carry.c").write_text(CARRY.replace("@MOVE@", "hos_language_move();" if has_move else ""))
         carry = tmp / ("carry" + (".exe" if WINDOWS else ""))
         if WINDOWS:
             subprocess.run(cc + ["-std=gnu11", "-I", str(ROOT / "host"), "-I", str(ROOT / "game"), str(ROOT / "host" / "options_path.c"),
@@ -354,6 +363,33 @@ def main():
                "the carry: a profile settings file that cannot be read is left alone, no copy tried (log: %r)" % logs)
         expect((prof / "settings.ini").is_dir(), True, "the carry: the unreadable profile file is still there")
         (prof / "settings.ini").rmdir()
+
+        # ---- host/options_path.c hos_language_move: a leftover language.txt (a folder built before) moved into the settings once
+        leftover = cgame / "language.txt"
+        if not has_move:
+            bad.append("the move: host/options_path.c has no hos_language_move (a leftover language.txt moved into the settings)")
+        else:
+            (prof / "settings.ini").write_text("fps=30\n")
+            leftover.write_text(TEMPLATE % "zh-Hans", encoding="utf-8")
+            run(cgame / EXE, LONGSHOT_PROFILE=str(prof))
+            expect((prof / "settings.ini").read_text().splitlines(), ["fps=30", "game_language=zh-Hans"],
+                   "the move: the leftover's language added to the settings")
+            expect(leftover.exists(), False, "the move: the leftover language.txt removed")
+            run(cgame / EXE, LONGSHOT_PROFILE=str(prof))
+            expect((prof / "settings.ini").read_text().splitlines(), ["fps=30", "game_language=zh-Hans"], "the move: once")
+            (prof / "settings.ini").write_text("game_language=ja\nfps=30\n")
+            leftover.write_text(TEMPLATE % "fr", encoding="utf-8")
+            run(cgame / EXE, LONGSHOT_PROFILE=str(prof))
+            expect((prof / "settings.ini").read_text(), "game_language=ja\nfps=30\n",
+                   "the move: the settings' own choice kept over a leftover")
+            expect(leftover.exists(), False, "the move: a leftover under a choice removed too")
+            # (no settings file yet in the profile, no game folder settings: one with the line alone)
+            (prof / "settings.ini").unlink()
+            (cgame / "longshot_options.ini").unlink()
+            leftover.write_text(TEMPLATE % "de", encoding="utf-8")
+            run(cgame / EXE, LONGSHOT_PROFILE=str(prof))
+            expect((prof / "settings.ini").read_text(), "game_language=de\n", "the move: a settings file made with the line")
+            expect(leftover.exists(), False, "the move: removed once its language is in the settings")
 
         # ---- host/options_path.c copy_adding: a read that fails part way leaves the profile's file as it was
         copy = copy_program()

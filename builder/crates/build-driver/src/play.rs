@@ -1131,7 +1131,10 @@ mod tests {
         off.write(&prof).unwrap();
         let back = Profile::read(&prof).unwrap().unwrap();
         assert_eq!((back.language.as_deref(), back.prepare_shaders), (Some("fr"), false));
-        assert_ne!(back.key(&prof), p.key(&prof), "the language decides the build");
+        // (the language is the settings' game_language=, which the game reads at its start: a change needs no build)
+        let mut lang = p.clone();
+        lang.language = Some("fr".into());
+        assert_eq!(lang.key(&prof), p.key(&prof), "the language does not decide the build");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

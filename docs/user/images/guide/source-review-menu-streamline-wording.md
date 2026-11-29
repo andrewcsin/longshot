@@ -76,7 +76,7 @@ NVIDIA Reflex's line at Off names the frame limit too while DLSS-G makes frames 
 line naming it says it holds with the Insert menu closed (the menu turns DLSS-G off while it is open); the Frame
 generation by row's help ends "Where Streamline could make them, a restart brings it in.". Both rows are still hidden in
 the capture (Frame generation Off, `reflex_available()` false), and without Streamline their lines are as before. The
-help box keeps its height: `measure_help` gives the same height before (b28374919) and after this change at nine help
+help box keeps its height: `measure_help` gives the same height before (4f45016f7) and after this change at nine help
 widths from 240 to 1066 pt in all 14 languages (the fixture's stand-ins, real ImGui, the bundled Libertinus fonts, and
 for Japanese, Korean and Chinese the Windows fonts the game merges); the Frame generation by row's box, the taller of the
 two, stays at most 77% of the tallest (Japanese at 329 pt). The two fingerprints and the content-derived revision are
@@ -89,6 +89,6 @@ line at Off while DLSS-G makes no frames now reads "NVIDIA Streamline keeps Refl
 keeps its Reflex on while it runs, whatever DLSS-G makes), and the Frame generation by row's line for a change that
 stops Streamline at the restart says no frames are made until then. Both rows are still hidden in the capture, and
 without Streamline their lines are as before. The help box keeps its height: `measure_help` gives the same height before
-(b28374919) and after this change at the same nine widths in all 14 languages; the Frame generation by row's box, the
+(4f45016f7) and after this change at the same nine widths in all 14 languages; the Frame generation by row's box, the
 taller of the two, stays at most 77% of the tallest (Japanese at 329 pt). The two fingerprints and the content-derived
 revision are recorded again.

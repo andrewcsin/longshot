@@ -87,6 +87,55 @@ bool seed_cs_buffer_word(uint32_t offset);   // (vk_bank.cpp)
 bool key_listed(const char* hex, const char* var);   // (below)
 // (longshot) Why a movie upscaler's network is not translated on a card that cannot run it as the console does: a trace line, not a failure
 constexpr char network_left_out[] = "a network left out on this card";
+
+// (longshot) The networks left out, remembered from one session to the next: each was translated whole at its first dispatch,
+// on the replay thread, only to be left out, in every session, since a program that fails is kept nowhere. 11 of them on a
+// GTX 1070, 2-60 ms each, ~200 ms in all, most during the opening movie and one on the way into Hyrule Field. Their keys go to
+// longshot_networks_left_out.txt beside the program cache, under the program cache's stamp (the translator, the device's
+// translation settings and policy, RX_VK_NETWORK_KEEP and RX_VK_NO_F16 among the switches) and the device's f16 support: a key
+// listed there is left out at its first dispatch without the translation. RX_VK_REMEMBER_LEFT_OUT=0: off, every one translated
+std::mutex left_out_mu;
+std::unordered_set<uint64_t> left_out_keys;
+bool left_out_loaded = false;
+bool left_out_on() {
+    static const bool on = [] {
+        const char* v = getenv("RX_VK_REMEMBER_LEFT_OUT");
+        return !v || strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+uint64_t left_out_stamp() { return program_cache_stamp() ^ (dev.vk12.shaderFloat16 ? 0x9E3779B97F4A7C15ull : 0); }
+void left_out_load_locked() {   // (left_out_mu held)
+    if (left_out_loaded) return;
+    left_out_loaded = true;
+    FILE* f = fopen(cache_path("longshot_networks_left_out.txt").c_str(), "rb");
+    if (!f) return;
+    unsigned long long stamp = 0, key = 0;
+    if (fscanf(f, "stamp %llx", &stamp) == 1 && stamp == left_out_stamp())
+        while (fscanf(f, " %llx", &key) == 1) left_out_keys.insert(key);
+    fclose(f);
+    if (!left_out_keys.empty())
+        logf("vk: %zu networks left out in an earlier session: left out again at their first dispatch, without a translation",
+             left_out_keys.size());
+}
+bool left_out_known(uint64_t key) {
+    if (!left_out_on()) return false;
+    std::lock_guard lk(left_out_mu);
+    left_out_load_locked();
+    return left_out_keys.count(key) != 0;
+}
+void left_out_note(uint64_t key) {
+    if (!left_out_on()) return;
+    std::lock_guard lk(left_out_mu);
+    left_out_load_locked();
+    if (!left_out_keys.insert(key).second) return;
+    // (the file again whole, its stamp first: one under another stamp is replaced, not added to)
+    if (FILE* f = fopen(cache_path("longshot_networks_left_out.txt").c_str(), "wb")) {
+        fprintf(f, "stamp %016llx\n", (unsigned long long)left_out_stamp());
+        for (uint64_t k : left_out_keys) fprintf(f, "%016llx\n", (unsigned long long)k);
+        fclose(f);
+    }
+}
 }
 namespace {
 bool ptr_diag_on() {
@@ -1796,6 +1845,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         if (!trial) st_failed++;
         // (a network left out on purpose is a trace line, counted apart: the dozen of them on every AMD card took the 30 lines a failure gets)
         if (!strcmp(e.what(), network_left_out)) {
+            if (!trial) left_out_note(p.key);   // (the next session leaves it out without translating it)
             if (!trial && st_left_out++ < kFailNamed) logf_at(log_trace, "vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
         } else if (!trial && st_not_translated++ < kFailNamed) logf("vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
     }
@@ -2344,6 +2394,16 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
         if (!p->ready.load(std::memory_order_acquire)) return p.get();   // (being translated)
         if (p->failed) return nullptr;
         if (still_valid(s, *p)) return p.get();
+    }
+    if (compute && left_out_known(key)) {   // (a network an earlier session left out: failed at once, as its translation would end)
+        auto p = std::make_unique<Program>();
+        p->key = key;
+        p->compute = true;
+        p->failed = true;
+        std::memcpy(p->codes, codes, sizeof codes);
+        p->ready.store(true, std::memory_order_release);
+        variants.push_back(std::move(p));
+        return nullptr;
     }
     miss_note(key, compute ? "compute" : "graphics", stage_code[compute ? 5 : 0]->key, stage_code[1] ? stage_code[1]->key : 0, s, color_types,
               variants.size());

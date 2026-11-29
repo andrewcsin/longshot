@@ -78,6 +78,8 @@ void logf_at(LogLevel level, const char* fmt, ...) {
 }
 @@NETWORK@@
 @@COUNTERS@@
+std::atomic<int64_t> st_noted{0};   // (vk_shader.cpp left_out_note: the networks remembered for the next session)
+void left_out_note(uint64_t) { st_noted++; }
 struct Program { uint64_t key = 0; bool failed = false; };
 struct Code { int stage = -1; uint64_t key = 0; std::string why; };
 struct Forced { std::map<int, int> want; };
@@ -142,6 +144,7 @@ int main(int argc, char** argv) {
     shader_fail_lines();
     for (const std::string& l : lines) std::printf("LOG %s\n", l.c_str());
     std::printf("FAILED %lld\n", (long long)st_failed.load());
+    std::printf("NOTED %lld\n", (long long)st_noted.load());
     return 0;
 }
 """
@@ -229,6 +232,10 @@ def main():
                     if failed != [112] or len(named) != 63 or len(trace) != 30:
                         fails.append("the stand-ins: wanted 112 counted and 63 named (30 of the 69 networks, 30 of the 40 others, 2 "
                                      "mesh, 1 stage): %s counted, %d named, %d networks" % (failed, len(named), len(trace)))
+                    noted = [int(line[6:]) for line in out if line.startswith("NOTED ")]
+                    if noted != [69]:
+                        fails.append("the networks remembered for the next session: wanted the 69 left out, not the one an answer "
+                                     "only tries nor the other failures: %s" % noted)
                     if any("program 000000000000000a " in line or "program 000000000000000b " in line for line in named):
                         fails.append("an answer seed_compute only tries was named")
                     if logs[-4:] != WANT:

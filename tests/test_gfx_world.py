@@ -187,8 +187,9 @@ def check_wiring(c):
            re.search(r"Drawn \{[^}]*\bworld: true\b[^}]*\}", hosts) is not None)
     ui = (ROOT / "game/crates/api/src/services/ui.rs").read_text(encoding="utf-8")
     runtime = (ROOT / "game/modapi/ui/runtime.js").read_text(encoding="utf-8")
+    # (UI's service holds the schema's permissions by their bindings' enum: gfx.world is Permission::GfxWorld)
     c.true("game side: a World root's permission is gfx.world, in UI's service and in longshot/ui's mount()",
-           'world: self.holds(id, "gfx.world"),' in ui and 'world: "gfx.world" }' in runtime)
+           'world: self.holds_p(id, Permission::GfxWorld),' in ui and 'world: "gfx.world" }' in runtime)
 
 
 def main():

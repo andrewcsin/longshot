@@ -744,6 +744,44 @@
     return true;
   }
 
+  /** A component's props, its default test (memo's isEqual aside): the same keys, each value the same by Object.is,
+   *  or two arrays whose items are, or two elements of one type and key whose props are, a few levels down. So
+   *  <Line style={[s.small, s.muted]}>{text}</Line> made anew by a parent drawn again is the same, and its subtree is
+   *  not drawn again; a new function (an arrow made in the render) or a new object is not the same. Nothing is made. */
+  function sameParts(a, b, depth) {
+    const d = depth || 0;
+    let n = 0;
+    for (const k in a) {
+      if (!hasOwn.call(a, k))
+        continue;
+      n++;
+      if (!hasOwn.call(b, k) || !samePart(a[k], b[k], d))
+        return false;
+    }
+    for (const k in b)
+      if (hasOwn.call(b, k))
+        n--;
+    return n === 0;
+  }
+
+  function samePart(a, b, depth) {
+    if (is(a, b))
+      return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || depth >= 8)
+      return false;
+    if (isArray(a)) {
+      if (!isArray(b) || a.length !== b.length)
+        return false;
+      for (let i = 0; i < a.length; i++)
+        if (!samePart(a[i], b[i], depth + 1))
+          return false;
+      return true;
+    }
+    // (an element: its type, key and props; a Canvas's draw list, a symbol's prop, by itself)
+    return a[ELEMENT] === true && b[ELEMENT] === true && a.type === b.type && a.key === b.key
+      && a.props[DRAW] === b.props[DRAW] && sameParts(a.props, b.props, depth + 1);
+  }
+
   /** A Text's text: its children, which are strings and numbers only */
   function textOf(children) {
     if (typeof children === "string")   // (the common case: one string, no walk)
@@ -851,9 +889,10 @@
       hostBody(f, el.props, false);
       return;
     }
-    // a component: again only when it is dirty or its props changed (shallowly; a List's item by its own fields too)
+    // a component: again only when it is dirty or its props changed (sameParts: arrays and elements by their parts; a
+    // List's item by its own fields too)
     // (memo's: its own test of the props, by default each prop's value by its parts)
-    const same = f.type === ListItem ? sameItem : f.type[MEMO] || shallowEqual;
+    const same = f.type === ListItem ? sameItem : f.type[MEMO] || sameParts;
     if (!f.dirty && same(f.props, el.props))
       return;
     f.props = el.props;
@@ -1299,24 +1338,62 @@
   }
 
   /** `now` with each part equal by value to `was`'s taken from `was` (`was` itself when nothing changed): what did not
-   *  change keeps its objects, so a memo'd component given it is not drawn again. JSON-like values. */
+   *  change keeps its objects, so a memo'd component given it is not drawn again. JSON-like values (plain objects and
+   *  arrays; anything else, such as a Map, is `now`'s own). Nothing is made while the parts are the same (an idle read
+   *  costs its comparison, no garbage): a copy is begun at the first part that differs, the ones before it `was`'s */
   function shareValue(was, now) {
     if (was === now || typeof was !== "object" || typeof now !== "object" || was === null || now === null)
       return now;
-    if (ArrayC.isArray(now) !== ArrayC.isArray(was))
+    const arr = isArray(now);
+    if (arr !== isArray(was))
       return now;
-    if (ArrayC.isArray(now)) {
-      const out = now.map((v, i) => shareValue(was[i], v));
-      return out.length === was.length && out.every((v, i) => v === was[i]) ? was : out;
+    if (arr) {
+      const n = now.length;
+      let out = null;
+      for (let i = 0; i < n; i++) {
+        const v = shareValue(i < was.length ? was[i] : undefined, now[i]);
+        if (out === null && (i >= was.length || v !== was[i]))
+          out = was.slice(0, i);
+        if (out !== null)
+          out.push(v);
+      }
+      return out !== null ? out : n === was.length ? was : was.slice(0, n);
     }
-    const out = {};
-    const keys = ObjectC.keys(now);
-    let same = keys.length === ObjectC.keys(was).length;
-    for (const k of keys) {
-      out[k] = shareValue(was[k], now[k]);
-      same = same && hasOwn.call(was, k) && out[k] === was[k];
+    if (!plain(now) || !plain(was))
+      return now;
+    let out = null, n = 0;
+    for (const k in now) {
+      if (!hasOwn.call(now, k))
+        continue;
+      const v = shareValue(hasOwn.call(was, k) ? was[k] : undefined, now[k]);
+      if (out === null && (!hasOwn.call(was, k) || v !== was[k])) {
+        out = {};
+        let j = 0;
+        for (const p in now) {   // (the n keys before this one: each was's, the same)
+          if (j === n)
+            break;
+          if (hasOwn.call(now, p)) {
+            out[p] = was[p];
+            j++;
+          }
+        }
+      }
+      if (out !== null)
+        out[k] = v;
+      n++;
     }
-    return same ? was : out;
+    if (out !== null)
+      return out;
+    for (const k in was)
+      if (hasOwn.call(was, k))
+        n--;
+    if (n === 0)
+      return was;
+    out = {};   // (was had more keys: now's, each was's value)
+    for (const k in now)
+      if (hasOwn.call(now, k))
+        out[k] = was[k];
+    return out;
   }
 
   /** The useHost hooks an event or a deps change marked since the last flush, read again there (a throw is the component's fault) */
@@ -2361,7 +2438,7 @@
 
   // (UI's: docs/modding/ui.md; its kit is longshot/ui/kit, TypeScript over these)
   const ui = {
-    h, Fragment, mount, memo, styles, measure, settingSpec,
+    h, Fragment, mount, memo, share: shareValue, styles, measure, settingSpec,
     useState, useReducer, useRef, useMemo, useEffect, useGame, useSetting, useEvent, useHost, useFrame,
     Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
     Slider: E.Slider, Choice: E.Choice, Keybind: E.Keybind, TextInput: E.TextInput, Scroll: E.Scroll, Canvas,

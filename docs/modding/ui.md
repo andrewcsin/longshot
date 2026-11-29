@@ -198,6 +198,15 @@ page first, put it first: components render in the order they appear. Under `mod
 components at most instead, the same on every PC: a test waits for a page drawn whole until `game.ui.pending` is false
 (testing.md), not a count of frames.
 
+A component is drawn again only when its own state or a hook of its changed, or its props did. Props are compared by
+their parts: each the same value, two arrays whose items are, or two elements of one type and key whose props are (a
+few levels down). So a parent drawn again that gives a child `<Line style={[s.small, s.muted]}>{text}</Line>` with the
+same text leaves that child alone, its whole subtree too; a function made in the render (`onPress={() => ...}`) or a new
+object is new each time, and draws its component again (make it once, at the module's top or with `useMemo`, where that
+matters). A frame where nothing changed renders nothing and sends nothing: an idle UI costs nothing. A value read again
+on a timer and kept in state keeps its unchanged parts with `share(before, now)` (useHost does that itself), so the
+components given them are not drawn again.
+
 ## Lists: only the rows that show
 
 ```tsx

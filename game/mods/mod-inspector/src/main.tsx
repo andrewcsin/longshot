@@ -27,8 +27,8 @@
 // the corner line; logs() only for what shows them. Nothing runs a frame but at those reads (and the mouse over a graph).
 // TSX, compiled by the game as it loads it (the game build installs src/ as it is, with no Node).
 
-import { Box, Canvas, Choice, Icon, List, Scroll, Slider, Tabs, Text, Window, mount, styles, useEffect, useMemo, useRef,
-  useState } from "longshot/ui";
+import { Box, Canvas, Choice, Icon, List, Scroll, Slider, Tabs, Text, Window, mount, share, styles, useEffect, useMemo,
+  useRef, useState } from "longshot/ui";
 import type { Draw, DrawColor, Mounted, PointerEvent, Size, StyleRef, UiNode } from "longshot/ui";
 import { Badge, Button, Column, Divider, Grid, Progress, Row } from "longshot/ui/kit";
 import { inspect, logs, reload, restart, self, setEnabled } from "longshot/mods";
@@ -675,7 +675,11 @@ function useReads(view: View, paused: boolean):
       if (pausedRef.current)
         return;
       tickRef.current += 1;
-      setReads(readAll(tickRef.current, viewRef.current));
+      // (what did not change since the last read keeps its objects (share): a mod's row, its tiles and graph whose
+      //  numbers are the same are not drawn again)
+      const next = readAll(tickRef.current, viewRef.current);
+      setReads((was) => ({ ...next, snap: share(was.snap, next.snap),
+        merged: was.merged && next.merged ? share(was.merged, next.merged) : next.merged }));
     });
     return () => sub.off();
   }, []);
@@ -776,13 +780,17 @@ function ModRow({ mod, name, budget, selected }: { mod: InspectedMod; name: stri
 }
 
 function Table({ snap, view, set, chosen }: { snap: ModsSnapshot; view: View; set: SetView; chosen: string }): UiNode {
-  const rows = useMemo(() => sortMods(snap.mods, view.sort, view.desc), [snap, view.sort, view.desc]);
-  const shown = useMemo(() => shownNames(snap.mods), [snap]);
+  const rows = useMemo(() => sortMods(snap.mods, view.sort, view.desc), [snap.mods, view.sort, view.desc]);
+  const shown = useMemo(() => shownNames(snap.mods), [snap.mods]);
   const at = Math.max(0, rows.findIndex((m) => m.id === chosen));
+  // (one render while the names, budget and choice are the same: a row whose mod did not change is not drawn again)
+  const budget = snap.budget;
+  const render = useMemo(() => (m: InspectedMod) =>
+    <ModRow mod={m} name={shown.get(m.id) ?? m.name} budget={budget} selected={m.id === chosen} />, [shown, budget, chosen]);
   let faults = 0, warnings = 0, heap = 0, most = 0;
   for (const m of snap.mods)
     faults += m.faults, warnings += m.warnings, heap += m.heapBytes, most = Math.max(most, m.maxMs);
-  const budget = snap.budget, all = snap.totalMs + (snap.nativeMs ?? 0);
+  const all = snap.totalMs + (snap.nativeMs ?? 0);
   return (
     <Box style={[s.table, s.pane]}>
       <Grid columns={TRACKS} gap={CELL_GAP} align="center" style={s.headCells}>
@@ -791,7 +799,7 @@ function Table({ snap, view, set, chosen }: { snap: ModsSnapshot; view: View; se
       {rows.length ? (
         <List items={rows} itemSize={ROW} keyOf={(m) => m.id} selected={at} style={s.rows} focusKey="mods" autoFocus
           help="The mod shown beside the table" onChange={(_i, m) => set({ mod: m.id })} onPress={(m) => set({ mod: m.id })}
-          render={(m) => <ModRow mod={m} name={shown.get(m.id) ?? m.name} budget={budget} selected={m.id === chosen} />} />
+          render={render} />
       ) : <Box style={s.rows}><Line style={s.muted}>No mods.</Line></Box>}
       <Divider />
       <Grid columns={TRACKS} gap={CELL_GAP} align="center" style={s.cells}>

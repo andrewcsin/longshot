@@ -12,13 +12,14 @@
 import { Box, Choice, Keybind, Scroll, Slider, Slot, Tabs, Text, TextInput, Window, memo, mount, styles, useHost,
   useMemo, useReducer, useRef } from "longshot/ui";
 import type { Mounted, StyleRef, UiNode } from "longshot/ui";
+import type { Event } from "longshot";
 import { Button, Column, Field, Progress, Row, Section, Toggle } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow, SettingsHostStatus, SettingsHostUpscaler } from "longshot/settings-host";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, START, askingOf, bindValue, helpOf, laidOut, listOf, micTexts,
-  pageKeys, pageLines, panelKeys, questionOf, swapOf, valuesOf } from "./view.ts";
+import { BIND, CHOICES, MODS_SLOT, MODS_TAB, RECORDING_ROWS, SHOWN_WITH_ROWS, START, askingOf, bindValue, helpOf, laidOut,
+  listOf, micTexts, pageKeys, pageLines, panelKeys, questionOf, rowState, swapOf, valuesOf } from "./view.ts";
 import type { Asking, View } from "./view.ts";
 import { TABS } from "./layout.ts";
 import { CREDITS, MARKS } from "./credits.ts";
@@ -97,10 +98,35 @@ const NO_ROWS: Rows = {};
 
 /** The rows rowsChanged said moved since the page's rows were last read, gathered until that read. */
 const moved = new Set<string>();
+/** Each row's line's listeners (rowEvent's), told when rowsChanged says the row moved: that line alone reads it again. */
+const rowListeners = new Map<string, Set<() => void>>();
 host.rowsChanged.on((e) => {
-  for (const k of e.keys as readonly string[])
+  for (const k of e.keys as readonly string[]) {
     moved.add(k);
+    rowListeners.get(k)?.forEach((fn) => fn());
+  }
 });
+
+/** A row's own event for useHost (one object a key, so its line never subscribes again): fired as rowsChanged says it
+ *  moved. A steady frame of a page whose one row changed draws that row's line, not the page. */
+const rowEvents = new Map<string, Event<void>>();
+function rowEvent(key: string): Event<void> {
+  let e = rowEvents.get(key);
+  if (!e) {
+    e = {
+      on(fn: () => void) {
+        let set = rowListeners.get(key);
+        if (!set)
+          rowListeners.set(key, set = new Set());
+        const listener = () => fn();
+        set.add(listener);
+        return { off: () => { set.delete(listener); } };
+      },
+    } as unknown as Event<void>;
+    rowEvents.set(key, e);
+  }
+  return e;
+}
 
 /** The page's rows last read: its keys (the list itself, useMemo's) and their rows; none while the menu is closed. */
 let lastRows: { keys: readonly string[] | null; rows: Rows } = { keys: null, rows: NO_ROWS };
@@ -113,7 +139,9 @@ const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o,
  *  whose one row changed reads that row, not the page's every row. */
 function rowsOf(keys: readonly string[]): Rows {
   let rows: Rows;
-  if (!keys.length) {
+  if (lastRows.keys === keys && !moved.size) {
+    return lastRows.rows;   // (read already this frame, by a line or the page: nothing moved since)
+  } else if (!keys.length) {
     rows = NO_ROWS;
   } else if (lastRows.keys === keys && moved.size) {
     const first = keys[0] as string;
@@ -129,6 +157,26 @@ function rowsOf(keys: readonly string[]): Rows {
   moved.clear();
   lastRows = { keys, rows };
   return rows;
+}
+
+/** A row of the page shown, as last read (the rows rowsChanged said moved read first, with the page's other moved ones in
+ *  one read); undefined for a key that is not the page's. */
+function rowOf(key: string): SettingsHostRow | null | undefined {
+  if (moved.size && lastRows.keys)
+    rowsOf(lastRows.keys);
+  return hasOwn(lastRows.rows, key) ? lastRows.rows[key] : undefined;
+}
+
+/** What of the rows the page's layout depends on, one character a key: whether it is read and shown, and for a row a
+ *  link shows with, whether it is on. A row's value changing elsewhere leaves it the same, so the page is not laid out
+ *  again; only that row's line is drawn. */
+function layoutOf(keys: readonly string[], rows: Rows): string {
+  let out = "";
+  for (const k of keys) {
+    const r = rows[k];
+    out += !r ? "-" : !r.shown ? "0" : SHOWN_WITH_ROWS.has(k) && r.value === 0 ? "1" : "2";
+  }
+  return out;
 }
 
 /** No rows, the menu closed: the next open reads its page whole (another read, the tune bar's, may have taken a change
@@ -339,7 +387,18 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
   );
 }
 
-/** A row's line, drawn again only when its declaration or its state changed (memo). */
+/** A row's line: its row read by itself (rowOf), again only when rowsChanged says it moved; drawn again only then, or
+ *  when its declaration changed. While its key is not the page's (the page switched, this line about to go), the row
+ *  read before. */
+function RowLineOf({ d, go, came }: { d: SettingsHostDecl; go: Go; came?: string | null }): UiNode {
+  const before = useRef<{ v?: SettingsHostRow | null }>({});
+  const row = kept(before.current, useHost(() => rowOf(d.key), rowEvent(d.key), [d.key]));
+  const s = rowState(d, row ?? null);
+  return s ? <SettingLine d={d} s={s} go={go} came={came} /> : null;
+}
+const RowLine = memo(RowLineOf);
+
+/** A row's look, drawn again only when its declaration or its state changed (memo). */
 const SettingLine = memo(SettingLineOf);
 
 // ---- the tune bar: one slider's row in a strip at the screen's bottom, over the live game (the old menu's tune mode) ----
@@ -371,9 +430,11 @@ function tune(d: SettingsHostDecl) {
   tuneBar = mount(<TuneBar d={d} />, { surface: "window", open: true });
 }
 
-/** A page's rows, its headings made sections; a section with no row shown is left out. */
-function PageRows({ decls, rows, status, page, go, came }: { decls: readonly SettingsHostDecl[]; rows: Rows;
+/** A page's rows, its headings made sections; a section with no row shown is left out. Laid out again only when
+ *  `layout` (layoutOf: what is shown) changed, its rows the ones last read; each line reads its own row (RowLine). */
+function PageRowsOf({ decls, status, page, go, came }: { decls: readonly SettingsHostDecl[]; layout: string;
   status: SettingsHostStatus; page: string; go: Go; came?: string | null }) {
+  const rows = lastRows.rows;
   const out: UiNode[] = [];
   let section: UiNode[] | null = null;
   let title = "";
@@ -397,12 +458,13 @@ function PageRows({ decls, rows, status, page, go, came }: { decls: readonly Set
       continue;   // (the meter only while the test runs)
     const line = key === "microphone_level" ? <MicLine key={key} d={l.row} status={status} />
       : key === "no_recordings" ? <NoRecordings key={key} d={l.row} />
-      : <SettingLine key={key} d={l.row} s={l.state} go={go} came={l.row.kind === "link" ? came : undefined} />;
+      : <RowLine key={key} d={l.row} go={go} came={l.row.kind === "link" ? came : undefined} />;
     (section ?? out).push(line);
   }
   flush();
   return <>{out}</>;
 }
+const PageRows = memo(PageRowsOf);
 
 /** The About page's id, a page of the menu mod's own (the Debug tab's last line opens it). */
 const ABOUT = "@about";
@@ -452,7 +514,7 @@ function Question({ title, text, hint, children }: { title: string; text: string
   );
 }
 
-/** now, kept in `box`; or, while it is undefined (a read pending), what was kept before */
+/** now, kept in `box`; or, while it is undefined (a read pending, or a row not read), what was kept before */
 function kept<T>(box: { v?: T }, now: T | undefined): T {
   if (now !== undefined)
     box.v = now;
@@ -461,8 +523,9 @@ function kept<T>(box: { v?: T }, now: T | undefined): T {
 
 function Menu() {
   const [view, go] = useReducer(step, START);
-  const { generation, menuOpen } = useHost(host.state, host.changed);
-  const status = useHost(host.status, host.changed);
+  // (deps []: read again only once `changed` fires, not after each render)
+  const { generation, menuOpen } = useHost(host.state, host.changed, [])!;
+  const status = useHost(host.status, host.changed, [])!;
   const page = shownPage(view);
   const label = view.page?.label ?? "";
   // (read only while the menu is open. A page switched to: its declarations read at the next frame, its rows at the one
@@ -472,9 +535,9 @@ function Menu() {
   const laid = kept(laidBefore.current, useHost(() => ({ page, label, decls: menuOpen ? declsOf(page) : TABS_ONLY }), [],
     [page, label, generation, menuOpen]));
   const keys = useMemo(() => (laid.page === MODS_TAB ? [] : pageKeys(laid.decls, laid.page)), [laid]);
-  const drawn = kept(drawnBefore.current, useHost(() => ({ ...laid, rows: menuOpen ? rowsOf(keys) : closedRows() }), host.rowsChanged,
+  const drawn = kept(drawnBefore.current, useHost(() => ({ ...laid, layout: menuOpen ? layoutOf(keys, rowsOf(keys)) : (closedRows(), "") }), host.rowsChanged,
     [laid, keys, menuOpen]));
-  const { decls, rows } = drawn;
+  const { decls, layout } = drawn;
 
   // (the game's question waiting (Restart Needed, Keep changes?): over everything; the restart's default is Restart Now)
   const q = questionOf(status.question, status.previewSeconds, listOf(status.restart, (k, v) => t(k, v)));
@@ -522,7 +585,7 @@ function Menu() {
           <Button focusKey="@back" autoFocus onPress={() => go({ kind: "back" })}>{`< ${p.label}`}</Button>
           <Section title={title}>
             {p.id === ABOUT ? <AboutPage upscaler={status.upscaler} />
-              : <PageRows decls={decls} rows={rows} status={status} page={p.id} go={go} />}
+              : <PageRows decls={decls} layout={layout} status={status} page={p.id} go={go} />}
           </Section>
         </Body>
       </Page>
@@ -538,7 +601,7 @@ function Menu() {
         ) : (
           <Box key={tab.key} style={st.fill}>
             <Body>
-              <PageRows decls={decls} rows={rows} status={status} page={tab.key} go={go} came={view.came ?? null} />
+              <PageRows decls={decls} layout={layout} status={status} page={tab.key} go={go} came={view.came ?? null} />
               {tab.key === "debug" ? (
                 <Button focusKey={ABOUT} autoFocus={view.came === ABOUT}
                   help={t("The third-party parts Longshot is built with, and their licences.")}

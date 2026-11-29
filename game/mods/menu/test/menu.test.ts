@@ -195,7 +195,9 @@ const shows = (game: Game, text: string | RegExp): boolean => page(game).some((n
  *  PC runs a fixed piece of work now than the dev PC did quiet, when the ceilings were set (least of 9 runs, on the
  *  thread CPU clock, at least 1): a busy or slower PC raises it, so 2.95 ms passes 2.5 at a scale of 1.18 or more. The
  *  log line prints the scale, so a pass near the ceiling shows by how much it was scaled. */
-const STEADY_MS = 2.5;
+const STEADY_MS = 1;
+/** An idle frame's (the menu open, nothing changed): nothing is rendered or read, the script hardly runs. */
+const IDLE_MS = 0.1;
 const SWITCH_MS = 4.5;
 const START_MS = 8;
 
@@ -423,6 +425,11 @@ export default {
       await game.frames(1, { dt: REREAD_S });
     }
     const steady = medianSince(game, steadyFrom);
+    // (idle: the menu open on the same page, nothing changed)
+    await game.frames(2);
+    const idleFrom = game.scriptTime.frames.length;
+    await game.frames(STEADY_FRAMES);
+    const idle = medianSince(game, idleFrom);
     // (each tab switched to, then each page a link opens: its rows read whole and drawn whole in a frame)
     const tabs = TABS;
     const switches: string[] = [];
@@ -460,11 +467,12 @@ export default {
     }
     const cpuScale = game.cpuScale;   // (measured now, beside the samples: one value for every ceiling)
     // (in the test's log, for the job's: the numbers whatever the outcome, and the scale the ceilings are multiplied by)
-    log.info(`menu cost: start ${boot.toFixed(2)} ms at least of ${SAMPLES} (${opens.map((o) => o.toFixed(2)).join(", ")}) (ceiling ${START_MS}); steady ${steady.toFixed(2)} ms (median of ${STEADY_FRAMES}) (ceiling ${STEADY_MS}); switched to: ${switches.join(", ")} `
+    log.info(`menu cost: start ${boot.toFixed(2)} ms at least of ${SAMPLES} (${opens.map((o) => o.toFixed(2)).join(", ")}) (ceiling ${START_MS}); steady ${steady.toFixed(2)} ms (median of ${STEADY_FRAMES}) (ceiling ${STEADY_MS}); idle ${idle.toFixed(3)} ms (ceiling ${IDLE_MS}); switched to: ${switches.join(", ")} `
       + `ms (ceiling ${SWITCH_MS}); each ceiling x${cpuScale.toFixed(2)} (cpuScale)`);
     // (the start: the declarations' read and the first flush, which the game gives a start's longer budget)
     assert.ok(boot < START_MS * cpuScale, `the start's script CPU ${boot.toFixed(2)} ms, under ${(START_MS * cpuScale).toFixed(2)} ms`);
     assert.ok(steady < STEADY_MS * cpuScale, `a steady frame's script CPU ${steady.toFixed(2)} ms, under ${(STEADY_MS * cpuScale).toFixed(2)} ms`);
+    assert.ok(idle < IDLE_MS * cpuScale, `an idle frame's script CPU ${idle.toFixed(3)} ms, under ${(IDLE_MS * cpuScale).toFixed(2)} ms`);
     assert.ok(switchMost < SWITCH_MS * cpuScale, `a switch's script CPU ${switchMost.toFixed(2)} ms, under ${(SWITCH_MS * cpuScale).toFixed(2)} ms`);
   },
 

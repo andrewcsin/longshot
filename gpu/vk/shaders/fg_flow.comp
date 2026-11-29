@@ -1,27 +1,111 @@
 #version 450
-// block matching: one vector per 4x4 quarter-size texels (16x16 pixels), +-RADIUS quarter texels searched
+// block matching: one vector per 4x4 quarter-size texels (16x16 pixels), +-RADIUS quarter texels searched.
+// Shared-memory tiled two-stage coarse-to-fine search (stride-2 coarse + +-1 fine) with parabolic sub-pixel refinement.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const int RADIUS = 8;
 layout(binding = 0) uniform sampler2D la;
 layout(binding = 1) uniform sampler2D lb;
 layout(binding = 2, rgba16f) uniform writeonly image2D flow;
+
+const int TILE_A = 36;
+const int TILE_B = 36 + 2 * RADIUS;
+
+shared float s_la[TILE_A * TILE_A];
+shared float s_lb[TILE_B * TILE_B];
+
+float patch_sad(ivec2 base_a, ivec2 base_b) {
+    float sad = 0.0;
+    for (int py = 0; py < 8; py++) {
+        const int ra = (base_a.y + py) * TILE_A + base_a.x;
+        const int rb = (base_b.y + py) * TILE_B + base_b.x;
+        for (int px = 0; px < 8; px++) {
+            sad += abs(s_la[ra + px] - s_lb[rb + px]);
+        }
+    }
+    return sad;
+}
+
+float match_cost(float sad, ivec2 d) {
+    // (a vector must earn its length: flat haze and sky match anywhere, and any one chosen there swims)
+    return sad + 0.12 * float(abs(d.x) + abs(d.y)) + (d.x != 0 || d.y != 0 ? 0.6 : 0.0);
+}
+
 void main() {
+    const ivec2 lm = textureSize(la, 0) - 1;
+    const ivec2 orig_a = ivec2(gl_WorkGroupID.xy) * 32 - 2;
+    const ivec2 orig_b = orig_a - ivec2(RADIUS);
+    const int lid = int(gl_LocalInvocationIndex);
+
+    // Cooperatively load la and lb tiles into shared memory before any early return so all threads hit barrier().
+    for (int idx = lid; idx < TILE_A * TILE_A; idx += 64) {
+        const ivec2 p = ivec2(idx % TILE_A, idx / TILE_A);
+        s_la[idx] = texelFetch(la, clamp(orig_a + p, ivec2(0), lm), 0).r;
+    }
+    for (int idx = lid; idx < TILE_B * TILE_B; idx += 64) {
+        const ivec2 p = ivec2(idx % TILE_B, idx / TILE_B);
+        s_lb[idx] = texelFetch(lb, clamp(orig_b + p, ivec2(0), lm), 0).r;
+    }
+    barrier();
+
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(g, imageSize(flow)))) return;
-    const ivec2 lm = textureSize(la, 0) - 1;
-    const ivec2 c = g * 4 + 2;
-    float pa[64];
-    for (int i = 0; i < 64; i++) pa[i] = texelFetch(la, clamp(c + ivec2(i % 8 - 4, i / 8 - 4), ivec2(0), lm), 0).r;
+
+    const ivec2 base_a = ivec2(gl_LocalInvocationID.xy) * 4;
+    const ivec2 base_b0 = base_a + ivec2(RADIUS);
+
+    // Stage 1: coarse stride-2 search over [-RADIUS, +RADIUS].
     float best = 1e9;
+    float best_sad = 1e9;
     ivec2 bv = ivec2(0);
-    for (int dy = -RADIUS; dy <= RADIUS; dy++)
-        for (int dx = -RADIUS; dx <= RADIUS; dx++) {
-            float sad = 0.0;
-            for (int i = 0; i < 64; i++)
-                sad += abs(pa[i] - texelFetch(lb, clamp(c + ivec2(i % 8 - 4 + dx, i / 8 - 4 + dy), ivec2(0), lm), 0).r);
-            // (a vector must earn its length: flat haze and sky match anywhere, and any one chosen there swims)
-            const float cost = sad + 0.12 * float(abs(dx) + abs(dy)) + (dx != 0 || dy != 0 ? 0.6 : 0.0);
-            if (cost < best) best = cost, bv = ivec2(dx, dy);
+    const int r_coarse = (RADIUS / 2) * 2;
+    for (int dy = -r_coarse; dy <= r_coarse; dy += 2) {
+        for (int dx = -r_coarse; dx <= r_coarse; dx += 2) {
+            const ivec2 d = ivec2(dx, dy);
+            const float sad = patch_sad(base_a, base_b0 + d);
+            const float cost = match_cost(sad, d);
+            if (cost < best) {
+                best = cost;
+                best_sad = sad;
+                bv = d;
+            }
         }
-    imageStore(flow, g, vec4(vec2(bv) * 4.0, best / 64.0, 1.0));
+    }
+
+    // Stage 2: fine +-1 refinement around the best coarse candidate.
+    const ivec2 coarse_bv = bv;
+    for (int oy = -1; oy <= 1; oy++) {
+        for (int ox = -1; ox <= 1; ox++) {
+            if (ox == 0 && oy == 0) continue;
+            const ivec2 d = coarse_bv + ivec2(ox, oy);
+            if (abs(d.x) > RADIUS || abs(d.y) > RADIUS) continue;
+            const float sad = patch_sad(base_a, base_b0 + d);
+            const float cost = match_cost(sad, d);
+            if (cost < best) {
+                best = cost;
+                best_sad = sad;
+                bv = d;
+            }
+        }
+    }
+
+    // Stage 3: separable sub-pixel refinement along X and Y (equiangular fit for L1 SAD, with flat-haze guard).
+    vec2 sub = vec2(0.0);
+    if (abs(bv.x) < RADIUS) {
+        const float sm = patch_sad(base_a, base_b0 + bv + ivec2(-1, 0));
+        const float sp = patch_sad(base_a, base_b0 + bv + ivec2(1, 0));
+        const float slope = max(sm, sp) - best_sad;
+        if (best_sad < sm && best_sad < sp && slope > 0.3) {
+            sub.x = clamp((sm - sp) / (2.0 * slope), -0.5, 0.5);
+        }
+    }
+    if (abs(bv.y) < RADIUS) {
+        const float sm = patch_sad(base_a, base_b0 + bv + ivec2(0, -1));
+        const float sp = patch_sad(base_a, base_b0 + bv + ivec2(0, 1));
+        const float slope = max(sm, sp) - best_sad;
+        if (best_sad < sm && best_sad < sp && slope > 0.3) {
+            sub.y = clamp((sm - sp) / (2.0 * slope), -0.5, 0.5);
+        }
+    }
+
+    imageStore(flow, g, vec4((vec2(bv) + sub) * 4.0, best / 64.0, 1.0));
 }

@@ -709,7 +709,11 @@ fn remove_any(p: &Path) -> std::io::Result<()> {
 }
 
 /// The options the child will read, including the one-time carry from the game folder into a new profile.
-fn scene_preparation_mode(folder: &Path, profile: Option<&Path>, get: &impl Fn(&str) -> Option<String>) -> Option<bool> {
+fn scene_preparation_mode(
+    folder: &Path,
+    profile: Option<&Path>,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Option<bool> {
     let game = if build_core::game_layout::organized(folder) {
         folder.join("config/settings.ini")
     } else {
@@ -725,29 +729,51 @@ fn scene_preparation_mode(folder: &Path, profile: Option<&Path>, get: &impl Fn(&
         let path = Path::new(path);
         read(&if path.is_absolute() { path.to_path_buf() } else { folder.join(path) })?
     } else {
-        let profile_file = match profile { Some(p) => read(&p.join("longshot_env.txt"))?, None => None };
+        let profile_file = match profile {
+            Some(p) => read(&p.join("longshot_env.txt"))?,
+            None => None,
+        };
         match profile_file {
             Some(bytes) => Some(bytes),
             None => read(&build_core::game_layout::config(folder).join("longshot_env.txt"))?,
         }
     };
     let mut switch = get("HOS_SCENE_RGBA16F");
-    if switch.is_none() && let Some(bytes) = env_file {
+    if switch.is_none()
+        && let Some(bytes) = env_file
+    {
         // Match load_longshot_env's 511-byte fgets chunks, trimming and inline comments.
         for line in bytes.split_inclusive(|b| *b == b'\n').flat_map(|line| line.chunks(511)) {
             let line = String::from_utf8_lossy(line);
             let line = line.trim_start_matches('\u{feff}').trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
             let Some((name, value)) = line.split_once('=') else { continue };
-            if name != "HOS_SCENE_RGBA16F" { continue; }
-            let end = value.as_bytes().windows(2).position(|p| (p[0] == b' ' || p[0] == b'\t') && p[1] == b'#').unwrap_or(value.len());
+            if name != "HOS_SCENE_RGBA16F" {
+                continue;
+            }
+            let end = value
+                .as_bytes()
+                .windows(2)
+                .position(|p| (p[0] == b' ' || p[0] == b'\t') && p[1] == b'#')
+                .unwrap_or(value.len());
             let value = value[..end].trim_end_matches([' ', '\t']);
-            if custom.is_none() && (value.contains(['/', '\\']) || value.starts_with('~') || value == "." || value == ".." || value.as_bytes().get(1) == Some(&b':')) { continue; }
+            if custom.is_none()
+                && (value.contains(['/', '\\'])
+                    || value.starts_with('~')
+                    || value == "."
+                    || value == ".."
+                    || value.as_bytes().get(1) == Some(&b':'))
+            {
+                continue;
+            }
             // On Windows _putenv removes an empty value from the environment.
             switch = if cfg!(windows) && value.is_empty() { None } else { Some(value.to_owned()) };
         }
     }
     let enabled = switch.is_none_or(|v| {
-        !matches!(v.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')).to_ascii_lowercase().as_str(), "" | "0" | "false" | "off" | "no")
+        !matches!(
+            v.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')).to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "off" | "no"
+        )
     });
     let bytes = match profile {
         Some(p) => match read(&p.join("settings.ini"))? {
@@ -761,7 +787,9 @@ fn scene_preparation_mode(folder: &Path, profile: Option<&Path>, get: &impl Fn(&
     if let Some(bytes) = bytes {
         // menu_load ignores lines longer than its 4096-byte buffer, and atoi reads a decimal prefix.
         for line in bytes.split_inclusive(|b| *b == b'\n') {
-            if line.len() >= 4095 && !line.ends_with(b"\n") || line.len() > 4095 { continue; }
+            if line.len() >= 4095 && !line.ends_with(b"\n") || line.len() > 4095 {
+                continue;
+            }
             let Some(eq) = line.iter().position(|b| *b == b'=') else { continue };
             let (setting, max) = match &line[..eq] {
                 b"hdr" => (&mut hdr, 2),
@@ -770,8 +798,13 @@ fn scene_preparation_mode(folder: &Path, profile: Option<&Path>, get: &impl Fn(&
             };
             let value = String::from_utf8_lossy(&line[eq + 1..]);
             let v = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
-            let n = v.bytes().enumerate().take_while(|(i, b)| b.is_ascii_digit() || (*i == 0 && (*b == b'-' || *b == b'+'))).count();
-            let number = if n == 0 || &v[..n] == "+" || &v[..n] == "-" { 0 } else { v[..n].parse::<i32>().ok()? as i64 };
+            let n = v
+                .bytes()
+                .enumerate()
+                .take_while(|(i, b)| b.is_ascii_digit() || (*i == 0 && (*b == b'-' || *b == b'+')))
+                .count();
+            let number =
+                if n == 0 || &v[..n] == "+" || &v[..n] == "-" { 0 } else { v[..n].parse::<i32>().ok()? as i64 };
             *setting = number.clamp(0, max);
         }
     }
@@ -810,7 +843,13 @@ fn failed_before(folder: &Path, key: &str) -> bool {
 
 /// A preparation of game folder `folder` that failed, noted with its inputs' key (best effort), so the fast check
 /// ([`would_prepare`]) does not build again for it until a driver, the renderer, the shader list or the level changes.
-pub fn note_failed(folder: &Path, profile: Option<&Path>, windows: bool, level: CompileShaders, get: impl Fn(&str) -> Option<String>) {
+pub fn note_failed(
+    folder: &Path,
+    profile: Option<&Path>,
+    windows: bool,
+    level: CompileShaders,
+    get: impl Fn(&str) -> Option<String>,
+) {
     let cache = cache_of(folder, &get);
     if let Some(p) = Preparation::check(folder, &cache, profile, windows, level, &get) {
         let path = folder.join(FAILED_KEY);
@@ -862,10 +901,11 @@ pub fn prepare_unless_kept(
     }
     Record::forget(folder);
     let done = prepare_in(exe, folder, &cache, profile, level, jobs, r);
-    if let (true, Some(p)) = (done, checked) {
-        if Preparation::check(folder, &cache, profile, windows, level, &get).is_some_and(|now| now.record.key == p.record.key) {
-            p.remember(folder, &cache, &get);
-        }
+    if let (true, Some(p)) = (done, checked)
+        && let Some(now) = Preparation::check(folder, &cache, profile, windows, level, &get)
+        && now.record.key == p.record.key
+    {
+        p.remember(folder, &cache, &get);
     }
     done
 }
@@ -882,7 +922,13 @@ pub fn renderer_hook(early: &std::sync::Arc<Early>) -> build_compile::EarlyRende
 }
 
 /// The game folder's record of a preparation that got to its end ([`Record`]), for one made elsewhere ([`Early`]).
-pub fn remember(folder: &Path, profile: Option<&Path>, windows: bool, level: CompileShaders, get: impl Fn(&str) -> Option<String>) {
+pub fn remember(
+    folder: &Path,
+    profile: Option<&Path>,
+    windows: bool,
+    level: CompileShaders,
+    get: impl Fn(&str) -> Option<String>,
+) {
     remember_in(folder, &cache_of(folder, &get), profile, windows, level, get);
 }
 
@@ -982,7 +1028,14 @@ impl Record {
     /// The record of a preparation of the game folder `folder` (a Windows game's: `windows`) at `level` with this PC's
     /// drivers (`driver`: [`driver_id`]), or `None` when one of its files is missing ([`key_files`]). A file's SHA-1 is
     /// taken again only when its size or write time is not the one the last record (`last`) holds.
-    pub fn of(folder: &Path, windows: bool, level: CompileShaders, driver: &str, scene: bool, last: &Record) -> Option<Record> {
+    pub fn of(
+        folder: &Path,
+        windows: bool,
+        level: CompileShaders,
+        driver: &str,
+        scene: bool,
+        last: &Record,
+    ) -> Option<Record> {
         let mut rec = Record::default();
         let mut k = build_core::key::Key::new();
         k.text("level", level.name()).text("driver", driver).text("scene rgba16f", if scene { "on" } else { "off" });
@@ -1342,7 +1395,11 @@ mod tests {
             let none = Record::default();
             let first = Record::of(&d, windows, CompileShaders::Most, "driver 1", false, &none).unwrap();
             assert_eq!(first.files[0].0, renderer, "the game's own renderer");
-            assert_eq!(Record::of(&d, !windows, CompileShaders::Most, "driver 1", false, &none), None, "the other's missing");
+            assert_eq!(
+                Record::of(&d, !windows, CompileShaders::Most, "driver 1", false, &none),
+                None,
+                "the other's missing"
+            );
             first.write(&d);
             let read = Record::read(&d, &d.join("cache"));
             assert_eq!(read, first);
@@ -1776,7 +1833,9 @@ mod tests {
         remember(&d, None, false, CompileShaders::Most, |_| None);
         assert_eq!(would_prepare(&d, None, false, CompileShaders::Most, |_| None), driver_id(|_| None).is_none());
         assert!(would_prepare(&d, None, false, CompileShaders::All, |_| None), "another level");
-        assert!(!would_prepare(&d, None, false, CompileShaders::Most, |k| (k == "LONGSHOT_NO_PREPARE").then(|| "1".into())));
+        assert!(
+            !would_prepare(&d, None, false, CompileShaders::Most, |k| (k == "LONGSHOT_NO_PREPARE").then(|| "1".into()))
+        );
     }
 
     #[test]

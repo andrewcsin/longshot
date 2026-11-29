@@ -364,7 +364,8 @@ pub fn report_plan(o: &BuildOptions, work: &Work, jobs: usize, launching: bool, 
     let out = layout::game_folder(&o.out);
     let program = crate::play::game_program(&out);
     let level = o.compile_shaders.or_else(|| folder::folder_compile_shaders(&out)).unwrap_or(CompileShaders::Most);
-    let shaders_cached = shaders && !shaders::would_prepare(program.parent().unwrap_or(&out), o.profile.as_deref(), windows, level, env);
+    let shaders_cached =
+        shaders && !shaders::would_prepare(program.parent().unwrap_or(&out), o.profile.as_deref(), windows, level, env);
     let cpu = (24.0 / jobs.max(1) as f64).powf(0.85);
     let prior = times::last(&work.times(), if o.update { "update" } else { "build" });
     let time = |stage, default| {

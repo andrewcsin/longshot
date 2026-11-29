@@ -89,7 +89,8 @@ fn a_second_instance_reuses_only_matching_successful_shader_preparation() {
     let stale = |dir: &Path| shaders::would_prepare(dir, None, cfg!(windows), CompileShaders::Most, get);
     assert!(stale(&second));
     let driver = shaders::driver_id(get).unwrap();
-    let old = shaders::Record::of(&first, cfg!(windows), CompileShaders::Most, &driver, false, &Default::default()).unwrap();
+    let old =
+        shaders::Record::of(&first, cfg!(windows), CompileShaders::Most, &driver, false, &Default::default()).unwrap();
     old.write(&first);
     assert!(!stale(&first), "the original installation can still use its matching key");
     let reporter = build_core::report::Reporter::to(build_core::report::Format::Text, Box::new(std::io::sink()));
@@ -125,7 +126,10 @@ fn a_second_instance_reuses_only_matching_successful_shader_preparation() {
         assert!(shaders::prepare_unless_kept(&exe, &first, Some(&off), false, CompileShaders::All, 1, get, &reporter));
         assert!(shaders::would_prepare(&second, Some(&on), false, CompileShaders::All, get));
         assert!(shaders::prepare_unless_kept(&exe, &second, Some(&on), false, CompileShaders::All, 1, get, &reporter));
-        assert_eq!(fs::read_to_string(cache.join("seen")).unwrap(), "hdr=2\nhdr_tone_mapper=0\nhdr=2\nhdr_tone_mapper=1\n");
+        assert_eq!(
+            fs::read_to_string(cache.join("seen")).unwrap(),
+            "hdr=2\nhdr_tone_mapper=0\nhdr=2\nhdr_tone_mapper=1\n"
+        );
         assert!(!shaders::would_prepare(&second, Some(&on), false, CompileShaders::All, get));
     }
     let plan_reuses_shaders = || {

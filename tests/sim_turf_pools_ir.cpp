@@ -38,6 +38,8 @@ static struct {
     unsigned max_push_descriptors = 4;
 } dev;
 static bool vkCmdPushDescriptorSetKHR = true;
+static bool started_actor_turf = false;
+bool sim_turf_actor_at_start() { return started_actor_turf; }
 #define logf sim_turf_log
 #include "sim_turf_pools_cut.inc"   // vk_shader.cpp: sim_turf_pools_on, sim_turf_pools
 #undef logf
@@ -342,7 +344,8 @@ void TheSwitch(bool on) {
 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
-    CHECK(mode == "on" || mode == "off" || mode == "no-push" || mode == "too-few-push");
+    CHECK(mode == "stock" || mode == "on" || mode == "off" || mode == "no-push" || mode == "too-few-push");
+    started_actor_turf = mode != "stock";
     if (mode == "no-push") dev.push_descriptor = false;
     if (mode == "too-few-push") dev.max_push_descriptors = 3;
     ThePass();

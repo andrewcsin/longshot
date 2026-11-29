@@ -22,9 +22,10 @@ ENV_ON_H = str(VK / "compat" / "longshot_env.h")
 
 
 def cut_switch(folder):
-    """vk_shader.cpp's sim_turf_pools_on and sim_turf_pools, as they are, for the fixture to call"""
+    """vk_shader.cpp's turf mode and shader pass, as they are, for the fixture to call"""
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
-    text = block(shader, "bool sim_turf_pools_on() {") + "\n" + \
+    text = block(shader, "bool sim_turf_pools_available() {") + "\n" + \
+        block(shader, "bool sim_turf_pools_on() {") + "\n" + \
         block(shader, "void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key) {") + "\n"
     (folder / "sim_turf_pools_cut.inc").write_text(text, encoding="utf-8")
 
@@ -45,7 +46,7 @@ def build_and_run(cxx):
                                                      check=True), zip(sources, objs)))
         exe = folder / "fixture.exe"
         subprocess.run([cxx, *map(str, objs), "-o", str(exe)], check=True)
-        for mode, value in (("on", None), ("off", "0"), ("no-push", None), ("too-few-push", None)):
+        for mode, value in (("stock", None), ("on", None), ("off", "0"), ("no-push", None), ("too-few-push", None)):
             env = {k: v for k, v in os.environ.items() if k != "RX_VK_SIM_TURF_POOLS"}
             env["PATH"] = str(Path(cxx).resolve().parent) + os.pathsep + env.get("PATH", "")
             if value is not None:
@@ -70,7 +71,7 @@ def wiring():
     # (a program translated with the switch off is another program: the cache keeps them apart)
     stamp = block(shader, "uint64_t translator_stamp() {")
     if "if (!sim_turf_pools_on()) {" not in stamp:
-        fails.append("translator_stamp does not tell RX_VK_SIM_TURF_POOLS=0 apart")
+        fails.append("translator_stamp does not tell stock and actor turf apart")
     # (a private descriptor is bound by the back end, from the address it stands for)
     if "Shader::IsSimTurfStorage(d)" not in draw or "Shader::SimTurfStorageOrig(d)" not in shader:
         fails.append("the back end does not bind the private descriptors")

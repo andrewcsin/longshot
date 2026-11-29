@@ -128,7 +128,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
-| | Simulated turf | Choose Off, Low, Default, High or Max, or adjust Density, Reach and Fade start for the flowing turf around Link. Changes apply live and are saved in `longshot_options.ini`. | Default, Density 55, Reach 41 and Fade start 0% |
+| | Simulated turf | Game's uses the original simulated turf. Select Off, Low, High, Max or Custom to use the new turf controls. Switching to or from Game's requires a restart. | Game's |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -224,15 +224,17 @@ takes one away; a bottle with something in it stays.
   Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
   sets it to Custom.
-- **Simulated turf** controls the flowing turf around Link. **Density** sets how many blades a full-size patch can hold.
-  **Turf preset** sets Density, Reach, and Fade start. Low uses 30, 20, and 0%. Default uses 55, 41, and 0%.
+- **Simulated turf** defaults to **Game's**, which uses the game's original turf shaders and buffers.
+  Choose another **Turf preset** and restart to use the new turf renderer. Once active, its sliders and presets apply live.
+  **Density** sets how many blades a full-size patch can hold. Low uses Density 30, Reach 20, and Fade start 0%.
   High uses 150, 50, and 20%. Max uses 150, 100, and 43%. Off sets Density to 0 and keeps Reach and Fade start.
+  Custom uses the saved sliders, which start at 55, 41, and 0%. Selecting Game's keeps those values for later.
   **Reach** sets how far from Link the turf extends. **Fade start** sets where turf begins to thin, from 0% to 43% of Reach.
   The taper reaches zero at Reach.
   The page shows the busiest turf mesh pool's usage as a percentage of the GPU workgroup limit. When the fade steepens
   automatically, the page shows the usage at activation and the live auto-adjusted usage. **Grass distance** controls the
   short decorative blades separately.
-  When upgrading, the global settings use their defaults except where an actor-turf build already saved a value.
+  When upgrading from an actor-turf build that did not save a preset, the game starts on Game's and keeps any saved slider values.
   The earlier per-area `sim_turf_settings.ini` stays in place for older builds.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)

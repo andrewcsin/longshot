@@ -4408,7 +4408,7 @@ void menu_init() {
     __atomic_store_n(&pause_background_now, opts.pause_background, __ATOMIC_RELAXED);
     toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as loaded: the default with no line)
     first_start = !has_options;
-    sim_turf_sync_options();
+    sim_turf_init_options();
     menu_colour_vision_changed(opts.colour_vision);
     menu_antilag_changed(opts.antilag);
     menu_sync_hud_placement();

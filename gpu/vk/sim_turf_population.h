@@ -34,31 +34,32 @@ inline constexpr Settings default_settings{default_density, default_reach};
 inline constexpr std::array presets{
     Preset{"Off", {0, 0}},       // Off only sets density.
     Preset{"Low", {30, 20, 0}},
-    Preset{"Default", default_settings},
+    Preset{"Game's", {}},
     Preset{"High", {150, 50, 20}},
     Preset{"Max", {max_blades_per_patch, max_reach, max_fade_start}},
 };
 inline constexpr int preset_count = static_cast<int>(presets.size());
 inline constexpr int custom_preset = -1;
-inline constexpr int default_preset = 2;
+inline constexpr int games_preset = 2;
+
+constexpr int actor_turf_for_preset(int preset) {
+    return preset != games_preset;
+}
 
 constexpr Settings preset_settings(int preset, Settings current) {
+    if (preset == custom_preset || preset == games_preset) return current;
     const Settings chosen = presets[preset].settings;
     return chosen.reach == 0 ? Settings{chosen.density, current.reach, current.fade_start} : chosen;
 }
 
 constexpr int matching_preset(Settings current) {
     for (int i = 0; i < preset_count; ++i) {
+        if (i == games_preset) continue;
         const Settings chosen = preset_settings(i, current);
         if (current.density == chosen.density && current.reach == chosen.reach &&
             current.fade_start == chosen.fade_start) return i;
     }
     return custom_preset;
-}
-
-constexpr int step_preset(int current, int direction) {
-    if (current == custom_preset) return direction < 0 ? preset_count - 1 : 0;
-    return (current + direction + preset_count) % preset_count;
 }
 
 // Publish the sliders together and use the same value to identify workgroup samples for this curve.

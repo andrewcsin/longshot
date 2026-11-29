@@ -18,7 +18,9 @@ SETTINGS = {
     "fade_start": "sim_turf_actor_fade_start",
 }
 PRESET_KEY = "sim_turf_actor_preset"
-PRESET_NAMES = ("Off", "Low", "Default", "High", "Max")
+PRESET_NAMES = ("Off", "Low", "Game's", "High", "Max")
+CUSTOM_PRESET = -1
+GAMES_PRESET = PRESET_NAMES.index("Game's")
 
 
 def tune(socket, changes, timeout=5, *, read_all=True, read_usage=False):
@@ -57,6 +59,7 @@ def control_window(socket):
     page.columnconfigure(1, weight=1)
     fields = {}
     sliders = {}
+    controls = []
     pending = {}
     updating = False
     status = tk.StringVar(value="Connecting")
@@ -99,17 +102,19 @@ def control_window(socket):
         pending[name] = value
         show_value(name, value)
 
-    fields["preset"] = tk.StringVar(value="Default")
+    fields["preset"] = tk.StringVar(value="Game's")
     ttk.Label(page, text="Turf preset").grid(row=0, column=0, padx=(0, 14), pady=4, sticky="w")
-    preset_box = ttk.Combobox(page, values=PRESET_NAMES, textvariable=fields["preset"], state="readonly")
+    preset_box = ttk.Combobox(page, values=(*PRESET_NAMES, "Custom"), textvariable=fields["preset"], state="readonly")
     preset_box.grid(row=0, column=1, columnspan=2, sticky="ew")
 
     def preset_changed(_event):
-        pending.pop("blades", None)
-        if preset_box.get() != "Off":
-            pending.pop("reach", None)
-            pending.pop("fade_start", None)
-        pending["preset"] = preset_box.current()
+        preset = preset_box.current()
+        if preset_box.get() == "Off":
+            pending.pop("blades", None)
+        elif preset < len(PRESET_NAMES):
+            for name in SETTINGS:
+                pending.pop(name, None)
+        pending["preset"] = CUSTOM_PRESET if preset == len(PRESET_NAMES) else preset
 
     preset_box.bind("<<ComboboxSelected>>", preset_changed)
 
@@ -125,6 +130,7 @@ def control_window(socket):
         scale = tk.Scale(page, from_=low, to=high, resolution=1, orient="horizontal", showvalue=False,
                          variable=sliders[name], length=230, highlightthickness=0)
         spinbox = ttk.Spinbox(page, from_=low, to=high, textvariable=fields[name], width=6)
+        controls.extend((scale, spinbox))
         scale.grid(row=index, column=1, sticky="ew")
         spinbox.grid(row=index, column=2, padx=(8, 0))
         fields[name].trace_add("write", lambda *_args, key=name, lo=low, hi=high: entry_changed(key, lo, hi))
@@ -188,7 +194,11 @@ def control_window(socket):
                     if name not in pending and fields[name].get() == before_request[name]:
                         show_value(name, value)
                 show_usage(counters)
-                status.set("Edits apply live")
+                if "preset" in values:
+                    state = "disabled" if values["preset"] == GAMES_PRESET else "normal"
+                    for control in controls:
+                        control.configure(state=state)
+                status.set("Switching to or from Game's takes a restart")
             future = None
 
         now = monotonic()
@@ -215,7 +225,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", default=os.environ.get("HOS_CONTROL", "longshot-actor-turf"))
     parser.add_argument("--gui", action="store_true", help="open the live settings window")
-    parser.add_argument("--preset", type=str.title, choices=PRESET_NAMES)
+    parser.add_argument("--preset", type=str.capitalize, choices=(*PRESET_NAMES, "Custom"))
     for name in SETTINGS:
         parser.add_argument("--" + name.replace("_", "-"), type=int)
     args = parser.parse_args()
@@ -225,7 +235,7 @@ def main():
     try:
         changes = {name: getattr(args, name) for name in SETTINGS}
         if args.preset is not None:
-            changes["preset"] = PRESET_NAMES.index(args.preset)
+            changes["preset"] = CUSTOM_PRESET if args.preset == "Custom" else PRESET_NAMES.index(args.preset)
         values, _ = tune(args.socket, changes)
         for name in SETTINGS:
             print(f"{name} {values[name]}")

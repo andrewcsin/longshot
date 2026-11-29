@@ -748,7 +748,7 @@ SW(RX_VK_SHOT_MADE, diag, bool, "off", "=1 also writes the interpolated frame be
 SW(RX_VK_SHOT_MENU, diag, bool, "off", "=1 ticks the Insert menu each present in a headless run and draws it into the shots.")
 SW(RX_VK_SHOT_TO, diag, int, "-1: no range", "Last present of the range in which every present is shot (with RX_VK_SHOT_FROM).")
 SW(RX_VK_SHOT_W, diag, int, "1280", "Width of the RX_VK_SHOTS screenshots.")
-SW(RX_VK_SIM_TURF_POOLS, kill, bool, "on with push descriptors: populate turf around Link", "=0 uses the game's original simulated-turf shaders and record buffers.")
+SW(RX_VK_SIM_TURF_POOLS, kill, bool, "follow Turf preset on devices with push descriptors", "=0 uses the game's original simulated-turf shaders and record buffers.")
 SW(RX_VK_SKIP_CODE, attempt, string, "unset: nothing left out", "Leaves out the draws of every program that has a stage with the listed native code key prefixes.")
 SW(RX_VK_SKIP_FILE, diag, string, "no draws left out", "Names a file of hex program keys whose draws are left out, re-read as it changes, for bisecting in one run.")
 SW(RX_VK_SKIP_PROG, diag, string, "unset: program 53509044401d78d2's draws are left out while its targets have no view", "Leaves out the draws and dispatches of programs matching the key prefixes; - leaves out none.")

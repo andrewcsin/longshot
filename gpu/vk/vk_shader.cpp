@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "vk_new.h"   // (NewNothrow)
+#include "menu/sim_turf.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/fragment_output_guard.h"
@@ -1438,9 +1439,13 @@ void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key) {
 // the stamp, with a version of their own (kProgramCacheFormat): a change to how the cache is read or scheduled no longer throws
 // every player's translated programs away
 } // namespace
-bool sim_turf_pools_on() {
+bool sim_turf_pools_available() {
     static const bool enabled = env_on_or("RX_VK_SIM_TURF_POOLS", 1);
     return enabled && dev.push_descriptor && vkCmdPushDescriptorSetKHR && dev.max_push_descriptors >= 4;
+}
+
+bool sim_turf_pools_on() {
+    return sim_turf_actor_at_start() && sim_turf_pools_available();
 }
 
 uint64_t translator_stamp() {

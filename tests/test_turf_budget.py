@@ -142,7 +142,7 @@ int main() {
     static_assert(off.density == 0 && off.reach == 57 && off.fade_start == 12);
     static_assert(matching_preset(off) == 0);
     static_assert(matching_preset({30, 20, 0}) == 1);
-    static_assert(matching_preset(default_settings) == default_preset);
+    static_assert(matching_preset(default_settings) == custom_preset);
     static_assert(matching_preset({150, 50, 20}) == 3);
     static_assert(matching_preset({150, 100, 43}) == preset_count - 1);
     static_assert(matching_preset({70, 35}) == custom_preset);
@@ -151,11 +151,15 @@ int main() {
     static_assert(matching_preset({150, 50, 0}) == custom_preset);
     static_assert(matching_preset({150, 100, 20}) == custom_preset);
     static_assert(preset_settings(1, {70, 57, 12}).fade_start == 0);
-    static_assert(preset_settings(default_preset, {70, 57, 12}).fade_start == 0);
     static_assert(preset_settings(3, {55, 41, 12}).fade_start == 20);
     static_assert(preset_settings(4, {55, 41, 12}).fade_start == 43);
-    static_assert(step_preset(custom_preset, 1) == 0 && step_preset(custom_preset, -1) == preset_count - 1);
-    static_assert(step_preset(0, -1) == preset_count - 1 && step_preset(preset_count - 1, 1) == 0);
+    constexpr Settings saved{70, 57, 12};
+    constexpr auto stock = preset_settings(games_preset, saved);
+    constexpr auto custom = preset_settings(custom_preset, saved);
+    static_assert(stock.density == 70 && stock.reach == 57 && stock.fade_start == 12);
+    static_assert(custom.density == 70 && custom.reach == 57 && custom.fade_start == 12);
+    static_assert(actor_turf_for_preset(games_preset) == 0 && actor_turf_for_preset(custom_preset) == 1);
+    static_assert(actor_turf_for_preset(0) == 1 && actor_turf_for_preset(preset_count - 1) == 1);
     constexpr auto key = pack_settings(default_settings);
     constexpr auto later_start = pack_settings({55, 41, 12});
     static_assert(key != later_start && pack_settings({0, 1, 0}) != 0);

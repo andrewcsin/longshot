@@ -1646,6 +1646,7 @@ static DWORD WINAPI renderer_main(void *p) {
         elapsed_frames++;
         if (renderer_event) hos_system_event_signal(renderer_event);
     }
+    return 0;   /* (never reached: the mixer runs until the process ends; gcc -Wall's return-type wants it) */
 }
 
 /* ---- renderer lifecycle ---------------------------------------------------------------------------------------- */

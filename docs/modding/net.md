@@ -38,7 +38,7 @@ optionalPermissions = ["net:https://api.example.org"]
   reload the mod has exactly the origins granted then. A mod keeps at most 64.
 - **In a confined game the builder confirms the network itself.** When the player switches on a mod whose manifest
   requires `net:*`, `net.lan` or a `net:<origin>` in the game, or when such a mod first asks for its network however
-  it was switched on (the launcher, `longshot-builder mods enable`, an older profile), the builder (not the game) shows its own window: "A mod asks for the
+  it was switched on (the launcher, an older profile), the builder (not the game) shows its own window: "A mod asks for the
   network", with the mod and the permissions. A yes is kept in the profile's `trust.json` as the mod's `"net"`
   (`"net": ["net:*", "net.lan"]`), a file the confined game can read and never write; until then the mod gets no
   network at all, this start or the next, whatever the game's own prompt said. The questions come one at a time; each

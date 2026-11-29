@@ -146,6 +146,11 @@ typedef struct HosControlGame {
 
 /* Listens on path and serves on a thread of its own. 0 when it could not (logged) */
 int hos_control_serve(const char *path, const HosControlGame *game);
+/* A client of the bridge's endpoint the builder listens on (LONGSHOT_CONTROL_BY_BUILDER: build_driver::control), handed to
+   the game over its channel (game/crates/longshot-game builder_link.rs): Linux its socket's fd, Windows its pipe
+   instance's handle, the bridge's from now on (closed by it). 1 taken, 0 not (no bridge, or too many waiting: the caller
+   closes it). Any thread */
+int hos_control_adopt(intptr_t h);
 
 #ifdef __cplusplus
 }

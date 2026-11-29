@@ -374,6 +374,7 @@ impl Shared {
                     });
                     st.progress.insert(id, (text, fraction.unwrap_or(0.0).clamp(0.0, 1.0)));
                 }
+                ("control_client", _) => control_client(&v),
                 ("mods_changed", _) => {
                     if let Some(fed) = api::watch::FED.get() {
                         fed.push(mods_notices(&v));
@@ -402,6 +403,85 @@ impl Shared {
         st.answers.push_back(Answer { id, op, result });
         drop(st);
         self.answered.notify_all();
+    }
+}
+
+/// The fds that came beside the builder's frames (Linux), for the event that takes one (`control_client`).
+#[cfg(unix)]
+static PASSED_FDS: Mutex<VecDeque<std::os::fd::OwnedFd>> = Mutex::new(VecDeque::new());
+
+/// A `control_client` event: the client the builder handed over (Linux the fd beside it; Windows `"handle"`, a
+/// handle the builder duplicated into this process) given to the bridge (host/control.c), else closed.
+#[allow(unsafe_code)]
+fn control_client(v: &serde_json::Map<String, Value>) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        let _ = v;
+        let Some(fd) = PASSED_FDS.lock().unwrap_or_else(PoisonError::into_inner).pop_front() else { return };
+        let raw = fd.into_raw_fd();
+        // SAFETY: the bridge takes the fd; when it does not, it is closed here, once.
+        if !host_sys::builder::control_adopt(raw as isize) {
+            unsafe { libc::close(raw) };
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        let Some(h) = v.get("handle").and_then(Value::as_u64).filter(|h| *h != 0 && *h <= 0xffff_ffff && h & 3 == 0) else {
+            return;
+        };
+        // SAFETY: a handle the builder duplicated into this process for this event alone.
+        if !host_sys::builder::control_adopt(h as isize) {
+            drop(unsafe { OwnedHandle::from_raw_handle(h as usize as _) });
+        }
+    }
+}
+
+/// Linux: the channel's socket read as datagrams, an fd beside one kept in [`PASSED_FDS`] (at most 8 waiting; more
+/// are closed).
+#[cfg(unix)]
+struct PassReader(std::fs::File);
+
+#[cfg(unix)]
+impl Read for PassReader {
+    #[allow(unsafe_code)]
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
+        let mut ctl = [0u64; 8];
+        // SAFETY: a zeroed msghdr is a valid empty one; its pointers outlive the call; the control messages are walked
+        // with the kernel's macros inside what recvmsg wrote, each fd taken once and owned.
+        unsafe {
+            let mut m: libc::msghdr = std::mem::zeroed();
+            m.msg_iov = &raw mut iov;
+            m.msg_iovlen = 1;
+            m.msg_control = ctl.as_mut_ptr().cast();
+            m.msg_controllen = std::mem::size_of_val(&ctl) as _;
+            let n = libc::recvmsg(self.0.as_raw_fd(), &raw mut m, libc::MSG_CMSG_CLOEXEC);
+            if n < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut c = libc::CMSG_FIRSTHDR(&raw const m);
+            while !c.is_null() {
+                if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                    let data = libc::CMSG_DATA(c).cast::<libc::c_int>();
+                    let k = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / std::mem::size_of::<libc::c_int>();
+                    for i in 0..k {
+                        let fd = OwnedFd::from_raw_fd(std::ptr::read_unaligned(data.add(i)));
+                        let mut q = PASSED_FDS.lock().unwrap_or_else(PoisonError::into_inner);
+                        if q.len() < 8 {
+                            q.push_back(fd);
+                        }
+                    }
+                }
+                c = libc::CMSG_NXTHDR(&raw const m, c);
+            }
+            if m.msg_flags & libc::MSG_TRUNC != 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a datagram longer than a frame"));
+            }
+            Ok(n as usize)
+        }
     }
 }
 
@@ -750,6 +830,9 @@ pub fn start() -> Option<&'static Link> {
             SOCK.store(fd, std::sync::atomic::Ordering::Release);
         }
         let opened = ends(rd, wr).and_then(|(r, w)| {
+            // (Linux: the builder's fds beside its frames kept: a control bridge client)
+            #[cfg(unix)]
+            let r = PassReader(r);
             Link::connect_then(r, w, || {
                 host_sys::log::info("the builder ended: the game ends with it");
                 host_sys::run::quit(0);

@@ -1140,6 +1140,22 @@ pub mod control {
 
 /// The game's channel to the builder that started it (host/builder_channel.h, `LONGSHOT_BUILDER_CHANNEL`).
 pub mod builder {
+    /// A control bridge client the builder listens for and handed over (Linux an fd, Windows a handle value), given to
+    /// the bridge (host/control.c), which owns it from then: `false` when it was not taken (the caller closes it).
+    #[must_use]
+    pub fn control_adopt(h: isize) -> bool {
+        #[cfg(not(feature = "fake"))]
+        {
+            // SAFETY: a value call; the host takes the descriptor or handle.
+            unsafe { crate::ffi::hos_control_adopt(h) == 1 }
+        }
+        #[cfg(feature = "fake")]
+        {
+            let _ = h;
+            false
+        }
+    }
+
     /// Whether the game holds a channel to the builder that started it: a restart can then build the game.
     #[must_use]
     pub fn has_channel() -> bool {

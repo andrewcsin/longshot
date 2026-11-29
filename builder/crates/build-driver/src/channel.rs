@@ -51,7 +51,18 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 10] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send", "save_download", "mods_watch"];
+pub const BUILT_IN: [&str; 10] = [
+    "hello",
+    "profile",
+    "set_mods",
+    "restart_to_apply",
+    "cancel",
+    "open",
+    "trust",
+    "perf_send",
+    "save_download",
+    "mods_watch",
+];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
@@ -178,6 +189,9 @@ pub struct Config {
     pub restart: Arc<AtomicBool>,
     /// What the game hands beside its requests (an fd, its process id): the broker's `save_download`.
     pub passed: build_core::channel::Passed,
+    /// The control bridge's endpoint (`HOS_CONTROL`), served by the builder once the game said hello
+    /// ([`crate::control`]); `None` none.
+    pub control: Option<PathBuf>,
 }
 
 /// The hook's answer to one request: its result, or why not (`events` says progress as it goes).
@@ -215,6 +229,42 @@ impl Shared {
         if frame::write_message(&mut *out, frame::BUILDER_JSON | frame::REPLY, msg.as_bytes()).is_err() {
             self.closed.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// `v` with `fd` beside its one frame (Linux: [`build_core::channel::send_with_fd`]); `false` when it could not go.
+    #[cfg(unix)]
+    fn send_passing(&self, v: &Value, fd: std::os::fd::BorrowedFd<'_>) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let raw = self.cfg.passed.out_fd.load(Ordering::SeqCst);
+        let Some(f) = frame::put(frame::BUILDER_JSON | frame::REPLY, 0, v.to_string().as_bytes()) else { return false };
+        if raw < 0 {
+            return false;
+        }
+        // (under the writer's lock: no other frame between)
+        let _out = self.out.lock().unwrap_or_else(|p| p.into_inner());
+        // SAFETY: the builder's end of the channel, open while the channel is served.
+        #[allow(unsafe_code)]
+        let sock = unsafe { std::os::fd::BorrowedFd::borrow_raw(raw) };
+        build_core::channel::send_with_fd(sock, &f, Some(fd)).is_ok()
+    }
+
+    /// A control bridge's client handed to the game (`control_client`).
+    fn give_control_client(&self, client: crate::control::Client) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            if !self.send_passing(&json!({"event": "control_client"}), client.as_fd()) {
+                eprintln!("control: a client could not be handed to the game");
+            }
+        }
+        #[cfg(windows)]
+        match crate::control::into_game(&client, self.cfg.passed.pid.load(Ordering::SeqCst)) {
+            Some(h) => self.send(&json!({"event": "control_client", "handle": h})),
+            None => eprintln!("control: a client could not be handed to the game"),
+        }
+        // (the builder's copy closes here: the game's is the connection's)
     }
 
     fn send_event(&self, e: &Event) {
@@ -324,6 +374,18 @@ pub fn serve_with(
                     format!("this game was built by builder {stamp:?}, not this one ({:?})", shared.cfg.builder),
                 )
             } else if req.get("v").and_then(Value::as_u64) == Some(VERSION) {
+                if !said_hello && let Some(path) = shared.cfg.control.clone() {
+                    let (done, take) = (shared.clone(), shared.clone());
+                    let started = crate::control::start(
+                        &path,
+                        move || done.closed.load(Ordering::SeqCst),
+                        move |c| take.give_control_client(c),
+                    );
+                    match started {
+                        Ok(()) => eprintln!("control: the builder listens at {} for the game", path.display()),
+                        Err(why) => eprintln!("control: {why}: the game has no control bridge"),
+                    }
+                }
                 said_hello = true;
                 let mut ops: Vec<&str> = BUILT_IN.to_vec();
                 ops.extend(hook_ops.iter().map(String::as_str));

@@ -225,13 +225,28 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
 /// What the game handed the builder beside its requests, for the op that takes it (build_driver::broker's
 /// `save_download`): Linux, the last fd that came beside a frame ([`PassReader`]); both, the game's process id (set
 /// once it is started), which Windows' builder duplicates a handle the game names out of.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Passed {
     /// The last fd that came beside a frame, taken by the op that wants one.
     #[cfg(unix)]
     pub fd: std::sync::Arc<std::sync::Mutex<Option<std::os::fd::OwnedFd>>>,
     /// The game's process id, 0 until it is started.
     pub pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Linux: the builder's socket to the game (-1 none), for a message with an fd beside it ([`send_with_fd`]).
+    #[cfg(unix)]
+    pub out_fd: std::sync::Arc<std::sync::atomic::AtomicI32>,
+}
+
+impl Default for Passed {
+    fn default() -> Passed {
+        Passed {
+            #[cfg(unix)]
+            fd: std::sync::Arc::default(),
+            pid: std::sync::Arc::default(),
+            #[cfg(unix)]
+            out_fd: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(-1)),
+        }
+    }
 }
 
 impl Passed {

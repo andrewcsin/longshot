@@ -302,8 +302,11 @@ impl Broker {
         let Some(address) = perf_address(game) else {
             return Err(OpError::new("none", "the game's stamp names no perf_reports= address"));
         };
-        let base = if game.join("data").join("image.bin").exists() { game.join("diagnostics") } else { game.to_path_buf() };
-        let Ok(pending) = std::fs::canonicalize(base.join("perf_pending")) else { return refused("no perf_pending folder") };
+        let base =
+            if game.join("data").join("image.bin").exists() { game.join("diagnostics") } else { game.to_path_buf() };
+        let Ok(pending) = std::fs::canonicalize(base.join("perf_pending")) else {
+            return refused("no perf_pending folder");
+        };
         let Ok(real) = std::fs::canonicalize(path) else { return refused("no such file") };
         let is_json = real.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
         if real.parent() != Some(pending.as_path()) || !is_json {
@@ -324,7 +327,9 @@ impl Broker {
         }
         let mut bytes = Vec::new();
         use std::io::Read;
-        if (&mut f).take(PERF_MAX + 1).read_to_end(&mut bytes).is_err() || bytes.is_empty() || bytes.len() as u64 > PERF_MAX
+        if (&mut f).take(PERF_MAX + 1).read_to_end(&mut bytes).is_err()
+            || bytes.is_empty()
+            || bytes.len() as u64 > PERF_MAX
         {
             self.perf_done();
             return refused("the summary cannot be read");
@@ -366,7 +371,9 @@ impl Broker {
         };
         let show = args.get("show").and_then(Value::as_bool).unwrap_or(false);
         let allowed = if cfg!(windows) { 3 } else { 2 };
-        if args.as_object().is_some_and(|a| a.len() > allowed || a.keys().any(|k| !["name", "show", "handle"].contains(&k.as_str())))
+        if args
+            .as_object()
+            .is_some_and(|a| a.len() > allowed || a.keys().any(|k| !["name", "show", "handle"].contains(&k.as_str())))
         {
             return Err(OpError::new("bad_args", "save_download takes name, show (and on Windows handle) alone"));
         }
@@ -528,7 +535,15 @@ fn handle_of_game(passed: &build_core::channel::Passed, value: u64) -> Option<st
     // SAFETY: the source is the game's handle value, duplicated read-only into this process (a handle of the game's
     // that is not a file fails metadata's is_file check after).
     let ok = unsafe {
-        DuplicateHandle(game.as_raw_handle(), value as HANDLE, GetCurrentProcess(), &mut mine, 0, 0, DUPLICATE_SAME_ACCESS)
+        DuplicateHandle(
+            game.as_raw_handle(),
+            value as HANDLE,
+            GetCurrentProcess(),
+            &mut mine,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
     };
     if ok == 0 || mine.is_null() {
         return None;
@@ -595,7 +610,14 @@ mod tests {
     #[test]
     fn save_download_takes_a_name_of_longshots_and_a_file_beside_it() {
         assert!(download_name_ok("longshot-pipelines-2026-11-20.zip"));
-        for bad in ["pipelines.zip", "longshot-../x.zip", "longshot-a/b.zip", "longshot-x.exe", "longshot-a b.zip", "longshot-.zi"] {
+        for bad in [
+            "pipelines.zip",
+            "longshot-../x.zip",
+            "longshot-a/b.zip",
+            "longshot-x.exe",
+            "longshot-a b.zip",
+            "longshot-.zi",
+        ] {
             assert!(!download_name_ok(bad), "{bad}");
         }
         let b = Broker::default();
@@ -603,7 +625,10 @@ mod tests {
         let ask = |n: &str| json!({"name": n, "show": false});
         assert_eq!(b.save_download(&passed, &ask("evil.exe")).unwrap_err().code, "refused");
         assert_eq!(b.save_download(&passed, &ask("longshot-a.zip")).unwrap_err().code, "refused", "no file came");
-        assert_eq!(b.save_download(&passed, &json!({"name": "longshot-a.zip", "path": "/etc"})).unwrap_err().code, "bad_args");
+        assert_eq!(
+            b.save_download(&passed, &json!({"name": "longshot-a.zip", "path": "/etc"})).unwrap_err().code,
+            "bad_args"
+        );
     }
 
     #[test]

@@ -41,7 +41,7 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # (the broker's save_download: the game's file handle duplicated out of its process)
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # (the synthetic .nup builder, for tests/driver.rs's index of a moved .nup)

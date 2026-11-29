@@ -211,6 +211,9 @@ int hos_write_whole(const char *path, const void *data, size_t size);
    cannot write the file: 1 kept, 0 refused or failed (the builder keeps only a narrowing, a grant taken back), -1 no
    channel to a builder (the game writes the file itself). The calling thread waits for the answer, at most 30 s */
 int hos_trust_set(const char *id, const char *key, const char *value);
+/* (host/control.c, host/control.h) a control bridge client the builder listens for, handed over on the game's channel
+   (Linux an fd, Windows a handle value): 1 the bridge's from now on, 0 not taken (the caller closes it) */
+int hos_control_adopt(intptr_t h);
 /* (host/game_host.c) longshot_options.ini written again by the Insert menu's writer, the game side's lines with it: one of
    them changed without the menu */
 void hos_options_save(void);

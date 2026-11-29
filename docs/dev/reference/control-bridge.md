@@ -31,6 +31,14 @@ the `busy` sent to a client over the limit).
 HOS_CONTROL=$XDG_RUNTIME_DIR/longshot/control.sock ./Longshot
 ```
 
+Under `longshot-builder` (every player's start, and `longshot-builder game`), the **builder** listens at `HOS_CONTROL`
+(`build_driver::control`) and hands each client's connection to the game over the game's channel (Linux the socket
+beside a `control_client` event, Windows the pipe instance's handle duplicated into the game); the game is told
+`LONGSHOT_CONTROL_BY_BUILDER=1` and listens nowhere itself, so a confined game needs no socket or pipe of its own. The
+builder's stderr says `control: the builder listens at <path> for the game`. A game started without a builder listens
+itself, as below. `HOS_CONTROL` set only in `longshot_env.txt` is the game's own too (the builder reads its
+environment).
+
 The log says `control: listening on <path> (...)` once it serves, or `control: off (...)` and why it could not. The
 easiest way to get a correctly set-up socket is `longshot_ctl.py launch` ([below](#the-client)).
 
@@ -41,9 +49,11 @@ See [switches](switches.md) for how switches are set.
 - **Local and this user only.** A Unix socket on Linux, a named pipe on Windows, never TCP. The socket is mode 0600 and
   clients of another user are refused (`SO_PEERCRED`). The pipe refuses remote clients (`PIPE_REJECT_REMOTE_CLIENTS`),
   claims its name first (`FILE_FLAG_FIRST_PIPE_INSTANCE`), and has a protected DACL for the current user, plus:
-  - the game's AppContainer SID, when the game runs in one (each new pipe instance is checked with the game's token);
+  - the game's AppContainer SID, when the game itself listens in one (each new pipe instance is checked with the game's
+    token); the builder's pipe needs none, its owner being you;
   - `HOS_CONTROL_PEER_SID`'s account, read and write. It must be a real user's SID (`S-1-5-21-…` with a RID of 1000 or
-    more, resolvable on this PC, not a group or well-known SID). A refused value is logged
+    more, resolvable on this PC, not a group or well-known SID; the builder's pipe checks the form and the RID, not
+    the account's lookup). A refused value is logged
     (`control: HOS_CONTROL_PEER_SID refused: ...`) and the pipe stays yours alone. Write access lets that account
     create pipe instances too, so set it only to an account at least as trusted as the game's.
 - **A private folder.** On Linux the socket's folder must be owned by you and not group- or world-writable (so not a

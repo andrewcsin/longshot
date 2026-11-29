@@ -632,13 +632,25 @@ impl Player<'_> {
             }),
             restart: Arc::default(),
             passed: build_core::channel::Passed::default(),
+            // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game is told
+            // to take its clients from the channel and listen nowhere itself)
+            control: control_path(cmd),
         };
+        if cfg.control.is_some() {
+            cmd.env(build_driver::control::BY_BUILDER_VAR, "1");
+        }
         let restart = cfg.restart.clone();
         let passed = cfg.passed.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, served) = std::sync::mpsc::channel();
         let s = stop.clone();
-        // (Linux: an fd the game sends beside a request kept for the op that takes it)
+        // (Linux: an fd the game sends beside a request kept for the op that takes it; the builder's end, for one it
+        // sends beside a message)
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            passed.out_fd.store(server.writer.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+        }
         #[cfg(unix)]
         let reader = build_core::channel::PassReader::new(server.reader, passed.clone());
         #[cfg(not(unix))]
@@ -649,6 +661,17 @@ impl Player<'_> {
         spawned.ok()?;
         Some(GameChannel { child: Some(child), stop, restart, served, passed })
     }
+}
+
+/// `HOS_CONTROL` as the game started by `cmd` would see it (its own environment, else the builder's): a path or pipe
+/// name, `None` when unset, empty or `0`.
+fn control_path(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
+    let own = cmd.get_envs().find(|(k, _)| *k == "HOS_CONTROL").map(|(_, v)| v.map(std::ffi::OsStr::to_os_string));
+    let v = match own {
+        Some(v) => v?,
+        None => std::env::var_os("HOS_CONTROL")?,
+    };
+    (!v.is_empty() && v != "0").then(|| std::path::PathBuf::from(v))
 }
 
 /// A process's exit status as a number: its code; on Linux 128 and the signal that ended it, as a shell says.

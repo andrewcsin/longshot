@@ -529,8 +529,9 @@ Every start of the game is the builder's, so every one has a channel:
   nothing else (`build_core::channel::hello_only`).
 
 The game's `hello` carries the stamp of the builder that built it (`host/version.c`'s `LONGSHOT_BUILD_STAMP`, from the
-record's `stamp.builder`: the build compiles it into `version.c` alone). `play`'s channel refuses another builder's game
-(`build_driver::channel::stamp_matches`; a game with no stamp, a build for no profile, is taken), and the game then
+record's `stamp.builder`: the build compiles it into `version.c` alone). `play`'s channel refuses another builder's game,
+and a game with no stamp, a build for no profile (`build_driver::channel::stamp_matches`: one stamp, never empty; `play`
+builds such a folder again with its own stamp first), and the game then
 exits as with no channel. `hello_only` takes any stamp: a developer's tools start packs and runtimes with whichever
 builder they have.
 - `longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]` is how tools and tests start a game

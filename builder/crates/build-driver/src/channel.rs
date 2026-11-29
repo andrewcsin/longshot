@@ -43,11 +43,11 @@ pub const VERSION: u64 = build_core::channel::VERSION;
 pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 /// The most requests waiting for their answers at once.
 pub const PENDING_MAX: usize = 16;
-/// Whether a game's `hello` stamp (the builder that built it) is this builder's own: the same, or either one empty
-/// (a build for no profile; a builder with no stamp).
+/// Whether a game's `hello` stamp (the builder that built it) is this builder's own: the same, and not empty (a game
+/// with no stamp, or a builder with none, is nobody's: refused).
 #[must_use]
 pub fn stamp_matches(game: &str, builder: &str) -> bool {
-    game.is_empty() || builder.is_empty() || game == builder
+    !game.is_empty() && game == builder
 }
 
 /// The ops the builder answers itself.
@@ -315,8 +315,8 @@ pub fn serve_with(
             }
         };
         if op == "hello" {
-            // (the game says the stamp of the builder that built it: another builder's game is refused. One without
-            // a stamp (a build for no profile, which play builds again anyway) is taken)
+            // (the game says the stamp of the builder that built it: another builder's game, or one with no stamp,
+            // is refused)
             let stamp = req.get("stamp").and_then(Value::as_str).unwrap_or("");
             let reply = if !stamp_matches(stamp, &shared.cfg.builder) {
                 Reply::err(

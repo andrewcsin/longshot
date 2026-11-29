@@ -102,7 +102,7 @@ impl Game {
     }
 
     fn hello(&mut self) -> Value {
-        self.ask(r#"{"id":1,"op":"hello","v":1}"#)
+        self.ask(r#"{"id":1,"op":"hello","v":1,"stamp":"test-builder"}"#)
     }
 
     /// The game ends: its end closes; what the builder served.
@@ -125,15 +125,18 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
     assert_eq!(r["result"]["builder"], "test-builder");
     assert_eq!(r["result"]["ops"], json!(["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send", "save_download", "mods_watch", "install"]));
     // (the id is optional in hello: the reply says null)
-    assert_eq!(g.ask(r#"{"op":"hello","v":1}"#)["id"], Value::Null);
+    assert_eq!(g.ask(r#"{"op":"hello","v":1,"stamp":"test-builder"}"#)["id"], Value::Null);
     // (a version it does not speak)
-    let r = g.ask(r#"{"id":2,"op":"hello","v":2}"#);
+    let r = g.ask(r#"{"id":2,"op":"hello","v":2,"stamp":"test-builder"}"#);
     assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("refused")));
     // (the stamp of the builder that built the game: this one's is taken, another's refused)
     assert_eq!(g.ask(r#"{"id":3,"op":"hello","v":1,"stamp":"test-builder"}"#)["ok"], true);
     let r = g.ask(r#"{"id":4,"op":"hello","v":1,"stamp":"v0 other"}"#);
     assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("refused")), "another builder's game");
-    assert_eq!(g.end().requests, 5);
+    let r = g.ask(r#"{"id":5,"op":"hello","v":1}"#);
+    assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("refused")), "a game with no stamp");
+    assert_eq!(g.end().requests, 6);
+    assert!(!stamp_matches("", "") && !stamp_matches("", "b") && stamp_matches("b", "b"));
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -170,7 +173,7 @@ fn the_first_request_is_hello_and_every_other_is_typed_and_checked() {
 fn the_mod_apis_hook_reads_the_games_ops() {
     let (d, cfg) = profile("stub");
     let (mut to, mut from, t) = served(cfg, Arc::default());
-    say(&mut to, r#"{"id":1,"op":"hello","v":1}"#);
+    say(&mut to, r#"{"id":1,"op":"hello","v":1,"stamp":"test-builder"}"#);
     say(&mut to, r#"{"id":2,"op":"install","args":{}}"#);
     hear(&mut from);
     let r = hear(&mut from);
@@ -351,7 +354,7 @@ fn as_a_game_process() {
     #[allow(unsafe_code)]
     let mut to = unsafe { File::from_raw_fd(fd) };
     let mut from = MessageReader::new(to.try_clone().unwrap(), true);
-    say(&mut to, r#"{"id":1,"op":"hello","v":1}"#);
+    say(&mut to, r#"{"id":1,"op":"hello","v":1,"stamp":"test-builder"}"#);
     let a = hear(&mut from);
     say(&mut to, r#"{"id":2,"op":"nope"}"#);
     let b = hear(&mut from);
@@ -387,7 +390,7 @@ fn nothing_is_said_after_the_game_ends() {
     let (d, cfg) = profile("stop");
     let stop = Arc::new(AtomicBool::new(false));
     let (mut to, mut from, t) = served(cfg, stop.clone());
-    say(&mut to, r#"{"id":1,"op":"hello","v":1}"#);
+    say(&mut to, r#"{"id":1,"op":"hello","v":1,"stamp":"test-builder"}"#);
     hear(&mut from);
     // (the game ended: stop is set, and the next message read is not served)
     stop.store(true, Ordering::SeqCst);

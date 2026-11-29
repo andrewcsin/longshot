@@ -1,11 +1,10 @@
 /* (longshot) The network broker (broker.h, docs/dev/reference/sandbox.md#the-broker): a process of its own that the game starts before it
    confines itself (host/sandbox_linux.c), the same executable started as `longshot-game --broker <fd> <game folder>`, which main()
-   hands here first thing so it starts nothing of the game. It holds what the confined game may not: the network (a performance summary, sent with the system's curl), and the desktop (xdg-open for a link or a folder). It answers
+   hands here first thing so it starts nothing of the game. It holds what the confined game may not: the network (a performance summary, sent with the system's curl), and the desktop (xdg-open for a downloaded zip's folder; a link, a log or a bug report the builder opens, the `open` op of
+   its channel: build_driver::broker). It answers
    over SOCK_SEQPACKET channels (broker_frame.h): the game's, given at its start, and its side channel, asked for at the first
    send. It ends when every channel it serves has closed: after the game is gone. It is not confined itself yet (a Landlock of
    its own is for later); what it does is limited by what it takes:
-   - opening: https links under the crash_issue= address and Longshot's pages; folders and .txt/.json/.log files
-     under the game folder's logs/ and bug-reports/; at most one a second;
    - mods' network and local IPC (spec 9.4, host/broker_net.c): a channel of its own for the game, one at a time, which the
      engine serves on a thread of the broker's with every check it makes in-process (grants, the address rule and its
      pinning, the endpoints the build's own mods declare, limits); libcurl is loaded at the first WebSocket or fetch. A
@@ -262,12 +261,8 @@ char **hos_broker_exec_env(char **envp) {
     return out;
 }
 
-int hos_broker_open(const char *what) {
-    if (!hos_broker_running()) return -1;
-    const size_t n = what ? strlen(what) : 0;
-    if (!n || n > BROKER_URL_MAX) return 0;
-    return request(BROKER_OPEN, what, n, -1, NULL, 0, NULL, NULL, 5000) == BROKER_OK;
-}
+/* (the builder opens it: the `open` op of the game's channel, game/game.h game_builder_open) */
+int hos_broker_open(const char *what) { return game_builder_open(what); }
 
 int hos_broker_perf_send(const char *path) {
     if (!hos_broker_running()) return -1;
@@ -375,9 +370,7 @@ static int trust_record(int c, const void *payload, size_t n) {
     return r == 0 ? BROKER_OK : r == 1 ? BROKER_E_POLICY : BROKER_E_FAILED;
 }
 static int net_serving;         /* (atomic) a net channel is being served */
-static int64_t opened_at;
-static char perf_reports[1024], issue_prefix[1024], roots[2][PATH_MAX];
-static const char longshot_pages[] = "https://git.magicbean.dev/MagicBeanDev/Longshot/";
+static char perf_reports[1024];
 
 /* the environment for a program of the system's: without the game's library paths and preloads */
 static char **system_env(void) {
@@ -442,158 +435,6 @@ static int write_all_file(int fd, const char *p, size_t n) {
         p += w, n -= (size_t)w;
     }
     return 1;
-}
-
-/* The broker's own folder for the copies it opens, $XDG_RUNTIME_DIR (or /tmp)/longshot-open-<pid>-XXXXXX, 0700: the confined
-   game has no rule to write in it. Bounded: at most OPEN_COPIES copies and OPEN_COPIES_MAX bytes in all, the oldest removed
-   first (a copy lives through several opens, at one a second: time enough for the viewer to read it); removed whole when
-   the broker exits, and a folder a broker that is gone left behind (it crashed) removed at the next one's first open */
-#define BROKER_OPEN_COPY_MAX (64ll << 20)
-#define OPEN_COPIES 4
-#define OPEN_COPIES_MAX (64ll << 20)
-static char open_dir[PATH_MAX];
-static struct {
-    char path[PATH_MAX + 32];
-    long long size;
-} open_copies[OPEN_COPIES];
-static unsigned open_seq;
-
-static void remove_dir_files(const char *dir) {
-    DIR *d = opendir(dir);
-    if (!d) return;
-    for (struct dirent *e; (e = readdir(d));)
-        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) unlinkat(dirfd(d), e->d_name, 0);
-    closedir(d);
-    rmdir(dir);
-}
-static void open_copies_clear(void) {
-    for (int i = 0; i < OPEN_COPIES; i++) open_copies[i].path[0] = 0, open_copies[i].size = 0;
-    if (open_dir[0]) remove_dir_files(open_dir);
-    open_dir[0] = 0;
-}
-/* the folders, in base, of brokers no longer running (their pid gone) */
-static void open_dirs_stale(const char *base) {
-    DIR *d = opendir(base);
-    if (!d) return;
-    for (struct dirent *e; (e = readdir(d));) {
-        if (strncmp(e->d_name, "longshot-open-", 14)) continue;
-        char *end;
-        const long pid = strtol(e->d_name + 14, &end, 10);
-        if (pid <= 0 || *end != '-' || !(kill((pid_t)pid, 0) != 0 && errno == ESRCH)) continue;
-        struct stat st;
-        if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) continue;
-        char path[PATH_MAX];
-        if (snprintf(path, sizeof path, "%s/%s", base, e->d_name) < (int)sizeof path) remove_dir_files(path);
-    }
-    closedir(d);
-}
-
-/* A file the game may write (logs/, bug-reports/) copied, for xdg-open, into the broker's own folder (above), under a name
-   of the broker's (open-N.<ext>): the file opened without following a link and checked to be the one realpath and stat saw,
-   so a link swapped in after the check is never what the viewer opens. target: the copy's path. 0 when it changed, is too
-   large, or the copy failed */
-static int open_copy(const char *real, const struct stat *seen, char *target, size_t cap) {
-    const int fd = open(real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return 0;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != seen->st_dev || st.st_ino != seen->st_ino ||
-        st.st_size > BROKER_OPEN_COPY_MAX)
-        return close(fd), 0;
-    if (!open_dir[0]) {
-        const char *base = getenv("XDG_RUNTIME_DIR");
-        base = base && base[0] == '/' ? base : "/tmp";
-        open_dirs_stale(base);
-        snprintf(open_dir, sizeof open_dir, "%s/longshot-open-%ld-XXXXXX", base, (long)getpid());
-        if (!mkdtemp(open_dir)) return open_dir[0] = 0, close(fd), 0;
-    }
-    /* room: the oldest copies removed until this one fits (at its size now; the copy below stops at the total too) */
-    const int slot = (int)(open_seq % OPEN_COPIES);
-    long long total = 0;
-    for (int i = 0; i < OPEN_COPIES; i++) total += open_copies[i].size;
-    for (unsigned k = 0; k < OPEN_COPIES; k++) {
-        const int i = (int)((open_seq + k) % OPEN_COPIES);   /* (oldest first: slot, the one reused, is the oldest) */
-        if (i != slot && total + st.st_size <= OPEN_COPIES_MAX) break;
-        if (open_copies[i].path[0]) unlink(open_copies[i].path);
-        total -= open_copies[i].size;
-        open_copies[i].path[0] = 0, open_copies[i].size = 0;
-    }
-    const char *ext = strrchr(real, '.');   /* (.txt, .log or .json: broker_path_allowed) */
-    if (!ext || snprintf(target, cap, "%s/open-%u%s", open_dir, open_seq, ext) >= (int)cap) return close(fd), 0;
-    open_seq++;
-    const int w = open(target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (w < 0) return close(fd), 0;
-    int ok = 1;
-    long long at = 0;
-    char buf[65536];
-    while (ok) {
-        const ssize_t r = pread(fd, buf, sizeof buf, (off_t)at);
-        if (r < 0 && errno == EINTR) continue;
-        if (r == 0) break;
-        ok = r > 0 && at + r <= BROKER_OPEN_COPY_MAX && total + at + r <= OPEN_COPIES_MAX && write_all_file(w, buf, (size_t)r);
-        at += r > 0 ? r : 0;
-    }
-    close(fd);
-    ok = close(w) == 0 && ok;
-    if (!ok) return unlink(target), 0;
-    snprintf(open_copies[slot].path, sizeof open_copies[slot].path, "%s", target);
-    open_copies[slot].size = at;
-    return 1;
-}
-
-/* real (a folder, links already followed by realpath) walked again a part at a time without following a link, and the
-   folder reached checked to be the one stat saw: a link swapped in after the check is refused. (The file manager xdg-open
-   starts opens the path itself, later: what a swap in that window can show is a folder, never a program run) */
-static int dir_still_same(const char *real, const struct stat *seen) {
-    int fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    char part[PATH_MAX];
-    for (const char *p = real; fd >= 0 && *p;) {
-        while (*p == '/') p++;
-        const size_t n = strcspn(p, "/");
-        if (!n) break;
-        if (n >= sizeof part) return close(fd), 0;
-        memcpy(part, p, n), part[n] = 0;
-        p += n;
-        const int next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        close(fd);
-        fd = next;
-    }
-    if (fd < 0) return 0;
-    struct stat st;
-    const int same = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_dev == seen->st_dev && st.st_ino == seen->st_ino;
-    close(fd);
-    return same;
-}
-
-BROKER_FN int open_thing(const uint8_t *what, size_t n) {
-    char text[BROKER_URL_MAX + 1];
-    if (!n || n > BROKER_URL_MAX || memchr(what, 0, n)) return BROKER_E_FRAME;
-    memcpy(text, what, n);
-    text[n] = 0;
-    /* one a second, checked before anything is copied; an open the policy refuses does not count */
-    const int64_t t = now_ms();
-    if (opened_at && t - opened_at < 1000) return BROKER_E_BUSY;
-    char target[PATH_MAX + 32];
-    if (!strncmp(text, "https://", 8)) {
-        const char *prefixes[] = {issue_prefix, longshot_pages};
-        if (!broker_url_allowed(text, n, prefixes, 2)) return BROKER_E_POLICY;
-        snprintf(target, sizeof target, "%s", text);
-    } else {
-        char real[PATH_MAX];
-        struct stat st;
-        const char *root_list[] = {roots[0], roots[1]};
-        if (text[0] != '/' || !realpath(text, real) || stat(real, &st) != 0 ||
-            !broker_path_allowed(real, S_ISDIR(st.st_mode), root_list, 2) || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
-            return BROKER_E_POLICY;
-        opened_at = t;   /* (from here a copy may be made: it counts even when it fails) */
-        if (S_ISDIR(st.st_mode)) {
-            if (!dir_still_same(real, &st)) return BROKER_E_POLICY;
-            snprintf(target, sizeof target, "%s", real);
-        } else if (!open_copy(real, &st, target, sizeof target))
-            return BROKER_E_POLICY;
-    }
-    opened_at = t;
-    char *argv[] = {(char *)"xdg-open", target, NULL};
-    return run("xdg-open", argv, -1, -1) > 0 ? BROKER_OK : BROKER_E_FAILED;
 }
 
 static int find_curl(char *out, size_t cap) {
@@ -781,7 +622,7 @@ static void serve(int i, uint8_t *buf) {
     case BROKER_HELLO: {
         uint8_t back[8];
         broker_put32(back, BROKER_VERSION);
-        broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) | (1u << BROKER_OPEN) |
+        broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) |
                                    (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) |
                                    (1u << BROKER_DBUS_PROXY) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
                                    (1u << BROKER_TRUST));
@@ -804,7 +645,7 @@ static void serve(int i, uint8_t *buf) {
         }
         break;
     }
-    case BROKER_OPEN: reply(c, f.type, open_thing(f.payload, f.length), NULL, 0, -1); break;
+    case BROKER_OPEN: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `open` now) */
     case BROKER_PERF_SEND: {
         const int r = f.length ? BROKER_E_FRAME : perf_send(c, fd);
         if (r >= 0) reply(c, f.type, r, NULL, 0, -1);
@@ -837,18 +678,9 @@ static void serve(int i, uint8_t *buf) {
     if (fd >= 0) close(fd);
 }
 
-/* the folders and addresses this broker allows, from the game folder it was given (before the game was confined) */
+/* the addresses this broker allows, from the game folder it was given (before the game was confined) */
 BROKER_FN void read_policy(const char *game_dir) {
     char path[PATH_MAX + 32];
-    static const char *const leaves[] = {"logs", "bug-reports"};
-    /* (an organized folder's, #2708: its image in data/, its logs and crash records in diagnostics/) */
-    snprintf(path, sizeof path, "%s/data/image.bin", game_dir);
-    const char *const in = access(path, F_OK) == 0 ? "diagnostics/" : "";
-    for (int i = 0; i < 2; i++) {
-        snprintf(path, sizeof path, "%s/%s%s", game_dir, in, leaves[i]);
-        mkdir(path, 0755);   /* (made here if the game has not yet: a root that is not there is no root, and nothing opens) */
-        if (!realpath(path, roots[i])) roots[i][0] = 0;
-    }
     snprintf(path, sizeof path, "%s/longshot_version.txt", game_dir);
     FILE *f = fopen(path, "rb");
     if (!f) return;
@@ -856,22 +688,15 @@ BROKER_FN void read_policy(const char *game_dir) {
     const size_t n = fread(stamp, 1, sizeof stamp - 1, f);
     fclose(f);
     stamp[n] = 0;
-    char issue[1024];
     if (!broker_stamp_address(stamp, "perf_reports", perf_reports, sizeof perf_reports)) perf_reports[0] = 0;
-    if (broker_stamp_address(stamp, "crash_issue", issue, sizeof issue)) {
-        issue[strcspn(issue, "?#")] = 0;   /* (the issue's page and below; its query is the client's to add) */
-        snprintf(issue_prefix, sizeof issue_prefix, "%s", issue);
-    }
 }
 
 #ifdef HOS_BROKER_TEST
 void hos_broker_test_setup(const char *game_dir) {
-    opened_at = 0, game_channel = -1, perf_sends = 0, downloads = 0, saved_at = 0, trust_records = 0;
+    game_channel = -1, perf_sends = 0, downloads = 0, saved_at = 0, trust_records = 0;
     read_policy(game_dir);
 }
-void hos_broker_test_open_again(void) { opened_at = 0, saved_at = 0; }
-void hos_broker_test_open_clear(void) { open_copies_clear(); }
-const char *hos_broker_test_open_dir(void) { return open_dir; }
+void hos_broker_test_open_again(void) { saved_at = 0; }
 void hos_broker_test_game_channel(int c) { game_channel = c; }
 int hos_broker_test_trust(int c, const void *payload, size_t n) { return trust_record(c, payload, n); }
 #endif
@@ -941,7 +766,6 @@ int hos_broker_main(int argc, char **argv) {
         }
         if (job.pid > 0 && now_ms() > job.until) send_done(&job, 1);
     }
-    open_copies_clear();   /* (the copies it opened: the game has gone) */
     return 0;
 }
 #else

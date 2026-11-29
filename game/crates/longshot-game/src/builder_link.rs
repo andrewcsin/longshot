@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 13] = [
+pub const GAME_OPS: [&str; 14] = [
     "set_mods",
     "sources",
     "search",
@@ -45,6 +45,7 @@ pub const GAME_OPS: [&str; 13] = [
     "resolve",
     "restart_to_apply",
     "cancel",
+    "open",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -427,6 +428,9 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         }
         "remove" if a.keys().any(|k| k != "id") => return refused("remove takes the mod's id alone".into()),
         "set_mods" if a.keys().any(|k| k != "mods") => return refused("set_mods takes mods alone".into()),
+        "open" if a.len() != 1 || !a.get("what").is_some_and(Value::is_string) => {
+            return refused("open takes what alone, a link or a path".into());
+        }
         "request_trust" if a.keys().any(|k| k != "id" && k != "permissions") => {
             return refused("request_trust takes the mod's id and the permissions to grant".into());
         }
@@ -436,6 +440,31 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         _ => {}
     }
     Ok(())
+}
+
+/// The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
+/// build_driver::broker): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
+/// `host/broker.h` `hos_broker_open`, any thread but a frame's (it waits for the answer).
+///
+/// # Safety
+///
+/// `what` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_open(what: *const core::ffi::c_char) -> core::ffi::c_int {
+    let Some(l) = link() else { return -1 };
+    if what.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    let Ok(what) = unsafe { core::ffi::CStr::from_ptr(what) }.to_str() else { return 0 };
+    match l.call("open", json!({ "what": what })) {
+        Ok(_) => 1,
+        Err(r) if r.code == "mod_tooling_missing" => -1,
+        Err(r) => {
+            host_sys::log::info(&format!("open: not opened ({}: {})", r.code, r.text));
+            0
+        }
+    }
 }
 
 static LINK: OnceLock<Option<Link>> = OnceLock::new();

@@ -16,8 +16,7 @@ sources read.
   never list's folders dropped;
 - the note's lines (LONGSHOT_SANDBOX_NOTE: sandbox lines only, no control characters), the .nup's handle text, a grant
   that failed, the needs list;
-- host/broker_frame.h's Windows parts: a handle's value in a reply; what one ReadFile of a message-mode pipe says; what the
-  broker opens on Windows;
+- host/broker_frame.h's Windows parts: a handle's value in a reply; what one ReadFile of a message-mode pipe says;
 - in the sources: the builder starts each process suspended with a handle list and the AppContainer with no capability,
   puts the game in its job before it runs, makes each broker pipe itself (one instance, its owner's DACL, connected by the
   builder), tries a start Windows could not load once more without extension points and writes logs\\longshot_sandbox.txt;
@@ -433,25 +432,6 @@ static void frames(void) {
     CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_FILE &&
                                             broker_win_read_result(1, 0, next, sizeof buf, buf, 0, &f) == BROKER_PARSE_TYPE);
 
-    const char *roots[] = {"C:\\Games\\Longshot\\logs", "C:\\Games\\Longshot\\bug-reports"};
-    CHECK("win open: a log", broker_win_path_allowed("C:\\Games\\Longshot\\logs\\longshot_log.txt", 0, roots, 2));
-    CHECK("win open: by case", broker_win_path_allowed("c:\\games\\longshot\\LOGS\\A.TXT", 0, roots, 2));
-    CHECK("win open: \\\\?\\ dropped", broker_win_path_allowed("\\\\?\\C:\\Games\\Longshot\\bug-reports\\r.json", 0, roots, 2));
-    CHECK("win open: a folder", broker_win_path_allowed("C:\\Games\\Longshot\\bug-reports", 1, roots, 2) &&
-                                broker_win_path_allowed("C:\\Games\\Longshot\\bug-reports\\sent", 1, roots, 2));
-    CHECK("win open: an exe", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\x.exe", 0, roots, 2));
-    CHECK("win open: a shortcut", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\x.lnk", 0, roots, 2));
-    CHECK("win open: no extension", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\x", 0, roots, 2));
-    CHECK("win open: the root's prefix", !broker_win_path_allowed("C:\\Games\\Longshot\\logs2\\a.txt", 0, roots, 2));
-    CHECK("win open: a stream", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a.txt:x.exe", 0, roots, 2));
-    CHECK("win open: ..", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\..\\image.bin.txt", 0, roots, 2));
-    CHECK("win open: a slash", !broker_win_path_allowed("C:\\Games\\Longshot\\logs/a.txt", 0, roots, 2));
-    CHECK("win open: doubled", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\\\a.txt", 0, roots, 2));
-    CHECK("win open: a quote", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a\".txt", 0, roots, 2));
-    CHECK("win open: the game folder", !broker_win_path_allowed("C:\\Games\\Longshot", 1, roots, 2));
-    CHECK("win open: a share", !broker_win_path_allowed("\\\\nas\\Games\\Longshot\\logs\\a.txt", 0, roots, 2));
-    const char *empty[] = {"", NULL};
-    CHECK("win open: no roots", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a.txt", 0, empty, 2));
 }
 
 /* a player's report (Windows 11): the .nup's read grant failed with error 5, which ended the start with nup_moved; a drive
@@ -666,7 +646,7 @@ def main():
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 140:
+    if len(lines) < 120:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     test_source()
     syntax = test_mingw()

@@ -21,8 +21,9 @@ int hos_broker_adopted(void);
    (its strings envp's and one of its own), or envp itself when there is no broker */
 char **hos_broker_exec_env(char **envp);
 
-/* a https:// link (under the addresses the broker allows) or a folder or text file of the game folder's logs/ and
-   bug-reports/, opened on the desktop: 1 opened, 0 refused or failed, -1 no broker */
+/* a https:// link (under the addresses the builder allows) or a folder or text file of the game folder's logs/ and
+   bug-reports/, opened on the desktop by the builder (its channel's `open`, build_driver::broker; game/game.h
+   game_builder_open): 1 opened, 0 refused or failed, -1 no channel to a builder */
 int hos_broker_open(const char *what);
 /* (host/broker_net.c's bnet_link_open, through bnet_use_broker) a channel of mods' network engine, which the broker serves on
    a thread of its own: Linux its fd (the link takes it), Windows its handle's value (it fits an int: Windows' handles are

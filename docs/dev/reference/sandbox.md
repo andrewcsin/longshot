@@ -214,15 +214,19 @@ not, and nothing more:
 
 - **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
 - **Taking a grant back** (`BROKER_TRUST`) in the profile's `trust.json` ([below](#the-trust-file)).
-- **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): https links under
-  the issue address the version's stamp names (`crash_issue=`) and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
-  folder's `logs/` and `bug-reports/` (an organized folder's `diagnostics/logs/` and `diagnostics/bug-reports/`; links followed first, so one pointing out of them is refused; a file is opened without following a link, checked to be the
-  one checked, and copied under a name of the broker's (`open-N.txt`) into a folder of its own, `$XDG_RUNTIME_DIR/longshot-open-*`, which `xdg-open` is
-  handed, so a link swapped in after the check is never opened; that folder keeps the last 4 copies and 64 MiB at most, and
-  is removed when the broker exits); one a second, checked before anything is copied. A folder is walked again without
-  following a link and checked to be the one checked, but the file manager opens it by its path later: a link swapped in
-  that window can show the game another folder, never run a program.
-  Nothing else: opening an arbitrary file would let `xdg-open` run a program.
+- **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue) is the builder's,
+  on both OSes: the `open` op of the game's channel ([build.md](build.md#the-games-channel-to-its-builder),
+  `build_driver::broker`). https links under the issue address the version's stamp names (`crash_issue=`) and Longshot's
+  own pages (no `.` or `..` segment after the prefix, plain or percent-encoded, and no encoded separator); folders and
+  `.txt`, `.json` and `.log` files under the game folder's `logs/` and `bug-reports/` (an organized folder's
+  `diagnostics/logs/` and `diagnostics/bug-reports/`), links followed first, so one pointing out of them is refused. A
+  file is opened without following a link, checked to be the one checked, and copied under a name of the builder's
+  (`open-N.txt`) into a folder of its own (`$XDG_RUNTIME_DIR/longshot-open-*`, Windows' `%TEMP%`), which the system's
+  opener (`xdg-open`, `ShellExecuteW`) is handed, so a link swapped in after the check is never opened; that folder keeps
+  the last 4 copies and is removed when the run ends. A folder is walked again with no part a link (Windows: and its
+  own name has no `.`), but the file manager opens it by its path later: a link swapped in that window can show the
+  game another folder, never run a program. One a second; a refusal does not count. The broker answers `BROKER_OPEN`
+  `BROKER_E_NONE`.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
   [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
   broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is

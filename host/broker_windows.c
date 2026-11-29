@@ -5,8 +5,7 @@
    pads and files connections, no name another process could open); what Linux hands beside a message is a handle duplicated into the client (broker_frame.h says which).
 
    What it does is limited by what it takes, as Linux's (host/broker.c):
-   - opening: https links under the crash_issue= address and Longshot's pages; folders and .txt/.json/.log files
-     under the game folder's logs\ and bug-reports\, links followed first; at most one a second (ShellExecuteW);
+   - (a link, a log or a bug report to open: the builder's `open`, build_driver::broker)
    - mods' network and local IPC: a message-mode pipe pair on which host/broker_net.c's engine is served on a thread of its
      own (WinHTTP; a local endpoint's named pipe opened here), one at a time (a build without the engine answers
      BROKER_E_NONE);
@@ -412,12 +411,8 @@ int hos_broker_net_channel(void) {
     if (!hos_broker_running()) return -1;
     return handle_reply(BROKER_NET_CHANNEL, NULL, 0, 3000);
 }
-int hos_broker_open(const char *what) {
-    if (!hos_broker_running()) return -1;
-    const size_t n = what ? strlen(what) : 0;
-    if (!n || n > BROKER_URL_MAX) return 0;
-    return request(BROKER_OPEN, what, n, NULL, 0, NULL, 5000) == BROKER_OK;
-}
+/* (the builder opens it: the `open` op of the game's channel, game/game.h game_builder_open) */
+int hos_broker_open(const char *what) { return game_builder_open(what); }
 /* ===================================================== the broker ===================================================== */
 typedef struct {
     HANDLE pipe, process;   /* the client's instance of the pipe, its process (to duplicate handles into) */
@@ -429,13 +424,10 @@ static Client clients[CHANNELS_MAX];
 static BfileRate file_rate;
 static volatile LONG live_clients, live_net, perf_sending, perf_sends;
 static HANDLE game_process;
-static ULONGLONG opened_at;
-static SRWLOCK open_lock = SRWLOCK_INIT;
-static char perf_reports[1024], issue_prefix[1024], roots[2][SBXW_PATH_MAX];
+static char perf_reports[1024];
 static SRWLOCK download_lock = SRWLOCK_INIT;
 static int downloads;
 static ULONGLONG saved_at;
-static const char longshot_pages[] = "https://git.magicbean.dev/MagicBeanDev/Longshot/";
 
 static void reply(HANDLE c, uint16_t type, int result, const void *data, size_t n) {
     uint8_t buf[BROKER_PAYLOAD_MAX];
@@ -502,98 +494,6 @@ static int net_channel(Client *cl, HANDLE *in_client) {
     CloseHandle(t);
     return BROKER_OK;
 #endif
-}
-
-/* ---- opening a link or a folder ---- */
-/* a path made whole and real (links followed): its handle, held open without FILE_SHARE_DELETE (so it can be neither
-   renamed nor removed, nor another put in its place, while it is held), with real (UTF-8, its \\?\ dropped) and *is_dir;
-   INVALID_HANDLE_VALUE when not */
-static HANDLE real_path(const wchar_t *w, char *real, size_t cap, int *is_dir) {
-    HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (h == INVALID_HANDLE_VALUE) return h;
-    wchar_t full[MAX_PATH * 4];
-    BY_HANDLE_FILE_INFORMATION info;
-    const DWORD n = GetFinalPathNameByHandleW(h, full, MAX_PATH * 4, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    const int have = GetFileInformationByHandle(h, &info);
-    if (!n || n >= MAX_PATH * 4 || !have) return CloseHandle(h), INVALID_HANDLE_VALUE;
-    char *u = utf8_of(full);
-    const char *p = u && !strncmp(u, "\\\\?\\", 4) ? u + 4 : u;
-    const int ok = p && strlen(p) < cap;
-    if (ok) snprintf(real, cap, "%s", p);
-    free(u);
-    *is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if (!ok) return CloseHandle(h), INVALID_HANDLE_VALUE;
-    return h;
-}
-/* A folder is opened by Explorer, never by ShellExecute on its name, and only one whose own name has no extension: were it
-   swapped for a file after the check (a .lnk, a .url), Explorer would be handed a name no program is bound to. A file
-   (.txt, .json, .log) goes to the viewer its extension names. Either way the object checked is held open, undeletable,
-   until the viewer has been started */
-static int folder_name_plain(const char *real) {
-    const char *leaf = strrchr(real, '\\');
-    return leaf && !strchr(leaf + 1, '.');
-}
-static int open_thing(const uint8_t *what, size_t n) {
-    char text[BROKER_URL_MAX + 1];
-    if (!n || n > BROKER_URL_MAX || memchr(what, 0, n)) return BROKER_E_FRAME;
-    memcpy(text, what, n);
-    text[n] = 0;
-    AcquireSRWLockExclusive(&open_lock);   /* (one a second, checked first) */
-    const ULONGLONG t = GetTickCount64();
-    const int busy = opened_at && t - opened_at < 1000;
-    ReleaseSRWLockExclusive(&open_lock);
-    if (busy) return BROKER_E_BUSY;
-    char target[SBXW_PATH_MAX + BROKER_URL_MAX];
-    HANDLE held = INVALID_HANDLE_VALUE;
-    int is_dir = 0;
-    if (!strncmp(text, "https://", 8)) {
-        const char *prefixes[] = {issue_prefix, longshot_pages};
-        if (!broker_url_allowed(text, n, prefixes, 2)) return BROKER_E_POLICY;
-        snprintf(target, sizeof target, "%s", text);
-    } else {
-        wchar_t *w = wide_of(text);
-        const char *root_list[] = {roots[0], roots[1]};
-        held = w ? real_path(w, target, SBXW_PATH_MAX, &is_dir) : INVALID_HANDLE_VALUE;
-        free(w);
-        if (held == INVALID_HANDLE_VALUE || !broker_win_path_allowed(target, is_dir, root_list, 2) ||
-            (is_dir && !folder_name_plain(target))) {
-            if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
-            return BROKER_E_POLICY;
-        }
-    }
-    AcquireSRWLockExclusive(&open_lock);
-    const int busy2 = opened_at && GetTickCount64() - opened_at < 1000;
-    if (!busy2) opened_at = GetTickCount64();
-    ReleaseSRWLockExclusive(&open_lock);
-    if (busy2) {
-        if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
-        return BROKER_E_BUSY;
-    }
-    wchar_t *w = wide_of(target);
-    int ok = 0;
-    if (w && is_dir) {
-        wchar_t exe[MAX_PATH], line[SBXW_PATH_MAX + MAX_PATH + 8];
-        const UINT k = GetWindowsDirectoryW(exe, MAX_PATH);
-        if (k && k < MAX_PATH - 16 && wcslen(w) < SBXW_PATH_MAX) {
-            wcscat(exe, L"\\explorer.exe");
-            _snwprintf(line, sizeof line / sizeof line[0], L"\"%ls\" \"%ls\"", exe, w);
-            line[sizeof line / sizeof line[0] - 1] = 0;
-            STARTUPINFOW si = {sizeof si};
-            PROCESS_INFORMATION pi;
-            ok = CreateProcessW(exe, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) != 0;
-            if (ok) {
-                WaitForInputIdle(pi.hProcess, 2000);   /* (the folder held until Explorer has read its line) */
-                CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
-            }
-        }
-    } else if (w) {
-        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        ok = (INT_PTR)ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL) > 32;
-    }
-    free(w);
-    if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
-    return ok ? BROKER_OK : BROKER_E_FAILED;
 }
 
 /* ---- a file the client names ---- */
@@ -859,7 +759,7 @@ static DWORD WINAPI client_thread(void *arg) {
             }
             uint8_t back[8];
             broker_put32(back, BROKER_VERSION);
-            broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_OPEN) |
+            broker_put32(back + 4, (1u << BROKER_HELLO) |
                                        (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) | (1u << BROKER_PERF_SEND) | (1u << BROKER_SAVE_DOWNLOAD) |
                                        (1u << BROKER_TRUST) | (game_client ? 1u << BROKER_PADS : 0u) |
                                        (bfw_root_count() ? 1u << BROKER_FILE : 0u));
@@ -876,7 +776,7 @@ static DWORD WINAPI client_thread(void *arg) {
             reply(cl->pipe, f.type, r, out, r == BROKER_OK ? offsetof(BrokerPadSnapshot, pads) +
                   ((BrokerPadSnapshot *)out)->count * sizeof(BrokerPadState) : 0);
             break;
-        case BROKER_OPEN: reply(cl->pipe, f.type, open_thing(f.payload, f.length), NULL, 0); break;
+        case BROKER_OPEN: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `open` now) */
         case BROKER_PERF_SEND:
             r = perf_send(cl, f.payload, f.length, out);
             reply(cl->pipe, f.type, r, out, r == BROKER_OK ? 4 : 0);
@@ -912,26 +812,8 @@ gone:
     return 0;
 }
 
-/* the folders and addresses this broker allows, from the game folder (read here, outside the container) */
+/* the addresses this broker allows, from the game folder (read here, outside the container) */
 static void read_policy(const char *game_dir) {
-    static const char *const leaves[] = {"logs", "bug-reports"};
-    /* (an organized folder's, #2708: its image in data\\, its logs and crash records in diagnostics\\) */
-    char probe[SBXW_PATH_MAX + 32];
-    snprintf(probe, sizeof probe, "%s\\data\\image.bin", game_dir);
-    wchar_t *wp = wide_of(probe);
-    const char *const in = wp && GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES ? "diagnostics\\" : "";
-    free(wp);
-    for (int i = 0; i < 2; i++) {
-        char path[SBXW_PATH_MAX + 16];
-        snprintf(path, sizeof path, "%s\\%s%s", game_dir, in, leaves[i]);
-        wchar_t *w = wide_of(path);
-        int is_dir = 0;
-        if (w) CreateDirectoryW(w, NULL);   /* (a root that is not there is no root, and nothing opens) */
-        const HANDLE h = w ? real_path(w, roots[i], sizeof roots[i], &is_dir) : INVALID_HANDLE_VALUE;
-        if (h == INVALID_HANDLE_VALUE || !is_dir) roots[i][0] = 0;
-        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-        free(w);
-    }
     char path[SBXW_PATH_MAX + 32];
     snprintf(path, sizeof path, "%s\\longshot_version.txt", game_dir);
     wchar_t *w = wide_of(path);
@@ -943,12 +825,7 @@ static void read_policy(const char *game_dir) {
     ReadFile(f, stamp, sizeof stamp - 1, &n, NULL);
     CloseHandle(f);
     stamp[n] = 0;
-    char issue[1024];
     if (!broker_stamp_address(stamp, "perf_reports", perf_reports, sizeof perf_reports)) perf_reports[0] = 0;
-    if (broker_stamp_address(stamp, "crash_issue", issue, sizeof issue)) {
-        issue[strcspn(issue, "?#")] = 0;
-        snprintf(issue_prefix, sizeof issue_prefix, "%s", issue);
-    }
 }
 
 /* The game's process, given by the builder on this process's stdin (its id, once the builder has made it suspended):

@@ -482,7 +482,10 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   builder's stamp and `ops`, the built-in ops and the ones the hook serves.
 - Built in: `hello`; `profile` (the folder, and `name`, `color`, `version`, `game`, `start_slot`, `upscalers`, `mods`);
   `set_mods`; `restart_to_apply` (the builder notes it; the game then exits normally and the builder builds again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
-  pending request, which answers `cancelled`; the answer says whether one was pending). `set_mods` takes `args.mods`, a
+  pending request, which answers `cancelled`; the answer says whether one was pending); `open` (`args.what` alone: a link
+  or a log or bug report's file or folder, opened on the desktop by the rule of
+  [sandbox.md](sandbox.md#the-broker), `build_driver::broker`: `refused`, `busy` within a second of the last, or
+  `failed`). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
   not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the

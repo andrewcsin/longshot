@@ -574,6 +574,10 @@ char *game_folder_manifest(const char *dir, int *found);
    code accepted and an unsafe grant added are refused: the game may have been taken over): 0 kept, 1 refused, 2 the file
    could not be read or written; why (cap bytes) says which */
 int game_trust_record(const char *path, const void *payload, size_t n, char *why, size_t cap);
+/* The builder's `open` over the game's channel (game/crates/longshot-game builder_link.rs; the rule is the builder's,
+   build_driver::broker): a https link under Longshot's pages or the crash issue's, or a log or bug report's file or
+   folder. 1 opened, 0 not, -1 no channel to a builder. Any thread but a frame's (it waits for the answer) */
+int game_builder_open(const char *what);
 
 #ifdef __cplusplus
 }

@@ -39,7 +39,7 @@ enum {
     BROKER_CHANNEL = 2,        /* -> a new channel (fd): the game's side channel, for the sends that wait on the network */
     /* 3: reserved, never reused (2026-11-20, mods/ipc: a relay of one program's local socket, which mods' local IPC on
        BROKER_NET_CHANNEL replaced; a broker answers it BROKER_E_FRAME) */
-    BROKER_OPEN = 4,           /* a URL or a path -> opened in the browser or the file manager, when the rule allows it */
+    BROKER_OPEN = 4,           /* retired: the builder's `open` (build_driver::broker); a broker answers BROKER_E_NONE */
     /* 5, 6: retired, never reused (2026-11-24: a crash report's send and a systemd scope, the game's own crash window's,
        whose reports went to the builder's; a broker answers them BROKER_E_FRAME) */
     BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd; Windows: a handle) of mods' network
@@ -150,50 +150,6 @@ static inline int broker_url_clean(const char *s, size_t n) {
     }
     return 1;
 }
-/* the path after a prefix (s, n bytes: up to the query or the fragment), as above: 1 when it stays under the prefix */
-static inline int broker_url_rest_ok(const char *s, size_t n) {
-    size_t seg = 0;   /* (where the segment being read starts) */
-    for (size_t i = 0; i <= n; i++) {
-        if (i == n || s[i] == '?' || s[i] == '#' || s[i] == '/') {
-            const size_t len = i - seg;
-            if ((len == 1 && s[seg] == '.') || (len == 2 && s[seg] == '.' && s[seg + 1] == '.')) return 0;
-            if (i == n || s[i] != '/') return 1;
-            seg = i + 1;
-            continue;
-        }
-        if (s[i] == '%' && i + 2 < n) {
-            const char hi = s[i + 1], lo = (char)(s[i + 2] | 0x20);
-            if ((hi == '2' && (lo == 'e' || lo == 'f')) || (hi == '5' && lo == 'c')) return 0;
-        }
-    }
-    return 1;
-}
-static inline int broker_url_allowed(const char *url, size_t n, const char *const *prefixes, int nprefixes) {
-    if (!broker_url_clean(url, n) || n < 9 || memcmp(url, "https://", 8)) return 0;
-    for (int i = 0; i < nprefixes; i++) {
-        const char *p = prefixes[i];
-        const size_t k = p ? strlen(p) : 0;
-        if (k < 9 || memcmp(p, "https://", 8) || k > n || memcmp(url, p, k)) continue;
-        if ((p[k - 1] == '/' || n == k || url[k] == '/' || url[k] == '?' || url[k] == '#') && broker_url_rest_ok(url + k, n - k))
-            return 1;
-    }
-    return 0;
-}
-/* real: the path made whole (realpath); is_dir: it is a folder */
-static inline int broker_path_allowed(const char *real, int is_dir, const char *const *roots, int nroots) {
-    if (!real || real[0] != '/' || strstr(real, "/../") || strstr(real, "/./")) return 0;
-    if (!broker_url_clean(real, strlen(real))) return 0;   /* (no space either: the crash window's folders have none) */
-    for (int i = 0; i < nroots; i++) {
-        const char *root = roots[i];
-        const size_t k = root ? strlen(root) : 0;
-        if (k < 2 || strncmp(real, root, k) || (real[k] != 0 && real[k] != '/')) continue;
-        if (is_dir) return 1;
-        const size_t n = strlen(real);
-        return (n > 4 && (!strcmp(real + n - 4, ".txt") || !strcmp(real + n - 4, ".log"))) || (n > 5 && !strcmp(real + n - 5, ".json"));
-    }
-    return 0;
-}
-
 /* The status and the body of curl's output with --write-out "\n@@status %{http_code}" after the body: the status (0 none),
    *body_len the body's bytes (the line before the marker, without the newline curl's -w adds) */
 static inline int broker_curl_status(const char *out, size_t n, size_t *body_len) {
@@ -292,49 +248,6 @@ static inline int broker_win_read_result(int ok, unsigned long err, size_t n, si
     if (!ok) return 1;
     if (n == 0) return 1;
     return broker_frame_parse(buf, n, n >= cap, replies, f);
-}
-/* What the broker opens on Windows, as broker_path_allowed on Linux: real is the path made whole and real by the broker
-   (GetFinalPathNameByHandleW, links followed; its "\\?\" dropped), a drive's: under one of the roots by NTFS's ASCII
-   case folding, no "." or ".." part, no alternate stream (a ':' past the drive's), no character a name cannot have; a folder,
-   or a .txt, .json or .log file (any case: ".TXT" is ".txt" to Windows) */
-static inline int broker_win_path_allowed(const char *real, int is_dir, const char *const *roots, int nroots) {
-    if (!real) return 0;
-    if (!strncmp(real, "\\\\?\\", 4)) real += 4;
-    const size_t n = strlen(real);
-    if (n < 4 || !((real[0] >= 'A' && real[0] <= 'Z') || (real[0] >= 'a' && real[0] <= 'z')) || real[1] != ':' || real[2] != '\\')
-        return 0;
-    for (size_t i = 0; i < n; i++) {
-        const unsigned char c = (unsigned char)real[i];
-        if (c < 0x20 || c == 0x7f || c == '/' || c == '"' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' ||
-            c == '`' || c == '\'' || (c == ':' && i != 1))
-            return 0;
-        if (c == '\\' && i + 1 < n && real[i + 1] == '\\') return 0;
-        if (c == '\\') {
-            const char *part = real + i + 1;
-            const size_t m = strcspn(part, "\\");
-            if ((m == 1 && part[0] == '.') || (m == 2 && part[0] == '.' && part[1] == '.')) return 0;
-        }
-    }
-    for (int i = 0; i < nroots; i++) {
-        const char *root = roots[i];
-        const size_t k = root ? strlen(root) : 0;
-        if (k < 4 || k > n) continue;
-        size_t j = 0;
-        for (; j < k; j++) {
-            char a = real[j], b = root[j];
-            if (a >= 'a' && a <= 'z') a = (char)(a - 32);
-            if (b >= 'a' && b <= 'z') b = (char)(b - 32);
-            if (a != b) break;
-        }
-        if (j != k || (real[k] != 0 && real[k] != '\\')) continue;
-        if (is_dir) return 1;
-        char ext[6] = {0};
-        const char *dot = strrchr(real, '.');
-        if (!dot || strchr(dot, '\\') || strlen(dot) > 5) return 0;
-        for (size_t e = 0; dot[e]; e++) ext[e] = (char)(dot[e] >= 'A' && dot[e] <= 'Z' ? dot[e] + 32 : dot[e]);
-        return !strcmp(ext, ".txt") || !strcmp(ext, ".log") || !strcmp(ext, ".json");
-    }
-    return 0;
 }
 
 /* A path in a request's payload (Windows' performance summary): 1 with it NUL-terminated in out, 0 when it

@@ -10,10 +10,8 @@ running:
 - the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), and 5 and 6, the game's
   own crash window's send and systemd scope until 2026-11-24, reserved: named in no enum, served by neither broker, never
   reused;
-- what the broker opens: https links under its prefixes only (no dot segment, plain or encoded, and no encoded separator
-  after the prefix); folders and .txt/.json/.log files under its roots only;
-- host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): open_thing on links, paths,
-  a link out of the roots and the rate limit; a change of the trust file for the game's own channel alone,
+- host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): BROKER_OPEN answered
+  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); a change of the trust file for the game's own channel alone,
   in the file named at the start, handed to the game side's reader (game/game.h game_trust_record: its narrowing is
   game/crates/api's test) and its answer kept as the broker's, at most 256 a run; a net channel for the game's channel
   only, one at a time, served by mods' network engine on a thread of the broker's (its HELLO answered), and another once
@@ -71,14 +69,11 @@ static int failed;
 #define CHECK(name, cond) do { if (cond) printf("ok %s\n", name); else { printf("FAIL %s\n", name); failed = 1; } } while (0)
 
 /* host/broker.c's, built with HOS_BROKER_TEST */
-int open_thing(const uint8_t *what, size_t n);
 int net_channel(int c);
 int perf_send(int c, int fd);
 int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t cap, int *where);
 void hos_broker_test_setup(const char *game_dir);
 void hos_broker_test_open_again(void);
-void hos_broker_test_open_clear(void);
-const char *hos_broker_test_open_dir(void);
 void hos_broker_test_game_channel(int c);
 int hos_broker_test_trust(int c, const void *payload, size_t n);
 void hos_broker_trust_file(const char *path);
@@ -103,6 +98,7 @@ int game_manifest_net(const char *text, size_t len, const char *id, int system, 
 char *game_package_manifest(const char *path) { (void)path; return NULL; }
 char *game_folder_manifest(const char *dir, int *found) { (void)dir; if (found) *found = 0; return NULL; }
 void game_free(void *p) { free(p); }
+int game_builder_open(const char *what) { (void)what; return -1; }
 /* (host/broker_net.c's: the build's system mods' ipc patterns; none here) */
 int game_system_ipc(int i, const char **pattern) { (void)i, (void)pattern; return 0; }
 static char last_run[8192];
@@ -226,46 +222,6 @@ static void socketpair_frames(void) {
     close(sv[1]);
 }
 
-static void policy(void) {
-    const char *prefixes[] = {"https://git.example.org/Org/Repo/issues/12", "https://pages.example.org/Longshot/"};
-#define URL(u) broker_url_allowed(u, strlen(u), prefixes, 2)
-    CHECK("the issue", URL("https://git.example.org/Org/Repo/issues/12"));
-    CHECK("the issue with a query", URL("https://git.example.org/Org/Repo/issues/12?body=x%20y"));
-    CHECK("the pages", URL("https://pages.example.org/Longshot/a/b"));
-    CHECK("another issue", !URL("https://git.example.org/Org/Repo/issues/123"));
-    CHECK("http", !URL("http://git.example.org/Org/Repo/issues/12"));
-    CHECK("a longer host", !URL("https://pages.example.org.evil.net/Longshot/"));
-    CHECK("a space", !URL("https://pages.example.org/Longshot/a b"));
-    CHECK("a quote", !URL("https://pages.example.org/Longshot/a\"b"));
-    CHECK("a newline", !URL("https://pages.example.org/Longshot/a\nb"));
-    CHECK("file", !URL("file:///etc/passwd"));
-    /* (a path a browser resolves above the prefix: dot segments, plain or encoded, and encoded separators after it) */
-    CHECK("dot segments after the prefix", !URL("https://pages.example.org/Longshot/../../evil") &&
-                                           !URL("https://pages.example.org/Longshot/a/../../evil") &&
-                                           !URL("https://pages.example.org/Longshot/./x") &&
-                                           !URL("https://git.example.org/Org/Repo/issues/12/../../../../evil") &&
-                                           !URL("https://pages.example.org/Longshot/.."));
-    CHECK("encoded dots and separators after the prefix", !URL("https://pages.example.org/Longshot/%2e%2e/evil") &&
-                                                          !URL("https://pages.example.org/Longshot/%2E%2E/evil") &&
-                                                          !URL("https://pages.example.org/Longshot/.%2e/evil") &&
-                                                          !URL("https://pages.example.org/Longshot/a%2f..%2fevil") &&
-                                                          !URL("https://pages.example.org/Longshot/a%5C..%5Cevil"));
-    CHECK("dots in a name, and anything in the query", URL("https://pages.example.org/Longshot/a..b/.c/x.html") &&
-                                                       URL("https://git.example.org/Org/Repo/issues/12?body=../%2e%2e/x") &&
-                                                       URL("https://pages.example.org/Longshot/a#../x"));
-    const char *none[] = {NULL, ""};
-    CHECK("no prefix", !broker_url_allowed("https://x.org/", 14, none, 2));
-    const char *roots[] = {"/g/logs", "/g/bug-reports"};
-    CHECK("the logs folder", broker_path_allowed("/g/logs", 1, roots, 2));
-    CHECK("a report", broker_path_allowed("/g/bug-reports/pending/report-1.txt", 0, roots, 2));
-    CHECK("a json", broker_path_allowed("/g/bug-reports/sent/a.json", 0, roots, 2));
-    CHECK("a .desktop", !broker_path_allowed("/g/logs/x.desktop", 0, roots, 2));
-    CHECK("a script", !broker_path_allowed("/g/logs/run.sh", 0, roots, 2));
-    CHECK("a sibling", !broker_path_allowed("/g/logs2/a.txt", 0, roots, 2) && !broker_path_allowed("/g/logs2", 1, roots, 2));
-    CHECK("the game folder", !broker_path_allowed("/g", 1, roots, 2));
-    CHECK("dot dot", !broker_path_allowed("/g/logs/../image.bin", 0, roots, 2));
-    CHECK("relative", !broker_path_allowed("g/logs", 1, roots, 2));
-}
 
 static void curl_status(void) {
     size_t body = 0;
@@ -279,52 +235,10 @@ static void curl_status(void) {
     CHECK("no answer", broker_curl_status(d, strlen(d), &body) == 0);
 }
 
-static int count_files(const char *dir) {
-    int n = 0;
-    DIR *d = opendir(dir);
-    if (!d) return -1;
-    for (struct dirent *e; (e = readdir(d));) n += e->d_name[0] != '.';
-    closedir(d);
-    return n;
-}
 /* host/broker.c's own handlers, over a game folder made in game_dir */
 static void broker_c(const char *game_dir) {
     char path[4096];
     hos_broker_test_setup(game_dir);
-#define OPEN(s) open_thing((const uint8_t *)(s), strlen(s))
-    runs = 0;
-    CHECK("broker opens the issue", OPEN("https://git.example.org/O/R/issues/7?title=x") == BROKER_OK && runs == 1 &&
-                                        strstr(last_run, "xdg-open https://git.example.org/O/R/issues/7?title=x"));
-    CHECK("broker rate limit", OPEN("https://git.example.org/O/R/issues/7") == BROKER_E_BUSY && runs == 1);
-    hos_broker_test_open_again();
-    CHECK("broker another issue", OPEN("https://git.example.org/O/R/issues/8") == BROKER_E_POLICY);
-    CHECK("broker Longshot's pages", OPEN("https://git.magicbean.dev/MagicBeanDev/Longshot/wiki") == BROKER_OK);
-    hos_broker_test_open_again();
-    snprintf(path, sizeof path, "%s/logs", game_dir);
-    CHECK("broker the logs folder", OPEN(path) == BROKER_OK);
-    hos_broker_test_open_again();
-    snprintf(path, sizeof path, "%s/logs/x.desktop", game_dir);
-    CHECK("broker a .desktop", OPEN(path) == BROKER_E_POLICY);
-    snprintf(path, sizeof path, "%s/logs/out.txt", game_dir);
-    CHECK("broker a link out of the roots", OPEN(path) == BROKER_E_POLICY);   /* (out.txt is a link to the game folder's image) */
-    snprintf(path, sizeof path, "%s/logs/run.log", game_dir);
-    runs = 0;
-    CHECK("broker a log opens as the broker's own copy", OPEN(path) == BROKER_OK && runs == 1 && strstr(last_run, "/longshot-open-") &&
-                                                         !strstr(last_run, game_dir) && strstr(last_run, "/open-0.log"));
-    {   /* refused for its rate: nothing copied. The copies: at most 4 kept, the oldest removed; all gone at the end */
-        char copy0[4200], dir[4200];
-        snprintf(copy0, sizeof copy0, "%s", strchr(last_run, ' ') + 1);
-        snprintf(dir, sizeof dir, "%s", hos_broker_test_open_dir());
-        CHECK("broker a busy open copies nothing", OPEN(path) == BROKER_E_BUSY && access(copy0, F_OK) == 0 && count_files(dir) == 1);
-        for (int i = 0; i < 5; i++) hos_broker_test_open_again(), OPEN(path);
-        CHECK("broker keeps 4 copies", count_files(dir) == 4 && access(copy0, F_OK) != 0 && strstr(last_run, "/open-5.log"));
-        hos_broker_test_open_clear();
-        CHECK("broker removes its copies' folder", access(dir, F_OK) != 0);
-    }
-    hos_broker_test_open_again();
-    snprintf(path, sizeof path, "%s/image.bin", game_dir);
-    CHECK("broker the game folder's file", OPEN(path) == BROKER_E_POLICY);
-    CHECK("broker a NUL", open_thing((const uint8_t *)"https://x\0y", 11) == BROKER_E_FRAME);
     /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
     CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
     /* the profile's trust.json: for the game's own channel alone, in the file named at the start, handed to the game side's reader
@@ -508,7 +422,6 @@ int main(int argc, char **argv) {
     windows_messages();
     framing();
     socketpair_frames();
-    policy();
     curl_status();
     downloads_text();
     if (argc > 1) broker_c(argv[1]);
@@ -584,7 +497,7 @@ def main():
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 100:
+    if len(lines) < 80:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     print("PASS: %d checks of the broker's framing, its JSON and its rules for what it opens, "
           "sends and saves" % len(lines))

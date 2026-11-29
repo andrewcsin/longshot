@@ -15,7 +15,8 @@
 //! builder {"event":"profile_changed"}
 //! ```
 //!
-//! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`. Every other op is the hook's
+//! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`
+//! ([`crate::broker`]). Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
 //! the framing's rules, closes the channel), at
@@ -49,7 +50,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 5] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel"];
+pub const BUILT_IN: [&str; 6] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open"];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
@@ -167,6 +168,8 @@ pub struct Config {
     pub output: Output,
     /// The builder's stamp (`hello` says it).
     pub builder: String,
+    /// The game folder (the broker's ops' roots, [`crate::broker`]); `None` when it is not known.
+    pub game: Option<PathBuf>,
     /// Asks the player in the builder's own window ([`BuilderCx::confirm`]).
     pub confirm: Arc<dyn Fn(&Confirmation) -> bool + Send + Sync>,
     /// Set when the game asks to be built again (`restart_to_apply`): the caller reads it once the game has exited,
@@ -193,6 +196,7 @@ struct Shared {
     pending: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     restart: Arc<AtomicBool>,
     seen: Mutex<Option<(SystemTime, u64)>>,
+    broker: crate::broker::Broker,
     cfg: Config,
 }
 
@@ -262,6 +266,7 @@ pub fn serve_with(
         pending: Mutex::new(HashMap::new()),
         restart: cfg.restart.clone(),
         seen: Mutex::new(None),
+        broker: crate::broker::Broker::default(),
         cfg,
     });
     shared.rebase();
@@ -335,6 +340,10 @@ pub fn serve_with(
             "profile" => shared.send(&profile_reply(&shared.cfg).line(Some(id))),
             "set_mods" => {
                 let r = set_mods_reply(&shared, &args);
+                shared.send(&r.line(Some(id)));
+            }
+            "open" => {
+                let r = Reply::of(shared.broker.open(shared.cfg.game.as_deref(), &args));
                 shared.send(&r.line(Some(id)));
             }
             "restart_to_apply" => {

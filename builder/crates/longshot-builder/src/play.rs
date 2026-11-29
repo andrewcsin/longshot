@@ -602,6 +602,10 @@ impl Player<'_> {
             output,
             confirm: std::sync::Arc::new(confirm),
             builder: self.builder.to_string(),
+            // (the game folder: the program's, or the one above its bin/)
+            game: Path::new(cmd.get_program()).parent().map(|d| {
+                if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()
+            }),
             restart: Arc::default(),
         };
         let restart = cfg.restart.clone();

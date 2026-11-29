@@ -2,7 +2,7 @@
 // Longshot", the time played, and under it the place Link is and his age over his hearts; the version on the title).
 // A system mod (docs/modding/system-mods.md#the-discord-status), and the whole of it: the engine has no Discord code.
 // It talks to the Discord client on this PC itself, over longshot/ipc (Discord's local socket, or its pipe on Windows,
-// which the sandbox's broker opens when the game is confined), in Discord's own protocol (discord.ts).
+// which the builder opens when the game is confined), in Discord's own protocol (discord.ts).
 //
 // It starts in every game ("always"), so what it does while Discord is not running is kept to a timer: every 15 s it
 // tries Discord's endpoints once, and nothing else; no look at the game. Once a Discord client answers the handshake it

@@ -12,7 +12,7 @@
 //! ([`ModsList`]) without the switches. Written in place (never a new file moved over it), so the sandbox's read rule,
 //! made on the file at the start, holds for the whole run.
 //!
-//! A confined game cannot write the file: it asks the builder (its channel's `trust`, build_driver::broker,
+//! A confined game cannot write the file: it asks the builder (its channel's `trust`, build_driver::game_ops,
 //! `docs/dev/reference/sandbox.md`), which keeps only a change that narrows the file, a grant taken back ([`record`]).
 
 use strict_json::{Kind, Rules};
@@ -159,10 +159,10 @@ pub fn names(json: &str) -> Vec<String> {
     }
 }
 
-/// The records the broker keeps for a confined game in a run, at most.
+/// The records the builder keeps for a confined game in a run, at most.
 pub const RECORDS_MAX: usize = 256;
 
-/// Why the sandbox's broker refuses a confined game's change of the trust file. Its code is stable.
+/// Why the builder refuses a confined game's change of the trust file. Its code is stable.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RecordError {
     /// The request is not three strings, each ended by its 0, with nothing after them.
@@ -204,7 +204,7 @@ impl RecordError {
     }
 }
 
-/// A broker's request (`"<id>\0<key>\0<value>\0"`) made of its three strings.
+/// A trust request (`"<id>\0<key>\0<value>\0"`) made of its three strings.
 #[must_use]
 pub fn request(id: &str, key: &str, value: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(id.len() + key.len() + value.len() + 3);
@@ -215,7 +215,7 @@ pub fn request(id: &str, key: &str, value: &str) -> Vec<u8> {
     out
 }
 
-/// A broker's request split into its id, key and value: three UTF-8 strings, each ended by its 0, nothing after.
+/// A trust request split into its id, key and value: three UTF-8 strings, each ended by its 0, nothing after.
 pub fn request_parts(payload: &[u8]) -> Result<(&str, &str, &str), RecordError> {
     let body = payload.strip_suffix(&[0u8]).ok_or(RecordError::Frame)?;
     let mut parts = body.split(|&b| b == 0).map(core::str::from_utf8);
@@ -250,7 +250,7 @@ pub fn narrows(text: Option<&[u8]>, id: &str, key: &str, value: &str) -> bool {
     }
 }
 
-/// A confined game's request to the broker (`payload`, as [`request`] makes it) against the trust file's text
+/// A confined game's request to the builder (`payload`, as [`request`] makes it) against the trust file's text
 /// (`None` or empty: none yet): the id, the key, and the file's new text when the change only narrows what it holds
 /// (a grant taken back). The game may have been taken over, so it never accepts code or grants the unsafe tier for a
 /// later start: those the launcher writes, or a start the sandbox does not confine.
@@ -278,7 +278,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_broker_keeps_a_narrowing_and_nothing_else() {
+    fn the_builder_keeps_a_narrowing_and_nothing_else() {
         let hash = format!("sha256:{}", "b".repeat(64));
         let file = edit(None, "mooki/x", "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
         let file = edit(Some(file.as_bytes()), "mooki/x", "accepted", &hash).unwrap();

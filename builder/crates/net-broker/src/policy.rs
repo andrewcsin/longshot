@@ -1,4 +1,4 @@
-//! The rules, plain functions with no I/O (`host/broker_net.c`'s `bnet_*`): origins and their grants, the address rule,
+//! The rules, plain functions with no I/O (`host/net_engine.c`'s `bnet_*`): origins and their grants, the address rule,
 //! redirects, requests' headers and methods, and the texts the engine sends.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

@@ -504,7 +504,7 @@ The built-in mods are checked as the build takes them instead (`modtool`'s `chec
   id: only the loader gives one.
 - **The Discord status.** All of it is `game/mods/discord` (TypeScript: `src/` ships as it is, and the game compiles it); its
   tests, in the fake game against a fake Discord (`game.ipc`), are `test/`. The engine's part is generic:
-  [`longshot/ipc`](ipc.md) (`api::services::net`, the engine `host/broker_net.c`), the `"always"` start
+  [`longshot/ipc`](ipc.md) (`api::services::net`, the engine `host/net_engine.c`), the `"always"` start
   (`api::system`, `api::loader`), a system mod as a library (`api::services::together`: the exports of the build's system mods are
   known while they are off) and `time.gameStarted()` (`api::services::time`). Its API to
   other mods is `src/mods.ts` (the slots) and `src/main.ts`'s exports; its tests' callers are `test/callers/`, and

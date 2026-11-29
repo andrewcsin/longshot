@@ -10,8 +10,8 @@ user_mount mounts by name. Then:
 
 - Linux (host/sandbox_plan.h): sbx_rules_build over a made-up user folder, compiled here, gives each of them a rule with
   every right of SBX_RW (and the builder, build_core::sandbox_linux, makes each before the rules, from the same sbx_user_subdirs);
-- Windows (host/sandbox_win_plan.h): sbxw_user_subdirs, which sbxw_plan grants SBXW_WRITE and makes first, names each of
-  them;
+- Windows (the builder's plan, builder/crates/build-core/src/sandbox_windows/plan.rs): USER_SUBDIRS, which plan() grants
+  Access::Write and makes first, names each of them;
 - docs/dev/reference/sandbox.md's tables name each of them, for both systems.
 
     python -I -B tests/test_sandbox_save_folders.py [--cc gcc]
@@ -27,6 +27,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 USER = "/home/p/.local/share/longshot"
+WIN_PLAN = "builder/crates/build-core/src/sandbox_windows/plan.rs"   # (the builder's Windows plan)
 
 DRIVER = r'''
 #include "sandbox_plan.h"
@@ -70,9 +71,9 @@ def save_dir_rules():
     linux = (ROOT / "host/sandbox_plan.h").read_text(encoding="utf-8")
     granted = set(re.findall(r'sbx_add_in\(&r, in->save_dir, "([^"]+)", SBX_RW,', linux))
     check(granted == want, "Linux: the profile saves' rules (host/sandbox_plan.h) grant %s, the game writes %s" % (sorted(granted), sorted(want)))
-    win = (ROOT / "host/sandbox_win_plan.h").read_text(encoding="utf-8")
-    granted = set(re.findall(r'sbxw_add_in\(p, in, saves, "([^"]+)", SBXW_WRITE, 1,', win))
-    check(granted == want, "Windows: the profile saves' grants (host/sandbox_win_plan.h) are %s, the game writes %s" % (sorted(granted), sorted(want)))
+    win = (ROOT / WIN_PLAN).read_text(encoding="utf-8")
+    granted = set(re.findall(r'p\.add_in\(i, saves\.as_deref\(\), "([^"]+)", Access::Write, true,', win))
+    check(granted == want, "Windows: the profile saves' grants (%s) are %s, the game writes %s" % (WIN_PLAN, sorted(granted), sorted(want)))
 
 
 def nn_fs_folders():
@@ -112,15 +113,15 @@ def linux(cc, folders):
 
 
 def windows(folders):
-    src = (ROOT / "host/sandbox_win_plan.h").read_text(encoding="utf-8")
-    m = re.search(r'sbxw_user_subdirs\[\]\s*=\s*\{([^}]*)\}', src)
-    check(m, "host/sandbox_win_plan.h has no sbxw_user_subdirs")
+    src = (ROOT / WIN_PLAN).read_text(encoding="utf-8")
+    m = re.search(r'pub const USER_SUBDIRS: \[&str; \d+\] =\s*\[([^\]]*)\]', src)
+    check(m, "%s has no USER_SUBDIRS" % WIN_PLAN)
     listed = set(re.findall(r'"([^"]+)"', m.group(1)))
-    check(re.search(r'sbxw_add_in\(p, in, user, sbxw_user_subdirs\[i\], SBXW_WRITE, 1,', src),
-          "host/sandbox_win_plan.h: sbxw_plan no longer grants each of sbxw_user_subdirs SBXW_WRITE, made first")
+    check(re.search(r'for sub in USER_SUBDIRS \{\s*p\.add_in\(i, user\.as_deref\(\), sub, Access::Write, true,', src),
+          "%s: plan() no longer grants each of USER_SUBDIRS Access::Write, made first" % WIN_PLAN)
     missing = [f for f in folders if f not in listed]
-    check(not missing, "Windows: sbxw_user_subdirs (host/sandbox_win_plan.h) lacks %s, which host/nn_fs.c writes in the user "
-          "folder" % ", ".join(f + "\\" for f in missing))
+    check(not missing, "Windows: USER_SUBDIRS (%s) lacks %s, which host/nn_fs.c writes in the user "
+          "folder" % (WIN_PLAN, ", ".join(f + "\\" for f in missing)))
 
 
 def docs(folders):

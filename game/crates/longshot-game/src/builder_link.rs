@@ -10,7 +10,7 @@
 //! list, never a URL or a source of its own, and an `install` or `update` only of a release (id, source, version,
 //! sha256) a `search` or `details` answer listed.
 //!
-//! Every message is a JSON text in `BUILDER_JSON` frames (host/broker_frame.h's format, [`frame`]): one datagram each on
+//! Every message is a JSON text in `BUILDER_JSON` frames (build_core::frame's format, [`frame`]): one datagram each on
 //! Linux's SOCK_SEQPACKET socket, a header then its payload on Windows' pipes, a run of them past 16 KiB. Without a channel ([`link`] is `None`: the game was not started by a
 //! builder) nothing can be installed, and the Mods tab writes the profile itself, as before.
 
@@ -30,6 +30,42 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[allow(dead_code)]
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
+/// The builder's connections beside the channel: the pads' and, on Windows, the files' and the main one.
+pub mod slots;
+/// (Windows) The confined game's files through the builder.
+pub mod files;
+/// The confined game's controllers through the builder.
+pub mod pads;
+
+/// game/game.h `game_builder_connect`: (Windows) the builder's main connection made and greeted, what it serves kept
+/// for [`pads::game_builder_pads_remote`]: 1 the builder serves this game, 0 not (no pipes, or no answer). Linux: 1 (the
+/// pads' connection says itself whether the builder serves them). Once, at the sandbox's start; later calls give the
+/// first's answer.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
+    static DONE: OnceLock<bool> = OnceLock::new();
+    let ok = *DONE.get_or_init(|| {
+        if !cfg!(windows) {
+            return true;
+        }
+        // (the main connection is held for the run: the builder sees the game's end close when it ends)
+        static MAIN: Mutex<slots::Conn> = Mutex::new(slots::Conn::new());
+        let mut c = MAIN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(raw) = slots::slot_end(slots::MAIN) else { return false };
+        c.adopt(raw);
+        match c.hello(false, 3000) {
+            Some(serves) => {
+                pads::SERVES.store(serves, std::sync::atomic::Ordering::Release);
+                true
+            }
+            None => {
+                c.close();
+                false
+            }
+        }
+    });
+    core::ffi::c_int::from(ok)
+}
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
 pub const GAME_OPS: [&str; 21] = [
     "set_mods",
@@ -618,9 +654,11 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
             return refused("save_download takes name, show (and on Windows handle) alone".into());
         }
         "settings_write"
-            if a.len() != 1 || !a.get("text").and_then(Value::as_str).is_some_and(|t| t.len() <= SETTINGS_MAX) =>
+            if a.len() != 1
+                || !(a.get("text").and_then(Value::as_str).is_some_and(|t| t.len() <= SETTINGS_MAX)
+                    || a.get("keep").and_then(Value::as_str) == Some("unreadable")) =>
         {
-            return refused(format!("settings_write takes text alone, at most {SETTINGS_MAX} bytes"));
+            return refused(format!("settings_write takes text alone, at most {SETTINGS_MAX} bytes, or keep: unreadable"));
         }
         "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
             return refused("perf_send takes path alone, a summary's file".into());
@@ -637,8 +675,8 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
 }
 
 /// The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
-/// build_driver::broker): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
-/// `host/broker.h` `hos_broker_open`, any thread but a frame's (it waits for the answer).
+/// build_driver::game_ops): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
+/// The renderer's `MkwVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
 ///
 /// # Safety
 ///
@@ -661,7 +699,7 @@ pub unsafe extern "C" fn game_builder_open(what: *const core::ffi::c_char) -> co
     }
 }
 
-/// The builder's `trust` (build_driver::broker: kept only when it narrows the profile's `trust.json`, a grant taken
+/// The builder's `trust` (build_driver::game_ops: kept only when it narrows the profile's `trust.json`, a grant taken
 /// back): 1 kept, 0 not, -1 when the game has no channel to a builder. `host/game_host.h` `hos_trust_set`, any thread
 /// but a frame's (it waits for the answer).
 ///
@@ -690,10 +728,10 @@ pub unsafe extern "C" fn game_builder_trust(
     }
 }
 
-/// The builder's `perf_send` (build_driver::broker: a summary of the game folder's `perf_pending/` posted to the
+/// The builder's `perf_send` (build_driver::game_ops: a summary of the game folder's `perf_pending/` posted to the
 /// stamp's address): the HTTP status, 0 none (refused, busy or no answer), -1 when the game has no channel to a builder
-/// or the stamp names no address. `host/broker.h` `hos_broker_perf_send`, the renderer's sender thread (it waits up to
-/// 45 s: curl's 30 and the channel's).
+/// or the stamp names no address. `path` is made whole here. The renderer's sender thread, through `MkwVkHost` (it waits
+/// up to 45 s: curl's 30 and the channel's).
 ///
 /// # Safety
 ///
@@ -706,6 +744,15 @@ pub unsafe extern "C" fn game_builder_perf_send(path: *const core::ffi::c_char) 
     }
     // SAFETY: the caller's contract.
     let Ok(path) = unsafe { core::ffi::CStr::from_ptr(path) }.to_str() else { return 0 };
+    // (made whole here, as the builder checks it against the game folder's perf_pending/: Linux's links resolved,
+    // Windows' GetFullPathNameW's form)
+    #[cfg(unix)]
+    let whole = std::fs::canonicalize(path);
+    #[cfg(not(unix))]
+    let whole = std::path::absolute(path);
+    let Some(path) = whole.ok().and_then(|p| p.to_str().map(str::to_owned)).filter(|p| p.len() <= 4096) else {
+        return 0;
+    };
     match l.call_for("perf_send", json!({ "path": path }), Duration::from_secs(45)) {
         Ok(v) => v.get("status").and_then(Value::as_u64).and_then(|s| core::ffi::c_int::try_from(s).ok()).unwrap_or(0),
         Err(r) if r.code == "mod_tooling_missing" || r.code == "none" => -1,
@@ -756,11 +803,11 @@ fn send_beside(_msg: &str, _fd: i32) -> std::io::Result<()> {
     Err(std::io::Error::other("no fd travels beside a frame here"))
 }
 
-/// The builder's `save_download` (build_driver::broker): `size` bytes at `data` saved as `name` (a name of Longshot's,
+/// The builder's `save_download` (build_driver::game_ops): `size` bytes at `data` saved as `name` (a name of Longshot's,
 /// `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
 /// game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
 /// the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
-/// channel to a builder. `host/broker.h` `hos_broker_save_download`, any thread but a frame's.
+/// channel to a builder. The renderer's `MkwVkHost`, any thread but a frame's.
 ///
 /// # Safety
 ///
@@ -869,9 +916,9 @@ fn rand_tick() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
 }
 
-/// The builder's `net_channel` (build_driver::net): a channel of mods' network engine, the builder's, for host/broker_net.c's
+/// The builder's `net_channel` (build_driver::net): a channel of mods' network engine, the builder's, for host/net_engine.c's
 /// link: Linux its fd (the fd beside the reply), Windows its pipe handle's value; -1 none (no builder, one served
-/// already, or it failed). `host/broker.h` `hos_broker_net_channel`, any thread but a frame's.
+/// already, or it failed). host/net_engine.c's link (`bnet_use_builder`), any thread but a frame's.
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
 pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {
@@ -894,7 +941,7 @@ pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {
 }
 
 /// The builder's `reconnect` (build_core::sandbox_windows, build_core::sandbox_linux): a new connection for `slot`
-/// (host/broker.h's `BROKER_WIN_PADS` 1 or, Windows alone, `BROKER_WIN_FILES` 2) whose last one dropped: Windows its pipe
+/// ([`slots::PADS_SLOT`] 1 or, Windows alone, [`slots::FILES_SLOT`] 2) whose last one dropped: Windows its pipe
 /// end's handle value, duplicated into this process; Linux its socket's fd, beside the reply. -1 none (no builder, not
 /// one of those slots, or the builder made enough already). `game/game.h` `game_builder_reconnect`, any thread but a
 /// frame's.
@@ -930,8 +977,8 @@ pub extern "C" fn game_builder_reconnect(slot: core::ffi::c_int) -> core::ffi::c
     }
 }
 
-/// Whether the builder serves mods' network for the game (its `net_channel`): host/broker_net.c's link then asks it
-/// (`bnet_use_broker`), never an engine in the game.
+/// Whether the builder serves mods' network for the game (its `net_channel`): host/net_engine.c's link then asks it
+/// (`bnet_use_builder`), never an engine in the game.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_builder_net_running() -> core::ffi::c_int {
     core::ffi::c_int::from(link().is_some_and(|l| !l.closed() && l.serves("net_channel")))
@@ -997,6 +1044,20 @@ pub fn settings_write(path: &std::path::Path, text: &str) -> Option<std::io::Res
         return None;
     }
     Some(l.call("settings_write", json!({ "text": text })).map(|_| ()).map_err(|r| std::io::Error::other(r.text)))
+}
+
+/// The settings file the game cannot read kept beside itself as `settings.toml.unreadable` by the builder (its
+/// `settings_write` with `keep: unreadable`: the confined game reads the profile's settings folder alone), when the
+/// game's file is the profile's and the builder serves it: `None` when the game keeps it itself, else whether it was kept.
+#[must_use]
+pub fn settings_keep_unreadable(path: &std::path::Path) -> Option<bool> {
+    let l = link().filter(|l| !l.closed() && l.serves("settings_write"))?;
+    let profile = std::env::var_os("LONGSHOT_PROFILE")?;
+    let theirs = std::path::Path::new(&profile).join("settings").join("settings.toml");
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+    };
+    same(path, &theirs).then(|| l.call("settings_write", json!({ "keep": "unreadable" })).is_ok())
 }
 
 /// The run's channel, `None` when it has none or [`start`] did not run.

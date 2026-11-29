@@ -1,13 +1,13 @@
-/* The game side's one link to the mods' network engine (host/broker_net.c): game_host.h's hos_net_* (game/DESIGN.md "Still
+/* The game side's one link to the mods' network engine (host/net_engine.c): game_host.h's hos_net_* (game/DESIGN.md "Still
    to port", 2). game/crates/api's services::net calls these at the acquire phase, one call at a time, through
    game/crates/host-sys's net module; none waits on the network.
 
-   The link is opened at the first grant or open, never before: the broker's net channel in a game the sandbox confines
-   (bnet_use_broker, set by host/broker.c), else the engine in a thread of this process. When the engine goes (a poll
+   The link is opened at the first grant or open, never before: the builder's net channel in a game the sandbox confines
+   (bnet_use_builder, set by host/sandbox_linux.c), else the engine in a thread of this process. When the engine goes (a poll
    says -1), the link is let go, every connection with it, and no new one is opened for 10 s: a grant or an open answers 0
    (no engine) until then. hos_close_finish lets the link go and waits for the engine's threads (hos_net_finish). */
 #include "game_host.h"
-#include "broker_net.h"
+#include "net_engine.h"
 
 #include <stdlib.h>
 #include <string.h>

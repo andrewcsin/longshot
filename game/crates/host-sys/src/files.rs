@@ -140,9 +140,9 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> bool {
     }
 }
 
-/// A change of the trust file (`trust.json`) asked of the process sandbox's broker, for a confined game that
-/// cannot write it: `Some(true)` kept, `Some(false)` refused or failed (the broker keeps only a narrowing, a grant
-/// taken back), `None` no broker (the game writes the file itself). Waits for the answer, at most 5 s.
+/// A change of the trust file (`trust.json`) asked of the builder, for a confined game that
+/// cannot write it: `Some(true)` kept, `Some(false)` refused or failed (the builder keeps only a narrowing, a grant
+/// taken back), `None` no builder (the game writes the file itself). Waits for the answer, at most 5 s.
 #[must_use]
 pub fn trust_set(id: &str, key: &str, value: &str) -> Option<bool> {
     #[cfg(not(feature = "fake"))]

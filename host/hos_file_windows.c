@@ -1,10 +1,10 @@
 /* (longshot, Windows) The confined game's one file-open layer: every open, stat, listing, folder made, file removed or
    renamed by the game's own code (the host's C, the renderer's C++, the game side's Rust std::fs, the CRT's fopen and
    libc++'s streams under them) goes through here, and what Windows refuses the AppContainer (ERROR_ACCESS_DENIED: the
-   player's folders carry no grant of the container's) is asked of the builder (build_core::files_windows, the rules
-   host/broker_files.h and build_core::files_rules), which opens it as the player under the sandbox's roots and hands the
-   handle back. Reads and writes
-   on that handle are the game's own, at full speed; only the open is brokered.
+   player's folders carry no grant of the container's) is asked of the builder (game/game.h game_builder_file, the client
+   game/crates/longshot-game/src/builder_link/files.rs; the builder's side build_core::files_windows, its rules
+   build_core::files_rules), which opens it as the player under the sandbox's roots and hands the handle back. Reads and
+   writes on that handle are the game's own, at full speed; only the open is the builder's.
 
    How it is reached: hos_file_hooks_install (host/sandbox_windows.c, inside the container, once the builder's pipes are reached) puts
    these functions in the import tables of the process's modules (the exe, the renderer's DLL, the CRT's ucrtbase.dll, and
@@ -29,8 +29,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "broker.h"
-#include "broker_files.h"
+#include "../game/game.h"     /* (game_builder_file: the builder's file service) */
+#include "sandbox_win_plan.h"   /* (SBXW_PATH_MAX) */
 #include "hos_file_windows.h"
 
 /* ---- the originals ---- */
@@ -79,62 +79,57 @@ void hos_file_test_force(int on) { force = on; }
 #define NATIVE(fail, call) (force ? (SetLastError(ERROR_ACCESS_DENIED), (fail)) : (call))
 
 /* ---- asking the builder ---- */
-static volatile LONG brokered_n, denied_n;
-long hos_file_brokered(void) { return InterlockedCompareExchange(&brokered_n, 0, 0); }
+static volatile LONG served_n, denied_n;
+long hos_file_served(void) { return InterlockedCompareExchange(&served_n, 0, 0); }
 long hos_file_denied(void) { return InterlockedCompareExchange(&denied_n, 0, 0); }
 
-/* w made whole (GetFullPathNameW) in UTF-8: 1 when it is a drive's or a share's path (anything else is never brokered: a
-   pipe, a device, CONOUT$) */
+/* w made whole (GetFullPathNameW) in UTF-8: 1 when it is a drive's ("C:\\...") or a share's ("\\\\server\\...") path
+   (anything else is never the builder's: a pipe, a device, CONOUT$; what the builder's rules refuse besides, a stream or a
+   device's name, it answers GAME_BUILDER_E_POLICY: ERROR_ACCESS_DENIED, as Windows had) */
 static int whole_utf8(LPCWSTR w, char *out, size_t cap) {
     if (!w || !*w) return 0;
     wchar_t full[SBXW_PATH_MAX + 8];
     const DWORD k = GetFullPathNameW(w, SBXW_PATH_MAX + 8, full, NULL);
     if (!k || k >= SBXW_PATH_MAX + 8) return 0;
     if (!WideCharToMultiByte(CP_UTF8, 0, full, -1, out, (int)cap, NULL, NULL)) return 0;
-    char norm[SBXW_PATH_MAX];
-    return bfile_norm(out, norm, sizeof norm);
+    const int drive = ((out[0] | 0x20) >= 'a' && (out[0] | 0x20) <= 'z') && out[1] == ':' && out[2] == '\\';
+    const int share = out[0] == '\\' && out[1] == '\\' && out[2] && out[2] != '?' && out[2] != '.' && out[2] != '\\';
+    return drive || share;
 }
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 /* one request: the builder's result (-1 none), the Win32 error it gives in *err, the data after it in out */
 static int ask(int op, const char *path, const char *path2, uint32_t access, uint32_t share, uint32_t disp, uint32_t flags,
                uint8_t *out, size_t cap, size_t *out_n, DWORD *err) {
-    BfileReq *q = (BfileReq *)calloc(1, sizeof *q);
-    uint8_t *payload = (uint8_t *)malloc(BROKER_PAYLOAD_MAX), back[64];
+    uint8_t back[64];
+    size_t got = 0;
     int r = -1;
     *err = ERROR_ACCESS_DENIED;
-    if (q && payload) {
-        q->op = (uint8_t)op, q->access = access, q->share = share, q->disp = disp, q->flags = flags;
-        snprintf(q->path, sizeof q->path, "%s", path);
-        snprintf(q->path2, sizeof q->path2, "%s", path2 ? path2 : "");
-        const size_t n = bfile_req_put(payload, BROKER_PAYLOAD_MAX, q);
-        size_t got = 0;
-        for (int tries = 0; n && tries < 200; tries++) {   /* (BUSY: the rate's limit, which refills; at most a second) */
-            r = hos_broker_file(payload, n, back, sizeof back, &got);
-            if (r != BROKER_E_BUSY) break;
-            Sleep(5);
-        }
-        if (r >= 0 && got >= 4) {
-            *err = broker_le32(back);
-            if (out && got - 4 <= cap) memcpy(out, back + 4, got - 4), *out_n = got - 4;
-        }
-        if (r == BROKER_E_POLICY) *err = ERROR_ACCESS_DENIED;
+    for (int tries = 0; tries < 200; tries++) {   /* (BUSY: the rate's limit, which refills; at most a second) */
+        r = game_builder_file(op, access, share, disp, flags, path, path2, back, sizeof back, &got);
+        if (r != GAME_BUILDER_E_BUSY) break;
+        Sleep(5);
     }
-    free(q), free(payload);
-    if (r == BROKER_OK) InterlockedIncrement(&brokered_n);
-    else if (r == BROKER_E_POLICY) InterlockedIncrement(&denied_n);
+    if (r >= 0 && got >= 4) {
+        *err = le32(back);
+        if (out && got - 4 <= cap) memcpy(out, back + 4, got - 4), *out_n = got - 4;
+    }
+    if (r == GAME_BUILDER_E_POLICY) *err = ERROR_ACCESS_DENIED;
+    if (r == GAME_BUILDER_OK) InterlockedIncrement(&served_n);
+    else if (r == GAME_BUILDER_E_POLICY) InterlockedIncrement(&denied_n);
     return r;
 }
-static uint64_t le64(const uint8_t *p) { return broker_le32(p) | (uint64_t)broker_le32(p + 4) << 32; }
+static uint64_t le64(const uint8_t *p) { return le32(p) | (uint64_t)le32(p + 4) << 32; }
 /* whether a native call's failure is one the builder may answer */
 static int refused(void) { return GetLastError() == ERROR_ACCESS_DENIED; }
 
 /* ---- opening ---- */
-HANDLE hos_file_open_brokered(const char *path, DWORD access, DWORD share, DWORD disp, DWORD flags) {
+HANDLE hos_file_open_via_builder(const char *path, DWORD access, DWORD share, DWORD disp, DWORD flags) {
     uint8_t out[16];
     size_t n = 0;
     DWORD err = 0;
     /* (the SQOS bits mean nothing for a file: Rust and the CRT may set them) */
-    const int r = ask(BFILE_OPEN, path, NULL, access, share, disp, flags & ~0x001f0000u, out, sizeof out, &n, &err);
-    if (r != BROKER_OK || n < 8) {
+    const int r = ask(GAME_FILE_OPEN, path, NULL, access, share, disp, flags & ~0x001f0000u, out, sizeof out, &n, &err);
+    if (r != GAME_BUILDER_OK || n < 8) {
         SetLastError(r < 0 ? ERROR_ACCESS_DENIED : err);
         return INVALID_HANDLE_VALUE;
     }
@@ -145,7 +140,7 @@ static HANDLE WINAPI my_CreateFileW(LPCWSTR p, DWORD access, DWORD share, LPSECU
     HANDLE h = NATIVE(INVALID_HANDLE_VALUE, ORIG(CreateFileWFn, F_CREATEFILEW)(p, access, share, sa, disp, flags, t));
     char u[SBXW_PATH_MAX * 3];
     if (h != INVALID_HANDLE_VALUE || !refused() || !whole_utf8(p, u, sizeof u)) return h;
-    h = hos_file_open_brokered(u, access, share, disp, flags);
+    h = hos_file_open_via_builder(u, access, share, disp, flags);
     if (h != INVALID_HANDLE_VALUE && sa && sa->bInheritHandle) {
         const DWORD e = GetLastError();
         SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
@@ -165,7 +160,7 @@ static HANDLE WINAPI my_CreateFileA(LPCSTR p, DWORD access, DWORD share, LPSECUR
     if (h != INVALID_HANDLE_VALUE || !refused()) return h;
     wchar_t *w = wide_utf8(p);
     char u[SBXW_PATH_MAX * 3];
-    if (w && whole_utf8(w, u, sizeof u)) h = hos_file_open_brokered(u, access, share, disp, flags);
+    if (w && whole_utf8(w, u, sizeof u)) h = hos_file_open_via_builder(u, access, share, disp, flags);
     else SetLastError(ERROR_ACCESS_DENIED);
     free(w);
     return h;
@@ -175,7 +170,7 @@ static HANDLE WINAPI my_CreateFile2(LPCWSTR p, DWORD access, DWORD share, DWORD 
     char u[SBXW_PATH_MAX * 3];
     if (h != INVALID_HANDLE_VALUE || !refused() || !whole_utf8(p, u, sizeof u)) return h;
     const DWORD flags = x ? (x->dwFileAttributes & 0xffffu) | x->dwFileFlags : 0;
-    return hos_file_open_brokered(u, access, share, disp, flags);
+    return hos_file_open_via_builder(u, access, share, disp, flags);
 }
 
 /* ---- one path, no handle ---- */
@@ -185,13 +180,13 @@ static BOOL simple(int op, LPCWSTR p) {
     size_t n = 0;
     if (!whole_utf8(p, u, sizeof u)) return SetLastError(ERROR_ACCESS_DENIED), FALSE;
     const int r = ask(op, u, NULL, 0, 0, 0, 0, NULL, 0, &n, &err);
-    SetLastError(r == BROKER_OK ? 0 : err);
-    return r == BROKER_OK;
+    SetLastError(r == GAME_BUILDER_OK ? 0 : err);
+    return r == GAME_BUILDER_OK;
 }
-static BOOL WINAPI my_DeleteFileW(LPCWSTR p) { return NATIVE(FALSE, ORIG(PathWFn, F_DELW)(p)) || (refused() && simple(BFILE_DELETE, p)); }
-static BOOL WINAPI my_RemoveDirectoryW(LPCWSTR p) { return NATIVE(FALSE, ORIG(PathWFn, F_RMDIRW)(p)) || (refused() && simple(BFILE_RMDIR, p)); }
+static BOOL WINAPI my_DeleteFileW(LPCWSTR p) { return NATIVE(FALSE, ORIG(PathWFn, F_DELW)(p)) || (refused() && simple(GAME_FILE_DELETE, p)); }
+static BOOL WINAPI my_RemoveDirectoryW(LPCWSTR p) { return NATIVE(FALSE, ORIG(PathWFn, F_RMDIRW)(p)) || (refused() && simple(GAME_FILE_RMDIR, p)); }
 static BOOL WINAPI my_CreateDirectoryW(LPCWSTR p, LPSECURITY_ATTRIBUTES sa) {
-    return NATIVE(FALSE, ORIG(PathSaFn, F_MKDIRW)(p, sa)) || (refused() && simple(BFILE_MKDIR, p));
+    return NATIVE(FALSE, ORIG(PathSaFn, F_MKDIRW)(p, sa)) || (refused() && simple(GAME_FILE_MKDIR, p));
 }
 static BOOL a_simple(int op, LPCSTR p) {
     wchar_t *w = wide_utf8(p);
@@ -199,10 +194,10 @@ static BOOL a_simple(int op, LPCSTR p) {
     free(w);
     return ok;
 }
-static BOOL WINAPI my_DeleteFileA(LPCSTR p) { return NATIVE(FALSE, ORIG(PathAFn, F_DELA)(p)) || (refused() && a_simple(BFILE_DELETE, p)); }
-static BOOL WINAPI my_RemoveDirectoryA(LPCSTR p) { return NATIVE(FALSE, ORIG(PathAFn, F_RMDIRA)(p)) || (refused() && a_simple(BFILE_RMDIR, p)); }
+static BOOL WINAPI my_DeleteFileA(LPCSTR p) { return NATIVE(FALSE, ORIG(PathAFn, F_DELA)(p)) || (refused() && a_simple(GAME_FILE_DELETE, p)); }
+static BOOL WINAPI my_RemoveDirectoryA(LPCSTR p) { return NATIVE(FALSE, ORIG(PathAFn, F_RMDIRA)(p)) || (refused() && a_simple(GAME_FILE_RMDIR, p)); }
 static BOOL WINAPI my_CreateDirectoryA(LPCSTR p, LPSECURITY_ATTRIBUTES sa) {
-    return NATIVE(FALSE, ORIG(PathSaAFn, F_MKDIRA)(p, sa)) || (refused() && a_simple(BFILE_MKDIR, p));
+    return NATIVE(FALSE, ORIG(PathSaAFn, F_MKDIRA)(p, sa)) || (refused() && a_simple(GAME_FILE_MKDIR, p));
 }
 
 /* ---- renaming ---- */
@@ -215,9 +210,9 @@ static BOOL rename_w(LPCWSTR a, LPCWSTR b, DWORD flags) {
     if ((flags & ~(DWORD)(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH | MOVEFILE_COPY_ALLOWED)) || !b || !whole_utf8(a, ua, sizeof ua) ||
         !whole_utf8(b, ub, sizeof ub))
         return SetLastError(ERROR_ACCESS_DENIED), FALSE;
-    const int r = ask(BFILE_RENAME, ua, ub, (flags & MOVEFILE_REPLACE_EXISTING) ? 1u : 0u, 0, 0, 0, NULL, 0, &n, &err);
-    SetLastError(r == BROKER_OK ? 0 : err);
-    return r == BROKER_OK;
+    const int r = ask(GAME_FILE_RENAME, ua, ub, (flags & MOVEFILE_REPLACE_EXISTING) ? 1u : 0u, 0, 0, 0, NULL, 0, &n, &err);
+    SetLastError(r == GAME_BUILDER_OK ? 0 : err);
+    return r == GAME_BUILDER_OK;
 }
 static BOOL WINAPI my_MoveFileExW(LPCWSTR a, LPCWSTR b, DWORD f) { return NATIVE(FALSE, ORIG(MoveExWFn, F_MOVEEXW)(a, b, f)) || (refused() && rename_w(a, b, f)); }
 static BOOL WINAPI my_MoveFileW(LPCWSTR a, LPCWSTR b) { return NATIVE(FALSE, ORIG(MoveWFn, F_MOVEW)(a, b)) || (refused() && rename_w(a, b, 0)); }
@@ -237,9 +232,9 @@ static BOOL stat_w(LPCWSTR p, WIN32_FILE_ATTRIBUTE_DATA *d) {
     size_t n = 0;
     DWORD err = ERROR_ACCESS_DENIED;
     if (!whole_utf8(p, u, sizeof u)) return SetLastError(ERROR_ACCESS_DENIED), FALSE;
-    const int r = ask(BFILE_STAT, u, NULL, 0, 0, 0, 0, out, sizeof out, &n, &err);
-    if (r != BROKER_OK || n < 36) return SetLastError(err ? err : ERROR_ACCESS_DENIED), FALSE;
-    d->dwFileAttributes = broker_le32(out);
+    const int r = ask(GAME_FILE_STAT, u, NULL, 0, 0, 0, 0, out, sizeof out, &n, &err);
+    if (r != GAME_BUILDER_OK || n < 36) return SetLastError(err ? err : ERROR_ACCESS_DENIED), FALSE;
+    d->dwFileAttributes = le32(out);
     const uint64_t c = le64(out + 4), a = le64(out + 12), w = le64(out + 20), size = le64(out + 28);
     d->ftCreationTime.dwLowDateTime = (DWORD)c, d->ftCreationTime.dwHighDateTime = (DWORD)(c >> 32);
     d->ftLastAccessTime.dwLowDateTime = (DWORD)a, d->ftLastAccessTime.dwHighDateTime = (DWORD)(a >> 32);
@@ -319,7 +314,7 @@ static int find_next(Find *f, WIN32_FIND_DATAW *d) {
         char u[MAX_PATH * 3];
         wchar_t name[MAX_PATH];
         memcpy(name, e->FileName, len * sizeof(wchar_t)), name[len] = 0;
-        if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, u, sizeof u, NULL, NULL) || !bfile_match(f->pattern, u)) continue;
+        if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, u, sizeof u, NULL, NULL) || !game_builder_file_match(f->pattern, u)) continue;
         memset(d, 0, sizeof *d);
         d->dwFileAttributes = e->FileAttributes;
         d->ftCreationTime.dwLowDateTime = (DWORD)e->CreationTime.QuadPart, d->ftCreationTime.dwHighDateTime = (DWORD)(e->CreationTime.QuadPart >> 32);
@@ -340,7 +335,7 @@ static void find_free(Find *f) {
     f->magic = 0;
     free(f);
 }
-static HANDLE find_first_brokered(LPCWSTR spec, WIN32_FIND_DATAW *d) {
+static HANDLE find_first_via_builder(LPCWSTR spec, WIN32_FIND_DATAW *d) {
     char u[SBXW_PATH_MAX * 3];
     wchar_t full[SBXW_PATH_MAX + 8];
     const DWORD k = GetFullPathNameW(spec, SBXW_PATH_MAX + 8, full, NULL);
@@ -356,8 +351,8 @@ static HANDLE find_first_brokered(LPCWSTR spec, WIN32_FIND_DATAW *d) {
     uint8_t out[16];
     size_t n = 0;
     DWORD err = 0;
-    const int r = ask(BFILE_LIST, u, NULL, 0, 0, 0, 0, out, sizeof out, &n, &err);
-    if (r != BROKER_OK || n < 8) return SetLastError(err ? err : ERROR_ACCESS_DENIED), INVALID_HANDLE_VALUE;
+    const int r = ask(GAME_FILE_LIST, u, NULL, 0, 0, 0, 0, out, sizeof out, &n, &err);
+    if (r != GAME_BUILDER_OK || n < 8) return SetLastError(err ? err : ERROR_ACCESS_DENIED), INVALID_HANDLE_VALUE;
     Find *f = (Find *)calloc(1, sizeof *f);
     HANDLE dir = (HANDLE)(uintptr_t)le64(out);
     if (!f) return CloseHandle(dir), SetLastError(ERROR_NOT_ENOUGH_MEMORY), INVALID_HANDLE_VALUE;
@@ -378,12 +373,12 @@ static HANDLE find_first_brokered(LPCWSTR spec, WIN32_FIND_DATAW *d) {
 static HANDLE WINAPI my_FindFirstFileExW(LPCWSTR p, FINDEX_INFO_LEVELS lv, LPVOID data, FINDEX_SEARCH_OPS op, LPVOID filter, DWORD fl) {
     HANDLE h = NATIVE(INVALID_HANDLE_VALUE, ORIG(FindExWFn, F_FINDEXW)(p, lv, data, op, filter, fl));
     if (h != INVALID_HANDLE_VALUE || !refused()) return h;
-    return find_first_brokered(p, (WIN32_FIND_DATAW *)data);
+    return find_first_via_builder(p, (WIN32_FIND_DATAW *)data);
 }
 static HANDLE WINAPI my_FindFirstFileW(LPCWSTR p, LPWIN32_FIND_DATAW d) {
     HANDLE h = NATIVE(INVALID_HANDLE_VALUE, ORIG(FindWFn, F_FINDW)(p, d));
     if (h != INVALID_HANDLE_VALUE || !refused()) return h;
-    return find_first_brokered(p, d);
+    return find_first_via_builder(p, d);
 }
 static void narrow_find(const WIN32_FIND_DATAW *w, WIN32_FIND_DATAA *a) {
     memset(a, 0, sizeof *a);
@@ -397,7 +392,7 @@ static HANDLE WINAPI my_FindFirstFileA(LPCSTR p, LPWIN32_FIND_DATAA d) {
     if (h != INVALID_HANDLE_VALUE || !refused()) return h;
     wchar_t *w = wide_utf8(p);
     WIN32_FIND_DATAW dw;
-    h = w ? find_first_brokered(w, &dw) : INVALID_HANDLE_VALUE;
+    h = w ? find_first_via_builder(w, &dw) : INVALID_HANDLE_VALUE;
     free(w);
     if (h != INVALID_HANDLE_VALUE) narrow_find(&dw, d);
     return h;

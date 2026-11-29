@@ -1,11 +1,12 @@
-/* (longshot) The messages of mods' network between the game and its engine (host/broker_net.h, host/broker_net.c,
-   docs/dev/reference/broker-net.md), as plain C: their frames, the reassembly of a message from its frames, and each message's fields.
-   tests/test_broker_net.py builds this header alone and gives it malformed, oversized and out-of-order frames.
+/* (longshot) The messages of mods' network between the game and its engine (host/net_engine.h, host/net_engine.c,
+   docs/dev/reference/net-engine.md), as plain C: their frames, the reassembly of a message from its frames, and each message's fields.
+   builder/crates/net-broker's tests (its wire.rs, a port of this header) test the same framing with malformed, oversized and
+   out-of-order frames.
 
-   The net channel is a channel of its own (in the broker, after the join, a socket pair of its own; in the game, a pair
+   The net channel is a channel of its own (in the builder, after the join, a socket pair of its own; in the game, a pair
    of queues), so its types are numbered in a space of their own and either side may send at any time.
 
-   A frame is framed as the broker's (host/broker_frame.h): an 8-byte header
+   A frame is framed as the builder's (builder_link's slots.rs): an 8-byte header
      u16 type   (one of BNET_M_*: 1 to 5 from the game, 17 to 20 from the engine)
      u16 flags  (0: anything else is refused)
      u32 length (the payload's, exactly what follows, at most BNET_PAYLOAD_MAX)
@@ -22,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "broker_net.h"
+#include "net_engine.h"
 
 #define BNET_VERSION 3u   /* (2: GRANT carries the local endpoints, OPEN the kind BNET_IPC; 3: GRANT the mod's id) */
 #define BNET_HEADER 8u
@@ -218,7 +219,7 @@ typedef struct {
     BNetStr origins[BNET_ORIGINS_MAX];
     int nipc;
     BNetStr ipc[BNET_IPC_PATTERNS_MAX];             /* (GRANT) the local endpoints' patterns */
-    BNetStr id;                                      /* (GRANT) the mod's id, whose mod.toml the broker bounds it by */
+    BNetStr id;                                      /* (GRANT) the mod's id, whose mod.toml the builder bounds it by */
     int kind;
     uint32_t timeout_ms;
     BNetStr url, method, protocols, headers, body;   /* (OPEN) */

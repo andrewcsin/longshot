@@ -9,7 +9,7 @@
 use core::ffi::c_int;
 
 /// Whether a restart asked now goes through the builder: mods `rebuild` wait for a build (or, on Windows, always: the
-/// builder alone starts the game in its AppContainer with its broker's pipes, which a game started by the game would
+/// builder alone starts the game in its AppContainer with its pipes, which a game started by the game would
 /// not have) and `ask` (the builder's `restart_to_apply` over the channel) was answered yes. `ask` is not called when
 /// it need not be.
 pub fn restart_via_builder(rebuild: &[String], ask: impl FnOnce() -> bool) -> bool {
@@ -48,7 +48,7 @@ pub extern "C" fn game_restart_via_builder() -> c_int {
     }
     let via = restart_via_builder(&rebuild, ask_builder);
     if via && rebuild.is_empty() {
-        host_sys::log::info("restart: the builder starts the game again (in its AppContainer, with its broker)");
+        host_sys::log::info("restart: the builder starts the game again (in its AppContainer)");
     } else if via {
         host_sys::log::info(&format!(
             "mods: the restart needs a build ({}): the builder builds the game and starts it again",

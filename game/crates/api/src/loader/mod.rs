@@ -1610,7 +1610,7 @@ impl Loader {
     }
 
     /// A yes kept in the trust file (an unconfined game writes it in place; a confined one cannot, and asks the
-    /// sandbox's broker, which keeps a grant taken back and nothing else: its yes to the rest lasts this run). `true`
+    /// builder, which keeps a grant taken back and nothing else: its yes to the rest lasts this run). `true`
     /// kept.
     fn trust_keep(&mut self, id: &str, key: &str, value: &str) -> bool {
         let Some(p) = self.trust_path.clone().filter(|_| !self.cfg.safe_start && !self.tests_on()) else {

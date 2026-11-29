@@ -1,6 +1,6 @@
 //! The game's controllers, read by the builder (docs/dev/reference/sandbox.md, "Windows"): the confined game cannot
 //! open a pad's device itself, so the builder holds SDL3 and serves the game one session of up to eight gamepads on
-//! the pads connection (`BROKER_PADS`, host/pad_broker.h's messages): a bounded snapshot each poll, and the ordinary
+//! the pads connection (type 12; the game's client is game/crates/longshot-game/src/builder_link/pads.rs): a bounded snapshot each poll, and the ordinary
 //! motor and motion-sensor commands. No path, device handle, raw report, keyboard or mouse crosses it. The game keeps
 //! host/pad_sdl.c's mapping, dead zones, motion filtering and input merge.
 //!
@@ -247,7 +247,7 @@ pub struct Session<'a, D: Devices> {
     holds: bool,
 }
 
-/// The replies' results this serves (host/broker_frame.h).
+/// The replies' results this serves (builder_link's slots.rs `result`).
 pub use crate::files_rules::result::{BUSY, FAILED, FRAME, OK};
 
 impl<'a, D: Devices> Session<'a, D> {

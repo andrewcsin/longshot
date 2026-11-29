@@ -506,7 +506,7 @@ int game_pad_route_of(const char *archive, const char *asset);
 int game_pad_route_mode(int route);
 int game_pad_route_rumble(int route);
 
-/* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
+/* ---- the mods' network engine (host/net_engine.c; the builder's net-broker reads its own, and reads the table, not the
    game's memory) */
 /* The build's system mods' IPC endpoints' patterns (their mod.toml's "ipc"), the only endpoints the network engine
    opens: pattern i (static), 0 past the last. Any thread, any process */
@@ -553,18 +553,18 @@ void game_texture_replacement_free(void *pixels);
 void game_free(void *p);
 
 /* The builder's `open` over the game's channel (game/crates/longshot-game builder_link.rs; the rule is the builder's,
-   build_driver::broker): a https link under Longshot's pages or the crash issue's, or a log or bug report's file or
+   build_driver::game_ops): a https link under Longshot's pages or the crash issue's, or a log or bug report's file or
    folder. 1 opened, 0 not, -1 no channel to a builder. Any thread but a frame's (it waits for the answer) */
 int game_builder_open(const char *what);
-/* The builder's `trust` over the game's channel (builder_link.rs; build_driver::broker): id's key set to value in the
+/* The builder's `trust` over the game's channel (builder_link.rs; build_driver::game_ops): id's key set to value in the
    profile's trust.json, kept only when it narrows the file (a grant taken back). 1 kept, 0 not, -1 no channel to a
    builder. Any thread but a frame's (it waits for the answer) */
 int game_builder_trust(const char *id, const char *key, const char *value);
-/* The builder's `perf_send` (builder_link.rs; build_driver::broker): a summary file of the game folder's perf_pending/
-   (UTF-8 path) posted to the stamp's perf_reports= address: the HTTP status, 0 none, -1 no channel to a builder or no
+/* The builder's `perf_send` (builder_link.rs; build_driver::game_ops): a summary file of the game folder's perf_pending/
+   (UTF-8 path, made whole here) posted to the stamp's perf_reports= address: the HTTP status, 0 none, -1 no channel to a builder or no
    address. Waits up to 45 s */
 int game_builder_perf_send(const char *path);
-/* The builder's `save_download` (builder_link.rs; build_driver::broker): size bytes at data saved as name
+/* The builder's `save_download` (builder_link.rs; build_driver::game_ops): size bytes at data saved as name
    (longshot-<...>.zip) in the player's Downloads folder (*where 0) or home folder (1), the folder opened when show; the
    bytes go as a memory file beside the request (Linux) or a temporary file's handle (Windows). 1 saved, the folder in dir
    (cap bytes), 0 not, -1 no channel to a builder. Any thread but a frame's */
@@ -572,11 +572,73 @@ int game_builder_save_download(const char *name, const void *data, size_t size, 
 /* The builder's `net_channel` (builder_link.rs; build_driver::net): a channel of mods' network engine in the builder,
    Linux its fd, Windows its pipe handle's value; -1 none. And whether the builder serves it (1) */
 int game_builder_net_channel(void);
-/* (Windows) The builder's `reconnect` (builder_link.rs; build_core::sandbox_windows): a new connection for slot (host/broker.h
-   BROKER_WIN_PADS or BROKER_WIN_FILES) whose last one dropped, its pipe end duplicated into this process: the handle's
-   value; -1 none (no builder, the slot not one, or too many asked) */
+/* The builder's `reconnect` (builder_link.rs; build_core::sandbox_windows, sandbox_linux): a new connection for slot
+   (GAME_BUILDER_PADS_SLOT, or on Windows GAME_BUILDER_FILES_SLOT) whose last one dropped: Windows its pipe end duplicated
+   into this process, the handle's value; Linux its socket's fd. -1 none (no builder, the slot not one, or too many asked) */
 long long game_builder_reconnect(int slot);
 int game_builder_net_running(void);
+
+/* ---- the builder's connections beside the channel (builder_link/slots.rs; docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game) */
+enum { GAME_BUILDER_MAIN_SLOT = 0, GAME_BUILDER_PADS_SLOT = 1, GAME_BUILDER_FILES_SLOT = 2 };
+/* A reply's result (build_core::files_rules::result) */
+enum {
+    GAME_BUILDER_OK = 0,
+    GAME_BUILDER_E_FRAME = 1,    /* the request broke the form: the builder drops the connection */
+    GAME_BUILDER_E_POLICY = 2,   /* not allowed */
+    GAME_BUILDER_E_NONE = 3,     /* nothing there */
+    GAME_BUILDER_E_BUSY = 4,     /* a limit reached (the files' rate): ask again a little later */
+    GAME_BUILDER_E_FAILED = 5,   /* tried, and it failed */
+};
+/* The file service's ops (builder_link/files.rs; build_core::files_rules::Op) */
+enum {
+    GAME_FILE_OPEN = 1,     /* CreateFileW: a handle */
+    GAME_FILE_STAT = 2,     /* GetFileAttributesExW: what it is */
+    GAME_FILE_MKDIR = 3,    /* CreateDirectoryW */
+    GAME_FILE_DELETE = 4,   /* DeleteFileW: a file, never a folder */
+    GAME_FILE_RMDIR = 5,    /* RemoveDirectoryW: an empty folder */
+    GAME_FILE_RENAME = 6,   /* MoveFileExW within the roots (access 1: MOVEFILE_REPLACE_EXISTING) */
+    GAME_FILE_LIST = 7,     /* a folder's handle, opened to list it only */
+};
+#ifdef _WIN32
+/* (Windows, the confined game's file layer: host/hos_file_windows.c) One request of the builder's file service: op on
+   path (UTF-8, whole; path2 RENAME's target, else NULL) with CreateFileW's access, share, disposition and flags (RENAME:
+   access 1 to replace). The reply's data after the result in out (*out_n bytes, at most cap): u32 the Win32 error the
+   game's call sets, then OPEN and LIST a u64 handle's value in this process, STAT u32 the attributes, three u64
+   FILETIMEs and the u64 size. The result (GAME_BUILDER_*), -1 no builder or no answer. Any thread */
+int game_builder_file(int op, uint32_t access, uint32_t share, uint32_t disp, uint32_t flags, const char *path,
+                      const char *path2, uint8_t *out, size_t cap, size_t *out_n);
+#endif
+/* The builder's main connection made and greeted (Windows; Linux: nothing to make): 1 the builder serves this game, 0
+   not. At the sandbox's start (host/sandbox_windows.c, host/sandbox_linux.c), once */
+int game_builder_connect(void);
+
+/* ---- the confined game's controllers through the builder (builder_link/pads.rs; host/hos_sdl.c's pad calls when
+   game_builder_pads_remote says so). The poll thread alone (pad_sdl.c's), but game_builder_pads_remote: any thread.
+   A pad's handle is opaque, NULL none; a lost connection gives neutral input and a reconnect at most once a second */
+int game_builder_pads_remote(void);
+void game_builder_pads_update(void);
+int game_builder_pads_list(int32_t *ids, int *opens, int max);
+int game_builder_pad_virtual(int32_t id);
+void *game_builder_pad_open(int id);
+void game_builder_pad_close(void *pad);
+int game_builder_pad_connected(void *pad);
+int16_t game_builder_pad_axis(void *pad, int axis);
+int game_builder_pad_button(void *pad, int button);
+int game_builder_pad_has_sensor(void *pad, int type);
+int game_builder_pad_sensor_enable(void *pad, int type, int on);
+int game_builder_pad_sensor(void *pad, int type, float *data, int n);
+void game_builder_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
+/* (its name lives while the pad is open; the next poll may change it) */
+const char *game_builder_pad_name(void *pad);
+int32_t game_builder_pad_id(void *pad);
+int game_builder_pad_type(void *pad);
+uint16_t game_builder_pad_vendor(void *pad);
+uint16_t game_builder_pad_product(void *pad);
+uint64_t game_builder_pad_steam_handle(void *pad);
+int game_builder_pad_wireless(void *pad);
+
+/* Whether name matches a FindFirstFileExW pattern ('*' any run, '?' one character, ASCII case folded): 1 or 0 */
+int game_builder_file_match(const char *pattern, const char *name);
 
 #ifdef __cplusplus
 }

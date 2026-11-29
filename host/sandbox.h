@@ -1,16 +1,14 @@
 /* (longshot) The process sandbox (docs/dev/reference/sandbox.md): Linux's in host/sandbox_linux.c (Landlock and seccomp, in this
-   process), Windows' in host/sandbox_windows.c (this process starts the game again in an AppContainer and stays outside as its
-   broker). Every run of the game confines itself by default, where the platform allows it. HOS_SANDBOX: unset or 1 confine,
+   process), Windows' in host/sandbox_windows.c (the builder starts the game in an AppContainer and serves it what the container
+   keeps from it). Every run of the game confines itself by default, where the platform allows it. HOS_SANDBOX: unset or 1 confine,
    0 never, strict always and refusing to start unconfined */
 #pragma once
 
-/* (main(), before SDL, the sound or Vulkan start a thread) the process confined (Linux: the broker started first; Windows: the
-   game started again inside the AppContainer, this process its broker until it ends): 0 go on (confined or not, the log
-   says), -1 HOS_SANDBOX=strict could not confine it: main() ends the start; 1 (Windows) this process has served the
-   confined game, or the launcher's --sandbox-revoke, and the run is over: main() returns hos_sandbox_exit_code() */
+/* (main(), before SDL, the sound or Vulkan start a thread) the process confined (Linux: what the builder did not apply
+   before the exec; Windows: inside the AppContainer the builder started it in, its pipes connected): 0 go on (confined or
+   not, the log says), -1 it could not be confined (HOS_SANDBOX=strict; on Windows a game the builder did not start in its
+   container): main() ends the start */
 int hos_sandbox_start(int argc, char **argv);
-/* (Windows) the exit code of the run hos_sandbox_start returned 1 for: the confined game's, or --sandbox-revoke's */
-int hos_sandbox_exit_code(void);
 /* (game_main, once the log is open) what hos_sandbox_start did, into the log */
 void hos_sandbox_log(void);
 /* whether files and folders are confined (Linux: Landlock; Windows: the AppContainer), and whether the network is closed

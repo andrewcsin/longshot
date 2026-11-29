@@ -18,7 +18,7 @@
 //! a person otherwise (docs/dev/reference/build-events.md).
 
 pub mod assets;
-pub mod broker;
+pub mod game_ops;
 pub mod build;
 pub mod channel;
 pub mod clashes;

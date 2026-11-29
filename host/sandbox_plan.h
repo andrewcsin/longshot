@@ -58,7 +58,7 @@
 #define SBX_RESOLVE (SBX_FS_RESOLVE_UNIX)
 
 /* ---- HOS_SANDBOX, and when the game confines itself ----
-   Every run confines itself (and starts the broker) by default, mods or none, wherever the platform allows it: unset (or
+   Every run confines itself (through the builder) by default, mods or none, wherever the platform allows it: unset (or
    any word not below) and 1 are the same. A step the system refuses (no Landlock in the kernel, a rule refused, a drive
    with no ACLs) leaves the run unconfined with log lines saying why, and a player's script mod is then held
    (game/game.h game_set_confined). 0 turns it off (a player's script mods run unconfined then: for debugging), strict
@@ -209,7 +209,7 @@ typedef struct { uint16_t code; uint8_t jt, jf; uint32_t k; } SbxBpf;   /* (stru
 typedef struct { int family; const char *name; int allowed; const char *why; } SbxFamily;
 /* Every family named: the allowed ones are the filter's whole list, every other family is refused with EACCES */
 static const SbxFamily sbx_families[] = {
-    {1, "AF_UNIX", 1, "the window (Wayland, X11), the sound (PipeWire, PulseAudio), the broker and the control bridge"},
+    {1, "AF_UNIX", 1, "the window (Wayland, X11), the sound (PipeWire, PulseAudio), the builder's pads and the control bridge"},
     {16, "AF_NETLINK", 1, "udev's events, for controllers plugged in while the game runs"},
     {2, "AF_INET", 0, "IPv4: TCP and UDP (Landlock has no UDP right yet)"},
     {10, "AF_INET6", 0, "IPv6: TCP and UDP"},
@@ -574,8 +574,8 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     sbx_add_in(&r, in->home, ".asoundrc", SBX_RO, "ALSA's settings");
     sbx_add_in(&r, in->home, ".drirc", SBX_RO, "Mesa's settings");
     /* the sockets the game may reach (only what RESOLVE_UNIX handles, ABI 9): the window's, the sound's, the system log and
-       nvidia-persistenced, the broker's filter of the session bus; not the session bus itself, not
-       another program's (mods' local IPC is the broker's) */
+       nvidia-persistenced, the builder's filter of the session bus; not the session bus itself, not
+       another program's (mods' local IPC is the builder's) */
     sbx_add(&r, "/tmp/.X11-unix", SBX_RESOLVE, "X11's socket");
     sbx_add(&r, "/dev/log", SBX_RESOLVE, "the system log");
     sbx_add(&r, "/run/nvidia-persistenced/socket", SBX_RESOLVE, "nvidia-persistenced");
@@ -627,7 +627,7 @@ static inline int sbx_rules_allow(const SbxRule *rules, int n, const char *path,
    (host/sandbox_private.h applies it), and mounts a private tmpfs over the folders those sockets live in: /run (the user's
    /run/user/<uid>, the system bus, the system's services), /tmp (X11's folder, tmux's, ssh-agent's, an emacs server's) and
    $XDG_RUNTIME_DIR where it is under neither. Into them it binds back only what the rules name there: the Wayland, PipeWire
-   and PulseAudio sockets, X11's folder, the broker's filter of the session bus, udev's database, the system log, the
+   and PulseAudio sockets, X11's folder, the builder's filter of the session bus, udev's database, the system log, the
    control bridge's folder, Steam's runtime, the game's own TMPDIR; the session bus itself is not among them. What the rules
    name is all Landlock lets the game read there anyway (from ABI 1), so the game sees no less of those folders than before,
    only no socket it was not given. A process with a thread already running cannot join a user namespace: then, and where

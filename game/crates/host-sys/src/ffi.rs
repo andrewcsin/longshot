@@ -121,6 +121,8 @@ unsafe extern "C" {
     /// The claimed channel's ends handed to their one owner (host/builder_channel.c): 1 with `rd` and `wr` set, 0 none,
     /// -1 not a usable pair.
     pub fn bc_take(rd: *mut i64, wr: *mut i64) -> c_int;
+    /// 1 when the sandbox confines this run (host/sandbox.h).
+    pub fn hos_sandbox_confined() -> c_int;
 
     // ---- calling guest code (host/game_call.c) ----
 
@@ -460,8 +462,8 @@ unsafe extern "C" {
 
     /// A file written whole or not at all (`<path>.hosnew` written, flushed and moved over `path`): 1, or 0.
     pub fn hos_write_whole(path: *const c_char, data: *const c_void, size: usize) -> c_int;
-    /// A change of the trust file asked of the process sandbox's broker (a confined game cannot write it): 1 kept, 0
-    /// refused or failed, -1 no broker.
+    /// A change of the trust file asked of the builder (a confined game cannot write it): 1 kept, 0
+    /// refused or failed, -1 no builder.
     pub fn hos_trust_set(id: *const c_char, key: *const c_char, value: *const c_char) -> c_int;
     /// host/control.h: a control bridge client the builder handed over (an fd or a handle), the bridge's: 1 taken.
     pub fn hos_control_adopt(h: isize) -> c_int;

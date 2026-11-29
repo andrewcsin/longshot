@@ -1,5 +1,6 @@
-//! The Windows file service's rules (`BROKER_FILE`), the builder's (a port of host/broker_files.h, plain and tested on
-//! every system): a request's framing, the roots the confined game may reach and what it may do in each, and the
+//! The Windows file service's rules (the game's file requests, type 13 on the files' connection; the game's client is
+//! game/crates/longshot-game/src/builder_link/files.rs), the builder's (first a port of the C header the old broker had,
+//! plain and tested on every system): a request's framing, the roots the confined game may reach and what it may do in each, and the
 //! checks on a path before and after it is opened (docs/dev/reference/sandbox.md, "Windows"). The opening itself, as the
 //! player, a folder at a time and never through a link, is Windows' ([`crate::sandbox_windows`]).
 //!
@@ -9,7 +10,7 @@
 
 use crate::sandbox_windows::{Access, path_norm};
 
-/// The replies' results (host/broker_frame.h `BROKER_OK`, `BROKER_E_*`).
+/// The replies' results (game/game.h `GAME_BUILDER_OK`, `GAME_BUILDER_E_*`; builder_link's slots.rs `result`).
 pub mod result {
     /// Done.
     pub const OK: i32 = 0;
@@ -610,5 +611,104 @@ mod tests {
         assert!((0..4096).all(|_| r.take(1000)));
         assert!(!r.take(1000));
         assert!(r.take(1001) && r.take(1001) && !r.take(1001));
+    }
+
+    /// The vectors of the C rules' test (tests/test_broker_files.py, gone with host/broker_files.h): the forms, roots
+    /// and ops the tests above leave out.
+    #[test]
+    fn the_c_rules_vectors() {
+        for bad in [
+            r"C:\G\cache\a.bin::$DATA",
+            r"\\nas\games\a:b",
+            r"C:\G\Lpt9.log",
+            r"C:\G\AUX .log",
+            r"C:\G\conin$",
+            "C:\\G\\COM\u{b9}",
+            "//./PhysicalDrive0",
+            r#"C:\G\a"b"#,
+            r"C:\G\a|b",
+        ] {
+            assert_eq!(norm(bad), None, "{bad}");
+        }
+        assert_eq!(norm(r"C:\G\nully.txt").as_deref(), Some(r"C:\G\nully.txt"));
+        assert_eq!(norm(r"C:\G\COM").as_deref(), Some(r"C:\G\COM"));
+        assert!(final_form(r"\\?\Volume{1234}\x").is_none());
+        assert!(!under(r"C:\Game", r"C:\Games") && under(r"\\nas\games\a", r"\\NAS\Games"));
+        assert!(!under(r"\\nas\games2", r"\\nas\games"));
+
+        let mut rs = Roots::default();
+        assert!(rs.add(r"D:\Games\Longshot", Some(r"E:\Real\Longshot"), Access::Read));
+        assert!(rs.add(r"D:\Games\Longshot\cache", Some(r"E:\Real\Longshot\cache"), Access::Write));
+        assert!(rs.add(r"C:\Users\p\AppData\Roaming\Longshot", None, Access::FileRead));
+        assert!(rs.add(r"C:\Users\p\AppData\Roaming\Longshot\save", None, Access::Write));
+        assert!(rs.add(r"D:\Games\Longshot\language.txt", Some(r"E:\Real\Longshot\language.txt"), Access::FileWrite));
+        assert!(rs.add(r"\\nas\saves\p", None, Access::Write));
+        assert!(!rs.add(r"D:\G\..\x", None, Access::Read), "a bad root");
+        assert_eq!(rs.of(r"C:\Users\p\AppData\Roaming\Longshot"), Some(2), "a folder listed");
+        assert_eq!(rs.of(r"\\nas\saves\p\a.sav"), Some(5), "a share's root");
+        assert!(final_ok(&rs.0[4], r"E:\Real\Longshot\language.txt"));
+        assert!(!final_ok(&rs.0[4], r"E:\Real\Longshot\language.txt2"));
+
+        let (gr, gw) = (0x8000_0000u32, 0x4000_0000u32);
+        let q = |op: u8, access: u32, disp: u32, flags: u32, a: &str, b: &str| Req {
+            op,
+            access,
+            share: 7,
+            disp,
+            flags,
+            path: a.into(),
+            path2: b.into(),
+        };
+        let d = |op, access, disp, flags, a: &str, b: &str| decide(&rs, &q(op, access, disp, flags, a, b));
+        let (img, cache, lang) =
+            (r"D:\Games\Longshot\image.bin", r"D:\Games\Longshot\cache\p.bin", r"D:\Games\Longshot\language.txt");
+        let new = r"D:\Games\Longshot\new.txt";
+        assert_eq!(d(1, gr, 2, 0, new, "").err(), Some(Refused::Policy), "create in the game folder");
+        assert_eq!(d(1, gr, 4, 0, new, "").err(), Some(Refused::Policy));
+        assert_eq!(d(1, ACCESS_DELETE, 3, 0, img, "").err(), Some(Refused::Policy), "DELETE in the game folder");
+        assert!(d(1, gw | ACCESS_DELETE, 1, DELETE_ON_CLOSE | 0x100, cache, "").is_ok(), "delete-on-close in the cache");
+        assert_eq!(d(1, ACCESS_DELETE, 3, 0x0200_0000, r"D:\Games\Longshot\cache", "").err(), Some(Refused::Policy));
+        assert!(d(1, gr | gw, 4, 0, lang, "").is_ok() && d(1, gw, 5, 0, lang, "").is_ok(), "language.txt in place");
+        assert_eq!(d(1, gw | ACCESS_DELETE, 3, 0, lang, "").err(), Some(Refused::Policy));
+        assert_eq!(d(4, 0, 0, 0, lang, "").err(), Some(Refused::Policy));
+        for a in [0x4_0000u32, 0x8_0000, 0x0100_0000, 0x0200_0000, 0x1000_0000] {
+            assert_eq!(d(1, a, 3, 0, cache, "").err(), Some(Refused::Frame), "{a:#x}");
+        }
+        assert!(d(1, 0x21, 3, 0, img, "").is_ok_and(|x| x.access & 0x20 == 0), "FILE_EXECUTE dropped");
+        assert!(d(1, 0x2000_0000, 3, 0, img, "").is_ok_and(|x| x.access & 0x20 == 0));
+        assert_eq!(d(1, gr, 0, 0, img, "").err(), Some(Refused::Frame), "a disposition out of range");
+        assert_eq!(d(1, gr, 6, 0, img, "").err(), Some(Refused::Frame));
+        for f in [0x0010_0000u32, 0x0100_0000, 0x8] {
+            assert_eq!(d(1, gr, 3, f, img, "").err(), Some(Refused::Frame), "an unknown flag {f:#x}");
+        }
+        assert!(d(1, gr, 3, 0x0200_0000 | 0x0020_0000 | 0x0800_0000 | 0x80, img, "").is_ok(), "CRT's and Rust's flags");
+        let mut share = q(1, gr, 3, 0, img, "");
+        share.share = 8;
+        assert_eq!(decide(&rs, &share).err(), Some(Refused::Frame), "an unknown share bit");
+        assert_eq!(d(1, gr, 3, 0, r"C:\Windows\win.ini", "").err(), Some(Refused::Policy), "outside every root");
+        assert_eq!(d(2, 0, 0, 0, r"C:\Users\p\Documents\x", "").err(), Some(Refused::Policy));
+        assert_eq!(d(1, gr, 3, 0, r"D:\Games\Longshot\cache\..\..\..\Windows", "").err(), Some(Refused::Policy));
+        assert_eq!(d(1, gr | gw, 2, 0, r"D:\Games\Longshot\cache\a:s", "").err(), Some(Refused::Policy));
+        assert!(d(2, 0, 0, 0, img, "").is_ok() && d(7, 0, 0, 0, r"D:\Games\Longshot", "").is_ok());
+        assert!(d(7, 0, 0, 0, r"C:\Users\p\AppData\Roaming\Longshot", "").is_ok(), "a folder listed");
+        assert!(d(3, 0, 0, 0, r"D:\Games\Longshot\cache\sub", "").is_ok(), "mkdir in a write root");
+        assert_eq!(d(3, 0, 0, 0, r"D:\Games\Longshot\sub", "").err(), Some(Refused::Policy));
+        assert_eq!(d(3, 0, 0, 0, r"C:\Users\p\AppData\Roaming\Longshot\launcher", "").err(), Some(Refused::Policy));
+        assert!(d(4, 0, 0, 0, cache, "").is_ok());
+        assert_eq!(d(5, 0, 0, 0, r"D:\Games\Longshot\cache", "").err(), Some(Refused::Policy));
+        assert_eq!(d(4, 0, 0, 0, img, "").err(), Some(Refused::Policy));
+        assert!(d(6, 1, 0, 0, r"D:\Games\Longshot\cache\a.tmp", cache).is_ok(), "rename within write roots");
+        assert!(d(6, 0, 0, 0, cache, r"C:\Users\p\AppData\Roaming\Longshot\save\x").is_ok());
+        for to in [img, r"C:\Windows\x", lang, r"D:\Games\Longshot\cache"] {
+            assert_eq!(d(6, 1, 0, 0, cache, to).err(), Some(Refused::Policy), "rename onto {to}");
+        }
+        assert_eq!(d(6, 1, 0, 0, img, cache).err(), Some(Refused::Policy), "rename out of a read root");
+        assert_eq!(d(6, 1, 0, 0, r"D:\Games\Longshot\cache", r"D:\Games\Longshot\cache\x").err(), Some(Refused::Policy));
+        assert_eq!(d(6, 2, 0, 0, r"D:\Games\Longshot\cache\a.tmp", cache).err(), Some(Refused::Policy), "a flag past 1");
+
+        let mut r = Rate::default();
+        assert!((0..4096).all(|_| r.take(1000)) && !r.take(1000));
+        assert!(!r.take(10), "time going back refills nothing");
+        assert_eq!((0..10000).filter(|_| r.take(1_000_000)).count(), 4096, "never past the burst");
     }
 }

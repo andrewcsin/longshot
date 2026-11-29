@@ -1,4 +1,4 @@
-//! The messages between the game and the engine, as `host/broker_net_frame.h` writes them: their frames, a message's
+//! The messages between the game and the engine, as `host/net_frame.h` writes them: their frames, a message's
 //! reassembly from its frames, and each message's fields, byte for byte the same, so the game's side needs no change.
 //!
 //! A frame is an 8-byte header (`u16` type, `u16` flags that must be 0, `u32` payload length, little-endian), then at

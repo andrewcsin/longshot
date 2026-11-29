@@ -143,7 +143,7 @@ pub mod textures;
 /// The game folder's own files.
 pub mod files;
 
-/// The mods' network engine (`host/net_link.c` over `host/broker_net.c`): WebSockets, HTTPS and the system mods' local
+/// The mods' network engine (`host/net_link.c` over `host/net_engine.c`): WebSockets, HTTPS and the system mods' local
 /// IPC. The game side calls it at the acquire phase, one call at a time; nothing here waits on the network. With the
 /// feature `fake`, an in-memory engine a test scripts ([`crate::fake::net`]).
 pub mod net;

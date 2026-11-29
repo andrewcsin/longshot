@@ -732,7 +732,7 @@ system = true
 off_pc = true
 # (System-only for now, as mods.inspect is; it took presence's place, the last, so no permission's number moved. The
 # endpoints are the manifest's "ipc" (docs/modding/ipc.md); the engine opens only those, and only ones a mod this build
-# ships declares (host/broker_net.c). Offered to a player's mod later: drop `system`, keep the unsafe tier's prompt.)
+# ships declares (host/net_engine.c). Offered to a player's mod later: drop `system`, keep the unsafe tier's prompt.)
 
 [[permission]]
 name = "discord.status"

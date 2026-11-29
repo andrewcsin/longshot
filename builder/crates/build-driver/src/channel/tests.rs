@@ -434,4 +434,9 @@ fn settings_write_writes_the_profile_s_file_alone_whole() {
     assert_eq!(bad(json!({ "text": "a\u{0}b" })), "refused");
     assert_eq!(bad(json!({ "text": "x".repeat(SETTINGS_MAX + 1) })), "refused");
     assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml")).unwrap(), "vsync=1\n");
+    // (an unreadable file kept beside itself by the builder: keep alone, never with a path or text)
+    assert!(settings_write(&prof, &json!({ "keep": "unreadable" })).is_ok());
+    assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml.unreadable")).unwrap(), "vsync=1\n");
+    assert_eq!(bad(json!({ "keep": "unreadable", "text": "a=1\n" })), "bad_args");
+    assert_eq!(bad(json!({ "keep": "/etc/passwd" })), "bad_args");
 }

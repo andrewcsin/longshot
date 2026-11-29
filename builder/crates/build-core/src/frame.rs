@@ -1,4 +1,4 @@
-//! The frames of the game's channel to its builder: host/broker_frame.h's wire format in Rust, and the builder
+//! The frames of the game's channel to its builder: the wire format of the old C broker's header, in Rust, and the builder
 //! channel's one frame type on it (docs/dev/reference/build.md, "The game's channel to its builder").
 //!
 //! A frame is an 8-byte header, then at most [`PAYLOAD_MAX`] bytes, little-endian:
@@ -10,7 +10,7 @@
 //! ```
 //!
 //! [`parse`] is `broker_frame_parse`'s rule (flags 0, a type the broker knows) and is held to its test vectors
-//! (tests/test_broker_frame.py's `framing`). The builder's channel carries [`BUILDER_JSON`] frames alone
+//! (the old C test's, kept here). The builder's channel carries [`BUILDER_JSON`] frames alone
 //! ([`parse_builder`]): the game's are requests, the builder's (replies and events alike) have [`REPLY`] set. Its
 //! payload is one JSON message, the text of a line without its newline. A message longer than [`PAYLOAD_MAX`] goes as
 //! a run of frames, each but the last with [`MORE`] set, their payloads joined ([`split`], [`Joiner`]), up to
@@ -281,7 +281,7 @@ mod tests {
     const OPEN: u16 = 4;
     const HELLO: u16 = 1;
 
-    /// tests/test_broker_frame.py's `raw`: a header saying `len`, then `body` bytes.
+    /// the old C test's `raw`: a header saying `len`, then `body` bytes.
     fn raw(ty: u16, flags: u16, len: u32, body: usize) -> Vec<u8> {
         let mut b = Vec::with_capacity(HEADER + body);
         b.extend_from_slice(&ty.to_le_bytes());
@@ -291,7 +291,7 @@ mod tests {
         b
     }
 
-    /// The C side's vectors (tests/test_broker_frame.py, `framing`), one for one.
+    /// The C side's vectors (the old C test's `framing`), one for one.
     #[test]
     fn broker_frame_vectors() {
         let b = raw(OPEN, 0, 5, 5);

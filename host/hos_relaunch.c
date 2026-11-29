@@ -76,7 +76,7 @@ static void relaunch(void) {
     swprintf(pid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
     SetEnvironmentVariableW(L"HOS_RESTART_OF", pid);
     wchar_t *env = start_env ? hos_relaunch_env_block(start_env, L"HOS_RESTART_OF", pid) : NULL;   /* (NULL: this one's) */
-    /* (a confined game reading its .nup through the handle its broker opened: the game started again reads through it too,
+    /* (a confined game reading its .nup through the handle the builder opened: the game started again reads through it too,
        inherited with its value, as it may not open the .nup itself) */
     char hv[24];
     wchar_t whv[24];
@@ -187,11 +187,6 @@ static void relaunch(void) {
             if (fd > 2 && fd != skip) fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
         }
         closedir(d);
-    }
-    {   /* (but the broker's channel, which the new run adopts (LONGSHOT_BROKER_FD): it cannot start an unconfined broker from
-           inside the sandbox this run is in, host/broker.c) */
-        char **hos_broker_exec_env(char **envp);
-        r.envp = hos_broker_exec_env(r.envp);
     }
     fflush(NULL);
     /* (the new run is given the stderr this one was started with (the builder's, which copies it into the game's log), or

@@ -367,7 +367,7 @@ declare module "longshot/net" {
     /** The protocol the server chose, or "". */
     readonly protocol: string;
     readonly open: boolean;
-    /** A message: a string as text, a Uint8Array as binary. Sent in order, from the broker. */
+    /** A message: a string as text, a Uint8Array as binary. Sent in order, from the builder. */
     send(data: string | Uint8Array): void;
     /** Closes it (1000, or 3000 to 4999). `closed` fires when it has. */
     close(code?: number, reason?: string): void;

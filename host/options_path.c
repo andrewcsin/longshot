@@ -8,6 +8,9 @@
      profile's, which the sandbox grants so the file is written beside itself and moved over (never in place). A settings.toml
      or settings.ini beside the game, from before the folder, is moved in once; the game folder's longshot_options.ini is copied
      into it once as into a profile (hos_options_carry: it stays for compile_shaders=).
+   Under the builder the profile's settings/ is read alone by the confined game (docs/dev/reference/sandbox.md): the builder
+   writes settings.toml (its channel's settings_write) and keeps an unreadable one, and makes the moves and the carry below
+   itself before the start (build_core::settings_folder), so the game's own find them done.
    Chosen with no side effect, before anything reads it. The build's own choice stays in the game folder's file: compile_shaders=,
    which longshot-builder writes there (gpu/vk/vk_draw.cpp compile_all). A game folder's file from before is copied once into the
    profile's settings/settings.ini when that has no settings (hos_options_carry), whole or not at all (host/hos_atomic_file.h): a

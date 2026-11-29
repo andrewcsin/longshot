@@ -433,10 +433,10 @@ fetching a URL, no adding a source), and trust is never granted over it: an op t
 window of the builder's own (`ui::Ui::confirm`, `BuilderCx::confirm`: Enter, Escape, closing it and any key in its first
 0.4 s decline; only a click on Accept accepts; with no window possible it says so, `confirm_declined`, and declines).
 
-Every message is a frame of `host/broker_frame.h`'s format, the network broker's (`build_core::frame` is its parser in
-Rust, held to the same test vectors): an 8-byte header (`u16` type, `u16` flags, `u32` the payload's length,
-little-endian), then at most 16 KiB. The channel takes one type, `BUILDER_JSON` (14, `BC_JSON`; outside the broker's
-types, which refuse it): the game's requests plain, the builder's replies and events with the reply bit (`0x8000`). Its
+Every message is a frame of `build_core::frame`'s format (the game's side builds the same file: `builder_link.rs`'s `frame`;
+the C client `host/builder_channel.h` has its own copy, held to the same vectors): an 8-byte header (`u16` type, `u16` flags, `u32` the payload's length,
+little-endian), then at most 16 KiB. The channel takes one type, `BUILDER_JSON` (14, `BC_JSON`; outside the types of the builder's
+other connections, 1 to 13, which refuse it): the game's requests plain, the builder's replies and events with the reply bit (`0x8000`). Its
 payload is one JSON message (a line's text, with no newline). A message over 16 KiB goes as a run of frames, each but
 the last with the flag `MORE` (`0x0001`, `BC_MORE`; no other flag is taken), joined up to 1 MiB. On Linux a frame is one
 datagram, and an fd may travel beside it (`SCM_RIGHTS`, at most one: `build_core::channel::send_with_fd` and
@@ -460,7 +460,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   `set_mods`; `restart_to_apply` (the builder notes it; the game then exits normally and the builder builds again, [as above](#building-again-for-the-game)); `cancel` (`args.id`: stops that
   pending request, which answers `cancelled`; the answer says whether one was pending); `open` (`args.what` alone: a link
   or a log or bug report's file or folder, opened on the desktop by the rule of
-  [sandbox.md](sandbox.md#what-the-builder-does-for-the-game), `build_driver::broker`: `refused`, `busy` within a second of the last, or
+  [sandbox.md](sandbox.md#what-the-builder-does-for-the-game), `build_driver::game_ops`: `refused`, `busy` within a second of the last, or
   `failed`); `trust` (`args.id`, `args.key` and `args.value` alone: a change of the profile's `trust.json` kept only when
   it narrows the file, a grant taken back, by `api::loader::trust::record` under the edit lock: a widening is `refused`,
   a 257th change a run `busy`, [sandbox.md](sandbox.md#the-trust-file)); `perf_send` (`args.path` alone: a summary of the
@@ -469,7 +469,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   `args.show`, and on Windows `args.handle`: a file of the game's, a memory file beside the frame on Linux, saved in the
   Downloads folder, answering `{"where", "dir"}`, [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)); `mods_watch` (no args: the
   profile's `mods/` and `profile.json` walked every second from then on, each change told as a `mods_changed` event
-  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [broker-net](broker-net.md)); `reconnect` (`args.slot` alone, `pads` or, on Windows, `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's). `set_mods` takes `args.mods`, a
+  `{"paths": [...], "list", "overflow"}`, [hot reload](../../modding/dev.md#what-a-reload-does)); `net_channel` (no args: a channel of mods' network engine, its end beside the reply on Linux, a pipe handle duplicated into the game on Windows, one at a time, [net-engine](net-engine.md)); `reconnect` (`args.slot` alone, `pads` or, on Windows, `files`: the confined game's connection made again, its new end beside the reply or duplicated in, 64 a slot a run); `settings_write` (`args.text` alone: the profile's `settings/settings.toml` written whole and durably, at most 512 KiB, no NUL; the builder's path, never the game's; or `args.keep` `"unreadable"` alone: the file copied as it is to `settings.toml.unreadable`). `set_mods` takes `args.mods`, a
   list of `{id, on}`: it changes the order of the profile's mod entries and each one's `on`, nothing else: every other
   key of an entry (`granted`, `version`, `hash`, `path`, ...) stays as it is whatever the request carries, a mod that is
   not in the profile is `not_found` (adding one is an install), and it never touches `trust.json`. It writes under the
@@ -496,8 +496,8 @@ game (`build_core::game_layout::program_name`). The game process runs only as th
 builder's channel (`LONGSHOT_BUILDER_CHANNEL`, below), it says "Start Longshot with Longshot.exe" (a message box on
 Windows; SDL's on Linux, stderr only with `HOS_HEADLESS`) and ends with 1, before anything of the game runs
 (`host/hos_main.c`'s `started_by_builder`, `tests/test_game_start.py`). `--version`, `--help` and `longshot mod` still
-answer. On Windows the builder also runs the game's program once for the sandbox's plan alone (`LONGSHOT_SANDBOX_PLAN`,
-[sandbox](sandbox.md#windows)), which says the plan and ends before any of the game runs.
+answer. On Windows the builder works the sandbox's plan out itself before it starts the game ([sandbox](sandbox.md#windows)):
+no run of the game's program comes first.
 
 Every start of the game is the builder's, so every one has a channel:
 - `play`: the full channel, served by `build_driver::channel::serve`.

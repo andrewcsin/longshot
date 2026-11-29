@@ -14,7 +14,7 @@ kernel call:
   keyrings' calls, perf_event_open, bpf and ptrace EPERM, a thread's and a process's clone allowed;
 - host/sandbox_linux.c itself, built with HOS_SANDBOX_TEST over a stand-in kernel: the game adds no Landlock rule of its
   own (the builder confines it: build_core::sandbox_linux, whose Rust tests check the rules applied, the folders made and
-  the private folders); it takes the builder's word only with the kernel's (the root folder refused), adopts the broker,
+  the private folders); it takes the builder's word only with the kernel's (the root folder refused), routes mods' network to the builder,
   closes the network with seccomp (not twice after a restart), holds a player's script below ABI 9 unless
   /proc/self/mountinfo shows the private folders (with the builder's reason, LONGSHOT_SANDBOX_PRIVATE), and refuses to
   start under HOS_SANDBOX=strict when its files were not confined;
@@ -287,8 +287,10 @@ void hos_language_txt_ensure(void) {
     }
     if (access(path, F_OK)) write_text(path, "en-US\n", 6);
 }
-int hos_broker_launch(const char *game) { printf("broker %s\n", game); return 1; }
-int hos_broker_adopted(void) { return getenv("T_ADOPTED") != NULL; }
+/* (mods' network routed to the builder: game/game.h's, the game side's Rust) */
+void bnet_use_builder(int (*running)(void), int (*channel)(void)) { (void)running, (void)channel; printf("builder net\n"); }
+int game_builder_net_running(void) { return 0; }
+int game_builder_net_channel(void) { return -1; }
 int sbx_test_prctl(int op, unsigned long arg) { (void)op, (void)arg; return 0; }
 /* (a restart's look at the kernel: T_KERNEL_CONFINED, the run before confined this process whole, so a network socket and
    a write of the trust file are refused as seccomp and Landlock refuse them; else the real calls) */
@@ -813,7 +815,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, no_profile=F
     env["MESA_SHADER_CACHE_DIR"] = str(home / ".cache/longshot/mesa")
     env.update(extra or {})
     out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
-    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": [], "dbus": [], "trust": [], "scripts": [], "mesa": [],
+    rules, said, info = [], [], {"restrict": [], "seccomp": [], "builder": [], "dbus": [], "trust": [], "scripts": [], "mesa": [],
                                  "ruleset": [], "private": [], "bind": [], "held": [], "order": []}
     for line in out:
         word, _, rest = line.partition(" ")
@@ -832,7 +834,7 @@ def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, no_profile=F
 
 def test_apply(cc, tmp_root):
     """host/sandbox_linux.c over a stand-in kernel: the builder confines the game (build_core::sandbox_linux, its own tests
-    there), and the game only checks with the kernel, adopts the broker and adds seccomp. It never adds a Landlock rule"""
+    there), and the game only checks with the kernel, routes mods' network to the builder and adds seccomp. It never adds a Landlock rule"""
     (tmp_root / "exe").mkdir()
     exe = tmp_root / "exe/apply"
     src = tmp_root / "apply.c"
@@ -848,8 +850,8 @@ def test_apply(cc, tmp_root):
         d.mkdir()
         return d
 
-    by = {"LONGSHOT_SANDBOX_BY_BUILDER": "9", "LONGSHOT_BROKER_FD": "9", "T_BUILDER_CONFINED": "1"}
-    # ABI 9, confined by the builder: seccomp alone, the broker adopted, scripts let
+    by = {"LONGSHOT_SANDBOX_BY_BUILDER": "9", "T_BUILDER_CONFINED": "1"}
+    # ABI 9, confined by the builder: seccomp alone, mods' network the builder's, scripts let
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra=by)
     check(not rules and not info["ruleset"] and not info["restrict"], "the game adds no Landlock rule of its own: %r" % rules)
     check(info["result"] == "0 confined 1 net 1" and info["scripts"] == ["1"] and info["seccomp"], "ABI 9: confined, scripts let")
@@ -931,7 +933,7 @@ def test_source():
           "the sandbox after longshot_env.txt and the settings file are chosen")
     allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
     own = block(main, "static int env_sandbox_own(const char *name) {")
-    for name in ("HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_SANDBOX_PLAN", "LONGSHOT_PADS_FD",
+    for name in ("HOS_SANDBOX", "LONGSHOT_BUILDER_PIPES", "LONGSHOT_PADS_FD",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER", "LONGSHOT_SANDBOX_BY_BUILDER", "LONGSHOT_SANDBOX_PRIVATE", "LONGSHOT_LOG_PATH"):
         check('!strcmp(name, "%s")' % name in own, "%s is refused from longshot_env.txt and HOS_ENV_FILE's file" % name)
     check("if (env_sandbox_own(name)) return 0;" in allowed_fn and

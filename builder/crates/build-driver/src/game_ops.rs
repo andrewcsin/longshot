@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The longest link or path `open` takes (host/broker_frame.h `BROKER_URL_MAX`).
+/// The longest link or path `open` takes (the old C broker's `BROKER_URL_MAX`).
 pub const URL_MAX: usize = 4096;
 /// Longshot's own pages: a link under them is always allowed.
 pub const LONGSHOT_PAGES: &str = "https://git.magicbean.dev/MagicBeanDev/Longshot/";
@@ -45,7 +45,7 @@ pub const TRUST_MAX: usize = api::loader::trust::RECORDS_MAX;
 /// How long `trust` waits for another edit of the profile to finish.
 const TRUST_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
-/// The summaries `perf_send` posts a run, at most (host/broker_frame.h's `BROKER_PERF_SENDS_MAX`; the renderer keeps
+/// The summaries `perf_send` posts a run, at most (the old C broker's `BROKER_PERF_SENDS_MAX`; the renderer keeps
 /// 48 waiting at most).
 pub const PERF_SENDS_MAX: usize = 64;
 /// The largest summary `perf_send` posts.
@@ -59,7 +59,7 @@ const DOWNLOAD_MAX: u64 = 64 << 20;
 const DOWNLOAD_EVERY: Duration = Duration::from_secs(2);
 
 /// A name `save_download` saves under: `longshot-`, then letters, digits, `-`, `_` and `.`, ending `.zip`, no `..`, at
-/// most 64 bytes (host/broker_frame.h's `broker_download_name_ok`).
+/// most 64 bytes (the old C broker's `broker_download_name_ok`).
 #[must_use]
 pub fn download_name_ok(name: &str) -> bool {
     (13..=64).contains(&name.len())
@@ -519,7 +519,7 @@ fn handle_of_game(passed: &build_core::channel::Passed, value: u64) -> Option<st
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
     let pid = passed.pid.load(std::sync::atomic::Ordering::SeqCst);
-    // (a handle's value fits 32 bits, its two low bits 0: host/broker_frame.h broker_handle_take)
+    // (a handle's value fits 32 bits, its two low bits 0: builder_link's slots.rs handle_parse)
     if pid == 0 || value == 0 || value > 0xffff_ffff || value & 3 != 0 {
         return None;
     }

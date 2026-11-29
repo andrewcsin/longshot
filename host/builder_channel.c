@@ -46,15 +46,15 @@ static int bc_read_exact(long long fd, uint8_t *data, size_t n) {
 #endif
 
 /* One frame into c->buf: what bc_frame_parse says (f), or 1 at the end of the stream, -2 on an error */
-static int bc_recv_frame(bc_channel *c, BrokerFrame *f) {
+static int bc_recv_frame(bc_channel *c, BcFrame *f) {
 #ifdef _WIN32
     /* (a byte stream: the header, then the length it says) */
-    int got = bc_read_exact(c->rd, c->buf, BROKER_HEADER);
+    int got = bc_read_exact(c->rd, c->buf, BC_HEADER);
     if (got <= 0) return got == 0 ? 1 : -2;
-    const uint32_t length = broker_le32(c->buf + 4);
-    if (length > BROKER_PAYLOAD_MAX) return BROKER_PARSE_OVERSIZE;
-    if (length && bc_read_exact(c->rd, c->buf + BROKER_HEADER, length) != 1) return -2;
-    return bc_frame_parse(c->buf, BROKER_HEADER + length, 0, 1, f);
+    const uint32_t length = bc_le32(c->buf + 4);
+    if (length > BC_PAYLOAD_MAX) return BC_PARSE_OVERSIZE;
+    if (length && bc_read_exact(c->rd, c->buf + BC_HEADER, length) != 1) return -2;
+    return bc_frame_parse(c->buf, BC_HEADER + length, 0, 1, f);
 #else
     /* (one datagram, one frame. Nothing travels beside the builder's messages to this client yet: an fd that came is
        closed) */
@@ -82,10 +82,9 @@ static int bc_recv_frame(bc_channel *c, BrokerFrame *f) {
 
 /* One frame sent whole: 0, -1 not */
 static int bc_send_frame(bc_channel *c, uint16_t flags, const char *payload, size_t n) {
-    uint8_t frame[BROKER_HEADER + BROKER_PAYLOAD_MAX];
-    const size_t len = broker_frame_put(frame, sizeof frame, (uint16_t)BC_JSON, payload, n);
+    uint8_t frame[BC_HEADER + BC_PAYLOAD_MAX];
+    const size_t len = bc_frame_put(frame, sizeof frame, (uint16_t)BC_JSON, flags, payload, n);
     if (!len) return -1;
-    frame[2] = (uint8_t)flags, frame[3] = (uint8_t)(flags >> 8);
 #ifdef _WIN32
     return bc_raw_write(c->wr, frame, len);
 #else
@@ -174,7 +173,7 @@ int bc_send(bc_channel *c, const char *msg) {
     if (c->wr < 0 || n > BC_LINE_MAX) return -1;
     /* (a run of frames, each but the last with BC_MORE; an empty message is one empty frame) */
     do {
-        const size_t part = n > BROKER_PAYLOAD_MAX ? BROKER_PAYLOAD_MAX : n;
+        const size_t part = n > BC_PAYLOAD_MAX ? BC_PAYLOAD_MAX : n;
         if (bc_send_frame(c, n > part ? BC_MORE : 0, msg, part) != 0) return -1;
         msg += part;
         n -= part;
@@ -195,10 +194,10 @@ int bc_read_message(bc_channel *c, char *msg, size_t cap) {
     size_t len = 0;
     if (c->rd < 0 || !cap) return -1;
     for (;;) {
-        BrokerFrame f;
+        BcFrame f;
         const int r = bc_recv_frame(c, &f);
         if (r == 1) return len ? -1 : 0;   /* (the end in the middle of a message is an error) */
-        if (r != BROKER_PARSE_OK) return -1;
+        if (r != BC_PARSE_OK) return -1;
         const int joined = bc_join(msg, &len, cap, &f);
         if (joined != 0) return joined;
     }

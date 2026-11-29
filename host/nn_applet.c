@@ -37,19 +37,6 @@ static size_t language_template(char *text, size_t cap) {
         n += (size_t)snprintf(text + n, cap - n, "# %-8s %s\n", languages[i].code, languages[i].name);
     return n;
 }
-/* (host/sandbox_linux.c, host/sandbox_windows.c) language.txt made now when it is not there, as the first start would: the
-   sandbox gives the game folder's language.txt alone to be written, which must be there when its rule is made (the Game
-   language row writes it in place then, gpu/vk/vk_menu_i18n.cpp) */
-void hos_language_txt_ensure(void) {
-    char path[300];
-    DWORD n = hos_game_path_a(path, 260);
-    while (n > 0 && path[n - 1] != 92 && path[n - 1] != 47) n--;
-    snprintf(path + n, sizeof path - n, "%s", hos_organized_build() ? "config/language.txt" : "language.txt");
-    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
-    char text[2048];
-    const size_t len = language_template(text, sizeof text);
-    if (len < sizeof text) hos_atomic_write(path, text, len);
-}
 static const char *desired_language(void) {
     static char lang[8];
     if (lang[0]) return lang;

@@ -4,10 +4,10 @@
    The builder (builder/crates/build-core/src/sandbox_linux.rs, the rules of host/sandbox_plan.h ported) applies Landlock
    and no_new_privs between its fork and the game's exec, and below Landlock ABI 9 first makes the private folders there (a
    user and mount namespace of the game's own whose /run, /tmp and $XDG_RUNTIME_DIR hold only what the rules name:
-   builder/crates/build-core/src/private_folders.rs). It starts the broker outside them (LONGSHOT_BROKER_FD,
+   builder/crates/build-core/src/private_folders.rs). It asks the builder for what they keep from it (LONGSHOT_PADS_FD,
    LONGSHOT_BUS_DIR) and tells the game LONGSHOT_SANDBOX_BY_BUILDER=<ABI> and LONGSHOT_SANDBOX_PRIVATE=<status> <errno>.
    The game takes neither word alone: it checks with the kernel that it is under Landlock (the root folder refused) and that
-   the private folders hold (/proc/self/mountinfo), then adopts the broker, puts the session bus through its filter, and
+   the private folders hold (/proc/self/mountinfo), then routes mods' network to the builder, puts the session bus through its filter, and
    applies the seccomp filter that leaves it no network socket (Landlock has TCP from ABI 4 and nothing for UDP). The game
    never confines its own files any more: when the builder did not, they stay open, the log says so, and a player's script
    mod is held.
@@ -28,7 +28,13 @@
 #ifdef __linux__
 #include "hos_paths.h"   /* (hos_game_path_a: the game folder as everything else finds it; windows.h from host/posix) */
 #include "sandbox_plan.h"
-#include "broker.h"
+#include "../game/game.h"   /* (game_builder_net_*: mods' network is the builder's) */
+#if defined(__has_include)
+#if __has_include("net_engine.h")
+#include "net_engine.h"
+#define HOS_HAS_NET_ENGINE 1
+#endif
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -293,7 +299,12 @@ static void private_status(int abi) {
    mods' network routed to the builder, the session bus's address unset behind the private folders, and the seccomp filter, which a restart
    has already (a network socket refused) */
 static int builder_confined(int mode, int abi, const char *game, int fs) {
-    hos_broker_launch(game);   /* (mods' network routed to the builder: its channel opens with the game, game_init) */
+    (void)game;
+#ifdef HOS_HAS_NET_ENGINE
+    /* (a run the sandbox set out to confine: mods' network is the builder's or none, never an engine of the game's; the
+       channel opens with the game, game_init) */
+    bnet_use_builder(game_builder_net_running, game_builder_net_channel);
+#endif
     if (fs) say("sandbox: files and folders confined by the builder (Landlock ABI %d)", abi);
     else say("sandbox: files and folders not confined: the builder did not confine the game (its log says why)");
     say("sandbox: mods' network and local IPC, links, logs, downloads and performance summaries go through the builder");

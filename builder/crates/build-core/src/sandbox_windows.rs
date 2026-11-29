@@ -2,11 +2,9 @@
 //! `Longshot.Game` AppContainer itself and serves it what the container keeps it from. There is no broker process.
 //! host/sandbox_windows.c is the game's side.
 //!
-//! - **The plan first**: a short run of the game's own program, unconfined, in the builder's job, given the game's
-//!   arguments and environment and `LONGSHOT_SANDBOX_PLAN=1` but none of the builder's pipes. It works out the plan in
-//!   C (host/sandbox_win_plan.h: the player's folders the builder serves, the ACLs that stay, the files the game writes
-//!   at the top of folders made), says it on its stdout as `@@plan` lines ([`Plan`]) and ends; nothing of SDL, Vulkan
-//!   or the image is loaded before. Its time is in the log.
+//! - **The plan first**: worked out by the builder from the game's command, its environment and its file of
+//!   switches ([`plan`]: the rules; `gather`: what they are made from, found as the game would find it, the files the
+//!   game writes at the top of folders made first). No run of the game's program comes before the game's own.
 //! - **The roots**: the player's folders and files the plan names (`@@plan root`) opened by the builder
 //!   ([`crate::files_windows::Service`]), no ACL changed on them.
 //! - **The grants**: the ACLs the plan keeps (the program's `bin\`, the shader store, the drivers' caches, DLSS's, the
@@ -18,14 +16,19 @@
 //!   container's SID, no capability: no network) and a handle list of exactly its standard handles (`NUL` and two
 //!   pipes the builder relays to its own stdout and stderr, never a console's: a caller's console handles are what
 //!   made Windows end a confined game with 0xc0000142), the builder's channel, the game ends of three message-mode
-//!   pipe pairs (host/broker.h `BROKER_WIN_*`: the main connection, the pads', the files'; `LONGSHOT_BROKER_HANDLES`)
+//!   pipe pairs (builder_link's slots.rs `MAIN`, `PADS_SLOT`, `FILES_SLOT`: the main connection, the pads', the files'; `LONGSHOT_BUILDER_PIPES`)
 //!   and the `.nup` the builder opened. Suspended, put in the builder's kill-on-close job, the pipes served (`serve`:
 //!   the files by [`crate::files_windows`], the pads by [`crate::pads`], SDL3 in the builder), then let go. A pads or
 //!   files connection that dropped is made again by the channel's `reconnect` ([`reconnect`]). One that Windows could
 //!   not load (a loader status) is started once more with the legacy extension points off.
 //!
 //! HOS_SANDBOX=0 (the builder's environment or the command's) and `--prepare-shaders` start the game as before,
-//! unconfined. The record's rules and the path form are host/sandbox_win_plan.h's, ported one for one.
+//! unconfined. The plan's rules, the record's and the path form are host/sandbox_win_plan.h's, ported one for one
+//! (the C keeps the path form alone, for the game's file layer).
+
+pub mod plan;
+#[cfg(windows)]
+mod gather;
 
 /// The AppContainer's name (its profile is made once, its SID derived from the name after).
 pub const CONTAINER: &str = "Longshot.Game";
@@ -184,7 +187,7 @@ fn above_any(path: &str, never: &[String]) -> bool {
     never.iter().filter_map(|n| path_norm(n)).any(|n| under(&n, path))
 }
 
-/// What the plan-only run said of the start (host/sandbox_windows.c `hos_sandbox_broker_plan`'s `@@plan` lines).
+/// The plan the builder acts on (once host/sandbox_windows.c's `@@plan` lines): made by `gather` from [`plan::plan`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     /// Lines for the game's log (`say`).
@@ -207,37 +210,34 @@ pub struct Plan {
     pub fail: Option<String>,
 }
 
-impl Plan {
-    /// One line of the plan-only run's output taken: whether it was `@@plan end`. A line that is not the plan's is left.
-    pub fn take(&mut self, line: &str) -> bool {
-        let Some(rest) = line.strip_prefix("@@plan ") else { return false };
-        let mut f = rest.split('\t');
-        let kind = f.next().unwrap_or("");
-        let one = f.next().map(str::to_owned);
-        match kind {
-            "end" => return true,
-            "say" => self.said.extend(one),
-            "grant" => {
-                let (made, path) = (f.next(), f.next());
-                if let (Some(a), Some(made), Some(path)) = (one.as_deref().and_then(Access::of), made, path) {
-                    self.grants.push((a, made == "1", path.to_owned()));
-                }
-            }
-            "root" => {
-                let (path, why) = (f.next(), f.next());
-                if let (Some(a), Some(path)) = (one.as_deref().and_then(Access::of), path) {
-                    self.roots.push((a, path.to_owned(), why.unwrap_or("").to_owned()));
-                }
-            }
-            "nup" => self.nup = one,
-            "needs" => self.needs = one,
-            "user" => self.user = one,
-            "temp" => self.temp = one,
-            "record" => self.record = one,
-            "fail" => self.fail = one,
-            _ => {}
-        }
-        false
+/// The record's file and its folder, `%LOCALAPPDATA%\Longshot\sandbox` (`sbxw_record_dir`), for `local_appdata`.
+pub fn record_path_in(local_appdata: Option<&str>) -> Option<(String, String)> {
+    let base = path_norm(local_appdata.filter(|l| !l.is_empty())?)?;
+    let dir = path_norm(&format!("{}{}Longshot\\sandbox", base, if base.ends_with('\\') { "" } else { "\\" }))?;
+    Some((format!("{dir}\\sandbox_grants.txt"), dir))
+}
+
+/// What a grant that failed does to the start (`sbxw_grant_failed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantFailed {
+    /// Said and left: a file's (that setting is not kept; the .nup is read through its handle), or a folder's that
+    /// is not there.
+    Say,
+    /// A drive with no ACLs (FAT32, exFAT: ERROR_NOT_SUPPORTED): skipped, the drive noted as not protected from mods,
+    /// and the confined game probes that it can read what it needs.
+    NoAcls,
+    /// Any other folder's: the confined start ends (the game would not run, or not save).
+    Fail,
+}
+
+/// What a grant of `access` that failed with `err` does, its path `there` or not.
+pub fn grant_failed(access: Access, there: bool, err: u32) -> GrantFailed {
+    if err == 50 {
+        GrantFailed::NoAcls
+    } else if access.is_file() || !there {
+        GrantFailed::Say
+    } else {
+        GrantFailed::Fail
     }
 }
 
@@ -311,14 +311,14 @@ pub fn reconnect(slot: &str) -> Result<u64, String> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod os {
-    use super::{Access, CONTAINER, Plan, Record, above_any, loader_status, path_norm, quote_arg, same};
+    use super::{Access, CONTAINER, GrantFailed, Record, above_any, grant_failed, loader_status, path_norm, quote_arg, same};
     use std::ffi::OsString;
-    use std::io::{BufRead, Read, Write};
+    use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use windows_sys::Win32::Foundation::{
         ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE,
-        HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
+        HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
@@ -346,7 +346,7 @@ mod os {
         EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId, GetExitCodeProcess, INFINITE,
         InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
         PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
-        ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, WaitForSingleObject,
+        ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, WaitForSingleObject,
     };
 
     /// winnt.h's ACCESS_ALLOWED_ACE_TYPE and FILE_PERSISTENT_ACLS (windows-sys keeps them in SystemServices).
@@ -356,11 +356,7 @@ mod os {
     const EXTENSION_POINT_DISABLE: u64 = 1 << 32;
     /// A builder's pipe's buffers.
     const PIPE_BYTES: u32 = 64 << 10;
-    /// The plan-only run's switch (host/sandbox_win_plan.h `SBXW_PLAN_ENV`).
-    const PLAN_ENV: &str = "LONGSHOT_SANDBOX_PLAN";
-    /// How long the plan-only run may take before it is ended.
-    const PLAN_WAIT_MS: u32 = 120_000;
-    /// The builder's pipes to the game (host/broker.h `BROKER_WIN_SLOTS`).
+    /// The builder's pipes to the game (builder_link's slots.rs `SLOTS`).
     const SLOTS: usize = 3;
 
     fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -562,9 +558,7 @@ mod os {
 
     /// The record's file and its folder, `%LOCALAPPDATA%\Longshot\sandbox` (`sbxw_record_dir`).
     fn record_path() -> Option<(String, String)> {
-        let base = path_norm(&std::env::var("LOCALAPPDATA").ok()?)?;
-        let dir = path_norm(&format!("{}{}Longshot\\sandbox", base, if base.ends_with('\\') { "" } else { "\\" }))?;
-        Some((format!("{dir}\\sandbox_grants.txt"), dir))
+        super::record_path_in(std::env::var("LOCALAPPDATA").ok().as_deref())
     }
 
     fn read_record(path: &str) -> Option<Record> {
@@ -961,73 +955,6 @@ mod os {
         }
     }
 
-    /// The plan-only run (host/sandbox_windows.c, `LONGSHOT_SANDBOX_PLAN=1`): the game's program, unconfined, in the
-    /// builder's job, given the game's arguments and environment but no channel or pipe of the builder's; it says the
-    /// plan on its stdout as `@@plan` lines and ends. Its other lines go to the builder's stderr. `Err` why there is
-    /// no plan.
-    fn plan_only(
-        cmd: &std::process::Command,
-        program: &std::ffi::OsStr,
-        line: &str,
-        cwd: Option<&std::path::Path>,
-        adopt: &dyn Fn(RawHandle),
-    ) -> Result<(Plan, std::time::Duration), String> {
-        let began = std::time::Instant::now();
-        let (out_read, out_write) = std::io::pipe().map_err(|e| e.to_string())?;
-        let nul = nul().map_err(|e| e.to_string())?;
-        let std_handles =
-            [inheritable(nul.as_raw_handle()), inheritable(out_write.as_raw_handle()), out_write.as_raw_handle()];
-        let env = env_block(
-            cmd,
-            &[(PLAN_ENV, Some("1".into())), (crate::channel::ENV, None), ("LONGSHOT_WAIT_FOR_DEBUGGER", None)],
-        );
-        let (run, thread, _) = start(Start {
-            program,
-            line: line.to_owned(),
-            cwd,
-            env,
-            std: std_handles,
-            pass: Vec::new(),
-            sid: None,
-            no_extensions: false,
-        })
-        .map_err(|e| format!("the plan's run could not be started ({e})"))?;
-        adopt(run.as_raw_handle());
-        // SAFETY: its thread, made suspended.
-        unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) };
-        drop((nul, out_write));
-        // (a run that hangs is ended: its output then ends too)
-        let watched = run.try_clone().map_err(|e| e.to_string())?;
-        let watch = std::thread::spawn(move || {
-            // SAFETY: the run's handle, open.
-            if unsafe { WaitForSingleObject(watched.as_raw_handle() as HANDLE, PLAN_WAIT_MS) } != WAIT_OBJECT_0 {
-                // SAFETY: as above.
-                unsafe { TerminateProcess(watched.as_raw_handle() as HANDLE, 1) };
-            }
-        });
-        let mut plan = Plan::default();
-        let mut ended = false;
-        let mut out = std::io::BufReader::new(out_read);
-        let mut text = String::new();
-        while out.read_line(&mut text).is_ok_and(|n| n > 0) {
-            let l = text.trim_end_matches(['\r', '\n']);
-            if !ended && plan.take(l) {
-                ended = true;
-            } else if !l.starts_with("@@plan ") {
-                eprintln!("{l}");
-            }
-            text.clear();
-        }
-        let _ = watch.join();
-        if !ended {
-            return Err("the plan's run ended before it said its plan".into());
-        }
-        if let Some(why) = &plan.fail {
-            return Err(why.clone());
-        }
-        Ok((plan, began.elapsed()))
-    }
-
     /// One confined start: the game's exit code, or (`Err` inside) the loader's status Windows ended it with before
     /// it ran.
     fn confined(
@@ -1045,11 +972,14 @@ mod os {
         let cwd = cmd.get_current_dir().map(std::path::Path::to_owned);
         let sid = container_sid(true)?;
 
-        // the plan
-        let (plan, took) = plan_only(cmd, &program, &line, cwd.as_deref(), adopt)?;
-        tracing::info!("sandbox: the plan's run took {} ms", took.as_millis());
+        // the plan (the builder's own: no run of the game's program before the game's)
+        let began = std::time::Instant::now();
+        let plan = super::gather::plan_for(cmd)?;
+        if let Some(why) = &plan.fail {
+            return Err(why.clone());
+        }
+        tracing::info!("sandbox: the plan took {} ms", began.elapsed().as_millis());
         let mut said = plan.said.clone();
-        said.push(format!("sandbox: the plan's run took {} ms", took.as_millis()));
 
         // the roots the builder serves (the player's folders: no ACL changed)
         let mut files = crate::files_windows::Service::new();
@@ -1118,7 +1048,7 @@ mod os {
                         if fresh { "" } else { ", granted before" }
                     ));
                 }
-                Err(e) if e == ERROR_NOT_SUPPORTED => {
+                Err(e) if grant_failed(*a, true, e) == GrantFailed::NoAcls => {
                     let d = p.chars().next().unwrap_or('?').to_ascii_uppercase();
                     if !unprotected.contains(&d) {
                         unprotected.push(d);
@@ -1128,7 +1058,7 @@ mod os {
                          game reads it as any program may, and files on that drive are NOT protected from mods"
                     ));
                 }
-                Err(e) if a.is_file() || !std::path::Path::new(p).exists() => {
+                Err(e) if grant_failed(*a, std::path::Path::new(p).exists(), e) == GrantFailed::Say => {
                     said.push(format!("sandbox: not granted: {p} (error {e})"));
                 }
                 Err(e) => {
@@ -1176,10 +1106,7 @@ mod os {
                     "sandbox: the .nup {p} could not be opened here ({}): the confined game opens it itself",
                     std::io::Error::last_os_error()
                 ));
-                if !needs.is_empty() {
-                    needs.push('\n');
-                }
-                needs.push_str(p);
+                super::plan::needs_add(&mut needs, p);
                 return None;
             }
             // SAFETY: a new handle, owned here.
@@ -1193,7 +1120,7 @@ mod os {
                 .into(),
         );
 
-        // the builder's pipes: the main connection, the pads', the files' (host/broker.h BROKER_WIN_*)
+        // the builder's pipes: the main connection, the pads', the files' (builder_link's slots.rs)
         let mut pairs = Vec::new();
         for _ in 0..SLOTS {
             pairs.push(pipe_pair().map_err(|e| format!("the builder's pipes could not be made ({e})"))?);
@@ -1226,14 +1153,13 @@ mod os {
         let note = note.chars().take(6144).collect::<String>();
         let handles = pairs.iter().map(|(_, c)| handle_text(c.as_raw_handle())).collect::<Vec<_>>().join(",");
         let set = [
-            ("LONGSHOT_BROKER_HANDLES", Some(handles)),
+            ("LONGSHOT_BUILDER_PIPES", Some(handles)),
             ("LONGSHOT_SANDBOX_NOTE", Some(note)),
             ("LONGSHOT_NUP_HANDLE", nup.as_ref().map(|n| handle_text(n.as_raw_handle()))),
             ("LONGSHOT_SANDBOX_NEEDS", (!needs.is_empty()).then_some(needs)),
             ("LONGSHOT_SANDBOX_USER", plan.user.clone()),
             ("TMP", plan.temp.clone().filter(|t| std::path::Path::new(t).is_dir())),
             ("TEMP", plan.temp.clone().filter(|t| std::path::Path::new(t).is_dir())),
-            (PLAN_ENV, None),
             ("LONGSHOT_CRASH_DUMP", minidump.as_ref().map(|d| d.handles().map(handle_text).join(","))),
         ];
         let env = env_block(cmd, &set);
@@ -1304,7 +1230,7 @@ mod os {
         Ok(Ok(code))
     }
 
-    /// The connections the builder serves the confined game (host/broker.h `BROKER_WIN_*`): the main one (the
+    /// The connections the builder serves the confined game (builder_link's slots.rs): the main one (the
     /// greeting alone), the pads' ([`crate::pads`]) and the files' ([`crate::files_windows`]), each on a thread of its
     /// own until the game's end of its pipe closes; and the game's `reconnect` of a pads or files connection that
     /// dropped.
@@ -1319,14 +1245,14 @@ mod os {
         use windows_sys::Win32::Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-        /// The slots (host/broker.h `BROKER_WIN_MAIN` 0, `_PADS`, `_FILES`): the pads'.
+        /// The slots (builder_link's slots.rs `MAIN` 0, `PADS_SLOT`, `FILES_SLOT`): the pads'.
         pub const PADS: usize = 1;
         /// The files'.
         pub const FILES: usize = 2;
         /// How many times a run's game may have a slot's connection made again.
         const RECONNECTS_MAX: u32 = 64;
 
-        // host/broker_frame.h's types and its version.
+        // builder_link's slots.rs types and its version.
         const VERSION: u32 = 1;
         const HELLO: u16 = 1;
         const T_OPEN: u16 = 4;
@@ -1747,40 +1673,56 @@ mod tests {
         assert_eq!(r.keep(&[r"C:\U\x.txt".into()]), 1, "a grant at one goes");
         assert_eq!(r.grants.len(), 1);
         assert_eq!(r.keep(&[r"C:\G\bin\deeper".into()]), 1, "a grant above a never folder goes too");
+
+        // (tests/test_sandbox_windows.py's hostile records, each refused whole)
+        let head = RECORD_HEAD;
+        for body in [
+            "sid\tS-1-15-2-1\ngrant\tread\tC:\\G\n",
+            "grant\tread\tC:\\G\r\n",
+            "grant\tall\tC:\\G\n",
+            "grant\tread\tGames\n",
+            "grant\twrite\tC:\\G\\..\\Windows\n",
+            "grant\twrite\tC:\\\n",
+            "grant\tread\tc:/G\n",
+            "grant\tread\tC:\\G\tx\n",
+            "grant\tread\t\\\\nas\\G\n",
+            "revoke\tC:\\G\n",
+            "grant\tread\tC:\\G",
+            "gra\0nt\tread\tC:\\G\n",
+        ] {
+            assert_eq!(Record::read(&format!("{head}{body}")), None, "{body:?}");
+        }
+        assert!(Record::read(&format!("{head}grant\tread\tC:\\G\n")).is_some(), "a small good one");
+        assert_eq!(Record::read("# longshot sandbox grants 3\ngrant\tread\tC:\\G\n"), None, "another head");
+        let many: String = (0..=RECORD_MAX).map(|i| format!("grant\tread\tC:\\G{i}\n")).collect();
+        assert_eq!(Record::read(&format!("{head}{many}")), None, "too many grants");
+        // (the never list holds for what a record names: nothing at or above the player's own folders is taken back)
+        let text = format!(
+            "{head}grant\tread\tC:\\Users\ngrant\twrite\tC:\\Users\\p\n\
+             grant\tread\tC:\\Users\\p\\AppData\\Local\\Packages\\other.app\ngrant\tread\tC:\\Games\\Longshot\n\
+             grant\twrite\tC:\\Users\\p\\AppData\\Local\\Longshot\n"
+        );
+        let never = [r"C:\Users\p", r"C:\Users\p\AppData\Local", r"C:\Users\p\AppData\Local\Longshot\sandbox"].map(String::from);
+        let mut back = Record::read(&text).expect("read");
+        assert_eq!((back.grants.len(), back.keep(&never)), (5, 3));
+        let kept: Vec<&str> = back.grants.iter().map(|(_, p)| p.as_str()).collect();
+        assert_eq!(kept, [r"C:\Users\p\AppData\Local\Packages\other.app", r"C:\Games\Longshot"]);
+        let mut all = Record::read(&text).expect("read");
+        assert_eq!(all.keep(&[]), 0, "no never list: all kept");
     }
 
     #[test]
-    fn the_plan_is_read_from_the_plan_runs_lines() {
-        let mut p = Plan::default();
-        for l in [
-            "@@plan say\tsandbox: not granted: C:\\X (a share)",
-            "@@plan root\tread\tC:\\G\tthe game folder (never written)",
-            "@@plan root\tfile-write\tC:\\G\\language.txt\tlanguage.txt",
-            "@@plan root\tnone\tC:\\Y\twhy",
-            "@@plan grant\tread\t0\tC:\\G\\bin",
-            "@@plan grant\twrite\t1\tC:\\L\\shaders",
-            "@@plan grant\tnone\t1\tC:\\x",
-            "@@plan nup\tC:\\N\\game.nup",
-            "@@plan temp\tC:\\U\\temp",
-            "a line of the plan run's own",
-        ] {
-            assert!(!p.take(l));
+    fn the_record_s_folder_and_a_failed_grant() {
+        let r = |l: Option<&str>| record_path_in(l).map(|(_, d)| d);
+        assert_eq!(r(Some(r"C:\Users\p\AppData\Local")).as_deref(), Some(r"C:\Users\p\AppData\Local\Longshot\sandbox"));
+        assert_eq!(r(Some("c:/Users/p/AppData/Local/")).as_deref(), Some(r"C:\Users\p\AppData\Local\Longshot\sandbox"));
+        assert!(r(None).is_none() && r(Some("")).is_none() && r(Some(r"\\nas\p")).is_none());
+        assert_eq!(grant_failed(Access::FileRead, true, 5), GrantFailed::Say, "the .nup's grant refused: said");
+        for a in [Access::Read, Access::Write, Access::FileRead] {
+            assert_eq!(grant_failed(a, true, 50), GrantFailed::NoAcls, "FAT32/exFAT: skipped, confined anyway");
         }
-        assert!(p.take("@@plan end"));
-        assert_eq!(
-            p.grants,
-            vec![(Access::Read, false, r"C:\G\bin".into()), (Access::Write, true, r"C:\L\shaders".into())]
-        );
-        assert_eq!(
-            p.roots,
-            vec![
-                (Access::Read, r"C:\G".into(), "the game folder (never written)".into()),
-                (Access::FileWrite, r"C:\G\language.txt".into(), "language.txt".into())
-            ]
-        );
-        assert_eq!(p.nup.as_deref(), Some(r"C:\N\game.nup"));
-        assert_eq!(p.said.len(), 1);
-        assert!(p.fail.is_none());
+        assert_eq!(grant_failed(Access::Write, true, 5), GrantFailed::Fail, "a folder there refused: the start ends");
+        assert_eq!(grant_failed(Access::Write, false, 5), GrantFailed::Say, "a folder not there: said");
     }
 
     #[test]

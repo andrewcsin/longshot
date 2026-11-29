@@ -1,6 +1,8 @@
 """The Windows broker's file service run for real under Wine (host/broker_files_windows.c serving, host/hos_file_windows.c the
 confined game's side; the policy alone is tests/test_broker_files.py's): a broker process holds the roots (a game folder
-read, its cache\\ written, its language.txt written in place) and serves BROKER_FILE on a message-mode pipe, and a second
+read, its cache\\ written, its language.txt written in place) and serves BROKER_FILE on a message-mode pipe it made and
+connected itself, as the builder does (build_core::sandbox_windows pipe_pair: the first instance, its client end opened
+by the maker and passed in the child's handle list, its value in LONGSHOT_BROKER_HANDLES's files slot), and a second
 process (not in an AppContainer: Wine has none, nor ACLs) installs the file layer in its import tables and is made to see
 every native open refused, as Windows refuses a container's (hos_file_test_force). It then uses the CRT and Win32 as the
 game does and checks what it gets:
@@ -46,22 +48,39 @@ int main(int argc, char **argv) {
     snprintf(target, sizeof target, "%s\\outside", argv[1]);
     if (!CreateSymbolicLinkA(link, target, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2 /* ALLOW_UNPRIVILEGED_CREATE */))
         printf("no link made (error %lu)\n", (unsigned long)GetLastError());
+    /* (the files pipe as the builder makes it: a name no one knows, one instance, connected here; the client end inherited
+       by the child alone, through its handle list) */
     char name[128];
-    snprintf(name, sizeof name, "\\\\.\\pipe\\longshot-broker-%lu-0123456789abcdef", (unsigned long)GetCurrentProcessId());
+    snprintf(name, sizeof name, "\\\\.\\pipe\\longshot-builder-%lu-0-0123456789abcdef", (unsigned long)GetCurrentProcessId());
     HANDLE pipe = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 65536, 65536, 0, NULL);
+                                   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536,
+                                   65536, 0, NULL);
     if (pipe == INVALID_HANDLE_VALUE) return printf("no pipe\n"), 4;
-    SetEnvironmentVariableA("LONGSHOT_BROKER_PIPE", name);
+    SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
+    HANDLE theirs = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, &inherit, OPEN_EXISTING, 0, NULL);
+    if (theirs == INVALID_HANDLE_VALUE) return printf("no client end\n"), 6;
+    if (!ConnectNamedPipe(pipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) return printf("not connected\n"), 6;
+    char handles[96];
+    snprintf(handles, sizeof handles, ",,,0x%llx", (unsigned long long)(uintptr_t)theirs);   /* (BROKER_WIN_FILES: the fourth) */
+    SetEnvironmentVariableA("LONGSHOT_BROKER_HANDLES", handles);
     char line[2048];
     snprintf(line, sizeof line, "\"%s\" \"%s\"", argv[2], argv[1]);
-    STARTUPINFOA si;
+    SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &bytes);
+    LPPROC_THREAD_ATTRIBUTE_LIST list = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, bytes);
+    if (!list || !InitializeProcThreadAttributeList(list, 1, 0, &bytes) ||
+        !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &theirs, sizeof theirs, NULL, NULL))
+        return printf("no handle list\n"), 5;
+    STARTUPINFOEXA si;
     memset(&si, 0, sizeof si);
-    si.cb = sizeof si;
+    si.StartupInfo.cb = sizeof si;
+    si.lpAttributeList = list;
     PROCESS_INFORMATION pi;
-    if (!CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return printf("no child\n"), 5;
-    if (!ConnectNamedPipe(pipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) return printf("no client\n"), 6;
-    ULONG pid = 0;
-    GetNamedPipeClientProcessId(pipe, &pid);
+    if (!CreateProcessA(NULL, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi))
+        return printf("no child\n"), 5;
+    DeleteProcThreadAttributeList(list);
+    CloseHandle(theirs);   /* (the child's now: a broker gone breaks its pipe) */
+    const DWORD pid = pi.dwProcessId;
     HANDLE client = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     static uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1], out[BROKER_PAYLOAD_MAX], frame[BROKER_HEADER + BROKER_PAYLOAD_MAX];
     BfileRate rate;
@@ -139,9 +158,14 @@ static long file_size(const char *p) {
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     snprintf(root, sizeof root, "%s", argv[1]);
-    pipe = CreateFileA(getenv("LONGSHOT_BROKER_PIPE"), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    /* (the files slot of LONGSHOT_BROKER_HANDLES, as host/broker_windows.c connect_pipe_slot takes it) */
+    const char *handles = getenv("LONGSHOT_BROKER_HANDLES");
+    const char *slot = handles;
+    for (int i = 0; i < 3 && slot; i++) slot = strchr(slot, ','), slot = slot ? slot + 1 : NULL;
+    if (slot) pipe = (HANDLE)(uintptr_t)strtoull(slot, NULL, 16);
+    SetHandleInformation(pipe, HANDLE_FLAG_INHERIT, 0);
     DWORD mode = PIPE_READMODE_MESSAGE;
-    if (pipe == INVALID_HANDLE_VALUE || !SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) return printf("no broker\n"), 3;
+    if (!slot || !SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) return printf("no broker\n"), 3;
     CHECK("the layer installed", hos_file_hooks_install());
     CHECK("the exe's imports patched", hos_file_patch_module(GetModuleHandleW(NULL)) == 0);   /* (once: install did them) */
     hos_file_test_force(1);

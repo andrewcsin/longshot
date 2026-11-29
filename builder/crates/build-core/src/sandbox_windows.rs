@@ -228,8 +228,7 @@ impl Plan {
     }
 }
 
-/// Whether `code` is the loader's: Windows ended the process before it ran (host/sandbox_win_diag.h
-/// `sbxw_loader_status`).
+/// Whether `code` is the loader's: Windows ended the process before it ran (a DLL it starts with did not load).
 pub fn loader_status(code: u32) -> Option<&'static str> {
     Some(match code {
         0xC000_0142 => "a DLL's initialisation failed",
@@ -876,7 +875,9 @@ mod os {
                     "sandbox: Windows ended the confined game with 0x{code:08x} ({what}) before it ran: starting it \
                      again, still confined, with Windows' legacy extension points off"
                 );
-                match confined(cmd, started, adopt, true) {
+                let second = confined(cmd, started, adopt, true);
+                report(cmd, code, what, &second);
+                match second {
                     Ok(Err((code, what))) => {
                         Err(format!("Windows ended the confined game with 0x{code:08x} ({what}) before it ran, twice"))
                     }
@@ -892,6 +893,46 @@ mod os {
                  unconfined, for debugging)"
             ))
         }))
+    }
+
+    /// `logs\longshot_sandbox.txt` in the game folder (the program's, or the one above its `bin\`): what Windows
+    /// ended the first start with and what the start without extension points did, for a player to send in.
+    fn report(
+        cmd: &std::process::Command,
+        code: u32,
+        what: &str,
+        second: &Result<Result<u32, (u32, &'static str)>, String>,
+    ) {
+        let program = std::path::Path::new(cmd.get_program());
+        let Some(mut dir) = program.parent() else { return };
+        if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+            dir = dir.parent().unwrap_or(dir);
+        }
+        let then = match second {
+            Ok(Ok(c)) => format!(
+                "Started again with Windows' legacy extension points off (AppInit_DLLs, window hooks, Winsock \
+                 providers, old input methods), still confined: it loaded (exit code {c}). A DLL another program puts \
+                 into every process is the likely cause."
+            ),
+            Ok(Err((c, w))) => format!(
+                "Started again with Windows' legacy extension points off, still confined: ended with 0x{c:08x} ({w}) \
+                 too. The game is not started unconfined; HOS_SANDBOX=0 runs it so, for debugging."
+            ),
+            Err(e) => format!("Started again with Windows' legacy extension points off: {e}."),
+        };
+        let text = format!(
+            "longshot sandbox report (longshot-builder {})\r\n\r\nWindows ended the confined game with 0x{code:08x} \
+             ({what}) before it ran: a DLL it starts with did not load.\r\n{then}\r\nProgram: {}\r\n",
+            env!("CARGO_PKG_VERSION"),
+            program.display()
+        );
+        let logs = dir.join("logs");
+        let _ = std::fs::create_dir_all(&logs);
+        let file = logs.join("longshot_sandbox.txt");
+        match std::fs::write(&file, text) {
+            Ok(()) => eprintln!("sandbox: the report is in {}", file.display()),
+            Err(e) => eprintln!("sandbox: the report could not be written to {} ({e})", file.display()),
+        }
     }
 
     /// One confined start: the game's exit code, or (`Err` inside) the loader's status Windows ended it with before

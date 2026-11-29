@@ -104,7 +104,6 @@ def source_contract():
         "broker_windows.c": ["ExitProcess(3);"],
         # the confined game that cannot read what it needs ends before the log: SBXW_NEED_EXIT
         "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
-        "sandbox_diag_windows.c": ["TerminateProcess(process, 1);"],
     }
     observed = {}
     for path in list((ROOT / "host").rglob("*.c")) + list((ROOT / "game").rglob("*.c")):   # (game/: none expected)

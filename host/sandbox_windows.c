@@ -239,13 +239,18 @@ static int token_capabilities(void) {
     CloseHandle(t);
     return ok ? (int)((const TOKEN_GROUPS *)buf)->GroupCount : -1;
 }
-/* this user's SID as text (LocalFree it) */
+/* whether w's drive keeps permissions (NTFS: FILE_PERSISTENT_ACLS) */
 static int on_acl_drive(const wchar_t *w) {
     wchar_t root[MAX_PATH + 1];
     DWORD flags = 0;
     return GetVolumePathNameW(w, root, MAX_PATH) && GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0) &&
            (flags & FILE_PERSISTENT_ACLS);
 }
+
+/* ---- the folders, as the game will find them ---- */
+typedef struct {
+    const char *user, *romfs, *image;
+    int user_chosen;   /* (the user folder is the one the game chooses itself, not --user's: the confined game is told it) */
 } Found;
 static void found_of(int argc, char **argv, const char *game, Found *f) {
     const char *user = NULL, *image = NULL, *romfs = NULL;
@@ -542,7 +547,7 @@ int hos_sandbox_start(int argc, char **argv) {
         exit_code = hos_broker_win_main(argc, argv);
         return 1;
     }
-    switch (sbxw_decide(mode, in_app_container(), prepare, 0)) {
+    switch (sbxw_decide(mode, in_app_container(), prepare)) {
     case SBXW_INSIDE: inside(); return 0;
     case SBXW_RUN:
         if (prepare) return 0;
@@ -553,10 +558,9 @@ int hos_sandbox_start(int argc, char **argv) {
         return 0;
     default: break;
     }
-    /* (SBXW_RELAUNCH: to be confined, and not in the container: the builder starts the game in it, never the game itself) */
+    /* (SBXW_REFUSE: to be confined, and not in the container: the builder starts the game in it, never the game itself) */
     fprintf(stderr, "sandbox: the game was not started in its AppContainer by the builder, and it never starts unconfined: "
                     "it does not start (start it with the builder; HOS_SANDBOX=0 runs it unconfined, for debugging)\n");
-    (void)sbxw_failure_goes_on(mode);
     return -1;
 }
 #else

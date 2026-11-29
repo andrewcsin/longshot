@@ -1,43 +1,30 @@
-"""The Windows process sandbox's decisions (host/sandbox_win_plan.h; host/sandbox_windows.c applies them, host/broker_windows.c
-is its broker; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C parts built for this host, and the Windows
+"""The Windows process sandbox's decisions (host/sandbox_win_plan.h; the builder starts the confined game,
+builder/crates/build-core/src/sandbox_windows.rs; host/sandbox_windows.c makes the plan and runs inside, host/broker_windows.c
+is its broker; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C parts built for this host, and the
 sources read.
 
-- the relaunch decision: HOS_SANDBOX's values (unset and 1: every run relaunches; 0: none; strict), a process already in an
-  AppContainer (always INSIDE, whatever HOS_SANDBOX says), the builder's --prepare-shaders and the launcher's
-  --sandbox-revoke; a failure ends the start (never unconfined);
+- the start decision: HOS_SANDBOX's values (unset and 1: a game outside a container refuses to start, the builder starts it
+  in one; 0: it runs; strict), a process already in an AppContainer (always INSIDE, whatever HOS_SANDBOX says), the
+  builder's --prepare-shaders;
 - paths: a drive's whole path made the plan's form ('/' to '\\', \\\\?\\ dropped, the drive upper-cased, no '\\' at the end);
   a share, a relative path, a "." or ".." part, an alternate stream and a name Windows takes otherwise refused; "under" by
   NTFS's ASCII case folding, and not by a common prefix ("C:\\Games2" is not under "C:\\Games");
-- the ACL plan for a launcher's layout: the game folder read and first, its own folders written, the user folder listed
-  and its folders written (the mods' stores' modstore\\ and the input recordings' recordings\\ too), the four files
-  written in place (the settings, the profile's profile.json, language.txt, the items' journal in the user folder), the drivers' shader
-  caches, the renderer's shader store and the NFC tags written, DLSS's runtime read, the player's .nup read alone, an
-  image and a RomFS from elsewhere read, one under another with as much left out, nothing at or above the player's own folders
-  (the profile, %APPDATA%, %LOCALAPPDATA%, the Windows and Program Files folders), no drive's root, no share; the access
-  masks (a file written in place has no DELETE, a folder's write has) and inheritance (a folder's, not a file's);
-- the record of the grants written and read back, and every hostile record refused whole (a SID of its own: the container's
-  is derived from its name; CRLF, an unknown access, a relative path, a "..", a drive's root, a path not in the plan's
-  form, a tab too many, a NUL, a last line cut, too many grants); a record's paths at or above the never list's folders
-  dropped; the record's folder (%LOCALAPPDATA%\\Longshot\\sandbox) never granted, nor anything above it;
-- the broker's pipe: its name made and checked (only the form the outer process makes is taken from the environment); its
-  SDDL: the user all, the container read and write without FILE_CREATE_PIPE_INSTANCE, a low label, nothing inherited;
-- the confined game's environment: LONGSHOT_BROKER_PIPE, LONGSHOT_SANDBOX_NOTE, TMP and TEMP replaced (any case of their
-  names), Windows' "=C:" lines kept, the cap;
-- host/broker_frame.h's Windows parts: a handle's value in a reply (0, all ones, a low bit set, past 32 bits refused); what
-  one ReadFile of a message-mode pipe says (a message longer than the buffer, the peer gone, a zero-length message, a whole
-  frame, a request where a reply is wanted); the last type (BROKER_SAVE_DOWNLOAD) known and the next not; what the
-  broker opens on Windows (under its roots by case folding, .txt/.json/.log in any case, a folder; not a sibling with the root's prefix, an
-  alternate stream, a "..", a '/', a doubled '\\', an .exe);
-- in the sources: the AppContainer has no capability (PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES with CapabilityCount 0,
-  no capability SID anywhere), the game is started suspended, put in a KILL_ON_JOB_CLOSE job and then let go, only its
-  standard handles are inherited; the broker serves only a client in its job and its container, impersonates only to open
-  a file the client names and reverts at once, makes its pipe the first instance and local only; the client reads each reply into
-  a buffer of the call's own (the game's channel and the side channel hold different locks); Windows' main() calls the
-  sandbox after the settings file is chosen and before the log and the game run's start;
-  LONGSHOT_BROKER_PIPE and LONGSHOT_SANDBOX_NOTE are refused from longshot_env.txt and have their rows;
-- a confined game Windows could not load (sandbox_win_diag.h): which endings those are, what is tried next (never an
-  unconfined start), the report naming the DLL whose initialisation failed and whose it is, with the loader's lines
-  (tests/test_sandbox_diag_wine.py runs the watching itself under Wine);
+- the ACL plan for a launcher's layout (the game folder read, its own folders and the user folder's written, the four files
+  written in place, the drivers' shader caches, the shader store, DLSS's runtime, the .nup; nothing at or above the
+  player's own folders, no drive's root, no share; the access masks and inheritance);
+- the record of the grants written and read back, and every hostile record refused whole; a record's paths at or above the
+  never list's folders dropped;
+- the note's lines (LONGSHOT_SANDBOX_NOTE: sandbox lines only, no control characters), the .nup's handle text, a grant
+  that failed, the needs list;
+- host/broker_frame.h's Windows parts: a handle's value in a reply; what one ReadFile of a message-mode pipe says; what the
+  broker opens on Windows;
+- in the sources: the builder starts each process suspended with a handle list and the AppContainer with no capability,
+  puts the game in its job before it runs, makes each broker pipe itself (one instance, its owner's DACL, connected by the
+  builder), tries a start Windows could not load once more without extension points and writes logs\\longshot_sandbox.txt;
+  the game never starts itself confined and makes or names no pipe; the broker serves the builder's handles, impersonates
+  the game only to open a file it names and reverts at once; the client takes each handle once and reads each reply into a
+  buffer of the call's own; Windows' main() calls the sandbox after the settings file is chosen and before the log and
+  the game run's start; the sandbox's variables are refused from longshot_env.txt and have their rows;
 - with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the broker syntax-checked for
   x86_64-w64-mingw32.
 
@@ -62,7 +49,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 #include "sandbox_win_plan.h"
 #include "broker_frame.h"
-#include "sandbox_win_diag.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -70,22 +56,19 @@ static int failed, checks;
 #define CHECK(name, cond) do { checks++; if (cond) printf("ok %s\n", name); else { printf("FAIL %s\n", name); failed = 1; } } while (0)
 
 static void decide(void) {
-    CHECK("unset: relaunch", sbxw_decide(sbx_mode_of(NULL), 0, 0, 0) == SBXW_RELAUNCH);
-    CHECK("empty: relaunch", sbxw_decide(sbx_mode_of(""), 0, 0, 0) == SBXW_RELAUNCH);
-    CHECK("1: relaunch", sbxw_decide(sbx_mode_of("1"), 0, 0, 0) == SBXW_RELAUNCH);
-    CHECK("strict: relaunch", sbxw_decide(sbx_mode_of("strict"), 0, 0, 0) == SBXW_RELAUNCH);
-    CHECK("0: run", sbxw_decide(sbx_mode_of("0"), 0, 0, 0) == SBXW_RUN);
-    CHECK("off, FALSE, no: run", sbxw_decide(sbx_mode_of("off"), 0, 0, 0) == SBXW_RUN &&
-                                 sbxw_decide(sbx_mode_of("FALSE"), 0, 0, 0) == SBXW_RUN && sbxw_decide(sbx_mode_of("no"), 0, 0, 0) == SBXW_RUN);
-    CHECK("in a container, 0: inside", sbxw_decide(sbx_mode_of("0"), 1, 0, 0) == SBXW_INSIDE);
-    CHECK("in a container, unset: inside", sbxw_decide(sbx_mode_of(NULL), 1, 0, 0) == SBXW_INSIDE);
-    CHECK("prepare-shaders, 1: run", sbxw_decide(sbx_mode_of("1"), 0, 1, 0) == SBXW_RUN);
-    CHECK("prepare-shaders, unset: run", sbxw_decide(sbx_mode_of(NULL), 0, 1, 0) == SBXW_RUN);
-    CHECK("prepare-shaders in a container: inside", sbxw_decide(sbx_mode_of("1"), 1, 1, 0) == SBXW_INSIDE);
-    CHECK("revoke first", sbxw_decide(sbx_mode_of("strict"), 1, 1, 1) == SBXW_REVOKE);
-    CHECK("an unknown value is unset's: relaunch", sbxw_decide(sbx_mode_of("maybe"), 0, 0, 0) == SBXW_RELAUNCH);
-    CHECK("a failure ends the start, in every mode: never unconfined", !sbxw_failure_goes_on(SBX_MODE_AUTO) &&
-          !sbxw_failure_goes_on(SBX_MODE_ON) && !sbxw_failure_goes_on(SBX_MODE_STRICT));
+    CHECK("unset: refused", sbxw_decide(sbx_mode_of(NULL), 0, 0) == SBXW_REFUSE);
+    CHECK("empty: refused", sbxw_decide(sbx_mode_of(""), 0, 0) == SBXW_REFUSE);
+    CHECK("1: refused", sbxw_decide(sbx_mode_of("1"), 0, 0) == SBXW_REFUSE);
+    CHECK("strict: refused", sbxw_decide(sbx_mode_of("strict"), 0, 0) == SBXW_REFUSE);
+    CHECK("0: run", sbxw_decide(sbx_mode_of("0"), 0, 0) == SBXW_RUN);
+    CHECK("off, FALSE, no: run", sbxw_decide(sbx_mode_of("off"), 0, 0) == SBXW_RUN &&
+                                 sbxw_decide(sbx_mode_of("FALSE"), 0, 0) == SBXW_RUN && sbxw_decide(sbx_mode_of("no"), 0, 0) == SBXW_RUN);
+    CHECK("in a container, 0: inside", sbxw_decide(sbx_mode_of("0"), 1, 0) == SBXW_INSIDE);
+    CHECK("in a container, unset: inside", sbxw_decide(sbx_mode_of(NULL), 1, 0) == SBXW_INSIDE);
+    CHECK("prepare-shaders, 1: run", sbxw_decide(sbx_mode_of("1"), 0, 1) == SBXW_RUN);
+    CHECK("prepare-shaders, unset: run", sbxw_decide(sbx_mode_of(NULL), 0, 1) == SBXW_RUN);
+    CHECK("prepare-shaders in a container: inside", sbxw_decide(sbx_mode_of("1"), 1, 1) == SBXW_INSIDE);
+    CHECK("an unknown value is unset's: refused", sbxw_decide(sbx_mode_of("maybe"), 0, 0) == SBXW_REFUSE);
 }
 
 static int norm_is(const char *in, const char *want) {
@@ -409,39 +392,7 @@ static void record(void) {
                                                                         !sbxw_record_dir("\\\\nas\\p", dir, sizeof dir));
 }
 
-static void pipe_and_env(void) {
-    char name[SBXW_PIPE_MAX];
-    CHECK("pipe name made", sbxw_pipe_name(name, sizeof name, 4242, 0x0123456789abcdefull) &&
-                            !strcmp(name, "\\\\.\\pipe\\longshot-broker-4242-0123456789abcdef"));
-    CHECK("pipe name taken", sbxw_pipe_name_ok(name));
-    CHECK("pipe name: no nonce", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242"));
-    CHECK("pipe name: a short nonce", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242-0123"));
-    CHECK("pipe name: upper case", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242-0123456789ABCDEF"));
-    CHECK("pipe name: more after", !sbxw_pipe_name_ok("\\\\.\\pipe\\longshot-broker-4242-0123456789abcdef\\x"));
-    CHECK("pipe name: Discord's", !sbxw_pipe_name_ok("\\\\.\\pipe\\discord-ipc-0"));
-    CHECK("pipe name: a remote one", !sbxw_pipe_name_ok("\\\\nas\\pipe\\longshot-broker-4242-0123456789abcdef"));
-    CHECK("pipe name: none", !sbxw_pipe_name_ok(NULL) && !sbxw_pipe_name_ok(""));
-    char sddl[512];
-    CHECK("sddl made", sbxw_pipe_sddl(sddl, sizeof sddl, "S-1-5-21-1-2-3-1001", "S-1-15-2-1-2-3"));
-    CHECK("sddl: the user all, the container its own, a low label, protected",
-          !strcmp(sddl, "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)(A;;0x120183;;;S-1-15-2-1-2-3)S:(ML;;NW;;;LW)"));
-    CHECK("sddl: no FILE_CREATE_PIPE_INSTANCE for the container", !(SBXW_PIPE_CLIENT_ACCESS & 0x4u));
-    CHECK("sddl: no write of the DACL or the owner", !(SBXW_PIPE_CLIENT_ACCESS & (0x40000u | 0x80000u | 0x10000u)));
-    CHECK("sddl: a container's SID only", !sbxw_pipe_sddl(sddl, sizeof sddl, "S-1-5-21-1", "S-1-5-21-2"));
-    CHECK("sddl: a SID with SDDL in it", !sbxw_pipe_sddl(sddl, sizeof sddl, "S-1-5-21-1)(A;;GA;;;WD", "S-1-15-2-1"));
-
-    const char *entries[] = {"=C:=C:\\Games", "PATH=C:\\Windows", "longshot_broker_pipe=\\\\.\\pipe\\old", "Temp=C:\\Users\\p\\Temp",
-                             "TMP=C:\\Users\\p\\Temp", "LONGSHOT_SANDBOX_NOTE=old", "TMPX=kept", NULL};
-    const char *sets[] = {"LONGSHOT_BROKER_PIPE=\\\\.\\pipe\\new", "TMP=C:\\U\\temp", "TEMP=C:\\U\\temp", NULL};
-    const char *out[16];
-    const int n = sbxw_env_build(entries, sets, out, 16);
-    int old = 0;
-    for (int i = 0; i < n; i++) old |= strstr(out[i], "old") != NULL || strstr(out[i], "Users\\p\\Temp") != NULL;
-    CHECK("env: ours replaced, any case", n == 6 && !old);
-    CHECK("env: Windows' own lines and the rest kept", n == 6 && !strcmp(out[0], "=C:=C:\\Games") && !strcmp(out[1], "PATH=C:\\Windows") &&
-                                                       !strcmp(out[2], "TMPX=kept") && out[6] == NULL);
-    CHECK("env: the sets last", n == 6 && !strcmp(out[3], sets[0]) && !strcmp(out[5], sets[2]));
-    CHECK("env: past the cap", sbxw_env_build(entries, sets, out, 4) == -1);
+static void note(void) {
     CHECK("note: a sandbox line", sbxw_note_line_ok("sandbox: confined", 17));
     CHECK("note: another line", !sbxw_note_line_ok("vk: hello there", 15));
     CHECK("note: a control character", !sbxw_note_line_ok("sandbox: a\033[2J", 14));
@@ -503,66 +454,6 @@ static void frames(void) {
     CHECK("win open: no roots", !broker_win_path_allowed("C:\\Games\\Longshot\\logs\\a.txt", 0, empty, 2));
 }
 
-static int says(const char *text, const char *want) { return strstr(text, want) != NULL; }
-/* the confined game Windows could not load: what the first process makes of the diagnosis' start of it */
-static void diagnosis(void) {
-    CHECK("0xc0000142 before the broker: never ran", sbxw_never_ran(0xC0000142u, 0));
-    CHECK("0xc0000135, 0xc0000022, 0xc0000139, 0xc000007b, 0xc0000428: never ran",
-          sbxw_never_ran(0xC0000135u, 0) && sbxw_never_ran(0xC0000022u, 0) && sbxw_never_ran(0xC0000139u, 0) &&
-          sbxw_never_ran(0xC000007Bu, 0) && sbxw_never_ran(0xC0000428u, 0));
-    CHECK("0xc0000142 after the broker: it ran", !sbxw_never_ran(0xC0000142u, 1));
-    CHECK("a clean end, a crash, a refusal of its own: it ran",
-          !sbxw_never_ran(0, 0) && !sbxw_never_ran(1, 0) && !sbxw_never_ran(0xC0000005u, 0) && !sbxw_never_ran(0xC0000409u, 0));
-    CHECK("a start that now loads is tried again as it was", sbxw_retry(1, 0) == SBXW_RETRY_AS_WAS && sbxw_retry(1, 1) == SBXW_RETRY_AS_WAS);
-    CHECK("one that loads only without extension points: without them", sbxw_retry(0, 1) == SBXW_RETRY_NO_EXTENSIONS);
-    CHECK("one that never loads is not started again", sbxw_retry(0, 0) == SBXW_RETRY_NONE);
-
-    const char *win = "C:\\Windows", *game = "D:\\Games\\Longshot";
-    CHECK("a DLL of Windows'", sbxw_origin("C:\\WINDOWS\\System32\\user32.dll", win, game) == SBXW_FROM_WINDOWS);
-    CHECK("a DLL of the game folder's", sbxw_origin("D:\\Games\\Longshot\\SDL2.dll", win, game) == SBXW_FROM_GAME);
-    CHECK("another program's", sbxw_origin("C:\\Program Files (x86)\\RivaTuner\\RTSSHooks64.dll", win, game) == SBXW_FROM_OTHER &&
-                               sbxw_origin("(unknown)", win, game) == SBXW_FROM_OTHER);
-
-    static SbxwDiag d;
-    static char out[SBXW_DIAG_REPORT];
-    sbxw_diag_init(&d);
-    sbxw_diag_module(&d, 0x10000, 0x1000, 0x10100, "C:\\Windows\\System32\\user32.dll");
-    sbxw_diag_module(&d, 0x20000, 0x1000, 0x20100, "C:\\Hooks\\overlay64.dll");
-    CHECK("an address's module", sbxw_diag_at(&d, 0x20004) == 1 && sbxw_diag_at(&d, 0x10fff) == 0 && sbxw_diag_at(&d, 0x30000) == -1);
-    sbxw_diag_entered(&d, 0), sbxw_diag_returned(&d, 0, 1);
-    sbxw_diag_entered(&d, 1), sbxw_diag_returned(&d, 1, 0);
-    d.exited = 1, d.exit_code = 0xC0000142u;
-    sbxw_diag_report(&d, win, game, out, sizeof out);
-    CHECK("the DLL whose initialisation said no is named, and whose it is",
-          says(out, "C:\\Hooks\\overlay64.dll (another program's) failed to initialise") && !sbxw_diag_reached(&d));
-    CHECK("the DLLs loaded are listed", says(out, "loaded C:\\Windows\\System32\\user32.dll"));
-
-    sbxw_diag_init(&d);
-    sbxw_diag_module(&d, 0x20000, 0x1000, 0x20100, "C:\\Hooks\\overlay64.dll");
-    sbxw_diag_entered(&d, 0);
-    sbxw_diag_exception(&d, 0xC0000005u, 0x20040, 1);
-    sbxw_diag_snap(&d, "1a2c:0f10 @ 000 - LdrpInitializeNode - ERROR: Init routine 0000 for DLL \"x\" failed during DLL_PROCESS_ATTACH\r\n");
-    d.exited = 1, d.exit_code = 0xC0000142u;
-    sbxw_diag_report(&d, win, game, out, sizeof out);
-    CHECK("an initialisation that never returned is named, with the exception and the loader's line",
-          says(out, "overlay64.dll (another program's) did not come back from its initialisation") &&
-          says(out, "exception 0xc0000005 at overlay64.dll+0x40") && says(out, "failed during DLL_PROCESS_ATTACH"));
-    for (int i = 0; i < 1000; i++) sbxw_diag_snap(&d, "x - LdrpLoadDll - INFO: loading\n");
-    sbxw_diag_report(&d, win, game, out, sizeof out);
-    CHECK("the loader's errors outlive its chatter", says(out, "failed during DLL_PROCESS_ATTACH"));
-
-    sbxw_diag_init(&d);
-    d.exited = 1, d.exit_code = SBXW_PROBE_EXIT;
-    sbxw_diag_report(&d, win, game, out, sizeof out);
-    CHECK("a probe that reached main says so", sbxw_diag_reached(&d) && says(out, "reached the game's main"));
-    char small[64];
-    sbxw_diag_report(&d, win, game, small, sizeof small);
-    CHECK("a report is cut to fit", strlen(small) < sizeof small);
-    const char *entries[] = {"A=1", "LONGSHOT_SANDBOX_PROBE=1", NULL}, *merged[8];
-    CHECK("an inherited probe switch never reaches the confined game",
-          sbxw_env_build(entries, NULL, merged, 8) == 1 && !strcmp(merged[0], "A=1"));
-}
-
 /* a player's report (Windows 11): the .nup's read grant failed with error 5, which ended the start with nup_moved; a drive
    with no ACLs ended confinement */
 static void handles_and_failures(void) {
@@ -600,11 +491,6 @@ static void handles_and_failures(void) {
                                        !sbxw_needs_next(needs, &at, one, sizeof one));
     at = 0;
     CHECK("needs: empty parts skipped", sbxw_needs_next("||D:\\x|", &at, one, sizeof one) && !strcmp(one, "D:\\x"));
-    CHECK("the probe's exits differ", SBXW_NEED_EXIT != SBXW_PROBE_EXIT && !sbxw_loader_status(SBXW_NEED_EXIT) &&
-                                      !sbxw_never_ran(SBXW_NEED_EXIT, 0));
-    const char *entries[] = {"A=1", "LONGSHOT_NUP_HANDLE=0x10", "longshot_sandbox_needs=C:\\x", NULL}, *merged[8];
-    CHECK("an inherited nup handle or needs list never reaches the confined game",
-          sbxw_env_build(entries, NULL, merged, 8) == 1 && !strcmp(merged[0], "A=1"));
 }
 
 int main(void) {
@@ -613,9 +499,8 @@ int main(void) {
     paths();
     plan();
     record();
-    pipe_and_env();
+    note();
     frames();
-    diagnosis();
     printf("checks %d\n", checks);
     return failed;
 }
@@ -630,67 +515,67 @@ def check(ok, what):
 def test_source():
     sbx = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
     broker = (ROOT / "host/broker_windows.c").read_text(encoding="utf-8")
-    start = block(sbx, "static HANDLE start_confined(PSID sid, const char *temp, const char *user, const char *pipe_name, HANDLE *job,")
-    check("PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps" in start and "caps.CapabilityCount = 0" in start and
-          "caps.Capabilities = NULL" in start, "the AppContainer is given no capability")
-    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx + broker, flags=re.S)
+    rs = (ROOT / "builder/crates/build-core/src/sandbox_windows.rs").read_text(encoding="utf-8")
+    # (the builder starts the confined game: build_core::sandbox_windows; nothing of the game starts a process confined)
+    start = between(rs, "fn start(s: Start<'_>)", "use windows_sys::Win32::System::Threading::UpdateProcThreadAttribute;")
+    check("caps.AppContainerSid = sid.0" in start and "PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES" in start and
+          "CapabilityCount" not in start and "Capabilities =" not in start, "the AppContainer is given no capability")
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx + broker + rs, flags=re.S)
     check("S-1-15-3-" not in code and "WinCapability" not in code and "DeriveCapabilitySids" not in code,
           "no capability SID anywhere in the sandbox's code (internetClient is S-1-15-3-1)")
-    check("CREATE_SUSPENDED" in start and start.index("CreateProcessW(") < start.index("AssignProcessToJobObject(") <
-          start.index("ResumeThread("), "the game is started suspended, put in the job, then let go")
-    check("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE" in start, "a launcher that ends the broker ends the confined game")
-    check("PROC_THREAD_ATTRIBUTE_HANDLE_LIST" in start and "std_handles(std)" in start and "pass[npass++] = nup_handle" in start,
-          "only the game's own standard handles and the .nup's are inherited")
-    # (0xc0000142 with a subshell's redirected output: the caller's handles are never the game's; its own pipes, relayed)
-    stdh = block(sbx, "static int std_handles(HANDLE std[3]) {")
-    check("GetStdHandle(" not in stdh.split("HANDLE to = GetStdHandle(")[0] and "CreatePipe(" in stdh and 'L"NUL"' in stdh and
-          "HANDLE_FLAG_INHERIT, 0" in stdh and "relay_run" in stdh, "the game's stdout and stderr are pipes of this process's, relayed")
-    check("DETACHED_PROCESS" in start and "GetConsoleWindow()" in start, "no console of its own made for a game whose caller has none")
-    check("CloseHandle(std[i])" in start, "this process's copies of the game's ends closed, so the relays end")
-    # (the .nup: opened here and inherited; its grant refused is said; a FAT drive skipped; a needs probe's fallback)
-    relaunch_ = block(sbx, "static int relaunch(int argc, char **argv, const char *game, const char **why) {")
-    check("nup_handle = w ? CreateFileW(" in relaunch_ and "&inherit" in relaunch_ and "sbxw_grant_failed(" in relaunch_ and
-          "SBXW_GF_NO_ACLS" in relaunch_ and "NOT protected from mods" in relaunch_,
-          "the .nup's handle, a refused file grant and a drive with no ACLs")
-    check("== SBXW_NEED_EXIT)" in relaunch_ and "it does not start" in relaunch_ and "goto done" not in
-          relaunch_[relaunch_.index("SBXW_NEED_EXIT"):relaunch_.index("served = 1;")],
-          "a confined game that cannot read what it needs: the start ends, never again unconfined")
+    check("CREATE_SUSPENDED" in start and "PROC_THREAD_ATTRIBUTE_HANDLE_LIST" in start and "STARTF_USESTDHANDLES" in start,
+          "a process is started suspended, inheriting its handle list alone, its standard handles the builder's")
+    check("EXTENSION_POINT_DISABLE" in start and "if s.no_extensions" in start,
+          "the second try turns Windows' legacy extension points off")
+    confined = between(rs, "    fn confined(", "    /// The broker's output after its plan")
+    check(confined.index("adopt(game.as_raw_handle())") < confined.index("writeln!(pid_write") <
+          confined.index("ResumeThread(thread.as_raw_handle()"),
+          "the game is put in the builder's job, its id given to the broker, then let go")
+    check(confined.index("plan.take(l)") < confined.index("grant(p, *a, &sid)") < confined.index("sid: Some(&sid)"),
+          "the broker's plan, then the grants, then the game")
+    check("CreateProcessW" not in re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx, flags=re.S) and "start_confined" not in sbx and
+          "relaunch(" not in sbx, "the game never starts itself or another process in the container")
+    check("JOB_OBJECT_LIMIT_BREAKAWAY_OK" not in code, "nothing breaks away from the job")
+    # (the pipes: made by the builder, one instance, its owner's alone, connected by the builder and checked)
+    pipe = between(rs, "    fn pipe_pair()", "    /// The environment block")
+    check("FILE_FLAG_FIRST_PIPE_INSTANCE" in pipe and "PIPE_REJECT_REMOTE_CLIENTS" in pipe and '"D:P(A;;GA;;;OW)"' in pipe and
+          "GetNamedPipeClientProcessId" in pipe and "SECURITY_IDENTIFICATION" in pipe,
+          "each broker pipe: the first instance, local only, its owner's DACL, its client the builder's own end")
+    check("CreateNamedPipe" not in broker and "ConnectNamedPipe" not in broker and "LONGSHOT_BROKER_PIPE" not in broker + sbx,
+          "the game and its broker make and name no pipe")
+    # (the .nup: opened by the builder and passed; a confined game that cannot read what it needs ends)
+    check("LONGSHOT_NUP_HANDLE" in confined and "LONGSHOT_SANDBOX_NEEDS" in confined and "code == 72" in confined,
+          "the .nup's handle and the needs list passed; a confined game that could not read what it needs is said")
     inner = block(sbx, "static void inside(void) {")
     check(inner.index("hos_file_hooks_install()") < inner.index("SBXW_NEEDS_ENV") < inner.index("bnet_use_broker") and
           "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
           "the confined game installs its file layer, then probes what it needs (through the broker) before anything else")
-    check("if (!g->brokered) continue;" in relaunch_ and "bfw_root(g->path, g->access)" in relaunch_ and
-          "if (g->brokered) continue;" in relaunch_ and "record_prune(" in relaunch_ and
-          relaunch_.index("bfw_root(") < relaunch_.index("grant(g->path"),
-          "the player's folders are the broker's roots, never granted; an older start's grants on them taken back")
     ix = (ROOT / "host/romfs_index.c").read_text(encoding="utf-8")
     check("SBXW_NUP_HANDLE_ENV" in ix and "FILE_TYPE_DISK" in ix and "nup_denied:" in ix and "ERROR_ACCESS_DENIED" in ix,
           "the .nup's reader takes the passed handle, and says denied apart from gone")
-    check("JOB_OBJECT_LIMIT_BREAKAWAY_OK" not in code, "nothing breaks away from the job")
-    relaunch = block(sbx, "static int relaunch(int argc, char **argv, const char *game, const char **why) {")
-    check(relaunch.index("grant(g->path") < relaunch.index("hos_broker_win_listen(") < relaunch.index("start_confined("),
-          "the grants, then the pipe, then the game")
-    check(relaunch.index("hos_broker_win_serve(") < relaunch.index("sbxw_never_ran(") < relaunch.index("recover("),
-          "a confined game that never ran is diagnosed")
-    recovery = block(sbx, "static void recover(")
-    check("start_confined(" in recovery and "SBXW_RUN" not in recovery and "return 0" not in recovery,
-          "the diagnosis only ever starts the game confined")
-    check("DEBUG_ONLY_THIS_PROCESS" in sbx and "LONGSHOT_SANDBOX_PROBE=1" in sbx, "the probe is watched as a debugger")
-    check("EXTENSION_POINT_DISABLE" in start, "the second try turns legacy extension points off")
-    listen = block(broker, "static DWORD WINAPI listen_thread(void *arg) {")
-    check(listen.index("client_is_ours(") < listen.index("InterlockedExchange(&reached, 1)"),
-          "the broker notes that a client of its own reached it")
+    # (a confined start Windows could not load: once more without extension points, never unconfined; the report)
+    run = between(rs, "    pub fn run(", "    /// One confined start:")
+    check("confined(cmd, started, adopt, true)" in run and "report(cmd, code, what, &second)" in run and
+          "longshot_sandbox.txt" in run, "a start Windows could not load: tried again confined, the report written")
     sandbox_start = block(sbx, "int hos_sandbox_start(int argc, char **argv) {")
-    check("sbxw_failure_goes_on(mode)" in sandbox_start and "return -1;" in sandbox_start, "a failed relaunch ends the start")
-    check('getenv("HOS_SANDBOX")' in sandbox_start, "HOS_SANDBOX read from the environment")
+    check("SBXW_REFUSE" in sandbox_start and "return -1;" in sandbox_start and 'getenv("HOS_SANDBOX")' in sandbox_start,
+          "a game to be confined that the builder did not start in its container does not start")
+    check(sandbox_start.index("BROKER_WIN_SERVE_ENV") < sandbox_start.index("sbxw_decide(") and
+          "!in_app_container()" in sandbox_start, "the broker's mode only outside a container")
 
-    ours = block(broker, "static int client_is_ours(HANDLE pipe, HANDLE *process) {")
-    check("IsProcessInJob(" in ours and "TokenAppContainerSid" in ours and "EqualSid(" in ours,
-          "the broker serves only a client in its job and its AppContainer")
+    # (the broker: the handles the builder gave, one thread each; the game's token taken to open what it names)
+    main_ = block(broker, "int hos_broker_win_main(int argc, char **argv) {")
+    check("BROKER_WIN_SERVE_ENV" in main_ and "sbxw_handle_parse(" in main_ and "HANDLE_FLAG_INHERIT, 0" in main_ and
+          main_.index("hos_sandbox_broker_plan(") < main_.index("take_game()") < main_.index("CreateThread("),
+          "the broker serves the builder's handles, after its plan and once it has the game's process")
     opened = block(broker, "static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {")
-    check(opened.index("ImpersonateNamedPipeClient(") < opened.index("CreateFileW(") < opened.index("RevertToSelf()") and
-          "ExitProcess" in opened, "a file the client names is opened as the client, and the broker reverts at once")
-    check(broker.count("ImpersonateNamedPipeClient(") == 1, "impersonation in one place, open_as_client")
+    check(opened.index("ImpersonateLoggedOnUser(") < opened.index("CreateFileW(") < opened.index("RevertToSelf()") and
+          "ExitProcess" in opened, "a file the client names is opened as the game, and the broker reverts at once")
+    check(broker.count("ImpersonateLoggedOnUser(") == 1 and "ImpersonateNamedPipeClient(" not in broker,
+          "impersonation in one place, open_as_client")
+    slot = block(broker, "static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {")
+    check("BROKER_WIN_HANDLES_ENV" in slot and "InterlockedExchange(&taken[slot], 1)" in slot and "HANDLE_FLAG_INHERIT, 0" in slot,
+          "the game takes each of its pipe ends once, from the builder's handles, kept from what it starts")
     named = block(broker, "static HANDLE client_file(Client *cl, const uint8_t *payload, size_t n, int *regular, long long *size) {")
     check("open_as_client(cl->pipe" in named and "FILE_ATTRIBUTE_REPARSE_POINT" in named and "FILE_TYPE_DISK" in named,
           "a file a client names (a summary, a download) is opened as the client, a plain file on a disk")
@@ -704,61 +589,46 @@ def test_source():
           "FILE_FLAG_OPEN_REPARSE_POINT" in save and save.index("DeleteFileW(wpart)") < save.index("CreateFileW(wpart") <
           save.index("MoveFileExW(wpart, wpath") and "BROKER_DOWNLOADS_MAX" in save,
           "a download: a name of Longshot's, read as the client, <name>.new made fresh (never through a link), renamed over")
-    # (the reply's buffer is the call's own: the game's channel and the side channel each hold only their own lock, so a
-    # buffer both shared would let a summary's send on the renderer's thread overwrite a reply the game's thread reads)
+    # (the reply's buffer is the call's own: the game's channel and the side channel each hold only their own lock)
     req = block(broker, "static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type,")
     req_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", req[req.index("{"):], flags=re.S)   # (the body, its comments out)
     check(not re.search(r"\bstatic\b", req_code), "request_in keeps nothing static: each call reads its reply into a buffer of its own")
-    # (the grants' record: where the container is never granted, its SID never the record's, its paths held to the never list)
-    revoke_all = block(sbx, "static int revoke_all(")
-    check("r.sid" not in revoke_all and "derive(CONTAINER_NAME" in revoke_all and "sbxw_record_keep(" in revoke_all,
-          "--sandbox-revoke takes the container's SID from its name, never the record's, and drops what the never list holds")
-    check("sbxw_record_dir(" in sbx and 'keep("%s\\\\" RECORD_NAME, user)' not in sbx,
-          "the grants' record is in %LOCALAPPDATA%\\Longshot\\sandbox, not the user folder the container may write")
-    taken = block(sbx, "static int revoke(const char *path, PSID sid) {")
-    check("EqualSid(" in taken and taken.index("EqualSid(") < taken.index("SetNamedSecurityInfoW("),
-          "a folder's DACL is rewritten only when it holds an ACE of the container's")
+    # (the grants' record: the container's SID from its name, never the record's; its paths held to the never list)
+    revoke_all = between(rs, "    pub fn revoke_all()", "    /// A handle made inheritable")
+    check("r.sid" not in revoke_all and "container_sid(false)" in revoke_all and "r.keep(&never(" in revoke_all,
+          "sandbox-revoke takes the container's SID from its name, never the record's, and drops what the never list holds")
     client = block(broker, "int hos_broker_perf_send(const char *path) {")
     check("side_request(BROKER_PERF_SEND" in client, "a summary's send waits on the side channel, never the game's")
     dbus = block(broker, "int hos_broker_dbus_proxy(char *out, size_t cap) {")
     check("HOS_BROKER_NOT_ON_WINDOWS" in dbus and "-1" not in dbus, "the session bus's filter: not on Windows, never 'no broker'")
-    instance = block(broker, "static HANDLE new_instance(int first) {")
-    check("FILE_FLAG_FIRST_PIPE_INSTANCE" in instance and "PIPE_REJECT_REMOTE_CLIENTS" in instance and "&pipe_sa" in instance,
-          "the broker's pipe: the first instance, local only, its own DACL")
 
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    win_start = main[main.index("int main(int argc, char **argv) {"):]
-    check(win_start.index("hos_sandbox_probe()") < win_start.index("game_mod_tool("), "a probe ends at main's first line")
-    allowed_names = block(main, "static int env_sandbox_own(const char *name) {")
-    check('"LONGSHOT_SANDBOX_PROBE"' in allowed_names, "longshot_env.txt cannot set the probe switch")
     win_main = between(main, "int main(int argc, char **argv) {\n#else\nstatic int game_main(int argc, char **argv) {",
                        "longshot_log.txt")
     at = win_main.index("hos_sandbox_start(argc, argv)")
     check(win_main.index("load_longshot_env();") < at and win_main.index("hos_options_choose();") < at,
           "the sandbox after longshot_env.txt and the settings file are chosen")
-    check("hos_sandbox_exit_code()" in win_main, "a broker's run ends with the confined game's exit code")
+    check("hos_sandbox_exit_code()" in win_main, "the broker's run ends with its own exit code")
+    check("hos_sandbox_probe" not in main, "no probe at main's first line: the builder only starts the game again")
     rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
     check(rest.index("longshot_log.txt") < rest.index("    game_init();"), "the sandbox before the log and the game side's start")
     allowed = block(main, "static int env_sandbox_own(const char *name) {")   # (env_line_allowed's and HOS_ENV_FILE's refusals)
-    check('"LONGSHOT_NUP_HANDLE"' in allowed and '"LONGSHOT_SANDBOX_NEEDS"' in allowed and
-          "SW(LONGSHOT_NUP_HANDLE," in (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8"),
-          "the .nup's handle and the needs list are refused from longshot_env.txt and have their rows")
-    check('"LONGSHOT_BROKER_PIPE"' in allowed and '"LONGSHOT_SANDBOX_NOTE"' in allowed,
-          "the broker's pipe and the note are refused from longshot_env.txt")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
-    check("SW(LONGSHOT_BROKER_PIPE," in table and "SW(LONGSHOT_SANDBOX_NOTE," in table, "the new variables have their rows")
-    # (the saves' folder: chosen (and an older user\ moved into it) before the grants, the confined game told the one granted)
-    check(win_main.index("user_dir_early(argc, argv);") < at, "the saves' folder is chosen before the sandbox grants it")
-    check('"LONGSHOT_SANDBOX_USER"' in allowed and "SW(LONGSHOT_SANDBOX_USER," in table,
-          "the granted user folder's variable is refused from longshot_env.txt and has its row")
+    for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_BROKER_SERVE",
+                 "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
+        check('"%s"' % name in allowed and "SW(%s," % name in table,
+              "%s is refused from longshot_env.txt and has its row" % name)
+    check("LONGSHOT_BROKER_PIPE" not in allowed + table and "LONGSHOT_SANDBOX_PROBE" not in allowed + table,
+          "the named pipe's and the probe's variables are gone")
+    # (the saves' folder: chosen (and an older user\ moved into it) before the plan, the confined game told the one chosen)
+    check(win_main.index("user_dir_early(argc, argv);") < at, "the saves' folder is chosen before the sandbox's plan")
     early = block(main, "static void user_dir_early(int argc, char **argv) {")
     check('getenv("LONGSHOT_SANDBOX_USER")' in early and "hos_sandbox_in_container()" in early,
-          "the confined game keeps the user folder the broker granted")
-    sbx = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
+          "the confined game keeps the user folder the broker planned")
     found = block(sbx, "static void found_of(int argc, char **argv, const char *game, Found *f) {")
-    check("hos_user_dir && *hos_user_dir ? whole(hos_user_dir)" in found, "the sandbox grants the user folder the game chose")
-    check('"LONGSHOT_SANDBOX_USER=%s"' in sbx, "the broker tells the confined game the user folder it granted")
-    if (ROOT / "host/broker_net.c").exists():   # (mods' network engine: in the tree once the network's port lands)
+    check("hos_user_dir && *hos_user_dir ? whole(hos_user_dir)" in found, "the plan takes the user folder the game chose")
+    check('("LONGSHOT_SANDBOX_USER", plan.user.clone())' in confined, "the builder tells the confined game that user folder")
+    if (ROOT / "host/broker_net.c").exists():   # (mods' network engine)
         net = (ROOT / "host/broker_net.c").read_text(encoding="utf-8")
         link = block(net, "BNetLink *bnet_link_open(void) {")
         check(link.index("routed()") < link.index("bnet_link_from_handle") < link.index("engine_new("),
@@ -771,8 +641,7 @@ def test_mingw():
     if not clang or not clang.exists():
         print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
         return 0
-    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/sandbox_diag_windows.c", "host/broker_files_windows.c",
-             "host/hos_file_windows.c"]
+    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/broker_files_windows.c", "host/hos_file_windows.c"]
     files += ["host/broker_net.c"] if (ROOT / "host/broker_net.c").exists() else []
     for f in files:
         r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",
@@ -801,7 +670,7 @@ def main():
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     test_source()
     syntax = test_mingw()
-    print("PASS: %d checks of the Windows sandbox's relaunch decision, ACL plan, grant record, pipe and environment, and the "
+    print("PASS: %d checks of the Windows sandbox's start decision, ACL plan, grant record and note, and the "
           "broker's Windows framing and open rule; the sources' order and limits%s" %
           (len(lines) - 1, "; %d Windows files syntax-checked" % syntax if syntax else ""))
 

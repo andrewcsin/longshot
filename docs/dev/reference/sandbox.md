@@ -58,8 +58,9 @@ The log says, near its top, what was done: one `sandbox: allowed ...` line per r
 then `sandbox: confined` or what was not.
 
 A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
-the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_PIPE`, `LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`,
-`LONGSHOT_SANDBOX_PROBE`, which the game sets for a restart and the confined game; `HOS_ENV_FILE`'s file cannot either) or the
+the broker's own variables (`LONGSHOT_BROKER_FD`, `LONGSHOT_BROKER_HANDLES`, `LONGSHOT_BROKER_SERVE`,
+`LONGSHOT_SANDBOX_NOTE`, `LONGSHOT_SANDBOX_USER`, `LONGSHOT_NUP_HANDLE`, `LONGSHOT_SANDBOX_NEEDS`, which the builder sets for
+the confined game and its broker; `HOS_ENV_FILE`'s file cannot either) or the
 control bridge's (`HOS_CONTROL*`).
 
 **When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
@@ -537,22 +538,11 @@ open, a drive with no permissions whose files the confined game then cannot read
 
 **When Windows cannot load the confined game** (it ends with `0xc0000142`, `0xc0000135`, `0xc0000139`, `0xc0000022`,
 `0xc000007b` or `0xc0000428` and never reached the broker), nothing of the game has run: a DLL it starts with did not
-load, often one another program puts into every process. The game is **not** started unconfined. The first process
-(`host/sandbox_windows.c` `recover`, its decisions `host/sandbox_win_diag.h`):
-
-1. starts it once more as a **probe**, confined as before, watched as its debugger (`host/sandbox_diag_windows.c`); a
-   probe ends at `main()`'s first line (`LONGSHOT_SANDBOX_PROBE`). The watching records every module mapped, each DLL's
-   initialisation and what it returned (a breakpoint at its entry point and one where that returns to), the exceptions
-   and Windows' own loader lines (*loader snaps*, set in the probe's PEB: no registry value, no administrator);
-2. when that probe does not load either, probes once with Windows' **legacy extension points** off
-   (`AppInit_DLLs`, window hooks, Winsock providers, old input methods);
-3. when a probe loaded, starts the game that way, still confined, and says so in the log;
-4. else ends with the loader's status.
-
-Either way `logs\longshot_sandbox.txt` in the game folder holds the report: its first line after each probe's heading
-names the DLL that failed and whose it is (Windows', the game folder's or another program's), then the exceptions, the
-loader's lines and the modules; and whether the game was started as administrator, UAC and the desktop's name. When the
-game does not start and no program reads its error output, a message box names the file.
+load, often one another program puts into every process. The game is **not** started unconfined. The builder
+(`build_core::sandbox_windows` `run`) starts it once more, still confined, with Windows' **legacy extension points** off
+(`AppInit_DLLs`, window hooks, Winsock providers, old input methods), its broker started again with it, and writes
+`logs\longshot_sandbox.txt` in the game folder: the status of the first start and what the second did. When the second
+does not load either, the start ends with the loader's status.
 
 ### What needs checking on Windows
 
@@ -566,7 +556,7 @@ network (by design), other processes' named objects. To be checked by a run, eac
 
 | What | Why it may fail | What to look at |
 |---|---|---|
-| **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060; a player's report on Windows 11 saw it only when started from a subshell with its output redirected) | thought to be the caller's standard handles or console, which the game no longer inherits (its own pipes, relayed); not yet confirmed on Windows | the game starts from a redirecting subshell; else `logs\longshot_sandbox.txt`: the DLL its probes name |
+| **A confined game Windows cannot load** (`0xc0000142`, reported on Windows 11 with an RTX 3060; a player's report on Windows 11 saw it only when started from a subshell with its output redirected) | thought to be the caller's standard handles or console, which the game no longer inherits (the builder gives it its own pipes); not yet confirmed on Windows | the game starts from a redirecting subshell; else `logs\longshot_sandbox.txt`: whether it loaded with extension points off |
 | **The broker's file layer** | every file of the player's folders is opened through it; a caller that opens a file another way (a DLL loaded before the layer, an `NtCreateFile` of its own, Rust's `remove_dir_all`) is refused | the log's `sandbox: allowed ... through the broker` lines; saves, settings, the pipeline cache, screenshots, bug reports and mods work; a second start compiles nothing; `HOS_SANDBOX=0` to compare |
 | **A game folder on NTFS your account may not change, but may read** | `bin\`'s grant is refused: the game does not start, with the reason | the log's `could not be granted ... program folder` |
 | **A junction in a written folder that points out of it** | refused by the walk (Wine has no junctions: tests/test_broker_files_wine.py cannot make one) | `mklink /J game\cache\esc C:\Windows`; the game's open of `cache\esc\...` is refused |
@@ -596,8 +586,6 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   `host/broker_files_windows.c` (the opens, the walk, the handles) and the confined game's file layer
   `host/hos_file_windows.c`, run together under Wine by `tests/test_broker_files_wine.py` (no AppContainer there: a
   second process made to see every native open refused).
-  A confined game Windows could not load: `host/sandbox_win_diag.h` (the decisions and the report, plain C) and
-  `host/sandbox_diag_windows.c` (the debug loop, run under Wine by `tests/test_sandbox_diag_wine.py`).
 - `builder/crates/build-core/src/sandbox_linux.rs`: the confinement, from ABI 1 (the rules ported from
   `host/sandbox_plan.h`, the folders found and made, Landlock applied in the child before its exec, the broker
   started); its unit tests mirror the plan's. A rule changed in one changes in the other.

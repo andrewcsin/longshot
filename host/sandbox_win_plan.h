@@ -15,26 +15,19 @@
 #include <string.h>
 #include "sandbox_plan.h"   /* (sbx_mode_of, sbx_should_confine: the same rule as Linux) */
 
-/* ---- whether this start relaunches ----
+/* ---- what this start is ----
    in_container: this process already runs in an AppContainer (the token says so: TokenIsAppContainer); prepare_only: the
-   builder's --prepare-shaders, which runs no game; revoke: the launcher's --sandbox-revoke */
+   builder's --prepare-shaders, which runs no game. The builder starts the confined game in its container
+   (build_core::sandbox_windows), never the game itself */
 enum {
     SBXW_RUN = 0,        /* go on here, unconfined (HOS_SANDBOX=0, the builder's preparation) */
-    SBXW_RELAUNCH = 1,   /* start the game again inside the AppContainer and stay outside as its broker */
-    SBXW_INSIDE = 2,     /* already confined: a relaunched game, its restart or its crash window, or the Test Farm's own container */
-    SBXW_REVOKE = 3,     /* take back the grants the record lists, and end */
+    SBXW_REFUSE = 1,     /* to be confined and not in the container: not started by the builder, so it does not start */
+    SBXW_INSIDE = 2,     /* already confined: started by the builder, or the Test Farm's own container */
 };
-static inline int sbxw_decide(int mode, int in_container, int prepare_only, int revoke) {
-    if (revoke) return SBXW_REVOKE;
+static inline int sbxw_decide(int mode, int in_container, int prepare_only) {
     if (in_container) return SBXW_INSIDE;   /* (whatever HOS_SANDBOX says: a container cannot be left from inside) */
     if (prepare_only) return SBXW_RUN;
-    return sbx_should_confine(mode) ? SBXW_RELAUNCH : SBXW_RUN;
-}
-/* After a step of the relaunch failed: 1 the start goes on unconfined, 0 it ends. Always 0, whatever the mode: on Windows
-   the game never starts unconfined but by HOS_SANDBOX=0, the player's own choice (the error says what failed) */
-static inline int sbxw_failure_goes_on(int mode) {
-    (void)mode;
-    return 0;
+    return sbx_should_confine(mode) ? SBXW_REFUSE : SBXW_RUN;
 }
 
 /* ---- paths ---- */
@@ -411,75 +404,9 @@ static inline int sbxw_record_keep(SbxwRecord *r, const char *const *never) {
     return dropped;
 }
 
-/* ---- the broker's pipe ----
-   \\.\pipe\longshot-broker-<the broker's pid>-<16 hex digits of the system's random>: a name no other program guesses, made
-   with FILE_FLAG_FIRST_PIPE_INSTANCE (so a pipe someone made first is not taken for it) and PIPE_REJECT_REMOTE_CLIENTS. The
-   confined game finds it in LONGSHOT_BROKER_PIPE, which only the outer process sets (longshot_env.txt cannot) */
-#define SBXW_PIPE_PREFIX "\\\\.\\pipe\\longshot-broker-"
-#define SBXW_PIPE_MAX 96
-static inline int sbxw_pipe_name(char *out, size_t cap, uint32_t pid, uint64_t nonce) {
-    const int n = snprintf(out, cap, SBXW_PIPE_PREFIX "%lu-%016llx", (unsigned long)pid, (unsigned long long)nonce);
-    return n > 0 && (size_t)n < cap;
-}
-/* whether a name is one sbxw_pipe_name makes (what the confined side takes from its environment) */
-static inline int sbxw_pipe_name_ok(const char *s) {
-    const size_t k = sizeof SBXW_PIPE_PREFIX - 1;
-    if (!s || strncmp(s, SBXW_PIPE_PREFIX, k)) return 0;
-    const char *p = s + k;
-    size_t digits = 0;
-    while (*p >= '0' && *p <= '9') p++, digits++;
-    if (!digits || digits > 10 || *p++ != '-') return 0;
-    for (int i = 0; i < 16; i++, p++)
-        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return 0;
-    return *p == 0;
-}
-/* The pipe's security descriptor, as SDDL: the user (owner) all; the container's SID only what a client needs, read and write
-   its data and attributes, and not FILE_CREATE_PIPE_INSTANCE (FILE_APPEND_DATA's bit, which GENERIC_WRITE holds), so the
-   confined game cannot make an instance of its own to stand in for the broker; a low mandatory label (an AppContainer runs at
-   low integrity, and would be refused writing up to a medium one). DACL protected: nothing inherited, no one else */
-#define SBXW_PIPE_CLIENT_ACCESS 0x120183u   /* FILE_READ_DATA|FILE_WRITE_DATA|FILE_READ_ATTRIBUTES|FILE_WRITE_ATTRIBUTES|READ_CONTROL|SYNCHRONIZE */
-static inline int sbxw_pipe_sddl(char *out, size_t cap, const char *user_sid, const char *container_sid) {
-    if (!user_sid || strncmp(user_sid, "S-1-", 4) || !container_sid || !sbxw_sid_ok(container_sid, strlen(container_sid))) return 0;
-    for (const char *s = user_sid + 4; *s; s++)
-        if (!((*s >= '0' && *s <= '9') || *s == '-')) return 0;
-    const int n = snprintf(out, cap, "D:P(A;;GA;;;%s)(A;;0x%x;;;%s)S:(ML;;NW;;;LW)", user_sid, SBXW_PIPE_CLIENT_ACCESS, container_sid);
-    return n > 0 && (size_t)n < cap;
-}
-
-/* ---- the confined game's environment ----
-   The outer process's, with LONGSHOT_BROKER_PIPE (the pipe), LONGSHOT_SANDBOX_NOTE (what the outer process did, for the
-   confined game's log: lines joined by '\n'), LONGSHOT_SANDBOX_USER (the saves' folder the game chose and the outer process
-   granted, when no --user names one) and TMP and TEMP (the user folder's temp\, which is granted: the player's own
-   %TEMP% is not) set, and any of them the outer process had taken out first, as is LONGSHOT_SANDBOX_PROBE, which only a
-   probe is given (host/sandbox_win_diag.h). entries: "NAME=value" strings (Windows's own
-   "=C:=C:\..." lines kept as they are), NULL-ended; out gets pointers into entries and into sets (NULL-ended), at most cap.
-   The count, -1 when it does not fit */
-#define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the outer process opened: sbxw_handle_text) */
+/* ---- the confined game's environment, set by the builder ---- */
+#define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the builder opened: sbxw_handle_text) */
 #define SBXW_NEEDS_ENV "LONGSHOT_SANDBOX_NEEDS"         /* (what the confined game must read, probed first: sbxw_needs_add) */
-static inline int sbxw_env_name_is(const char *entry, const char *name) {
-    const size_t k = strlen(name);
-    for (size_t i = 0; i < k; i++)
-        if (!entry[i] || sbxw_fold(entry[i]) != sbxw_fold(name[i])) return 0;
-    return entry[k] == '=';
-}
-static inline int sbxw_env_build(const char *const *entries, const char *const *sets, const char **out, int cap) {
-    static const char *const ours[] = {"LONGSHOT_BROKER_PIPE", "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER",
-                                       "LONGSHOT_SANDBOX_PROBE", SBXW_NUP_HANDLE_ENV, SBXW_NEEDS_ENV, "TMP", "TEMP"};
-    int n = 0;
-    for (int i = 0; entries && entries[i]; i++) {
-        int drop = 0;
-        for (size_t k = 0; k < sizeof ours / sizeof *ours && !drop; k++) drop = sbxw_env_name_is(entries[i], ours[k]);
-        if (drop) continue;
-        if (n + 1 >= cap) return -1;
-        out[n++] = entries[i];
-    }
-    for (int i = 0; sets && sets[i]; i++) {
-        if (n + 1 >= cap) return -1;
-        out[n++] = sets[i];
-    }
-    out[n] = NULL;
-    return n;
-}
 
 /* ---- what the confined side reads of LONGSHOT_SANDBOX_NOTE ----
    Lines of the log, each "sandbox: ...", at most SBXW_NOTE_MAX bytes: only lines that start so are logged (the variable

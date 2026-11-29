@@ -12,7 +12,7 @@
 //! - [`Engine::handle`] takes one of the game's messages ([`wire::GameMsg`]) and the engine answers with
 //!   [`wire::EngineMsg`]s through the [`Sink`] it was made with, from its connections' threads;
 //! - [`FrameLink`] does the same over the game's raw frames (`host/net_frame.h`'s framing, byte for byte), for a
-//!   channel that carries them as the C broker's did.
+//!   channel that carries them as they always were.
 //!
 //! Each connection runs on a thread of its own; nothing here blocks the caller's thread on the network.
 

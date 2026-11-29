@@ -4,12 +4,12 @@
 //! motor and motion-sensor commands. No path, device handle, raw report, keyboard or mouse crosses it. The game keeps
 //! host/pad_sdl.c's mapping, dead zones, motion filtering and input merge.
 //!
-//! A port of what host/pad_broker_windows.c's server half did in the C broker: [`Request`] and [`State`] are its wire
+//! The Windows pads' service: [`Request`] and [`State`] are its wire
 //! structures (fixed width, little-endian), [`Session`] its one session (the devices it opened, closed when the
 //! session ends), over [`Devices`]: [`Sdl`], SDL3 loaded at run time (`SDL3.dll` beside the builder, else beside the
 //! game's program; no SDL video, only gamepads, joysticks and their events), or a test's fakes.
 
-/// The most pads a snapshot holds (`BROKER_PADS_MAX`).
+/// The most pads a snapshot holds.
 pub const PADS_MAX: usize = 8;
 /// A pad's state on the wire (`sizeof(BrokerPadState)`).
 pub const STATE_BYTES: usize = 224;
@@ -263,7 +263,7 @@ impl<'a, D: Devices> Session<'a, D> {
         }
     }
 
-    /// One request (`hos_pad_broker_serve`) at `now_ms`: the result and the snapshot's bytes (empty but on [`OK`]).
+    /// One request at `now_ms`: the result and the snapshot's bytes (empty but on [`OK`]).
     pub fn serve(&mut self, bytes: &[u8], now_ms: u64) -> (i32, Vec<u8>) {
         let Some(req) = Request::parse(bytes) else { return (FRAME, Vec::new()) };
         if !self.holds {
@@ -380,7 +380,7 @@ pub fn shared(fallback: Option<&std::path::Path>, switches: impl FnOnce() -> Vec
 }
 
 /// One pads connection served until its peer goes (Linux's, a `SOCK_SEQPACKET` socket: one message a read and a
-/// write): its first message the pads' greeting (`BROKER_HELLO` with `BROKER_PADS`), every one after a `BROKER_PADS`
+/// write): its first message the pads' greeting (`HELLO` with `PADS`), every one after a `PADS`
 /// request; anything else ends it. `began` the clock of the device scans.
 pub fn serve_connection<C: std::io::Read + std::io::Write, D: Devices>(
     mut conn: C,

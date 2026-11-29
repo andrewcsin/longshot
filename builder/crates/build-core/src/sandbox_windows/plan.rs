@@ -123,7 +123,7 @@ impl Grants {
         }
     }
 
-    /// A grant, checked (`sbxw_add`): a path the plan's form takes, not a drive's root, not a folder on the never list
+    /// A grant, checked: a path the plan's form takes, not a drive's root, not a folder on the never list
     /// nor one above it (a grant there would reach the player's other files), not a share; and only once: one under a
     /// grant with as much is dropped, and one above grants it replaces them.
     pub fn add(&mut self, input: &Input, path: Option<&str>, access: Access, make: bool, why: &'static str) {
@@ -215,7 +215,7 @@ pub fn game_subdir(leaf: &str, organized: bool) -> String {
     }
 }
 
-/// The mods' items journal in the user folder (`sbxw_items_file`).
+/// The mods' items journal in the user folder.
 pub fn items_file(user_dir: Option<&str>) -> Option<String> {
     let u = user_dir.filter(|u| !u.is_empty())?;
     let mut n = u.len();
@@ -238,7 +238,7 @@ pub fn needs_add(list: &mut String, path: &str) -> bool {
     true
 }
 
-/// The plan (`sbxw_plan`): the game folder read; its own folders, the user folder's and the drivers' caches written;
+/// The plan: the game folder read; its own folders, the user folder's and the drivers' caches written;
 /// the files written in place (the profile's profile.json, the mods' items journal, language.txt); the settings'
 /// folder ([`Input::settings_written`]); its trust.json read alone; what the game reads from elsewhere (an image, a
 /// RomFS folder, the player's .nup, the profile's mods, the development mods). The user folder itself is only listed:

@@ -1,8 +1,7 @@
-//! The builder's file service for the confined game on Windows (`BROKER_FILE`, docs/dev/reference/sandbox.md,
+//! The builder's file service for the confined game on Windows (`FILE`, docs/dev/reference/sandbox.md,
 //! "Windows"): the game's open, stat, list, make, remove or rename of a path under one of the sandbox's roots, done
 //! here as the player and handed back as a handle duplicated into the game's process, with no ACL changed on the
-//! player's folders. Its rules are [`crate::files_rules`]'s (plain, tested on every system); this is the opening, a
-//! port of what host/broker_files_windows.c did in the C broker.
+//! player's folders. Its rules are [`crate::files_rules`]'s (plain, tested on every system); this is the opening.
 //!
 //! How a path is reached, so that nothing the confined game does between the check and the open can move it out of its
 //! root:
@@ -19,7 +18,7 @@
 //! - the handle given carries no more than the decided access (a folder's only what listing it takes); never
 //!   `WRITE_DAC`, `WRITE_OWNER` or `FILE_EXECUTE` ([`files_rules::access_map`] refuses them).
 //!
-//! A request this service cannot parse is answered `BROKER_E_FRAME` and its connection is dropped by the caller.
+//! A request this service cannot parse is answered `FRAME` and its connection is dropped by the caller.
 
 #![allow(unsafe_code)]
 
@@ -472,7 +471,7 @@ impl Service {
         self.rate.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(ms)
     }
 
-    /// One `BROKER_FILE` request of the game whose process is `game` (a handle with `PROCESS_DUP_HANDLE`): its result
+    /// One `FILE` request of the game whose process is `game` (a handle with `PROCESS_DUP_HANDLE`): its result
     /// ([`result`]: `FRAME` for a request that breaks the form, whose connection is then dropped) and the reply's data,
     /// the Win32 error first (`bfw_serve`).
     pub fn serve(&self, game: HANDLE, payload: &[u8]) -> (i32, Vec<u8>) {
@@ -676,8 +675,8 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    //! (Windows only: run under Wine with `CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUNNER=wine`; the ports of the old
-    //! Wine test's checks of the C broker's file service, the game being this process. Wine has no junctions: the walk's
+    //! (Windows only: run under Wine with `CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUNNER=wine`; the old Wine test's
+    //! checks of the file service, the game being this process. Wine has no junctions: the walk's
     //! refusal of one is the Test Farm's sandbox check)
     use super::*;
     use std::os::windows::io::FromRawHandle;

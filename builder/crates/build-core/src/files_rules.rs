@@ -4,7 +4,7 @@
 //! checks on a path before and after it is opened (docs/dev/reference/sandbox.md, "Windows"). The opening itself, as the
 //! player, a folder at a time and never through a link, is Windows' ([`crate::sandbox_windows`]).
 //!
-//! A request (a `BROKER_FILE` frame's payload, little-endian), exactly [`HEAD`] bytes then the paths: `u8 op`, `u8 0`,
+//! A request (a `FILE` frame's payload, little-endian), exactly [`HEAD`] bytes then the paths: `u8 op`, `u8 0`,
 //! `u16 0`, `u32 access` (CreateFileW's; RENAME: 1 to replace), `u32 share`, `u32 disp` (1..5), `u32 flags`, `u16` the
 //! path's bytes, `u16` path2's (RENAME's target; 0 otherwise), then the paths (UTF-8, absolute, no NUL).
 
@@ -80,7 +80,7 @@ fn le32(p: &[u8]) -> u32 {
 }
 
 impl Req {
-    /// The request's bytes (`bfile_req_put`): `None` when a path is too long.
+    /// The request's bytes: `None` when a path is too long.
     #[must_use]
     pub fn put(&self) -> Option<Vec<u8>> {
         let (a, b) = (self.path.len(), self.path2.len());
@@ -100,7 +100,7 @@ impl Req {
         Some(out)
     }
 
-    /// A payload as a request (`bfile_req_parse`): `None` when it breaks the form (an unknown op, a reserved byte set,
+    /// A payload as a request: `None` when it breaks the form (an unknown op, a reserved byte set,
     /// lengths that are not what came, an empty path, a NUL, a second path where the op takes none or none where RENAME
     /// needs one, not UTF-8).
     #[must_use]
@@ -136,7 +136,7 @@ fn fold(c: u8) -> u8 {
 }
 
 /// Whether a path's part is a DOS device's name (CON, NUL, COM1, LPT1, CONIN$, ... with any extension; the superscript
-/// digits Windows takes too) (`bfile_device_name`).
+/// digits Windows takes too).
 #[must_use]
 pub fn device_name(part: &[u8]) -> bool {
     let mut stem = part.iter().position(|&c| c == b'.').unwrap_or(part.len());
@@ -162,7 +162,7 @@ pub fn device_name(part: &[u8]) -> bool {
     s[3] == 0xc2 && matches!(s[4], 0xb9 | 0xb2 | 0xb3)
 }
 
-/// `p` in the service's form (`bfile_norm`): the plan's (a drive's whole path), or a share's `\\server\share\...`;
+/// `p` in the service's form: the plan's (a drive's whole path), or a share's `\\server\share\...`;
 /// never a device's name, a `\\.\` path or a `\\?\` one but a drive's or a UNC's.
 #[must_use]
 pub fn norm(p: &str) -> Option<String> {
@@ -268,7 +268,7 @@ pub fn under(a: &str, b: &str) -> bool {
     a.len() == b.len() || a[b.len()] == b'\\' || (b.len() == 3 && b[1] == b':' && b[2] == b'\\')
 }
 
-/// A path's parent's length: 0 for a root with no parent (`bfile_parent_len`).
+/// A path's parent's length: 0 for a root with no parent.
 #[must_use]
 pub fn parent_len(norm: &str) -> usize {
     match norm.rfind('\\') {
@@ -297,7 +297,7 @@ pub const ROOTS_MAX: usize = 48;
 pub struct Roots(pub Vec<Root>);
 
 impl Roots {
-    /// A root added (`bfile_root_add`): never a drive's root; `false` when refused.
+    /// A root added: never a drive's root; `false` when refused.
     pub fn add(&mut self, path: &str, real: Option<&str>, access: Access) -> bool {
         if self.0.len() >= ROOTS_MAX {
             return false;
@@ -310,7 +310,7 @@ impl Roots {
         true
     }
 
-    /// The root a normalised path is in: the longest that holds it (`bfile_root_of`).
+    /// The root a normalised path is in: the longest that holds it.
     #[must_use]
     pub fn of(&self, norm: &str) -> Option<usize> {
         let mut best: Option<(usize, usize)> = None;
@@ -340,7 +340,7 @@ pub const FLAGS_OK: u32 = 0xfe20_0000;
 /// FILE_FLAG_DELETE_ON_CLOSE.
 pub const DELETE_ON_CLOSE: u32 = 0x0400_0000;
 
-/// GENERIC_* made the file's own bits; `None` when the request asks for what is never given (`bfile_access_map`).
+/// GENERIC_* made the file's own bits; `None` when the request asks for what is never given.
 #[must_use]
 pub fn access_map(a: u32) -> Option<u32> {
     if a & (0x1000_0000 | 0x0200_0000 | 0x0100_0000 | 0x0004_0000 | 0x0008_0000) != 0 {
@@ -363,7 +363,7 @@ pub fn access_map(a: u32) -> Option<u32> {
     Some(m | 0x0010_0000)
 }
 
-/// Why a request is not done (`BROKER_E_POLICY`: the game's ERROR_ACCESS_DENIED; `BROKER_E_FRAME`: one no Windows call
+/// Why a request is not done (`POLICY`: the game's ERROR_ACCESS_DENIED; `FRAME`: one no Windows call
 /// makes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -373,7 +373,7 @@ pub enum Refused {
     Frame,
 }
 
-/// The decision on a request (`bfile_decide`).
+/// The decision on a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     /// The path in the service's form, its root.
@@ -440,7 +440,7 @@ pub fn decide(rs: &Roots, q: &Req) -> Result<Decision, Refused> {
 }
 
 /// The check after the open: what was opened (its final path, in the service's form) is under its root's real path,
-/// and a file root's is that file (`bfile_final_ok`).
+/// and a file root's is that file.
 #[must_use]
 pub fn final_ok(r: &Root, final_norm: &str) -> bool {
     if final_norm.is_empty() {
@@ -453,7 +453,7 @@ pub fn final_ok(r: &Root, final_norm: &str) -> bool {
     }
 }
 
-/// A token bucket of requests: [`BURST`] at once, [`PER_S`] more a second (`bfile_rate_take`).
+/// A token bucket of requests: [`BURST`] at once, [`PER_S`] more a second.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rate {
     tokens: f64,

@@ -71,7 +71,7 @@ impl Access {
     pub fn is_file(self) -> bool {
         matches!(self, Self::FileWrite | Self::FileRead)
     }
-    /// The ACE's access mask (`sbxw_access_mask`).
+    /// The ACE's access mask.
     pub fn mask(self) -> u32 {
         match self {
             Self::Read => 0x1200a9,
@@ -80,13 +80,13 @@ impl Access {
             Self::FileRead => 0x120089,
         }
     }
-    /// The ACE's inheritance (`sbxw_access_inherit`): a folder's to all below it, a file's none.
+    /// The ACE's inheritance: a folder's to all below it, a file's none.
     pub fn inherit(self) -> u32 {
         if self.is_file() { 0 } else { 0x3 }
     }
 }
 
-/// `p` in the plan's form (`sbxw_path_norm`): a drive's whole path, `\` separators, one each, no trailing one but a
+/// `p` in the plan's form (host/sandbox_win_plan.h `sbxw_path_norm`): a drive's whole path, `\` separators, one each, no trailing one but a
 /// root's, the drive letter upper case, no `.` or `..` part, no part ending in a dot or a space. `None` otherwise.
 pub fn path_norm(p: &str) -> Option<String> {
     let p = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix("//?/")).unwrap_or(p);
@@ -146,7 +146,7 @@ pub struct Record {
 }
 
 impl Record {
-    /// `text` as a record (`sbxw_record_read`): `None` when any line is not one, a path is not in the plan's form,
+    /// `text` as a record: `None` when any line is not one, a path is not in the plan's form,
     /// or there are more than the record holds.
     pub fn read(text: &str) -> Option<Self> {
         let body = text.strip_prefix(RECORD_HEAD)?;
@@ -168,7 +168,7 @@ impl Record {
         }
         Some(Self { grants })
     }
-    /// The record's text (`sbxw_record_write`).
+    /// The record's text.
     pub fn write(&self) -> String {
         let mut out = RECORD_HEAD.to_owned();
         for (a, p) in &self.grants {
@@ -176,7 +176,7 @@ impl Record {
         }
         out
     }
-    /// The grants at or above a folder of `never` dropped (`sbxw_record_keep`): how many were.
+    /// The grants at or above a folder of `never` dropped: how many were.
     pub fn keep(&mut self, never: &[String]) -> usize {
         let before = self.grants.len();
         self.grants.retain(|(_, p)| !above_any(p, never));
@@ -212,14 +212,14 @@ pub struct Plan {
     pub fail: Option<String>,
 }
 
-/// The record's file and its folder, `%LOCALAPPDATA%\Longshot\sandbox` (`sbxw_record_dir`), for `local_appdata`.
+/// The record's file and its folder, `%LOCALAPPDATA%\Longshot\sandbox`, for `local_appdata`.
 pub fn record_path_in(local_appdata: Option<&str>) -> Option<(String, String)> {
     let base = path_norm(local_appdata.filter(|l| !l.is_empty())?)?;
     let dir = path_norm(&format!("{}{}Longshot\\sandbox", base, if base.ends_with('\\') { "" } else { "\\" }))?;
     Some((format!("{dir}\\sandbox_grants.txt"), dir))
 }
 
-/// What a grant that failed does to the start (`sbxw_grant_failed`).
+/// What a grant that failed does to the start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrantFailed {
     /// Said and left: a file's (that setting is not kept; the .nup is read through its handle), or a folder's that
@@ -558,7 +558,7 @@ mod os {
         out
     }
 
-    /// The record's file and its folder, `%LOCALAPPDATA%\Longshot\sandbox` (`sbxw_record_dir`).
+    /// The record's file and its folder, `%LOCALAPPDATA%\Longshot\sandbox`.
     fn record_path() -> Option<(String, String)> {
         super::record_path_in(std::env::var("LOCALAPPDATA").ok().as_deref())
     }
@@ -619,7 +619,7 @@ mod os {
         h
     }
 
-    /// A handle's value in sbxw_handle_text's form.
+    /// A handle's value in host/sandbox_win_plan.h `sbxw_handle_text`'s form.
     fn handle_text(h: RawHandle) -> String {
         format!("{:#x}", h as usize)
     }
@@ -1379,7 +1379,7 @@ mod os {
             pub files: bool,
         }
 
-        /// A greeting (`BROKER_HELLO`'s payload: the version, then `BROKER_PADS` for the pads' connection) on `slot`,
+        /// A greeting (`HELLO`'s payload: the version, then `PADS` for the pads' connection) on `slot`,
         /// `opening` when it is the connection's first message (`controller_greeting`): the result, the reply's data
         /// (the version and what the builder serves) and whether the connection is the pads' from now on. Only the
         /// pads' slot, and only by its first message, takes the pads.

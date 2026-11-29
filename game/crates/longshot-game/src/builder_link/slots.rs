@@ -552,7 +552,7 @@ pub(crate) mod tests {
     }
 
     /// The types: the greeting, the pads and a file request, and the channel's own (14); 3, 5 and 6 were the old C
-    /// C broker's (a relay of one program's socket, a crash report's send, a systemd scope) and are never reused.
+    /// service's (a relay of one program's socket, a crash report's send, a systemd scope) and are never reused.
     #[test]
     fn the_types_and_the_retired_ones() {
         assert_eq!((HELLO, PADS, FILE, frame::BUILDER_JSON), (1, 12, 13, 14));

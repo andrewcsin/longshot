@@ -1,4 +1,4 @@
-//! The frames of the game's channel to its builder: the wire format of the old C broker's header, in Rust, and the builder
+//! The frames of the game's channel to its builder: the header the C side used before, kept byte for byte, and the builder
 //! channel's one frame type on it (docs/dev/reference/build.md, "The game's channel to its builder").
 //!
 //! A frame is an 8-byte header, then at most [`PAYLOAD_MAX`] bytes, little-endian:
@@ -20,11 +20,11 @@
 
 /// The header's bytes.
 pub const HEADER: usize = 8;
-/// The most bytes of one frame's payload (`BROKER_PAYLOAD_MAX`).
+/// The most bytes of one frame's payload.
 pub const PAYLOAD_MAX: usize = 16 << 10;
-/// The reply bit of a type (`BROKER_REPLY`).
+/// The reply bit of a type.
 pub const REPLY: u16 = 0x8000;
-/// The last type (the old C broker's `BROKER_TYPE_LAST`): [`parse`] knows 1 to it.
+/// The last type: [`parse`] knows 1 to it.
 pub const TYPE_LAST: u16 = 13;
 /// The builder channel's frame type (host/builder_channel.h's `BC_JSON`): its payload is a JSON message. Outside the
 /// broker's types, which refuse it.
@@ -47,18 +47,18 @@ pub struct Frame<'a> {
     pub payload: &'a [u8],
 }
 
-/// Why a frame is refused (`BROKER_PARSE_*`; the peer that sent it loses its channel).
+/// Why a frame is refused (the peer that sent it loses its channel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseError {
-    /// Less than a header (`BROKER_PARSE_SHORT`).
+    /// Less than a header.
     Short,
-    /// A length over [`PAYLOAD_MAX`], or a datagram cut (`BROKER_PARSE_OVERSIZE`).
+    /// A length over [`PAYLOAD_MAX`], or a datagram cut.
     Oversize,
-    /// The length is not what came (`BROKER_PARSE_LENGTH`).
+    /// The length is not what came.
     Length,
-    /// Flags this rule does not take (`BROKER_PARSE_FLAGS`).
+    /// Flags this rule does not take.
     Flags,
-    /// A type this side does not take (`BROKER_PARSE_TYPE`).
+    /// A type this side does not take.
     Type,
 }
 

@@ -145,10 +145,13 @@ pub fn frame_cap() -> Option<u32> {
     Some(FRAME_CAP.load(Ordering::Relaxed)).filter(|&c| c != 0)
 }
 
+/// The return address [`clock_read`] looks for (the host compares it inline and calls only there).
+pub const CLOCK_READ_LR: u64 = layout::GRAPHICS_MODULE_CLOCK_READ_RETURN;
+
 /// The host's `GetSystemTick` was called (host/hos_thread.c): when the call returns to the graphics module's frame-end
 /// clock read, `x19` is the module, which the real-time step and the counters read.
 pub fn clock_read(lr: u64, x19: u64) {
-    if lr == layout::GRAPHICS_MODULE_CLOCK_READ_RETURN {
+    if lr == CLOCK_READ_LR {
         GRAPHICS_MODULE.store(x19, Ordering::Relaxed);
     }
 }

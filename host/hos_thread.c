@@ -1842,8 +1842,12 @@ HLE(_ZN2nn2os13GetSystemTickEv) {
     static int on = -1;
     if (on < 0) on = env_on("HOS_TICK_LOG");
     if (on) tick_log(c->x[30]);
-    /* (longshot) the game side looks for its graphics module's frame-end clock read (for its real-time step) by the caller */
-    game_clock_read(c->x[30], c->x[19]);
+    /* (longshot) the game side looks for its graphics module's frame-end clock read (for its real-time step) by the caller:
+       compared here, inline, so the other reads (most of them) make no call into the game side */
+    static uint64_t clock_lr = ~0ull;
+    uint64_t lr = __atomic_load_n(&clock_lr, __ATOMIC_RELAXED);
+    if (lr == ~0ull) __atomic_store_n(&clock_lr, lr = game_clock_read_lr(), __ATOMIC_RELAXED);
+    if (c->x[30] == lr) game_clock_read(c->x[30], c->x[19]);
     RET(hos_ticks());
 }
 HLE(_ZN2nn2os22GetSystemTickFrequencyEv) { RET(HOS_TICK_HZ); }

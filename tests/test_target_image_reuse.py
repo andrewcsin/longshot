@@ -11,13 +11,18 @@ against stub Vulkan, VMA and pool calls; no GPU or game is involved.
 python -I -B tests/test_target_image_reuse.py [--cxx g++]
 """
 import argparse
+import os
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))   # (tests/srccut.py: python -I leaves this folder off the path)
+import srccut   # noqa: E402
 
 FIXTURE = r"""
 #include <algorithm>
@@ -54,6 +59,7 @@ struct Texture {   // (the real one is larger; destroy_later reads these)
     std::vector<BlockAttachment> block_attachments;
 };
 static uint64_t destroy_gen = 1, total_bytes = 0, cap = 256ull << 20;
+static void gone_note(uint32_t) { destroy_gen++; }
 static uint64_t pool_cap() { return cap; }
 static std::set<VkImage> freed, pooled;
 static void destroy_image(VkImage i, VmaAllocation) { if (i) freed.insert(i); }
@@ -68,7 +74,6 @@ namespace {
 std::deque<Dead> dead;
 std::atomic<uint64_t> dead_pooled_n{0};   // (vk_texture.cpp: render targets' images in the dead list on their way to the pool)
 void pool_put(Dead& d) { pooled.insert(d.image); }
-/* GONE */
 /* DESTROY_LATER */
 void dead_list(uint64_t completed) {
 /* DEAD_LOOP */
@@ -138,18 +143,75 @@ def block(text, marker):
     return text[start:end]
 
 
+def default_cxx():
+    """The C++ compiler with no --cxx: CXX, then the configured llvm-mingw (LONGSHOT_MINGW), then clang++, g++ or c++"""
+    if os.environ.get("CXX"):
+        return os.environ["CXX"]
+    mingw = os.environ.get("LONGSHOT_MINGW")
+    for name in ("clang++.exe", "clang++"):
+        if mingw and os.path.isfile(os.path.join(mingw, "bin", name)):
+            return os.path.join(mingw, "bin", name)
+    return next(filter(None, map(shutil.which, ("clang++", "g++", "c++"))), "c++")
+
+
+SWITCH_MAIN = r"""
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include "gpu/vk/compat/longshot_env.h"
+static void logf(const char*, ...) {}
+@STUBS@
+@FN@
+int main(int, char** argv) {
+    const long long first = (long long)(@CALL@);
+#ifdef _WIN32
+    _putenv_s(argv[1], argv[2]);
+#else
+    setenv(argv[1], argv[2], 1);
+#endif
+    const long long again = (long long)(@CALL@);   // (read once: the variable changed after the first read changes nothing)
+    std::printf("%lld %lld\n", first, again);
+    return 0;
+}
+"""
+KILL_ON = ((None, 1), ("0", 0), ("1", 1), ("2", 1), ("off", 0))      # (unset: on; 0 or off: off; any other value: on)
+ATTEMPT_OFF = ((None, 0), ("0", 0), ("1", 1), ("2", 1), ("off", 0))   # (unset: off)
+
+
+def check_switch_read(cxx, source, marker, call, name, cases, stubs=""):
+    """The switch as the source reads it (cut with srccut), each case in a fresh process with the variable unset or set in
+    the child's environment, twice (a repeat); the variable flipped after the first read must not change the answer"""
+    root = Path(__file__).resolve().parents[1]
+    fn = srccut.block((root / source).read_text(encoding="utf-8"), marker)
+    with tempfile.TemporaryDirectory(prefix="switch-") as tmp:
+        cpp, exe = Path(tmp) / "switch.cpp", Path(tmp) / "switch.exe"
+        cpp.write_text(SWITCH_MAIN.replace("@STUBS@", stubs).replace("@FN@", fn).replace("@CALL@", call), encoding="utf-8")
+        subprocess.run([cxx, "-std=c++20", "-I", str(root), str(cpp), "-o", str(exe)], check=True)
+        for value, want in cases:
+            env = {k: v for k, v in os.environ.items() if k.upper() != name}
+            if value is not None:
+                env[name] = value
+            for _ in range(2):
+                out = subprocess.run([str(exe), name, "0" if want else "1"], env=env, capture_output=True, text=True,
+                                     check=True).stdout.split()
+                if out != [str(want), str(want)]:
+                    raise SystemExit("%s=%r: read %s, want %d at both reads (fresh process, read once)" % (name, value, out, want))
+    print("PASS: %s read once: %s" % (name, ", ".join("unset" if v is None else v for v, _ in cases)))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="g++")
+    p.add_argument("--cxx", default=None)
     a = p.parse_args()
+    a.cxx = a.cxx or default_cxx()
+    check_switch_read(a.cxx, "gpu/vk/vk_texture.cpp", "bool retire_lazy_on() {", "retire_lazy_on()", "RX_VK_RETIRE_LAZY", KILL_ON)
     source = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     frame = block(source, "void texture_frame(uint64_t completed)")
-    if "destroy_later(*tex, completed);" not in frame:
+    chosen = block(source, "size_t retire_chosen(")   # (RX_VK_RETIRE_LAZY: the pass's end, which the eviction calls)
+    if "retire_chosen(evict, tally, completed)" not in frame or "destroy_later(*tex, completed);" not in chosen:
         raise SystemExit("texture_frame's eviction no longer tells destroy_later what the GPU has finished")
-    # (gone_note, which destroy_later calls since the handle tables' stale log: the real one, with its log)
-    gone = source[source.index("constexpr uint32_t kGoneLog"):source.index("void gone_note(uint32_t id)")] + \
-        block(source, "void gone_note(uint32_t id)")
-    fixture = (FIXTURE.replace("/* GONE */", gone).replace("/* DEAD */", block(source, "struct Dead {") + ";")
+    fixture = (FIXTURE.replace("/* DEAD */", block(source, "struct Dead {") + ";")
                .replace("/* DESTROY_LATER */", block(source, "void destroy_later(Texture& tex, uint64_t completed)"))
                .replace("/* DEAD_LOOP */", block(frame, "    for (auto it = dead.begin(); it != dead.end();)")))
     with tempfile.TemporaryDirectory(prefix="longshot-target-reuse-") as temp:

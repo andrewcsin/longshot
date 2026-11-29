@@ -102,6 +102,8 @@ struct Texture {
     std::vector<BlockAttachment> block_attachments;
 };
 static uint64_t rec_value = 0, destroy_gen = 1, total_bytes = 1 << 20;
+uint64_t st_gone = 0;   // (vk_texture.cpp's count, only counted here: not static, so -Wunused-but-set-global has nothing to say)
+static bool retire_lazy_on() { return true; }
 static void logf(const char*, ...) {}
 static void full_barrier(VkCommandBuffer, const char* = nullptr) {}
 static void destroy_buffer(VkBuffer, VmaAllocation) {}

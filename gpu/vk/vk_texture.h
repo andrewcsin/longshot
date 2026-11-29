@@ -94,6 +94,10 @@ struct Texture {
     uint32_t key_layout = 0, key_cls = 0;   // (the key's storage layout and format class)
     bool vw_listed = false;   // (in the list of GPU-written textures of virtual pools: texture_flush_to_guest)
     uint64_t pool_key = 0;    // (a render target's image: its create info's key in the pool it goes to when the texture does)
+    // (longshot, RX_VK_RETIRE_LAZY: vk_texture.cpp's lazy retirement)
+    bool wr_listed = false;      // (among the textures the GPU ever wrote, kept in order of where their storage starts)
+    bool dead_listed = false;    // (among the candidates: its storage overlaps another GPU-written texture's)
+    uint64_t dead_recheck = 0;   // (a candidate drawn over at its own start: the present it is looked at again)
     std::unordered_map<uint64_t, VkImageView> views;
     uint64_t view_failed_frame = 0;   // (transient allocation failure: retry uncached views next frame, keep cached ones usable)
     struct BlockAttachment {

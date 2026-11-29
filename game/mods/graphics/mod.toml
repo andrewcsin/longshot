@@ -147,11 +147,11 @@ place = { tab = "graphics", section = "framegen" }
 [[settings]]
 id = "frame_rate_cap"
 type = "choice"
-options = ["30", "60 (the console's)", "90", "120", "144", "165", "240", "Uncapped"]
-default = 1
-first = -1
+options = ["45", "30", "60 (the console's)", "90", "120", "144", "165", "240", "Uncapped"]
+default = 2
+first = -2
 label = "Game frame rate cap"
-help = "Limits frames rendered by the game. Generated frames are additional. Changes at once. Past 60 is experimental: the game keeps real time, but some cutscenes and bosses can misbehave (Gohma, the intro's narration). 60 is the safe choice. Uncapped: as fast as the PC can, still at real time; with V-Sync on, the display's refresh rate is the limit. 30 FPS always uses real-time game speed, even when Game speed is Per frame."
+help = "Limits frames rendered by the game. Generated frames are additional. Changes at once. Past 60 is experimental: the game keeps real time, but some cutscenes and bosses can misbehave (Gohma, the intro's narration). 60 is the safe choice. Uncapped: as fast as the PC can, still at real time; with V-Sync on, the display's refresh rate is the limit. 30 and 45 FPS use real-time game speed, even when Game speed is Per frame."
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]
@@ -698,3 +698,80 @@ shownIf = "dlss5"
 restart = true
 abi = ["renderer"]
 place = { tab = "dlss5_settings", order = 120 }
+
+# The simulated turf around Link (#2772): the renderer's own turf, its page sim_turf_settings (the Detail heading's link,
+# game/mods/menu layout.ts), shown where the renderer can draw it (simTurf: push descriptors and the turf's pools,
+# gpu/vk/menu/sim_turf.cpp). The preset sets Density, Reach and Fade start, and shows the one they match
+# (game/crates/api/src/settings/sim_turf.rs).
+[[settings]]
+id = "sim_turf_actor_renderer"
+type = "choice"
+options = ["Game's", "Longshot"]
+default = 0
+label = "Turf renderer"
+help = "Game's uses the original simulated turf. Longshot adds adjustable density, reach and fade. Changes apply live. The first switch may need to prepare shaders."
+store = "options"
+presetExempt = true
+needs = "simTurf"
+abi = ["renderer"]
+place = { tab = "sim_turf_settings", order = 0 }
+
+[[settings]]
+id = "sim_turf_actor_preset"
+type = "choice"
+options = ["Off", "Low", "Default", "High", "Max", "Custom"]
+default = 2
+notPickable = [5]
+label = "Turf preset"
+help = "Sets Density, Reach and Fade start. Off only sets Density to zero."
+store = "options"
+presetExempt = true
+needs = "simTurf"
+shownIf = "sim_turf_actor_renderer"
+place = { tab = "sim_turf_settings", order = 1 }
+
+[[settings]]
+id = "sim_turf_actor_blades"
+type = "slider"
+min = 0
+max = 150
+default = 55
+label = "Density"
+help = "Maximum blades for a full-size patch. Set to 0 to disable simulated turf."
+store = "options"
+presetExempt = true
+needs = "simTurf"
+shownIf = "sim_turf_actor_renderer"
+abi = ["renderer"]
+place = { tab = "sim_turf_settings", order = 2 }
+
+[[settings]]
+id = "sim_turf_actor_reach"
+type = "slider"
+min = 1
+max = 100
+default = 41
+label = "Reach"
+help = "Maximum distance from Link for simulated turf."
+store = "options"
+presetExempt = true
+needs = "simTurf"
+shownIf = "sim_turf_actor_renderer"
+abi = ["renderer"]
+place = { tab = "sim_turf_settings", order = 3 }
+
+[[settings]]
+id = "sim_turf_actor_fade_start"
+type = "slider"
+min = 0
+max = 43
+default = 0
+unit = "%"
+label = "Fade start"
+help = "Percentage of Reach where grass starts thinning. It fades out completely at Reach."
+store = "options"
+presetExempt = true
+needs = "simTurf"
+shownIf = "sim_turf_actor_renderer"
+abi = ["renderer"]
+place = { tab = "sim_turf_settings", order = 4 }

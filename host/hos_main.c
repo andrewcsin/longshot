@@ -640,7 +640,7 @@ static const char *saves_dir(const char *beside) {
 }
 
 /* (longshot) What a write of a setting that a kill cut left (host/hos_atomic_file.h), at the start, before the game reads any
-   setting: a "<name>.hosnew" beside the setting. language.txt is the game folder's; mouse_sens.txt is the user folder's; the
+   setting: a "<name>.hosnew" beside the setting. language.txt is the game folder's (a game from before wrote it); mouse_sens.txt is the user folder's; the
    settings file is where options_path.c chose it (the profile's settings.ini, else the game folder's): the options'
    one-time copy into the profile leaves its stand-in there. */
 static void recover_writes(void) {

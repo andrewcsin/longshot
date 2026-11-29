@@ -2179,7 +2179,7 @@ options = true
 doc = """The options of `read.text`, `read.actorName` and `read.mapName`. Never null: leave a field out instead."""
 fields = [
   { name = "language", type = "string", doc = """An archive's code (`USen`, `EUfr`, `JPja`...) or a language (`en`, `fr`, \
-`en-GB`, `zh-Hant`); left out, the game's own language (language.txt, the Insert menu's Game language).""" },
+`en-GB`, `zh-Hant`); left out, the game's own language (the Insert menu's Game language).""" },
   { name = "tags", type = "bool", doc = """`read.text` only: the text with its control tags, written as `content.text` \
 takes them (`{tag:<group>.<type>:<hex>}`, a named tag by its name once the build knows it; `{{` and `}}` for braces), \
 so a mod can give the game's text back with its words changed. Left out or false, plain text, the tags left out. \

@@ -1,8 +1,8 @@
 // Grass's tests in the real game (python -I scripts/dev.py game-tests game/mods/grass): Grass distance's factor
-// follows the setting on the five scaled words, none at Game's; the turf's rows are its, kept in the options file. They
-// need grass's own Rust code running, which the fake game of `Longshot.exe mod test` has not (it holds the built-in Rust
-// mods' manifests, not their code): there they are reported skipped. What runs without the game is the crate's own
-// tests (src/tests.rs: the reach, the hooks, the rows and their locks; src/turf/tests.rs: the turf's guest edits).
+// follows the setting on the five scaled words, none at Game's, kept in the options file. It
+// needs grass's own Rust code running, which the fake game of `Longshot.exe mod test` has not (it holds the built-in Rust
+// mods' manifests, not their code): there it is reported skipped. What runs without the game is the crate's own
+// tests (src/tests.rs: the reach, the hooks, the row).
 
 import type { Tests } from "longshot/testing";
 
@@ -39,34 +39,4 @@ export default {
     assert.deepEqual(game.faults, [], "still no fault");
   } },
 
-  "the simulated turf's rows are the mod's": { game: true, run: async (game, assert) => {
-    await game.frames(2);
-    for (const key of [
-      "sim_turf_global_multipliers",
-      "sim_turf_fade_start_multiplier",
-      "sim_turf_density_multiplier",
-      "sim_turf_minimum_blades_multiplier",
-      "sim_turf_far_power_multiplier",
-      "sim_turf_fade_start",
-      "sim_turf_density",
-      "sim_turf_minimum_blades",
-      "sim_turf_far_power",
-      "sim_turf_reset_area",
-    ]) {
-      assert.ok(game.menuRow(key), `${key}: a row`);
-    }
-    assert.equal(game.setting("sim_turf_density_multiplier"), 10, "1.0x");
-    assert.equal(game.menuRow("sim_turf_density_multiplier")?.text, "1.0x", "shown scaled: kept in tenths");
-    assert.equal(game.menuRow("sim_turf_fade_start_multiplier")?.locked, "", "a multiplier is never locked");
-    // (before an area with simulated turf: the area's rows and Reset are locked, with why)
-    for (const key of ["sim_turf_fade_start", "sim_turf_density", "sim_turf_minimum_blades", "sim_turf_far_power",
-      "sim_turf_reset_area"])
-      assert.equal(game.menuRow(key)?.locked, "Visit an area with simulated turf to tune it.",
-        `${key}: locked: ${JSON.stringify(game.menuRow(key))}`);
-    game.setSetting("sim_turf_global_multipliers", true);
-    game.setSetting("sim_turf_density_multiplier", 20);
-    await game.frames(1);
-    assert.equal(game.optionsLine("sim_turf_density_multiplier"), "20", "kept in longshot_options.ini");
-    assert.deepEqual(game.faults, [], "no fault with no turf in the area");
-  } },
 } satisfies Tests;

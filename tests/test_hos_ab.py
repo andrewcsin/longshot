@@ -371,7 +371,8 @@ def wiring_checks():
         if f"nvn_present_with_generation(t, crop, {generation});" not in block(backend, f"void {entry}("):
             fail("host/rx_backend.c: " + entry + " does not use the shared present dispatch")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
-    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
+    table = re.sub(r"^\s*#.*$", "", table, flags=re.M)   # (#ifdef/#else/#endif lines share commas with entries)
+    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip()) and v.strip() != "NULL"]
     after = ["game_mod_keys", "game_mods_state",   # (version 63: what the Mods tab's seven became)
              "host_ab_value", "nvn_output_preview_request", "host_input_record", "host_input_play", "host_input_status",
              "hos_input_recording_at", "hos_reset_binding", "hos_rebind_control", "hos_binding_is_default"]
@@ -392,7 +393,9 @@ def wiring_checks():
                           r".*?\*/\n    int \(\*input_record\)\(int start\);\n    int \(\*input_play\)\(int start, int sync, const char \*path\);\n"
                           r"    void \(\*input_status\)\(MkwVkInputStatus \*out\);\n"
                           r"    int \(\*input_recording\)\(int i, char \*out, size_t cap\);\n"
-                          r"    /\* Version 43: restore one control's default bindings", api, re.S):
+                          r"    /\* Version 43: restore one control's default bindings", api, re.S) or \
+            not re.search(r"\(\*game_settings_changed\)\(char \*out, size_t cap\);\s*int \(\*keyboard_counts\)\(int key\);",
+                          re.sub(r"/\*.*?\*/", "", block(api, "typedef struct MkwVkHost {"), flags=re.S)):
         fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
              "ab_value (version 36) before the output preview callback")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")

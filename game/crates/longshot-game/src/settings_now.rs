@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use api::settings::{OptionsFile, SettingDecl, Store, dlss5};
+use api::settings::{OptionsFile, SettingDecl, Store, dlss5, sim_turf};
 use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
@@ -459,6 +459,13 @@ impl DocOptions {
             let custom = self.line(dlss5::CUSTOM).unwrap_or_default();
             let lines = dlss5::after(key, |k| self.line(k).map(|t| options_store::atoi(&t)), &custom);
             for (k, v) in lines {
+                self.put(k, &v);
+            }
+            return;
+        }
+        // (the simulated turf's preset and the rows it sets, #2772: api::settings::sim_turf)
+        if key == sim_turf::PRESET || sim_turf::ROWS.contains(&key) {
+            for (k, v) in sim_turf::after(key, |k| self.line(k).map(|t| options_store::atoi(&t))) {
                 self.put(k, &v);
             }
             return;

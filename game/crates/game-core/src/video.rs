@@ -133,7 +133,7 @@ static GRAPHICS_MODULE: AtomicU64 = AtomicU64::new(0);
 /// (`hos_frame_seconds_bits`; the data rule frame.seconds holds the same).
 static FRAME_SECONDS: AtomicU32 = AtomicU32::new(0);
 
-/// The host decided the frame rate cap it paces at (`fps_refresh`): 30, 60, 61 to 1000 (1000 uncapped), or the movie
+/// The host decided the frame rate cap it paces at (`fps_refresh`): 30, 45, 60, 61 to 1000 (1000 uncapped), or the movie
 /// pacing's 240 while a movie plays at the console's cap. The game's counters read it from any thread.
 pub fn set_frame_cap(fps: u32) {
     FRAME_CAP.store(fps, Ordering::Relaxed);
@@ -1162,7 +1162,7 @@ impl Realtime {
         self.mode_seen = Some(mode);
     }
 
-    /// The frame limiter: `HOS_FPS_TARGET` holds it up; a cap of 30 lowers it and a higher cap raises it, and when
+    /// The frame limiter: `HOS_FPS_TARGET` holds it up; a cap below 60 (30, 45) lowers it and a higher cap raises it, and when
     /// the cap comes back to 60 the game's value from before is put back, unless the game wrote a new one since.
     /// `HOS_FPS_LOG`: what the game asks for, and the game clock's speed, every 300 presents.
     fn limiter(&mut self, p: &Present, sw: &Switches, lines: &mut Vec<String>) {
@@ -1197,7 +1197,7 @@ impl Realtime {
             limit = sw.fps_target;
         }
         let cap = p.cap as i32;
-        if p.cap != CAP_CONSOLE && limit > 0 && (p.cap == 30 || limit < cap) {
+        if p.cap != CAP_CONSOLE && limit > 0 && (p.cap < CAP_CONSOLE || limit < cap) {
             if limit != self.raised {
                 self.game_limit = limit;
             }
@@ -1231,8 +1231,8 @@ impl Realtime {
     /// The frame's rate into the graphics module, and the frame's seconds.
     fn rate(&mut self, p: &Present, sw: &Switches, out: &mut Stepped) {
         let m = p.module;
-        // (Per frame advances a 60th of game time per frame; 30 always uses wall time to avoid half speed, and caps
-        // above 60 do too, to avoid running fast. The rate this wrote last, one over the cap, is ours from before the
+        // (Per frame advances a 60th of game time per frame; the other caps use wall time to keep normal speed: below
+        // 60 (30, 45) not to run slow, above it not to run fast. The rate this wrote last, one over the cap, is ours from before the
         // cap came down)
         if p.per_frame && p.cap == CAP_CONSOLE {
             out.seconds = Some(0);
@@ -1602,6 +1602,10 @@ mod tests {
         p.now_ns += 1;
         r.step(&p, &sw);
         assert_eq!(read_i32(MODULE + layout::LIMITER.offset()), 30, "30 lowers it");
+        p.cap = 45;
+        p.now_ns += 1;
+        r.step(&p, &sw);
+        assert_eq!(read_i32(MODULE + layout::LIMITER.offset()), 45, "45 lowers it too (#1585)");
     }
 
     #[test]

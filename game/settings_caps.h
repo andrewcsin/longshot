@@ -38,6 +38,8 @@ enum {
     LS_CAP_DLSS5 = 1u << 21,
     /* (the DLSS 5 model has a choice: an RTX 50 with both files, NVIDIA's and the FP16 one) */
     LS_CAP_DLSS5_MODEL = 1u << 22,
+    /* (the renderer's simulated turf around Link can run: push descriptors and the turf's pools, gpu/vk/menu/sim_turf.cpp) */
+    LS_CAP_SIM_TURF = 1u << 23,
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */

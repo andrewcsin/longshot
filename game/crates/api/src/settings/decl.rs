@@ -132,7 +132,8 @@ pub enum Codec {
     /// Not kept: a view of another setting (Dynamic resolution of Resolution, the multiplier of Frame generation,
     /// Custom output size of Output resolution).
     View,
-    /// Not in the options file: the game's language is `language.txt`'s.
+    /// The game's language, the player's choice (#2794): `game_language=<code>` (`pt-BR`), the value its place in
+    /// the game's languages plus one, 0 none chosen (the build's language; no line written).
     Language,
     /// A text view of `output_res`'s line (Custom output size): the size typed, `WxH`, checked as the game can draw
     /// it and written as `output_res=WxH` (`""`: `0x0`, the game's own).
@@ -200,6 +201,7 @@ pub const CAPABILITIES: &[&str] = &[
     "fsr4Lite",
     "dlss5",
     "dlss5Model",
+    "simTurf",
 ];
 
 /// The capabilities' numbers a declaration's values may stop at (`"choiceTop"`): `dlssFgMost`, the most frames DLSS
@@ -246,7 +248,7 @@ pub struct NativeUse {
     /// How it is written ([`Codec`]).
     pub codec: Codec,
     /// A choice's first value as the file and the snapshot hold it (`"first"`): the value is `first` plus the index
-    /// (Menu size's 1 to 3, Frame rate cap's -1 for 30).
+    /// (Menu size's 1 to 3, Frame rate cap's -2 for 45).
     pub first: i64,
     /// `shownIf`'s values that show the row (`"shownIn"`), when not every one but 0 (HDR's tone mapper: `[2]`).
     pub shown_in: Vec<i64>,

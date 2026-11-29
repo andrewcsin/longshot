@@ -160,6 +160,7 @@ int game_movie_setting_value(int legacy_id, int *value);
 /* ---- the renderer's table (host/rx_backend.c's MkwVkHost): the performance summary, the mods in play (below) */
 const char *hos_perf_info(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);
 void hos_perf_tracking(int enabled);
+int game_turf_actor_position(float position[3]);
 
 /* ---- the mods in play (the Mods tab is the mods-tab system mod's, game/mods/mods-tab, over longshot/mods-host) */
 /* The keys each mod with a page binds, a line a mod: its UI id, its debug page's key ("" none), then its keybind settings'

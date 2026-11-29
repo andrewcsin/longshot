@@ -17,13 +17,12 @@
 
 #include "vk_menu.h"
 #include "vk_paths.h"
-#include "../../host/hos_atomic_file.h"   // (language.txt is written whole or not at all)
 
 namespace mkwvk::i18n {
 
 namespace {
 struct Lang {
-    const char* code;   // (language.txt's: a game language of this code, or of its first part, picks it with Auto)
+    const char* code;   // (the game's: a game language of this code, or of its first part, picks it with Auto)
     const char* name;   // (its own)
 };
 /// The menu's languages: those game/mods/menu/strings/ has, and English
@@ -95,23 +94,46 @@ std::string read_language_txt() {
     }
     return found;
 }
-/// The language the game runs in, read once (host/nn_applet.c's rule): HOS_LANGUAGE over language.txt, any case, English (US)
-/// when neither names one the game has. It changes only with a restart, so the menu's Auto stays on it
+/// The settings' game_language (the player's choice: the Game language row's, or the launcher's for the profile), as
+/// host/nn_applet.c reads it: the file's last game_language= line, when it names a language the game has; "" otherwise
+std::string settings_language() {
+    // (the game's line: it keeps the settings, settings.toml, and hands the renderer their lines, vk_paths.h options_line)
+    char line[256];
+    if (!options_line("game_language", line, sizeof line)) return "";
+    std::string v(line);
+    v.erase(std::min(v.size(), v.find_first_of(" \t\r\n")));
+    return known_code(v);
+}
+/// The language the game runs in, read once (host/nn_applet.c's rule): HOS_LANGUAGE, else the settings' game_language, else
+/// a language.txt a build from before left (the next build moves one into the settings: build-driver folder.rs), any case, English
+/// (US) when none names one the game has. It changes only with a restart, so the menu's Auto stays on it
 const std::string& game_language_started() {
     static const std::string lang = [] {
         const char* env = getenv("HOS_LANGUAGE");
-        const std::string want = env ? known_code(env) : read_language_txt();
+        std::string want = env ? known_code(env) : settings_language();
+        if (!env && want.empty()) want = read_language_txt();
         return want.empty() ? std::string("en-US") : want;
     }();
     return lang;
 }
-/// language.txt's language as the Game language row last wrote it: the game's next start (the one it started in until then)
-std::string& game_language_saved() {
-    static std::string lang = [] {
+/// The player's choice of language as the settings keep it: "" until there is one (the settings had none at the start and the
+/// Game language row was not changed)
+std::string& game_language_chosen() {
+    static std::string lang = settings_language();
+    return lang;
+}
+/// The game's language at its next start while the settings hold none: that of a language.txt a build from before left,
+/// else the one it runs in. Read once: the Game language row asks for its language at each change
+const std::string& game_language_built() {
+    static const std::string lang = [] {
         const std::string txt = read_language_txt();
         return txt.empty() ? game_language_started() : txt;
     }();
     return lang;
+}
+/// The game's language at its next start, the Game language row's: the choice, else the build's (game_language_built)
+const std::string& game_language_next() {
+    return game_language_chosen().empty() ? game_language_built() : game_language_chosen();
 }
 }  // namespace
 
@@ -128,32 +150,15 @@ std::vector<std::pair<std::string, std::string>> names_shown_since() {
     return std::exchange(shown_new, {});
 }
 int game_lang_index() {
+    const std::string& next = game_language_next();   // (no file read: each frame asks)
     for (int i = 0; i < kGameLangCount; i++)
-        if (same_code(game_language_saved(), kGameLangs[i].code)) return i;
+        if (same_code(next, kGameLangs[i].code)) return i;
     return 0;
 }
 bool set_game_language(int index) {
-    const char* code = game_lang_code(index);
-    std::vector<std::string> lines;
-    if (FILE* f = fopen(language_txt().c_str(), "r")) {
-        char line[512];
-        while (fgets(line, sizeof line, f)) lines.emplace_back(line);
-        fclose(f);
-    }
-    bool set = false;
-    for (auto& l : lines) {
-        const size_t a = l.find_first_not_of(" \t\r\n");
-        if (set || a == std::string::npos || l[a] == '#') continue;
-        l = std::string(code) + "\n", set = true;
-    }
-    if (!set) lines.push_back(std::string(code) + "\n");
-    // (written whole or not at all: beside language.txt and moved over it, so a kill, or a folder that cannot be written, keeps
-    // language.txt as it was, and the row goes back to it)
-    std::string text;
-    for (const auto& l : lines) text += l;
-    const bool ok = hos_atomic_write(language_txt().c_str(), text.data(), text.size());
-    if (ok) game_language_saved() = code;
-    return ok;
+    if (index < 0 || index >= kGameLangCount) return false;
+    game_language_chosen() = kGameLangs[index].code;
+    return true;
 }
 
 int lang_now() {

@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 80   /* (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 81   /* (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -111,11 +111,19 @@ enum { HOS_OPT_CAMERA_SPEED = 48 };
 enum { HOS_OPT_PROMPTS = 46 };
 /* (47 was HOS_OPT_HDR_TONEMAP, the renderer's Tone mapper row: the hdr system mod's setting now (game/mods/hdr), which asks
    for the RGBA16F scene itself, MkwVkHost.scene_rgba16f. Not reused) */
-/* (HOS_OPT_FPS_CAP, 53: the Game frame rate cap row, host/nn_vi.c fps_refresh reads it at each present: 0 the console's 60, then
-   90, 120, 144, 165, 240, 6 Uncapped; a change applies in play) */
+/* (HOS_OPT_FPS_CAP, 53: the Game frame rate cap row, host/nn_vi.c fps_refresh reads it at each present:
+   -2: 45, -1: 30, 0: 60, 1–5: 90–240, 6: Uncapped; a change applies in play) */
 enum { HOS_OPT_FPS_CAP = 53 };
 /* Hold-to-toggle's enabled Switch buttons, 1 << HOS_SW_*. Off (zero) by default; the existing option callback. */
 enum { HOS_OPT_HOLD_TOGGLE = 54 };
+/* (HOS_OPT_KEYBOARD, 99: Controls' Keyboard row, host/nn_hid.c keyboard_counts: 1 On (the default, a keyboard beside a
+   controller), 0 Auto (the keyboard's controls and the Insert menu's keys count only while no controller is connected,
+   which stops Steam Input's Desktop layout doubling them on a Steam Deck in Desktop Mode), 2 Off. With no controller
+   connected the open menu keeps the keyboard whatever the row says, so Off can be undone without a mouse; mouse buttons
+   stay independent, and F1 and the enabled Insert shortcut always answer. The renderer's key intake asks the same member,
+   so gameplay and the menu answer by one rule (issue #1563). The existing option callback: no new member. 99 because 62 to
+   70, 80, 88 and 90 are taken by open pull requests and 93, 97 and 98 are main's) */
+enum { HOS_OPT_KEYBOARD = 99 };
 /* Audio output: 0 Auto, 1 Stereo, 2 5.1, 3 Mono. Only Mono averages final stereo output live. */
 enum { HOS_OPT_AUDIO_OUTPUT = 57 };
 /* (HOS_OPT_SPRINT_TOGGLE, 98: the Controls page's Toggle for Sprint, toggle_sprint=: 1, a press of Sprint's key or button
@@ -535,6 +543,13 @@ typedef struct MkwVkHost {
     /* (version 77, #2434) the game's settings not at their defaults, a line each, into out (cap bytes, NUL-ended): the bug
        report's "Changes from the defaults" (game/game.h game_settings_changed) */
     void (*game_settings_changed)(char *out, size_t cap);
+    /* (version 81, longshot) shared keyboard acceptance policy; mouse buttons stay independent. nn_hid.c's
+       keyboard_counts(): 1 On (a keyboard beside a controller), 0 Auto (only while no controller is connected), 2 Off -
+       gameplay's key() and the Insert menu's own key intake answer by the same rule (issue #1563) */
+    int (*keyboard_counts)(int key);
+    /* (version 81) Link's current world position, in game units (game/game.h game_turf_actor_position). Returns zero before
+       play and when the actor has not been updated recently. Independent of the active camera (#2772) */
+    int (*turf_actor_position)(float position[3]);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */
@@ -543,6 +558,14 @@ typedef struct MkwVkJitter {
 } MkwVkJitter;
 
 /* what the back end gives the executable: the rx_* functions (gpu/render/rx_nvn.h, rx_core) */
+typedef struct MkwVkTurfStats {
+    uint32_t blades, blade_budget;
+    uint32_t compute_groups, compute_limit;
+    uint32_t mesh_groups, mesh_limit;   /* busiest pool and hardware limit, native mesh or compute fallback */
+    uint32_t blade_demand, mesh_submitted, fade_power;
+    uint32_t mesh_trigger_groups;   /* workgroups that first activated automatic fade for these settings */
+} MkwVkTurfStats;
+
 typedef struct MkwVkRenderer {
     uint32_t version;
     int (*start)(void *hwnd);
@@ -639,6 +662,9 @@ typedef struct MkwVkRenderer {
     /* (version 79) the frame statistics a mod reads (game/settings_caps.h LsFrameStats, longshot/stats): detail (LS_STATS_*)
        is what the reader needs, measured from now while one asks within a second; 1 filled. Any thread: the stats' lock */
     int (*frame_stats)(LsFrameStats *out, int detail);
+    /* (version 81) the simulated turf around Link's statistics (#2772, MkwVkTurfStats): 1 filled. The control bridge's
+       turf_stats. Any thread */
+    int (*turf_stats)(MkwVkTurfStats *out);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

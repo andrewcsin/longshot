@@ -1079,13 +1079,8 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
             i.read_only.push(trust);
         }
     }
-    // (language.txt: made now from the game's template when it is not there, as the game's first start would: the rule
-    // gives that file alone, written in place, and must find it there)
-    let language = game.join(if i.organized { "config/language.txt" } else { "language.txt" });
-    if language.parent().is_some_and(Path::is_dir) {
-        prepare_file(&language, &crate::game_layout::language_template());
-    }
-    writable_file(&mut i, language);
+    // (no language.txt: the game's language is the settings' game_language= (#2794), and the game writes no language.txt;
+    // a leftover one from before is read with the game folder)
     for u in i.user_dirs.clone() {
         writable_file(&mut i, u.join("mouse_sens.txt"));
     }
@@ -1627,14 +1622,6 @@ mod tests {
         env_file_overlay(&mut env, "HOS_SAMPLE_FILE=/s/x\nHOS_SANDBOX=0\nLONGSHOT_SANDBOX_NOTE=x\n", true);
         assert_eq!(var(&env, "HOS_SAMPLE_FILE"), Some(OsStr::new("/s/x")));
         assert!(var(&env, "HOS_SANDBOX").is_none() && var(&env, "LONGSHOT_SANDBOX_NOTE").is_none());
-    }
-
-    #[test]
-    fn language_template_as_the_game_writes_it() {
-        let t = crate::game_layout::language_template();
-        assert!(t.starts_with("# The game's language.") && t.contains("\n\nen-US\n\n"));
-        assert!(t.contains("# es-419   Spanish (Latin America)\n") && t.contains("# zh-Hant  Chinese (Traditional)\n"));
-        assert_eq!(t.lines().filter(|l| l.starts_with("# ") && l.len() > 11).count(), 17);
     }
 
     #[test]

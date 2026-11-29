@@ -18,10 +18,10 @@ use std::path::{Path, PathBuf};
 
 /// What the game and the player write in a game folder, by its name there (a file, or a folder and all in it):
 /// `verify` never checks, repairs nor counts it as extra. The saves (`user/`), the mods (`mods/`, the mods' own
-/// cache), the settings (`settings.toml` and an older `longshot_options.ini`, `language.txt`, `longshot_env.txt`, the
+/// cache), the settings (`settings.toml` and an older `longshot_options.ini`, `longshot_env.txt`, the
 /// mouse's), the caches and logs the game makes (`cache/`, `logs/`, its bug reports), the performance statistics; in
 /// an organized folder, `config/` and `diagnostics/` (all of them under those).
-pub const USER_DATA: [&str; 19] = [
+pub const USER_DATA: [&str; 18] = [
     "config",
     "diagnostics",
     "user",
@@ -38,7 +38,6 @@ pub const USER_DATA: [&str; 19] = [
     "settings.toml.part",
     "settings.toml.unreadable",
     "longshot_env.txt",
-    "language.txt",
     "mouse_sens.txt",
     "saves-moved.txt",
 ];
@@ -269,7 +268,6 @@ mod tests {
             ("longshot_options.ini", b"[video]"),
             ("cache/longshot_programs.bin", b"programs"),
             ("logs/longshot_log.txt", b"log"),
-            ("language.txt", b"fr\n"),
             ("mods/a/mod.toml", b""),
         ] {
             std::fs::create_dir_all(out.join(rel).parent().unwrap()).unwrap();
@@ -296,11 +294,13 @@ mod tests {
     #[test]
     fn an_intact_folder_is_intact_and_the_player_s_data_is_excluded() {
         let (out, _) = built("verify-intact");
+        std::fs::write(out.join("language.txt"), b"fr\n").unwrap();
         let v = verify(&out, 4).unwrap();
         assert!(v.intact(), "{v:?}");
         assert_eq!(v.checked, 3);
-        assert!(v.extra.is_empty(), "{v:?}");
-        assert_eq!(v.excluded, ["cache/", "language.txt", "logs/", "longshot_options.ini", "mods/", "user/"]);
+        // (a leftover language.txt, a folder from before: no longer the player's, said as an extra and left as it is)
+        assert_eq!(v.extra, ["language.txt"], "{v:?}");
+        assert_eq!(v.excluded, ["cache/", "logs/", "longshot_options.ini", "mods/", "user/"]);
     }
 
     #[test]

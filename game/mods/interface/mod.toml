@@ -27,7 +27,7 @@ place = { tab = "gameplay", before = "bug_report", order = 400 }
 id = "menu_language"
 type = "choice"
 options = ["Auto (game's language)"]
-hints = ["Follows the game's language (language.txt in the game folder)."]
+hints = ["Follows the game's language."]
 choicesFrom = "menuLanguages"
 label = "Menu language"
 help = "The language of this menu."

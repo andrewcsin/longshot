@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xdb1a9b490134755b;
+pub const LAYOUT: u64 = 0xf0d3c007e3b6c412;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 128;
 
@@ -40,6 +40,7 @@ pub struct LsSettings {
     pub invert_camera_y: i32,
     pub camera_speed: i32,
     pub controller_in_background: i32,
+    pub keyboard: i32,
     pub stick_dead_zone: i32,
     pub stick_range: i32,
     pub vibration: i32,
@@ -122,6 +123,10 @@ pub struct LsSettings {
     pub dlss5_auto_mask: i32,
     pub dlss5_highlight: i32,
     pub dlss5_model: i32,
+    pub sim_turf_actor_renderer: i32,
+    pub sim_turf_actor_blades: i32,
+    pub sim_turf_actor_reach: i32,
+    pub sim_turf_actor_fade_start: i32,
     pub game_language: i32,
     pub menu_language: i32,
     pub menu_size: i32,
@@ -138,7 +143,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 112] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 117] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -159,6 +164,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 112] = [
     ("invert_camera_y", "int", &["host"], false),
     ("camera_speed", "int", &["host"], false),
     ("controller_in_background", "int", &["host"], false),
+    ("keyboard", "int", &["host"], false),
     ("stick_dead_zone", "int", &["host"], false),
     ("stick_range", "int", &["host"], false),
     ("vibration", "int", &["renderer", "host"], false),
@@ -238,6 +244,10 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 112] = [
     ("dlss5_auto_mask", "int", &["renderer"], false),
     ("dlss5_highlight", "int", &["renderer"], false),
     ("dlss5_model", "int", &["renderer"], true),
+    ("sim_turf_actor_renderer", "int", &["renderer"], false),
+    ("sim_turf_actor_blades", "int", &["renderer"], false),
+    ("sim_turf_actor_reach", "int", &["renderer"], false),
+    ("sim_turf_actor_fade_start", "int", &["renderer"], false),
     ("game_language", "language", &["renderer", "host"], true),
     ("menu_language", "int", &["renderer"], false),
     ("menu_size", "int", &["renderer"], false),
@@ -284,6 +294,7 @@ impl LsSettings {
             invert_camera_y: 0,
             camera_speed: 0,
             controller_in_background: 0,
+            keyboard: 0,
             stick_dead_zone: 0,
             stick_range: 0,
             vibration: 0,
@@ -366,6 +377,10 @@ impl LsSettings {
             dlss5_auto_mask: 0,
             dlss5_highlight: 0,
             dlss5_model: 0,
+            sim_turf_actor_renderer: 0,
+            sim_turf_actor_blades: 0,
+            sim_turf_actor_reach: 0,
+            sim_turf_actor_fade_start: 0,
             game_language: 0,
             menu_language: 0,
             menu_size: 0,
@@ -406,6 +421,7 @@ impl LsSettings {
             "invert_camera_y" => self.invert_camera_y = v,
             "camera_speed" => self.camera_speed = v,
             "controller_in_background" => self.controller_in_background = v,
+            "keyboard" => self.keyboard = v,
             "stick_dead_zone" => self.stick_dead_zone = v,
             "stick_range" => self.stick_range = v,
             "vibration" => self.vibration = v,
@@ -484,6 +500,10 @@ impl LsSettings {
             "dlss5_auto_mask" => self.dlss5_auto_mask = v,
             "dlss5_highlight" => self.dlss5_highlight = v,
             "dlss5_model" => self.dlss5_model = v,
+            "sim_turf_actor_renderer" => self.sim_turf_actor_renderer = v,
+            "sim_turf_actor_blades" => self.sim_turf_actor_blades = v,
+            "sim_turf_actor_reach" => self.sim_turf_actor_reach = v,
+            "sim_turf_actor_fade_start" => self.sim_turf_actor_fade_start = v,
             "game_language" => self.game_language = v,
             "menu_language" => self.menu_language = v,
             "menu_size" => self.menu_size = v,
@@ -526,6 +546,7 @@ impl LsSettings {
             "invert_camera_y" => self.invert_camera_y,
             "camera_speed" => self.camera_speed,
             "controller_in_background" => self.controller_in_background,
+            "keyboard" => self.keyboard,
             "stick_dead_zone" => self.stick_dead_zone,
             "stick_range" => self.stick_range,
             "vibration" => self.vibration,
@@ -604,6 +625,10 @@ impl LsSettings {
             "dlss5_auto_mask" => self.dlss5_auto_mask,
             "dlss5_highlight" => self.dlss5_highlight,
             "dlss5_model" => self.dlss5_model,
+            "sim_turf_actor_renderer" => self.sim_turf_actor_renderer,
+            "sim_turf_actor_blades" => self.sim_turf_actor_blades,
+            "sim_turf_actor_reach" => self.sim_turf_actor_reach,
+            "sim_turf_actor_fade_start" => self.sim_turf_actor_fade_start,
             "game_language" => self.game_language,
             "menu_language" => self.menu_language,
             "menu_size" => self.menu_size,

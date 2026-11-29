@@ -1,6 +1,6 @@
 [package]
 name = "sysmod-grass"
-description = "Grass, a system mod: the short grass blades' reach (gfx.programs), and each area's simulated turf"
+description = "Grass, a system mod: the short grass blades' reach (gfx.programs)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

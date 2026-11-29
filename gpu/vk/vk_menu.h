@@ -1,6 +1,7 @@
 // The Insert menu (vk_menu.cpp): options that apply while the game runs, kept in longshot_options.ini in the user folder
 // (vk_paths.h options_path, host/options_path.c).
 #pragma once
+#include <atomic>
 #include "auto_settings.h"
 
 #include "vk_internal.h"
@@ -29,7 +30,7 @@ struct Options {
     int hdr_white = 200;  // HDR paper white, nits (the picture's white)
     int hdr_peak = 1000;  // HDR peak brightness, nits (its brightest highlights)
     int hdr_contrast = 100;   // HDR contrast in percent around mid grey, as RenoDX grades it; 100 none (vk_framegen.cpp framegen_hdr)
-    int fps_cap = 0;      // (longshot) Frame rate cap: 0 60 (the console's), 90, 120, 144, 165, 240, 6 Uncapped (host/nn_vi.c: frame_rate_cap= at the start, then HOS_OPT_FPS_CAP in play)
+    int fps_cap = 0;      // (longshot) Game frame rate cap: -2 45, -1 30, 0 60, 1–5 90–240, 6 Uncapped (system/graphics frame_rate_cap; host/nn_vi.c)
     int resolution = 0;   // the 3D's (Render resolution): 0 Auto (the game's dynamic resolution), else a share of the output,
                           // 1..6 = 100%, 75%, 67%, 50%, 58%, 33% (upscaler_rows.h; the hook sites dynres.*, render.fixedScale*)
     int output_res = 0;   // the game's whole frame, docked: 0 its 2048x1152, then the sizes the screen offers (vk_menu.cpp outputs,
@@ -140,8 +141,8 @@ struct Options {
     int mute_background = 0;   // (longshot) no sound while another window has the focus (host/nn_audio.c: HOS_OPT_MUTE_BACKGROUND, 28)
     int pause_background = 0;  // (longshot) the game held while another window has the focus or it is minimised (system/gameplay's
                                // pause_in_background; host/background_pause.c, HOS_OPT_PAUSE_BACKGROUND 170)
-    int game_lang = 0;    // the game's language (vk_menu_i18n.h game_lang_code): language.txt's, not kept in the options file
-    int menu_lang = 0;    // this menu's language: 0 Auto (the game's own, language.txt), else the menu's languages[menu_lang - 1]
+    int game_lang = 0;    // the game's language at the next start (vk_menu_i18n.h game_lang_code): the settings' game_language (menu/language.cpp)
+    int menu_lang = 0;    // this menu's language: 0 Auto (the game's own), else the menu's languages[menu_lang - 1]
                           // (vk_menu_i18n.cpp). Saved as menu_language
     int mic = 1;          // (longshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
     int microphone_gain = 100; // software capture gain, 0..400%; leaves the system's input volume alone

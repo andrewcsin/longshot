@@ -73,6 +73,7 @@
 #include "menu/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
 #include "menu/bindings.h"   // (the Controls page's module, still used here: the grid, the options file, menu_tick)
 #include "menu/sprint.h"   // (the Sprint module's, still used here: the Controls page's Reset lays Sprint out again)
+#include "menu/sim_turf.h"
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
@@ -950,7 +951,8 @@ void menu_init() {
             *eq = 0;
             // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-builder writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
-            has_options |= strcmp(line, "compile_shaders") != 0;
+            // (and game_language=, which the launcher's Game language can write into a profile before the game ever started with it)
+            has_options |= strcmp(line, "compile_shaders") != 0 && strcmp(line, "game_language") != 0;
             // (#2434: the settings' lines are the game's, its snapshot's in the start pass: only the renderer's own here)
             has_output |= !strcmp(line, "output_res");
             if (!strcmp(line, "auto_for")) auto_for = strtoull(eq + 1, nullptr, 16);
@@ -986,6 +988,7 @@ void menu_init() {
     // start's defaults below go on them)
     if (have_first) apply_first_snapshot();
     first_start = !has_options;
+    sim_turf_init_options();   // (#2772: the turf around Link's renderer and values, menu/sim_turf.cpp)
     sync_transition_autosave();
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
     if (!has_output && !(handheld_env ? !env_value_off(handheld_env) : opts.handheld != 0)) {
@@ -1020,7 +1023,7 @@ void menu_init() {
     sync_framegen_target();
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
-    opts.game_lang = i18n::game_lang_index();   // (language.txt's, the language the game started in)
+    opts.game_lang = i18n::game_lang_index();   // (the settings' game_language, else the build's: the next start's)
     drs_publish_snapshot();
     menu_inited.store(true, std::memory_order_release);
 }
@@ -1713,6 +1716,7 @@ void menu_tick() {
         menu_output_rebuilt((uint32_t)(size >> 32), (uint32_t)size);
     enum { K_N = 18 };
     static bool held[K_N];
+    static bool held_ok[K_N];   // (its press was accepted: repeats follow an accepted hold, never a policy flip)
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
@@ -1726,14 +1730,31 @@ void menu_tick() {
     static const bool menu_scripted = getenv("RX_VK_MENU_SCRIPT") != nullptr;
     struct MicTick { bool focused; ~MicTick() { mic_test_tick(focused); } } mic_tick{mine || menu_scripted};
     bool press[K_N] = {};
+    bool keyboard_enabled[K_N] = {};
     for (int i = 0; i < K_N; i++) {
         const bool down = mine && (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
         const int queued = host && host->take_key_press ? host->take_key_press(keys[i]) : 0;
         // Read both keys even if one is disabled, so old presses cannot toggle the menu after a change.
         // (F1 always opens the menu; Menu shortcut's F1 only leaves Insert to an overlay)
-        const bool enabled = keys[i] != VK_INSERT || opts.menu_shortcut != 1;   // (Insert: all but F1 only)
+        // Drain queued events and track key edges even when the keyboard policy suppresses them (issue #1563):
+        // the same Auto/On/Off rule as gameplay's key(); F1 and the enabled Insert shortcut stay exempt.
+        const bool emergency = keys[i] == VK_INSERT || keys[i] == VK_F1;
+        const bool enabled = (keys[i] != VK_INSERT || opts.menu_shortcut != 1) &&
+                             (emergency || !host || host->version < 81 || !host->keyboard_counts || host->keyboard_counts(keys[i]));
+        keyboard_enabled[i] = enabled;
+        // A queued press carries the verdict of the moment the window made it: the window's thread records a press
+        // only when the row allowed it then (host/display.c WM_KEYDOWN), so the drain does not ask the row again: a
+        // pad hot-plugged between the press and this frame would otherwise swallow a press the player was allowed.
+        // The menu's own Insert-shortcut row still decides an Insert here. The polled path has no queue, so the check
+        // above is its event and enabled governs it.
         // (a queued press counts while the window has the focus; the control bridge's always: a test's windowed run)
-        press[i] = enabled && (host && host->take_key_press ? mkw_vk_key_press_counts(queued, mine) != 0 : down && !held[i]);
+        press[i] = host && host->take_key_press
+                       ? mkw_vk_key_press_counts(queued, mine) != 0 && (keys[i] != VK_INSERT || opts.menu_shortcut != 1)
+                       : keyboard_enabled[i] && down && !held[i];
+        // (issue #1563) whether this hold was accepted when it went down: a press refused then must not start repeating
+        // because a controller disconnected while the key stayed down (Auto's policy flipped under the hold)
+        // The polled down state can precede the window's queued press by a frame on Windows.
+        if (down && (!held[i] || press[i])) held_ok[i] = press[i];
         held[i] = down;
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }
@@ -1768,7 +1789,7 @@ void menu_tick() {
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         const int64_t t = prof_now();
         for (int i = 1; i <= 4; i++) {
-            const bool down = held[i] || (open_now.load() && (raw >> pads[i] & 1));
+            const bool down = (keyboard_enabled[i] && held[i] && held_ok[i]) || (open_now.load() && (raw >> pads[i] & 1));
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
             if (t >= next_repeat[i] && open_now.load()) {
@@ -2135,6 +2156,7 @@ int menu_capabilities(LsCapabilities* out) {
     if (fsr4_why() == FSR_OK && fsr4_lite_available()) bits |= LS_CAP_FSR4_LITE;   // (the FSR 4 model: ur::fsr4_model_shown)
     if (dlss5_offered()) bits |= LS_CAP_DLSS5;   // (DLSS 5 and its rows: menu/dlss5.cpp)
     if (dlss5_offered() && dlss5_model_offered()) bits |= LS_CAP_DLSS5_MODEL;   // (the DLSS 5 model's choice)
+    if (sim_turf_pools_available()) bits |= LS_CAP_SIM_TURF;   // (#2772: the simulated turf around Link, menu/sim_turf.cpp)
     out->has = bits;
     out->vendor = dev.props.vendorID;
     out->framegen_most = 8;   // (Frame generation's 8x: DLSS FG's own most is the row's line, framegen_capped)

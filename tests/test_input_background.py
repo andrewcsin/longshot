@@ -82,6 +82,8 @@ def main():
     constants += block(options, "enum { HOS_OPT_CHEAT_HEARTS") + ";\n"
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
     constants += block(api, "enum { HOS_OPT_SPRINT_TOGGLE") + ";\n"   # (Sprint's Toggle: the fixture's rx_option says off)
+    constants += block(api, "enum { HOS_OPT_KEYBOARD") + ";\n"
+    constants += "static volatile long pad_count_now;\n"
     constants += block(api, "enum { HOS_BIND_PAD") + ";\n"   # (the live input's !bind)
     constants += "int rx_option(int id, int otherwise);\n" + HOS_SETTING_C   # (the game's settings, by the rows' numbers)
     for name in ("STATE_SIZE", "NPAD_NO1", "ATTR_CONNECTED"):
@@ -149,7 +151,7 @@ static void game_setting_set(const char *key, int value) { (void)key; (void)valu
 static void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) { (void)connected; (void)buttons; (void)stick; }
 static void oc_track(uint64_t word) { (void)word; }   /* (the songs' note buttons, for game-core's ocarina: not these cases') */
 """
-    actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
+    actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int keyboard_counts("), block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],
         re.search(r"^static SRWLOCK tap_lock = SRWLOCK_INIT;\nstatic char tap_text\[256\];", hid, re.M).group(0),
         block(hid, "void hos_hid_tap("), block(hid, "static void host_taps(void) {"), block(hid, "static void stick_max("),

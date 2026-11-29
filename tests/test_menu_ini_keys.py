@@ -42,6 +42,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "debug_tools": "&opts.debug_tools",
     "drift_correction": "&opts.input_replay_sync",
     "descriptor_reuse": "&opts.descriptor_reuse",
+    "keyboard": "&opts.keyboard",   # (issue #1563: the Controls Keyboard row, Auto/On/Off)
     "disable_camera_centering": "&opts.disable_camera_centering",
     "discord_status": "&opts.discord",
     "dispatches_line": "&opts.fps_dev_show[3]",
@@ -83,15 +84,11 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "game_language": "&opts.game_lang",
     "game_speed": "&opts.realtime",
     "grass_distance": "&opts.grass_distance",
-    "sim_turf_density": "&values[1]",
-    "sim_turf_density_multiplier": "&multipliers[1]",
-    "sim_turf_fade_start": "&values[0]",
-    "sim_turf_fade_start_multiplier": "&multipliers[0]",
-    "sim_turf_far_power": "&values[3]",
-    "sim_turf_far_power_multiplier": "&multipliers[3]",
-    "sim_turf_global_multipliers": "&global",
-    "sim_turf_minimum_blades": "&values[2]",
-    "sim_turf_minimum_blades_multiplier": "&multipliers[2]",
+    "sim_turf_actor_blades": "&turf_density",
+    "sim_turf_actor_fade_start": "&turf_fade_start",
+    "sim_turf_actor_preset": "&turf_preset",
+    "sim_turf_actor_reach": "&turf_reach",
+    "sim_turf_actor_renderer": "&turf_renderer",
     "gpu_device": "&opts.gpu_device",
     "gpu_slot_waits_line": "&opts.fps_dev_show[8]",
     "handheld_profile": "&opts.handheld",
@@ -239,17 +236,9 @@ MOVED = {
     "&opts.hdr_peak": "game:HDR",
     "&opts.hdr_tonemap": "game:HDR",
     "&opts.debug_tools": "game:CHEATS",
-    # (the grass system mod: Grass distance, and the Simulated turf page's rows, which were gpu/vk/menu/sim_turf.cpp's)
+    # (the grass system mod: Grass distance. The Simulated turf page's rows around Link, #2772, are system/graphics' settings,
+    # an area mod's: the renderer's turf takes them from the game's snapshot, gpu/vk/menu/sim_turf.cpp)
     "&opts.grass_distance": "game:GRASS",
-    "&global": "game:GRASS",
-    "&multipliers[0]": "game:GRASS",
-    "&multipliers[1]": "game:GRASS",
-    "&multipliers[2]": "game:GRASS",
-    "&multipliers[3]": "game:GRASS",
-    "&values[0]": "game:GRASS",
-    "&values[1]": "game:GRASS",
-    "&values[2]": "game:GRASS",
-    "&values[3]": "game:GRASS",
     # (the FPS counter, #2434: the system mod fps-counter's, which draws it on the mods' UI from longshot/stats)
     "&opts.show_fps": "game:FPS_COUNTER",
     "&opts.fps_corner": "game:FPS_COUNTER",
@@ -279,9 +268,7 @@ GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement
                   "mark_position", "return_to_mark", "clock_hour", "set_time", "pouch_item", "pouch_change",
                   "change_quantity", "teleport_to", "teleport", "switch_age", "inventory_equipment", "inventory_items",
                   "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_more_upgrades",
-                  "inventory_amount",
-                  # (the grass system mod's Reset current area button)
-                  "sim_turf_reset_area"}
+                  "inventory_amount"}
 
 
 def fail(message):

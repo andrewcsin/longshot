@@ -7,6 +7,7 @@ pub mod dlss5;
 pub mod options;
 #[cfg(feature = "runtime")]
 pub mod service;
+pub mod sim_turf;
 
 /// Longshot's own area mods (`game/mods/<area>`): the declarations of the engine's settings, the renderer's and the
 /// host's, which the game owns (#2434). Each keeps its own keys.

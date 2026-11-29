@@ -752,6 +752,7 @@ impl Traveller {
             let mut p = lock(&PERF);
             p.map.clear();
             p.pose = None;
+            p.turf = None;
         }
         if loaded && let Some(map) = mgr.and_then(|m| m.text(layout::SEQ_CURRENT_BANC)).filter(|m| !m.is_empty()) {
             let age = match child {
@@ -765,8 +766,9 @@ impl Traveller {
                 log::info(&format!("map: {line}"));
                 let mut p = lock(&PERF);
                 p.map.clone_from(&line);
-                // (the pose is of the map before: the next update of Link's gives this one's)
+                // (the pose is of the map before: the next update of Link's gives this one's; the turf's place too)
                 p.pose = None;
+                p.turf = None;
                 self.logged = line;
             }
         }
@@ -861,6 +863,22 @@ impl Traveller {
             });
         lock(&PERF).pose = pose.map(|p| (p, now));
     }
+
+    /// Link's position for the renderer's simulated turf around him (#2772, `game_turf_actor_position`): at each of his
+    /// updates, whatever the camera; none for a value no place has (a stray read).
+    pub fn turf_actor(actor: u64) {
+        let now = host_sys::time::now_ns();
+        lock(&PERF).turf = read_pos(actor).map(|p| (p, now));
+    }
+}
+
+/// Link's position as the simulated turf around him follows it (#2772): fresh (updated within a second) and on a map;
+/// `None` before play, at the title, after a load until his next update.
+#[must_use]
+pub fn turf_actor_position() -> Option<[f32; 3]> {
+    let now = host_sys::time::now_ns();
+    let p = lock(&PERF);
+    p.turf.filter(|&(_, when)| !p.map.is_empty() && now - when < PERF_POSE_STALE_NS).map(|(pos, _)| pos)
 }
 
 fn with_nul(s: &str) -> Vec<u8> {
@@ -1585,9 +1603,11 @@ struct Perf {
     map: String,
     /// Link's position and the camera's yaw and pitch, and when.
     pose: Option<([f32; 5], i64)>,
+    /// Link's position for the simulated turf around him, and when (#2772: [`turf_actor_position`]).
+    turf: Option<([f32; 3], i64)>,
 }
 
-static PERF: Mutex<Perf> = Mutex::new(Perf { map: String::new(), pose: None });
+static PERF: Mutex<Perf> = Mutex::new(Perf { map: String::new(), pose: None, turf: None });
 static PERF_ON: AtomicBool = AtomicBool::new(false);
 
 /// The performance summary's place: the map line, and Link's pose when it is fresh and for that map.

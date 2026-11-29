@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 10000; ++i) fps_refresh();
     assert(fps_max() == expected && env_reads == 1 && ini_reads == 1);
     assert(hos_vi_native_interval(NULL, 2) == 2);
-    assert(present_interval == (expected == 30 ? 1 : 2));
+    assert(present_interval == (expected < 60 ? 1 : 2));   /* (30 and 45: their own display period, #1585) */
     if (expected == 30) assert(1000000000LL / fps_max() * present_interval == 33333333LL);
     if (!override) {
         chosen = 0; fps_refresh(); assert(fps_max() == 60);
@@ -98,13 +98,14 @@ int main(int argc, char **argv) {
                        check=True)
         for cap, env, expected in [(-1,"unset",30), (0,"30",30), (6,"30",30), (-1,"60",60),
                                     (-1,"120",120), (-1,"1000",1000), (-1,"0",60), (-1,"invalid",60),
-                                    (7,"unset",60), (-2,"unset",60)]:
+                                    (7,"unset",60), (-3,"unset",60), (-2,"unset",45), (-2,"45",45), (0,"45",45)]:
             for movie in ("unset", "0"):
                 subprocess.run([str(exe), str(cap), env, str(expected), movie], check=True)
-    # (#2434: the game owns the row; its file's values are the C's: -1 is 30, 0 is 60 (the default), 6 is Uncapped)
+    # (#2434: the game owns the row; its file's values are the C's: -2 is 45 (#1585), -1 is 30, 0 is 60 (the default),
+    # 6 is Uncapped)
     cap = setting("frame_rate_cap")
-    assert cap and cap.get("first") == -1 and cap.get("default") == 1 and cap["options"][0] == "30", cap
-    assert cap["options"][1].startswith("60") and cap["options"][7] == "Uncapped" and len(cap["options"]) == 8, cap
+    assert cap and cap.get("first") == -2 and cap.get("default") == 2 and cap["options"][:2] == ["45", "30"], cap
+    assert cap["options"][2].startswith("60") and cap["options"][8] == "Uncapped" and len(cap["options"]) == 9, cap
     assert "host" in cap.get("abi", []), "the host cannot read frame_rate_cap from the game's snapshot"
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     assert "next30" not in replay, "the 30 cap must not add a renderer limiter"

@@ -53,9 +53,17 @@ pub fn choose(profile: Option<&Path>, game: &Path, organized: bool, cwd: &Path) 
 }
 
 /// Whether `text` holds a setting of the player's: a `key=value` line other than `compile_shaders=` (which
-/// longshot-builder writes into a new folder before the game has started).
+/// longshot-builder writes into a new folder before the game has started) and `game_language=` (which a build or the
+/// launcher puts in the settings before the game has started with them, #2794).
 fn has_settings(text: &str) -> bool {
-    text.lines().any(|l| l.find('=').is_some_and(|eq| eq > 0) && !l.starts_with("compile_shaders="))
+    text.lines().any(|l| {
+        l.find('=').is_some_and(|eq| eq > 0) && !l.starts_with("compile_shaders=") && !l.starts_with("game_language=")
+    })
+}
+
+/// `text`'s last `game_language=` line, its line end cut (#2794).
+fn language_line(text: &str) -> Option<&str> {
+    text.lines().rev().find(|l| l.starts_with("game_language=")).map(str::trim_end)
 }
 
 /// The game folder's settings from before copied once into the settings folder's old file, where the game reads them
@@ -67,12 +75,30 @@ pub fn carry(file: &Path, profile: bool, game: &Path, organized: bool) {
     let Some(dir) = file.parent() else { return };
     let old = dir.join(if profile { "settings.ini" } else { "longshot_options.ini" });
     let empty = std::fs::read(file).map_or(true, |t| t.iter().all(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')));
-    if !empty || old.exists() {
+    // (an old file holding only the game's language, which a build puts there before the game ever started, is none: the
+    // copy comes, and the line is kept in it)
+    let chosen = match std::fs::read(&old) {
+        Ok(t) if has_settings(&String::from_utf8_lossy(&t)) => return,
+        Ok(t) => match language_line(&String::from_utf8_lossy(&t)) {
+            Some(line) => Some(line.to_owned()),
+            None => return, // (an old file there: never copied over)
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return,
+    };
+    if !empty {
         return;
     }
     let from = game.join(if organized { "config/settings.ini" } else { "longshot_options.ini" });
-    let Ok(text) = std::fs::read(&from) else { return };
+    let Ok(mut text) = std::fs::read(&from) else { return };
     if has_settings(&String::from_utf8_lossy(&text)) {
+        if let Some(line) = chosen {
+            if !text.is_empty() && !text.ends_with(b"\n") {
+                text.push(b'\n');
+            }
+            text.extend_from_slice(line.as_bytes());
+            text.push(b'\n');
+        }
         let _ = std::fs::create_dir_all(dir);
         let _ = crate::fsx::write_atomic(&old, &text);
     }
@@ -128,6 +154,11 @@ mod tests {
         std::fs::write(game.join("longshot_options.ini"), "compile_shaders=most\n").unwrap();
         carry(&file, true, &game, false);
         assert!(!ini.exists(), "compile_shaders= alone is no setting of the player's");
+        // (#2794: an old file with only the game's language a build put there is none: the copy comes, the line kept)
+        std::fs::write(game.join("longshot_options.ini"), "vsync=1\n").unwrap();
+        std::fs::write(&ini, "game_language=ja\n").unwrap();
+        carry(&file, true, &game, false);
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "vsync=1\ngame_language=ja\n");
         let _ = std::fs::remove_dir_all(&d);
     }
 

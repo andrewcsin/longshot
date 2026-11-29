@@ -129,11 +129,14 @@ impl OptionsDoc {
         out
     }
 
-    /// Whether the file has a setting's line: any `key=` but the builder's `compile_shaders=` (a folder whose file holds
-    /// only it is a first start, as the renderer's `has_options` said).
+    /// Whether the file has a setting's line: any `key=` but the builder's `compile_shaders=` and the launcher's
+    /// `game_language=` (a folder whose file holds only them is a first start, as the renderer's `has_options` said;
+    /// the launcher's Game language can write its line into a profile before the game ever started with it, #2794).
     #[must_use]
     pub fn has_options(&self) -> bool {
-        self.lines.iter().any(|l| matches!(l, Line::Pair { key, .. } if key != "compile_shaders"))
+        self.lines
+            .iter()
+            .any(|l| matches!(l, Line::Pair { key, .. } if key != "compile_shaders" && key != GAME_LANGUAGE_LINE))
     }
 }
 
@@ -166,6 +169,25 @@ pub enum Saved {
     /// with none) and its id (`audio_output_device_id=`, `fullscreen_monitor_id=`, `microphone_device=`,
     /// `gpu_device_id=`), empty for none.
     Device(i64, String),
+}
+
+/// The game's languages in the Game language row's order after its Auto (`gpu/vk/vk_menu_i18n.cpp` `kGameLangs`,
+/// `host/nn_applet.c` `languages`): the [`Codec::Language`] value `k` is the `k - 1`-th, 0 none chosen.
+pub const GAME_LANGUAGES: [&str; 16] = [
+    "en-US", "en-GB", "fr", "fr-CA", "de", "it", "es", "es-419", "pt-BR", "nl", "pl", "ru", "ja", "ko", "zh-Hans",
+    "zh-Hant",
+];
+
+/// The line the player's game language is kept in (#2794): `game_language=<code>` (`pt-BR`), the player's choice, which
+/// the host reads at the start (`host/nn_applet.c`) and the launcher's Game language writes for the profile too.
+pub const GAME_LANGUAGE_LINE: &str = "game_language";
+
+/// A `game_language=` line's language as the [`Codec::Language`] value: its code's place in [`GAME_LANGUAGES`] plus
+/// one, any case (`PT-br`), 0 for none or a code the game does not have.
+#[must_use]
+pub fn language_value(text: &str) -> i64 {
+    let code = text.split([' ', '\t']).next().unwrap_or("");
+    GAME_LANGUAGES.iter().position(|c| c.eq_ignore_ascii_case(code)).map_or(0, |i| i as i64 + 1)
 }
 
 /// The lines a device's codec keeps its id and its name in: (id's key, name's key or `None`).
@@ -249,6 +271,9 @@ pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, 
                     t.trim_end().clone_into(id);
                 }
             }
+            (Saved::Int(n), Codec::Language) => {
+                *n = doc.value_text(GAME_LANGUAGE_LINE).map_or(0, language_value);
+            }
             (Saved::Int(n), _) => {
                 if let Some(t) = doc.value_text(line) {
                     *n = held(d, atoi(t));
@@ -284,6 +309,10 @@ pub fn write_values(doc: &mut OptionsDoc, decls: &[SettingDecl], values: &BTreeM
             continue;
         }
         let line = match v {
+            // (the game's language by its code; none chosen, 0, leaves a line there as it is)
+            Saved::Int(n) if d.native.codec == Codec::Language => {
+                usize::try_from(*n - 1).ok().and_then(|i| GAME_LANGUAGES.get(i)).map(|c| (*c).to_owned())
+            }
             Saved::Int(n) => Some(n.to_string()),
             Saved::Size(w, h) => Some(format!("{w}x{h}")),
             Saved::Device(n, _) => d.native.codec.has_line().then(|| n.to_string()),
@@ -461,20 +490,33 @@ mod tests {
         assert_eq!(v["microphone"], Saved::Device(2, "USB Mic".into()));
         assert_eq!(v["gpu_device"], Saved::Device(1, "10de:2204".into()));
         assert_eq!(v["menu_size"], Saved::Int(3), "its first is 1: 1 to 3 as the file holds it");
-        assert_eq!(v["frame_rate_cap"], Saved::Int(-1), "30, its first");
+        assert_eq!(v["frame_rate_cap"], Saved::Int(-1), "30, after 45's -2, its first");
         assert_eq!(v["vsync"], Saved::Int(0), "no line: its default");
         assert_eq!(v["menu_shortcut"], Saved::Int(2), "its default, Insert, F1 or Esc");
         assert!(!v.contains_key("dynamic_resolution"), "views");
-        assert_eq!(
-            v["game_language"],
-            Saved::Int(0),
-            "no line: Auto, the snapshot's (the renderer writes language.txt)"
-        );
+        assert_eq!(v["game_language"], Saved::Int(0), "no line: none chosen, the build's language");
         let held = read_values(&OptionsDoc::parse("menu_size=9\nvsync=-4\nsharpness=1000\n"), &area_decls());
         assert_eq!(
             (&held["menu_size"], &held["vsync"], &held["sharpness"]),
             (&Saved::Int(3), &Saved::Int(0), &Saved::Int(100))
         );
+    }
+
+    #[test]
+    fn the_game_language_is_read_and_written_by_its_code() {
+        // (#2794: game_language=<code>, the host's at the next start: the value its place in the game's languages plus one)
+        let decls = area_decls();
+        let v = read_values(&OptionsDoc::parse("game_language=PT-br\n"), &decls);
+        assert_eq!(v["game_language"], Saved::Int(9), "pt-BR, any case");
+        assert_eq!(read_values(&OptionsDoc::parse("game_language=xx\n"), &decls)["game_language"], Saved::Int(0));
+        let mut doc = OptionsDoc::parse("vsync=1\n");
+        let mut values = read_values(&doc, &decls);
+        values.insert("game_language".into(), Saved::Int(13));
+        write_values(&mut doc, &decls, &values);
+        assert_eq!(doc.value_text("game_language"), Some("ja"));
+        values.insert("game_language".into(), Saved::Int(0));
+        write_values(&mut doc, &decls, &values);
+        assert_eq!(doc.value_text("game_language"), Some("ja"), "none chosen leaves the line as it is");
     }
 
     #[test]

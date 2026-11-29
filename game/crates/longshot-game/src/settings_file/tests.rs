@@ -139,3 +139,20 @@ fn a_choice_index_or_a_slider_value_out_of_range_is_left_out() {
     assert!(overrides(&s, &sharp, &[], &BTreeMap::new(), &mut bad).is_empty(), "past the slider's end");
     assert_eq!(bad.len(), 2, "{bad:?}");
 }
+
+#[test]
+fn the_game_language_is_kept_by_its_code_under_the_interface_mod() {
+    // (#2794: the player's choice of the game's language, game_language=<code>, which the host reads at the start and the
+    // launcher writes too: the code as it is, never a number)
+    let s = schema();
+    let doc = lines("game_language=pt-BR\n");
+    let text = write(&doc, &s, &BTreeMap::new());
+    let t: Table = text.parse().expect("TOML");
+    assert_eq!(t["system/interface"]["game_language"].as_str(), Some("pt-BR"), "{text}");
+    let back = read(&text, &s).expect("read");
+    assert_eq!(back.doc.value_text("game_language"), Some("pt-BR"));
+    assert!(
+        !lines("game_language=ja\ncompile_shaders=most\n").has_options(),
+        "the launcher's line alone: a first start"
+    );
+}

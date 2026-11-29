@@ -93,6 +93,11 @@ impl Schema {
                     by_line.insert(k.to_owned(), Owner { mod_id: mod_id.clone(), decl: None });
                 }
             }
+            if d.native.codec == Codec::Language {
+                // (the game's language, `game_language=<code>` (#2794): a line of its mod's, the code as it is)
+                by_line
+                    .insert(options_store::GAME_LANGUAGE_LINE.to_owned(), Owner { mod_id: mod_id.clone(), decl: None });
+            }
             let line = d.native.codec.binding_line(&d.key).unwrap_or_else(|| d.key.to_string());
             if d.native.codec.has_line() || d.native.codec == Codec::Binding {
                 for old in &d.renamed_from {

@@ -1,5 +1,5 @@
 /* nn::oe (applet), nn::account, nn::time, nn::pl, nn::err: what a game asks the system about itself.
-   The answers describe a docked console in English (HOS_LANGUAGE / language.txt: another language) with one user,
+   The answers describe a docked console in English (HOS_LANGUAGE / the settings' game_language: another language) with one user,
    "Player". */
 #include "hos.h"
 #include "hos_paths.h"
@@ -14,28 +14,36 @@
 #include <string.h>
 #include <time.h>
 #include <windows.h>   /* (the exe's folder; the browser build: the Microsoft C runtime's time functions) */
-#include "hos_atomic_file.h"   /* (language.txt's first write is whole or not at all) */
 
 static int64_t boot_ns;
 
 /* ---- nn::oe ------------------------------------------------------------------------------------------------- */
 HLE(_ZN2nn2oe10InitializeEv) { if (!boot_ns) boot_ns = hos_now_ns(); }
 HLE(_ZN2nn2oe17FinishStartupLogoEv) { hos_log("oe: startup logo finished"); }
-/* GetDesiredLanguage() -> settings::LanguageCode (char[8]) by value: the language the game shows. HOS_LANGUAGE, or language.txt
-   beside the exe: its first line that is not blank or a comment. The file is written on the first start, with the choices: the 16
-   languages in romfs/Mals. After SkyboundTotk PR 16 by sardigital. */
+/* GetDesiredLanguage() -> settings::LanguageCode (char[8]) by value: the language the game shows. HOS_LANGUAGE; else the player's
+   choice, game_language= in the settings (the game's line, hos_options_line: system/interface's Game language, which the Insert
+   menu and the launcher set for the profile, and longshot-builder seeds with the build's language when there is none, never
+   over a choice: game/crates/longshot-game options_store.rs Codec::Language, build-driver folder.rs put_language); else a
+   language.txt beside the exe that a build from before left and no build has moved into the settings yet (build-driver
+   folder.rs settle_language): its first line that is not blank or a comment; else English (US). No build writes
+   language.txt now, and the game writes none (the maintainer's call). The 16 languages in romfs/Mals. After SkyboundTotk PR 16
+   by sardigital. */
 static const struct { const char *code, *name; } languages[] = {
     {"en-US", "English (US)"},       {"en-GB", "English (UK)"},       {"fr", "French (France)"},     {"fr-CA", "French (Canada)"},
     {"de", "German"},                {"it", "Italian"},               {"es", "Spanish (Spain)"},     {"es-419", "Spanish (Latin America)"},
     {"pt-BR", "Portuguese (Brazil)"}, {"nl", "Dutch"},                {"pl", "Polish"},              {"ru", "Russian"},
     {"ja", "Japanese"},              {"ko", "Korean"},                {"zh-Hans", "Chinese (Simplified)"}, {"zh-Hant", "Chinese (Traditional)"},
 };
-/* language.txt's first text: the line to change and the codes to choose from (its length; cap or more when it did not fit) */
-static size_t language_template(char *text, size_t cap) {
-    size_t n = (size_t)snprintf(text, cap, "# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\nen-US\n\n");
-    for (size_t i = 0; i < sizeof languages / sizeof *languages && n < cap; i++)
-        n += (size_t)snprintf(text + n, cap - n, "# %-8s %s\n", languages[i].code, languages[i].name);
-    return n;
+static int ini_text(const char *key, char *out, size_t size);
+/* The settings' game_language, in the game's spelling, when it names a language the game has (any case): whether it does */
+static int chosen_language(char *out, size_t size) {
+    char text[80];
+    if (!ini_text("game_language", text, sizeof text)) return 0;
+    text[strcspn(text, " \t\r\n")] = 0;
+    for (size_t i = 0; i < sizeof languages / sizeof *languages; i++)
+        if (!_stricmp(text, languages[i].code)) return snprintf(out, size, "%s", languages[i].code), 1;
+    if (text[0]) hos_log("oe: the settings' game_language \"%s\" is not a language the game has: passed over", text);
+    return 0;
 }
 static const char *desired_language(void) {
     static char lang[8];
@@ -45,6 +53,8 @@ static const char *desired_language(void) {
     if (getenv("HOS_LANGUAGE")) {
         snprintf(want, sizeof want, "%s", getenv("HOS_LANGUAGE"));
         from = "HOS_LANGUAGE";
+    } else if (chosen_language(want, sizeof want)) {
+        from = "game_language in the settings";
     } else {
         char path[300] = "language.txt";
 #if !defined(__EMSCRIPTEN__)   /* (linux too: host/posix) */
@@ -77,10 +87,6 @@ static const char *desired_language(void) {
                 break;
             }
             fclose(f);
-        } else {   /* (written whole or not at all: half a template has no language line) */
-            char text[2048];
-            const size_t n = language_template(text, sizeof text);
-            if (n < sizeof text) hos_atomic_write(path, text, n);
         }
     }
     want[strcspn(want, " \t\r\n")] = 0;

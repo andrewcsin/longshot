@@ -5,7 +5,7 @@ and a scale stops there: a slider (unless it says "wraps") or a setting with "st
 has always gone round, 100% to 0%: it says so with wraps. The rows that stop are the ones that stopped before the menu
 was a model (vk_menu.cpp's stops_at_ends list then: Microphone gain, Aspect ratio, Mouse sensitivity, Vibration strength,
 Motion sensitivity X and Y, Volume, Camera speed, Field of view), the controller speaker's sliders, the Frame generation
-multiplier and the Simulated turf page's sliders (#2093): an area's four values and their four multipliers. (Render
+multiplier and the Simulated turf page's Density, Reach and Fade start sliders (#2772). (Render
 resolution stopped too while it was a slider; it is a choice of sizes now, Auto (dynamic) first.) Every mod's
 declarations are read (game/mods/*/mod.toml), and the settings service hands both flags to the menu mod.
 
@@ -21,9 +21,7 @@ from devtools import mod_manifest  # noqa: E402
 STOPS = {"microphone_gain", "pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphone_volume",
          "ultrawide", "mouse_sensitivity", "rumble_strength", "motion_sensitivity_x",
          "motion_sensitivity_y", "volume", "camera_speed", "field_of_view", "frame_generation_multiplier",
-         "sim_turf_fade_start", "sim_turf_density", "sim_turf_minimum_blades", "sim_turf_far_power",
-         "sim_turf_fade_start_multiplier", "sim_turf_density_multiplier", "sim_turf_minimum_blades_multiplier",
-         "sim_turf_far_power_multiplier",
+         "sim_turf_actor_blades", "sim_turf_actor_reach", "sim_turf_actor_fade_start",
          "dlss5_resolution", "dlss5_detail", "dlss5_colour", "dlss5_intensity", "dlss5_local_structure", "dlss5_local_tone",
          "dlss5_skin", "dlss5_highlight", "stick_range"}
 WRAPS = {"sharpness"}

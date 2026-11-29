@@ -44,6 +44,24 @@ pub unsafe extern "C" fn hos_perf_info(
     crate::host::version_text()
 }
 
+/// Link's world position, for the renderer's simulated turf around him (#2772: `game.h`'s `game_turf_actor_position`,
+/// `MkwVkHost.turf_actor_position`): 1 with x, y, z in `position` while he updates on a map, 0 before play and while he
+/// has not been updated for a second. Whatever camera is active. The renderer's thread.
+///
+/// # Safety
+///
+/// `position` writable for three floats, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_turf_actor_position(position: *mut f32) -> c_int {
+    let Some(p) = game_core::travel::turf_actor_position() else { return 0 };
+    if position.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), position, p.len()) };
+    1
+}
+
 /// Whether the opt-in performance sample tracks Link's pose; off clears it.
 #[unsafe(no_mangle)]
 pub extern "C" fn hos_perf_tracking(enabled: c_int) {

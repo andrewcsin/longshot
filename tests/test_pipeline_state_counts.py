@@ -13,13 +13,13 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT=Path(__file__).resolve().parents[1]
 
 def block(text, marker):
-    start=text.index(marker)
-    brace=text.index('{',start)
-    end=brace+1
-    depth=1
+    start = text.index(marker)
+    brace = text.index('{', start)
+    end = brace + 1
+    depth = 1
     while depth:
-        depth+=(text[end]=='{')-(text[end]=='}')
-        end+=1
+        depth += (text[end] == '{') - (text[end] == '}')
+        end += 1
     return text[start:end]
 
 def main():
@@ -34,10 +34,23 @@ def main():
                        block(text,'struct StateRec {')+';',block(text,'struct StateRec2 {')+';',
                        'static bool state_v1_portable(StateRec& r){return !r.mesh;}',
                        'static bool state_v2_resolve(const StateRec2&,StateRec&){return false;}',
+                       block(text,'bool scene_targets_rgba16f()'),
                        block(text,'std::vector<StateRec> state_list_read(')))
     fixture=r'''
 #define _CRT_SECURE_NO_WARNINGS 1
+#include <algorithm>
 #include <cstdio>
+#include "nvn_api.h"
+#include "longshot_env.h"
+static struct { int hdr = 0, hdr_tonemap = 0; } opts;
+#include <cstring>
+// (the game's settings' lines as vk_paths.h options_line gives them: the hdr system mod's hdr and hdr_tone_mapper, #2434)
+static bool options_line(const char* key, char* out, size_t cap) {
+    const int v = !std::strcmp(key, "hdr") ? opts.hdr : !std::strcmp(key, "hdr_tone_mapper") ? opts.hdr_tonemap : -1;
+    if (v < 0) return false;
+    std::snprintf(out, cap, "%d", v);
+    return true;
+}
 #include <cstring>
 #include <cstdint>
 #include <filesystem>
@@ -113,12 +126,12 @@ int main(int argc,char** argv) {
 }
 '''
     with tempfile.TemporaryDirectory(prefix='state-reader-counts-') as tmp:
-        folder=Path(tmp)
-        source=folder/'fixture.cpp'
-        exe=folder/'fixture.exe'
+        folder = Path(tmp)
+        source = folder / 'fixture.cpp'
+        exe = folder / 'fixture.exe'
         source.write_text(fixture,encoding='utf-8')
-        subprocess.run([args.cxx,'-std=c++20','-Wall','-Wextra','-Werror',str(source),'-o',str(exe)],check=True)
+        subprocess.run([args.cxx,'-std=c++20','-Wall','-Wextra','-Werror','-I',str(args.source/'gpu/render'),'-I',str(args.source/'gpu/vk/compat'),str(source),'-o',str(exe)],check=True)
         subprocess.run([str(exe),str(folder)],check=True)
 
-if __name__=='__main__':
+if __name__ == '__main__':
     main()

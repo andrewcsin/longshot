@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xdb1a9b490134755bull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xf0d3c007e3b6c412ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 128
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -36,6 +36,7 @@ typedef struct LsSettings {
     int32_t invert_camera_y;                 /* invert_camera_y (controls: host) */
     int32_t camera_speed;                    /* camera_speed (controls: host) */
     int32_t controller_in_background;        /* controller_in_background (controls: host) */
+    int32_t keyboard;                        /* keyboard (controls: host) */
     int32_t stick_dead_zone;                 /* stick_dead_zone (controls: host) */
     int32_t stick_range;                     /* stick_range (controls: host) */
     int32_t vibration;                       /* vibration (controls: renderer, host) */
@@ -118,6 +119,10 @@ typedef struct LsSettings {
     int32_t dlss5_auto_mask;                 /* dlss5_auto_mask (graphics: renderer) */
     int32_t dlss5_highlight;                 /* dlss5_highlight (graphics: renderer) */
     int32_t dlss5_model;                     /* dlss5_model (graphics: renderer, at the next start) */
+    int32_t sim_turf_actor_renderer;         /* sim_turf_actor_renderer (graphics: renderer) */
+    int32_t sim_turf_actor_blades;           /* sim_turf_actor_blades (graphics: renderer) */
+    int32_t sim_turf_actor_reach;            /* sim_turf_actor_reach (graphics: renderer) */
+    int32_t sim_turf_actor_fade_start;       /* sim_turf_actor_fade_start (graphics: renderer) */
     int32_t game_language;                   /* game_language (interface: renderer, host, at the next start) */
     int32_t menu_language;                   /* menu_language (interface: renderer) */
     int32_t menu_size;                       /* menu_size (interface: renderer) */
@@ -153,6 +158,7 @@ typedef struct LsSettings {
     X(invert_camera_y, "invert_camera_y") \
     X(camera_speed, "camera_speed") \
     X(controller_in_background, "controller_in_background") \
+    X(keyboard, "keyboard") \
     X(stick_dead_zone, "stick_dead_zone") \
     X(stick_range, "stick_range") \
     X(vibration, "vibration") \
@@ -214,6 +220,10 @@ typedef struct LsSettings {
     X(dlss5_auto_mask, "dlss5_auto_mask") \
     X(dlss5_highlight, "dlss5_highlight") \
     X(dlss5_model, "dlss5_model") \
+    X(sim_turf_actor_renderer, "sim_turf_actor_renderer") \
+    X(sim_turf_actor_blades, "sim_turf_actor_blades") \
+    X(sim_turf_actor_reach, "sim_turf_actor_reach") \
+    X(sim_turf_actor_fade_start, "sim_turf_actor_fade_start") \
     X(menu_language, "menu_language") \
     X(menu_size, "menu_size") \
     X(menu_theme, "menu_theme") \

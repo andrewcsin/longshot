@@ -74,7 +74,7 @@ MENU_SETTINGS(framegen_rows, "frame_generation_target", "frame_generation_by", "
     take_setting(opts.framegen_target, now.frame_generation_target, 0, 4);
     framegen_target_now.store(opts.framegen_target, std::memory_order_relaxed);
     take_setting(opts.framegen_by, now.frame_generation_by, 0, 2);
-    take_setting(opts.fps_cap, now.frame_rate_cap, -1, 6);
+    take_setting(opts.fps_cap, now.frame_rate_cap, -2, 6);   // (-2 45, -1 30, 0 60 ... 6 Uncapped: fps_stats.h)
     take_setting(opts.reflex, now.nvidia_reflex, 0, 2);
     take_setting(opts.antilag, now.amd_anti_lag_2, 0, 1);
     menu_antilag_changed(opts.antilag);

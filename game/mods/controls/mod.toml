@@ -146,6 +146,18 @@ abi = ["host"]
 place = { tab = "controls", before = "controls_page", order = 100 }
 
 [[settings]]
+id = "keyboard"
+type = "choice"
+options = ["Auto", "On", "Off"]
+default = 1
+label = "Keyboard"
+help = "Whether the keyboard's controls count. On reads them beside a controller. Auto ignores them while a controller is connected: set it on a Steam Deck played in Desktop Mode outside Steam, where Steam Input's Desktop layout sends the stick and the face buttons to the game as the arrow keys, Enter, Esc and Tab. Off ignores them too, except in the menu with no controller connected, so the row can still be changed. F1 and the enabled Insert shortcut always open and close the menu."
+store = "options"
+presetExempt = true
+abi = ["host"]
+place = { tab = "controls", before = "controls_page", order = 101 }
+
+[[settings]]
 id = "stick_dead_zone"
 type = "choice"
 options = ["Default (24%)", "5%", "10%", "15%", "20%", "30%"]

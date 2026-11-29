@@ -249,8 +249,9 @@ impl Profile {
         self.game.as_ref().map(|g| dir.join(g))
     }
 
-    /// The key of what of the profile decides the build (the copy as resolved, the upscalers, the language; never a
-    /// key it does not know), for profile folder `dir`. The copy's path is its canonical one: the same profile reached
+    /// The key of what of the profile decides the build (the copy as resolved, the upscalers; never a key it does not
+    /// know, nor the language: the settings' game_language=, which the game reads at its start, so a change needs no
+    /// build), for profile folder `dir`. The copy's path is its canonical one: the same profile reached
     /// by another path (a relative `--profile`, a symbolic link, a launcher's id against its folder) is the same key,
     /// not a rebuild.
     pub fn key(&self, dir: &Path) -> String {
@@ -259,9 +260,6 @@ impl Profile {
         ups.sort();
         let mut k = build_core::key::Key::new();
         k.text("game", &game.to_string_lossy()).text("upscalers", &ups.join(","));
-        if let Some(l) = &self.language {
-            k.text("language", l);
-        }
         k.hex()
     }
 }
@@ -657,7 +655,7 @@ pub fn check(
 ) -> Option<RebuildReason> {
     let now = stamp(profile, p, builder);
     let folder = game_folder(version, now.mods.as_deref());
-    rebuild_reason(&now, &folder, p.prepare_shaders, get)
+    rebuild_reason(&now, &folder, profile, p.prepare_shaders, get)
 }
 
 /// Why the game folder `folder` is not current for stamp `now`, or `None`. `prepare`: whether the profile has its
@@ -666,6 +664,7 @@ pub fn check(
 fn rebuild_reason(
     now: &Stamp,
     folder: &Path,
+    profile: &Path,
     prepare: bool,
     get: impl Fn(&str) -> Option<String>,
 ) -> Option<RebuildReason> {
@@ -690,7 +689,7 @@ fn rebuild_reason(
     let windows = program.extension().is_some_and(|e| e == "exe");
     let level = crate::folder::folder_compile_shaders(folder).unwrap_or(crate::CompileShaders::Most);
     let shaders_dir = program.parent().unwrap_or(folder);
-    if prepare && crate::shaders::would_prepare(shaders_dir, windows, level, get) {
+    if prepare && crate::shaders::would_prepare(shaders_dir, Some(profile), windows, level, get) {
         return Some(RebuildReason::Shaders);
     }
     None
@@ -727,7 +726,7 @@ pub fn ensure_built(
     let t = std::time::Instant::now();
     let current = stamp(profile, p, builder);
     let folder = game_folder(version, current.mods.as_deref());
-    let stale = force.or_else(|| rebuild_reason(&current, &folder, p.prepare_shaders, get));
+    let stale = force.or_else(|| rebuild_reason(&current, &folder, profile, p.prepare_shaders, get));
     checked(stale, t.elapsed());
     if let Some(why) = stale {
         let mut o = options_for(profile, p, current, folder).map_err(|e| e.to_string())?;
@@ -1146,7 +1145,10 @@ mod tests {
         off.write(&prof).unwrap();
         let back = Profile::read(&prof).unwrap().unwrap();
         assert_eq!((back.language.as_deref(), back.prepare_shaders), (Some("fr"), false));
-        assert_ne!(back.key(&prof), p.key(&prof), "the language decides the build");
+        // (the language is the settings' game_language=, which the game reads at its start: a change needs no build)
+        let mut lang = p.clone();
+        lang.language = Some("fr".into());
+        assert_eq!(lang.key(&prof), p.key(&prof), "the language does not decide the build");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

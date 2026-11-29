@@ -63,6 +63,7 @@ static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG cmp) { LON
 @@TEXT_ENUMS@@
 static int pastes;
 void hos_display_paste(void) { pastes++; }
+int hos_keyboard_counts(int key) { (void)key; return 1; }   /* (host/rx_backend.c's drain asks the keyboard policy: here it always counts) */
 @@CUT@@
 static int take(int focus, uint32_t *out) { return host_take_text(focus, out, 512); }
 int main(void) {
@@ -116,6 +117,7 @@ static int hos_text_focus(void) { return focused; }
 static int GetKeyState(int k) { return (k == VK_CONTROL ? ctrl : shift) ? -1 : 0; }
 static void paste_clipboard(int w) { (void)w; pastes++; }
 static void hos_text_put(uint32_t c) { last_key = c; keys++; }
+int hos_keyboard_counts(int key) { (void)key; return 1; }   /* (display.c's paste shortcut asks the keyboard policy: here it always counts) */
 static void keydown(uint32_t wp, intptr_t lp) {
     const int w = 0;
     @@WIN_KEYS@@

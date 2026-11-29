@@ -954,6 +954,14 @@ impl Services {
         if key.starts_with("dlss5") {
             self.dlss5_state(key, value, j);
         }
+        // (the simulated turf's preset: the one its rows match, else Custom, #2772: settings/sim_turf.rs)
+        if key == crate::settings::sim_turf::PRESET {
+            use crate::settings::sim_turf;
+            let preset = sim_turf::preset_of(&sim_turf::values(|k| self.row_value(k)));
+            j["value"] = json!(preset);
+            let name = usize::try_from(preset).ok().and_then(|p| sim_turf::PRESETS.get(p)).map_or("Custom", |p| p.0);
+            j["text"] = text_json(name);
+        }
         match key {
             DYNAMIC_RESOLUTION => self.dynamic_resolution_state(key, j),
             "test_vibration" => vibration_state(j, status),

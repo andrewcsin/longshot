@@ -58,6 +58,9 @@ static void set_fullscreen(int on) { fullscreen = on, fullscreen_set++; }
 static int hos_text_focus(void) { return 0; }
 static void text_key(const HosSdlEvent *e) { (void)e; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }   /* (the keys' part logs the bridge's presses: no log here) */
+/* (host/nn_hid.c's keyboard policy, #152: the keyboard counts here, On) */
+int hos_keyboard_counts(int key) { (void)key; return 1; }
+void hos_keyboard_note_dropped(void) {}
 
 @KEYS@
 

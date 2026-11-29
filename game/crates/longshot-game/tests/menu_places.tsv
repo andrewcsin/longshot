@@ -74,16 +74,6 @@ inventory_quest	system/cheats	debug		104	debug_tools
 inventory_more_upgrades	system/cheats	debug		105	debug_tools	
 inventory_amount	system/cheats	debug		106	debug_tools	
 grass_distance	system/grass	graphics	detail	0	anisotropic_filtering	
-sim_turf_global_multipliers	system/grass	sim_turf_settings		10		
-sim_turf_fade_start_multiplier	system/grass	sim_turf_settings		20		
-sim_turf_density_multiplier	system/grass	sim_turf_settings		30		
-sim_turf_minimum_blades_multiplier	system/grass	sim_turf_settings		40		
-sim_turf_far_power_multiplier	system/grass	sim_turf_settings		50		
-sim_turf_fade_start	system/grass	sim_turf_settings		20		
-sim_turf_density	system/grass	sim_turf_settings		30		
-sim_turf_minimum_blades	system/grass	sim_turf_settings		40		
-sim_turf_far_power	system/grass	sim_turf_settings		50		
-sim_turf_reset_area	system/grass	sim_turf_settings		70		
 text	system/discord	discord_settings		10		
 image	system/discord	discord_settings		20		
 imageText	system/discord	discord_settings		30		

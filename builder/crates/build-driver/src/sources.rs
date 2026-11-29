@@ -695,7 +695,7 @@ fn write_files(m: &Member<'_>, dir: &Path) -> Result<u64> {
 /// library the program carries beside the pack: [`carried_rust`]), the
 /// third-party code it compiles and the licences the game folder gets, the assets the finish makes its files from, and
 /// the SDK's mod tools the game folder carries (`sdk/tools/`: `sdk.rs`).
-pub const TREE: [&str; 15] = [
+pub const TREE: [&str; 18] = [
     "Cargo.toml",
     "Cargo.lock",
     "longshot-rs",
@@ -708,6 +708,9 @@ pub const TREE: [&str; 15] = [
     "assets/prompt_faces",
     "assets/longshot.png",
     "assets/longshot.ico",
+    "assets/longshot-window.png",
+    "assets/longshot-window.ico",
+    "assets/longshot-desktop.ico",
     "assets/addresses.ini",
     "LICENSE",
     "tools.lock",

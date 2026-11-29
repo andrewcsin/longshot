@@ -24,8 +24,8 @@ The launcher updates itself the same way. What changed in each version is on
 | An update keeps | An update replaces |
 |---|---|
 | Your saves | The game itself (`longshot-game.exe` or `longshot-game`, the renderer and their libraries) |
-| Your menu choices and controls (`settings.toml`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
-| `longshot_env.txt` | `language.txt`, written again with the game's language |
+| Your menu choices, the game's language you chose and your controls (`settings.toml`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
+| `longshot_env.txt` | |
 | Your profile, with its `mods` folder and its `profile.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
 | | `exefs_patches.txt`, the list of the mods' code patches the build applied |
 

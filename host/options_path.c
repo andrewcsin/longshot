@@ -132,7 +132,8 @@ void hos_options_choose(void) {
 const char *hos_options_file(void) { return file; }
 
 /* Whether the file at path has a setting of the player's: a key=value line other than compile_shaders= (longshot-builder writes
-   that one into a new folder before the game has started) */
+   that one into a new folder before the game has started) and game_language= (a build or the launcher's Game language puts that
+   one in the settings, maybe before the game has ever started with them, #2794) */
 static int has_settings(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -140,10 +141,50 @@ static int has_settings(const char *path) {
     int found = 0;
     while (!found && fgets(line, sizeof line, f)) {
         const char *eq = strchr(line, '=');
-        found = eq && eq != line && strncmp(line, "compile_shaders=", 16);
+        found = eq && eq != line && strncmp(line, "compile_shaders=", 16) && strncmp(line, "game_language=", 14);
     }
     fclose(f);
     return found;
+}
+
+/* The file at path's last game_language= line, its line end cut, into out ("" when it has none or cannot be read) */
+static void language_line(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, "game_language=", 14)) snprintf(out, cap, "%.*s", (int)strcspn(line, "\r\n"), line);
+    fclose(f);
+}
+
+/* from copied to to with line added after it, whole or not at all (host/hos_atomic_file.h): whether it is there */
+static int copy_adding(const char *from, const char *to, const char *line) {
+    FILE *f = fopen(from, "rb");
+    if (!f) return 0;
+    size_t cap = 1 << 16, n = 0;
+    char *text = (char *)malloc(cap);
+    for (size_t got; text && (got = fread(text + n, 1, cap - n, f)) > 0;) {
+        n += got;
+        if (n == cap) {
+            char *more = (char *)realloc(text, cap * 2);
+            if (!more) free(text), text = NULL;
+            else text = more, cap *= 2;
+        }
+    }
+    const int failed = ferror(f);
+    fclose(f);
+    const size_t k = strlen(line);
+    char *whole = text && !failed ? (char *)realloc(text, n + k + 2) : NULL;
+    if (!whole) {
+        free(text);
+        return 0;
+    }
+    if (n && whole[n - 1] != '\n') whole[n++] = '\n';
+    memcpy(whole + n, line, k), n += k, whole[n++] = '\n';
+    const int ok = hos_atomic_write(to, whole, n);
+    free(whole);
+    return ok;
 }
 
 /* Whether the file at path holds no settings: none there, or blanks alone (the sandbox makes the file empty before the game
@@ -174,8 +215,16 @@ void hos_options_carry(void) {
     done = 1;
     /* (where it is, for a report: longshot-builder share reads it from this line) */
     hos_log("options: the settings file is %s", file[0] ? file : "none (every setting at its default, nothing saved)");
-    /* (only into a profile with no settings of either form; beside the game the game reads the old file itself) */
-    if (!file[0] || !old_file[0] || !no_settings(file) || GetFileAttributesA(old_file) != INVALID_FILE_ATTRIBUTES) return;
+    /* (only into a profile with no settings of either form; beside the game the game reads the old file itself. An old file
+       with only the game's language, which a build puts there before the game ever started (#2794), is none: the copy comes,
+       and the line is kept in it) */
+    char chosen[256] = "";
+    if (!file[0] || !old_file[0] || !no_settings(file)) return;
+    if (GetFileAttributesA(old_file) != INVALID_FILE_ATTRIBUTES) {
+        if (has_settings(old_file)) return;
+        language_line(old_file, chosen, sizeof chosen);
+        if (!chosen[0]) return;
+    }
     char from[HOS_PATH_CAP];
     const size_t g = game_folder(from, sizeof from);
     if (!g || snprintf(from + g, sizeof from - g, "%s", hos_organized_build() ? "config/settings.ini" : options_name) >= (int)(sizeof from - g)) return;
@@ -199,7 +248,7 @@ void hos_options_carry(void) {
             return;
         }
     }
-    if (hos_atomic_copy_file(from, old_file)) {
+    if (chosen[0] ? copy_adding(from, old_file, chosen) : hos_atomic_copy_file(from, old_file)) {
         hos_log("options: the settings in %s were copied to %s, which the game reads into %s, where every build the profile "
                 "plays reads them now (the game folder's copy is no longer read, but for compile_shaders=)", from, old_file, file);
         return;

@@ -153,7 +153,7 @@ def stamp_current(out):
 # ---- host: gpu/vk/host_shaders/*_comp_spv.h ----
 
 HOST_DIR = VK / "host_shaders"
-HOST_SHADERS = ("astc_decoder", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d")
+HOST_SHADERS = ("astc_decoder", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d", "turf_population")
 HOST_TARGET_ENV = "vulkan1.1"   # (as Eden builds them)
 
 

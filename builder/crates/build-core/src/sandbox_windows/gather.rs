@@ -436,7 +436,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     let image = whole(a.image.as_deref(), &cwd);
 
     // (the files the game writes at the top of folders it may not write, made first: the settings, the profile's
-    // profile.json, the items journal, language.txt; and the profile's trust.json, which it reads)
+    // profile.json, the items journal; and the profile's trust.json, which it reads)
     let profile = env.get("LONGSHOT_PROFILE").map(PathBuf::from);
     let options = crate::settings_folder::choose(profile.as_deref(), Path::new(&game), organized, &cwd);
     crate::settings_folder::carry(&options, profile.is_some(), Path::new(&game), organized);
@@ -450,8 +450,6 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     prepare_file(mods_list.as_deref(), "{\n  \"mods\": []\n}\n");
     prepare_file(trust.as_deref(), "{\n  \"mods\": []\n}\n");
     prepare_file(plan::items_file(user.as_deref()).as_deref(), "");
-    let language = format!("{game}\\{}", if organized { "config\\language.txt" } else { "language.txt" });
-    prepare_file(Some(&language), &crate::game_layout::language_template());
 
     let save_dir = saves_of(&env);
     if save_dir.as_deref().is_some_and(|s| share_root(s) > 0) {

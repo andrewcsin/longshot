@@ -1,5 +1,6 @@
-// The languages (#1633, #2434): the game's (language.txt, the host's at the next start) and the Insert menu's, both the
-// game's settings (game/mods/interface: game_language, menu_language), taken from its snapshot here.
+// The languages (#1633, #2434): the game's (the settings' game_language=<code>, the player's own, which the host reads at the
+// next start: host/nn_applet.c, #2794) and the Insert menu's, both the game's settings (game/mods/interface: game_language,
+// menu_language), taken from its snapshot here.
 #include "menu_module.h"
 
 #include "vk_menu_i18n.h"
@@ -17,25 +18,17 @@ namespace mkwvk {
 MENU_SETTINGS(language_rows, "menu_language") {
     take_setting(opts.menu_lang, now.menu_language, 0, i18n::lang_count());
 }
-// The game's language: its setting's 0 is Auto (language.txt left as it is: the host's HOS_LANGUAGE, else
-// language.txt's, else en-US), k the k-th of the game's languages (i18n's k - 1). The start pass takes language.txt's as the
-// setting's when the two differ (the file was edited, or another build wrote it); a change is written to language.txt, the
-// host's at the next start, and one that cannot be written goes back to language.txt's
+// The game's language: its setting's 0 is none chosen (the build's language: a language.txt a build from before left, else
+// the one the game runs in), k the k-th of the game's languages (i18n's k - 1). The game keeps the choice as the settings'
+// game_language=<code> (game/crates/longshot-game/src/options_store.rs, Codec::Language), so an update or a rebuild keeps
+// it; the host reads it at the next start. The row shows the language the next start runs in
 MENU_SETTINGS(game_language, "game_language") {
-    const int saved = i18n::game_lang_index() + 1;   // (language.txt's, as the setting counts)
     const int v = std::clamp(now.game_language, 0, i18n::game_lang_count());
-    if (menu::starting()) {
-        opts.game_lang = saved - 1;
-        if (v != 0 && v != saved) hand_line("game_language", saved);
-        return;
+    if (v > 0 && i18n::set_game_language(v - 1)) {
+        if (!menu::starting() && opts.game_lang != v - 1)
+            logf("menu: the game language at the next start is %s (game_language in the settings)", i18n::game_lang_code(v - 1));
     }
-    if (v == 0 || v == saved) return;
-    if (i18n::set_game_language(v - 1)) {
-        opts.game_lang = v - 1;
-        return;
-    }
-    logf("menu: language.txt could not be written: the game language stays %s", i18n::game_lang_code(saved - 1));
-    hand_line("game_language", saved);
+    opts.game_lang = i18n::game_lang_index();
 }
 #endif
 

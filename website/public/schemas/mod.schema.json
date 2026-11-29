@@ -1705,7 +1705,8 @@
                 "laptop",
                 "fsr4Lite",
                 "dlss5",
-                "dlss5Model"
+                "dlss5Model",
+                "simTurf"
               ]
             },
             "type": "array"
@@ -1886,7 +1887,8 @@
               "laptop",
               "fsr4Lite",
               "dlss5",
-              "dlss5Model"
+              "dlss5Model",
+              "simTurf"
             ]
           },
           "notPickable": {

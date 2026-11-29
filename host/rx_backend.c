@@ -369,6 +369,7 @@ static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: t
 }
 int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
 int hos_sdl_gyro_status(void);   /* pad_sdl.c */
+int hos_keyboard_counts(int key);   /* nn_hid.c: shared menu/gameplay keyboard policy */
 static uint8_t *host_romfs_read(const char *rel, size_t *n, size_t limit) { return hos_romfs_read(rel, n, limit); }
 static void host_romfs_free(void *p) { free(p); }
 const char *hos_options_file(void);   /* options_path.c */
@@ -425,6 +426,9 @@ void hos_display_paste(void);   /* display.c, posix/display_sdl.c: the clipboard
 void hos_display_text_area(void);   /* (version 66, the same files: the input method's windows placed again, hos_text_area) */
 void hos_display_clipboard(void);   /* (version 66: the clipboard written, hos_clipboard_take) */
 enum { TEXT_QUEUE = 256 };
+/* Private queue tag, stripped before take_text returns. Clipboard delivery is
+   asynchronous: a controller's explicit paste must survive Keyboard Auto/Off. */
+#define TEXT_PASTED 0x80000000u
 static SRWLOCK text_lock = SRWLOCK_INIT;
 static uint32_t text_queue[TEXT_QUEUE];
 static unsigned text_first, text_n;
@@ -432,13 +436,21 @@ static volatile LONG text_focus;
 /* whether a field has the keyboard (the window's thread: whether to take text and editing keys) */
 int hos_text_focus(void) { return InterlockedCompareExchange(&text_focus, 0, 0); }
 /* a character typed (a Unicode code point) or HOS_TEXT_KEY | an editing key; dropped while no field has the keyboard, or when
-   the menu has not taken the last TEXT_QUEUE (it takes them at every frame) */
+   the menu has not taken the last TEXT_QUEUE (it takes them at every frame), or when the keyboard policy refused it AT THIS
+   EVENT. The refusal belongs at the event, not at the drain: the policy flips when a controller hot-plugs or unplugs, and
+   judging at the drain lost input the player was allowed (text typed before a pad connected, dropped mid-frame) while a
+   later unplug replayed presses that had been dropped (an old Enter or Escape). Pasted characters keep their source and
+   survive the row whatever it says: the controller's Paste asked for them, not the keyboard. */
 void hos_text_put(uint32_t c) {
     if (!hos_text_focus()) return;
+    if (!(c & TEXT_PASTED) && !hos_keyboard_counts(0)) return;
     AcquireSRWLockExclusive(&text_lock);
     if (text_n < TEXT_QUEUE) text_queue[(text_first + text_n++) % TEXT_QUEUE] = c;
     ReleaseSRWLockExclusive(&text_lock);
 }
+/* Clipboard characters keep their source until dequeue; keyboard paste shortcuts
+   check the policy before asking for the clipboard, controller paste does not. */
+void hos_text_paste(uint32_t c) { hos_text_put(c | TEXT_PASTED); }
 /* UTF-8 typed (SDL's text input) or pasted (first_line: up to its first line break), a character at a time; a broken
    sequence is left out */
 void hos_text_put_utf8(const char *s, int first_line) {
@@ -450,7 +462,7 @@ void hos_text_put_utf8(const char *s, int first_line) {
         while (more > 0 && got < more && ((unsigned char)*s & 0xc0) == 0x80) c = c << 6 | ((unsigned char)*s++ & 0x3fu), got++;
         if (more < 0 || got < more) continue;
         if (first_line && (c == '\n' || c == '\r')) break;
-        hos_text_put(c);
+        if (first_line) hos_text_paste(c); else hos_text_put(c);
     }
 }
 /* (version 66) the input method's composition, as the window's thread last had it (UTF-8; its caret in bytes, -1 its end) */
@@ -462,7 +474,11 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     int n = 0;
     AcquireSRWLockExclusive(&text_lock);
     if (focus == HOS_TEXT_OFF) text_n = 0, text_compose_n = 0, text_compose_caret = -1;
-    for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE) out[n] = text_queue[text_first];
+    /* (no policy filter here: what reached the queue was allowed at its own event, and a later flip of the row or a
+       controller hot-plug must neither lose it nor replay one that was refused at its event. Pasted characters carry
+       TEXT_PASTED through to the menu, which tells keyboard typing from the controller's Paste) */
+    for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE)
+        out[n] = text_queue[text_first] & ~TEXT_PASTED;
     ReleaseSRWLockExclusive(&text_lock);
     return n;
 }
@@ -626,6 +642,8 @@ static const MkwVkHost vk_host = {
     game_program_hooks, game_programs_seen,   /* (version 72, longshot: the mods' program hooks, game/game.h) */
     host_scene_rgba16f,                       /* (version 73, longshot: the scene buffer RGBA16F, host/nn_vi.c) */
     game_settings_changed,                    /* (version 77, #2434: the bug report's changed settings, game/game.h) */
+    hos_keyboard_counts,   /* (version 81, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
+    game_turf_actor_position,   /* (version 81, longshot: Link's place for the simulated turf, game/game.h, #2772) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -1132,6 +1150,9 @@ int rx_control_game_setting_set(const char *key, int value, HosControlSetting *o
         return 1;
     }
     return 0;
+}
+int rx_control_turf_stats(MkwVkTurfStats *out) {
+    return vk && vk->version >= 81 && vk->turf_stats && vk->turf_stats(out);
 }
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);

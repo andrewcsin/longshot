@@ -805,7 +805,7 @@ const fr = await read.text("ActorMsg/PouchContent.msbt", "Obj_Rupee_Blue_Name", 
   `_Alternative`, then `_Child` or `_Adult` taken off its end. Failing that, it is the label of the `Banc/` folder the
   map's files are in, so a boss's room is named by the place it is in. `null` when neither has a label: show the map's
   own name then.
-- **The language**: the game's own (`language.txt`, the Insert menu's Game language) unless you give one: an archive's
+- **The language**: the game's own (the Insert menu's Game language) unless you give one: an archive's
   code (`USen`, `EUen`, `EUfr`, `USfr`, `JPja`...) or a language (`en`, `en-GB`, `fr`, `fr-CA`, `es-419`, `pt-BR`,
   `zh-Hans`...). One the game has no archive of is `ArgumentError`.
 - **Each answers with a Promise**, at a later frame. The first read of a table, or of a language's texts, in a session

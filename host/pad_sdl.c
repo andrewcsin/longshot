@@ -32,7 +32,7 @@
 #include "deck_imu.h"
 #include "steam_pads.h"
 #include "sandbox.h"
-#include "pad_broker.h"   /* (a confined game's pads are the builder's, both systems: host/pad_remote.c) */
+#include "../game/game.h"   /* (game_builder_pads_remote: a confined game's pads are the builder's, builder_link/pads.rs) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -94,7 +94,7 @@ static SRWLOCK state_lock = SRWLOCK_INIT;
 static uint64_t state_buttons;
 static int32_t state_stick[4];
 static int state_count;
-/* A broker exchange can stall; readers must not keep using its last sample. */
+/* The builder's exchange can stall; readers must not keep using its last sample. */
 static int64_t state_sample_ns, motion_sample_ns;
 static int state_deck_builtin;   /* (longshot) the Deck's built-in controls gave gameplay input in that poll */
 static char state_name[128];   /* the first controller's name (host/prompts.c: the button prompts' Auto) */
@@ -136,7 +136,7 @@ static int pads_start(void) {
     /* Device access belongs to the builder (build_core::pads). WGI can enumerate a Switch Pro in an AppContainer without
        delivering its input, and Landlock gives the game no /dev/input: no local controller backend is started here.
        hos_sdl.c routes the poller's calls to the builder. */
-    if (hos_pad_broker_remote()) {
+    if (game_builder_pads_remote()) {
         hos_log("hid: controller support through the builder (the game is confined)");
         return 1;
     }
@@ -404,7 +404,7 @@ static int vib_force = -1;   /* HOS_RUMBLE_BACKEND, read once */
 /* RenHDrum for a pad of this kind: loaded (once) only for a pad it would play */
 static int vib_rh_for(int kind) {
     /* The builder's commands carry ordinary motors, not raw effects or device paths. */
-    if (hos_pad_broker_remote()) return 0;
+    if (game_builder_pads_remote()) return 0;
     if (vib_force == VIB_FORCE_HD || vib_force == VIB_FORCE_MOTORS || kind == VIB_PAD_OTHER) return 0;
     return rh_load();
 }
@@ -610,7 +610,7 @@ static void pads_poll(void) {
     if (vib_force < 0) vib_force = vibration_force(getenv("HOS_RUMBLE_BACKEND"));
     hos_sdl_pads_update();
         const int64_t now = hos_now_ns();
-        if (now >= next_scan || hos_pad_broker_remote()) {   /* new controllers (and ones that went away) */
+        if (now >= next_scan || game_builder_pads_remote()) {   /* new controllers (and ones that went away) */
             next_scan = now + 1000000000LL;
             for (int i = 0; i < MAX_PADS; i++)
                 if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
@@ -843,14 +843,14 @@ static void pads_poll(void) {
                 const int k = pads[status_pad].vib_kind;
                 st = vibration_status(k, vibration_say(pads[status_pad].vib, k, pads[status_pad].wireless, vib_rh_for(k),
                                                        mode));
-                if (hos_pad_broker_remote() && mode == VIB_MODE_AUTO && pads[status_pad].vib == VIB_MOTORS)
+                if (game_builder_pads_remote() && mode == VIB_MODE_AUTO && pads[status_pad].vib == VIB_MOTORS)
                     st = vibration_status(k, VIB_SAY_SANDBOX);
             }
             rx_option_set(HOS_OPT_VIBRATION_STATUS, st);
         }
         motion_poll(now, count);
         /* A sensor exchange can lose the session after the buttons were read. */
-        if (hos_pad_broker_remote()) for (int i = 0; i < MAX_PADS; i++)
+        if (game_builder_pads_remote()) for (int i = 0; i < MAX_PADS; i++)
             if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
                 b = 0; memset(s, 0, sizeof s); count = 0; break;
             }
@@ -933,7 +933,7 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
         CreateThread(NULL, 0, pad_main, NULL, 0, NULL);
         switch2_start_if_available();
 #else
-        if (hos_pad_broker_remote())
+        if (game_builder_pads_remote())
             CreateThread(NULL, 0, pad_main, NULL, 0, NULL);   /* (the builder's pads: no SDL of the game's pumped) */
         else if (hos_display_owns_sdl())
             InterlockedExchange(&pads_loaded, 1);   /* (the window's thread polls: hos_sdl_pads_pump) */
@@ -943,7 +943,7 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     }
     AcquireSRWLockShared(&state_lock);
     int fresh = 1;
-    if (hos_pad_broker_remote()) fresh = state_sample_ns && hos_now_ns() - state_sample_ns <= 100000000LL;
+    if (game_builder_pads_remote()) fresh = state_sample_ns && hos_now_ns() - state_sample_ns <= 100000000LL;
     const int n = fresh ? state_count : 0;
     if (fresh) *buttons |= state_buttons;
     for (int k = 0; k < 4; k++)
@@ -959,7 +959,7 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
 int hos_sdl_motion_history(HosMotionSample *out, int max) {
     AcquireSRWLockShared(&state_lock);
     int fresh = 1;
-    if (hos_pad_broker_remote()) fresh = motion_sample_ns && hos_now_ns() - motion_sample_ns <= 100000000LL;
+    if (game_builder_pads_remote()) fresh = motion_sample_ns && hos_now_ns() - motion_sample_ns <= 100000000LL;
     const int n = !motion_live || !fresh ? 0 : motion_count < max ? motion_count : max;
     for (int i = 0; i < n; i++) out[i] = motion_hist[(motion_head - i + HOS_MOTION_HISTORY) % HOS_MOTION_HISTORY];
     ReleaseSRWLockShared(&state_lock);

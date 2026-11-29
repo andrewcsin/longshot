@@ -34,6 +34,38 @@ pub(crate) mod frame;
 pub mod slots;
 /// (Windows) The confined game's files through the builder.
 pub mod files;
+/// The confined game's controllers through the builder.
+pub mod pads;
+
+/// game/game.h `game_builder_connect`: (Windows) the builder's main connection made and greeted, what it serves kept
+/// for [`pads::game_builder_pads_remote`]: 1 the builder serves this game, 0 not (no pipes, or no answer). Linux: 1 (the
+/// pads' connection says itself whether the builder serves them). Once, at the sandbox's start; later calls give the
+/// first's answer.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_connect() -> core::ffi::c_int {
+    static DONE: OnceLock<bool> = OnceLock::new();
+    let ok = *DONE.get_or_init(|| {
+        if !cfg!(windows) {
+            return true;
+        }
+        // (the main connection is held for the run: the builder sees the game's end close when it ends)
+        static MAIN: Mutex<slots::Conn> = Mutex::new(slots::Conn::new());
+        let mut c = MAIN.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(raw) = slots::slot_end(slots::MAIN) else { return false };
+        c.adopt(raw);
+        match c.hello(false, 3000) {
+            Some(serves) => {
+                pads::SERVES.store(serves, std::sync::atomic::Ordering::Release);
+                true
+            }
+            None => {
+                c.close();
+                false
+            }
+        }
+    });
+    core::ffi::c_int::from(ok)
+}
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
 pub const GAME_OPS: [&str; 21] = [
     "set_mods",

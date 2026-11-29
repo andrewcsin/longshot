@@ -605,6 +605,35 @@ enum {
 int game_builder_file(int op, uint32_t access, uint32_t share, uint32_t disp, uint32_t flags, const char *path,
                       const char *path2, uint8_t *out, size_t cap, size_t *out_n);
 #endif
+/* The builder's main connection made and greeted (Windows; Linux: nothing to make): 1 the builder serves this game, 0
+   not. At the sandbox's start (host/sandbox_windows.c, host/sandbox_linux.c), once */
+int game_builder_connect(void);
+
+/* ---- the confined game's controllers through the builder (builder_link/pads.rs; host/hos_sdl.c's pad calls when
+   game_builder_pads_remote says so). The poll thread alone (pad_sdl.c's), but game_builder_pads_remote: any thread.
+   A pad's handle is opaque, NULL none; a lost connection gives neutral input and a reconnect at most once a second */
+int game_builder_pads_remote(void);
+void game_builder_pads_update(void);
+int game_builder_pads_list(int32_t *ids, int *opens, int max);
+int game_builder_pad_virtual(int32_t id);
+void *game_builder_pad_open(int id);
+void game_builder_pad_close(void *pad);
+int game_builder_pad_connected(void *pad);
+int16_t game_builder_pad_axis(void *pad, int axis);
+int game_builder_pad_button(void *pad, int button);
+int game_builder_pad_has_sensor(void *pad, int type);
+int game_builder_pad_sensor_enable(void *pad, int type, int on);
+int game_builder_pad_sensor(void *pad, int type, float *data, int n);
+void game_builder_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
+/* (its name lives while the pad is open; the next poll may change it) */
+const char *game_builder_pad_name(void *pad);
+int32_t game_builder_pad_id(void *pad);
+int game_builder_pad_type(void *pad);
+uint16_t game_builder_pad_vendor(void *pad);
+uint16_t game_builder_pad_product(void *pad);
+uint64_t game_builder_pad_steam_handle(void *pad);
+int game_builder_pad_wireless(void *pad);
+
 /* Whether name matches a FindFirstFileExW pattern ('*' any run, '?' one character, ASCII case folded): 1 or 0 */
 int game_builder_file_match(const char *pattern, const char *name);
 

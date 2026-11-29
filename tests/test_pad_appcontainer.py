@@ -34,7 +34,7 @@ int confined, remote, initialized, wgi, calls, init_ok = 1;
 int switch2_calls;
 void hos_switch2_start(void) { switch2_calls++; }
 int hos_sandbox_confined(void) { return confined; }
-int hos_pad_broker_remote(void) { return remote; }
+int game_builder_pads_remote(void) { return remote; }
 void hos_sdl_hint(const char *key, const char *value) {
     if (!strcmp(key, "SDL_JOYSTICK_WGI")) {
         CHECK(!initialized);
@@ -44,11 +44,7 @@ void hos_sdl_hint(const char *key, const char *value) {
 }
 int hos_sdl_init(unsigned flags) {
     CHECK(flags == HOS_SDL_GAMEPAD);
-#ifdef _WIN32
-    CHECK(!remote && !wgi);
-#else
-    CHECK(!wgi);
-#endif
+    CHECK(!remote && !wgi);   /* (both systems: a confined game's pads are the builder's, game_builder_pads_remote) */
     initialized = 1;
     return init_ok;
 }
@@ -67,13 +63,8 @@ int main(void) {
       for (remote = 0; remote <= confined; remote++) {
         for (init_ok = 0; init_ok <= 1; init_ok++) {
             initialized = wgi = calls = 0;
-#ifdef _WIN32
             CHECK(pads_start() == (remote ? 1 : init_ok));
             CHECK(initialized == !remote);
-#else
-            CHECK(pads_start() == init_ok);
-            CHECK(initialized);
-#endif
             CHECK(!calls);
 #ifdef _WIN32
             switch2_calls = 0;

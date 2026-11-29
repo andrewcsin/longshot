@@ -62,3 +62,18 @@ pub fn restart_to_apply() -> bool {
         crate::fake::builder_request("restart_to_apply")
     }
 }
+
+/// Whether the sandbox confines this run (`hos_sandbox_confined`, host/sandbox.h): its pads are then the builder's.
+/// Any thread.
+#[must_use]
+pub fn confined() -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        unsafe { crate::ffi::hos_sandbox_confined() != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        false
+    }
+}

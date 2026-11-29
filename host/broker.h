@@ -9,11 +9,6 @@
 /* (the game, before the sandbox) mods' network routed to the builder (bnet_use_broker), and on Windows the builder's
    main connection made: 1 the builder serves the game. game_dir: unused (the builder knows it) */
 int hos_broker_launch(const char *game_dir);
-#ifdef _WIN32
-/* whether this process holds the builder's main connection; whether it was handed down (always: the builder made it) */
-int hos_broker_running(void);
-int hos_broker_adopted(void);
-#endif
 /* (a restart, host/hos_relaunch.c) envp as it is: nothing to hand down, the builder holds it all */
 char **hos_broker_exec_env(char **envp);
 

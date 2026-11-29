@@ -308,6 +308,7 @@ mod tests {
     fn its_place() {
         let p = std::path::Path::new("/p/ana");
         assert_eq!(path(p), p.join("trust.json"));
+        #[cfg(feature = "runtime")]
         assert_eq!(FILE, profile_mods::TRUST, "the profile's trust file is the game's rule's");
     }
 

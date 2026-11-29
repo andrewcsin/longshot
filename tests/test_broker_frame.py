@@ -80,6 +80,7 @@ char *game_package_manifest(const char *path) { (void)path; return NULL; }
 char *game_folder_manifest(const char *dir, int *found) { (void)dir; if (found) *found = 0; return NULL; }
 void game_free(void *p) { free(p); }
 int game_builder_open(const char *what) { (void)what; return -1; }
+int game_builder_perf_send(const char *path) { (void)path; return -1; }
 /* (host/broker_net.c's: the build's system mods' ipc patterns; none here) */
 int game_system_ipc(int i, const char **pattern) { (void)i, (void)pattern; return 0; }
 static char last_run[8192];

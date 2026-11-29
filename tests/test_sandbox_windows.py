@@ -580,7 +580,8 @@ def test_source():
     check("r.sid" not in revoke_all and "container_sid(false)" in revoke_all and "r.keep(&never(" in revoke_all,
           "sandbox-revoke takes the container's SID from its name, never the record's, and drops what the never list holds")
     client = block(broker, "int hos_broker_perf_send(const char *path) {")
-    check("side_request(BROKER_PERF_SEND" in client, "a summary's send waits on the side channel, never the game's")
+    check("game_builder_perf_send(" in client and "side_request" not in broker,
+          "a summary's send is the builder's (its channel's perf_send, on a thread of the builder's): no side channel")
     dbus = block(broker, "int hos_broker_dbus_proxy(char *out, size_t cap) {")
     check("HOS_BROKER_NOT_ON_WINDOWS" in dbus and "-1" not in dbus, "the session bus's filter: not on Windows, never 'no broker'")
 

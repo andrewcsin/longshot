@@ -18,23 +18,15 @@ Streamline, and RX_VK_FG_AUTO_DLSS=0 keeps Auto the renderer's own
 import argparse
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the test's folder off the path)
+from srccut import block  # noqa: E402
+
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    opening = text.index("{", start)
-    depth = 0
-    for at in range(opening, len(text)):
-        depth += text[at] == "{"
-        depth -= text[at] == "}"
-        if depth == 0:
-            return text[start:at + 1]
-    raise SystemExit("FAIL: unterminated block: " + marker)
 
 
 FIXTURE = r"""
@@ -84,7 +76,7 @@ int main(int argc, char** argv) {
         {60000, 30, 1, 2}, {60000, 30, 5, 2}, {59940, 30, 1, 2},          // (30 fps on 60 Hz: 2x)
         {144000, 30, 1, 2}, {144000, 30, 5, 4},
         {60000, 60, 1, 1}, {75000, 60, 5, 1}, {90000, 60, 5, 1}, {100000, 60, 5, 1},   // (2x does not fit)
-        {118000, 60, 5, 1},                                               // (not a /1.001 mode: 1)
+        {118000, 60, 5, 1}, {119400, 60, 5, 1},                           // (not a /1.001 mode: 1; the slack no wider)
         {119880, 60, 1, 2}, {119880, 60, 5, 2}, {120000, 60, 5, 2},      // (2x from 119.88 Hz)
         {143856, 60, 5, 2}, {144000, 60, 1, 2}, {165000, 60, 5, 2},
         {179820, 60, 1, 2}, {179820, 60, 5, 3}, {180000, 60, 5, 3},      // (3x from 179.82 Hz on an RTX 50)
@@ -186,7 +178,7 @@ def readers(framegen):
     if "if (framegen_now() == 1)" not in ready:
         raise SystemExit("FAIL: init's log line says Auto a frame a refresh at DLSS FG's multiplier too (framegen_now)")
     dlss = (ROOT / "gpu" / "vk" / "vk_dlss.cpp").read_text(encoding="utf-8")
-    inputs = block(dlss, "void dlss_fg_inputs(")
+    inputs = block(dlss, "void dlss_fg_inputs(VkCommandBuffer cmd,")
     if "if (framegen_now() < 2) return void(g.have_last = false);" not in inputs:
         raise SystemExit("FAIL: dlss_fg_inputs gives DLSS-G no depth and motion at Auto by DLSS FG (framegen_now < 2, "
                          "not the row's)")
@@ -207,9 +199,12 @@ def main():
     if "SW(RX_VK_FG_AUTO_DLSS, kill, bool," not in switches:
         raise SystemExit("FAIL: switches.def has no RX_VK_FG_AUTO_DLSS row")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    at = replay.find("framegen_auto_dlss_update();")
-    if at < 0 or replay.count("framegen_auto_dlss_update();") != 1 or at > replay.find("framegen_record(", at):
-        raise SystemExit("FAIL: vk_replay.cpp does not settle Auto's multiplier once a present, before framegen_record")
+    present = block(replay, "void do_present(")
+    at = present.find("framegen_auto_dlss_update();")
+    first_record = present.find("framegen_record(")
+    if replay.count("framegen_auto_dlss_update();") != 1 or at < 0 or first_record < 0 or at > first_record:
+        raise SystemExit("FAIL: vk_replay.cpp's do_present does not settle Auto's multiplier once a present, before "
+                         "its first framegen_record")
     readers(framegen)
     with tempfile.TemporaryDirectory(prefix="framegen-auto-dlss-") as tmp:
         src = Path(tmp) / "auto_dlss.cpp"

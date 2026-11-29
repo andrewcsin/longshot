@@ -59,7 +59,7 @@ fn new_out(cx: &BuilderCx<'_>, dir: &Path) -> Result<PathBuf> {
         let at = base.join(if k == 1 { name.clone() } else { format!("{name}-{k}") });
         if at.as_os_str().len() > OUT_MAX {
             return Err(Error::Failed(format!(
-                "{}: too long for the game's HOS_MOD_TESTS_OUT ({OUT_MAX} bytes at most): give --cache a shorter folder",
+                "{}: too long for the game's HOS_MOD_TESTS_OUT ({OUT_MAX} bytes at most): give LONGSHOT_CACHE a shorter folder",
                 at.display()
             )));
         }

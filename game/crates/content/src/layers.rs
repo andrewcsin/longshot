@@ -47,10 +47,20 @@ pub const OPENS_CAP: usize = 16384;
 /// Paths the set notes, at most: past that every path counts as opened (a reload offered too often, never one missed).
 pub const OPENS_MOST: u32 = (OPENS_CAP / 4 * 3) as u32;
 
-/// The key of a RomFS path ("UI/x.zs", no mount, no leading slash): in lower case (ASCII), '/' between its parts.
+/// The key of a RomFS path ("UI/x.zs", no mount, no leading slash): in lower case (ASCII), one '/' between its parts.
+/// The audio thread opens a stream as "Voice/Resource//Stream/x.bwav": a loose RomFS takes that, as Windows does, so a
+/// run of slashes keys as one and a mod's file is found the same.
 #[must_use]
 pub fn key(rel: &str) -> String {
-    rel.chars().map(|c| if c == '\\' { '/' } else { c.to_ascii_lowercase() }).collect()
+    let mut out = String::with_capacity(rel.len());
+    for c in rel.chars() {
+        let c = if c == '\\' { '/' } else { c.to_ascii_lowercase() };
+        if c == '/' && out.ends_with('/') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// FNV-1a 64 of a key: the opened paths' hash.
@@ -795,6 +805,13 @@ impl Layers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_run_of_slashes_keys_as_one() {
+        assert_eq!(super::key("Voice/Resource//Stream/X.bwav"), "voice/resource/stream/x.bwav");
+        assert_eq!(super::key("Voice\\\\Resource/\\Stream/x.bwav"), "voice/resource/stream/x.bwav");
+        assert_eq!(super::key("UI/x.zs"), "ui/x.zs");
+    }
+
     use super::*;
 
     fn add(b: &mut Builder<'_>, rel: &str, host: &str, layer: usize) -> Option<usize> {

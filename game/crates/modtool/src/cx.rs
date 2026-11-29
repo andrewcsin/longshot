@@ -1,7 +1,7 @@
 //! What the builder hands `mod`: its context ([`BuilderCx`]), the same for every command.
 //!
-//! The builder parses its own flags (`--profile`, `--output`, `--cache`) before the command's and passes the rest
-//! through untouched; it finds the profile, the game input and the version folder its usual way. `mod run` plays
+//! The builder parses its own flags (`--profile`, `--output`; the cache is LONGSHOT_CACHE's) before the command's and
+//! passes the rest through untouched; it finds the profile, the game input and the version folder its usual way. `mod run` plays
 //! through [`BuilderCx::play`], the builder's normal play path (the fast check, an update when needed, the start,
 //! crash and restart handling), with the mod's folder linked in as a dev mod.
 
@@ -52,7 +52,7 @@ pub struct BuilderCx<'a> {
     pub game_input: Option<PathBuf>,
     /// The game version's folder (the built game).
     pub version_dir: Option<PathBuf>,
-    /// The builder's cache folder (`--cache`): the mods installed from sources live in its `mods/` (fetched again by
+    /// The builder's cache folder (LONGSHOT_CACHE): the mods installed from sources live in its `mods/` (fetched again by
     /// their hash when missing), with the sources' indexes and the media. A profile's manual mods are its own
     /// `mods/` folder, never here.
     pub cache_dir: PathBuf,

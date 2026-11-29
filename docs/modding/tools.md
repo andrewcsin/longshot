@@ -7,7 +7,7 @@ compiler (oxc), script engine and package reader the game uses. Nothing needs No
 `Longshot.exe mod help` lists every command and its options.
 
 ```text
-Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [options]
+Longshot.exe [--profile DIR] [--output text|json] mod <command> [options]
 ```
 
 - `--profile DIR` is the launcher profile a command works on (`run`, `install`, `installed`, `add`...); the builder's
@@ -15,7 +15,7 @@ Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [o
   commands that only read (`installed`, `resolve`, `source list`, `search`, `tags`, `emulators`, `permissions`...)
   answer for a profile not set up yet, one whose `profile.json` names no game files: a launcher shows mods and sources
   before the player has chosen the game ([What the game will do](#what-the-game-will-do)).
-- `--cache DIR` is the builder's cache, where the mod store and the sources' listings are ([the mod
+- The builder's cache, where the mod store and the sources' listings are, is `LONGSHOT_CACHE`'s ([the mod
   store](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/reference/mod-store.md)).
 - `--output json` prints one JSON document and nothing else on stdout, for a launcher or an agent:
 

@@ -1,8 +1,8 @@
 //! `Longshot.exe mod <command>`: every mod tool, in the builder, on the game's own crates. Node is never needed to
 //! make, test, pack or install a mod.
 //!
-//! The builder parses its own flags (`--profile`, `--output`, `--cache`) and hands the rest to [`run`] with its
-//! context ([`BuilderCx`]). Each command is a module of `cmd`; they share:
+//! The builder parses its own flags (`--profile`, `--output`; the cache is LONGSHOT_CACHE's) and hands the rest to
+//! [`run`] with its context ([`BuilderCx`]). Each command is a module of `cmd`; they share:
 //!
 //! - [`args`]: a command's own arguments;
 //! - [`out`]: what it says, lines or one JSON document (`--output json`, for the launcher);
@@ -54,7 +54,7 @@ pub use error::Error;
 use out::Out;
 
 /// `mod help`'s text.
-pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json] [--cache DIR] mod <command> [options]
+pub const USAGE: &str = "usage: Longshot.exe [--profile DIR] [--output text|json] mod <command> [options]
 
   Making a mod:
     init [folder] [--id OWNER.NAME]     a new mod: manifest, src/main.ts, tsconfig.json, the API types

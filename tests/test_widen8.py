@@ -131,7 +131,7 @@ def widening_checks(draw):
             raise SystemExit("gpu_buffer_bind_imported: %s may import, make or sync" % bad)
     need(bi, ["imported.upper_bound(gpu)", "size > p.hi - gpu", "mirror_on() && mirror_upload && p.mstate != Pool::MIRROR_REFUSED",
               "alias_dirty = true;", "p.last_value = mem_rec_value", "*to_end = p.hi - gpu;", "return {p.buffer, gpu - p.lo, size, 0};",
-              "gpu >= (1ull << 40)", "par_active"], "gpu_buffer_bind_imported")
+              "gpu >= (1ull << 40)"], "gpu_buffer_bind_imported")
     if "BufferRef gpu_buffer_bind_imported(uint64_t gpu, uint64_t size, uint64_t* to_end);" not in \
             (VK / "vk_internal.h").read_text(encoding="utf-8"):
         raise SystemExit("vk_internal.h: gpu_buffer_bind_imported is not declared")

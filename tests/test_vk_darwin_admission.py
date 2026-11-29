@@ -96,6 +96,7 @@ PRELUDE = r'''
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_beta.h>
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -185,6 +186,7 @@ static void xess_instance_extensions(std::vector<const char*>&, const std::vecto
 static void dlssg_layer_instance_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}
 static bool dlssg_layer;
 static size_t without_layer;
+static const char* dlssg_instance_layer() { return nullptr; }
 static void* dlopen(const char* path, int) { loaded.emplace_back(path); return nullptr; }
 static void* GetProcAddress(void*, const char*) { return nullptr; }
 static void* LoadLibraryExA(const char* path, void*, unsigned flags) { loaded.emplace_back(path); loader_flags = flags; return nullptr; }
@@ -559,7 +561,7 @@ def main():
         tmp = Path(folder)
         src, exe = tmp / "admission.cpp", tmp / "admission.exe"
         src.write_text(fixture(args.source), encoding="utf-8")
-        command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
+        command = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-but-set-global",
                    "-Wno-missing-field-initializers", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(args.headers),
                    "-I" + str(args.source), str(src), "-o", str(exe)]
         if sys.platform == "darwin":

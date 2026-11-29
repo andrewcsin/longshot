@@ -516,6 +516,53 @@ class CommandPath(unittest.TestCase):
             session.log.assert_not_called()
             self.assertIn("copy and analysis", result["timing"])
 
+    def test_run_measures_from_after_the_menu_read(self):
+        # (the trace is written every 60 frames: right after the menu is read its last row can be older than the read, and
+        # the read's own frames were then measured. The window starts at the first row written after the read: review of
+        # #2797, L1)
+        import longshot_bridge
+        from tours import drive
+        with tempfile.TemporaryDirectory() as d:
+            p = plan()
+            p.update(folder=os.path.join(d, "runs"), warmup=0, seconds=10)
+            p["scene"].update(hour=None, age=None, dest=None)
+            p["sides"]["A"]["runtime"] = os.path.join(d, "rt")
+            os.makedirs(p["folder"])
+            pinned, log = os.path.join(d, "pinned"), os.path.join(d, "log")
+            for path, text in ((pinned, ""), (log, LOG)):
+                with open(path, "w") as f:
+                    f.write(text)
+            session = mock.Mock()
+            session.info.return_value = {"state": "running"}
+            session.stop.return_value = {"exit_code": 0, "log": log}
+            game = mock.Mock()
+            game.status.return_value = {"map": 1, "fresh": True, "event": False, "loading": False}
+            asked = [0]
+            def must(name, **kw):
+                if name == "option_get":
+                    asked[0] = 1
+                    return {"options": []}
+                return {}
+            game.must.side_effect = must
+            r0, r1, r2 = {"at_ns": "0", "ms": "50"}, {"at_ns": "1000000000", "ms": "50"}, {"at_ns": "10500000000", "ms": "50"}
+            def read_trace(path):
+                if not asked[0]:
+                    return [r0]
+                asked[0] += 1
+                return [r0] if asked[0] == 2 else [r0, r1] if asked[0] == 3 else [r0, r1, r2]
+            starts = []
+            real_window = ab.window
+            def window(rows, start, seconds):
+                starts.append(start)
+                return real_window(rows, start, seconds)
+            with mock.patch.object(longshot_bridge, "start_session", return_value=session), \
+                 mock.patch.object(drive, "Game", return_value=game), mock.patch.object(ab.time, "sleep"), \
+                 mock.patch.object(ab, "read_trace", side_effect=read_trace), mock.patch.object(ab, "settled", return_value=True), \
+                 mock.patch.object(ab, "window", side_effect=window), mock.patch.object(ab.shutil, "copyfile"):
+                result = ab.run_one(p, "A", 1, pinned)
+            self.assertNotIn("error", result)
+            self.assertEqual(starts, [1000000000])   # (r1, the first row written after the read; not r0, from before it)
+
     def test_run_reads_the_trace_where_the_game_writes_it(self):
         # (gpu/vk/vk_paths.h log_path: diagnostics/logs/ in a game folder longshot-builder organized, data/image.bin; logs/
         # in one it did not. Every run of an organized runtime failed "no frame trace" while the trace was there)

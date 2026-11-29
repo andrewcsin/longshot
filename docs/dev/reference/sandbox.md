@@ -85,7 +85,7 @@ a folder, a file or a device the rules do not give. Report it with both logs.
 A launcher profile (`LONGSHOT_PROFILE=<p>`, [profiles](profiles.md)) needs no rule of its own: the game sets the
 profile's switches before the sandbox looks, so `<p>/mods/` is read, `<p>/saves/` is the saves' folder (host/save_dir.h: its
 `save/`, `save-work/` and `modstore/` written, itself listed), `<p>/settings/` holds the settings file (the folder read alone: the builder writes the
-file, `settings_write`), `<p>/profile.json` is the list (read alone on Linux: its switches, order and grants are the builder's to write, the channel's `set_mods`; the Windows plan still writes it in place), and `<p>/trust.json` is the trust file (read; the builder
+file, `settings_write`), `<p>/profile.json` is the list (read alone: its switches, order and grants are the builder's to write, the channel's `set_mods`), and `<p>/trust.json` is the trust file (read; the builder
 narrows it). Nothing else of `<p>` is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a
 profile the settings' folder is the game folder's `settings/`, and there is no list, no trust file and no mods folder to grant. The source mods' store (the builder cache's
 `mods/`) has no switch naming it yet, so it has no read grant: a confined game could not read a source mod there.

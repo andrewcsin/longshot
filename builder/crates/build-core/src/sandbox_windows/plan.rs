@@ -43,7 +43,7 @@ pub struct Input {
     /// The game writes the settings' folder itself (no profile: the game folder's `settings\`, whose file is not the
     /// builder's to write): written; else (a profile's, whose file the builder's `settings_write` writes) read alone.
     pub settings_written: bool,
-    /// The profile's profile.json (the game side's loader writes its list of mods in place).
+    /// The profile's profile.json, read alone (its switches, order and grants are the builder's to write: set_mods).
     pub mods_list: Option<String>,
     /// The profile's trust.json: read, never written (the builder's `trust` keeps it).
     pub mods_trust: Option<String>,
@@ -301,7 +301,7 @@ pub fn plan(input: &Input) -> (bool, Grants) {
             "the settings' folder, read (the builder writes its file: settings_write)",
         );
     }
-    p.add(i, i.mods_list.as_deref(), Access::FileWrite, false, "the profile's profile.json, written in place");
+    p.add(i, i.mods_list.as_deref(), Access::FileRead, false, "the profile's profile.json, read (the builder writes it)");
     p.add(i, i.mods_trust.as_deref(), Access::FileRead, false, "the profile's trust.json, read (the builder writes it)");
     let items = items_file(i.user_dir.as_deref());
     p.add(i, items.as_deref(), Access::FileWrite, false, "the mods' items journal, written in place");
@@ -410,7 +410,8 @@ mod tests {
                 && p.find(r"C:\Games\Longshot\settings\settings.toml").is_none(),
             "the settings' folder written, never the file in place"
         );
-        assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\profile.json", Access::FileWrite));
+        assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\profile.json", Access::FileRead), "the builder writes it");
+        assert!(!has(&p, r"C:\Users\p\AppData\Roaming\Longshot\profile.json", Access::FileWrite));
         assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\trust.json", Access::FileRead), "trust.json read alone");
         assert!(has(&p, r"C:\Users\p\AppData\Roaming\Longshot\longshot_mod_items.txt", Access::FileWrite));
         assert!(has(&p, r"C:\Games\Longshot\language.txt", Access::FileWrite), "language.txt written in place");
@@ -461,7 +462,7 @@ mod tests {
     }
 
     /// A launcher profile's folder (tests/test_sandbox_profile.py): its mods\ read, its saves\ save tree written (the
-    /// folder itself listed), its settings\ folder read (the builder writes its file), its profile.json written in place, its trust.json read
+    /// folder itself listed), its settings\ folder read (the builder writes its file), its profile.json and its trust.json read
     /// alone, and nothing else of it.
     #[test]
     fn a_profile_is_granted_what_it_needs_and_no_more() {
@@ -498,7 +499,7 @@ mod tests {
             (r"\saves\save-work".into(), "write"),
             (r"\saves\modstore".into(), "write"),
             (r"\settings".into(), "read"),
-            (r"\profile.json".into(), "file-write"),
+            (r"\profile.json".into(), "file-read"),
             (r"\trust.json".into(), "file-read"),
             (r"\mods".into(), "read"),
         ];

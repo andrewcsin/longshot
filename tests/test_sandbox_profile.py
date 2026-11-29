@@ -1,7 +1,7 @@
 """Game-free: a launcher profile's folder (LONGSHOT_PROFILE=<p>, docs/dev/reference/profiles.md) is granted to the confined
 game as the profile needs it and no more: its mods/ read, its saves/ save tree written (save/, save-work/, modstore/, the
 folder itself listed), its settings/ folder read alone (the builder writes its file, the channel's settings_write), its
-profile.json read alone (the builder writes it: set_mods; Windows: written in place until its plan follows), its trust.json read alone (the builder
+profile.json read alone (the builder writes it: set_mods), its trust.json read alone (the builder
 writes it), and nothing else of <p>.
 
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
@@ -96,7 +96,7 @@ def test_windows():
     test = src[src.index("fn a_profile_is_granted_what_it_needs_and_no_more()"):]
     test = test[:test.index("\n    }\n")]
     want = {"\\saves": "file-read", "\\saves\\save": "write", "\\saves\\save-work": "write", "\\saves\\modstore": "write",
-            "\\settings": "read", "\\profile.json": "file-write", "\\trust.json": "file-read", "\\mods": "read"}
+            "\\settings": "read", "\\profile.json": "file-read", "\\trust.json": "file-read", "\\mods": "read"}
     found = dict(re.findall(r'\(r"([^"]+)"(?:\.to_owned\(\)|\.into\(\)), "([a-z-]+)"\)', test))
     check(found == want, "Windows: the builder's test of a profile's grants holds %s, not %s" % (found, want))
     check("assert_eq!(mine, want" in test and "p.dropped.is_empty()" in test,

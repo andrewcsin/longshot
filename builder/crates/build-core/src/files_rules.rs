@@ -9,6 +9,22 @@
 
 use crate::sandbox_windows::{Access, path_norm};
 
+/// The replies' results (host/broker_frame.h `BROKER_OK`, `BROKER_E_*`).
+pub mod result {
+    /// Done.
+    pub const OK: i32 = 0;
+    /// The request broke the form: the connection is dropped.
+    pub const FRAME: i32 = 1;
+    /// Not allowed.
+    pub const POLICY: i32 = 2;
+    /// Nothing there.
+    pub const NONE: i32 = 3;
+    /// A limit reached.
+    pub const BUSY: i32 = 4;
+    /// Tried, and it failed.
+    pub const FAILED: i32 = 5;
+}
+
 /// The ops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -187,7 +203,8 @@ pub fn norm(p: &str) -> Option<String> {
             i += 1;
         }
         // (the names as they came, UTF-8 kept whole, their doubled separators made one)
-        let head: String = String::from_utf8(p.as_bytes()[..i].iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect()).ok()?;
+        let head: String =
+            String::from_utf8(p.as_bytes()[..i].iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect()).ok()?;
         let mut out = collapse(&head);
         if out.len() < 5 || parts < 1 {
             return None;
@@ -295,7 +312,8 @@ impl Roots {
     pub fn of(&self, norm: &str) -> Option<usize> {
         let mut best: Option<(usize, usize)> = None;
         for (i, r) in self.0.iter().enumerate() {
-            let holds = if r.access.is_file() { under(norm, &r.path) && under(&r.path, norm) } else { under(norm, &r.path) };
+            let holds =
+                if r.access.is_file() { under(norm, &r.path) && under(&r.path, norm) } else { under(norm, &r.path) };
             if holds && best.is_none_or(|(_, n)| r.path.len() > n) {
                 best = Some((i, r.path.len()));
             }
@@ -397,7 +415,11 @@ pub fn decide(rs: &Roots, q: &Req) -> Result<Decision, Refused> {
         }
         2 | 7 => ok(0),
         3..=5 => {
-            if writes && !is_root { ok(0) } else { Err(Refused::Policy) }
+            if writes && !is_root {
+                ok(0)
+            } else {
+                Err(Refused::Policy)
+            }
         }
         6 => {
             if q.access > 1 || !writes || is_root {
@@ -421,7 +443,11 @@ pub fn final_ok(r: &Root, final_norm: &str) -> bool {
     if final_norm.is_empty() {
         return false;
     }
-    if r.access.is_file() { under(final_norm, &r.real) && under(&r.real, final_norm) } else { under(final_norm, &r.real) }
+    if r.access.is_file() {
+        under(final_norm, &r.real) && under(&r.real, final_norm)
+    } else {
+        under(final_norm, &r.real)
+    }
 }
 
 /// A token bucket of requests: [`BURST`] at once, [`PER_S`] more a second (`bfile_rate_take`).
@@ -460,7 +486,15 @@ mod tests {
 
     #[test]
     fn a_request_parses_back_and_a_broken_one_does_not() {
-        let q = Req { op: 6, access: 1, share: 0, disp: 0, flags: 0, path: r"C:\G\cache\a.tmp".into(), path2: r"C:\G\cache\a".into() };
+        let q = Req {
+            op: 6,
+            access: 1,
+            share: 0,
+            disp: 0,
+            flags: 0,
+            path: r"C:\G\cache\a.tmp".into(),
+            path2: r"C:\G\cache\a".into(),
+        };
         let b = q.put().unwrap();
         assert_eq!(Req::parse(&b), Some(q.clone()));
         assert!(Req::parse(&b[..HEAD - 1]).is_none() && Req::parse(&b[..b.len() - 1]).is_none());
@@ -485,9 +519,25 @@ mod tests {
         assert_eq!(norm("//nas/games/").as_deref(), Some(r"\\nas\games"));
         assert_eq!(norm(r"\\?\UNC\nas\games\a").as_deref(), Some(r"\\nas\games\a"));
         for bad in [
-            r"\\nas", r"\\nas\", r"games\x", r"\games\x", "C:games", r"C:\G\cache\..\image.bin", r"C:\G\..",
-            r"\\nas\games\..\other", r"C:\G\.\x", r"C:\G\cache\a.bin:evil", r"C:\G\cache.", r"C:\G\cache \x", r"C:\G\CON",
-            r"C:\G\cache\nul.txt", r"C:\G\com1", r"\\.\C:\x", r"\\.\pipe\longshot", r"C:\G\*", r"C:\G\a?b",
+            r"\\nas",
+            r"\\nas\",
+            r"games\x",
+            r"\games\x",
+            "C:games",
+            r"C:\G\cache\..\image.bin",
+            r"C:\G\..",
+            r"\\nas\games\..\other",
+            r"C:\G\.\x",
+            r"C:\G\cache\a.bin:evil",
+            r"C:\G\cache.",
+            r"C:\G\cache \x",
+            r"C:\G\CON",
+            r"C:\G\cache\nul.txt",
+            r"C:\G\com1",
+            r"\\.\C:\x",
+            r"\\.\pipe\longshot",
+            r"C:\G\*",
+            r"C:\G\a?b",
         ] {
             assert_eq!(norm(bad), None, "{bad}");
         }
@@ -496,7 +546,9 @@ mod tests {
         assert_eq!(final_form(r"\\?\C:\Games\Longshot\cache\a").as_deref(), Some(r"C:\Games\Longshot\cache\a"));
         assert_eq!(final_form(r"\\?\UNC\nas\games\a").as_deref(), Some(r"\\nas\games\a"));
         assert!(final_form(r"C:\x").is_none());
-        assert!(under(r"C:\Games\a", r"C:\games") && under(r"C:\Games", r"C:\Games") && !under(r"C:\Gamesx", r"C:\Games"));
+        assert!(
+            under(r"C:\Games\a", r"C:\games") && under(r"C:\Games", r"C:\Games") && !under(r"C:\Gamesx", r"C:\Games")
+        );
         assert_eq!((parent_len(r"C:\a\b"), parent_len(r"C:\a"), parent_len(r"\\n\s\x")), (4, 3, 5));
     }
 
@@ -518,7 +570,15 @@ mod tests {
         assert_eq!(rs.of(r"D:\Users\p\settings.toml"), Some(3), "a file root");
         assert_eq!(rs.of(r"D:\Users\p\list\x"), None, "not what a listed folder holds");
         assert_eq!(rs.of(r"D:\Games\Longshotx\a"), None, "a sibling with the root's prefix");
-        let q = |op, access, disp, flags, p: &str| Req { op, access, share: 7, disp, flags, path: p.into(), path2: String::new() };
+        let q = |op, access, disp, flags, p: &str| Req {
+            op,
+            access,
+            share: 7,
+            disp,
+            flags,
+            path: p.into(),
+            path2: String::new(),
+        };
         let (gr, gw) = (0x8000_0000u32, 0x4000_0000u32);
         let img = r"D:\Games\Longshot\image.bin";
         let cache = r"D:\Games\Longshot\cache\a.bin";
@@ -537,7 +597,11 @@ mod tests {
         assert_eq!(decide(&rs, &ren), Err(Refused::Policy), "out of the written root");
         assert!(final_ok(&rs.0[1], r"E:\Real\Longshot\cache\a.bin"));
         assert!(!final_ok(&rs.0[1], r"E:\Elsewhere\a.bin") && !final_ok(&rs.0[1], r"D:\Games\Longshot\cache\a.bin"));
-        assert!(final_ok(&rs.0[3], r"D:\Users\p\settings.toml") && !final_ok(&rs.0[3], r"D:\Users\p\x") && !final_ok(&rs.0[3], ""));
+        assert!(
+            final_ok(&rs.0[3], r"D:\Users\p\settings.toml")
+                && !final_ok(&rs.0[3], r"D:\Users\p\x")
+                && !final_ok(&rs.0[3], "")
+        );
     }
 
     #[test]

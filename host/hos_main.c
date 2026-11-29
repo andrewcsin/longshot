@@ -666,13 +666,13 @@ static void recover_writes(void) {
    value that is a path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can
    load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything but the
    sandbox's own switches (env_sandbox_own). */
-/* (longshot) HOS_SANDBOX, the broker's channel and notes: from the real environment only, never from a file, not even the one
+/* (longshot) HOS_SANDBOX, the builder's pipes and notes: from the real environment only, never from a file, not even the one
    HOS_ENV_FILE names (which may lie where a confined run writes): a run the sandbox confined (host/sandbox_linux.c,
    host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it a broker, through a file
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
     return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_HANDLES") ||
-           !strcmp(name, "LONGSHOT_BROKER_SERVE") ||
+           !strcmp(name, "LONGSHOT_SANDBOX_PLAN") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
            !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NEEDS") || !strcmp(name, "LONGSHOT_SANDBOX_BY_BUILDER") ||
@@ -978,7 +978,7 @@ static int started_by_builder(void) {
     if (bc_claim() == 1) return 1;
 #ifdef _WIN32
     if (hos_sandbox_in_container()) return 1;
-    if (getenv("LONGSHOT_BROKER_SERVE")) return 1;   /* (the broker the builder starts beside the confined game: broker.h) */
+    if (getenv("LONGSHOT_SANDBOX_PLAN")) return 1;   /* (the builder's plan-only run before the confined game's: sandbox_windows.c) */
     MessageBoxW(NULL,
                 L"This is a part of Longshot that can't be started by itself.\n\n"
                 L"Start Longshot with Longshot.exe, or from the Longshot Launcher.",
@@ -1073,11 +1073,11 @@ static int game_main(int argc, char **argv) {
     hos_options_choose();
 #ifdef _WIN32
     // doc: docs/dev/reference/sandbox.md#windows
-    /* (longshot) the process sandbox (host/sandbox_windows.c): every run, this process starts the game again inside an
-       AppContainer and stays outside as its broker, ending with its exit code (1); before the log is moved or anything starts
-       a thread, and after the settings file is chosen (it is granted). Inside the container it
-       connects to the broker (0). HOS_SANDBOX=strict that cannot confine ends the start here (-1). Not for the builder's
-       preparation, which runs no game; HOS_SANDBOX=0 turns it off */
+    /* (longshot) the process sandbox (host/sandbox_windows.c): the builder's plan-only run (LONGSHOT_SANDBOX_PLAN) says
+       the plan here and ends (1); before the log is moved, anything starts a thread or SDL, Vulkan or the image are loaded,
+       and after the settings file is chosen (it is granted). Inside the container it connects to the builder's pipes (0).
+       HOS_SANDBOX=strict that cannot confine ends the start here (-1). Not for the builder's preparation, which runs no
+       game; HOS_SANDBOX=0 turns it off */
     {
         user_dir_early(argc, argv);    /* (the saves' folder chosen and moved into before it is granted: %APPDATA%\Longshot) */
         (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */

@@ -56,13 +56,6 @@ static int failed;
 #define CHECK(name, cond) do { if (cond) printf("ok %s\n", name); else { printf("FAIL %s\n", name); failed = 1; } } while (0)
 
 /* (game/game.h's readers, the game side's Rust in the game: stand-ins) */
-int game_mod_id_valid(const char *id) { (void)id; return 0; }
-int game_manifest_net(const char *text, size_t len, const char *id, int system, void (*each)(void *, int, const char *), void *ctx) {
-    (void)text, (void)len, (void)id, (void)system, (void)each, (void)ctx;
-    return 0;
-}
-char *game_package_manifest(const char *path) { (void)path; return NULL; }
-char *game_folder_manifest(const char *dir, int *found) { (void)dir; if (found) *found = 0; return NULL; }
 void game_free(void *p) { free(p); }
 int game_builder_open(const char *what) { (void)what; return -1; }
 int game_builder_perf_send(const char *path) { (void)path; return -1; }
@@ -218,11 +211,10 @@ def main():
         tmp = Path(tmp)
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
-        # (the broker's network grants are held to the mods' own manifests, by the
-        # game side's readers: game/game.h's, stand-ins in the driver. Mods' network engine, host/broker_net.c, when it is
-        # in the tree: host/broker.c serves its channel then)
+        # (mods' network engine, host/broker_net.c, when it is in the tree: the in-process engine a run with no builder
+        # uses; the builder's own is builder/crates/net-broker)
         net = (ROOT / "host/broker_net.h").exists()
-        sources = [str(src), str(ROOT / "host/broker_grants.c")]
+        sources = [str(src)]
         sources += [str(ROOT / "host/broker_net.c")] if net else []
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", *(["-DBROKER_TEST_NET"] if net else []), "-O1",
                         "-Wall", "-Wextra", "-I", str(ROOT / "host"), *sources, "-o", str(exe), "-pthread", "-ldl"],

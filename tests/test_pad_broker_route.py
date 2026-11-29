@@ -22,7 +22,7 @@ def main():
     args = parser.parse_args()
     source = block((ROOT / 'host/hos_sdl.c').read_text(encoding='utf-8'), 'int16_t hos_sdl_pad_axis(')
     capability = block((ROOT / 'host/broker_windows.c').read_text(encoding='utf-8'), 'int hos_broker_has_pads(')
-    remote_init = block((ROOT / 'host/pad_broker_windows.c').read_text(encoding='utf-8'), 'static BOOL CALLBACK remote_init(')
+    remote_init = block((ROOT / 'host/broker_windows.c').read_text(encoding='utf-8'), 'static BOOL CALLBACK remote_init(')
     fixture = r'''
 #include <stdint.h>
 #include <stdio.h>

@@ -1,6 +1,6 @@
 """The Windows process sandbox's decisions (host/sandbox_win_plan.h; the builder starts the confined game,
-builder/crates/build-core/src/sandbox_windows.rs; host/sandbox_windows.c makes the plan and runs inside, host/broker_windows.c
-is its broker; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C parts built for this host, and the
+builder/crates/build-core/src/sandbox_windows.rs, and serves its files and pads; host/sandbox_windows.c makes the plan in a
+plan-only run and runs inside, host/broker_windows.c is the confined game's side; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C parts built for this host, and the
 sources read.
 
 - the start decision: HOS_SANDBOX's values (unset and 1: a game outside a container refuses to start, the builder starts it
@@ -18,13 +18,14 @@ sources read.
   that failed, the needs list;
 - host/broker_frame.h's Windows parts: a handle's value in a reply; what one ReadFile of a message-mode pipe says;
 - in the sources: the builder starts each process suspended with a handle list and the AppContainer with no capability,
-  puts the game in its job before it runs, makes each broker pipe itself (one instance, its owner's DACL, connected by the
-  builder), tries a start Windows could not load once more without extension points and writes logs\\longshot_sandbox.txt;
-  the game never starts itself confined and makes or names no pipe; the broker serves the builder's handles, impersonates
-  the game only to open a file it names and reverts at once; the client takes each handle once and reads each reply into a
-  buffer of the call's own; Windows' main() calls the sandbox after the settings file is chosen and before the log and
+  puts the game in its job before it runs, makes each of the game's pipes itself (one instance, its owner's DACL,
+  connected by the builder) and serves them, runs the plan-only run with none of them, tries a start Windows could not
+  load once more without extension points and writes logs\\longshot_sandbox.txt; the game never starts itself confined
+  and makes or names no pipe; there is no broker process and nothing impersonates the game; the builder's file service
+  opens a folder at a time, never through a link, and hands no more than the access decided; the client takes each
+  handle from the builder's list once and then from its reconnect, and reads each reply into a buffer of the call's own; Windows' main() calls the sandbox after the settings file is chosen and before the log and
   the game run's start; the sandbox's variables are refused from longshot_env.txt and have their rows;
-- with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the broker syntax-checked for
+- with LONGSHOT_MINGW set (llvm-mingw's folder), every Windows file of the sandbox and the game's side syntax-checked for
   x86_64-w64-mingw32.
 
     python -I -B tests/test_sandbox_windows.py [--cc gcc]
@@ -507,12 +508,20 @@ def test_source():
           "a process is started suspended, inheriting its handle list alone, its standard handles the builder's")
     check("EXTENSION_POINT_DISABLE" in start and "if s.no_extensions" in start,
           "the second try turns Windows' legacy extension points off")
-    confined = between(rs, "    fn confined(", "    /// The broker's output after its plan")
-    check(confined.index("adopt(game.as_raw_handle())") < confined.index("writeln!(pid_write") <
+    confined = between(rs, "    fn confined(", "    /// The connections the builder serves the confined game")
+    check(confined.index("adopt(game.as_raw_handle())") < confined.index("serving.serve(slot, server)") <
           confined.index("ResumeThread(thread.as_raw_handle()"),
-          "the game is put in the builder's job, its id given to the broker, then let go")
-    check(confined.index("plan.take(l)") < confined.index("grant(p, *a, &sid)") < confined.index("sid: Some(&sid)"),
-          "the broker's plan, then the grants, then the game")
+          "the game is put in the builder's job, its pipes served, then let go")
+    check(confined.index("plan_only(cmd") < confined.index("files.root(p, *a)") < confined.index("grant(p, *a, &sid)") <
+          confined.index("sid: Some(&sid)"), "the plan-only run, then the roots and the grants, then the game")
+    plan_run = between(rs, "    fn plan_only(", "    /// One confined start:")
+    check("pass: Vec::new()" in plan_run and "(crate::channel::ENV, None)" in plan_run and "sid: None" in plan_run and
+          "PLAN_ENV" in plan_run and "TerminateProcess" in plan_run,
+          "the plan-only run gets none of the builder's pipes or its channel, and is ended if it hangs")
+    files_rs = (ROOT / "builder/crates/build-core/src/files_windows.rs").read_text(encoding="utf-8")
+    check("FILE_OPEN_REPARSE_POINT" in files_rs and "DUPLICATE_CLOSE_SOURCE" in files_rs and "fn open_parent(" in files_rs and
+          "is_reparse(&next)" in files_rs and "opened_ok(r, &h, link_ok)" in files_rs,
+          "the builder's file service walks a folder at a time, never through a link, checks what it opened, then gives it")
     check("CreateProcessW" not in re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx, flags=re.S) and "start_confined" not in sbx and
           "relaunch(" not in sbx, "the game never starts itself or another process in the container")
     check("JOB_OBJECT_LIMIT_BREAKAWAY_OK" not in code, "nothing breaks away from the job")
@@ -541,19 +550,22 @@ def test_source():
     sandbox_start = block(sbx, "int hos_sandbox_start(int argc, char **argv) {")
     check("SBXW_REFUSE" in sandbox_start and "return -1;" in sandbox_start and 'getenv("HOS_SANDBOX")' in sandbox_start,
           "a game to be confined that the builder did not start in its container does not start")
-    check(sandbox_start.index("BROKER_WIN_SERVE_ENV") < sandbox_start.index("sbxw_decide(") and
-          "!in_app_container()" in sandbox_start, "the broker's mode only outside a container")
+    check(sandbox_start.index("SBXW_PLAN_ENV") < sandbox_start.index("sbxw_decide(") and
+          "!in_app_container()" in sandbox_start, "the plan-only run's mode only outside a container")
 
-    # (the broker: the handles the builder gave, one thread each)
-    main_ = block(broker, "int hos_broker_win_main(int argc, char **argv) {")
-    check("BROKER_WIN_SERVE_ENV" in main_ and "sbxw_handle_parse(" in main_ and "HANDLE_FLAG_INHERIT, 0" in main_ and
-          main_.index("hos_sandbox_broker_plan(") < main_.index("take_game()") < main_.index("CreateThread("),
-          "the broker serves the builder's handles, after its plan and once it has the game's process")
+    # (no broker process: the game's side only connects, and nothing acts as the game)
+    check("hos_broker_win_main" not in broker + sbx and "CreateThread(" not in broker and "BROKER_WIN_SERVE_ENV" not in broker + sbx,
+          "no broker process: the builder serves the game's pipes")
     check("ImpersonateLoggedOnUser(" not in broker and "ImpersonateNamedPipeClient(" not in broker,
-          "the broker never acts as the game: what the game names is the builder's (its save_download)")
-    slot = block(broker, "static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {")
-    check("BROKER_WIN_HANDLES_ENV" in slot and "InterlockedExchange(&taken[slot], 1)" in slot and "HANDLE_FLAG_INHERIT, 0" in slot,
-          "the game takes each of its pipe ends once, from the builder's handles, kept from what it starts")
+          "nothing acts as the game: what the game names is the builder's (its save_download)")
+    slot = block(broker, "static HANDLE slot_handle(int slot) {")
+    check("BROKER_WIN_HANDLES_ENV" in slot and "InterlockedExchange(&taken[slot], 1)" in slot and "game_builder_reconnect(" in slot,
+          "the game takes each of its pipe ends once from the builder's list, then from the builder's reconnect")
+    connect = block(broker, "static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {")
+    check("HANDLE_FLAG_INHERIT, 0" in connect, "the game's pipe ends are kept from what it starts")
+    serve_rs = between(rs, "    pub(crate) mod serve {", "    /// The grants added this start written to the record")
+    check("RECONNECTS_MAX" in serve_rs and "slot != PADS" in serve_rs and "T_FILE if slot == FILES" in serve_rs,
+          "the builder: the pads only on the pads' connection, the files only on the files', reconnects bounded")
     # (the reply's buffer is the call's own: each channel holds only its own lock)
     req = block(broker, "static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type,")
     req_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", req[req.index("{"):], flags=re.S)   # (the body, its comments out)
@@ -572,13 +584,13 @@ def test_source():
     at = win_main.index("hos_sandbox_start(argc, argv)")
     check(win_main.index("load_longshot_env();") < at and win_main.index("hos_options_choose();") < at,
           "the sandbox after longshot_env.txt and the settings file are chosen")
-    check("hos_sandbox_exit_code()" in win_main, "the broker's run ends with its own exit code")
+    check("hos_sandbox_exit_code()" in win_main, "the plan-only run ends with its own exit code")
     check("hos_sandbox_probe" not in main, "no probe at main's first line: the builder only starts the game again")
     rest = main[main.index("hos_sandbox_start(argc, argv);\n        if (sandbox < 0)"):]
     check(rest.index("longshot_log.txt") < rest.index("    game_init();"), "the sandbox before the log and the game side's start")
     allowed = block(main, "static int env_sandbox_own(const char *name) {")   # (env_line_allowed's and HOS_ENV_FILE's refusals)
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
-    for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_BROKER_SERVE",
+    for name in ("LONGSHOT_NUP_HANDLE", "LONGSHOT_SANDBOX_NEEDS", "LONGSHOT_BROKER_HANDLES", "LONGSHOT_SANDBOX_PLAN",
                  "LONGSHOT_SANDBOX_NOTE", "LONGSHOT_SANDBOX_USER"):
         check('"%s"' % name in allowed and "SW(%s," % name in table,
               "%s is refused from longshot_env.txt and has its row" % name)
@@ -588,7 +600,7 @@ def test_source():
     check(win_main.index("user_dir_early(argc, argv);") < at, "the saves' folder is chosen before the sandbox's plan")
     early = block(main, "static void user_dir_early(int argc, char **argv) {")
     check('getenv("LONGSHOT_SANDBOX_USER")' in early and "hos_sandbox_in_container()" in early,
-          "the confined game keeps the user folder the broker planned")
+          "the confined game keeps the user folder the plan chose")
     found = block(sbx, "static void found_of(int argc, char **argv, const char *game, Found *f) {")
     check("hos_user_dir && *hos_user_dir ? whole(hos_user_dir)" in found, "the plan takes the user folder the game chose")
     check('("LONGSHOT_SANDBOX_USER", plan.user.clone())' in confined, "the builder tells the confined game that user folder")
@@ -596,7 +608,7 @@ def test_source():
         net = (ROOT / "host/broker_net.c").read_text(encoding="utf-8")
         link = block(net, "BNetLink *bnet_link_open(void) {")
         check(link.index("routed()") < link.index("bnet_link_from_handle") < link.index("engine_new("),
-              "a confined game asks the broker for mods' network and never starts an engine of its own")
+              "a confined game asks the builder for mods' network and never starts an engine of its own")
 
 
 def test_mingw():
@@ -605,7 +617,7 @@ def test_mingw():
     if not clang or not clang.exists():
         print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
         return 0
-    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/broker_files_windows.c", "host/hos_file_windows.c"]
+    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/hos_file_windows.c"]
     files += ["host/broker_net.c"] if (ROOT / "host/broker_net.c").exists() else []
     for f in files:
         r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",
@@ -635,7 +647,7 @@ def main():
     test_source()
     syntax = test_mingw()
     print("PASS: %d checks of the Windows sandbox's start decision, ACL plan, grant record and note, and the "
-          "broker's Windows framing and open rule; the sources' order and limits%s" %
+          "Windows framing of the builder's pipes; the sources' order and limits%s" %
           (len(lines) - 1, "; %d Windows files syntax-checked" % syntax if syntax else ""))
 
 

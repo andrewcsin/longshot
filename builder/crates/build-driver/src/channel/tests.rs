@@ -138,6 +138,7 @@ fn hello_answers_the_version_the_builder_and_the_ops() {
             "save_download",
             "mods_watch",
             "net_channel",
+            "reconnect",
             "install"
         ])
     );

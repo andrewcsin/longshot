@@ -17,7 +17,9 @@
 //!
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`,
 //! `trust`, `perf_send` and `save_download` ([`crate::broker`]), and `mods_watch` (the profile's `mods/` and
-//! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]). Every other op is the hook's
+//! `profile.json` watched for the game: `mods_changed` events, [`crate::mods_watch`]), `net_channel` ([`crate::net`])
+//! and `reconnect` (Windows: the confined game's pads or files connection made again, build_core::sandbox_windows).
+//! Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
 //! the framing's rules, closes the channel), at
@@ -51,7 +53,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 11] = [
+pub const BUILT_IN: [&str; 12] = [
     "hello",
     "profile",
     "set_mods",
@@ -63,6 +65,7 @@ pub const BUILT_IN: [&str; 11] = [
     "save_download",
     "mods_watch",
     "net_channel",
+    "reconnect",
 ];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
@@ -449,6 +452,10 @@ pub fn serve_with(
                     shared.send(&Reply::of(Err(e)).line(Some(id)));
                 }
             }
+            "reconnect" => {
+                let r = Reply::of(reconnect(&args));
+                shared.send(&r.line(Some(id)));
+            }
             "save_download" => {
                 let r = Reply::of(shared.broker.save_download(&shared.cfg.passed, &args));
                 shared.send(&r.line(Some(id)));
@@ -518,6 +525,24 @@ pub fn serve_with(
     }
     shared.closed.store(true, Ordering::SeqCst);
     Served { restart_requested: shared.restart.load(Ordering::SeqCst), requests }
+}
+
+/// `reconnect` (Windows): a new connection for the confined game's pads or files (`args.slot`), whose last one dropped,
+/// its pipe end duplicated into the game (`"handle"`; build_core::sandbox_windows). Elsewhere refused: Linux's game has
+/// no such connection.
+fn reconnect(args: &Value) -> Result<Value, OpError> {
+    let slot = args.get("slot").and_then(Value::as_str).unwrap_or("");
+    #[cfg(windows)]
+    {
+        build_core::sandbox_windows::reconnect(slot)
+            .map(|h| json!({ "handle": h }))
+            .map_err(|e| OpError::new("refused", e))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = slot;
+        Err(OpError::new("refused", "reconnect is the Windows sandbox's"))
+    }
 }
 
 /// `net_channel`: a channel of the builder's net engine for the game ([`crate::net`]), answered here (Linux its end

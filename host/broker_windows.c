@@ -1,32 +1,24 @@
-/* (longshot, Windows) The broker on Windows (broker.h, docs/dev/reference/sandbox.md#windows): the game's program, started
-   unconfined by the builder beside the confined game (build_core::sandbox_windows, hos_broker_win_main), in its job. It
-   holds what the confined game may not, and ends once the game and every client of it have. The messages are
-   host/broker_frame.h's, one to a message of a message-mode pipe pair the builder made (four: the game's main, side,
-   pads and files connections, no name another process could open); what Linux hands beside a message is a handle duplicated into the client (broker_frame.h says which).
+/* (longshot, Windows) The confined game's side of what the builder serves it (broker.h, docs/dev/reference/sandbox.md#windows).
+   There is no broker process: the builder (build_core::sandbox_windows) made three message-mode pipe pairs before it
+   started the game, kept their server ends and passed the game theirs in its handle list alone (no name another process
+   could open), listed in LONGSHOT_BROKER_HANDLES ("<main>,<pads>,<files>"). The messages are host/broker_frame.h's, one to a
+   message:
+   - the main connection: the greeting alone (BROKER_HELLO), which says what the builder serves (BROKER_PADS, BROKER_FILE);
+   - the pads connection: one session of up to eight SDL gamepads, a bounded snapshot each poll and the sensor and motor
+     commands (pad_broker.h; build_core::pads, SDL3 in the builder); no paths, device handles, raw reports, keyboard or
+     mouse access;
+   - the files connection: BROKER_FILE, a file of the sandbox's roots opened, listed, made, removed or renamed by the
+     builder as the player, a handle duplicated into this process (host/hos_file_windows.c asks; build_core::files_windows).
+   A pads or files connection that dropped is made again by the builder's `reconnect` (game/game.h game_builder_reconnect),
+   at most once a second.
 
-   What it does is limited by what it takes, as Linux's (host/broker.c):
-   - (a link, a log or a bug report to open: the builder's `open`, build_driver::broker)
-   - mods' network and local IPC: a message-mode pipe pair on which host/broker_net.c's engine is served on a thread of its
-     own (WinHTTP; a local endpoint's named pipe opened here), one at a time (a build without the engine answers
-     BROKER_E_NONE);
-   - (the trust file's narrowing: the builder's `trust`, build_driver::broker)
-   - (a performance summary: the builder's `perf_send`, build_driver::broker)
-   - (a download: the builder's `save_download`, which duplicates the game's file handle out of its process)
-   - controllers: one session of up to eight SDL gamepads, bounded snapshots and sensor/motor commands
-     (pad_broker.h); no paths, device handles, raw reports, keyboard or mouse access.
-   Only the game is served: the builder gave it the pipes' other ends, in its handle list alone, and told this process its
-   id.
-
-   The client's side (the confined game) is here too: hos_broker_launch connects to the pipe
-   LONGSHOT_BROKER_HANDLES names (the ends of the pipes the builder made). */
+   Links, a performance summary, a download and mods' network are the builder's ops over the game's channel (game/game.h
+   game_builder_*). */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <objbase.h>
-#include <sddl.h>
-#include <shellapi.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,30 +27,13 @@
 #include "broker.h"
 #include "../game/game.h"    /* (game_builder_*: the builder's ops, over the game's channel) */
 #include "broker_frame.h"
-#include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
-/* (mods' network: the engine's files come with it, game/DESIGN.md "The together step's network and IPC"; without them no net
-   channel is served) */
-#if defined(__has_include)
-#if __has_include("broker_net.h")
-#include "broker_net.h"
-#define BROKER_HAS_NET 1
-#endif
-#endif
-#ifndef BROKER_HAS_NET
-#define BROKER_HAS_NET 0
-#endif
-#include <wchar.h>
 #include "pad_broker.h"
+#include "sandbox.h"
 #include "sandbox_win_plan.h"
-#include "broker_files_windows.h"   /* (BROKER_FILE: the confined game's files, opened here and handed over) */
 
 void hos_log(const char *fmt, ...);
 
-#define CHANNELS_MAX 8
 #define BUF_CAP (BROKER_HEADER + BROKER_PAYLOAD_MAX + 1)
-#define PIPE_BUF_BYTES (64u << 10)
-#define NET_PIPE_BYTES (1u << 20)   /* (a net channel's buffers: a fetch's body of up to 1 MB goes in frames of 16 KiB) */
-
 
 static wchar_t *wide_of(const char *s) {
     if (!s) return NULL;
@@ -89,7 +64,6 @@ static int win_recv(HANDLE h, uint8_t *buf, size_t cap, int replies, BrokerFrame
     return broker_win_read_result(ok != 0, ok ? 0ul : (unsigned long)GetLastError(), got, cap, buf, replies, f);
 }
 
-/* =============================== the client's side: the confined game =============================== */
 static HANDLE chan = INVALID_HANDLE_VALUE;
 static SRWLOCK chan_lock = SRWLOCK_INIT;
 static int adopted;
@@ -102,16 +76,14 @@ static void drop_in(HANDLE *cp) {
     HANDLE c = InterlockedExchangePointer((PVOID *)cp, INVALID_HANDLE_VALUE);
     if (c != INVALID_HANDLE_VALUE) CloseHandle(c);
 }
-/* One request and its reply on a channel (*cp, held by lk): the reply's result, its data after the result in out (*out_n
-   bytes); -1 no broker or no answer (the channel is let go: a reply that did not come in time leaves it out of step) */
+/* One request and its reply on a connection (*cp, held by lk): the reply's result, its data after the result in out (*out_n
+   bytes); -1 no builder or no answer (the connection is let go: a reply that did not come in time leaves it out of step) */
 static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payload, size_t n, void *out, size_t out_cap,
                       size_t *out_n, int timeout_ms) {
     if (out_n) *out_n = 0;
     AcquireSRWLockExclusive(lk);
     int r = -1;
     HANDLE c = *cp;
-    /* (the reply's buffer is this call's own: the game's channel and the side channel hold different locks, so one shared
-       buffer would let a summary's send on the renderer's thread overwrite a reply the game's thread reads) */
     uint8_t *buf = c != INVALID_HANDLE_VALUE ? (uint8_t *)malloc(BUF_CAP) : NULL;
     if (!buf) {
         ReleaseSRWLockExclusive(lk);
@@ -146,9 +118,8 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
                     r = -1;
                     break;
                 }
-                const size_t k = data < out_cap ? data : out_cap;
-                memcpy(out, f.payload + 4, k);
-                *out_n = k;
+                memcpy(out, f.payload + 4, data);
+                *out_n = data;
             }
             break;
         }
@@ -160,25 +131,33 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
     return r;
 }
 
-/* The connection of slot (BROKER_WIN_MAIN...: host/broker.h) the builder made for this run, greeted (BROKER_HELLO) on *cp
-   under lk: 1. The builder makes each a message-mode pipe pair whose game end it lists in LONGSHOT_BROKER_HANDLES
-   ("<main>,<side>,<pads>,<files>", sbxw_handle_text's form) and passes in the handle list alone: no name, so no other
-   process connects. Each is taken once: a connection dropped is not made again (the run goes on without it) */
-static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {
+/* The game end of slot's connection (BROKER_WIN_MAIN...: host/broker.h): the first time, the one the builder listed in
+   LONGSHOT_BROKER_HANDLES (sbxw_handle_text's form) at the start; after, a new one from the builder's `reconnect` (the
+   connection dropped: the builder made a new pair and duplicated its end into this process). NULL when there is none */
+static HANDLE slot_handle(int slot) {
     static volatile LONG taken[BROKER_WIN_SLOTS];
+    if (slot < 0 || slot >= BROKER_WIN_SLOTS) return NULL;
+    if (InterlockedExchange(&taken[slot], 1)) {
+        const long long h = slot == BROKER_WIN_MAIN ? -1 : game_builder_reconnect(slot);
+        return h > 0 ? (HANDLE)(uintptr_t)h : NULL;
+    }
     char list[BROKER_WIN_SLOTS * 24];
     const DWORD ln = GetEnvironmentVariableA(BROKER_WIN_HANDLES_ENV, list, sizeof list);
-    if (!ln || ln >= sizeof list || slot < 0 || slot >= BROKER_WIN_SLOTS) return 0;
+    if (!ln || ln >= sizeof list) return NULL;
     char *at = list;
     for (int i = 0; i < slot && at; i++) at = strchr(at, ','), at = at ? at + 1 : NULL;
-    if (!at) return 0;
+    if (!at) return NULL;
     char one[24];
     const size_t k = strcspn(at, ",");
-    if (k >= sizeof one) return 0;
+    if (k >= sizeof one) return NULL;
     memcpy(one, at, k), one[k] = 0;
     uint64_t value = 0;
-    if (!sbxw_handle_parse(one, &value) || InterlockedExchange(&taken[slot], 1)) return 0;
-    const HANDLE h = (HANDLE)(uintptr_t)value;
+    return sbxw_handle_parse(one, &value) ? (HANDLE)(uintptr_t)value : NULL;
+}
+/* slot's connection made and greeted (BROKER_HELLO) on *cp under lk: 1 */
+static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {
+    const HANDLE h = slot_handle(slot);
+    if (!h) return 0;
     SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);   /* (nothing this game starts has it) */
     DWORD mode = PIPE_READMODE_MESSAGE;
     if (!SetNamedPipeHandleState(h, &mode, NULL, NULL)) return CloseHandle(h), 0;
@@ -195,15 +174,10 @@ static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabi
     if (capabilities) *capabilities = n >= 8 ? broker_le32(back + 4) : 0;
     return 1;
 }
-/* the game's channel: connected and greeted once */
-static int connect_env_pipe(void) {
-    return hos_broker_running() || connect_pipe_slot(BROKER_WIN_MAIN, &chan, &chan_lock, &game_capabilities, 0);
-}
 int hos_broker_has_pads(void) { return adopted && (game_capabilities & (1u << BROKER_PADS)) != 0; }
 
-
-/* The controller poller alone owns this connection. Never wait behind a web
-   request; a lost channel gives neutral input and a bounded reconnect rate. */
+/* The controller poller alone owns this connection. A lost connection gives neutral input and a reconnect at most once a
+   second */
 int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *out) {
     static HANDLE pads = INVALID_HANDLE_VALUE;
     static SRWLOCK lock = SRWLOCK_INIT;
@@ -214,21 +188,20 @@ int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *
     if (pads == INVALID_HANDLE_VALUE) {
         if (!connect_pipe_slot(BROKER_WIN_PADS, &pads, &lock, NULL, 1)) {
             retry = GetTickCount64() + 1000;
-            if (!warned) hos_log("hid: controller broker connection failed; retrying"), warned = 1;
+            if (!warned) hos_log("hid: the builder's controller connection failed; retrying"), warned = 1;
             return 0;
         }
     }
-    /* Opening Bluetooth devices can involve several 100 ms exchanges. The
-       poller's device scan can take that long locally too; don't continually
-       tear down a newly opened device before its first snapshot is ready. */
+    /* Opening Bluetooth devices can involve several 100 ms exchanges, and the builder's device scan can take that long: a
+       newly opened device is not torn down before its first snapshot */
     int result = request_in(&pads, &lock, BROKER_PADS, payload, sizeof *payload, out, sizeof *out, &n, 5000);
     if (result != BROKER_OK || !broker_pad_snapshot_valid(out, n)) {
         drop_in(&pads);
         retry = GetTickCount64() + 1000;
-        if (!warned) hos_log("hid: controller broker request failed (%d); retrying", result), warned = 1;
+        if (!warned) hos_log("hid: the builder's controller request failed (%d); retrying", result), warned = 1;
         return 0;
     }
-    if (warned) hos_log("hid: controller broker recovered"), warned = 0;
+    if (warned) hos_log("hid: the builder's controllers recovered"), warned = 0;
     retry = 0;
     return 1;
 }
@@ -243,20 +216,19 @@ static char *whole_path(const char *path) {
     return full;
 }
 
-/* The file channel: a connection of its own for BROKER_FILE (host/hos_file_windows.c), made at its first use. A request
-   and its reply are one TransactNamedPipe (no polling: the broker answers an open at once, and a game's start opens many
-   files); a broker gone breaks the pipe, and the call fails */
+/* The files connection (host/hos_file_windows.c), made at its first use. A request and its reply are one TransactNamedPipe
+   (no polling: the builder answers an open at once, and a game's start opens many files); a builder gone breaks the pipe,
+   and the call fails. One that dropped is made again at most once a second */
 static HANDLE files = INVALID_HANDLE_VALUE;
 static SRWLOCK files_lock = SRWLOCK_INIT;
 int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n) {
     *out_n = 0;
     if (!getenv(BROKER_WIN_HANDLES_ENV)) return -1;
     AcquireSRWLockExclusive(&files_lock);
-    if (files == INVALID_HANDLE_VALUE) {
+    static ULONGLONG retry;
+    if (files == INVALID_HANDLE_VALUE && GetTickCount64() >= retry) {
         static SRWLOCK greet = SRWLOCK_INIT;
-        static ULONGLONG retry;
-        if (GetTickCount64() >= retry && !connect_pipe_slot(BROKER_WIN_FILES, &files, &greet, NULL, 0))
-            retry = (ULONGLONG)-1;   /* (taken once: not asked again) */
+        if (!connect_pipe_slot(BROKER_WIN_FILES, &files, &greet, NULL, 0)) retry = GetTickCount64() + 1000;
     }
     int r = -1;
     uint8_t *frame = files != INVALID_HANDLE_VALUE ? (uint8_t *)malloc(BUF_CAP) : NULL, *back = frame ? (uint8_t *)malloc(BUF_CAP) : NULL;
@@ -271,16 +243,20 @@ int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, si
             *out_n = f.length - 4;
         }
     }
-    if (r < 0 && files != INVALID_HANDLE_VALUE) CloseHandle(files), files = INVALID_HANDLE_VALUE;
+    /* (no answer, or one that broke the form: the builder drops a connection that sent one, so this one is done) */
+    if ((r < 0 || r == BROKER_E_FRAME) && files != INVALID_HANDLE_VALUE) {
+        CloseHandle(files), files = INVALID_HANDLE_VALUE;
+        retry = GetTickCount64() + 1000;
+    }
     ReleaseSRWLockExclusive(&files_lock);
     free(frame), free(back);
     return r;
 }
 
-// doc: docs/dev/reference/sandbox.md#the-broker
+// doc: docs/dev/reference/sandbox.md#windows
 int hos_broker_launch(const char *game_dir) {
-    (void)game_dir;   /* (the broker is the outer process, started already: this only connects to it) */
-    if (!connect_env_pipe()) return 0;
+    (void)game_dir;   /* (the builder serves the game: this only connects to it) */
+    if (!hos_broker_running() && !connect_pipe_slot(BROKER_WIN_MAIN, &chan, &chan_lock, &game_capabilities, 0)) return 0;
     adopted = 1;
     return 1;
 }
@@ -299,182 +275,119 @@ int hos_broker_perf_send(const char *path) {
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
     return game_builder_save_download(name, data, size, show, dir, cap, where);
 }
-
 /* (the builder's engine: the `net_channel` op of the game's channel, game/game.h game_builder_net_channel, its pipe's end
    duplicated into this process; build_driver::net) */
 int hos_broker_net_channel(void) { return game_builder_net_channel(); }
 /* (the builder opens it: the `open` op of the game's channel, game/game.h game_builder_open) */
 int hos_broker_open(const char *what) { return game_builder_open(what); }
-/* ===================================================== the broker ===================================================== */
-typedef struct {
-    HANDLE pipe, process;   /* the client's instance of the pipe, its process (to duplicate handles into) */
-    volatile LONG live;
-} Client;
 
-static Client clients[CHANNELS_MAX];
-/* BROKER_FILE's rate: the whole game's, however many connections it makes (one made again starts no fresh budget) */
-static BfileRate file_rate;
-static volatile LONG live_clients;
-static HANDLE game_process;
-
-static void reply(HANDLE c, uint16_t type, int result, const void *data, size_t n) {
-    uint8_t buf[BROKER_PAYLOAD_MAX];
-    if (n > sizeof buf - 4) n = sizeof buf - 4;
-    broker_put32(buf, (uint32_t)result);
-    if (n) memcpy(buf + 4, data, n);
-    win_send(c, (uint16_t)(type | BROKER_REPLY), buf, n + 4);
+/* ===================== the controllers through the builder (pad_broker.h; host/hos_sdl.c's PAD_REMOTE) =====================
+   The game keeps pad_sdl.c's mapping, dead zones, motion filtering and input merge; only SDL's device access is the
+   builder's. Snapshots, handles and commands belong to pad_sdl.c's one poll thread; the haptics worker cannot touch them:
+   raw effects are not served. */
+static INIT_ONCE remote_once = INIT_ONCE_STATIC_INIT;
+static int remote;
+static BOOL CALLBACK remote_init(PINIT_ONCE once, PVOID param, PVOID *context) {
+    (void)once; (void)param; (void)context;
+    remote = hos_sandbox_confined() && hos_broker_has_pads();
+    return TRUE;
 }
-
-/* client_is_ours already checked the job and AppContainer. Only the game image
-   gets the controller capability, including its in-job relaunch of the same exe.
-   Use the process handles held by the broker throughout the check. */
-static int controller_game_process(HANDLE client) {
-    if (GetProcessId(client) == GetProcessId(game_process)) return 1;
-    wchar_t game_path[SBXW_PATH_MAX], client_path[SBXW_PATH_MAX];
-    DWORD game_len = SBXW_PATH_MAX, client_len = SBXW_PATH_MAX;
-    return QueryFullProcessImageNameW(game_process, PROCESS_NAME_NATIVE, game_path, &game_len) &&
-           QueryFullProcessImageNameW(client, PROCESS_NAME_NATIVE, client_path, &client_len) &&
-           game_len == client_len && !wmemcmp(game_path, client_path, game_len);
+int hos_pad_broker_remote(void) {
+    InitOnceExecuteOnce(&remote_once, remote_init, NULL, NULL);
+    return remote;
 }
-
-/* The first greeting may dedicate a new pipe to controller traffic.
-   Four bytes is the ordinary greeting used by existing clients. */
-static int controller_greeting(const BrokerFrame *f, int first, int game_client, int *dedicated) {
-    const int wants_pads = f->length == 8 && broker_le32(f->payload + 4) == BROKER_PADS;
-    if ((!wants_pads && f->length != 4) || broker_le32(f->payload) != BROKER_VERSION) return BROKER_E_FRAME;
-    if (wants_pads && (!first || !game_client)) return BROKER_E_POLICY;
-    *dedicated = wants_pads;
-    return BROKER_OK;
+static BrokerPadSnapshot latest;
+static BrokerPadState handles[BROKER_PADS_MAX];
+static BrokerPadRequest pending;
+static const BrokerPadState *find_pad(uint32_t id) {
+    for (uint32_t i = 0; i < latest.count; i++) if (latest.pads[i].id == id) return &latest.pads[i];
+    return NULL;
 }
-
-/* ---- one client ---- */
-static DWORD WINAPI client_thread(void *arg) {
-    Client *cl = (Client *)arg;
-    void *pads = NULL;
-    int first = 1, controller_channel = 0;
-    const int game_client = controller_game_process(cl->process);
-    uint8_t *buf = (uint8_t *)malloc(BUF_CAP), *out = (uint8_t *)malloc(BROKER_PAYLOAD_MAX);
-    while (buf && out) {
-        BrokerFrame f;
-        if (win_recv(cl->pipe, buf, BUF_CAP, 0, &f) != BROKER_PARSE_OK) break;   /* (gone, or a frame that broke the rules) */
-        int r;
-        size_t n = 0;
-        if (controller_channel != (f.type == BROKER_PADS)) {
-            reply(cl->pipe, f.type, BROKER_E_POLICY, NULL, 0);
-            break;
-        }
-        const int opening = first;
-        first = 0;
-        switch (f.type) {
-        case BROKER_HELLO: {
-            r = controller_greeting(&f, opening, game_client, &controller_channel);
-            if (r != BROKER_OK) {
-                reply(cl->pipe, f.type, r, NULL, 0);
-                break;
-            }
-            uint8_t back[8];
-            broker_put32(back, BROKER_VERSION);
-            broker_put32(back + 4, (1u << BROKER_HELLO) |
-                                       
-                                       (game_client ? 1u << BROKER_PADS : 0u) |
-                                       (bfw_root_count() ? 1u << BROKER_FILE : 0u));
-            reply(cl->pipe, f.type, BROKER_OK, back, 8);
-            break;
-        }
-        case BROKER_NET_CHANNEL: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `net_channel` now) */
-        case BROKER_PADS:
-            r = hos_pad_broker_serve(&pads, f.payload, f.length, (BrokerPadSnapshot *)out);
-            reply(cl->pipe, f.type, r, out, r == BROKER_OK ? offsetof(BrokerPadSnapshot, pads) +
-                  ((BrokerPadSnapshot *)out)->count * sizeof(BrokerPadState) : 0);
-            break;
-        case BROKER_OPEN: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `open` now) */
-        case BROKER_PERF_SEND: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `perf_send` now) */
-        case BROKER_SAVE_DOWNLOAD: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `save_download` now) */
-        case BROKER_TRUST: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `trust` now) */
-        case BROKER_FILE:
-            r = bfw_serve(cl->process, &file_rate, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);
-            reply(cl->pipe, f.type, r, out, n);
-            if (r == BROKER_E_FRAME) goto gone;   /* (a request no Windows call makes: the channel is done) */
-            break;
-        default:   /* (BROKER_CHANNEL: a side channel connects by name; BROKER_DBUS_PROXY: retired) */
-            reply(cl->pipe, f.type, f.length ? BROKER_E_FRAME : BROKER_E_POLICY, NULL, 0);
-            break;
+void hos_pad_broker_update(void) {
+    BrokerPadSnapshot got = {0};
+    pending.version = 1;
+    if (!hos_broker_pad_exchange(&pending, &got) || got.count > BROKER_PADS_MAX) {
+        memset(&got, 0, sizeof got);
+        /* A new session can reuse SDL instance IDs, but not sensor state. */
+        memset(handles, 0, sizeof handles);
+    }
+    memset(&pending, 0, sizeof pending);
+    latest = got;
+    for (int i = 0; i < BROKER_PADS_MAX; i++) {
+        const BrokerPadState *state = handles[i].id ? find_pad(handles[i].id) : NULL;
+        if (state) handles[i] = *state;
+        else {
+            handles[i].buttons = handles[i].valid = 0;
+            memset(handles[i].axes, 0, sizeof handles[i].axes);
+            memset(handles[i].motion, 0, sizeof handles[i].motion);
         }
     }
-gone:
-    hos_pad_broker_release(pads);
-    free(buf), free(out);
-    DisconnectNamedPipe(cl->pipe);   /* (no FlushFileBuffers: a client that stopped reading would hold this thread) */
-    CloseHandle(cl->pipe), CloseHandle(cl->process);
-    cl->pipe = cl->process = NULL;
-    InterlockedExchange(&cl->live, 0);
-    InterlockedDecrement(&live_clients);
+}
+int hos_pad_broker_list(int32_t *ids, int *opens, int max) {
+    int n = (int)latest.count < max ? (int)latest.count : max;
+    for (int i = 0; i < n; i++) ids[i] = opens[i] = (int32_t)latest.pads[i].id;
+    return n;
+}
+int hos_pad_broker_virtual(int32_t id) {
+    const BrokerPadState *p = find_pad((uint32_t)id);
+    return p && p->virtual_pad;
+}
+void *hos_pad_broker_open(int id) {
+    const BrokerPadState *state = find_pad((uint32_t)id);
+    if (state) for (int i = 0; i < BROKER_PADS_MAX; i++) if (!handles[i].id) {
+        handles[i] = *state;
+        return &handles[i];
+    }
+    return NULL;
+}
+void hos_pad_broker_close(void *pad) {
+    BrokerPadState *p = pad;
+    if (!p) return;
+    for (int i = 0; i < BROKER_PADS_MAX; i++) if (pending.pads[i].id == p->id) memset(&pending.pads[i], 0, sizeof pending.pads[i]);
+    memset(p, 0, sizeof *p);
+}
+int hos_pad_broker_connected(void *pad) { return pad && find_pad(((BrokerPadState *)pad)->id) != NULL; }
+int16_t hos_pad_broker_axis(void *pad, int axis) {
+    return pad && axis >= 0 && axis < 6 ? (int16_t)((BrokerPadState *)pad)->axes[axis] : 0;
+}
+int hos_pad_broker_button(void *pad, int button) {
+    return pad && button >= 0 && button < 26 ? !!(((BrokerPadState *)pad)->buttons & (1u << button)) : 0;
+}
+int hos_pad_broker_has_sensor(void *pad, int type) {
+    return pad && type >= 1 && type <= 2 && (((BrokerPadState *)pad)->sensors & (1u << (type - 1))) != 0;
+}
+int hos_pad_broker_sensor_enable(void *pad, int type, int on) {
+    if (!hos_pad_broker_has_sensor(pad, type)) return 0;
+    const BrokerPadState *p = pad;
+    const uint32_t bit = 1u << (type - 1);
+    for (int i = 0; i < BROKER_PADS_MAX; i++) if (!pending.pads[i].id || pending.pads[i].id == p->id) {
+        BrokerPadCommand *c = &pending.pads[i];
+        c->id = p->id; c->flags |= bit << 2;
+        if (on) c->enabled |= bit; else c->enabled &= ~bit;
+        /* motion_poll rolls both sensors back immediately if enabling either fails. A queued-but-unacknowledged command
+           cannot report failure: wait for this command's snapshot before deciding. */
+        hos_pad_broker_update();
+        return hos_pad_broker_connected(pad) && !!(p->enabled & bit) == !!on;
+    }
     return 0;
 }
-
-/* The game's process, given by the builder on this process's stdin (its id, once the builder has made it suspended):
-   opened for its handles (give), its token (open_as_client) and its end. 0 when it is not one */
-static int take_game(void) {
-    char line[32];
-    DWORD got = 0;
-    const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
-    if (!ReadFile(in, line, sizeof line - 1, &got, NULL) || !got) return 0;
-    line[got] = 0;
-    char *end = NULL;
-    const unsigned long pid = strtoul(line, &end, 10);
-    if (!pid || end == line) return 0;
-    game_process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, (DWORD)pid);
-    return game_process != NULL;
+int hos_pad_broker_sensor(void *pad, int type, float *data, int n) {
+    if (!hos_pad_broker_has_sensor(pad, type) || !data || n < 0 || n > 3 ||
+        !(((BrokerPadState *)pad)->valid & (1u << (type - 1)))) return 0;
+    memcpy(data, ((BrokerPadState *)pad)->motion + (type - 1) * 3, (size_t)n * sizeof(float));
+    return 1;
 }
-
-/* The broker: the game's own program, started by the builder (build_core::sandbox_windows) with the game's own arguments
-   and LONGSHOT_BROKER_SERVE=<main>,<side>,<pads>,<files> (its ends of the four pipe pairs), unconfined, in the builder's
-   job, before the confined game; hos_main.c's start runs as the game's up to host/sandbox_windows.c's hos_sandbox_start,
-   which comes here. It works out the plan (hos_sandbox_broker_plan: the files the game writes at the top of folders,
-   the broker's roots) and says it on stdout for the builder (which grants the ACLs that stay and starts the game),
-   takes the game's id on stdin, then serves the four connections, one thread each, until the game has ended and every
-   client with it. Its exit code: 0, or 1 when a step failed (stdout said which) */
-int hos_broker_win_main(int argc, char **argv) {
-    int hos_sandbox_broker_plan(int argc, char **argv, char *game_dir, size_t cap);   /* (host/sandbox_windows.c) */
-    char game_dir[SBXW_PATH_MAX];
-    HANDLE mine[BROKER_WIN_SLOTS];
-    const char *at = getenv(BROKER_WIN_SERVE_ENV);
-    for (int i = 0; i < BROKER_WIN_SLOTS; i++) {
-        char one[24];
-        const size_t k = at ? strcspn(at, ",") : 0;
-        uint64_t v = 0;
-        if (k < sizeof one) memcpy(one, at ? at : "", k), one[k] = 0;
-        if (!at || k >= sizeof one || !sbxw_handle_parse(one, &v))
-            return printf("@@plan fail\tthe broker's handles were not given\n"), fflush(stdout), 1;
-        mine[i] = (HANDLE)(uintptr_t)v;
-        SetHandleInformation(mine[i], HANDLE_FLAG_INHERIT, 0);
-        at = at[k] == ',' ? at + k + 1 : NULL;
+void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms) {
+    if (!pad) return;
+    const uint32_t id = ((BrokerPadState *)pad)->id;
+    if (!id) return;
+    for (int i = 0; i < BROKER_PADS_MAX; i++) if (!pending.pads[i].id || pending.pads[i].id == id) {
+        BrokerPadCommand *c = &pending.pads[i];
+        c->id = id;
+        if (ms > 1000) ms = 1000;
+        c->flags |= 1, c->low = low, c->high = high, c->ms = ms;
+        break;
     }
-    if (!hos_sandbox_broker_plan(argc, argv, game_dir, sizeof game_dir)) return 1;
-    if (!take_game()) return 1;
-    bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
-    for (int i = 0; i < BROKER_WIN_SLOTS; i++) {
-        clients[i].pipe = mine[i];
-        if (!DuplicateHandle(GetCurrentProcess(), game_process, GetCurrentProcess(), &clients[i].process, 0, FALSE,
-                             DUPLICATE_SAME_ACCESS)) {
-            CloseHandle(mine[i]);
-            continue;
-        }
-        InterlockedExchange(&clients[i].live, 1);
-        InterlockedIncrement(&live_clients);
-        HANDLE t = CreateThread(NULL, 0, client_thread, &clients[i], 0, NULL);
-        if (t) {
-            CloseHandle(t);
-            continue;
-        }
-        CloseHandle(mine[i]), CloseHandle(clients[i].process);
-        clients[i].pipe = clients[i].process = NULL;
-        InterlockedExchange(&clients[i].live, 0);
-        InterlockedDecrement(&live_clients);
-    }
-    /* (until the game has gone and every client with it: a client's thread ends when the game's end of its pipe closes) */
-    while (WaitForSingleObject(game_process, 250) != WAIT_OBJECT_0 || InterlockedCompareExchange(&live_clients, 0, 0) != 0) {}
-    return 0;
 }
 #else
 typedef int broker_windows_unused;   /* (Linux: host/broker.c) */

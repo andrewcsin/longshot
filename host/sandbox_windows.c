@@ -1,27 +1,28 @@
 /* (longshot, Windows) The process sandbox on Windows (docs/dev/reference/sandbox.md#windows, spec 12.2). The builder is the
-   game's only start, its sandboxer and the starter of its broker (build_core::sandbox_windows). Every run (HOS_SANDBOX unset,
-   1 or strict confine; 0 is off: the game never starts unconfined but by HOS_SANDBOX=0), the builder
+   game's only start and its sandboxer (build_core::sandbox_windows); there is no broker process. Every run (HOS_SANDBOX
+   unset, 1 or strict confine; 0 is off: the game never starts unconfined but by HOS_SANDBOX=0), the builder
 
-   1. starts this program unconfined, in its job, as the broker (LONGSHOT_BROKER_SERVE: host/broker_windows.c
-      hos_broker_win_main). It runs hos_main.c's start as the game would up to hos_sandbox_start, works out the plan here
-      (hos_sandbox_broker_plan: the files the game writes at the top of folders made, the broker's roots opened, the plan
-      said on stdout as `@@plan` lines), then serves the game;
-   2. grants the ACLs the plan keeps (bin\, the shader store, the drivers' caches, DLSS's, the env and controller files),
-      records them and takes back an older start's that the broker serves now, makes the "Longshot.Game" AppContainer
-      profile (no capability: no network, spec 12.5), opens the .nup, and starts the game in it: STARTUPINFOEX with the
-      container's SID and a handle list of exactly the pipes it needs, in the builder's job, its standard handles the
-      builder's own pipes;
+   1. runs this program once, unconfined, for its plan alone (LONGSHOT_SANDBOX_PLAN=1): hos_main.c's start runs as the
+      game's would up to hos_sandbox_start, before SDL, Vulkan or the image are loaded, and hos_sandbox_broker_plan works
+      out the plan (the files the game writes at the top of folders made, the player's folders the builder serves, the
+      ACLs that stay), says it on stdout as `@@plan` lines and the run ends;
+   2. opens the plan's roots (the player's folders) itself, grants the ACLs the plan keeps (bin\, the shader store, the
+      drivers' caches, DLSS's, the env and controller files), records them and takes back an older start's that it serves
+      now, makes the "Longshot.Game" AppContainer profile (no capability: no network, spec 12.5), opens the .nup, and
+      starts the game in it: STARTUPINFOEX with the container's SID and a handle list of exactly the pipes it needs, in the
+      builder's job, its standard handles the builder's own pipes. It serves the game's files (BROKER_FILE,
+      build_core::files_windows) and controllers (BROKER_PADS, build_core::pads: SDL3 in the builder) on two of them;
    3. takes the record's grants back at `longshot-builder sandbox-revoke`.
 
-   Inside the container (the token says TokenIsAppContainer), hos_sandbox_start only connects to the broker (the pipe ends
-   LONGSHOT_BROKER_HANDLES names), tells mods' network to use it, checks it can read what it needs
-   (LONGSHOT_SANDBOX_NEEDS) and logs what the builder and the broker said (LONGSHOT_SANDBOX_NOTE). A process already in an
-   AppContainer that is not ours (the Test Farm's) is confined and has no broker. Outside one, unless HOS_SANDBOX=0 or
+   Inside the container (the token says TokenIsAppContainer), hos_sandbox_start only connects to the builder's pipes (the
+   ends LONGSHOT_BROKER_HANDLES names), tells mods' network to use the builder's, checks it can read what it needs
+   (LONGSHOT_SANDBOX_NEEDS) and logs what the builder said (LONGSHOT_SANDBOX_NOTE). A process already in an AppContainer
+   that is not ours (the Test Farm's) is confined and has no builder's pipes. Outside one, unless HOS_SANDBOX=0 or
    --prepare-shaders, the start ends: the builder did not confine it.
 
    Untried (docs/dev/reference/sandbox.md#windows has the list the Test Farm's sandbox check settles): Vulkan on each vendor's
-   driver and D3D's, WASAPI output and capture, XInput and HID pads through SDL, the Steam overlay and other injected overlays,
-   the drivers' shader caches' place inside a container. */
+   driver and D3D's, WASAPI output and capture, XInput and HID pads through the builder's SDL, the Steam overlay and other
+   injected overlays, the drivers' shader caches' place inside a container. */
 #ifdef _WIN32
 #include "sandbox.h"
 #include "hos_paths.h"   /* (first: windows.h; hos_game_path_w) */
@@ -50,7 +51,6 @@
 #include "longshot_profile.h"   /* (LONGSHOT_PROFILE, LONGSHOT_DEV_MODS: the profile's list, trust file and mods) */
 #include "save_dir.h"
 #include "sandbox_win_plan.h"
-#include "broker_files_windows.h"   /* (the broker's roots: the player's folders, opened for the game, no ACL changed) */
 #include "hos_file_windows.h"      /* (inside: the game's file layer, which asks the broker) */
 #define RECORD_NAME "sandbox_grants.txt"
 #include "log_redact.h"
@@ -63,7 +63,7 @@ extern const char *hos_user_dir;     /* (host/nn_fs.c: the saves' folder hos_mai
 
 static int confined, network_closed, exit_code;
 /* (the broker's plan: what the confined game must read, the drives with no ACLs) */
-static char needs[SBXW_NEEDS_MAX], unprotected[64];
+static char needs[SBXW_NEEDS_MAX];
 static char said[SBXW_NOTE_MAX + 1024];
 static size_t said_n;
 
@@ -239,14 +239,6 @@ static int token_capabilities(void) {
     CloseHandle(t);
     return ok ? (int)((const TOKEN_GROUPS *)buf)->GroupCount : -1;
 }
-/* whether w's drive keeps permissions (NTFS: FILE_PERSISTENT_ACLS) */
-static int on_acl_drive(const wchar_t *w) {
-    wchar_t root[MAX_PATH + 1];
-    DWORD flags = 0;
-    return GetVolumePathNameW(w, root, MAX_PATH) && GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0) &&
-           (flags & FILE_PERSISTENT_ACLS);
-}
-
 /* ---- the folders, as the game will find them ---- */
 typedef struct {
     const char *user, *romfs, *image;
@@ -316,10 +308,11 @@ static const char *record_path(const char **dir) {
     return *dir ? keep("%s\\" RECORD_NAME, d) : NULL;
 }
 
-/* ---- the plan, in the broker (host/broker_windows.c hos_broker_win_main) ----
+/* ---- the plan, in the plan-only run (LONGSHOT_SANDBOX_PLAN=1, hos_sandbox_start) ----
    Said on stdout for the builder (build_core::sandbox_windows reads it, a line at a time, up to `@@plan end`):
      @@plan say<TAB><a line for the game's log>
      @@plan grant<TAB><access name><TAB><made: 0 or 1><TAB><path>    (an ACL the builder grants: host/sandbox_win_plan.h)
+     @@plan root<TAB><access name><TAB><path><TAB><why>              (a folder or file the builder serves, no ACL changed)
      @@plan nup<TAB><path>                                           (the .nup the builder opens and passes)
      @@plan needs<TAB><what the confined game must read, sbxw_needs_add's list>
      @@plan user<TAB><the user folder the game chose itself>          (LONGSHOT_SANDBOX_USER)
@@ -352,14 +345,13 @@ static void plan_said(void) {
     said_n = 0, said[0] = 0;
 }
 
-int hos_sandbox_broker_plan(int argc, char **argv, char *game_out, size_t cap) {
+static int hos_sandbox_broker_plan(int argc, char **argv) {
     char game[SBXW_PATH_MAX];
     wchar_t wgame[MAX_PATH * 4];
     DWORD g = hos_game_path_w(wgame, MAX_PATH * 4);
     while (g && wgame[g - 1] != L'\\' && wgame[g - 1] != L'/') g--;
     if (g > 1) wgame[g - 1] = 0;
     if (g <= 1 || !utf8_into(wgame, game, sizeof game)) snprintf(game, sizeof game, ".");
-    snprintf(game_out, cap, "%s", game);
     Found f;
     found_of(argc, argv, game, &f);
     /* the files the game writes at the top of folders it may not write, made first: the settings, the profile's
@@ -439,34 +431,27 @@ int hos_sandbox_broker_plan(int argc, char **argv, char *game_out, size_t cap) {
     if (in.romfs) sbxw_needs_add(needs, sizeof needs, in.romfs);
     if (in.image) sbxw_needs_add(needs, sizeof needs, in.image);
 
-    /* the broker's roots (the player's folders: no ACL changed), each folder made first */
+    /* the builder's roots (the player's folders: no ACL changed), each folder made first: the builder opens them and serves
+       them to the confined game (build_core::files_windows), and says which it could */
     int rooted = 0;
-    unprotected[0] = 0;
-    bfw_roots_clear();
     for (int i = 0; i < plan.n; i++) {
         const SbxwGrant *gr = &plan.g[i];
         if (!gr->brokered) continue;
         if (gr->make) make_dirs(gr->path);
         if (!exists(gr->path) && !sbxw_access_is_file(gr->access)) continue;
-        if (!bfw_root(gr->path, gr->access)) {
-            say("sandbox: not served: %s (its folder could not be opened here)", gr->path);
-            continue;
-        }
         rooted++;
-        wchar_t *w = wide_of(gr->path);
-        if (w && !on_acl_drive(w)) sbxw_drive_note(unprotected, sizeof unprotected, gr->path);
-        free(w);
-        say("sandbox: allowed %s %s (%s), through the broker", sbxw_access_name(gr->access), gr->path, gr->why);
     }
-    if (!rooted) return plan_said(), plan_fail("the broker could not open the game folder");
-    if (unprotected[0])
-        say("sandbox: WARNING: files on %s are not protected from mods (a drive with no permissions: FAT32 or exFAT); the "
-            "game runs confined, a player's script mods with it. NTFS keeps them out", unprotected);
+    if (!rooted) return plan_said(), plan_fail("the game folder could not be found to serve");
     plan_said();
     /* the grants that stay ACLs, for the builder (it makes the folders marked, grants, records and says each) */
     for (int i = 0; i < plan.n; i++) {
         const SbxwGrant *gr = &plan.g[i];
         if (!gr->brokered) plan_line("grant", sbxw_access_name(gr->access), gr->make ? "1" : "0", gr->path);
+    }
+    for (int i = 0; i < plan.n; i++) {   /* (the builder's roots: made above) */
+        const SbxwGrant *gr = &plan.g[i];
+        if (gr->brokered && (exists(gr->path) || sbxw_access_is_file(gr->access)))
+            plan_line("root", sbxw_access_name(gr->access), gr->path, gr->why);
     }
     if (in.nup) plan_line("nup", in.nup, NULL, NULL);
     if (needs[0]) plan_line("needs", needs, NULL, NULL);
@@ -543,8 +528,8 @@ int hos_sandbox_start(int argc, char **argv) {
     const int mode = sbx_mode_of(value);
     int prepare = 0;
     for (int i = 1; i < argc; i++) prepare |= !strcmp(argv[i], "--prepare-shaders");
-    if (getenv(BROKER_WIN_SERVE_ENV) && !in_app_container()) {   /* (the broker the builder started: its work, then its end) */
-        exit_code = hos_broker_win_main(argc, argv);
+    if (getenv(SBXW_PLAN_ENV) && !in_app_container()) {   /* (the builder's plan-only run: the plan said, then its end) */
+        exit_code = hos_sandbox_broker_plan(argc, argv) ? 0 : 1;
         return 1;
     }
     switch (sbxw_decide(mode, in_app_container(), prepare)) {

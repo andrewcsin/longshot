@@ -21,6 +21,8 @@ pub mod child;
 pub mod curl;
 pub mod driver_caches;
 pub mod files_rules;
+#[cfg(windows)]
+pub mod files_windows;
 pub mod frame;
 pub mod fsx;
 pub mod game_layout;
@@ -28,6 +30,7 @@ pub mod game_log;
 pub mod jobs;
 pub mod key;
 pub mod lock;
+pub mod pads;
 pub mod memory;
 pub mod report;
 pub mod res;

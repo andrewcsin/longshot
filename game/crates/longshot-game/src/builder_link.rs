@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 19] = [
+pub const GAME_OPS: [&str; 20] = [
     "set_mods",
     "sources",
     "search",
@@ -51,6 +51,7 @@ pub const GAME_OPS: [&str; 19] = [
     "save_download",
     "mods_watch",
     "net_channel",
+    "reconnect",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -601,6 +602,9 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         }
         "mods_watch" if !a.is_empty() => return refused("mods_watch takes nothing".into()),
         "net_channel" if !a.is_empty() => return refused("net_channel takes nothing".into()),
+        "reconnect" if a.len() != 1 || !a.get("slot").is_some_and(|v| matches!(v.as_str(), Some("pads" | "files"))) => {
+            return refused("reconnect takes slot alone, pads or files".into());
+        }
         "save_download"
             if !a.get("name").is_some_and(Value::is_string)
                 || a.get("show").is_some_and(|v| !v.is_boolean())
@@ -875,6 +879,29 @@ pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {
         let _ = id;
         v.get("handle").and_then(Value::as_u64).and_then(|h| core::ffi::c_int::try_from(h).ok()).unwrap_or(-1)
     }
+}
+
+/// The builder's `reconnect` (Windows, build_core::sandbox_windows): a new connection for `slot` (host/broker.h's
+/// `BROKER_WIN_PADS` 1 or `BROKER_WIN_FILES` 2) whose last one dropped, its pipe end duplicated into this process: the
+/// handle's value; -1 none (no builder, not one of those slots, or the builder made enough already). `game/game.h`
+/// `game_builder_reconnect`, any thread but a frame's.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_reconnect(slot: core::ffi::c_int) -> core::ffi::c_longlong {
+    let name = match slot {
+        1 => "pads",
+        2 => "files",
+        _ => return -1,
+    };
+    let Some(l) = link() else { return -1 };
+    if !l.serves("reconnect") {
+        return -1;
+    }
+    let Ok(v) = l.call("reconnect", json!({ "slot": name })) else { return -1 };
+    v.get("handle")
+        .and_then(Value::as_u64)
+        .and_then(|h| core::ffi::c_longlong::try_from(h).ok())
+        .filter(|&h| h > 0)
+        .unwrap_or(-1)
 }
 
 /// Whether the builder serves mods' network for the game (its `net_channel`): host/broker_net.c's link then asks it

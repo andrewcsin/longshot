@@ -1,12 +1,13 @@
-/* (longshot) The Windows broker's file service (BROKER_FILE), as plain C with no system call: the request's framing, the
-   roots the confined game may reach and what it may do in each, and the checks on a path before and after the broker opens
-   it (host/broker_files_windows.c applies them; host/hos_file_windows.c is the confined game's side;
+/* (longshot) The Windows file service's rules (BROKER_FILE), as plain C with no system call: the request's framing, the
+   roots the confined game may reach and what it may do in each, and the checks on a path before and after the builder opens
+   it (the builder serves them: build_core::files_rules, a port of these, and build_core::files_windows, which opens;
+   host/hos_file_windows.c is the confined game's side and frames its requests with this header;
    docs/dev/reference/sandbox.md#windows says what they mean for a player). tests/test_broker_files.py builds this header
    alone on the host and gives it hostile paths and malformed requests.
 
    Why: the confined game (an AppContainer) is given no ACL on the player's folders at all. It opens a file natively first
    (a cache under %LOCALAPPDATA% that keeps its grant, a drive with no permissions); when Windows refuses it
-   (ERROR_ACCESS_DENIED), it asks the broker, which opens the file as the player, checks what it opened, and duplicates the
+   (ERROR_ACCESS_DENIED), it asks the builder, which opens the file as the player, checks what it opened, and duplicates the
    handle into the game with no more access than the request's and the root's allow. Reads and writes on that handle are
    the game's own, at full speed: only the open goes through the broker.
 

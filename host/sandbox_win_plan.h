@@ -406,6 +406,7 @@ static inline int sbxw_record_keep(SbxwRecord *r, const char *const *never) {
 
 /* ---- the confined game's environment, set by the builder ---- */
 #define SBXW_NUP_HANDLE_ENV "LONGSHOT_NUP_HANDLE"       /* (the .nup's handle the builder opened: sbxw_handle_text) */
+#define SBXW_PLAN_ENV "LONGSHOT_SANDBOX_PLAN"           /* (the builder's plan-only run: host/sandbox_windows.c says the plan and ends) */
 #define SBXW_NEEDS_ENV "LONGSHOT_SANDBOX_NEEDS"         /* (what the confined game must read, probed first: sbxw_needs_add) */
 
 /* ---- what the confined side reads of LONGSHOT_SANDBOX_NOTE ----

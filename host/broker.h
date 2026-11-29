@@ -1,16 +1,16 @@
-/* (longshot) What the confined game cannot have itself (docs/dev/reference/sandbox.md#the-broker): links opened, a performance
-   summary sent, a download saved and mods' network are the builder's, over the game's channel (game/game.h game_builder_*).
-   Linux: host/broker.c, those calls alone; no broker process. Windows: host/broker_windows.c, the same calls, and a broker
-   process the builder starts beside the confined game for the player's files (BROKER_FILE) and the pads (BROKER_PADS), over
-   pipe pairs the builder made (host/broker_frame.h has the messages). */
+/* (longshot) What the confined game cannot have itself (docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game):
+   links opened, a performance summary sent, a download saved and mods' network are the builder's, over the game's channel
+   (game/game.h game_builder_*). Linux: host/broker.c, those calls alone. Windows: host/broker_windows.c, the same calls,
+   and the player's files (BROKER_FILE) and the pads (BROKER_PADS), which the builder serves on pipe pairs it made
+   (host/broker_frame.h has the messages). No broker process on either. */
 #pragma once
 #include <stddef.h>
 
-/* (the game, before the sandbox) mods' network routed to the builder (bnet_use_broker), and on Windows the broker's
-   connection made: 1 the builder (Linux) or the broker (Windows) serves the game. game_dir: unused (the builder knows it) */
+/* (the game, before the sandbox) mods' network routed to the builder (bnet_use_broker), and on Windows the builder's
+   main connection made: 1 the builder serves the game. game_dir: unused (the builder knows it) */
 int hos_broker_launch(const char *game_dir);
 #ifdef _WIN32
-/* whether this process holds a channel to the Windows broker; whether it was handed down (always: the builder made it) */
+/* whether this process holds the builder's main connection; whether it was handed down (always: the builder made it) */
 int hos_broker_running(void);
 int hos_broker_adopted(void);
 #endif
@@ -38,16 +38,12 @@ int hos_broker_save_download(const char *name, const void *data, size_t size, in
 
 
 #ifdef _WIN32
-/* (Windows) The broker's connections: message-mode pipe pairs the builder makes for each run (build_core::sandbox_windows),
-   their server ends given to the broker (the game's program with LONGSHOT_BROKER_SERVE, hos_broker_win_main), their game ends
-   to the confined game in LONGSHOT_BROKER_HANDLES, in this order, each in sbxw_handle_text's form. No named pipe: no other
-   process can connect */
+/* (Windows) The builder's connections: message-mode pipe pairs it makes for each run (build_core::sandbox_windows) and
+   serves itself, their game ends given to the confined game in LONGSHOT_BROKER_HANDLES, in this order, each in
+   sbxw_handle_text's form. No named pipe: no other process can connect. A pads or files connection that dropped is made
+   again by the builder's `reconnect` (game/game.h game_builder_reconnect) */
 #define BROKER_WIN_HANDLES_ENV "LONGSHOT_BROKER_HANDLES"
-#define BROKER_WIN_SERVE_ENV "LONGSHOT_BROKER_SERVE"
-/* (host/sandbox_windows.c hos_sandbox_start, LONGSHOT_BROKER_SERVE given) the broker's work, until the game has ended: its
-   exit code */
-int hos_broker_win_main(int argc, char **argv);
-enum { BROKER_WIN_MAIN, BROKER_WIN_SIDE, BROKER_WIN_PADS, BROKER_WIN_FILES, BROKER_WIN_SLOTS };
+enum { BROKER_WIN_MAIN, BROKER_WIN_PADS, BROKER_WIN_FILES, BROKER_WIN_SLOTS };
 /* (the confined game, host/hos_file_windows.c) one BROKER_FILE request (host/broker_files.h) on the file channel: the
    reply's result, its data in out (*out_n bytes); -1 no broker or no answer */
 int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n);

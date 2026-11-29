@@ -132,15 +132,15 @@ int main() {
     constexpr Limits roomy{34'000'000, 35'000'000, 36'000'000};
     static_assert(roomy.capacity() == 34'000'000);
     constexpr uint32_t limit = 65'535;
-    static_assert(mkwvk::sim_turf_population::default_density == 70);
-    static_assert(mkwvk::sim_turf_population::default_reach == 35);
+    static_assert(mkwvk::sim_turf_population::default_density == 29);
+    static_assert(mkwvk::sim_turf_population::default_reach == 41);
     using namespace mkwvk::sim_turf_population;
     static_assert(matching_preset({0, 57}) == 0 && preset_settings(0, {70, 57}).reach == 57);
     static_assert(matching_preset({30, 20}) == 1);
     static_assert(matching_preset(default_settings) == 2);
     static_assert(matching_preset({150, 50}) == 3);
     static_assert(matching_preset({150, 100}) == preset_count - 1);
-    static_assert(matching_preset({70, 36}) == custom_preset);
+    static_assert(matching_preset({70, 35}) == custom_preset);
     static_assert(step_preset(custom_preset, 1) == 0 && step_preset(custom_preset, -1) == preset_count - 1);
     static_assert(step_preset(0, -1) == preset_count - 1 && step_preset(preset_count - 1, 1) == 0);
     AutoFade fade;

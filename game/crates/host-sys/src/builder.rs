@@ -63,6 +63,21 @@ pub fn restart_to_apply() -> bool {
     }
 }
 
+/// Whether the sandbox holds this run at all (its files confined, or its seccomp filter on, which refuses `execve`):
+/// the game then starts no process, and a restart is the builder's. Any thread.
+#[must_use]
+pub fn sandboxed() -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: value calls.
+        unsafe { crate::ffi::hos_sandbox_confined() != 0 || crate::ffi::hos_sandbox_network_closed() != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        false
+    }
+}
+
 /// Whether the sandbox confines this run (`hos_sandbox_confined`, host/sandbox.h): its pads are then the builder's.
 /// Any thread.
 #[must_use]

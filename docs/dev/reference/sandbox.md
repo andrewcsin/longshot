@@ -117,7 +117,9 @@ v4 mitigation (SSBD) for every filtered thread, a cost on every game thread with
 namespace would make the game root of a network of its own, and so reach netlink's nf_tables and the rest of the kernel's
 root-only code. Nor `userfaultfd`, the keyrings (`keyctl`, `add_key`, `request_key`), `perf_event_open`, `bpf` or `ptrace`,
 which the game does not use (`HOS_WATCH`'s data breakpoints are `perf_event_open`'s: they need `HOS_SANDBOX=0`). `ptrace`
-is Landlock's to scope too; the filter refuses it where Landlock is missing as well. `process_vm_readv` stays (the crash
+is Landlock's to scope too; the filter refuses it where Landlock is missing as well. Nor `execve` or `execveat`: once started, the game runs no program (its restart, its browser's opens and its
+performance summaries are the builder's, over the channel; its clipboard is its window's, SDL's; a driver it loads is
+`dlopen`'s `mmap`, not `execve`). `process_vm_readv` stays (the crash
 recorder reads the game's own memory with it), as do `personality` and `socketpair`, which reach nothing new.
 
 ## What stays open
@@ -374,8 +376,8 @@ namespaces, or the step's error), and the game starts without them (`LONGSHOT_SA
 game's held text). Only when the trial made the whole namespace is the game's own child given the plan. The game takes
 the private folders as in place only when `/proc/self/mountinfo` shows their tmpfs on every hidden folder.
 
-**A restart** from the Insert menu keeps the namespace (it comes through `execve`, its capabilities do not): the new run
-reads `/proc/self/mountinfo` for the private tmpfs on each folder and does not make it again.
+**A restart** from the Insert menu is the builder's (`restart_to_apply`): the sandboxed game runs no program, not even
+itself again, so the builder starts a new run, which makes its private folders afresh.
 
 **What stays open with them**: a socket outside `/run`, `/tmp` and the runtime folder (in your home folder: an ssh
 ControlMaster's, gpg-agent's when there is no runtime folder), and below ABI 6 the abstract sockets (X11's, an old

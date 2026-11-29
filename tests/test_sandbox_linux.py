@@ -381,9 +381,11 @@ X86_64, AARCH64, I386 = 0xC000003E, 0xC00000B7, 0x40000003
 SOCKET = {X86_64: 41, AARCH64: 198}
 # (the kernel's numbers: arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h)
 CALLS = {X86_64: {"clone": 56, "clone3": 435, "unshare": 272, "setns": 308, "userfaultfd": 323, "keyctl": 250, "add_key": 248,
-                  "request_key": 249, "perf_event_open": 298, "bpf": 321, "ptrace": 101},
+                  "request_key": 249, "perf_event_open": 298, "bpf": 321, "ptrace": 101, "execve": 59,
+                  "execveat": 322},
          AARCH64: {"clone": 220, "clone3": 435, "unshare": 97, "setns": 268, "userfaultfd": 282, "keyctl": 219, "add_key": 217,
-                   "request_key": 218, "perf_event_open": 241, "bpf": 280, "ptrace": 117}}
+                   "request_key": 218, "perf_event_open": 241, "bpf": 280, "ptrace": 117, "execve": 221,
+                   "execveat": 281}}
 ALLOW, ERRNO = 0x7FFF0000, 0x00050000
 EPERM, EACCES, ENOSYS = 1, 13, 38
 SIGCHLD, CLONE_VM, CLONE_FS, CLONE_FILES, CLONE_VFORK = 17, 0x100, 0x200, 0x400, 0x4000
@@ -738,7 +740,8 @@ def test_bpf(exe):
         check(bpf_run(prog, arch, nr["unshare"], CLONE_NEWTIME) == ERRNO | EPERM, "unshare(CLONE_NEWTIME) refused")
         check(bpf_run(prog, arch, nr["unshare"], CLONE_FS | CLONE_FILES) == ALLOW, "unshare of the files or the cwd allowed")
         check(bpf_run(prog, arch, nr["clone"], (1 << 32) | SIGCHLD) == ALLOW, "clone's flags: the low 32 bits")
-        for name in ("setns", "userfaultfd", "keyctl", "add_key", "request_key", "perf_event_open", "bpf", "ptrace"):
+        for name in ("setns", "userfaultfd", "keyctl", "add_key", "request_key", "perf_event_open", "bpf", "ptrace",
+                     "execve", "execveat"):
             check(bpf_run(prog, arch, nr[name], 0) == ERRNO | EPERM, "%s refused on %#x" % (name, arch))
         check(bpf_run(prog, I386, 102, 2) == ERRNO | ENOSYS and bpf_run(prog, I386, 359, 2) == ERRNO | ENOSYS,
               "another architecture's socketcall and socket refused")

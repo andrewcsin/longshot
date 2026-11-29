@@ -123,6 +123,8 @@ unsafe extern "C" {
     pub fn bc_take(rd: *mut i64, wr: *mut i64) -> c_int;
     /// 1 when the sandbox confines this run (host/sandbox.h).
     pub fn hos_sandbox_confined() -> c_int;
+    /// 1 when the sandbox's filter closed this run's network (host/sandbox.h): on Linux it refuses execve too.
+    pub fn hos_sandbox_network_closed() -> c_int;
 
     // ---- calling guest code (host/game_call.c) ----
 

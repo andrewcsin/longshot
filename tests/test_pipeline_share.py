@@ -242,11 +242,10 @@ def check_sources():
     assert "share_finish();" in body_of(menu, "void menu_tick() {"), "menu_tick never collects the worker's answer"
     spawn = menu[menu.find("bool share_spawn("):]
     spawn = spawn[:spawn.index("\n}\n")]
-    assert "pipe2(fds, O_CLOEXEC)" in spawn and "addclosefrom_np(&fa, 3)" in spawn, \
-        "a desktop program can inherit the clipboard pipe (wl-copy then waits for the browser to exit)"
-    assert "pthread_sigmask(SIG_BLOCK, &pipe_set" in spawn and "sigtimedwait(&pipe_set" in spawn, \
-        "a clipboard program that exits before reading would end the game (SIGPIPE)"
-    assert "WEXITSTATUS(status) == 0" in spawn, "a clipboard program that failed counts as copied (no fallback to xclip)"
+    assert "addclosefrom_np(&fa, 3)" in spawn, "a desktop program can inherit the game's files"
+    clip = body_of(menu, "bool share_clipboard(")
+    assert "host->clipboard_put(" in clip and "wl-copy" not in clip and "xclip" not in clip, \
+        "Linux's clipboard is the game's own window's (SDL): the game starts no program for it"
     for word in ("WinHttp", "curl", "POST"):
         assert word not in body, "Save my pipeline list uploads something (%s)" % word
 

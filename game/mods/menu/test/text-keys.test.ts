@@ -79,7 +79,6 @@ const UNTRANSLATED: Record<string, string> = {
   "Toggle HUD": "no translation yet",
   "Upscaler": "no translation yet",
   "Walk": "no translation yet",
-  "Stick range": "no translation yet",
 };
 /** Keys some files leave out: the same word in those languages. */
 const SAME_IN_SOME: Record<string, string[]> = {

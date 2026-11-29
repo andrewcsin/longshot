@@ -61,6 +61,7 @@ export const TABS: readonly Panel[] = [
     "hdr_contrast",
     "hdr_tone_mapper",
     { heading: "accessibility", label: "Accessibility" },
+    "colour_vision",
     { heading: "post_processing", label: "Post-processing" },
     "reshade_preset",
     "reshade_compare",

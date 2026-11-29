@@ -228,7 +228,7 @@ const TABLE_PAGES = ["graphics", "audio", "gameplay", "controls", "controls_page
 const ACTIONS = new Set(["Restart", "Quit"]);
 const OWN_LABELS: Record<string, string> = { microphone_level: "Microphone level" };
 // (the lines with no default: actions and the meter)
-const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Controls", "Bug report", "Tap tag", "Remove tag",
+const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Controls", "Discord status", "Bug report", "Tap tag", "Remove tag",
   "Scan tag on controller", "Compare ReShade Preset", "Rescan ReShade presets", "Microphone level"]);
 
 /** The table's lines ([tab, option, choices, default]), up to the Debug tab's unless `debug`. */

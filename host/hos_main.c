@@ -1513,23 +1513,6 @@ static void driver_env_choose(void) {
 int main(int argc, char **argv) {
     hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
     bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
-#if defined(__APPLE__)
-    {   /* (LLVM's libc++, beside the game, loaded before Vulkan. The renderer is built against LLVM 23's libc++ headers; if
-           MoltenVK's Apple libc++ loads first, macOS interposes its older runtime and the renderer's std::ifstream/ filesystem
-           trap. Loading the one beside the executable first keeps the renderer on the ABI it was compiled for; MoltenVK's own
-           two-level references stay on Apple's.) */
-        char exe[4096];
-        if (darwin_executable_path(exe, sizeof exe) == 0) {
-            char *slash = strrchr(exe, '/');
-            if (slash) {
-                *slash = 0;
-                char lib[4200];
-                snprintf(lib, sizeof lib, "%s/libc++abi.1.dylib", exe), dlopen(lib, RTLD_NOW | RTLD_GLOBAL);
-                snprintf(lib, sizeof lib, "%s/libc++.1.dylib", exe), dlopen(lib, RTLD_NOW | RTLD_GLOBAL);
-            }
-        }
-    }
-#endif
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif

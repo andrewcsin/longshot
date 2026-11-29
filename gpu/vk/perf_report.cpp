@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -84,11 +85,25 @@ int64_t l_failed = 0;   // (the renderer's counts at the summary before: at the 
 uint64_t l_swap = 0;
 
 bool ticked(const std::filesystem::path& dir) {
+#if defined(__APPLE__)
+    // (C file I/O: libc++'s ifstream/filebuf traps in the renderer's two-libc++ process, even for a file that is not there)
+    std::string path = dir.string();
+    path += organized_game() ? "/config/longshot_perf.ini" : "/longshot_perf.ini";
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return false;
+    bool on = false;
+    char line[256];
+    while (std::fgets(line, sizeof line, f))
+        if (!std::strncmp(line, "send=", 5)) on = std::atoi(line + 5) == 1;
+    std::fclose(f);
+    return on;
+#else
     std::ifstream f(dir / (organized_game() ? "config/longshot_perf.ini" : "longshot_perf.ini"));
     bool on = false;
     for (std::string line; std::getline(f, line);)
         if (!line.compare(0, 5, "send=")) on = atoi(line.c_str() + 5) == 1;
     return on;
+#endif
 }
 
 double ram_used_gb() {

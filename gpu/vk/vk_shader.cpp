@@ -2085,8 +2085,21 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 // (device_policy.h networks_left_out: every vendor but NVIDIA; and where the multiplies run in software, whoever made the GPU;
                 // kept where the WMMA 16x16x16 tiles run them: Wmma16Fits, or EmitSPIRV would compile the software multiply)
                 const auto& wg = t->program.workgroup_size;
-                if ((!kept_one && (Shader::Backend::SPIRV::mma_software || (dev.policy.networks_left_out && !(Shader::Backend::SPIRV::mma_wmma16 && Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program))))) || env_on("RX_VK_NO_F16") || !dev.vk12.shaderFloat16)
-                    throw std::runtime_error(network_left_out);
+                if ((!kept_one && (Shader::Backend::SPIRV::mma_software || (dev.policy.networks_left_out && !(Shader::Backend::SPIRV::mma_wmma16 && Shader::Backend::SPIRV::Wmma16Fits(profile_pinned(uint64_t(wg[0]) * wg[1] * wg[2]), t->program))))) || env_on("RX_VK_NO_F16") || !dev.vk12.shaderFloat16) {
+                    // (left out here rather than thrown: on macOS the renderer's C++ exceptions cross two libc++ images and the
+                    // catch below does not match, so the worker's noexcept body took std::terminate. The same bookkeeping as the
+                    // catch, then return: the movie upscaler falls back to a linear upscale)
+                    p.failed = true;
+                    const bool trial = forced && !forced->want.empty();
+                    if (!trial) {
+                        st_failed++;
+                        if (st_left_out++ < kFailNamed)
+                            logf_at(log_trace, "vk: program %016llx not translated: %s", (unsigned long long)p.key, network_left_out);
+                    }
+                    st_translate_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+                    p.ready.store(true, std::memory_order_release);
+                    return;
+                }
             }
             // (pinned to 32 lanes only where 32-lane subgroups cover its workgroup, as its pipeline is: pin_subgroup, pins_32)
             const auto& wg = t->program.workgroup_size;
@@ -2236,6 +2249,12 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
         if (!strcmp(e.what(), network_left_out)) {
             if (!trial && st_left_out++ < kFailNamed) logf_at(log_trace, "vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
         } else if (!trial && st_not_translated++ < kFailNamed) logf("vk: program %016llx not translated: %s", (unsigned long long)p.key, e.what());
+    } catch (...) {
+        // (a C++ exception whose typeinfo does not match the renderer's std::exception — the two libc++ images in a MoltenVK
+        // process — took the worker's noexcept body to std::terminate before; a program that cannot translate fails instead)
+        p.failed = true;
+        if (st_not_translated++ < kFailNamed)
+            logf("vk: program %016llx not translated: a non-standard C++ exception", (unsigned long long)p.key);
     }
     st_translate_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     p.ready.store(true, std::memory_order_release);

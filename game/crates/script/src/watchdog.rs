@@ -48,7 +48,9 @@ impl Watch {
             if self.cancelled() {
                 self.poke();
             }
-            if at < r.wake_at.load(Ordering::SeqCst) {
+            // (i64::MIN: the thread scans now and may have read this watch before the store above: woken, it scans
+            // again once it waits)
+            if wakes(at, r.wake_at.load(Ordering::SeqCst)) {
                 let _g = r.started.lock().unwrap_or_else(PoisonError::into_inner);
                 r.some.notify_all();
             }
@@ -71,6 +73,12 @@ impl Watch {
             t.poll_soon();
         }
     }
+}
+
+/// Whether a call due at `at` wakes the thread whose `wake_at` is `wake_at`: one sleeping past it, and one scanning
+/// (`i64::MIN`), which may have read the call's watch before it was set.
+fn wakes(at: i64, wake_at: i64) -> bool {
+    wake_at == i64::MIN || at < wake_at
 }
 
 /// What the watchdog and other threads hold of a runtime: `Send`, so a worker's mod can stop it from the main thread.
@@ -189,4 +197,24 @@ pub(crate) fn unregister(w: &Arc<Watch>) {
 /// The handle of a watched runtime.
 pub(crate) fn handle(w: &Arc<Watch>) -> InterruptHandle {
     InterruptHandle { watch: Arc::clone(w) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wakes;
+
+    #[test]
+    fn a_call_that_starts_during_a_scan_wakes_the_thread() {
+        // (the scan may have read the call's watch_at before it was set: only the wake makes it look again)
+        assert!(wakes(5_000_000, i64::MIN), "the thread scans");
+        assert!(wakes(i64::MAX - 1, i64::MIN), "however late the call is due");
+    }
+
+    #[test]
+    fn a_call_due_before_the_thread_wakes_it_and_one_due_after_does_not() {
+        assert!(wakes(10, 20));
+        assert!(!wakes(30, 20));
+        assert!(!wakes(30, 30));
+        assert!(wakes(1, i64::MAX), "the thread sleeps until woken");
+    }
 }

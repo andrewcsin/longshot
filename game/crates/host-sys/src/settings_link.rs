@@ -505,17 +505,28 @@ pub fn status() -> Option<LsRendererStatus> {
         // step, gfx.renderer(), the HDR mod) share one. What it says moves on at a present anyway: the HDR it presents,
         // the menu's state as the next frame shows it)
         thread_local! {
-            static KEPT: std::cell::RefCell<Option<(i64, Option<LsRendererStatus>)>> = const { std::cell::RefCell::new(None) };
+            static KEPT: std::cell::RefCell<Option<(i64, i64, Option<LsRendererStatus>)>> = const { std::cell::RefCell::new(None) };
         }
+        // (the game's presents move on with every frame it shows, minimised or not (host/nvn_native.c counts the
+        // game's present calls, not the window's); a status older than STATUS_KEPT_NS is asked again all the same, so
+        // a game that stops presenting (a hang, a long load) never reads one frozen)
+        const STATUS_KEPT_NS: i64 = 50_000_000;
         let present = crate::time::present_count();
-        if let Some(s) = KEPT.with(|k| k.borrow().as_ref().filter(|(at, _)| *at == present).map(|(_, s)| s.clone())) {
+        let now = crate::time::now_ns();
+        let kept = KEPT.with(|k| {
+            k.borrow()
+                .as_ref()
+                .filter(|(at, made, _)| *at == present && now - *made < STATUS_KEPT_NS)
+                .map(|(_, _, s)| s.clone())
+        });
+        if let Some(s) = kept {
             return s;
         }
         let mut out = LsRendererStatus::default();
         // SAFETY: out is a whole LsRendererStatus the renderer fills.
         let ok = unsafe { crate::ffi::rx_renderer_status(&raw mut out) } == 1;
         let s = (ok && out.layout == CAPS_LAYOUT).then_some(out);
-        KEPT.with(|k| *k.borrow_mut() = Some((present, s.clone())));
+        KEPT.with(|k| *k.borrow_mut() = Some((present, now, s.clone())));
         s
     }
     #[cfg(feature = "fake")]

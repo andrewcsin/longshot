@@ -506,6 +506,8 @@ impl DocOptions {
             at
         };
         NOW.store(at.cast_mut(), Ordering::Release);
+        // (after the snapshot is the host's: a reader that sees this revision sees the settings it stands for)
+        REVISION.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -751,6 +753,8 @@ fn writer_wake() {
 }
 
 static NOW: AtomicPtr<LsSettings> = AtomicPtr::new(core::ptr::null_mut());
+/// Moved on after each snapshot is published ([`NOW`]): `SettingsAtStart::revision`.
+static REVISION: AtomicU64 = AtomicU64::new(0);
 /// Every snapshot published this run ([`DocOptions::publish_host`]), never freed: boxed, so each stays where
 /// [`game_settings`] handed it out.
 #[allow(clippy::vec_box, reason = "each snapshot boxed: its address handed out stays put as the list grows")]
@@ -800,8 +804,8 @@ pub struct AtStart;
 
 impl api::services::host::SettingsAtStart for AtStart {
     fn revision(&self) -> Option<u64> {
-        // (each change makes the snapshot again, which moves the generation on: DocOptions::changed, republish)
-        opened().map(|d| d.generation.load(Ordering::Relaxed))
+        // (each change publishes the snapshot again (DocOptions::changed, republish), which moves it on after)
+        opened().map(|_| REVISION.load(Ordering::Acquire))
     }
 
     fn auto_count(&self) -> u32 {

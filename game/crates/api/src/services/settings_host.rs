@@ -66,10 +66,23 @@ pub(crate) struct SettingsHostService {
     flow: super::menu_flow::MenuFlow,
     /// The restart settings changed since the start as last worked out (`restart_pending`), with what they were worked
     /// out from: the settings' revision and the rows' list. Worked out again only when either moved on.
-    changed_memo: Option<((u64, usize), Vec<String>)>,
+    changed_memo: Option<((u64, SameRows), Vec<String>)>,
     /// What the last step was worked out from ([`StepInputs`]): a step from the same, with no rows' compare due,
-    /// changes nothing and is skipped.
+    /// changes nothing and is skipped. (A holder's told state is never reset, a mod restarted under its id included:
+    /// the step only tells a mod of a change since what it was told, so one with the same inputs tells none either way;
+    /// a mod that stopped or started between two steps changes the holders, in the inputs.)
     last_inputs: Option<StepInputs>,
+}
+
+/// The rows' list as one value: equal to another only when it is the same list (its `Arc` held, so the address is
+/// never another list's after this one is freed).
+#[derive(Debug, Clone)]
+struct SameRows(Arc<Vec<MenuRow>>);
+
+impl PartialEq for SameRows {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Everything a settings-host step reads that can change: the settings' revision (each setting changed), the rows'
@@ -79,7 +92,7 @@ pub(crate) struct SettingsHostService {
 #[derive(Debug, Clone, PartialEq)]
 struct StepInputs {
     revision: u64,
-    rows: usize,
+    rows: SameRows,
     menu_open: bool,
     status: Option<host_sys::settings_link::LsRendererStatus>,
     flow: super::menu_flow::MenuFlow,
@@ -813,15 +826,19 @@ impl Services {
         // for each of its rows that did)
         let rows = self.menu_rows();
         // (the options file's lines are compared only when a setting or the rows changed: not each frame)
-        let key = at.revision().map(|r| (r, Arc::as_ptr(&rows) as usize));
-        let memo = key.and_then(|k| {
-            self.settings_host.borrow().changed_memo.as_ref().filter(|(was, _)| *was == k).map(|(_, v)| v.clone())
+        let key = at.revision().map(|r| (r, SameRows(Arc::clone(&rows))));
+        let memo = key.as_ref().and_then(|k| {
+            self.settings_host.borrow().changed_memo.as_ref().filter(|(was, _)| *was == *k).map(|(_, v)| v.clone())
         });
         let mut out = memo.unwrap_or_else(|| {
             let index = RowIndex::of(&rows);
             let keys: Vec<&str> = index.restart.iter().map(String::as_str).collect();
             let changed = at.changed_since_start(&keys);
-            if let Some(k) = key {
+            // (kept only when no change came in while it was worked out: another thread's setting, published after
+            // the revision was read, would be in the next revision, not in this answer)
+            if let Some(k) = key.clone()
+                && at.revision() == Some(k.0)
+            {
                 self.settings_host.borrow_mut().changed_memo = Some((k, changed.clone()));
             }
             changed
@@ -1165,7 +1182,7 @@ impl Services {
         // (nothing it reads moved since the last step, and no rows' compare due: nothing to tell, the step skipped)
         let inputs = self.hosts().at_start.and_then(|a| a.revision()).map(|revision| StepInputs {
             revision,
-            rows: Arc::as_ptr(&self.menu_rows()) as usize,
+            rows: SameRows(self.menu_rows()),
             menu_open: host_sys::settings_link::menu_open(),
             status: host_sys::settings_link::status(),
             flow: self.settings_host.borrow().flow.clone(),

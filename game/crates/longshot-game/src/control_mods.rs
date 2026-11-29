@@ -574,6 +574,7 @@ fn list_key(services: &Services, loader: &Loader, scripts: &QuickJsHost) -> u64 
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for row in loader.rows() {
         (&row.id, state_name(row.state), &row.why, &row.version, row.system).hash(&mut h);
+        loader.row_manifest(row).map(|m| m.name.clone()).hash(&mut h);
         if let Some(c) = loader.control_row(&row.id) {
             (c.folder, c.system).hash(&mut h);
         }

@@ -1199,19 +1199,37 @@ mod tests {
         let txt = build_core::game_layout::config(&out).join("language.txt");
         std::fs::write(&txt, language_text("zh-Hans")).unwrap();
         let settings = profile.join(launcher_profile::SETTINGS);
-        // (no settings in the profile yet: left alone, the game copies a game folder's in once)
-        assert!(!keep_chosen_language(&out, &profile, "en-US").unwrap());
-        assert!(!settings.exists());
+        // (an older game's folder: a record with no game_language feature, or none at all; its menu's language)
+        assert_eq!(menu_language(&out), Some("zh-Hans"));
+        Record::new("v0", &GameSource::Nup("/g/x.nup".into()), &[]).write(&out).unwrap();
+        let old = menu_language(&out);
+        assert_eq!(old, Some("zh-Hans"));
+        // (no settings in the profile yet: a file with the line alone, which the game still copies a game folder's into once)
+        assert!(keep_chosen_language(old, &profile, "en-US").unwrap());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "game_language=zh-Hans\n");
         std::fs::write(&settings, "fps=60").unwrap();
         // (the same language as asked: nothing to keep)
-        assert!(!keep_chosen_language(&out, &profile, "zh-Hans").unwrap());
+        assert!(!keep_chosen_language(old, &profile, "zh-Hans").unwrap());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60");
-        assert!(keep_chosen_language(&out, &profile, "en-US").unwrap());
+        assert!(keep_chosen_language(old, &profile, "en-US").unwrap());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60\ngame_language=zh-Hans\n");
         // (a choice in the settings already, the player's since: kept as it is)
         std::fs::write(&settings, "game_language=ja\nfps=60\n").unwrap();
-        assert!(!keep_chosen_language(&out, &profile, "en-US").unwrap());
+        assert!(!keep_chosen_language(old, &profile, "en-US").unwrap());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "game_language=ja\nfps=60\n");
+        // (a folder a game with game_language= was built into: its language.txt is the build's, never a menu's choice)
+        let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
+        r.features = vec![GAME_LANGUAGE_FEATURE.to_string()];
+        r.write(&out).unwrap();
+        assert_eq!(menu_language(&out), None);
+        std::fs::remove_file(&settings).unwrap();
+        assert!(!keep_chosen_language(menu_language(&out), &profile, "en-US").unwrap());
+        assert!(!settings.exists());
+        // (a flat folder from before the organized layout: its language.txt at the root, read before the install moves it)
+        let flat = d.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::write(flat.join("language.txt"), language_text("fr")).unwrap();
+        assert_eq!(menu_language(&flat), Some("fr"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

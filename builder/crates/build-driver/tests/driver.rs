@@ -159,6 +159,51 @@ fn tree(d: &Path) -> PathBuf {
     root
 }
 
+/// A player's report: their game, set to Chinese in its menu, came back in English after a launcher update, which named
+/// English. A game from before game_language= kept the menu's choice in language.txt alone, which the build writes again.
+#[test]
+fn an_update_from_an_older_game_keeps_the_language_its_menu_chose() {
+    let d = scratch("menu-language");
+    let root = tree(&d);
+    std::fs::write(root.join("game/features.txt"), "game_language\n").unwrap();
+    let nup = d.join("game.nup");
+    std::fs::write(&nup, b"stand-in").unwrap();
+    // (an older game's flat folder: language.txt at its root, as its menu last wrote it, and a record without the feature)
+    let out = d.join("Longshot");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("language.txt"), build_driver::folder::language_text("zh-Hans")).unwrap();
+    build_driver::folder::Record::new("v0", &GameSource::Nup(nup.clone()), &[]).write(&out).unwrap();
+    // (a profile the game never ran with yet: no settings.ini)
+    let profile = d.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let settings = profile.join("settings.ini");
+    let mut o = BuildOptions::new(GameSource::Nup(nup), &out);
+    (o.root, o.work, o.store, o.jobs) = (Some(root), Some(d.join("work")), Some(d.join("store")), Some(2));
+    (o.language, o.profile, o.prepare_shaders, o.update) = (Some("en-US".into()), Some(profile.clone()), false, true);
+    let game = FakeGame { romfs_done: AtomicBool::new(false) };
+    let compile = FakeCompile { fail: AtomicBool::new(false) };
+    let lift = build_driver::stages::LiftStage;
+    let st = Stages { game: &game, lift: &lift, compile: &compile, assets: &PendingAssets };
+    let p = Places::of(&o).unwrap();
+    let r = Reporter::to(Format::Json, Box::new(Buf::default()));
+
+    build::build(&o, &p, &st, &r).unwrap();
+    assert_eq!(build_driver::folder::folder_language(&out), Some("en-US"), "the build's language.txt");
+    assert_eq!(
+        std::fs::read_to_string(&settings).ok().as_deref(),
+        Some("game_language=zh-Hans\n"),
+        "the menu's choice kept in the profile's settings"
+    );
+
+    // ---- the next update: the folder's game has game_language=, so its language.txt is the build's, not a choice
+    std::fs::remove_file(&settings).unwrap();
+    o.language = Some("fr".into());
+    build::build(&o, &p, &st, &r).unwrap();
+    assert_eq!(build_driver::folder::folder_language(&out), Some("fr"));
+    assert!(!settings.exists(), "a build's own language is not taken for a choice");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn a_build_an_update_and_a_failed_link() {
     let d = scratch("build");

@@ -382,6 +382,7 @@ long sbx_test_syscall(long nr, ...) {
         (void)va_arg(ap, unsigned);
         const unsigned flags = va_arg(ap, unsigned);
         printf("seccomp %u\n", flags);
+        if (getenv("T_NO_SPEC_ALLOW") && (flags & 4)) r = -1, errno = EINVAL;   /* (a kernel before 4.17) */
         if (getenv("T_REFUSE_SECCOMP")) r = -1, errno = EINVAL;   /* (a container whose own filter refuses seccomp(2)) */
     }
     va_end(ap);
@@ -1012,7 +1013,7 @@ def test_apply(cc, tmp_root):
     # the launcher's --user layout, installed (bin/longshot), ABI 9
     rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
     check(info["broker"] == [str(game)], "the broker started with the game folder (bin/ layout: the folder above bin)")
-    check(info["restrict"] == ["8"] and info["seccomp"] == ["1"], "ABI 9: Landlock and seccomp both with TSYNC")
+    check(info["restrict"] == ["8"] and info["seccomp"] == ["5"], "ABI 9: Landlock and seccomp both with TSYNC (seccomp with SPEC_ALLOW too)")
     G, U, P = str(game), str(user), str(profile_of(home))
     writes = [U + "/save/0100000000010000/x", U + "/temp/x", U + "/cache/0/x", U + "/nfc/x", U + "/recordings/a.lsrec",
               U + "/modstore/global/a~heart.json", G + "/cache/longshot_vk_pipelines.bin", G + "/cache/prompts/Common.bntx.zs",
@@ -1164,6 +1165,9 @@ def test_apply(cc, tmp_root):
           "an abstract bus from ABI 6: the private folders and the scope close it")
     rules, said, info, _ = apply(exe, fresh(), abi=0, extra={"T_PRIVATE": "ok"})
     check(not info["private"] and info["scripts"] == ["0"], "no Landlock: no private folders (files open: held anyway)")
+    rules, said, info, _ = apply(exe, fresh(), abi=8, extra={"T_NO_SPEC_ALLOW": "1"})
+    check(info["seccomp"] == ["5", "1"] and info["result"] == "0 confined 1 net 1",
+          "SPEC_ALLOW unknown (before 4.17): asked again without it, the network closed (%r)" % info["seccomp"])
     rules, said, info, _ = apply(exe, fresh(), abi=8, extra={"T_REFUSE_TSYNC": "1"})
     check(info["restrict"] == ["8", "0"] and info["result"] == "0 confined 1 net 1", "TSYNC refused: this thread, still confined")
     # seccomp refused (a container's own filter, an arch with none): files confined, the network open, and the log says a
@@ -1397,7 +1401,7 @@ def test_apply(cc, tmp_root):
     check(rules and not info["private"] and info["scripts"] == ["1"] and int(info["ruleset"][0].split()[2]) == 3,
           "a restart that confines itself again over the private folders kept: none made again, scope kept")
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra={"T_ADOPTED": "1"})
-    check(rules and info["restrict"] == ["8"] and info["seccomp"] == ["1"] and info["result"] == "0 confined 1 net 1",
+    check(rules and info["restrict"] == ["8"] and info["seccomp"] == ["5"] and info["result"] == "0 confined 1 net 1",
           "a restart over a run that was not confined: it confines itself again (%s, %d rules)" % (info.get("result"), len(rules)))
     rules, said, info, _ = apply(exe, fresh(), abi=0, trust=True, extra={"T_ADOPTED": "1"})
     check(not rules and info["result"].startswith("0 confined 0"),
@@ -1408,7 +1412,7 @@ def test_apply(cc, tmp_root):
     # added; the builder's word alone, with the kernel saying otherwise, is not taken
     by = {"LONGSHOT_SANDBOX_BY_BUILDER": "9", "LONGSHOT_BROKER_FD": "9"}
     rules, said, info, _ = apply(exe, fresh(), trust=True, extra=dict(by, T_BUILDER_CONFINED="1"))
-    check(not rules and not info["ruleset"] and not info["restrict"] and info["seccomp"] == ["1"] and info["broker"] and
+    check(not rules and not info["ruleset"] and not info["restrict"] and info["seccomp"] == ["5"] and info["broker"] and
           info["result"] == "0 confined 1 net 1" and info["scripts"] == ["1"],
           "confined by the builder: seccomp alone, the broker adopted (%s, %r)" % (info.get("result"), info["order"][:6]))
     check(any("confined by the builder" in s for s in said), "the log says the builder confined it")

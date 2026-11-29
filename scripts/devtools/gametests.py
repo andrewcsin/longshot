@@ -100,10 +100,8 @@ def default_runtime():
 
 
 def longshot_exe(runtime):
-    """The game in a runtime: bin/longshot in a builder's folder, else longshot (longshot_bridge.game_exe)"""
-    name = "longshot.exe" if common.WINDOWS else "longshot"
-    nested = os.path.join(runtime, "bin", name)
-    return nested if os.path.isdir(os.path.join(runtime, "bin")) else os.path.join(runtime, name)
+    """The game in a runtime: its longshot-game (common.GAME_EXE, longshot_bridge.game_exe)"""
+    return os.path.join(runtime, common.GAME_EXE)
 
 
 def plan_of(a):

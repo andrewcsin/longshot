@@ -289,8 +289,8 @@ class GamescopeAndFaults(unittest.TestCase):
     run never; no gamescope, or one that shows nothing, runs windowed; a fault in the log ends the start's wait"""
 
     def real_game(self, d):
-        """A stand-in for a built game folder's executable: named longshot, an ELF header (never run)"""
-        exe = Path(d) / "bin" / "longshot"
+        """A stand-in for a built game folder's executable: named longshot-game, an ELF header (never run)"""
+        exe = Path(d) / "game" / "longshot-game"
         exe.parent.mkdir()
         exe.write_bytes(b"\x7fELF" + bytes(60))
         return [str(exe), "--romfs", "romfs"]
@@ -321,9 +321,9 @@ class GamescopeAndFaults(unittest.TestCase):
         have = lambda name: "/usr/bin/" + name  # noqa: E731
         asked = {"LONGSHOT_JOB_MODE": "shared", "LONGSHOT_GAMESCOPE": "1"}
         with tempfile.TemporaryDirectory() as d:
-            script = Path(d) / "longshot"   # (named as the game, but a script)
+            script = Path(d) / "longshot-game"   # (named as the game, but a script)
             script.write_text("#!/bin/sh\n")
-            for command in ([sys.executable, "-I", "fake.py"], [str(script)], [str(Path(d) / "none" / "longshot")], []):
+            for command in ([sys.executable, "-I", "fake.py"], [str(script)], [str(Path(d) / "none" / "longshot-game")], []):
                 self.assertEqual(b.gamescope_plan(False, command, asked, have), ([], None), command)
 
     def test_no_gamescope_runs_windowed_with_one_note(self):
@@ -464,15 +464,41 @@ class GamePaths(unittest.TestCase):
         m = client_module()
         with tempfile.TemporaryDirectory() as tmp:
             game = Path(tmp)
-            name = "longshot.exe" if WINDOWS else "longshot"
+            name = "longshot-game.exe" if WINDOWS else "longshot-game"
+            self.assertEqual(m.GAME_EXE, name)
             (game / name).touch()
             self.assertEqual(m.game_exe(tmp), str(game / name))
             (game / "bin").mkdir()
             (game / "bin" / name).touch()
-            self.assertEqual(m.game_exe(tmp), str(game / name), "the folder's own game first")
             (game / name).unlink()
-            self.assertEqual(m.game_exe(tmp), str(game / "bin" / name), "an older builder's bin/ when it has no other")
+            self.assertEqual(m.game_exe(tmp), str(game / name), "never an old builder's bin/")
             self.assertEqual(m.game_exe(tmp, str(game / "custom")), str(game / "custom"))
+
+    def test_the_game_starts_through_its_builder(self):
+        m = client_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            version = Path(tmp) / "v1"
+            game = version / "builds" / "default"
+            game.mkdir(parents=True)
+            exe = str(game / m.GAME_EXE)
+            env = {"PATH": ""}
+            with self.assertRaises(m.Failed):
+                m.builder_for(str(game), env)
+            old = version / ("Longshot.exe" if WINDOWS else "Longshot.x86_64")
+            old.touch()
+            self.assertEqual(m.builder_for(str(game), env), str(old), "an older install's name, two folders up")
+            new = version / ("Longshot.exe" if WINDOWS else "Longshot")
+            new.touch()
+            self.assertEqual(m.builder_for(str(game), env), str(new))
+            beside = game / ("longshot-builder.exe" if WINDOWS else "longshot-builder")
+            beside.touch()
+            self.assertEqual(m.game_command(str(game), exe, ["--x"], env), [str(beside), "game", exe, "--x"])
+            (game / "dev_packs.json").write_text(json.dumps({"builder": str(new)}))
+            self.assertEqual(m.builder_for(str(game), env), str(new), "a runtime's base's builder")
+            self.assertEqual(m.builder_for(str(game), dict(env, LONGSHOT_BUILD=str(old))), str(old))
+            self.assertEqual(m.game_command(str(game), "/x/fake.py", ["--x"], env), ["/x/fake.py", "--x"], "a stand-in as it is")
+            self.assertEqual(m.game_program([str(new), "game", "--wait-for-debugger", exe, "--x"]), exe)
+            self.assertEqual(m.game_program([exe]), exe)
 
 
 class SourceSelection(unittest.TestCase):
@@ -1316,7 +1342,7 @@ class LongshotCtl(unittest.TestCase):
             f.write(b"\x04\x03\x02\x01" + bytes(1392) + b"\xff\xd8\xff\xd9")
         os.environ["FAKE_SAVES"] = cls.saves
         if WINDOWS:
-            # (launch starts a game folder's longshot.exe, which a script cannot stand in for: the stand-in is started
+            # (launch starts a game folder's longshot-game.exe, which a script cannot stand in for: the stand-in is started
             # here, on a pipe of its own; launch is tested on Linux)
             fake = os.path.join(cls.dir, "fake.py")
             with open(fake, "w") as f:
@@ -1331,10 +1357,16 @@ class LongshotCtl(unittest.TestCase):
         else:
             cls.game = os.path.join(cls.dir, "game")
             os.mkdir(cls.game)
-            exe = os.path.join(cls.game, "longshot")
+            exe = os.path.join(cls.game, "longshot-game")
             with open(exe, "w") as f:
                 f.write("#!%s -I\n%s" % (sys.executable, FAKE))
             os.chmod(exe, 0o755)
+            # (a stand-in builder beside game/, as a base's: launch starts the game through its `game`, which runs it)
+            builder = os.path.join(cls.dir, "longshot-builder")
+            with open(builder, "w") as f:
+                f.write("#!%s -I\nimport os, sys\nassert sys.argv[1] == 'game'\nos.execv(sys.argv[2], sys.argv[2:])\n"
+                        % sys.executable)
+            os.chmod(builder, 0o755)
             # (launch: the stand-in started as the game folder's executable, its socket in the run folder)
             cls.run_dir = os.path.join(cls.dir, "run")
             r = ctl("--json", "launch", cls.game, "--run", cls.run_dir, "--headless", "--timeout", "20", check=0)
@@ -1359,7 +1391,7 @@ class LongshotCtl(unittest.TestCase):
             reqs = [json.loads(line) for line in f]
         return [r for r in reqs if r["cmd"] == cmd][-1]
 
-    @unittest.skipIf(WINDOWS, "launch starts a game folder's longshot.exe")
+    @unittest.skipIf(WINDOWS, "launch starts a game folder's longshot-game.exe")
     def test_launch(self):
         self.assertLess(len(os.fsencode(self.sock)), 108)
         self.assertEqual(os.stat(os.path.dirname(self.sock)).st_mode & 0o777, 0o700)

@@ -1,11 +1,14 @@
-"""The Windows broker's file service run for real under Wine (host/broker_files_windows.c serving, host/hos_file_windows.c the
-confined game's side; the policy alone is tests/test_broker_files.py's): a broker process holds the roots (a game folder
-read, its cache\\ written, its language.txt written in place) and serves BROKER_FILE on a message-mode pipe, and a second
+"""The builder's file service run for real under Wine (build_core::files_windows serving, through the build-core example
+files_serve_wine; host/hos_file_windows.c the confined game's side; the policy alone is tests/test_broker_files.py's and
+files_rules' tests): the server holds the roots (a game folder read, its cache\\ written, its language.txt written in
+place) and serves BROKER_FILE on a message-mode pipe it made and connected itself, as the builder does
+(build_core::sandbox_windows pipe_pair: the first instance, its client end passed to the child, its value in
+LONGSHOT_BROKER_HANDLES's files slot), and a second
 process (not in an AppContainer: Wine has none, nor ACLs) installs the file layer in its import tables and is made to see
 every native open refused, as Windows refuses a container's (hos_file_test_force). It then uses the CRT and Win32 as the
 game does and checks what it gets:
 
-- fopen of the game folder's file reads its bytes through a handle the broker duplicated into it; a write there refused;
+- fopen of the game folder's file reads its bytes through a handle the builder duplicated into it; a write there refused;
 - the cache: a file made with fopen("w"), written, renamed over another with rename/MoveFileExW, its size read back with
   GetFileAttributesExW, removed with remove(); a folder made and removed; FindFirstFile/FindNextFile list the game folder
   (the file, the cache) and a pattern ("*.bin");
@@ -14,7 +17,8 @@ game does and checks what it gets:
   of the cache, a junction in the cache that points out of it (when Wine can make one);
 - a malformed request: answered BROKER_E_FRAME, and the channel dropped.
 
-    python -I -B tests/test_broker_files_wine.py      (needs LONGSHOT_MINGW, llvm-mingw's folder, and wine)
+    python -I -B tests/test_broker_files_wine.py      (needs LONGSHOT_MINGW, llvm-mingw's folder, wine and cargo; it builds
+                                                       the example for x86_64-pc-windows-gnullvm)
 """
 import os
 import shutil
@@ -24,75 +28,6 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-
-BROKER = r"""
-#include <windows.h>
-#include <stdio.h>
-#include "broker_files_windows.h"
-
-int main(int argc, char **argv) {
-    if (argc < 3) return 2;
-    char p[1024];
-    snprintf(p, sizeof p, "%s\\game", argv[1]);
-    int ok = bfw_root(p, SBXW_READ);
-    snprintf(p, sizeof p, "%s\\game\\cache", argv[1]);
-    ok &= bfw_root(p, SBXW_WRITE);
-    snprintf(p, sizeof p, "%s\\game\\language.txt", argv[1]);
-    ok &= bfw_root(p, SBXW_FILE_RW);
-    if (!ok) return printf("roots not added\n"), 3;
-    /* (a link in the cache that points out of it: made here as Windows makes one, when this system can) */
-    char link[1024], target[1024];
-    snprintf(link, sizeof link, "%s\\game\\cache\\esc", argv[1]);
-    snprintf(target, sizeof target, "%s\\outside", argv[1]);
-    if (!CreateSymbolicLinkA(link, target, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2 /* ALLOW_UNPRIVILEGED_CREATE */))
-        printf("no link made (error %lu)\n", (unsigned long)GetLastError());
-    char name[128];
-    snprintf(name, sizeof name, "\\\\.\\pipe\\longshot-broker-%lu-0123456789abcdef", (unsigned long)GetCurrentProcessId());
-    HANDLE pipe = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 65536, 65536, 0, NULL);
-    if (pipe == INVALID_HANDLE_VALUE) return printf("no pipe\n"), 4;
-    SetEnvironmentVariableA("LONGSHOT_BROKER_PIPE", name);
-    char line[2048];
-    snprintf(line, sizeof line, "\"%s\" \"%s\"", argv[2], argv[1]);
-    STARTUPINFOA si;
-    memset(&si, 0, sizeof si);
-    si.cb = sizeof si;
-    PROCESS_INFORMATION pi;
-    if (!CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return printf("no child\n"), 5;
-    if (!ConnectNamedPipe(pipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) return printf("no client\n"), 6;
-    ULONG pid = 0;
-    GetNamedPipeClientProcessId(pipe, &pid);
-    HANDLE client = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    static uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1], out[BROKER_PAYLOAD_MAX], frame[BROKER_HEADER + BROKER_PAYLOAD_MAX];
-    BfileRate rate;
-    memset(&rate, 0, sizeof rate);
-    int served = 0, frames = 0;
-    for (;;) {
-        DWORD got = 0;
-        if (!ReadFile(pipe, buf, sizeof buf, &got, NULL)) break;
-        BrokerFrame f;
-        if (broker_frame_parse(buf, got, 0, 0, &f) != BROKER_PARSE_OK || f.type != BROKER_FILE) break;
-        size_t n = 0;
-        const int r = bfw_serve(client, &rate, f.payload, f.length, out + 4, sizeof out - 4, &n);
-        broker_put32(out, (uint32_t)r);
-        const size_t fn = broker_frame_put(frame, sizeof frame, BROKER_FILE | BROKER_REPLY, out, n + 4);
-        DWORD put = 0;
-        WriteFile(pipe, frame, (DWORD)fn, &put, NULL);
-        served++;
-        if (r == BROKER_E_FRAME) {
-            frames++;
-            FlushFileBuffers(pipe);
-            break;   /* (as host/broker_windows.c: the channel is done) */
-        }
-    }
-    DisconnectNamedPipe(pipe);
-    WaitForSingleObject(pi.hProcess, 30000);
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    printf("served %d, dropped %d, child %lu\n", served, frames, (unsigned long)code);
-    return (int)code;
-}
-"""
 
 CHILD = r"""
 #include <windows.h>
@@ -106,7 +41,7 @@ CHILD = r"""
 #include "hos_file_windows.h"
 
 static HANDLE pipe = INVALID_HANDLE_VALUE;
-/* (host/broker_windows.c's, without the rest of the broker: one TransactNamedPipe per request) */
+/* (host/broker_windows.c's, without the rest of the game's side: one TransactNamedPipe per request) */
 int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n) {
     static uint8_t frame[BROKER_HEADER + BROKER_PAYLOAD_MAX], back[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1];
     *out_n = 0;
@@ -139,16 +74,21 @@ static long file_size(const char *p) {
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     snprintf(root, sizeof root, "%s", argv[1]);
-    pipe = CreateFileA(getenv("LONGSHOT_BROKER_PIPE"), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    /* (the files slot of LONGSHOT_BROKER_HANDLES, as host/broker_windows.c slot_handle takes it) */
+    const char *handles = getenv("LONGSHOT_BROKER_HANDLES");
+    const char *slot = handles;
+    for (int i = 0; i < 2 && slot; i++) slot = strchr(slot, ','), slot = slot ? slot + 1 : NULL;
+    if (slot) pipe = (HANDLE)(uintptr_t)strtoull(slot, NULL, 16);
+    SetHandleInformation(pipe, HANDLE_FLAG_INHERIT, 0);
     DWORD mode = PIPE_READMODE_MESSAGE;
-    if (pipe == INVALID_HANDLE_VALUE || !SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) return printf("no broker\n"), 3;
+    if (!slot || !SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) return printf("no broker\n"), 3;
     CHECK("the layer installed", hos_file_hooks_install());
     CHECK("the exe's imports patched", hos_file_patch_module(GetModuleHandleW(NULL)) == 0);   /* (once: install did them) */
     hos_file_test_force(1);
 
     FILE *f = fopen(at("game\\image.bin"), "rb");
     char got[32] = {0};
-    CHECK("the game folder's file read through the broker", f && fread(got, 1, sizeof got - 1, f) == 11 && !strcmp(got, "image bytes"));
+    CHECK("the game folder's file read through the builder", f && fread(got, 1, sizeof got - 1, f) == 11 && !strcmp(got, "image bytes"));
     if (f) fclose(f);
     CHECK("a write in the game folder refused", !fopen(at("game\\image.bin"), "r+b") && errno == EACCES);
     CHECK("a new file in the game folder refused", !fopen(at("game\\new.txt"), "wb"));
@@ -208,7 +148,7 @@ int main(int argc, char **argv) {
     }
     CHECK("brokered requests counted", hos_file_brokered() > 10 && hos_file_denied() > 3);
 
-    /* a malformed request: the broker answers BROKER_E_FRAME and drops the channel */
+    /* a malformed request: the builder answers BROKER_E_FRAME and drops the connection */
     uint8_t bad[BFILE_HEAD + 4];
     memset(bad, 0, sizeof bad);
     bad[0] = BFILE_OPEN, bad[1] = 1;
@@ -226,19 +166,40 @@ def main():
     mingw = os.environ.get("LONGSHOT_MINGW")
     clang = Path(mingw, "bin", "x86_64-w64-mingw32-clang") if mingw else None
     wine = shutil.which("wine")
-    if not clang or not clang.exists() or not wine:
-        print("SKIP: needs LONGSHOT_MINGW and wine")
+    if not clang or not clang.exists():
+        print("SKIP: needs LONGSHOT_MINGW (llvm-mingw's folder, with bin/x86_64-w64-mingw32-clang)")
+        return 0
+    if not wine:
+        print("SKIP: needs wine on PATH")
+        return 0
+    if not shutil.which("cargo"):
+        print("SKIP: needs cargo on PATH (it builds the builder's file service for Windows)")
+        return 0
+    targets = subprocess.run(["rustup", "target", "list", "--installed"], capture_output=True, text=True, timeout=60) \
+        if shutil.which("rustup") else None
+    if targets is not None and "x86_64-pc-windows-gnullvm" not in targets.stdout:
+        print("SKIP: the Rust target x86_64-pc-windows-gnullvm is not installed (rustup target add x86_64-pc-windows-gnullvm)")
         return 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        (tmp / "broker.c").write_text(BROKER, encoding="utf-8")
         (tmp / "child.c").write_text(CHILD, encoding="utf-8")
 
         def cc(*args):
             subprocess.run([str(clang), "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), *args],
                            cwd=tmp, check=True, timeout=120)
 
-        cc("broker.c", str(ROOT / "host/broker_files_windows.c"), "-o", "broker.exe")
+        # (the server: build-core's example, built for Windows with the same llvm-mingw)
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+        cargo_env = dict(os.environ, PATH=str(Path(mingw, "bin")) + os.pathsep + os.environ.get("PATH", ""))
+        built = subprocess.run(["cargo", "build", "--quiet", "-p", "build-core", "--example", "files_serve_wine",
+                                "--target", "x86_64-pc-windows-gnullvm"], cwd=ROOT, env=cargo_env, capture_output=True,
+                               text=True, errors="replace", timeout=1800)
+        if built.returncode:
+            raise SystemExit("FAIL: the builder's file service did not build for x86_64-pc-windows-gnullvm:\n" +
+                             built.stderr[-3000:])
+        server = (target if target.is_absolute() else ROOT / target) / "x86_64-pc-windows-gnullvm" / "debug" / "examples" / "files_serve_wine.exe"
+        if not server.exists():
+            raise SystemExit("FAIL: the built file service is not at %s" % server)
         cc("child.c", str(ROOT / "host/hos_file_windows.c"), "-o", "child.exe")
         files = tmp / "files"
         (files / "game" / "cache").mkdir(parents=True)
@@ -246,23 +207,53 @@ def main():
         (files / "game" / "image.bin").write_bytes(b"image bytes")
         (files / "game" / "language.txt").write_bytes(b"en")
         (files / "outside" / "secret.txt").write_bytes(b"secret")
-        env = dict(os.environ, WINEDEBUG="-all", WINEPREFIX=str(tmp / "prefix"), WINEDLLOVERRIDES="mscoree,mshtml=")
+        # (no display: nothing of Wine's draws, so nothing of Mesa's or the window system's speaks; its own lines off)
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        env.update(WINEDEBUG="-all", WINEPREFIX=str(tmp / "prefix"), WINEDLLOVERRIDES="mscoree,mshtml=")
         win_root = "Z:" + str(files).replace("/", "\\")
+        # (the server and the child beside the llvm-mingw runtime's DLLs the gnullvm build loads, libunwind.dll and
+        # libc++.dll: without them Wine cannot start it, and exits 53)
+        served = tmp / "files_serve_wine.exe"
+        shutil.copy2(server, served)
+        for dll in ("libunwind.dll", "libc++.dll", "libwinpthread-1.dll"):
+            there = Path(mingw, "x86_64-w64-mingw32", "bin", dll)
+            if there.exists():
+                shutil.copy2(there, tmp / dll)
         try:
-            r = subprocess.run([wine, str(tmp / "broker.exe"), win_root, "Z:" + str(tmp / "child.exe").replace("/", "\\")],
+            r = subprocess.run([wine, str(served), win_root, "Z:" + str(tmp / "child.exe").replace("/", "\\")],
                                cwd=tmp, env=env, capture_output=True, text=True, errors="replace", timeout=300)
         finally:
-            subprocess.run(["wineserver", "-k"], env=env, capture_output=True, timeout=60)
+            # (Wine's own processes ended and waited for, their output to nowhere: the verdict below is the last line)
+            for how in ("-k", "-w"):
+                subprocess.run(["wineserver", how], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=60)
         out = r.stdout.replace("\r", "")
+        # (Wine's and the processes' error output kept in a file, never on the terminal: the verdict is the last line)
+        log = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target") / "test_broker_files_wine.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(r.stderr, encoding="utf-8")
         bad = [line for line in out.splitlines() if line.startswith("FAIL")]
         if bad or r.returncode or "dropped 1" not in out:
-            raise SystemExit("FAIL: %s\n%s\n%s" % ("; ".join(bad) or "ended with %d" % r.returncode, out[-3000:], r.stderr[-1500:]))
+            print(out[-3000:])
+            why = "; ".join(bad) or "ended with %d%s" % (r.returncode, " (Wine could not start the server: a DLL it needs is missing)"
+                                                              if r.returncode == 53 else "")
+            raise SystemExit("FAIL: %s (Wine's error output: %s)" % (why, log))
         if (files / "outside" / "e.bin").exists() or (files / "game" / "new.txt").exists():
             raise SystemExit("FAIL: a file was made outside the roots")
-    print("PASS: the broker's file service under Wine: %d checks%s" % (
-        out.count("\nok "), "" if "ok a junction out of the cache" in out else " (no link: this Wine made none)"))
+    sys.stderr.flush()
+    print("PASS: the builder's file service under Wine: %d checks%s" % (
+        out.count("\nok "), "" if "ok a junction out of the cache" in out else " (no link: this Wine made none)"), flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except subprocess.SubprocessError as e:   # (a step that failed or hung: said, never a silent end)
+        print("FAIL: %s" % e)
+        sys.exit(1)
+    except SystemExit as e:   # (a failure's message on stdout too, its last line)
+        if isinstance(e.code, str):
+            print(e.code)
+            sys.exit(1)
+        raise

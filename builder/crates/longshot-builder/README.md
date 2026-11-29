@@ -11,7 +11,7 @@ with. It parses the command line and hands the work to `build-driver`.
   ```
   longshot-builder [play] [--profile <id | dir>] [--safe-start] [-- game arguments]
                                                              (the profile's game folder made current, then the game; by
-                                                             the name Longshot.exe or Longshot.x86_64 with no command:
+                                                             the name Longshot.exe or Longshot with no command:
                                                              src/play.rs; one game per profile: src/single.rs)
   longshot-builder build --profile <id | dir> [--game <file.nup | dump folder>] [settings]
                                                              (the settings written to profile.json, the folder made current)

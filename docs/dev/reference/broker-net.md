@@ -5,7 +5,7 @@ How script mods reach the network (the Modding API spec, sections 9.4 and 12.7).
 `host/broker_net.h` (what the game calls) and `host/broker_net_frame.h` (the messages, plain C); the game's side of
 `longshot/net` (the mods' grants, limits and promises) is the game side's `services::net`
 (`game/crates/api/src/services/net.rs`), which reaches the engine through `host/net_link.c` (`game_host.h`'s
-`hos_net_*`). `tests/test_broker_frame.py` runs the broker's net channel. The same engine and link carry `longshot/ipc`'s local connections (a Unix socket, a Windows named
+`hos_net_*`). The builder's engine is its Rust port, `builder/crates/net-broker`, served by `build_driver::net`; `tests/test_broker_frame.py` runs the C engine's channel. The same engine and link carry `longshot/ipc`'s local connections (a Unix socket, a Windows named
 pipe: [Local endpoints](#local-endpoints-longshotipc) below; authors read [the `longshot/ipc` guide](../../modding/ipc.md)).
 
 ## What runs where
@@ -15,13 +15,12 @@ grant, and runs each connection on a thread of its own, which does the connectio
 
 | Where | When | How the game reaches it |
 |---|---|---|
-| The network broker (`host/broker.c`), on a thread of its own | On Linux, whenever the sandbox sets out to confine the game (every run unless `HOS_SANDBOX=0`) | A `SOCK_SEQPACKET` socket pair of its own, which the broker hands the game (`BROKER_NET_CHANNEL`; `broker_net_serve`, `bnet_link_from_fd`) |
-| The Windows broker (`host/broker_windows.c`, the sandbox's outer process) | Whenever the game runs in its AppContainer (`HOS_SANDBOX` not `0`) | A message-mode named pipe pair of its own, its end duplicated into the game (`BROKER_NET_CHANNEL`; `broker_net_serve_handle`, `bnet_link_from_handle`) |
+| The builder (`builder/crates/net-broker`, served by `build_driver::net` on a thread of its own) | Whenever the sandbox sets out to confine the game (every run unless `HOS_SANDBOX=0`), both systems | Linux a `SOCK_SEQPACKET` socket pair, its end beside the reply; Windows a message-mode pipe pair, its end duplicated into the game: the game channel's `net_channel` op (`game_builder_net_channel`; `bnet_link_from_fd`, `bnet_link_from_handle`) |
 | A thread of the game process (`bnet_link_open`'s in-process engine) | Whenever the sandbox does not set out to confine the game (`HOS_SANDBOX=0`) | Two in-memory queues of frames |
 
 Both carry the same frames and run the same engine, with the same checks. The engine starts only when a link is opened
 (`host/net_link.c` opens it at a mod's first grant or open), so a game with no network mod starts no thread, and a
-broker with no network mod never loads libcurl. In-process, `bnet_available()` only loads libcurl and looks its functions
+builder with no network mod starts no engine. In-process, `bnet_available()` only loads libcurl and looks its functions
 up; libcurl's protocols are checked and libcurl initialised (and with it its TLS library) at the first fetch or
 WebSocket. The in-process link opens without libcurl too: local connections need none, and a fetch or a WebSocket is then
 refused `unavailable` at its open.
@@ -30,25 +29,25 @@ The Discord status (`system/discord`, a system mod on in every game until the pl
 through `longshot/ipc`, so with it on the engine starts in every game: in-process when the game is not confined. Its
 local connections never initialise libcurl.
 
-**The broker's channel.** `hos_broker_launch` (`host/broker.c`) calls `bnet_use_broker` first thing, whether the broker
-then starts or not: from then on every link is the broker's. `bnet_link_open` asks it for a net channel
-(`hos_broker_net_channel`, the request `BROKER_NET_CHANNEL` of `host/broker_frame.h`, with no payload, answered with the
-channel beside the reply), and returns a link over it, or NULL when there is no broker, which the game side reports
-as `unavailable`. A run the sandbox set out to confine never falls back to the in-process engine: confined, it could not
-connect, and the network would be the game's own again. `bnet_available()` is then whether a broker serves the game; the
-broker's own libcurl answers in its `HELLO_R`, and an open is refused with `unavailable` when it has none.
+**The builder's channel.** `hos_broker_launch` (`host/broker.c`; on Windows `hos_sandbox_start`) calls
+`bnet_use_broker(game_builder_net_running, hos_broker_net_channel)` first thing: from then on every link is the
+builder's. `bnet_link_open` asks it for a net channel (the game channel's `net_channel` op, through
+`game_builder_net_channel`), and returns a link over it, or NULL when there is no builder, which the game side reports
+as `unavailable`. (A connection of the builder's answers `BROKER_NET_CHANNEL` with `BROKER_E_NONE`.) A run the sandbox set out to confine never falls back to the in-process engine: confined, it could not
+connect, and the network would be the game's own again. `bnet_available()` is then whether the builder serves the game;
+the builder's engine answers in its `HELLO_R`, and an open is refused with `unavailable` when it has none.
 
-The broker serves one net channel at a time, and only to the game's own channel (not its side channel): it
-makes a socket pair, hands one end to the game and runs `broker_net_serve` on the other, on a thread of its own, outside
-its poll loop, until the game closes it; then the next may be asked for. The sandbox's rules are not touched: the
-confined game makes no socket but `AF_UNIX`, and the net channel is a socket pair it was handed. The broker is not
+The builder serves one net channel at a time (`busy` while one is served): it makes the pair, hands one end to the
+game and runs `net_broker::FrameLink` on the other, on a thread of its own, until the game closes it; then the next may
+be asked for. The sandbox's rules are not touched: the
+confined game makes no socket but `AF_UNIX`, and the net channel is a socket pair it was handed. The builder is not
 confined, and the engine's checks (grants, origins, the address rule and its pinning, redirects, limits) are what bound a
-mod there, as in-process, with one more: each grant is held to the mod's own `mod.toml`, which the broker reads itself
-([grants in the broker](#grants-in-the-broker)).
+mod there, as in-process, with one more: each grant is held to the mod's own manifest, which the builder reads itself
+([grants in the builder](#grants-in-the-builder)).
 
 **Neither end blocks the other for long.** The game's end never waits: a frame the socket cannot take now is kept, in
 order, and sent at the next call (every `bnet_poll` sends what waits first), up to 16 MiB; past that the link is dead and
-the game opens another later. The broker's end waits at most 10 s for a game that does not read (`SO_SNDTIMEO`), then
+the game opens another later. The builder's end waits at most 10 s for a game that does not read (`SO_SNDTIMEO`), then
 ends the channel. Either way a frame that could not go ends the link rather than leave the two sides out of step.
 
 **The link's life.** `bnet_link_close` returns at once: it marks the link closed and lets go of it. The engine sees that
@@ -73,7 +72,7 @@ The net channel is a channel of its own, so its types have a space of their own,
 | Type | From | conn | Fields |
 |---|---|---|---|
 | 1 `HELLO` | game | 0 | `u32` version (2) |
-| 2 `GRANT` | game | 0 | `u32` mod, `u8` any (`net:*`), `u8` lan (`net.lan`), `u16` n, n × `str` origin (at most 64, 300 bytes each), `u16` nipc, nipc × `str` local endpoint pattern (at most 32), `str` id (the mod's, at most 256 bytes). Replaces what the mod had; nothing granted means its connections close. The broker holds it to the id's own `mod.toml` ([below](#grants-in-the-broker)) |
+| 2 `GRANT` | game | 0 | `u32` mod, `u8` any (`net:*`), `u8` lan (`net.lan`), `u16` n, n × `str` origin (at most 64, 300 bytes each), `u16` nipc, nipc × `str` local endpoint pattern (at most 32), `str` id (the mod's, at most 256 bytes). Replaces what the mod had; nothing granted means its connections close. The builder holds it to the id's own manifest ([below](#grants-in-the-builder)) |
 | 3 `OPEN` | game | the new connection | `u32` mod, `u8` kind (0 fetch, 1 WebSocket, 2 local endpoint), `u32` timeout in ms (at most 120 s), `str` url (a local connection's endpoint), `str` method (fetch only), `str` protocols (WebSocket), `str` headers (`name: value\n` lines, at most 16 KiB), `str` body (fetch only, at most 1 MiB); a local connection's are all empty |
 | 4 `SEND` | game | a WebSocket or a local connection | `u8` binary, `str` data (at most 1 MiB; text must be UTF-8; a local connection's always binary, at most 64 KiB) |
 | 5 `CLOSE` | game | a connection | `u16` code, `str` reason (at most 123 bytes) |
@@ -147,22 +146,24 @@ and is refused the same way.
   only between them; a message that could be sent only in part ends the connection with no close frame.
 - **Text.** A WebSocket text message is UTF-8 both ways; one from the server that is not is closed with 1007.
 
-## Grants in the broker
+## Grants in the builder
 
-The game sends the grants, and a confined game taken over could send any. So the broker's engine (never the in-process
-one, whose game is not confined) holds each `GRANT` to what the mod's own `mod.toml` declares, which the broker reads
-itself (`host/broker_grants.c`) each time a grant comes: from the profile's `mods/` (`LONGSHOT_PROFILE`), each
-`LONGSHOT_DEV_MODS` folder (which the confined game can read and never write) and, for a `system/` id, the manifest embedded in the program (`game_system_manifest`). The copies of the id it
+The game sends the grants, and a confined game taken over could send any. So the builder's engine (never the in-process
+one, whose game is not confined) holds each `GRANT` to what the mod's own manifest (`mod.toml`) declares,
+which the builder reads itself (`build_driver::net` `Bounds`, `net_broker`'s bound) each time a grant comes: from the
+profile's `mods/` (`LONGSHOT_PROFILE`), each `LONGSHOT_DEV_MODS` folder and the mod
+store, which the confined game can read and never write, and for a `system/<name>` id the manifest the build embeds
+in the program (`api::system_manifests`, as the loader reads system mods). The copies of the id it
 reads are the ones the loader could load (a folder directly in `mods/`, or at `<owner>/<name>/` of its id in an owner's
 folder; a `.lsmod` or `.zip` package anywhere; at most 4 deep, nothing whose name starts with `.`, `-` or `_`), and what
 any of them requires is the most the grant may hold: `net:*`, `net.lan`, its `net:<origin>`s, and, for a system mod
 (`system/<name>`) that requires the permission `ipc`, its `"ipc"` patterns. Required means in `permissions`, or a `"net"`
 origin that `optionalPermissions` does not list: the player is asked those when the mod is switched on. An optional one
 is not in the bound: the player is asked it only when the mod asks, the yes is the profile's `profile.json`'s, and a game taken over
-could claim a yes no player saw. So in a confined game a mod's optional network permission is refused by the broker,
+could claim a yes no player saw. So in a confined game a mod's optional network permission is refused by the builder,
 granted or not; it works in a game that is not confined. A grant wider than that, or for an id no manifest has, grants
-nothing: the broker says so on its standard error (`broker: refused mod <n>'s network grant`), the mod's connections
-close, and each open is refused with `refused` and the reason ("the broker refused the mod's grant: net:* is not among
+nothing: the builder says so in its log, the mod's connections
+close, and each open is refused with `refused` and the reason ("the builder refused the mod's grant: net:* is not among
 its mod.toml's required permissions"). A mod installed while the game runs is read when its grant comes, so hot reload
 needs nothing more; a grant that takes everything back reads nothing. What it does not hold: which of the required
 permissions the player said yes to, and whether the mod is on. Those are the profile's `profile.json`'s, which the confined game writes,
@@ -181,13 +182,13 @@ the network does not. The engine checks again, whoever asks:
 - **The build's own list.** The endpoint is also one that a system mod this build ships declares
   (`game/game.h` `game_system_ipc`, the build's table of the system mods' `"ipc"` lists,
   `game/crates/longshot-game/src/net.rs`: `bnet_ipc_allowed`). This is the check a game taken over cannot pass: confined, it could otherwise grant itself any
-  socket of the player's and have the broker open it. The broker also holds the patterns to the system mod's own
-  `mod.toml` ([grants in the broker](#grants-in-the-broker)), so a player's mod is never granted one. Offering `ipc` to a
-  player's mod later needs this list widened from what the broker reads itself (not the game's word).
+  socket of the player's and have the builder open it. The builder also holds the patterns to the system mod's own
+  `mod.toml` ([grants in the builder](#grants-in-the-builder)), so a player's mod is never granted one. Offering `ipc` to a
+  player's mod later needs this list widened from what the builder reads itself (not the game's word).
 - **Limits** (`host/broker_net.h`, per mod): 4 local connections at once (`limit`), 40 connect attempts in 10 s (each
   `OPEN` counted, refused or not: `limit`), 64 KiB a send and 256 KiB a second each way (receiving paced; past twice the
   rate in its own second, or past 4 MiB waiting, the connection closes with `limit`).
-- **Where it is** (`bnet_ipc_resolve`, in the engine's environment: the broker's when confined): `$XDG_RUNTIME_DIR`,
+- **Where it is** (`bnet_ipc_resolve`, in the engine's environment: the builder's when confined): `$XDG_RUNTIME_DIR`,
   `$TMPDIR` and `$HOME` put in (unset, empty or not absolute: `unavailable`), a path past a socket's 108 bytes `failed`;
   `unix:` on Windows and `pipe:` elsewhere `unavailable`; `pipe:<name>` is `\\.\pipe\<name>`, opened with
   `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (a program that made a pipe of that name cannot act as the game).
@@ -223,8 +224,9 @@ connects, and the status callback checks the one it connected to.
 ## The builder's engine (Rust)
 
 The same engine, rewritten in Rust for the builder, the trusted parent that is to broker for the confined game:
-[`builder/crates/net-broker`](../../../builder/crates/net-broker). It is not wired in
-yet; `host/broker_net.c` serves the game until the builder's channel carries the net channel's frames. It keeps the
+[`builder/crates/net-broker`](../../../builder/crates/net-broker), wired in by `build_driver::net` (its grants' bounds
+from the profile's `mods/` with its packages (`.lsmod`, `.zip`: their manifest read out of them by `mod-archive`,
+the loader's reader), `LONGSHOT_DEV_MODS` and the system mods' manifests the build embeds, `api::system_manifests`). `host/broker_net.c` remains the in-process engine of a game the sandbox does not confine. It keeps the
 messages byte for byte (`wire.rs`, a port of `host/broker_net_frame.h`, with the same limits and strict reading), the op
 names, the results and their reasons, and every rule above: origins (`policy.rs`), the address rule with its ranges,
 pinning and no proxy, redirects by hand, requests' headers and methods, the limits per mod and the engine's caps (256

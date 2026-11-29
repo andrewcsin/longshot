@@ -33,9 +33,6 @@ const char *hos_sandbox_held_why(void);
 const char *hos_sandbox_note(void);
 #ifdef _WIN32
 /* (Windows, any time: before hos_sandbox_start too) whether this process runs inside an AppContainer: the confined game the
-   broker started, or one a host such as the Test Farm's put there */
+   builder started, or one a host such as the Test Farm's put there */
 int hos_sandbox_in_container(void);
-/* (Windows, main()'s first line) in an AppContainer, started as a probe (LONGSHOT_SANDBOX_PROBE): the process ends here,
-   saying its DLLs loaded (host/sandbox_win_diag.h SBXW_PROBE_EXIT) */
-void hos_sandbox_probe(void);
 #endif

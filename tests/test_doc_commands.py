@@ -1,5 +1,5 @@
 """The commands the docs show are commands the programs have: every `longshot-builder <command>`, `Longshot.exe
-<command>` (`Longshot.x86_64` on Linux: the builder, as a version folder names it), `... mod <command>` and
+<command>` (`Longshot` on Linux: the builder, as a version folder names it), `... mod <command>` and
 `longshot-builder dev <command>` in a code span or a fenced block of the docs and the READMEs names one the code
 dispatches, and no doc tells a modder to run the game exe's old `longshot mod <command>` (gone: the mod tools are the
 builder's `mod` command). The known commands are listed here from the code, and each is checked to still be a string
@@ -19,7 +19,7 @@ COMMANDS = {
     f"{BUILDER}/main.rs": [
         "build", "update", "check", "image", "index", "lift", "compile", "prepare", "share", "sources", "perf-report",
         "stamps", "storage", "verify", "steam-shortcut", "doctor", "from-source", "panic-test", "dev", "diagnostics",
-        "fetch", "self-update", "info", "mod", "help", "extract-romfs",
+        "fetch", "self-update", "info", "mod", "help", "extract-romfs", "game",
     ],
     f"{BUILDER}/play.rs": ["play"],
 }

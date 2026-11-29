@@ -26,14 +26,60 @@ pub mod region {
 
 use core::ptr::NonNull;
 
+/// The host address of guest address 0, and the window's end, as the host gave them (0: not asked yet).
+#[cfg(not(feature = "fake"))]
+static WINDOW_BASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+#[cfg(not(feature = "fake"))]
+static WINDOW_END: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The guest window's host base and end, asked of the host the first time (any thread; a race asks twice and gets
+/// the same values, which never change in a run).
+#[cfg(not(feature = "fake"))]
+#[inline]
+fn window() -> (usize, u64) {
+    use core::sync::atomic::Ordering::{Acquire, Relaxed};
+    // (acquire: the end is stored after the base with release, so an end seen means its base is seen; on x86 a plain load)
+    let end = WINDOW_END.load(Acquire);
+    if end != 0 {
+        return (WINDOW_BASE.load(Relaxed), end);
+    }
+    window_slow()
+}
+
+#[cfg(not(feature = "fake"))]
+#[cold]
+fn window_slow() -> (usize, u64) {
+    use core::sync::atomic::Ordering::{Relaxed, Release};
+    // SAFETY: value calls. Guest address 0 is in the window (its end is past it), so its host address is the base:
+    // hos.h's GP(0), whatever base the build has (a constant, or 0 on the web).
+    let (end, base) = unsafe { (crate::ffi::hos_guest_end(), crate::ffi::hos_guest_bytes(0, 1) as usize) };
+    // (the base first, the end after it with release: a reader that sees the end sees its base. Every thread that
+    // races here stores the same two values)
+    WINDOW_BASE.store(base, Relaxed);
+    WINDOW_END.store(end, Release);
+    (base, end)
+}
+
+/// The host pointer of the `len` bytes at guest `addr` in a window of host base `base` ending at guest address `end`:
+/// `None` unless all of them are inside it (`hos_guest_range`'s test, host/hos.h).
+#[inline]
+#[must_use]
+pub fn window_ptr(base: usize, end: u64, addr: u64, len: u64) -> Option<*mut u8> {
+    (addr < end && len <= end - addr).then(|| base.wrapping_add(addr as usize) as *mut u8)
+}
+
 /// A host pointer to the `len` guest bytes at `addr`, or `None` when any of them is outside the guest window
 /// (or the range wraps). The pointer is valid for the whole run: the window is mapped once and never moves.
+///
+/// Inline, with no call into the host: the window's base and end are asked of the host once (both are fixed for the
+/// run) and the check is `hos_guest_range`'s (host/hos.h), so a guest read or write from Rust costs what the C's did.
 #[must_use]
+#[inline]
 pub fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
     #[cfg(not(feature = "fake"))]
     {
-        // SAFETY: the host checks the range and returns null or a pointer into its mapped window.
-        NonNull::new(unsafe { crate::ffi::hos_guest_bytes(addr, len) }.cast::<u8>())
+        let (base, end) = window();
+        NonNull::new(window_ptr(base, end, addr, len)?)
     }
     #[cfg(feature = "fake")]
     {
@@ -142,4 +188,20 @@ pub fn wake32(addr: u64, all: bool) {
     }
     #[cfg(feature = "fake")]
     crate::fake::wake32(addr, all);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_ptr;
+
+    #[test]
+    fn the_inline_range_check_is_the_host_s() {
+        let (base, end) = (0x1000_0000_0000usize, 0x80_0000_0000u64);
+        assert_eq!(window_ptr(base, end, 0x8000_0000, 4), Some((base + 0x8000_0000) as *mut u8));
+        assert_eq!(window_ptr(base, end, end - 4, 4), Some((base + end as usize - 4) as *mut u8), "its last bytes");
+        assert_eq!(window_ptr(base, end, end - 4, 5), None, "past the end");
+        assert_eq!(window_ptr(base, end, end, 0), None, "the end itself");
+        assert_eq!(window_ptr(base, end, 8, u64::MAX), None, "a length that wraps");
+        assert_eq!(window_ptr(base, end, u64::MAX, 1), None);
+    }
 }

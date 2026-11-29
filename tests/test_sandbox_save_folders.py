@@ -9,7 +9,7 @@ here until the sandbox has it: each "%s\\<folder>..." or "%s/<folder>..." path m
 user_mount mounts by name. Then:
 
 - Linux (host/sandbox_plan.h): sbx_rules_build over a made-up user folder, compiled here, gives each of them a rule with
-  every right of SBX_RW (and host/sandbox_linux.c makes each before the rules, from the same sbx_user_subdirs);
+  every right of SBX_RW (and the builder, build_core::sandbox_linux, makes each before the rules, from the same sbx_user_subdirs);
 - Windows (host/sandbox_win_plan.h): sbxw_user_subdirs, which sbxw_plan grants SBXW_WRITE and makes first, names each of
   them;
 - docs/dev/reference/sandbox.md's tables name each of them, for both systems.

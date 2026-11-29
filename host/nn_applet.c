@@ -44,7 +44,7 @@ void hos_language_txt_ensure(void) {
     char path[300];
     DWORD n = hos_game_path_a(path, 260);
     while (n > 0 && path[n - 1] != 92 && path[n - 1] != 47) n--;
-    snprintf(path + n, sizeof path - n, "language.txt");
+    snprintf(path + n, sizeof path - n, "%s", hos_organized_build() ? "config/language.txt" : "language.txt");
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
     char text[2048];
     const size_t len = language_template(text, sizeof text);

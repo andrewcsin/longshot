@@ -7,7 +7,7 @@
 #include <string.h>
 
 /* The game folder, UTF-8, with its separator at the end ("" when it cannot be found): the executable's folder, or the
-   folder above when the game is bin/longshot(.exe) beside image.bin (hos_paths.h's hos_game_path_*). Worked out once */
+   folder above when the game is an older builder's bin/longshot(.exe) beside image.bin (hos_paths.h's hos_game_path_*). Worked out once */
 const char *hos_game_folder(void) {
     static char folder[MAX_PATH * 3];
     static volatile LONG state;   /* (0 not yet, 1 being worked out, 2 done) */
@@ -54,10 +54,10 @@ int hos_switch_set(const char *name, const char *value) {
 #include "hos_atomic_file.h"
 int hos_write_whole(const char *path, const void *data, size_t size) { return path && hos_atomic_write(path, data, size); }
 
-/* A change of the trust file asked of the process sandbox's broker (host/broker.h: host/broker.c, host/broker_windows.c) */
+/* A change of the trust file asked of the builder (game/game.h game_builder_trust: its `trust`, build_driver::broker) */
 int hos_trust_set(const char *id, const char *key, const char *value) {
-    int hos_broker_trust_set(const char *id, const char *key, const char *value);
-    return hos_broker_trust_set(id, key, value);
+    int game_builder_trust(const char *id, const char *key, const char *value);
+    return game_builder_trust(id, key, value);
 }
 
 /* The options file written again (the Insert menu's writer, gpu/vk/vk_menu.cpp save, through rx_option_set's

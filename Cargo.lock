@@ -558,17 +558,22 @@ dependencies = [
 name = "build-driver"
 version = "0.1.0"
 dependencies = [
+ "api",
  "build-assets",
  "build-compile",
  "build-core",
+ "crash",
  "game-files",
  "image 0.1.0",
  "launcher-profile",
+ "libc",
  "lift",
  "memmap2",
+ "mod-archive",
  "mod-store",
  "mods-stamp",
  "modtool",
+ "net-broker",
  "profile-mods",
  "ruzstd",
  "schema",
@@ -578,6 +583,7 @@ dependencies = [
  "sha2",
  "sites",
  "tracing",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -901,6 +907,7 @@ version = "0.1.0"
 dependencies = [
  "host-sys",
  "miniz_oxide 0.8.9",
+ "mod-archive",
  "mod-manifest",
  "serde",
  "serde_json",
@@ -3175,6 +3182,7 @@ dependencies = [
  "game-ui",
  "guest",
  "host-sys",
+ "libc",
  "profile-mods",
  "schema",
  "script",
@@ -3347,6 +3355,16 @@ dependencies = [
 name = "mir"
 version = "0.1.0"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mod-archive"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "mod-manifest",
+ "sha2",
  "thiserror 2.0.21",
 ]
 

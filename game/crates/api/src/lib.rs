@@ -31,6 +31,13 @@ pub mod journal;
 pub mod json;
 #[cfg(feature = "runtime")]
 pub mod loader;
+/// The loader's list and trust file alone, without the runtime: the builder's `trust` op keeps a confined game's
+/// narrowing of `trust.json` with the game's own rules (build_driver::broker).
+#[cfg(not(feature = "runtime"))]
+pub mod loader {
+    pub mod list;
+    pub mod trust;
+}
 pub mod manifest;
 pub mod mods;
 #[cfg(feature = "runtime")]
@@ -54,6 +61,17 @@ pub mod store_disk;
 pub mod system;
 #[cfg(feature = "runtime")]
 pub mod system_disk;
+/// The script system mods' manifests as the build embeds them (`mod.toml` of each of `game/mods`'s), with or without
+/// the feature `runtime`: what the builder holds a system mod's network grants to (build_driver::net).
+pub mod system_manifests {
+    include!(concat!(env!("OUT_DIR"), "/system_manifests.rs"));
+
+    /// System mod `name`'s `mod.toml`, when the build has it.
+    #[must_use]
+    pub fn of(name: &str) -> Option<&'static [u8]> {
+        SYSTEM_MANIFESTS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+    }
+}
 #[cfg(feature = "runtime")]
 pub mod textures;
 #[cfg(feature = "runtime")]

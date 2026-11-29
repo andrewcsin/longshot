@@ -53,6 +53,21 @@ fn main() {
         );
     }
     std::fs::write(out.join("system_mods.rs"), table).expect("system_mods.rs is written");
+    // (without the feature `runtime` too: each script system mod's mod.toml, which the builder holds mods' network
+    // grants to: build_driver::net)
+    let manifests = match schema::system_mods::read_leaving(&schema, !game && !compiled) {
+        Ok((mods, _)) => mods
+            .mods
+            .iter()
+            .map(|m| format!("    ({:?}, include_bytes!({:?})),\n", m.name, root.join(&m.rel).join("mod.toml").display().to_string()))
+            .collect::<String>(),
+        Err(e) => panic!("the system mods' manifests: {e}"),
+    };
+    std::fs::write(
+        out.join("system_manifests.rs"),
+        format!("/// Each script system mod's folder name and its `mod.toml`.\npub static SYSTEM_MANIFESTS: &[(&str, &[u8])] = &[\n{manifests}];\n"),
+    )
+    .expect("system_manifests.rs is written");
     // (each script system mod's TypeScript compiled ahead, as the game would at its start: system::precompiled)
     let js = match precompile_system_mods(&schema, !game && !compiled, &out) {
         Ok(t) => t,

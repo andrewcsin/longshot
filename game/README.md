@@ -115,7 +115,7 @@ What stands in for something not in this tree yet, or binds what will move:
 
 - `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names), and every wrapper is over
   a function the header declares.
-- `host/broker.c`, `broker_grants.c` and `sandbox_windows.c` still test for `broker_net.h` (`BROKER_HAS_NET`, from
+- `host/broker.c` and `sandbox_windows.c` still test for `broker_net.h` (`BROKER_HAS_NET`, from
   when the sandbox and the network engine were ported apart): it is always there now, and the guard can go.
 - `hos_site_callee` is a C thread-local the lifted code writes, the game module's (`builder/rt/a64_rt.c`: Windows
   cannot import thread-local data); the chains read and set it through `hos_site_callee_get` and `_set`.

@@ -330,7 +330,7 @@ def start_game(game, run_dir, data, env, prefix=(), timeout=900):
                  "LONGSHOT_PROFILE": profile})
     exe = longshot_bridge.game_exe(game)
     with open(os.path.join(run_dir, "log.txt"), "wb") as logf:   # (the game has its own copy of the handle)
-        proc = subprocess.Popen(list(prefix) + [exe, "--user", user], cwd=game, env=full, stdout=logf, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(list(prefix) + longshot_bridge.game_command(game, exe, ["--user", user], full), cwd=game, env=full, stdout=logf, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
     end = time.monotonic() + timeout
     try:

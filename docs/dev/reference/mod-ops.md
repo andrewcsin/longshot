@@ -31,7 +31,7 @@ JSON lines, UTF-8, one object per line:
 The channel starts with `{"op": "hello", "v": 1}`. A line over 1 MiB closes the transport; past the pending requests'
 cap the answer is `busy`. An op nobody knows is `unknown_op`; arguments an op does not take are `bad_args`.
 
-The builder (#2286) answers `hello`, `profile`, `restart_to_apply` and `cancel` itself, and holds the profile's edit
+The builder (#2286) answers `hello`, `profile`, `restart_to_apply`, `cancel` and what it does for the confined game (`open`, `trust`, `perf_send`, `save_download`, `mods_watch`, `net_channel`, `reconnect`, `settings_write`: [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)) itself, and holds the profile's edit
 lock (`<profile>/.longshot-edit.lock`): every write below is made under it.
 
 ### Events
@@ -185,7 +185,7 @@ The game is untrusted on its channel. Its requests are refused (`refused`) when 
 - add, remove or reorder sources, `import`, `add_file`, `store_gc`, or remove from other profiles;
 - carry keys an op does not take (`set_mods` with `granted`, for one).
 
-Mods' own network stays with the broker ([broker-net](broker-net.md)); it is not an op here.
+Mods' own network is the builder's engine on a channel of its own ([broker-net](broker-net.md)); it is not an op here.
 
 ## Errors
 

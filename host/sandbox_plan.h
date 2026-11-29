@@ -100,7 +100,21 @@ typedef struct {
    (below 9, no private folders) the scope would close little and break obs-vkcapture (its abstract socket) for nothing.
    Where the session bus and the user's other pathname sockets are out of reach (ABI 9's RESOLVE_UNIX, or the private
    folders), the abstract ones are closed too: an old session's bus may be an abstract socket. X11's abstract address is
-   one of them: Xlib and xcb fall back to /tmp/.X11-unix's socket, which the rules give */
+   one of them: xcb falls back to /tmp/.X11-unix's socket only on ENOENT or ECONNREFUSED, not the scope's EPERM, so the
+   game is given DISPLAY in its path form (sbx_x11_path_display): without an X server NVIDIA's Vulkan driver runs its EGL
+   core, about 1.8x the recording thread's CPU */
+/* X11's pathname socket for display (":N", ":N.0", "unix:N", "unix:N.0") into out: 1, or 0 (another form, a screen
+   other than 0, too long) */
+static inline int sbx_x11_path_display(const char *display, char *out, size_t cap) {
+    if (!display) return 0;
+    const char *n = !strncmp(display, "unix:", 5) ? display + 5 : display[0] == ':' ? display + 1 : NULL;
+    if (!n) return 0;
+    size_t k = 0;
+    while (n[k] >= '0' && n[k] <= '9') k++;
+    if (!k || k > 6 || (n[k] && strcmp(n + k, ".0"))) return 0;
+    return snprintf(out, cap, "/tmp/.X11-unix/X%.*s", (int)k, n) < (int)cap;
+}
+
 static inline SbxAbiPlan sbx_abi_plan_for(int abi, int private_folders) {
     SbxAbiPlan p;
     memset(&p, 0, sizeof p);
@@ -340,9 +354,10 @@ static inline const char *sbx_game_subdir(const char *leaf, int organized) {
 /* The files of /dev the game writes but never ioctls: no tty (TIOCSTI types into the terminal), never /dev/uinput (a
    keyboard of its own) */
 static const char *const sbx_dev_files[] = {"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"};
-/* The device classes the game uses, with their ioctls: the GPU, controllers (evdev, joystick), sound, USB (SDL's hidapi on
-   libusb), DMA buffers. hidraw and NVIDIA's nodes are files directly in /dev: SbxInput.dev_nodes, those there at the start */
-static const char *const sbx_dev_dirs[] = {"/dev/dri", "/dev/input", "/dev/snd", "/dev/bus/usb", "/dev/dma_heap", "/dev/nvidia-caps"};
+/* The device classes the game uses, with their ioctls: the GPU, sound, DMA buffers; no /dev/input or /dev/bus/usb: the
+   builder reads the pads (build_core::pads), and the game has no USB driver of its own on Linux. hidraw (Valve's alone: the Steam Deck's motion, host/deck_imu.c) and NVIDIA's nodes are
+   files directly in /dev: SbxInput.dev_nodes, those there at the start */
+static const char *const sbx_dev_dirs[] = {"/dev/dri", "/dev/snd", "/dev/dma_heap", "/dev/nvidia-caps"};
 
 /* The folders and files the game uses, as host/sandbox_linux.c finds them (a test makes them up). NULL or "": not there */
 typedef struct {
@@ -371,7 +386,6 @@ typedef struct {
     const char *xauthority;
     const char *wayland_display, *pipewire_remote, *pulse_server;
     const char *runtime_entries[64];          /* the names in XDG_RUNTIME_DIR, for the sockets the game may reach */
-    const char *dbus_proxy;                   /* the broker's filtered session bus socket (host/broker_dbus.c), NULL none */
     int steam;                                /* Steam started the game: /dev/shm written (its overlay's shared memory) */
     /* the Headset row on (host/sandbox_linux.c openxr_runtime), else all NULL: the active OpenXR runtime's manifests (the
        one named, or the first folder's two names: a link's target), and for each its library's folder and its socket
@@ -565,7 +579,6 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     sbx_add(&r, "/tmp/.X11-unix", SBX_RESOLVE, "X11's socket");
     sbx_add(&r, "/dev/log", SBX_RESOLVE, "the system log");
     sbx_add(&r, "/run/nvidia-persistenced/socket", SBX_RESOLVE, "nvidia-persistenced");
-    sbx_add(&r, in->dbus_proxy, SBX_RESOLVE, "the broker's filter of the session bus (the screensaver's and gamemode's calls)");
     if (in->wayland_display && in->wayland_display[0] == '/') sbx_add(&r, in->wayland_display, SBX_RESOLVE, "the Wayland socket");
     if (in->pipewire_remote && in->pipewire_remote[0] == '/') sbx_add(&r, in->pipewire_remote, SBX_RESOLVE, "PipeWire's socket");
     if (in->pulse_server && sbx_starts(in->pulse_server, "unix:/")) {   /* (pressure-vessel's unix:/run/pressure-vessel/pulse/native) */
@@ -678,7 +691,7 @@ static inline int sbx_private_binds(const char *const *paths, int n, const char 
     return m;
 }
 
-/* Where the session bus's address (DBUS_SESSION_BUS_ADDRESS, as the session set it before the broker's filter replaced it)
+/* Where the session bus's address (DBUS_SESSION_BUS_ADDRESS, as the session set it)
    leaves the bus once the folders are hidden: SBX_BUS_HIDDEN (no address, whose default is $XDG_RUNTIME_DIR/bus; a path in
    a hidden folder; TCP, which seccomp refuses), SBX_BUS_ABSTRACT (an abstract socket: closed only by Landlock's scope, ABI
    6), SBX_BUS_ELSEWHERE (a path outside them, or a way this does not know: still reachable) */

@@ -296,7 +296,12 @@ impl DocOptions {
         if let Some(f) = lock(&BEFORE_WRITE).as_ref() {
             f(path);
         }
-        match write_whole(path, &text) {
+        // (the profile's file the builder's to write, whole and durably: its settings_write; else the game's own write)
+        #[cfg(not(test))]
+        let written = crate::builder_link::settings_write(path, &text).unwrap_or_else(|| write_whole(path, &text));
+        #[cfg(test)]
+        let written = write_whole(path, &text);
+        match written {
             Ok(()) => {
                 self.unwritten.store(false, Ordering::Release);
                 true

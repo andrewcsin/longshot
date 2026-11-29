@@ -948,10 +948,9 @@ fn exe_resources(o: &Options, l: &Layout) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// The game's file name: `longshot` on Linux, whose name NVIDIA's driver files its shader cache by (another name
-/// starts every player's cache from nothing), `longshot.exe` on Windows.
+/// The game's file name (build_core::game_layout::program_name).
 pub(crate) fn game_exe_name(linux: bool) -> &'static str {
-    if linux { "longshot" } else { "longshot.exe" }
+    build_core::game_layout::program_name(!linux)
 }
 
 /// A file copied beside the game when it is not there with the same size.
@@ -1459,7 +1458,7 @@ fn stand_ins_c(names: &[String]) -> String {
 
 /// The shader preparation's driver, linked: the game's executable without the lifted game ([`in_prepare`]), so
 /// `--prepare-shaders` runs the game's own code for it (it returns before the image and the OS layer) while the
-/// game's units still compile. Named as the game is, in a folder of its own (`prepare/longshot`): NVIDIA's driver files
+/// game's units still compile. Named as the game is, in a folder of its own (`prepare/longshot-game`): NVIDIA's driver files
 /// its shader cache by the program's file name (host/hos_main.c driver_cache_folder), so play finds what it made. The
 /// game's Rust is linked in as the game's link has it ([`rust_link`]); the lifted game's symbols the host still names
 /// (its table, its boot) are stand-ins ([`stand_ins_c`]). Linux only for now (`None` elsewhere, and when it does not
@@ -1481,7 +1480,7 @@ pub fn link_prepare(
     let log = |t: &str| r.log(t);
     let dir = l.out.join("prepare");
     std::fs::create_dir_all(&dir).at(&dir)?;
-    let exe = dir.join("longshot");
+    let exe = dir.join(game_exe_name(true));
     let rsp = dir.join("objs.rsp");
     let objs: Vec<PathBuf> = p.units.iter().filter(|u| in_prepare(u)).map(|u| u.object.clone()).collect();
     let (stand_c, stand_o) = (dir.join("lifted_stand_ins.c"), dir.join("lifted_stand_ins.o"));

@@ -549,34 +549,31 @@ void game_texture_replacement_free(void *pixels);
 /* ---- memory the game side hands over */
 void game_free(void *p);
 
-/* ---- the process sandbox's broker (host/broker.c, host/broker_windows.c, host/broker_grants.c;
-   docs/dev/reference/sandbox.md#the-broker): the game side's readers, called in the broker process, the game's own
-   executable started again, where game_init never runs. Any thread, any process */
-/* Whether id is a mod's id ("owner/name", as the loader takes one): 1 or 0 */
-int game_mod_id_valid(const char *id);
-/* What a manifest's JSON text (len bytes) declares of mods' network, when it is id's manifest (system: a system mod's, read as
-   the loader reads system_mods/): each required permission that is a network one ("net:*", "net.lan", "net:<origin>",
-   "ipc"; never an optional one) to each(ctx, GAME_NET_PERMISSION, it), then, for a system mod that requires ipc, each of
-   its "ipc" patterns to each(ctx, GAME_NET_IPC, it); the strings valid for the call. 1, or 0 (nothing called) when it
-   does not parse or is another id's */
-enum { GAME_NET_PERMISSION = 0, GAME_NET_IPC = 1 };
-int game_manifest_net(const char *text, size_t len, const char *id, int system,
-                      void (*each)(void *ctx, int kind, const char *text), void *ctx);
-/* A package's (a .lsmod, or a .zip with mod.toml at its root; path UTF-8) manifest of at most 1 MiB, as JSON
-   text: freed with game_free; NULL when it has none or it cannot be read */
-char *game_package_manifest(const char *path);
-/* A mod folder's (dir UTF-8) manifest, mod.toml of at most 1 MiB, as JSON text: freed with game_free; NULL
-   when it has none or it cannot be read (both files, not TOML or JSON). *found (when not NULL): 1 when the folder has
-   a manifest file at all, read or not, else 0 */
-char *game_folder_manifest(const char *dir, int *found);
-/* A script system mod's (name UTF-8, its folder's name in game/mods) manifest, from the files embedded in the program,
-   as JSON text: freed with game_free; NULL when it is none of the program's or it cannot be read */
-char *game_system_manifest(const char *name);
-/* (BROKER_TRUST) a confined game's request ("<id>\0<key>\0<value>\0", n bytes) to change the trust file at path (UTF-8,
-   named before the game was confined), kept, written in place, when it narrows what the file holds (a grant taken back;
-   code accepted and an unsafe grant added are refused: the game may have been taken over): 0 kept, 1 refused, 2 the file
-   could not be read or written; why (cap bytes) says which */
-int game_trust_record(const char *path, const void *payload, size_t n, char *why, size_t cap);
+/* The builder's `open` over the game's channel (game/crates/longshot-game builder_link.rs; the rule is the builder's,
+   build_driver::broker): a https link under Longshot's pages or the crash issue's, or a log or bug report's file or
+   folder. 1 opened, 0 not, -1 no channel to a builder. Any thread but a frame's (it waits for the answer) */
+int game_builder_open(const char *what);
+/* The builder's `trust` over the game's channel (builder_link.rs; build_driver::broker): id's key set to value in the
+   profile's trust.json, kept only when it narrows the file (a grant taken back). 1 kept, 0 not, -1 no channel to a
+   builder. Any thread but a frame's (it waits for the answer) */
+int game_builder_trust(const char *id, const char *key, const char *value);
+/* The builder's `perf_send` (builder_link.rs; build_driver::broker): a summary file of the game folder's perf_pending/
+   (UTF-8 path) posted to the stamp's perf_reports= address: the HTTP status, 0 none, -1 no channel to a builder or no
+   address. Waits up to 45 s */
+int game_builder_perf_send(const char *path);
+/* The builder's `save_download` (builder_link.rs; build_driver::broker): size bytes at data saved as name
+   (longshot-<...>.zip) in the player's Downloads folder (*where 0) or home folder (1), the folder opened when show; the
+   bytes go as a memory file beside the request (Linux) or a temporary file's handle (Windows). 1 saved, the folder in dir
+   (cap bytes), 0 not, -1 no channel to a builder. Any thread but a frame's */
+int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+/* The builder's `net_channel` (builder_link.rs; build_driver::net): a channel of mods' network engine in the builder,
+   Linux its fd, Windows its pipe handle's value; -1 none. And whether the builder serves it (1) */
+int game_builder_net_channel(void);
+/* (Windows) The builder's `reconnect` (builder_link.rs; build_core::sandbox_windows): a new connection for slot (host/broker.h
+   BROKER_WIN_PADS or BROKER_WIN_FILES) whose last one dropped, its pipe end duplicated into this process: the handle's
+   value; -1 none (no builder, the slot not one, or too many asked) */
+long long game_builder_reconnect(int slot);
+int game_builder_net_running(void);
 
 #ifdef __cplusplus
 }

@@ -21,6 +21,8 @@ WINDOWS = os.name == "nt"
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(SCRIPTS)
 GB = float(1 << 30)
+# (the game's program in a game folder, build_core::game_layout::program_name: started by the builder, never by a player)
+GAME_EXE = "longshot-game.exe" if WINDOWS else "longshot-game"
 
 
 def say(who, text, err=False):

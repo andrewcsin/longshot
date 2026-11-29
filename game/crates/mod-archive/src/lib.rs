@@ -49,6 +49,33 @@
 //! the check and the next create could send one file outside it. Such a process could write there itself, so this
 //! gives it nothing it lacks; the archive's own bytes cannot do it. Removal (`remove_dir_all`) never follows links.
 
+/// The length of the UTF-8 sequence at the start of `b` with its code point, `None` when it is not one: no overlong
+/// form, no surrogate, nothing past U+10FFFF. The rule every text of `content` is checked by (the C's `utf8_at`).
+pub fn utf8_at(b: &[u8]) -> Option<(usize, u32)> {
+    let c = *b.first()?;
+    if c < 0x80 {
+        return Some((1, u32::from(c)));
+    }
+    let (k, mut cp, min) = match c {
+        _ if c & 0xE0 == 0xC0 => (2, u32::from(c & 0x1F), 0x80),
+        _ if c & 0xF0 == 0xE0 => (3, u32::from(c & 0x0F), 0x800),
+        _ if c & 0xF8 == 0xF0 => (4, u32::from(c & 0x07), 0x1_0000),
+        _ => return None,
+    };
+    let rest = b.get(1..k)?;
+    for &x in rest {
+        if x & 0xC0 != 0x80 {
+            return None;
+        }
+        cp = cp << 6 | u32::from(x & 0x3F);
+    }
+    if cp < min || cp > 0x10_FFFF || (0xD800..=0xDFFF).contains(&cp) {
+        return None;
+    }
+    Some((k, cp))
+}
+
+pub mod crc;
 mod names;
 mod sha256;
 mod zip;
@@ -891,9 +918,59 @@ pub fn sweep(cache: &Path, min_age: Duration) -> usize {
     removed
 }
 
+/// A zip of `files` (name, bytes), stored, for other crates' tests (feature `testkit`): a package as a player has one.
+#[cfg(any(test, feature = "testkit"))]
+#[must_use]
+pub fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in files {
+        let crc = crate::crc::crc32(data);
+        let local = out.len() as u32;
+        let head = |b: &mut Vec<u8>| {
+            b.extend_from_slice(&0u16.to_le_bytes()); // flags
+            b.extend_from_slice(&0u16.to_le_bytes()); // stored
+            b.extend_from_slice(&[0; 4]);
+            b.extend_from_slice(&crc.to_le_bytes());
+            b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            b.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        };
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        head(&mut out);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&[20, 3, 20, 0]);
+        head(&mut central);
+        central.extend_from_slice(&[0; 8]);
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&local.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let cd = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_testkits_zip_opens() {
+        let a = Archive::open_memory(stored_zip(&[("mod.toml", b""), ("main.js", b"x")]), None).unwrap();
+        assert!(a.find("mod.toml").is_some());
+    }
 
     /// One entry of a zip made by hand.
     struct Item {

@@ -1,6 +1,6 @@
-/* Windows AppContainer controllers: SDL stays in the broker, which exposes only
-   bounded gamepad state and ordinary motor commands. No paths, handles, raw HID
-   reports, keyboard or mouse input cross this channel. See pad_broker_windows.c. */
+/* The confined game's controllers (Windows' AppContainer and Linux's Landlock alike): SDL is the builder's
+   (build_core::pads), which exposes only bounded gamepad state and ordinary motor commands. No paths, handles, raw HID
+   reports, keyboard or mouse input cross this connection. The game's side: host/pad_remote.c. */
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -53,7 +53,7 @@ static inline int broker_pad_request_valid(const BrokerPadRequest *r) {
     return 1;
 }
 
-#ifdef _WIN32
+/* (both systems: the client, host/pad_remote.c; the connection, host/broker_windows.c and host/broker.c) */
 int hos_broker_has_pads(void);
 int hos_pad_broker_remote(void);
 void hos_pad_broker_update(void);
@@ -69,16 +69,8 @@ int hos_pad_broker_has_sensor(void *pad, int type);
 int hos_pad_broker_sensor_enable(void *pad, int type, int on);
 void hos_pad_broker_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
 
-/* A dedicated authenticated broker connection; failure clears the client's
-   input and retries at most once a second. Only the controller poller calls it. */
+/* The builder's pads connection; a failure clears the client's input and reconnects at most once a second. Only the
+   controller poller calls it. */
 int hos_broker_pad_exchange(const BrokerPadRequest *request, BrokerPadSnapshot *snapshot);
-/* Per-connection server ownership: at most one controller session at a time.
-   All SDL operations, including closing devices, run on that connection's thread. */
-int hos_pad_broker_serve(void **session, const void *request, size_t bytes, BrokerPadSnapshot *out);
-void hos_pad_broker_release(void *session);
 #define PAD_REMOTE(value) do { if (hos_pad_broker_remote()) return (value); } while (0)
 #define PAD_REMOTE_VOID(action) do { if (hos_pad_broker_remote()) { action; return; } } while (0)
-#else
-#define PAD_REMOTE(value) do {} while (0)
-#define PAD_REMOTE_VOID(action) do {} while (0)
-#endif

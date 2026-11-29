@@ -1,5 +1,6 @@
-"""The Windows broker's file service (host/broker_files.h; host/broker_files_windows.c serves it, host/hos_file_windows.c is
-the confined game's side; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C policy built for this host.
+"""The Windows file service's rules (host/broker_files.h, which the confined game's side, host/hos_file_windows.c, frames its
+requests with; the builder serves them, build_core::files_rules and files_windows, whose Rust tests are the server's;
+docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C policy built for this host.
 
 - the request's framing: put and parsed back; every malformed request refused (short, a reserved byte, an unknown op, a
   length that is not what came, an empty path, a NUL in a path, a second path where the op takes none or none for a

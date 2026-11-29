@@ -2215,6 +2215,30 @@ static int conn_waiting(int ci) {
 }
 #endif
 
+/* ---- clients the builder hands over (LONGSHOT_CONTROL_BY_BUILDER: build_driver::control listens, the game never does) ---- */
+static int by_builder;
+static intptr_t handed[CTL_CONNS];
+static int handed_n;
+static void conn_adopt(intptr_t h);   /* (the transport's: a handed client made a connection) */
+int hos_control_adopt(intptr_t h) {
+    if (!G.game) return 0;
+    ctl_lock(&G.mu);
+    const int taken = handed_n < CTL_CONNS;
+    if (taken) handed[handed_n++] = h;
+    ctl_unlock(&G.mu);
+    return taken;
+}
+/* (the bridge's thread) the clients handed since the last look, made connections */
+static void adopt_handed(void) {
+    intptr_t got[CTL_CONNS];
+    ctl_lock(&G.mu);
+    const int n = handed_n;
+    memcpy(got, handed, sizeof(intptr_t) * (size_t)n);
+    handed_n = 0;
+    ctl_unlock(&G.mu);
+    for (int i = 0; i < n; i++) conn_adopt(got[i]);
+}
+
 /* ---- the transport: a Unix domain socket (Linux), a named pipe (Windows) ---- */
 #ifndef _WIN32
 static int listen_fd = -1;
@@ -2343,7 +2367,25 @@ static void transport_wait(int ms) {
         c->used = 1, c->fd = fd, c->gen = ++G.conn_gen;
     }
 }
+static void conn_adopt(intptr_t h) {
+    const int fd = (int)h;
+    int slot = -1;
+    for (int i = 0; i < CTL_CONNS && slot < 0; i++)
+        if (!G.conns[i].used) slot = i;
+    if (slot < 0) {
+        static const char full[] = "{\"id\":null,\"ok\":false,\"error\":\"busy\",\"message\":\"too many clients\"}\n";
+        (void)!send(fd, full, sizeof full - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+        close(fd);
+        return;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    Conn *c = &G.conns[slot];
+    conn_reset(c);
+    c->used = 1, c->fd = fd, c->gen = ++G.conn_gen;
+}
 static void transport_flush(void) {
+    adopt_handed();
     for (int i = 0; i < CTL_CONNS; i++) {
         Conn *c = &G.conns[i];
         if (c->used && c->out.n && !c->closing) conn_write(c);
@@ -2592,7 +2634,23 @@ static void transport_wait(int ms) {
     conn_feed(idx[k], c->rbuf, got);
     if (!c->closing) conn_read_start(idx[k]);
 }
+static void conn_adopt(intptr_t h) {
+    HANDLE pipe = (HANDLE)h;
+    int slot = -1;
+    for (int i = 0; i < CTL_CONNS && slot < 0; i++)
+        if (!G.conns[i].used) slot = i;
+    if (slot < 0) {
+        CloseHandle(pipe);
+        return;
+    }
+    Conn *c = &G.conns[slot];
+    conn_reset(c);
+    c->used = 1, c->pipe = pipe, c->gen = ++G.conn_gen;
+    c->rov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    conn_read_start(slot);
+}
 static void transport_flush(void) {
+    adopt_handed();
     for (int i = 0; i < CTL_CONNS; i++) {
         Conn *c = &G.conns[i];
         if (c->used && c->out.n && !c->closing) conn_write(c);
@@ -2601,7 +2659,7 @@ static void transport_flush(void) {
     const int64_t now = ctl_now_ns();
     for (int i = 0; i < CTL_CONNS; i++)
         if (lingering[i] && now >= linger_until[i]) CloseHandle(lingering[i]), lingering[i] = NULL;
-    if (listen_pipe == INVALID_HANDLE_VALUE) pipe_listen();
+    if (listen_pipe == INVALID_HANDLE_VALUE && !by_builder) pipe_listen();
 }
 #endif
 
@@ -2662,7 +2720,11 @@ int hos_control_serve(const char *path, const HosControlGame *game) {
         ctl_log("control: guest memory %s (HOS_CONTROL_MEM): reads expose all game memory%s", G.mem_level == 2 ? "read and write" : "read only",
                 G.mem_level == 2 ? "; writes can corrupt the game and the runtime (use a throwaway save)" : "");
     }
-    if (!transport_open(path)) {
+    /* (started by a builder that listens for it: no socket or pipe of the game's own, its clients handed over) */
+    const char *bb = getenv("LONGSHOT_CONTROL_BY_BUILDER");
+    by_builder = bb && *bb && strcmp(bb, "0");
+    if (by_builder) ctl_log("control: the builder listens at %s and hands the game its clients", path);
+    else if (!transport_open(path)) {
         G.game = NULL;
         return 0;
     }

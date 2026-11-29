@@ -63,7 +63,7 @@ KEEP = 3
 # (longshot-builder's record of a game folder, what `update` builds it from: its name, then the names an earlier builder
 # gave it)
 RECORDS = ("longshot_build.json", "longshot_builder.json", "longshot.json")
-GAME_EXE = "longshot.exe" if common.WINDOWS else "longshot"
+GAME_EXE = common.GAME_EXE
 BACKED_UP = (GAME_EXE, "longshot_vk.dll" if common.WINDOWS else "longshot_vk.so", "image.bin", "longshot_env.txt",
              "longshot_options.ini", "language.txt", "exefs_patches.txt", "longshot_pipeline_states_shipped.bin", MARK,
              PICKS, OPEN,
@@ -291,7 +291,7 @@ def label(r):
 
 # ---- the game folder ----
 def running_in(game):
-    """A game started from the folder is running (any longshot whose path can't be read counts too)"""
+    """A game started from the folder is running (any game process whose path can't be read counts too)"""
     want = os.path.normcase(os.path.abspath(game))
     for pid, exe in procs.exes().items():
         if exe.lower() != GAME_EXE:

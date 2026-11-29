@@ -50,5 +50,13 @@ host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
 
+# (builder_link.rs: a download's memory file sent beside its request, SCM_RIGHTS)
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# (the tests' fake builder: a SOCK_SEQPACKET pair, as the builder's, src/builder_link/testing.rs)
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

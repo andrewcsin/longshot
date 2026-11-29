@@ -3891,7 +3891,7 @@ Features (`has()`): `mods`.
 
 ## longshot/net
 
-The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network engine (the sandbox's broker when the game is confined); what arrives is heard at a serial phase.
+The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network engine (Longshot's builder when the game is confined); what arrives is heard at a serial phase.
 
 JavaScript Longshot ships (`modapi/together/runtime.js`), not schema functions: its exports and their rules are in
 [net.md](net.md), and their types in `modapi/together/longshot-together.d.ts`, included in the API's `longshot.d.ts`.
@@ -3902,7 +3902,7 @@ Features (`has()`): `net`, `net.connect`, `net.fetch`.
 
 ## longshot/ipc
 
-Local IPC (spec 9.4.1): a Unix socket or a Windows named pipe of another program on this PC, one the manifest's `ipc` declares, opened by Longshot's network engine (the sandbox's broker when the game is confined); its bytes are heard at a serial phase. For Longshot's own system mods only, for now.
+Local IPC (spec 9.4.1): a Unix socket or a Windows named pipe of another program on this PC, one the manifest's `ipc` declares, opened by Longshot's network engine (Longshot's builder when the game is confined); its bytes are heard at a serial phase. For Longshot's own system mods only, for now.
 
 JavaScript Longshot ships (`modapi/together/runtime.js`), not schema functions: its exports and their rules are in
 [ipc.md](ipc.md), and their types in `modapi/together/longshot-together.d.ts`, included in the API's `longshot.d.ts`.

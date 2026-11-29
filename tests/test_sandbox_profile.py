@@ -5,7 +5,7 @@ profile.json written in place, its trust.json read alone (the broker
 writes it), and nothing else of <p>.
 
 The game's loader reads the profile's profile.json, trust.json and mods/ from LONGSHOT_PROFILE alone
-(game/crates/api/src/loader), and so does the sandbox (host/sandbox_linux.c, host/sandbox_windows.c: profile_part, by
+(game/crates/api/src/loader), and so does the sandbox (builder/crates/build-core/src/sandbox_linux.rs, host/sandbox_windows.c: profile_part, by
 host/longshot_profile.h), with each development mod's folder (LONGSHOT_DEV_MODS) read; the host chooses the settings file
 and the save folder from LONGSHOT_PROFILE before it (host/options_path.c, host/nn_fs.c). This checks both halves:
 
@@ -117,7 +117,13 @@ def test_sources():
           "the profile's list, trust file, mods, settings and saves: %s" % consts)
     check('pub const FILE: &str = "trust.json";' in (ROOT / "game/crates/api/src/loader/trust.rs").read_text(encoding="utf-8"),
           "the game's trust file is no longer the profile's trust.json")
-    for f in ("host/sandbox_linux.c", "host/sandbox_windows.c"):
+    # (Linux: the builder confines the game, build_core::sandbox_linux gather; host/sandbox_linux.c adds seccomp alone)
+    rust = (ROOT / "builder/crates/build-core/src/sandbox_linux.rs").read_text(encoding="utf-8")
+    for part in ("profile.json", "trust.json", "mods"):
+        check('part("%s")' % part in rust, "the builder's Linux confinement no longer takes the profile's %s" % part)
+    check('"LONGSHOT_DEV_MODS"' in rust and '"HOS_SYSTEM_MODS_DIR"' in rust,
+          "the builder's Linux confinement no longer reads the development mods' or the system mods' folders")
+    for f in ("host/sandbox_windows.c",):
         text = (ROOT / f).read_text(encoding="utf-8")
         for part in ("profile.json", "trust.json", "mods"):
             check('profile_part("%s")' % part in text, "%s no longer takes the profile's %s" % (f, part))

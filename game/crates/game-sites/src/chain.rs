@@ -52,7 +52,7 @@ impl Handler {
     #[cfg(feature = "fake")]
     pub fn run_for_test(&self, site: SiteId, raw: &mut Ctx) -> i32 {
         let guest = GuestCtx::new(raw);
-        self.call(&mut SiteCx { guest, site: site.0, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: 0 })
+        self.call(&mut SiteCx { guest, site: site.0, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: Some(0) })
     }
 
     fn call(&self, cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -107,7 +107,17 @@ pub struct SiteCx<'g, 'c> {
     chain: &'c Chain,
     at: usize,
     answers: bool,
-    callee: u64,
+    /// The replace site's callee, taken as the chain starts; `None` at a site of any other form, where no hook stores
+    /// one: nothing is read at its hit, and nothing put back between its handlers.
+    callee: Option<u64>,
+}
+
+/// The callee a hit of site `i` keeps: a replace site's (its hook stored it just before), else none. A site the
+/// tables do not describe is taken as a replace site.
+#[inline]
+fn hit_callee(i: usize) -> Option<u64> {
+    let replace = SITES[i].form.is_none_or(|f| f.form == crate::table::Form::Replace);
+    replace.then(host_sys::call::site_callee)
 }
 
 impl<'g> SiteCx<'g, '_> {
@@ -130,9 +140,17 @@ impl<'g> SiteCx<'g, '_> {
     }
 
     /// The function a replace site's hook stored before the chain ran (`hos_site_callee`): what its callback calls.
+    /// At a site of another form, the thread's value now (no hook of it stored one).
     #[must_use]
     pub fn callee(&self) -> u64 {
-        self.callee
+        self.callee.unwrap_or_else(host_sys::call::site_callee)
+    }
+
+    /// The replace site's callee put back for the next callback (another's call into the game may have changed it).
+    fn restore_callee(&self) {
+        if let Some(c) = self.callee {
+            host_sys::call::set_site_callee(c);
+        }
     }
 
     /// In a handler: the rest of the chain (the next handlers, then the core), and its answer. In the core: 0.
@@ -152,7 +170,7 @@ impl<'g> SiteCx<'g, '_> {
     fn run_link(&mut self) -> i32 {
         let chain = self.chain;
         if let Some(h) = chain.wraps.get(self.at) {
-            host_sys::call::set_site_callee(self.callee);
+            self.restore_callee();
             let saved = self.answers;
             self.answers = true;
             let r = h.call(self);
@@ -162,7 +180,7 @@ impl<'g> SiteCx<'g, '_> {
         let mut answer = 0;
         for e in &chain.core {
             // (each in the core sees the site's own callee: another's call into the game may have changed it)
-            host_sys::call::set_site_callee(self.callee);
+            self.restore_callee();
             let saved = self.answers;
             self.answers = e.answers;
             let r = e.handler.call(self);
@@ -221,7 +239,7 @@ pub(crate) fn dispatch(i: usize, c: *mut Ctx) -> c_int {
     // replaced, and this hook is counted in from before its load until after its last use. c is the context the
     // lifted code handed this hook.
     if let (Some(chain), Some(guest)) = (unsafe { p.as_ref() }, unsafe { GuestCtx::from_raw(c) }) {
-        let mut cx = SiteCx { guest, site: i, chain, at: 0, answers: true, callee: host_sys::call::site_callee() };
+        let mut cx = SiteCx { guest, site: i, chain, at: 0, answers: true, callee: hit_callee(i) };
         r = cx.run_link();
     }
     READERS[i].fetch_sub(1, Ordering::Release);
@@ -248,7 +266,7 @@ pub(crate) fn plain(i: usize, c: *mut Ctx) -> c_int {
     // SAFETY: c is the context the lifted code handed this hook.
     let Some(guest) = (unsafe { GuestCtx::from_raw(c) }) else { return 0 };
     let mut cx =
-        SiteCx { guest, site: i, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: host_sys::call::site_callee() };
+        SiteCx { guest, site: i, chain: &EMPTY_CHAIN, at: 0, answers: true, callee: hit_callee(i) };
     f(&mut cx)
 }
 
@@ -771,7 +789,35 @@ mod tests {
         fn check(cx: &mut SiteCx<'_, '_>) -> i32 {
             i32::from(host_sys::call::site_callee() == cx.callee() && cx.callee() == 0x8000_1234)
         }
+        // (every replace site of the tables is an outcome site, which takes no handler at run time: the chain is run
+        // as the dispatcher runs it, with the callee a replace site's hit takes)
+        let s = site("heap.gpuAlloc");
+        assert_eq!(SITES[s.0].form.map(|f| f.form), Some(crate::table::Form::Replace));
+        host_sys::fake::reset();
+        host_sys::call::set_site_callee(0x8000_1234);
+        let callee = hit_callee(s.0);
+        assert_eq!(callee, Some(0x8000_1234), "a replace site's hit takes the callee");
+        let chain = Chain {
+            wraps: vec![Handler::Fn(clobber)],
+            core: vec![CoreEntry { handler: Handler::Fn(check), answers: true }],
+        };
+        let mut raw = Ctx::zeroed();
+        let mut cx = SiteCx { guest: GuestCtx::new(&mut raw), site: s.0, chain: &chain, at: 0, answers: true, callee };
+        assert_eq!(cx.run_link(), 1);
+    }
+
+    #[test]
+    fn a_site_of_another_form_leaves_the_callee_alone() {
+        // (no hook of it stores one: its hit reads none and puts none back, so an outer replace site's survives)
+        fn clobber(cx: &mut SiteCx<'_, '_>) -> i32 {
+            host_sys::call::set_site_callee(0xbad);
+            cx.next()
+        }
+        fn check(cx: &mut SiteCx<'_, '_>) -> i32 {
+            i32::from(host_sys::call::site_callee() == 0xbad && cx.callee() == 0xbad)
+        }
         let s = site("camera.update");
+        assert_ne!(SITES[s.0].form.map(|f| f.form), Some(crate::table::Form::Replace));
         host_sys::fake::reset();
         host_sys::call::set_site_callee(0x8000_1234);
         set_owner(s, Some(Handler::Fn(check))).unwrap();

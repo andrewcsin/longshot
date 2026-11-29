@@ -16,16 +16,31 @@
 //! - [`curl`]: the system's curl, its options and where it is found.
 
 pub mod channel;
+pub mod control;
 pub mod child;
 pub mod curl;
+pub mod driver_caches;
+pub mod files_rules;
+#[cfg(windows)]
+pub mod files_windows;
+pub mod frame;
 pub mod fsx;
 pub mod game_layout;
+pub mod game_log;
 pub mod jobs;
 pub mod key;
 pub mod lock;
+pub mod pads;
 pub mod memory;
 pub mod report;
 pub mod res;
+#[cfg(target_os = "linux")]
+pub mod private_folders;
+#[cfg(target_os = "linux")]
+pub mod sandbox_linux;
+pub mod sandbox_windows;
+#[cfg(target_os = "linux")]
+pub mod session_bus;
 pub mod vulkan;
 
 mod error;
@@ -44,6 +59,6 @@ pub fn switch(value: &str) -> Option<bool> {
     }
 }
 pub use sys::{
-    detached, hidden_console, join_job, lower_priority, machine_registry, message_box, raise_window_of_child, run_game,
+    hidden_console, join_job, lower_priority, machine_registry, message_box, raise_window_of_child, run_game,
     run_game_with, running_programs, stay_awake, user_registry,
 };

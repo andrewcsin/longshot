@@ -110,8 +110,8 @@ and press **Enter**. `%APPDATA%` is your **Roaming** folder; `%LOCALAPPDATA%` is
 Started from Longshot's own folder (`Longshot.exe`, RecompLauncher's way), your saves are in your profile's `saves\save\`
 (`profile\saves\save\` beside `Longshot.exe`, or `%APPDATA%\Longshot\saves\save\` for RecompLauncher's), and your
 settings in its `settings\settings.toml`: its first start copies the saves you had (a game folder's `user`, or
-`%APPDATA%\Longshot\save\`) there, and your settings when the profile has none, and keeps them where they were ([the folder you start Longshot from](updates-and-saves.md#the-folder-you-start-longshot-from)). Starting a
-game folder's `longshot.exe` directly, outside such a folder and with no profile, uses `%APPDATA%\Longshot\save\` too: the first such start moves a
+`%APPDATA%\Longshot\save\`) there, and your settings when the profile has none, and keeps them where they were ([the folder you start Longshot from](updates-and-saves.md#the-folder-you-start-longshot-from)). Started
+with only a game folder and no profile (a developer's tool, `longshot-builder game`), the game uses `%APPDATA%\Longshot\save\` too: the first such start moves a
 `user` folder from the game folder there. When `%APPDATA%\Longshot` already has anything of the same name as something
 in the game folder's `user` (`save`, `temp`, a settings file, not only saves), or something in `user` can't be copied,
 it leaves the game folder's `user` where it is and keeps using it, so the two are never mixed. A start stopped part way

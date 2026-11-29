@@ -344,7 +344,22 @@ pub fn recover(paths: &Paths, pid: u32, oom: bool, who: &Who) -> Option<String> 
     let name = publish(&paths.pending(), &staging, if complete { "crash" } else { "unclean" }, now, s.pid)?;
     drop(f);
     let _ = fs::remove_file(&path);
+    name_dump(paths, pid, &name);
     Some(name)
+}
+
+/// The minidump the builder took of the game's process `pid` while it crashed (`local-only/<pid>.dmp` and its
+/// `.outcome.txt`, build_core::sandbox_windows), named after its record now published (`<record stem>.dmp`), as the
+/// game named its own. Local only: never sent.
+pub fn name_dump(paths: &Paths, pid: u32, record: &str) {
+    let dir = paths.reports.join("local-only");
+    let stem = record.strip_suffix(".txt").unwrap_or(record);
+    for ending in [".dmp", ".outcome.txt"] {
+        let from = dir.join(format!("{pid}{ending}"));
+        if from.exists() {
+            let _ = fs::rename(&from, dir.join(format!("{stem}{ending}")));
+        }
+    }
 }
 
 /// The newest record in pending of the game's process `pid` started at or after `since` (seconds since 1970), a crash

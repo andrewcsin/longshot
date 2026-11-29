@@ -1,4 +1,4 @@
-/* (longshot) The network broker's messages (host/broker.c, docs/dev/reference/sandbox.md#the-broker), as plain C: their framing with its
+/* (longshot) The network broker's messages (host/broker.c, docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game), as plain C: their framing with its
    limits, and its rule for what it opens in the browser or the file manager.
    tests/test_broker_frame.py builds this header alone and gives it malformed, oversized and hostile frames.
 
@@ -16,8 +16,7 @@
    a performance summary is named by its path, the request's payload, and the broker opens them as
    the client (impersonating it, so it reads only what the confined game could); a download is a file the client wrote in
    its own temp folder, named the same way after the request's show and name (broker_win_download_put); a child process
-   connects to the pipe itself, by the name in LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. The session
-   bus's filter (BROKER_DBUS_PROXY) is Linux's: Windows has no session bus. */
+   connects to the pipe itself, by the name in LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. */
 #pragma once
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -39,26 +38,21 @@ enum {
     BROKER_CHANNEL = 2,        /* -> a new channel (fd): the game's side channel, for the sends that wait on the network */
     /* 3: reserved, never reused (2026-11-20, mods/ipc: a relay of one program's local socket, which mods' local IPC on
        BROKER_NET_CHANNEL replaced; a broker answers it BROKER_E_FRAME) */
-    BROKER_OPEN = 4,           /* a URL or a path -> opened in the browser or the file manager, when the rule allows it */
+    BROKER_OPEN = 4,           /* retired: the builder's `open` (build_driver::broker); a broker answers BROKER_E_NONE */
     /* 5, 6: retired, never reused (2026-11-24: a crash report's send and a systemd scope, the game's own crash window's,
        whose reports went to the builder's; a broker answers them BROKER_E_FRAME) */
     BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd; Windows: a handle) of mods' network
                                   engine, served by host/broker_net.c's broker_net_serve (broker_net_serve_handle) on a thread
                                   of the broker's (host/broker_net_frame.h, docs/dev/reference/broker-net.md) */
-    BROKER_DBUS_PROXY = 8,     /* (the game's channel only) -> the path of the broker's filtered session bus socket
-                                  (host/broker_dbus.c), the same at every ask; BROKER_E_NONE when there is no bus */
-    BROKER_PERF_SEND = 9,      /* a performance summary (fd, a plain file; Windows: its path) -> i32 HTTP status; to the
-                                  stamp's perf_reports= */
-    BROKER_SAVE_DOWNLOAD = 10, /* u8 show, the file's name; the file (fd; Windows: broker_win_download_put) -> u8 where (0
-                                  Downloads, 1 the home folder), u8 0, the folder it was saved in: copied there, the folder
-                                  opened when show (broker_download_reply_put) */
-    BROKER_TRUST = 11,         /* (the game's channel only) "<id>\0<key>\0<value>\0" -> a narrowing of the profile's trust.json
-                                  kept (a grant taken back), which the confined game can read and not write; code accepted
-                                  and an unsafe grant added are refused (game/game.h game_trust_record, the game side's
-                                  api::loader::trust::record, audit N7) */
+    BROKER_DBUS_PROXY = 8,     /* retired: the game has no session bus (build_core::session_bus); a broker answers BROKER_E_NONE */
+    BROKER_PERF_SEND = 9,      /* retired: the builder's `perf_send` (build_driver::broker); a broker answers BROKER_E_NONE */
+    BROKER_SAVE_DOWNLOAD = 10, /* retired: the builder's `save_download` (build_driver::broker); a broker answers BROKER_E_NONE */
+    BROKER_TRUST = 11,         /* retired: the builder's `trust` (build_driver::broker); a broker answers BROKER_E_NONE */
     BROKER_PADS = 12,         /* Windows only: bounded controller snapshot and motor commands (pad_broker.h) */
     BROKER_FILE = 13,         /* Windows only: a file of the sandbox's roots opened, listed, made, removed or renamed for the
                                  confined game, a handle duplicated into it (host/broker_files.h) */
+    /* 14: the builder channel's BUILDER_JSON (host/builder_channel.h's BC_JSON), never the broker's: past
+       BROKER_TYPE_LAST, so a broker refuses it */
     BROKER_TYPE_LAST = BROKER_FILE,
 };
 enum {
@@ -112,160 +106,6 @@ static inline size_t broker_frame_put(uint8_t *out, size_t cap, uint16_t type, c
     return BROKER_HEADER + n;
 }
 
-/* A key's https address in the game folder's stamp (longshot_version.txt, which longshot-builder writes from
-   assets/addresses.ini): crash_reports=, perf_reports=, crash_issue=. 1 with it in out; 0 when the stamp has none, or it is
-   not an https:// address on one line (the builder's crash window reads the stamp by the same rule, crash::names) */
-static inline int broker_stamp_address(const char *stamp, const char *key, char *out, size_t cap) {
-    const size_t kn = strlen(key);
-    if (cap) out[0] = 0;
-    for (const char *p = stamp; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) {
-        if (strncmp(p, key, kn) || p[kn] != '=') continue;
-        const char *v = p + kn + 1;
-        size_t n = 0;
-        while (v[n] && v[n] != '\n' && v[n] != '\r') n++;
-        if (n < 9 || strncmp(v, "https://", 8) || n + 1 > cap || memchr(v, ' ', n)) return 0;
-        memcpy(out, v, n), out[n] = 0;
-        return 1;
-    }
-    return 0;
-}
-
-/* ---- what the broker opens ----
-   A URL: https only, and only under one of the prefixes the broker was given (the crash window's issue form, from the game
-   folder's longshot_version.txt, read by the broker before the game was confined; Longshot's own pages). The prefix must end
-   at a '/' or the URL's end, so https://example.org.evil/ is not https://example.org's; and the path after it (before a
-   '?' or '#') has no "." or ".." segment and no '.', '/' or '\' percent-encoded (%2e, %2f, %5c), so
-   https://example.org/Longshot/../../evil, which a browser takes for https://example.org/evil, is not under
-   https://example.org/Longshot/. No control characters, no spaces, no quotes, at most BROKER_URL_MAX bytes.
-   A local path (already made whole and real by the broker, links followed): a folder, or a .txt/.json/.log file, under one of
-   the folders allowed (the game folder's logs/ and bug-reports/). Never anything else: xdg-open would run a program for a
-   .desktop file or a script */
-static inline int broker_url_clean(const char *s, size_t n) {
-    if (!n || n > BROKER_URL_MAX) return 0;
-    for (size_t i = 0; i < n; i++) {
-        const unsigned char c = (unsigned char)s[i];
-        if (c < 0x21 || c == 0x7f || c == '"' || c == '\'' || c == '\\' || c == '`' || c == '<' || c == '>') return 0;
-    }
-    return 1;
-}
-/* the path after a prefix (s, n bytes: up to the query or the fragment), as above: 1 when it stays under the prefix */
-static inline int broker_url_rest_ok(const char *s, size_t n) {
-    size_t seg = 0;   /* (where the segment being read starts) */
-    for (size_t i = 0; i <= n; i++) {
-        if (i == n || s[i] == '?' || s[i] == '#' || s[i] == '/') {
-            const size_t len = i - seg;
-            if ((len == 1 && s[seg] == '.') || (len == 2 && s[seg] == '.' && s[seg + 1] == '.')) return 0;
-            if (i == n || s[i] != '/') return 1;
-            seg = i + 1;
-            continue;
-        }
-        if (s[i] == '%' && i + 2 < n) {
-            const char hi = s[i + 1], lo = (char)(s[i + 2] | 0x20);
-            if ((hi == '2' && (lo == 'e' || lo == 'f')) || (hi == '5' && lo == 'c')) return 0;
-        }
-    }
-    return 1;
-}
-static inline int broker_url_allowed(const char *url, size_t n, const char *const *prefixes, int nprefixes) {
-    if (!broker_url_clean(url, n) || n < 9 || memcmp(url, "https://", 8)) return 0;
-    for (int i = 0; i < nprefixes; i++) {
-        const char *p = prefixes[i];
-        const size_t k = p ? strlen(p) : 0;
-        if (k < 9 || memcmp(p, "https://", 8) || k > n || memcmp(url, p, k)) continue;
-        if ((p[k - 1] == '/' || n == k || url[k] == '/' || url[k] == '?' || url[k] == '#') && broker_url_rest_ok(url + k, n - k))
-            return 1;
-    }
-    return 0;
-}
-/* real: the path made whole (realpath); is_dir: it is a folder */
-static inline int broker_path_allowed(const char *real, int is_dir, const char *const *roots, int nroots) {
-    if (!real || real[0] != '/' || strstr(real, "/../") || strstr(real, "/./")) return 0;
-    if (!broker_url_clean(real, strlen(real))) return 0;   /* (no space either: the crash window's folders have none) */
-    for (int i = 0; i < nroots; i++) {
-        const char *root = roots[i];
-        const size_t k = root ? strlen(root) : 0;
-        if (k < 2 || strncmp(real, root, k) || (real[k] != 0 && real[k] != '/')) continue;
-        if (is_dir) return 1;
-        const size_t n = strlen(real);
-        return (n > 4 && (!strcmp(real + n - 4, ".txt") || !strcmp(real + n - 4, ".log"))) || (n > 5 && !strcmp(real + n - 5, ".json"));
-    }
-    return 0;
-}
-
-/* The status and the body of curl's output with --write-out "\n@@status %{http_code}" after the body: the status (0 none),
-   *body_len the body's bytes (the line before the marker, without the newline curl's -w adds) */
-static inline int broker_curl_status(const char *out, size_t n, size_t *body_len) {
-    static const char mark[] = "\n@@status ";
-    const size_t k = sizeof mark - 1;
-    *body_len = 0;
-    for (size_t i = n >= k ? n - k + 1 : 0; i-- > 0;) {
-        if (memcmp(out + i, mark, k)) continue;
-        int status = 0;
-        for (size_t j = i + k; j < n && out[j] >= '0' && out[j] <= '9' && status < 1000; j++) status = status * 10 + (out[j] - '0');
-        *body_len = i;
-        return status >= 100 && status < 600 ? status : 0;
-    }
-    return 0;
-}
-
-/* ---- what the broker sends ---- */
-/* A performance summary the broker would send: BROKER_OK or why not. regular: a plain file; size its bytes, at most
-   BROKER_PERF_MAX; address: the stamp has one; busy: a send in flight; sends: how many went this run, at most
-   BROKER_PERF_SENDS_MAX (gpu/vk/perf_report.cpp keeps 48 waiting at most) */
-#define BROKER_PERF_MAX (1u << 20)
-#define BROKER_PERF_SENDS_MAX 64
-static inline int broker_perf_allowed(int regular, long long size, int address, int busy, int sends) {
-    if (!regular || size <= 0 || (unsigned long long)size > BROKER_PERF_MAX) return BROKER_E_POLICY;
-    if (!address) return BROKER_E_NONE;
-    if (busy || sends >= BROKER_PERF_SENDS_MAX) return BROKER_E_BUSY;
-    return BROKER_OK;
-}
-
-/* ---- a file saved in the player's Downloads folder ---- */
-#define BROKER_DOWNLOAD_MAX (64u << 20)
-#define BROKER_DOWNLOAD_NAME_MAX 64u
-#define BROKER_DOWNLOADS_MAX 16
-/* A name the broker saves under: "longshot-" then letters, digits, '-', '_' and '.', ending ".zip", no "..", at most
-   BROKER_DOWNLOAD_NAME_MAX (the Insert menu's longshot-pipelines-<date>.zip) */
-static inline int broker_download_name_ok(const char *name, size_t n) {
-    if (n < 13 || n > BROKER_DOWNLOAD_NAME_MAX || strlen(name) != n || strncmp(name, "longshot-", 9) || strcmp(name + n - 4, ".zip") ||
-        strstr(name, ".."))
-        return 0;
-    for (size_t i = 0; i < n; i++) {
-        const char c = name[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return 0;
-    }
-    return 1;
-}
-/* user-dirs.dirs' XDG_DOWNLOAD_DIR (text, the file's contents) with $HOME as home, as gpu/vk/pipeline_share.h reads it: 1
-   with the folder in out; 0 when it has none, it is not whole, has a "..", or is the home folder itself */
-static inline int broker_xdg_download_dir(const char *text, const char *home, char *out, size_t cap) {
-    for (const char *line = text; line && *line;) {
-        const char *end = strchr(line, '\n');
-        const size_t n = end ? (size_t)(end - line) : strlen(line);
-        size_t k = 0;
-        while (k < n && (line[k] == ' ' || line[k] == '\t')) k++;
-        if (n - k >= 16 && !strncmp(line + k, "XDG_DOWNLOAD_DIR", 16)) {
-            const char *q0 = (const char *)memchr(line, '"', n), *q1 = NULL;
-            for (const char *p = line + n; p > line; p--)
-                if (p[-1] == '"') { q1 = p - 1; break; }
-            if (!q0 || !q1 || q1 <= q0) return 0;
-            const char *v = q0 + 1;
-            const size_t vn = (size_t)(q1 - v);
-            const int w = vn >= 5 && !strncmp(v, "$HOME", 5) ? snprintf(out, cap, "%s%.*s", home, (int)(vn - 5), v + 5)
-                                                             : snprintf(out, cap, "%.*s", (int)vn, v);
-            if (w < 0 || (size_t)w >= cap) return 0;
-            size_t len = (size_t)w, hl = strlen(home);
-            while (len > 1 && out[len - 1] == '/') out[--len] = 0;
-            while (hl > 1 && home[hl - 1] == '/') hl--;
-            if (!len || out[0] != '/' || (len == hl && !strncmp(out, home, hl)) || strstr(out, "/..")) return 0;
-            return 1;
-        }
-        line = end ? end + 1 : NULL;
-    }
-    return 0;
-}
-
 /* ---- Windows: what travels in a message instead of beside it ---- */
 static inline void broker_handle_put(uint8_t *p, uint64_t h) { broker_put32(p, (uint32_t)h), broker_put32(p + 4, (uint32_t)(h >> 32)); }
 static inline uint64_t broker_handle_get(const uint8_t *p) { return broker_le32(p) | (uint64_t)broker_le32(p + 4) << 32; }
@@ -291,99 +131,7 @@ static inline int broker_win_read_result(int ok, unsigned long err, size_t n, si
     if (n == 0) return 1;
     return broker_frame_parse(buf, n, n >= cap, replies, f);
 }
-/* What the broker opens on Windows, as broker_path_allowed on Linux: real is the path made whole and real by the broker
-   (GetFinalPathNameByHandleW, links followed; its "\\?\" dropped), a drive's: under one of the roots by NTFS's ASCII
-   case folding, no "." or ".." part, no alternate stream (a ':' past the drive's), no character a name cannot have; a folder,
-   or a .txt, .json or .log file (any case: ".TXT" is ".txt" to Windows) */
-static inline int broker_win_path_allowed(const char *real, int is_dir, const char *const *roots, int nroots) {
-    if (!real) return 0;
-    if (!strncmp(real, "\\\\?\\", 4)) real += 4;
-    const size_t n = strlen(real);
-    if (n < 4 || !((real[0] >= 'A' && real[0] <= 'Z') || (real[0] >= 'a' && real[0] <= 'z')) || real[1] != ':' || real[2] != '\\')
-        return 0;
-    for (size_t i = 0; i < n; i++) {
-        const unsigned char c = (unsigned char)real[i];
-        if (c < 0x20 || c == 0x7f || c == '/' || c == '"' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' ||
-            c == '`' || c == '\'' || (c == ':' && i != 1))
-            return 0;
-        if (c == '\\' && i + 1 < n && real[i + 1] == '\\') return 0;
-        if (c == '\\') {
-            const char *part = real + i + 1;
-            const size_t m = strcspn(part, "\\");
-            if ((m == 1 && part[0] == '.') || (m == 2 && part[0] == '.' && part[1] == '.')) return 0;
-        }
-    }
-    for (int i = 0; i < nroots; i++) {
-        const char *root = roots[i];
-        const size_t k = root ? strlen(root) : 0;
-        if (k < 4 || k > n) continue;
-        size_t j = 0;
-        for (; j < k; j++) {
-            char a = real[j], b = root[j];
-            if (a >= 'a' && a <= 'z') a = (char)(a - 32);
-            if (b >= 'a' && b <= 'z') b = (char)(b - 32);
-            if (a != b) break;
-        }
-        if (j != k || (real[k] != 0 && real[k] != '\\')) continue;
-        if (is_dir) return 1;
-        char ext[6] = {0};
-        const char *dot = strrchr(real, '.');
-        if (!dot || strchr(dot, '\\') || strlen(dot) > 5) return 0;
-        for (size_t e = 0; dot[e]; e++) ext[e] = (char)(dot[e] >= 'A' && dot[e] <= 'Z' ? dot[e] + 32 : dot[e]);
-        return !strcmp(ext, ".txt") || !strcmp(ext, ".log") || !strcmp(ext, ".json");
-    }
-    return 0;
-}
 
-/* A path in a request's payload (Windows' performance summary): 1 with it NUL-terminated in out, 0 when it
-   is not one (empty, cap bytes or more, or holding a NUL) */
-static inline int broker_win_path_take(const uint8_t *payload, size_t n, char *out, size_t cap) {
-    if (!n || n >= cap || memchr(payload, 0, n)) return 0;
-    memcpy(out, payload, n), out[n] = 0;
-    return 1;
-}
-/* BROKER_SAVE_DOWNLOAD's payload on Windows: u8 show (0 or 1), u8 the name's length, the name (broker_download_name_ok), then
-   the path (UTF-8) of the file the client wrote in its own temp folder, which the broker opens as the client. Its length, 0
-   when the name is not one of Longshot's, the path is empty or holds a NUL, or it does not fit */
-static inline size_t broker_win_download_put(uint8_t *out, size_t cap, int show, const char *name, const char *path) {
-    const size_t k = name ? strlen(name) : 0, pl = path ? strlen(path) : 0;
-    if (!broker_download_name_ok(name ? name : "", k) || !pl || pl > BROKER_URL_MAX || 2 + k + pl > cap ||
-        2 + k + pl > BROKER_PAYLOAD_MAX)
-        return 0;
-    out[0] = (uint8_t)!!show, out[1] = (uint8_t)k;
-    memcpy(out + 2, name, k);
-    memcpy(out + 2 + k, path, pl);
-    return 2 + k + pl;
-}
-/* It taken apart by the broker: BROKER_OK with *show, name (NUL-terminated, name_cap > BROKER_DOWNLOAD_NAME_MAX) and path;
-   BROKER_E_FRAME for a payload that is not one (show not 0 or 1, a length past the payload, no path, a NUL, a path of
-   path_cap bytes or more); BROKER_E_POLICY for a name not Longshot's */
-static inline int broker_win_download_take(const uint8_t *p, size_t n, int *show, char *name, size_t name_cap, char *path,
-                                           size_t path_cap) {
-    if (n < 3 || p[0] > 1) return BROKER_E_FRAME;
-    const size_t k = p[1];
-    if (2 + k >= n || k >= name_cap || memchr(p + 2, 0, k)) return BROKER_E_FRAME;
-    memcpy(name, p + 2, k), name[k] = 0;
-    if (!broker_win_path_take(p + 2 + k, n - 2 - k, path, path_cap)) return BROKER_E_FRAME;
-    if (!broker_download_name_ok(name, k)) return BROKER_E_POLICY;
-    *show = p[0];
-    return BROKER_OK;
-}
-/* The download's answer's data after the result, both systems: u8 where (0 Downloads, 1 the home folder), u8 0, the folder.
-   Put: its length (0 when it does not fit); take: 1 with *where and the folder (NUL-terminated), 0 when it is not one */
-static inline size_t broker_download_reply_put(uint8_t *out, size_t cap, int where, const char *dir) {
-    const size_t k = dir ? strlen(dir) : 0;
-    if (!k || 2 + k > cap || 2 + k > BROKER_PAYLOAD_MAX - 4) return 0;
-    out[0] = (uint8_t)!!where, out[1] = 0;
-    memcpy(out + 2, dir, k);
-    return 2 + k;
-}
-static inline int broker_download_reply_take(const uint8_t *data, size_t n, int *where, char *dir, size_t cap) {
-    if (n < 3 || data[0] > 1 || data[1] || n - 2 >= cap || memchr(data + 2, 0, n - 2)) return 0;
-    *where = data[0];
-    memcpy(dir, data + 2, n - 2), dir[n - 2] = 0;
-    return 1;
-}
 
 #ifdef __linux__
 #include <errno.h>
@@ -421,7 +169,7 @@ static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, B
     }
     const int truncated = (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 || (size_t)n >= cap;
     int r = broker_frame_parse(buf, (size_t)n, truncated, replies, f);
-    /* Controller requests are served only by the Windows broker. */
+    /* (a pads request is the game's to send, never to take: the builder serves them, build_core::pads) */
     if (r == BROKER_PARSE_OK && !replies && f->type == BROKER_PADS) r = BROKER_PARSE_TYPE;
     if (r == BROKER_PARSE_OK && bad) r = BROKER_PARSE_FLAGS;
     if (r != BROKER_PARSE_OK && *fd >= 0) close(*fd), *fd = -1;

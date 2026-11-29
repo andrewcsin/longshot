@@ -23,7 +23,7 @@ The launcher updates itself the same way. What changed in each version is on
 
 | An update keeps | An update replaces |
 |---|---|
-| Your saves | The game itself (`longshot.exe` or `longshot`, the renderer and their libraries) |
+| Your saves | The game itself (`longshot-game.exe` or `longshot-game`, the renderer and their libraries) |
 | Your menu choices and controls (`settings.toml`) | `image.bin`, `longshot_romfs.idx` (where your game files are in the `.nup`) and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
 | Your profile, with its `mods` folder and its `profile.json` (their order and switches) | `texts`, the game's texts reworded for a PC |
@@ -47,20 +47,20 @@ When you report a problem, say the exact version: it's on the launcher's home pa
 Each version also ships a file for [RecompLauncher](https://recomplauncher.com)
 (`longshot-builder-<version>-<system>-recomplauncher.zip`). It only finds releases on GitHub, so for now add a downloaded
 one to it by hand. The game reads your `.nup` where it is: keep it there. The program to start is `Longshot.exe`
-(`Longshot.x86_64` on Linux): it brings the game up to date when it must and starts it, so a shortcut or a Steam entry
+(`Longshot` on Linux): it brings the game up to date when it must and starts it, so a shortcut or a Steam entry
 points there.
 
 ### The folder you start Longshot from
 
 Longshot's own folder (RecompLauncher's, or any folder you put a release's program in as `Longshot.exe` or
-`Longshot.x86_64`) holds the program you start, the game it builds in `builds/default/`, and its cache in `cache/`, so
+`Longshot`) holds the program you start, the game it builds in `builds/default/`, and its cache in `cache/`, so
 you can move or delete the whole folder. Your copy of the game, your settings and your saves are in your **profile**:
 `profile/`
 beside the program unless something starts it with `--profile <folder>` (RecompLauncher uses `%APPDATA%\Longshot`, or
 `~/.config/Longshot` on Linux). The first time, start the program with your copy, `Longshot.exe --game "D:\Games\game.nup"` (RecompLauncher's Easy Setup does it for you); it builds the game (10 to 20
 minutes) and starts it. After that it starts the game at once, unless a new release, a new graphics driver or a moved
-copy of the game needs a build first. Starting `builds/default/longshot.exe` yourself does the same: it hands over to
-`Longshot.exe`. Your saves from before (the game folder's `user` folder, or `%APPDATA%\Longshot\save`,
+copy of the game needs a build first. The game in `builds/default/` (`longshot-game.exe`) can't be started
+by itself: it says to start `Longshot.exe`. Your saves from before (the game folder's `user` folder, or `%APPDATA%\Longshot\save`,
 `~/.local/share/longshot/save`) are copied into the profile's `saves/` the first time, and kept where they were; so are
 your settings from there, read into the profile's `settings/settings.toml`, when it has none yet. The profile's folder
 holds `profile.json` (your copy of the game and the upscalers), `settings/settings.toml` and `saves/` (your saves alone);

@@ -93,6 +93,8 @@ unsafe extern "C" {
 
     /// The host address of the `n` guest bytes at `a`, null unless all of them lie in the guest window.
     pub fn hos_guest_bytes(a: u64, n: u64) -> *mut c_void;
+    /// The guest window's end (host/game_guest.c): a guest address at or past it is outside the window.
+    pub fn hos_guest_end() -> u64;
     /// The host address of the aligned 4- or 8-byte guest word at `a`, null unless it is aligned and in the window.
     pub fn hos_guest_word(a: u64, size: c_uint) -> *mut c_void;
     /// Every page of the `size` bytes at `a` marked as written, as the lifted code's stores mark theirs (`A64_MARK`), so
@@ -248,6 +250,8 @@ unsafe extern "C" {
     pub static hos_present_count: AtomicI64;
     /// `"<release> (source <fingerprint>)"`.
     pub fn hos_version() -> *const c_char;
+    /// host/version.c: the stamp of the builder that built the game (its channel's `hello` says it), "" with none.
+    pub fn hos_build_stamp() -> *const c_char;
     /// host/zs.c: a host file read and decoded whole (with the game's zstd dictionaries), at most `limit` bytes decoded
     /// (malloc'd, freed with `hos_free`; `*n` its size); null when none, larger, or not zstd.
     pub fn hos_zs_read(path: *const c_char, n: *mut usize, limit: usize) -> *mut u8;
@@ -459,6 +463,8 @@ unsafe extern "C" {
     /// A change of the trust file asked of the process sandbox's broker (a confined game cannot write it): 1 kept, 0
     /// refused or failed, -1 no broker.
     pub fn hos_trust_set(id: *const c_char, key: *const c_char, value: *const c_char) -> c_int;
+    /// host/control.h: a control bridge client the builder handed over (an fd or a handle), the bridge's: 1 taken.
+    pub fn hos_control_adopt(h: isize) -> c_int;
     /// A host path's part under the RomFS folder (a pointer into `path`), null when it is not in it.
     pub fn hos_fs_romfs_rel(path: *const c_char) -> *const c_char;
     /// The host path a game path (`content:/...`) is read from, with the mods', the overlay's and the mounted game

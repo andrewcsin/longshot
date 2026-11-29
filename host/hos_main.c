@@ -30,9 +30,8 @@ void hos_tracy_start(void) {
 #include "sandbox.h"        /* (the process sandbox: hos_sandbox_start in main, hos_sandbox_log in game_main) */
 #include "options_path.h"
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
-#include "longshot_exit.h"
-#include "builder_channel.h"   /* (the hand-over to a version folder's builder) */
 #include "start_timeline.h"   /* (the start-up timeline's marks) */
+#include "builder_channel.h"   /* (the builder's channel: the game runs only with one) */
 #include "prepare_args.h"   /* (the supervised --prepare-shaders run's arguments) */
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -63,7 +62,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/syscall.h>
-#include <sys/stat.h>   /* (hand_over: the builder a regular file) */
+#include <sys/stat.h>
 #endif
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 #include "log_gate.h"   /* (the game always writes its own longshot_log.txt, and copies its lines to the stderr it was given) */
@@ -670,15 +669,18 @@ static void recover_writes(void) {
    value that is a path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can
    load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything but the
    sandbox's own switches (env_sandbox_own). */
-/* (longshot) HOS_SANDBOX, the broker's channel and notes: from the real environment only, never from a file, not even the one
+/* (longshot) HOS_SANDBOX, the builder's pipes and notes: from the real environment only, never from a file, not even the one
    HOS_ENV_FILE names (which may lie where a confined run writes): a run the sandbox confined (host/sandbox_linux.c,
    host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it a broker, through a file
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
-    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
+    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_HANDLES") ||
+           !strcmp(name, "LONGSHOT_SANDBOX_PLAN") || !strcmp(name, "LONGSHOT_PADS_FD") || !strcmp(name, "LONGSHOT_CRASH_BY_BUILDER") ||
+           !strcmp(name, "LONGSHOT_CRASH_DUMP") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_PROBE") || !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_NEEDS");
+           !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
+           !strcmp(name, "LONGSHOT_SANDBOX_NEEDS") || !strcmp(name, "LONGSHOT_SANDBOX_BY_BUILDER") ||
+           !strcmp(name, "LONGSHOT_SANDBOX_PRIVATE") || !strcmp(name, "LONGSHOT_LOG_PATH");
 }
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};
@@ -844,7 +846,7 @@ static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap
 static void memory_notice(void) {
     unsigned long long ram = 0, swap = 0;   /* (MB) */
 #ifdef _WIN32
-    MEMORYSTATUSEX m = {sizeof m};
+    MEMORYSTATUSEX m = {.dwLength = sizeof m};
     if (!GlobalMemoryStatusEx(&m)) return;
     ram = m.ullTotalPhys >> 20;
     swap = m.ullTotalPageFile > m.ullTotalPhys ? (m.ullTotalPageFile - m.ullTotalPhys) >> 20 : 0;   /* (the commit limit: RAM and page file) */
@@ -971,51 +973,58 @@ static int narrow_paths_ok(int argc, char **argv) {
 
 #endif
 
-/* (longshot) The game started by itself in a version folder's game folder (<version>/builds/<build>/, the builder two
-   folders up) hands over to the builder, which checks the folder, updates it when it must and starts the game with the
-   default profile (host/longshot_exit.h, docs/dev/reference/build.md "The game started by itself"): Linux, the
-   process becomes the builder; Windows, the builder is started and this process ends. Returns when there is nothing to
-   hand over to (a developer's folder, a game the builder started) or the builder could not be started */
-static int hand_over_is_file(const char *path) {
+/* (longshot) The game process runs only as the builder's child: the builder (Longshot.exe, Longshot) is the game,
+   and gives the process it starts its channel (host/builder_channel.h). Started any other way (a player opening the game
+   folder's longshot-game, a script), it says so and ends with 1, before it starts anything: a message box on
+   Windows, SDL's on Linux (none headless), and stderr. Windows' confined game, started by the sandbox's first process,
+   is the one other start (docs/dev/reference/sandbox.md). docs/dev/reference/build.md, "Only the builder starts the game" */
+static int started_by_builder(void) {
+    if (bc_claim() == 1) return 1;
 #ifdef _WIN32
-    const DWORD a = GetFileAttributesA(path);
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+    if (hos_sandbox_in_container()) return 1;
+    if (getenv("LONGSHOT_SANDBOX_PLAN")) return 1;   /* (the builder's plan-only run before the confined game's: sandbox_windows.c) */
+    MessageBoxW(NULL,
+                L"This is a part of Longshot that can't be started by itself.\n\n"
+                L"Start Longshot with Longshot.exe, or from the Longshot Launcher.",
+                L"Longshot", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
 #else
-    struct stat st;
-    return !stat(path, &st) && S_ISREG(st.st_mode);
-#endif
-}
-static void hand_over(int argc, char **argv) {
-    static char game[HOS_PATH_CAP], builder[HOS_PATH_CAP];
-    const DWORD n = hos_game_path_a(game, HOS_PATH_CAP);
-    if (!n || n >= HOS_PATH_CAP ||
-        !longshot_handover(game, getenv(LONGSHOT_BUILDER_CHANNEL), argc, argv, hand_over_is_file, LONGSHOT_BUILDER_NAME,
-                           builder, sizeof builder))
-        return;
-#ifdef _WIN32
-    static wchar_t wbuilder[HOS_PATH_CAP];
-    if (!MultiByteToWideChar(CP_UTF8, 0, builder, -1, wbuilder, HOS_PATH_CAP)) return;
-    const wchar_t *tail = longshot_cmdline_tail(GetCommandLineW());
-    const size_t len = wcslen(wbuilder) + wcslen(tail) + 16;
-    wchar_t *cmd = (wchar_t *)malloc(len * sizeof *cmd);   /* (CreateProcessW may write into it) */
-    if (!cmd) return;
-    swprintf(cmd, len, L"\"%ls\" play -- %ls", wbuilder, tail);
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    memset(&si, 0, sizeof si), si.cb = sizeof si;
-    if (CreateProcessW(wbuilder, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-        CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
-        void hos_crash_clean_end(void);
-        hos_crash_clean_end();   /* (a normal exit: the builder plays it. Before the record starts, so nothing to clear) */
-        ExitProcess(0);
+    {   /* (host/posix's MessageBoxA: stderr, and SDL's box when not headless) */
+        const char *headless = getenv("HOS_HEADLESS");
+        const char *text = "This is a part of Longshot that can't be started by itself.\n\n"
+                           "Start Longshot with the Longshot program in its folder, or from the Longshot Launcher.";
+        if (headless && headless[0] && strcmp(headless, "0")) fprintf(stderr, "Longshot: %s\n", text);
+        else MessageBoxA(NULL, text, "Longshot", MB_OK);
     }
-    free(cmd);
-#else
-    char **v = longshot_handover_argv(builder, argc, argv);
-    if (v) execv(builder, v);
-    free(v);
 #endif
-    fprintf(stderr, "longshot: %s could not be started: the game starts by itself\n", builder);
+    return 0;
+}
+
+/* (longshot) `longshot-builder game --wait-for-debugger`: LONGSHOT_WAIT_FOR_DEBUGGER=1 and the game waits here, its first
+   step after the builder's check, until a debugger is attached (the builder said its process id). Taken out of the
+   environment, so what it starts again does not wait */
+static void wait_for_debugger(void) {
+    const char *v = getenv("LONGSHOT_WAIT_FOR_DEBUGGER");
+    if (!v || strcmp(v, "1")) return;
+#ifdef _WIN32
+    _putenv_s("LONGSHOT_WAIT_FOR_DEBUGGER", "");
+    while (!IsDebuggerPresent()) Sleep(50);
+#else
+    unsetenv("LONGSHOT_WAIT_FOR_DEBUGGER");
+    for (;;) {
+        char buf[4096];
+        const int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+        const ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0) close(fd);
+        if (n <= 0) return;
+        buf[n] = 0;
+        const char *t = strstr(buf, "TracerPid:");
+        if (!t) return;
+        t += 10;
+        while (*t == ' ' || *t == '\t') t++;
+        if (*t != '0') return;
+        usleep(50000);
+    }
+#endif
 }
 
 /* The game module's table, before anything reads the image's constants or calls the game (host/game_module.c); a
@@ -1037,7 +1046,6 @@ static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
     hos_start_mark("main");   /* (the executable and its libraries loaded: host/start_timeline.h) */
-    hos_sandbox_probe();   /* (a probe of the confined game ends here, its DLLs loaded: host/sandbox_win_diag.h) */
     {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
            game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
         const int tool = game_mod_tool(argc, argv);
@@ -1048,8 +1056,8 @@ static int game_main(int argc, char **argv) {
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */
 #endif
     if (!narrow_paths_ok(argc, argv)) return 1;
-    hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
-    bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
+    if (!started_by_builder()) return 1;   /* (and the builder's channel ends kept from what the game starts) */
+    wait_for_debugger();
     hos_start_mark("channel");
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
     {
@@ -1071,11 +1079,11 @@ static int game_main(int argc, char **argv) {
     hos_options_choose();
 #ifdef _WIN32
     // doc: docs/dev/reference/sandbox.md#windows
-    /* (longshot) the process sandbox (host/sandbox_windows.c): every run, this process starts the game again inside an
-       AppContainer and stays outside as its broker, ending with its exit code (1); before the log is moved or anything starts
-       a thread, and after the settings file is chosen (it is granted). Inside the container it
-       connects to the broker (0). HOS_SANDBOX=strict that cannot confine ends the start here (-1). Not for the builder's
-       preparation, which runs no game; HOS_SANDBOX=0 turns it off */
+    /* (longshot) the process sandbox (host/sandbox_windows.c): the builder's plan-only run (LONGSHOT_SANDBOX_PLAN) says
+       the plan here and ends (1); before the log is moved, anything starts a thread or SDL, Vulkan or the image are loaded,
+       and after the settings file is chosen (it is granted). Inside the container it connects to the builder's pipes (0).
+       HOS_SANDBOX=strict that cannot confine ends the start here (-1). Not for the builder's preparation, which runs no
+       game; HOS_SANDBOX=0 turns it off */
     {
         user_dir_early(argc, argv);    /* (the saves' folder chosen and moved into before it is granted: %APPDATA%\Longshot) */
         (void)hos_save_dir_choose();   /* (the save folder made before its rule: game_main refuses an unusable one) */
@@ -1125,7 +1133,11 @@ static int game_main(int argc, char **argv) {
            made a copy of it before this, and every log line goes to it as well (hos_log_tee_set below), so a terminal, the
            launcher's start-up screen and its launch log read what they always read. Only a --prepare-shaders run, whose pipe the
            builder reads, writes no log: the rule is host/log_gate.h's) */
-        if (hos_log_gate(err_kind, prepare_only)) {
+        /* (started by the builder with nowhere to log to, the builder made the log and gave it as stderr (LONGSHOT_LOG_PATH,
+           build_core::game_log: the runs before turned over by it): the game names it for its crash record and opens none) */
+        const char *given = getenv("LONGSHOT_LOG_PATH");
+        if (given && *given) hos_crash_record_prepare(given);
+        else if (hos_log_gate(err_kind, prepare_only)) {
             char path[HOS_PATH_CAP + 32];
             DWORD n = hos_game_path_a(path, HOS_PATH_CAP);
             while (n && path[n - 1] != 92 && path[n - 1] != 47) n--;
@@ -1553,11 +1565,6 @@ static void driver_env_choose(void) {
 int main(int argc, char **argv) {
     hos_start_mark("main");   /* (the executable and its libraries loaded: host/start_timeline.h) */
 #ifndef __EMSCRIPTEN__
-    {   /* (longshot) the process sandbox's broker (host/broker.c, `longshot --broker`): first, so it starts nothing of the game */
-        int hos_broker_main(int argc, char **argv);
-        const int broker = hos_broker_main(argc, argv);
-        if (broker >= 0) return broker;
-    }
 #endif
     {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
            game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
@@ -1565,8 +1572,8 @@ int main(int argc, char **argv) {
         if (tool >= 0) return tool;
     }
     if (!game_module_first(argc, argv)) return 1;
-    hand_over(argc, argv);   /* (started by itself in a version folder: the builder's to start, host/longshot_exit.h) */
-    bc_claim();   /* (the builder's channel ends kept from what the game starts, after the hand-over read them) */
+    if (!started_by_builder()) return 1;   /* (and the builder's channel ends kept from what the game starts) */
+    wait_for_debugger();
     hos_start_mark("channel");
 #ifdef TRACY_ENABLE
     hos_tracy_start();   /* (LONGSHOT_TRACY: the profiler's client, in the game alone: host/hos_tracy.h) */

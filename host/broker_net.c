@@ -35,7 +35,6 @@
 #include <unistd.h>
 #endif
 
-#include "broker_grants.h"   /* (the broker's engine: a grant held to the mod's own mod.toml) */
 #include "broker_net.h"
 #include "broker_net_frame.h"
 #include "ipc_endpoint.h"
@@ -910,7 +909,7 @@ typedef struct Grant {
     uint64_t ipc_window, ipc_used[2];            /* the local connections' own rate (BNET_IPC_RATE) */
     uint64_t attempts[BNET_IPC_CONNECTS];        /* the times of its last connect attempts, a ring */
     int attempt_at;
-    char refused[240];      /* (the broker) why its grant was refused (it holds nothing then); "" it was not */
+    char refused[240];      /* why its grant was refused (it holds nothing then); "" it was not */
 } Grant;
 
 typedef struct OutMsg {
@@ -949,7 +948,6 @@ struct Engine {
     Conn *conns;
     int threads;            /* connection threads running */
     Asms asms;
-    int bounded;            /* the broker's: each grant held to the mod's own mod.toml (host/broker_grants.h) */
 };
 
 static Lock live_lock = LOCK_STATIC;
@@ -2372,26 +2370,6 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
             if (o && ipc_pattern_ok(o, NULL, 0)) g->ipc[g->nipc++] = o;
             else free(o);
         }
-        if (e->bounded && (g->any || g->lan || g->n || g->nipc)) {
-            /* (the broker: no wider than the mod's own mod.toml says, read now, never the game's word; a grant that takes
-               everything back needs no look) */
-            char id[BNET_ID_MAX + 1], why[200] = "";
-            const size_t k = m->id.n < sizeof id ? m->id.n : 0;
-            memcpy(id, m->id.p, k), id[k] = 0;
-            BgrBound b;
-            const int found = k && memchr(id, 0, k) == NULL && bgr_bound_of(id, &b);
-            const int ok = found && bgr_within(&b, g->any, g->lan, (const char *const *)g->origins, g->n,
-                                               (const char *const *)g->ipc, g->nipc, why, sizeof why);
-            if (found) bgr_bound_free(&b);
-            if (!ok) {
-                if (!found) snprintf(why, sizeof why, "no mod.toml of the mods folder or system_mods/ declares the id \"%.100s\"", id);
-                fprintf(stderr, "broker: refused mod %u's network grant (%.100s): %s\n", m->mod, id, why);
-                for (int i = 0; i < g->n; i++) free(g->origins[i]);
-                for (int i = 0; i < g->nipc; i++) free(g->ipc[i]);
-                g->any = g->lan = g->n = g->nipc = 0;
-                snprintf(g->refused, sizeof g->refused, "%s", why);
-            }
-        }
         int keep = g->any || g->n || g->nipc || g->refused[0];
         lock(&e->lk);
         int grants = 0, replaces = 0;
@@ -2626,45 +2604,6 @@ static void engine_thread(void *arg) {
     pipe_unref(p);
     thread_done();
 }
-
-#ifdef _WIN32
-/* (the broker, host/broker_windows.c) the engine on a net channel's broker end, until the game closes its own */
-int broker_net_serve_handle(void *h) {
-    Pipe *p = pipe_new(-1, 1);
-    if (!p) return CloseHandle((HANDLE)h), 0;
-    p->h = (HANDLE)h;
-    Engine *e = engine_new(p);
-    if (!e) return pipe_free(p), 0;   /* (closes h) */
-    e->bounded = 1;
-    engine_serve(e);
-    engine_free(e);
-    pipe_unref(p);   /* (closes h) */
-    return 1;
-}
-#endif
-#ifdef __linux__
-// doc: docs/dev/reference/broker-net.md#what-runs-where
-int broker_net_serve(int fd) {
-    const struct timeval wait = {ENGINE_SEND_WAIT_MS / 1000, 0};   /* (a game that stops reading ends its link, not a thread) */
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait);
-    Pipe *p = pipe_new(fd, 1);
-    Engine *e = p ? engine_new(p) : NULL;
-    if (!e) {
-        if (p) pipe_free(p);
-        return 0;
-    }
-    e->bounded = 1;
-    engine_serve(e);
-    engine_free(e);
-    pipe_unref(p);   /* (closes fd) */
-    return 1;
-}
-#else
-int broker_net_serve(int fd) {
-    (void)fd;
-    return 0;
-}
-#endif
 
 int bnet_shutdown(void) {
     lock(&live_lock);

@@ -1,11 +1,12 @@
 /* (longshot, Windows) The confined game's one file-open layer: every open, stat, listing, folder made, file removed or
    renamed by the game's own code (the host's C, the renderer's C++, the game side's Rust std::fs, the CRT's fopen and
    libc++'s streams under them) goes through here, and what Windows refuses the AppContainer (ERROR_ACCESS_DENIED: the
-   player's folders carry no grant of the container's) is asked of the broker (host/broker_files_windows.c, the rules
-   host/broker_files.h), which opens it as the player under the sandbox's roots and hands the handle back. Reads and writes
+   player's folders carry no grant of the container's) is asked of the builder (build_core::files_windows, the rules
+   host/broker_files.h and build_core::files_rules), which opens it as the player under the sandbox's roots and hands the
+   handle back. Reads and writes
    on that handle are the game's own, at full speed; only the open is brokered.
 
-   How it is reached: hos_file_hooks_install (host/sandbox_windows.c, inside the container, once the broker is reached) puts
+   How it is reached: hos_file_hooks_install (host/sandbox_windows.c, inside the container, once the builder's pipes are reached) puts
    these functions in the import tables of the process's modules (the exe, the renderer's DLL, the CRT's ucrtbase.dll, and
    each module loaded later: LoadLibrary* are caught too), in place of kernel32's and KernelBase's (and the
    api-ms-win-core-file-* sets'). Not kernel32, KernelBase or ntdll themselves. One table here, so a new caller anywhere in
@@ -71,13 +72,13 @@ static const char *const names[F_COUNT] = {
     "FindNextFileW", "FindNextFileA", "FindClose", "LoadLibraryExW", "LoadLibraryExA", "LoadLibraryW", "LoadLibraryA"};
 static void *orig[F_COUNT], *alt[F_COUNT], *mine[F_COUNT];   /* (KernelBase's or kernel32's; the other, which an IAT may hold) */
 #define ORIG(T, i) ((T)orig[i])
-/* (tests/test_broker_files_wine.py: Wine keeps no ACLs, so its native opens never fail; hos_file_test_force makes every
-   native call here fail as Windows fails a container's, ERROR_ACCESS_DENIED. Nothing else calls it) */
+/* (a test under Wine: Wine keeps no ACLs, so its native opens never fail; hos_file_test_force makes every native call here
+   fail as Windows fails a container's, ERROR_ACCESS_DENIED. Nothing in the game calls it) */
 static int force;
 void hos_file_test_force(int on) { force = on; }
 #define NATIVE(fail, call) (force ? (SetLastError(ERROR_ACCESS_DENIED), (fail)) : (call))
 
-/* ---- asking the broker ---- */
+/* ---- asking the builder ---- */
 static volatile LONG brokered_n, denied_n;
 long hos_file_brokered(void) { return InterlockedCompareExchange(&brokered_n, 0, 0); }
 long hos_file_denied(void) { return InterlockedCompareExchange(&denied_n, 0, 0); }
@@ -93,7 +94,7 @@ static int whole_utf8(LPCWSTR w, char *out, size_t cap) {
     char norm[SBXW_PATH_MAX];
     return bfile_norm(out, norm, sizeof norm);
 }
-/* one request: the broker's result (-1 none), the Win32 error it gives in *err, the data after it in out */
+/* one request: the builder's result (-1 none), the Win32 error it gives in *err, the data after it in out */
 static int ask(int op, const char *path, const char *path2, uint32_t access, uint32_t share, uint32_t disp, uint32_t flags,
                uint8_t *out, size_t cap, size_t *out_n, DWORD *err) {
     BfileReq *q = (BfileReq *)calloc(1, sizeof *q);
@@ -123,7 +124,7 @@ static int ask(int op, const char *path, const char *path2, uint32_t access, uin
     return r;
 }
 static uint64_t le64(const uint8_t *p) { return broker_le32(p) | (uint64_t)broker_le32(p + 4) << 32; }
-/* whether a native call's failure is one the broker may answer */
+/* whether a native call's failure is one the builder may answer */
 static int refused(void) { return GetLastError() == ERROR_ACCESS_DENIED; }
 
 /* ---- opening ---- */
@@ -209,7 +210,7 @@ static BOOL rename_w(LPCWSTR a, LPCWSTR b, DWORD flags) {
     char ua[SBXW_PATH_MAX * 3], ub[SBXW_PATH_MAX * 3];
     DWORD err = ERROR_ACCESS_DENIED;
     size_t n = 0;
-    /* (only what MoveFileExW does within a volume: a delay to the next boot is not the broker's; COPY_ALLOWED, the CRT's
+    /* (only what MoveFileExW does within a volume: a delay to the next boot is not the builder's; COPY_ALLOWED, the CRT's
        rename(), is taken as a rename: across drives it fails as one) */
     if ((flags & ~(DWORD)(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH | MOVEFILE_COPY_ALLOWED)) || !b || !whole_utf8(a, ua, sizeof ua) ||
         !whole_utf8(b, ub, sizeof ub))
@@ -276,7 +277,7 @@ static BOOL WINAPI my_GetFileAttributesExA(LPCSTR p, GET_FILEEX_INFO_LEVELS lv, 
 }
 
 /* ---- listing ----
-   FindFirstFile* on a folder Windows refuses: the broker hands a handle of that folder opened to list it only, and the
+   FindFirstFile* on a folder Windows refuses: the builder hands a handle of that folder opened to list it only, and the
    entries are read from it here (GetFileInformationByHandleEx, FileFullDirectoryInfo), matched against the pattern. The
    search handle returned is one of this table's, which FindNextFile* and FindClose know */
 #define FINDS_MAX 64

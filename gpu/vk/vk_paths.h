@@ -1,5 +1,5 @@
 // The game folder's path for the files the game keeps there (the shader list, settings): host/hos_paths.h's rule, for this
-// DLL. The game is bin\longshot.exe beside its launcher since the launcher came; its files stay in the folder above bin.
+// DLL. The game is the folder's longshot-game.exe (an older builder's: bin\longshot.exe); its files stay in the folder.
 // game_module_path answers as GetModuleFileNameA(nullptr, ...) does, with the folder's path when the exe is in a "bin" folder
 // beside image.bin. What the game makes as it runs goes in two folders: the shader cache folder (cache_path: the shader and
 // pipeline caches, made for this translator and this GPU and driver, which can be deleted), and the game folder's logs/

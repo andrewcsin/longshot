@@ -12,9 +12,8 @@
 //! ([`ModsList`]) without the switches. Written in place (never a new file moved over it), so the sandbox's read rule,
 //! made on the file at the start, holds for the whole run.
 //!
-//! A confined game cannot write the file: it asks the sandbox's broker (`host/broker.c`,
-//! `docs/dev/reference/sandbox.md`), which keeps only a change that narrows the file, a grant taken back ([`record`],
-//! which the broker calls through `game/game.h`'s `game_trust_record`).
+//! A confined game cannot write the file: it asks the builder (its channel's `trust`, build_driver::broker,
+//! `docs/dev/reference/sandbox.md`), which keeps only a change that narrows the file, a grant taken back ([`record`]).
 
 use strict_json::{Kind, Rules};
 
@@ -310,6 +309,7 @@ mod tests {
     fn its_place() {
         let p = std::path::Path::new("/p/ana");
         assert_eq!(path(p), p.join("trust.json"));
+        #[cfg(feature = "runtime")]
         assert_eq!(FILE, profile_mods::TRUST, "the profile's trust file is the game's rule's");
     }
 

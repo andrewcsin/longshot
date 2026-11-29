@@ -8,10 +8,12 @@
 
 use core::ffi::c_int;
 
-/// Whether a restart asked now goes through the builder: mods `rebuild` wait for a build and `ask` (the builder's
-/// `restart_to_apply` over the channel) was answered yes. `ask` is not called when no build is needed.
+/// Whether a restart asked now goes through the builder: mods `rebuild` wait for a build (or, on Windows, always: the
+/// builder alone starts the game in its AppContainer with its broker's pipes, which a game started by the game would
+/// not have) and `ask` (the builder's `restart_to_apply` over the channel) was answered yes. `ask` is not called when
+/// it need not be.
 pub fn restart_via_builder(rebuild: &[String], ask: impl FnOnce() -> bool) -> bool {
-    !rebuild.is_empty() && ask()
+    (cfg!(windows) || !rebuild.is_empty()) && ask()
 }
 
 /// `restart_to_apply` over the run's channel ([`crate::builder_link`]), else over the host's (a channel no client
@@ -45,7 +47,9 @@ pub extern "C" fn game_restart_via_builder() -> c_int {
         rebuild.push("the Get mods page's changes".into());
     }
     let via = restart_via_builder(&rebuild, ask_builder);
-    if via {
+    if via && rebuild.is_empty() {
+        host_sys::log::info("restart: the builder starts the game again (in its AppContainer, with its broker)");
+    } else if via {
         host_sys::log::info(&format!(
             "mods: the restart needs a build ({}): the builder builds the game and starts it again",
             rebuild.join(", ")
@@ -70,8 +74,13 @@ mod tests {
         host_sys::fake::set_builder_channel(Some(true));
         assert!(restart_via_builder(&code, host_sys::builder::restart_to_apply));
         assert_eq!(host_sys::fake::builder_ops(), ["restart_to_apply"]);
-        assert!(!restart_via_builder(&[], host_sys::builder::restart_to_apply), "switches, sites, files: no build");
-        assert_eq!(host_sys::fake::builder_ops().len(), 1, "nothing asked when no build is needed");
+        if cfg!(windows) {
+            assert!(restart_via_builder(&[], host_sys::builder::restart_to_apply), "Windows: always the builder's");
+            assert_eq!(host_sys::fake::builder_ops().len(), 2);
+        } else {
+            assert!(!restart_via_builder(&[], host_sys::builder::restart_to_apply), "switches, sites, files: no build");
+            assert_eq!(host_sys::fake::builder_ops().len(), 1, "nothing asked when no build is needed");
+        }
         host_sys::fake::set_builder_channel(Some(false));
         assert!(!restart_via_builder(&code, host_sys::builder::restart_to_apply), "the builder said no: as before");
         host_sys::fake::set_builder_channel(None);

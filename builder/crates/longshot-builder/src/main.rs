@@ -14,6 +14,7 @@
 //! longshot-builder mod [--profile <id | dir>] <command> ...   (modhook.rs)
 //! longshot-builder dev build|image|index|compile|prepare|share|sources|stamps|storage ...   (developers: here)
 //! longshot-builder dev discover|sites|lift|profile|site-hooks|words|decode|tools ...   (developers: dev/)
+//! longshot-builder sandbox-revoke                    (Windows: the sandbox's recorded ACL grants taken back)
 //! ```
 //!
 //! build and play share build_driver::play::ensure_built: the fast check, then a build, a rebuild, the shaders'
@@ -23,7 +24,7 @@
 //!
 //! In a version folder (a `builds/` or `profile/` beside it, build_driver::play) and given no arguments, or named
 //! `Longshot.exe`
-//! or `Longshot.x86_64` (RecompLauncher's zip) and given no command, it plays (play.rs).
+//! or `Longshot` (RecompLauncher's zip) and given no command, it plays (play.rs).
 //!
 //! A release's program carries the sources it builds the game from (build_driver::sources), unpacked into its cache at
 //! the first use; `--root <checkout>` (or `LONGSHOT_ROOT`) builds from a checkout instead, as a developer's must.
@@ -58,7 +59,7 @@ const USAGE: &str =
     "usage: longshot-builder [play] [--profile <id | dir>] [--builds-dir <dir>] [--output ..] [--safe-start]
                             [--set <mod id>:<key>=<value> ...] [--] [game arguments]
                             (the profile's game folder built when it must be (build's routine, its events the
-                            same), then the game started; by the name Longshot.exe or Longshot.x86_64, or with no
+                            same), then the game started; by the name Longshot.exe or Longshot, or with no
                             arguments in a version folder, it plays)
        longshot-builder build --profile <id | dir> [--builds-dir <dir>] [--game <file.nup | dump folder>] [--upscaler dlss,fsr4,xess|none]
                             [--language <code>] [--accept-licenses nvidia,amd,intel] [--prepare-shaders on|off]
@@ -73,6 +74,9 @@ const USAGE: &str =
                             (what on this PC could stop Longshot building or running, each with its fix)
        longshot-builder extract-romfs --game <file.nup | dump folder> --out <folder>
        longshot-builder perf-report <game folder> [--send | --tick on|off [--keep-sent on|off]]
+       longshot-builder sandbox-revoke
+                            (Windows: the grants the game's sandbox recorded taken back from its AppContainer, and the
+                            container's profile deleted: at uninstall, or when the player turns the sandbox off)
        longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
                             [--name <version>] [--jobs N]
                             (a version folder made from a commit's source: the source's Rust, crates and tools
@@ -354,6 +358,7 @@ fn parse(args: &[String], dev: bool) -> std::result::Result<Args, Usage> {
             }
             "verify" => None,
             "doctor" => None,
+            "sandbox-revoke" => None,
             "from-source" if a.archive.is_none() && a.commit.is_none() => {
                 Some(Usage("from-source needs --archive <file> or --commit <40 hex>".into()))
             }
@@ -840,10 +845,13 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
             // runtime's, `dev.py packs rt`. Exit status 1 when they were not: the warning says why)
             let folder = std::path::absolute(a.folder.as_deref().unwrap_or(Path::new(".")))
                 .map_err(|e| Error::io(a.folder.as_deref().unwrap_or(Path::new(".")), e))?;
-            let name = if cfg!(windows) { "longshot.exe" } else { "longshot" };
-            let Some(exe) = [folder.join(name), folder.join("bin").join(name)].into_iter().find(|p| p.is_file()) else {
-                return Err(Error::player("game_folder_incomplete", format!("{} has no {name}.", folder.display())));
-            };
+            let exe = build_driver::play::game_program(&folder);
+            if !exe.is_file() {
+                return Err(Error::player(
+                    "game_folder_incomplete",
+                    format!("{} has no {}.", folder.display(), build_core::game_layout::program_name_here()),
+                ));
+            }
             let level = a
                 .compile_shaders
                 .or_else(|| build_driver::folder::folder_compile_shaders(&folder))
@@ -915,6 +923,16 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
                 freed: rep.freed(),
             });
             return Ok(true);
+        }
+        "sandbox-revoke" => {
+            // (its lines `@@sandbox ...` on stdout; 0 done, 1 some could not be taken back, 2 no record)
+            #[cfg(windows)]
+            std::process::exit(build_core::sandbox_windows::revoke_all());
+            #[cfg(not(windows))]
+            {
+                println!("@@sandbox no record of grants: the sandbox changes no permissions here");
+                std::process::exit(2);
+            }
         }
         #[cfg(debug_assertions)]
         "panic-test" => {
@@ -1051,6 +1069,48 @@ fn version_line(pack: &[u8]) -> String {
     }
 }
 
+/// `game [--wait-for-debugger] <game process> [<its arguments>...]`: a built game process started as the builder starts
+/// it (its channel, answering `hello` only; ended with the builder), for tools and tests that run a game folder's
+/// program with arguments of their own (dev.py, the checks): the game refuses any other start. Its status is this
+/// one's. `--wait-for-debugger`: the game waits at its first line for a debugger (LONGSHOT_WAIT_FOR_DEBUGGER), its
+/// process id said on stderr.
+fn game_cmd(args: &[String]) -> ExitCode {
+    let wait = args.first().is_some_and(|a| a == "--wait-for-debugger");
+    let args = &args[usize::from(wait)..];
+    let Some((program, rest)) = args.split_first() else {
+        eprintln!("usage: longshot-builder game [--wait-for-debugger] <game process> [<its arguments>...]");
+        return ExitCode::from(2);
+    };
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(rest);
+    if wait {
+        cmd.env(build_driver::play::WAIT_FOR_DEBUGGER_VAR, "1");
+    }
+    let passed = build_core::channel::Passed::default();
+    let ends = match build_core::channel::hello_only(&mut cmd, &passed) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("longshot-builder: no channel for the game: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut ends = Some(ends);
+    let status = build_core::run_game_with(&mut cmd, &mut |pid| {
+        ends = None;
+        passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+        if wait {
+            eprintln!("longshot-builder: the game is process {pid}, waiting for a debugger to attach");
+        }
+    });
+    match status {
+        Ok(s) => ExitCode::from(s.code().map_or(1, |c| c as u8)),
+        Err(e) => {
+            eprintln!("longshot-builder: {program} could not be started: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     build_core::report::console::init("longshot", "longshot_builder");
     // (Windows: the version folder's Longshot.exe is a windowed program, release::swap::windowed: what it starts opens
@@ -1114,6 +1174,7 @@ fn main() -> ExitCode {
             }
             return dev::run(&args[1..]);
         }
+        Some("game") => return game_cmd(&args[1..]),
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("fetch") => return fetch_cmd::run(&args[1..]),
         Some("info") => {
@@ -1353,7 +1414,7 @@ mod tests {
     #[test]
     fn every_command_it_takes_is_one_play_leaves_alone() {
         let mut taken: Vec<&str> =
-            vec!["build", "check", "verify", "doctor", "extract-romfs", "perf-report", "from-source"];
+            vec!["build", "check", "verify", "doctor", "extract-romfs", "perf-report", "from-source", "sandbox-revoke"];
         if cfg!(debug_assertions) {
             taken.push("panic-test");
         }
@@ -1361,7 +1422,7 @@ mod tests {
             let said = args(c).err().map(|u| u.0).unwrap_or_default();
             assert!(!said.contains("unknown command") && !said.contains("developer"), "{c}: {said}");
         }
-        taken.extend(["dev", "diagnostics", "mod", "fetch", "info", "--version", "--help", "-h", "help"]);
+        taken.extend(["dev", "game", "diagnostics", "mod", "fetch", "info", "--version", "--help", "-h", "help"]);
         for c in &taken {
             assert!(play::COMMANDS.contains(c), "{c} is a command, missing from play.rs's COMMANDS");
             let exe = Path::new("/v/Longshot.exe");
@@ -1459,7 +1520,7 @@ mod tests {
             .join(format!("main-portable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let exe = d.join("Longshot.x86_64");
+        let exe = d.join("Longshot");
         let none = |_: &str| None;
         let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         if cfg!(any(target_os = "linux", windows)) {
@@ -1491,7 +1552,7 @@ mod tests {
         for own in ["dev tools check", "--version", "help"] {
             assert_eq!(portable_cache(&exe, &w(own), true, none), None, "{own}");
         }
-        assert_eq!(portable_cache(&d.join("missing/Longshot.x86_64"), &[], true, none), None, "can't be made there");
+        assert_eq!(portable_cache(&d.join("missing/Longshot"), &[], true, none), None, "can't be made there");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

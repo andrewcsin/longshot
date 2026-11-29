@@ -65,6 +65,9 @@ def source_contract():
     assert main.index('memcpy(path + n, "longshot_log.txt", 17);') < prepare < rotate < main.index('freopen(path, "w", stderr)')
     assert main.index('freopen(path, "w", stderr)') < main.index('hos_crash_record_prepare(redirected ? path : NULL);')
     assert "else hos_crash_record_prepare(NULL);" in main
+    # (every start prepares the record: the log the builder made for the game, else the game's own, else none)
+    given = main[main.index('const char *given = getenv("LONGSHOT_LOG_PATH");'):]
+    assert given.index("if (given && *given) hos_crash_record_prepare(given);") < given.index("else if (hos_log_gate(") < 200
     assert "hos_crash_record_start(path, hos_version(), log_path);" in block(glue, "static void crash_record_prepare(")
     banner = main[main.index('    hos_log("longshot %s", LONGSHOT_VERSION);'):main.index("    removed_switch_notes();")]
     assert re.findall(r'hos_log\("([^"]+)"', banner)[:2] == ["longshot %s", "run_id: %s"]
@@ -89,8 +92,8 @@ def source_contract():
     expected = {
         "control.c": ["ExitProcess(0);"],
         "display.c": ["ExitProcess(1);", "ExitProcess(1);"],  # a window that failed to start; the renderer did not start (#2102)
-        # handed over to the builder, and the game thread's end
-        "hos_main.c": ["ExitProcess(0);", "ExitProcess(result);"],
+        # the game thread's end (the builder starts the confined game itself: no first process hands over)
+        "hos_main.c": ["ExitProcess(result);"],
         # the game's own quit (hos_quit: the test mode's end), from its thread or from here, and the window closed (a
         # restart through the builder too: game_restart_via_builder, then a normal exit)
         "hos_relaunch.c": ["ExitProcess((UINT)quit_code);", "ExitProcess((UINT)code);", "ExitProcess(0);"],
@@ -100,15 +103,8 @@ def source_contract():
         "windows_stop.c": ["TerminateProcess(GetCurrentProcess(), 0);",
                            "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);"],
         "posix/win32_posix.c": ["_exit((int)code);", "ExitProcess(code);"],  # platform implementations
-        # the sandbox's broker (the game's executable started again, not the game): a failed RevertToSelf is fatal; the
-        # others end a child process it or the sandbox started, not this one
-        "broker_windows.c": ["ExitProcess(3);"],
-        # the sandbox's own probe ends at main's first line, before a record starts (host/sandbox_win_diag.h); the others end
-        # a child the sandbox started: a start that could not be finished, a probe that would not end
-        # (and the confined game that cannot read what it needs ends there too, before the log: SBXW_NEED_EXIT)
-        "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);", "TerminateProcess(pi.hProcess, 1);",
-                              "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
-        "sandbox_diag_windows.c": ["TerminateProcess(process, 1);"],
+        # the confined game that cannot read what it needs ends before the log: SBXW_NEED_EXIT
+        "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
     }
     observed = {}
     for path in list((ROOT / "host").rglob("*.c")) + list((ROOT / "game").rglob("*.c")):   # (game/: none expected)
@@ -123,7 +119,6 @@ def source_contract():
             calls.append(match.group())
             exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c" or (
                 rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);") or (
-                rel == "broker_windows.c" and match.group() == "ExitProcess(3);") or (
                 match.group() in ("TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);",
                                   "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);")) or (
                 match.group().startswith("TerminateProcess(") and not match.group().startswith("TerminateProcess(GetCurrentProcess(),"))

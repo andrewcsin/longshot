@@ -23,7 +23,7 @@
   "start": {
     "program": [
       "Longshot.exe",
-      "Longshot.x86_64"
+      "Longshot"
     ],
     "args": [
       "--profile",
@@ -33,7 +33,7 @@
   "prepare": {
     "program": [
       "Longshot.exe",
-      "Longshot.x86_64"
+      "Longshot"
     ],
     "args": [
       "build",

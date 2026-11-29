@@ -18,6 +18,7 @@
 //! a person otherwise (docs/dev/reference/build-events.md).
 
 pub mod assets;
+pub mod broker;
 pub mod build;
 pub mod channel;
 pub mod clashes;
@@ -26,7 +27,9 @@ pub mod hle;
 pub mod layout;
 pub mod log;
 pub mod modhook;
+pub mod mods_watch;
 pub mod modsites;
+pub mod net;
 pub mod options;
 pub mod perf;
 pub mod play;

@@ -238,8 +238,8 @@ pr::SendResult send_summary(const std::string& name) {
                answer = pending / (name + ".answer.txt");
     std::error_code ec;
     fsys::remove(headers, ec), fsys::remove(answer, ec);
-    // (a run the sandbox confines has no network: the broker posts it, to the same address, read by itself from the stamp;
-    // -1 when no broker serves the game, and the renderer's curl does)
+    // (a run the sandbox confines has no network: the builder posts it, to the same address, read by itself from the stamp;
+    // -1 when no builder serves the game, and the renderer's curl does)
     int status = -1;
     if (host && host->version >= 51 && host->broker_perf_send) {   // (both systems; the path as UTF-8, never the ANSI code page)
         const auto u8 = path.u8string();

@@ -47,6 +47,7 @@ members = [
     "game/crates/mods-stamp",
     "game/crates/ts-transform",
     "game/crates/profile-mods",
+    "game/crates/mod-archive",
     "game/crates/mod-store",
     "game/crates/modtool",
     "game/crates/effect-compiler",
@@ -110,6 +111,7 @@ script = { path = "game/crates/script" }
 longshot-game = { path = "game/crates/longshot-game" }
 mod-format = { path = "game/crates/mod-format" }
 mod-manifest = { path = "game/crates/mod-manifest" }
+mod-archive = { path = "game/crates/mod-archive" }
 named-enum = { path = "game/crates/named-enum" }
 strict-json = { path = "game/crates/strict-json" }
 mods-stamp = { path = "game/crates/mods-stamp" }
@@ -117,6 +119,7 @@ ts-transform = { path = "game/crates/ts-transform" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }
 modtool = { path = "game/crates/modtool" }
+net-broker = { path = "builder/crates/net-broker" }
 effect-compiler = { path = "game/crates/effect-compiler" }
 game-ui = { path = "game/crates/ui" }
 # (the native system mods, for longshot-game's list)
@@ -255,6 +258,13 @@ panic = "abort"
 # player's run lost to a guest value no check foresaw. The game wraps, as its C did; where a guest value's arithmetic
 # matters (a size, an address), the code says so with checked_*/wrapping_*)
 overflow-checks = false
+# (optimised across its crates, as one unit: the hooks call through guest, host-sys and game-sites on every hit, and
+# those small functions only inline across crates with LTO. The CPU level is the C's, given by the builder: rust.rs
+# cc_env's -Ctarget-cpu)
+# (thin, not fat: a cold build of the game's Rust here took 96 s thin against 210 s fat, and 86 s with release's own
+# settings, thin-local and 16 units)
+lto = "thin"
+codegen-units = 1
 
 # oxc's crates from the repository at the compiler's release: the same source as crates.io's 0.157.0, one copy with the
 # formatter's (game/DESIGN.md "Libraries")

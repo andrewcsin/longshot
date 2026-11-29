@@ -36,7 +36,7 @@ The game sends a value per side: a low and a high band, an amplitude and a frequ
 | Basic | Every pad's motors |
 | Off | Nothing |
 
-In the Windows sandbox the controller broker sends ordinary motor commands only. HD rumble, trigger motors and
+In the sandbox (Windows and Linux) the builder reads the controllers and sends ordinary motor commands only ([sandbox](sandbox.md#what-the-builder-does-for-the-game)). HD rumble, trigger motors and
 fine haptics, including a wired DualSense's voice coils, are unavailable. `HOS_HD_RUMBLE` and
 `HOS_RUMBLE_BACKEND` cannot enable those backends there; the Vibration row can still turn motors off.
 
@@ -170,8 +170,8 @@ in the replay (the game side answers those rows with the recording's), nor the r
 - **From the start, with the switches:**
 
 ```
-HOS_INPUT_RECORD=run.jsonl LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./longshot      # play, then quit
-HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./longshot      # the same input again
+HOS_INPUT_RECORD=run.jsonl LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./Longshot   # play, then quit
+HOS_INPUT_PLAY=run.jsonl   LONGSHOT_SET=system/gameplay:game_speed=0 HOS_FIXED_TIME=1767225600 ./Longshot   # the same input again
 ```
 
 ### How a replay holds to its recording

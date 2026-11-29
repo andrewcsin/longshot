@@ -51,31 +51,7 @@ pub(crate) const fn align_up(n: usize, align: usize) -> usize {
     (n + align - 1) & !(align - 1)
 }
 
-/// The length of the UTF-8 sequence at the start of `b` with its code point, `None` when it is not one: no overlong
-/// form, no surrogate, nothing past U+10FFFF. The rule every text of this crate is checked by (the C's `utf8_at`).
-pub(crate) fn utf8_at(b: &[u8]) -> Option<(usize, u32)> {
-    let c = *b.first()?;
-    if c < 0x80 {
-        return Some((1, u32::from(c)));
-    }
-    let (k, mut cp, min) = match c {
-        _ if c & 0xE0 == 0xC0 => (2, u32::from(c & 0x1F), 0x80),
-        _ if c & 0xF0 == 0xE0 => (3, u32::from(c & 0x0F), 0x800),
-        _ if c & 0xF8 == 0xF0 => (4, u32::from(c & 0x07), 0x1_0000),
-        _ => return None,
-    };
-    let rest = b.get(1..k)?;
-    for &x in rest {
-        if x & 0xC0 != 0x80 {
-            return None;
-        }
-        cp = cp << 6 | u32::from(x & 0x3F);
-    }
-    if cp < min || cp > 0x10_FFFF || (0xD800..=0xDFFF).contains(&cp) {
-        return None;
-    }
-    Some((k, cp))
-}
+pub(crate) use mod_archive::utf8_at;
 
 /// `b` as text, each byte that does not start a UTF-8 sequence made U+FFFD (one for each such byte, as the C did).
 pub(crate) fn lossy(b: &[u8]) -> String {

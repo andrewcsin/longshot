@@ -20,8 +20,8 @@ optionalPermissions = ["net:https://api.example.org"]
 - Each origin is a permission, `net:<origin>`, that the player grants: the Mods tab says "Can talk to ap.example.org".
   It is required, unless the manifest lists it in `optionalPermissions` too (then the mod starts without it, and its
   requests there are refused until it is granted). In a confined game (every game with a script mod on, unless
-  `HOS_SANDBOX=0`) the network is the sandbox's broker's, which takes only the required ones: an optional origin is
-  refused there even when granted, as the broker cannot tell the player's yes from one a game taken over made up. A
+  `HOS_SANDBOX=0`) the network is the builder's, which takes only the required ones: an optional origin is
+  refused there even when granted, as the builder cannot tell the player's yes from one a game taken over made up. A
   server the mod cannot work without is a required one.
 - `"*"` declares any server, the permission `net:*`. It is for clients where the player types the server's address, and
   the player is told "Can talk to any server on the internet".
@@ -106,8 +106,8 @@ somewhere else halfway through (on Windows the engine checks the address but Win
 - On Linux the engine uses the system's libcurl (with WebSocket support, curl 7.86 or later) for TLS. Without it,
   `has("net")` is false and every connection is `NetError` with reason `unavailable`.
 - On Windows it uses WinHTTP (Windows 8 or later for WebSockets).
-- When the game runs in its sandbox (spec 12.2: while a script mod is on), the engine runs in the broker process beside
-  it, on Linux and on Windows, and the game itself has no network at all; the same checks are made there. Without the
+- When the game runs in its sandbox (spec 12.2: every run unless `HOS_SANDBOX=0`), the engine runs in Longshot's
+  builder, the program that started the game, on Linux and on Windows, and the game itself has no network at all; the same checks are made there. Without the
   sandbox (`HOS_SANDBOX=0`) it runs on a thread of the game. Your mod sees no difference: the same grants, limits and
   errors.
 

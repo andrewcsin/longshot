@@ -175,7 +175,7 @@ def source(tour, a):
     # itself: no LONGSHOT_SHADER_CACHE, which only longshot-builder's play sets), the shipped one beside the game (and a build
     # from before's loose ones, which the game's start moves into cache/)
     draw, paths, layout = text("gpu/vk/vk_draw.cpp"), text("gpu/vk/vk_paths.h"), text("game/crates/longshot-game/src/layout.rs")
-    if 'return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);' not in draw or \
+    if 'return strstr(name, "_shipped") ? data_file(name) : cache_path(name);' not in draw or \
             'std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }' not in draw or \
             'return shared.empty() ? game_sub_path("cache", name) : shared + name;' not in paths:
         fail("the pipeline notes and lists are no longer in the game folder's cache/ (vk_draw.cpp, vk_paths.h)")
@@ -785,8 +785,8 @@ def folder_kept(tour):
         tour.restore_ini(ini, tour.set_ini(ini, [("dlss", "0")]))
         if open(ini).read() != "dlss=1\n":
             fail("the options file is not put back")
-        # the executable: the game folder's own, where today's builder puts it, before an older builder's bin/
-        name = "longshot.exe" if os.name == "nt" else "longshot"
+        # the executable: the game folder's own, where the builder puts it, never an older builder's bin/
+        name = "longshot-game.exe" if os.name == "nt" else "longshot-game"
         open(os.path.join(game, name), "w").close()
         os.makedirs(os.path.join(game, "bin"))
         open(os.path.join(game, "bin", name), "w").close()
@@ -812,7 +812,7 @@ def folder_kept(tour):
     env = drive.run_environ({"PATH": "/bin", "RX_VK_NO_STATE_LIST": "1", "HOS_FPS_MAX": "30", "HOME": "/h"}, {"HOS_FPS_MAX": "1000"})
     if env != {"PATH": "/bin", "HOME": "/h", "HOS_FPS_MAX": "1000"}:
         fail("run_environ: %s" % env)
-    if '"HOS_ENV_FILE": no_env' not in src or '[exe, "--user", user]' not in src or '"LONGSHOT_PROFILE": profile' not in src:
+    if '"HOS_ENV_FILE": no_env' not in src or 'game_command(game, exe, ["--user", user], full)' not in src or '"LONGSHOT_PROFILE": profile' not in src:
         fail("the game reads the folder's longshot_env.txt, or its saves are not the run's own (its profile)")
     # tour.md: no path of the run's, the options as the runs had them
     if tour.published_settings({"RX_VK_SHOTS": "/home/u/run/shots", "RX_VK_PGO_FILE": "/r/vk.profraw", "RX_VK_SHOT_W": "320",
@@ -1163,7 +1163,7 @@ def game_copy(tour):
     try:
         with tempfile.TemporaryDirectory() as d:
             game = os.path.join(d, "game")
-            for rel, data in (("romfs/Pack/a.pack", b"A" * 4096), ("romfs/b.bin", b"B"), ("bin/longshot", b"\x7fELF"),
+            for rel, data in (("romfs/Pack/a.pack", b"A" * 4096), ("romfs/b.bin", b"B"), ("longshot-game", b"\x7fELF"),
                               ("cache/longshot_programs.bin", b"P"), ("longshot_options.ini", b"dlss=2\n"), ("image.bin", b"I")):
                 os.makedirs(os.path.dirname(os.path.join(game, rel)), exist_ok=True)
                 with open(os.path.join(game, rel), "wb") as f:
@@ -1175,7 +1175,7 @@ def game_copy(tour):
             for rel in ("romfs/Pack/a.pack", "romfs/b.bin"):
                 if os.stat(os.path.join(game, rel)).st_ino != os.stat(os.path.join(copy, rel)).st_ino:
                     fail("%s is not hard-linked in the copy" % rel)
-            for rel in ("bin/longshot", "cache/longshot_programs.bin", "longshot_options.ini", "image.bin"):
+            for rel in ("longshot-game", "cache/longshot_programs.bin", "longshot_options.ini", "image.bin"):
                 p = os.path.join(copy, rel)
                 if os.path.islink(p) or os.stat(p).st_ino == os.stat(os.path.join(game, rel)).st_ino:
                     fail("%s in the copy is not a file of its own" % rel)

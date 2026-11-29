@@ -153,7 +153,7 @@ neither read nor written; its `trust.json` is read for the unsafe tier and never
 
 The profile needs no rule of its own ([the sandbox](sandbox.md)): `mods/` is read, `saves/`'s `save/`, `save-work/` and
 `modstore/` are written (the folder listed), `settings/` is written (its file replaced whole, never left cut short), `profile.json` is written in place, and `trust.json`
-is read (the broker takes a grant back in it). Each `LONGSHOT_DEV_MODS` folder is read (on Windows, up to 4). Nothing
+is read (the builder takes a grant back in it). The settings file is written by the builder for a confined game (`settings_write`). Each `LONGSHOT_DEV_MODS` folder is read (on Windows, up to 4). Nothing
 else of the folder is granted, on Linux and on Windows (`tests/test_sandbox_profile.py`). Without a profile there is no
 list, trust file or mods folder to grant. The builder cache's `mods/` (the source mods' store) has no switch naming it
 yet, so the sandbox grants it nothing. The sandbox grants the settings file and the save folder the host chose from

@@ -948,6 +948,26 @@ def test_run_other_commands_get_the_dev_folders(d):
                 os.environ[k] = v
 
 
+def test_runtime_builder(d):
+    """A runtime is prepared and started by its last pack's own builder (an older base's builder starts the game by its
+    old name: the base's game, not the pack's), else the base's; LONGSHOT_BUILD over both"""
+    name = packs.BUILDER_NAME
+    (d / "packs" / "a").mkdir(parents=True)
+    (d / "packs" / "b").mkdir(parents=True)
+    (d / "packs" / "a" / name).write_text("")
+    saved = os.environ.pop("LONGSHOT_BUILD", None)
+    try:
+        check("the base's with no pack", packs.runtime_builder(str(d), []) == os.path.join(str(d), name))
+        check("the pack's own", packs.runtime_builder(str(d), ["a"]) == os.path.join(str(d), "packs", "a", name))
+        check("the last pack with one", packs.runtime_builder(str(d), ["a", "b"]) == os.path.join(str(d), "packs", "a", name))
+        os.environ["LONGSHOT_BUILD"] = "/x/b"
+        check("LONGSHOT_BUILD first", packs.runtime_builder(str(d), ["a"]) == "/x/b")
+    finally:
+        os.environ.pop("LONGSHOT_BUILD", None)
+        if saved is not None:
+            os.environ["LONGSHOT_BUILD"] = saved
+
+
 def main():
     test_env_upscalers()
     test_setting_flags()
@@ -962,7 +982,7 @@ def main():
                         ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
                         ("stamp", test_stamp_matches_build), ("format", test_cache_format), ("clone", test_clone),
                         ("refresh", test_rt_refresh), ("json", test_json), ("cargo-lock", test_builder_lock_not_held_across_the_queue), ("cargo-target", test_builder_target_per_checkout), ("head-copy", test_head_copy_leaves_rust_target),
-                        ("run-env", test_run_other_commands_get_the_dev_folders)):
+                        ("run-env", test_run_other_commands_get_the_dev_folders), ("rt-builder", test_runtime_builder)):
             (d / name).mkdir()
             t(d / name)
     print("test_dev_packs: ok")

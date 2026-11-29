@@ -185,7 +185,7 @@ guide = "net.md"
 features = ["net", "net.connect", "net.fetch"]
 permissions = ["net:<origin>", "net:*", "net.lan"]
 doc = """The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player \
-granted, made by Longshot's network engine (the sandbox's broker when the game is confined); what arrives is heard at \
+granted, made by Longshot's network engine (Longshot's builder when the game is confined); what arrives is heard at \
 a serial phase."""
 
 [[module]]
@@ -196,7 +196,7 @@ guide = "ipc.md"
 features = ["ipc", "ipc.connect"]
 permissions = ["ipc"]
 doc = """Local IPC (spec 9.4.1): a Unix socket or a Windows named pipe of another program on this PC, one the manifest's \
-`ipc` declares, opened by Longshot's network engine (the sandbox's broker when the game is confined); its bytes are \
+`ipc` declares, opened by Longshot's network engine (Longshot's builder when the game is confined); its bytes are \
 heard at a serial phase. For Longshot's own system mods only, for now."""
 
 [[module]]

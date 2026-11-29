@@ -546,7 +546,7 @@ void hos_display_loop(void) {
     hos_posix_window[0] = 1;
     {   /* the window's icon: longshot.png in the game folder (longshot-builder puts it there: the game's own icon, else Longshot's),
            for X11 and the compositors that take one from the window; the others find it through the menu entry. (The folder, not
-           the exe's: the game is bin/longshot in a packaged builder's folder, and the icon was looked for in bin/) */
+           the exe's: the game was bin/longshot in an older packaged builder's folder, and the icon was looked for in bin/) */
         char png[MAX_PATH];
         DWORD n = hos_game_path_a(png, MAX_PATH);
         while (n && png[n - 1] != '/') n--;

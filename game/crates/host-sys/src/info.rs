@@ -73,6 +73,21 @@ pub fn version() -> String {
     }
 }
 
+/// The stamp of the builder that built the game (host/version.c's `hos_build_stamp`): its channel's `hello` says it,
+/// and the builder that starts the game refuses another's. Empty with none (and in the fake host).
+#[must_use]
+pub fn build_stamp() -> String {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: the host's static string.
+        crate::host_str(unsafe { crate::ffi::hos_build_stamp() }).unwrap_or_default()
+    }
+    #[cfg(feature = "fake")]
+    {
+        String::new()
+    }
+}
+
 /// Where the game's main module is in guest memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MainImage {

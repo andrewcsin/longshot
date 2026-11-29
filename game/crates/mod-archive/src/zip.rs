@@ -165,7 +165,7 @@ fn entry_name(raw: &[u8], flags: u16, extra: &[u8]) -> Result<String, ArchiveErr
     }
     let mut i = 0;
     while i < name.len() {
-        let Some((l, v)) = crate::bin::utf8_at(&name[i..]) else { return Err(ArchiveError::NotUtf8) };
+        let Some((l, v)) = crate::utf8_at(&name[i..]) else { return Err(ArchiveError::NotUtf8) };
         if v >= 0x80 && !utf8 {
             return Err(ArchiveError::NotAsciiUnmarked);
         }

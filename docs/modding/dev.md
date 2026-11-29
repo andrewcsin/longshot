@@ -30,9 +30,10 @@ yet ([what they do not do yet](tools.md#what-the-builders-tools-do-not-do-yet)).
 
 ## What a reload does
 
-The game watches the profile's `mods` folder and its `profile.json` with the system's change notices (inotify on
-Linux, ReadDirectoryChangesW on Windows; where the system gives none, a walk every 2 s), so it does nothing while
-nothing changes. The development mods `Longshot.exe mod run` gives it (`LONGSHOT_DEV_MODS`) are outside that folder: they
+The builder watches the profile's `mods` folder and its `profile.json` for the game, which it runs in a sandbox: it
+walks the folder every second and tells the game what changed (the channel's `mods_changed` events), so the game does
+nothing while nothing changes. A game started without such a builder watches them itself with the system's change
+notices (inotify on Linux, ReadDirectoryChangesW on Windows; where the system gives none, a walk every 2 s). The development mods `Longshot.exe mod run` gives it (`LONGSHOT_DEV_MODS`) are outside that folder: they
 are walked every 2 s. Mods the launcher installed from the portal (source mods, kept in the builder's cache) never
 change in place and are not watched: an install or an update reaches the game through `profile.json`. A change to a folder
 mod's files, once the folder has been still for 0.3 s (an editor or a copy still writing changes them each walk), is

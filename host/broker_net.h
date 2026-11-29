@@ -7,16 +7,15 @@
    The engine holds each mod's granted origins and enforces them itself: the game's side only names a mod by its number
    and a URL, and the engine refuses an origin the mod was not granted, an address on the player's own network without
    net.lan, a redirect to an origin not granted, and anything past the limits. What it checks it checks again, whoever
-   asks: a game whose script runtime was taken over can ask, and is refused the same way. The grants themselves are the
-   game's to send; in the broker, each is held to what the mod's own mod.toml declares, which the broker reads itself
-   (host/broker_grants.h): a grant wider than that, or for an id no manifest has, grants nothing.
+   asks: a game whose script runtime was taken over can ask, and is refused the same way.
 
    Where the engine runs:
-     - in the broker process (host/broker.c) whenever the sandbox confines the game: the game has no network of its own; it
-       asks the broker for a channel of its own (BROKER_NET_CHANNEL, host/broker_frame.h) and the broker serves this
-       engine's messages on it (broker_net_serve), on a thread of its own;
-     - whenever the sandbox does not confine the game (no script mod on, HOS_SANDBOX=0, Windows until it has a broker), on
-       a thread of the game process (bnet_link_open's in-process engine), over the same messages.
+     - in the builder whenever a builder serves the game (the Rust port, builder/crates/net-broker, build_driver::net): the
+       game asks for a channel of its own (the builder's `net_channel`, game/game.h game_builder_net_channel) and the
+       builder serves these messages on it, each grant held to what the mod's own manifest declares, which the builder
+       reads itself: a grant wider than that, or for an id no manifest has, grants nothing;
+     - otherwise (a run with no builder's channel), on a thread of the game process (bnet_link_open's in-process engine),
+       over the same messages.
    docs/dev/reference/broker-net.md#what-runs-where.
 
    Plain C; every function is safe to call from the game's main thread at any time and never blocks on the network. */
@@ -204,12 +203,8 @@ int bnet_headers_ok(const char *headers, char *why, size_t cap);
 /* A fetch's method (GET, HEAD, POST, PUT, PATCH, DELETE; n == 0 is GET), and that GET and HEAD carry no body: 1 */
 int bnet_method_ok(const char *method, size_t n, int has_body);
 
-/* ---- the broker's side (host/broker.c) ---- */
+/* ---- the builder's engine ---- */
 
-/* Serves the engine's messages on a channel (a SOCK_SEQPACKET socket the broker made for the game) until it closes, on the
-   caller's thread (the broker runs it on one of its own). A frame the game does not read within 10 s ends the channel.
-   Linux only; returns when the peer has gone */
-int broker_net_serve(int fd);
 /* (the game, host/broker.c's hos_broker_launch, and on Windows host/sandbox_windows.c in the AppContainer: a run the sandbox
    set out to confine) every link from now on is the broker's: running says whether a broker serves this process, channel
    asks it for a net channel (Linux its fd, Windows its pipe handle's value; -1 none). bnet_link_open
@@ -221,10 +216,7 @@ void bnet_use_broker(int (*running)(void), int (*channel)(void));
 BNetLink *bnet_link_from_fd(int fd);
 #endif
 #ifdef _WIN32
-/* (Windows, the broker: host/broker_windows.c) the engine served on a net channel's broker end (a message-mode pipe HANDLE,
-   taken: closed when the game closes its end) */
-int broker_net_serve_handle(void *h);
-/* (Windows, the confined game: host/sandbox_windows.c) a link over the broker's net channel (a message-mode pipe HANDLE, taken) */
+/* (Windows, the confined game: host/sandbox_windows.c) a link over the builder's net channel (a message-mode pipe HANDLE, taken) */
 BNetLink *bnet_link_from_handle(void *h);
 #endif
 

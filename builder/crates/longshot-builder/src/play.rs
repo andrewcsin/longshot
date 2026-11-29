@@ -1,5 +1,5 @@
 //! Play: the program a player starts. In a version folder (build_driver::play: this program as `Longshot.exe` or
-//! `Longshot.x86_64`, its game folders in `builds/`, the default profile `profile/`), started with no arguments, or as
+//! `Longshot`, its game folders in `builds/`, the default profile `profile/`), started with no arguments, or as
 //! `longshot-builder play`, it brings the game folder up to date when it must and starts the game: one program players
 //! start, which builds the game when it must and then runs it (RecompLauncher's DEVELOPERS.md, "Recomp Standards").
 //! RecompLauncher's release zip carries it so.
@@ -29,9 +29,9 @@ use build_driver::BuildOptions;
 use build_driver::Upscaler;
 use build_driver::folder::Record;
 use build_driver::modhook::{self, PlayRequest};
-pub use build_driver::play::NAMES;
 use build_driver::play::is_profile_id;
 use build_driver::play::{self, Host, Played, Profile, RebuildReason};
+pub use build_driver::play::{NAMES, OLD_LINUX_NAME};
 use std::path::{Path, PathBuf};
 
 mod json_output;
@@ -47,7 +47,9 @@ const TITLE: &str = "Longshot";
 
 /// The builder's commands: under a play name, a first word that is none of these starts the game with it. Every
 /// command main.rs takes is here (main.rs's `every_command_it_takes_is_one_play_leaves_alone` checks it).
-pub const COMMANDS: [&str; 18] = [
+pub const COMMANDS: [&str; 20] = [
+    "game",
+    "sandbox-revoke",
     "build",
     "check",
     "extract-romfs",
@@ -81,7 +83,10 @@ pub fn wanted(exe: &Path, args: &[String]) -> Option<Vec<String>> {
         _ => {}
     }
     let name = exe.file_name()?.to_string_lossy();
-    let named = NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name));
+    let named = NAMES
+        .iter()
+        .chain(&[OLD_LINUX_NAME])
+        .any(|n| *n == name || (n.ends_with(".exe") && n.eq_ignore_ascii_case(&name)));
     (named && !args.first().is_some_and(|a| COMMANDS.contains(&a.as_str()))).then(|| args.to_vec())
 }
 
@@ -461,9 +466,26 @@ impl Host for Player<'_> {
         // (the progress window closes as the game starts; the game opens its own)
         crate::after::ui().done();
         let started = crash::store::now();
+        // (the game's log file, the builder's to make when the game would have nowhere to log to: given as its stderr,
+        // the runs before turned over; build_core::game_log)
+        let log_dir = build_core::game_layout::diagnostics(&crate::after::folder_of(program)).join("logs");
+        let who = crash::redact::Who::here();
+        let log = (!args.iter().any(|a| a == "--prepare-shaders") && build_core::game_log::wanted())
+            .then(|| build_core::game_log::open(&log_dir, &|s| s.lines().map(|l| who.redact(l) + "\n").collect()))
+            .flatten();
+        let _stderr_to = log.map(|(path, file)| {
+            c.env(build_core::game_log::PATH_VAR, &path);
+            build_core::game_log::StderrTo::new(file)
+        });
+        // (the game's crash record published, and on Windows its minidump taken, by the builder once the run has ended:
+        // crash::store::recover; host/hos_crash_record.c only writes it)
+        c.env("LONGSHOT_CRASH_BY_BUILDER", "1");
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;
+        // (Linux: the screen saver held off and GameMode told, for the game, which has no session bus of its own)
+        #[cfg(target_os = "linux")]
+        let mut playing = None;
         let reporter = build_core::report::Reporter::stdout(format);
         let json_output = (format == Format::Json).then(|| json_output::Output::attach(&mut c)).transpose()?;
         if managed {
@@ -475,10 +497,17 @@ impl Host for Player<'_> {
             // game's closing is the end of the stream)
             if let Some(ch) = &mut channel {
                 ch.child = None;
+                ch.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
             }
             reporter.send(build_core::report::Event::GameStarted);
             run = Some((pid, crate::after::watch(pid)));
+            #[cfg(target_os = "linux")]
+            {
+                playing = build_core::session_bus::Playing::start(pid);
+            }
         });
+        #[cfg(target_os = "linux")]
+        drop(playing);
         drop(c);
         if let Some(output) = json_output {
             output.finish();
@@ -581,6 +610,8 @@ struct GameChannel {
     /// Set by the serving thread at `restart_to_apply` (read here, not from its end, which may not come).
     restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
     served: std::sync::mpsc::Receiver<build_driver::channel::Served>,
+    /// The game's process id, set once it is started (the broker's `save_download` on Windows).
+    passed: build_core::channel::Passed,
 }
 
 impl GameChannel {
@@ -620,17 +651,38 @@ impl Player<'_> {
             output,
             confirm: std::sync::Arc::new(confirm),
             builder: self.builder.to_string(),
+            // (the game folder: the program's, or the one above its bin/)
+            game: Path::new(cmd.get_program()).parent().map(|d| {
+                if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()
+            }),
             restart: Arc::default(),
+            passed: build_core::channel::Passed::default(),
+            // (the control bridge's endpoint, the builder's: HOS_CONTROL as the game would be given it; the game is told
+            // to take its clients from the channel and listen nowhere itself)
+            control: build_core::control::path_for(cmd),
         };
+        cmd.env(build_core::control::BY_BUILDER_VAR, "1");
         let restart = cfg.restart.clone();
+        let passed = cfg.passed.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, served) = std::sync::mpsc::channel();
         let s = stop.clone();
+        // (Linux: an fd the game sends beside a request kept for the op that takes it; the builder's end, for one it
+        // sends beside a message)
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            passed.out_fd.store(server.writer.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+        }
+        #[cfg(unix)]
+        let reader = build_core::channel::PassReader::new(server.reader, passed.clone());
+        #[cfg(not(unix))]
+        let reader = server.reader;
         let spawned = std::thread::Builder::new().name("game-channel".into()).spawn(move || {
-            let _ = tx.send(build_driver::channel::serve(cfg, server.reader, server.writer, &s));
+            let _ = tx.send(build_driver::channel::serve(cfg, reader, server.writer, &s));
         });
         spawned.ok()?;
-        Some(GameChannel { child: Some(child), stop, restart, served })
+        Some(GameChannel { child: Some(child), stop, restart, served, passed })
     }
 }
 
@@ -804,8 +856,9 @@ mod tests {
     fn it_plays_by_its_name_or_play_or_in_a_version_folder() {
         let named = Path::new("/i/Longshot.exe");
         assert_eq!(wanted(named, &[]), Some(vec![]), "no arguments: RecompLauncher's Play, a shortcut, Steam");
-        assert_eq!(wanted(Path::new("/i/Longshot.x86_64"), &words("--fullscreen")), Some(words("--fullscreen")));
+        assert_eq!(wanted(Path::new("/i/Longshot"), &words("--fullscreen")), Some(words("--fullscreen")));
         assert_eq!(wanted(Path::new("/i/longshot.EXE"), &[]), Some(vec![]), "Windows' names are any case");
+        assert_eq!(wanted(Path::new("/i/Longshot.x86_64"), &[]), Some(vec![]), "an older install's Linux name");
         assert_eq!(wanted(named, &words("build --profile /p --game g")), None, "recomplauncher.json's prepare");
         assert_eq!(wanted(named, &words("--version")), None);
         assert_eq!(wanted(Path::new("/i/longshot-builder"), &[]), None, "the builder's own name: its usage");

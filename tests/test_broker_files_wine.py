@@ -211,8 +211,16 @@ def main():
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         env.update(WINEDEBUG="-all", WINEPREFIX=str(tmp / "prefix"), WINEDLLOVERRIDES="mscoree,mshtml=")
         win_root = "Z:" + str(files).replace("/", "\\")
+        # (the server and the child beside the llvm-mingw runtime's DLLs the gnullvm build loads, libunwind.dll and
+        # libc++.dll: without them Wine cannot start it, and exits 53)
+        served = tmp / "files_serve_wine.exe"
+        shutil.copy2(server, served)
+        for dll in ("libunwind.dll", "libc++.dll", "libwinpthread-1.dll"):
+            there = Path(mingw, "x86_64-w64-mingw32", "bin", dll)
+            if there.exists():
+                shutil.copy2(there, tmp / dll)
         try:
-            r = subprocess.run([wine, str(server), win_root, "Z:" + str(tmp / "child.exe").replace("/", "\\")],
+            r = subprocess.run([wine, str(served), win_root, "Z:" + str(tmp / "child.exe").replace("/", "\\")],
                                cwd=tmp, env=env, capture_output=True, text=True, errors="replace", timeout=300)
         finally:
             # (Wine's own processes ended and waited for, their output to nowhere: the verdict below is the last line)
@@ -220,9 +228,16 @@ def main():
                 subprocess.run(["wineserver", how], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, timeout=60)
         out = r.stdout.replace("\r", "")
+        # (Wine's and the processes' error output kept in a file, never on the terminal: the verdict is the last line)
+        log = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target") / "test_broker_files_wine.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(r.stderr, encoding="utf-8")
         bad = [line for line in out.splitlines() if line.startswith("FAIL")]
         if bad or r.returncode or "dropped 1" not in out:
-            raise SystemExit("FAIL: %s\n%s\n%s" % ("; ".join(bad) or "ended with %d" % r.returncode, out[-3000:], r.stderr[-1500:]))
+            print(out[-3000:])
+            why = "; ".join(bad) or "ended with %d%s" % (r.returncode, " (Wine could not start the server: a DLL it needs is missing)"
+                                                              if r.returncode == 53 else "")
+            raise SystemExit("FAIL: %s (Wine's error output: %s)" % (why, log))
         if (files / "outside" / "e.bin").exists() or (files / "game" / "new.txt").exists():
             raise SystemExit("FAIL: a file was made outside the roots")
     sys.stderr.flush()

@@ -93,6 +93,8 @@ unsafe extern "C" {
 
     /// The host address of the `n` guest bytes at `a`, null unless all of them lie in the guest window.
     pub fn hos_guest_bytes(a: u64, n: u64) -> *mut c_void;
+    /// The guest window's end (host/game_guest.c): a guest address at or past it is outside the window.
+    pub fn hos_guest_end() -> u64;
     /// The host address of the aligned 4- or 8-byte guest word at `a`, null unless it is aligned and in the window.
     pub fn hos_guest_word(a: u64, size: c_uint) -> *mut c_void;
     /// Every page of the `size` bytes at `a` marked as written, as the lifted code's stores mark theirs (`A64_MARK`), so

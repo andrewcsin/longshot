@@ -101,6 +101,9 @@ FIXTURE = r'''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "longshot_env.h"
+#ifdef _WIN32   /* (no unsetenv in Windows' C runtime: "NAME=" takes the variable away) */
+#define unsetenv(name) _putenv(name "=")
+#endif
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 #define A64_NOESC
 #define RET(v) (c->x[0] = (uint64_t)(v))

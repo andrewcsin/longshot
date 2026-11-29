@@ -47,6 +47,7 @@ typedef unsigned UINT;
 static int relaunch_asked, order, exited, restarted, window_logs, clean_ends, speaker_closed, vibration_closed;
 static int via_builder, restart_asks, exit_code;   /* (game/game.h game_restart_via_builder: the builder's channel took it) */
 int game_restart_via_builder(void) { assert(order == 1 && relaunch_asked); restart_asks++; return via_builder; }
+int hos_sandbox_in_container(void) { return 0; }   /* (host/sandbox.h: an unconfined game, which may start itself again) */
 static void rx_close_asked(void) { assert(order == 0); order = 1; }
 static void hos_log(const char *fmt, ...) {
     if (strstr(fmt, "close work done")) { assert(order == 1); order = 2; }

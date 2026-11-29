@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The longest link or path `open` takes (the old C broker's `BROKER_URL_MAX`).
+/// The longest link or path `open` takes.
 pub const URL_MAX: usize = 4096;
 /// Longshot's own pages: a link under them is always allowed.
 pub const LONGSHOT_PAGES: &str = "https://git.magicbean.dev/MagicBeanDev/Longshot/";
@@ -47,8 +47,7 @@ pub const TRUST_MAX: usize = api::loader::trust::RECORDS_MAX;
 /// How long `trust` waits for another edit of the profile to finish.
 const TRUST_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
-/// The summaries `perf_send` posts a run, at most (the old C broker's `BROKER_PERF_SENDS_MAX`; the renderer keeps
-/// 48 waiting at most).
+/// The summaries `perf_send` posts a run, at most (the renderer keeps 48 waiting at most).
 pub const PERF_SENDS_MAX: usize = 64;
 /// The largest summary `perf_send` posts.
 const PERF_MAX: u64 = 1 << 20;
@@ -61,7 +60,7 @@ const DOWNLOAD_MAX: u64 = 64 << 20;
 const DOWNLOAD_EVERY: Duration = Duration::from_secs(2);
 
 /// A name `save_download` saves under: `longshot-`, then letters, digits, `-`, `_` and `.`, ending `.zip`, no `..`, at
-/// most 64 bytes (the old C broker's `broker_download_name_ok`).
+/// most 64 bytes.
 #[must_use]
 pub fn download_name_ok(name: &str) -> bool {
     (13..=64).contains(&name.len())
@@ -107,7 +106,7 @@ impl Drop for Copies {
 }
 
 /// Whether `s` holds no control character, no space and no quote or bracket a shell or a viewer may read otherwise,
-/// and is at most [`URL_MAX`] bytes (`broker_url_clean`).
+/// and is at most [`URL_MAX`] bytes.
 #[must_use]
 pub fn clean(s: &str) -> bool {
     !s.is_empty()

@@ -32,22 +32,9 @@ pub fn path_for(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
     };
     let program = Path::new(cmd.get_program());
     let value = get("HOS_CONTROL").or_else(|| {
-        let (file, any) = if let Some(f) = get("HOS_ENV_FILE") {
-            (PathBuf::from(f), true)
-        } else {
-            let mut at: Vec<PathBuf> = get("LONGSHOT_PROFILE").map(|p| PathBuf::from(p).join("longshot_env.txt")).into_iter().collect();
-            if let Some(d) = program.parent() {
-                at.extend([d.join("config/longshot_env.txt"), d.join("longshot_env.txt")]);
-            }
-            (at.into_iter().find(|p| p.exists())?, false)
-        };
-        let text = std::fs::read_to_string(file).ok()?;
-        text.lines().find_map(|line| {
-            let line = line.trim_start_matches('\u{feff}').trim();
-            let (name, value) = line.split_once('=').filter(|_| !line.starts_with('#'))?;
-            let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
-            (name.trim() == "HOS_CONTROL" && !value.is_empty() && (any || !value.contains(['/', '\\'])))
-                .then(|| value.into())
+        let (lines, any) = env_file_lines(cmd)?;
+        lines.into_iter().find_map(|(name, value)| {
+            (name == "HOS_CONTROL" && (any || !value.contains(['/', '\\']))).then(|| value.into())
         })
     })?;
     if value == "0" {
@@ -59,6 +46,71 @@ pub fn path_for(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
     }
     let cwd = cmd.get_current_dir().map(Path::to_path_buf).or_else(|| program.parent().map(Path::to_path_buf))?;
     Some(cwd.join(p))
+}
+
+/// The game's file of switches as the game finds it (`HOS_ENV_FILE`'s, else the profile's `longshot_env.txt`, else the
+/// game folder's `config/` one or its own): its `name=value` lines (no comment, no empty value), and whether it is
+/// `HOS_ENV_FILE`'s (whose values may be paths; a player's file's may not). `None` when there is none.
+#[must_use]
+pub fn env_file_lines(cmd: &std::process::Command) -> Option<(Vec<(String, String)>, bool)> {
+    use std::path::{Path, PathBuf};
+    let get = |name: &str| -> Option<std::ffi::OsString> {
+        match cmd.get_envs().find(|(k, _)| *k == name) {
+            Some((_, v)) => v.map(std::ffi::OsStr::to_os_string),
+            None => std::env::var_os(name),
+        }
+        .filter(|v| !v.is_empty())
+    };
+    let program = Path::new(cmd.get_program());
+    let (file, any) = if let Some(f) = get("HOS_ENV_FILE") {
+        (PathBuf::from(f), true)
+    } else {
+        let mut at: Vec<PathBuf> =
+            get("LONGSHOT_PROFILE").map(|p| PathBuf::from(p).join("longshot_env.txt")).into_iter().collect();
+        if let Some(d) = program.parent() {
+            at.extend([d.join("config/longshot_env.txt"), d.join("longshot_env.txt")]);
+        }
+        (at.into_iter().find(|p| p.exists())?, false)
+    };
+    let text = std::fs::read_to_string(file).ok()?;
+    let lines = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start_matches('\u{feff}').trim();
+            let (name, value) = line.split_once('=').filter(|_| !line.starts_with('#'))?;
+            let value = value.find(" #").or_else(|| value.find("\t#")).map_or(value, |i| &value[..i]).trim();
+            (!value.is_empty()).then(|| (name.trim().to_owned(), value.to_owned()))
+        })
+        .collect();
+    Some((lines, any))
+}
+
+/// The `SDL_*` switches the game's SDL would have, for the builder's (the game's pads are the builder's, crate::pads):
+/// the file of switches' (as the game takes them: never `SDL_DYNAMIC_API`, which loads code, and from a player's file no
+/// path), then the command's own environment's over them.
+#[must_use]
+pub fn sdl_switches(cmd: &std::process::Command) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut put = |k: String, v: String| {
+        if !k.starts_with("SDL_") || k == "SDL_DYNAMIC_API" {
+            return;
+        }
+        out.retain(|(have, _)| *have != k);
+        out.push((k, v));
+    };
+    if let Some((lines, any)) = env_file_lines(cmd) {
+        for (k, v) in lines {
+            if any || !v.contains(['/', '\\']) {
+                put(k, v);
+            }
+        }
+    }
+    for (k, v) in cmd.get_envs() {
+        if let (Some(k), Some(v)) = (k.to_str(), v.and_then(std::ffi::OsStr::to_str)) {
+            put(k.to_owned(), v.to_owned());
+        }
+    }
+    out
 }
 
 /// A client's connection, for the game: Linux its socket; Windows its pipe instance.

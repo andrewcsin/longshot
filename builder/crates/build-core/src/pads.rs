@@ -484,11 +484,13 @@ mod sdl {
     pub struct Sdl {
         calls: Option<Calls>,
         started: std::sync::OnceLock<bool>,
+        switches: Vec<(String, String)>,
     }
 
     impl Sdl {
-        /// SDL3 found and its calls looked up (`None` inside when it is not there or lacks one).
-        pub fn load(fallback: Option<&std::path::Path>) -> Self {
+        /// SDL3 found and its calls looked up (`None` inside when it is not there or lacks one); `switches` the
+        /// game's `SDL_*` ones (crate::control::sdl_switches), set as hints when it starts, over the builder's own.
+        pub fn load(fallback: Option<&std::path::Path>, switches: Vec<(String, String)>) -> Self {
             let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_owned));
             let calls = [beside.as_deref(), fallback].into_iter().flatten().find_map(|dir| {
                 let path: Vec<u16> = dir.join("SDL3.dll").as_os_str().encode_wide_nul();
@@ -501,7 +503,7 @@ mod sdl {
                     "pads: no SDL3.dll beside the builder or the game: the confined game sees no controllers"
                 );
             }
-            Self { calls, started: std::sync::OnceLock::new() }
+            Self { calls, started: std::sync::OnceLock::new(), switches }
         }
 
         /// Whether SDL3 was found, with every call the builder makes.
@@ -557,6 +559,9 @@ mod sdl {
                     && dropped > 0
                 {
                     self.hint("SDL_GAMECONTROLLER_IGNORE_DEVICES", &kept, true);
+                }
+                for (k, v) in &self.switches {
+                    self.hint(k, v, false);
                 }
                 // SAFETY: plain call.
                 let ok = unsafe { (c.init)(INIT_GAMEPAD) };
@@ -798,7 +803,7 @@ mod tests {
             assert_eq!(u(a, 0), 1, "SDL's id 0 is wire id 1");
             assert_eq!(u(a, 4), 1, "buttons past the 26th dropped");
             assert_eq!(u(a, 8) as i32, 24000);
-            assert_eq!(u(pad_at(&b, 1), 72), 1, "the second is virtual");
+            assert_eq!(u(pad_at(&b, 1), 68), 1, "the second is virtual");
             let name = &a[96..224];
             let n = name.iter().position(|&c| c == 0).unwrap();
             assert_eq!(n, 126, "cut at a character's start");

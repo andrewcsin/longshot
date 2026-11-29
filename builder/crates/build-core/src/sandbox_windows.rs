@@ -1243,7 +1243,12 @@ mod os {
         adopt(game.as_raw_handle());
         // (served from now on, the game still suspended; the builder's copies of the game's ends closed, so the game's
         // end is the pipes' end)
-        let serving = serve::Serving::new(files, game.try_clone().map_err(|e| e.to_string())?, &program);
+        let serving = serve::Serving::new(
+            files,
+            game.try_clone().map_err(|e| e.to_string())?,
+            &program,
+            crate::control::sdl_switches(cmd),
+        );
         for (slot, (server, client)) in pairs.into_iter().enumerate() {
             serving.serve(slot, server);
             drop(client);
@@ -1317,6 +1322,7 @@ mod os {
             files: crate::files_windows::Service,
             game: OwnedHandle,
             program_dir: Option<std::path::PathBuf>,
+            sdl_switches: Vec<(String, String)>,
             made: [AtomicU32; SLOTS],
             began: std::time::Instant,
         }
@@ -1332,12 +1338,14 @@ mod os {
                 files: crate::files_windows::Service,
                 game: OwnedHandle,
                 program: &std::ffi::OsStr,
+                sdl_switches: Vec<(String, String)>,
             ) -> Arc<Self> {
                 let program_dir = std::path::Path::new(program).parent().map(std::path::Path::to_owned);
                 let s = Arc::new(Self {
                     files,
                     game,
                     program_dir,
+                    sdl_switches,
                     made: std::array::from_fn(|_| AtomicU32::new(0)),
                     began: std::time::Instant::now(),
                 });
@@ -1351,7 +1359,7 @@ mod os {
             }
 
             fn sdl(&self) -> &'static crate::pads::Sdl {
-                SDL.get_or_init(|| crate::pads::Sdl::load(self.program_dir.as_deref()))
+                SDL.get_or_init(|| crate::pads::Sdl::load(self.program_dir.as_deref(), self.sdl_switches.clone()))
             }
 
             /// `slot`'s server end served on a thread of its own.

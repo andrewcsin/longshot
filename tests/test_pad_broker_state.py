@@ -31,12 +31,11 @@ PRELUDE = r'''
 /* (the builder's side, scripted: two pads, the first with both sensors; what each request asked is kept) */
 static BrokerPadSnapshot shown;
 static BrokerPadRequest asked;
-static int exchange_ok = 1, enable_ok = 1, exchanges, motor_commands;
+static int exchange_ok = 1, enable_ok = 1, motor_commands;
 int hos_broker_pad_exchange(const BrokerPadRequest *request, BrokerPadSnapshot *out);
 '''
 MAIN = r'''
 int hos_broker_pad_exchange(const BrokerPadRequest *request, BrokerPadSnapshot *out) {
-    exchanges++;
     asked = *request;
     CHECK(broker_pad_request_valid(request));
     if (!exchange_ok) return 0;

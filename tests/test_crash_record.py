@@ -102,11 +102,8 @@ def source_contract():
         # the sandbox's broker (the game's executable started again, not the game): a failed RevertToSelf is fatal; the
         # others end a child process it or the sandbox started, not this one
         "broker_windows.c": ["ExitProcess(3);"],
-        # the sandbox's own probe ends at main's first line, before a record starts (host/sandbox_win_diag.h); the others end
-        # a child the sandbox started: a start that could not be finished, a probe that would not end
-        # (and the confined game that cannot read what it needs ends there too, before the log: SBXW_NEED_EXIT)
-        "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);", "TerminateProcess(pi.hProcess, 1);",
-                              "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
+        # the confined game that cannot read what it needs ends before the log: SBXW_NEED_EXIT
+        "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
         "sandbox_diag_windows.c": ["TerminateProcess(process, 1);"],
     }
     observed = {}

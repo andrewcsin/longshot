@@ -1,8 +1,8 @@
-/* (longshot, Windows) The network broker on Windows (broker.h, docs/dev/reference/sandbox.md#windows): the outer process of
-   host/sandbox_windows.c's relaunch. The game started it, made it the AppContainer's broker and started itself again inside
-   the container; this process stays outside, holds what the confined game may not, and ends with the confined game's exit
-   code once every process of its job has ended. The messages are host/broker_frame.h's, one to a message of a message-mode
-   named pipe; what Linux hands beside a message is a handle duplicated into the client (broker_frame.h says which).
+/* (longshot, Windows) The broker on Windows (broker.h, docs/dev/reference/sandbox.md#windows): the game's program, started
+   unconfined by the builder beside the confined game (build_core::sandbox_windows, hos_broker_win_main), in its job. It
+   holds what the confined game may not, and ends once the game and every client of it have. The messages are
+   host/broker_frame.h's, one to a message of a message-mode pipe pair the builder made (four: the game's main, side,
+   pads and files connections, no name another process could open); what Linux hands beside a message is a handle duplicated into the client (broker_frame.h says which).
 
    What it does is limited by what it takes, as Linux's (host/broker.c):
    - opening: https links under the crash_issue= address and Longshot's pages; folders and .txt/.json/.log files
@@ -24,11 +24,11 @@
      (pad_broker.h); no paths, device handles, raw reports, keyboard or mouse access.
    The session bus's filter is Linux's (BROKER_DBUS_PROXY is not served: hos_broker_dbus_proxy says
    HOS_BROKER_NOT_ON_WINDOWS).
-   Only a client in this broker's AppContainer and its job is served: the pipe's DACL names the container's SID alone, and
-   each client's process is checked again when it connects (its token's AppContainer SID, IsProcessInJob).
+   Only the game is served: the builder gave it the pipes' other ends, in its handle list alone, and told this process its
+   id. A file a request names is opened as the game (its token, impersonated).
 
    The client's side (the confined game) is here too: hos_broker_launch connects to the pipe
-   LONGSHOT_BROKER_PIPE names. */
+   LONGSHOT_BROKER_HANDLES names (the ends of the pipes the builder made). */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -71,8 +71,6 @@ void hos_log(const char *fmt, ...);
 #define PIPE_BUF_BYTES (64u << 10)
 #define NET_PIPE_BYTES (1u << 20)   /* (a net channel's buffers: a fetch's body of up to 1 MB goes in frames of 16 KiB) */
 
-/* the client's access to the broker's pipe: what its DACL gives the container (SBXW_PIPE_CLIENT_ACCESS), no more */
-#define CLIENT_ACCESS (FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE)
 
 static wchar_t *wide_of(const char *s) {
     if (!s) return NULL;
@@ -177,21 +175,26 @@ static int request(uint16_t type, const void *payload, size_t n, void *out, size
     return request_in(&chan, &chan_lock, type, payload, n, out, out_cap, out_n, timeout_ms);
 }
 
-/* A new connection to the pipe LONGSHOT_BROKER_PIPE names, greeted (BROKER_HELLO) on *cp under lk: 1 */
-static int connect_pipe(HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {
-    const char *name = getenv("LONGSHOT_BROKER_PIPE");
-    if (!sbxw_pipe_name_ok(name)) return 0;
-    wchar_t *w = wide_of(name);
-    if (!w) return 0;
-    HANDLE h = INVALID_HANDLE_VALUE;
-    for (int tries = 0; tries < 3 && h == INVALID_HANDLE_VALUE; tries++) {
-        /* (SECURITY_IMPERSONATION: the broker opens a summary as this process, so it reads only what this one can) */
-        h = CreateFileW(w, CLIENT_ACCESS, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, NULL);
-        if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) WaitNamedPipeW(w, 2000);
-        else if (h == INVALID_HANDLE_VALUE) break;
-    }
-    free(w);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+/* The connection of slot (BROKER_WIN_MAIN...: host/broker.h) the builder made for this run, greeted (BROKER_HELLO) on *cp
+   under lk: 1. The builder makes each a message-mode pipe pair whose game end it lists in LONGSHOT_BROKER_HANDLES
+   ("<main>,<side>,<pads>,<files>", sbxw_handle_text's form) and passes in the handle list alone: no name, so no other
+   process connects. Each is taken once: a connection dropped is not made again (the run goes on without it) */
+static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {
+    static volatile LONG taken[BROKER_WIN_SLOTS];
+    char list[BROKER_WIN_SLOTS * 24];
+    const DWORD ln = GetEnvironmentVariableA(BROKER_WIN_HANDLES_ENV, list, sizeof list);
+    if (!ln || ln >= sizeof list || slot < 0 || slot >= BROKER_WIN_SLOTS) return 0;
+    char *at = list;
+    for (int i = 0; i < slot && at; i++) at = strchr(at, ','), at = at ? at + 1 : NULL;
+    if (!at) return 0;
+    char one[24];
+    const size_t k = strcspn(at, ",");
+    if (k >= sizeof one) return 0;
+    memcpy(one, at, k), one[k] = 0;
+    uint64_t value = 0;
+    if (!sbxw_handle_parse(one, &value) || InterlockedExchange(&taken[slot], 1)) return 0;
+    const HANDLE h = (HANDLE)(uintptr_t)value;
+    SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);   /* (nothing this game starts has it) */
     DWORD mode = PIPE_READMODE_MESSAGE;
     if (!SetNamedPipeHandleState(h, &mode, NULL, NULL)) return CloseHandle(h), 0;
     InterlockedExchangePointer((PVOID *)cp, h);
@@ -208,7 +211,9 @@ static int connect_pipe(HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int con
     return 1;
 }
 /* the game's channel: connected and greeted once */
-static int connect_env_pipe(void) { return hos_broker_running() || connect_pipe(&chan, &chan_lock, &game_capabilities, 0); }
+static int connect_env_pipe(void) {
+    return hos_broker_running() || connect_pipe_slot(BROKER_WIN_MAIN, &chan, &chan_lock, &game_capabilities, 0);
+}
 int hos_broker_has_pads(void) { return adopted && (game_capabilities & (1u << BROKER_PADS)) != 0; }
 
 /* The side channel: a second connection of this process's, made at its first use, for the requests that wait for the
@@ -217,7 +222,7 @@ static HANDLE side = INVALID_HANDLE_VALUE;
 static SRWLOCK side_lock = SRWLOCK_INIT, side_make = SRWLOCK_INIT;
 static int side_request(uint16_t type, const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n, int timeout_ms) {
     AcquireSRWLockExclusive(&side_make);
-    if (InterlockedCompareExchangePointer((PVOID *)&side, NULL, NULL) == INVALID_HANDLE_VALUE) connect_pipe(&side, &side_lock, NULL, 0);
+    if (InterlockedCompareExchangePointer((PVOID *)&side, NULL, NULL) == INVALID_HANDLE_VALUE) connect_pipe_slot(BROKER_WIN_SIDE, &side, &side_lock, NULL, 0);
     ReleaseSRWLockExclusive(&side_make);
     return request_in(&side, &side_lock, type, payload, n, out, out_cap, out_n, timeout_ms);
 }
@@ -232,7 +237,7 @@ int hos_broker_pad_exchange(const BrokerPadRequest *payload, BrokerPadSnapshot *
     size_t n = 0;
     if (GetTickCount64() < retry) return 0;
     if (pads == INVALID_HANDLE_VALUE) {
-        if (!connect_pipe(&pads, &lock, NULL, 1)) {
+        if (!connect_pipe_slot(BROKER_WIN_PADS, &pads, &lock, NULL, 1)) {
             retry = GetTickCount64() + 1000;
             if (!warned) hos_log("hid: controller broker connection failed; retrying"), warned = 1;
             return 0;
@@ -270,12 +275,13 @@ static HANDLE files = INVALID_HANDLE_VALUE;
 static SRWLOCK files_lock = SRWLOCK_INIT;
 int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n) {
     *out_n = 0;
-    if (!getenv("LONGSHOT_BROKER_PIPE")) return -1;
+    if (!getenv(BROKER_WIN_HANDLES_ENV)) return -1;
     AcquireSRWLockExclusive(&files_lock);
     if (files == INVALID_HANDLE_VALUE) {
         static SRWLOCK greet = SRWLOCK_INIT;
         static ULONGLONG retry;
-        if (GetTickCount64() >= retry && !connect_pipe(&files, &greet, NULL, 0)) retry = GetTickCount64() + 1000;
+        if (GetTickCount64() >= retry && !connect_pipe_slot(BROKER_WIN_FILES, &files, &greet, NULL, 0))
+            retry = (ULONGLONG)-1;   /* (taken once: not asked again) */
     }
     int r = -1;
     uint8_t *frame = files != INVALID_HANDLE_VALUE ? (uint8_t *)malloc(BUF_CAP) : NULL, *back = frame ? (uint8_t *)malloc(BUF_CAP) : NULL;
@@ -303,7 +309,6 @@ int hos_broker_launch(const char *game_dir) {
     adopted = 1;
     return 1;
 }
-int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }   /* (no `--broker` process on Windows) */
 char **hos_broker_exec_env(char **envp) { return envp; }
 /* (no session bus on Windows: its filter is Linux's, host/broker_dbus.c; docs/dev/reference/sandbox.md#windows) */
 int hos_broker_dbus_proxy(char *out, size_t cap) {
@@ -422,11 +427,8 @@ typedef struct {
 static Client clients[CHANNELS_MAX];
 /* BROKER_FILE's rate: the whole game's, however many connections it makes (one made again starts no fresh budget) */
 static BfileRate file_rate;
-static volatile LONG live_clients, live_net, perf_sending, perf_sends, reached;
-static SECURITY_ATTRIBUTES pipe_sa;
-static wchar_t *pipe_wname;
-static HANDLE the_job, game_process;
-static PSID the_sid;
+static volatile LONG live_clients, live_net, perf_sending, perf_sends;
+static HANDLE game_process;
 static ULONGLONG opened_at;
 static SRWLOCK open_lock = SRWLOCK_INIT;
 static char perf_reports[1024], issue_prefix[1024], roots[2][SBXW_PATH_MAX];
@@ -597,7 +599,12 @@ static int open_thing(const uint8_t *what, size_t n) {
 /* ---- a file the client names ---- */
 /* the file the client names, opened as the client: its handle (inheritable, for curl's input), or INVALID_HANDLE_VALUE */
 static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {
-    if (!ImpersonateNamedPipeClient(pipe)) return INVALID_HANDLE_VALUE;
+    (void)pipe;   /* (its client end is the builder's making: the game's own token is the one taken) */
+    HANDLE token = NULL;
+    if (!OpenProcessToken(game_process, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &token)) return INVALID_HANDLE_VALUE;
+    const BOOL as_game = ImpersonateLoggedOnUser(token);
+    CloseHandle(token);
+    if (!as_game) return INVALID_HANDLE_VALUE;
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (!RevertToSelf()) ExitProcess(3);   /* (never go on as the confined client) */
     return f;
@@ -905,74 +912,6 @@ gone:
     return 0;
 }
 
-/* Whether the client on this instance is the broker's: a process in its job whose token is in its AppContainer. Its process
-   (for handles given to it) in *process */
-static int client_is_ours(HANDLE pipe, HANDLE *process) {
-    ULONG pid = 0;
-    *process = NULL;
-    if (!GetNamedPipeClientProcessId(pipe, &pid) || !pid) return 0;
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_DUP_HANDLE, FALSE, pid);
-    if (!p) return 0;
-    BOOL in_job = FALSE;
-    HANDLE token = NULL;
-    int ours = IsProcessInJob(p, the_job, &in_job) && in_job && OpenProcessToken(p, TOKEN_QUERY, &token);
-    if (ours) {
-        uint8_t info[256];
-        DWORD len = 0;
-        const TOKEN_APPCONTAINER_INFORMATION *ac = (const TOKEN_APPCONTAINER_INFORMATION *)info;
-        ours = GetTokenInformation(token, TokenAppContainerSid, info, sizeof info, &len) && ac->TokenAppContainer &&
-               EqualSid(ac->TokenAppContainer, the_sid);
-        CloseHandle(token);
-    }
-    if (!ours) return CloseHandle(p), 0;
-    *process = p;
-    return 1;
-}
-static HANDLE new_instance(int first) {
-    return CreateNamedPipeW(pipe_wname, PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
-                            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, CHANNELS_MAX + 1,
-                            PIPE_BUF_BYTES, PIPE_BUF_BYTES, 0, &pipe_sa);
-}
-static DWORD WINAPI listen_thread(void *arg) {
-    HANDLE next = (HANDLE)arg;   /* (the first instance, made before the game was started, so it finds the pipe there) */
-    for (;;) {
-        if (next == INVALID_HANDLE_VALUE) {
-            next = new_instance(0);
-            if (next == INVALID_HANDLE_VALUE) {
-                Sleep(200);   /* (every instance taken: one is let go when its client goes) */
-                continue;
-            }
-        }
-        if (!ConnectNamedPipe(next, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) {
-            CloseHandle(next), next = INVALID_HANDLE_VALUE;
-            continue;
-        }
-        HANDLE process = NULL;
-        int slot = -1;
-        if (client_is_ours(next, &process))
-            for (int i = 0; i < CHANNELS_MAX && slot < 0; i++)
-                if (InterlockedCompareExchange(&clients[i].live, 1, 0) == 0) slot = i;
-        if (slot < 0) {   /* (not ours, or too many: let go at once) */
-            if (process) CloseHandle(process);
-            DisconnectNamedPipe(next), CloseHandle(next), next = INVALID_HANDLE_VALUE;
-            continue;
-        }
-        clients[slot].pipe = next, clients[slot].process = process;
-        InterlockedExchange(&reached, 1);
-        InterlockedIncrement(&live_clients);
-        HANDLE t = CreateThread(NULL, 0, client_thread, &clients[slot], 0, NULL);
-        if (t) CloseHandle(t);
-        else {
-            DisconnectNamedPipe(next), CloseHandle(next), CloseHandle(process);
-            clients[slot].pipe = clients[slot].process = NULL;
-            InterlockedExchange(&clients[slot].live, 0);
-            InterlockedDecrement(&live_clients);
-        }
-        next = INVALID_HANDLE_VALUE;
-    }
-    return 0;
-}
-
 /* the folders and addresses this broker allows, from the game folder (read here, outside the container) */
 static void read_policy(const char *game_dir) {
     static const char *const leaves[] = {"logs", "bug-reports"};
@@ -1012,51 +951,74 @@ static void read_policy(const char *game_dir) {
     }
 }
 
-int hos_broker_win_reached(void) { return InterlockedCompareExchange(&reached, 0, 0) != 0; }
-
-int hos_broker_win_listen(const char *name, const char *user_sid, const char *container_sid, void **pipe) {
-    char sddl[512];
-    *pipe = INVALID_HANDLE_VALUE;
-    if (!sbxw_pipe_name_ok(name) || !sbxw_pipe_sddl(sddl, sizeof sddl, user_sid, container_sid)) return 0;
-    wchar_t *wsddl = wide_of(sddl);
-    PSECURITY_DESCRIPTOR sd = NULL;
-    const int made = wsddl && ConvertStringSecurityDescriptorToSecurityDescriptorW(wsddl, SDDL_REVISION_1, &sd, NULL);
-    free(wsddl);
-    if (!made) return 0;
-    pipe_sa.nLength = sizeof pipe_sa, pipe_sa.lpSecurityDescriptor = sd, pipe_sa.bInheritHandle = FALSE;   /* (kept: every instance) */
-    pipe_wname = wide_of(name);
-    if (!pipe_wname) return 0;
-    HANDLE h = new_instance(1);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    *pipe = h;
-    return 1;
+/* The game's process, given by the builder on this process's stdin (its id, once the builder has made it suspended):
+   opened for its handles (give), its token (open_as_client) and its end. 0 when it is not one */
+static int take_game(void) {
+    char line[32];
+    DWORD got = 0;
+    const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    if (!ReadFile(in, line, sizeof line - 1, &got, NULL) || !got) return 0;
+    line[got] = 0;
+    char *end = NULL;
+    const unsigned long pid = strtoul(line, &end, 10);
+    if (!pid || end == line) return 0;
+    game_process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, (DWORD)pid);
+    return game_process != NULL;
 }
 
-int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, const void *container_sid, const char *game_dir) {
-    (void)name;
-    the_job = (HANDLE)job, game_process = (HANDLE)game, the_sid = (PSID)container_sid;
-    static int listening;   /* (a second serving, of a game started again on the same pipe and job, has its listener) */
-    if (!listening) {
-        read_policy(game_dir);
-        bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
-        HANDLE t = CreateThread(NULL, 0, listen_thread, pipe, 0, NULL);
-        if (t) CloseHandle(t), listening = 1;
+/* The broker: the game's own program, started by the builder (build_core::sandbox_windows) with the game's own arguments
+   and LONGSHOT_BROKER_SERVE=<main>,<side>,<pads>,<files> (its ends of the four pipe pairs), unconfined, in the builder's
+   job, before the confined game; hos_main.c's start runs as the game's up to host/sandbox_windows.c's hos_sandbox_start,
+   which comes here. It works out the plan (hos_sandbox_broker_plan: the files the game writes at the top of folders,
+   the broker's roots) and says it on stdout for the builder (which grants the ACLs that stay and starts the game),
+   takes the game's id on stdin, then serves the four connections, one thread each, until the game has ended and every
+   client with it. Its exit code: 0, or 1 when a step failed (stdout said which) */
+int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }   /* (no `--broker` argument on Windows) */
+int hos_broker_win_main(int argc, char **argv) {
+    int hos_sandbox_broker_plan(int argc, char **argv, char *game_dir, size_t cap);   /* (host/sandbox_windows.c) */
+    char game_dir[SBXW_PATH_MAX];
+    HANDLE mine[BROKER_WIN_SLOTS];
+    const char *at = getenv(BROKER_WIN_SERVE_ENV);
+    for (int i = 0; i < BROKER_WIN_SLOTS; i++) {
+        char one[24];
+        const size_t k = at ? strcspn(at, ",") : 0;
+        uint64_t v = 0;
+        if (k < sizeof one) memcpy(one, at ? at : "", k), one[k] = 0;
+        if (!at || k >= sizeof one || !sbxw_handle_parse(one, &v))
+            return printf("@@plan fail\tthe broker's handles were not given\n"), fflush(stdout), 1;
+        mine[i] = (HANDLE)(uintptr_t)v;
+        SetHandleInformation(mine[i], HANDLE_FLAG_INHERIT, 0);
+        at = at[k] == ',' ? at + k + 1 : NULL;
     }
-    /* (until every process of the job has gone (the game and a restart of it) and every client with them) */
-    for (;;) {
-        WaitForSingleObject((HANDLE)game, 250);
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acct;
-        const int asked = QueryInformationJobObject(the_job, JobObjectBasicAccountingInformation, &acct, sizeof acct, NULL);
-        if ((!asked || acct.ActiveProcesses == 0) && InterlockedCompareExchange(&live_clients, 0, 0) == 0 &&
-            WaitForSingleObject((HANDLE)game, 0) == WAIT_OBJECT_0)
-            break;
+    if (!hos_sandbox_broker_plan(argc, argv, game_dir, sizeof game_dir)) return 1;
+    if (!take_game()) return 1;
+    read_policy(game_dir);
+    bgr_roots_of_game(game_dir);   /* (the mods' manifests: read at each network grant, never taken from the game) */
+    for (int i = 0; i < BROKER_WIN_SLOTS; i++) {
+        clients[i].pipe = mine[i];
+        if (!DuplicateHandle(GetCurrentProcess(), game_process, GetCurrentProcess(), &clients[i].process, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS)) {
+            CloseHandle(mine[i]);
+            continue;
+        }
+        InterlockedExchange(&clients[i].live, 1);
+        InterlockedIncrement(&live_clients);
+        HANDLE t = CreateThread(NULL, 0, client_thread, &clients[i], 0, NULL);
+        if (t) {
+            CloseHandle(t);
+            continue;
+        }
+        CloseHandle(mine[i]), CloseHandle(clients[i].process);
+        clients[i].pipe = clients[i].process = NULL;
+        InterlockedExchange(&clients[i].live, 0);
+        InterlockedDecrement(&live_clients);
     }
-    DWORD code = 1;
-    GetExitCodeProcess((HANDLE)game, &code);
+    /* (until the game has gone and every client with it: a client's thread ends when the game's end of its pipe closes) */
+    while (WaitForSingleObject(game_process, 250) != WAIT_OBJECT_0 || InterlockedCompareExchange(&live_clients, 0, 0) != 0) {}
 #if BROKER_HAS_NET
-    if (hos_broker_win_reached()) bnet_shutdown();   /* (a net channel still serving: its connections stopped, at most 2 s) */
+    bnet_shutdown();   /* (a net channel still serving: its connections stopped, at most 2 s) */
 #endif
-    return (int)code;
+    return 0;
 }
 #else
 typedef int broker_windows_unused;   /* (Linux: host/broker.c) */

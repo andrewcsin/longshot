@@ -2,9 +2,8 @@
    confines itself (host/sandbox_linux.c), which keeps what the confined game cannot have: sending a
    performance summary, opening a link or a folder on the desktop. The game asks it over a channel of its own
    (host/broker_frame.h has the messages). Linux: host/broker.c, a process of its own over socket pairs. Windows:
-   host/broker_windows.c, the outer process of host/sandbox_windows.c's relaunch, over a named pipe: it serves the same
-   calls but these, which have no meaning there and say so: hos_broker_dbus_proxy (no session bus: HOS_BROKER_NOT_ON_WINDOWS),
-   and hos_broker_main (no `--broker` process, -1).
+   host/broker_windows.c, the game's program started unconfined by the builder beside the confined game, over pipe
+   pairs the builder made: it serves the same calls but hos_broker_dbus_proxy (no session bus: HOS_BROKER_NOT_ON_WINDOWS).
 
    Mods' network and local IPC (spec 9.4, host/broker_net.h) are served by the broker too, on a channel of its own (BROKER_NET_CHANNEL). */
 #pragma once
@@ -55,14 +54,16 @@ void hos_broker_trust_file(const char *path);
 int hos_broker_trust_set(const char *id, const char *key, const char *value);
 
 #ifdef _WIN32
-/* (Windows, host/sandbox_windows.c) the outer process's broker over the pipe it made, until every process of the job (the
-   confined game and its restarts) has ended: the confined game's exit code. pipe: the first instance, made by
-   hos_broker_win_listen; job, game: the job object and the game's process handle; container_sid: the container's SID (only a
-   client in it is served); game_dir: the game folder (its logs\ and bug-reports\, its longshot_version.txt) */
-int hos_broker_win_listen(const char *name, const char *user_sid, const char *container_sid, void **pipe);
-int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, const void *container_sid, const char *game_dir);
-/* whether a client of the job's own ever reached the broker */
-int hos_broker_win_reached(void);
+/* (Windows) The broker's connections: message-mode pipe pairs the builder makes for each run (build_core::sandbox_windows),
+   their server ends given to the broker (the game's program with LONGSHOT_BROKER_SERVE, hos_broker_win_main), their game ends
+   to the confined game in LONGSHOT_BROKER_HANDLES, in this order, each in sbxw_handle_text's form. No named pipe: no other
+   process can connect */
+#define BROKER_WIN_HANDLES_ENV "LONGSHOT_BROKER_HANDLES"
+#define BROKER_WIN_SERVE_ENV "LONGSHOT_BROKER_SERVE"
+/* (host/sandbox_windows.c hos_sandbox_start, LONGSHOT_BROKER_SERVE given) the broker's work, until the game has ended: its
+   exit code */
+int hos_broker_win_main(int argc, char **argv);
+enum { BROKER_WIN_MAIN, BROKER_WIN_SIDE, BROKER_WIN_PADS, BROKER_WIN_FILES, BROKER_WIN_SLOTS };
 /* (the confined game, host/hos_file_windows.c) one BROKER_FILE request (host/broker_files.h) on the file channel: the
    reply's result, its data in out (*out_n bytes); -1 no broker or no answer */
 int hos_broker_file(const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n);

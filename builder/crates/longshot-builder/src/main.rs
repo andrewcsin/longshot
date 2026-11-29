@@ -17,6 +17,7 @@
 //! longshot-builder steam-shortcut [--profile <dir>] [--name <text>] [--remove] [--quit-steam]
 //!                                                     (Longshot as a non-Steam game in Steam's library: steam_cmd.rs)
 //! longshot-builder doctor [--profile <dir>]           (what on this PC could stop Longshot, each with its fix: doctor.rs)
+//! longshot-builder sandbox-revoke                     (Windows: the sandbox's recorded ACL grants taken back)
 //! longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
 //!                              [--name <version>] [--jobs N]
 //!                                                     (a version folder made from a commit's source: from_source/)
@@ -98,6 +99,9 @@ const USAGE: &str =
                             (this program added to Steam's library as a non-Steam game that plays the profile)
        longshot-builder doctor [--profile <dir>]
                             (what on this PC could stop Longshot building or running, each with its fix)
+       longshot-builder sandbox-revoke
+                            (Windows: the grants the game's sandbox recorded taken back from its AppContainer, and the
+                            container's profile deleted: at uninstall, or when the player turns the sandbox off)
        longshot-builder from-source (--archive <file> | --commit <40 hex> [--url <base>]) --out <version folder>
                             [--name <version>] [--jobs N]
                             (a version folder made from a commit's source: the source's Rust, crates and tools
@@ -323,6 +327,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, Usage> {
         "storage" => None,
         "steam-shortcut" => None,
         "doctor" => None,
+        "sandbox-revoke" => None,
         "from-source" if a.archive.is_none() && a.commit.is_none() => {
             Some(Usage("from-source needs --archive <file> or --commit <40 hex>".into()))
         }
@@ -872,6 +877,16 @@ fn run(a: &Args, r: &Reporter) -> Result<bool> {
                 freed: rep.freed(),
             });
             return Ok(true);
+        }
+        "sandbox-revoke" => {
+            // (its lines `@@sandbox ...` on stdout; 0 done, 1 some could not be taken back, 2 no record)
+            #[cfg(windows)]
+            std::process::exit(build_core::sandbox_windows::revoke_all());
+            #[cfg(not(windows))]
+            {
+                println!("@@sandbox no record of grants: the sandbox changes no permissions here");
+                std::process::exit(2);
+            }
         }
         #[cfg(debug_assertions)]
         "panic-test" => {

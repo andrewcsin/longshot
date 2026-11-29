@@ -671,7 +671,8 @@ static void recover_writes(void) {
    host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it a broker, through a file
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
-    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_PIPE") ||
+    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BROKER_HANDLES") ||
+           !strcmp(name, "LONGSHOT_BROKER_SERVE") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
            !strcmp(name, "LONGSHOT_SANDBOX_PROBE") || !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NEEDS") || !strcmp(name, "LONGSHOT_SANDBOX_BY_BUILDER") ||
@@ -977,6 +978,7 @@ static int started_by_builder(void) {
     if (bc_claim() == 1) return 1;
 #ifdef _WIN32
     if (hos_sandbox_in_container()) return 1;
+    if (getenv("LONGSHOT_BROKER_SERVE")) return 1;   /* (the broker the builder starts beside the confined game: broker.h) */
     MessageBoxW(NULL,
                 L"This is a part of Longshot that can't be started by itself.\n\n"
                 L"Start Longshot with Longshot.exe, or from the Longshot Launcher.",
@@ -1039,7 +1041,6 @@ int main(int argc, char **argv) {
 static int game_main(int argc, char **argv) {
 #endif
 #ifdef _WIN32   /* (the Windows start; Linux's main below does its own) */
-    hos_sandbox_probe();   /* (a probe of the confined game ends here, its DLLs loaded: host/sandbox_win_diag.h) */
     {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
            game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */
         const int tool = game_mod_tool(argc, argv);

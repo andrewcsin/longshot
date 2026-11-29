@@ -535,7 +535,11 @@ mod imp {
         started: &mut dyn FnMut(u32),
     ) -> std::io::Result<std::process::ExitStatus> {
         // (in the builder's kill-on-close job, nested in any job around the builder's (a launcher's, Steam's): the
-        // game ends with the builder, which is the game)
+        // game ends with the builder, which is the game. Confined: the builder starts it in its AppContainer, its
+        // broker beside it, crate::sandbox_windows)
+        if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle) {
+            return status;
+        }
         let mut child = cmd.spawn()?;
         adopt(&child);
         started(child.id());
@@ -703,14 +707,19 @@ mod imp {
 
     pub(super) fn adopt(child: &std::process::Child) {
         use std::os::windows::io::AsRawHandle;
+        adopt_handle(child.as_raw_handle());
+    }
+
+    /// A process of the builder's start put in its job ([`adopt`]'s, by handle).
+    fn adopt_handle(process: std::os::windows::io::RawHandle) {
         if IN_JOB.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         let Some(job) = job() else { return };
-        // SAFETY: the job is the builder's own, open for the process; the child's handle is open while `child` lives.
+        // SAFETY: the job is the builder's own, open for the process; the process's handle is open across the call.
         // (refused, the child is not tied: a builder already in a job that takes none inside it, before Windows 8)
         unsafe {
-            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(job, child.as_raw_handle());
+            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(job, process as windows_sys::Win32::Foundation::HANDLE);
         }
     }
 }

@@ -4,7 +4,8 @@
 // content), every image in GENERAL layout, deferred destruction. The GPU ASTC decode is Eden's
 // (video_core/host_shaders/astc_decoder.comp and renderer_vulkan/vk_compute_pass.cpp ASTCDecoderPass, GPL). The CPU
 // block-linear (Switch 2 GOB) swizzle and unswizzle and the CPU ASTC decoder, which runs when the GPU one declines or with
-// RX_VK_ASTC_CPU=1, are texdecode's (gpu/vk/texdecode/: ported code, PROVENANCE.md there).
+// RX_VK_ASTC_CPU=1, are texdecode's (gpu/vk/texdecode/: ported code, PROVENANCE.md there); write-back swizzle and RGB
+// widening use x86-64 assembly (asm/texture.S).
 //
 // Formats share images by class: an image is made in the format first asked for (sRGB as its UNORM twin), with
 // MUTABLE_FORMAT, so that a texture rendered as RGBA8 and sampled as RGBA8_SRGB, or written as R32UI and read as
@@ -57,6 +58,7 @@
 #include <span>
 
 #include "texdecode/texdecode.h"
+#include "asm/texture.h"
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "host_shaders/astc_decoder_comp_spv.h"
@@ -1367,6 +1369,11 @@ uint32_t widen_alpha(VkFormat f) {
     }
 }
 void widen_rows(uint8_t* dst, const uint8_t* src, size_t texels, int from, int to, uint32_t alpha) {
+#if defined(__x86_64__) || defined(_M_X64)
+    // (longshot) the alphas asm/texture.S appends (UNORM8's 0xFF, half 1.0, float 1.0): its kernel; any other one here
+    if ((from == 3 && alpha == 0xFF) || (from == 6 && alpha == 0x3C00) || (from == 12 && alpha == 0x3F800000))
+        return lsasm_widen_rows(dst, src, texels, from);
+#endif
     const int n = to - from;
     for (size_t i = 0; i < texels; i++) {
         std::memcpy(dst + i * to, src + i * from, from);
@@ -4714,6 +4721,14 @@ bool flush_finish(Flush& f, bool gpu_ok) {
             else host->gpu_read(at, sw.data(), span);
             // (a refusal writes nothing: this part is not written back, and `ok` says so; zeroing `sw` instead would overwrite the
             // guest's bytes)
+#if defined(__x86_64__) || defined(_M_X64)
+            const uint64_t sw_need = texdecode::block_linear_size((uint32_t)t.bpb, p.g.tw, p.g.th, p.g.td, p.g.tile_h, p.g.tile_d);
+            const uint64_t lin_need = (uint64_t)p.g.tw * p.g.th * p.g.td * (uint32_t)t.bpb;
+            if (sw_need && sw.size() >= sw_need && p.n >= lin_need) {
+                const LsasmTexShape shape{(uint32_t)t.bpb, p.g.tw, p.g.th, p.g.td, p.g.tile_h, p.g.tile_d};
+                lsasm_swizzle(sw.data(), (const uint8_t*)map + p.at, &shape);
+            } else
+#endif
             if (!texdecode::swizzle(std::span<uint8_t>(sw.data(), sw.size()),
                                     std::span<const uint8_t>((const uint8_t*)map + p.at, p.n), (uint32_t)t.bpb, p.g.tw, p.g.th,
                                     p.g.td, p.g.tile_h, p.g.tile_d)) {

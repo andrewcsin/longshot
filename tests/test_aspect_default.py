@@ -83,7 +83,7 @@ def main():
     version = re.search(r"pub const OPTIONS_VERSION: i64 = (\d+);", store)
     if not version or int(version.group(1)) < 6:
         raise SystemExit("FAIL: the game writes an options_version below 6: a 16:9 chosen now would move at the next start")
-    host_sys = (ROOT / "game" / "crates" / "host-sys" / "src" / "lib.rs").read_text(encoding="utf-8")
+    host_sys = (ROOT / "game" / "crates" / "host-sys" / "src" / "paths.rs").read_text(encoding="utf-8")
     need(host_sys, r'pub fn started_aspect\(\) -> Option<f32> \{\s*if switch\("HOS_ASPECT"\)\.is_some\(\) \{\s*return None;',
          "host-sys started_aspect gives the started shape under HOS_ASPECT: the game would move the row")
     settings_now = (ROOT / "game" / "crates" / "longshot-game" / "src" / "settings_now.rs").read_text(encoding="utf-8")

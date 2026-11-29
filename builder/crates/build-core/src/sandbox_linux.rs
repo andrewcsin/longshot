@@ -1816,6 +1816,15 @@ mod tests {
         assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), FS_READ_FILE));
         assert!(!allows(&r, &format!("{}/trust.json", profile.display()), W));
         assert!(!allows(&r, &format!("{}/profile.json", profile.display()), W), "the builder writes it (set_mods)");
+        // (the builder's own state, the log's tail halves: nothing of it, nor the profile folder above it)
+        for p in ["builder", "builder/logs", "builder/logs/longshot_log.tail.txt"] {
+            let p = format!("{}/{p}", profile.display());
+            assert!(
+                !allows(&r, &p, FS_READ_FILE) && !allows(&r, &p, FS_READ_DIR) && !allows(&r, &p, FS_MAKE_REG),
+                "{p}"
+            );
+        }
+        assert!(!allows(&r, &profile.display().to_string(), FS_MAKE_DIR), "the profile folder itself");
         let _ = std::fs::remove_dir_all(&root);
     }
 

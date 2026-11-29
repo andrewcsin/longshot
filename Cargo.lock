@@ -3152,6 +3152,7 @@ dependencies = [
  "flate2",
  "game-files",
  "image 0.1.0",
+ "launcher-profile",
  "lift",
  "llvm",
  "lzma-rs",

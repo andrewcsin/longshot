@@ -18,8 +18,9 @@ pub const PATH_VAR: &str = "LONGSHOT_LOG_PATH";
 pub const NAME: &str = "longshot_log.txt";
 /// The most of a run's log kept: its first [`HEAD`] bytes in `longshot_log.txt` as they come, then its most recent
 /// bytes in two halves of [`HALF`] on disk (`longshot_log.tail.txt`, which when full replaces `longshot_log.tail.old.txt`
-/// and starts again), so the newest lines are
-/// on disk even when the builder is killed or the PC loses power. When the game ends the halves are joined onto the log
+/// and starts again) in a folder of the builder's own (the profile's `builder/logs`, which nothing grants the game: the
+/// halves were once in the game-writable logs folder, so a game could have its own text spliced in under the builder's
+/// cut line), so the newest lines are on disk even when the builder is killed or the PC loses power. When the game ends the halves are joined onto the log
 /// after a line saying how much was cut; a run that did not end cleanly has them joined at the next start ([`open`]). A
 /// game that loops on a line (a mod logging every frame) cannot fill the disk: 64 MiB at most.
 pub const HEAD: u64 = 48 << 20;
@@ -31,7 +32,7 @@ fn tail_paths(dir: &Path) -> [PathBuf; 2] {
     [dir.join("longshot_log.tail.old.txt"), dir.join("longshot_log.tail.txt")]
 }
 
-/// The tail halves in `dir` appended to `out` (older first) after the cut line, and removed. `past`: the bytes past the
+/// The tail halves in `dir` (the builder's own) appended to `out` (older first) after the cut line, and removed. `past`: the bytes past the
 /// head (unknown after a run that did not end cleanly).
 fn join_tail(out: &mut File, dir: &Path, past: Option<u64>) {
     use std::io::Write;
@@ -75,7 +76,7 @@ pub struct Capped {
 }
 
 impl Capped {
-    /// `out` (the log in `dir`) capped at `head` bytes, then the most recent bytes in two halves of `half`.
+    /// `out` capped at `head` bytes, then the most recent bytes in two halves of `half`.
     #[must_use]
     pub fn new(out: File, dir: &Path, head: u64, half: u64) -> Self {
         Capped { out, dir: dir.to_path_buf(), head_left: head, half: half.max(1), cur: None, len: 0, past: 0 }
@@ -163,13 +164,15 @@ pub fn nowhere() -> bool {
 }
 
 /// The logs of the runs before turned over in `dir` (the last run's put through `redact`) and a fresh log made:
-/// its path and the file. `None` when it cannot be made (the game then keeps the builder's standard error).
-pub fn open(dir: &Path, redact: &dyn Fn(&str) -> String) -> Option<(PathBuf, File)> {
+/// its path and the file. `tails`: the builder's own folder of the tail halves ([`HEAD`]), the only place a tail is
+/// joined from. `None` when it cannot be made (the game then keeps the builder's standard error).
+pub fn open(dir: &Path, tails: &Path, redact: &dyn Fn(&str) -> String) -> Option<(PathBuf, File)> {
     std::fs::create_dir_all(dir).ok()?;
+    let _ = std::fs::create_dir_all(tails);
     let at = |k: u32| if k == 0 { dir.join(NAME) } else { dir.join(format!("longshot_log.{k}.txt")) };
-    // (a run that did not end cleanly left its tail beside its log: joined first)
+    // (a run that did not end cleanly left its tail in the builder's folder: joined first; never one in `dir`)
     if let Ok(mut last) = std::fs::OpenOptions::new().append(true).open(at(0)) {
-        join_tail(&mut last, dir, None);
+        join_tail(&mut last, tails, None);
     }
     for k in (1..=4).rev() {
         let _ = std::fs::rename(at(k - 1), at(k));
@@ -198,10 +201,11 @@ pub struct StderrTee {
 }
 
 impl StderrTee {
-    /// Standard error copied to `file` (and to itself, unless `nowhere`) from now. `None` when the pipe or the switch
+    /// Standard error copied to `file` (and to itself, unless `nowhere`) from now, its tail halves in `tails` (the
+    /// builder's own folder, [`HEAD`]). `None` when the pipe or the switch
     /// could not be made: the builder's standard error is left as it was.
     #[allow(unsafe_code)]
-    pub fn new(file: File, dir: &Path, nowhere: bool) -> Option<StderrTee> {
+    pub fn new(file: File, tails: &Path, nowhere: bool) -> Option<StderrTee> {
         let (reader, writer) = std::io::pipe().ok()?;
         #[cfg(unix)]
         let (saved, copy_to) = {
@@ -247,7 +251,7 @@ impl StderrTee {
             (Some(before as _), out)
         };
         let copy_to = copy_to.filter(|_| !nowhere);
-        let file = Capped::new(file, dir, HEAD, HALF);
+        let file = Capped::new(file, tails, HEAD, HALF);
         let (tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("game-log".into())
@@ -354,7 +358,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(NAME), "home /home/ann\n").unwrap();
         std::fs::write(d.join("longshot_log.1.txt"), "older").unwrap();
-        let (p, _f) = open(&d, &|s| s.replace("ann", "<user>")).unwrap();
+        let (p, _f) = open(&d, &d.join("state"), &|s| s.replace("ann", "<user>")).unwrap();
         assert_eq!(p, d.join(NAME));
         assert_eq!(std::fs::read_to_string(d.join("longshot_log.1.txt")).unwrap(), "home /home/<user>\n");
         assert_eq!(std::fs::read_to_string(d.join("longshot_log.2.txt")).unwrap(), "older");
@@ -393,7 +397,9 @@ mod tests {
         let d = std::env::temp_dir().join(format!("build-core-game-log-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let mut c = Capped::new(File::create(d.join(NAME)).unwrap(), &d, head, half);
+        let t = d.join("state");
+        std::fs::create_dir_all(&t).unwrap();
+        let mut c = Capped::new(File::create(d.join(NAME)).unwrap(), &t, head, half);
         for b in chunks {
             c.write(b);
         }
@@ -402,10 +408,10 @@ mod tests {
         } else {
             // (the builder killed: the next start joins the tail onto that run's log, now .1)
             drop(c);
-            open(&d, &|s| s.to_owned()).unwrap();
+            open(&d, &t, &|s| s.to_owned()).unwrap();
             return (std::fs::read_to_string(d.join("longshot_log.1.txt")).unwrap(), d);
         }
-        assert!(tail_paths(&d).iter().all(|p| !p.exists()));
+        assert!(tail_paths(&t).iter().all(|p| !p.exists()));
         (std::fs::read_to_string(d.join(NAME)).unwrap(), d)
     }
 
@@ -432,7 +438,21 @@ mod tests {
             "{out}"
         );
         assert!(out.ends_with("]\ncdef"), "{out}");
-        assert!(tail_paths(&d).iter().all(|p| !p.exists()));
+        assert!(tail_paths(&d.join("state")).iter().all(|p| !p.exists()));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Tail halves the game wrote into its own logs folder are never joined onto its log at the next start: only the
+    /// builder's folder's are.
+    #[test]
+    fn a_tail_the_game_left_in_its_logs_folder_is_never_joined() {
+        let d = std::env::temp_dir().join(format!("build-core-game-log-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(NAME), "run\n").unwrap();
+        std::fs::write(d.join("longshot_log.tail.txt"), "FAKE builder line").unwrap();
+        open(&d, &d.join("state"), &|s| s.to_owned()).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("longshot_log.1.txt")).unwrap(), "run\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -594,6 +594,9 @@ mod tests {
         ];
         want.sort();
         assert_eq!(mine, want, "the profile's grants");
+        // (the builder's own state, the log's tail halves: no grant on it, nor on the profile or a folder above it)
+        let builder = format!(r"{P}uilder");
+        assert!(!p.live().any(|g| under(&builder, &g.path) || under(&g.path, &builder)), "a grant reaches builder\\");
     }
 
     #[test]

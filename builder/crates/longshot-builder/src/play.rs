@@ -476,13 +476,17 @@ impl Host for Player<'_> {
         // (the game's log file, the builder's at every start but a --prepare-shaders run: the runs before turned over,
         // everything the game writes to its stderr copied into it and to the builder's own stderr; build_core::game_log)
         let log_dir = build_core::game_layout::diagnostics(&crate::after::folder_of(program)).join("logs");
+        // (its tail halves in the profile's builder/ folder, which nothing grants the game)
+        let tails = launcher_profile::Layout::new(profile).builder_state().join("logs");
         let who = crash::redact::Who::here();
         let log = (!args.iter().any(|a| a == "--prepare-shaders"))
-            .then(|| build_core::game_log::open(&log_dir, &|s| s.lines().map(|l| who.redact(l) + "\n").collect()))
+            .then(|| {
+                build_core::game_log::open(&log_dir, &tails, &|s| s.lines().map(|l| who.redact(l) + "\n").collect())
+            })
             .flatten();
         let nowhere = build_core::game_log::nowhere();
         let _stderr_tee = log.and_then(|(path, file)| {
-            let tee = build_core::game_log::StderrTee::new(file, &log_dir, nowhere)?;
+            let tee = build_core::game_log::StderrTee::new(file, &tails, nowhere)?;
             c.env(build_core::game_log::PATH_VAR, &path);
             Some(tee)
         });

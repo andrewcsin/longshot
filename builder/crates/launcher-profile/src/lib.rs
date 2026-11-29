@@ -50,6 +50,9 @@ pub const SETTINGS_OLD: &str = "settings.ini";
 pub const SAVES: &str = "saves";
 /// The mods' folder: manifest mods alone (docs/dev/reference/mods.md).
 pub const MODS: &str = "mods";
+/// The builder's own state for the profile (the game log's tail halves): no rule or ACL grants the game anything in
+/// it, so what the builder reads back from it is its own.
+pub const BUILDER_STATE: &str = "builder";
 
 /// A profile's folder and the paths in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +102,12 @@ impl Layout {
     #[must_use]
     pub fn mods(&self) -> PathBuf {
         self.dir.join(MODS)
+    }
+
+    /// `builder/`, the builder's own ([`BUILDER_STATE`]).
+    #[must_use]
+    pub fn builder_state(&self) -> PathBuf {
+        self.dir.join(BUILDER_STATE)
     }
 
     /// The edit lock's file ([`EDIT_LOCK`]).

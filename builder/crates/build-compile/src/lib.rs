@@ -888,8 +888,11 @@ fn parallel<T: Send>(n: usize, jobs: usize, f: impl Fn(usize) -> T + Sync) -> Ve
 fn exe_resources(o: &Options, l: &Layout) -> Result<Vec<PathBuf>> {
     use generated::res;
     let mut out = Vec::new();
-    let shell = std::fs::read(o.root.join("assets/longshot-desktop.ico"))
-        .or_else(|_| std::fs::read(o.root.join("assets/longshot.ico")));
+    let shell = match std::fs::read(o.root.join("assets/longshot-desktop.ico")) {
+        Ok(ico) => Ok(ico),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::read(o.root.join("assets/longshot.ico")),
+        Err(e) => return Err(Error::io(&o.root.join("assets/longshot-desktop.ico"), e)),
+    };
     if let Ok(ico) = shell {
         let shell = res::ico_images(&ico)?;
         let window = match std::fs::read(o.root.join("assets/longshot-window.ico")) {

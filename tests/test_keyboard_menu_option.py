@@ -44,7 +44,7 @@ def main():
     assert 'hos_keyboard_counts,' in backend, 'the host table must wire the policy'
     assert backend.index('hos_binding_is_default,') < backend.index('hos_keyboard_counts,')
     assert '(keyboard_enabled[i] && held[i] && held_ok[i])' in tick, 'suppressed arrows must not repeat'
-    assert 'if (down && !held[i]) held_ok[i] = press[i] || keyboard_enabled[i];' in tick, 'a hold\'s acceptance is taken at its press'
+    assert 'if (down && !held[i]) held_ok[i] = press[i];' in tick, 'a hold\'s acceptance is taken at its press'
     # the window records a press only when the row allowed it at that moment (the race fix this test runs)
     win = disp[disp.index('case WM_KEYDOWN: {'):disp.index('case WM_SYSKEYDOWN:')]
     assert 'if (first && (counts || way_out)) hos_vk_note_key_press((unsigned)wp);' in win, \
@@ -102,8 +102,8 @@ static bool polled(int key) {
 }
 // The Windows path: the press was recorded at its own moment; this is the menu's next frame,
 // whatever the row and the controllers say by then. A press it declines must still be consumed.
-static bool drained() {
-    current_key=0;
+static bool drained(int key=0) {
+    current_key=key;
     h.take_key_press=take_key_press; h.keyboard_counts=keyboard_counts;
     // POLL
     // REPEAT
@@ -167,6 +167,20 @@ int main() {
     if (!polled(VK_UP)) fail("On refused the arrow",VK_UP);
     fake_t += 400000000LL;
     if (!polled(VK_UP)) fail("an accepted hold did not repeat",VK_UP);
+    // Windows: the first menu frame sees the arrow still down after the refused event and unplug.
+    want_key=VK_UP; fake_t=1000000000LL; mode=0; pad_count_now=1;
+    win_keydown(VK_UP); pad_count_now=0;
+    if (drained(VK_UP)) fail("queued refused hold was accepted after unplug",VK_UP);
+    fake_t += 400000000LL;
+    if (drained(VK_UP)) fail("queued refused hold repeated after unplug",VK_UP);
+    fake_t += 800000000LL;
+    if (drained(VK_UP)) fail("queued refused hold repeated after its delay",VK_UP);
+    drained();                                       // released
+    fake_t=1000000000LL; mode=1; pad_count_now=1; win_keydown(VK_UP);
+    if (!drained(VK_UP)) fail("queued accepted hold was refused",VK_UP);
+    fake_t += 400000000LL;
+    if (!drained(VK_UP)) fail("queued accepted hold did not repeat",VK_UP);
+    drained();
     want_key=VK_F1; focused=false; win_keydown(VK_F1);
     if (drained()) fail("unfocused window accepted shortcut (queued)",VK_F1);
     focused=true;

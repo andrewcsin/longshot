@@ -5087,10 +5087,10 @@ void outputs_follow_screen() {
 }
 
 void menu_tick() {
+    std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     // (longshot, issue #1563) the row may be changed by this frame's UI or its bindings; publish it once, atomically,
     // for the window thread that reads it through vk_replay.cpp's option callback
     keyboard_policy.store(opts.keyboard, std::memory_order_relaxed);
-    std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
     game_lang_tick();
@@ -5154,7 +5154,7 @@ void menu_tick() {
                        : keyboard_enabled[i] && down && !held[i];
         // (issue #1563) whether this hold was accepted when it went down: a press refused then must not start repeating
         // because a controller disconnected while the key stayed down (Auto's policy flipped under the hold)
-        if (down && !held[i]) held_ok[i] = press[i] || keyboard_enabled[i];
+        if (down && !held[i]) held_ok[i] = press[i];
         held[i] = down;
         if (press[i]) pad_last = false;   // (the keys: their names in the prompts)
     }

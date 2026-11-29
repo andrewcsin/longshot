@@ -417,8 +417,12 @@ impl Shared {
         let mut fds: Vec<std::os::fd::OwnedFd> =
             PASSED_FDS.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect();
         let Ok(Value::Object(v)) = serde_json::from_str::<Value>(line) else { return };
+        // (a reply's fd kept by its request's id; an event's left for the event: a tuple with fds.pop() in it once took
+        // and closed every fd, the control bridge's clients' among them, before the pattern looked at the event)
         #[cfg(unix)]
-        if let (None, Some(id), Some(fd)) = (v.get("event"), v.get("id").and_then(Value::as_u64), fds.pop()) {
+        if let (None, Some(id)) = (v.get("event"), v.get("id").and_then(Value::as_u64))
+            && let Some(fd) = fds.pop()
+        {
             let mut r = REPLY_FDS.lock().unwrap_or_else(PoisonError::into_inner);
             if r.len() < 8 {
                 r.insert(id, fd);
@@ -488,10 +492,16 @@ static REPLY_FDS: Mutex<std::collections::BTreeMap<u64, std::os::fd::OwnedFd>> =
 fn control_client(_v: &serde_json::Map<String, Value>, fd: Option<std::os::fd::OwnedFd>) {
     {
         use std::os::fd::IntoRawFd;
-        let Some(fd) = fd else { return };
+        let Some(fd) = fd else {
+            host_sys::log::warn("control: the builder handed a client with no socket beside it: none taken");
+            return;
+        };
         let raw = fd.into_raw_fd();
         // SAFETY: the bridge takes the fd; when it does not, it is closed here, once.
-        if !host_sys::builder::control_adopt(raw as isize) {
+        if host_sys::builder::control_adopt(raw as isize) {
+            host_sys::log::info("control: a client the builder handed over, given to the bridge");
+        } else {
+            host_sys::log::warn("control: a client the builder handed over refused by the bridge (closed)");
             unsafe { libc::close(raw) };
         }
     }

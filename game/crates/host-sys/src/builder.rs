@@ -9,10 +9,21 @@ pub fn control_adopt(h: isize) -> bool {
     }
     #[cfg(feature = "fake")]
     {
-        let _ = h;
-        false
+        // (the tests' bridge: the client kept for [`fake_adopted`])
+        let mut q = FAKE_ADOPTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.push(h);
+        true
     }
 }
+
+/// The clients [`control_adopt`] took (the fake host's), taken now: the tests' control bridge.
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_adopted() -> Vec<isize> {
+    std::mem::take(&mut *FAKE_ADOPTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+#[cfg(feature = "fake")]
+static FAKE_ADOPTED: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether the game holds a channel to the builder that started it: a restart can then build the game.
 #[must_use]

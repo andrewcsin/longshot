@@ -378,13 +378,18 @@ impl Shared {
         #[cfg(unix)]
         {
             use std::os::fd::AsFd;
-            if !self.send_passing(&json!({"event": "control_client"}), client.as_fd()) {
+            if self.send_passing(&json!({"event": "control_client"}), client.as_fd()) {
+                eprintln!("control: a client handed to the game");
+            } else {
                 eprintln!("control: a client could not be handed to the game");
             }
         }
         #[cfg(windows)]
         match build_core::control::into_game(&client, self.cfg.passed.pid.load(Ordering::SeqCst)) {
-            Some(h) => self.send(&json!({"event": "control_client", "handle": h})),
+            Some(h) => {
+                self.send(&json!({"event": "control_client", "handle": h}));
+                eprintln!("control: a client handed to the game");
+            }
             None => eprintln!("control: a client could not be handed to the game"),
         }
         // (the builder's copy closes here: the game's is the connection's)

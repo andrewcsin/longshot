@@ -3174,6 +3174,8 @@ name = "longshot-game"
 version = "0.1.0"
 dependencies = [
  "api",
+ "build-core",
+ "build-driver",
  "cloth",
  "content",
  "effect-compiler",

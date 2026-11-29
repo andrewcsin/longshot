@@ -2240,6 +2240,7 @@ int hos_control_adopt(intptr_t h) {
     const int taken = handed_n < CTL_CONNS;
     if (taken) handed[handed_n++] = h;
     ctl_unlock(&G.mu);
+    if (!taken) ctl_log("control: a client the builder handed over refused (too many waiting)");
     return taken;
 }
 /* (the bridge's thread) the clients handed since the last look, made connections */
@@ -2402,6 +2403,7 @@ static void conn_adopt(intptr_t h) {
     if (slot < 0) {
         static const char full[] = "{\"id\":null,\"ok\":false,\"error\":\"busy\",\"message\":\"too many clients\"}\n";
         (void)!send(fd, full, sizeof full - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+        ctl_log("control: a client the builder handed over refused (too many clients)");
         close(fd);
         return;
     }
@@ -2410,6 +2412,7 @@ static void conn_adopt(intptr_t h) {
     Conn *c = &G.conns[slot];
     conn_reset(c);
     c->used = 1, c->fd = fd, c->gen = ++G.conn_gen;
+    ctl_log("control: a client the builder handed over, adopted");
 }
 static void transport_flush(void) {
     adopt_handed();
@@ -2667,12 +2670,14 @@ static void conn_adopt(intptr_t h) {
     for (int i = 0; i < CTL_CONNS && slot < 0; i++)
         if (!G.conns[i].used) slot = i;
     if (slot < 0) {
+        ctl_log("control: a client the builder handed over refused (too many clients)");
         CloseHandle(pipe);
         return;
     }
     Conn *c = &G.conns[slot];
     conn_reset(c);
     c->used = 1, c->pipe = pipe, c->gen = ++G.conn_gen;
+    ctl_log("control: a client the builder handed over, adopted");
     c->rov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     conn_read_start(slot);
 }

@@ -54,9 +54,12 @@ game-sites = { workspace = true, features = ["fake"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-# (the tests' fake builder: a SOCK_SEQPACKET pair, as the builder's, src/builder_link/testing.rs)
+# (the tests' fake builder: a SOCK_SEQPACKET pair, as the builder's, src/builder_link/testing.rs; and the real
+# builder's channel, served by build_driver over build_core's, for the control bridge's hand-over end to end)
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
+build-core.workspace = true
+build-driver.workspace = true
 
 [lints]
 workspace = true

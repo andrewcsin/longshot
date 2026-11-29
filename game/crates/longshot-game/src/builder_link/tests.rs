@@ -200,3 +200,65 @@ fn the_settings_file_written_before_game_init_goes_through_the_builder() {
     let w = builder.join().unwrap();
     assert_eq!((w["op"].as_str(), w["args"]["text"].as_str()), (Some("settings_write"), Some("vsync = 1\n")));
 }
+
+/// The control bridge's hand-over end to end (dev.py ab's wait for ready=present): the real builder's channel
+/// (build_driver::channel::serve over build_core::channel, as `longshot-builder game` and a play serve it) listening at
+/// HOS_CONTROL, a real Unix client connecting there, this game's real receive path (PassReader, the channel's reader
+/// thread, the control_client event) handing its socket to the bridge (the fake host's), which answers on it.
+#[cfg(unix)]
+#[test]
+fn a_control_client_reaches_the_bridge_through_the_real_builder_channel() {
+    use std::io::{BufRead as _, Write as _};
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("lsg-ctl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("profile")).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sock = dir.join("control.sock");
+    let (server, child) = build_core::channel::open().unwrap();
+    let passed = build_core::channel::Passed::default();
+    passed.out_fd.store(server.writer.as_raw_fd(), std::sync::atomic::Ordering::SeqCst);
+    let cfg = build_driver::channel::Config {
+        profile: dir.join("profile"),
+        version: dir.clone(),
+        cache: dir.join("cache"),
+        output: build_driver::modhook::Output::Json,
+        confirm: Arc::new(|_| false),
+        builder: "test-builder".into(),
+        game: None,
+        restart: Arc::default(),
+        passed: passed.clone(),
+        control: Some(sock.clone()),
+        any_stamp: true,
+    };
+    let reader = build_core::channel::PassReader::new(server.reader, passed);
+    let writer = server.writer;
+    std::thread::spawn(move || {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        build_driver::channel::serve(cfg, reader, writer, &stop)
+    });
+    let (r, w) = child.into_files().unwrap();
+    // (the game's end as start() reads it: the fds beside the frames kept)
+    let link = Link::connect(PassReader(r), w).expect("hello answered");
+    assert!(link.serves("settings_write"));
+    // (the builder listens from the hello: a client of this user's connects and asks)
+    let client = wait(|| std::os::unix::net::UnixStream::connect(&sock).ok());
+    (&client).write_all(b"{\"id\":1,\"cmd\":\"status\"}\n").unwrap();
+    // (the bridge: the socket the game was handed, answered)
+    let fd = wait(|| host_sys::builder::fake_adopted().pop());
+    // SAFETY: the fake host's, handed to it alone.
+    #[allow(unsafe_code)]
+    let bridge = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd as i32) };
+    bridge.set_nonblocking(false).unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(&bridge).read_line(&mut line).unwrap();
+    assert_eq!(line, "{\"id\":1,\"cmd\":\"status\"}\n", "the client's first bytes reach the bridge");
+    (&bridge).write_all(b"{\"id\":1,\"ok\":true}\n").unwrap();
+    let mut answer = String::new();
+    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    std::io::BufReader::new(&client).read_line(&mut answer).unwrap();
+    assert_eq!(answer, "{\"id\":1,\"ok\":true}\n");
+    drop(link);
+    let _ = std::fs::remove_dir_all(&dir);
+}

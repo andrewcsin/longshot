@@ -455,6 +455,33 @@ fn a_redirect_to_another_granted_origin_is_checked_and_followed() {
 }
 
 #[test]
+fn a_redirect_to_another_origin_drops_the_mods_credentials() {
+    let seen = |r: &Req| {
+        let mut v: Vec<&str> = ["authorization", "cookie", "x-mine"]
+            .into_iter()
+            .filter(|k| r.headers.contains_key(*k))
+            .collect();
+        v.sort_unstable();
+        v.join(",")
+    };
+    let (pb, _) = http(move |r, t| respond(t, "200 OK", &[], seen(r).as_bytes()));
+    let (pa, _) = http(move |r, t| match r.path.as_str() {
+        "/same" => respond(t, "308 Permanent", &[("Location", "/end")], b""),
+        "/end" => respond(t, "200 OK", &[], seen(r).as_bytes()),
+        _ => respond(t, "307 Temporary", &[("Location", &format!("https://b.test:{pb}/z"))], b""),
+    });
+    let mut h = H::local();
+    let (a, b) = (format!("https://a.test:{pa}"), format!("https://b.test:{pb}"));
+    h.grant(1, true, &[a.clone(), b]);
+    let hd = "Authorization: Bearer x\nCookie: c=1\nX-Mine: v\n";
+    h.open(1, 1, Kind::Fetch, &format!("{a}/same"), "GET", hd, b"", 10_000);
+    let all = b"authorization,cookie,x-mine".to_vec();
+    assert_eq!(h.all(1)[1], EngineMsg::Data { binary: true, data: all });
+    h.open(2, 1, Kind::Fetch, &format!("{a}/cross"), "GET", hd, b"", 10_000);
+    assert_eq!(h.all(2)[1], EngineMsg::Data { binary: true, data: b"x-mine".to_vec() });
+}
+
+#[test]
 fn a_303_becomes_a_get_and_a_307_keeps_the_body() {
     let (port, _) = http(|r, t| match r.path.as_str() {
         "/303" => respond(t, "303 See Other", &[("Location", "/echo")], b""),

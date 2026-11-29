@@ -33,6 +33,9 @@ pub(crate) fn run(ctx: &Ctx) {
     let timeout = if o.timeout_ms == 0 { TIMEOUT_DEFAULT_MS } else { o.timeout_ms };
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout));
     let mut answer: Result<(u16, String, Vec<u8>), Fail> = Err((NetResult::Failed, String::new()));
+    // (once a redirect leaves the first origin, the mod's credentials stay behind, as a browser's do)
+    let first = policy::origin_of(&url).map(|(o, _)| o);
+    let mut creds = true;
     for hop in 0u32.. {
         // (every hop: the grant as it is now, the lookup, the address rule)
         let (granted, lan) = ctx.grant_for(&url);
@@ -47,7 +50,7 @@ pub(crate) fn run(ctx: &Ctx) {
             answer = Err((NetResult::Timeout, "it took longer than its timeout".into()));
             break;
         }
-        let mut resp = match request(ctx, &h, &url, &method, send_body, deadline) {
+        let mut resp = match request(ctx, &h, &url, &method, send_body, creds, deadline) {
             Ok(r) => r,
             Err(f) => {
                 answer = Err(f);
@@ -57,7 +60,10 @@ pub(crate) fn run(ctx: &Ctx) {
         let (any, origins) = ctx.grant_origins();
         match policy::redirect_step(&url, resp.status, &resp.location, hop, any, &origins, &mut method, &mut send_body)
         {
-            Redirect::Follow(next) => url = next,
+            Redirect::Follow(next) => {
+                creds &= policy::origin_of(&next).map(|(o, _)| o) == first;
+                url = next;
+            }
             Redirect::Refused => {
                 answer = Err((
                     NetResult::Redirect,
@@ -171,8 +177,25 @@ fn limit() -> Fail {
     (NetResult::Limit, format!("the body is larger than {MESSAGE_MAX} bytes"))
 }
 
-/// One hop: the connection, the request, the response's head.
-fn request(ctx: &Ctx, h: &Hop, url: &str, method: &str, send_body: bool, deadline: Instant) -> Result<Response, Fail> {
+/// The mod's headers a request to another origin than the fetch's first leaves out (proxy-authorization is refused
+/// anyway, as the network's own: here too should that change).
+const CREDENTIALS: [&str; 3] = ["authorization", "cookie", "proxy-authorization"];
+
+/// Whether a `name: value` header line is one of [`CREDENTIALS`].
+fn credential(line: &str) -> bool {
+    line.split(':').next().is_some_and(|n| CREDENTIALS.iter().any(|c| n.trim().eq_ignore_ascii_case(c)))
+}
+
+/// One hop: the connection, the request (the mod's credentials only when `creds`), the response's head.
+fn request(
+    ctx: &Ctx,
+    h: &Hop,
+    url: &str,
+    method: &str,
+    send_body: bool,
+    creds: bool,
+    deadline: Instant,
+) -> Result<Response, Fail> {
     let mut s = net::connect(ctx, h, deadline).map_err(|e| net::io_result(ctx, &e))?;
     let (origin, rest) = policy::origin_of(url).ok_or((NetResult::Refused, "not a wss: or https: URL".to_string()))?;
     let rest = &rest[..rest.find('#').unwrap_or(rest.len())];
@@ -182,7 +205,7 @@ fn request(ctx: &Ctx, h: &Hop, url: &str, method: &str, send_body: bool, deadlin
     let has =
         |name: &str| mods.split('\n').any(|l| l.split(':').next().is_some_and(|n| n.trim().eq_ignore_ascii_case(name)));
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
-    for line in mods.split('\n').filter(|l| !l.is_empty()) {
+    for line in mods.split('\n').filter(|l| !l.is_empty() && (creds || !credential(l))) {
         req.push_str(line);
         req.push_str("\r\n");
     }

@@ -227,8 +227,8 @@ not, and nothing more:
   game another folder, never run a program. One a second; a refusal does not count. The broker answers `BROKER_OPEN`
   `BROKER_E_NONE`.
 - **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; the engine is `host/broker_net.c`,
-  [broker-net.md](broker-net.md); a build without it answers a net channel's request with `BROKER_E_NONE`). The game asks for a channel of its own, one at a time, and the
-  broker runs mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is
+  [broker-net.md](broker-net.md)). The game asks the builder for a channel of its own (`net_channel`), one at a time, and the
+  builder runs mods' network engine on it (`net_broker`, `build_driver::net`), on a thread of its own: every grant, origin, address rule, pin and limit is
   checked there, as it is in-process, and each grant the game sends is held to what its mod's own manifest (`mod.toml` or `mod.json`) requires (an
   optional permission is never in the bound: its yes is `profile.json`'s, which the game writes). The broker reads those
   manifests itself from the profile's `mods/`, the `LONGSHOT_DEV_MODS` folders and `system_mods/` (the game cannot write them), with the game side's own readers

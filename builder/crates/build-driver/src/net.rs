@@ -1,0 +1,198 @@
+//! Mods' network for the game, the builder's (docs/dev/reference/broker-net.md, "The builder's engine"): the game's
+//! `net_channel` op is answered with a channel of its own (Linux a SOCK_SEQPACKET socket beside the reply, Windows a
+//! message-mode pipe's end duplicated into the game), which [`net_broker::FrameLink`] serves on a thread of the
+//! builder's with every rule of the engine, each grant held to its mod's own manifest ([`Bounds`]). One at a time, as
+//! the C broker served it.
+//!
+//! The manifests are read where the loader finds mods: the profile's `mods/` (one to four folders down: a folder
+//! directly in it holds any id, one in an owner's folder `<owner>/<name>`), the game folder's `system_mods/` (system
+//! mods, their `"ipc"` too), and the development mods `LONGSHOT_DEV_MODS` names. A mod packaged as a `.lsmod` or a
+//! `.zip` is not read here (its grant is refused: nothing bounds it).
+
+use net_broker::{Bound, GrantBounds};
+use std::path::{Path, PathBuf};
+
+/// A manifest's bytes at most.
+const MANIFEST_MAX: usize = 1 << 20;
+/// How deep a mod sits under the mods folder at most (the loader's walk).
+const DEPTH: usize = 4;
+
+/// The grants' bounds, read from the mods' manifests at each grant.
+pub struct Bounds {
+    /// The profile's `mods/`.
+    pub mods: Option<PathBuf>,
+    /// The game folder's `system_mods/`.
+    pub system: Option<PathBuf>,
+    /// The development mods' folders.
+    pub dev: Vec<PathBuf>,
+}
+
+/// `text` (a manifest as JSON) for `id`: what its required permissions bound (and a system mod's `"ipc"`).
+fn take(text: &[u8], id: &str, system: bool, b: &mut Bound) -> bool {
+    use api::manifest::Reader;
+    let Ok(m) = api::manifest::parse(text, if system { Reader::System } else { Reader::Player }) else { return false };
+    if m.id != id {
+        return false;
+    }
+    for p in &m.permissions {
+        if p == "net:*" {
+            b.any = true;
+        } else if p == "net.lan" {
+            b.lan = true;
+        } else if let Some(o) = p.strip_prefix("net:").and_then(net_broker::policy::grant_origin)
+            && !b.origins.contains(&o)
+        {
+            b.origins.push(o);
+        }
+    }
+    if system && m.lists("ipc") {
+        for p in &m.ipc {
+            if !b.ipc.contains(p) {
+                b.ipc.push(p.clone());
+            }
+        }
+    }
+    true
+}
+
+/// A folder's manifest as JSON, when it has one that reads.
+fn manifest_json(dir: &Path) -> Option<Vec<u8>> {
+    let f = api::manifest::file::read(dir, MANIFEST_MAX).ok()??;
+    f.json().ok().map(std::borrow::Cow::into_owned)
+}
+
+/// A folder at `rel` under the mods folder may hold `id`: directly in it, any; deeper, at `<owner>/<name>` of it.
+fn folder_matches(rel: &str, id: &str) -> bool {
+    !rel.contains('/') || rel == id || rel.ends_with(&format!("/{id}"))
+}
+
+fn walk(dir: &Path, rel: &str, depth: usize, id: &str, system: bool, b: &mut Bound, found: &mut bool) {
+    if api::manifest::file::has(dir) {
+        if !rel.is_empty()
+            && (system || folder_matches(rel, id))
+            && let Some(t) = manifest_json(dir)
+        {
+            *found |= take(&t, id, system, b);
+        }
+        return;
+    }
+    if depth >= DEPTH {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Some(name) = e.file_name().to_str().map(str::to_owned) else { continue };
+        // (no link followed; not a hidden or set-aside folder)
+        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        if !is_dir || name.starts_with(['.', '-', '_']) {
+            continue;
+        }
+        let sub = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        walk(&e.path(), &sub, depth + 1, id, system, b, found);
+    }
+}
+
+impl GrantBounds for Bounds {
+    fn bound_of(&self, id: &str) -> Option<Bound> {
+        let mut b = Bound::default();
+        let mut found = false;
+        let system = id.starts_with("system/");
+        if system {
+            if let Some(s) = &self.system {
+                walk(s, "", 0, id, true, &mut b, &mut found);
+            }
+        } else {
+            if let Some(m) = &self.mods {
+                walk(m, "", 0, id, false, &mut b, &mut found);
+            }
+            for d in &self.dev {
+                if let Some(t) = manifest_json(d) {
+                    found |= take(&t, id, false, &mut b);
+                }
+            }
+        }
+        found.then_some(b)
+    }
+}
+
+impl Bounds {
+    /// The bounds of the profile `profile` and the game folder `game` (`None`: not known).
+    #[must_use]
+    pub fn of(profile: &Path, game: Option<&Path>) -> Bounds {
+        let dev = std::env::var_os("LONGSHOT_DEV_MODS")
+            .map(|v| std::env::split_paths(&v).filter(|p| p.is_absolute()).collect())
+            .unwrap_or_default();
+        Bounds {
+            mods: Some(profile.join(launcher_profile::MODS)),
+            system: game.map(|g| g.join("system_mods")),
+            dev,
+        }
+    }
+
+    /// The `"ipc"` patterns the game folder's system mods declare: the only local endpoints the engine opens.
+    #[must_use]
+    pub fn system_ipc(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(s) = &self.system else { return out };
+        let Ok(rd) = std::fs::read_dir(s) else { return out };
+        for e in rd.flatten() {
+            let Some(t) = manifest_json(&e.path()) else { continue };
+            let Ok(m) = api::manifest::parse(&t, api::manifest::Reader::System) else { continue };
+            if m.lists("ipc") {
+                for p in m.ipc {
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The builder's end of one net channel served until the game closes it (or breaks its framing): its frames into the
+/// engine, the engine's out. `read` gives one frame a call (a datagram; a pipe's message), 0 at the end.
+pub fn serve(cfg: net_broker::Config, mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>, put: net_broker::PutFrame) {
+    let mut link = net_broker::FrameLink::new(cfg, put);
+    let mut buf = vec![0u8; net_broker::wire::FRAME_MAX + 1];
+    loop {
+        match read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) if n > net_broker::wire::FRAME_MAX => break,
+            Ok(n) => {
+                if !link.feed(&buf[..n]) {
+                    break;
+                }
+            }
+        }
+    }
+    link.engine().stop_all("the game closed its net channel");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grant_is_bounded_by_its_own_manifest_where_the_loader_finds_it() {
+        let d = std::env::temp_dir().join(format!("build-driver-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |rel: &str, text: &str| {
+            std::fs::create_dir_all(d.join(rel)).unwrap();
+            std::fs::write(d.join(rel).join("mod.json"), text).unwrap();
+        };
+        let manifest = |id: &str, perms: &str| {
+            format!(r#"{{"id": "{id}", "name": "X", "version": "1.0.0", "api": "0.3", "runtime": "js", "entry": "main.js", "permissions": [{perms}]}}"#)
+        };
+        put("profile/mods/chat", &manifest("mooki/chat", r#""net:https://chat.example.org", "net.lan""#));
+        put("profile/mods/other/mooki/deep", &manifest("mooki/deep", r#""net:*""#));
+        put("profile/mods/other/wrong", &manifest("mooki/wrong", r#""net:*""#));
+        let b = Bounds::of(&d.join("profile"), Some(&d.join("game")));
+        let chat = b.bound_of("mooki/chat").expect("its manifest");
+        assert!(chat.lan && !chat.any && chat.origins == vec!["https://chat.example.org".to_owned()], "{chat:?}");
+        assert!(b.bound_of("mooki/deep").is_some_and(|x| x.any), "at <owner>/<name>");
+        assert!(b.bound_of("mooki/wrong").is_none(), "a deep folder whose path is not its id");
+        assert!(b.bound_of("mooki/none").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

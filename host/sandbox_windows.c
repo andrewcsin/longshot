@@ -522,7 +522,8 @@ static void inside(void) {
     SetEnvironmentVariableA(SBXW_NEEDS_ENV, NULL);
 
 #if BROKER_HAS_NET
-    bnet_use_broker(hos_broker_running, hos_broker_net_channel);   /* (no broker: running says 0, and no link) */
+    int game_builder_net_running(void);   /* (game/game.h) */
+    bnet_use_broker(game_builder_net_running, hos_broker_net_channel);   /* (the builder's engine; no builder: no link) */
 #endif
     if (!broker && !getenv(BROKER_WIN_HANDLES_ENV))
         say("sandbox: in an AppContainer that is not Longshot's (no broker): no links or mods' network and local IPC");

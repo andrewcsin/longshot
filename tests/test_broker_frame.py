@@ -12,9 +12,9 @@ running:
   reused;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): BROKER_OPEN answered
   BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); BROKER_TRUST, BROKER_PERF_SEND and
-  BROKER_SAVE_DOWNLOAD answered BROKER_E_NONE too (the builder's `trust`, `perf_send` and `save_download`); a net channel for the game's channel
-  only, one at a time, served by mods' network engine on a thread of the broker's (its HELLO answered), and another once
-  it closed, when host/broker_net.c is in the tree (else BROKER_E_NONE);
+  BROKER_SAVE_DOWNLOAD answered BROKER_E_NONE too (the builder's `trust`, `perf_send` and `save_download`); its
+  net channel is the builder's (`net_channel`, build_driver::net); with host/broker_net.c in the tree, its address
+  rule's special ranges;
 - MkwVkHost's version 51: the broker's three functions, then versions 54's, 55's and 56's, in the struct and in
   host/rx_backend.c's table (tests/vk_host_members.py: together, in version order);
 
@@ -59,7 +59,6 @@ static int failed;
 #define CHECK(name, cond) do { if (cond) printf("ok %s\n", name); else { printf("FAIL %s\n", name); failed = 1; } } while (0)
 
 /* host/broker.c's, built with HOS_BROKER_TEST */
-int net_channel(int c);
 void hos_broker_test_setup(const char *game_dir);
 void hos_broker_test_game_channel(int c);
 /* (game/game.h's readers, the game side's Rust in the game: stand-ins) */
@@ -73,6 +72,8 @@ char *game_folder_manifest(const char *dir, int *found) { (void)dir; if (found) 
 void game_free(void *p) { free(p); }
 int game_builder_open(const char *what) { (void)what; return -1; }
 int game_builder_perf_send(const char *path) { (void)path; return -1; }
+int game_builder_net_channel(void) { return -1; }
+int game_builder_net_running(void) { return 0; }
 int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
     (void)name, (void)data, (void)size, (void)show, (void)dir, (void)cap, (void)where;
     return -1;
@@ -195,41 +196,15 @@ static void socketpair_frames(void) {
 /* host/broker.c's own handlers, over a game folder made in game_dir */
 static void broker_c(const char *game_dir) {
     hos_broker_test_setup(game_dir);
-    /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
-    CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
     hos_broker_test_game_channel(7);
-#ifndef BROKER_TEST_NET
-    CHECK("broker no net channel without the engine", net_channel(7) == -BROKER_E_NONE);
-#else
-    {   /* (the address rule's special ranges, and 6to4's embedded IPv4) */
+#ifdef BROKER_TEST_NET
+    {   /* (the address rule's special ranges, and 6to4's embedded IPv4: host/broker_net.c's in-process engine) */
         int bnet_peer_refused(const char *text, int lan);
         CHECK("net 192.0.0/24 and 192.88.99/24 are local", bnet_peer_refused("192.0.0.8", 0) && bnet_peer_refused("192.88.99.1", 0));
         CHECK("net 6to4 of a private address is local", bnet_peer_refused("[2002:c0a8:0101::1]", 0) &&
                                                         !bnet_peer_refused("2002:cb00:7105::1", 0));
         CHECK("net a public address is not", !bnet_peer_refused("203.0.113.5", 0) && !bnet_peer_refused("192.0.1.1", 0));
     }
-    const int nc = net_channel(7);
-    CHECK("broker a net channel for the game", nc >= 0);
-    CHECK("broker one net channel at a time", net_channel(7) == -BROKER_E_BUSY);
-    uint8_t hello[64], body[4], in[BNET_FRAME_MAX + 1];
-    bnet_put32(body, BNET_VERSION);
-    const size_t hn = bnet_frame_put(hello, sizeof hello, BNET_M_HELLO, 0, BNET_CHUNK_FIRST | BNET_CHUNK_LAST, body, 4);
-    int answered = 0;
-    if (nc >= 0 && send(nc, hello, hn, 0) == (ssize_t)hn) {
-        struct pollfd pf = {nc, POLLIN, 0};
-        BNetFrame bf;
-        const ssize_t got = poll(&pf, 1, 5000) == 1 ? recv(nc, in, sizeof in, 0) : -1;
-        answered = got > 0 && bnet_frame_parse(in, (size_t)got, 1, &bf) == BNET_PARSE_OK && bf.type == BNET_M_HELLO_R;
-    }
-    CHECK("broker the net channel's engine answers", answered);
-    if (nc >= 0) close(nc);
-    int again = -1;
-    for (int i = 0; i < 200 && again < 0; i++) {   /* (the engine's thread sees the channel end, then the next may come) */
-        again = net_channel(7);
-        if (again < 0) { struct timespec t = {0, 10000000L}; nanosleep(&t, NULL); }
-    }
-    CHECK("broker a net channel again once the last closed", again >= 0);
-    if (again >= 0) close(again);
 #endif
 }
 
@@ -309,7 +284,7 @@ def main():
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 40:
+    if len(lines) < 30:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     print("PASS: %d checks of the broker's framing, its JSON and its rules for what it opens, "
           "sends and saves" % len(lines))

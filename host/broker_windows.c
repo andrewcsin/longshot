@@ -159,9 +159,6 @@ static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type, const void *payloa
     free(buf);
     return r;
 }
-static int request(uint16_t type, const void *payload, size_t n, void *out, size_t out_cap, size_t *out_n, int timeout_ms) {
-    return request_in(&chan, &chan_lock, type, payload, n, out, out_cap, out_n, timeout_ms);
-}
 
 /* The connection of slot (BROKER_WIN_MAIN...: host/broker.h) the builder made for this run, greeted (BROKER_HELLO) on *cp
    under lk: 1. The builder makes each a message-mode pipe pair whose game end it lists in LONGSHOT_BROKER_HANDLES
@@ -303,18 +300,9 @@ int hos_broker_save_download(const char *name, const void *data, size_t size, in
     return game_builder_save_download(name, data, size, show, dir, cap, where);
 }
 
-/* a handle the broker made in this process, from a reply's data: its value (an int: Windows' handles are 32 bits), -1 none */
-static int handle_reply(uint16_t type, const void *payload, size_t n, int timeout_ms) {
-    uint8_t data[16];
-    size_t got = 0;
-    uint64_t h = 0;
-    if (request(type, payload, n, data, sizeof data, &got, timeout_ms) != BROKER_OK || !broker_handle_take(data, got, &h)) return -1;
-    return (int)h;
-}
-int hos_broker_net_channel(void) {
-    if (!hos_broker_running()) return -1;
-    return handle_reply(BROKER_NET_CHANNEL, NULL, 0, 3000);
-}
+/* (the builder's engine: the `net_channel` op of the game's channel, game/game.h game_builder_net_channel, its pipe's end
+   duplicated into this process; build_driver::net) */
+int hos_broker_net_channel(void) { return game_builder_net_channel(); }
 /* (the builder opens it: the `open` op of the game's channel, game/game.h game_builder_open) */
 int hos_broker_open(const char *what) { return game_builder_open(what); }
 /* ===================================================== the broker ===================================================== */
@@ -326,7 +314,7 @@ typedef struct {
 static Client clients[CHANNELS_MAX];
 /* BROKER_FILE's rate: the whole game's, however many connections it makes (one made again starts no fresh budget) */
 static BfileRate file_rate;
-static volatile LONG live_clients, live_net;
+static volatile LONG live_clients;
 static HANDLE game_process;
 
 static void reply(HANDLE c, uint16_t type, int result, const void *data, size_t n) {
@@ -335,65 +323,6 @@ static void reply(HANDLE c, uint16_t type, int result, const void *data, size_t 
     broker_put32(buf, (uint32_t)result);
     if (n) memcpy(buf + 4, data, n);
     win_send(c, (uint16_t)(type | BROKER_REPLY), buf, n + 4);
-}
-static void reply_handle(HANDLE c, uint16_t type, HANDLE in_client) {
-    uint8_t v[8];
-    broker_handle_put(v, (uint64_t)(uintptr_t)in_client);
-    reply(c, type, BROKER_OK, v, 8);
-}
-
-#if BROKER_HAS_NET
-/* A connected pair of pipe ends, the second for the client: a pipe of a name no one else knows, one instance, its DACL the
-   default (this user's), connected here at once. message: message mode (a channel), else bytes */
-static int pipe_pair(HANDLE *mine, HANDLE *theirs, int message, DWORD bytes) {
-    static volatile LONG seq;
-    wchar_t name[96];
-    _snwprintf(name, 96, L"\\\\.\\pipe\\longshot-pair-%lu-%lu-%llx", (unsigned long)GetCurrentProcessId(),
-               (unsigned long)InterlockedIncrement(&seq), (unsigned long long)GetTickCount64());
-    name[95] = 0;
-    const DWORD type = message ? PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE : PIPE_TYPE_BYTE | PIPE_READMODE_BYTE;
-    HANDLE s = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, type | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                1, bytes, bytes, 0, NULL);
-    if (s == INVALID_HANDLE_VALUE) return 0;
-    HANDLE c = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
-    if (c == INVALID_HANDLE_VALUE) return CloseHandle(s), 0;
-    if (!ConnectNamedPipe(s, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) return CloseHandle(s), CloseHandle(c), 0;
-    DWORD mode = PIPE_READMODE_MESSAGE;
-    if (message && !SetNamedPipeHandleState(c, &mode, NULL, NULL)) return CloseHandle(s), CloseHandle(c), 0;
-    *mine = s, *theirs = c;
-    return 1;
-}
-/* h (this process's) moved into the client's process: its value there, NULL when it could not be (h is closed either way) */
-static HANDLE give(Client *cl, HANDLE h) {
-    HANDLE there = NULL;
-    if (!DuplicateHandle(GetCurrentProcess(), h, cl->process, &there, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
-        return CloseHandle(h), NULL;
-    return there;
-}
-
-/* ---- mods' network ---- */
-static DWORD WINAPI net_thread(void *arg) {
-    broker_net_serve_handle(arg);   /* (until the game closes its end: host/broker_net.c; it closes this one) */
-    InterlockedDecrement(&live_net);
-    return 0;
-}
-#endif
-static int net_channel(Client *cl, HANDLE *in_client) {
-#if !BROKER_HAS_NET
-    (void)cl, (void)in_client, (void)live_net;
-    return BROKER_E_NONE;   /* (no engine in this build) */
-#else
-    if (InterlockedIncrement(&live_net) > 1) return InterlockedDecrement(&live_net), BROKER_E_BUSY;
-    HANDLE mine, theirs;
-    /* (not gated on WinHTTP's WebSockets: the engine serves longshot/ipc's pipes without them, and refuses a fetch or a
-       WebSocket itself, "unavailable", where they are missing) */
-    if (!pipe_pair(&mine, &theirs, 1, NET_PIPE_BYTES)) return InterlockedDecrement(&live_net), BROKER_E_NONE;
-    *in_client = give(cl, theirs);
-    HANDLE t = *in_client ? CreateThread(NULL, 0, net_thread, mine, 0, NULL) : NULL;
-    if (!t) return CloseHandle(mine), InterlockedDecrement(&live_net), BROKER_E_FAILED;
-    CloseHandle(t);
-    return BROKER_OK;
-#endif
 }
 
 /* client_is_ours already checked the job and AppContainer. Only the game image
@@ -428,7 +357,6 @@ static DWORD WINAPI client_thread(void *arg) {
     while (buf && out) {
         BrokerFrame f;
         if (win_recv(cl->pipe, buf, BUF_CAP, 0, &f) != BROKER_PARSE_OK) break;   /* (gone, or a frame that broke the rules) */
-        HANDLE given = NULL;
         int r;
         size_t n = 0;
         if (controller_channel != (f.type == BROKER_PADS)) {
@@ -447,17 +375,13 @@ static DWORD WINAPI client_thread(void *arg) {
             uint8_t back[8];
             broker_put32(back, BROKER_VERSION);
             broker_put32(back + 4, (1u << BROKER_HELLO) |
-                                       (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) |
+                                       
                                        (game_client ? 1u << BROKER_PADS : 0u) |
                                        (bfw_root_count() ? 1u << BROKER_FILE : 0u));
             reply(cl->pipe, f.type, BROKER_OK, back, 8);
             break;
         }
-        case BROKER_NET_CHANNEL:
-            r = f.length ? BROKER_E_FRAME : net_channel(cl, &given);
-            if (r == BROKER_OK) reply_handle(cl->pipe, f.type, given);
-            else reply(cl->pipe, f.type, r, NULL, 0);
-            break;
+        case BROKER_NET_CHANNEL: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `net_channel` now) */
         case BROKER_PADS:
             r = hos_pad_broker_serve(&pads, f.payload, f.length, (BrokerPadSnapshot *)out);
             reply(cl->pipe, f.type, r, out, r == BROKER_OK ? offsetof(BrokerPadSnapshot, pads) +
@@ -551,9 +475,6 @@ int hos_broker_win_main(int argc, char **argv) {
     }
     /* (until the game has gone and every client with it: a client's thread ends when the game's end of its pipe closes) */
     while (WaitForSingleObject(game_process, 250) != WAIT_OBJECT_0 || InterlockedCompareExchange(&live_clients, 0, 0) != 0) {}
-#if BROKER_HAS_NET
-    bnet_shutdown();   /* (a net channel still serving: its connections stopped, at most 2 s) */
-#endif
     return 0;
 }
 #else

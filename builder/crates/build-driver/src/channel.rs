@@ -51,7 +51,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 10] = [
+pub const BUILT_IN: [&str; 11] = [
     "hello",
     "profile",
     "set_mods",
@@ -62,6 +62,7 @@ pub const BUILT_IN: [&str; 10] = [
     "perf_send",
     "save_download",
     "mods_watch",
+    "net_channel",
 ];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
@@ -216,6 +217,8 @@ struct Shared {
     broker: crate::broker::Broker,
     /// `mods_watch` started this run.
     mods_watching: AtomicBool,
+    /// A net channel is served (one at a time).
+    net_serving: Arc<AtomicBool>,
     cfg: Config,
 }
 
@@ -323,6 +326,7 @@ pub fn serve_with(
         seen: Mutex::new(None),
         broker: crate::broker::Broker::default(),
         mods_watching: AtomicBool::new(false),
+        net_serving: Arc::new(AtomicBool::new(false)),
         cfg,
     });
     shared.rebase();
@@ -440,6 +444,11 @@ pub fn serve_with(
                 }
                 shared.send(&Reply::Ok(json!({})).line(Some(id)));
             }
+            "net_channel" => {
+                if let Err(e) = net_channel(&shared, id) {
+                    shared.send(&Reply::of(Err(e)).line(Some(id)));
+                }
+            }
             "save_download" => {
                 let r = Reply::of(shared.broker.save_download(&shared.cfg.passed, &args));
                 shared.send(&r.line(Some(id)));
@@ -509,6 +518,74 @@ pub fn serve_with(
     }
     shared.closed.store(true, Ordering::SeqCst);
     Served { restart_requested: shared.restart.load(Ordering::SeqCst), requests }
+}
+
+/// `net_channel`: a channel of the builder's net engine for the game ([`crate::net`]), answered here (Linux its end
+/// beside the reply; Windows its handle duplicated into the game, `"handle"`); `Err` the refusal to answer.
+fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
+    if shared.net_serving.swap(true, Ordering::SeqCst) {
+        return Err(OpError::new("busy", "a net channel is served already"));
+    }
+    let failed = |why: String| {
+        shared.net_serving.store(false, Ordering::SeqCst);
+        OpError::new("failed", why)
+    };
+    let bounds = crate::net::Bounds::of(&shared.cfg.profile, shared.cfg.game.as_deref());
+    let cfg = net_broker::Config {
+        system_ipc: bounds.system_ipc(),
+        bounds: Some(Arc::new(bounds)),
+        ..net_broker::Config::default()
+    };
+    #[cfg(unix)]
+    let (ours, theirs) = {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let mut sv = [-1i32; 2];
+        // SAFETY: socketpair writes two new descriptors, owned below.
+        #[allow(unsafe_code)]
+        let r = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) };
+        if r != 0 {
+            return Err(failed(std::io::Error::last_os_error().to_string()));
+        }
+        // SAFETY: both new and owned by nothing else.
+        #[allow(unsafe_code)]
+        let pair = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
+        (std::fs::File::from(pair.0), std::fs::File::from(pair.1))
+    };
+    #[cfg(windows)]
+    let (ours, theirs) = match build_core::sandbox_windows::pipe_pair() {
+        Ok((a, b)) => (std::fs::File::from(a), std::fs::File::from(b)),
+        Err(e) => return Err(failed(e.to_string())),
+    };
+    let writer = Mutex::new(ours.try_clone().map_err(|e| failed(e.to_string()))?);
+    let put: net_broker::PutFrame = Arc::new(move |f: &[u8]| {
+        use std::io::Write;
+        writer.lock().unwrap_or_else(|p| p.into_inner()).write_all(f).is_ok()
+    });
+    let serving = shared.net_serving.clone();
+    let mut reader = ours;
+    std::thread::Builder::new()
+        .name("net-channel".into())
+        .spawn(move || {
+            use std::io::Read;
+            crate::net::serve(cfg, |b| reader.read(b), put);
+            serving.store(false, Ordering::SeqCst);
+        })
+        .map_err(|e| failed(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        if !shared.send_passing(&Reply::Ok(json!({})).line(Some(id)), theirs.as_fd()) {
+            return Err(OpError::new("failed", "the channel's end could not be sent"));
+        }
+    }
+    #[cfg(windows)]
+    match build_core::control::into_game(&theirs, shared.cfg.passed.pid.load(Ordering::SeqCst)) {
+        Some(h) => shared.send(&Reply::Ok(json!({ "handle": h })).line(Some(id))),
+        None => return Err(OpError::new("failed", "the channel's end could not be given to the game")),
+    }
+    // (the builder's copy of the game's end closes here; the engine ends when the game closes its own)
+    drop(theirs);
+    Ok(())
 }
 
 fn profile_reply(cfg: &Config) -> Reply {

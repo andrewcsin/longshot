@@ -156,7 +156,7 @@ static int take_env_channel(void) {
 int hos_broker_launch(const char *game_dir) {
     /* (a run the sandbox set out to confine: mods' network is the broker's or none, whether the broker starts or not) */
 #if BROKER_HAS_NET
-    bnet_use_broker(hos_broker_running, hos_broker_net_channel);
+    bnet_use_broker(game_builder_net_running, hos_broker_net_channel);   /* (mods' network: the builder's engine) */
 #endif
     if (hos_broker_running()) return 1;
     int fd = take_env_channel();   /* (a restart: the broker of the run before goes on serving this one) */
@@ -247,15 +247,9 @@ int hos_broker_save_download(const char *name, const void *data, size_t size, in
     return game_builder_save_download(name, data, size, show, dir, cap, where);
 }
 
-int hos_broker_net_channel(void) {
-    if (!hos_broker_running()) return -1;
-    int fd = -1;
-    if (request(BROKER_NET_CHANNEL, NULL, 0, -1, NULL, 0, NULL, &fd, 3000) != BROKER_OK) {
-        if (fd >= 0) close(fd);
-        return -1;
-    }
-    return fd;
-}
+/* (the builder's engine: the `net_channel` op of the game's channel, game/game.h game_builder_net_channel, its end beside the
+   reply; build_driver::net) */
+int hos_broker_net_channel(void) { return game_builder_net_channel(); }
 
 /* ===================================================== the broker ===================================================== */
 #ifdef HOS_BROKER_TEST   /* (tests/test_broker_frame.py: the policies called directly, the programs only recorded) */
@@ -266,7 +260,6 @@ int hos_broker_net_channel(void) {
 
 static int channels[CHANNELS_MAX];
 static int game_channel = -1;   /* (the channel the broker was started with: the game's, which a restart hands down) */
-static int net_serving;         /* (atomic) a net channel is being served */
 
 static void reply(int c, uint16_t type, int result, const void *data, size_t n, int fd) {
     uint8_t buf[BROKER_PAYLOAD_MAX];
@@ -291,43 +284,6 @@ static void drop_channel(int i) {
 }
 
 
-#if BROKER_HAS_NET
-/* mods' network: the engine's loop on its channel, until the game closes it */
-static void *net_thread(void *arg) {
-    broker_net_serve((int)(intptr_t)arg);   /* (closes the channel) */
-    __atomic_store_n(&net_serving, 0, __ATOMIC_RELEASE);
-    return NULL;
-}
-#endif
-/* a net channel for the game: its fd (the game's end, to send) or -BROKER_E_* */
-BROKER_FN int net_channel(int c) {
-    if (c != game_channel) return -BROKER_E_POLICY;   /* (the side channel has none to ask for) */
-#if !BROKER_HAS_NET
-    (void)net_serving;
-    return -BROKER_E_NONE;   /* (no engine in this build) */
-#else
-    int expect = 0;
-    if (!__atomic_compare_exchange_n(&net_serving, &expect, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return -BROKER_E_BUSY;
-    int pair[2];
-    pthread_t t;
-    pthread_attr_t a;
-    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) {
-        __atomic_store_n(&net_serving, 0, __ATOMIC_RELEASE);
-        return -BROKER_E_FAILED;
-    }
-    pthread_attr_init(&a);
-    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    const int err = pthread_create(&t, &a, net_thread, (void *)(intptr_t)pair[0]);
-    pthread_attr_destroy(&a);
-    if (err) {
-        close(pair[0]), close(pair[1]);
-        __atomic_store_n(&net_serving, 0, __ATOMIC_RELEASE);
-        return -BROKER_E_FAILED;
-    }
-    return pair[1];
-#endif
-}
-
 static void serve(int i, uint8_t *buf) {
     const int c = channels[i];
     BrokerFrame f;
@@ -344,7 +300,7 @@ static void serve(int i, uint8_t *buf) {
         uint8_t back[8];
         broker_put32(back, BROKER_VERSION);
         broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) |
-                                   (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u));
+                                   0u);
         const int same = f.length == 4 && broker_le32(f.payload) == BROKER_VERSION;
         reply(c, f.type, same ? BROKER_OK : BROKER_E_FRAME, back, sizeof back, -1);
         break;
@@ -369,12 +325,7 @@ static void serve(int i, uint8_t *buf) {
     case BROKER_SAVE_DOWNLOAD: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `save_download` now) */
     case BROKER_DBUS_PROXY: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (no session bus: build_core::session_bus) */
     case BROKER_TRUST: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `trust` now) */
-    case BROKER_NET_CHANNEL: {
-        const int r = f.length ? -BROKER_E_FRAME : net_channel(c);
-        reply(c, f.type, r >= 0 ? BROKER_OK : -r, NULL, 0, r >= 0 ? r : -1);
-        if (r >= 0) close(r);
-        break;
-    }
+    case BROKER_NET_CHANNEL: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `net_channel` now) */
     }
     if (fd >= 0) close(fd);
 }

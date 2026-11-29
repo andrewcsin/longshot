@@ -286,7 +286,7 @@ pub fn wanted(cmd: &std::process::Command) -> bool {
 }
 
 #[cfg(windows)]
-pub use os::{revoke_all, run};
+pub use os::{pipe_pair, revoke_all, run};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -604,7 +604,7 @@ mod os {
 
     /// A message-mode pipe pair, the first end the server's: a name no one knows, one instance, a DACL of its
     /// owner's alone, connected here at once (and checked to be: the client is this process).
-    fn pipe_pair() -> std::io::Result<(OwnedHandle, OwnedHandle)> {
+    pub fn pipe_pair() -> std::io::Result<(OwnedHandle, OwnedHandle)> {
         use std::hash::{BuildHasher, Hasher};
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();

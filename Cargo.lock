@@ -568,6 +568,7 @@ dependencies = [
  "mod-store",
  "mods-stamp",
  "modtool",
+ "net-broker",
  "profile-mods",
  "ruzstd",
  "schema",

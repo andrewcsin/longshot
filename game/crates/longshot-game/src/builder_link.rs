@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 18] = [
+pub const GAME_OPS: [&str; 19] = [
     "set_mods",
     "sources",
     "search",
@@ -50,6 +50,7 @@ pub const GAME_OPS: [&str; 18] = [
     "perf_send",
     "save_download",
     "mods_watch",
+    "net_channel",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -285,7 +286,18 @@ impl Link {
 
     /// [`Link::call_for`] with `fd` beside the request ([`Link::request_passing`]).
     fn call_passing(&self, op: &str, args: Value, fd: Option<i32>, wait: Duration) -> Result<Value, Refusal> {
-        let id = self.request_passing(op, args, fd)?;
+        self.call_id(op, args, fd, wait).1
+    }
+
+    /// [`Link::call_passing`], with the request's id.
+    fn call_id(&self, op: &str, args: Value, fd: Option<i32>, wait: Duration) -> (u64, Result<Value, Refusal>) {
+        match self.request_passing(op, args, fd) {
+            Ok(id) => (id, self.wait_for(op, id, wait)),
+            Err(r) => (0, Err(r)),
+        }
+    }
+
+    fn wait_for(&self, op: &str, id: u64, wait: Duration) -> Result<Value, Refusal> {
         let mut st = self.shared.lock();
         st.calls.insert(id);
         let deadline = std::time::Instant::now() + wait;
@@ -361,7 +373,18 @@ impl Shared {
     /// One message from the builder: an answer to a request waiting, or an event. Anything else is left out (the
     /// builder's messages are data from another program).
     fn take(&self, line: &str) {
+        // (Linux: the fds that came beside this message's frames are this message's: taken now, kept or closed)
+        #[cfg(unix)]
+        let mut fds: Vec<std::os::fd::OwnedFd> =
+            PASSED_FDS.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect();
         let Ok(Value::Object(v)) = serde_json::from_str::<Value>(line) else { return };
+        #[cfg(unix)]
+        if let (None, Some(id), Some(fd)) = (v.get("event"), v.get("id").and_then(Value::as_u64), fds.pop()) {
+            let mut r = REPLY_FDS.lock().unwrap_or_else(PoisonError::into_inner);
+            if r.len() < 8 {
+                r.insert(id, fd);
+            }
+        }
         let mut st = self.lock();
         if let Some(event) = v.get("event").and_then(Value::as_str) {
             let id = v.get("id").and_then(Value::as_u64);
@@ -374,7 +397,12 @@ impl Shared {
                     });
                     st.progress.insert(id, (text, fraction.unwrap_or(0.0).clamp(0.0, 1.0)));
                 }
-                ("control_client", _) => control_client(&v),
+                ("control_client", _) => {
+                    #[cfg(unix)]
+                    control_client(&v, fds.pop());
+                    #[cfg(not(unix))]
+                    control_client(&v);
+                }
                 ("mods_changed", _) => {
                     if let Some(fed) = api::watch::FED.get() {
                         fed.push(mods_notices(&v));
@@ -406,25 +434,33 @@ impl Shared {
     }
 }
 
-/// The fds that came beside the builder's frames (Linux), for the event that takes one (`control_client`).
+/// The fds that came beside the builder's frames (Linux), until the message they came with is taken.
 #[cfg(unix)]
 static PASSED_FDS: Mutex<VecDeque<std::os::fd::OwnedFd>> = Mutex::new(VecDeque::new());
+/// The fd that came with a reply (Linux: `net_channel`'s), by the request's id, for the call that waits for it.
+#[cfg(unix)]
+static REPLY_FDS: Mutex<std::collections::BTreeMap<u64, std::os::fd::OwnedFd>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 /// A `control_client` event: the client the builder handed over (Linux the fd beside it; Windows `"handle"`, a
 /// handle the builder duplicated into this process) given to the bridge (host/control.c), else closed.
 #[allow(unsafe_code)]
-fn control_client(v: &serde_json::Map<String, Value>) {
-    #[cfg(unix)]
+#[cfg(unix)]
+fn control_client(_v: &serde_json::Map<String, Value>, fd: Option<std::os::fd::OwnedFd>) {
     {
         use std::os::fd::IntoRawFd;
-        let _ = v;
-        let Some(fd) = PASSED_FDS.lock().unwrap_or_else(PoisonError::into_inner).pop_front() else { return };
+        let Some(fd) = fd else { return };
         let raw = fd.into_raw_fd();
         // SAFETY: the bridge takes the fd; when it does not, it is closed here, once.
         if !host_sys::builder::control_adopt(raw as isize) {
             unsafe { libc::close(raw) };
         }
     }
+}
+/// [`control_client`] on Windows: the handle the event names.
+#[allow(unsafe_code)]
+#[cfg(not(unix))]
+fn control_client(v: &serde_json::Map<String, Value>) {
     #[cfg(windows)]
     {
         use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -564,6 +600,7 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
             return refused("trust takes id, key and value alone, three strings".into());
         }
         "mods_watch" if !a.is_empty() => return refused("mods_watch takes nothing".into()),
+        "net_channel" if !a.is_empty() => return refused("net_channel takes nothing".into()),
         "save_download"
             if !a.get("name").is_some_and(Value::is_string)
                 || a.get("show").is_some_and(|v| !v.is_boolean())
@@ -814,6 +851,37 @@ fn download_file(bytes: &[u8]) -> Option<std::fs::File> {
 #[cfg(windows)]
 fn rand_tick() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+/// The builder's `net_channel` (build_driver::net): a channel of mods' network engine, the builder's, for host/broker_net.c's
+/// link: Linux its fd (the fd beside the reply), Windows its pipe handle's value; -1 none (no builder, one served
+/// already, or it failed). `host/broker.h` `hos_broker_net_channel`, any thread but a frame's.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {
+    let Some(l) = link() else { return -1 };
+    let (id, r) = l.call_id("net_channel", json!({}), None, CALL_WAIT);
+    #[cfg(unix)]
+    let fd = REPLY_FDS.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    let Ok(v) = r else { return -1 };
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        let _ = v;
+        fd.map_or(-1, IntoRawFd::into_raw_fd)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        v.get("handle").and_then(Value::as_u64).and_then(|h| core::ffi::c_int::try_from(h).ok()).unwrap_or(-1)
+    }
+}
+
+/// Whether the builder serves mods' network for the game (its `net_channel`): host/broker_net.c's link then asks it
+/// (`bnet_use_broker`), never an engine in the game.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_builder_net_running() -> core::ffi::c_int {
+    core::ffi::c_int::from(link().is_some_and(|l| !l.closed() && l.serves("net_channel")))
 }
 
 static LINK: OnceLock<Option<Link>> = OnceLock::new();

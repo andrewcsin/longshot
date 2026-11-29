@@ -586,6 +586,10 @@ int game_builder_perf_send(const char *path);
    bytes go as a memory file beside the request (Linux) or a temporary file's handle (Windows). 1 saved, the folder in dir
    (cap bytes), 0 not, -1 no channel to a builder. Any thread but a frame's */
 int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+/* The builder's `net_channel` (builder_link.rs; build_driver::net): a channel of mods' network engine in the builder,
+   Linux its fd, Windows its pipe handle's value; -1 none. And whether the builder serves it (1) */
+int game_builder_net_channel(void);
+int game_builder_net_running(void);
 
 #ifdef __cplusplus
 }

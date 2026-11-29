@@ -178,17 +178,9 @@ fn prepare_in(
     r: &Reporter,
 ) -> bool {
     r.stage(Stage::Shaders, "Preparing the shaders");
-    match supervised(
-        exe,
-        folder,
-        cache,
-        profile,
-        level,
-        jobs,
-        &|stream, line| said(r, stream, line),
-        &|_| {},
-        &|| false,
-    ) {
+    match supervised(exe, folder, cache, profile, level, jobs, &|stream, line| said(r, stream, line), &|_| {}, &|| {
+        false
+    }) {
         Ok(()) => {
             r.progress(1.0);
             true

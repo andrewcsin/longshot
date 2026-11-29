@@ -176,9 +176,11 @@ pub fn reclaim() {
                     let e = s.current();
                     let me = core::ptr::from_ref::<SiteReaders>(s);
                     if flipped.contains(&me) {
-                        // (flipped by another this pass: new readers are in 1 - e now, the old ones in e)
+                        // (flipped by another this pass: new readers are in e now, the old ones in 1 - e. Retired
+                        // before the flip, as all of this pass's are, its readers are the old ones: free with them, as
+                        // the one that flipped is, not a pass later)
                         *then = Some(1 - e);
-                        false
+                        s.idle(1 - e)
                     } else if !blocked.contains(&me) && s.idle(1 - e) {
                         s.epoch.0.fetch_add(1, Ordering::SeqCst);
                         flipped.push(me);

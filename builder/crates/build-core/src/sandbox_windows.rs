@@ -517,6 +517,10 @@ mod os {
     /// `path` granted to the container: `Ok(true)` added, `Ok(false)` there already; `Err` the system's error
     /// (ERROR_NOT_SUPPORTED: a drive with no ACLs).
     fn grant(path: &str, access: Access, sid: &Sid) -> Result<bool, u32> {
+        // (its real path once more, just before: SetNamedSecurityInfoW follows a link made since the plan)
+        if !real_path(path, false).is_ok_and(|r| same(&r, path)) {
+            return Err(windows_sys::Win32::Foundation::ERROR_CANT_ACCESS_FILE);
+        }
         let w = wide(path);
         if !on_acl_drive(&w) {
             return Err(ERROR_NOT_SUPPORTED);
@@ -609,6 +613,69 @@ mod os {
             r.grants.len() - failed
         );
         i32::from(failed > 0)
+    }
+
+    /// `p`'s real path (in the plan's form), for [`super::plan::Grants::recheck`]: each part that is there opened in turn, a reparse
+    /// point among them (a junction, a symbolic link, a mount point) refused; the deepest one there resolved by
+    /// `GetFinalPathNameByHandleW` (short names made long, a subst drive the real one), the parts not made yet after it.
+    pub(crate) fn real_path(p: &str, follow: bool) -> Result<String, &'static str> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW, GetFinalPathNameByHandleW,
+            INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
+        };
+        let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain([0]).collect::<Vec<u16>>();
+        let norm = super::path_norm(p).ok_or("not a drive's whole path")?;
+        let parts: Vec<&str> = norm[3..].split('\\').filter(|s| !s.is_empty()).collect();
+        let mut there = norm[..3].to_owned();
+        let mut n = 0;
+        for part in &parts {
+            let next = if there.len() == 3 { format!("{there}{part}") } else { format!("{there}\\{part}") };
+            // SAFETY: a NUL-ended path.
+            let attrs = unsafe { GetFileAttributesW(wide(&next).as_ptr()) };
+            if attrs == INVALID_FILE_ATTRIBUTES {
+                break; // (not made yet: the rest after it)
+            }
+            if !follow && attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("a link (a junction, a symbolic link or a mount point) in its path");
+            }
+            there = next;
+            n += 1;
+        }
+        // SAFETY: a NUL-ended path; no access asked, the link itself opened (none is there: refused above).
+        let h = unsafe {
+            CreateFileW(
+                wide(&there).as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT },
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            return Err("its folder could not be opened to find its real path");
+        }
+        let mut buf = vec![0u16; super::PATH_MAX];
+        // SAFETY: an open handle, a buffer of the length given (FILE_NAME_NORMALIZED | VOLUME_NAME_DOS).
+        let len = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+        // SAFETY: the handle opened above.
+        unsafe { CloseHandle(h) };
+        if len == 0 || len >= buf.len() {
+            return Err("its real path could not be had, or is too long");
+        }
+        let real = String::from_utf16(&buf[..len]).map_err(|_| "its real path is not text")?;
+        let mut real = super::path_norm(&real).ok_or("its real path is not a drive's (a share, or a volume with no letter)")?;
+        for part in &parts[n..] {
+            if real.len() > 3 {
+                real.push('\\');
+            }
+            real.push_str(part);
+        }
+        Ok(real)
     }
 
     /// A handle made inheritable (for the handle list alone: nothing else is started while the game is).

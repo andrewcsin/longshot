@@ -512,7 +512,8 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
             .filter(|f| exists(f))
             .collect(),
     };
-    let (ok, grants) = plan::plan(&input);
+    let (ok, mut grants) = plan::plan(&input);
+    grants.recheck(&input, super::os::real_path);
     if !ok {
         return Err(
             "the game folder is not on a drive this sandbox can grant (a share, or a path Windows takes otherwise)"

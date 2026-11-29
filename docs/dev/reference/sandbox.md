@@ -508,7 +508,7 @@ too often to ask:
   `SDL_GAMECONTROLLERCONFIG_FILE`, read (a refused grant is only said).
 
 Nothing at or above your own folders is ever granted (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
-ProgramData, a drive's root), and nothing on a network share. A grant added is written to
+ProgramData, a drive's root), and nothing on a network share. These checks are made by what a path is on the disk, not only its text: a short (8.3) name is refused, an ACL whose path holds a junction or a symbolic link (or whose real path, `GetFinalPathNameByHandleW`, is another) is dropped, and any grant whose real path is at or above one of those folders' real paths is dropped. A grant added is written to
 `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`, one record for the PC; no grant reaches that folder or one above it,
 so the container can neither change the record nor remove it. A grant an older start made on the player's folders (the
 game folder, the user folder, a profile's: before the builder served them) is taken back at the next start and dropped

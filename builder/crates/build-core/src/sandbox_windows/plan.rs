@@ -19,6 +19,8 @@ pub const GRANTS_MAX: usize = 48;
 pub const DROPPED_MAX: usize = 16;
 /// The mods' items journal's name, in the user folder (game/crates/api/src/services/items.rs).
 pub const ITEMS_NAME: &str = "longshot_mod_items.txt";
+/// The most folders [`Input::never`] holds: a plan with more is refused, never cut short.
+pub const NEVER_MAX: usize = 8;
 /// The needs list's longest (`SBXW_NEEDS_MAX`, host/sandbox_win_plan.h: the confined game's buffer).
 pub const NEEDS_MAX: usize = 8192;
 
@@ -139,7 +141,11 @@ impl Grants {
             self.drop_path(&norm, "a drive's root");
             return;
         }
-        if input.never.iter().take(8).filter_map(|n| path_norm(n)).any(|n| under(&n, &norm)) {
+        if norm[3..].split('\\').any(short_name) {
+            self.drop_path(&norm, "a short (8.3) name, which the never list's checks would not know");
+            return;
+        }
+        if input.never.iter().filter_map(|n| path_norm(n)).any(|n| under(&n, &norm)) {
             self.drop_path(&norm, "the player's own folder, or one above it");
             return;
         }
@@ -182,6 +188,33 @@ impl Grants {
         self.g.push(Grant { path: norm, access, make: make && !file, served: self.serving, why, gone: false });
     }
 
+    /// Each standing grant checked again by what it is on the disk (`resolve(path, follow)`: its real path, as the
+    /// builder's `real_path` finds it; links refused unless `follow`). An ACL whose real path is not its own (a
+    /// junction, a symbolic link, a short name, a subst drive) or that cannot be resolved is dropped (Windows'
+    /// `SetNamedSecurityInfoW` would write the ACE on the link's target). A root of the builder's may be a link (a game
+    /// folder moved to another drive: the file service takes its real path), but it too is dropped when its real path
+    /// is at or above a never folder's real path or the record's, as is any grant.
+    pub fn recheck(&mut self, input: &Input, resolve: impl Fn(&str, bool) -> Result<String, &'static str>) {
+        let real = |p: &str| path_norm(p).map(|n| resolve(&n, true).unwrap_or(n));
+        let mut never: Vec<String> = input.never.iter().filter_map(|n| real(n)).collect();
+        never.extend(input.record_dir.as_deref().and_then(real));
+        let mut out = Vec::new();
+        for g in self.g.iter_mut().filter(|g| !g.gone) {
+            let why = match resolve(&g.path, g.served) {
+                Err(why) => why,
+                Ok(r) if !g.served && !same(&r, &g.path) => "its real path is another (a link, a short name or a subst drive)",
+                Ok(r) if never.iter().any(|n| under(n, &r)) => "its real path is at or above the player's own folder",
+                Ok(_) => continue,
+            };
+            g.gone = true;
+            out.push((g.path.clone(), why));
+        }
+        self.g.retain(|g| !g.gone);
+        for (p, why) in out {
+            self.drop_path(&p, why);
+        }
+    }
+
     /// `dir\leaf` added ([`Self::add`]); nothing when `dir` is none or the path does not fit.
     pub fn add_in(&mut self, input: &Input, dir: Option<&str>, leaf: &str, access: Access, make: bool, why: &'static str) {
         let Some(dir) = dir.filter(|d| !d.is_empty()) else { return };
@@ -190,6 +223,11 @@ impl Grants {
             self.add(input, Some(&path), access, make, why);
         }
     }
+}
+
+/// Whether a path's part looks like a short (8.3) name, `PROGRA~1` (a `~` and a digit after it).
+pub fn short_name(part: &str) -> bool {
+    part.as_bytes().windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit())
 }
 
 /// The folders the game writes in the game folder (the Linux sandbox's game folders, with `modcache\`, the user
@@ -253,6 +291,10 @@ pub fn needs_add(list: &mut String, path: &str) -> bool {
 /// of the game folder (without it there is nothing to confine the game to).
 pub fn plan(input: &Input) -> (bool, Grants) {
     let mut p = Grants::default();
+    if input.never.len() > NEVER_MAX {
+        p.drop_path("(the never list)", "more folders than the plan holds: refused, never cut short");
+        return (false, p);
+    }
     let Some(game) = input.game_dir.as_deref().and_then(path_norm) else {
         p.drop_path(input.game_dir.as_deref().unwrap_or("(none)"), "the game folder is not a drive's whole path");
         return (false, p);
@@ -594,6 +636,44 @@ mod tests {
             let g = p.find(d).unwrap_or_else(|| panic!("{d} kept"));
             assert!(g.access == a && g.served, "{d}");
         }
+    }
+
+    /// Short names are refused; a never list too long refuses the plan; a grant whose real path is another (a
+    /// junction to the home folder) or above a never folder's real one is dropped.
+    #[test]
+    fn grants_by_what_they_are_on_the_disk() {
+        let mut i = layout();
+        i.dev_mods = vec![r"C:\Users\PLAYER~1".into(), r"D:\mods\hud~2x".into()];
+        let p = made(&i);
+        assert!(p.find(r"C:\Users\PLAYER~1").is_none() && p.find(r"D:\mods\hud~2x").is_none(), "short names");
+        let mut i = layout();
+        i.never = (0..NEVER_MAX + 1).map(|n| format!(r"C:\N{n}")).collect();
+        assert!(!plan(&i).0, "a ninth never folder: no plan");
+        let mut i = layout();
+        i.dev_mods = vec![r"D:\mods\link".into(), r"D:\mods\plain".into(), r"D:\mods\gone".into()];
+        i.never.push(r"E:\Home\p".into());
+        i.dev_mods.push(r"F:\Home".into());
+        assert!(made(&i).find(r"D:\mods\link").is_some(), "textually fine");
+        i.mods_dir = Some(r"E:\Mods".into());
+        i.romfs = Some(r"D:\Dumps\romfs".into());
+        let mut p = made(&i);
+        p.recheck(&i, |path, follow| match path {
+            r"E:\Mods" if follow => Ok(r"C:\Users\p".into()),
+            r"D:\Dumps\romfs" if follow => Ok(r"G:\romfs".into()),
+            r"C:\Users\p\AppData\Local\NVIDIA\DXCache" if !follow => Ok(r"H:\cache".into()),
+            r"D:\mods\link" => Ok(r"C:\Users\p".into()),
+            r"D:\mods\gone" => Err("a link in its path"),
+            r"E:\Home\p" => Ok(r"F:\Home\p".into()),
+            other => Ok(other.into()),
+        });
+        assert!(p.find(r"D:\mods\link").is_none(), "a junction to the home folder");
+        assert!(p.find(r"D:\mods\gone").is_none(), "a reparse point in its path");
+        assert!(has(&p, r"D:\mods\plain", Access::Read), "a real folder kept");
+        assert!(has(&p, r"C:\Games\Longshot", Access::Read), "the game folder kept");
+        assert!(p.find(r"E:\Mods").is_none(), "a root whose real path is the home folder");
+        assert!(has(&p, r"D:\Dumps\romfs", Access::Read), "a root moved to another drive kept");
+        assert!(p.find(r"C:\Users\p\AppData\Local\NVIDIA\DXCache").is_none(), "an ACL that is a link");
+        assert!(p.find(r"F:\Home").is_none(), "above a never folder's real path (E:\\Home\\p a junction to F:)");
     }
 
     #[test]

@@ -9,7 +9,7 @@ is the older one. The fixture compiles the production `track`, `hos_thread_of`, 
 The three mutation runs prove the check is not vacuous: first match, last match and oldest id must each
 fail on the case that catches them.
 
-python -I -B tests/test_thread_lookup.py [--cc gcc]
+python -I -B tests/test_thread_lookup.py [--cc <compiler>]
 """
 import argparse
 import subprocess
@@ -18,9 +18,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from compiler_command import compiler_command, parse_compiler   # noqa: E402
 from srccut import between, block   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -162,15 +163,16 @@ def compile_and_run(part, name, folder, cc):
     cpp = Path(folder) / (name + ".c")
     exe = Path(folder) / (name + ".exe")
     cpp.write_text(text, encoding="utf-8")
-    subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+    subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                     str(cpp), "-o", str(exe)], check=True, timeout=120)
     return subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--cc", default="gcc")
+    ap.add_argument("--cc", default="")   # (the runner passes the selected compiler; CC for a direct run)
     args = ap.parse_args()
+    cc = parse_compiler(args.cc) if args.cc else compiler_command("CC", "gcc", "clang")
     source = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     parts = {name: block(source, marker) for name, marker in PARTS}
     lookup = parts["LOOKUP"]
@@ -190,7 +192,7 @@ def main():
         def run(name, body):
             part = dict(parts)
             part["LOOKUP"] = body
-            return compile_and_run(part, name, tmp, args.cc)
+            return compile_and_run(part, name, tmp, cc)
 
         production = run("production", lookup)
         print(production.stdout, end="")

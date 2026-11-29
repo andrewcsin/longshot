@@ -258,9 +258,11 @@ live here too. The updater is the launcher's, which is not confined.
   that it is a `.json` file directly in the game folder's `perf_pending/`, reads it without following a link and posts
   its own copy with the system's curl to the stamp's `perf_reports=` address (`crash::post`): https only, no redirect, at
   most 1 MiB, one at a time, 64 a run. The answer's status decides what the renderer keeps, as before.
-- **Saving a file in Downloads** (the Insert menu's *Save my pipeline list*): the renderer hands the zip to the broker
-  (`MkwVkHost.broker_save_download`), as a memory file beside the request. The broker saves it in the Downloads folder
-  your desktop names (`user-dirs.dirs`, else `~/Downloads`, else your home folder), under a name of Longshot's only
+- **Saving a file in Downloads** (the Insert menu's *Save my pipeline list*): the renderer hands the zip to the builder
+  (`MkwVkHost.broker_save_download`: the `save_download` op of the game's channel), as a file of the game's own, never a
+  path: on Linux a memory file beside the request's frame, on Windows a temporary file's handle the builder duplicates
+  out of the game's process. The builder saves it in the Downloads folder your desktop names (`user-dirs.dirs`, else
+  `~/Downloads`; Windows `%USERPROFILE%\Downloads`; else your home folder), under a name of Longshot's only
   (`longshot-<letters, digits, -, _ and .>.zip`), never over a link (it writes `<name>.new` fresh and renames it), at
   most 64 MiB, one every 2 s and 16 a run, then opens that folder. The renderer then asks it to open the "Submit your
   pipelines" issue (`broker_open`, one of Longshot's pages); the report is copied to the clipboard by the game itself,
@@ -501,13 +503,7 @@ unconfined (move the game to an NTFS drive, or `HOS_SANDBOX=0`).
 
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
 the container alone and that only a process in the game's job and container may use: the player's files (`BROKER_FILE`, above), mods' network and local IPC (the engine of `host/broker_net.c`, on a channel of
-its own: a local endpoint's pipe, which a container cannot open, is opened there) and the Downloads folder (each file opened as the game would open it, so the broker reads nothing the game could not):
-
-- **A download** (*Save my pipeline list*): the game writes the zip to a file of its own temp folder (the user folder's
-  `temp\`), and names it, the file's name and whether to show it in the request (`broker_win_download_put`). The broker
-  opens that file as the game, then saves it in the shell's Downloads folder (else your profile folder) under a name of
-  Longshot's only, as `<name>.new` made fresh (a link there is removed, never followed) renamed over `<name>`, at most
-  64 MiB, one every 2 s and 16 a run, and opens that folder. The game deletes its temp file.
+its own: a local endpoint's pipe, which a container cannot open, is opened there) (downloads are the builder's, above):
 
 - **Controllers** (`BROKER_PADS`): the confined game's controller poller uses a dedicated authenticated connection.
   The broker grants this channel to the game executable (including its relaunch in the same job).

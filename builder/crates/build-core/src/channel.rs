@@ -222,6 +222,57 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
     Ok(Received { n, truncated, fd })
 }
 
+/// What the game handed the builder beside its requests, for the op that takes it (build_driver::broker's
+/// `save_download`): Linux, the last fd that came beside a frame ([`PassReader`]); both, the game's process id (set
+/// once it is started), which Windows' builder duplicates a handle the game names out of.
+#[derive(Clone, Debug, Default)]
+pub struct Passed {
+    /// The last fd that came beside a frame, taken by the op that wants one.
+    #[cfg(unix)]
+    pub fd: std::sync::Arc<std::sync::Mutex<Option<std::os::fd::OwnedFd>>>,
+    /// The game's process id, 0 until it is started.
+    pub pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl Passed {
+    /// The fd that came beside the last frame, taken (none: `None`).
+    #[cfg(unix)]
+    pub fn take_fd(&self) -> Option<std::os::fd::OwnedFd> {
+        self.fd.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
+
+/// Linux: the builder's reading end as a [`std::io::Read`] whose datagrams' fds are kept in [`Passed::fd`] (one
+/// read is one datagram, as the socket's own read; a later fd closes an earlier one no op took).
+#[cfg(unix)]
+pub struct PassReader {
+    sock: File,
+    passed: Passed,
+}
+
+#[cfg(unix)]
+impl PassReader {
+    /// `sock` (the [`ServerEnd`]'s reader) read with its fds kept in `passed`.
+    pub fn new(sock: File, passed: Passed) -> PassReader {
+        PassReader { sock, passed }
+    }
+}
+
+#[cfg(unix)]
+impl std::io::Read for PassReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::fd::AsFd;
+        let got = recv_with_fd(self.sock.as_fd(), buf)?;
+        if got.truncated {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a datagram longer than a frame"));
+        }
+        if let Some(fd) = got.fd {
+            *self.passed.fd.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fd);
+        }
+        Ok(got.n)
+    }
+}
+
 impl ChildEnd {
     /// The game's ends as files, read then write, for a game in this process (tests): Linux, the socket twice.
     pub fn into_files(self) -> std::io::Result<(File, File)> {

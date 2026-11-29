@@ -457,6 +457,7 @@ impl Host for Player<'_> {
             // game's closing is the end of the stream)
             if let Some(ch) = &mut channel {
                 ch.child = None;
+                ch.passed.pid.store(pid, std::sync::atomic::Ordering::SeqCst);
             }
             reporter.send(build_core::report::Event::GameStarted);
             run = Some((pid, crate::after::watch(pid)));
@@ -563,6 +564,8 @@ struct GameChannel {
     /// Set by the serving thread at `restart_to_apply` (read here, not from its end, which may not come).
     restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
     served: std::sync::mpsc::Receiver<build_driver::channel::Served>,
+    /// The game's process id, set once it is started (the broker's `save_download` on Windows).
+    passed: build_core::channel::Passed,
 }
 
 impl GameChannel {
@@ -607,16 +610,23 @@ impl Player<'_> {
                 if d.file_name().is_some_and(|n| n == "bin") { d.parent().unwrap_or(d) } else { d }.to_path_buf()
             }),
             restart: Arc::default(),
+            passed: build_core::channel::Passed::default(),
         };
         let restart = cfg.restart.clone();
+        let passed = cfg.passed.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, served) = std::sync::mpsc::channel();
         let s = stop.clone();
+        // (Linux: an fd the game sends beside a request kept for the op that takes it)
+        #[cfg(unix)]
+        let reader = build_core::channel::PassReader::new(server.reader, passed.clone());
+        #[cfg(not(unix))]
+        let reader = server.reader;
         let spawned = std::thread::Builder::new().name("game-channel".into()).spawn(move || {
-            let _ = tx.send(build_driver::channel::serve(cfg, server.reader, server.writer, &s));
+            let _ = tx.send(build_driver::channel::serve(cfg, reader, server.writer, &s));
         });
         spawned.ok()?;
-        Some(GameChannel { child: Some(child), stop, restart, served })
+        Some(GameChannel { child: Some(child), stop, restart, served, passed })
     }
 }
 

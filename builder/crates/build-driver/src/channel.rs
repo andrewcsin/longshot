@@ -16,7 +16,7 @@
 //! ```
 //!
 //! The built-in ops: `hello`, `profile`, `set_mods`, `restart_to_apply`, `cancel`, and the broker's `open`,
-//! `trust` and `perf_send` ([`crate::broker`]). Every other op is the hook's
+//! `trust`, `perf_send` and `save_download` ([`crate::broker`]). Every other op is the hook's
 //! ([`crate::modhook::serve`], which also names them in `hello`'s `ops`). A request that is not one of those, or a name
 //! that is none, is `unknown_op`. Rules: a message is at most [`LINE_MAX`] bytes (a longer one, or a frame that breaks
 //! the framing's rules, closes the channel), at
@@ -50,7 +50,7 @@ pub fn stamp_matches(game: &str, builder: &str) -> bool {
 }
 
 /// The ops the builder answers itself.
-pub const BUILT_IN: [&str; 8] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send"];
+pub const BUILT_IN: [&str; 9] = ["hello", "profile", "set_mods", "restart_to_apply", "cancel", "open", "trust", "perf_send", "save_download"];
 /// How long `set_mods` waits for another edit of the profile to finish.
 const EDIT_WAIT: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(2) };
 
@@ -175,6 +175,8 @@ pub struct Config {
     /// Set when the game asks to be built again (`restart_to_apply`): the caller reads it once the game has exited,
     /// whether or not the serving thread has seen the stream's end (something the game started may hold its end).
     pub restart: Arc<AtomicBool>,
+    /// What the game hands beside its requests (an fd, its process id): the broker's `save_download`.
+    pub passed: build_core::channel::Passed,
 }
 
 /// The hook's answer to one request: its result, or why not (`events` says progress as it goes).
@@ -348,6 +350,10 @@ pub fn serve_with(
             }
             "trust" => {
                 let r = Reply::of(shared.broker.trust(&shared.cfg.profile, &args));
+                shared.send(&r.line(Some(id)));
+            }
+            "save_download" => {
+                let r = Reply::of(shared.broker.save_download(&shared.cfg.passed, &args));
                 shared.send(&r.line(Some(id)));
             }
             "perf_send" => match shared.broker.perf_take(shared.cfg.game.as_deref(), &args) {

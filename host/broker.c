@@ -1,9 +1,9 @@
 /* (longshot) The network broker (broker.h, docs/dev/reference/sandbox.md#the-broker): a process of its own that the game starts before it
    confines itself (host/sandbox_linux.c), the same executable started as `longshot-game --broker <fd> <game folder>`, which main()
-   hands here first thing so it starts nothing of the game. It holds what the confined game may not: the network (a performance summary, sent with the system's curl), and the desktop (xdg-open for a downloaded zip's folder; a link, a log or a bug report the builder opens, the `open` op of
-   its channel: build_driver::broker). It answers
-   over SOCK_SEQPACKET channels (broker_frame.h): the game's, given at its start, and its side channel, asked for at the first
-   send. It ends when every channel it serves has closed: after the game is gone. It is not confined itself yet (a Landlock of
+   hands here first thing so it starts nothing of the game. It holds what the confined game may not: mods' network and the session bus's filter (links, logs, bug reports,
+   performance summaries, downloads and the trust file are the builder's ops on the game's channel: build_driver::broker).
+   It answers over SOCK_SEQPACKET channels (broker_frame.h): the game's, given at its start, and those it asks for
+   (BROKER_CHANNEL). It ends when every channel it serves has closed: after the game is gone. It is not confined itself yet (a Landlock of
    its own is for later); what it does is limited by what it takes:
    - mods' network and local IPC (spec 9.4, host/broker_net.c): a channel of its own for the game, one at a time, which the
      engine serves on a thread of the broker's with every check it makes in-process (grants, the address rule and its
@@ -12,14 +12,12 @@
    - (the trust file's narrowing: the builder's `trust`, build_driver::broker)
    - the session bus: a socket of the broker's (host/broker_dbus.c) that lets the screensaver's inhibit and gamemode's calls
      through to the real bus, and nothing else;
-   - (a performance summary: the builder's `perf_send`, build_driver::broker)
-   - a file saved in the player's Downloads folder (the Insert menu's Save my pipeline list): a name of Longshot's only, never
-     over a link, its folder opened after. */
+   - (a performance summary: the builder's `perf_send`; a download: its `save_download`, build_driver::broker) */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include "broker.h"
-#include "../game/game.h"    /* (game_builder_open: the builder's `open`, over the game's channel) */
+#include "../game/game.h"    /* (game_builder_*: the builder's ops, over the game's channel) */
 /* (mods' network: bnet_use_broker for the game, broker_net_serve for the broker; the engine's files come with mods' network,
    game/DESIGN.md "The together step's network and IPC": until they are in the tree the broker serves no net channel) */
 #if defined(__has_include)
@@ -245,34 +243,10 @@ int hos_broker_perf_send(const char *path) {
     return r;
 }
 
+/* (the builder saves it: the `save_download` op of the game's channel, game/game.h game_builder_save_download, the bytes a
+   memory file beside the request) */
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
-    if (dir && cap) dir[0] = 0;
-    if (where) *where = 0;
-    if (!hos_broker_running()) return -1;
-    const size_t k = name ? strlen(name) : 0;
-    if (!k || k > BROKER_DOWNLOAD_NAME_MAX || size > BROKER_DOWNLOAD_MAX) return 0;
-    /* (the file's bytes beside the request: a memory file of the game's, which the broker copies; nothing on the disk the
-       game could not write) */
-    const int fd = memfd_create("longshot-download", MFD_CLOEXEC);
-    if (fd < 0) return 0;
-    const uint8_t *p = (const uint8_t *)data;
-    for (size_t at = 0; at < size;) {
-        const ssize_t w = write(fd, p + at, size - at);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) return close(fd), 0;
-        at += (size_t)w;
-    }
-    uint8_t req[1 + BROKER_DOWNLOAD_NAME_MAX], back[2 + PATH_MAX];
-    req[0] = (uint8_t)!!show;
-    memcpy(req + 1, name, k);
-    size_t n = 0;
-    const int r = request(BROKER_SAVE_DOWNLOAD, req, 1 + k, fd, back, sizeof back - 1, &n, NULL, 10000);
-    close(fd);
-    if (r < 0) return hos_broker_running() ? 0 : -1;
-    if (r != BROKER_OK || n < 3) return 0;
-    if (where) *where = back[0];
-    if (dir && cap && n - 2 < cap) memcpy(dir, back + 2, n - 2), dir[n - 2] = 0;
-    return 1;
+    return game_builder_save_download(name, data, size, show, dir, cap, where);
 }
 
 int hos_broker_dbus_proxy(char *out, size_t cap) {
@@ -299,48 +273,13 @@ int hos_broker_net_channel(void) {
 /* ===================================================== the broker ===================================================== */
 #ifdef HOS_BROKER_TEST   /* (tests/test_broker_frame.py: the policies called directly, the programs only recorded) */
 #define BROKER_FN
-pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out);
 #else
 #define BROKER_FN static
 #endif
 
 static int channels[CHANNELS_MAX];
-static int downloads;
-static int64_t saved_at;
 static int game_channel = -1;   /* (the channel the broker was started with: the game's, which a restart hands down) */
 static int net_serving;         /* (atomic) a net channel is being served */
-
-/* the environment for a program of the system's: without the game's library paths and preloads */
-static char **system_env(void) {
-    size_t n = 0, k = 0;
-    while (environ && environ[n]) n++;
-    char **env = (char **)malloc((n + 1) * sizeof *env);
-    if (!env) return NULL;
-    for (size_t i = 0; i < n; i++)
-        if (strncmp(environ[i], "LD_LIBRARY_PATH=", 16) && strncmp(environ[i], "LD_PRELOAD=", 11)) env[k++] = environ[i];
-    env[k] = NULL;
-    return env;
-}
-/* a program of the system's, its output nowhere (in: its standard input, -1 none; out: its standard output, -1 nowhere) */
-static pid_t run(const char *path, char *const *argv, int in, int out) {
-#ifdef HOS_BROKER_TEST
-    return hos_broker_test_run(path, argv, in, out);
-#endif
-    char **env = system_env();
-    if (!env) return -1;
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    if (in >= 0) posix_spawn_file_actions_adddup2(&fa, in, 0);
-    else posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    if (out >= 0) posix_spawn_file_actions_adddup2(&fa, out, 1);
-    else posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-    pid_t pid;
-    const int err = path[0] == '/' ? posix_spawn(&pid, path, &fa, NULL, argv, env) : posix_spawnp(&pid, path, &fa, NULL, argv, env);
-    posix_spawn_file_actions_destroy(&fa);
-    free(env);
-    return err ? -1 : pid;
-}
 
 static void reply(int c, uint16_t type, int result, const void *data, size_t n, int fd) {
     uint8_t buf[BROKER_PAYLOAD_MAX];
@@ -364,75 +303,6 @@ static void drop_channel(int i) {
     channels[i] = -1;
 }
 
-static int write_all_file(int fd, const char *p, size_t n) {
-    while (n) {
-        const ssize_t w = write(fd, p, n);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) return 0;
-        p += w, n -= (size_t)w;
-    }
-    return 1;
-}
-
-
-/* The player's Downloads folder, as their desktop names it (user-dirs.dirs' XDG_DOWNLOAD_DIR), else ~/Downloads, else the
-   home folder (*where 1): 1 with it in out */
-static int downloads_dir(char *out, size_t cap, int *where) {
-    const char *home = getenv("HOME");
-    struct stat st;
-    *where = 0;
-    if (!home || home[0] != '/') return 0;
-    const char *conf = getenv("XDG_CONFIG_HOME");
-    char path[PATH_MAX], text[4096];
-    if (conf && conf[0] == '/') snprintf(path, sizeof path, "%s/user-dirs.dirs", conf);
-    else snprintf(path, sizeof path, "%s/.config/user-dirs.dirs", home);
-    size_t n = 0;
-    FILE *f = fopen(path, "rb");
-    if (f) n = fread(text, 1, sizeof text - 1, f), fclose(f);
-    text[n] = 0;
-    if (broker_xdg_download_dir(text, home, out, cap) && stat(out, &st) == 0 && S_ISDIR(st.st_mode)) return 1;
-    if (snprintf(out, cap, "%s/Downloads", home) < (int)cap && stat(out, &st) == 0 && S_ISDIR(st.st_mode)) return 1;
-    *where = 1;
-    return snprintf(out, cap, "%s", home) < (int)cap && stat(out, &st) == 0 && S_ISDIR(st.st_mode);
-}
-/* A file the game made (fd, a plain file or a memory file) saved under its name in the player's Downloads folder, the folder
-   then opened when show: BROKER_OK with *where and the folder in dir, else why not. Only a name of Longshot's
-   (broker_download_name_ok), never over a link or a file there, at most BROKER_DOWNLOADS_MAX a run and one every 2 s */
-BROKER_FN int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t cap, int *where) {
-    struct stat st;
-    char name[BROKER_DOWNLOAD_NAME_MAX + 1], path[PATH_MAX + 80], part[PATH_MAX + 90];
-    if (n < 2 || n - 1 > BROKER_DOWNLOAD_NAME_MAX || payload[0] > 1) return BROKER_E_FRAME;
-    memcpy(name, payload + 1, n - 1);
-    name[n - 1] = 0;
-    if (!broker_download_name_ok(name, n - 1)) return BROKER_E_POLICY;
-    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (unsigned long long)st.st_size > BROKER_DOWNLOAD_MAX)
-        return BROKER_E_POLICY;
-    const int64_t t = now_ms();
-    if (downloads >= BROKER_DOWNLOADS_MAX || (saved_at && t - saved_at < 2000)) return BROKER_E_BUSY;
-    if (!downloads_dir(dir, cap, where)) return BROKER_E_NONE;
-    saved_at = t, downloads++;
-    snprintf(path, sizeof path, "%s/%s", dir, name);
-    snprintf(part, sizeof part, "%s.new", path);
-    unlink(part);   /* (a save that stopped halfway; a link is removed, not followed) */
-    const int w = open(part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (w < 0) return BROKER_E_FAILED;
-    int ok = 1;
-    char buf[65536];
-    for (off_t at = 0; ok && at < st.st_size;) {
-        const ssize_t r = pread(fd, buf, sizeof buf, at);
-        if (r < 0 && errno == EINTR) continue;
-        ok = r > 0 && write_all_file(w, buf, (size_t)r);
-        at += r > 0 ? r : 0;
-    }
-    ok = close(w) == 0 && ok;
-    ok = ok && rename(part, path) == 0;
-    if (!ok) return unlink(part), BROKER_E_FAILED;
-    if (payload[0]) {   /* (the folder it went into: a folder, so the file manager, never a program) */
-        char *argv[] = {(char *)"xdg-open", dir, NULL};
-        run("xdg-open", argv, -1, -1);
-    }
-    return BROKER_OK;
-}
 
 #if BROKER_HAS_NET
 /* mods' network: the engine's loop on its channel, until the game closes it */
@@ -488,7 +358,7 @@ static void serve(int i, uint8_t *buf) {
         broker_put32(back, BROKER_VERSION);
         broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) |
                                    (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) |
-                                   (1u << BROKER_DBUS_PROXY) | (1u << BROKER_SAVE_DOWNLOAD));
+                                   (1u << BROKER_DBUS_PROXY));
         const int same = f.length == 4 && broker_le32(f.payload) == BROKER_VERSION;
         reply(c, f.type, same ? BROKER_OK : BROKER_E_FRAME, back, sizeof back, -1);
         break;
@@ -510,15 +380,7 @@ static void serve(int i, uint8_t *buf) {
     }
     case BROKER_OPEN: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `open` now) */
     case BROKER_PERF_SEND: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `perf_send` now) */
-    case BROKER_SAVE_DOWNLOAD: {
-        uint8_t back[2 + PATH_MAX];
-        int where = 0;
-        back[2] = 0;
-        const int r = save_download(f.payload, f.length, fd, (char *)back + 2, sizeof back - 2, &where);
-        back[0] = (uint8_t)where, back[1] = 0;
-        reply(c, f.type, r, back, r == BROKER_OK ? 2 + strlen((char *)back + 2) : 0, -1);
-        break;
-    }
+    case BROKER_SAVE_DOWNLOAD: reply(c, f.type, BROKER_E_NONE, NULL, 0, -1); break;   /* (the builder's `save_download` now) */
     case BROKER_DBUS_PROXY: {
         char path[256];
         const int r = f.length ? BROKER_E_FRAME : c != game_channel ? BROKER_E_POLICY
@@ -540,9 +402,8 @@ static void serve(int i, uint8_t *buf) {
 #ifdef HOS_BROKER_TEST
 void hos_broker_test_setup(const char *game_dir) {
     (void)game_dir;
-    game_channel = -1, downloads = 0, saved_at = 0;
+    game_channel = -1;
 }
-void hos_broker_test_open_again(void) { saved_at = 0; }
 void hos_broker_test_game_channel(int c) { game_channel = c; }
 #endif
 
@@ -582,7 +443,6 @@ int hos_broker_main(int argc, char **argv) {
             if (channels[i] >= 0) p[n] = (struct pollfd){channels[i], POLLIN, 0}, who[n++] = i, live++;
         if (!live) break;   /* (the game and its side channel have gone) */
         const int r = poll(p, (nfds_t)n, 500);
-        while (waitpid(-1, NULL, WNOHANG) > 0) {}   /* (xdg-open reaped) */
         if (r < 0 && errno != EINTR) break;
         for (int k = 0; r > 0 && k < n; k++) {
             if (!p[k].revents) continue;

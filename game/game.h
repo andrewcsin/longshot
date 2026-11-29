@@ -581,6 +581,11 @@ int game_builder_trust(const char *id, const char *key, const char *value);
    (UTF-8 path) posted to the stamp's perf_reports= address: the HTTP status, 0 none, -1 no channel to a builder or no
    address. Waits up to 45 s */
 int game_builder_perf_send(const char *path);
+/* The builder's `save_download` (builder_link.rs; build_driver::broker): size bytes at data saved as name
+   (longshot-<...>.zip) in the player's Downloads folder (*where 0) or home folder (1), the folder opened when show; the
+   bytes go as a memory file beside the request (Linux) or a temporary file's handle (Windows). 1 saved, the folder in dir
+   (cap bytes), 0 not, -1 no channel to a builder. Any thread but a frame's */
+int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 
 #ifdef __cplusplus
 }

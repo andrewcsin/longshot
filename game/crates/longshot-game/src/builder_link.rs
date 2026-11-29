@@ -31,7 +31,7 @@ pub const LINE_MAX: usize = frame::MESSAGE_MAX;
 #[path = "../../../../builder/crates/build-core/src/frame.rs"]
 pub(crate) mod frame;
 /// The ops the game may send (mod-ops.md, the "Game" column, and the builder's own `restart_to_apply` and `cancel`).
-pub const GAME_OPS: [&str; 16] = [
+pub const GAME_OPS: [&str; 17] = [
     "set_mods",
     "sources",
     "search",
@@ -48,6 +48,7 @@ pub const GAME_OPS: [&str; 16] = [
     "open",
     "trust",
     "perf_send",
+    "save_download",
 ];
 /// How long a blocking call ([`Link::call`]) waits for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(30);
@@ -231,6 +232,11 @@ impl Link {
     /// Sends `op` with `args` (an object): its id, or the game's own refusal ([`check`]), `unknown_op` for an op the
     /// builder did not name, `closed` when the channel is.
     pub fn request(&self, op: &str, args: Value) -> Result<u64, Refusal> {
+        self.request_passing(op, args, None)
+    }
+
+    /// [`Link::request`] with `fd` (Linux) sent beside its one frame (`SCM_RIGHTS`); elsewhere `fd` must be `None`.
+    fn request_passing(&self, op: &str, args: Value, fd: Option<i32>) -> Result<u64, Refusal> {
         {
             let st = self.shared.lock();
             check(op, &args, &st.releases)?;
@@ -253,7 +259,10 @@ impl Link {
         self.shared.lock().pending.insert(id, op.to_owned());
         let sent = {
             let mut w = self.shared.writer.lock().unwrap_or_else(PoisonError::into_inner);
-            write_message(&mut **w, &line)
+            match fd {
+                None => write_message(&mut **w, &line),
+                Some(fd) => send_beside(&line, fd),
+            }
         };
         if sent.is_err() {
             self.shared.lock().pending.remove(&id);
@@ -270,7 +279,12 @@ impl Link {
 
     /// [`Link::call`], waiting up to `wait` for the answer.
     pub fn call_for(&self, op: &str, args: Value, wait: Duration) -> Result<Value, Refusal> {
-        let id = self.request(op, args)?;
+        self.call_passing(op, args, None, wait)
+    }
+
+    /// [`Link::call_for`] with `fd` beside the request ([`Link::request_passing`]).
+    fn call_passing(&self, op: &str, args: Value, fd: Option<i32>, wait: Duration) -> Result<Value, Refusal> {
+        let id = self.request_passing(op, args, fd)?;
         let mut st = self.shared.lock();
         st.calls.insert(id);
         let deadline = std::time::Instant::now() + wait;
@@ -441,6 +455,13 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
         "trust" if a.len() != 3 || ["id", "key", "value"].iter().any(|k| !a.get(*k).is_some_and(Value::is_string)) => {
             return refused("trust takes id, key and value alone, three strings".into());
         }
+        "save_download"
+            if !a.get("name").is_some_and(Value::is_string)
+                || a.get("show").is_some_and(|v| !v.is_boolean())
+                || a.keys().any(|k| !["name", "show", "handle"].contains(&k.as_str())) =>
+        {
+            return refused("save_download takes name, show (and on Windows handle) alone".into());
+        }
         "perf_send" if a.len() != 1 || !a.get("path").is_some_and(Value::is_string) => {
             return refused("perf_send takes path alone, a summary's file".into());
         }
@@ -533,6 +554,159 @@ pub unsafe extern "C" fn game_builder_perf_send(path: *const core::ffi::c_char) 
     }
 }
 
+/// The channel's socket (Linux; -1 none), for a request with an fd beside it.
+#[cfg(unix)]
+static SOCK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// `msg` sent as one frame on the channel's socket with `fd` beside it (Linux; the caller holds the writer's lock, so
+/// no other frame comes between). A message longer than one frame is refused.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn send_beside(msg: &str, fd: i32) -> std::io::Result<()> {
+    let sock = SOCK.load(std::sync::atomic::Ordering::Acquire);
+    let Some(frame) = frame::put(frame::BUILDER_JSON, 0, msg.as_bytes()) else {
+        return Err(std::io::Error::other("one frame at most"));
+    };
+    if sock < 0 {
+        return Err(std::io::Error::other("no socket"));
+    }
+    let mut iov = libc::iovec { iov_base: frame.as_ptr() as *mut libc::c_void, iov_len: frame.len() };
+    let mut ctl = [0u64; 4];
+    // SAFETY: a zeroed msghdr is a valid empty one; every pointer set below outlives the sendmsg call; the control
+    // message is written with the kernel's macros inside ctl, which holds one descriptor's.
+    let w = unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        m.msg_iov = &raw mut iov;
+        m.msg_iovlen = 1;
+        m.msg_control = ctl.as_mut_ptr().cast();
+        m.msg_controllen = libc::CMSG_SPACE(core::mem::size_of::<libc::c_int>() as u32) as _;
+        let c = libc::CMSG_FIRSTHDR(&raw const m);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(core::mem::size_of::<libc::c_int>() as u32) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>(), fd);
+        libc::sendmsg(sock, &raw const m, libc::MSG_NOSIGNAL)
+    };
+    if w == frame.len() as isize { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+#[cfg(not(unix))]
+fn send_beside(_msg: &str, _fd: i32) -> std::io::Result<()> {
+    Err(std::io::Error::other("no fd travels beside a frame here"))
+}
+
+/// The builder's `save_download` (build_driver::broker): `size` bytes at `data` saved as `name` (a name of Longshot's,
+/// `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
+/// game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
+/// the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
+/// channel to a builder. `host/broker.h` `hos_broker_save_download`, any thread but a frame's.
+///
+/// # Safety
+///
+/// `name` is null or a NUL-terminated string; `data` points at `size` readable bytes (or `size` is 0); `dir` is null
+/// or points at `cap` writable bytes; `where_` is null or points at a writable c_int.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_builder_save_download(
+    name: *const core::ffi::c_char,
+    data: *const core::ffi::c_void,
+    size: usize,
+    show: core::ffi::c_int,
+    dir: *mut core::ffi::c_char,
+    cap: usize,
+    where_: *mut core::ffi::c_int,
+) -> core::ffi::c_int {
+    let Some(l) = link() else { return -1 };
+    if name.is_null() || (data.is_null() && size > 0) || size > 64 << 20 {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    let Ok(name) = unsafe { core::ffi::CStr::from_ptr(name) }.to_str() else { return 0 };
+    let bytes: &[u8] = if size == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's contract: size readable bytes at data.
+        unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) }
+    };
+    let Some(file) = download_file(bytes) else { return 0 };
+    #[cfg(not(windows))]
+    let args = json!({ "name": name, "show": show != 0 });
+    #[cfg(windows)]
+    let args = {
+        use std::os::windows::io::AsRawHandle;
+        json!({ "name": name, "show": show != 0, "handle": file.as_raw_handle() as usize as u64 })
+    };
+    #[cfg(unix)]
+    let fd = {
+        use std::os::fd::AsRawFd;
+        Some(file.as_raw_fd())
+    };
+    #[cfg(not(unix))]
+    let fd = None;
+    let r = l.call_passing("save_download", args, fd, CALL_WAIT);
+    drop(file);
+    match r {
+        Ok(v) => {
+            let folder = v.get("dir").and_then(Value::as_str).unwrap_or_default();
+            if !dir.is_null() && cap > folder.len() {
+                // SAFETY: the caller's contract: cap writable bytes at dir; len + 1 <= cap.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(folder.as_ptr(), dir.cast::<u8>(), folder.len());
+                    *dir.add(folder.len()) = 0;
+                }
+            }
+            if !where_.is_null() {
+                let w = v.get("where").and_then(Value::as_u64).unwrap_or(0);
+                // SAFETY: the caller's contract.
+                unsafe { *where_ = core::ffi::c_int::from(w == 1) };
+            }
+            1
+        }
+        Err(r) if r.code == "mod_tooling_missing" => -1,
+        Err(r) => {
+            host_sys::log::info(&format!("save_download: not saved ({}: {})", r.code, r.text));
+            0
+        }
+    }
+}
+
+/// The download's bytes in a file of the game's own: Linux a memory file; Windows a temporary file that goes when its
+/// last handle closes (the builder's copy included).
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn download_file(bytes: &[u8]) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: a plain call with a NUL-terminated name; the descriptor is owned by the File below.
+    let fd = unsafe { libc::memfd_create(c"longshot-download".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: fd is new and owned by nothing else.
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    f.write_all(bytes).ok()?;
+    Some(f)
+}
+#[cfg(windows)]
+fn download_file(bytes: &[u8]) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // (FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, shared for delete so the builder's copy may hold it; the
+    // container's own temp folder)
+    let path = std::env::temp_dir().join(format!("longshot-download-{}-{:x}.zip", std::process::id(), rand_tick()));
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .attributes(0x100)
+        .custom_flags(0x0400_0000)
+        .share_mode(0x7)
+        .open(path)
+        .ok()?;
+    f.write_all(bytes).ok()?;
+    Some(f)
+}
+#[cfg(windows)]
+fn rand_tick() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
 static LINK: OnceLock<Option<Link>> = OnceLock::new();
 
 /// The run's channel to its builder, opened once (`game_init`): the ends the host claimed at the start, `hello` said.
@@ -542,6 +716,10 @@ pub fn start() -> Option<&'static Link> {
         let (rd, wr) = host_sys::builder::take_ends()?;
         // (the builder is the game: its end closing means it ended, and the game ends with it, its saves already
         // written as nn_fs writes them)
+        #[cfg(unix)]
+        if let Ok(fd) = i32::try_from(rd) {
+            SOCK.store(fd, std::sync::atomic::Ordering::Release);
+        }
         let opened = ends(rd, wr).and_then(|(r, w)| {
             Link::connect_then(r, w, || {
                 host_sys::log::info("the builder ended: the game ends with it");

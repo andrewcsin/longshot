@@ -47,11 +47,8 @@ enum {
                                   of the broker's (host/broker_net_frame.h, docs/dev/reference/broker-net.md) */
     BROKER_DBUS_PROXY = 8,     /* (the game's channel only) -> the path of the broker's filtered session bus socket
                                   (host/broker_dbus.c), the same at every ask; BROKER_E_NONE when there is no bus */
-    BROKER_PERF_SEND = 9,      /* a performance summary (fd, a plain file; Windows: its path) -> i32 HTTP status; to the
-                                  stamp's perf_reports= */
-    BROKER_SAVE_DOWNLOAD = 10, /* u8 show, the file's name; the file (fd; Windows: broker_win_download_put) -> u8 where (0
-                                  Downloads, 1 the home folder), u8 0, the folder it was saved in: copied there, the folder
-                                  opened when show (broker_download_reply_put) */
+    BROKER_PERF_SEND = 9,      /* retired: the builder's `perf_send` (build_driver::broker); a broker answers BROKER_E_NONE */
+    BROKER_SAVE_DOWNLOAD = 10, /* retired: the builder's `save_download` (build_driver::broker); a broker answers BROKER_E_NONE */
     BROKER_TRUST = 11,         /* retired: the builder's `trust` (build_driver::broker); a broker answers BROKER_E_NONE */
     BROKER_PADS = 12,         /* Windows only: bounded controller snapshot and motor commands (pad_broker.h) */
     BROKER_FILE = 13,         /* Windows only: a file of the sandbox's roots opened, listed, made, removed or renamed for the
@@ -111,51 +108,6 @@ static inline size_t broker_frame_put(uint8_t *out, size_t cap, uint16_t type, c
     return BROKER_HEADER + n;
 }
 
-/* ---- a file saved in the player's Downloads folder ---- */
-#define BROKER_DOWNLOAD_MAX (64u << 20)
-#define BROKER_DOWNLOAD_NAME_MAX 64u
-#define BROKER_DOWNLOADS_MAX 16
-/* A name the broker saves under: "longshot-" then letters, digits, '-', '_' and '.', ending ".zip", no "..", at most
-   BROKER_DOWNLOAD_NAME_MAX (the Insert menu's longshot-pipelines-<date>.zip) */
-static inline int broker_download_name_ok(const char *name, size_t n) {
-    if (n < 13 || n > BROKER_DOWNLOAD_NAME_MAX || strlen(name) != n || strncmp(name, "longshot-", 9) || strcmp(name + n - 4, ".zip") ||
-        strstr(name, ".."))
-        return 0;
-    for (size_t i = 0; i < n; i++) {
-        const char c = name[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return 0;
-    }
-    return 1;
-}
-/* user-dirs.dirs' XDG_DOWNLOAD_DIR (text, the file's contents) with $HOME as home, as gpu/vk/pipeline_share.h reads it: 1
-   with the folder in out; 0 when it has none, it is not whole, has a "..", or is the home folder itself */
-static inline int broker_xdg_download_dir(const char *text, const char *home, char *out, size_t cap) {
-    for (const char *line = text; line && *line;) {
-        const char *end = strchr(line, '\n');
-        const size_t n = end ? (size_t)(end - line) : strlen(line);
-        size_t k = 0;
-        while (k < n && (line[k] == ' ' || line[k] == '\t')) k++;
-        if (n - k >= 16 && !strncmp(line + k, "XDG_DOWNLOAD_DIR", 16)) {
-            const char *q0 = (const char *)memchr(line, '"', n), *q1 = NULL;
-            for (const char *p = line + n; p > line; p--)
-                if (p[-1] == '"') { q1 = p - 1; break; }
-            if (!q0 || !q1 || q1 <= q0) return 0;
-            const char *v = q0 + 1;
-            const size_t vn = (size_t)(q1 - v);
-            const int w = vn >= 5 && !strncmp(v, "$HOME", 5) ? snprintf(out, cap, "%s%.*s", home, (int)(vn - 5), v + 5)
-                                                             : snprintf(out, cap, "%.*s", (int)vn, v);
-            if (w < 0 || (size_t)w >= cap) return 0;
-            size_t len = (size_t)w, hl = strlen(home);
-            while (len > 1 && out[len - 1] == '/') out[--len] = 0;
-            while (hl > 1 && home[hl - 1] == '/') hl--;
-            if (!len || out[0] != '/' || (len == hl && !strncmp(out, home, hl)) || strstr(out, "/..")) return 0;
-            return 1;
-        }
-        line = end ? end + 1 : NULL;
-    }
-    return 0;
-}
-
 /* ---- Windows: what travels in a message instead of beside it ---- */
 static inline void broker_handle_put(uint8_t *p, uint64_t h) { broker_put32(p, (uint32_t)h), broker_put32(p + 4, (uint32_t)(h >> 32)); }
 static inline uint64_t broker_handle_get(const uint8_t *p) { return broker_le32(p) | (uint64_t)broker_le32(p + 4) << 32; }
@@ -182,55 +134,6 @@ static inline int broker_win_read_result(int ok, unsigned long err, size_t n, si
     return broker_frame_parse(buf, n, n >= cap, replies, f);
 }
 
-/* A path in a request's payload (Windows' performance summary): 1 with it NUL-terminated in out, 0 when it
-   is not one (empty, cap bytes or more, or holding a NUL) */
-static inline int broker_win_path_take(const uint8_t *payload, size_t n, char *out, size_t cap) {
-    if (!n || n >= cap || memchr(payload, 0, n)) return 0;
-    memcpy(out, payload, n), out[n] = 0;
-    return 1;
-}
-/* BROKER_SAVE_DOWNLOAD's payload on Windows: u8 show (0 or 1), u8 the name's length, the name (broker_download_name_ok), then
-   the path (UTF-8) of the file the client wrote in its own temp folder, which the broker opens as the client. Its length, 0
-   when the name is not one of Longshot's, the path is empty or holds a NUL, or it does not fit */
-static inline size_t broker_win_download_put(uint8_t *out, size_t cap, int show, const char *name, const char *path) {
-    const size_t k = name ? strlen(name) : 0, pl = path ? strlen(path) : 0;
-    if (!broker_download_name_ok(name ? name : "", k) || !pl || pl > BROKER_URL_MAX || 2 + k + pl > cap ||
-        2 + k + pl > BROKER_PAYLOAD_MAX)
-        return 0;
-    out[0] = (uint8_t)!!show, out[1] = (uint8_t)k;
-    memcpy(out + 2, name, k);
-    memcpy(out + 2 + k, path, pl);
-    return 2 + k + pl;
-}
-/* It taken apart by the broker: BROKER_OK with *show, name (NUL-terminated, name_cap > BROKER_DOWNLOAD_NAME_MAX) and path;
-   BROKER_E_FRAME for a payload that is not one (show not 0 or 1, a length past the payload, no path, a NUL, a path of
-   path_cap bytes or more); BROKER_E_POLICY for a name not Longshot's */
-static inline int broker_win_download_take(const uint8_t *p, size_t n, int *show, char *name, size_t name_cap, char *path,
-                                           size_t path_cap) {
-    if (n < 3 || p[0] > 1) return BROKER_E_FRAME;
-    const size_t k = p[1];
-    if (2 + k >= n || k >= name_cap || memchr(p + 2, 0, k)) return BROKER_E_FRAME;
-    memcpy(name, p + 2, k), name[k] = 0;
-    if (!broker_win_path_take(p + 2 + k, n - 2 - k, path, path_cap)) return BROKER_E_FRAME;
-    if (!broker_download_name_ok(name, k)) return BROKER_E_POLICY;
-    *show = p[0];
-    return BROKER_OK;
-}
-/* The download's answer's data after the result, both systems: u8 where (0 Downloads, 1 the home folder), u8 0, the folder.
-   Put: its length (0 when it does not fit); take: 1 with *where and the folder (NUL-terminated), 0 when it is not one */
-static inline size_t broker_download_reply_put(uint8_t *out, size_t cap, int where, const char *dir) {
-    const size_t k = dir ? strlen(dir) : 0;
-    if (!k || 2 + k > cap || 2 + k > BROKER_PAYLOAD_MAX - 4) return 0;
-    out[0] = (uint8_t)!!where, out[1] = 0;
-    memcpy(out + 2, dir, k);
-    return 2 + k;
-}
-static inline int broker_download_reply_take(const uint8_t *data, size_t n, int *where, char *dir, size_t cap) {
-    if (n < 3 || data[0] > 1 || data[1] || n - 2 >= cap || memchr(data + 2, 0, n - 2)) return 0;
-    *where = data[0];
-    memcpy(dir, data + 2, n - 2), dir[n - 2] = 0;
-    return 1;
-}
 
 #ifdef __linux__
 #include <errno.h>

@@ -16,6 +16,12 @@
 //!   at most 1 MiB directly in the game folder's `perf_pending/` (an organized folder's `diagnostics/perf_pending/`),
 //!   read without following a link and posted from the builder's own copy. One at a time and [`PERF_SENDS_MAX`] a run
 //!   (`busy`); `none` when the stamp names no address. Answers `{"status": <HTTP status, 0 none>}`.
+//! - `save_download` `{"name": "longshot-<...>.zip", "show": bool}` (Windows: and `"handle"`, the file's handle in the
+//!   game): a file of the game's saved in the player's Downloads folder (else the home folder: `"where": 1`), the folder
+//!   opened after when `show`. The bytes come as a file the game made, never a path: Linux, a memory file beside the
+//!   request's frame; Windows, a handle the builder duplicates out of the game's process. A name of Longshot's only
+//!   ([`download_name_ok`]), at most 64 MiB, written to `<name>.new` made fresh (never through a link) then renamed;
+//!   one every 2 s and [`DOWNLOADS_MAX`] a run (`busy`). Answers `{"where": 0 | 1, "dir": "<folder>"}`.
 
 use crate::channel::OpError;
 use serde_json::{Value, json};
@@ -45,6 +51,24 @@ pub const PERF_SENDS_MAX: usize = 64;
 /// The largest summary `perf_send` posts.
 const PERF_MAX: u64 = 1 << 20;
 
+/// The downloads `save_download` saves a run, at most.
+pub const DOWNLOADS_MAX: usize = 16;
+/// The largest download.
+const DOWNLOAD_MAX: u64 = 64 << 20;
+/// The least time between two downloads.
+const DOWNLOAD_EVERY: Duration = Duration::from_secs(2);
+
+/// A name `save_download` saves under: `longshot-`, then letters, digits, `-`, `_` and `.`, ending `.zip`, no `..`, at
+/// most 64 bytes (host/broker_frame.h's `broker_download_name_ok`).
+#[must_use]
+pub fn download_name_ok(name: &str) -> bool {
+    (13..=64).contains(&name.len())
+        && name.starts_with("longshot-")
+        && name.ends_with(".zip")
+        && !name.contains("..")
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+
 /// The ops' state for one run of the game.
 #[derive(Default)]
 pub struct Broker {
@@ -52,6 +76,8 @@ pub struct Broker {
     trusted: Mutex<usize>,
     /// (`perf_send`: one at a time, and how many went)
     perf: Mutex<(bool, usize)>,
+    /// (`save_download`: when the last was, and how many went)
+    downloads: Mutex<(Option<Instant>, usize)>,
     copies: Mutex<Copies>,
 }
 
@@ -329,6 +355,71 @@ impl Broker {
         self.perf.lock().unwrap_or_else(|p| p.into_inner()).0 = false;
     }
 
+    /// `save_download`: see the module's text. `passed` holds what the game handed beside its request.
+    pub fn save_download(&self, passed: &build_core::channel::Passed, args: &Value) -> Result<Value, OpError> {
+        let refused = |why: &str| Err(OpError::new("refused", why));
+        // (Linux: the fd beside this request's frame, taken whatever the answer, so no later request finds it)
+        #[cfg(unix)]
+        let file = passed.take_fd().map(std::fs::File::from);
+        let Some(name) = args.get("name").and_then(Value::as_str) else {
+            return Err(OpError::new("bad_args", "save_download takes args.name and args.show"));
+        };
+        let show = args.get("show").and_then(Value::as_bool).unwrap_or(false);
+        let allowed = if cfg!(windows) { 3 } else { 2 };
+        if args.as_object().is_some_and(|a| a.len() > allowed || a.keys().any(|k| !["name", "show", "handle"].contains(&k.as_str())))
+        {
+            return Err(OpError::new("bad_args", "save_download takes name, show (and on Windows handle) alone"));
+        }
+        if !download_name_ok(name) {
+            return refused("not a name of Longshot's (longshot-<...>.zip)");
+        }
+        #[cfg(windows)]
+        let file = args.get("handle").and_then(Value::as_u64).and_then(|h| handle_of_game(passed, h));
+        let Some(mut file) = file else { return refused("no file came with the request") };
+        match file.metadata() {
+            Ok(m) if m.is_file() && m.len() <= DOWNLOAD_MAX => {}
+            _ => return refused("not a plain file of at most 64 MiB"),
+        }
+        {
+            let mut d = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
+            if d.1 >= DOWNLOADS_MAX || d.0.is_some_and(|t| t.elapsed() < DOWNLOAD_EVERY) {
+                return Err(OpError::new("busy", "one download every 2 s, 16 a run"));
+            }
+            *d = (Some(Instant::now()), d.1 + 1);
+        }
+        let dir = build_assets::share::downloads_dir();
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(OpError::new("none", "no Downloads or home folder"));
+        }
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+        let at = dir.join(name);
+        let part = dir.join(format!("{name}.new"));
+        // (a save that stopped halfway; a link is removed, not followed)
+        let _ = std::fs::remove_file(&part);
+        let written = (|| -> std::io::Result<()> {
+            use std::io::{Read, Seek};
+            let mut out = create_new_nofollow(&part)?;
+            file.rewind()?;
+            let n = std::io::copy(&mut (&mut file).take(DOWNLOAD_MAX + 1), &mut out)?;
+            if n > DOWNLOAD_MAX {
+                return Err(std::io::Error::other("longer than 64 MiB"));
+            }
+            out.sync_all()?;
+            drop(out);
+            std::fs::rename(&part, &at)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&part);
+            return Err(OpError::new("failed", format!("the file could not be saved ({e})")));
+        }
+        if show {
+            // (the folder it went into: a folder, so the file manager, never a program)
+            let _ = crash::desk::open(&shown(&dir));
+        }
+        let where_ = u8::from(home.is_some_and(|h| h == dir));
+        Ok(json!({ "where": where_, "dir": shown(&dir) }))
+    }
+
     /// A new file's name in the builder's own folder (made at the first, private): `ext` its extension.
     fn own_file(&self, ext: &str) -> Option<PathBuf> {
         let mut c = self.copies.lock().unwrap_or_else(|p| p.into_inner());
@@ -401,6 +492,51 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir(dir)
 }
 
+/// A new file at `p` (none there before; never through a link).
+fn create_new_nofollow(p: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW).mode(0o644);
+    }
+    o.open(p)
+}
+
+/// Windows: the handle `value` of the game's process (the one `passed` names) duplicated into the builder, as a file.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn handle_of_game(passed: &build_core::channel::Passed, value: u64) -> Option<std::fs::File> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
+    let pid = passed.pid.load(std::sync::atomic::Ordering::SeqCst);
+    // (a handle's value fits 32 bits, its two low bits 0: host/broker_frame.h broker_handle_take)
+    if pid == 0 || value == 0 || value > 0xffff_ffff || value & 3 != 0 {
+        return None;
+    }
+    // SAFETY: plain calls; the process handle is owned below and closed with it.
+    let game = unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, pid) };
+    if game.is_null() {
+        return None;
+    }
+    // SAFETY: game is a handle this function opened and owns.
+    let game = unsafe { OwnedHandle::from_raw_handle(game) };
+    let mut mine: HANDLE = std::ptr::null_mut();
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the source is the game's handle value, duplicated read-only into this process (a handle of the game's
+    // that is not a file fails metadata's is_file check after).
+    let ok = unsafe {
+        DuplicateHandle(game.as_raw_handle(), value as HANDLE, GetCurrentProcess(), &mut mine, 0, 0, DUPLICATE_SAME_ACCESS)
+    };
+    if ok == 0 || mine.is_null() {
+        return None;
+    }
+    // SAFETY: mine is a new handle of this process's, owned by the File from now.
+    Some(std::fs::File::from(unsafe { OwnedHandle::from_raw_handle(mine) }))
+}
+
 #[cfg(unix)]
 fn open_nofollow(p: &Path) -> Option<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -455,6 +591,20 @@ fn dir_same(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_download_takes_a_name_of_longshots_and_a_file_beside_it() {
+        assert!(download_name_ok("longshot-pipelines-2026-11-20.zip"));
+        for bad in ["pipelines.zip", "longshot-../x.zip", "longshot-a/b.zip", "longshot-x.exe", "longshot-a b.zip", "longshot-.zi"] {
+            assert!(!download_name_ok(bad), "{bad}");
+        }
+        let b = Broker::default();
+        let passed = build_core::channel::Passed::default();
+        let ask = |n: &str| json!({"name": n, "show": false});
+        assert_eq!(b.save_download(&passed, &ask("evil.exe")).unwrap_err().code, "refused");
+        assert_eq!(b.save_download(&passed, &ask("longshot-a.zip")).unwrap_err().code, "refused", "no file came");
+        assert_eq!(b.save_download(&passed, &json!({"name": "longshot-a.zip", "path": "/etc"})).unwrap_err().code, "bad_args");
+    }
 
     #[test]
     fn perf_send_takes_a_summary_of_perf_pending_alone() {

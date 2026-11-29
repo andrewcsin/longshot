@@ -99,9 +99,6 @@ def source_contract():
         "windows_stop.c": ["TerminateProcess(GetCurrentProcess(), 0);",
                            "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);"],
         "posix/win32_posix.c": ["_exit((int)code);", "ExitProcess(code);"],  # platform implementations
-        # the sandbox's broker (the game's executable started again, not the game): a failed RevertToSelf is fatal; the
-        # others end a child process it or the sandbox started, not this one
-        "broker_windows.c": ["ExitProcess(3);"],
         # the confined game that cannot read what it needs ends before the log: SBXW_NEED_EXIT
         "sandbox_windows.c": ["TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);"],
     }
@@ -118,7 +115,6 @@ def source_contract():
             calls.append(match.group())
             exempt = rel == "hos_thread.c" or rel == "posix/win32_posix.c" or (
                 rel == "windows_stop.c" and match.group() == "TerminateProcess(GetCurrentProcess(), STOP_TIMEOUT_EXIT);") or (
-                rel == "broker_windows.c" and match.group() == "ExitProcess(3);") or (
                 match.group() in ("TerminateProcess(GetCurrentProcess(), SBXW_PROBE_EXIT);",
                                   "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT);")) or (
                 match.group().startswith("TerminateProcess(") and not match.group().startswith("TerminateProcess(GetCurrentProcess(),"))

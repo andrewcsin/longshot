@@ -11,16 +11,10 @@ running:
   own crash window's send and systemd scope until 2026-11-24, reserved: named in no enum, served by neither broker, never
   reused;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): BROKER_OPEN answered
-  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); BROKER_TRUST and BROKER_PERF_SEND
-  answered BROKER_E_NONE too (the builder's `trust` and `perf_send`); a net channel for the game's channel
+  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); BROKER_TRUST, BROKER_PERF_SEND and
+  BROKER_SAVE_DOWNLOAD answered BROKER_E_NONE too (the builder's `trust`, `perf_send` and `save_download`); a net channel for the game's channel
   only, one at a time, served by mods' network engine on a thread of the broker's (its HELLO answered), and another once
-  it closed, when host/broker_net.c is in the tree (else BROKER_E_NONE); a file
-  saved in the player's Downloads folder (user-dirs.dirs' or ~/Downloads) under a name of Longshot's only, never over a
-  link, the folder opened after, one every 2 s; the names and the user-dirs.dirs reading themselves;
-- the Windows broker's messages, which name a file instead of handing it beside the message (host/broker_windows.c,
-  shared code here): a path payload taken (empty, a NUL, too long refused); a download's request put and taken back (show,
-  the name, the path), a name not Longshot's refused on both sides, a show past 1, a name's length past the payload, no
-  path and a NUL refused as frames; the download's answer (where, the folder) put and taken, and broken answers refused;
+  it closed, when host/broker_net.c is in the tree (else BROKER_E_NONE);
 - MkwVkHost's version 51: the broker's three functions, then versions 54's, 55's and 56's, in the struct and in
   host/rx_backend.c's table (tests/vk_host_members.py: together, in version order);
 
@@ -66,9 +60,7 @@ static int failed;
 
 /* host/broker.c's, built with HOS_BROKER_TEST */
 int net_channel(int c);
-int save_download(const uint8_t *payload, size_t n, int fd, char *dir, size_t cap, int *where);
 void hos_broker_test_setup(const char *game_dir);
-void hos_broker_test_open_again(void);
 void hos_broker_test_game_channel(int c);
 /* (game/game.h's readers, the game side's Rust in the game: stand-ins) */
 int game_mod_id_valid(const char *id) { (void)id; return 0; }
@@ -81,17 +73,12 @@ char *game_folder_manifest(const char *dir, int *found) { (void)dir; if (found) 
 void game_free(void *p) { free(p); }
 int game_builder_open(const char *what) { (void)what; return -1; }
 int game_builder_perf_send(const char *path) { (void)path; return -1; }
+int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
+    (void)name, (void)data, (void)size, (void)show, (void)dir, (void)cap, (void)where;
+    return -1;
+}
 /* (host/broker_net.c's: the build's system mods' ipc patterns; none here) */
 int game_system_ipc(int i, const char **pattern) { (void)i, (void)pattern; return 0; }
-static char last_run[8192];
-static int runs;
-pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out) {
-    (void)in, (void)out;
-    size_t n = (size_t)snprintf(last_run, sizeof last_run, "%s", path);
-    for (int i = 1; argv[i] && n < sizeof last_run; i++) n += (size_t)snprintf(last_run + n, sizeof last_run - n, " %s", argv[i]);
-    runs++;
-    return 4242;
-}
 
 static size_t raw(uint8_t *b, unsigned type, unsigned flags, unsigned len, size_t body) {
     b[0] = (uint8_t)type, b[1] = (uint8_t)(type >> 8), b[2] = (uint8_t)flags, b[3] = (uint8_t)(flags >> 8);
@@ -207,7 +194,6 @@ static void socketpair_frames(void) {
 
 /* host/broker.c's own handlers, over a game folder made in game_dir */
 static void broker_c(const char *game_dir) {
-    char path[4096];
     hos_broker_test_setup(game_dir);
     /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
     CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
@@ -245,113 +231,11 @@ static void broker_c(const char *game_dir) {
     CHECK("broker a net channel again once the last closed", again >= 0);
     if (again >= 0) close(again);
 #endif
-    /* a file saved in Downloads */
-    char where_dir[4096];
-    int where = -1;
-    const char zipdata[] = "PK\3\4 a zip";
-    const int mf = memfd_create("t", 0);
-    write(mf, zipdata, sizeof zipdata);
-    uint8_t req[80];
-    const char *good = "longshot-pipelines-2026-11-20.zip";
-    req[0] = 1;
-    memcpy(req + 1, good, strlen(good));
-    runs = 0;
-    CHECK("broker a download saved", save_download(req, 1 + strlen(good), mf, where_dir, sizeof where_dir, &where) == BROKER_OK &&
-                                     where == 0 && strstr(where_dir, "/home/Downloads") && runs == 1 && strstr(last_run, "xdg-open "));
-    snprintf(path, sizeof path, "%s/%s", where_dir, good);
-    struct stat zs;
-    CHECK("broker the download's bytes", stat(path, &zs) == 0 && zs.st_size == (off_t)sizeof zipdata);
-    CHECK("broker one download every 2 s", save_download(req, 1 + strlen(good), mf, where_dir, sizeof where_dir, &where) == BROKER_E_BUSY);
-    hos_broker_test_open_again();
-    snprintf(path, sizeof path, "%s/%s.new", where_dir, good);
-    symlink("/etc/passwd-not-here", path);   /* (a link where the part file goes: removed, not followed) */
-    req[0] = 0;
-    runs = 0;
-    CHECK("broker a download over a link's place, the folder not opened", save_download(req, 1 + strlen(good), mf, where_dir,
-                                                                          sizeof where_dir, &where) == BROKER_OK && runs == 0);
-    hos_broker_test_open_again();
-    const char *bad_names[] = {"pipelines.zip", "longshot-../x.zip", "longshot-a/b.zip", "longshot-x.exe", "longshot-a b.zip",
-                               "longshot-.zip.desktop", NULL};
-    int refused = 1;
-    for (int i = 0; bad_names[i]; i++) {
-        memcpy(req + 1, bad_names[i], strlen(bad_names[i]));
-        refused &= save_download(req, 1 + strlen(bad_names[i]), mf, where_dir, sizeof where_dir, &where) == BROKER_E_POLICY;
-    }
-    CHECK("broker only Longshot's names", refused);
-    memcpy(req + 1, good, strlen(good));
-    CHECK("broker a download of no file", save_download(req, 1 + strlen(good), -1, where_dir, sizeof where_dir, &where) == BROKER_E_POLICY);
-    close(mf);
-}
-
-static void downloads_text(void) {
-    char out[512];
-    CHECK("xdg the Downloads line", broker_xdg_download_dir("# x\nXDG_DOWNLOAD_DIR=\"$HOME/TÃ©lÃ©chargements\"\n", "/home/p", out, sizeof out) &&
-                                    !strcmp(out, "/home/p/TÃ©lÃ©chargements"));
-    CHECK("xdg an absolute folder", broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl/\"", "/home/p", out, sizeof out) && !strcmp(out, "/data/dl"));
-    CHECK("xdg the home itself is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", "/home/p", out, sizeof out));
-    CHECK("xdg a relative folder is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"dl\"", "/home/p", out, sizeof out));
-    CHECK("xdg a .. is none", !broker_xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/../x\"", "/home/p", out, sizeof out));
-    CHECK("xdg no line", !broker_xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"\n", "/home/p", out, sizeof out));
-    CHECK("names", broker_download_name_ok("longshot-pipelines-2026-11-20.zip", 33) && !broker_download_name_ok("longshot-a.zi", 13) &&
-                   !broker_download_name_ok("longshot-a.zip\0x", 16));
-}
-
-static void windows_messages(void) {
-    char path[64], name[BROKER_DOWNLOAD_NAME_MAX + 1], longp[BROKER_URL_MAX + 2];
-    const uint8_t p1[] = "C:\\Users\\p\\x.json";
-    CHECK("win path taken", broker_win_path_take(p1, sizeof p1 - 1, path, sizeof path) && !strcmp(path, (const char *)p1));
-    CHECK("win path empty", !broker_win_path_take(p1, 0, path, sizeof path));
-    CHECK("win path with a NUL", !broker_win_path_take((const uint8_t *)"a\0b", 3, path, sizeof path));
-    CHECK("win path too long for its buffer", !broker_win_path_take(p1, sizeof p1 - 1, path, 8));
-    static uint8_t req[BROKER_PAYLOAD_MAX + 64];
-    const char *tmp = "C:\\Users\\p\\AppData\\Roaming\\Longshot\\temp\\longshot-download-1-1.tmp";
-    const size_t n = broker_win_download_put(req, sizeof req, 1, "longshot-pipelines-2026-11-20.zip", tmp);
-    CHECK("win download put", n == 2 + 33 + strlen(tmp) && req[0] == 1 && req[1] == 33);
-    int show = -1;
-    CHECK("win download taken back", broker_win_download_take(req, n, &show, name, sizeof name, path, sizeof path) == BROKER_E_FRAME);
-    char wide[512];
-    CHECK("win download taken back whole", broker_win_download_take(req, n, &show, name, sizeof name, wide, sizeof wide) == BROKER_OK &&
-                                               show == 1 && !strcmp(name, "longshot-pipelines-2026-11-20.zip") && !strcmp(wide, tmp));
-    CHECK("win download put: a name not Longshot's", !broker_win_download_put(req, sizeof req, 0, "evil.exe", tmp) &&
-                                                         !broker_win_download_put(req, sizeof req, 0, "longshot-..\\x.zip", tmp));
-    CHECK("win download put: no path", !broker_win_download_put(req, sizeof req, 0, "longshot-a.zip", ""));
-    memset(longp, 'a', sizeof longp - 1), longp[sizeof longp - 1] = 0;
-    CHECK("win download put: a path past BROKER_URL_MAX", !broker_win_download_put(req, sizeof req, 0, "longshot-a.zip", longp));
-    CHECK("win download put: no room", !broker_win_download_put(req, 20, 0, "longshot-a.zip", tmp));
-    uint8_t bad[80];
-    size_t k = broker_win_download_put(bad, sizeof bad, 0, "longshot-a.zip", "C:\\t.tmp");
-    bad[0] = 2;
-    CHECK("win download take: show past 1", broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
-    bad[0] = 0, bad[1] = 200;
-    CHECK("win download take: a name's length past the payload",
-          broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
-    bad[1] = 14;
-    CHECK("win download take: no path", broker_win_download_take(bad, 2 + 14, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
-    bad[k - 2] = 0;
-    CHECK("win download take: a NUL in the path", broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
-    bad[k - 2] = 'm', memcpy(bad + 2, "longshot-a.exe", 14);
-    CHECK("win download take: a name not Longshot's is policy", broker_win_download_take(bad, k, &show, name, sizeof name, wide, sizeof wide) ==
-                                                                   BROKER_E_POLICY);
-    CHECK("win download take: short", broker_win_download_take(bad, 2, &show, name, sizeof name, wide, sizeof wide) == BROKER_E_FRAME);
-    uint8_t back[600];
-    int where = -1;
-    const size_t m = broker_download_reply_put(back, sizeof back, 1, "C:\\Users\\p");
-    CHECK("download reply put and taken", m == 2 + 10 && broker_download_reply_take(back, m, &where, wide, sizeof wide) && where == 1 &&
-                                              !strcmp(wide, "C:\\Users\\p"));
-    CHECK("download reply: no folder", !broker_download_reply_put(back, sizeof back, 0, "") && !broker_download_reply_take(back, 2, &where, wide, sizeof wide));
-    back[1] = 1;
-    CHECK("download reply: its second byte is 0", !broker_download_reply_take(back, m, &where, wide, sizeof wide));
-    back[1] = 0, back[0] = 7;
-    CHECK("download reply: where is 0 or 1", !broker_download_reply_take(back, m, &where, wide, sizeof wide));
-    back[0] = 0;
-    CHECK("download reply: the folder past the buffer", !broker_download_reply_take(back, m, &where, wide, 5));
 }
 
 int main(int argc, char **argv) {
-    windows_messages();
     framing();
     socketpair_frames();
-    downloads_text();
     if (argc > 1) broker_c(argv[1]);
     return failed;
 }
@@ -425,7 +309,7 @@ def main():
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 70:
+    if len(lines) < 40:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
     print("PASS: %d checks of the broker's framing, its JSON and its rules for what it opens, "
           "sends and saves" % len(lines))

@@ -11,16 +11,13 @@
      BROKER_E_NONE);
    - (the trust file's narrowing: the builder's `trust`, build_driver::broker)
    - (a performance summary: the builder's `perf_send`, build_driver::broker)
-   - a download (the Insert menu's Save my pipeline list): a file the client wrote in its own temp folder, opened as the
-     client, at most 64 MiB, copied under a name of Longshot's (longshot-<...>.zip) into the player's Downloads folder
-     (the shell's, else the profile folder) as <name>.new made fresh, never through a link, then renamed; the folder then
-     opened when asked; one every 2 s and 16 a run;
+   - (a download: the builder's `save_download`, which duplicates the game's file handle out of its process)
    - controllers: one session of up to eight SDL gamepads, bounded snapshots and sensor/motor commands
      (pad_broker.h); no paths, device handles, raw reports, keyboard or mouse access.
    The session bus's filter is Linux's (BROKER_DBUS_PROXY is not served: hos_broker_dbus_proxy says
    HOS_BROKER_NOT_ON_WINDOWS).
    Only the game is served: the builder gave it the pipes' other ends, in its handle list alone, and told this process its
-   id. A file a request names is opened as the game (its token, impersonated).
+   id.
 
    The client's side (the confined game) is here too: hos_broker_launch connects to the pipe
    LONGSHOT_BROKER_HANDLES names (the ends of the pipes the builder made). */
@@ -32,14 +29,13 @@
 #include <objbase.h>
 #include <sddl.h>
 #include <shellapi.h>
-#include <shlobj.h>   /* (SHGetKnownFolderPath: the Downloads folder) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "broker.h"
-#include "../game/game.h"    /* (game_builder_open: the builder's `open`, over the game's channel) */
+#include "../game/game.h"    /* (game_builder_*: the builder's ops, over the game's channel) */
 #include "broker_frame.h"
 #include "broker_grants.h"   /* (where the mods' own mod.json are: each network grant is held to its mod's) */
 /* (mods' network: the engine's files come with it, game/DESIGN.md "The together step's network and IPC"; without them no net
@@ -308,54 +304,10 @@ int hos_broker_perf_send(const char *path) {
     free(full);
     return r;
 }
-/* The bytes written to a file of this process's own temp folder (the confined game's TEMP: the user folder's temp\, which
-   the container may write), made new: its whole path (UTF-8, malloc'd), NULL when it could not be written */
-static char *temp_copy(const void *data, size_t size) {
-    wchar_t dir[MAX_PATH + 1], file[MAX_PATH + 64];
-    const DWORD k = GetTempPathW(MAX_PATH + 1, dir);
-    if (!k || k > MAX_PATH) return NULL;
-    static volatile LONG seq;
-    _snwprintf(file, MAX_PATH + 64, L"%lslongshot-download-%lu-%lu.tmp", dir, (unsigned long)GetCurrentProcessId(),
-               (unsigned long)InterlockedIncrement(&seq));
-    file[MAX_PATH + 63] = 0;
-    HANDLE h = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, NULL);
-    if (h == INVALID_HANDLE_VALUE) return NULL;
-    int ok = 1;
-    for (size_t at = 0; ok && at < size;) {
-        DWORD w = 0;
-        const DWORD chunk = (DWORD)(size - at > (1u << 20) ? (1u << 20) : size - at);
-        ok = WriteFile(h, (const uint8_t *)data + at, chunk, &w, NULL) && w == chunk;
-        at += w;
-    }
-    ok = CloseHandle(h) && ok;
-    char *path = ok ? utf8_of(file) : NULL;
-    if (!path) DeleteFileW(file);
-    return path;
-}
-
+/* (the builder saves it: the `save_download` op of the game's channel, game/game.h game_builder_save_download, which
+   hands it a temporary file's handle the builder duplicates out of this process) */
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
-    if (dir && cap) dir[0] = 0;
-    if (where) *where = 0;
-    if (!hos_broker_running()) return -1;
-    const size_t k = name ? strlen(name) : 0;
-    if (!k || k > BROKER_DOWNLOAD_NAME_MAX || size > BROKER_DOWNLOAD_MAX || (size && !data)) return 0;
-    /* (the file's bytes in a file the game may write, which the broker reads as the game: nothing it could not read itself) */
-    char *path = temp_copy(data, size);
-    if (!path) return 0;
-    uint8_t req[BROKER_PAYLOAD_MAX], back[BROKER_PAYLOAD_MAX];
-    const size_t m = broker_win_download_put(req, sizeof req, show, name, path);
-    size_t n = 0;
-    const int r = m ? request(BROKER_SAVE_DOWNLOAD, req, m, back, sizeof back - 1, &n, 10000) : BROKER_E_FRAME;
-    wchar_t *w = wide_of(path);
-    if (w) DeleteFileW(w);
-    free(w), free(path);
-    if (r < 0) return hos_broker_running() ? 0 : -1;
-    char got[BROKER_PAYLOAD_MAX];
-    int at = 0;
-    if (r != BROKER_OK || !broker_download_reply_take(back, n, &at, got, sizeof got)) return 0;
-    if (where) *where = at;
-    if (dir && cap && strlen(got) < cap) memcpy(dir, got, strlen(got) + 1);
-    return 1;
+    return game_builder_save_download(name, data, size, show, dir, cap, where);
 }
 
 /* a handle the broker made in this process, from a reply's data: its value (an int: Windows' handles are 32 bits), -1 none */
@@ -383,9 +335,6 @@ static Client clients[CHANNELS_MAX];
 static BfileRate file_rate;
 static volatile LONG live_clients, live_net;
 static HANDLE game_process;
-static SRWLOCK download_lock = SRWLOCK_INIT;
-static int downloads;
-static ULONGLONG saved_at;
 
 static void reply(HANDLE c, uint16_t type, int result, const void *data, size_t n) {
     uint8_t buf[BROKER_PAYLOAD_MAX];
@@ -454,124 +403,6 @@ static int net_channel(Client *cl, HANDLE *in_client) {
 #endif
 }
 
-/* ---- a file the client names ---- */
-/* the file the client names, opened as the client: its handle, or INVALID_HANDLE_VALUE */
-static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {
-    (void)pipe;   /* (its client end is the builder's making: the game's own token is the one taken) */
-    HANDLE token = NULL;
-    if (!OpenProcessToken(game_process, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &token)) return INVALID_HANDLE_VALUE;
-    const BOOL as_game = ImpersonateLoggedOnUser(token);
-    CloseHandle(token);
-    if (!as_game) return INVALID_HANDLE_VALUE;
-    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (!RevertToSelf()) ExitProcess(3);   /* (never go on as the confined client) */
-    return f;
-}
-/* A file the client names (a request's path), opened as the client: its handle, its size and whether it is a plain file on a
-   disk (not a folder, a link or a device); INVALID_HANDLE_VALUE when the path is not one or cannot be opened */
-static HANDLE client_file(Client *cl, const uint8_t *payload, size_t n, int *regular, long long *size) {
-    char path[SBXW_PATH_MAX];
-    *regular = 0, *size = 0;
-    if (!broker_win_path_take(payload, n, path, sizeof path)) return INVALID_HANDLE_VALUE;
-    wchar_t *w = wide_of(path);
-    HANDLE f = w ? open_as_client(cl->pipe, w) : INVALID_HANDLE_VALUE;
-    free(w);
-    BY_HANDLE_FILE_INFORMATION info;
-    const int have = f != INVALID_HANDLE_VALUE && GetFileType(f) == FILE_TYPE_DISK && GetFileInformationByHandle(f, &info);
-    *regular = have && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE));
-    *size = have ? (long long)info.nFileSizeHigh << 32 | info.nFileSizeLow : 0;
-    return f;
-}
-
-/* ---- a download ---- */
-/* The player's Downloads folder, as the shell names it (FOLDERID_Downloads), else the profile folder (*where 1): 1 with it in
-   out (UTF-8) and its wide form in wout */
-static int downloads_dir(char *out, size_t cap, wchar_t *wout, size_t wcap, int *where) {
-    static const GUID downloads_id = {0x374de290, 0x123f, 0x4565, {0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b}};
-    PWSTR known = NULL;
-    *where = 0;
-    int ok = 0;
-    if (SHGetKnownFolderPath(&downloads_id, 0, NULL, &known) == S_OK && known && wcslen(known) < wcap) {
-        const DWORD at = GetFileAttributesW(known);
-        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) wcscpy(wout, known), ok = 1;
-    }
-    CoTaskMemFree(known);
-    if (!ok) {
-        const DWORD k = GetEnvironmentVariableW(L"USERPROFILE", wout, (DWORD)wcap);
-        const DWORD at = k && k < wcap ? GetFileAttributesW(wout) : INVALID_FILE_ATTRIBUTES;
-        ok = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
-        *where = 1;
-    }
-    char *u = ok ? utf8_of(wout) : NULL;
-    ok = u && strlen(u) < cap;
-    if (ok) snprintf(out, cap, "%s", u);
-    free(u);
-    return ok;
-}
-/* A file the client wrote (named by its path, opened as the client) saved under its name in the player's Downloads folder,
-   the folder then opened when asked: BROKER_OK with *where and the folder in dir, else why not. Only a name of Longshot's
-   (broker_download_name_ok), never over a link or a file there (<name>.new made fresh, then renamed over the name), at most
-   BROKER_DOWNLOAD_MAX, BROKER_DOWNLOADS_MAX a run and one every 2 s */
-static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where);
-static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {
-    char name[BROKER_DOWNLOAD_NAME_MAX + 1], path[SBXW_PATH_MAX];
-    int show = 0, regular = 0;
-    long long size = 0;
-    const int parsed = broker_win_download_take(payload, n, &show, name, sizeof name, path, sizeof path);
-    if (parsed != BROKER_OK) return parsed;
-    const size_t k = strlen(name);
-    HANDLE f = client_file(cl, payload + 2 + k, n - 2 - k, &regular, &size);
-    if (f == INVALID_HANDLE_VALUE || !regular || size < 0 || (unsigned long long)size > BROKER_DOWNLOAD_MAX) {
-        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        return BROKER_E_POLICY;
-    }
-    AcquireSRWLockExclusive(&download_lock);
-    const ULONGLONG t = GetTickCount64();
-    const int busy = downloads >= BROKER_DOWNLOADS_MAX || (saved_at && t - saved_at < 2000);
-    if (!busy) saved_at = t, downloads++;
-    ReleaseSRWLockExclusive(&download_lock);
-    wchar_t wdir[MAX_PATH * 4];
-    if (busy) return CloseHandle(f), BROKER_E_BUSY;
-    /* (from here a save that fails gives its count back: only one made uses up the run's) */
-    const int r = save_counted(f, size, name, dir, cap, wdir, show, where);
-    if (r != BROKER_OK) {
-        AcquireSRWLockExclusive(&download_lock);
-        downloads--;
-        ReleaseSRWLockExclusive(&download_lock);
-    }
-    return r;
-}
-static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where) {
-    if (!downloads_dir(dir, cap, wdir, MAX_PATH * 4, where)) return CloseHandle(f), BROKER_E_NONE;
-    wchar_t *wname = wide_of(name), wpath[MAX_PATH * 4 + 80], wpart[MAX_PATH * 4 + 90];
-    if (!wname) return CloseHandle(f), BROKER_E_FAILED;
-    _snwprintf(wpath, MAX_PATH * 4 + 80, L"%ls\\%ls", wdir, wname);
-    _snwprintf(wpart, MAX_PATH * 4 + 90, L"%ls.new", wpath);
-    wpath[MAX_PATH * 4 + 79] = 0, wpart[MAX_PATH * 4 + 89] = 0;
-    free(wname);
-    DeleteFileW(wpart);   /* (a save that stopped halfway; a link is removed, not followed) */
-    HANDLE w = CreateFileW(wpart, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (w == INVALID_HANDLE_VALUE) return CloseHandle(f), BROKER_E_FAILED;
-    enum { CHUNK = 1 << 16 };
-    uint8_t *buf = (uint8_t *)malloc(CHUNK);
-    int ok = buf != NULL;
-    for (long long at = 0; ok && at < size;) {
-        DWORD r = 0, wr = 0;
-        ok = ReadFile(f, buf, CHUNK, &r, NULL) && r > 0 && WriteFile(w, buf, r, &wr, NULL) && wr == r;
-        at += r;
-    }
-    free(buf);
-    ok = CloseHandle(w) && ok;
-    CloseHandle(f);
-    ok = ok && MoveFileExW(wpart, wpath, MOVEFILE_REPLACE_EXISTING);
-    if (!ok) return DeleteFileW(wpart), BROKER_E_FAILED;
-    if (show) {   /* (the folder it went into: a folder, so the file manager, never a program) */
-        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        ShellExecuteW(NULL, L"open", wdir, NULL, NULL, SW_SHOWNORMAL);
-    }
-    return BROKER_OK;
-}
-
 /* client_is_ours already checked the job and AppContainer. Only the game image
    gets the controller capability, including its in-job relaunch of the same exe.
    Use the process handles held by the broker throughout the check. */
@@ -623,7 +454,7 @@ static DWORD WINAPI client_thread(void *arg) {
             uint8_t back[8];
             broker_put32(back, BROKER_VERSION);
             broker_put32(back + 4, (1u << BROKER_HELLO) |
-                                       (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) | (1u << BROKER_SAVE_DOWNLOAD) |
+                                       (BROKER_HAS_NET ? 1u << BROKER_NET_CHANNEL : 0u) |
                                        (game_client ? 1u << BROKER_PADS : 0u) |
                                        (bfw_root_count() ? 1u << BROKER_FILE : 0u));
             reply(cl->pipe, f.type, BROKER_OK, back, 8);
@@ -641,15 +472,7 @@ static DWORD WINAPI client_thread(void *arg) {
             break;
         case BROKER_OPEN: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `open` now) */
         case BROKER_PERF_SEND: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `perf_send` now) */
-        case BROKER_SAVE_DOWNLOAD: {
-            char dir[SBXW_PATH_MAX];
-            int where = 0;
-            dir[0] = 0;
-            r = save_download(cl, f.payload, f.length, dir, sizeof dir, &where);
-            n = r == BROKER_OK ? broker_download_reply_put(out, BROKER_PAYLOAD_MAX - 4, where, dir) : 0;
-            reply(cl->pipe, f.type, r == BROKER_OK && !n ? BROKER_E_FAILED : r, out, n);
-            break;
-        }
+        case BROKER_SAVE_DOWNLOAD: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `save_download` now) */
         case BROKER_TRUST: reply(cl->pipe, f.type, BROKER_E_NONE, NULL, 0); break;   /* (the builder's `trust` now) */
         case BROKER_FILE:
             r = bfw_serve(cl->process, &file_rate, f.payload, f.length, out, BROKER_PAYLOAD_MAX, &n);

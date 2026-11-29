@@ -549,29 +549,17 @@ def test_source():
     check(sandbox_start.index("BROKER_WIN_SERVE_ENV") < sandbox_start.index("sbxw_decide(") and
           "!in_app_container()" in sandbox_start, "the broker's mode only outside a container")
 
-    # (the broker: the handles the builder gave, one thread each; the game's token taken to open what it names)
+    # (the broker: the handles the builder gave, one thread each)
     main_ = block(broker, "int hos_broker_win_main(int argc, char **argv) {")
     check("BROKER_WIN_SERVE_ENV" in main_ and "sbxw_handle_parse(" in main_ and "HANDLE_FLAG_INHERIT, 0" in main_ and
           main_.index("hos_sandbox_broker_plan(") < main_.index("take_game()") < main_.index("CreateThread("),
           "the broker serves the builder's handles, after its plan and once it has the game's process")
-    opened = block(broker, "static HANDLE open_as_client(HANDLE pipe, const wchar_t *path) {")
-    check(opened.index("ImpersonateLoggedOnUser(") < opened.index("CreateFileW(") < opened.index("RevertToSelf()") and
-          "ExitProcess" in opened, "a file the client names is opened as the game, and the broker reverts at once")
-    check(broker.count("ImpersonateLoggedOnUser(") == 1 and "ImpersonateNamedPipeClient(" not in broker,
-          "impersonation in one place, open_as_client")
+    check("ImpersonateLoggedOnUser(" not in broker and "ImpersonateNamedPipeClient(" not in broker,
+          "the broker never acts as the game: what the game names is the builder's (its save_download)")
     slot = block(broker, "static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {")
     check("BROKER_WIN_HANDLES_ENV" in slot and "InterlockedExchange(&taken[slot], 1)" in slot and "HANDLE_FLAG_INHERIT, 0" in slot,
           "the game takes each of its pipe ends once, from the builder's handles, kept from what it starts")
-    named = block(broker, "static HANDLE client_file(Client *cl, const uint8_t *payload, size_t n, int *regular, long long *size) {")
-    check("open_as_client(cl->pipe" in named and "FILE_ATTRIBUTE_REPARSE_POINT" in named and "FILE_TYPE_DISK" in named,
-          "a file a client names (a download) is opened as the client, a plain file on a disk")
-    save = block(broker, "static int save_download(Client *cl, const uint8_t *payload, size_t n, char *dir, size_t cap, int *where) {")
-    save += block(broker, "static int save_counted(HANDLE f, long long size, const char *name, char *dir, size_t cap, wchar_t *wdir, int show, int *where) {")
-    check("broker_win_download_take(" in save and "client_file(" in save and "CREATE_NEW" in save and
-          "FILE_FLAG_OPEN_REPARSE_POINT" in save and save.index("DeleteFileW(wpart)") < save.index("CreateFileW(wpart") <
-          save.index("MoveFileExW(wpart, wpath") and "BROKER_DOWNLOADS_MAX" in save,
-          "a download: a name of Longshot's, read as the client, <name>.new made fresh (never through a link), renamed over")
-    # (the reply's buffer is the call's own: the game's channel and the side channel each hold only their own lock)
+    # (the reply's buffer is the call's own: each channel holds only its own lock)
     req = block(broker, "static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type,")
     req_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", req[req.index("{"):], flags=re.S)   # (the body, its comments out)
     check(not re.search(r"\bstatic\b", req_code), "request_in keeps nothing static: each call reads its reply into a buffer of its own")

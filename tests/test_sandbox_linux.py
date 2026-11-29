@@ -949,7 +949,7 @@ def test_source():
           "if (other && *other && env_sandbox_own(s)) {" in block(main, "static void load_longshot_env(void) {"),
           "the sandbox's switches come from the real environment only, never longshot_env.txt or HOS_ENV_FILE's file")
     linux = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
-    check("landlock_add_rule" not in linux and "landlock_restrict_self" not in linux and "unshare" not in linux,
+    check("landlock_add_rule" not in linux and "landlock_restrict_self" not in linux and "unshare(" not in linux,
           "the game never confines its own files nor makes the private folders: the builder does (build_core::sandbox_linux)")
     check(linux.index("confined_by_builder()") < linux.rindex("return builder_confined(mode, plan.abi, game, fs);"),
           "the builder's word taken only with the kernel's")

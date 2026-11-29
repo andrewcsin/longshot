@@ -1255,12 +1255,6 @@ mod os {
         // builder_link's slots.rs types and its version.
         const VERSION: u32 = 1;
         const HELLO: u16 = 1;
-        const T_OPEN: u16 = 4;
-        const T_NET_CHANNEL: u16 = 7;
-        const T_DBUS_PROXY: u16 = 8;
-        const T_PERF_SEND: u16 = 9;
-        const T_SAVE_DOWNLOAD: u16 = 10;
-        const T_TRUST: u16 = 11;
         const T_PADS: u16 = 12;
         const T_FILE: u16 = 13;
 
@@ -1363,10 +1357,7 @@ mod os {
                             }
                             sent
                         }
-                        // (the builder's ops over the game's channel now)
-                        T_OPEN | T_NET_CHANNEL | T_DBUS_PROXY | T_PERF_SEND | T_SAVE_DOWNLOAD | T_TRUST => {
-                            reply(&mut pipe, ty, result::NONE, &[])
-                        }
+                        // (any other type is unknown: the builder's other ops go over the game's channel)
                         _ => reply(&mut pipe, ty, if p.is_empty() { result::POLICY } else { result::FRAME }, &[]),
                     };
                     if !sent {

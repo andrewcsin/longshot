@@ -2681,7 +2681,7 @@ std::vector<CapturedSubmit> frame_submits;
 uint64_t frame_first_value = 0;
 std::atomic<uint64_t> replayed_hold{0};             // (0: none)
 
-void bench_replay(const CapturedSubmit& submit) {
+void bench_replay(const CapturedSubmit& submit, Texture* hash_tex = nullptr) {
     const uint64_t value = pushed.load();   // (reached already: no slot waits on it)
     rec_value_now = value;
     ub_first_of_recording = ub_updates.size();

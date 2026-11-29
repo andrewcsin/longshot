@@ -18249,6 +18249,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             dump_image(cmd, dump_written()[i].tex, dump_written()[i].level, 0, what);
         }
 }
+}
 
 int turf_stats(MkwVkTurfStats* out) {
     if (!sim_turf_pools_on()) return 0;

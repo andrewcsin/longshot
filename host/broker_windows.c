@@ -434,7 +434,6 @@ static int take_game(void) {
    the broker's roots) and says it on stdout for the builder (which grants the ACLs that stay and starts the game),
    takes the game's id on stdin, then serves the four connections, one thread each, until the game has ended and every
    client with it. Its exit code: 0, or 1 when a step failed (stdout said which) */
-int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }   /* (no `--broker` argument on Windows) */
 int hos_broker_win_main(int argc, char **argv) {
     int hos_sandbox_broker_plan(int argc, char **argv, char *game_dir, size_t cap);   /* (host/sandbox_windows.c) */
     char game_dir[SBXW_PATH_MAX];

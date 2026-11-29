@@ -920,8 +920,8 @@ def test_game_told():
 def test_source():
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     linux_main = main[main.rindex("int main(int argc, char **argv) {"):]
-    check(linux_main.index("hos_broker_main(argc, argv)") < linux_main.index("game_mod_tool(argc, argv)"),
-          "the broker's main is main()'s first call")
+    check("hos_broker_main" not in main and "--broker" not in main,
+          "no broker process: the game's program is never started as one (the builder serves what it did)")
     start = linux_main.index("hos_sandbox_start(argc, argv) < 0")
     check(linux_main.index("user_dir_early(argc, argv);") < start, "the user folder chosen (its move done) before the sandbox")
     check(start < linux_main.index("hos_display_init();") and start < linux_main.index("CreateThread("),

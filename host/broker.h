@@ -1,24 +1,20 @@
-/* (longshot) The network broker (host/broker.c, docs/dev/reference/sandbox.md#the-broker): a small process the game starts before it
-   confines itself (host/sandbox_linux.c), which keeps what the confined game cannot have: sending a
-   performance summary, opening a link or a folder on the desktop. The game asks it over a channel of its own
-   (host/broker_frame.h has the messages). Linux: host/broker.c, a process of its own over socket pairs. Windows:
-   host/broker_windows.c, the game's program started unconfined by the builder beside the confined game, over pipe
-   pairs the builder made: it serves the same calls.
-
-   Mods' network and local IPC (spec 9.4, host/broker_net.h) are served by the broker too, on a channel of its own (BROKER_NET_CHANNEL). */
+/* (longshot) What the confined game cannot have itself (docs/dev/reference/sandbox.md#the-broker): links opened, a performance
+   summary sent, a download saved and mods' network are the builder's, over the game's channel (game/game.h game_builder_*).
+   Linux: host/broker.c, those calls alone; no broker process. Windows: host/broker_windows.c, the same calls, and a broker
+   process the builder starts beside the confined game for the player's files (BROKER_FILE) and the pads (BROKER_PADS), over
+   pipe pairs the builder made (host/broker_frame.h has the messages). */
 #pragma once
 #include <stddef.h>
 
-/* (the game, before the sandbox) the broker started, or the one a restart handed down adopted (LONGSHOT_BROKER_FD): 1 running.
-   game_dir: the game folder, with or without its separator; the broker reads its longshot_version.txt itself */
+/* (the game, before the sandbox) mods' network routed to the builder (bnet_use_broker), and on Windows the broker's
+   connection made: 1 the builder (Linux) or the broker (Windows) serves the game. game_dir: unused (the builder knows it) */
 int hos_broker_launch(const char *game_dir);
-/* main()'s first call: the broker's own work and its exit code (`longshot-game --broker <fd> <game folder>`), -1 for anything else */
-int hos_broker_main(int argc, char **argv);
-/* whether this process holds a channel to a broker; whether that broker is a restart's (this process is confined already) */
+#ifdef _WIN32
+/* whether this process holds a channel to the Windows broker; whether it was handed down (always: the builder made it) */
 int hos_broker_running(void);
 int hos_broker_adopted(void);
-/* (a restart, host/hos_relaunch.c) envp with LONGSHOT_BROKER_FD=<the channel> added, the channel kept across execve: malloc'd
-   (its strings envp's and one of its own), or envp itself when there is no broker */
+#endif
+/* (a restart, host/hos_relaunch.c) envp as it is: nothing to hand down, the builder holds it all */
 char **hos_broker_exec_env(char **envp);
 
 /* a https:// link (under the addresses the builder allows) or a folder or text file of the game folder's logs/ and

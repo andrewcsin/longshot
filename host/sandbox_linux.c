@@ -290,14 +290,13 @@ static void private_status(int abi) {
 }
 
 /* Left to the game, whether or not the builder confined its files (fs: the kernel says it did, at Landlock ABI abi):
-   the broker the builder started adopted, the session bus through its filter, and the seccomp filter, which a restart
+   mods' network routed to the builder, the session bus's address unset behind the private folders, and the seccomp filter, which a restart
    has already (a network socket refused) */
 static int builder_confined(int mode, int abi, const char *game, int fs) {
-    const int broker = getenv("LONGSHOT_BROKER_FD") ? hos_broker_launch(game) : 0;
+    hos_broker_launch(game);   /* (mods' network routed to the builder: its channel opens with the game, game_init) */
     if (fs) say("sandbox: files and folders confined by the builder (Landlock ABI %d)", abi);
     else say("sandbox: files and folders not confined: the builder did not confine the game (its log says why)");
-    say(broker ? "sandbox: the broker the builder started runs (mods' network and local IPC, links and folders opened go through it)"
-               : "sandbox: no broker: no mods' network or local IPC or links from inside the sandbox");
+    say("sandbox: mods' network and local IPC, links, logs, downloads and performance summaries go through the builder");
     private_status(fs ? abi : 0);
     const int hidden = priv.status == SBX_PRIVATE_OK;
     if (hidden) say("sandbox: the private folders hold (made by the builder): the session bus and the user's other local "

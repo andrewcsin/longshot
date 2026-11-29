@@ -1528,11 +1528,6 @@ static void driver_env_choose(void) {
 }
 int main(int argc, char **argv) {
 #ifndef __EMSCRIPTEN__
-    {   /* (longshot) the process sandbox's broker (host/broker.c, `longshot --broker`): first, so it starts nothing of the game */
-        int hos_broker_main(int argc, char **argv);
-        const int broker = hos_broker_main(argc, argv);
-        if (broker >= 0) return broker;
-    }
 #endif
     {   /* (longshot) --version, --help and `longshot mod` (which points at the builder's mod tools): game/game.h
            game_mod_tool, in Rust: first, so it starts nothing of the game. -1: not the tools' command line, the game starts */

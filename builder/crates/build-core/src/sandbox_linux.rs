@@ -11,8 +11,8 @@
 //!   ([`crate::private_folders`]: a user and mount namespace, made before Landlock, which forbids a mount once in
 //!   place) come first in the same child. The game no longer confines itself: when anything here fails, its files
 //!   stay open and the game adds only its seccomp filter (a player's script then waits).
-//! - **The broker**: a confined game cannot start an unconfined one, so the builder starts it (`<game> --broker 3
-//!   <game folder>`, without `LD_PRELOAD`), and hands the game its end (`LONGSHOT_BROKER_FD`, the restart's adoption).
+//! - **No broker process**: what the confined game cannot do itself (mods' network, links, downloads, summaries, the
+//!   trust file) is the builder's, over the game's channel (build_driver::broker, build_driver::net).
 //!   The session bus is not the game's at all: the builder holds the screen saver off and tells GameMode itself
 //!   ([`crate::session_bus`]).
 //!
@@ -1128,13 +1128,11 @@ fn private_tmp() -> Option<PathBuf> {
     (m.is_dir() && m.uid() == uid).then_some(dir)
 }
 
-/// The confinement of one game start: the ruleset, the broker the builder started, and the variables the game is
-/// given. Dropped once the game has ended: the broker ended.
+/// The confinement of one game start: the ruleset and the variables the game is given. Dropped once the game has
+/// ended.
 pub struct Confinement {
     /// (held open until the child has restricted itself to it: its number is in the child's pre_exec)
     _ruleset: std::os::fd::OwnedFd,
-    game_end: Option<std::os::fd::OwnedFd>,
-    broker: Option<std::process::Child>,
     on: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The ABI applied.
     pub abi: i32,
@@ -1267,14 +1265,6 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
         "sandbox: the game confined by the builder: Landlock ABI {abi}, {added} rules ({missing} paths not there)"
     ));
 
-    // (the broker, outside the confinement: its end at 3, the game's handed by number)
-    let (broker, game_end) = match start_broker(&program, &input, env) {
-        Ok((b, g)) => (Some(b), Some(g)),
-        Err(e) => {
-            notes.push(format!("sandbox: the broker could not be started ({e}): no mods' network or local IPC"));
-            (None, None)
-        }
-    };
     let mut vars = vec![BY_BUILDER_VAR];
     let mut changed = Vec::new();
     cmd.env(BY_BUILDER_VAR, abi.to_string());
@@ -1295,13 +1285,8 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
         cmd.env("TMPDIR", t);
         vars.push("TMPDIR");
     }
-    if let Some(g) = &game_end {
-        cmd.env("LONGSHOT_BROKER_FD", g.as_raw_fd().to_string());
-        vars.push("LONGSHOT_BROKER_FD");
-    }
     let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let child_on = on.clone();
-    let hand = game_end.as_ref().map_or(-1, AsRawFd::as_raw_fd);
     // SAFETY: the closure runs in the child between fork and exec and makes only async-signal-safe system calls
     // (fcntl, prctl, landlock_restrict_self) on copied integers and an atomic read; it allocates nothing.
     unsafe {
@@ -1313,9 +1298,6 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             if let Some(p) = &private {
                 p.enter()?;
             }
-            if hand >= 0 && libc::fcntl(hand, libc::F_SETFD, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -1326,7 +1308,7 @@ fn prepare(cmd: &mut std::process::Command, env: &Env, args: &[OsString], abi: i
             Ok(())
         });
     }
-    Ok(Confinement { _ruleset: ruleset, game_end, broker, on, abi, notes, vars, changed })
+    Ok(Confinement { _ruleset: ruleset, on, abi, notes, vars, changed })
 }
 
 /// Below ABI 9, the private folders planned and tried in a throwaway child. `Err`: host/sandbox_plan.h's
@@ -1399,64 +1381,13 @@ fn private_folders(
     Ok(plan)
 }
 
-/// The broker started unconfined: `<program> --broker 3 <game folder>` with its end of a SEQPACKET pair at
-/// fd 3, without LD_PRELOAD (host/broker.c hos_broker_launch's own start). The game's end, close-on-exec, at 10 or above.
-#[allow(unsafe_code)]
-fn start_broker(
-    program: &Path,
-    input: &Input,
-    env: &Env,
-) -> std::io::Result<(std::process::Child, std::os::fd::OwnedFd)> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::process::CommandExt;
-    let mut sv = [0i32; 2];
-    // SAFETY: sv is two writable ints.
-    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: two new descriptors, owned by nothing else.
-    let (game, broker) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
-    // SAFETY: fcntl on a descriptor this function owns; the new one is owned below.
-    let high = unsafe { libc::fcntl(game.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
-    if high < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    drop(game);
-    // SAFETY: as above.
-    let game = unsafe { OwnedFd::from_raw_fd(high) };
-    let game_dir = input.game_dir.clone().unwrap_or_else(|| PathBuf::from("."));
-    let mut c = crate::child::command(program);
-    c.arg0("longshot-broker")
-        .arg("--broker")
-        .arg("3")
-        .arg(&game_dir)
-        .env_clear()
-        .envs(env.iter().filter(|(k, _)| *k != "LD_PRELOAD" && *k != "LONGSHOT_BUILDER_CHANNEL"))
-        .current_dir(&game_dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null()); // (the builder's stdout may be its JSON report)
-    let end = broker.as_raw_fd();
-    // SAFETY: dup2 and fcntl are async-signal-safe; the closure touches only a copied integer.
-    unsafe {
-        c.pre_exec(move || {
-            let r = if end == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(end, 3) };
-            if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
-        });
-    }
-    let child = crate::child::spawn(&mut c)?;
-    drop(broker);
-    Ok((child, game))
-}
-
 impl Confinement {
-    /// The game started: the builder's copy of the game's broker end closed (the broker sees the game's end alone).
-    pub fn started(&mut self) {
-        self.game_end = None;
-    }
+    /// The game started (nothing of the builder's to let go now).
+    pub fn started(&mut self) {}
 
-    /// The confinement taken back before a start that failed with it: `cmd`'s child neither confined nor told so, the
-    /// broker ended. The game's files then stay open (its seccomp alone).
-    pub fn withdraw(mut self, cmd: &mut std::process::Command) {
+    /// The confinement taken back before a start that failed with it: `cmd`'s child neither confined nor told so. The
+    /// game's files then stay open (its seccomp alone).
+    pub fn withdraw(self, cmd: &mut std::process::Command) {
         self.on.store(false, std::sync::atomic::Ordering::Relaxed);
         for v in &self.vars {
             cmd.env_remove(v);
@@ -1464,26 +1395,6 @@ impl Confinement {
         for (k, v) in &self.changed {
             cmd.env(k, v);
         }
-        self.end();
-    }
-
-    fn end(&mut self) {
-        self.game_end = None;
-        if let Some(mut b) = self.broker.take() {
-            // (it ends with the game's end of its channel; a moment for it, then ended)
-            let t = std::time::Instant::now();
-            while matches!(b.try_wait(), Ok(None)) && t.elapsed() < std::time::Duration::from_secs(2) {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            let _ = b.kill();
-            let _ = b.wait();
-        }
-    }
-}
-
-impl Drop for Confinement {
-    fn drop(&mut self) {
-        self.end();
     }
 }
 

@@ -1,4 +1,4 @@
-"""The network broker's messages (host/broker_frame.h; host/broker.c serves them, docs/dev/reference/sandbox.md#the-broker), with no broker
+"""The network broker's messages (host/broker_frame.h; the Windows broker serves them, docs/dev/reference/sandbox.md#the-broker), with no broker
 running:
 
 - the framing: a whole frame parsed; a datagram shorter than a header, a length over the 16 KiB limit, a length that is not
@@ -10,11 +10,8 @@ running:
 - the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), and 5 and 6, the game's
   own crash window's send and systemd scope until 2026-11-24, reserved: named in no enum, served by neither broker, never
   reused;
-- host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): BROKER_OPEN answered
-  BROKER_E_NONE (the builder's `open` now: build_driver::broker's tests); BROKER_TRUST, BROKER_PERF_SEND and
-  BROKER_SAVE_DOWNLOAD answered BROKER_E_NONE too (the builder's `trust`, `perf_send` and `save_download`); its
-  net channel is the builder's (`net_channel`, build_driver::net); with host/broker_net.c in the tree, its address
-  rule's special ranges;
+- (no broker process on Linux: host/broker.c is the builder's ops' shims) with host/broker_net.c in the tree, the
+  in-process engine's address rule's special ranges;
 - MkwVkHost's version 51: the broker's three functions, then versions 54's, 55's and 56's, in the struct and in
   host/rx_backend.c's table (tests/vk_host_members.py: together, in version order);
 
@@ -58,9 +55,6 @@ DRIVER = r"""
 static int failed;
 #define CHECK(name, cond) do { if (cond) printf("ok %s\n", name); else { printf("FAIL %s\n", name); failed = 1; } } while (0)
 
-/* host/broker.c's, built with HOS_BROKER_TEST */
-void hos_broker_test_setup(const char *game_dir);
-void hos_broker_test_game_channel(int c);
 /* (game/game.h's readers, the game side's Rust in the game: stand-ins) */
 int game_mod_id_valid(const char *id) { (void)id; return 0; }
 int game_manifest_net(const char *text, size_t len, const char *id, int system, void (*each)(void *, int, const char *), void *ctx) {
@@ -193,25 +187,24 @@ static void socketpair_frames(void) {
 }
 
 
-/* host/broker.c's own handlers, over a game folder made in game_dir */
-static void broker_c(const char *game_dir) {
-    hos_broker_test_setup(game_dir);
-    hos_broker_test_game_channel(7);
 #ifdef BROKER_TEST_NET
-    {   /* (the address rule's special ranges, and 6to4's embedded IPv4: host/broker_net.c's in-process engine) */
-        int bnet_peer_refused(const char *text, int lan);
-        CHECK("net 192.0.0/24 and 192.88.99/24 are local", bnet_peer_refused("192.0.0.8", 0) && bnet_peer_refused("192.88.99.1", 0));
-        CHECK("net 6to4 of a private address is local", bnet_peer_refused("[2002:c0a8:0101::1]", 0) &&
-                                                        !bnet_peer_refused("2002:cb00:7105::1", 0));
-        CHECK("net a public address is not", !bnet_peer_refused("203.0.113.5", 0) && !bnet_peer_refused("192.0.1.1", 0));
-    }
-#endif
+/* host/broker_net.c's address rule (the in-process engine's, for a game the sandbox does not confine) */
+static void net_rules(void) {
+    int bnet_peer_refused(const char *text, int lan);
+    CHECK("net 192.0.0/24 and 192.88.99/24 are local", bnet_peer_refused("192.0.0.8", 0) && bnet_peer_refused("192.88.99.1", 0));
+    CHECK("net 6to4 of a private address is local", bnet_peer_refused("[2002:c0a8:0101::1]", 0) &&
+                                                    !bnet_peer_refused("2002:cb00:7105::1", 0));
+    CHECK("net a public address is not", !bnet_peer_refused("203.0.113.5", 0) && !bnet_peer_refused("192.0.1.1", 0));
 }
+#endif
 
 int main(int argc, char **argv) {
     framing();
     socketpair_frames();
-    if (argc > 1) broker_c(argv[1]);
+    (void)argc, (void)argv;
+#ifdef BROKER_TEST_NET
+    net_rules();
+#endif
     return failed;
 }
 """
@@ -229,7 +222,7 @@ def main():
         # game side's readers: game/game.h's, stand-ins in the driver. Mods' network engine, host/broker_net.c, when it is
         # in the tree: host/broker.c serves its channel then)
         net = (ROOT / "host/broker_net.h").exists()
-        sources = [str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_grants.c")]
+        sources = [str(src), str(ROOT / "host/broker_grants.c")]
         sources += [str(ROOT / "host/broker_net.c")] if net else []
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", *(["-DBROKER_TEST_NET"] if net else []), "-O1",
                         "-Wall", "-Wextra", "-I", str(ROOT / "host"), *sources, "-o", str(exe), "-pthread", "-ldl"],

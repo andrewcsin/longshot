@@ -11,6 +11,7 @@ import calendar
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -596,7 +597,13 @@ class Sessions(unittest.TestCase):
     @unittest.skipIf(WINDOWS, "a named pipe has no folder")
     def test_the_control_folder_goes_with_the_run_and_stale_ones_are_swept(self):
         rt = self.root / "rt"
-        rt.mkdir()
+        if len(os.fsencode(str(rt))) > 48:
+            # (a runtime folder too long for a socket's path is passed over for /tmp by start_session: a short one
+            # here, as XDG_RUNTIME_DIR is, when this run's temporary folder is long, as a queued run's is)
+            rt = Path(tempfile.mkdtemp(prefix="lsctl-", dir="/tmp"))
+            self.addCleanup(shutil.rmtree, rt, True)
+        else:
+            rt.mkdir()
         old = time.time() - 2 * 24 * 3600
         stale_empty, stale_dead, fresh, busy = (rt / ("hctl-" + n) for n in ("old1", "old2", "new", "kept"))
         for f in (stale_empty, stale_dead, fresh, busy):

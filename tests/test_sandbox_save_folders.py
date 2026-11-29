@@ -48,7 +48,8 @@ def save_dir_rules():
     granted = set(re.findall(r'r\.add_in\(Some\(s\), b"([^"]+)", RW,', linux))
     check(granted == want, "Linux: the profile saves' rules (%s) grant %s, the game writes %s" % (LINUX_RULES, sorted(granted), sorted(want)))
     win = (ROOT / WIN_PLAN).read_text(encoding="utf-8")
-    granted = set(re.findall(r'p\.add_in\(i, saves\.as_deref\(\), "([^"]+)", Access::Write, true,', win))
+    # (a call rustfmt wraps over several lines counts too)
+    granted = set(re.findall(r'p\.add_in\(\s*i,\s*saves\.as_deref\(\),\s*"([^"]+)",\s*Access::Write,\s*true,', win))
     check(granted == want, "Windows: the profile saves' grants (%s) are %s, the game writes %s" % (WIN_PLAN, sorted(granted), sorted(want)))
 
 

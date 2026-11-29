@@ -89,7 +89,7 @@ static unsigned game_thread(void*) {
     if (mode.starts_with("prepare_")) {
         // Authored builder worker: verify actual POSIX main forwards the flag,
         // and let its ordinary completion or no-Vulkan exit reach the caller.
-        require(game_argc == 3 && !std::strcmp(game_argv[2], "--prepare-shaders"), "lost preparation flag");
+        require(game_argc == 3 && !std::strcmp(game_argv[1], "--prepare-shaders"), "lost preparation flag");
         ++prepares;
         if (mode == "prepare_no_vulkan") throw ProcessExit{3};
         return 0;
@@ -164,7 +164,9 @@ int main(int argc, char** argv) {
                 "authored launcher environment failed");
 #endif
         char prepare_flag[] = "--prepare-shaders";
-        char* prepare_argv[] = {argv[0], argv[1], prepare_flag, nullptr};
+        // (the builder's preparation passes --prepare-shaders first: the game takes it as argv[1] alone, so a
+        // flag later on the command line never starts an unconfined run, host/hos_main.c)
+        char* prepare_argv[] = {argv[0], prepare_flag, argv[1], nullptr};
         char romfs_flag[] = "--romfs", user_flag[] = "--user";
         char* path_argv[] = {argv[0], mode == "flag_as_romfs" ? romfs_flag : user_flag, prepare_flag, nullptr};
         const bool preparing = mode.starts_with("prepare_");

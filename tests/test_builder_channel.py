@@ -278,7 +278,12 @@ def sources():
     if "pub const MESSAGE_MAX: usize = 1 << 20;" not in frame:
         raise SystemExit("build_core::frame::MESSAGE_MAX is not BC_LINE_MAX")
     main = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    if '"LONGSHOT_BUILDER_CHANNEL"' not in main:
+    # (refused by name from host/env_own.h's path list, written from build_core::env_own)
+    own = (ROOT / "host" / "env_own.h").read_text(encoding="utf-8")
+    by_name = own[own.index("hos_env_path_by_name[] = {"):]
+    by_name = by_name[:by_name.index("};")]
+    if ('"LONGSHOT_BUILDER_CHANNEL",' not in by_name or '#include "env_own.h"' not in main
+            or "for (const char *const *n = hos_env_path_by_name; *n; n++) names_file |= !strcmp(name, *n);" not in main):
         raise SystemExit("hos_main.c: longshot_env.txt may set LONGSHOT_BUILDER_CHANNEL (it must refuse it)")
 
 

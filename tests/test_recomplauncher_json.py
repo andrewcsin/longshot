@@ -146,7 +146,11 @@ class RecompLauncherJsonTests(unittest.TestCase):
         names = (ROOT / "builder" / "crates" / "build-driver" / "src" / "play.rs").read_text(encoding="utf-8")
         self.assertIn('pub const NAMES: [&str; 2] = ["%s", "%s"];' % tuple(start), names)
         play = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "play.rs").read_text(encoding="utf-8")
-        self.assertIn("pub use build_driver::play::{NAMES, OLD_LINUX_NAME};", play)
+        self.assertIn("pub use build_driver::play::NAMES;", play)
+        # (the old Linux name lives with the release's folder layout now)
+        self.assertIn("pub use release::OLD_LINUX_NAME;", play)
+        release = (ROOT / "builder" / "crates" / "release" / "src" / "lib.rs").read_text(encoding="utf-8")
+        self.assertIn('pub const OLD_LINUX_NAME: &str = "Longshot.x86_64";', release)
         # (its exit statuses, explained: never built, a build, update or start that failed, with its log, and the
         # profile in use by another start, single.rs)
         codes = manifest["exit_codes"]

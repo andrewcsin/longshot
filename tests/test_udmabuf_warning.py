@@ -30,6 +30,7 @@ static void probe(int u) {
 @@CODE@@
 }
 int main(int argc, char **argv) {
+    if (argc != 2) return 2;
     const int errors[] = {EACCES, EPERM, ENOENT, EIO, EACCES};
     const int test = atoi(argv[1]);
     for (int i = 0; i < 2; ++i) {
@@ -40,7 +41,7 @@ int main(int argc, char **argv) {
 }
 '''
     with tempfile.TemporaryDirectory(prefix="udmabuf-warning-") as tmp:
-        c, exe, log = (Path(tmp) / name for name in ("fixture.c", "fixture", "log.txt"))
+        c, exe = (Path(tmp) / name for name in ("fixture.c", "fixture"))
         c.write_text(fixture.replace("@@CODE@@", code), encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
         for case in range(5):

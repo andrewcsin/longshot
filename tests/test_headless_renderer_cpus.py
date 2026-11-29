@@ -16,8 +16,9 @@ must see the process's whole mask, and the thread that loaded it must have it to
 game's thread, as before) must fail: the module then sees the pinned mask. Run on the base, the test fails the same way.
 
 No GPU or game. Linux only (Windows' process mask is the process's whatever its threads'). Needs at least 2 logical
-processors in the process's mask. A cpuset with a processor id above 63 makes it skip (exit 0): win32_posix.c's masks are 64
-bits. python -I -B tests/test_headless_renderer_cpus.py [--cc cc] [--root <checkout>]
+processors in its starting thread's mask. A starting mask with a processor id above 63 makes it skip (exit 0):
+win32_posix.c's masks are 64 bits. A kernel CPU mask wider than 1024 bits fails the first affinity read.
+python -I -B tests/test_headless_renderer_cpus.py [--cc cc] [--root <checkout>]
 """
 import argparse
 import os
@@ -120,7 +121,7 @@ int main(int argc, char **argv) {
             printf("FAIL: the module was loaded on a thread kept off the reserved processor\n");
             return 1;
         }
-        printf("FAIL: the loader's or the module's mask is neither the process's nor the pinned thread's\n");
+        printf("FAIL: the loader's and the module's masks are neither both the process's nor both the pinned thread's\n");
         return 1;
     }
     if (seen_module != all) { printf("FAIL: the module counts the process without the reserved processor\n"); return 1; }

@@ -13,6 +13,12 @@ DLSS-G's most and the clock in the test's hands: it writes auto_dlss_settled, lo
 Streamline, and RX_VK_FG_AUTO_DLSS=0 keeps Auto the renderer's own
 (framegen_auto_dlss_why: 2, the Frame generation by row's reason; 1 where 2x does not fit). No game or GPU is needed.
 
+Where Auto stays the renderer's own because 2x does not fit (the rule's 1), DLSS-G's feature is kept, not let go: making
+it again took 139 to 246 ms on the replay's thread, and letting it go 39 to 69 ms (an RTX 4090, Tracy), a long frame at
+each change of the cap (BeanBot's L2 on #2795). do_present's own line that lets it go (vk_replay.cpp, dlss_fg_idle) is
+compiled here with vk_framegen.cpp's framegen_auto_dlss_keeps: kept at Auto's 1, let go at Off, at a fixed multiplier
+not DLSS-G's, and where DLSS FG makes no frames (the rule's 0).
+
     python -I -B tests/test_framegen_auto_dlss.py [--cxx g++]
 """
 import argparse
@@ -163,6 +169,45 @@ int main(int argc, char** argv) {
 """
 
 
+KEEP_FIXTURE = r"""
+#include <atomic>
+#include <cstdio>
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
+namespace mkwvk {
+std::atomic<int> auto_dlss_settled{-1};   // (framegen_auto_dlss_update's: -1 not Auto, 0 not DLSS FG's, 1, else DLSS-G's M)
+bool made = false;   // (DLSS-G's feature, as vk_dlss.cpp holds it)
+int let_go = 0;
+void dlss_fg_idle() { if (made) made = false, let_go++; }
+// (the swapchain's multiplier: DLSS-G's at Auto's 2x and up; 0 at Off and at Auto the renderer's own)
+int swapchain_framegen() { const int s = auto_dlss_settled.load(); return s >= 2 ? s : 0; }
+/* KEEPS */
+void present_idle() {
+/* IDLE */
+}
+}  // namespace mkwvk
+using namespace mkwvk;
+static void at(int settled) { auto_dlss_settled.store(settled); present_idle(); }
+int main() {
+    made = true;   // (Auto by DLSS FG at 2x: dlss_fg_frames made it)
+    at(2);
+    CHECK(made && let_go == 0);
+    at(1);   // (the cap raised past 2x, held 2 s: Auto the renderer's own, DLSS-G's feature kept for the way back)
+    CHECK(made && let_go == 0);
+    at(1);
+    CHECK(made && let_go == 0);
+    at(2);   // (the cap lowered: DLSS-G again, with the feature it had)
+    CHECK(made && let_go == 0);
+    at(0);   // (DLSS FG makes no frames now: no temporal Upscaler, NGX gave up, NVIDIA Streamline: let go)
+    CHECK(!made && let_go == 1);
+    made = true;
+    at(1);
+    at(-1);   // (Frame generation Off: let go)
+    CHECK(!made && let_go == 2);
+    std::puts("PASS: Auto the renderer's own keeps DLSS-G's feature, Off and DLSS FG making none let it go");
+}
+"""
+
+
 CAP_FIXTURE = r"""
 #include <atomic>
 #include <cstdio>
@@ -226,6 +271,26 @@ def published_cap(menu, cxx, tmp):
         if "publish_fps_cap();" not in block(menu, at):
             raise SystemExit("FAIL: %s does not publish the frame rate cap (publish_fps_cap): menu_fps_cap's readers "
                              "outside menu_mu go on with an old cap" % name)
+
+
+def kept_feature(framegen, replay, cxx, tmp):
+    """do_present's line that lets DLSS-G's feature go, with framegen_auto_dlss_keeps (a stand-in giving false where
+    vk_framegen.cpp has none: the feature let go as before), compiled and run: the feature kept at Auto's 1"""
+    present = block(replay, "void do_present(")
+    idle = [line for line in present.splitlines() if "dlss_fg_idle();" in line and not line.strip().startswith("//")]
+    if len(idle) != 1:
+        raise SystemExit("FAIL: do_present has %d lines that let DLSS-G's feature go (dlss_fg_idle), not one" % len(idle))
+    have = "bool framegen_auto_dlss_keeps() {" in framegen
+    keeps = block(framegen, "bool framegen_auto_dlss_keeps() {") if have else "bool framegen_auto_dlss_keeps() { return false; }"
+    src = Path(tmp) / "auto_dlss_keep.cpp"
+    exe = Path(tmp) / ("auto_dlss_keep.exe" if os.name == "nt" else "auto_dlss_keep")
+    src.write_text(KEEP_FIXTURE.replace("/* KEEPS */", keeps).replace("/* IDLE */", idle[0]), encoding="utf-8")
+    compile_run(cxx, src, exe, tmp)
+    r = subprocess.run([str(exe)], capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    if r.returncode:
+        raise SystemExit(r.stderr.strip() + "\nFAIL: Auto the renderer's own lets DLSS-G's feature go (do_present, "
+                         "dlss_fg_idle): each change of the cap makes it again on the replay's thread, a long frame")
 
 
 def compile_run(cxx, src, exe, tmp):
@@ -295,6 +360,7 @@ def main():
         if r.returncode == 0:
             raise SystemExit("FAIL: the switch's case passes without RX_VK_FG_AUTO_DLSS=0: the fixture proves nothing")
         published_cap((ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8"), args.cxx, tmp)
+        kept_feature(framegen, replay, args.cxx, tmp)
     print("PASS: test_framegen_auto_dlss")
 
 

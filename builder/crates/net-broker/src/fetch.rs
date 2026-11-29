@@ -12,8 +12,14 @@ use crate::policy::{self, Redirect};
 use crate::wire::{EngineMsg, Kind, NetResult};
 use crate::{HEADERS_MAX, MESSAGE_MAX, REDIRECTS, TIMEOUT_DEFAULT_MS};
 
-/// A response's head at most, raw.
-const HEAD_MAX: usize = 256 << 10;
+/// One response's head at most, raw.
+const HEAD_MAX: usize = 16 << 10;
+/// Informational (1xx) responses before the answer at most.
+const INFORMATIONAL_MAX: usize = 4;
+/// The heads of a hop's responses (the 1xx ones and the answer) at most, together.
+const HEADS_MAX: usize = HEAD_MAX * (INFORMATIONAL_MAX + 1);
+/// How long a hop's heads may take at most, from the request sent (within the fetch's own timeout).
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Headers httparse reads of one response at most.
 const HEADERS_COUNT: usize = 256;
 
@@ -118,8 +124,8 @@ impl Rd {
         if paced && !ctx.pace_rx(false) {
             return Err(net::io_result(ctx, &io::Error::other(crate::sock::Closing)));
         }
-        if self.pos > 0 && self.pos == self.buf.len() {
-            self.buf.clear();
+        if self.pos > 0 {
+            self.buf.drain(..self.pos); // (what was used: gone, so the buffer holds only what is left)
             self.pos = 0;
         }
         let mut chunk = [0u8; 16384];
@@ -194,19 +200,31 @@ fn request(ctx: &Ctx, h: &Hop, url: &str, method: &str, send_body: bool, deadlin
     let sent = s.write_all(req.as_bytes()).and_then(|()| s.write_all(body)).and_then(|()| s.flush());
     sent.map_err(|e| net::io_result(ctx, &e))?;
     let mut rd = Rd { s, buf: Vec::new(), pos: 0, eof: false };
-    loop {
-        // (the head, unpaced: the rate is the body's)
+    // (the heads within a timeout of their own and HEADS_MAX together, paced and counted in the mod's rate)
+    rd.s.sock.deadline = Some(deadline.min(Instant::now() + HEAD_TIMEOUT));
+    let mut heads = 0usize;
+    for informational in 0.. {
+        if informational > INFORMATIONAL_MAX {
+            return Err((NetResult::Failed, format!("more than {INFORMATIONAL_MAX} informational (1xx) responses")));
+        }
         let end = loop {
             if let Some(i) = rd.left().windows(4).position(|w| w == b"\r\n\r\n") {
                 break rd.pos + i + 4;
             }
-            if rd.left().len() > HEAD_MAX {
+            if rd.left().len() > HEAD_MAX || heads + rd.left().len() > HEADS_MAX {
                 return Err((NetResult::Failed, "the response's headers are too long".into()));
             }
-            if !rd.fill(ctx, false)? {
+            let had = rd.left().len();
+            if !rd.fill(ctx, true)? {
                 return Err((NetResult::Failed, "the server closed the connection before it answered".into()));
             }
+            ctx.rate_add(false, rd.left().len() - had);
         };
+        let size = end - rd.pos;
+        if size > HEAD_MAX || heads + size > HEADS_MAX {
+            return Err((NetResult::Failed, "the response's headers are too long".into()));
+        }
+        heads += size;
         let mut hs = [httparse::EMPTY_HEADER; HEADERS_COUNT];
         let mut r = httparse::Response::new(&mut hs);
         match r.parse(&rd.buf[rd.pos..end]) {
@@ -251,6 +269,7 @@ fn request(ctx: &Ctx, h: &Hop, url: &str, method: &str, send_body: bool, deadlin
             }
         }
         rd.pos = end;
+        rd.s.sock.deadline = Some(deadline);
         let framing = if status == 204 || status == 304 || status == 101 {
             Framing::None
         } else if chunked {
@@ -262,6 +281,7 @@ fn request(ctx: &Ctx, h: &Hop, url: &str, method: &str, send_body: bool, deadlin
         };
         return Ok(Response { status, headers, location, framing, rd });
     }
+    unreachable!()
 }
 
 impl Response {

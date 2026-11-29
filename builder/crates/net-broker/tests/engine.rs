@@ -504,6 +504,50 @@ fn bodies_past_the_limit_and_chunked_bodies() {
 }
 
 #[test]
+fn informational_responses_and_heads_are_bounded() {
+    let (port, _) = http(|r, t| {
+        let one = b"HTTP/1.1 100 Continue\r\n\r\n";
+        match r.path.as_str() {
+            "/two" => {
+                let _ = t.write_all(one);
+                let _ = t.write_all(b"HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n");
+                respond(t, "200 OK", &[], b"ok");
+            }
+            "/flood" => {
+                // (1xx after 1xx, each split across reads, until the fetch gives up)
+                for _ in 0..100_000 {
+                    if t.write_all(&one[..10]).and_then(|()| t.flush()).is_err() {
+                        return;
+                    }
+                    if t.write_all(&one[10..]).and_then(|()| t.flush()).is_err() {
+                        return;
+                    }
+                }
+            }
+            _ => {
+                let long = "v".repeat(20 << 10);
+                respond(t, "200 OK", &[("X-Long", &long)], b"");
+            }
+        }
+    });
+    let mut h = H::local();
+    let origin = format!("https://a.test:{port}");
+    h.grant(1, true, std::slice::from_ref(&origin));
+    h.get(1, 1, &format!("{origin}/two"));
+    assert_eq!(h.all(1)[1], EngineMsg::Data { binary: true, data: b"ok".to_vec() });
+    let t0 = Instant::now();
+    h.get(2, 1, &format!("{origin}/flood"));
+    let (r, _, why) = h.closed(2);
+    assert_eq!(r, NetResult::Failed, "{why}");
+    assert!(why.contains("informational"), "{why}");
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    h.get(3, 1, &format!("{origin}/long"));
+    let (r, _, why) = h.closed(3);
+    assert_eq!(r, NetResult::Failed, "{why}");
+    assert!(why.contains("too long"), "{why}");
+}
+
+#[test]
 fn a_fetch_times_out_and_a_close_or_a_grant_taken_back_ends_it() {
     let port = silent();
     let mut h = H::local();

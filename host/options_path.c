@@ -92,7 +92,9 @@ static void game_settings(const char *game, int move) {
             snprintf(to, sizeof to, "%s%c%s", dir, SEP, before[i]) >= (int)sizeof to)
             continue;
         if (GetFileAttributesA(to) == INVALID_FILE_ATTRIBUTES && GetFileAttributesA(from) != INVALID_FILE_ATTRIBUTES)
-            (void)MoveFileExA(from, to, 0);
+            /* (moved; where the confinement lets the game write the new folder alone, not the old file's, copied and the
+               old one kept: the new one is read from now on either way) */
+            if (!MoveFileExA(from, to, 0)) (void)hos_atomic_copy_file(from, to);
     }
     if (snprintf(old_file, sizeof old_file, "%s%c%s", dir, SEP, options_name) >= (int)sizeof old_file) old_file[0] = 0;
     char name[64];
@@ -115,7 +117,8 @@ void hos_options_choose(void) {
         if (ini[0] && longshot_profile_settings_old(getenv(LONGSHOT_PROFILE), SEP, old, sizeof old) &&
             GetFileAttributesA(settings) == INVALID_FILE_ATTRIBUTES && GetFileAttributesA(ini) == INVALID_FILE_ATTRIBUTES &&
             GetFileAttributesA(old) != INVALID_FILE_ATTRIBUTES)
-            (void)MoveFileExA(old, ini, 0);   /* (read into settings.toml by the game, settings_file::OLD_FILES) */
+            /* (read into settings.toml by the game, settings_file::OLD_FILES; copied, the old one kept, where it cannot move) */
+            if (!MoveFileExA(old, ini, 0)) (void)hos_atomic_copy_file(old, ini);
         snprintf(old_file, sizeof old_file, "%s", ini);
         put("", settings, NULL);   /* (absolute: the builder gives it so) */
         return;

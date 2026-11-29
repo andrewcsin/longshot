@@ -674,8 +674,26 @@ pub fn keep_chosen_language(old: Option<&str>, profile: &Path) -> Result<bool> {
     let Some(chosen) = old else {
         return Ok(false);
     };
-    let settings = profile.join(launcher_profile::SETTINGS);
-    let text = match std::fs::read_to_string(&settings) {
+    put_language(&profile.join(launcher_profile::SETTINGS), chosen)
+}
+
+/// The settings file the game reads in game folder `out` when it plays no profile (host/options_path.c):
+/// `config/settings.ini`, or a flat folder's `longshot_options.ini`. (Not [`options_path`]: `config/build.ini` holds
+/// only the builder's own Compile shaders choice.)
+pub fn settings_path(out: &Path) -> PathBuf {
+    if build_core::game_layout::organized(out) {
+        out.join("config/settings.ini")
+    } else {
+        out.join("longshot_options.ini")
+    }
+}
+
+/// `code` put in the settings file `settings` as its `game_language=` when it has none (a file made with that line alone
+/// when there is none; one that cannot be read left alone): whether it was put there. The game reads it at its start
+/// (host/nn_applet.c), and a choice in it, the Insert menu's or the launcher's, is never written over.
+pub fn put_language(settings: &Path, code: &str) -> Result<bool> {
+    let chosen = code;
+    let text = match std::fs::read_to_string(settings) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return Ok(false),
@@ -688,11 +706,27 @@ pub fn keep_chosen_language(old: Option<&str>, profile: &Path) -> Result<bool> {
         kept.push('\n');
     }
     kept.push_str(&format!("{GAME_LANGUAGE_KEY}={chosen}\n"));
-    fsx::write_atomic(&settings, kept.as_bytes())?;
+    fsx::write_atomic(settings, kept.as_bytes())?;
     Ok(true)
 }
 
-/// `language.txt`: the code the game reads (host/nn_applet.c writes the same text).
+/// The language.txt a build from before left in game folder `out` (at its root, a flat folder's, or in `config/`) removed:
+/// no build writes one now (the maintainer's call), and the game reads the settings' game_language= over it. The names
+/// removed.
+pub fn remove_language_txt(out: &Path) -> Result<Vec<&'static str>> {
+    let mut gone = Vec::new();
+    for rel in ["language.txt", "config/language.txt"] {
+        let path = out.join(rel);
+        if path.is_file() {
+            fsx::remove_file(&path)?;
+            gone.push(rel);
+        }
+    }
+    Ok(gone)
+}
+
+/// `language.txt` as builds from before wrote it, and their game's menu again (no build writes it now: the tests make a
+/// leftover one with it).
 pub fn language_text(code: &str) -> String {
     let mut s = String::from(
         "# The game's language. Change the line below to one of the codes listed here, save, and start the game \

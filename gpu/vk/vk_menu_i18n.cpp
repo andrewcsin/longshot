@@ -207,8 +207,8 @@ std::string settings_language() {
     return found;
 }
 /// The language the game runs in, read once (host/nn_applet.c's rule): HOS_LANGUAGE, else the settings' game_language, else
-/// language.txt (the build's), any case, English (US) when none names one the game has. It changes only with a restart, so the
-/// menu's Auto stays on it
+/// a language.txt a build from before left (host/options_path.c moves one into the settings at the start), any case, English
+/// (US) when none names one the game has. It changes only with a restart, so the menu's Auto stays on it
 const std::string& game_language_started() {
     static const std::string lang = [] {
         const char* env = getenv("HOS_LANGUAGE");
@@ -219,13 +219,13 @@ const std::string& game_language_started() {
     return lang;
 }
 /// The player's choice of language as the settings keep it: "" until there is one (the settings had none at the start and the
-/// Game language row was not changed: the build's language.txt is the game's)
+/// Game language row was not changed)
 std::string& game_language_chosen() {
     static std::string lang = settings_language();
     return lang;
 }
-/// The game's language at its next start while the player has chosen none: language.txt's (the build's), else the one it runs
-/// in. Read once: game_lang_tick asks for the row's language at each frame, and the build writes language.txt only between runs
+/// The game's language at its next start while the settings hold none: that of a language.txt a build from before left,
+/// else the one it runs in. Read once: game_lang_tick asks for the row's language at each frame
 const std::string& game_language_built() {
     static const std::string lang = [] {
         const std::string txt = read_language_txt();

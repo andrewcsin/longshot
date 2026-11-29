@@ -10,7 +10,7 @@ struct Entry {
     const char* text;
 };
 struct Lang {
-    const char* code;   // (language.txt's: a game language of this code, or of its first part, picks it with Auto)
+    const char* code;   // (the game's: a game language of this code, or of its first part, picks it with Auto)
     const char* name;
     const Entry* entries;
     int count;

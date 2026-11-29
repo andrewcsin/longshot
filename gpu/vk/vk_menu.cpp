@@ -850,7 +850,7 @@ void restart_init() {
     static bool done = false;
     if (done) return;
     done = true;
-    opts.game_lang = i18n::game_lang_index();   // (language.txt's, the language the game started in)
+    opts.game_lang = i18n::game_lang_index();   // (the settings' game_language, the language the game started in)
     for (int i = 0; i < (int)std::size(rows); i++) {
         restart_slot[i] = rows[i].restart && rows[i].value ? restart_state.add(row_restart_value(rows[i])) : -1;
         if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
@@ -1109,8 +1109,8 @@ void save() {
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
-        // (the Game language row's: the player's choice, read at the start over the build's language.txt by host/nn_applet.c, so an
-        // update or a rebuild keeps it; none while the player has not chosen, and the build's language.txt decides)
+        // (the Game language row's: the player's choice, read at the start by host/nn_applet.c, so an update or a rebuild keeps
+        // it; the build's language is put there when there is none, so a line is there but for a folder from before)
         if (const char* lang = i18n::game_language_choice()) fprintf(f, "game_language=%s\n", lang);
         if (!mic_want.empty()) fprintf(f, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
         if (!output_want.empty()) {
@@ -5028,7 +5028,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
 
 /// (longshot) The Game language row's choice saved once the player leaves the row (another row, page or tab, or the menu
 /// closed), not at each step on the way to it: the settings' game_language= (save), the player's own, which the game reads at
-/// its next start over the build's language.txt (host/nn_applet.c), so an update or a rebuild keeps it
+/// its next start (host/nn_applet.c), so an update or a rebuild keeps it
 void game_lang_tick() {
     static const int row = [] {
         for (int i = 0; i < (int)std::size(rows); i++)

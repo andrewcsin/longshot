@@ -8,7 +8,8 @@
    which longshot-builder writes there (gpu/vk/vk_draw.cpp compile_all). A game folder's file from before is copied once into the
    profile when that has none (hos_options_carry; a file with only the launcher's game_language= is none, its line kept), whole
    or not at all (host/hos_atomic_file.h): a kill in the copy leaves no
-   file there, and the next start copies again. */
+   file there, and the next start copies again. A language.txt that a build from before left in the game folder (no build
+   writes one now, and the game writes none) is moved into the settings once (hos_language_move). */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */
 #include <stdio.h>
 #include <stdlib.h>
@@ -191,4 +192,70 @@ void hos_options_carry(void) {
     hos_log("options: %s could not be copied to %s (error %lu): this run keeps the game folder's", from, file,
             (unsigned long)GetLastError());
     snprintf(file, sizeof file, "%s", from);
+}
+
+/* The language code a language.txt holds (a build's from before, or one its game's menu wrote): its first line that is not blank
+   or a comment, a BOM allowed, cut at the first blank, into out; "" when it has none */
+static void leftover_code(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char text[4096];
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    for (char *line = text; *line && !out[0];) {
+        char *end = line + strcspn(line, "\r\n");
+        const char next = *end;
+        *end = 0;
+        char *p = line;
+        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p && *p != '#') snprintf(out, cap, "%.*s", (int)strcspn(p, " \t"), p);
+        line = next ? end + 1 : end;
+    }
+}
+
+void hos_language_move(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    char txt[HOS_PATH_CAP];
+    const size_t g = game_folder(txt, sizeof txt);
+    if (!g || snprintf(txt + g, sizeof txt - g, "%s", hos_organized_build() ? "config/language.txt" : "language.txt") >= (int)(sizeof txt - g))
+        return;
+    if (GetFileAttributesA(txt) == INVALID_FILE_ATTRIBUTES) return;
+    /* (no settings file this run: the leftover stays, and host/nn_applet.c reads it as before) */
+    if (!file[0]) return;
+    char chosen[256] = "";
+    const int there = GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES;
+    if (there && !language_line(file, chosen, sizeof chosen)) {
+        hos_log("options: %s could not be read: %s left where it is", file, txt);
+        return;
+    }
+    if (!chosen[0]) {
+        char code[32];
+        leftover_code(txt, code, sizeof code);
+        if (code[0]) {
+            char line[64];
+            snprintf(line, sizeof line, "game_language=%s", code);
+            /* (the settings first, whole or not at all: a kill before the removal below leaves the line there, and the next start
+               removes the leftover under it) */
+            int added;
+            if (there) {
+                added = copy_adding(file, file, line);
+            } else {
+                char whole[72];
+                const int k = snprintf(whole, sizeof whole, "%s\n", line);
+                added = hos_atomic_write(file, whole, (size_t)k);
+            }
+            if (!added) {
+                hos_log("options: %s's language could not be put in %s: it stays, and is read this run", txt, file);
+                return;
+            }
+            hos_log("options: %s's language %s moved into %s (game_language=)", txt, code, file);
+        }
+    }
+    if (!DeleteFileA(txt)) hos_log("options: %s could not be removed (error %lu): the settings' language is read over it", txt,
+                                   (unsigned long)GetLastError());
 }

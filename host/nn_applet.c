@@ -1,5 +1,5 @@
 /* nn::oe (applet), nn::account, nn::time, nn::pl, nn::err: what a game asks the system about itself.
-   The answers describe a docked console in English (HOS_LANGUAGE / language.txt: another language) with one user,
+   The answers describe a docked console in English (HOS_LANGUAGE / the settings' game_language: another language) with one user,
    "Player". */
 #include "hos.h"
 #include "hos_paths.h"
@@ -13,7 +13,6 @@
 #include <string.h>
 #include <time.h>
 #include <windows.h>   /* (the exe's folder; the browser build: the Microsoft C runtime's time functions) */
-#include "hos_atomic_file.h"   /* (language.txt's first write is whole or not at all) */
 
 static int64_t boot_ns;
 
@@ -22,10 +21,12 @@ HLE(_ZN2nn2oe10InitializeEv) { if (!boot_ns) boot_ns = hos_now_ns(); }
 HLE(_ZN2nn2oe17FinishStartupLogoEv) { hos_log("oe: startup logo finished"); }
 /* GetDesiredLanguage() -> settings::LanguageCode (char[8]) by value: the language the game shows. HOS_LANGUAGE; else the player's
    choice, game_language= in the settings (the Insert menu's Game language row writes it, gpu/vk/vk_menu.cpp, and the launcher's
-   for the profile: the profile's settings.ini, host/options_path.c, which an update or a rebuild never writes); else language.txt
-   beside the exe, which every build writes with the language it was asked for: its first line that is not blank or a comment.
-   The file is written on the first start, with the choices: the 16 languages in romfs/Mals. After SkyboundTotk PR 16 by
-   sardigital. */
+   for the profile, and longshot-builder seeds with the build's language when there is none: the profile's settings.ini,
+   host/options_path.c, which an update or a rebuild never writes over a choice); else a language.txt beside the exe that a build
+   from before left and the start could not move into the settings (host/options_path.c hos_language_move: no settings file this
+   run, or one that cannot be written): its first line that is not blank or a comment; else English (US). No build writes
+   language.txt now, and the game writes none (the maintainer's call). The 16 languages in romfs/Mals. After SkyboundTotk PR 16
+   by sardigital. */
 static const struct { const char *code, *name; } languages[] = {
     {"en-US", "English (US)"},       {"en-GB", "English (UK)"},       {"fr", "French (France)"},     {"fr-CA", "French (Canada)"},
     {"de", "German"},                {"it", "Italian"},               {"es", "Spanish (Spain)"},     {"es-419", "Spanish (Latin America)"},
@@ -85,12 +86,6 @@ static const char *desired_language(void) {
                 break;
             }
             fclose(f);
-        } else {   /* (written whole or not at all: half a template has no language line) */
-            char text[2048];
-            size_t n = (size_t)snprintf(text, sizeof text, "# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\nen-US\n\n");
-            for (size_t i = 0; i < sizeof languages / sizeof *languages && n < sizeof text; i++)
-                n += (size_t)snprintf(text + n, sizeof text - n, "# %-8s %s\n", languages[i].code, languages[i].name);
-            if (n < sizeof text) hos_atomic_write(path, text, n);
         }
     }
     want[strcspn(want, " \t\r\n")] = 0;

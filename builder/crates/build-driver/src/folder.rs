@@ -674,7 +674,7 @@ pub fn keep_chosen_language(old: Option<&str>, profile: &Path) -> Result<bool> {
     let Some(chosen) = old else {
         return Ok(false);
     };
-    put_language(&profile.join(launcher_profile::SETTINGS), chosen)
+    Ok(put_language(&profile.join(launcher_profile::SETTINGS), chosen)? == Placed::Put)
 }
 
 /// The settings file the game reads in game folder `out` when it plays no profile (host/options_path.c):
@@ -688,18 +688,29 @@ pub fn settings_path(out: &Path) -> PathBuf {
     }
 }
 
+/// What [`put_language`] did with a settings file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    /// The language was put there as its game_language=.
+    Put,
+    /// It has a game_language= of its own (the player's choice): left as it is.
+    Kept,
+    /// It is there but could not be read: left alone, and nothing is known of a choice in it.
+    Unreadable,
+}
+
 /// `code` put in the settings file `settings` as its `game_language=` when it has none (a file made with that line alone
-/// when there is none; one that cannot be read left alone): whether it was put there. The game reads it at its start
-/// (host/nn_applet.c), and a choice in it, the Insert menu's or the launcher's, is never written over.
-pub fn put_language(settings: &Path, code: &str) -> Result<bool> {
+/// when there is none; one that cannot be read left alone). The game reads it at its start (host/nn_applet.c), and a
+/// choice in it, the Insert menu's or the launcher's, is never written over.
+pub fn put_language(settings: &Path, code: &str) -> Result<Placed> {
     let chosen = code;
     let text = match std::fs::read_to_string(settings) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(Placed::Unreadable),
     };
     if text.lines().any(|l| l.split('=').next().map(str::trim) == Some(GAME_LANGUAGE_KEY)) {
-        return Ok(false);
+        return Ok(Placed::Kept);
     }
     let mut kept = text;
     if !kept.is_empty() && !kept.ends_with('\n') {
@@ -707,7 +718,17 @@ pub fn put_language(settings: &Path, code: &str) -> Result<bool> {
     }
     kept.push_str(&format!("{GAME_LANGUAGE_KEY}={chosen}\n"));
     fsx::write_atomic(settings, kept.as_bytes())?;
-    Ok(true)
+    Ok(Placed::Put)
+}
+
+/// The end of a build's language in game folder `out`: `code` put in `settings` ([`put_language`]), then the language.txt a
+/// build from before left removed, unless the settings could not be read. Then nothing says the old choice is kept, and
+/// language.txt stays for the game, which moves it into the settings at its start (host/nn_applet.c), so the player's only
+/// copy of it is never deleted. What was done, and the names removed.
+pub fn settle_language(out: &Path, settings: &Path, code: &str) -> Result<(Placed, Vec<&'static str>)> {
+    let placed = put_language(settings, code)?;
+    let gone = if placed == Placed::Unreadable { Vec::new() } else { remove_language_txt(out)? };
+    Ok((placed, gone))
 }
 
 /// The language.txt a build from before left in game folder `out` (at its root, a flat folder's, or in `config/`) removed:
@@ -1249,6 +1270,33 @@ mod tests {
         r.write(&d).unwrap();
         let again = std::fs::read_to_string(d.join(RECORD_FILE)).unwrap();
         assert!(!again.contains("accepted") && !again.contains("\"id\""), "written again without them: {again}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_language_txt_stays_when_the_settings_cannot_be_read() {
+        // (an older game's choice in language.txt alone, and settings the build cannot read: the file is the only copy of
+        // the choice, so it stays for the game to move at its start; readable settings get the line and it goes)
+        let d = scratch("settle-language");
+        let out = d.join("game");
+        std::fs::create_dir_all(&out).unwrap();
+        let txt = out.join("language.txt");
+        std::fs::write(&txt, language_text("zh-Hans")).unwrap();
+        let unreadable = d.join("unreadable.ini");
+        std::fs::create_dir_all(&unreadable).unwrap(); // (a folder where the file should be: it cannot be read as one)
+        let (placed, gone) = settle_language(&out, &unreadable, "zh-Hans").unwrap();
+        assert_eq!((placed, gone.len()), (Placed::Unreadable, 0));
+        assert!(txt.is_file(), "the only copy of the choice kept");
+        let settings = d.join("settings.ini");
+        std::fs::write(&settings, "fps=60\n").unwrap();
+        let (placed, gone) = settle_language(&out, &settings, "zh-Hans").unwrap();
+        assert_eq!((placed, gone), (Placed::Put, vec!["language.txt"]));
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60\ngame_language=zh-Hans\n");
+        assert!(!txt.exists());
+        // (a choice in the settings: kept, and the leftover goes all the same)
+        std::fs::write(&txt, language_text("fr")).unwrap();
+        let (placed, gone) = settle_language(&out, &settings, "fr").unwrap();
+        assert_eq!((placed, gone), (Placed::Kept, vec!["language.txt"]));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

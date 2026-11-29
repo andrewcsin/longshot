@@ -743,7 +743,8 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         Some(profile) => profile.join(launcher_profile::SETTINGS),
         None => folder::settings_path(&p.out),
     };
-    if folder::put_language(&settings, menu_language.unwrap_or(language))? {
+    let (placed, gone) = folder::settle_language(&p.out, &settings, menu_language.unwrap_or(language))?;
+    if placed == folder::Placed::Put {
         r.log(match menu_language {
             Some(chosen) => format!(
                 "the game's language chosen in its menu ({chosen}) kept in {} ({}), this build's being {language}",
@@ -754,15 +755,20 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
                 format!("the game's language {language} put in {} ({})", settings.display(), folder::GAME_LANGUAGE_KEY)
             }
         });
-    } else {
+    } else if placed == folder::Placed::Kept {
         r.log(format!(
             "the game's language: {} has its own {} (the player's choice), kept; this build's {language} is put there only \
              when it has none",
             settings.display(),
             folder::GAME_LANGUAGE_KEY
         ));
+    } else {
+        r.log(format!(
+            "the game's language: {} could not be read, so no language is put there and a language.txt from before is kept \
+             (the game moves it into the settings at its start)",
+            settings.display()
+        ));
     }
-    let gone = folder::remove_language_txt(&p.out)?;
     if !gone.is_empty() {
         r.log(format!("the game folder: {} removed (the language is the settings' now)", gone.join(", ")));
     }

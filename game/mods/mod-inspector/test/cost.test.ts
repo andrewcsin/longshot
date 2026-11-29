@@ -32,7 +32,7 @@ function medianSince(game: FakeGame, from: number): number {
 
 /** Times a switch is measured (the least kept): the code's cost at its least, not what a busy PC adds; a real 2x
  *  slowdown is 2x in every sample */
-const SAMPLES = 3;
+const SAMPLES = 6;
 
 /** Runs `step`, then `frames` frames: the most script CPU in them */
 async function cost(game: FakeGame, frames: number, step: () => void): Promise<number> {

@@ -224,6 +224,8 @@ struct Shared {
     mods_watching: AtomicBool,
     /// A net channel is served (one at a time).
     net_serving: Arc<AtomicBool>,
+    /// The net grants' bounds, made at the first net channel and read again after `mods_changed`.
+    net_bounds: std::sync::OnceLock<Arc<crate::net::Bounds>>,
     cfg: Config,
 }
 
@@ -332,6 +334,7 @@ pub fn serve_with(
         ops: crate::game_ops::GameOps::default(),
         mods_watching: AtomicBool::new(false),
         net_serving: Arc::new(AtomicBool::new(false)),
+        net_bounds: std::sync::OnceLock::new(),
         cfg,
     });
     shared.rebase();
@@ -436,6 +439,10 @@ pub fn serve_with(
                         let list = s.cfg.profile.join(launcher_profile::FILE);
                         let done = || s.closed.load(Ordering::SeqCst);
                         let say = |mut body: Value| {
+                            // (the net grants' bounds read again: a mod switched, added or taken away)
+                            if let Some(b) = s.net_bounds.get() {
+                                b.stale();
+                            }
                             body["event"] = json!("mods_changed");
                             s.send(&body);
                         };
@@ -602,10 +609,11 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         shared.net_serving.store(false, Ordering::SeqCst);
         OpError::new("failed", why)
     };
-    let bounds = crate::net::Bounds::of(&shared.cfg.profile);
+    let c = &shared.cfg;
+    let bounds = shared.net_bounds.get_or_init(|| Arc::new(crate::net::Bounds::of(&c.profile, &c.version, &c.cache)));
     let cfg = net_broker::Config {
         system_ipc: bounds.system_ipc(),
-        bounds: Some(Arc::new(bounds)),
+        bounds: Some(bounds.clone()),
         ..net_broker::Config::default()
     };
     #[cfg(unix)]

@@ -144,10 +144,34 @@ pub(crate) fn read(cx: &BuilderCx<'_>) -> ModsState {
     read_with(cx, cx.profile_dir.clone(), &[])
 }
 
+/// The player's mods the game's next start loads, as its loader decides it (installed, switched on in the profile, not
+/// held: its code accepted in the trust file), the development mods `dev` too: each id with the manifest of the copy
+/// the loader chose, or `None` when more than one copy of that id would be taken (refused, never added together).
+/// System mods are not among them (their manifests are the build's).
+pub fn loading_mods(cx: &BuilderCx<'_>, dev: Vec<PathBuf>) -> Vec<(String, Option<Arc<api::manifest::ModManifest>>)> {
+    let state = read_dev(cx, cx.profile_dir.clone(), &[], dev);
+    let l = &state.loader;
+    let copies = l.copies();
+    let mut out: Vec<(String, Option<Arc<api::manifest::ModManifest>>)> = Vec::new();
+    for c in copies.iter().filter(|c| !c.system && c.manifest.is_some()) {
+        if out.iter().any(|(id, _)| id == c.id) || !l.loads(c.id) {
+            continue;
+        }
+        let taken = copies.iter().filter(|o| o.id == c.id && o.manifest.is_some() && !o.left_out).count();
+        out.push((c.id.to_owned(), if taken == 1 { l.manifest(c.id) } else { None }));
+    }
+    out
+}
+
 /// [`read`] for the profile at `profile`, as if each mod of `switched` were switched as it says (`mod resolve --on
 /// --off`: its `profile.json` read with those switches, an entry `{"id", "on"}` added for a mod it does not name; the
 /// file itself is never written).
 pub(crate) fn read_with(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: &[(String, bool)]) -> ModsState {
+    read_dev(cx, profile, switched, Vec::new())
+}
+
+/// [`read_with`] with the development mods `dev` loaded beside the profile's.
+fn read_dev(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: &[(String, bool)], dev: Vec<PathBuf>) -> ModsState {
     let places = Places::of(cx, profile);
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
     let mut base: Arc<dyn Disk> = Arc::new(api::store_disk::StoreDisk::new(os, &places.store));
@@ -166,7 +190,7 @@ pub(crate) fn read_with(cx: &BuilderCx<'_>, profile: Option<PathBuf>, switched: 
         packages: Arc::new(api::loader::ArchivePackages),
         game_dir: places.game_dir.clone(),
         profile: places.profile.clone(),
-        dev_mods: Vec::new(),
+        dev_mods: dev,
         cache_dir: places.game_dir.join("modcache"),
         // (not known: the highest, so no mod's need of a release refuses it)
         longshot: Some(release.unwrap_or_else(|| Version::new(65_535, 65_535, 65_535))),

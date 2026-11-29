@@ -497,10 +497,14 @@ impl Service {
         let sync_backup = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT;
         match q.op {
             1 => {
+                // (opened with FILE_READ_ATTRIBUTES too: opened_ok's link check and is_dir read the handle's attributes,
+                // and a write-only request (GENERIC_WRITE, fopen "w") has no right to them, so it read as a link and was
+                // refused. The game's copy carries it too: it gives nothing a stat, which any root takes, does not)
+                let access = d.access | FILE_READ_ATTRIBUTES;
                 let (h, info) = match open_in(
                     root,
                     &d.norm,
-                    d.access,
+                    access,
                     q.share,
                     nt_disp(q.disp),
                     nt_options(q.flags),
@@ -510,7 +514,7 @@ impl Service {
                     Ok(o) => o,
                     Err(e) => return failed(e),
                 };
-                let mut give_access = d.access;
+                let mut give_access = access;
                 if is_dir(&h) {
                     give_access &= DIR_SET | if root.access == Access::Write { ACCESS_DELETE } else { 0 };
                 }
@@ -592,7 +596,7 @@ impl Service {
             3 => match open_in(
                 root,
                 &d.norm,
-                FILE_LIST_DIRECTORY | SYNCHRONIZE,
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, // (open_in's check of what it made, as op 1's)
                 SHARE_ALL,
                 FILE_CREATE,
                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE,

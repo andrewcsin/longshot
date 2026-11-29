@@ -292,7 +292,7 @@ void hos_thread_background(void);
 
 /* ---- the mods' network and local IPC (host/net_link.c, over host/net_engine.c's engine). Called by the game side at
    the acquire phase, one call at a time; none waits on the network. The link to the engine is opened at the first
-   grant or open (the broker's channel in a confined game, else the in-process engine's thread), never before. Strings
+   grant or open (the builder's net channel in a confined game, else the in-process engine's thread), never before. Strings
    and bytes given are copied before the call returns */
 enum { HOS_NET_FETCH = 0, HOS_NET_WEBSOCKET = 1, HOS_NET_IPC = 2 };
 enum { HOS_NET_OK = 0, HOS_NET_E_REFUSED = 1, HOS_NET_E_ADDRESS = 2, HOS_NET_E_REDIRECT = 3, HOS_NET_E_FAILED = 4,
@@ -309,10 +309,10 @@ typedef struct HosNetEvent {
     uint8_t *data;             /* (DATA) the host's */
     size_t len;
 } HosNetEvent;
-/* Whether that kind can be had here: 1 or 0 (a fetch or a WebSocket needs libcurl or WinHTTP, or the broker) */
+/* Whether that kind can be had here: 1 or 0 (a fetch or a WebSocket needs libcurl or WinHTTP, or the builder) */
 int hos_net_available(int kind);
 /* What mod (the game's number, never 0) may reach: its id ("owner/name"), any origin, net.lan, its granted origins
-   ("wss://host[:port]", lower case) and its IPC endpoints' patterns; n 0 and any 0 withdraws it. The broker holds it to
+   ("wss://host[:port]", lower case) and its IPC endpoints' patterns; n 0 and any 0 withdraws it. The builder holds it to
    the mod's own mod.toml (a raw-data manifest is granted nothing). 1 sent, 0 no engine */
 int hos_net_grant(uint32_t mod, const char *id, int any, int lan, const char *const *origins, int norigins,
                   const char *const *ipc, int nipc);

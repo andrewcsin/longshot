@@ -216,7 +216,7 @@ connection of its own the builder made for the run (the pads; on Windows the fil
 the builder then trusts: each op holds what it is given to its own rule.
 
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): the `open` op
-  (`build_driver::broker`). https links under the issue address the version's stamp names (`crash_issue=`) and Longshot's
+  (`build_driver::game_ops`). https links under the issue address the version's stamp names (`crash_issue=`) and Longshot's
   own pages (no `.` or `..` segment after the prefix, plain or percent-encoded, and no encoded separator); folders and
   `.txt`, `.json` and `.log` files under the game folder's `logs/` and `bug-reports/` (an organized folder's
   `diagnostics/logs/` and `diagnostics/bug-reports/`), links followed first, so one pointing out of them is refused. A
@@ -293,7 +293,7 @@ The profile's `trust.json` (beside its `profile.json`; the only trust file, and 
 ([unsafe mods](../../modding/unsafe.md)). The confined game can read it and never write it, so a game taken
 over cannot grant itself the unsafe tier for a later start. When the loader's write of it fails, it asks the builder
 (`game_host.h` `hos_trust_set`, `game/game.h` `game_builder_trust`: the channel's `trust` op), and the builder keeps only
-what narrows the file: a grant taken back (`api::loader::trust::record`, `build_driver::broker`). Code accepted and an
+what narrows the file: a grant taken back (`api::loader::trust::record`, `build_driver::game_ops`). Code accepted and an
 unsafe grant added are refused: a confined game's yes to those lasts its run, and the Mods tab asks again at the next
 start; the launcher, or a run with the sandbox off, writes the file itself. The file is the profile's the builder plays,
 never one the game names; the builder writes it in place under the profile's edit lock, at most 256 a run.
@@ -610,7 +610,7 @@ and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is
   and where the game side is told (`game_set_confined`).
 - `host/broker.h`, `host/broker_frame.h`: the confined game's calls of what the builder does for it, and the messages
   of the builder's connections; `tests/test_broker_frame.py`. The ops are `build_driver::channel`'s and
-  `build_driver::broker`'s; mods' network is `builder/crates/net-broker` (`build_driver::net`).
+  `build_driver::game_ops`'s; mods' network is `builder/crates/net-broker` (`build_driver::net`).
 - A new folder the game writes: add it to `sbx_game_subdirs` or `sbx_user_subdirs` (it is made before the rules), and on
   Windows to `sbxw_game_subdirs` or `sbxw_user_subdirs`, and to the tables above. A folder outside them (a cache every
   game folder shares, as the shader store): a field of `SbxInput` and `SbxwInput`, found as the code that writes it finds

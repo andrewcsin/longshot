@@ -10,7 +10,7 @@
 //! list, never a URL or a source of its own, and an `install` or `update` only of a release (id, source, version,
 //! sha256) a `search` or `details` answer listed.
 //!
-//! Every message is a JSON text in `BUILDER_JSON` frames (host/broker_frame.h's format, [`frame`]): one datagram each on
+//! Every message is a JSON text in `BUILDER_JSON` frames (build_core::frame's format, [`frame`]): one datagram each on
 //! Linux's SOCK_SEQPACKET socket, a header then its payload on Windows' pipes, a run of them past 16 KiB. Without a channel ([`link`] is `None`: the game was not started by a
 //! builder) nothing can be installed, and the Mods tab writes the profile itself, as before.
 
@@ -673,7 +673,7 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
 }
 
 /// The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
-/// build_driver::broker): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
+/// build_driver::game_ops): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
 /// The renderer's `MkwVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
 ///
 /// # Safety
@@ -697,7 +697,7 @@ pub unsafe extern "C" fn game_builder_open(what: *const core::ffi::c_char) -> co
     }
 }
 
-/// The builder's `trust` (build_driver::broker: kept only when it narrows the profile's `trust.json`, a grant taken
+/// The builder's `trust` (build_driver::game_ops: kept only when it narrows the profile's `trust.json`, a grant taken
 /// back): 1 kept, 0 not, -1 when the game has no channel to a builder. `host/game_host.h` `hos_trust_set`, any thread
 /// but a frame's (it waits for the answer).
 ///
@@ -726,7 +726,7 @@ pub unsafe extern "C" fn game_builder_trust(
     }
 }
 
-/// The builder's `perf_send` (build_driver::broker: a summary of the game folder's `perf_pending/` posted to the
+/// The builder's `perf_send` (build_driver::game_ops: a summary of the game folder's `perf_pending/` posted to the
 /// stamp's address): the HTTP status, 0 none (refused, busy or no answer), -1 when the game has no channel to a builder
 /// or the stamp names no address. `path` is made whole here. The renderer's sender thread, through `MkwVkHost` (it waits
 /// up to 45 s: curl's 30 and the channel's).
@@ -801,7 +801,7 @@ fn send_beside(_msg: &str, _fd: i32) -> std::io::Result<()> {
     Err(std::io::Error::other("no fd travels beside a frame here"))
 }
 
-/// The builder's `save_download` (build_driver::broker): `size` bytes at `data` saved as `name` (a name of Longshot's,
+/// The builder's `save_download` (build_driver::game_ops): `size` bytes at `data` saved as `name` (a name of Longshot's,
 /// `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
 /// game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
 /// the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
@@ -939,7 +939,7 @@ pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {
 }
 
 /// The builder's `reconnect` (build_core::sandbox_windows, build_core::sandbox_linux): a new connection for `slot`
-/// (host/broker.h's `BROKER_WIN_PADS` 1 or, Windows alone, `BROKER_WIN_FILES` 2) whose last one dropped: Windows its pipe
+/// ([`slots::PADS_SLOT`] 1 or, Windows alone, [`slots::FILES_SLOT`] 2) whose last one dropped: Windows its pipe
 /// end's handle value, duplicated into this process; Linux its socket's fd, beside the reply. -1 none (no builder, not
 /// one of those slots, or the builder made enough already). `game/game.h` `game_builder_reconnect`, any thread but a
 /// frame's.

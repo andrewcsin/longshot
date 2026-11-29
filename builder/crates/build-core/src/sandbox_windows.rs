@@ -18,7 +18,7 @@
 //!   container's SID, no capability: no network) and a handle list of exactly its standard handles (`NUL` and two
 //!   pipes the builder relays to its own stdout and stderr, never a console's: a caller's console handles are what
 //!   made Windows end a confined game with 0xc0000142), the builder's channel, the game ends of three message-mode
-//!   pipe pairs (host/broker.h `BROKER_WIN_*`: the main connection, the pads', the files'; `LONGSHOT_BUILDER_PIPES`)
+//!   pipe pairs (builder_link's slots.rs `MAIN`, `PADS_SLOT`, `FILES_SLOT`: the main connection, the pads', the files'; `LONGSHOT_BUILDER_PIPES`)
 //!   and the `.nup` the builder opened. Suspended, put in the builder's kill-on-close job, the pipes served (`serve`:
 //!   the files by [`crate::files_windows`], the pads by [`crate::pads`], SDL3 in the builder), then let go. A pads or
 //!   files connection that dropped is made again by the channel's `reconnect` ([`reconnect`]). One that Windows could
@@ -360,7 +360,7 @@ mod os {
     const PLAN_ENV: &str = "LONGSHOT_SANDBOX_PLAN";
     /// How long the plan-only run may take before it is ended.
     const PLAN_WAIT_MS: u32 = 120_000;
-    /// The builder's pipes to the game (host/broker.h `BROKER_WIN_SLOTS`).
+    /// The builder's pipes to the game (builder_link's slots.rs `SLOTS`).
     const SLOTS: usize = 3;
 
     fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -1193,7 +1193,7 @@ mod os {
                 .into(),
         );
 
-        // the builder's pipes: the main connection, the pads', the files' (host/broker.h BROKER_WIN_*)
+        // the builder's pipes: the main connection, the pads', the files' (builder_link's slots.rs)
         let mut pairs = Vec::new();
         for _ in 0..SLOTS {
             pairs.push(pipe_pair().map_err(|e| format!("the builder's pipes could not be made ({e})"))?);
@@ -1304,7 +1304,7 @@ mod os {
         Ok(Ok(code))
     }
 
-    /// The connections the builder serves the confined game (host/broker.h `BROKER_WIN_*`): the main one (the
+    /// The connections the builder serves the confined game (builder_link's slots.rs): the main one (the
     /// greeting alone), the pads' ([`crate::pads`]) and the files' ([`crate::files_windows`]), each on a thread of its
     /// own until the game's end of its pipe closes; and the game's `reconnect` of a pads or files connection that
     /// dropped.
@@ -1319,14 +1319,14 @@ mod os {
         use windows_sys::Win32::Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-        /// The slots (host/broker.h `BROKER_WIN_MAIN` 0, `_PADS`, `_FILES`): the pads'.
+        /// The slots (builder_link's slots.rs `MAIN` 0, `PADS_SLOT`, `FILES_SLOT`): the pads'.
         pub const PADS: usize = 1;
         /// The files'.
         pub const FILES: usize = 2;
         /// How many times a run's game may have a slot's connection made again.
         const RECONNECTS_MAX: u32 = 64;
 
-        // host/broker_frame.h's types and its version.
+        // builder_link's slots.rs types and its version.
         const VERSION: u32 = 1;
         const HELLO: u16 = 1;
         const T_OPEN: u16 = 4;

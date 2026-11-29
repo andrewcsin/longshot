@@ -12,7 +12,7 @@
 //!   place) come first in the same child. The game no longer confines itself: when anything here fails, its files
 //!   stay open and the game adds only its seccomp filter (a player's script then waits).
 //! - **No broker process**: what the confined game cannot do itself (mods' network, links, downloads, summaries, the
-//!   trust file) is the builder's, over the game's channel (build_driver::broker, build_driver::net).
+//!   trust file) is the builder's, over the game's channel (build_driver::game_ops, build_driver::net).
 //!   The session bus is not the game's at all: the builder holds the screen saver off and tells GameMode itself
 //!   ([`crate::session_bus`]).
 //!
@@ -89,7 +89,7 @@ pub const BY_BUILDER_VAR: &str = "LONGSHOT_SANDBOX_BY_BUILDER";
 /// What became of the private folders, `<status> <errno>` (host/sandbox_plan.h `SBX_PRIVATE_*`): the game's held
 /// reason. Its own check of the kernel (`/proc/self/mountinfo`) decides whether they hold.
 pub const PRIVATE_VAR: &str = "LONGSHOT_SANDBOX_PRIVATE";
-/// The game's end of its pads connection (host/broker.c `hos_broker_pad_exchange`): the builder reads the pads
+/// The game's end of its pads connection (game/crates/longshot-game/src/builder_link/pads.rs): the builder reads the pads
 /// ([`crate::pads`], SDL3 in the builder), so the confined game opens no input device.
 pub const PADS_VAR: &str = "LONGSHOT_PADS_FD";
 /// How many times a run's game may have its pads connection made again.
@@ -622,7 +622,7 @@ fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
 /// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder, and HOS_CONTROL, a
 /// switch; HOS_ENV_FILE's file gives any but the sandbox's own). The environment goes first, as in the game.
 pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
-    const OWN: [&str; 4] = ["HOS_SANDBOX", "LONGSHOT_BROKER_FD", "LONGSHOT_SANDBOX_BY_BUILDER", PADS_VAR];
+    const OWN: [&str; 3] = ["HOS_SANDBOX", "LONGSHOT_SANDBOX_BY_BUILDER", PADS_VAR];
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
         let Some((name, value)) = line.split_once('=').filter(|_| !line.starts_with('#')) else { continue };

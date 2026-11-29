@@ -42,7 +42,7 @@ def main():
             "HOS_INPUT_SCRIPT=1:A,2:A\nRX_VK_MENU_SCRIPT=1:INS\nHOS_CONTROL_PEER_SID=S-1-5-21-1-2-3-1001\n"
             "HOS_T_NOTE=0  # mute\nHOS_T_TAB=off\t# a tab before it\nHOS_T_HASH=a#b\nHOS_T_ONLY= # nothing but a note\n", encoding="utf-8")
         (tmp / "test_env.txt").write_text("# a test run's own switches\nHOS_T_OTHER=1\nHOS_T_SHARED=other\n"
-                                          "VK_T_LAYER=/y\nHOS_SANDBOX=0\nLONGSHOT_BROKER_FD=9\nLONGSHOT_SANDBOX_USER=/x\n",
+                                          "VK_T_LAYER=/y\nHOS_SANDBOX=0\nLONGSHOT_PADS_FD=9\nLONGSHOT_SANDBOX_USER=/x\n",
                                           encoding="utf-8")
         (tmp / "precedence.txt").write_text("HOS_T_LAUNCH=file\nHOS_T_TWICE=first\nHOS_T_FRESH=1\nHOS_T_TWICE=second\n",
                                             encoding="utf-8")
@@ -114,11 +114,11 @@ int main(int argc, char **argv) {
 
     clear();
     setenv("HOS_ENV_FILE", argv[1], 1);            /* a test run's own file, and only that one */
-    unsetenv("HOS_SANDBOX"), unsetenv("LONGSHOT_BROKER_FD"), unsetenv("LONGSHOT_SANDBOX_USER");
+    unsetenv("HOS_SANDBOX"), unsetenv("LONGSHOT_PADS_FD"), unsetenv("LONGSHOT_SANDBOX_USER");
     load_longshot_env();
     CHECK(is("HOS_T_OTHER", "1") && is("HOS_T_SHARED", "other") && is("HOS_T_BESIDE", NULL) && is("VK_T_LAYER", "/y"));
     /* (but never the sandbox's own switches: the real environment only, docs/dev/reference/sandbox.md) */
-    CHECK(is("HOS_SANDBOX", NULL) && is("LONGSHOT_BROKER_FD", NULL) && is("LONGSHOT_SANDBOX_USER", NULL));
+    CHECK(is("HOS_SANDBOX", NULL) && is("LONGSHOT_PADS_FD", NULL) && is("LONGSHOT_SANDBOX_USER", NULL));
 
     clear();
     setenv("HOS_ENV_FILE", argv[2], 1);            /* a file that is not there: nothing, not the player's switches */

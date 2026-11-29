@@ -16,12 +16,11 @@ sources read.
   never list's folders dropped;
 - the note's lines (LONGSHOT_SANDBOX_NOTE: sandbox lines only, no control characters), the .nup's handle text, a grant
   that failed, the needs list;
-- host/broker_frame.h's Windows parts: a handle's value in a reply; what one ReadFile of a message-mode pipe says;
 - in the sources: the builder starts each process suspended with a handle list and the AppContainer with no capability,
   puts the game in its job before it runs, makes each of the game's pipes itself (one instance, its owner's DACL,
   connected by the builder) and serves them, runs the plan-only run with none of them, tries a start Windows could not
   load once more without extension points and writes logs\\longshot_sandbox.txt; the game never starts itself confined
-  and makes or names no pipe; there is no broker process and nothing impersonates the game; the builder's file service
+  and makes or names no pipe; there is no process of the game's serving anything and nothing impersonates the game; the builder's file service
   opens a folder at a time, never through a link, and hands no more than the access decided; the client takes each
   handle from the builder's list once and then from its reconnect, and reads each reply into a buffer of the call's own; Windows' main() calls the sandbox after the settings file is chosen and before the log and
   the game run's start; the sandbox's variables are refused from longshot_env.txt and have their rows;
@@ -48,7 +47,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 DRIVER = r"""
 #include "sandbox_win_plan.h"
-#include "broker_frame.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -173,7 +171,7 @@ static void plan(void) {
     CHECK("plan: the settings' folder written (the file written beside itself, then moved over), never the file in place",
           has(&p, in.settings_dir, SBXW_WRITE) && !find(&p, "C:\\Games\\Longshot\\settings\\settings.toml"));
     CHECK("plan: the profile's profile.json written in place", has(&p, in.mods_list, SBXW_FILE_RW));
-    CHECK("plan: the profile's trust.json read alone (the broker writes it)", has(&p, in.mods_trust, SBXW_FILE_READ));
+    CHECK("plan: the profile's trust.json read alone (the builder writes it)", has(&p, in.mods_trust, SBXW_FILE_READ));
     CHECK("plan: the items' journal in the user folder written in place",
           has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_mod_items.txt", SBXW_FILE_RW));
     CHECK("plan: language.txt written in place", has(&p, "C:\\Games\\Longshot\\language.txt", SBXW_FILE_RW));
@@ -188,20 +186,20 @@ static void plan(void) {
     CHECK("plan: DLSS's runtime read", has(&p, in.dlss_dirs[0], SBXW_READ));
     CHECK("plan: the .nup read alone", has(&p, in.nup, SBXW_FILE_READ) && !find(&p, "C:\\Users\\p\\Downloads"));
     CHECK("plan: no grant on Longshot's own %LOCALAPPDATA% folder", !find(&p, "C:\\Users\\p\\AppData\\Local\\Longshot"));
-    {   /* (the player's folders are the broker's roots, no ACL; what Windows itself opens as the container keeps one) */
+    {   /* (the player's folders are the builder's roots, no ACL; what Windows itself opens as the container keeps one) */
         int roots = 1, acls = 1;
         for (int i = 0; i < p.n; i++) {
             const SbxwGrant *g = &p.g[i];
             const int local = sbxw_under(g->path, "C:\\Users\\p\\AppData\\Local");
             const int program = sbxw_same(g->path, "C:\\Games\\Longshot\\bin");
-            if (local || program) acls &= !g->brokered;
-            else roots &= g->brokered;
+            if (local || program) acls &= !g->served;
+            else roots &= g->served;
         }
-        CHECK("plan: the game folder, the user folder and the profile's are the broker's (no ACL)", roots);
+        CHECK("plan: the game folder, the user folder and the profile's are the builder's (no ACL)", roots);
         CHECK("plan: the program folder, the drivers' caches, the shader store, the NFC tags and DLSS keep their ACL", acls);
         CHECK("plan: the program folder read by ACL, beside the game folder's root", find(&p, "C:\\Games\\Longshot\\bin") &&
-              find(&p, "C:\\Games\\Longshot\\bin")->access == SBXW_READ && !find(&p, "C:\\Games\\Longshot\\bin")->brokered &&
-              p.g[0].brokered);
+              find(&p, "C:\\Games\\Longshot\\bin")->access == SBXW_READ && !find(&p, "C:\\Games\\Longshot\\bin")->served &&
+              p.g[0].served);
     }
     int above = 0;
     for (int i = 0; i < p.n; i++)
@@ -398,43 +396,6 @@ static void note(void) {
     CHECK("note: a control character", !sbxw_note_line_ok("sandbox: a\033[2J", 14));
 }
 
-static void frames(void) {
-    uint8_t v[8];
-    uint64_t h = 0;
-    broker_handle_put(v, 0x1234);
-    CHECK("handle round trip", broker_handle_take(v, 8, &h) && h == 0x1234);
-    broker_handle_put(v, 0);
-    CHECK("handle 0 refused", !broker_handle_take(v, 8, &h));
-    broker_handle_put(v, ~0ull);
-    CHECK("handle all ones refused", !broker_handle_take(v, 8, &h));
-    broker_handle_put(v, 0x1235);
-    CHECK("handle low bits refused", !broker_handle_take(v, 8, &h));
-    broker_handle_put(v, 0x100000000ull);
-    CHECK("handle past 32 bits refused", !broker_handle_take(v, 8, &h));
-    broker_handle_put(v, 0x1234);
-    CHECK("handle: not 8 bytes", !broker_handle_take(v, 4, &h) && !broker_handle_take(v, 9, &h));
-
-    uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1];
-    BrokerFrame f;
-    const size_t n = broker_frame_put(buf, sizeof buf, BROKER_NET_CHANNEL, NULL, 0);
-    CHECK("win read: a whole request", broker_win_read_result(1, 0, n, sizeof buf, buf, 0, &f) == BROKER_PARSE_OK &&
-                                       f.type == BROKER_NET_CHANNEL);
-    CHECK("win read: a request where a reply is wanted", broker_win_read_result(1, 0, n, sizeof buf, buf, 1, &f) == BROKER_PARSE_TYPE);
-    CHECK("win read: longer than the buffer", broker_win_read_result(0, 234ul, sizeof buf, sizeof buf, buf, 0, &f) == BROKER_PARSE_OVERSIZE);
-    CHECK("win read: as long as the buffer", broker_win_read_result(1, 0, sizeof buf, sizeof buf, buf, 0, &f) == BROKER_PARSE_OVERSIZE);
-    CHECK("win read: the peer gone", broker_win_read_result(0, 109ul, 0, sizeof buf, buf, 0, &f) == 1 &&
-                                     broker_win_read_result(0, 233ul, 0, sizeof buf, buf, 0, &f) == 1);
-    CHECK("win read: a zero-length message is the end", broker_win_read_result(1, 0, 0, sizeof buf, buf, 0, &f) == 1);
-    CHECK("win read: short", broker_win_read_result(1, 0, 5, sizeof buf, buf, 0, &f) == BROKER_PARSE_SHORT);
-    const size_t r = broker_frame_put(buf, sizeof buf, BROKER_NET_CHANNEL | BROKER_REPLY, "\0\0\0\0\x34\x12\0\0\0\0\0\0", 12);
-    CHECK("win read: a reply with a handle", broker_win_read_result(1, 0, r, sizeof buf, buf, 1, &f) == BROKER_PARSE_OK &&
-                                             f.length == 12 && broker_handle_take(f.payload + 4, f.length - 4, &h) && h == 0x1234);
-    const size_t next = broker_frame_put(buf, sizeof buf, BROKER_TYPE_LAST + 1, NULL, 0);
-    CHECK("the type past the last unknown", BROKER_TYPE_LAST == BROKER_FILE &&
-                                            broker_win_read_result(1, 0, next, sizeof buf, buf, 0, &f) == BROKER_PARSE_TYPE);
-
-}
-
 /* a player's report (Windows 11): the .nup's read grant failed with error 5, which ended the start with nup_moved; a drive
    with no ACLs ended confinement */
 static void handles_and_failures(void) {
@@ -481,7 +442,6 @@ int main(void) {
     plan();
     record();
     note();
-    frames();
     printf("checks %d\n", checks);
     return failed;
 }
@@ -533,7 +493,7 @@ def test_source():
     pipe = between(rs, "    pub fn pipe_pair()", "    /// The environment block")
     check("FILE_FLAG_FIRST_PIPE_INSTANCE" in pipe and "PIPE_REJECT_REMOTE_CLIENTS" in pipe and '"D:P(A;;GA;;;OW)"' in pipe and
           "GetNamedPipeClientProcessId" in pipe and "SECURITY_IDENTIFICATION" in pipe,
-          "each broker pipe: the first instance, local only, its owner's DACL, its client the builder's own end")
+          "each of the builder's pipes: the first instance, local only, its owner's DACL, its client the builder's own end")
     # (mods' network channels are the builder's too, build_driver::net: the same pipe_pair)
     check("CreateNamedPipe" not in client and "ConnectNamedPipe" not in client and "LONGSHOT_BROKER_PIPE" not in client + sbx,
           "the game makes, listens on and names no pipe")
@@ -543,7 +503,7 @@ def test_source():
     inner = block(sbx, "static void inside(void) {")
     check(inner.index("hos_file_hooks_install()") < inner.index("SBXW_NEEDS_ENV") < inner.index("bnet_use_builder") and
           "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
-          "the confined game installs its file layer, then probes what it needs (through the broker) before anything else")
+          "the confined game installs its file layer, then probes what it needs (through the builder) before anything else")
     ix = (ROOT / "host/romfs_index.c").read_text(encoding="utf-8")
     check("SBXW_NUP_HANDLE_ENV" in ix and "FILE_TYPE_DISK" in ix and "nup_denied:" in ix and "ERROR_ACCESS_DENIED" in ix,
           "the .nup's reader takes the passed handle, and says denied apart from gone")

@@ -268,7 +268,7 @@ pub fn recv_with_fd(sock: std::os::fd::BorrowedFd<'_>, buf: &mut [u8]) -> std::i
     Ok(Received { n, truncated, fd })
 }
 
-/// What the game handed the builder beside its requests, for the op that takes it (build_driver::broker's
+/// What the game handed the builder beside its requests, for the op that takes it (build_driver::game_ops's
 /// `save_download`): Linux, the last fd that came beside a frame ([`PassReader`]); both, the game's process id (set
 /// once it is started), which Windows' builder duplicates a handle the game names out of.
 #[derive(Clone, Debug)]

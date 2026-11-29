@@ -81,7 +81,7 @@ static void relaunch(void) {
     swprintf(pid, 16, L"%lu", (unsigned long)GetCurrentProcessId());
     SetEnvironmentVariableW(L"HOS_RESTART_OF", pid);
     wchar_t *env = start_env ? hos_relaunch_env_block(start_env, L"HOS_RESTART_OF", pid) : NULL;   /* (NULL: this one's) */
-    /* (a confined game reading its .nup through the handle its broker opened: the game started again reads through it too,
+    /* (a confined game reading its .nup through the handle the builder opened: the game started again reads through it too,
        inherited with its value, as it may not open the .nup itself) */
     char hv[24];
     wchar_t whv[24];

@@ -13,7 +13,7 @@ TOML-to-JSON reading and the `#:schema` first line of a `mod.toml`. What the fie
 
 ## Used by / uses
 
-Used by `api` (re-exported as `api::manifest::file`: the loader, the broker's readers in `longshot-game`, modtool),
+Used by `api` (re-exported as `api::manifest::file`: the loader, the builder link's readers in `longshot-game`, modtool),
 `content` (a package's manifest), `schema` (the system mods' folders) and the builder's `game-files`. Uses no other
 crate of ours.
 

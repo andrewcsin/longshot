@@ -503,7 +503,7 @@ int game_pad_route_of(const char *archive, const char *asset);
 int game_pad_route_mode(int route);
 int game_pad_route_rumble(int route);
 
-/* ---- the mods' network engine (host/net_engine.c; the broker too: it is the same binary, and reads the table, not the
+/* ---- the mods' network engine (host/net_engine.c; the builder's net-broker reads its own, and reads the table, not the
    game's memory) */
 /* The build's system mods' IPC endpoints' patterns (their mod.toml's "ipc"), the only endpoints the network engine
    opens: pattern i (static), 0 past the last. Any thread, any process */
@@ -550,18 +550,18 @@ void game_texture_replacement_free(void *pixels);
 void game_free(void *p);
 
 /* The builder's `open` over the game's channel (game/crates/longshot-game builder_link.rs; the rule is the builder's,
-   build_driver::broker): a https link under Longshot's pages or the crash issue's, or a log or bug report's file or
+   build_driver::game_ops): a https link under Longshot's pages or the crash issue's, or a log or bug report's file or
    folder. 1 opened, 0 not, -1 no channel to a builder. Any thread but a frame's (it waits for the answer) */
 int game_builder_open(const char *what);
-/* The builder's `trust` over the game's channel (builder_link.rs; build_driver::broker): id's key set to value in the
+/* The builder's `trust` over the game's channel (builder_link.rs; build_driver::game_ops): id's key set to value in the
    profile's trust.json, kept only when it narrows the file (a grant taken back). 1 kept, 0 not, -1 no channel to a
    builder. Any thread but a frame's (it waits for the answer) */
 int game_builder_trust(const char *id, const char *key, const char *value);
-/* The builder's `perf_send` (builder_link.rs; build_driver::broker): a summary file of the game folder's perf_pending/
+/* The builder's `perf_send` (builder_link.rs; build_driver::game_ops): a summary file of the game folder's perf_pending/
    (UTF-8 path, made whole here) posted to the stamp's perf_reports= address: the HTTP status, 0 none, -1 no channel to a builder or no
    address. Waits up to 45 s */
 int game_builder_perf_send(const char *path);
-/* The builder's `save_download` (builder_link.rs; build_driver::broker): size bytes at data saved as name
+/* The builder's `save_download` (builder_link.rs; build_driver::game_ops): size bytes at data saved as name
    (longshot-<...>.zip) in the player's Downloads folder (*where 0) or home folder (1), the folder opened when show; the
    bytes go as a memory file beside the request (Linux) or a temporary file's handle (Windows). 1 saved, the folder in dir
    (cap bytes), 0 not, -1 no channel to a builder. Any thread but a frame's */

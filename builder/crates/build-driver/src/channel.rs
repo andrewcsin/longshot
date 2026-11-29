@@ -219,7 +219,7 @@ struct Shared {
     pending: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     restart: Arc<AtomicBool>,
     seen: Mutex<Option<(SystemTime, u64)>>,
-    broker: crate::broker::Broker,
+    broker: crate::game_ops::Broker,
     /// `mods_watch` started this run.
     mods_watching: AtomicBool,
     /// A net channel is served (one at a time).
@@ -329,7 +329,7 @@ pub fn serve_with(
         pending: Mutex::new(HashMap::new()),
         restart: cfg.restart.clone(),
         seen: Mutex::new(None),
-        broker: crate::broker::Broker::default(),
+        broker: crate::game_ops::Broker::default(),
         mods_watching: AtomicBool::new(false),
         net_serving: Arc::new(AtomicBool::new(false)),
         cfg,

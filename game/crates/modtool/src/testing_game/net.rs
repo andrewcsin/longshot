@@ -1,7 +1,7 @@
-//! The fake game's network: the network engine's side (the broker's, `host/net_engine.c`) played over the stand-in
+//! The fake game's network: the network engine's side (the builder's net-broker, or `host/net_engine.c`) played over the stand-in
 //! host's engine (`host_sys::fake::net`), under the API's own `longshot/net` service. A test's servers
 //! (`game.net.server(origin)`, fake.js) are scripted in the test: after each frame they are given what the mods opened,
-//! sent and closed, and what they answer is the engine's events at the next frame's poll. What the broker decides
+//! sent and closed, and what they answer is the engine's events at the next frame's poll. What the builder decides
 //! itself is decided here, in its words: an origin with no server cannot be resolved, and a server on the player's own
 //! network is refused to a mod without net.lan.
 
@@ -69,7 +69,7 @@ fn event(kind: EventKind, conn: u32, result: NetResult) -> NetEvent {
     }
 }
 
-/// A connection that fails before it opens: its one Closed, with the broker's reason.
+/// A connection that fails before it opens: its one Closed, with the builder's reason.
 fn refuse(conn: u32, result: NetResult, why: String) {
     let mut e = event(EventKind::Closed, conn, result);
     e.reason = Some(why);
@@ -91,7 +91,7 @@ impl Net {
 
     /// What the mods did since the last take, for the test's servers: `[{ type: "open", conn, url, origin,
     /// protocols }, { type: "message", conn, text, bytes }, { type: "close", conn, code, reason }]`. An open no server
-    /// takes is refused here, as the broker refuses it.
+    /// takes is refused here, as the builder refuses it.
     pub fn take(&mut self) -> J {
         let mut out = Vec::new();
         let opens = engine::opens();
@@ -257,7 +257,7 @@ impl Net {
             }
             t => return Err(format!("net: no such answer \"{t}\"")),
         };
-        // (a message over the limit is never delivered: the broker stops the socket, 1009, in its words)
+        // (a message over the limit is never delivered: the builder stops the socket, 1009, in its words)
         if e.kind == EventKind::Data && e.data.len() > api::services::net::MESSAGE_MAX {
             let mut stop = event(EventKind::Closed, conn, NetResult::Limit);
             stop.code = 1009;

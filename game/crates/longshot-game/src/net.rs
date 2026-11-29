@@ -1,5 +1,5 @@
 //! `game.h`'s `game_system_ipc`: the build's system mods' IPC endpoints' patterns, the only endpoints the network engine
-//! (`host/net_engine.c`) opens, whoever asks. The engine reads them in the game and in the broker (the same binary): the
+//! (`host/net_engine.c`) opens, whoever asks. The engine reads them in the game alone (the builder's engine reads the build's own): the
 //! table is the build's, never the game's memory.
 
 use core::ffi::{c_char, c_int};

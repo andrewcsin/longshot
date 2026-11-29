@@ -43,36 +43,35 @@ static void request_messages(void) {
 
 static size_t raw(uint8_t *b, unsigned type, unsigned flags, unsigned len, size_t body) {
     b[0] = (uint8_t)type, b[1] = (uint8_t)(type >> 8), b[2] = (uint8_t)flags, b[3] = (uint8_t)(flags >> 8);
-    broker_put32(b + 4, len);
+    bc_put32(b + 4, len);
     memset(b + 8, 'x', body);
     return 8 + body;
 }
 
 /* The same vectors as build_core::frame's tests (the_builder_channel_takes_its_one_type_with_more_alone, and the run) */
 static void frames(void) {
-    static uint8_t b[BROKER_HEADER + BROKER_PAYLOAD_MAX + 64];
-    BrokerFrame f;
+    static uint8_t b[BC_HEADER + BC_PAYLOAD_MAX + 64];
+    BcFrame f;
     size_t n = raw(b, BC_JSON, 0, 2, 2);
-    assert(bc_frame_parse(b, n, 0, 0, &f) == BROKER_PARSE_OK && f.length == 2 && f.payload == b + 8);
-    assert(broker_frame_parse(b, n, 0, 0, &f) == BROKER_PARSE_TYPE && "the broker refuses it");
-    assert(bc_frame_parse(b, n, 0, 1, &f) == BROKER_PARSE_TYPE && "a request where a reply is wanted");
-    n = raw(b, BC_JSON | BROKER_REPLY, BC_MORE, 1, 1);
-    assert(bc_frame_parse(b, n, 0, 1, &f) == BROKER_PARSE_OK && f.flags == BC_MORE);
+    assert(bc_frame_parse(b, n, 0, 0, &f) == BC_PARSE_OK && f.length == 2 && f.payload == b + 8);
+    assert(bc_frame_parse(b, n, 0, 1, &f) == BC_PARSE_TYPE && "a request where a reply is wanted");
+    n = raw(b, BC_JSON | BC_REPLY, BC_MORE, 1, 1);
+    assert(bc_frame_parse(b, n, 0, 1, &f) == BC_PARSE_OK && f.flags == BC_MORE);
     n = raw(b, BC_JSON, 2, 0, 0);
-    assert(bc_frame_parse(b, n, 0, 0, &f) == BROKER_PARSE_FLAGS);
-    n = raw(b, BROKER_OPEN, 0, 0, 0);
-    assert(bc_frame_parse(b, n, 0, 0, &f) == BROKER_PARSE_TYPE);
+    assert(bc_frame_parse(b, n, 0, 0, &f) == BC_PARSE_FLAGS);
+    n = raw(b, 4, 0, 0, 0);   /* (another connection's type) */
+    assert(bc_frame_parse(b, n, 0, 0, &f) == BC_PARSE_TYPE);
     n = raw(b, BC_JSON, 0, 2, 2);
-    assert(bc_frame_parse(b, n, 1, 0, &f) == BROKER_PARSE_OVERSIZE);
-    assert(bc_frame_parse(b, 9, 0, 0, &f) == BROKER_PARSE_LENGTH);
-    assert(bc_frame_parse(b, 7, 0, 0, &f) == BROKER_PARSE_SHORT);
-    n = raw(b, BC_JSON, 0, BROKER_PAYLOAD_MAX + 1, 4);
-    assert(bc_frame_parse(b, n, 0, 0, &f) == BROKER_PARSE_OVERSIZE);
+    assert(bc_frame_parse(b, n, 1, 0, &f) == BC_PARSE_OVERSIZE);
+    assert(bc_frame_parse(b, 9, 0, 0, &f) == BC_PARSE_LENGTH);
+    assert(bc_frame_parse(b, 7, 0, 0, &f) == BC_PARSE_SHORT);
+    n = raw(b, BC_JSON, 0, BC_PAYLOAD_MAX + 1, 4);
+    assert(bc_frame_parse(b, n, 0, 0, &f) == BC_PARSE_OVERSIZE);
     /* (a run joined: "ab" then "c"; one that does not fit) */
     char msg[8];
     size_t len = 0;
     uint8_t p1[] = {'a', 'b'}, p2[] = {'c'};
-    BrokerFrame m1 = {BC_JSON, BC_MORE, 2, p1}, m2 = {BC_JSON, 0, 1, p2};
+    BcFrame m1 = {BC_JSON, BC_MORE, 2, p1}, m2 = {BC_JSON, 0, 1, p2};
     assert(bc_join(msg, &len, sizeof msg, &m1) == 0 && bc_join(msg, &len, sizeof msg, &m2) == 1 && !strcmp(msg, "abc"));
     len = 0;
     assert(bc_join(msg, &len, 3, &m1) == 0 && bc_join(msg, &len, 3, &m2) == -1);
@@ -91,26 +90,25 @@ static void the_variable(void) {
 
 static int cloexec(int fd) { return (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0; }
 
-/* The builder's side of a pair: a message said (as its frames, BROKER_REPLY set), a message the game sent read whole */
+/* The builder's side of a pair: a message said (as its frames, BC_REPLY set), a message the game sent read whole */
 static void say(int sock, const char *msg) {
     size_t n = strlen(msg);
     do {
-        uint8_t frame[BROKER_HEADER + BROKER_PAYLOAD_MAX];
-        const size_t part = n > BROKER_PAYLOAD_MAX ? BROKER_PAYLOAD_MAX : n;
-        const size_t len = broker_frame_put(frame, sizeof frame, BC_JSON | BROKER_REPLY, msg, part);
-        frame[2] = n > part ? BC_MORE : 0;
+        uint8_t frame[BC_HEADER + BC_PAYLOAD_MAX];
+        const size_t part = n > BC_PAYLOAD_MAX ? BC_PAYLOAD_MAX : n;
+        const size_t len = bc_frame_put(frame, sizeof frame, BC_JSON | BC_REPLY, n > part ? BC_MORE : 0, msg, part);
         assert(len && send(sock, frame, len, 0) == (ssize_t)len);
         msg += part, n -= part;
     } while (n);
 }
 static int heard(int sock, char *msg, size_t cap) {
-    static uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1];
+    static uint8_t buf[BC_HEADER + BC_PAYLOAD_MAX + 1];
     size_t len = 0;
     for (;;) {
-        BrokerFrame f;
+        BcFrame f;
         const ssize_t n = recv(sock, buf, sizeof buf, 0);
         if (n <= 0) return 0;
-        assert(bc_frame_parse(buf, (size_t)n, 0, 0, &f) == BROKER_PARSE_OK);
+        assert(bc_frame_parse(buf, (size_t)n, 0, 0, &f) == BC_PARSE_OK);
         const int j = bc_join(msg, &len, cap, &f);
         if (j) return j;
     }
@@ -160,7 +158,7 @@ static void open_on_a_socket_pair(void) {
     assert(bc_read_message(&ch, msg, sizeof msg) == 1 && strstr(msg, "\"id\":2"));
     assert(bc_request(&ch, "Bad Op", NULL, &id) == -1);
     /* (a message longer than a frame both ways: a run of three, joined) */
-    static char big[2 * BROKER_PAYLOAD_MAX + 100], back[sizeof big];
+    static char big[2 * BC_PAYLOAD_MAX + 100], back[sizeof big];
     memset(big, 'y', sizeof big - 1);
     big[sizeof big - 1] = 0;
     assert(bc_send(&ch, big) == 1 && heard(sv[0], back, sizeof back) == 1 && !strcmp(back, big));
@@ -169,7 +167,7 @@ static void open_on_a_socket_pair(void) {
     /* (a frame that breaks the rules: a request where a reply is wanted) */
     {
         uint8_t frame[16];
-        const size_t len = broker_frame_put(frame, sizeof frame, BC_JSON, "{}", 2);
+        const size_t len = bc_frame_put(frame, sizeof frame, BC_JSON, 0, "{}", 2);
         assert(send(sv[0], frame, len, 0) == (ssize_t)len);
         assert(bc_read_message(&ch, msg, sizeof msg) == -1);
     }
@@ -200,7 +198,7 @@ static void claimed_at_the_start(void) {
     static bc_channel again;
     assert(bc_open(&again) == 0);
     /* (a message too long for the caller's room: -1, and the channel is no use after it) */
-    static char big[2 * BROKER_PAYLOAD_MAX + 100];
+    static char big[2 * BC_PAYLOAD_MAX + 100];
     memset(big, 'y', sizeof big - 1);
     say(sv[0], big);
     assert(bc_read_message(&ch, msg, sizeof msg) == -1);

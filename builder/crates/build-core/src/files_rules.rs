@@ -10,7 +10,7 @@
 
 use crate::sandbox_windows::{Access, path_norm};
 
-/// The replies' results (host/broker_frame.h `BROKER_OK`, `BROKER_E_*`).
+/// The replies' results (game/game.h `GAME_BUILDER_OK`, `GAME_BUILDER_E_*`; builder_link's slots.rs `result`).
 pub mod result {
     /// Done.
     pub const OK: i32 = 0;

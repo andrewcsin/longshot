@@ -3,9 +3,9 @@
 
    One link, whose game end the builder passes to this process alone: Linux, one AF_UNIX SOCK_SEQPACKET socket of a pair,
    LONGSHOT_BUILDER_CHANNEL "<fd>"; Windows, two anonymous pipes, one each way, "<read>,<write>" (the handle values of the
-   builder's replies and of this process's requests). Every message is a frame of host/broker_frame.h's format (an 8-byte
-   header, at most BROKER_PAYLOAD_MAX bytes): type BC_JSON, the game's requests plain and the builder's replies and events
-   with BROKER_REPLY set, the payload one JSON message (a line's text, no newline). A message over BROKER_PAYLOAD_MAX goes
+   builder's replies and of this process's requests). Every message is a frame of build_core::frame's format (below: an 8-byte
+   header, at most BC_PAYLOAD_MAX bytes): type BC_JSON, the game's requests plain and the builder's replies and events
+   with BC_REPLY set, the payload one JSON message (a line's text, no newline). A message over BC_PAYLOAD_MAX goes
    as a run of frames, each but the last with BC_MORE in its flags, joined up to BC_LINE_MAX. Linux: one datagram is one
    frame, and an fd may travel beside it (SCM_RIGHTS; this client takes none and closes what comes). Windows: the pipes
    are byte streams, a frame read as its header then its payload. A request {"id":N,"op":"name","args":{...}}, a reply
@@ -21,7 +21,38 @@
    builder_channel.c on Linux. */
 #pragma once
 
-#include "broker_frame.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* ---- the frames (build_core::frame: an 8-byte header, little-endian u16 type, u16 flags, u32 length, then at most
+   BC_PAYLOAD_MAX bytes; a reply's type has BC_REPLY set) ---- */
+#define BC_HEADER 8u
+#define BC_PAYLOAD_MAX (16u << 10)
+#define BC_REPLY 0x8000u
+enum {   /* (what bc_frame_parse says of a frame: build_core::frame::ParseError) */
+    BC_PARSE_OK = 0,
+    BC_PARSE_SHORT = -1,      /* less than a header */
+    BC_PARSE_OVERSIZE = -2,   /* a length over BC_PAYLOAD_MAX, or a datagram cut */
+    BC_PARSE_LENGTH = -3,     /* the length is not what came */
+    BC_PARSE_FLAGS = -4,      /* flags other than BC_MORE */
+    BC_PARSE_TYPE = -5,       /* not BC_JSON, or a request where a reply is wanted (or the other way) */
+};
+typedef struct {
+    uint16_t type, flags;
+    uint32_t length;
+    const uint8_t *payload;
+} BcFrame;
+static inline uint32_t bc_le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static inline void bc_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24); }
+/* a frame of type and flags into out (cap): its size, 0 when the payload is over the limit or out too small */
+static inline size_t bc_frame_put(uint8_t *out, size_t cap, uint16_t type, uint16_t flags, const void *payload, size_t n) {
+    if (n > BC_PAYLOAD_MAX || cap < BC_HEADER + n) return 0;
+    out[0] = (uint8_t)type, out[1] = (uint8_t)(type >> 8), out[2] = (uint8_t)flags, out[3] = (uint8_t)(flags >> 8);
+    bc_put32(out + 4, (uint32_t)n);
+    if (n) memcpy(out + BC_HEADER, payload, n);
+    return BC_HEADER + n;
+}
 
 #include <stddef.h>
 #include <stdint.h>
@@ -31,8 +62,8 @@
 /* The protocol's version (build_driver::channel::VERSION) and the most bytes of a message (LINE_MAX, all its frames') */
 #define BC_PROTOCOL 1
 #define BC_LINE_MAX (1u << 20)
-/* The builder channel's one frame type (build_core::frame::BUILDER_JSON): outside the broker's types (broker_frame.h,
-   whose parse refuses it), and the flag of a frame whose message goes on in the next one (build_core::frame::MORE) */
+/* The builder channel's one frame type (build_core::frame::BUILDER_JSON): outside the types of the builder's other
+   connections (game/crates/longshot-game builder_link/slots.rs, 1 to 13), and the flag of a frame whose message goes on in the next one (build_core::frame::MORE) */
 #define BC_JSON 14u
 #define BC_MORE 0x0001u
 /* How many numbers LONGSHOT_BUILDER_CHANNEL holds: Linux, the socket; Windows, the two pipes' ends */
@@ -91,28 +122,28 @@ static inline size_t bc_format_request(char *out, size_t cap, unsigned long long
     return n;
 }
 
-/* One frame of the builder's channel (n bytes; truncated: a datagram longer than the buffer), as broker_frame_parse
-   takes a broker's but of type BC_JSON alone (with BROKER_REPLY when replies) and its flags 0 or BC_MORE: a
-   BROKER_PARSE_* (build_core::frame::parse_builder) */
-static inline int bc_frame_parse(const uint8_t *buf, size_t n, int truncated, int replies, BrokerFrame *f) {
+/* One frame of the builder's channel (n bytes; truncated: a datagram longer than the buffer), as build_core::frame::parse
+   takes a frame but of type BC_JSON alone (with BC_REPLY when replies) and its flags 0 or BC_MORE: a
+   BC_PARSE_* (build_core::frame::parse_builder) */
+static inline int bc_frame_parse(const uint8_t *buf, size_t n, int truncated, int replies, BcFrame *f) {
     memset(f, 0, sizeof *f);
-    if (truncated) return BROKER_PARSE_OVERSIZE;
-    if (n < BROKER_HEADER) return BROKER_PARSE_SHORT;
+    if (truncated) return BC_PARSE_OVERSIZE;
+    if (n < BC_HEADER) return BC_PARSE_SHORT;
     f->type = (uint16_t)(buf[0] | buf[1] << 8);
     f->flags = (uint16_t)(buf[2] | buf[3] << 8);
-    f->length = broker_le32(buf + 4);
-    if (f->length > BROKER_PAYLOAD_MAX || n > BROKER_HEADER + BROKER_PAYLOAD_MAX) return BROKER_PARSE_OVERSIZE;
-    if (n - BROKER_HEADER != f->length) return BROKER_PARSE_LENGTH;
-    if (f->flags & ~BC_MORE) return BROKER_PARSE_FLAGS;
-    if (!!(f->type & BROKER_REPLY) != !!replies || (f->type & ~BROKER_REPLY) != BC_JSON) return BROKER_PARSE_TYPE;
-    f->payload = buf + BROKER_HEADER;
-    return BROKER_PARSE_OK;
+    f->length = bc_le32(buf + 4);
+    if (f->length > BC_PAYLOAD_MAX || n > BC_HEADER + BC_PAYLOAD_MAX) return BC_PARSE_OVERSIZE;
+    if (n - BC_HEADER != f->length) return BC_PARSE_LENGTH;
+    if (f->flags & ~BC_MORE) return BC_PARSE_FLAGS;
+    if (!!(f->type & BC_REPLY) != !!replies || (f->type & ~BC_REPLY) != BC_JSON) return BC_PARSE_TYPE;
+    f->payload = buf + BC_HEADER;
+    return BC_PARSE_OK;
 }
 
 /* A frame's payload added to the message being joined in msg (*len of cap, the room for a NUL kept): 1 when it was the
    last (msg NUL-ended, *len its length), 0 when more is to come, -1 when the message does not fit (or is over
    BC_LINE_MAX: the channel is no use any more) */
-static inline int bc_join(char *msg, size_t *len, size_t cap, const BrokerFrame *f) {
+static inline int bc_join(char *msg, size_t *len, size_t cap, const BcFrame *f) {
     if (*len + f->length + 1 > cap || *len + f->length > BC_LINE_MAX) return -1;
     if (f->length) memcpy(msg + *len, f->payload, f->length);
     *len += f->length;
@@ -124,7 +155,7 @@ static inline int bc_join(char *msg, size_t *len, size_t cap, const BrokerFrame 
 typedef struct {
     long long rd, wr;      /* the descriptor (Linux: the same socket twice) or the handles (Windows); -1 when closed */
     unsigned long long id; /* the last request's id */
-    uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX + 1];
+    uint8_t buf[BC_HEADER + BC_PAYLOAD_MAX + 1];
 } bc_channel;
 
 /* The channel from LONGSHOT_BUILDER_CHANNEL, hello sent and answered: 1 open; 0 when the game was not started with one

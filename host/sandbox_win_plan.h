@@ -1,7 +1,7 @@
 /* (longshot) The Windows process sandbox's decisions, as plain C with no system call (host/sandbox_windows.c applies them;
    docs/dev/reference/sandbox.md#windows says what they mean for a player): whether this start relaunches itself into the
    AppContainer, which folders and files the container's SID is granted and how, the record of those grants the launcher can
-   have taken back, the broker pipe's name and security descriptor, and the environment the confined game is started with.
+   have taken back, the builder's pipes, and the environment the confined game is started with.
    tests/test_sandbox_windows.py builds this header alone on the host, with made-up folders.
 
    Paths here are UTF-8, as the game's are, with '\' as the separator ('/' is taken for one and made '\'). A path the plan
@@ -105,7 +105,7 @@ typedef struct {
     char path[SBXW_PATH_MAX];
     int access;
     int make;            /* (a folder the outer process makes before its grant, as the game would make it later) */
-    int brokered;        /* (no ACL: a root of the broker's file service, host/broker_files.h, which opens it for the game as
+    int served;        /* (no ACL: a root of the builder's file service, build_core::files_rules, which opens it for the game as
                             the player; else an ACE of the container's on it, host/sandbox_windows.c grant) */
     const char *why;
 } SbxwGrant;
@@ -115,7 +115,7 @@ typedef struct {
     struct { char path[SBXW_PATH_MAX]; const char *why; } dropped[SBXW_DROPPED_MAX];
     int ndropped;
     int full;            /* (a grant did not fit: the plan is short of one, which only denies more) */
-    int brokering;       /* (sbxw_add's: the grants added now are the broker's roots) */
+    int serving;       /* (sbxw_add's: the grants added now are the builder's roots) */
 } SbxwPlan;
 
 /* What the plan is made from: what host/sandbox_windows.c found, each NULL when it has none */
@@ -133,7 +133,7 @@ typedef struct {
     const char *mods_list;       /* the list of mods: the profile's profile.json (LONGSHOT_PROFILE; the game side's loader,
                                     game/crates/api/src/loader) */
     const char *mods_trust;      /* the profile's trust.json (game/crates/api/src/loader/trust.rs): read, never written (the
-                                    broker keeps it) */
+                                    builder keeps it) */
     const char *mods_dir;        /* the profile's mods\, its manual mods */
     const char *dev_mods[4];     /* the development mods' folders (LONGSHOT_DEV_MODS: mod run's, the test mode's), read */
     const char *mod_store[2];    /* the builder's mod store (LONGSHOT_MOD_STORE): its blobs\ and versions\, read (a profile's mods
@@ -195,7 +195,7 @@ static inline void sbxw_add(SbxwPlan *p, const SbxwInput *in, const char *path, 
     const int file = sbxw_access_is_file(access);
     for (int i = 0; i < p->n; i++) {
         SbxwGrant *g = &p->g[i];
-        if (g->brokered != p->brokering) continue;   /* (a root of the broker's covers no ACL, nor an ACL a root) */
+        if (g->served != p->serving) continue;   /* (a root of the builder's covers no ACL, nor an ACL a root) */
         const int covers = !sbxw_access_is_file(g->access) && sbxw_under(norm, g->path) &&
                            (g->access == SBXW_WRITE || access == SBXW_READ || access == SBXW_FILE_READ);
         if (covers || (sbxw_same(norm, g->path) && g->access == access)) return;
@@ -215,7 +215,7 @@ static inline void sbxw_add(SbxwPlan *p, const SbxwInput *in, const char *path, 
     }
     SbxwGrant *g = &p->g[p->n++];
     snprintf(g->path, sizeof g->path, "%s", norm);
-    g->access = access, g->make = make && !file, g->why = why, g->brokered = p->brokering;
+    g->access = access, g->make = make && !file, g->why = why, g->served = p->serving;
 }
 static inline void sbxw_add_in(SbxwPlan *p, const SbxwInput *in, const char *dir, const char *leaf, int access, int make,
                                const char *why) {
@@ -251,7 +251,7 @@ static const char *const sbxw_driver_caches[] = {"NVIDIA\\DXCache", "NVIDIA\\GLC
    the launcher keeps its own launcher\ there, which the game neither reads nor writes. 1 when it has
    the game folder's grant (without it there is nothing to confine the game to).
    Two kinds: the player's folders and files (the game folder and everything of the game's, the user folder, the profile's)
-   are the broker's roots (brokered: no ACL is changed on them, the broker opens them for the game); what stays an ACL is
+   are the builder's roots (served: no ACL is changed on them, the builder opens them for the game); what stays an ACL is
    what Windows itself opens as the container, or what lives in the player's own %LOCALAPPDATA% and is opened too often to
    ask for: the program folder (the exe and its DLLs, which the loader maps), the drivers' shader caches and the renderer's
    shader store, the NFC tags' folder, DLSS's runtime (DLLs), and the files SDL and the environment's reader open
@@ -263,7 +263,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
         sbxw_drop(p, in->game_dir, "the game folder is not a drive's whole path");
         return 0;
     }
-    p->brokering = 1;
+    p->serving = 1;
     sbxw_add(p, in, game, SBXW_READ, 0, "the game folder (never written)");
     if (!p->n || strcmp(p->g[0].path, game)) return 0;
     /* (made first, but user\: the game makes the game folder's user\ only when it is the user folder, as Linux's) */
@@ -290,7 +290,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     }
     sbxw_add(p, in, in->settings_dir, SBXW_WRITE, 0, "the settings' folder, its file written whole");
     sbxw_add(p, in, in->mods_list, SBXW_FILE_RW, 0, "the profile's profile.json, written in place");
-    sbxw_add(p, in, in->mods_trust, SBXW_FILE_READ, 0, "the profile's trust.json, read (the broker writes it)");
+    sbxw_add(p, in, in->mods_trust, SBXW_FILE_READ, 0, "the profile's trust.json, read (the builder writes it)");
     char items[SBXW_PATH_MAX];
     if (sbxw_items_file(in->user_dir, items, sizeof items))
         sbxw_add(p, in, items, SBXW_FILE_RW, 0, "the mods' items journal, written in place");
@@ -301,7 +301,7 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     sbxw_add(p, in, in->romfs, SBXW_READ, 0, "the RomFS");
     sbxw_add(p, in, in->image, SBXW_FILE_READ, 0, "the image");
     sbxw_add(p, in, in->nup, SBXW_FILE_READ, 0, "the player's .nup, its files read in place");
-    p->brokering = 0;
+    p->serving = 0;
     sbxw_add(p, in, in->program_dir ? in->program_dir : game, SBXW_READ, 0, "the program (the exe and its DLLs, which Windows loads as the container)");
     for (size_t i = 0; in->local_appdata && i < sizeof sbxw_driver_caches / sizeof *sbxw_driver_caches; i++)
         sbxw_add_in(p, in, in->local_appdata, sbxw_driver_caches[i], SBXW_WRITE, 1, "a driver's shader cache");

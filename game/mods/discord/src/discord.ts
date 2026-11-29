@@ -13,7 +13,7 @@ import type { Activity } from "./status.ts";
 export const OP_HANDSHAKE = 0, OP_FRAME = 1, OP_CLOSE = 2, OP_PING = 3, OP_PONG = 4;
 /** Discord's: a line's bytes at most (details, state, the hover text) */
 export const LINE_MAX = 128;
-/** A frame from Discord is at most this long; one longer ends the connection (the broker's old limit) */
+/** A frame from Discord is at most this long; one longer ends the connection (the old C engine's limit) */
 export const FRAME_MAX = 64 << 10;
 
 /** One frame: its header and its JSON's UTF-8 */

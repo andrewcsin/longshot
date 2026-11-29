@@ -462,8 +462,8 @@ typedef struct MkwVkHost {
     int (*game_options_has)(const char *key);
     const GamePassList *(*game_post_passes)(void);
     /* (version 51, longshot) what the renderer asks of the game's broker for, every run being confined: the builder's ops
-       over the game's channel (broker_perf_send, broker_open: build_driver::broker) or the C broker's (host/broker.c,
-       host/broker_windows.c; docs/dev/reference/sandbox.md#the-broker), each -1 when none serves the game (the renderer then
+       over the game's channel (broker_perf_send, broker_open: build_driver::game_ops) (game/game.h game_builder_*;
+       docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game), each -1 when none serves the game (the renderer then
        does it itself, as before). broker_perf_send: a performance
        summary's file (path, UTF-8) posted to longshot_version.txt's perf_reports= address: the HTTP status, 0 no answer.
        broker_save_download: size bytes at data saved as name (longshot-<...>.zip) in the player's Downloads folder, else the

@@ -483,8 +483,8 @@ static const char *saves_dir(const char *beside);
    would choose it for a game started with nothing beside its image.bin: saves_dir's, whose move of an older build's user/
    into $XDG_DATA_HOME/longshot or %APPDATA%\Longshot must run before the sandbox (the confined game may write the folders
    inside that folder, never the folder itself), and whose folder the sandbox grants. game_main keeps it; --user, an image
-   named or --prepare-shaders leave the choice to game_main. On Windows the confined game, started again by the broker,
-   takes the folder the broker chose and granted (LONGSHOT_SANDBOX_USER) rather than choosing again from inside the
+   named or --prepare-shaders leave the choice to game_main. On Windows the confined game, started by the builder,
+   takes the folder the builder chose and granted (LONGSHOT_SANDBOX_USER) rather than choosing again from inside the
    container. Its log lines go to the stderr the game was started with: the log is not open yet */
 static void user_dir_early(int argc, char **argv) {
     static char beside[HOS_PATH_CAP];
@@ -671,10 +671,10 @@ static void recover_writes(void) {
    sandbox's own switches (env_sandbox_own). */
 /* (longshot) HOS_SANDBOX, the builder's pipes and notes: from the real environment only, never from a file, not even the one
    HOS_ENV_FILE names (which may lie where a confined run writes): a run the sandbox confined (host/sandbox_linux.c,
-   host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it a broker, through a file
+   host/sandbox_windows.c) must not be able to turn the next run's sandbox off, or hand it another builder's pipes, through a file
    (docs/dev/reference/sandbox.md) */
 static int env_sandbox_own(const char *name) {
-    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD") || !strcmp(name, "LONGSHOT_BUILDER_PIPES") ||
+    return !strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BUILDER_PIPES") ||
            !strcmp(name, "LONGSHOT_SANDBOX_PLAN") || !strcmp(name, "LONGSHOT_PADS_FD") || !strcmp(name, "LONGSHOT_CRASH_BY_BUILDER") ||
            !strcmp(name, "LONGSHOT_CRASH_DUMP") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
@@ -1608,7 +1608,7 @@ int main(int argc, char **argv) {
 #ifndef __EMSCRIPTEN__
     // doc: docs/dev/reference/sandbox.md
     /* (longshot) the process sandbox (host/sandbox_linux.c): every run, the user folder chosen (its move from an older build's
-       place done) and the broker started, then the process confined, before SDL, the sound or Vulkan start a thread (one
+       place done) and mods' network routed to the builder, then the process confined, before SDL, the sound or Vulkan start a thread (one
        already running would stay outside Landlock below ABI 8). Not for the builder's preparation, which runs no game.
        HOS_SANDBOX=0 turns it off; HOS_SANDBOX=strict that cannot confine ends the start here */
     if (!prepare_shaders) {

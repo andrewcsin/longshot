@@ -436,7 +436,7 @@ static int hos_sandbox_plan_run(int argc, char **argv) {
     int rooted = 0;
     for (int i = 0; i < plan.n; i++) {
         const SbxwGrant *gr = &plan.g[i];
-        if (!gr->brokered) continue;
+        if (!gr->served) continue;
         if (gr->make) make_dirs(gr->path);
         if (!exists(gr->path) && !sbxw_access_is_file(gr->access)) continue;
         rooted++;
@@ -446,11 +446,11 @@ static int hos_sandbox_plan_run(int argc, char **argv) {
     /* the grants that stay ACLs, for the builder (it makes the folders marked, grants, records and says each) */
     for (int i = 0; i < plan.n; i++) {
         const SbxwGrant *gr = &plan.g[i];
-        if (!gr->brokered) plan_line("grant", sbxw_access_name(gr->access), gr->make ? "1" : "0", gr->path);
+        if (!gr->served) plan_line("grant", sbxw_access_name(gr->access), gr->make ? "1" : "0", gr->path);
     }
     for (int i = 0; i < plan.n; i++) {   /* (the builder's roots: made above) */
         const SbxwGrant *gr = &plan.g[i];
-        if (gr->brokered && (exists(gr->path) || sbxw_access_is_file(gr->access)))
+        if (gr->served && (exists(gr->path) || sbxw_access_is_file(gr->access)))
             plan_line("root", sbxw_access_name(gr->access), gr->path, gr->why);
     }
     if (in.nup) plan_line("nup", in.nup, NULL, NULL);

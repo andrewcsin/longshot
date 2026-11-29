@@ -550,6 +550,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// The types: the greeting, the pads and a file request, and the channel's own (14); 3, 5 and 6 were the old C
+    /// C broker's (a relay of one program's socket, a crash report's send, a systemd scope) and are never reused.
+    #[test]
+    fn the_types_and_the_retired_ones() {
+        assert_eq!((HELLO, PADS, FILE, frame::BUILDER_JSON), (1, 12, 13, 14));
+        assert!(![HELLO, PADS, FILE].iter().any(|t| [3, 5, 6].contains(t)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_longer_than_a_frame_is_cut_and_refused() {
+        let (mut c, b) = pair();
+        let server = std::thread::spawn(move || {
+            let mut buf = vec![0u8; frame::RECV_CAP];
+            let _ = b.recv(&mut buf).unwrap();
+            let mut big = reply(HELLO, 0, &[1, 0, 0, 0]);
+            big.resize(frame::RECV_CAP + 200, b'x');
+            b.send(&big).unwrap();
+        });
+        assert!(c.ask_with(HELLO, &[1, 0, 0, 0], 3000).is_none());
+        server.join().unwrap();
+    }
+
     #[test]
     fn a_payload_past_the_limit_is_not_sent() {
         let mut c = Conn::new();

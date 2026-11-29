@@ -634,6 +634,34 @@ pub fn folder_language(out: &Path) -> Option<&'static str> {
         .find_map(|l| LANGUAGES.iter().map(|x| x.0).find(|c| *c == l))
 }
 
+/// The settings' key the player's choice of language is kept in (host/nn_applet.c reads it over language.txt).
+pub const GAME_LANGUAGE_KEY: &str = "game_language";
+
+/// Before a build writes `language` into the game folder `out`, whose language.txt names another one: the player chose that one
+/// in the game's menu while the game kept the choice in language.txt alone (a game from before game_language=). It is put in
+/// the profile's settings.ini as its game_language=, which the game reads over language.txt, so the update keeps it. Not when
+/// the file has a game_language= already (the player's choice since), nor when the profile has no settings yet (the game
+/// copies a game folder's into it once, host/options_path.c). Whether it was put there.
+pub fn keep_chosen_language(out: &Path, profile: &Path, language: &str) -> Result<bool> {
+    let Some(chosen) = folder_language(out).filter(|chosen| *chosen != language) else {
+        return Ok(false);
+    };
+    let settings = profile.join(launcher_profile::SETTINGS);
+    let Ok(text) = std::fs::read_to_string(&settings) else {
+        return Ok(false);
+    };
+    if text.lines().any(|l| l.split('=').next().map(str::trim) == Some(GAME_LANGUAGE_KEY)) {
+        return Ok(false);
+    }
+    let mut kept = text;
+    if !kept.is_empty() && !kept.ends_with('\n') {
+        kept.push('\n');
+    }
+    kept.push_str(&format!("{GAME_LANGUAGE_KEY}={chosen}\n"));
+    fsx::write_atomic(&settings, kept.as_bytes())?;
+    Ok(true)
+}
+
 /// `language.txt`: the code the game reads (host/nn_applet.c writes the same text).
 pub fn language_text(code: &str) -> String {
     let mut s = String::from(
@@ -1157,6 +1185,33 @@ mod tests {
         r.write(&d).unwrap();
         let again = std::fs::read_to_string(d.join(RECORD_FILE)).unwrap();
         assert!(!again.contains("accepted") && !again.contains("\"id\""), "written again without them: {again}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_update_keeps_the_language_chosen_in_the_game() {
+        // (a folder whose language.txt the game's menu set to zh-Hans; the update is asked for en-US, the launcher's)
+        let d = scratch("chosen-language");
+        let out = d.join("game");
+        let profile = d.join("profile");
+        std::fs::create_dir_all(build_core::game_layout::config(&out)).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        let txt = build_core::game_layout::config(&out).join("language.txt");
+        std::fs::write(&txt, language_text("zh-Hans")).unwrap();
+        let settings = profile.join(launcher_profile::SETTINGS);
+        // (no settings in the profile yet: left alone, the game copies a game folder's in once)
+        assert!(!keep_chosen_language(&out, &profile, "en-US").unwrap());
+        assert!(!settings.exists());
+        std::fs::write(&settings, "fps=60").unwrap();
+        // (the same language as asked: nothing to keep)
+        assert!(!keep_chosen_language(&out, &profile, "zh-Hans").unwrap());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60");
+        assert!(keep_chosen_language(&out, &profile, "en-US").unwrap());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60\ngame_language=zh-Hans\n");
+        // (a choice in the settings already, the player's since: kept as it is)
+        std::fs::write(&settings, "game_language=ja\nfps=60\n").unwrap();
+        assert!(!keep_chosen_language(&out, &profile, "en-US").unwrap());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "game_language=ja\nfps=60\n");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -732,6 +732,16 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     for (i, (what, result)) in made.into_iter().enumerate() {
         optional(i + 1, what, result);
     }
+    // (the language the player chose in the game, which a game from before kept in language.txt alone: into the profile's
+    // settings first, which the game reads over language.txt, so this build's language.txt does not undo it)
+    if let Some(profile) = &o.profile
+        && folder::keep_chosen_language(&p.out, profile, language)?
+    {
+        r.log(format!(
+            "the game's language chosen in its menu kept in the profile's settings ({}), over this build's {language}",
+            folder::GAME_LANGUAGE_KEY
+        ));
+    }
     fsx::write_if_changed(&p.out.join("config/language.txt"), folder::language_text(language).as_bytes())?;
     if let Some(level) = o.compile_shaders {
         folder::write_compile_shaders(&p.out, level)?;

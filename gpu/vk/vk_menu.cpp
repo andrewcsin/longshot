@@ -1080,6 +1080,7 @@ void save() {
             mine |= key == "sprint_auto_bind";
             mine |= key == "fullscreen_monitor_id";
             mine |= key == "fullscreen_monitor_name";
+            mine |= key == "game_language";   // (the Game language row's choice: written below, game_language_choice)
             // (and the Mesh shaders row's line, no longer read (gpu/vk/mesh_mode.h): dropped, not kept for nothing)
             mine |= key == "mesh_shaders";
             // (and the VRAM budget row's, removed: one rule by the card, texture_budget.h and mirror_budget.h)
@@ -1108,6 +1109,9 @@ void save() {
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
+        // (the Game language row's: the player's choice, read at the start over the build's language.txt by host/nn_applet.c, so an
+        // update or a rebuild keeps it; none while the player has not chosen, and the build's language.txt decides)
+        if (const char* lang = i18n::game_language_choice()) fprintf(f, "game_language=%s\n", lang);
         if (!mic_want.empty()) fprintf(f, "microphone_device=%s\n", mic_want.c_str());   // (longshot: also while it is unplugged)
         if (!output_want.empty()) {
             fprintf(f, "audio_output_device_id=%s\n", output_want.c_str());
@@ -4281,7 +4285,8 @@ void menu_init() {
             *eq = 0;
             // (a file with only the builder's Compile shaders in it, compile_shaders=, which longshot-builder writes into a new
             // folder before the game ever started: still a first start, so Auto (this PC) chooses as it would with no file)
-            has_options |= strcmp(line, "compile_shaders") != 0;
+            // (and game_language=, which the launcher's Game language can write into a profile before the game ever started with it)
+            has_options |= strcmp(line, "compile_shaders") != 0 && strcmp(line, "game_language") != 0;
             for (Row& r : rows) {
                 if (!r.value || r.value == &opts.game_lang || (r.setting && r.setting->unsaved) || strcmp(line, ini_key(r))) continue;
                 const int v = atoi(eq + 1);
@@ -5021,9 +5026,9 @@ void cheat_press(int i, const bool* press, bool& changed) {
     }
 }
 
-/// (longshot) The Game language row's choice written to language.txt once the player leaves the row (another row, page or
-/// tab, or the menu closed), not at each step on the way to it. When it cannot be written (a read-only folder) the row goes
-/// back to what language.txt says, so it never shows a language that was not saved
+/// (longshot) The Game language row's choice saved once the player leaves the row (another row, page or tab, or the menu
+/// closed), not at each step on the way to it: the settings' game_language= (save), the player's own, which the game reads at
+/// its next start over the build's language.txt (host/nn_applet.c), so an update or a rebuild keeps it
 void game_lang_tick() {
     static const int row = [] {
         for (int i = 0; i < (int)std::size(rows); i++)
@@ -5035,10 +5040,12 @@ void game_lang_tick() {
                         tab_row_to_global(cur_tab, tab_selected[cur_tab]) == row;
     if (on_row) return;
     if (!i18n::set_game_language(opts.game_lang)) {
-        logf("menu: language.txt could not be written: the game language stays %s", i18n::game_lang_code(i18n::game_lang_index()));
         opts.game_lang = i18n::game_lang_index();
         menu_refresh = true;
+        return;
     }
+    save();
+    logf("menu: the game language at the next start is %s (game_language in the settings)", i18n::game_lang_code(opts.game_lang));
 }
 
 /// (longshot) The screen the window is on, followed while the game runs (every 30 presents): moved to another monitor, or its

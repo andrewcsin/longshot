@@ -19,21 +19,25 @@ int plural(int n);
 /// The Menu language row's choices: 0 Auto, then each of menu_i18n::kLangs by its own name
 int lang_count();
 const char* lang_name(int index);
-/// The language the game runs in, e.g. "pt-BR", read once as host/nn_applet.c reads it: HOS_LANGUAGE over language.txt (its
-/// first line that is not blank or a comment and names a language the game has), any case, "en-US" when neither does. The
-/// menu's Auto follows it until the next start
+/// The language the game runs in, e.g. "pt-BR", read once as host/nn_applet.c reads it: HOS_LANGUAGE, else the settings'
+/// game_language (the player's choice), else language.txt (the build's: its first line that is not blank or a comment and names
+/// a language the game has), any case, "en-US" when none does. The menu's Auto follows it until the next start
 const std::string& game_language();
 
 /// The game's languages, as longshot-builder LANGUAGES lists them (language.txt's codes), each by its own name
 int game_lang_count();
 const char* game_lang_code(int index);
 const char* game_lang_name(int index);
-/// The index of language.txt's language as last saved (the game's next start; the one it runs in until a change), 0 (English
-/// (US)) when it is none of them
+/// The index of the game's language at its next start (the player's choice, else language.txt's; the one it runs in until a
+/// change), 0 (English (US)) when it is none of them
 int game_lang_index();
-/// language.txt's code line set to that language (its comments kept): the game reads it at its next start. False when the
-/// file could not be written (it is then as it was). The menu's Auto stays on game_language() until the restart
+/// The player's choice of language set to that one: the settings' game_language at their next save (game_language_choice,
+/// vk_menu.cpp save), which the game reads at its next start over the build's language.txt, so an update or a rebuild keeps it.
+/// False for an index that is not a language. The menu's Auto stays on game_language() until the restart
 bool set_game_language(int index);
+/// The settings' game_language= to write: the player's choice (the settings' at the start, or set_game_language's since), or
+/// nullptr while there is none (the build's language.txt decides, and no line is written)
+const char* game_language_choice();
 /// The languages' names the Game language and Menu language rows showed (game_lang_name, lang_name) since the last call, as
 /// {code, name}: those with letters past Latin (Русский, 日本語, 한국어, 简体中文 ...), each once. vk_imgui.cpp merges in a font
 /// of their letters when the menu's fonts lack them, whatever language the menu is in

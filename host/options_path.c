@@ -1,12 +1,13 @@
 /* The player's settings, longshot_options.ini's lines (options_path.h). Where they are:
    - the profile's settings.ini (LONGSHOT_PROFILE, which longshot-builder's play sets: host/longshot_profile.h), the file
-     every build the profile plays reads, so an update, a new build or another channel keeps the Insert menu's choices
-     and the controls. The profile is the one place: no switch and no command line names another file (a developer's or a
+     every build the profile plays reads, so an update, a new build or another channel keeps the Insert menu's choices,
+     the game's language (game_language=, which the launcher's Game language writes too: host/nn_applet.c) and the controls. The profile is the one place: no switch and no command line names another file (a developer's or a
      test's run plays a throwaway profile of its own, scripts/longshot_bridge.py);
    - without a profile (a developer's game folder, a test), beside the game, as before.
    Chosen with no side effect, before anything reads it. The build's own choice stays in the game folder's file: compile_shaders=,
    which longshot-builder writes there (gpu/vk/vk_draw.cpp compile_all). A game folder's file from before is copied once into the
-   profile when that has none (hos_options_carry), whole or not at all (host/hos_atomic_file.h): a kill in the copy leaves no
+   profile when that has none (hos_options_carry; a file with only the launcher's game_language= is none, its line kept), whole
+   or not at all (host/hos_atomic_file.h): a kill in the copy leaves no
    file there, and the next start copies again. */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */
 #include <stdio.h>
@@ -83,7 +84,8 @@ void hos_options_choose(void) {
 const char *hos_options_file(void) { return file; }
 
 /* Whether the file at path has a setting of the player's: a key=value line other than compile_shaders= (longshot-builder writes
-   that one into a new folder before the game has started) */
+   that one into a new folder before the game has started) and game_language= (the launcher's Game language writes that one into
+   the profile, maybe before the game has ever started with it) */
 static int has_settings(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -91,10 +93,49 @@ static int has_settings(const char *path) {
     int found = 0;
     while (!found && fgets(line, sizeof line, f)) {
         const char *eq = strchr(line, '=');
-        found = eq && eq != line && strncmp(line, "compile_shaders=", 16);
+        found = eq && eq != line && strncmp(line, "compile_shaders=", 16) && strncmp(line, "game_language=", 14);
     }
     fclose(f);
     return found;
+}
+
+/* The file at path's last game_language= line, its line end cut, into out ("" when it has none) */
+static void language_line(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, "game_language=", 14)) snprintf(out, cap, "%.*s", (int)strcspn(line, "\r\n"), line);
+    fclose(f);
+}
+
+/* from's settings into to with the line added after them, whole or not at all: whether they are there */
+static int copy_adding(const char *from, const char *to, const char *line) {
+    FILE *f = fopen(from, "rb");
+    if (!f) return 0;
+    size_t cap = 1 << 16, n = 0;
+    char *text = (char *)malloc(cap);
+    for (size_t got; text && (got = fread(text + n, 1, cap - n, f)) > 0;) {
+        n += got;
+        if (n == cap) {
+            char *more = (char *)realloc(text, cap * 2);
+            if (!more) free(text), text = NULL;
+            else text = more, cap *= 2;
+        }
+    }
+    fclose(f);
+    const size_t k = strlen(line);
+    char *whole = text ? (char *)realloc(text, n + k + 2) : NULL;
+    if (!whole) {
+        free(text);
+        return 0;
+    }
+    if (n && whole[n - 1] != '\n') whole[n++] = '\n';
+    memcpy(whole + n, line, k), n += k, whole[n++] = '\n';
+    const int ok = hos_atomic_write(to, whole, n);
+    free(whole);
+    return ok;
 }
 
 void hos_options_carry(void) {
@@ -103,7 +144,11 @@ void hos_options_carry(void) {
     done = 1;
     /* (where it is, for a report: longshot-builder share reads it from this line) */
     hos_log("options: the settings file is %s", file[0] ? file : "none (every setting at its default, nothing saved)");
-    if (!file[0] || GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) return;
+    if (!file[0]) return;
+    /* (a profile's file with only the launcher's game_language= is not the player's settings yet: the copy comes, and the line
+       is kept in it) */
+    const int there = GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES;
+    if (there && has_settings(file)) return;
     char from[HOS_PATH_CAP];
     const size_t g = game_folder(from, sizeof from);
     if (!g || snprintf(from + g, sizeof from - g, "%s", hos_organized_build() ? "config/settings.ini" : options_name) >= (int)(sizeof from - g)) return;
@@ -113,12 +158,14 @@ void hos_options_carry(void) {
     if (!strcmp(from, file)) return;
 #endif
     if (!has_settings(from)) return;
+    char chosen[256] = "";
+    if (there) language_line(file, chosen, sizeof chosen);
     char folder[HOS_PATH_CAP];
     snprintf(folder, sizeof folder, "%s", file);
     char *slash = folder + strlen(folder);
     while (slash > folder && !is_sep(slash[-1])) slash--;
     if (slash > folder) slash[-1] = 0, CreateDirectoryA(folder, NULL);   /* (the builder made the profile: in case) */
-    if (hos_atomic_copy_file(from, file)) {
+    if (chosen[0] ? copy_adding(from, file, chosen) : hos_atomic_copy_file(from, file)) {
         hos_log("options: the settings in %s were copied to %s, where every build the profile plays reads them now (the game "
                 "folder's copy is no longer read, but for compile_shaders=)", from, file);
         return;

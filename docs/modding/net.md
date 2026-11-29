@@ -45,7 +45,8 @@ optionalPermissions = ["net:https://api.example.org"]
   mod is asked about at most once a run, and a "no" holds until the game starts again. A window left unanswered (behind
   a fullscreen game) lets the next question come after 2 minutes, and an answer given in it later still counts. A
   development mod (`LONGSHOT_DEV_MODS`) is never asked: the developer chose it, so its required network is taken as
-  confirmed, and the builder's log says so. A new version that requires more asks for the new
+  confirmed, and the builder's log says so (the game's own grant still applies: it starts once its network is
+  granted in the game, as any mod's does). A new version that requires more asks for the new
   ones only. The builder reads which mods are on from its own copy of the list, taken when the game started and
   changed only by its own `set_mods`: the confined game cannot write `profile.json`.
 

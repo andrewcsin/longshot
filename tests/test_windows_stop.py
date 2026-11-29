@@ -47,7 +47,8 @@ typedef unsigned UINT;
 static int relaunch_asked, order, exited, restarted, window_logs, clean_ends, speaker_closed, vibration_closed;
 static int via_builder, restart_asks, exit_code;   /* (game/game.h game_restart_via_builder: the builder's channel took it) */
 int game_restart_via_builder(void) { assert(order == 1 && relaunch_asked); restart_asks++; return via_builder; }
-int hos_sandbox_in_container(void) { return 0; }   /* (host/sandbox.h: an unconfined game, which may start itself again) */
+static int confined_stub;   /* (host/sandbox.h: whether the game runs in the AppContainer) */
+int hos_sandbox_in_container(void) { return confined_stub; }
 static void rx_close_asked(void) { assert(order == 0); order = 1; }
 static void hos_log(const char *fmt, ...) {
     if (strstr(fmt, "close work done")) { assert(order == 1); order = 2; }
@@ -87,6 +88,14 @@ int main(void) {
     ENDS(hos_window_closed_exit());
     assert(exited == 1 && restarted == 0 && window_logs == 1 && clean_ends == 5 && restart_asks == 2 && exit_code == 0);
     puts("PASS: window close still flushes before its optional relaunch and ExitProcess; a restart through the builder exits with 0, not started again");
+#ifdef _WIN32   /* (the AppContainer's rule, Windows' alone: Linux's seccomp refuses the game execve itself) */
+    order = 1; exited = window_logs = restarted = 0; relaunch_asked = 1; via_builder = 0; confined_stub = 1;
+    ENDS(hos_window_closed_exit());
+    assert(exited == 1 && restarted == 0 && window_logs == 1 && clean_ends == 6 && restart_asks == 3);
+    puts("PASS: a confined game the builder did not restart only exits: it starts no process of its own");
+#else
+    (void)confined_stub;
+#endif
 }
 '''
     chain = chain.replace("/* ACTUAL_FINISH */", function(relaunch, "void hos_close_finish(void)"))

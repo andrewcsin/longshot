@@ -270,11 +270,14 @@ struct Shared {
 /// newest text written, once a period, and none is lost (the game writes the whole file each time).
 const SETTINGS_EVERY: Duration = Duration::from_millis(200);
 
-/// The profile's settings file written for the game, coalesced: the op returns at once; the newest text waiting is
-/// written at most once every `every` (and at the channel's end, [`Coalesced::flush`]).
+/// The profile's settings file written for the game, coalesced, by one writer thread: the op only keeps the newest
+/// text and wakes the writer (no write, no fsync on the game's call). The writer writes the newest text waiting at most
+/// once every `every`; [`Coalesced::flush`] (the channel's end, before a `keep`) has it write now and waits for it, so
+/// the newest text is always the last written (two writers once let an older text's rename land after the newest).
 pub(crate) struct Coalesced {
     every: Duration,
     state: Mutex<CoalescedState>,
+    wake: std::sync::Condvar,
     write: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -282,61 +285,79 @@ pub(crate) struct Coalesced {
 struct CoalescedState {
     last: Option<std::time::Instant>,
     pending: Option<String>,
-    flusher: bool,
+    /// The writer thread is running (it ends when nothing waits; the next `put` starts another).
+    writer: bool,
+    /// A `flush` waits: write now, never mind the period.
+    now: bool,
 }
 
 impl Coalesced {
     pub(crate) fn new(every: Duration, write: impl Fn(&str) + Send + Sync + 'static) -> Arc<Coalesced> {
-        Arc::new(Coalesced { every, state: Mutex::new(CoalescedState::default()), write: Box::new(write) })
+        Arc::new(Coalesced {
+            every,
+            state: Mutex::new(CoalescedState::default()),
+            wake: std::sync::Condvar::new(),
+            write: Box::new(write),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CoalescedState> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `text` to be written: now when the last write is a period old, else kept (over any text waiting) for a
-    /// thread that writes it when the period is out. Never waits.
+    /// `text` kept (over any text waiting) for the writer, which is woken. Never waits, never writes.
     pub(crate) fn put(self: &Arc<Self>, text: String) {
         let mut st = self.lock();
-        let due = st.last.is_none_or(|t| t.elapsed() >= self.every);
-        if due && !st.flusher {
-            st.last = Some(std::time::Instant::now());
-            drop(st);
-            (self.write)(&text);
+        st.pending = Some(text);
+        if st.writer {
+            self.wake.notify_all();
             return;
         }
-        st.pending = Some(text);
-        if !st.flusher {
-            st.flusher = true;
-            let me = Arc::clone(self);
-            let spawned = std::thread::Builder::new().name("settings-write".into()).spawn(move || me.drain());
-            if spawned.is_err() {
-                self.lock().flusher = false;
-                self.flush();
-            }
+        st.writer = true;
+        drop(st);
+        let me = Arc::clone(self);
+        if std::thread::Builder::new().name("settings-write".into()).spawn(move || me.writer()).is_err() {
+            // (no thread: this call is the writer, once)
+            self.writer();
         }
     }
 
-    fn drain(&self) {
+    /// The one writer: the newest text, once the period is out (or at once when a `flush` waits); ends when nothing
+    /// waits.
+    fn writer(&self) {
+        let mut st = self.lock();
         loop {
-            let left = self.lock().last.map_or(Duration::ZERO, |t| self.every.saturating_sub(t.elapsed()));
-            std::thread::sleep(left);
-            let mut st = self.lock();
-            let Some(text) = st.pending.take() else {
-                st.flusher = false;
+            if st.pending.is_none() {
+                st.writer = false;
+                self.wake.notify_all();
                 return;
-            };
+            }
+            let left = st.last.map_or(Duration::ZERO, |t| self.every.saturating_sub(t.elapsed()));
+            if !st.now && !left.is_zero() {
+                st = self.wake.wait_timeout(st, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                continue;
+            }
+            let text = st.pending.take().unwrap_or_default();
             st.last = Some(std::time::Instant::now());
             drop(st);
             (self.write)(&text);
+            st = self.lock();
         }
     }
 
-    /// The text waiting, written now (the channel's end; before a `keep`).
+    /// The text waiting written now by the writer, and its writing waited for (the channel's end; before a `keep`).
     pub(crate) fn flush(&self) {
-        let text = self.lock().pending.take();
-        if let Some(t) = text {
-            self.lock().last = Some(std::time::Instant::now());
+        let mut st = self.lock();
+        st.now = true;
+        self.wake.notify_all();
+        while st.writer {
+            st = self.wake.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        st.now = false;
+        let left = st.pending.take();
+        drop(st);
+        if let Some(t) = left {
+            // (only when no writer ran: written here, alone)
             (self.write)(&t);
         }
     }

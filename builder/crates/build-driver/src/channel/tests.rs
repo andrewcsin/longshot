@@ -452,6 +452,7 @@ fn settings_write_writes_the_profile_s_file_alone_whole() {
     let file = Coalesced::new(SETTINGS_EVERY, move |t| settings_put(&p2, t).unwrap());
     let settings_write = |p: &std::path::Path, a: &Value| settings_write(p, a, &file);
     assert!(settings_write(&prof, &json!({ "text": "vsync=1\n" })).is_ok());
+    file.flush();
     assert_eq!(std::fs::read_to_string(prof.join("settings").join("settings.toml")).unwrap(), "vsync=1\n");
     // (the game never names the path; anything but text alone, a NUL or too much text refused)
     let bad = |a: Value| settings_write(&prof, &a).unwrap_err().code;
@@ -481,10 +482,32 @@ fn settings_writes_are_coalesced_and_never_wait() {
     assert!(start.elapsed() < Duration::from_millis(50), "the op returns at once: {:?}", start.elapsed());
     std::thread::sleep(Duration::from_millis(200));
     let got = seen.lock().unwrap().clone();
-    assert_eq!(got, vec!["v0".to_owned(), "v49".to_owned()], "the first now, then only the newest");
+    assert!(got.len() <= 2 && got.last().map(String::as_str) == Some("v49"), "at once, then only the newest: {got:?}");
     c.put("w".into());
     c.flush();
     assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("w"), "nothing waiting lost at the end");
+}
+
+/// One writer: a slow write (an fsync on an HDD) never holds the game's call, and an older text being written when the
+/// channel ends never lands after the newest (`flush` once wrote beside the writer thread).
+#[test]
+fn settings_writes_have_one_writer_and_the_newest_lands_last() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let s2 = seen.clone();
+    let c = Coalesced::new(Duration::from_millis(40), move |t| {
+        std::thread::sleep(Duration::from_millis(150));
+        s2.lock().unwrap().push(t.to_owned());
+    });
+    let start = std::time::Instant::now();
+    c.put("a".into());
+    c.put("b".into());
+    assert!(start.elapsed() < Duration::from_millis(100), "the op never writes: {:?}", start.elapsed());
+    std::thread::sleep(Duration::from_millis(200)); // (a written; b being written)
+    c.put("c".into());
+    c.flush();
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(got.last().map(String::as_str), Some("c"), "the newest last: {got:?}");
+    assert!(!got.contains(&"a".to_owned()) || got.iter().position(|t| t == "a") < got.iter().position(|t| t == "c"));
 }
 
 /// A mod the game switches on that asks for the network is asked about in the builder's own window ([`Config::confirm`],

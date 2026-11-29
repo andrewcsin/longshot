@@ -156,7 +156,7 @@ static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
 /* a thread hos_thread_create made and SetThreadCoreMask never touched: mask_set stays 0 */
 static void created(HosThread *t, const char *name, int prio, int ideal) {
     memset(t, 0, sizeof *t);
-    snprintf(t->name, sizeof t->name, "%s", name);
+    t->name = keep(name);
     t->priority = prio, t->ideal_core = ideal;
 }
 int main(void) {

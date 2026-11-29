@@ -1,6 +1,6 @@
 //! Mods' network engine, in the builder (the game's trusted broker): `longshot/net`'s HTTPS fetches and WebSockets and
-//! `longshot/ipc`'s local endpoints, made for script mods with the rules `host/broker_net.c` keeps, rewritten in Rust
-//! (docs/dev/reference/broker-net.md).
+//! `longshot/ipc`'s local endpoints, made for script mods with the rules `host/net_engine.c` keeps, rewritten in Rust
+//! (docs/dev/reference/net-channel.md).
 //!
 //! The engine holds each mod's grant and checks everything itself, whatever the game asked: origins (exact, `wss:` and
 //! `https:` only), the address rule (an address on this PC or the player's own network only with `net.lan`, every
@@ -11,7 +11,7 @@
 //! The API is the messages, independent of the transport:
 //! - [`Engine::handle`] takes one of the game's messages ([`wire::GameMsg`]) and the engine answers with
 //!   [`wire::EngineMsg`]s through the [`Sink`] it was made with, from its connections' threads;
-//! - [`FrameLink`] does the same over the game's raw frames (`host/broker_net_frame.h`'s framing, byte for byte), for a
+//! - [`FrameLink`] does the same over the game's raw frames (`host/net_frame.h`'s framing, byte for byte), for a
 //!   channel that carries them as the C broker's did.
 //!
 //! Each connection runs on a thread of its own; nothing here blocks the caller's thread on the network.

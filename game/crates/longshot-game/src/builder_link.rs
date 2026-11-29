@@ -905,7 +905,7 @@ fn rand_tick() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
 }
 
-/// The builder's `net_channel` (build_driver::net): a channel of mods' network engine, the builder's, for host/broker_net.c's
+/// The builder's `net_channel` (build_driver::net): a channel of mods' network engine, the builder's, for host/net_engine.c's
 /// link: Linux its fd (the fd beside the reply), Windows its pipe handle's value; -1 none (no builder, one served
 /// already, or it failed). `host/broker.h` `hos_broker_net_channel`, any thread but a frame's.
 #[unsafe(no_mangle)]
@@ -966,8 +966,8 @@ pub extern "C" fn game_builder_reconnect(slot: core::ffi::c_int) -> core::ffi::c
     }
 }
 
-/// Whether the builder serves mods' network for the game (its `net_channel`): host/broker_net.c's link then asks it
-/// (`bnet_use_broker`), never an engine in the game.
+/// Whether the builder serves mods' network for the game (its `net_channel`): host/net_engine.c's link then asks it
+/// (`bnet_use_builder`), never an engine in the game.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_builder_net_running() -> core::ffi::c_int {
     core::ffi::c_int::from(link().is_some_and(|l| !l.closed() && l.serves("net_channel")))

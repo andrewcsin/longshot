@@ -290,7 +290,7 @@ void hos_quit(int code);
 /* (host/hos_thread.c) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux */
 void hos_thread_background(void);
 
-/* ---- the mods' network and local IPC (host/net_link.c, over host/broker_net.c's engine). Called by the game side at
+/* ---- the mods' network and local IPC (host/net_link.c, over host/net_engine.c's engine). Called by the game side at
    the acquire phase, one call at a time; none waits on the network. The link to the engine is opened at the first
    grant or open (the broker's channel in a confined game, else the in-process engine's thread), never before. Strings
    and bytes given are copied before the call returns */

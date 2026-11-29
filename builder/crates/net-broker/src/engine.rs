@@ -1,5 +1,5 @@
 //! The engine: each mod's grant, its connections and their limits, and the game's messages handled
-//! (`host/broker_net.c`'s `handle`). Every connection runs on a thread of its own and sends its events through the
+//! (`host/net_engine.c`'s `handle`). Every connection runs on a thread of its own and sends its events through the
 //! [`Sink`]; every OPEN is answered by exactly one OPENED and then exactly one CLOSED, whether it was refused, failed or
 //! worked.
 
@@ -740,7 +740,7 @@ impl Ctx {
     }
 }
 
-/// The engine over the game's raw frames (`host/broker_net_frame.h`), as `broker_net_serve` served them: the game's frames
+/// The engine over the game's raw frames (`host/net_frame.h`), as `broker_net_serve` served them: the game's frames
 /// go in through [`FrameLink::feed`], the engine's go out through `put`, one call a frame, a message's frames in a row.
 pub struct FrameLink {
     engine: Engine,

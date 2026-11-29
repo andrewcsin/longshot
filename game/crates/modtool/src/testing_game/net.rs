@@ -1,4 +1,4 @@
-//! The fake game's network: the network engine's side (the broker's, `host/broker_net.c`) played over the stand-in
+//! The fake game's network: the network engine's side (the broker's, `host/net_engine.c`) played over the stand-in
 //! host's engine (`host_sys::fake::net`), under the API's own `longshot/net` service. A test's servers
 //! (`game.net.server(origin)`, fake.js) are scripted in the test: after each frame they are given what the mods opened,
 //! sent and closed, and what they answer is the engine's events at the next frame's poll. What the broker decides

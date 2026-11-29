@@ -4,8 +4,8 @@
    - links, logs and bug reports opened: `open`;
    - a performance summary posted: `perf_send`;
    - a download saved: `save_download`, the bytes a memory file beside the request;
-   - mods' network and local IPC: `net_channel`, the channel's end beside the reply (host/broker_net.c's link,
-     bnet_use_broker).
+   - mods' network and local IPC: `net_channel`, the channel's end beside the reply (host/net_engine.c's link,
+     bnet_use_builder).
    And the pads: the builder reads them (build_core::pads, SDL3 in the builder), the game's end of a SOCK_SEQPACKET pair in
    LONGSHOT_PADS_FD (hos_broker_pad_exchange; the client is host/pad_remote.c): the confined game opens no input device.
    Windows: host/broker_windows.c, the same calls and the builder's pipes for the files and the pads. */
@@ -13,9 +13,9 @@
 #include "broker.h"
 #include "../game/game.h"   /* (game_builder_*: the builder's ops, over the game's channel) */
 #if defined(__has_include)
-#if __has_include("broker_net.h")
-#include "broker_net.h"
-#define BROKER_HAS_NET 1
+#if __has_include("net_engine.h")
+#include "net_engine.h"
+#define HOS_HAS_NET_ENGINE 1
 #endif
 #endif
 #include <stdlib.h>
@@ -27,8 +27,8 @@
 int hos_broker_launch(const char *game_dir) {
     (void)game_dir;
     /* (a run the sandbox set out to confine: mods' network is the builder's or none, never an engine of the game's) */
-#ifdef BROKER_HAS_NET
-    bnet_use_broker(game_builder_net_running, hos_broker_net_channel);
+#ifdef HOS_HAS_NET_ENGINE
+    bnet_use_builder(game_builder_net_running, game_builder_net_channel);
 #endif
     return game_builder_net_running();
 }
@@ -52,8 +52,6 @@ int hos_broker_save_download(const char *name, const void *data, size_t size, in
     return game_builder_save_download(name, data, size, show, dir, cap, where);
 }
 
-/* (the builder's engine: the `net_channel` op, its end beside the reply) */
-int hos_broker_net_channel(void) { return game_builder_net_channel(); }
 
 #else
 typedef int broker_linux_unused;   /* (Windows: host/broker_windows.c) */

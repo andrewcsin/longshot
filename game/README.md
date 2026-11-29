@@ -115,7 +115,7 @@ What stands in for something not in this tree yet, or binds what will move:
 
 - `crates/host-sys/src/ffi.rs` binds `host/game_host.h` by its own names (no stand-in names), and every wrapper is over
   a function the header declares.
-- `host/broker.c` and `sandbox_windows.c` still test for `broker_net.h` (`BROKER_HAS_NET`, from
+- `host/broker.c` and `sandbox_windows.c` still test for `net_engine.h` (`BROKER_HAS_NET`, from
   when the sandbox and the network engine were ported apart): it is always there now, and the guard can go.
 - `hos_site_callee` is a C thread-local the lifted code writes, the game module's (`builder/rt/a64_rt.c`: Windows
   cannot import thread-local data); the chains read and set it through `hos_site_callee_get` and `_set`.
@@ -133,7 +133,7 @@ What stands in for something not in this tree yet, or binds what will move:
   `hos_thread_cpu_ns`, `hos_thread_major_faults` (`host/hos_thread.c`), and `hos_game_folder`, `hos_switch`,
   `hos_write_whole`, `hos_options_save`, `hos_input_taken`, `hos_key_down`, `hos_switch_set` (`host/game_host.c`),
   `hos_quit` (`host/hos_relaunch.c`), `hos_thread_background` (`host/hos_thread.c`), and the mods' network link
-  `hos_net_*` (`host/net_link.c`, over `host/broker_net.c`).
+  `hos_net_*` (`host/net_link.c`, over `host/net_engine.c`).
 - `longshot-game/src/host.rs` declares the host calls `host-sys` does not mirror yet (`hos_zs_read`,
   `hos_fs_save_root`, `hos_fs_save_end`, `hos_mem_region`, `hos_game_language`); `hos_game_language` is a new export of
   `host/nn_applet.c` (the language it already worked out). They move into `host-sys` with the boundary.

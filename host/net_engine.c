@@ -1,6 +1,6 @@
-/* (longshot) Mods' network engine and the game's link to it: what host/broker_net.h promises, docs/dev/reference/broker-net.md explains.
+/* (longshot) Mods' network engine and the game's link to it: what host/net_engine.h promises, docs/dev/reference/net-channel.md explains.
 
-   One engine serves one channel: the game's link. It reads the game's messages (host/broker_net_frame.h) on one thread,
+   One engine serves one channel: the game's link. It reads the game's messages (host/net_frame.h) on one thread,
    keeps each mod's grant, and runs every connection on a thread of its own, which does the connection's I/O with the
    system's TLS (libcurl on Linux, loaded at run time; WinHTTP on Windows) and sends its events back. The rules (origins,
    addresses, redirects, limits) are checked here, on the engine's side, whatever the game asked.
@@ -35,8 +35,8 @@
 #include <unistd.h>
 #endif
 
-#include "broker_net.h"
-#include "broker_net_frame.h"
+#include "net_engine.h"
+#include "net_frame.h"
 #include "ipc_endpoint.h"
 #include "../game/game.h"   /* (game_system_ipc: the build's system mods' endpoints, the only ones the engine opens) */
 
@@ -50,9 +50,9 @@
 #define TX 1
 #define OUT_QUEUE_MAX (4u * BNET_MESSAGE_MAX)   /* a WebSocket's messages waiting to go out */
 #define TO_GAME_MAX ((size_t)64 << 20)          /* (in-process) bytes of frames waiting for the game before the engine waits */
-#define GAME_OUT_MAX ((size_t)16 << 20)         /* (the game's end of a broker's channel) bytes of frames waiting for the broker
+#define GAME_OUT_MAX ((size_t)16 << 20)         /* (the game's end of a builder's channel) bytes of frames waiting for the builder
                                                    to read them: past it the link ends */
-#define ENGINE_SEND_WAIT_MS 10000               /* (the broker's end) how long a frame waits for a game that does not read */
+#define ENGINE_SEND_WAIT_MS 10000               /* (the builder's end) how long a frame waits for a game that does not read */
 #define CLOSE_WAIT_MS 2000u     /* how long a close we started waits for the server's */
 #define WS_BUF (64u << 10)
 #define SHUTDOWN_WAIT_MS 2000u
@@ -587,9 +587,9 @@ typedef struct {
     Cond cv;
     int fd;          /* -1: in-process */
     int nonblock;    /* (over fd) the game's end: a frame the socket cannot take now waits in q[0], and the game never
-                        blocks on the broker (docs/dev/reference/broker-net.md#what-runs-where) */
+                        blocks on the builder (docs/dev/reference/net-channel.md#what-runs-where) */
 #ifdef _WIN32
-    HANDLE h;        /* (Windows) a message-mode pipe the broker made (host/broker_windows.c), NULL: in-process */
+    HANDLE h;        /* (Windows) a message-mode pipe the builder made (build_core::sandbox_windows), NULL: in-process */
 #endif
     int gone;        /* (atomic) the link is done: either side closed it or broke the rules */
     int refs;        /* the link and the engine each hold one; the last to let go frees it */
@@ -683,7 +683,7 @@ static int fd_flush_locked(Pipe *p) {
     }
     return 1;
 }
-/* (over fd) one frame: the broker's end waits for the socket (at most ENGINE_SEND_WAIT_MS, SO_SNDTIMEO), the game's end
+/* (over fd) one frame: the builder's end waits for the socket (at most ENGINE_SEND_WAIT_MS, SO_SNDTIMEO), the game's end
    never does: it keeps what the socket cannot take now, in order, up to GAME_OUT_MAX */
 static int fd_put(Pipe *p, const uint8_t *frame, size_t n) {
     if (flag_get(&p->gone)) return 0;
@@ -718,7 +718,7 @@ static int fd_put(Pipe *p, const uint8_t *frame, size_t n) {
 }
 #endif
 
-/* One frame toward the engine (to_engine) or the game: 1 sent (or, at the game's end of a broker's channel, kept to send) */
+/* One frame toward the engine (to_engine) or the game: 1 sent (or, at the game's end of a builder's channel, kept to send) */
 static int pipe_put(Pipe *p, int to_engine, const uint8_t *frame, size_t n) {
 #ifndef _WIN32
     if (p->fd >= 0) return fd_put(p, frame, n);
@@ -759,7 +759,7 @@ static int pipe_take(Pipe *p, int for_engine, uint8_t *buf, size_t cap, unsigned
 #ifndef _WIN32
     if (p->fd >= 0) {
         if (flag_get(&p->gone)) return -1;
-        if (p->nonblock) {   /* (what waited for the broker to read: sent first, at every look) */
+        if (p->nonblock) {   /* (what waited for the builder to read: sent first, at every look) */
             lock(&p->lk);
             const int ok = fd_flush_locked(p);
             if (!ok) fd_fail_locked(p);
@@ -832,7 +832,7 @@ static int send_message(Pipe *p, int to_engine, uint16_t type, uint32_t conn, BN
 }
 
 /* The assemblers of one side, one per connection with a message in progress: at most ASMS_MAX of them and ASMS_BYTES_MAX
-   bytes in all, so a peer that starts messages it never ends (the game's side is not trusted) cannot grow the broker
+   bytes in all, so a peer that starts messages it never ends (the game's side is not trusted) cannot grow the builder
    without end; past either the link ends. A sender finishes one message's frames before the next's, so a side has a few
    in progress at most */
 #define ASMS_MAX 64
@@ -2300,20 +2300,20 @@ done:
 }
 #endif
 
-/* (host/broker.c, a run the sandbox set out to confine) links come from the broker's net channel only */
-static int (*broker_running)(void), (*broker_channel)(void);
-void bnet_use_broker(int (*running)(void), int (*channel)(void)) {
-    broker_running = running;
-    __atomic_store_n(&broker_channel, channel, __ATOMIC_RELEASE);
+/* (host/sandbox_linux.c, a run the sandbox set out to confine) links come from the builder's net channel only */
+static int (*builder_running)(void), (*builder_channel)(void);
+void bnet_use_builder(int (*running)(void), int (*channel)(void)) {
+    builder_running = running;
+    __atomic_store_n(&builder_channel, channel, __ATOMIC_RELEASE);
 }
-static int routed(void) { return __atomic_load_n(&broker_channel, __ATOMIC_ACQUIRE) != NULL; }
+static int routed(void) { return __atomic_load_n(&builder_channel, __ATOMIC_ACQUIRE) != NULL; }
 
 int bnet_available(void) {
-    if (routed()) return broker_running && broker_running();   /* (the broker's libcurl: its HELLO_R says, an open is refused) */
+    if (routed()) return builder_running && builder_running();   /* (the builder's libcurl: its HELLO_R says, an open is refused) */
     return engine_probe();
 }
 
-int bnet_ipc_available(void) { return routed() ? broker_running && broker_running() : 1; }
+int bnet_ipc_available(void) { return routed() ? builder_running && builder_running() : 1; }
 
 /* ---- the engine's messages ---- */
 
@@ -2375,7 +2375,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         int grants = 0, replaces = 0;
         for (Grant *q = e->grants; q; q = q->next) grants++, replaces |= q->mod == m->mod;
         if (keep && !replaces && grants >= BNET_GRANTS_MAX) {   /* (a new mod number past the cap: it grants nothing) */
-            fprintf(stderr, "broker: refused mod %u's network grant: more than %d mods' grants\n", m->mod, BNET_GRANTS_MAX);
+            fprintf(stderr, "net: refused mod %u's network grant: more than %d mods' grants\n", m->mod, BNET_GRANTS_MAX);
             keep = 0;
         }
         for (Grant **pp = &e->grants; *pp; pp = &(*pp)->next)
@@ -2430,7 +2430,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
         if (ipc) {   /* (a local endpoint: no TLS library needed; the build's own list holds whatever was granted) */
             if (!headers) result = BNET_E_FAILED, snprintf(why, sizeof why, "out of memory");
             else if (!ipc_endpoint_ok(url)) result = BNET_E_REFUSED, snprintf(why, sizeof why, "not a local endpoint");
-            else if (refused[0]) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the broker refused the mod's grant: %.200s", refused);
+            else if (refused[0]) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the builder refused the mod's grant: %.200s", refused);
             else if (!granted) result = BNET_E_REFUSED, snprintf(why, sizeof why, "%.200s is not an endpoint the mod declares", url);
             else if (!bnet_ipc_allowed(url))
                 result = BNET_E_REFUSED, snprintf(why, sizeof why, "%.200s is not an endpoint this build's mods declare", url);
@@ -2440,7 +2440,7 @@ static int handle(Engine *e, uint32_t conn, const BNetMsg *m) {
                 result = BNET_E_LIMIT, snprintf(why, sizeof why, "more than %d connect attempts in %u s", BNET_IPC_CONNECTS,
                                                 BNET_IPC_CONNECTS_WINDOW_MS / 1000);
         } else if (!engine_ready()) result = BNET_E_UNAVAILABLE, snprintf(why, sizeof why, "no network engine on this system");
-        else if (refused[0]) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the broker refused the mod's grant: %.200s", refused);
+        else if (refused[0]) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the builder refused the mod's grant: %.200s", refused);
         else if (!granted) result = BNET_E_REFUSED, snprintf(why, sizeof why, "the mod holds no network permission");
         else if (count >= BNET_CONNECTIONS) result = BNET_E_LIMIT, snprintf(why, sizeof why, "a mod has at most %d connections", BNET_CONNECTIONS);
         else if (!headers || !bnet_headers_ok(headers, why, sizeof why)) result = BNET_E_REFUSED;
@@ -2642,7 +2642,7 @@ static BNetLink *link_new(Pipe *p) {
     return l;
 }
 
-// doc: docs/dev/reference/broker-net.md#what-runs-where
+// doc: docs/dev/reference/net-channel.md#what-runs-where
 #ifdef _WIN32
 BNetLink *bnet_link_from_handle(void *h) {
     Pipe *p = pipe_new(-1, 1);
@@ -2655,11 +2655,11 @@ BNetLink *bnet_link_from_handle(void *h) {
 #endif
 
 BNetLink *bnet_link_open(void) {
-    /* (a run the sandbox set out to confine: the broker's net channel, or none; never the in-process engine, which a
+    /* (a run the sandbox set out to confine: the builder's net channel, or none; never the in-process engine, which a
        confined game could not connect anyway, and which would be the game's own network. Linux: a socket's fd; Windows, in
        the AppContainer (host/sandbox_windows.c): a message-mode pipe's handle) */
     if (routed()) {
-        const int ch = broker_running && broker_running() ? broker_channel() : -1;
+        const int ch = builder_running && builder_running() ? builder_channel() : -1;
 #ifdef __linux__
         return ch >= 0 ? bnet_link_from_fd(ch) : NULL;
 #elif defined(_WIN32)
@@ -2686,7 +2686,7 @@ BNetLink *bnet_link_open(void) {
 #ifdef __linux__
 BNetLink *bnet_link_from_fd(int fd) {
     Pipe *p = pipe_new(fd, 1);
-    if (p) p->nonblock = 1;   /* (the game's end: it never waits for the broker) */
+    if (p) p->nonblock = 1;   /* (the game's end: it never waits for the builder) */
     BNetLink *l = p ? link_new(p) : NULL;
     if (!l && p) pipe_free(p);
     return l;

@@ -537,7 +537,7 @@ def test_source():
     check("LONGSHOT_NUP_HANDLE" in confined and "LONGSHOT_SANDBOX_NEEDS" in confined and "code == 72" in confined,
           "the .nup's handle and the needs list passed; a confined game that could not read what it needs is said")
     inner = block(sbx, "static void inside(void) {")
-    check(inner.index("hos_file_hooks_install()") < inner.index("SBXW_NEEDS_ENV") < inner.index("bnet_use_broker") and
+    check(inner.index("hos_file_hooks_install()") < inner.index("SBXW_NEEDS_ENV") < inner.index("bnet_use_builder") and
           "TerminateProcess(GetCurrentProcess(), SBXW_NEED_EXIT)" in inner,
           "the confined game installs its file layer, then probes what it needs (through the broker) before anything else")
     ix = (ROOT / "host/romfs_index.c").read_text(encoding="utf-8")
@@ -604,8 +604,8 @@ def test_source():
     found = block(sbx, "static void found_of(int argc, char **argv, const char *game, Found *f) {")
     check("hos_user_dir && *hos_user_dir ? whole(hos_user_dir)" in found, "the plan takes the user folder the game chose")
     check('("LONGSHOT_SANDBOX_USER", plan.user.clone())' in confined, "the builder tells the confined game that user folder")
-    if (ROOT / "host/broker_net.c").exists():   # (mods' network engine)
-        net = (ROOT / "host/broker_net.c").read_text(encoding="utf-8")
+    if (ROOT / "host/net_engine.c").exists():   # (mods' network engine)
+        net = (ROOT / "host/net_engine.c").read_text(encoding="utf-8")
         link = block(net, "BNetLink *bnet_link_open(void) {")
         check(link.index("routed()") < link.index("bnet_link_from_handle") < link.index("engine_new("),
               "a confined game asks the builder for mods' network and never starts an engine of its own")
@@ -618,7 +618,7 @@ def test_mingw():
         print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
         return 0
     files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/hos_file_windows.c"]
-    files += ["host/broker_net.c"] if (ROOT / "host/broker_net.c").exists() else []
+    files += ["host/net_engine.c"] if (ROOT / "host/net_engine.c").exists() else []
     for f in files:
         r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",
                             "-I", str(ROOT / "host"), "-I", str(ROOT / "builder/rt"), str(ROOT / f)],

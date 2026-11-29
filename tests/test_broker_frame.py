@@ -10,7 +10,7 @@ running:
 - the type 3, a relay of one program's local socket until 2026-11-20 (mods' local IPC replaced it), and 5 and 6, the game's
   own crash window's send and systemd scope until 2026-11-24, reserved: named in no enum, served by neither broker, never
   reused;
-- (no broker process on Linux: host/broker.c is the builder's ops' shims) with host/broker_net.c in the tree, the
+- (no broker process on Linux: host/broker.c is the builder's ops' shims) with host/net_engine.c in the tree, the
   in-process engine's address rule's special ranges;
 - MkwVkHost's version 51: the broker's three functions, then versions 54's, 55's and 56's, in the struct and in
   host/rx_backend.c's table (tests/vk_host_members.py: together, in version order);
@@ -35,8 +35,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 DRIVER = r"""
 #include "broker_frame.h"
-#ifdef BROKER_TEST_NET   /* (mods' network engine, when host/broker_net.c is in the tree) */
-#include "broker_net_frame.h"
+#ifdef BROKER_TEST_NET   /* (mods' network engine, when host/net_engine.c is in the tree) */
+#include "net_frame.h"
 #endif
 #include <fcntl.h>
 #include <poll.h>
@@ -65,7 +65,7 @@ int game_builder_save_download(const char *name, const void *data, size_t size, 
     (void)name, (void)data, (void)size, (void)show, (void)dir, (void)cap, (void)where;
     return -1;
 }
-/* (host/broker_net.c's: the build's system mods' ipc patterns; none here) */
+/* (host/net_engine.c's: the build's system mods' ipc patterns; none here) */
 int game_system_ipc(int i, const char **pattern) { (void)i, (void)pattern; return 0; }
 
 static size_t raw(uint8_t *b, unsigned type, unsigned flags, unsigned len, size_t body) {
@@ -181,7 +181,7 @@ static void socketpair_frames(void) {
 
 
 #ifdef BROKER_TEST_NET
-/* host/broker_net.c's address rule (the in-process engine's, for a game the sandbox does not confine) */
+/* host/net_engine.c's address rule (the in-process engine's, for a game the sandbox does not confine) */
 static void net_rules(void) {
     int bnet_peer_refused(const char *text, int lan);
     CHECK("net 192.0.0/24 and 192.88.99/24 are local", bnet_peer_refused("192.0.0.8", 0) && bnet_peer_refused("192.88.99.1", 0));
@@ -211,11 +211,11 @@ def main():
         tmp = Path(tmp)
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
-        # (mods' network engine, host/broker_net.c, when it is in the tree: the in-process engine a run with no builder
+        # (mods' network engine, host/net_engine.c, when it is in the tree: the in-process engine a run with no builder
         # uses; the builder's own is builder/crates/net-broker)
-        net = (ROOT / "host/broker_net.h").exists()
+        net = (ROOT / "host/net_engine.h").exists()
         sources = [str(src)]
-        sources += [str(ROOT / "host/broker_net.c")] if net else []
+        sources += [str(ROOT / "host/net_engine.c")] if net else []
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", *(["-DBROKER_TEST_NET"] if net else []), "-O1",
                         "-Wall", "-Wextra", "-I", str(ROOT / "host"), *sources, "-o", str(exe), "-pthread", "-ldl"],
                        check=True, timeout=120)

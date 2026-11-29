@@ -290,7 +290,7 @@ is the game's, in Rust.
 | `game/crates/script/src/export.rs` | One mod's call of another's export, in the callee's runtime |
 | `game/crates/api/src/claims.rs` (`api::claims`) | The claims at run time: `take`, `release`, `holder`, `declarer`, `gone`, `note` |
 | `game/crates/script/src/worker.rs` (`script::worker`) | Workers ([workers.md](workers.md)) |
-| `game/crates/api/src/services/net.rs` (`api::services::net`) | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../dev/reference/broker-net.md)) |
+| `game/crates/api/src/services/net.rs` (`api::services::net`) | The network, the game's side ([net.md](net.md); the engine is `host/net_engine.c`, [net-channel.md](../dev/reference/net-channel.md)) |
 | `game/crates/api/src/manifest/` (`api::manifest`) | `exports` and `net` in mod.toml ([manifest.md](manifest.md)) |
 
 The services' tests are beside them (`services/together/tests.rs`, `services/net/tests.rs`).

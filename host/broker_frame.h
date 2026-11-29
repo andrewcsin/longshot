@@ -42,8 +42,8 @@ enum {
     /* 5, 6: retired, never reused (2026-11-24: a crash report's send and a systemd scope, the game's own crash window's,
        whose reports went to the builder's; a broker answers them BROKER_E_FRAME) */
     BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd; Windows: a handle) of mods' network
-                                  engine, served by host/broker_net.c's broker_net_serve (broker_net_serve_handle) on a thread
-                                  of the broker's (host/broker_net_frame.h, docs/dev/reference/broker-net.md) */
+                                  engine, served by host/net_engine.c's broker_net_serve (broker_net_serve_handle) on a thread
+                                  of the broker's (host/net_frame.h, docs/dev/reference/net-channel.md) */
     BROKER_DBUS_PROXY = 8,     /* retired: the game has no session bus (build_core::session_bus); a broker answers BROKER_E_NONE */
     BROKER_PERF_SEND = 9,      /* retired: the builder's `perf_send` (build_driver::broker); a broker answers BROKER_E_NONE */
     BROKER_SAVE_DOWNLOAD = 10, /* retired: the builder's `save_download` (build_driver::broker); a broker answers BROKER_E_NONE */

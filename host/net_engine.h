@@ -1,7 +1,7 @@
-/* (longshot) Mods' network (Modding API spec 9.4, 12.7): WebSockets and HTTPS made for script mods by the network broker,
-   and the link the game talks to it over. host/broker_net.c is the engine (TLS through the system's own library: libcurl,
+/* (longshot) Mods' network (Modding API spec 9.4, 12.7): WebSockets and HTTPS made for script mods by the network builder,
+   and the link the game talks to it over. host/net_engine.c is the engine (TLS through the system's own library: libcurl,
    loaded at run time, on Linux; WinHTTP on Windows) and its messages; game/crates/api's services::net is the game's side (longshot/net:
-   the mods' grants, limits and promises), over host/net_link.c. docs/dev/reference/broker-net.md describes the messages and the rules for contributors;
+   the mods' grants, limits and promises), over host/net_link.c. docs/dev/reference/net-channel.md describes the messages and the rules for contributors;
    docs/modding/net.md is the authors' guide.
 
    The engine holds each mod's granted origins and enforces them itself: the game's side only names a mod by its number
@@ -16,7 +16,7 @@
        reads itself: a grant wider than that, or for an id no manifest has, grants nothing;
      - otherwise (a run with no builder's channel), on a thread of the game process (bnet_link_open's in-process engine),
        over the same messages.
-   docs/dev/reference/broker-net.md#what-runs-where.
+   docs/dev/reference/net-channel.md#what-runs-where.
 
    Plain C; every function is safe to call from the game's main thread at any time and never blocks on the network. */
 #pragma once
@@ -64,7 +64,7 @@ enum {
     BNET_E_FAILED = 4,       /* tried, and it failed: DNS, TCP, TLS, the handshake, the server closed */
     BNET_E_TIMEOUT = 5,
     BNET_E_LIMIT = 6,        /* a limit: too many connections, a message or body too big */
-    BNET_E_UNAVAILABLE = 7,  /* no engine: no libcurl with WebSocket support on this system, or no broker */
+    BNET_E_UNAVAILABLE = 7,  /* no engine: no libcurl with WebSocket support on this system, or no builder */
     BNET_E_RESULT_COUNT
 };
 /* "refused", "address", ... (NetError's reason), "ok" for BNET_OK */
@@ -78,11 +78,11 @@ typedef struct BNetLink BNetLink;
    (Windows 8 and later). It only loads and looks: nothing of libcurl (and no TLS library) is initialised. Cheap after the
    first call */
 int bnet_available(void);
-/* Whether longshot/ipc's local connections can be had here: in a run the sandbox set out to confine, a broker serves it
+/* Whether longshot/ipc's local connections can be had here: in a run the sandbox set out to confine, a builder serves it
    (as bnet_available); else always, the in-process engine needing no libcurl for them (bnet_link_open) */
 int bnet_ipc_available(void);
 
-/* The link: the broker's net channel in a run the sandbox set out to confine (bnet_use_broker), else the in-process engine
+/* The link: the builder's net channel in a run the sandbox set out to confine (bnet_use_builder), else the in-process engine
    on a thread of its own (started here, with no TLS library too: longshot/ipc's local connections need none, and a fetch
    or a WebSocket is then refused "unavailable" at its open). NULL when neither can be had.
    A link may be opened again after one was closed or died */
@@ -98,7 +98,7 @@ int bnet_shutdown(void);
    writes them), whether it holds net:* (any origin) and net.lan. n == 0 with any == 0: the mod has none (its connections
    are closed), and its local endpoints (longshot/ipc: the patterns of its manifest's "ipc", host/ipc_endpoint.h; nipc 0:
    none). Replaces what the mod had. id: the mod's id ("owner/name", "system/<name>"), at most BNET_ID_MAX bytes: the
-   broker's engine reads that id's mod.toml itself and refuses a grant wider than it declares (the mod then holds nothing,
+   builder's engine reads that id's mod.toml itself and refuses a grant wider than it declares (the mod then holds nothing,
    its connections are closed, and its opens are refused saying why); the in-process engine takes the grant as it is. 1 sent */
 int bnet_grant(BNetLink *l, uint32_t mod, const char *id, int any, int lan, const char *const *origins, int n,
                const char *const *ipc, int nipc);
@@ -190,7 +190,7 @@ int bnet_ipc_resolve(const char *endpoint, char *path, size_t cap, char *why, si
    (game/game.h's game_system_ipc, the system mods' mod.toml "ipc"), whatever a grant says */
 int bnet_ipc_allowed(const char *endpoint);
 #ifdef BNET_IPC_TEST
-/* (tests/broker_net_test.c only) a pattern the engine opens beside the build's */
+/* (a test's only) a pattern the engine opens beside the build's */
 void bnet_ipc_allow_test(const char *pattern);
 #endif
 
@@ -205,13 +205,13 @@ int bnet_method_ok(const char *method, size_t n, int has_body);
 
 /* ---- the builder's engine ---- */
 
-/* (the game, host/broker.c's hos_broker_launch, and on Windows host/sandbox_windows.c in the AppContainer: a run the sandbox
-   set out to confine) every link from now on is the broker's: running says whether a broker serves this process, channel
+/* (the game, host/sandbox_linux.c's hos_builder_launch, and on Windows host/sandbox_windows.c in the AppContainer: a run the sandbox
+   set out to confine) every link from now on is the builder's: running says whether a builder serves this process, channel
    asks it for a net channel (Linux its fd, Windows its pipe handle's value; -1 none). bnet_link_open
    then gives a link over that channel or NULL, never the in-process engine; bnet_available is running's answer */
-void bnet_use_broker(int (*running)(void), int (*channel)(void));
+void bnet_use_builder(int (*running)(void), int (*channel)(void));
 #ifdef __linux__
-/* (the game) a link over the broker's net channel fd (taken: closed with the link). Its sends never wait: what the socket
+/* (the game) a link over the builder's net channel fd (taken: closed with the link). Its sends never wait: what the socket
    cannot take now is kept, in order, and sent at the next call (16 MiB at most; past it the link is dead) */
 BNetLink *bnet_link_from_fd(int fd);
 #endif

@@ -503,7 +503,7 @@ int game_pad_route_of(const char *archive, const char *asset);
 int game_pad_route_mode(int route);
 int game_pad_route_rumble(int route);
 
-/* ---- the mods' network engine (host/broker_net.c; the broker too: it is the same binary, and reads the table, not the
+/* ---- the mods' network engine (host/net_engine.c; the broker too: it is the same binary, and reads the table, not the
    game's memory) */
 /* The build's system mods' IPC endpoints' patterns (their mod.toml's "ipc"), the only endpoints the network engine
    opens: pattern i (static), 0 past the last. Any thread, any process */

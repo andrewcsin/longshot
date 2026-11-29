@@ -77,9 +77,6 @@ int hos_broker_perf_send(const char *path) {
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
     return game_builder_save_download(name, data, size, show, dir, cap, where);
 }
-/* (the builder's engine: the `net_channel` op of the game's channel, game/game.h game_builder_net_channel, its pipe's end
-   duplicated into this process; build_driver::net) */
-int hos_broker_net_channel(void) { return game_builder_net_channel(); }
 /* (the builder opens it: the `open` op of the game's channel, game/game.h game_builder_open) */
 int hos_broker_open(const char *what) { return game_builder_open(what); }
 

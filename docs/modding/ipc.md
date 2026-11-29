@@ -4,7 +4,7 @@ A script mod can talk to another program on the player's PC over a local endpoin
 or a Windows named pipe. The module is `longshot/ipc`. Longshot's own Discord status is built on it
 ([system-mods.md](system-mods.md#the-discord-status)): the protocol, the reconnects and the rate are the mod's, and the
 engine only opens the endpoint and moves bytes. The engine behind it is the network's, described for contributors in
-[broker-net.md](../dev/reference/broker-net.md). The design is the
+[net-channel.md](../dev/reference/net-channel.md). The design is the
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), section 9.4.1.
 
 **For Longshot's own system mods only, for now.** The permission `ipc` is system-only: a player's mod that names it, or
@@ -77,7 +77,7 @@ c.close();                                                  // released: nothing
 The engine of mods' network opens the endpoint and moves its bytes: when the sandbox confines the game (Linux and
 Windows), in Longshot's builder, outside the sandbox, which is why a confined game can reach the player's Discord at all; else on
 a thread of the game's. Nothing starts until a mod connects. The engine does not need the system's TLS library for
-`ipc`. See [broker-net.md](../dev/reference/broker-net.md#local-endpoints-longshotipc).
+`ipc`. See [net-channel.md](../dev/reference/net-channel.md#local-endpoints-longshotipc).
 
 ## In the fake game
 

@@ -6,7 +6,7 @@
 #pragma once
 #include <stddef.h>
 
-/* (the game, before the sandbox) mods' network routed to the builder (bnet_use_broker), and on Windows the builder's
+/* (the game, before the sandbox) mods' network routed to the builder (bnet_use_builder), and on Windows the builder's
    main connection made: 1 the builder serves the game. game_dir: unused (the builder knows it) */
 int hos_broker_launch(const char *game_dir);
 /* (a restart, host/hos_relaunch.c) envp as it is: nothing to hand down, the builder holds it all */
@@ -16,10 +16,6 @@ char **hos_broker_exec_env(char **envp);
    bug-reports/, opened on the desktop by the builder (its channel's `open`, build_driver::broker; game/game.h
    game_builder_open): 1 opened, 0 refused or failed, -1 no channel to a builder */
 int hos_broker_open(const char *what);
-/* (host/broker_net.c's bnet_link_open, through bnet_use_broker) a channel of mods' network engine, which the broker serves on
-   a thread of its own: Linux its fd (the link takes it), Windows its handle's value (it fits an int: Windows' handles are
-   32 bits); -1 none (no broker, one already served, or it failed) */
-int hos_broker_net_channel(void);
 /* (the renderer, MkwVkHost.broker_perf_send) a performance summary's file of the game folder's perf_pending/ posted by the
    builder (its channel's `perf_send`, build_driver::broker; game/game.h game_builder_perf_send), which checks the path and
    reads the stamp's perf_reports= itself: the HTTP status, 0 no answer (or refused), -1 no builder or no address (the

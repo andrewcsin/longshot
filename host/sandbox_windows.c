@@ -37,13 +37,13 @@
 #include "broker.h"
 /* (mods' network: the engine's files come with it, game/DESIGN.md "The together step's network and IPC") */
 #if defined(__has_include)
-#if __has_include("broker_net.h")
-#include "broker_net.h"
-#define BROKER_HAS_NET 1
+#if __has_include("net_engine.h")
+#include "net_engine.h"
+#define HOS_HAS_NET_ENGINE 1
 #endif
 #endif
-#ifndef BROKER_HAS_NET
-#define BROKER_HAS_NET 0
+#ifndef HOS_HAS_NET_ENGINE
+#define HOS_HAS_NET_ENGINE 0
 #endif
 #include "hos_atomic_file.h"
 #include "options_path.h"
@@ -506,9 +506,9 @@ static void inside(void) {
     }
     SetEnvironmentVariableA(SBXW_NEEDS_ENV, NULL);
 
-#if BROKER_HAS_NET
-    int game_builder_net_running(void);   /* (game/game.h) */
-    bnet_use_broker(game_builder_net_running, hos_broker_net_channel);   /* (the builder's engine; no builder: no link) */
+#if HOS_HAS_NET_ENGINE
+    int game_builder_net_running(void), game_builder_net_channel(void);   /* (game/game.h) */
+    bnet_use_builder(game_builder_net_running, game_builder_net_channel);   /* (the builder's engine; no builder: no link) */
 #endif
     if (!broker && !getenv(BROKER_WIN_HANDLES_ENV))
         say("sandbox: in an AppContainer that is not Longshot's (no broker): no links or mods' network and local IPC");

@@ -226,7 +226,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   the last 4 copies and is removed when the run ends. A folder is walked again with no part a link (Windows: and its
   own name has no `.`), but the file manager opens it by its path later: a link swapped in that window can show the
   game another folder, never run a program. One a second; a refusal does not count.
-- **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; [broker-net.md](broker-net.md)): the game
+- **Mods' network and local IPC** (`longshot/net`, `longshot/ipc`, spec 9.4; [net-channel.md](net-channel.md)): the game
   asks for a channel of its own (`net_channel`), one at a time, and the builder runs mods' network engine on it
   (`builder/crates/net-broker`, `build_driver::net`), on a thread of its own: every grant, origin, address rule, pin and
   limit is checked there, and each grant the game sends is held to what its mod's own manifest (`mod.toml`, in
@@ -238,7 +238,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   grants and 64 connections together. A local endpoint (the Discord status's socket, for system/discord) is opened only
   when it is one a mod this build ships declares ([ipc.md](../../modding/ipc.md)). A confined game never runs the engine
   itself: with no builder, a mod's connection is refused as `unavailable`. (A run with no builder's channel runs the
-  same engine in-process, `host/broker_net.c`.)
+  same engine in-process, `host/net_engine.c`.)
 - **Performance summaries** (the launcher's *Send performance statistics*): `gpu/vk/perf_report.cpp` hands the summary's
   file to the builder (`MkwVkHost.broker_perf_send`: the `perf_send` op), which checks that it is a `.json` file
   directly in the game folder's `perf_pending/`, reads it without following a link and posts its own copy with the

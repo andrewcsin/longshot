@@ -218,6 +218,13 @@ pub fn record_path_in(local_appdata: Option<&str>) -> Option<(String, String)> {
     Some((format!("{dir}\\sandbox_grants.txt"), dir))
 }
 
+/// The child-process policy the confined game is started with (`PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY`):
+/// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`, it starts no process (a restart, a browser's open, a performance
+/// summary's send are the builder's, over the channel); none for an unconfined start.
+pub fn child_policy(confined: bool) -> Option<u32> {
+    confined.then_some(0x1)
+}
+
 /// The most bytes a crash dump of the builder's keeps: one past them is deleted (the game chooses what is dumped).
 pub const DUMP_MAX: u64 = 64 << 20;
 
@@ -910,7 +917,8 @@ mod os {
     }
 
     fn start(s: Start<'_>) -> std::io::Result<(OwnedHandle, OwnedHandle, u32)> {
-        let attrs = 1 + usize::from(s.sid.is_some()) + usize::from(s.no_extensions);
+        let child = super::child_policy(s.sid.is_some());
+        let attrs = 1 + usize::from(s.sid.is_some()) + usize::from(s.no_extensions) + usize::from(child.is_some());
         let mut bytes = 0usize;
         // SAFETY: the size query (fails by design, sets bytes).
         unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), attrs as u32, 0, &mut bytes) };
@@ -953,6 +961,20 @@ mod os {
                     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
                     std::ptr::addr_of!(caps).cast(),
                     size_of::<SECURITY_CAPABILITIES>(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            } != 0;
+        }
+        if let Some(policy) = &child {
+            // SAFETY: as above (the u32 lives across CreateProcessW).
+            ok &= unsafe {
+                UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY as usize,
+                    std::ptr::from_ref(policy).cast(),
+                    size_of::<u32>(),
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 )
@@ -1904,6 +1926,16 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The confined game starts no process: its start asks Windows to refuse any (the restart, the browser's open and
+    /// the performance summaries are the builder's); an unconfined one is as before.
+    #[test]
+    fn the_confined_game_starts_no_process() {
+        assert_eq!(child_policy(true), Some(0x1), "PROCESS_CREATION_CHILD_PROCESS_RESTRICTED");
+        assert_eq!(child_policy(false), None);
+        let host = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../host/hos_relaunch.c")).unwrap();
+        assert!(host.contains("hos_sandbox_in_container()"), "a confined game never starts itself again");
+    }
 
     /// The builder dumps the game for a crash's code alone, in a folder of its own under the record's, never granted.
     #[test]

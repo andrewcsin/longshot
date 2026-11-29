@@ -95,6 +95,20 @@ pub fn game_folder_files(out: &Path) -> Vec<PathBuf> {
     [LIBRARY, NOTICES, LICENSE, runtimes::FSR_LICENSE.dest].iter().map(|n| out.join(n)).collect()
 }
 
+/// fsr4up-vk's notices and license as the game folder has them: (their name there, the SHA-256 of [`FILES`]' pin).
+/// AMD's license is [`crate::runtimes`]' own pinned file.
+pub(crate) fn pinned() -> [(&'static str, &'static str); 2] {
+    let sha_of = |name: &str| FILES.iter().find(|f| f.path == name).map_or("", |f| f.sha256);
+    [(NOTICES, sha_of("THIRD_PARTY_NOTICES.md")), (LICENSE, sha_of("LICENSE"))]
+}
+
+/// The files of [`game_folder_files`] that are the player's own: there, not put there by the builder (the installed
+/// note) and not a pinned notices or license file. One of them, the library or a text beside it, and the build puts
+/// none of the set there: a library is never installed without its licenses, and no file of the player's is replaced.
+pub fn players(out: &Path) -> Vec<String> {
+    runtimes::players(out, game_folder_files(out).into_iter())
+}
+
 /// What a built library is made from: fsr4up-vk's commit, AMD's DLL and the compiler. Another one of the three, and
 /// it is built again.
 pub fn stamp_text(commit: &str, dll_sha256: &str, compiler: &str) -> String {
@@ -183,15 +197,20 @@ fn run(what: &str, cmd: &mut std::process::Command) -> std::result::Result<(), S
 pub type Made = (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, &'static str)>);
 
 /// The library made (or the one the last build made from the same files), and what the game folder gets with it:
-/// `(files, pins)` as [`crate::runtimes::Fetched`] has them. `None`, said in the log, when the game folder holds the
-/// player's own library, when the PC has no `python3`, or when a step failed: the build goes on without it. A
-/// download that fails is the build's failure, as any vendor file's is.
+/// `(files, pins)` as [`crate::runtimes::Fetched`] has them. `None`, said in the log, when the game folder holds a
+/// file of the player's own where one of the set goes ([`players`]: the library, or a license or notices file), when
+/// the PC has no `python3`, or when a step failed: the build goes on without it. A download that fails is the build's
+/// failure, as any vendor file's is.
 pub fn make(s: &Settings, root: &Path, work: &Path, cache: &Path, out: &Path, r: &Reporter) -> Result<Option<Made>> {
     let lib = out.join(LIBRARY);
-    if lib.is_file() && !crate::folder::ours(out, &lib) {
+    // (before anything is downloaded or made: every place the set goes, not the library's alone)
+    let theirs = players(out);
+    if !theirs.is_empty() {
+        let (is, as_it_is, it) = if theirs.len() == 1 { ("is", "it is", "it") } else { ("are", "they are", "them") };
         r.log(format!(
-            "AMD FSR 4 for Linux: {LIBRARY} in the game folder is not this builder's: left as it is (delete it to get \
-             fsr4up-vk's)"
+            "AMD FSR 4 for Linux: {} in the game folder {is} not this builder's: left as {as_it_is}, and nothing of \
+             fsr4up-vk's is put there (delete {it} to get fsr4up-vk's library and its licenses)",
+            theirs.join(", ")
         ));
         return Ok(None);
     }
@@ -214,12 +233,8 @@ pub fn make(s: &Settings, root: &Path, work: &Path, cache: &Path, out: &Path, r:
         (src.join("LICENSE"), out.join(LICENSE)),
         (amd_license, out.join(runtimes::FSR_LICENSE.dest)),
     ];
-    let sha_of = |name: &str| FILES.iter().find(|f| f.path == name).map_or("", |f| f.sha256);
-    let pins = vec![
-        (out.join(NOTICES), sha_of("THIRD_PARTY_NOTICES.md")),
-        (out.join(LICENSE), sha_of("LICENSE")),
-        (out.join(runtimes::FSR_LICENSE.dest), runtimes::FSR_LICENSE.sha256),
-    ];
+    let mut pins: Vec<(PathBuf, &'static str)> = pinned().iter().map(|&(name, sha)| (out.join(name), sha)).collect();
+    pins.push((out.join(runtimes::FSR_LICENSE.dest), runtimes::FSR_LICENSE.sha256));
 
     // ---- the compiler, and whether the last build's library is this one
     let skipped = |why: String| {
@@ -360,5 +375,49 @@ mod tests {
         let got = game_folder_files(Path::new("/g"));
         let names: Vec<String> = got.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, [LIBRARY, NOTICES, LICENSE, "LICENSE-AMD-FSR-SDK.md"]);
+    }
+
+    #[test]
+    fn a_file_of_the_player_s_at_any_place_of_the_set_is_the_player_s() {
+        let d = crate::scratch("fsr4-linux-theirs");
+        let (src, out) = (d.join("src"), d.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        assert!(players(&out).is_empty(), "an empty game folder");
+        // (the set as a build put it there: the installed note says each is the builder's)
+        let dsts = game_folder_files(&out);
+        let files: Vec<(PathBuf, PathBuf)> = dsts
+            .iter()
+            .map(|dst| {
+                let f = src.join(dst.file_name().unwrap());
+                std::fs::write(&f, b"the builder's").unwrap();
+                (f, dst.clone())
+            })
+            .collect();
+        crate::folder::install(&out, &files, &[], &[]).unwrap();
+        assert!(players(&out).is_empty(), "the builder's own set is replaced by the next build's");
+        // (each place in turn the player's: the library, and each of the three texts beside it)
+        for (i, name) in [LIBRARY, NOTICES, LICENSE, "LICENSE-AMD-FSR-SDK.md"].into_iter().enumerate() {
+            let kept = std::fs::read(&dsts[i]).unwrap();
+            std::fs::remove_file(&dsts[i]).unwrap();
+            std::fs::write(&dsts[i], b"the player's own, of another length").unwrap();
+            assert_eq!(players(&out), [name], "{name}");
+            std::fs::remove_file(&dsts[i]).unwrap();
+            crate::folder::install(&out, &files, &[], &[]).unwrap();
+            assert_eq!(std::fs::read(&dsts[i]).unwrap(), kept);
+            assert!(players(&out).is_empty(), "{name} put back by the builder");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_notices_and_license_are_pinned_files_of_the_builder_s() {
+        for (name, sha) in pinned() {
+            assert_eq!(sha.len(), 64, "{name}");
+            assert!(runtimes::pinned_files().any(|(n, h)| n == name && h == sha), "{name}");
+        }
+        assert!(
+            runtimes::pinned_files().any(|(n, h)| n == runtimes::FSR_LICENSE.dest && h == runtimes::FSR_LICENSE.sha256)
+        );
     }
 }

@@ -485,11 +485,14 @@ fn dlss_dest(f: &File) -> PathBuf {
 /// unwritten, a crash before it): the next pin's replaces it. None yet: each vendor's pin is the first.
 const EARLIER_PINS: &[(&str, &str)] = &[];
 
-/// Every vendor file this builder puts in the game folder: (its name there, its SHA-256).
-fn pinned_files() -> impl Iterator<Item = (String, &'static str)> {
+/// Every vendor file this builder puts in the game folder: (its name there, its SHA-256). With them fsr4up-vk's
+/// notices and license, which `--build-fsr4-linux` puts beside the library it makes (the library has no pin: it is
+/// made on the PC).
+pub(crate) fn pinned_files() -> impl Iterator<Item = (String, &'static str)> {
     let dlss = DLSS_WINDOWS[1..].iter().chain(&DLSS_LINUX[1..]).map(|f| (dlss_dest(f), f.sha256));
     let rest = FSR_FILES.iter().chain(XESS_FILES).map(|f| (PathBuf::from(f.dest), f.sha256));
-    dlss.chain(rest).map(|(p, h)| (p.to_string_lossy().replace('\\', "/"), h))
+    let fsr4up = crate::fsr4_linux::pinned().into_iter().map(|(name, sha)| (PathBuf::from(name), sha));
+    dlss.chain(rest).chain(fsr4up).map(|(p, h)| (p.to_string_lossy().replace('\\', "/"), h))
 }
 
 /// The files of `dsts` in the game folder that are the player's own: there, not put there by the builder (the
@@ -507,7 +510,7 @@ fn players_with(out: &Path, dsts: impl Iterator<Item = PathBuf>, earlier: &[(&st
         .collect()
 }
 
-fn players(out: &Path, dsts: impl Iterator<Item = PathBuf>) -> Vec<String> {
+pub(crate) fn players(out: &Path, dsts: impl Iterator<Item = PathBuf>) -> Vec<String> {
     players_with(out, dsts, EARLIER_PINS)
 }
 

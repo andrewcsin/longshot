@@ -95,7 +95,9 @@ FSR SDK license (`docs/license.md`, saved as `LICENSE-AMD-FSR-SDK.md`) lists
 one, not under the binary-only terms the file opens with. The build stops before any download unless AMD's license is
 accepted.
 
-- A library in the game folder that the builder did not put there is the player's own and is left alone.
+- A file in the game folder where one of the set goes (the library, fsr4up-vk's notices or license, AMD's license) that
+  the builder did not put there is the player's own. One of them, and all are left alone: nothing is downloaded or made,
+  and the log names the file to delete to get fsr4up-vk's.
 - The built library is kept in the work folder with a stamp (fsr4up-vk's commit, the DLL's SHA-256, the compiler's
   version) and made again only when one of the three changed.
 - The option is that run's alone, not kept in `longshot_build.json`: an update without it leaves the library it finds,

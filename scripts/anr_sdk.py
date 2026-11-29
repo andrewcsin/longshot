@@ -1,4 +1,4 @@
-"""The optional official ANR FG-V.B15 addon, downloaded directly for Windows x64.
+"""The optional official ANR FG-V.B20 addon, downloaded directly for Windows x64.
 
     python -I scripts/anr_sdk.py --fetch-anr-runtime [--game <game folder>] [<cache folder>]
 
@@ -22,15 +22,20 @@ spec = importlib.util.spec_from_file_location("anr_tools", os.path.join(ROOT, "s
 tools = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tools)
 
-VERSION = "FG-V.B15"
-URL = "https://github.com/apex-compute/ANR/releases/download/FG-V.B15/anr-fg-V.B15-addon.zip"
+VERSION = "FG-V.B20"
+URL = "https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip"
 PREFIX = "Apex Neural Rendering FG/dlssg"
-TOOL = tools.Tool("anr", VERSION, "windows-x64", "717e93b3e63cb08dbaf6240cd585bae94d498c2749d8603d800d17ad97ef9e41",
-                  3231158, "anr", PREFIX, [URL])
+TOOL = tools.Tool("anr", VERSION, "windows-x64", "750885d982b0e58e815004da698999f3b85f20c84a28c33cc15ae54e555f70ae",
+                  4130422, "anr", PREFIX, [URL])
 FILES = ("nvngx_dlssg.dll", "nr_fg.ini", "path_table.json", "size_table.json", "adapters/pack.nrx", "kernels/pack.nrx",
-         "kernels-portable/pack.nrx") + tuple("programs/fg-lite-any-%s-%s/pack.nrx" % (kind, colour)
-         for kind in ("coopmat", "dp4a", "packed", "portable-linalg", "portable", "portable-xmx")
-         for colour in ("pq10", "srgb8"))
+         "kernels-portable/pack.nrx") + \
+        tuple("programs/fg-lite-any-%s-%s/pack.nrx" % (kind, colour)
+              for kind in ("coopmat", "dp4a", "packed", "portable-linalg", "portable", "portable-xmx")
+              for colour in (("pq10", "srgb8") if kind == "portable-xmx" else ("pq10", "scrgb16", "srgb8"))) + \
+        tuple("programs/fg-lite-any-coopmat-nvidia-blackwell-%s/pack.nrx" % colour
+              for colour in ("pq10", "scrgb16", "srgb8")) + \
+        tuple("programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-%s/pack.nrx" % colour
+              for colour in ("pq10", "scrgb16", "srgb8"))
 NOTICE = "ANR FG: optional official %s addon, downloaded directly from %s; no installer is run or generator selected." % (VERSION, URL)
 
 

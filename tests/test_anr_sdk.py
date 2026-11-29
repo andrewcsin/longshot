@@ -46,12 +46,12 @@ def addon(extra=(), missing=()):
 
 class ContractTests(unittest.TestCase):
     def test_pinned_contract(self):
-        self.assertEqual(anr.TOOL.sha256, "717e93b3e63cb08dbaf6240cd585bae94d498c2749d8603d800d17ad97ef9e41")
-        self.assertEqual(anr.TOOL.size, 3231158)
-        self.assertEqual(anr.TOOL.urls, ["https://github.com/apex-compute/ANR/releases/download/FG-V.B15/anr-fg-V.B15-addon.zip"])
+        self.assertEqual(anr.TOOL.sha256, "750885d982b0e58e815004da698999f3b85f20c84a28c33cc15ae54e555f70ae")
+        self.assertEqual(anr.TOOL.size, 4130422)
+        self.assertEqual(anr.TOOL.urls, ["https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip"])
         self.assertEqual(anr.TOOL.prefix, "Apex Neural Rendering FG/dlssg")
-        self.assertEqual(len(anr.FILES), 19)
-        self.assertEqual(len(set(anr.FILES)), 19)
+        self.assertEqual(len(anr.FILES), 30)
+        self.assertEqual(len(set(anr.FILES)), 30)
 
 
 class AddonTests(unittest.TestCase):

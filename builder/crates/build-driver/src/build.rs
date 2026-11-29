@@ -289,8 +289,12 @@ fn finished_files(
     }
     // (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe, else no controller works. DLSS 5's forwarder
     // beside the renderer, which loads it from its own folder: a Windows build with NVIDIA's NGX SDK makes it)
+    let macos = cfg!(target_os = "macos") && !windows;
     let beside: &[&str] = if windows {
         &["SDL2.dll", "SDL3.dll", "renhdrum.dll", build_compile::NR_FORWARDER]
+    } else if macos {
+        &["libSDL2-2.0.0.dylib", "libMoltenVK.dylib", "libSDL3.0.dylib", "libvulkan.1.dylib",
+          "libvulkan_kosmickrisp.dylib", "libc++.1.dylib", "libc++abi.1.dylib"]
     } else {
         &["libSDL2-2.0.so.0", "renhdrum.so"]
     };

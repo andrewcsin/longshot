@@ -537,7 +537,13 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
 
 fn game_rust_target() -> build_compile::rust::Target {
     use build_compile::rust::Target;
-    if cfg!(windows) { Target::WindowsGnu } else { Target::Linux }
+    if cfg!(windows) {
+        Target::WindowsGnu
+    } else if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") { Target::MacosArm64 } else { Target::MacosX64 }
+    } else {
+        Target::Linux
+    }
 }
 
 /// Compile the archive that the source's builder will link from the unpacked tree.

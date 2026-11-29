@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 
@@ -173,14 +174,31 @@ bool capture(const Scene& current) {
 std::filesystem::path config_path() {
     const std::string options = options_path();
     if (options.empty()) return {};
+#if defined(_WIN32)
     const std::u8string utf8(reinterpret_cast<const char8_t*>(options.data()), options.size());
     return std::filesystem::path(utf8).parent_path() / "sim_turf_settings.ini";
+#else
+    // (on Unix a path is UTF-8 bytes: no char8_t -> filesystem::path conversion, which libc++ 23 does not carry)
+    return std::filesystem::path(options).parent_path() / "sim_turf_settings.ini";
+#endif
 }
 
 void load_config() {
     const auto path = config_path();
     if (path.empty()) return;
+#if defined(__APPLE__)
+    // (a FILE*: the renderer's libc++ ifstream/filebuf traps here; the text is parsed by the same stream code below)
+    std::string text;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    std::istringstream in(text);
+#else
     std::ifstream in(path);
+#endif
     std::string key;
     int version = 0;
     if (!(in >> key >> version) || key != "version" || version != 1) return;
@@ -223,7 +241,11 @@ void flush_config() {
 #else
     temp += ".tmp." + std::to_string((long long)getpid());
 #endif
+#if defined(__APPLE__)
+    std::ostringstream out;
+#else
     std::ofstream out(temp, std::ios::trunc);
+#endif
     out << "version 1\nglobal " << global;
     for (const int factor : multipliers) out << ' ' << factor;
     out << '\n';
@@ -232,13 +254,24 @@ void flush_config() {
         for (const int value : preset.values) out << ' ' << value;
         out << '\n';
     }
+#if !defined(__APPLE__)
     out.close();
+#endif
+#if defined(__APPLE__)
+    // (a FILE*: libc++'s ofstream/filebuf traps as the ifstream did; the text is the same)
+    const std::string data = out.str();
+    FILE* f = std::fopen(temp.c_str(), "wb");
+    bool moved = f && std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    if (f) std::fclose(f);
+    if (moved) moved = std::rename(temp.c_str(), path.c_str()) == 0;
+    if (!moved) std::remove(temp.c_str());
+#elif defined(_WIN32)
     bool moved = !!out;
-#ifdef _WIN32
     if (moved) moved = MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     const unsigned error = moved ? 0 : (unsigned)GetLastError();
     if (!moved) DeleteFileW(temp.c_str());
 #else
+    bool moved = !!out;
     std::error_code error;
     if (moved) std::filesystem::rename(temp, path, error), moved = !error;
     if (!moved) std::filesystem::remove(temp, error);

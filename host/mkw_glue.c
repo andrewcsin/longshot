@@ -15,7 +15,12 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <execinfo.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <unistd.h>
+#else
 #include <sys/sysinfo.h>
+#endif
 #endif
 
 /* ---- the guest window ---------------------------------------------------------------------------------------
@@ -126,6 +131,13 @@ void hos_alloc_gave_up(size_t n, const char *what) {
 #ifdef _WIN32
     MEMORYSTATUSEX m = {.dwLength = sizeof m};
     if (GlobalMemoryStatusEx(&m)) left = m.ullAvailPageFile >> 20;
+#elif defined(__APPLE__)
+    /* (macOS has no /proc: free, inactive and speculative pages are what the host can hand out; swap is not counted) */
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS)
+        left = ((unsigned long long)(vm.free_count + vm.inactive_count + vm.speculative_count) *
+                (unsigned long long)getpagesize()) >> 20;
 #else
     struct sysinfo si;
     if (!sysinfo(&si)) left = ((unsigned long long)si.freeram + si.bufferram + si.freeswap) * si.mem_unit >> 20;

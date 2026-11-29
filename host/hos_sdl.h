@@ -71,7 +71,8 @@ void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int f
                          void (*pull)(void *user, uint8_t *out, int len), void *user);
 #if defined(__APPLE__)
 /* The executable's explicit service, resolved by the shared shim with RTLD_MAIN_ONLY. */
-int hos_posix_audio_open(int freq, int channels, int s16, void (*pull)(void *user, uint8_t *out, int len), void *user);
+void *hos_posix_audio_open(unsigned device, int freq, int channels, int s16, int frames,
+                           void (*pull)(void *user, uint8_t *out, int len), void *user);
 #endif
 void hos_sdl_audio_close(void *audio);   /* stops callbacks before freeing their state */
 

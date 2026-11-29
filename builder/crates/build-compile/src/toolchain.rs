@@ -41,6 +41,10 @@ pub fn clang(program: impl AsRef<std::ffi::OsStr>) -> Command {
 pub struct Toolchain {
     /// The game is built for Windows.
     pub windows: bool,
+    /// The game is built for macOS.
+    pub macos: bool,
+    /// The macOS game's architecture (`arm64`/`x86_64`).
+    pub arch: String,
     /// llvm-mingw's folder for a Windows game, if that is the route (else the MSVC target, Windows only).
     pub mingw: Option<PathBuf>,
     /// The C compiler.
@@ -104,6 +108,21 @@ pub fn find(tool: &str, s: &Settings) -> PathBuf {
 }
 
 /// `path`, or the player told how to get it.
+/// Apple's SDK for a macOS build: `LONGSHOT_SYSROOT` (the SDK root) when it is a folder, else `xcrun --show-sdk-path`.
+fn darwin_sdk(s: &Settings) -> Option<PathBuf> {
+    if let Some(p) = &s.sysroot {
+        if p.is_dir() {
+            return Some(p.clone());
+        }
+    }
+    let out = std::process::Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-path"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    p.is_dir().then_some(p)
+}
+
 pub fn need(path: PathBuf, s: &Settings) -> Result<PathBuf> {
     if path.is_file() {
         return Ok(path);
@@ -181,7 +200,16 @@ impl Toolchain {
             (need(find("clang++", s), s)?, Vec::new())
         };
         let mingw = s.mingw.clone().filter(|_| s.windows);
-        let native_target: Vec<String> = if mingw.is_some() {
+        let native_target: Vec<String> = if s.macos {
+            // (Apple's SDK and a 14.4 deployment target: the game's Mach-O target, separate from this builder's own)
+            let sdk = darwin_sdk(s);
+            let mut v = vec!["-arch".into(), s.arch.clone(), "-mmacosx-version-min=14.4".into()];
+            if let Some(sdk) = sdk {
+                v.push("-isysroot".into());
+                v.push(sdk.display().to_string());
+            }
+            v
+        } else if mingw.is_some() {
             // (-fms-extensions: __try/__except and __declspec, which clang takes on this target too)
             vec!["--target=x86_64-w64-mingw32".into(), "-fms-extensions".into(), "-D_CRT_SECURE_NO_WARNINGS".into()]
         } else if cfg!(windows) {
@@ -191,11 +219,17 @@ impl Toolchain {
         };
         let mut target = native_target.clone();
         if !s.windows
+            && !s.macos
             && let Some(root) = &s.sysroot
         {
             target.push(format!("--sysroot={}", root.display()));
         }
-        let native_link = if mingw.is_some() {
+        let native_link = if s.macos {
+            // (ld64.lld when the toolchain has one, else Apple's ld: never ld.lld's ELF driver)
+            let lld = find("ld64.lld", s);
+            let ld = if lld.is_file() { lld } else { need(find("ld", s), s)? };
+            vec![format!("--ld-path={}", ld.display())]
+        } else if mingw.is_some() {
             // (its own lld; the C++ runtime and winpthread linked in, so no DLLs of the toolchain go beside the game.
             // /nodefaultlib: libraries built with Microsoft's compiler (the CPM cache's FFmpeg) ask for its C runtime;
             // the MinGW one stands in, with host/mingw_msvc_shims.c for what it lacks)
@@ -219,6 +253,8 @@ impl Toolchain {
         let nm = which("llvm-nm").or_else(|| which("nm"));
         Ok(Toolchain {
             windows: s.windows,
+            macos: s.macos,
+            arch: s.arch.clone(),
             mingw,
             cc,
             cxx,
@@ -291,9 +327,15 @@ type CpuFlags = (Vec<String>, Vec<String>, Option<String>);
 fn cpu_flags(cc: &Path, target: &[String], s: &Settings, log: &dyn Fn(&str)) -> Result<CpuFlags> {
     let nofma = "-ffp-contract=off".to_string();
     // (Apple silicon: -mcpu=native, not the x86-64 levels below, whose AVX2 test an arm64 CPU can never pass)
-    if cfg!(target_arch = "aarch64") {
-        let _ = (cc, target, s, log);
+    if s.macos && s.arch == "arm64" {
+        let _ = (cc, target, log);
         let cpu = vec!["-mcpu=native".to_string(), nofma];
+        return Ok((cpu.clone(), cpu, None));
+    }
+    if s.macos {
+        // (an x86_64 Mac or Rosetta: the v2 baseline, never v3/native, so the image runs where it is made)
+        let _ = (cc, target, log);
+        let cpu = vec!["-march=x86-64-v2".to_string(), nofma.clone()];
         return Ok((cpu.clone(), cpu, None));
     }
     let with = |m: &str| vec![format!("-march={m}"), nofma.clone()];

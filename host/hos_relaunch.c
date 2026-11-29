@@ -146,6 +146,19 @@ static void relaunch(void) {
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+/* (a copy of the stderr the game was given, for the log's copy and a restart: as the Linux branch) */
+static int start_err_fd = -1;
+
+void hos_relaunch_keep_env(void) {
+    const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    const DWORD kind = (!err || err == INVALID_HANDLE_VALUE) ? FILE_TYPE_UNKNOWN : GetFileType(err);
+    if (hos_log_tee_wanted(kind)) start_err_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+}
+
+intptr_t hos_relaunch_start_stderr(void) { return start_err_fd; }
 
 static HosRelaunch start;
 static char start_exe[PATH_MAX];

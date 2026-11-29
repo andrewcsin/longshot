@@ -24,7 +24,7 @@ fn the_game_compiles_game_s_files_on_both_oses() {
         std::fs::write(p, "").unwrap();
     }
     let names = |linux, dav1d| -> Vec<String> {
-        host_sources(&host, &posix, linux, dav1d)
+        host_sources(&host, &posix, linux, false, dav1d)
             .iter()
             .map(|p| p.strip_prefix(&d).unwrap().to_string_lossy().replace('\\', "/"))
             .collect()
@@ -50,7 +50,7 @@ fn the_game_compiles_game_s_files_on_both_oses() {
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../host");
     for linux in [false, true] {
         assert!(
-            host_sources(&real, &real.join("posix"), linux, false).iter().any(|p| p.ends_with("game/phases.c")),
+            host_sources(&real, &real.join("posix"), linux, false, false).iter().any(|p| p.ends_with("game/phases.c")),
             "game/phases.c is not compiled (linux: {linux})"
         );
     }
@@ -70,7 +70,7 @@ fn the_game_s_cpp_is_compiled_as_cpp_and_only_from_game() {
     }
     let (host, posix) = (root.join("host"), root.join("host/posix"));
     let names = |linux| -> Vec<String> {
-        host_sources(&host, &posix, linux, false)
+        host_sources(&host, &posix, linux, false, false)
             .iter()
             .filter(|p| !p.starts_with(&posix))
             .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
@@ -98,6 +98,8 @@ fn the_game_s_cpp_is_compiled_as_cpp_and_only_from_game() {
     for windows in [false, true] {
         let tc = Toolchain {
             windows,
+            macos: false,
+            arch: "x86_64".into(),
             mingw: None,
             cc: PathBuf::from("cc"),
             cxx: PathBuf::from("cxx"),

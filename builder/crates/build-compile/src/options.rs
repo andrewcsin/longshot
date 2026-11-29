@@ -85,6 +85,10 @@ impl Level {
 pub struct Settings {
     /// The game is built for Windows (on Windows, or `RX_TARGET=windows` with llvm-mingw).
     pub windows: bool,
+    /// The game is built for macOS (on macOS).
+    pub macos: bool,
+    /// The macOS game's architecture: `arm64` or `x86_64` (`RX_ARCH`), else the host's.
+    pub arch: String,
     /// `LONGSHOT_MINGW`: llvm-mingw's folder, whose clang, headers and libraries build the Windows game.
     pub mingw: Option<PathBuf>,
     /// `LONGSHOT_LLVM`: the Linux compiler's folder (`bin/clang`, `bin/ld.lld`): the builder's tools/llvm (build-driver's
@@ -109,6 +113,14 @@ pub struct Settings {
     pub sdl2: Option<PathBuf>,
     /// `LONGSHOT_SDL_DIR`: the folder of `SDL2.dll` and `SDL3.dll` for a Windows game (else the tree's third_party/sdl2).
     pub sdl_dir: Option<PathBuf>,
+    /// `LONGSHOT_SDL3`: `libSDL3.0.dylib` for a macOS game whose SDL2 is the compat library.
+    pub sdl3: Option<PathBuf>,
+    /// `LONGSHOT_MOLTENVK`: the approved `libMoltenVK.dylib` for a macOS game.
+    pub moltenvk: Option<PathBuf>,
+    /// `LONGSHOT_VULKAN_LOADER`: `libvulkan.1.dylib` for a macOS game (else MoltenVK is loaded directly).
+    pub vulkan_loader: Option<PathBuf>,
+    /// `LONGSHOT_KOSMICKRISP`: `libvulkan_kosmickrisp.dylib` for a macOS arm64 game through the loader.
+    pub kosmickrisp: Option<PathBuf>,
     /// `LONGSHOT_NGX_SDK`: NVIDIA's NGX SDK (DLSS).
     pub ngx_sdk: Option<PathBuf>,
     /// `LONGSHOT_SL_SDK`: NVIDIA Streamline's SDK, a developer's (DLSS Frame Generation through Streamline, Windows).
@@ -165,6 +177,15 @@ impl Settings {
     /// The switches as `get` gives each variable (a test's table).
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Settings {
         let windows = cfg!(windows) || get("RX_TARGET").is_some_and(|t| t.eq_ignore_ascii_case("windows"));
+        let macos = !windows
+            && (cfg!(target_os = "macos") || get("RX_TARGET").is_some_and(|t| t.eq_ignore_ascii_case("macos")));
+        let arch = if macos {
+            get("RX_ARCH").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| {
+                if cfg!(target_arch = "aarch64") { "arm64".into() } else { "x86_64".into() }
+            })
+        } else {
+            "x86_64".into()
+        };
         let home = get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
         let emsdk = path(get("EMSDK")).unwrap_or_else(|| {
             if cfg!(windows) { PathBuf::from(r"C:\emsdk") } else { PathBuf::from(home).join("emsdk") }
@@ -178,6 +199,8 @@ impl Settings {
         };
         Settings {
             windows,
+            macos,
+            arch,
             mingw: if windows { path(get("LONGSHOT_MINGW")) } else { None },
             llvm: path(get("LONGSHOT_LLVM")),
             emsdk,
@@ -193,6 +216,10 @@ impl Settings {
             cargo: path(get("LONGSHOT_CARGO")),
             sdl2: path(get("LONGSHOT_SDL2")).map(|p| if p.is_dir() { p.join("libSDL2-2.0.so.0") } else { p }),
             sdl_dir: path(get("LONGSHOT_SDL_DIR")),
+            sdl3: path(get("LONGSHOT_SDL3")),
+            moltenvk: path(get("LONGSHOT_MOLTENVK")),
+            vulkan_loader: path(get("LONGSHOT_VULKAN_LOADER")),
+            kosmickrisp: path(get("LONGSHOT_KOSMICKRISP")),
             ngx_sdk: path(get("LONGSHOT_NGX_SDK")),
             sl_sdk: path(get("LONGSHOT_SL_SDK")),
             fsr: get("LONGSHOT_FSR").as_deref() == Some("1"),

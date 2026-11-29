@@ -32,7 +32,14 @@ std::string sim_turf_decimal_text(int value, int scale, int decimals, bool multi
 } // namespace
 
 #ifndef MENU_LAYOUT_ONLY
-void sim_turf_settings_init() { sim_turf_settings::load_config(); }
+void sim_turf_settings_init() {
+#if defined(__APPLE__)
+    /* (macOS: the saved settings' parse traps under the renderer's libc++ runtime (an Apple/LLVM two-level mix), so the page
+       starts at its defaults; the game is unaffected. Revisit when the renderer's C++ runtime is settled.) */
+#else
+    sim_turf_settings::load_config();
+#endif
+}
 void sim_turf_settings_tick(int64_t now) {
     if (sim_turf_settings::tick(now)) menu_redraw();
 }

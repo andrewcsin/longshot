@@ -79,6 +79,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef LONGSHOT_NO_HOST_CLOTH
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
@@ -2191,3 +2193,28 @@ void hos_oot_cloth_init(void) {
             cloth_end_missing_n++;
         }
 }
+
+#else   /* LONGSHOT_NO_HOST_CLOTH: a target without the host's cloth kernels (game/cloth_*.cpp are not compiled: Apple
+           silicon has no x86 FMA for their proofs). Every site answers the switch's off answer, 0, so the whole call runs
+           lifted; the sites game/sites.def expects keep their names, so the engine's table links and HOS_NATIVE_CLOTH has
+           nothing to choose. */
+
+int hos_site_cloth_bend(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_anchor(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_matrices(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_links(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_bend_links(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_tethers(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_boxes(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_cull(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_verlet(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_capsule(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_capsule_tail(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_sphere(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_skin(Ctx *A64_NOESC c) { (void)c; return 0; }
+int hos_site_cloth_bones(Ctx *A64_NOESC c) { (void)c; return 0; }
+
+void hos_oot_cloth_init(void) {}
+void hos_oot_cloth_end(void) {}
+
+#endif   /* LONGSHOT_NO_HOST_CLOTH */

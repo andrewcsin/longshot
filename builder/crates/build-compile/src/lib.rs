@@ -242,6 +242,8 @@ mod prepare_tests {
         o.settings = Settings::from_lookup(|n| (n == "LONGSHOT_CARGO").then(|| cargo_path.clone()));
         let tc = toolchain::Toolchain {
             windows: false,
+            macos: false,
+            arch: "x86_64".into(),
             mingw: None,
             cc,
             cxx: "clang++".into(),
@@ -948,13 +950,15 @@ fn links(
     jobs: usize,
 ) -> Result<Links> {
     let s = &o.settings;
-    let linux = !tc.windows;
+    let linux = !tc.windows && !tc.macos;
     let log = |t: &str| r.log(t);
     let objs = |m: Module| p.units.iter().filter(|u| u.module == m).map(|u| u.object.clone()).collect::<Vec<_>>();
     // (lld's own threads: the link runs alone, after the compile, with the build's workers)
-    let threads = tc.linker(&[if linux { format!("--threads={jobs}") } else { format!("/threads:{jobs}") }]);
+    let threads = tc.linker(&[if linux { format!("--threads={jobs}") } else if tc.windows { format!("/threads:{jobs}") } else { String::new() }]);
     let host_libs: Vec<String> = if linux {
         ["-lpthread", "-ldl", "-lm"].map(String::from).to_vec()
+    } else if tc.macos {
+        Vec::new()
     } else {
         // (the last three: host/pad_switch2.c, the Switch 2 Pro Controller over USB)
         [
@@ -975,12 +979,31 @@ fn links(
     };
     let mut game = None;
     if p.link_game {
-        let exe = l.out.join(game_exe_name(linux));
+        let exe = l.out.join(game_exe_name(!tc.windows));
         let rsp = l.out.join("objs.rsp");
         link::response_file(&rsp, &objs(Module::Game))?;
         let rust_link = rust_link(o, r, tc, l)?;
         let mut cmd: Vec<String>;
-        if linux {
+        if tc.macos {
+            // (Mach-O: the C driver, Apple's SDK/deployment target, dead stripping, the host's symbols the renderer reads by
+            // name exported, and a map; no ELF flags. The hot-order file is not produced by the Rust lift, so it is omitted.)
+            cmd = vec![if s.tracy { &tc.cxx } else { &tc.cc }.display().to_string()];
+            if s.tracy {
+                cmd.extend(tc.cxx_mode.iter().cloned());
+            }
+            cmd.extend(tc.target.iter().cloned());
+            cmd.extend(tc.native_link.iter().cloned());
+            cmd.extend(["-o".into(), exe.display().to_string()]);
+            cmd.extend(tc.linker(&[
+                "-map".into(), format!("{}.map", exe.display()),
+                "-dead_strip".into(), "-undefined".into(), "error".into(), "-headerpad_max_install_names".into(),
+                "-exported_symbol".into(), "_hos_posix_*".into(), "-rpath".into(), "@executable_path".into(),
+            ]));
+            cmd.push(format!("@{}", rsp.display()));
+            cmd.extend(rust_link.iter().cloned());
+            cmd.extend(p.ffmpeg_macos_libs.iter().cloned());
+            cmd.extend(host_libs.iter().cloned());
+        } else if linux {
             // (Tracy's client is C++: the C++ driver links, its runtime inside, its C API exported for the renderer)
             cmd = vec![if s.tracy { &tc.cxx } else { &tc.cc }.display().to_string()];
             if s.tracy {
@@ -1064,7 +1087,21 @@ fn links(
                 std::fs::copy(sdl, l.out.join("libSDL2-2.0.so.0")).at(sdl)?; // (tools.lock's sdl2)
             }
             beside(&o.root.join("third_party/renhdrum/renhdrum.so"), &l.out.join("renhdrum.so"))?;
-        } else {
+        } else if tc.macos {
+            // (the runtime dylibs beside the game: SDL by name, MoltenVK directly or under the loader, SDL3 for the compat SDL2;
+            // FFmpeg stays where the compile linked it (an absolute prefix), for this Mac's own build)
+            for (path, name) in [
+                (s.sdl2.as_ref(), "libSDL2-2.0.0.dylib"),
+                (s.moltenvk.as_ref(), "libMoltenVK.dylib"),
+                (s.sdl3.as_ref(), "libSDL3.0.dylib"),
+                (s.vulkan_loader.as_ref(), "libvulkan.1.dylib"),
+                (s.kosmickrisp.as_ref(), "libvulkan_kosmickrisp.dylib"),
+            ] {
+                if let Some(p) = path.filter(|p| p.is_file()) {
+                    beside(p, &l.out.join(name))?;
+                }
+            }
+        } else if !tc.macos {
             // (a shared FFmpeg's DLLs beside it; the static one needs none)
             if let Some(bin) = p.ffmpeg_windows.as_ref().map(|f| f.join("bin")).filter(|b| b.is_dir()) {
                 for e in std::fs::read_dir(&bin).at(&bin)?.flatten() {
@@ -1103,19 +1140,35 @@ fn link_renderer(
     jobs: usize,
 ) -> Result<std::result::Result<Option<PathBuf>, Failure>> {
     let s = &o.settings;
-    let linux = !tc.windows;
+    let linux = !tc.windows && !tc.macos;
     let log = |t: &str| r.log(t);
     let vk_objs: Vec<PathBuf> =
         p.units.iter().filter(|u| u.module == Module::Renderer).map(|u| u.object.clone()).collect();
     if vk_objs.is_empty() {
         return Ok(Ok(None));
     }
-    let threads = tc.linker(&[if linux { format!("--threads={jobs}") } else { format!("/threads:{jobs}") }]);
-    let vdll = l.out.join(if linux { "longshot_vk.so" } else { "longshot_vk.dll" });
+    let threads = tc.linker(&[if linux { format!("--threads={jobs}") } else if tc.windows { format!("/threads:{jobs}") } else { String::new() }]);
+    let vdll = l.out.join(if tc.macos { "longshot_vk.dylib" } else if linux { "longshot_vk.so" } else { "longshot_vk.dll" });
     let vrsp = l.out.join("vk_objs.rsp");
     link::response_file(&vrsp, &vk_objs)?;
     let mut cmd: Vec<String>;
-    if linux {
+    if tc.macos {
+        // (Mach-O: two-level namespace, no undefined symbols, an @rpath install name and @loader_path for the dylibs beside it)
+        cmd = vec![tc.cxx.display().to_string()];
+        cmd.extend(tc.cxx_mode.iter().cloned());
+        cmd.extend(tc.target.iter().cloned());
+        cmd.extend(tc.native_link.iter().cloned());
+        cmd.extend(["-dynamiclib".into(), "-o".into(), vdll.display().to_string()]);
+        cmd.extend(tc.linker(&[
+            "-map".into(), format!("{}.map", vdll.display()),
+            "-dead_strip".into(), "-undefined".into(), "error".into(), "-headerpad_max_install_names".into(),
+            "-install_name".into(), "@rpath/longshot_vk.dylib".into(), "-rpath".into(), "@loader_path".into(),
+        ]));
+        cmd.push(format!("@{}", vrsp.display()));
+        // (the shared LLVM libc++: the host preloads the copy beside the game before Vulkan, so the renderer and that same
+        // image are one runtime; the post-link step below points the load commands at @loader_path)
+        cmd.push("-stdlib=libc++".into());
+    } else if linux {
         // (its C++ runtime inside: the game folder runs where tools.lock's sysroot is older than the system)
         cmd = vec![tc.cxx.display().to_string()];
         cmd.extend(tc.cxx_mode.iter().cloned());
@@ -1184,6 +1237,27 @@ fn link_renderer(
     if !res.skipped {
         let mb = std::fs::metadata(&vdll).map_or(0, |m| m.len() >> 20);
         r.log(format!("linked {}: {mb} MB ({:.0}s)", vdll.display(), compile::since(t)));
+    }
+    if tc.macos {
+        // (the renderer was compiled against LLVM's libc++ headers: give it LLVM's libc++/libc++abi beside it and point the
+        // load commands at @loader_path. dyld picked Apple's older libc++ for the @rpath form, whose ifstream/filebuf layout
+        // does not match, and the renderer trapped in the first std::ifstream it destroyed.)
+        if let Some(dir) = s.llvm.as_ref().map(|l| l.join("lib")).filter(|d| d.join("libc++.1.dylib").is_file()) {
+            for (name, abi) in [("libc++.1.dylib", Some("libc++abi.1.dylib")), ("libc++abi.1.dylib", None)] {
+                let dst = l.out.join(name);
+                beside(&dir.join(name), &dst)?;
+                let _ = std::process::Command::new("/usr/bin/install_name_tool")
+                    .args(["-change", &format!("@rpath/{name}"), &format!("@loader_path/{name}"),
+                           &vdll.display().to_string()])
+                    .status();
+                if let Some(abi) = abi {
+                    let _ = std::process::Command::new("/usr/bin/install_name_tool")
+                        .args(["-change", &format!("@rpath/{abi}"), &format!("@loader_path/{abi}"),
+                               &dst.display().to_string()])
+                        .status();
+                }
+            }
+        }
     }
     if let Err(f) = link_forwarder(r, tc, l, p, cc_id)? {
         return Ok(Err(f));
@@ -1297,7 +1371,7 @@ pub fn link_prepare(
     cc_id: &str,
     jobs: usize,
 ) -> Result<Option<PathBuf>> {
-    if tc.windows || !p.link_game || o.settings.tracy {
+    if tc.windows || tc.macos || !p.link_game || o.settings.tracy {
         return Ok(None);
     }
     let log = |t: &str| r.log(t);

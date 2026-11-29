@@ -85,7 +85,12 @@ pub fn header_package(p: &HeaderPackage, env: Option<&Path>, dirs: &[PathBuf]) -
             return Some(parent.to_path_buf());
         }
     }
-    ["/usr/local", "/usr"].iter().map(PathBuf::from).find(|r| ok(r))
+    let system = if cfg!(target_os = "macos") {
+        ["/opt/homebrew", "/usr/local", "/usr"].as_slice()
+    } else {
+        ["/usr/local", "/usr"].as_slice()
+    };
+    system.iter().map(PathBuf::from).find(|r| ok(r))
 }
 
 /// FFmpeg's libraries the game links.
@@ -157,6 +162,43 @@ pub fn ffmpeg_linux(s: &Settings) -> Result<(Vec<String>, Vec<String>), Vec<Stri
             let absent = if absent.is_empty() { names.iter().collect() } else { absent };
             Err(vec![format!(
                 "FFmpeg: {} (LONGSHOT_FFMPEG with lib/libavcodec.a first, else pkg-config --cflags/--libs for {}; \
+                 install the development libraries or set LONGSHOT_FFMPEG).",
+                absent.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
+                names.join(" ")
+            )])
+        }
+    }
+}
+
+/// (macOS) FFmpeg's compile and link flags: `LONGSHOT_FFMPEG`'s prefix (`include/` and `lib/`), else the system's
+/// through pkg-config. `Err`: the prerequisites missing, as sentences.
+pub fn ffmpeg_macos(s: &Settings) -> Result<(Vec<String>, Vec<String>), Vec<String>> {
+    if let Some(pre) = s.ffmpeg.as_ref().filter(|p| p.join("include").is_dir() && p.join("lib").is_dir()) {
+        let cflags = vec![format!("-I{}", pre.join("include").display())];
+        let mut libs = vec![format!("-L{}", pre.join("lib").display())];
+        libs.extend(FFMPEG_LIBS.iter().map(|l| format!("-l{l}")));
+        return Ok((cflags, libs));
+    }
+    let names: Vec<String> = FFMPEG_LIBS.iter().map(|l| format!("lib{l}")).collect();
+    let ask = |what: &str| -> Option<Vec<String>> {
+        let out = build_core::child::output(build_core::child::command("pkg-config").arg(what).args(&names)).ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).split_whitespace().map(String::from).collect())
+    };
+    match (ask("--cflags"), ask("--libs")) {
+        (Some(c), Some(l)) => Ok((c, l)),
+        _ => {
+            let absent: Vec<&String> = names
+                .iter()
+                .filter(|n| {
+                    !build_core::child::output(build_core::child::command("pkg-config").args(["--exists", n]))
+                        .is_ok_and(|out| out.status.success())
+                })
+                .collect();
+            let absent = if absent.is_empty() { names.iter().collect() } else { absent };
+            Err(vec![format!(
+                "FFmpeg: {} (LONGSHOT_FFMPEG with include/ and lib/ first, else pkg-config --cflags/--libs for {}; \
                  install the development libraries or set LONGSHOT_FFMPEG).",
                 absent.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
                 names.join(" ")

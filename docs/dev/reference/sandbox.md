@@ -279,8 +279,12 @@ the builder then trusts: each op holds what it is given to its own rule.
   only its marker: killed, out of memory, a power cut), and shows or sends it. On Windows, with `HOS_CRASH_MINIDUMP`, the
   builder also takes the minidump of a confined game as it crashes: it passes the game a 16-byte mapping and two events
   (`LONGSHOT_CRASH_DUMP`); the crashing game writes its thread's id and its exception's address there and signals, and
-  the builder writes `bug-reports/local-only/<pid>.dmp` from outside (`MiniDumpWriteDump` with the game's own filter: no
-  extra memory, no module's data, code, CodeView or misc records), which `crash::store::name_dump` names after the record
+  the builder writes `<pid>.dmp` from outside, once a run at most, into a folder of its own the game is never granted
+  (`%LOCALAPPDATA%\Longshot\sandbox\dumps`), and only for a crash's exception code, read out of the game into the
+  builder's own copies (`MiniDumpWriteDump` with the game's own filter: no extra memory, no module's data, code,
+  CodeView or misc records, the crashing thread's stack alone; one past 64 MiB deleted). After the run, when the game
+  ended with a code that is not 0, it is copied to `bug-reports/local-only/` with its `.outcome.txt` (each file made new,
+  never through a link), which `crash::store::name_dump` names after the record
   once it is published. Local only, never sent. An unconfined run takes its own dump.
 - **The controllers**: the builder reads them, with SDL3 loaded at run time (`build_core::pads`: `SDL3.dll` beside the
   builder, else beside the game's program; Linux `libSDL3.so.0` the same, else the system's; only SDL's gamepads,

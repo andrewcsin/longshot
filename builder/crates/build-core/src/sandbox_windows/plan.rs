@@ -149,10 +149,11 @@ impl Grants {
             self.drop_path(&norm, "the player's own folder, or one above it");
             return;
         }
-        if input.record_dir.as_deref().and_then(path_norm).is_some_and(|r| under(&r, &norm)) {
+        if input.record_dir.as_deref().and_then(path_norm).is_some_and(|r| under(&r, &norm) || under(&norm, &r)) {
             self.drop_path(
                 &norm,
-                "the grants' record's folder, or one above it (the container must never write the record)",
+                "the grants' record's folder, or one above or under it (the container must never write the record, \
+                 nor the builder's crash dumps there)",
             );
             return;
         }
@@ -579,6 +580,12 @@ mod tests {
         i.nfc_dir = Some(r"C:\Users\p\AppData\Local\Longshot\sandbox".into());
         let (_, p) = plan(&i);
         assert!(p.find(r"C:\Users\p\AppData\Local\Longshot\sandbox").is_none() && !p.dropped.is_empty());
+        // (nor under it: the builder's own crash dumps are written there, sandbox_windows.rs dump)
+        let mut i = layout();
+        i.nfc_dir = Some(r"C:\Users\p\AppData\Local\Longshot\sandbox\dumps".into());
+        i.dev_mods = vec![r"C:\Users\p\AppData\Local\Longshot\sandbox\x".into()];
+        let (_, p) = plan(&i);
+        assert!(!p.live().any(|g| under(&g.path, r"C:\Users\p\AppData\Local\Longshot\sandbox")), "under the record");
     }
 
     /// No ACL at, above or under the game folder or the program's but the program's own: a shader store, NFC or DLSS

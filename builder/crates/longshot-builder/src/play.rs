@@ -444,6 +444,17 @@ impl Host for Player<'_> {
         // (the progress window closes as the game starts; the game opens its own)
         crate::after::ui().done();
         let started = crash::store::now();
+        // (the game's log file, the builder's to make when the game would have nowhere to log to: given as its stderr,
+        // the runs before turned over; build_core::game_log)
+        let log_dir = build_core::game_layout::diagnostics(&crate::after::folder_of(program)).join("logs");
+        let who = crash::redact::Who::here();
+        let log = (!args.iter().any(|a| a == "--prepare-shaders") && build_core::game_log::wanted())
+            .then(|| build_core::game_log::open(&log_dir, &|s| s.lines().map(|l| who.redact(l) + "\n").collect()))
+            .flatten();
+        let _stderr_to = log.map(|(path, file)| {
+            c.env(build_core::game_log::PATH_VAR, &path);
+            build_core::game_log::StderrTo::new(file)
+        });
         // (the channel to the builder: its game ends given to this one child, the builder's served on a thread)
         let mut channel = self.open_channel(&mut c, profile);
         let mut run = None;

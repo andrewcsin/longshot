@@ -22,6 +22,7 @@ pub mod driver_caches;
 pub mod frame;
 pub mod fsx;
 pub mod game_layout;
+pub mod game_log;
 pub mod jobs;
 pub mod key;
 pub mod lock;

@@ -676,7 +676,7 @@ static int env_sandbox_own(const char *name) {
            !strcmp(name, "LONGSHOT_SANDBOX_NOTE") || !strcmp(name, "LONGSHOT_SANDBOX_USER") ||
            !strcmp(name, "LONGSHOT_NUP_HANDLE") ||
            !strcmp(name, "LONGSHOT_SANDBOX_NEEDS") || !strcmp(name, "LONGSHOT_SANDBOX_BY_BUILDER") ||
-           !strcmp(name, "LONGSHOT_SANDBOX_PRIVATE");
+           !strcmp(name, "LONGSHOT_SANDBOX_PRIVATE") || !strcmp(name, "LONGSHOT_LOG_PATH");
 }
 static int env_line_allowed(const char *name, const char *value) {
     static const char *const prefixes[] = {"RX_", "HOS_", "LONGSHOT_", "EDEN_", "NVN_", "SDL_"};
@@ -1168,7 +1168,12 @@ static int game_main(int argc, char **argv) {
                 fclose(log);
                 if (freopen(path, "w", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
             }
-        } else hos_crash_record_prepare(NULL);   /* an externally supplied stderr, not the game's log */
+        } else {
+            /* an externally supplied stderr: the log the builder made for the game (LONGSHOT_LOG_PATH, build_core::game_log:
+               the runs before turned over by it), else not the game's log */
+            const char *given = getenv("LONGSHOT_LOG_PATH");
+            hos_crash_record_prepare(given && *given ? given : NULL);
+        }
     }
     hos_log("longshot %s", LONGSHOT_VERSION);   /* (the log's first line: which build a report comes from) */
     const char *hos_report_run_id(void);

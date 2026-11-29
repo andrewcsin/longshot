@@ -202,16 +202,96 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
     }
 }
 
+/// How one overlapped pipe I/O ended.
+#[cfg(windows)]
+enum PipeIo {
+    /// This many bytes went.
+    Done(usize),
+    /// The connection is closing: the I/O was cancelled.
+    Stopped,
+    /// It failed, with the system's error.
+    Failed(u32),
+}
+
+/// One read or write on the overlapped pipe `h`, waited for in 100 ms slices: a close, a revoke or the engine's own stop
+/// cancels it within one, so a peer that stops reading never holds the connection.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn pipe_io(ctx: &Ctx, h: windows_sys::Win32::Foundation::HANDLE, write: bool, buf: &mut [u8]) -> PipeIo {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    // SAFETY: a manual-reset event of our own, closed below on every path.
+    let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if ev.is_null() {
+        // SAFETY: no preconditions.
+        return PipeIo::Failed(unsafe { GetLastError() });
+    }
+    // SAFETY: OVERLAPPED is plain data, all zeros its start state.
+    let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+    ov.hEvent = ev;
+    let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+    // SAFETY: h is the open pipe's; buf and ov outlive the I/O, which is waited for (or cancelled and then waited for)
+    // before this returns.
+    let ok = unsafe {
+        if write {
+            WriteFile(h, buf.as_ptr(), len, std::ptr::null_mut(), &mut ov)
+        } else {
+            ReadFile(h, buf.as_mut_ptr(), len, std::ptr::null_mut(), &mut ov)
+        }
+    };
+    // SAFETY: no preconditions.
+    let started = ok != 0 || unsafe { GetLastError() } == ERROR_IO_PENDING;
+    let out = if !started {
+        // SAFETY: no preconditions.
+        PipeIo::Failed(unsafe { GetLastError() })
+    } else {
+        let mut stopped = false;
+        loop {
+            // SAFETY: ev is our event, open.
+            let w = unsafe { WaitForSingleObject(ev, 100) };
+            if w == WAIT_OBJECT_0 {
+                break;
+            }
+            if w != WAIT_TIMEOUT || ctx.closing() {
+                // SAFETY: h and ov are this I/O's; it is waited for below whether or not the cancel finds it.
+                unsafe { CancelIoEx(h, &ov) };
+                stopped = true;
+                break;
+            }
+        }
+        let mut n: u32 = 0;
+        // SAFETY: h and ov are this I/O's; wait = TRUE: it has ended (done or cancelled) when this returns.
+        let done = unsafe { GetOverlappedResult(h, &ov, &mut n, 1) };
+        if done != 0 && !stopped {
+            PipeIo::Done(n as usize)
+        } else if stopped {
+            PipeIo::Stopped
+        } else {
+            // SAFETY: no preconditions.
+            let e = unsafe { GetLastError() };
+            if e == ERROR_IO_INCOMPLETE { PipeIo::Stopped } else { PipeIo::Failed(e) }
+        }
+    };
+    // SAFETY: ev is ours and no I/O uses it any more.
+    unsafe { CloseHandle(ev) };
+    out
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, String) {
-    use std::io::{Read, Write};
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
 
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
     const SECURITY_IDENTIFICATION: u32 = 1 << 16;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
     const ERROR_FILE_NOT_FOUND: i32 = 2;
     const ERROR_BROKEN_PIPE: u32 = 109;
     const ERROR_PIPE_BUSY: i32 = 231;
@@ -226,9 +306,11 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
         );
     };
     // (identification only: a program that made a pipe of this name cannot act as this process)
-    let mut p = loop {
-        match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(&name)
-        {
+    // (overlapped: each read and write waited for in slices, so a close ends one that waits on the other end)
+    let p = loop {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).custom_flags(FILE_FLAG_OVERLAPPED);
+        match o.open(&name) {
             Ok(f) => break f,
             Err(e) => {
                 let code = e.raw_os_error();
@@ -251,12 +333,20 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
         if ctx.closing() {
             return stop_result(ctx);
         }
-        while let Some((_, d)) = ctx.pop() {
-            if p.write_all(&d).is_err() {
-                return (
-                    NetResult::Failed,
-                    format!("{url}: what the mod sent could not be written (the other end has gone)"),
-                );
+        let h = p.as_raw_handle();
+        while let Some((_, mut d)) = ctx.pop() {
+            let mut at = 0;
+            while at < d.len() {
+                match pipe_io(ctx, h, true, &mut d[at..]) {
+                    PipeIo::Done(n) if n > 0 => at += n,
+                    PipeIo::Stopped => return stop_result(ctx),
+                    _ => {
+                        return (
+                            NetResult::Failed,
+                            format!("{url}: what the mod sent could not be written (the other end has gone)"),
+                        );
+                    }
+                }
             }
         }
         let w = ctx.rate_wait(true);
@@ -268,7 +358,7 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
         // SAFETY: the handle is the open pipe's, alive for the call; the out pointers are a local's or null.
         let ok = unsafe {
             PeekNamedPipe(
-                p.as_raw_handle(),
+                h,
                 std::ptr::null_mut(),
                 0,
                 std::ptr::null_mut(),
@@ -288,22 +378,25 @@ fn serve(ctx: &Ctx, url: &str, place: Place, until: Instant) -> (NetResult, Stri
             continue;
         }
         let k = (avail as usize).min(IPC_MESSAGE_MAX);
-        match p.read(&mut buf[..k]) {
-            Ok(0) => {}
-            Ok(n) => {
+        match pipe_io(ctx, h, false, &mut buf[..k]) {
+            PipeIo::Done(0) => {}
+            PipeIo::Done(n) => {
                 ctx.rate_add(true, n);
                 ctx.send(crate::wire::EngineMsg::Data { binary: true, data: buf[..n].to_vec() });
             }
-            Err(_) => return (NetResult::Failed, format!("{url}: the pipe broke")),
+            PipeIo::Stopped => return stop_result(ctx),
+            PipeIo::Failed(e) if e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED => {
+                return (NetResult::Ok, "closed by the other end".into());
+            }
+            PipeIo::Failed(_) => return (NetResult::Failed, format!("{url}: the pipe broke")),
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_unix_peer_is_this_user_or_root() {
         assert!(peer_user_ok(1000, 1000));
@@ -313,7 +406,6 @@ mod tests {
         assert!(!peer_user_ok(65534, 0));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_unix_peers_user_is_read() {
         use std::os::fd::AsRawFd;

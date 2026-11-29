@@ -1077,3 +1077,55 @@ mod local {
         assert_eq!(h.closed(70).0, NetResult::Limit);
     }
 }
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod pipe {
+    use super::*;
+
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+
+    /// A pipe server that takes one connection and never reads it (small buffers: a send soon waits on it).
+    fn stalled(name: &str) {
+        let wide: Vec<u16> = format!("\\\\.\\pipe\\{name}").encode_utf16().chain([0]).collect();
+        // SAFETY: wide is a NUL-ended name; the handle is kept, never closed, for the test's life.
+        let h = unsafe {
+            CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, std::ptr::null())
+        };
+        assert!(!h.is_null() && h as isize != -1);
+        let h = h as usize;
+        std::thread::spawn(move || {
+            // SAFETY: h is the pipe made above, open.
+            unsafe { ConnectNamedPipe(h as _, std::ptr::null_mut()) };
+            std::thread::sleep(Duration::from_secs(600));
+        });
+    }
+
+    #[test]
+    fn a_close_ends_a_pipe_whose_other_end_stopped_reading() {
+        let name = format!("l84-stall-{}", std::process::id() % 10);
+        stalled(&name);
+        let mut h = H::new(Config { system_ipc: vec!["pipe:l84-stall-{0-9}".into()], ..Config::default() });
+        let g = Grant { mod_num: 1, ipc: vec!["pipe:l84-stall-{0-9}".into()], id: "system/x".into(), ..Grant::default() };
+        assert!(h.engine.handle(0, GameMsg::Grant(g)));
+        let o = Open {
+            mod_num: 1,
+            kind: Kind::Ipc,
+            timeout_ms: 0,
+            url: format!("pipe:{name}"),
+            method: String::new(),
+            protocols: String::new(),
+            headers: String::new(),
+            body: vec![],
+        };
+        assert!(h.engine.handle(1, GameMsg::Open(o)));
+        assert_eq!(opened(&h.next(1, Duration::from_secs(5))).0, NetResult::Ok);
+        assert!(h.engine.handle(1, GameMsg::Send { binary: true, data: vec![7; 60_000] }));
+        std::thread::sleep(Duration::from_millis(300)); // (the write waits on the pipe now)
+        let t0 = Instant::now();
+        assert!(h.engine.handle(1, GameMsg::Close { code: 1000, reason: String::new() }));
+        assert_eq!(h.closed(1).0, NetResult::Ok);
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    }
+}

@@ -1325,7 +1325,9 @@ LevelGeo level_geo(const Texture& tex, uint32_t level) {   // (level: the image'
     return g;
 }
 
-/// The guest bytes [gpu, gpu + n) in host memory: in place when contiguous, else copied into scratch
+/// The guest bytes [gpu, gpu + n) in host memory: in place when contiguous, else copied into scratch. nullptr: a page of them
+/// a capture holds cannot be read as submitted (memory_as_submitted): the upload fails, its image keeping what it has, and
+/// marks nothing done, so it is tried again
 const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scratch) {
     uint64_t avail = 0;
     const uint8_t* p = host->gpu_ptr(gpu, &avail);
@@ -1471,7 +1473,14 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         const uint64_t at = (uint64_t)layers[k] * layer_size + tail0;
         const uint64_t n = at < total ? std::min(tail, total - at) : 0;
         uint8_t* dest = s.data + k * stride;
-        if (n) std::memcpy(dest, guest_bytes(tex.gpu + at, n, scratch), n);
+        if (n) {
+            const uint8_t* src = guest_bytes(tex.gpu + at, n, scratch);
+            if (!src) {
+                astc_fail = "a page of its storage not readable as submitted yet";
+                return false;
+            }
+            std::memcpy(dest, src, n);
+        }
         if (n < tail) std::memset(dest + n, 0, tail - n);
     }
     flush_mapped_range(s.allocation, s.offset, staged);   // (encoded blocks read by the GPU decoder, not necessarily coherent)
@@ -1545,139 +1554,150 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         full_barrier(cmd);   // (the scratch and the buffer are the next group's)
         group.clear(), group_off = 0, group_small = 0, group_big = false;
     };
-    // A failed upload may already have recorded decoder writes to the shared scratch.
-    // Order those writes before any subsequent upload can reuse it.
-    struct GroupFailureBarrier {
-        VkCommandBuffer& cmd;
-        decltype(group)& pending;
-        ~GroupFailureBarrier() { if (!pending.empty()) { last_barrier_cmd = VK_NULL_HANDLE; full_barrier(cmd); } }
-    } group_failure_barrier{cmd, group};
-    for (uint32_t level = 0; level < tex.levels; ++level) {
-        const LevelGeo g = level_geo(tex, level);
-        const uint64_t off = g.offset - tail0;
-        if (off >= tail || !g.swizzled) {
-            astc_fail = "invalid mip range";
-            return false;
-        }
-        const uint64_t bytes = std::min(g.swizzled, tail - off);
-        if (bytes > limit) {
-            astc_fail = "mip exceeds storage buffer limit";
-            return false;
-        }
-        const uint64_t max_layers = std::min<uint64_t>(dev.props.limits.maxComputeWorkGroupCount[2],
-                                                      1 + (limit - bytes) / stride);
-        // (a level over the chunk bound takes one layer a dispatch, so a flush can fall between its layers: astc_level_view
-        // views one layer, and the cost is a few more dispatches on every GPU, never a longer submission)
-        const bool all = !tex.bc && layers.size() == tex.layers && layers.size() <= max_layers &&
-                         (!chunk_texels || (uint64_t)g.w * g.h * tex.layers <= chunk_texels);
-        const bool repack = off % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;
-        // (a level the small scratch holds: bc_small_layers() layers a run through it; a resized one has its own scratch. A
-        // small-VRAM card's 256 x 256 one holds a group's levels only: its layer arrays go as they did, through the first)
-        const bool small = tex.bc && bc_small && !tex.bc_resized && g.w <= bc_small_px && g.h <= bc_small_px &&
-                           (bc_small_px == kBcSmallDim || grouped);
-        // (and no longer than the upload chunk holds: RX_VK_ASTC_CHUNK_MPX set low keeps a run inside one submission)
-        const uint64_t level_texels = std::max<uint64_t>(1, (uint64_t)g.w * g.h);
-        const uint32_t bc_run = (uint32_t)std::min<uint64_t>(small ? bc_small_layers() : bc_layers(),
-                                                             chunk_texels ? std::max<uint64_t>(1, chunk_texels / level_texels) : ~0ull);
-        AstcPush pc{};
-        pc.block_dims[0] = tex.block_w;
-        pc.block_dims[1] = tex.block_h;
-        pc.layer_stride = (uint32_t)stride;
-        pc.blocks_x = g.tw;
-        pc.blocks_y = g.th;
-        pc.x_shift = 9 + g.tile_h + g.tile_d;
-        pc.block_size = ((g.tw * 16 + 63) >> 6) << pc.x_shift;
-        pc.block_height = g.tile_h;
-        pc.block_height_mask = (1u << g.tile_h) - 1;
-        pc.native_tiling = 1;
-        pc.srgb = astc_nvn_srgb(tex.nvn_format) ? 1u : 0u;
-        for (size_t k0 = 0; k0 < layers.size();) {
-            const uint32_t run = tex.bc ? bc_run : all ? tex.layers : 1;
-            size_t k1 = k0 + 1;
-            while (!repack && k1 < layers.size() && k1 - k0 < run && k1 - k0 < max_layers &&
-                   layers[k1] == layers[k1 - 1] + 1) ++k1;
-            const uint32_t n = (uint32_t)(k1 - k0);
-            const uint64_t from = k0 * stride + off;
-            VkDescriptorBufferInfo bi{s.buffer, s.offset + from, (n - 1) * stride + bytes};
-            if (repack) {
-                const Staging mip = staging(bytes, alignment);
-                if (!mip.buffer) {
-                    astc_fail = "no aligned staging for mip";
-                    return false;
-                }
-                std::memcpy(mip.data, s.data + from, bytes);
-                flush_mapped_range(mip.allocation, mip.offset, bytes);
-                bi = {mip.buffer, mip.offset, bytes};
-            }
-            // (a group's level: into a scratch layer of its own; a level over the small scratch's size into the
-            // big scratch, one a group. Not past what bc_out holds, nor a second big level: the group so far goes first)
-            const bool in_group = grouped && (small || (g.w <= kBcDim && g.h <= kBcDim));
-            if (in_group) {
-                const uint64_t need = (uint64_t)((std::max(1u, tex.width >> level) + 3) / 4) * ((std::max(1u, tex.height >> level) + 3) / 4) * 2;
-                if ((!small && group_big) || (!group.empty() && group_off + need > group_cap)) group_flush();
-            }
-            const int64_t view_t0 = step_now();
-            // (a BC texture's scratch: the decoder writes it through its UINT view, `target`; the encoder reads its UNORM one, `view`)
-            VkImageView view = in_group ? (small ? bc_small_layer[group_small] : bc_scratch_view)
-                               : tex.bc ? (small ? bc_small_view : bc_scratch_view)
-                               : astc_level_view(&tex, level, n == tex.layers ? ~0u : layers[k0]);
-            VkImageView target = in_group ? (small ? bc_small_layer_u[group_small] : bc_scratch_uview)
-                                 : tex.bc ? (small ? bc_small_uview : bc_scratch_uview) : view;
-            if (view_t0) {
-                const int64_t d = step_now() - view_t0;
-                step_ns[4].fetch_add(d, std::memory_order_relaxed), record_out += d;
-            }
-            if (!view || !target) {
-                astc_fail = "no view of a level";
+    // (the levels walked twice: first each run's staged blocks (a level repacked) and view had, then the decode recorded.
+    // A level, staging or view the upload cannot have fails it with nothing of the image written, nor of the shared
+    // scratch: no decode to order the next upload after; this thread's list keeps its capacity)
+    struct Planned { VkDescriptorBufferInfo bi; VkImageView view; VkImageView target; };
+    static thread_local std::vector<Planned> planned;
+    planned.clear();
+    for (const bool record : {false, true}) {
+        size_t next = 0;
+        for (uint32_t level = 0; level < tex.levels; ++level) {
+            const LevelGeo g = level_geo(tex, level);
+            const uint64_t off = g.offset - tail0;
+            if (off >= tail || !g.swizzled) {
+                astc_fail = "invalid mip range";
                 return false;
             }
-            // Each BC3 slice run also emits 3 full barriers; a 64K-texel floor prevents hundreds of tiny tail mips
-            // from packing 1,500+ dispatches into a single trailing chunk.
-            const uint64_t step_texels = std::max<uint64_t>((uint64_t)g.w * g.h * n, 65536ull);
-            const bool chunk_full = step_texels > chunk_texels || up_astc_texels > chunk_texels - step_texels;
-            if (chunk_texels && up_astc_texels && chunk_full) {
-                group_flush();   // (the scratch's layers are read before the batch goes)
-                span.reset();
-                const int64_t flush_t0 = step_now();
-                if (replay_flush_upload(cmd)) {
-                    last_barrier_cmd = VK_NULL_HANDLE;   // (cmd was reset and re-begun in place with the same handle)
-                    full_barrier(cmd);
+            const uint64_t bytes = std::min(g.swizzled, tail - off);
+            if (bytes > limit) {
+                astc_fail = "mip exceeds storage buffer limit";
+                return false;
+            }
+            const uint64_t max_layers = std::min<uint64_t>(dev.props.limits.maxComputeWorkGroupCount[2],
+                                                          1 + (limit - bytes) / stride);
+            // (a level over the chunk bound takes one layer a dispatch, so a flush can fall between its layers: astc_level_view
+            // views one layer, and the cost is a few more dispatches on every GPU, never a longer submission)
+            const bool all = !tex.bc && layers.size() == tex.layers && layers.size() <= max_layers &&
+                             (!chunk_texels || (uint64_t)g.w * g.h * tex.layers <= chunk_texels);
+            const bool repack = off % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;
+            // (a level the small scratch holds: bc_small_layers() layers a run through it; a resized one has its own scratch. A
+            // small-VRAM card's 256 x 256 one holds a group's levels only: its layer arrays go as they did, through the first)
+            const bool small = tex.bc && bc_small && !tex.bc_resized && g.w <= bc_small_px && g.h <= bc_small_px &&
+                               (bc_small_px == kBcSmallDim || grouped);
+            // (and no longer than the upload chunk holds: RX_VK_ASTC_CHUNK_MPX set low keeps a run inside one submission)
+            const uint64_t level_texels = std::max<uint64_t>(1, (uint64_t)g.w * g.h);
+            const uint32_t bc_run = (uint32_t)std::min<uint64_t>(small ? bc_small_layers() : bc_layers(),
+                                                                 chunk_texels ? std::max<uint64_t>(1, chunk_texels / level_texels) : ~0ull);
+            AstcPush pc{};
+            pc.block_dims[0] = tex.block_w;
+            pc.block_dims[1] = tex.block_h;
+            pc.layer_stride = (uint32_t)stride;
+            pc.blocks_x = g.tw;
+            pc.blocks_y = g.th;
+            pc.x_shift = 9 + g.tile_h + g.tile_d;
+            pc.block_size = ((g.tw * 16 + 63) >> 6) << pc.x_shift;
+            pc.block_height = g.tile_h;
+            pc.block_height_mask = (1u << g.tile_h) - 1;
+            pc.native_tiling = 1;
+            pc.srgb = astc_nvn_srgb(tex.nvn_format) ? 1u : 0u;
+            for (size_t k0 = 0; k0 < layers.size();) {
+                const uint32_t run = tex.bc ? bc_run : all ? tex.layers : 1;
+                size_t k1 = k0 + 1;
+                while (!repack && k1 < layers.size() && k1 - k0 < run && k1 - k0 < max_layers &&
+                       layers[k1] == layers[k1 - 1] + 1) ++k1;
+                const uint32_t n = (uint32_t)(k1 - k0);
+                // (a group's level: into a scratch layer of its own; a level over the small scratch's size into the
+                // big scratch, one a group. Not past what bc_out holds, nor a second big level: the group so far goes first)
+                const bool in_group = grouped && (small || (g.w <= kBcDim && g.h <= kBcDim));
+                if (!record) {
+                    const uint64_t from = k0 * stride + off;
+                    VkDescriptorBufferInfo bi{s.buffer, s.offset + from, (n - 1) * stride + bytes};
+                    if (repack) {
+                        const Staging mip = staging(bytes, alignment);
+                        if (!mip.buffer) {
+                            astc_fail = "no aligned staging for mip";
+                            return false;
+                        }
+                        std::memcpy(mip.data, s.data + from, bytes);
+                        flush_mapped_range(mip.allocation, mip.offset, bytes);
+                        bi = {mip.buffer, mip.offset, bytes};
+                    }
+                    const int64_t view_t0 = step_now();
+                    // (a BC texture's scratch: the decoder writes it through its UINT view, `target`; the encoder reads its UNORM one, `view`.
+                    // A group's level: the small scratch's layers are made together, and its own is the group's when recorded)
+                    const VkImageView view = in_group ? (small ? bc_small_layer[0] : bc_scratch_view)
+                                       : tex.bc ? (small ? bc_small_view : bc_scratch_view)
+                                       : astc_level_view(&tex, level, n == tex.layers ? ~0u : layers[k0]);
+                    const VkImageView target = in_group ? (small ? bc_small_layer_u[0] : bc_scratch_uview)
+                                         : tex.bc ? (small ? bc_small_uview : bc_scratch_uview) : view;
+                    if (view_t0) {
+                        const int64_t d = step_now() - view_t0;
+                        step_ns[4].fetch_add(d, std::memory_order_relaxed), record_out += d;
+                    }
+                    if (!view || !target) {
+                        astc_fail = "no view of a level";
+                        return false;
+                    }
+                    planned.push_back({bi, view, target});
+                    k0 = k1;
+                    continue;
                 }
-                if (flush_t0) {
-                    const int64_t d = step_now() - flush_t0;
-                    step_ns[5].fetch_add(d, std::memory_order_relaxed), step_ns[6].fetch_add(1, std::memory_order_relaxed), record_out += d;
+                const auto& [bi, planned_view, planned_target] = planned[next++];
+                VkImageView view = planned_view;
+                VkImageView target = planned_target;
+                if (in_group) {
+                    const uint64_t need = (uint64_t)((std::max(1u, tex.width >> level) + 3) / 4) * ((std::max(1u, tex.height >> level) + 3) / 4) * 2;
+                    if ((!small && group_big) || (!group.empty() && group_off + need > group_cap)) group_flush();
                 }
-                span.emplace(cmd, span_label);
-                up_astc_texels = 0;
+                // Each BC3 slice run also emits 3 full barriers; a 64K-texel floor prevents hundreds of tiny tail mips
+                // from packing 1,500+ dispatches into a single trailing chunk.
+                const uint64_t step_texels = std::max<uint64_t>((uint64_t)g.w * g.h * n, 65536ull);
+                const bool chunk_full = step_texels > chunk_texels || up_astc_texels > chunk_texels - step_texels;
+                if (chunk_texels && up_astc_texels && chunk_full) {
+                    group_flush();   // (the scratch's layers are read before the batch goes)
+                    span.reset();
+                    const int64_t flush_t0 = step_now();
+                    if (replay_flush_upload(cmd)) {
+                        last_barrier_cmd = VK_NULL_HANDLE;   // (cmd was reset and re-begun in place with the same handle)
+                        full_barrier(cmd);
+                    }
+                    if (flush_t0) {
+                        const int64_t d = step_now() - flush_t0;
+                        step_ns[5].fetch_add(d, std::memory_order_relaxed), step_ns[6].fetch_add(1, std::memory_order_relaxed), record_out += d;
+                    }
+                    span.emplace(cmd, span_label);
+                    up_astc_texels = 0;
+                }
+                if (in_group) {   // (the hand-over above emptied the group)
+                    view = small ? bc_small_layer[group_small] : bc_scratch_view;
+                    target = small ? bc_small_layer_u[group_small] : bc_scratch_uview;
+                }
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipe);
+                VkDescriptorImageInfo ii{VK_NULL_HANDLE, target, VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+                w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[0].pBufferInfo = &bi;
+                w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                w[1].pImageInfo = &ii;
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_layout, 0, 2, w);
+                vkCmdPushConstants(cmd, astc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+                vkCmdDispatch(cmd, (g.tw + 7) / 8, (g.th + 7) / 8, n);
+                if (in_group) {
+                    const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
+                    group.push_back({level, view, iw, ih, group_off});
+                    group_off += ((iw + 3) / 4) * ((ih + 3) / 4) * 2;
+                    if (small) group_small++;
+                    else group_big = true;
+                    if (group_small >= bc_small_layers()) group_flush();
+                } else if (tex.bc) {
+                    const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
+                    if (tex.bc_resized) bc_encode_resized(cmd, g.w, g.h, iw, ih, n, tex, level, layers[k0]);
+                    else bc_encode_into(cmd, iw, ih, n, tex, level, layers[k0], 0, 0, small ? bc_small_view : VK_NULL_HANDLE);
+                }
+                up_astc_texels += step_texels;
+                k0 = k1;
             }
-            if (in_group) {   // (the hand-over above emptied the group)
-                view = small ? bc_small_layer[group_small] : bc_scratch_view;
-                target = small ? bc_small_layer_u[group_small] : bc_scratch_uview;
-            }
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_pipe);
-            VkDescriptorImageInfo ii{VK_NULL_HANDLE, target, VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-            w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            w[0].pBufferInfo = &bi;
-            w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w[1].pImageInfo = &ii;
-            vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, astc_layout, 0, 2, w);
-            vkCmdPushConstants(cmd, astc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-            vkCmdDispatch(cmd, (g.tw + 7) / 8, (g.th + 7) / 8, n);
-            if (in_group) {
-                const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
-                group.push_back({level, view, iw, ih, group_off});
-                group_off += ((iw + 3) / 4) * ((ih + 3) / 4) * 2;
-                if (small) group_small++;
-                else group_big = true;
-                if (group_small >= bc_small_layers()) group_flush();
-            } else if (tex.bc) {
-                const uint32_t iw = std::max(1u, tex.width >> level), ih = std::max(1u, tex.height >> level);
-                if (tex.bc_resized) bc_encode_resized(cmd, g.w, g.h, iw, ih, n, tex, level, layers[k0]);
-                else bc_encode_into(cmd, iw, ih, n, tex, level, layers[k0], 0, 0, small ? bc_small_view : VK_NULL_HANDLE);
-            }
-            up_astc_texels += step_texels;
-            k0 = k1;
         }
     }
     group_flush();   // (the last group's levels)
@@ -1884,6 +1904,10 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     const BufferRef src = gpu_buffer(tex.gpu, total);
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minStorageBufferOffsetAlignment, 16);
     if (!src || (src.offset % align)) return false;
+    // (each level's view, none where nothing of it is uploaded: made before anything is recorded, so that a view it cannot
+    // have fails the upload with nothing of the image written)
+    static thread_local std::vector<VkImageView> views;
+    views.assign(tex.levels, VK_NULL_HANDLE);
     for (uint32_t level = 0; level < tex.levels; level++) {   // (every level must be possible before any is done)
         const LevelGeo g = level_geo(tex, level);
         if (g.td != 1 || g.tile_d || (g.offset % align) || g.offset >= total) return false;
@@ -1894,12 +1918,6 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         const uint64_t range = (tex.layers - 1ull) * tex.L.layer_size + g.swizzled;
         if (range > dev.props.limits.maxStorageBufferRange || range > src.size || g.offset > src.size - range ||
             tex.layers > dev.props.limits.maxComputeWorkGroupCount[2]) return false;
-    }
-    VkCommandBuffer cmd = upload_cmd();
-    full_barrier(cmd);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, unsw_pipe);
-    for (uint32_t level = 0; level < tex.levels; level++) {
-        const LevelGeo g = level_geo(tex, level);
         bool any = false;
         for (uint32_t layer = 0; layer < tex.layers && !any; layer++)
             any = overlaps(dirty, g.offset + (uint64_t)layer * tex.L.layer_size,
@@ -1911,6 +1929,15 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
                              tex.layers, {}, VK_IMAGE_USAGE_STORAGE_BIT, result);
         });
         if (!view) return false;
+        views[level] = view;
+    }
+    VkCommandBuffer cmd = upload_cmd();
+    full_barrier(cmd);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, unsw_pipe);
+    for (uint32_t level = 0; level < tex.levels; level++) {
+        const VkImageView view = views[level];
+        if (!view) continue;
+        const LevelGeo g = level_geo(tex, level);
         UnswizzlePush pc{};
         pc.bytes_per_block_log2 = (uint32_t)std::countr_zero((uint32_t)tex.bpb);
         pc.layer_stride = (uint32_t)tex.L.layer_size;
@@ -2215,7 +2242,9 @@ uint64_t blocks_hash_memoized(const Texture& tex, uint64_t total) {   // (the st
     astc_reuse::Hasher h;
     for (uint64_t at = 0; at < total; at += 64ull << 20) {
         const uint64_t n = std::min<uint64_t>(64ull << 20, total - at);
-        h.add(guest_bytes(tex.gpu + at, n, scratch), n);
+        const uint8_t* bytes = guest_bytes(tex.gpu + at, n, scratch);
+        if (!bytes) return false;   // (not readable as submitted: no hash, and the upload after fails too)
+        h.add(bytes, n);
     }
     const uint64_t v = h.h | 1;
     if (guest) {
@@ -2454,6 +2483,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
             for (uint64_t at = 0; at < total && zero; at += 16ull << 20) {
                 const uint64_t n = std::min<uint64_t>(16ull << 20, total - at);
                 const uint8_t* q = guest_bytes(tex.gpu + at, n, zs);
+                if (!q) return false;
                 uint64_t acc = 0, i = 0;
                 for (; i + 8 <= n && !acc; i += 8) {
                     uint64_t w;
@@ -2483,7 +2513,13 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     const int out_bpb = tex.astc ? 4 : widen_from ? (widen_from == 3 ? 4 : widen_from == 6 ? 8 : 16) : src_bpb;
     const uint32_t copy_layers = tex.type == VK_IMAGE_TYPE_3D ? 1 : tex.layers;
     const VkImageAspectFlags aspect = tex.aspect;
-    std::vector<VkBufferImageCopy> copies;
+    // (the copies into the image are recorded only once every source of the upload is read and staged: one that fails
+    // part-way (a source not readable as submitted, no staging) writes nothing of the image, which keeps what it had until
+    // the retry. Each arena crossed ends a run of them. This thread's lists keep their capacity: upload_inner never runs
+    // inside itself)
+    static thread_local std::vector<VkBufferImageCopy> copies;
+    static thread_local std::vector<std::pair<VkBuffer, size_t>> staged;   // (an arena, the end of its copies)
+    copies.clear(), staged.clear();
     std::vector<uint8_t> scratch, lin;
     VkBuffer buffer = VK_NULL_HANDLE;
     UploadLayoutGuard up_guard;
@@ -2533,15 +2569,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                     texture_resident_flush(&tex);
                     return false;
                 }
-                if (buffer && st.buffer != buffer && !copies.empty()) {   // (a new arena: copy what the last one holds)
-                    texture_resident_flush(&tex);
-                    checkpoint_mark(upload_cmd(), tex.gpu, 'u');
-                    const VkImageLayout up_layout =
-                        is_depth_texture(&tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
-                    up_guard.begin(upload_cmd(), &tex, up_layout, !dirty);
-                    vkCmdCopyBufferToImage(upload_cmd(), buffer, tex.image, up_layout,
-                                           (uint32_t)copies.size(), copies.data());
-                    copies.clear();
+                const size_t held = copies.size() - (staged.empty() ? 0 : staged.back().second);   // (the last arena's)
+                if (buffer && st.buffer != buffer && held) {   // (a new arena: the last one's copies end a run)
+                    texture_resident_flush(&tex);   // (their sparse binds made now, as before)
+                    staged.push_back({buffer, copies.size()});
                 }
                 buffer = st.buffer;
                 uint8_t* out = st.data;
@@ -2549,6 +2580,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                 if (linear) {
                     const uint64_t row = (uint64_t)g.tw * src_bpb;
                     const uint8_t* src = guest_bytes(tex.gpu + src_off, (uint64_t)stride * (g.th - 1) + row, scratch);
+                    if (!src) {   // (not readable as submitted: as a staging failure, the binds queued before bound)
+                        texture_resident_flush(&tex);
+                        return false;
+                    }
                     for (uint32_t y = 0; y < g.th; y++) std::memcpy(blocks + y * row, src + (uint64_t)y * stride, row);
                 } else {
                     // (texdecode's deswizzle refuses a span that ends before the last GOB a texel is in, and reads only
@@ -2568,6 +2603,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                     if (gather_parts) {
                     } else if (from < total && total - from >= need) {
                         src = guest_bytes(tex.gpu + from, need, scratch);
+                        if (!src) {   // (not readable as submitted: as a staging failure, the binds queued before bound)
+                            texture_resident_flush(&tex);
+                            return false;
+                        }
                     } else {
                         scratch.assign(need, 0);
                         if (from < total) host->gpu_read(tex.gpu + from, scratch.data(), total - from);
@@ -2697,14 +2736,19 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
         }
     }
     if (astc_bad_blocks) astc_error_blocks_told(tex, astc_bad_blocks);
-    if (!copies.empty()) {
+    if (copies.size() > (staged.empty() ? 0 : staged.back().second)) {
         texture_resident_flush(&tex);
+        staged.push_back({buffer, copies.size()});
+    }
+    size_t first = 0;
+    for (const auto& [arena, end] : staged) {   // (every source read: each run recorded, in the order staged)
         checkpoint_mark(upload_cmd(), tex.gpu, 'u');
         const VkImageLayout up_layout =
             is_depth_texture(&tex) ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
         up_guard.begin(upload_cmd(), &tex, up_layout, !dirty);
-        vkCmdCopyBufferToImage(upload_cmd(), buffer, tex.image, up_layout, (uint32_t)copies.size(),
-                               copies.data());
+        vkCmdCopyBufferToImage(upload_cmd(), arena, tex.image, up_layout, (uint32_t)(end - first),
+                               copies.data() + first);
+        first = end;
     }
     return true;
 }
@@ -3898,7 +3942,8 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             if (a < b) inner.push_back({a, b}), bytes += b - a;
         }
         const uint64_t gen = memory_generation();
-        if (!inner.empty() && upload(*tex, &inner)) {
+        if (!inner.empty()) {
+            if (!upload(*tex, &inner)) return tex;   // (not taken: upload_gen left, what the CPU wrote tried again at the next check)
             static int logged;
             if (logged++ < 20)
                 logf("vk: texture %#llx %ux%u x%u NVN %#x: %llu KB the CPU wrote after the GPU taken", (unsigned long long)tex->gpu,

@@ -224,6 +224,49 @@ fn an_update_from_an_older_game_keeps_the_language_its_menu_chose() {
     }
 }
 
+/// The first update to a game with game_language= asks for the language the older game's menu chose: the choice is still
+/// kept in the profile, since that update's folder has the feature, and the next update, asking for another language,
+/// would otherwise write over the only place the choice was.
+#[test]
+fn a_menu_choice_is_kept_when_the_first_update_asks_for_the_same_language() {
+    let d = scratch("same-language");
+    let root = tree(&d);
+    std::fs::write(root.join("game/features.txt"), "game_language\n").unwrap();
+    let nup = d.join("game.nup");
+    std::fs::write(&nup, b"stand-in").unwrap();
+    let out = d.join("Longshot");
+    std::fs::create_dir_all(&out).unwrap();
+    let (txt, record) = (out.join("language.txt"), out.join(build_driver::folder::RECORD_FILE));
+    std::fs::write(&txt, build_driver::folder::language_text("zh-Hans")).unwrap();
+    build_driver::folder::Record::new("v0", &GameSource::Nup(nup.clone()), &[]).write(&out).unwrap();
+    written_after(&txt, &record);
+    let profile = d.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let settings = profile.join("settings.ini");
+    let mut o = BuildOptions::new(GameSource::Nup(nup), &out);
+    (o.root, o.work, o.store, o.jobs) = (Some(root), Some(d.join("work")), Some(d.join("store")), Some(2));
+    (o.language, o.profile, o.prepare_shaders, o.update) = (Some("zh-Hans".into()), Some(profile.clone()), false, true);
+    let game = FakeGame { romfs_done: AtomicBool::new(false) };
+    let compile = FakeCompile { fail: AtomicBool::new(false) };
+    let lift = build_driver::stages::LiftStage;
+    let st = Stages { game: &game, lift: &lift, compile: &compile, assets: &PendingAssets };
+    let p = Places::of(&o).unwrap();
+    let r = Reporter::to(Format::Json, Box::new(Buf::default()));
+
+    build::build(&o, &p, &st, &r).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&settings).ok().as_deref(),
+        Some("game_language=zh-Hans\n"),
+        "the menu's choice kept in the profile though the update asked for it too"
+    );
+    // ---- the second update asks for English (the launcher's): the build's language.txt says so, the profile keeps zh-Hans
+    o.language = Some("en-US".into());
+    build::build(&o, &p, &st, &r).unwrap();
+    assert_eq!(build_driver::folder::folder_language(&out), Some("en-US"));
+    assert_eq!(std::fs::read_to_string(&settings).ok().as_deref(), Some("game_language=zh-Hans\n"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// `path`'s modified time set two seconds after `other`'s (a file system's clock is coarse: FAT's is two seconds)
 fn written_after(path: &Path, other: &Path) {
     let t = std::fs::metadata(other).unwrap().modified().unwrap() + std::time::Duration::from_secs(2);

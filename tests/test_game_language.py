@@ -120,6 +120,11 @@ void save() {
 int main(int argc, char** argv) {
     printf("started: %s\n", game_language().c_str());
     printf("index: %s\n", game_lang_code(game_lang_index()));
+    if (argc > 1 && !strcmp(argv[1], "--reread")) {   // (language.txt changed after the start: the row's fallback is read once)
+        if (FILE* f = fopen(language_txt().c_str(), "w")) fputs("fr\n", f), fclose(f);
+        printf("reread: %s\n", game_lang_code(game_lang_index()));
+        return 0;
+    }
     if (argc > 2 && !strcmp(argv[1], "--tick")) {   // (the row set to that language, then left)
         for (int i = 0; i < game_lang_count(); i++)
             if (!strcmp(game_lang_code(i), argv[2])) mkwvk::opts.game_lang = i;
@@ -309,6 +314,8 @@ def main():
                "language, language.txt's (log: %r)" % [x for x in out.splitlines() if x.startswith("log: ")])
         expect(line(out, "save"), "(none)", "a save that could not write the settings: no choice kept for the next save")
         expect(options.read_text(encoding="utf-8"), "fps=60\n", "a save that could not write the settings: the file as it was")
+        expect(line(menu_run("fps=60\n", "en-US", "--reread"), "reread"), "en-US", "the menu: with no choice, the row's "
+               "language.txt fallback is read once, not at each frame's game_lang_tick")
         out = menu_run("game_language=ja\n", "en-US", "--tick", "zh-Hans", T_SAVE_FAILS="1")
         expect((line(out, "row"), line(out, "save")), ("ja", "ja"), "a save that could not write the settings: the choice "
                "from before is kept, the row on it")
@@ -338,6 +345,15 @@ def main():
         (prof / "settings.ini").write_text("fps=30\n")
         run(cgame / EXE, LONGSHOT_PROFILE=str(prof))
         expect((prof / "settings.ini").read_text(), "fps=30\n", "the carry: a profile with the player's settings is not copied over")
+        # (a profile file that cannot be read, here a folder in its place: left as it is, never taken for one with no settings)
+        (prof / "settings.ini").unlink()
+        (prof / "settings.ini").mkdir()
+        out = run(cgame / EXE, LONGSHOT_PROFILE=str(prof))
+        logs = [x for x in out.splitlines() if x.startswith("log: options:")]
+        expect(any("could not be read" in x for x in logs) and not any("copied" in x for x in logs), True,
+               "the carry: a profile settings file that cannot be read is left alone, no copy tried (log: %r)" % logs)
+        expect((prof / "settings.ini").is_dir(), True, "the carry: the unreadable profile file is still there")
+        (prof / "settings.ini").rmdir()
 
         # ---- host/options_path.c copy_adding: a read that fails part way leaves the profile's file as it was
         copy = copy_program()

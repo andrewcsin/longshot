@@ -1250,17 +1250,16 @@ mod tests {
         let old = menu_language(&out);
         assert_eq!(old, Some("zh-Hans"));
         // (no settings in the profile yet: a file with the line alone, which the game still copies a game folder's into once)
-        assert!(keep_chosen_language(old, &profile, "en-US").unwrap());
+        assert!(keep_chosen_language(old, &profile).unwrap());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "game_language=zh-Hans\n");
+        // (kept whatever this build asks for, the same language too: the next build, whose folder has the feature, may ask
+        // for another one, and this is the one time the choice can be kept)
         std::fs::write(&settings, "fps=60").unwrap();
-        // (the same language as asked: nothing to keep)
-        assert!(!keep_chosen_language(old, &profile, "zh-Hans").unwrap());
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60");
-        assert!(keep_chosen_language(old, &profile, "en-US").unwrap());
+        assert!(keep_chosen_language(old, &profile).unwrap());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "fps=60\ngame_language=zh-Hans\n");
         // (a choice in the settings already, the player's since: kept as it is)
         std::fs::write(&settings, "game_language=ja\nfps=60\n").unwrap();
-        assert!(!keep_chosen_language(old, &profile, "en-US").unwrap());
+        assert!(!keep_chosen_language(old, &profile).unwrap());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "game_language=ja\nfps=60\n");
         // (a folder a game with game_language= was built into: its language.txt is the build's, never a menu's choice)
         let mut r = Record::new("v1", &GameSource::Nup("/g/x.nup".into()), &[]);
@@ -1268,7 +1267,7 @@ mod tests {
         r.write(&out).unwrap();
         assert_eq!(menu_language(&out), None);
         std::fs::remove_file(&settings).unwrap();
-        assert!(!keep_chosen_language(menu_language(&out), &profile, "en-US").unwrap());
+        assert!(!keep_chosen_language(menu_language(&out), &profile).unwrap());
         assert!(!settings.exists());
         // (a flat folder from before the organized layout: its language.txt at the root, read before the install moves it)
         let flat = d.join("flat");

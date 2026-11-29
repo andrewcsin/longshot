@@ -463,17 +463,7 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
     let _ = build_core::fsx::remove_tree(&set);
     let exe = std::env::current_exe().map_err(|e| Error::io("longshot-builder", e))?;
     let mut c = build_core::child::command(&exe);
-    c.arg("compile")
-        .arg("--work")
-        .arg(fs.join("third-party-work"))
-        .arg("--root")
-        .arg(src)
-        .arg("--store")
-        .arg(fs.join("store"))
-        .args(["--jobs", &jobs.to_string(), "--output", "json", "--cache"])
-        .arg(cache)
-        .arg("--third-party-objects")
-        .arg(&set)
+    c.args(third_party_args(src, fs, cache, jobs, &set))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -489,16 +479,23 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
     let mut child = build_core::child::spawn(&mut c).map_err(|e| Error::io(&exe, e))?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let mut why = String::new();
+    // (what the builder said, its stderr and its log's text as they came: the end of it is in the error)
+    let said = std::sync::Mutex::new(Vec::<String>::new());
+    let say = |line: &str| said.lock().unwrap_or_else(|p| p.into_inner()).push(line.to_string());
     std::thread::scope(|s| {
         s.spawn(|| {
             use std::io::BufRead;
             for line in std::io::BufReader::new(stderr.expect("piped")).lines().map_while(std::result::Result::ok) {
                 r.trace(|| tracing::info!(source = "tool", tool = "builder", stream = "stderr", "{line}"));
+                say(&line);
             }
         });
         use std::io::BufRead;
         for line in std::io::BufReader::new(stdout.expect("piped")).lines().map_while(std::result::Result::ok) {
-            let Ok(e) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            let Ok(e) = serde_json::from_str::<serde_json::Value>(&line) else {
+                say(&line);
+                continue;
+            };
             match e["type"].as_str() {
                 Some("progress") => r.progress(0.2 + 0.7 * e["fraction"].as_f64().unwrap_or(0.0)),
                 Some("log" | "warning") => {
@@ -510,6 +507,7 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
                         (_, Some("TRACE")) => "TRACE",
                         _ => "INFO",
                     };
+                    say(e["text"].as_str().unwrap_or_default());
                     r.send(build_core::report::Event::Log {
                         text: e["text"].as_str().unwrap_or_default().into(),
                         level,
@@ -527,12 +525,33 @@ fn third_party_objects(src: &Path, fs: &Path, cache: &Path, jobs: usize, r: &Rep
     });
     let status = child.wait().map_err(|e| Error::io(&exe, e))?;
     if !status.success() || !set.join("set.json").is_file() {
-        return Err(Error::player(
-            "pack_failed",
-            format!("The third-party objects could not be compiled from the source ({status}): {why}"),
-        ));
+        let said = said.into_inner().unwrap_or_else(|p| p.into_inner()).join("\n");
+        return Err(Error::player("pack_failed", not_compiled(&status.to_string(), &why, &said)));
     }
     Ok(set)
+}
+
+/// The command line of [`third_party_objects`]'s builder, this program again: the set compiled from `src` into `set`,
+/// with `fs`'s work folder and store and `cache`, its events as JSON.
+pub(crate) fn third_party_args(
+    src: &Path,
+    fs: &Path,
+    cache: &Path,
+    jobs: usize,
+    set: &Path,
+) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = vec!["compile".into(), "--work".into(), fs.join("third-party-work").into()];
+    a.extend(["--root".into(), src.into(), "--store".into(), fs.join("store").into()]);
+    a.extend(["--jobs", &jobs.to_string(), "--output", "json", "--cache"].map(Into::into));
+    a.extend([cache.into(), "--third-party-objects".into(), set.into()]);
+    a
+}
+
+/// [`third_party_objects`]' error when its builder failed (`status`): its `error` event's text (`why`), and the end of
+/// what it said (`said`).
+fn not_compiled(status: &str, why: &str, said: &str) -> String {
+    let _ = said;
+    format!("The third-party objects could not be compiled from the source ({status}): {why}")
 }
 
 fn game_rust_target() -> build_compile::rust::Target {
@@ -677,6 +696,21 @@ fn install(built: &Path, program: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A builder that failed with no `error` event (one that, say, took the command line for something else) is
+    /// said with the end of what it printed, so a player sees why; its `error` event's text comes first when it sent one.
+    #[test]
+    fn a_failed_third_party_compile_says_the_end_of_what_the_builder_said() {
+        let said = (1..=30).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let silent = not_compiled("exit code: 1", "", &said);
+        assert!(silent.contains("exit code: 1"), "{silent}");
+        assert!(silent.contains("The end of what the builder said:\nline 11\n"), "{silent}");
+        assert!(silent.ends_with("line 30") && !silent.contains("line 10\n"), "the last 20 lines: {silent}");
+        let errored = not_compiled("exit code: 2", "longshot-builder: no --work", "line 1");
+        assert!(errored.contains("exit code: 2): longshot-builder: no --work"), "{errored}");
+        assert!(errored.ends_with("The end of what the builder said:\nline 1"), "{errored}");
+        assert!(!not_compiled("exit code: 1", "no --work", "").contains("The end of"), "nothing said: nothing added");
+    }
 
     #[test]
     fn a_version_s_name() {

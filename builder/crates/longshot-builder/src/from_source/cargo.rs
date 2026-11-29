@@ -132,7 +132,7 @@ pub fn linker_script(at: &Path, llvm: &Path, sysroot: &Path) -> Result<()> {
 }
 
 /// The tail of a failed run's output, for its error's text (at most `lines` lines).
-fn tail(text: &str, lines: usize) -> String {
+pub(super) fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     all[all.len().saturating_sub(lines)..].join("\n")
 }

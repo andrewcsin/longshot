@@ -1,10 +1,16 @@
 //! The watchdog: one thread for every runtime (a mod's, a worker's, a content module's), started with the first.
 //!
 //! QuickJS-ng polls its interrupt every 10,000 steps, and a step is a call or a jump back however long a builtin it
-//! calls runs; so each [`WATCH_TICK_MS`](crate::limits::WATCH_TICK_MS) this thread looks at every registered runtime's
-//! `watch_at` (the wall clock's time from which its running call may be past its CPU budget) and `cancel`, and has the
-//! interpreter of one that is due poll at its next step (`longshot_qjs_poll_soon`). The interrupt handler decides, by
-//! the call's own deadline: an ask too many costs one look at the clock.
+//! calls runs; so this thread has the interpreter of a runtime whose `watch_at` (the wall clock's time from which its
+//! running call may be past its CPU budget) has come poll at its next step (`longshot_qjs_poll_soon`). The interrupt
+//! handler decides, by the call's own deadline: an ask too many costs one look at the clock.
+//!
+//! **When it wakes.** Not on a tick: it sleeps until the earliest `watch_at` of the calls running, and a call that
+//! starts with an earlier one than the thread sleeps to wakes it ([`Registry::wake_at`]). With no call running it
+//! sleeps a callback's budget ([`CALLBACK_NS`]), so the calls of the next frames, whose deadlines are later, never wake
+//! it; and with no call at all for a second, until one starts. A call past its deadline is asked again each
+//! [`WATCH_TICK_MS`](crate::limits::WATCH_TICK_MS) until it ends. A cancelled runtime is poked by the canceller, and at
+//! each later call's start.
 //!
 //! **The one shared structure.** The registry ([`Registry`]) is the crate's only state shared by every runtime: a list
 //! of [`Watch`]es under a read-write lock, taken shared by the thread and exclusively to add or remove one, so a
@@ -15,7 +21,11 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
+use crate::limits::{CALLBACK_NS, WATCH_TICK_MS};
 use crate::qjs::PollTarget;
+
+/// Scans of no call started before the thread sleeps until one starts.
+const IDLE_SCANS: u32 = (1_000_000_000 / CALLBACK_NS) as u32;
 
 /// One runtime as the watchdog sees it.
 #[derive(Debug)]
@@ -30,10 +40,23 @@ pub struct Watch {
 impl Watch {
     /// The time the running call is looked at from (0: none runs).
     pub(crate) fn set_watch_at(&self, at: i64) {
-        self.watch_at.store(at, Ordering::Relaxed);
+        // (SeqCst, with the thread's wake_at: either it sees this time in its scan, or this sees its new wake_at)
+        self.watch_at.store(at, Ordering::SeqCst);
+        if at != 0 {
+            let r = registry();
+            r.calls.fetch_add(1, Ordering::Relaxed);
+            if self.cancelled() {
+                self.poke();
+            }
+            if at < r.wake_at.load(Ordering::SeqCst) {
+                let _g = r.started.lock().unwrap_or_else(PoisonError::into_inner);
+                r.some.notify_all();
+            }
+        }
     }
 
-    /// `ns` added to the time it is looked at from (a compile that no budget counts).
+    /// `ns` added to the time it is looked at from (a compile that no budget counts): later, so the thread needs no
+    /// wake.
     pub(crate) fn add_watch_at(&self, ns: i64) {
         self.watch_at.fetch_add(ns, Ordering::Relaxed);
     }
@@ -75,34 +98,66 @@ struct Registry {
     list: RwLock<Vec<Arc<Watch>>>,
     started: Mutex<bool>,
     some: Condvar,
+    /// The wall clock's time the thread sleeps until (`i64::MAX`: until woken; `i64::MIN` while it scans, so every
+    /// call that starts then wakes it): a call due before it wakes the thread.
+    wake_at: AtomicI64,
+    /// Calls started so far (a count the thread compares between scans).
+    calls: std::sync::atomic::AtomicU64,
 }
 
 fn registry() -> &'static Registry {
     static R: OnceLock<Registry> = OnceLock::new();
-    R.get_or_init(|| Registry { list: RwLock::new(Vec::new()), started: Mutex::new(false), some: Condvar::new() })
+    R.get_or_init(|| Registry {
+        list: RwLock::new(Vec::new()),
+        started: Mutex::new(false),
+        some: Condvar::new(),
+        wake_at: AtomicI64::new(i64::MAX),
+        calls: std::sync::atomic::AtomicU64::new(0),
+    })
 }
 
 fn run() {
     let r = registry();
+    let tick = i64::try_from(WATCH_TICK_MS).unwrap_or(2) * 1_000_000;
+    let mut calls_seen = r.calls.load(Ordering::Relaxed);
+    let mut idle = 0u32;
+    let mut guard = r.started.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
-        {
-            // (with no runtime, it sleeps until one is made)
-            let mut started = r.started.lock().unwrap_or_else(PoisonError::into_inner);
-            while r.list.read().unwrap_or_else(PoisonError::into_inner).is_empty() {
-                started = r.some.wait(started).unwrap_or_else(PoisonError::into_inner);
-            }
-        }
-        {
+        // (scanning: a call that starts now wakes the thread, its notify waiting for the lock until the thread sleeps)
+        r.wake_at.store(i64::MIN, Ordering::SeqCst);
+        let now = host_sys::time::now_ns();
+        let (any, running) = {
             let list = r.list.read().unwrap_or_else(PoisonError::into_inner);
-            let now = host_sys::time::now_ns();
+            let mut next = i64::MAX;
             for w in list.iter() {
-                let at = w.watch_at.load(Ordering::Relaxed);
+                let at = w.watch_at.load(Ordering::SeqCst);
                 if (at != 0 && now >= at) || w.cancelled() {
                     w.poke();
                 }
+                if at != 0 {
+                    // (one past its deadline: asked again each tick until it ends)
+                    next = next.min(if now >= at { now + tick } else { at });
+                }
             }
-        }
-        std::thread::sleep(Duration::from_millis(crate::limits::WATCH_TICK_MS));
+            (!list.is_empty(), next)
+        };
+        let calls = r.calls.load(Ordering::Relaxed);
+        idle = if calls == calls_seen { idle.saturating_add(1) } else { 0 };
+        calls_seen = calls;
+        let until = if running != i64::MAX {
+            running
+        } else if any && idle < IDLE_SCANS {
+            now + CALLBACK_NS
+        } else {
+            i64::MAX
+        };
+        r.wake_at.store(until, Ordering::SeqCst);
+        guard = if until == i64::MAX {
+            r.some.wait(guard).unwrap_or_else(PoisonError::into_inner)
+        } else {
+            let ns = u64::try_from(until - now).unwrap_or(0).max(1);
+            r.some.wait_timeout(guard, Duration::from_nanos(ns)).unwrap_or_else(PoisonError::into_inner).0
+        };
     }
 }
 

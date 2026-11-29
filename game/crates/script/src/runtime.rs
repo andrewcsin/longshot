@@ -406,9 +406,12 @@ impl ModState {
     /// The interrupt's deadline set `budget_ns` of CPU time from now, and the wall clock's hard cap with it; the old
     /// pair given back, for [`ModState::deadline_restore`].
     pub fn deadline_in(&self, budget_ns: i64) -> Deadlines {
+        self.deadline_in_at(budget_ns, thread_user_ns(), now_ns())
+    }
+
+    /// [`Self::deadline_in`] from clocks already read: `cpu` the thread's user time, `now` the wall's.
+    fn deadline_in_at(&self, budget_ns: i64, cpu: i64, now: i64) -> Deadlines {
         self.stray_polls.set(0);
-        let now = now_ns();
-        let cpu = thread_user_ns();
         let d = Deadline::cpu(budget_ns).from(cpu, now);
         let saved = self.deadlines.replace(d);
         self.watch.set_watch_at(d.watch_at(cpu, now));
@@ -417,8 +420,13 @@ impl ModState {
 
     /// The deadlines put back as they were.
     pub fn deadline_restore(&self, saved: Deadlines) {
+        self.deadline_restore_at(saved, thread_user_ns(), now_ns());
+    }
+
+    /// [`Self::deadline_restore`] from clocks already read.
+    fn deadline_restore_at(&self, saved: Deadlines, cpu: i64, now: i64) {
         self.deadlines.set(saved);
-        self.watch.set_watch_at(saved.watch_at(thread_user_ns(), now_ns()));
+        self.watch.set_watch_at(saved.watch_at(cpu, now));
     }
 
     /// No call runs: no deadline, and nothing for the watchdog.
@@ -631,22 +639,24 @@ impl ModState {
         // (what the call costs is counted for the outermost call of the mod's only: a call inside one is in its time)
         let outer = self.depth.get() == 0;
         let before = outer.then(|| self.cost.borrow().clone());
-        let faults0 = if outer { host_sys::time::major_faults() } else { None };
+        // (the thread's clocks, one read at the start and one at the end: user time, CPU time and page faults together,
+        // one system call each on Linux where a read of each was one)
+        let u0 = host_sys::time::thread_usage();
+        let faults0 = if outer { u0.major_faults } else { None };
         let gc_auto0 = self.cx.gc_threshold();
         let saved_budget = self.budget_ns.get();
         let api0 = self.api_cpu_ns.get();
         let script0 = self.script_cpu_ns.get();
         // (the OS's own thread clock, for the frame's total: on Windows another clock than thread_cpu_ns's cycles; on
-        // Linux and macOS the same CLOCK_THREAD_CPUTIME_ID, so k0 and the end's read serve both, two system calls fewer
-        // a call on the game thread)
+        // Linux and macOS the thread's CPU time as u0 reads it, so k0 and the end's read serve both)
         let real0 = if OWN_OS_CLOCK && outer { host_sys::time::os_thread_cpu_ns() } else { 0 };
-        let t0 = thread_user_ns();
+        let t0 = u0.user_ns;
         if outer {
             self.outer_t0.set(t0);
         }
-        let k0 = host_sys::time::thread_cpu_ns();
+        let k0 = u0.cpu_ns;
         let w0 = now_ns();
-        let saved = self.deadline_in(budget_ns);
+        let saved = self.deadline_in_at(budget_ns, t0, w0);
         let wall_cap = self.deadlines.get().wall - w0;
         self.budget_ns.set(budget_ns);
         self.interrupted.set(Interrupt::No);
@@ -687,15 +697,17 @@ impl ModState {
         // (the thread's user time, the API's synchronous calls in it included: they ran on the mod's thread, in the frame.
         // What a service does off this thread is on no budget, nor is the kernel's time for this one (page faults,
         // zram): that is shown, never counted. The script's own, apart, for the API calls' accounting)
-        let took = thread_user_ns() - t0;
-        let k1 = host_sys::time::thread_cpu_ns();
+        let u1 = host_sys::time::thread_usage();
+        let took = u1.user_ns - t0;
+        let k1 = u1.cpu_ns;
         let kernel = (k1 - k0 - took).max(0);
         let own = (took - (self.api_cpu_ns.get() - api0) - (self.script_cpu_ns.get() - script0)).max(0);
         self.script_cpu_ns.set(self.script_cpu_ns.get().saturating_add(own));
-        let wall = now_ns() - w0;
+        let w1 = now_ns();
+        let wall = w1 - w0;
         self.depth.set(self.depth.get() - 1);
         let timed_out = self.interrupted.get() != Interrupt::No;
-        self.deadline_restore(saved);
+        self.deadline_restore_at(saved, u1.user_ns, w1);
         self.budget_ns.set(saved_budget);
         if outer {
             if !self.uncounted.get() {
@@ -707,7 +719,7 @@ impl ModState {
             c.cpu_ns += took;
             c.sys_ns += kernel;
             c.wall_ns += wall;
-            let paged = match (faults0, host_sys::time::major_faults()) {
+            let paged = match (faults0, u1.major_faults) {
                 (Some(a), Some(b)) if c.major_faults >= 0 => {
                     c.major_faults += b - a;
                     b - a

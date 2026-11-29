@@ -250,6 +250,8 @@ unsafe extern "C" {
     /// The calling thread's user-mode CPU time in nanoseconds (Linux `ru_utime`), its whole CPU time where the system
     /// tells them not apart finely (Windows).
     pub fn hos_thread_user_ns() -> i64;
+    /// The three above at once (one system call on Linux): `[user ns, CPU ns, major page faults or -1]`.
+    pub fn hos_thread_usage(out: *mut i64);
     /// The game's presents so far (a `volatile int64_t`): the log's frame number.
     pub static hos_present_count: AtomicI64;
     /// `"<release> (source <fingerprint>)"`.

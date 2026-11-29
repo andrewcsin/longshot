@@ -1620,6 +1620,22 @@ int64_t hos_thread_major_faults(void) {
     return -1;
 #endif
 }
+/* The three at once, as a script call's start and end read them: [0] user ns, [1] CPU ns (user and kernel), [2] major page
+   faults (-1 where not counted). Linux: one getrusage for all three instead of a system call each */
+void hos_thread_usage(int64_t out[3]) {
+#if !defined(_WIN32) && defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage u;
+    if (!getrusage(RUSAGE_THREAD, &u)) {
+        out[0] = (int64_t)u.ru_utime.tv_sec * 1000000000LL + (int64_t)u.ru_utime.tv_usec * 1000LL;
+        out[1] = out[0] + (int64_t)u.ru_stime.tv_sec * 1000000000LL + (int64_t)u.ru_stime.tv_usec * 1000LL;
+        out[2] = (int64_t)u.ru_majflt;
+        return;
+    }
+#endif
+    out[1] = hos_thread_cpu_ns();
+    out[0] = hos_thread_user_ns();
+    out[2] = hos_thread_major_faults();
+}
 
 /* (game_host.h) The calling thread runs below the game's: below normal priority on Windows, nice 10 on Linux (the mods'
    image decoder, game/DESIGN.md "Still to port", 3). Once, at the thread's start */

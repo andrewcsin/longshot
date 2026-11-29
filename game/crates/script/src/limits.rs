@@ -90,7 +90,7 @@ pub const SETTLE_A_FRAME: usize = 64;
 pub const SETTLE_NS: i64 = 2_000_000;
 /// The CPU budget of what reads an exception or a draft back (the mod's getters may run).
 pub const DESCRIBE_NS: i64 = 1_000_000;
-/// The watchdog's tick.
+/// How often the watchdog asks a call past its deadline again, until it ends (it sleeps until a deadline otherwise).
 pub const WATCH_TICK_MS: u64 = 2;
 /// Bytes of a filter draft's string a filter may leave.
 pub const DRAFT_STRING_MAX: usize = 16384;

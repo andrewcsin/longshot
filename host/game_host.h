@@ -191,6 +191,9 @@ int64_t hos_thread_major_faults(void);
    ru_utime (its page faults and the kernel's zram work are system time, left out); elsewhere, Windows too, its whole CPU
    time (hos_thread_cpu_ns): Windows tells user time apart only in the scheduler's 15.6 ms ticks */
 int64_t hos_thread_user_ns(void);
+/* (host/hos_thread.c) The three above at once: [0] user ns, [1] CPU ns, [2] major page faults (-1 where not counted); on
+   Linux one system call for all three (getrusage), so a script call's start and end read one each */
+void hos_thread_usage(int64_t out[3]);
 /* The game's folders, UTF-8: the game folder with its separator at the end, "" when not known (host/game_host.c); the RomFS
    folder the game is served from, NULL for a .nup, and the user folder (the saves' and the player's settings), both set
    once at the start before any game thread (host/nn_fs.c, host/hos_main.c) */

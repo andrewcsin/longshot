@@ -535,6 +535,14 @@ pub(crate) fn cpu_ns() -> i64 {
     })
 }
 
+/// User and CPU time as one read: one tick for both.
+pub(crate) fn usage_ns() -> (i64, i64) {
+    with(|h| {
+        h.cpu += h.tick;
+        (h.cpu - h.sys, h.cpu)
+    })
+}
+
 pub(crate) fn user_ns() -> i64 {
     with(|h| {
         h.cpu += h.tick;

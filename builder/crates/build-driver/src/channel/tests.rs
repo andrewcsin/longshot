@@ -440,3 +440,18 @@ fn settings_write_writes_the_profile_s_file_alone_whole() {
     assert_eq!(bad(json!({ "keep": "unreadable", "text": "a=1\n" })), "bad_args");
     assert_eq!(bad(json!({ "keep": "/etc/passwd" })), "bad_args");
 }
+
+/// `settings_write` is paced: a game writing in a loop gets one write every [`SETTINGS_EVERY`], each kept.
+#[test]
+fn settings_writes_are_paced() {
+    let p = Pace::new(Duration::from_millis(40));
+    let start = std::time::Instant::now();
+    for _ in 0..5 {
+        p.wait();
+    }
+    assert!(start.elapsed() >= Duration::from_millis(160), "{:?}", start.elapsed());
+    assert!(SETTINGS_EVERY >= Duration::from_millis(100));
+    let src = include_str!("../channel.rs");
+    let arm = &src[src.find("\"settings_write\" => {").unwrap()..];
+    assert!(arm[..200].contains("shared.settings_pace.wait();"), "the op waits for its pace");
+}

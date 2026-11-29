@@ -226,7 +226,37 @@ struct Shared {
     net_serving: Arc<AtomicBool>,
     /// The net grants' bounds, made at the first net channel and read again after `mods_changed`.
     net_bounds: std::sync::OnceLock<Arc<crate::net::Bounds>>,
+    /// `settings_write`'s pace (one every [`SETTINGS_EVERY`]).
+    settings_pace: Pace,
     cfg: Config,
+}
+
+/// `settings_write` at most this often: a game writing in a loop (512 KiB, fsync'd each) is slowed to it, each write
+/// kept (the game writes the whole file, so none is refused and lost).
+const SETTINGS_EVERY: Duration = Duration::from_millis(200);
+
+/// One op at most every `every`: a call sooner waits out the rest.
+pub(crate) struct Pace {
+    every: Duration,
+    last: Mutex<Option<std::time::Instant>>,
+}
+
+impl Pace {
+    pub(crate) fn new(every: Duration) -> Pace {
+        Pace { every, last: Mutex::new(None) }
+    }
+
+    /// Waits until the op may go, then counts it.
+    pub(crate) fn wait(&self) {
+        let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = *last {
+            let left = self.every.saturating_sub(at.elapsed());
+            if !left.is_zero() {
+                std::thread::sleep(left);
+            }
+        }
+        *last = Some(std::time::Instant::now());
+    }
 }
 
 impl Shared {
@@ -335,6 +365,7 @@ pub fn serve_with(
         mods_watching: AtomicBool::new(false),
         net_serving: Arc::new(AtomicBool::new(false)),
         net_bounds: std::sync::OnceLock::new(),
+        settings_pace: Pace::new(SETTINGS_EVERY),
         cfg,
     });
     shared.rebase();
@@ -463,6 +494,7 @@ pub fn serve_with(
             }
             "reconnect" => reconnect(&shared, id, &args),
             "settings_write" => {
+                shared.settings_pace.wait();
                 let r = Reply::of(settings_write(&shared.cfg.profile, &args));
                 shared.send(&r.line(Some(id)));
             }

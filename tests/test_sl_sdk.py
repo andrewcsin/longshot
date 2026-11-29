@@ -228,7 +228,7 @@ class TreeTests(unittest.TestCase):
     # (the two headers with no notice of their own, upstream as here: under the repository's license.txt)
     NO_NOTICE = {"sl_appidentity.h", "sl_device_wrappers.h"}
     MIT = "Permission is hereby granted, free of charge, to any person obtaining a copy"
-    INCLUDE = r'#\s*include\s*[<"](sl[a-z_]*\.h)[>"]'
+    INCLUDE = r'#\s*include\s*[<"](sl(?:_[a-z_]+)?\.h)[>"]'
 
     def taken(self):
         return sorted(p.relative_to(self.TREE).as_posix() for p in self.TREE.rglob("*") if p.is_file())

@@ -133,7 +133,7 @@ start: timeline ms: main=31 channel=33 settings=40 reserve=41 image=118 host=125
 | `renderer` | the renderer's library is loaded (`longshot_vk.so` / `.dll`) |
 | `libc0` ... `libc2`, `nnos`, `nninit` | the guest's start-up calls returned (`_init_libc0`, `nnosInitialize`, `_init_libc1`, `nninitStartup`, `_init_libc2`) |
 | `module_init` | every module's `DT_INIT` ran: `nnMain` is entered next |
-| `mods_started` | the mod runtime is made and has started its mods (their TypeScript compiled and run), at its first frame |
+| `mods_started` | the mod runtime is made and has started its mods (a player's mod's TypeScript compiled, a system mod's JavaScript compiled by the build; each run), at its first frame |
 | `frame` | the first frame the game presents |
 | `play` | the first frame in play; the line is written then |
 

@@ -49,9 +49,13 @@ runtime = [
 
 [build-dependencies]
 schema.workspace = true
+# (the script system mods' TypeScript compiled ahead, as the game compiles a mod's: build.rs, system::precompiled)
+ts-transform.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }
+# (the build's JavaScript of the system mods checked against the game's compile: system.rs's tests)
+ts-transform.workspace = true
 # (the builder's own pick of a system mod's shipped files, for the test that the game's hash of them is the table's)
 schema.workspace = true
 # (the builder's writer of exefs_patches.txt and its read of mods.json, for the tests that the game reads both alike)

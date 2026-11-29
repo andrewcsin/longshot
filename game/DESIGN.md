@@ -62,6 +62,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 | `content` | `game/crates/content` | What mods add to the game's files: the RomFS layers over the host's index and the resource size table fitted to them, the text layer (MSBT and the named tags), content packs, archives, patches, behaviour-tree edits, the BNTX textures and their BC7 blocks (bc7enc's port). | no |
 | `script` | `game/crates/script` | Script mods: the `Engine` trait, QuickJS-ng behind our own small FFI (`third_party/quickjs-ng`, compiled by the crate's `build.rs`), budgets and faults, the TypeScript compiler (oxc), source maps, workers. | yes: the QuickJS FFI |
 | `schema` | `game/crates/schema` | The API's schema (`game/modapi/schema/*.toml`) read and checked, and every output made from it: the Rust bindings (used by `api`'s `build.rs`), `longshot.d.ts`, `reference.md`, `permissions.md`, `schema.json`, the guide's generated blocks. | no |
+| `ts-transform` | `game/crates/ts-transform` | The game's TypeScript compile (oxc): `script::ts`'s, re-exported, and the `api` build script's, which compiles the script system mods' TypeScript ahead into the program (`api::system::precompiled`). | no |
 | `mods-stamp` | `game/crates/mods-stamp` | The mods a build took (the build record's `"mods"`): the canonical list, its hashes and what changed since; SHA-256 and hex (`api::system` re-exports them). Shared with the builder (`game_files::code_mods`), so both sides make the stamp by one code. | no |
 | `profile-mods` | `game/crates/profile-mods` | The Mod API's part of a launcher profile (docs/dev/reference/profiles.md's Mods), over the builder's `launcher-profile` (`profile.json` v1 kept whole, the folder's layout): `"mods"` read and written in place, the profile's trust file and `mods/`, the mods' switches `LONGSHOT_PROFILE` stands for, and its mods' stamp (over `mods-stamp`). For the game (`api`'s list, `longshot-game`'s start) and the builder (`play::mods_stamp`). | no |
 | `mod-format` | `game/crates/mod-format` | `mod format`: a mod's JavaScript and TypeScript formatted with oxc's formatter, for the builder's `modtool`. | no |
@@ -80,6 +81,7 @@ game-core, game-sites, content  <-  api  <-  script
 api (and guest, for a site handler's registers)  <-  game/mods/*
 everything  <-  longshot-game  <-  longshot-rs
 schema: a build dependency of api, the library of schema-gen
+ts-transform  <-  script, and api's build script
 mods-stamp  <-  api, and the builder's game-files
 mods-stamp, launcher-profile  <-  profile-mods  <-  api, longshot-game, and the builder's build-driver
 ```
@@ -90,7 +92,7 @@ implements, so `api` does not depend on the interpreter. A system mod depends on
 
 **Libraries.** serde, serde_json, thiserror and toml, as the builder. Also:
 
-- `oxc_*` =0.157.0 (`script`): the TypeScript compiler the C build already linked, the same release and options.
+- `oxc_*` =0.157.0 (`ts-transform`, for `script` and `api`'s build): the TypeScript compiler the C build already linked, the same release and options.
 - `cc` (`script`'s and `cloth`'s build dependency): compiles the vendored QuickJS-ng C, and the cloth kernels' C++
   (`game/crates/cloth/kernels`), for each target with the right compiler and flags (`x86_64-pc-windows-gnullvm`
   included), which a hand-written `build.rs` would get wrong.

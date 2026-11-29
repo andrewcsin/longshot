@@ -130,6 +130,7 @@ dependencies = [
  "serde_json",
  "site-table",
  "thiserror 2.0.21",
+ "ts-transform",
 ]
 
 [[package]]
@@ -5302,15 +5303,9 @@ dependencies = [
  "game-sites",
  "guest",
  "host-sys",
- "oxc_allocator",
- "oxc_codegen",
- "oxc_diagnostics",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
- "oxc_transformer",
  "serde_json",
  "thiserror 2.0.21",
+ "ts-transform",
 ]
 
 [[package]]
@@ -6420,6 +6415,19 @@ dependencies = [
  "memchr",
  "nom 8.0.0",
  "petgraph",
+]
+
+[[package]]
+name = "ts-transform"
+version = "0.1.0"
+dependencies = [
+ "oxc_allocator",
+ "oxc_codegen",
+ "oxc_diagnostics",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_transformer",
 ]
 
 [[package]]

@@ -48,7 +48,11 @@ The game never takes a mod's word that it is a system mod. A script system mod's
    shipped files, its `system` defaults, and the shipped files themselves (`SYSTEM_FILES`, `include_bytes!` of each).
    The shipped files are the folder's and, for each screen effect's `.glsl`, the `.glsl.spv` the build compiled from
    it (`scripts/shaders.py mods`, into `gen/shaders/mods/<name>/`: nothing compiled is checked in;
-   `system_mods::shipped`).
+   `system_mods::shipped`). The same build script compiles each one's TypeScript to JavaScript with the game's own
+   compile (the `ts-transform` crate, as `script::ts` runs it for a player's mod: the same JavaScript and source map)
+   and embeds that too (`api::system::precompiled`): the game loads a system mod's JavaScript, with no compile at the
+   start. A player's mod's TypeScript is still compiled as it loads (and cached); with `HOS_SYSTEM_MODS_DIR`, a source
+   changed since the build is compiled as it loads too.
 2. **The game reads only those.** The loader reads a system mod at `<game folder>/system_mods/<name>/` through
    `api::system_disk::SystemDisk`, which serves that folder from the embedded files and never from the disk: whatever
    the game folder holds there is not looked at, so no file can stand in for Longshot's own mods, and nothing is

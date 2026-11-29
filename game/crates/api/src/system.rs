@@ -10,7 +10,9 @@
 //! - **script**: a folder of `game/mods/<name>/` (TypeScript and its `mod.toml`), its shipped files embedded in the
 //!   program by the build ([`built::SYSTEM_FILES`]) and read through [`crate::system_disk::SystemDisk`] at
 //!   `<game>/system_mods/<name>/`, a folder that is in no disk: nothing the game folder holds is read for them, so no
-//!   file stands in for them and nothing is hashed at a start. Trust is being in the binary, as a native mod's.
+//!   file stands in for them and nothing is hashed at a start. Trust is being in the binary, as a native mod's. Their
+//!   TypeScript is compiled by the build too ([`precompiled`]): the game loads its JavaScript, with no compile at a
+//!   start (a player's mod's TypeScript is compiled as it loads, as before).
 //!
 //! With no mod of the player's and no system mod that loads without one (`always`), nothing here reads a file.
 //! `HOS_SYSTEM_MODS_OFF` names system mods not looked at this run (`*`: none).
@@ -25,6 +27,26 @@
 #[allow(missing_docs, clippy::all, clippy::pedantic)]
 pub mod built {
     include!(concat!(env!("OUT_DIR"), "/system_mods.rs"));
+}
+
+/// The script system mods' TypeScript compiled by the build (build.rs: the game's own compile, `ts_transform`).
+#[allow(missing_docs, clippy::all, clippy::pedantic)]
+pub mod built_js {
+    include!(concat!(env!("OUT_DIR"), "/system_js.rs"));
+}
+
+/// The JavaScript and source map the build compiled for a system mod's module `rel` (`src/main.ts`) of source `src`,
+/// when `src` is one of the embedded files at that path: the game loads it as it would a mod's JavaScript, with no
+/// compile at the start. `None` for any other source (a live one of `HOS_SYSTEM_MODS_DIR` changed since the build):
+/// that one is compiled as it loads.
+#[must_use]
+pub fn precompiled(rel: &str, src: &str) -> Option<(&'static str, &'static str)> {
+    built_js::SYSTEM_JS
+        .iter()
+        .find(|(k, j, _, _)| {
+            built::SYSTEM_FILES.get(*k).and_then(|f| f.get(*j)).is_some_and(|(r, b)| *r == rel && *b == src.as_bytes())
+        })
+        .map(|(_, _, code, map)| (*code, *map))
 }
 
 use std::borrow::Cow;
@@ -195,6 +217,29 @@ pub use mods_stamp::{hex, sha256};
 mod tests {
     use super::*;
     use crate::disk::MemDisk;
+
+    /// Every embedded TypeScript module has the build's JavaScript, the very output of the game's compile of it.
+    #[test]
+    fn the_build_compiled_each_embedded_module_as_the_game_would() {
+        let mut n = 0;
+        for (k, files) in built::SYSTEM_FILES.iter().enumerate() {
+            for (rel, bytes) in files.iter() {
+                let ts = rel.ends_with(".ts") || rel.ends_with(".tsx") || rel.ends_with(".mts");
+                if !ts || rel.ends_with(".d.ts") || rel.ends_with(".d.mts") {
+                    continue;
+                }
+                let name = built::SYSTEM_MODS[k].name;
+                let src = std::str::from_utf8(bytes).expect("a module is UTF-8");
+                let (code, map) =
+                    precompiled(rel, src).unwrap_or_else(|| panic!("{name}/{rel}: not compiled by the build"));
+                let now = ts_transform::transform_caught(src, rel, rel.ends_with(".tsx")).expect("it compiles");
+                assert_eq!((now.0.as_str(), now.1.as_str()), (code, map), "{name}/{rel}");
+                n += 1;
+            }
+        }
+        assert!(n >= 10, "the system mods' modules: {n}");
+        assert_eq!(precompiled("src/main.ts", "export {};\n"), None, "another source is compiled as it loads");
+    }
 
     /// The embedded files are the schema crate's shipped files of each folder, and hash to the table's entry.
     #[test]

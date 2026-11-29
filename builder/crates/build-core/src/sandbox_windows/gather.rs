@@ -150,6 +150,8 @@ struct Args {
     user: Option<String>,
     romfs: Option<String>,
     image: Option<String>,
+    /// `--mod-tests <folder>`: the test mode's folder (else `HOS_MOD_TESTS`).
+    mod_tests: Option<String>,
 }
 
 fn args_of(args: &[String]) -> Args {
@@ -159,7 +161,8 @@ fn args_of(args: &[String]) -> Args {
         match x.as_str() {
             "--romfs" => a.romfs = it.next().cloned().or(a.romfs),
             "--user" => a.user = it.next().cloned().or(a.user),
-            "--compile-shaders" | "--mod-tests" => {
+            "--mod-tests" => a.mod_tests = it.next().cloned().or(a.mod_tests),
+            "--compile-shaders" => {
                 it.next();
             }
             _ if x.starts_with("--") => {}
@@ -499,7 +502,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
     let settings_dir = settings_folder_of(&options).filter(|d| is_dir(Some(d)));
     let mods_dir = profile_part(&env, "mods", &cwd).filter(|d| is_dir(Some(d)));
     let dev_list = env.get("LONGSHOT_DEV_MODS"); // (the development mods' folders, read: four at most)
-    let dev_mods = dev_list
+    let mut dev_mods: Vec<String> = dev_list
         .unwrap_or("")
         .split(';')
         .filter(|p| !p.is_empty())
@@ -507,6 +510,18 @@ pub(crate) fn plan_for(cmd: &std::process::Command) -> Result<Plan, String> {
         .filter(|d| is_dir(Some(d)))
         .take(4)
         .collect();
+    // (the test mode's folder, read first: the confined game reads the mod in it, or the mods of a folder of them,
+    // itself (longshot-game's mod_tests.rs); --mod-tests, else HOS_MOD_TESTS set and not 0)
+    let tests = a
+        .mod_tests
+        .clone()
+        .or_else(|| env.get("HOS_MOD_TESTS").filter(|v| !v.is_empty() && *v != "0").map(str::to_owned));
+    if let Some(t) = whole(tests.as_deref(), &cwd).filter(|t| is_dir(Some(t)))
+        && !dev_mods.iter().any(|d| d.eq_ignore_ascii_case(&t))
+    {
+        dev_mods.insert(0, t);
+        dev_mods.truncate(4);
+    }
     let store = whole(env.get("LONGSHOT_MOD_STORE"), &cwd);
     let mod_store = ["blobs", "versions"]
         .iter()

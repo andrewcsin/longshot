@@ -862,6 +862,31 @@ fn a_websocket_that_sends_past_twice_the_rate_is_closed() {
 }
 
 #[test]
+fn a_servers_pings_count_in_the_mods_rate() {
+    let port = ws_server(|mut ws| {
+        let _ = ws.get_mut().sock.set_read_timeout(Some(Duration::from_millis(1)));
+        // (about 3.8 MB of pings: past three seconds of the rate)
+        for _ in 0..30_000 {
+            if ws.send(tungstenite::Message::Ping(vec![0u8; 125].into())).is_err() {
+                return;
+            }
+            let _ = ws.read(); // (the pongs taken, so the client's writes never wait)
+        }
+        let _ = ws.send(tungstenite::Message::Text("after".into()));
+        let _ = ws.get_mut().sock.set_read_timeout(Some(Duration::from_secs(10)));
+        while ws.read().is_ok() {}
+    });
+    let mut h = H::local();
+    let origin = format!("wss://a.test:{port}");
+    h.grant(1, true, std::slice::from_ref(&origin));
+    ws_open(&h, 1, 1, &format!("{origin}/"), "");
+    assert_eq!(opened(&h.next(1, Duration::from_secs(10))).0, NetResult::Ok);
+    let t0 = Instant::now();
+    assert_eq!(h.next(1, Duration::from_secs(30)), EngineMsg::Data { binary: false, data: b"after".to_vec() });
+    assert!(t0.elapsed() >= Duration::from_secs(2), "{:?}", t0.elapsed());
+}
+
+#[test]
 fn the_raw_frames_go_through_a_frame_link() {
     let out: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
     let o = out.clone();

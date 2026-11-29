@@ -41,8 +41,17 @@ namespace Shader::Optimization {
 inline constexpr u64 kSimTurfBladeKey = 0xd5a9475f2790532eULL;   // the blade list's producer
 inline constexpr u64 kSimTurfPoolKey = 0x3de6d86ec7e6720eULL;    // the pools' producer, the blade list's reader
 inline constexpr u64 kSimTurfBladeKeys[] = {kSimTurfBladeKey, 0xbdcc9ddf7ca7cabdULL};
+// Native blade producers name the indirect list header in their c0 descriptors.
+inline constexpr u32 SimTurfBladeHeaderOffset(u64 key) {
+    if (key == kSimTurfBladeKeys[0]) return 0x40;
+    if (key == kSimTurfBladeKeys[1]) return 0x30;
+    return 0;
+}
 inline constexpr u64 kSimTurfPoolKeys[] = {kSimTurfPoolKey, 0x64978274654e224cULL, 0x9a6fe9d7a7ce2007ULL,
                                          0xb0cc49ac253104ccULL};
+inline bool IsSimTurfPoolProducer(u64 key) {
+    return std::find(std::begin(kSimTurfPoolKeys), std::end(kSimTurfPoolKeys), key) != std::end(kSimTurfPoolKeys);
+}
 inline constexpr u32 kSimTurfBladeCap = 143360;   // records of 8 bytes
 inline constexpr u32 kSimTurfPoolCap = 138240;    // records of 48 bytes
 inline constexpr u32 kSimTurfListHeader = 64;                                 // bytes before a list's records
@@ -460,7 +469,7 @@ inline std::string PatchPoolReader(IR::Program& program) {
 /// else a line for the log: "made larger" or why it was left as it is
 inline std::string SimTurfPools(IR::Program& program, u64 key) {
     if (program.stage == Stage::Compute) {
-        if (std::find(std::begin(kSimTurfPoolKeys), std::end(kSimTurfPoolKeys), key) != std::end(kSimTurfPoolKeys)) {
+        if (IsSimTurfPoolProducer(key)) {
             const std::string why = sim_turf_detail::PatchPoolProducer(program);
             return why.empty() ? "both pools made larger" : "pools left as they are: " + why;
         }

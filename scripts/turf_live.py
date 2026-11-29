@@ -122,7 +122,7 @@ def control_window(socket):
     ttk.Label(page, text="Turf renderer").grid(row=0, column=0, padx=(0, 14), pady=4, sticky="w")
     renderer_box = ttk.Combobox(page, values=RENDERER_NAMES, textvariable=fields["renderer"], state="readonly")
     renderer_box.grid(row=0, column=1, sticky="ew")
-    ttk.Label(page, text="Renderer changes take effect after restart").grid(row=1, column=0, columnspan=2, sticky="w")
+    ttk.Label(page, text="Renderer changes apply live").grid(row=1, column=0, columnspan=2, sticky="w")
 
     def renderer_changed(_event):
         if renderer_box.current() == 0:

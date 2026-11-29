@@ -1,4 +1,4 @@
-"""Check the actor turf fade, footprint scaling, storage capacity, and submission snapshot.
+"""Check turf fade, storage capacity, submission snapshots, and live pool layout selection.
 
 python -I -B tests/test_turf_budget.py [--cxx clang++]
 """
@@ -50,6 +50,7 @@ float max(float a, float b) { return std::max(a, b); }
 
 int main() {
     snapshot_test::check();
+    pool_writer_test::check();
     pc = {80, 10000000, 0.25f};
     for (float reach : {64.0f, 100.0f}) {
         assert(density_at(0.0f) == 80.0f);
@@ -252,11 +253,56 @@ void check() {
     submit_q(&commands, 1, 7);
     const Job first = std::move(pending);
     submit_q(&commands, 1, 7);
-    assert(first.turf_actor.valid && first.turf_actor.position[0] == 30 && first.handles[0] == commands);
-    assert(!pending.turf_actor.valid);
+    assert(first.turf_actor.actor_turf && first.turf_actor.valid && first.turf_actor.position[0] == 30 &&
+           first.handles[0] == commands);
+    assert(pending.turf_actor.actor_turf && !pending.turf_actor.valid);
     actor_path = false;
     submit_q(&commands, 1, 7);
-    assert(reads == 4 && !pending.turf_actor.valid);
+    assert(reads == 4 && !pending.turf_actor.actor_turf && !pending.turf_actor.valid);
+}
+}
+
+namespace pool_writer_test {
+using snapshot_test::TurfActorSnapshot;
+struct NvnState { uint64_t first, second; };
+struct Stage {};
+struct Pool { uint64_t addr; bool actor_contents = false; };
+std::vector<Pool> sim_turf_private[2]{{}, {{0x1000}, {0x2000}, {0x3000}, {0x4000}}};
+std::map<uint64_t, TurfActorSnapshot> sim_turf_blade_writers;
+std::atomic<bool> sim_turf_actor_seen{false};
+std::mutex sim_turf_mu;
+void logf(const char*, ...) {}
+uint64_t turf_list_address(const NvnState& s, const Stage&, uint32_t offset) {
+    assert(offset == 0x60 || offset == 0x70);
+    return offset == 0x60 ? s.first : s.second;
+}
+@WRITER@
+
+void check() {
+    constexpr NvnState first{0x1000, 0x2000}, second{0x3000, 0x4000};
+    const Stage stage;
+    const TurfActorSnapshot stock, actor{{1.0f, 2.0f, 3.0f}, true, true};
+    const uint64_t blade1 = 0x6000, blade2 = 0x7000;
+    assert(!turf_select_blade_writer(blade1, stock));
+    assert(!turf_blade_writer(blade1).actor_turf);
+    assert(turf_select_blade_writer(blade1, actor));
+    assert(turf_select_blade_writer(blade2, actor));
+    assert(turf_blade_writer(blade1).valid && turf_blade_writer(blade1).position[1] == 2.0f);
+    assert(!turf_select_blade_writer(blade1, stock));
+    assert(!turf_blade_writer(blade1).actor_turf && turf_blade_writer(blade2).actor_turf);
+    assert(!turf_select_blade_writer(0, actor) && !turf_blade_writer(0).actor_turf);
+
+    turf_note_pool_writer(first, stage, false);
+    assert(!turf_mesh_uses_actor(0x1000));
+    turf_note_pool_writer(first, stage, true);
+    assert(turf_mesh_uses_actor(0x1000) && turf_mesh_uses_actor(0x2000));
+    assert(!turf_mesh_uses_actor(0) && !turf_mesh_uses_actor(0x3000) && !turf_mesh_uses_actor(0x5000));
+    turf_note_pool_writer(second, stage, true);
+    turf_note_pool_writer(first, stage, false);
+    assert(!turf_mesh_uses_actor(0x1000) && !turf_mesh_uses_actor(0x2000));
+    assert(turf_mesh_uses_actor(0x3000) && turf_mesh_uses_actor(0x4000));
+    turf_note_pool_writer(first, stage, true);
+    assert(turf_mesh_uses_actor(0x1000) && turf_mesh_uses_actor(0x2000));
 }
 }
 """
@@ -280,7 +326,8 @@ def cut_replay_snapshot():
         ("stopped submission", run, ("q.turf_actor = turf_actor", "replay_handle(cmd,", "turf_actor, may_stop);")),
         ("resume", resume, ("q.turf_actor, q.cb", "s.turf_actor, 0")),
         ("benchmark", block(replay, "void bench_replay("), ("submit.turf_actor",)),
-        ("population", draw, ("turf_populate(cmd, s, stage, indirect, turf_actor",)),
+        ("population", draw, ("if (turf_select_blade_writer(list, turf_actor)) return;",
+                              "turf_populate(cmd, s, *turf_pool, indirect, blade_writer")),
     ):
         if any(marker not in source for marker in markers):
             raise SystemExit(f"FAIL: actor turf snapshot is missing from {name}")
@@ -288,7 +335,10 @@ def cut_replay_snapshot():
     capture = block(replay, "TurfActorSnapshot capture_turf_actor(")
     return (SNAPSHOT_DRIVER.replace("@ACTOR@", block(header, "struct TurfActorSnapshot {"))
             .replace("@JOB@", block(replay, "struct Job {"))
-            .replace("@SUBMIT@", capture + "\n" + submit))
+            .replace("@SUBMIT@", capture + "\n" + submit)
+            .replace("@WRITER@", "\n".join(block(draw, sig) for sig in
+                                          ("bool turf_select_blade_writer(", "TurfActorSnapshot turf_blade_writer(",
+                                           "bool turf_mesh_uses_actor(", "void turf_note_pool_writer("))))
 
 
 def main():

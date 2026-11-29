@@ -90,6 +90,7 @@ void mesh_conv_stats(int64_t out[7]);
 struct TurfActorSnapshot {
     float position[3]{};
     bool valid = false;
+    bool actor_turf = false;
 };
 /// indirect: the workgroup counts' GPU address (x, y, z unused)
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,

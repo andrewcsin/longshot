@@ -38,8 +38,8 @@ static struct {
     unsigned max_push_descriptors = 4;
 } dev;
 static bool vkCmdPushDescriptorSetKHR = true;
-static bool started_actor_turf = false;
-bool sim_turf_actor_at_start() { return started_actor_turf; }
+static bool selected_actor_turf = false;
+bool sim_turf_actor_selected() { return selected_actor_turf; }
 #define logf sim_turf_log
 #include "sim_turf_pools_cut.inc"   // vk_shader.cpp: sim_turf_pools_on, sim_turf_pools
 #undef logf
@@ -328,9 +328,11 @@ void ThePass() {
 void TheSwitch(bool on) {
     PoolProg pool{Pool::Game};
     ReaderProg reader{Reader::Game};
-    sim_turf_pools(pool.program, GP::kSimTurfPoolKey);
-    sim_turf_pools(reader.program, 0x1234);
-    CHECK(sim_turf_pools_on() == on);
+    const bool recorded_mode = sim_turf_pools_on();
+    CHECK(recorded_mode == on);
+    selected_actor_turf = !selected_actor_turf;
+    sim_turf_pools(pool.program, GP::kSimTurfPoolKey, recorded_mode);
+    sim_turf_pools(reader.program, 0x1234, recorded_mode);
     if (on) {
         CHECK(pool.MadeLarger() && reader.MadeLarger());
         CHECK(dce_runs == 2 && logged.size() == 2);
@@ -345,7 +347,7 @@ void TheSwitch(bool on) {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     CHECK(mode == "stock" || mode == "on" || mode == "off" || mode == "no-push" || mode == "too-few-push");
-    started_actor_turf = mode != "stock";
+    selected_actor_turf = mode != "stock";
     if (mode == "no-push") dev.push_descriptor = false;
     if (mode == "too-few-push") dev.max_push_descriptors = 3;
     ThePass();

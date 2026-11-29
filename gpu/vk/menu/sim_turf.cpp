@@ -16,7 +16,11 @@ int turf_reach = sim_turf_population::default_reach;
 int turf_fade_start = sim_turf_population::default_settings.fade_start;
 int turf_renderer = 0;
 int turf_preset = default_preset;
-bool turf_actor_at_start = false;
+std::atomic<bool> turf_actor_selected{false};
+
+void select_turf_renderer(int renderer) {
+    turf_actor_selected.store(renderer == 1, std::memory_order_relaxed);
+}
 
 void sim_turf_sync_options() {
     settings_key.store(pack_settings({turf_density, turf_reach, turf_fade_start}), std::memory_order_relaxed);
@@ -38,12 +42,11 @@ bool turf_controls_shown() {
 }
 
 void sim_turf_init_options() {
-    // Capture the saved renderer choice before any shaders are translated.
-    turf_actor_at_start = turf_renderer == 1;
+    select_turf_renderer(turf_renderer);
     sim_turf_sync_options();
 }
 
-bool sim_turf_actor_at_start() { return turf_actor_at_start; }
+bool sim_turf_actor_selected() { return turf_actor_selected.load(std::memory_order_relaxed); }
 
 MENU_MODULE(sim_turf) {
     menu::tab("graphics")
@@ -55,10 +58,10 @@ MENU_MODULE(sim_turf) {
     auto page = menu::page("sim_turf_settings");
     page.row({.key = "sim_turf_actor_renderer", .label = "Turf renderer",
               .help = "Game's uses the original simulated turf. Longshot adds adjustable density, reach and fade. "
-                      "Changing renderer takes a restart.",
+                      "Changes apply live. The first switch may need to prepare shaders.",
               .kind = menu::Kind::Choice,
-              .value = &turf_renderer, .choices = {"Game's", "Longshot"}, .restart = true, .preset_exempt = true,
-              .shown = MENU_HOOK(sim_turf_pools_available)}, menu::order(0));
+              .value = &turf_renderer, .choices = {"Game's", "Longshot"}, .preset_exempt = true,
+              .shown = MENU_HOOK(sim_turf_pools_available), .on_change = select_turf_renderer}, menu::order(0));
     page.row({.key = "sim_turf_actor_preset", .label = "Turf preset",
               .help = "Sets Density, Reach and Fade start. Off only sets Density to zero.",
               .kind = menu::Kind::Choice,

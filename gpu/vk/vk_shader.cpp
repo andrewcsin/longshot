@@ -1425,8 +1425,8 @@ void mesh_nocull(Shader::IR::Program& program, uint64_t code_key) {
 }
 
 // Simulated turf's renderer-owned lists and runtime caps (ir_opt/sim_turf_pool_pass.h; vk_draw.cpp sim_turf_private_binding).
-void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key) {
-    if (!sim_turf_pools_on()) return;
+void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key, bool actor_turf) {
+    if (!actor_turf) return;
     const std::string what = Shader::Optimization::SimTurfPools(program, code_key);
     if (what.empty()) return;
     if (what.find("made larger") != std::string::npos) Shader::Optimization::DeadCodeEliminationPass(program);
@@ -1445,7 +1445,7 @@ bool sim_turf_pools_available() {
 }
 
 bool sim_turf_pools_on() {
-    return sim_turf_actor_at_start() && sim_turf_pools_available();
+    return sim_turf_actor_selected() && sim_turf_pools_available();
 }
 
 uint64_t translator_stamp() {
@@ -1495,11 +1495,6 @@ uint64_t translator_stamp() {
 #endif
     };
     add(abi, sizeof abi);
-    // Keep the stock turf shaders separate when actor turf is unavailable or disabled.
-    if (!sim_turf_pools_on()) {
-        const uint32_t no_sim_turf = 0x6e677270u;   // ("ngrp")
-        add(&no_sim_turf, sizeof no_sim_turf);
-    }
     // (and handle tables off, host_info: only then, so the GPUs that have them keep one cache)
     if (!handle_tables_on()) {
         const uint32_t no_tables = 0x6e687462u;   // ("nhtb")
@@ -1588,7 +1583,7 @@ uint64_t translator_stamp() {
 namespace {
 
 void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
-                    const uint8_t color_types[8]) {
+                    const uint8_t color_types[8], bool actor_turf = false) {
     const auto t0 = std::chrono::steady_clock::now();
     QuestionsNoted noted{p};
     ptr_diag_reset();
@@ -1641,7 +1636,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             } reset_table;
             auto t = translate(env, false);
             questions += env.texture_questions;
-            sim_turf_pools(t->program, p.key);
+            sim_turf_pools(t->program, csc->key, actor_turf);
             Shader::RuntimeInfo rt{};
             dump_ir(p, "compute", t->program);   // (before the SPIR-V: the programs it fails on are the ones to read)
             if (getenv("RX_VK_IR"))
@@ -1850,7 +1845,7 @@ int bank_stage(const Code& c) {
 }
 
 void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const Code& mesh, const Code* prim,
-                         const Code* fsc, const uint8_t color_types[8]) {
+                         const Code* fsc, const uint8_t color_types[8], bool actor_turf = false) {
     const auto t0 = std::chrono::steady_clock::now();
     QuestionsNoted noted{p};
     ptr_diag_reset();
@@ -1893,7 +1888,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
         Env menv{s, mesh, Shader::Stage::Mesh};
         menv.set_mesh(mesh_regs, prim ? prim->sph : nullptr);
         auto mesh_t = translate(menv, true, true);
-        sim_turf_pools(mesh_t->program, mesh.key);
+        sim_turf_pools(mesh_t->program, mesh.key, actor_turf);
         dump_ir(p, "mesh", mesh_t->program, mesh.key);
         {
             static std::atomic<int> told{0};
@@ -2048,7 +2043,12 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
 
 /// An NVN2 mesh program: the stages that write the internal stage buffer are its task (attribute writes only, when
 /// there are two) and mesh programs; a header-only stage, its per-primitive outputs (shader_lock held)
-const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[8]) {
+// The two layouts can coexist in the same cache, independently of the current menu selection.
+uint64_t turf_program_key(uint64_t stock_key, bool actor_turf) {
+    return actor_turf ? hash_bytes("sim-turf-actor", 14, stock_key) : stock_key;
+}
+
+const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[8], bool actor_turf) {
     if (!dev.mesh_shader && !dev.mesh_fallback) return nullptr;
     const auto& cs = codes_of(s);
     SharedCode fsc, prim, task, mesh;
@@ -2062,7 +2062,7 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
     if (logged < 6 && ++logged) log_program_stages(s, "mesh draw");
     if (!mesh) return nullptr;
     const bool fallback = dev.uses_mesh_fallback(task != nullptr);
-    const uint64_t key = mesh_key(task.get(), *mesh, fsc.get(), prim.get(), color_types);
+    const uint64_t key = turf_program_key(mesh_key(task.get(), *mesh, fsc.get(), prim.get(), color_types), actor_turf);
     auto& variants = programs[key];
     program_cache_load(key, variants);
     const uint64_t codes[4] = {mesh->key, fsc ? fsc->key : 0, task ? task->key : 0, prim ? prim->key : 0};
@@ -2095,9 +2095,9 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
     job->prim = std::move(prim);
     job->fs = std::move(fsc);
     std::memcpy(job->ct, color_types, 8);
-    jobs_push([job] {
+    jobs_push([job, actor_turf] {
         translate_mesh_into(*job->p, job->s, job->task.get(), *job->mesh,
-                            job->prim.get(), job->fs.get(), job->ct);
+                            job->prim.get(), job->fs.get(), job->ct, actor_turf);
     }, false, &raw->ready, [job]() noexcept {
         job->p->failed = true;
         job->p->ready.store(true, std::memory_order_release);
@@ -2105,9 +2105,9 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
     return raw;
 }
 
-const Program* mesh_program_for(const NvnState& s, const uint8_t color_types[8]) {
+const Program* mesh_program_for(const NvnState& s, const uint8_t color_types[8], bool actor_turf) {
     std::lock_guard lk(shader_mu);
-    return mesh_program_locked(s, color_types);
+    return mesh_program_locked(s, color_types, actor_turf);
 }
 
 } // namespace
@@ -2223,6 +2223,7 @@ uint32_t answer_stage_mask(const Program& p) {
 }
 struct ProgFast {
     bool on = false;
+    bool actor_turf = false;
     int kind = 0;
     uint64_t serial = 0, stages = 0, bind = 0, reg = 0, ub = 0;
     int nvattr = 0;
@@ -2234,9 +2235,9 @@ struct ProgFast {
 };
 thread_local ProgFast prog_fast[2];
 
-const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8]) {
+const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8], bool actor_turf) {
     if (!s.has_prog) return nullptr;
-    if (kind == ProgramKind::Mesh) return mesh_program_for(s, color_types);
+    if (kind == ProgramKind::Mesh) return mesh_program_for(s, color_types, actor_turf);
     {   // (the HDR tone mapper changed: the picks before it name the other variant of the scene mapping programs)
         static thread_local int tonemap_seen = -1;
         const int tonemap_now = scene_tonemap_on() ? 1 : 0;
@@ -2257,6 +2258,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     // draw: a draw of the same program with the same textures found its program through the full pick (the key, the answers' handles, a
     // compare). It stands now while the textures its answers are read from do (answer_stage_mask)
     for (const ProgFast& f : prog_fast) {   // (the draw before this one, and the one that took turns with it)
+        if (f.actor_turf != actor_turf) continue;
         if (!(f.on && f.p && f.p->ready.load(std::memory_order_acquire) && !f.p->failed)) continue;
         uint64_t fbind = f.bind;
         bool by_tex = false;
@@ -2272,7 +2274,8 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
             return st_hit++, f.p;
         }
     }
-    const uint64_t key = (compute ? 0x5EED : pick_inputs(s, color_types)) * 1099511628211ull ^ s.prog.serial;
+    const uint64_t key = turf_program_key((compute ? 0x5EED : pick_inputs(s, color_types)) * 1099511628211ull ^ s.prog.serial,
+                                          actor_turf);
     // (held across program_pick below and written through after it, though an insert into the FlatMap picks would move it
     // (flat_map.h): nothing in between inserts into this thread's picks. program_pick takes shader_mu, which is not recursive,
     // so it cannot reach program_for again; a callback from it into the draw path would have to look pk up anew)
@@ -2282,6 +2285,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
         if (!(prog_fast[0].on && prog_fast[0].p == p)) prog_fast[1] = prog_fast[0];
         ProgFast& f = prog_fast[0];
         f.on = true, f.kind = (int)kind, f.serial = s.prog.serial, f.stages = stages, f.bind = bind, f.reg = reg, f.ub = ub;
+        f.actor_turf = actor_turf;
         f.nvattr = s.nvattr, f.p = p;
         f.amask = compute ? ~0u : answer_stage_mask(*p);
         std::memcpy(f.tex_gen, s.tex_gen, sizeof f.tex_gen);
@@ -2302,7 +2306,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     } else {
         st_none++;
     }
-    const Program* picked = program_pick(s, kind, color_types);
+    const Program* picked = program_pick(s, kind, color_types, actor_turf);
     if (picked && picked->ready.load(std::memory_order_acquire) && !picked->failed) {
         pk.p = picked;
         answer_handles(s, *picked, pk.handles);
@@ -2313,7 +2317,7 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     return keep(picked);
 }
 
-const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t color_types[8]) {
+const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t color_types[8], bool actor_turf) {
     PROF_EXACT();   // (the picks' slow path: a translation, a cache read; PROF_PROGRAM samples the rest)
     const bool compute = kind == ProgramKind::Compute;
     std::lock_guard lk(shader_mu);
@@ -2328,7 +2332,9 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     }
     // the variants of these stages, for these vertex input types and colour output types
     const bool tonemap = !compute && scene_tonemap_for(stage_code[1].get());
-    const uint64_t key = compute ? stage_code[5]->key : graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, tonemap);
+    actor_turf = actor_turf && compute && Shader::Optimization::IsSimTurfPoolProducer(stage_code[5]->key);
+    const uint64_t key = compute ? turf_program_key(stage_code[5]->key, actor_turf) :
+                                  graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, tonemap);
     auto& variants = programs[key];
     program_cache_load(key, variants);
     const uint64_t codes[4] = {stage_code[compute ? 5 : 0]->key, !compute && stage_code[1] ? stage_code[1]->key : 0, 0, 0};
@@ -2351,7 +2357,8 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     static const bool sync = env_on("RX_VK_SYNC_SHADERS");
     if (compute || sync) {   // (compute: dispatches are never left out, so they are translated where they are)
         const auto t0 = std::chrono::steady_clock::now();
-        translate_into(*raw, s, stage_code[0].get(), stage_code[1].get(), compute ? stage_code[5].get() : nullptr, color_types);
+        translate_into(*raw, s, stage_code[0].get(), stage_code[1].get(), compute ? stage_code[5].get() : nullptr, color_types,
+                       actor_turf);
         st_translate_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
         return raw->failed ? nullptr : raw;
     }

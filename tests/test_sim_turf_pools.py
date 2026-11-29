@@ -26,7 +26,7 @@ def cut_switch(folder):
     shader = (VK / "vk_shader.cpp").read_text(encoding="utf-8")
     text = block(shader, "bool sim_turf_pools_available() {") + "\n" + \
         block(shader, "bool sim_turf_pools_on() {") + "\n" + \
-        block(shader, "void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key) {") + "\n"
+        block(shader, "void sim_turf_pools(Shader::IR::Program& program, uint64_t code_key, bool actor_turf) {") + "\n"
     (folder / "sim_turf_pools_cut.inc").write_text(text, encoding="utf-8")
 
 
@@ -64,14 +64,15 @@ def wiring():
     switches = (VK / "switches.def").read_text(encoding="utf-8")
     fails = []
     # (the producers are compute programs found by key, the readers mesh programs: both translations run the pass)
-    if "sim_turf_pools(t->program, p.key);" not in shader:
+    if "sim_turf_pools(t->program, csc->key, actor_turf);" not in shader:
         fails.append("the compute programs do not go through sim_turf_pools")
-    if "sim_turf_pools(mesh_t->program, mesh.key);" not in shader:
+    if "sim_turf_pools(mesh_t->program, mesh.key, actor_turf);" not in shader:
         fails.append("the mesh programs do not go through sim_turf_pools")
     # (a program translated with the switch off is another program: the cache keeps them apart)
     stamp = block(shader, "uint64_t translator_stamp() {")
-    if "if (!sim_turf_pools_on()) {" not in stamp:
-        fails.append("translator_stamp does not tell stock and actor turf apart")
+    if ("sim_turf_pools_on()" in stamp or "turf_program_key(stage_code[5]->key, actor_turf)" not in shader
+            or "turf_program_key(mesh_key(" not in shader):
+        fails.append("stock and actor turf must have separate program keys within a single cache")
     # (a private descriptor is bound by the back end, from the address it stands for)
     if "Shader::IsSimTurfStorage(d)" not in draw or "Shader::SimTurfStorageOrig(d)" not in shader:
         fails.append("the back end does not bind the private descriptors")
@@ -86,8 +87,8 @@ def wiring():
     if f"policy({stock}, maximum)" not in ctor or "RX_VK_SIM_TURF_SUBSTOCK" in draw or "RX_VK_SIM_TURF_SUBSTOCK" in switches:
         fails.append("adaptive buffers do not keep the game's own size as their floor")
     begin = block(draw, "void sim_turf_begin_recording(")
-    if "if (!sim_turf_pools_on()) return;" not in begin or "sim_turf_auto_fade.observe(" not in begin:
-        fails.append("the actor turf readback must drive the automatic fade only on the actor path")
+    if "sim_turf_auto_fade.observe(" not in begin or "r.sim_turf_samples.clear()" not in begin:
+        fails.append("completed actor samples must be consumed before the recording slot is reused")
     opcodes = (VK / "eden" / "shader_recompiler" / "frontend" / "ir" / "opcodes.inc").read_text(encoding="utf-8")
     emitter = (VK / "eden" / "shader_recompiler" / "backend" / "spirv" / "emit_spirv_memory.cpp").read_text(encoding="utf-8")
     if "OPCODE(StorageBufferLength," not in opcodes or "EmitStorageBufferLength" not in emitter:

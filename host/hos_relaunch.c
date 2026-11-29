@@ -195,11 +195,6 @@ static void relaunch(void) {
         }
         closedir(d);
     }
-    {   /* (but the broker's channel, which the new run adopts (LONGSHOT_BROKER_FD): it cannot start an unconfined broker from
-           inside the sandbox this run is in, host/broker.c) */
-        char **hos_broker_exec_env(char **envp);
-        r.envp = hos_broker_exec_env(r.envp);
-    }
     fflush(NULL);
     /* (this run's stderr is its own log, which execve would keep: the new run would take it for a stderr it was given, and
        neither move it to .1 nor name it for the crash window. It is given the stderr this one was started with instead, or

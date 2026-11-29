@@ -78,9 +78,9 @@ const char *hos_nfc_name(int index);
 int hos_nfc_tap(int index);
 int hos_nfc_state(void);
 const char *hos_nfc_dir(void);
-int hos_broker_perf_send(const char *path);   /* (host/broker.h: the builder's perf_send) */
-int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
-int hos_broker_open(const char *what);
+int game_builder_perf_send(const char *path);   /* (game/game.h: the builder's ops, over the game's channel) */
+int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+int game_builder_open(const char *what);
 int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
 void hos_bind(int set, int button, int slot, int code);
@@ -615,7 +615,7 @@ static const MkwVkHost vk_host = {
        version 48's game_menu_rows is gone with game/menu/rows.c) */
     game_settings_generation, game_setting_count, game_setting_row, game_setting_get, game_setting_set, game_setting_text,
     game_setting_hint, game_options_load, game_options_key, game_options_value, game_options_has, game_post_passes,
-    hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 51, longshot: the sandbox's broker, host/broker.h) */
+    game_builder_perf_send, game_builder_save_download, game_builder_open,   /* (version 51, longshot: the builder's ops, game/game.h) */
     game_texture_replacement, game_texture_replacement_image, game_texture_replacement_free,   /* (version 54, longshot: texture
                                                                                                   packs, game/game.h) */
     game_post_report, game_world_draws,   /* (version 55, longshot: the mods' screen effects' reports and world layer) */

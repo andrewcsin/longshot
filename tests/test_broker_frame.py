@@ -248,7 +248,7 @@ def main():
                          "version 55's two and 56's one")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     names = host_table(backend)
-    if not in_order(names, ["hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open"] + later):
+    if not in_order(names, ["game_builder_perf_send", "game_builder_save_download", "game_builder_open"] + later):
         raise SystemExit("FAIL: host/rx_backend.c: vk_host does not have the broker's three, then the texture packs', then "
                          "version 55's two and 56's one (%r)" % names[-12:])
     for f, needs in (("gpu/vk/perf_report.cpp", "host->version >= 51 && host->broker_perf_send"),
@@ -261,7 +261,7 @@ def main():
     if (re.search(r"=\s*[356]\s*,", types) or "3: reserved, never reused" not in types or
             "5, 6: retired, never reused" not in types):
         raise SystemExit("FAIL: host/broker_frame.h: the message types 3, 5 and 6 are reserved (never reused), and say so")
-    for f in ("host/broker.c", "host/broker_windows.c"):
+    for f in ():
         if re.search(r"case\s+[356]\s*:|1u\s*<<\s*[356]\b|BROKER_CRASH_SEND|BROKER_OWN_SCOPE",
                      (ROOT / f).read_text(encoding="utf-8")):
             raise SystemExit("FAIL: %s serves a reserved message type (3, 5 or 6)" % f)

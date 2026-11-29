@@ -184,7 +184,7 @@ fn above_any(path: &str, never: &[String]) -> bool {
     never.iter().filter_map(|n| path_norm(n)).any(|n| under(&n, path))
 }
 
-/// What the plan-only run said of the start (host/sandbox_windows.c `hos_sandbox_broker_plan`'s `@@plan` lines).
+/// What the plan-only run said of the start (host/sandbox_windows.c `hos_sandbox_plan_run`'s `@@plan` lines).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     /// Lines for the game's log (`say`).

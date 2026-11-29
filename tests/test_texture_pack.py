@@ -244,8 +244,8 @@ def check_source():
         raise SystemExit("vk_api.h: MkwVkHost's game_texture_replacement functions are not version 54's, before 55's and 56's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     names = host_table(backend)
-    if not in_order(names, ["hos_broker_open"] + want + later):
-        raise SystemExit("host/rx_backend.c: vk_host does not have the texture packs' three after the broker's, then 55's two "
+    if not in_order(names, ["game_builder_open"] + want + later):
+        raise SystemExit("host/rx_backend.c: vk_host does not have the texture packs' three after the builder's ops', then 55's two "
                          "and 56's one (%r)" % names[-12:])
 
 def main():

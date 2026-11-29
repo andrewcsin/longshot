@@ -28,7 +28,13 @@
 #ifdef __linux__
 #include "hos_paths.h"   /* (hos_game_path_a: the game folder as everything else finds it; windows.h from host/posix) */
 #include "sandbox_plan.h"
-#include "broker.h"
+#include "../game/game.h"   /* (game_builder_net_*: mods' network is the builder's) */
+#if defined(__has_include)
+#if __has_include("net_engine.h")
+#include "net_engine.h"
+#define HOS_HAS_NET_ENGINE 1
+#endif
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -293,7 +299,12 @@ static void private_status(int abi) {
    mods' network routed to the builder, the session bus's address unset behind the private folders, and the seccomp filter, which a restart
    has already (a network socket refused) */
 static int builder_confined(int mode, int abi, const char *game, int fs) {
-    hos_broker_launch(game);   /* (mods' network routed to the builder: its channel opens with the game, game_init) */
+    (void)game;
+#ifdef HOS_HAS_NET_ENGINE
+    /* (a run the sandbox set out to confine: mods' network is the builder's or none, never an engine of the game's; the
+       channel opens with the game, game_init) */
+    bnet_use_builder(game_builder_net_running, game_builder_net_channel);
+#endif
     if (fs) say("sandbox: files and folders confined by the builder (Landlock ABI %d)", abi);
     else say("sandbox: files and folders not confined: the builder did not confine the game (its log says why)");
     say("sandbox: mods' network and local IPC, links, logs, downloads and performance summaries go through the builder");

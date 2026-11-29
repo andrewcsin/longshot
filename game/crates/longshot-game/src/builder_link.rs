@@ -674,7 +674,7 @@ pub fn check(op: &str, args: &Value, releases: &HashSet<Release>) -> Result<(), 
 
 /// The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
 /// build_driver::broker): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
-/// `host/broker.h` `hos_broker_open`, any thread but a frame's (it waits for the answer).
+/// The renderer's `MkwVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
 ///
 /// # Safety
 ///
@@ -728,8 +728,8 @@ pub unsafe extern "C" fn game_builder_trust(
 
 /// The builder's `perf_send` (build_driver::broker: a summary of the game folder's `perf_pending/` posted to the
 /// stamp's address): the HTTP status, 0 none (refused, busy or no answer), -1 when the game has no channel to a builder
-/// or the stamp names no address. `host/broker.h` `hos_broker_perf_send`, the renderer's sender thread (it waits up to
-/// 45 s: curl's 30 and the channel's).
+/// or the stamp names no address. `path` is made whole here. The renderer's sender thread, through `MkwVkHost` (it waits
+/// up to 45 s: curl's 30 and the channel's).
 ///
 /// # Safety
 ///
@@ -742,6 +742,15 @@ pub unsafe extern "C" fn game_builder_perf_send(path: *const core::ffi::c_char) 
     }
     // SAFETY: the caller's contract.
     let Ok(path) = unsafe { core::ffi::CStr::from_ptr(path) }.to_str() else { return 0 };
+    // (made whole here, as the builder checks it against the game folder's perf_pending/: Linux's links resolved,
+    // Windows' GetFullPathNameW's form)
+    #[cfg(unix)]
+    let whole = std::fs::canonicalize(path);
+    #[cfg(not(unix))]
+    let whole = std::path::absolute(path);
+    let Some(path) = whole.ok().and_then(|p| p.to_str().map(str::to_owned)).filter(|p| p.len() <= 4096) else {
+        return 0;
+    };
     match l.call_for("perf_send", json!({ "path": path }), Duration::from_secs(45)) {
         Ok(v) => v.get("status").and_then(Value::as_u64).and_then(|s| core::ffi::c_int::try_from(s).ok()).unwrap_or(0),
         Err(r) if r.code == "mod_tooling_missing" || r.code == "none" => -1,
@@ -796,7 +805,7 @@ fn send_beside(_msg: &str, _fd: i32) -> std::io::Result<()> {
 /// `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
 /// game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
 /// the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
-/// channel to a builder. `host/broker.h` `hos_broker_save_download`, any thread but a frame's.
+/// channel to a builder. The renderer's `MkwVkHost`, any thread but a frame's.
 ///
 /// # Safety
 ///
@@ -907,7 +916,7 @@ fn rand_tick() -> u128 {
 
 /// The builder's `net_channel` (build_driver::net): a channel of mods' network engine, the builder's, for host/net_engine.c's
 /// link: Linux its fd (the fd beside the reply), Windows its pipe handle's value; -1 none (no builder, one served
-/// already, or it failed). `host/broker.h` `hos_broker_net_channel`, any thread but a frame's.
+/// already, or it failed). host/net_engine.c's link (`bnet_use_builder`), any thread but a frame's.
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
 pub extern "C" fn game_builder_net_channel() -> core::ffi::c_int {

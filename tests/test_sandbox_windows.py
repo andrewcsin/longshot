@@ -1,6 +1,6 @@
 """The Windows process sandbox's decisions (host/sandbox_win_plan.h; the builder starts the confined game,
 builder/crates/build-core/src/sandbox_windows.rs, and serves its files and pads; host/sandbox_windows.c makes the plan in a
-plan-only run and runs inside, host/broker_windows.c is the confined game's side; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C parts built for this host, and the
+plan-only run and runs inside, game/crates/longshot-game's builder_link is the confined game's side; docs/dev/reference/sandbox.md#windows), with no Windows: the plain-C parts built for this host, and the
 sources read.
 
 - the start decision: HOS_SANDBOX's values (unset and 1: a game outside a container refuses to start, the builder starts it
@@ -495,13 +495,17 @@ def check(ok, what):
 
 def test_source():
     sbx = (ROOT / "host/sandbox_windows.c").read_text(encoding="utf-8")
-    broker = (ROOT / "host/broker_windows.c").read_text(encoding="utf-8")
+    # (the confined game's side of the builder's pipes: game/crates/longshot-game's builder_link, in Rust)
+    link = ROOT / "game/crates/longshot-game/src/builder_link"
+    slots = (link / "slots.rs").read_text(encoding="utf-8")
+    client = "".join((link / f).read_text(encoding="utf-8") for f in ("slots.rs", "files.rs", "pads.rs")) + \
+        (link.parent / "builder_link.rs").read_text(encoding="utf-8")
     rs = (ROOT / "builder/crates/build-core/src/sandbox_windows.rs").read_text(encoding="utf-8")
     # (the builder starts the confined game: build_core::sandbox_windows; nothing of the game starts a process confined)
     start = between(rs, "fn start(s: Start<'_>)", "use windows_sys::Win32::System::Threading::UpdateProcThreadAttribute;")
     check("caps.AppContainerSid = sid.0" in start and "PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES" in start and
           "CapabilityCount" not in start and "Capabilities =" not in start, "the AppContainer is given no capability")
-    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx + broker + rs, flags=re.S)
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", sbx + client + rs, flags=re.S)
     check("S-1-15-3-" not in code and "WinCapability" not in code and "DeriveCapabilitySids" not in code,
           "no capability SID anywhere in the sandbox's code (internetClient is S-1-15-3-1)")
     check("CREATE_SUSPENDED" in start and "PROC_THREAD_ATTRIBUTE_HANDLE_LIST" in start and "STARTF_USESTDHANDLES" in start,
@@ -531,8 +535,8 @@ def test_source():
           "GetNamedPipeClientProcessId" in pipe and "SECURITY_IDENTIFICATION" in pipe,
           "each broker pipe: the first instance, local only, its owner's DACL, its client the builder's own end")
     # (mods' network channels are the builder's too, build_driver::net: the same pipe_pair)
-    check("CreateNamedPipe" not in broker and "ConnectNamedPipe" not in broker and "LONGSHOT_BROKER_PIPE" not in broker + sbx,
-          "the game and its broker make, listen on and name no pipe")
+    check("CreateNamedPipe" not in client and "ConnectNamedPipe" not in client and "LONGSHOT_BROKER_PIPE" not in client + sbx,
+          "the game makes, listens on and names no pipe")
     # (the .nup: opened by the builder and passed; a confined game that cannot read what it needs ends)
     check("LONGSHOT_NUP_HANDLE" in confined and "LONGSHOT_SANDBOX_NEEDS" in confined and "code == 72" in confined,
           "the .nup's handle and the needs list passed; a confined game that could not read what it needs is said")
@@ -553,29 +557,26 @@ def test_source():
     check(sandbox_start.index("SBXW_PLAN_ENV") < sandbox_start.index("sbxw_decide(") and
           "!in_app_container()" in sandbox_start, "the plan-only run's mode only outside a container")
 
-    # (no broker process: the game's side only connects, and nothing acts as the game)
-    check("hos_broker_win_main" not in broker + sbx and "CreateThread(" not in broker and "BROKER_WIN_SERVE_ENV" not in broker + sbx,
-          "no broker process: the builder serves the game's pipes")
-    check("ImpersonateLoggedOnUser(" not in broker and "ImpersonateNamedPipeClient(" not in broker,
+    # (no other process: the game's side only connects, and nothing acts as the game)
+    check("hos_broker_win_main" not in client + sbx and "CreateThread(" not in client and "BROKER_WIN_SERVE_ENV" not in client + sbx,
+          "no process of the game's serves anything: the builder serves the game's pipes")
+    check("ImpersonateLoggedOnUser(" not in client and "ImpersonateNamedPipeClient(" not in client,
           "nothing acts as the game: what the game names is the builder's (its save_download)")
-    slot = block(broker, "static HANDLE slot_handle(int slot) {")
-    check("BROKER_WIN_HANDLES_ENV" in slot and "InterlockedExchange(&taken[slot], 1)" in slot and "game_builder_reconnect(" in slot,
+    slot = between(slots, "pub fn slot_end(slot: usize)", "#[cfg(unix)]")
+    check("PIPES_ENV" in slots and "TAKEN" in slot and "swap(true" in slot and "game_builder_reconnect(" in slot,
           "the game takes each of its pipe ends once from the builder's list, then from the builder's reconnect")
-    connect = block(broker, "static int connect_pipe_slot(int slot, HANDLE *cp, SRWLOCK *lk, uint32_t *capabilities, int controller_channel) {")
-    check("HANDLE_FLAG_INHERIT, 0" in connect, "the game's pipe ends are kept from what it starts")
+    check("SetHandleInformation(raw, HANDLE_FLAG_INHERIT, 0)" in slots, "the game's pipe ends are kept from what it starts")
     serve_rs = between(rs, "    pub(crate) mod serve {", "    /// The grants added this start written to the record")
     check("RECONNECTS_MAX" in serve_rs and "slot != PADS" in serve_rs and "T_FILE if slot == FILES" in serve_rs,
           "the builder: the pads only on the pads' connection, the files only on the files', reconnects bounded")
-    # (the reply's buffer is the call's own: each channel holds only its own lock)
-    req = block(broker, "static int request_in(HANDLE *cp, SRWLOCK *lk, uint16_t type,")
-    req_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", req[req.index("{"):], flags=re.S)   # (the body, its comments out)
-    check(not re.search(r"\bstatic\b", req_code), "request_in keeps nothing static: each call reads its reply into a buffer of its own")
+    # (a request's buffers are the connection's own: no allocation per request, each connection behind its own lock)
+    conn = between(slots, "pub struct Conn {", "impl Default for Conn")
+    check("out: [u8;" in conn and "back: [u8;" in conn, "a connection's buffers are its own arrays")
     # (the grants' record: the container's SID from its name, never the record's; its paths held to the never list)
     revoke_all = between(rs, "    pub fn revoke_all()", "    /// A handle made inheritable")
     check("r.sid" not in revoke_all and "container_sid(false)" in revoke_all and "r.keep(&never(" in revoke_all,
           "sandbox-revoke takes the container's SID from its name, never the record's, and drops what the never list holds")
-    client = block(broker, "int hos_broker_perf_send(const char *path) {")
-    check("game_builder_perf_send(" in client and "side_request" not in broker,
+    check('l.call_for("perf_send"' in client and "side_request" not in client,
           "a summary's send is the builder's (its channel's perf_send, on a thread of the builder's): no side channel")
 
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
@@ -617,11 +618,11 @@ def test_mingw():
     if not clang or not clang.exists():
         print("(no LONGSHOT_MINGW: the Windows files were not syntax-checked here)")
         return 0
-    files = ["host/sandbox_windows.c", "host/broker_windows.c", "host/hos_file_windows.c"]
+    files = ["host/sandbox_windows.c", "host/hos_file_windows.c"]
     files += ["host/net_engine.c"] if (ROOT / "host/net_engine.c").exists() else []
     for f in files:
         r = subprocess.run([str(clang), "-fsyntax-only", "-std=gnu11", "-fms-extensions", "-Wall", "-Wextra", "-Werror",
-                            "-I", str(ROOT / "host"), "-I", str(ROOT / "builder/rt"), str(ROOT / f)],
+                            "-I", str(ROOT / "host"), "-I", str(ROOT / "builder/rt"), "-I", str(ROOT / "game"), str(ROOT / f)],
                            capture_output=True, text=True, timeout=120)
         check(r.returncode == 0, "%s for x86_64-w64-mingw32: %s" % (f, r.stderr.strip()[:2000]))
     return len(files)

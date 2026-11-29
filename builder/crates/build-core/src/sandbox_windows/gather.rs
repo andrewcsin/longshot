@@ -170,6 +170,40 @@ fn args_of(args: &[String]) -> Args {
     a
 }
 
+#[cfg(test)]
+mod test_mode_folder {
+    use super::*;
+    use crate::sandbox_windows::Access;
+
+    /// The test mode's folder (`--mod-tests <folder>`, else `HOS_MOD_TESTS`): the confined game reads the mod in it, or
+    /// the mods of a folder of them (longshot-game's mod_tests.rs), so the plan gives it read, as a development mod's.
+    #[test]
+    fn the_test_mode_s_folder_is_given_read() {
+        for by_arg in [false, true] {
+            let tmp = std::env::temp_dir().join(format!("longshot-plan-mod-tests-{}-{by_arg}", std::process::id()));
+            let game = tmp.join("game");
+            let mods = tmp.join("test-mods").join("probe");
+            std::fs::create_dir_all(game.join("bin")).unwrap();
+            std::fs::create_dir_all(&mods).unwrap();
+            let mut cmd = std::process::Command::new(game.join("bin").join("longshot.exe"));
+            cmd.current_dir(&game); // (the folders the plan makes, in the temporary one)
+            if by_arg {
+                cmd.arg("--mod-tests").arg(&mods);
+            } else {
+                cmd.env("HOS_MOD_TESTS", &mods);
+            }
+            let made = plan_for(&cmd);
+            let _ = std::fs::remove_dir_all(&tmp);
+            let made = made.expect("a plan");
+            let want = mods.to_string_lossy().to_lowercase();
+            let read = made.roots.iter().any(|(a, p, _)| *a == Access::Read && p.to_lowercase() == want)
+                || made.grants.iter().any(|(a, _, p)| *a == Access::Read && p.to_lowercase() == want);
+            let by = if by_arg { "--mod-tests" } else { "HOS_MOD_TESTS" };
+            assert!(read, "the test mode's folder by {by} ({want}) read: roots {:?}", made.roots);
+        }
+    }
+}
+
 /// The user folder the game chooses itself when it is started with nothing beside its image.bin (host/hos_main.c
 /// `user_dir_early`, `saves_dir`): `None` when the game leaves the choice to later (`--user`, an image named,
 /// `--prepare-shaders`, no image.bin at the game folder's top), else `%APPDATA%\Longshot` (made), or the game folder's

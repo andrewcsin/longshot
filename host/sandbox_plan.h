@@ -54,7 +54,6 @@
 #define SBX_FILE_RW (SBX_FS_READ_FILE | SBX_FS_WRITE_FILE | SBX_FS_TRUNCATE)   /* (one file written in place: no new file beside it) */
 #define SBX_DEV (SBX_RO | SBX_FS_WRITE_FILE | SBX_FS_IOCTL_DEV)
 #define SBX_PROC (SBX_RO | SBX_FS_WRITE_FILE)
-#define SBX_SOCKDIR (SBX_RW | SBX_FS_MAKE_SOCK)
 #define SBX_RESOLVE (SBX_FS_RESOLVE_UNIX)
 
 /* ---- HOS_SANDBOX, and when the game confines itself ----
@@ -373,7 +372,6 @@ typedef struct {
     const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, the profile's mods/, the development mods, the DLSS folder, Steam's, ... */
     const char *nup;                          /* the player's .nup the RomFS is read from in place (the index's), read alone */
     const char *writable[SBX_LIST_MAX];       /* folders written: LONGSHOT_NFC_DIR, a private /tmp, diagnostics' folders */
-    const char *control_dir;                  /* HOS_CONTROL's socket's folder: the socket is made there, and shots */
     const char *mesa_cache_dir;               /* MESA_SHADER_CACHE_DIR (else MESA_GLSL_CACHE_DIR): the player's, Steam's, or
                                                  the game's own (host/sandbox_linux.c sets it when neither is set) */
     const char *nv_cache_dir;                 /* __GL_SHADER_DISK_CACHE_PATH: the same */
@@ -537,7 +535,6 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->writable_files[i], SBX_FILE_RW, "a file of the game's, written in place");
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->read_only[i], SBX_RX, "a file or folder the game was pointed at");
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->writable[i], SBX_RW, "a folder the game keeps its own data in");
-    sbx_add(&r, in->control_dir, SBX_SOCKDIR | SBX_RESOLVE, "the control bridge's folder (HOS_CONTROL)");
     /* Longshot's data folder: its NFC tags written, DLSS's runtime read; not the folder itself, which is the launcher's too */
     sbx_add_in(&r, in->xdg_data_home, "longshot/nfc", SBX_RW, "NFC tags");
     sbx_add_in(&r, in->xdg_data_home, "longshot/ngx", SBX_RX, "DLSS's runtime");
@@ -628,7 +625,7 @@ static inline int sbx_rules_allow(const SbxRule *rules, int n, const char *path,
    /run/user/<uid>, the system bus, the system's services), /tmp (X11's folder, tmux's, ssh-agent's, an emacs server's) and
    $XDG_RUNTIME_DIR where it is under neither. Into them it binds back only what the rules name there: the Wayland, PipeWire
    and PulseAudio sockets, X11's folder, the builder's filter of the session bus, udev's database, the system log, the
-   control bridge's folder, Steam's runtime, the game's own TMPDIR; the session bus itself is not among them. What the rules
+   Steam's runtime, the game's own TMPDIR; the session bus itself is not among them. What the rules
    name is all Landlock lets the game read there anyway (from ABI 1), so the game sees no less of those folders than before,
    only no socket it was not given. A process with a thread already running cannot join a user namespace: then, and where
    the system refuses user namespaces (Ubuntu's AppArmor restriction, kernel.unprivileged_userns_clone=0,

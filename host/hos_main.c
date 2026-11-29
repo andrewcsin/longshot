@@ -661,7 +661,7 @@ static void recover_writes(void) {
    HOS_ENV_FILE=<path> reads that file instead: a scripted or A/B test run brings its own switches and leaves the
    player's longshot_env.txt as it is.
    (longshot) longshot_env.txt is a file players pass around, so it sets only the game's own switches (RX_, HOS_,
-   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL_PEER_SID or SDL's library override, and no
+   LONGSHOT_, EDEN_, NVN_ and SDL_ names), never HOS_ENV_FILE, HOS_CONTROL, HOS_CONTROL_PEER_SID or SDL's library override, and no
    value that is a path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can
    load code, and the dump switches write files where they name. The file HOS_ENV_FILE names sets anything but the
    sandbox's own switches (env_sandbox_own). */
@@ -686,6 +686,9 @@ static int env_line_allowed(const char *name, const char *value) {
     /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
        shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
+    /* (longshot) nor HOS_CONTROL: the builder listens on the control bridge and sets it in the real environment when it
+       does (build_core::control::take_over); from a shared file it once widened the sandbox's rules to its folder */
+    if (!strcmp(name, "HOS_CONTROL")) return 0;
     if (env_sandbox_own(name)) return 0;   /* (nor the sandbox's own switches) */
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */

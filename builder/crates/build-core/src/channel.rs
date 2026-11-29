@@ -92,8 +92,7 @@ pub fn open() -> std::io::Result<(ServerEnd, ChildEnd)> {
 pub fn hello_only(cmd: &mut std::process::Command, passed: &Passed) -> std::io::Result<ChildEnd> {
     let (server, child) = open()?;
     child.prepare(cmd);
-    let control = crate::control::path_for(cmd);
-    cmd.env(crate::control::BY_BUILDER_VAR, "1");
+    let control = crate::control::take_over(cmd);
     let passed = passed.clone();
     std::thread::Builder::new().name("game-channel".into()).spawn(move || answer_hello(server, control, passed))?;
     Ok(child)

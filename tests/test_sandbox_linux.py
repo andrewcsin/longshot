@@ -109,7 +109,7 @@ static void rules(int abi, int nvidia, int steam, int headset, int organized) {
 static const char *envor(const char *name) { return getenv(name) && *getenv(name) ? getenv(name) : NULL; }
 
 /* the private folders' binds for an environment: T_RT (XDG_RUNTIME_DIR), WAYLAND_DISPLAY, PULSE_SERVER, PIPEWIRE_REMOTE,
-   XAUTHORITY, T_ENTRIES (the runtime folder's names, ','), T_CONTROL, T_CWD */
+   XAUTHORITY, T_ENTRIES (the runtime folder's names, ','), T_CWD */
 static void binds(void) {
     SbxInput in;
     memset(&in, 0, sizeof in);
@@ -124,7 +124,6 @@ static void binds(void) {
     in.pulse_server = envor("PULSE_SERVER");
     in.pipewire_remote = envor("PIPEWIRE_REMOTE");
     in.xauthority = envor("XAUTHORITY");
-    in.control_dir = envor("T_CONTROL");
     static char names[1024];
     snprintf(names, sizeof names, "%s", envor("T_ENTRIES") ? envor("T_ENTRIES") : "");
     int k = 0;
@@ -522,12 +521,12 @@ def test_private_plan(exe, tmp):
     rt = "/run/user/1000"
     desktop = dict(T_RT=rt, WAYLAND_DISPLAY="wayland-1", T_ENTRIES="bus,wayland-0,wayland-0.lock,wayland-1,wayland-1.lock,"
                    "pipewire-0,pipewire-0-manager,pulse,discord-ipc-0,systemd,gnupg,gamescope-0,gamescope-0.lock",
-                   XAUTHORITY=rt + "/xauth_abc", T_CONTROL=rt + "/ctl", T_CWD="/home/p/Games/Longshot")
+                   XAUTHORITY=rt + "/xauth_abc", T_CWD="/home/p/Games/Longshot")
     hidden, binds = plan(**desktop)
     check(hidden == ["/run", "/tmp"], "/run and /tmp hidden, the runtime folder with /run (%r)" % hidden)
-    for kept in ("wayland-0", "wayland-1", "pipewire-0", "pulse", "gamescope-0", "xauth_abc", "ctl"):
+    for kept in ("wayland-0", "wayland-1", "pipewire-0", "pulse", "gamescope-0", "xauth_abc"):
         check(rt + "/" + kept in binds, "%s bound back (%r)" % (kept, binds))
-    for gone in ("bus", "wayland-0.lock", "pipewire-0-manager", "discord-ipc-0", "systemd", "gnupg", "longshot-bus-42"):
+    for gone in ("ctl", "bus", "wayland-0.lock", "pipewire-0-manager", "discord-ipc-0", "systemd", "gnupg", "longshot-bus-42"):
         check(rt + "/" + gone not in binds, "%s not bound back" % gone)
     for kept in ("/tmp/.X11-unix", "/tmp/longshot-1000", "/run/udev", "/run/host", "/run/pressure-vessel",
                  "/run/nvidia-persistenced/socket"):

@@ -80,7 +80,6 @@ const RW: u64 =
 const FILE_RW: u64 = FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE;
 const DEV: u64 = RO | FS_WRITE_FILE | FS_IOCTL_DEV;
 const PROC: u64 = RO | FS_WRITE_FILE;
-const SOCKDIR: u64 = RW | FS_MAKE_SOCK;
 const RESOLVE: u64 = FS_RESOLVE_UNIX;
 const PATH_MAX: usize = 4096;
 
@@ -317,7 +316,6 @@ pub struct Input {
     pub read_only: Vec<PathBuf>,
     pub nup: Option<PathBuf>,
     pub writable: Vec<PathBuf>,
-    pub control_dir: Option<PathBuf>,
     pub mesa_cache_dir: Option<PathBuf>,
     pub nv_cache_dir: Option<PathBuf>,
     pub shader_store: Option<PathBuf>,
@@ -480,7 +478,6 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     for f in &i.writable {
         r.add_p(Some(f), RW, "a folder the game keeps its own data in");
     }
-    r.add_p(i.control_dir.as_deref(), SOCKDIR | RESOLVE, "the control bridge's folder (HOS_CONTROL)");
     r.add_in(i.xdg_data_home.as_deref(), b"longshot/nfc", RW, "NFC tags");
     r.add_in(i.xdg_data_home.as_deref(), b"longshot/ngx", RX, "DLSS's runtime");
     let base = i
@@ -619,8 +616,8 @@ fn env_file_of(env: &Env, program: &Path) -> Option<(PathBuf, bool)> {
 }
 
 /// What the builder's confinement takes from the game's file of switches into `env`, as the game will set them: the
-/// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder, and HOS_CONTROL, a
-/// switch; HOS_ENV_FILE's file gives any but the sandbox's own). The environment goes first, as in the game.
+/// names it makes rules from (a player's longshot_env.txt gives only RX_VK_DLSS_DIR, a folder; HOS_ENV_FILE's file
+/// gives any but the sandbox's own). The environment goes first, as in the game.
 pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
     const OWN: [&str; 3] = ["HOS_SANDBOX", "LONGSHOT_SANDBOX_BY_BUILDER", PADS_VAR];
     for line in text.lines() {
@@ -631,8 +628,7 @@ pub fn env_file_overlay(env: &mut Env, text: &str, any: bool) {
         let taken = if any {
             !OWN.contains(&name) && !name.starts_with("LONGSHOT_SANDBOX_")
         } else {
-            (name == "HOS_CONTROL" && !value.contains(['/', '\\']))
-                || (name == "RX_VK_DLSS_DIR" && !(value.starts_with("//") || value.starts_with("\\\\")))
+            name == "RX_VK_DLSS_DIR" && !(value.starts_with("//") || value.starts_with("\\\\"))
         };
         if taken && !env.contains_key(OsStr::new(name)) {
             env.insert(name.into(), value.into());
@@ -1053,7 +1049,8 @@ pub fn gather(env: &Env, program: &Path, args: &[OsString], cwd: &Path) -> (Inpu
     i.read_only.extend(part("mods"));
     i.read_only.extend(whole(var(env, "SDL_GAMECONTROLLERCONFIG_FILE"), cwd));
     i.writable.extend(whole(var(env, "LONGSHOT_NFC_DIR"), cwd));
-    i.control_dir = whole(var(env, "HOS_CONTROL"), cwd).and_then(|c| c.parent().map(Path::to_path_buf));
+    // (no rule for HOS_CONTROL: the builder listens on the control bridge and hands the game its clients, so the game
+    // needs no right at the socket's folder; a rule there once made the game folder writable from a player's file)
     if let Some(dlss) = whole(var(env, "RX_VK_DLSS_DIR"), cwd) {
         let found = narrow(&dlss, i.home.as_deref())
             && std::fs::read_dir(&dlss)
@@ -1761,6 +1758,49 @@ mod tests {
         assert!(!allows(&r, &format!("{}/settings/x", profile.display()), FS_MAKE_REG));
         assert!(allows(&r, &format!("{}/settings/settings.toml", profile.display()), FS_READ_FILE));
         assert!(!allows(&r, &format!("{}/trust.json", profile.display()), W));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A player's longshot_env.txt with `HOS_CONTROL` (a bare name, made whole in the game folder), or the environment
+    /// with one under `$XDG_RUNTIME_DIR`: the rules are the same as without it, no write or socket right anywhere new.
+    #[test]
+    fn hos_control_widens_no_rule() {
+        let root = std::env::temp_dir().join(format!("l-sbx-ctl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game, profile, run) = (root.join("home"), root.join("game"), root.join("profile"), root.join("run"));
+        for d in [&home, &game, &profile, &run] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let program = game.join("longshot-game-process");
+        let mut base = Env::new();
+        base.insert("HOME".into(), home.clone().into());
+        base.insert("LONGSHOT_PROFILE".into(), profile.clone().into());
+        base.insert("XDG_RUNTIME_DIR".into(), run.clone().into());
+        let rules_for = |env: &Env| {
+            let mut env = env.clone();
+            let (file, any) = env_file_of(&env, &program).expect("the profile's file");
+            env_file_overlay(&mut env, &std::fs::read_to_string(file).unwrap_or_default(), any);
+            let (i, _) = gather(&env, &program, &[], &game);
+            rules(&i, u64::MAX).0
+        };
+        std::fs::write(profile.join("longshot_env.txt"), "RX_VK_NOOPT=1\n").unwrap();
+        let without = rules_for(&base);
+        std::fs::write(profile.join("longshot_env.txt"), "HOS_CONTROL=ctl\n").unwrap();
+        let from_file = rules_for(&base);
+        let mut env = base.clone();
+        env.insert("HOS_CONTROL".into(), run.join("control.sock").into());
+        let from_env = rules_for(&env);
+        let game = game.canonicalize().unwrap();
+        for r in [&from_file, &from_env] {
+            for at in [game.join("x"), game.join("ctl"), run.join("x"), run.join("bus")] {
+                let at = at.display().to_string();
+                assert!(!allows(r, &at, W) && !allows(r, &at, FS_MAKE_SOCK) && !allows(r, &at, FS_MAKE_REG), "{at}");
+            }
+            let paths = |r: &[Rule]| r.iter().map(|r| (r.path.clone(), r.access)).collect::<Vec<_>>();
+            assert_eq!(paths(r), paths(&without), "HOS_CONTROL gives the game no rule");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

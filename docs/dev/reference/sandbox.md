@@ -352,7 +352,7 @@ hides them in the game's own child, between the fork and the exec, before Landlo
    (`/tmp/.X11-unix`) and its cookie when it is there (`$XAUTHORITY`, as KDE's and GNOME's put it in the runtime
    folder), the game's own `TMPDIR` (`/tmp/longshot-<uid>`), udev's database
    (`/run/udev`), the system log (`/dev/log`'s socket in `/run/systemd/journal`), nvidia-persistenced, Steam's runtime
-   (`/run/host`, `/run/pressure-vessel`), NixOS's and Guix's `/run` links, the control bridge's folder, any folder a
+   (`/run/host`, `/run/pressure-vessel`), NixOS's and Guix's `/run` links, any folder a
    switch names there, and the working folder;
 4. Landlock follows in the same child, then the exec: the game is not user 0 in the namespace and has `no_new_privs`, so
    the exec leaves it no capability (a game taken over cannot unmount a tmpfs to see under it); the game's seccomp filter

@@ -90,6 +90,7 @@ SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_g
 # (set by the queue, the build and the control bridge's supervisor for each run: never compared. HOS_CONTROL is the bridge's
 #  socket, a name of its own each run; HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do and stay compared)
 RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB|HOS_CONTROL$")
+TRACE_AFTER_S = 10   # (longest wait for the trace's first row after the menu's read: it is written every 60 frames)
 UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/menu/sim_turf_settings.h decimal: shown while a per-area row is locked)
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
@@ -726,6 +727,14 @@ def run_one(plan, side, k, pinned):
         rows = read_trace(trace)
         if not rows:
             raise drive.Failed("no frame trace at %s (RX_VK_FRAME_TRACE)" % trace)
+        # (the trace is written every 60 frames: its last row may be older than the menu's read just made. The window
+        # starts at the first row written after it, so the read's own frames are not measured)
+        before, end = num(rows[-1], "at_ns"), time.monotonic() + TRACE_AFTER_S
+        while num(rows[-1], "at_ns") <= before:
+            if time.monotonic() > end:
+                raise drive.Failed("the frame trace wrote nothing in the %d s after the menu was read" % TRACE_AFTER_S)
+            time.sleep(0.25)
+            rows = read_trace(trace) or rows
         start = num(rows[-1], "at_ns")
         measured_from = time.time()
         if scene.get("route"):   # (the route played from where the save loaded Link: measured while it plays)

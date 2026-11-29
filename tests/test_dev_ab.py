@@ -496,7 +496,8 @@ class CommandPath(unittest.TestCase):
                     return {"options": []}
                 return {}
             game.must.side_effect = must
-            rows = [{"at_ns": "0", "ms": "50"}, {"at_ns": "10000000000", "ms": "50"}]
+            # (the third read, after the menu: the first row written after it starts the window, which the last one covers)
+            rows = [{"at_ns": "0", "ms": "50"}, {"at_ns": "1000000000", "ms": "50"}, {"at_ns": "10500000000", "ms": "50"}]
             real_open = open
             real_copyfile = shutil.copyfile
             def guarded_open(path, *args, **kwargs):
@@ -508,7 +509,7 @@ class CommandPath(unittest.TestCase):
                 return True
             with mock.patch.object(longshot_bridge, "start_session", return_value=session), mock.patch.object(drive, "Game", return_value=game), \
                  mock.patch.object(ab.time, "sleep"), \
-                 mock.patch.object(ab, "read_trace", side_effect=[[rows[0]], [rows[0]], rows]), mock.patch.object(ab, "settled", side_effect=on_settled), \
+                 mock.patch.object(ab, "read_trace", side_effect=[[rows[0]], [rows[0]], rows[:2], rows]), mock.patch.object(ab, "settled", side_effect=on_settled), \
                  mock.patch.object(ab.shutil, "copyfile") as copy, mock.patch("builtins.open", side_effect=guarded_open):
                 copy.side_effect = lambda src, dst: None if src.endswith(ab.TRACE) else real_copyfile(src, dst)
                 result = ab.run_one(p, "A", 1, pinned)

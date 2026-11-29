@@ -465,7 +465,11 @@ pub fn mods(profile: &Path) -> PathBuf {
 fn nonempty_dir(dir: &Path) -> std::io::Result<bool> {
     match std::fs::read_dir(dir) {
         Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        // (nor a path under a file: a version folder's `Longshot` is the program on Linux now, so the old
+        // `Longshot/user` folder of [`earlier_saves`] is under it, and every play said "Could not import earlier saves")
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            Ok(false)
+        }
         Err(error) => Err(error),
     }
 }
@@ -1298,6 +1302,16 @@ mod tests {
         std::fs::remove_file(saves(&profile)).unwrap();
         assert_eq!(carry_saves(&profile, std::slice::from_ref(&old)).unwrap(), Some(old));
         assert_eq!(std::fs::read(saves(&profile).join("save/test")).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn an_earlier_place_under_a_file_has_no_saves() {
+        // (a version folder's Longshot, the program itself on Linux: its old Longshot/user is no folder)
+        let d = scratch("play-saves-file");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("Longshot"), b"the program").unwrap();
+        let profile = d.join("profile");
+        assert_eq!(carry_saves(&profile, &earlier_saves(&d, |_| None)).unwrap(), None);
     }
 
     #[test]

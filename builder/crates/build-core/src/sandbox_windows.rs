@@ -226,8 +226,15 @@ pub fn child_policy(confined: bool) -> Option<u32> {
     confined.then_some(0x1)
 }
 
-/// The most bytes a crash dump of the builder's keeps: one past them is deleted (the game chooses what is dumped).
+/// The most bytes a crash dump of the builder's writes (the game chooses what is dumped): dbghelp's writes come through
+/// the builder ([`dump_write_fits`]), and the first that would pass this stops the dump, which is then deleted.
 pub const DUMP_MAX: u64 = 64 << 20;
+
+/// Whether a dump's write of `bytes` at `offset` stays within [`DUMP_MAX`].
+#[must_use]
+pub fn dump_write_fits(offset: u64, bytes: u32) -> bool {
+    offset.checked_add(u64::from(bytes)).is_some_and(|end| end <= DUMP_MAX)
+}
 
 /// Whether an exception code is a crash's (its severity bits an error's, `0xC...`): the builder dumps the game only
 /// for one, never for a breakpoint, a debug print or a code the game made up below them.
@@ -1672,11 +1679,12 @@ mod os {
         use std::path::{Path, PathBuf};
         use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Diagnostics::Debug::{
-            CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, IncludeThreadCallback, MINIDUMP_CALLBACK_INFORMATION,
-            MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT, MINIDUMP_EXCEPTION_INFORMATION, MemoryCallback,
-            MiniDumpFilterMemory, MiniDumpFilterModulePaths, MiniDumpNormal, MiniDumpWithoutAuxiliaryState,
-            MiniDumpWithoutOptionalData, MiniDumpWriteDump, ModuleCallback, ModuleWriteCodeSegs, ModuleWriteCvRecord,
-            ModuleWriteDataSeg, ModuleWriteMiscRecord, ReadProcessMemory,
+            CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD, IncludeThreadCallback, IoFinishCallback, IoStartCallback,
+            IoWriteAllCallback, MINIDUMP_CALLBACK_INFORMATION, MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT,
+            MINIDUMP_EXCEPTION_INFORMATION, MemoryCallback, MiniDumpFilterMemory, MiniDumpFilterModulePaths,
+            MiniDumpNormal, MiniDumpWithoutAuxiliaryState, MiniDumpWithoutOptionalData, MiniDumpWriteDump,
+            ModuleCallback, ModuleWriteCodeSegs, ModuleWriteCvRecord, ModuleWriteDataSeg, ModuleWriteMiscRecord,
+            ReadProcessMemory,
         };
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READWRITE};
         use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
@@ -1819,10 +1827,10 @@ mod os {
                     ExceptionPointers: &mut local,
                     ClientPointers: 0, // (the builder's own copies)
                 };
-                let mut only = tid;
+                let mut filt = Filter { only: tid, file: &file, past: false };
                 let callback = MINIDUMP_CALLBACK_INFORMATION {
                     CallbackRoutine: Some(filter),
-                    CallbackParam: std::ptr::addr_of_mut!(only).cast(),
+                    CallbackParam: std::ptr::addr_of_mut!(filt).cast(),
                 };
                 let ty = MiniDumpNormal
                     | MiniDumpFilterMemory
@@ -1843,9 +1851,9 @@ mod os {
                     )
                 } != 0;
                 let error = if ok { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) };
+                let big = filt.past;
                 let bytes = file.metadata().map_or(0, |m| m.len());
                 drop(file);
-                let big = bytes > crate::sandbox_windows::DUMP_MAX;
                 if !ok || big {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -1877,25 +1885,71 @@ mod os {
                 .ok()
         }
 
+        /// `b` written whole at `offset` of `file`.
+        fn write_at(file: &std::fs::File, mut b: &[u8], mut offset: u64) -> bool {
+            use std::os::windows::fs::FileExt;
+            while !b.is_empty() {
+                match file.seek_write(b, offset) {
+                    Ok(0) | Err(_) => return false,
+                    Ok(n) => {
+                        b = &b[n..];
+                        offset += n as u64;
+                    }
+                }
+            }
+            true
+        }
+
         fn new_file(path: &Path, bytes: &[u8]) -> bool {
             use std::io::Write;
             create_new(path).is_some_and(|mut f| f.write_all(bytes).is_ok())
         }
 
+        /// What the dump's callback reads: the crashing thread, the dump's file, and whether a write would have passed
+        /// the cap.
+        struct Filter<'a> {
+            only: u32,
+            file: &'a std::fs::File,
+            past: bool,
+        }
+
         /// The game's own filter (host/hos_crash_record.c dump_filter): no extra memory; a module's data and code
-        /// segments, CodeView and misc records left out.
+        /// segments, CodeView and misc records left out. And the dump's writes, made here (`IoStartCallback` answered
+        /// `S_FALSE`), each within [`crate::sandbox_windows::DUMP_MAX`]: the first that would pass it fails the dump.
         unsafe extern "system" fn filter(
             param: *mut core::ffi::c_void,
             input: *const MINIDUMP_CALLBACK_INPUT,
             output: *mut MINIDUMP_CALLBACK_OUTPUT,
         ) -> i32 {
-            // SAFETY: dbghelp's structures for this call; `param` the crashing thread's id, living across the dump.
+            // SAFETY: dbghelp's structures for this call; `param` the dump's Filter, living across the dump.
             unsafe {
+                let f = &mut *param.cast::<Filter<'_>>();
                 let ty = std::ptr::addr_of!((*input).CallbackType).read_unaligned() as i32;
+                let status = std::ptr::addr_of_mut!((*output).Anonymous.Status);
+                if ty == IoStartCallback {
+                    status.write_unaligned(1); // (S_FALSE: the writes come here)
+                    return 1;
+                }
+                if ty == IoWriteAllCallback {
+                    let io = std::ptr::addr_of!((*input).Anonymous.Io).read_unaligned();
+                    let ok = if crate::sandbox_windows::dump_write_fits(io.Offset, io.BufferBytes) {
+                        let b = std::slice::from_raw_parts(io.Buffer.cast::<u8>(), io.BufferBytes as usize);
+                        write_at(f.file, b, io.Offset)
+                    } else {
+                        f.past = true;
+                        false
+                    };
+                    status.write_unaligned(if ok { 0 } else { 0x8000_4005_u32 as i32 }); // (E_FAIL)
+                    return 1;
+                }
+                if ty == IoFinishCallback {
+                    status.write_unaligned(0);
+                    return 1;
+                }
                 if ty == IncludeThreadCallback {
                     // (the crashing thread's stack alone: the game's thousand others would make the dump gigabytes)
                     let id = std::ptr::addr_of!((*input).Anonymous.IncludeThread.ThreadId).read_unaligned();
-                    return i32::from(id == param.cast::<u32>().read());
+                    return i32::from(id == f.only);
                 }
                 if ty == ModuleCallback {
                     let flags = std::ptr::addr_of_mut!((*output).Anonymous.ModuleWriteFlags);
@@ -1947,6 +2001,14 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dump's writes stop at the cap, checked as they are made (never a file past it written first).
+    #[test]
+    fn a_dump_s_writes_stop_at_the_cap() {
+        assert!(dump_write_fits(0, 4096) && dump_write_fits(DUMP_MAX - 10, 10));
+        assert!(!dump_write_fits(DUMP_MAX - 10, 11) && !dump_write_fits(DUMP_MAX, 1));
+        assert!(!dump_write_fits(u64::MAX, 2), "no overflow");
+    }
 
     /// The confined game starts no process: its start asks Windows to refuse any (the restart, the browser's open and
     /// the performance summaries are the builder's); an unconfined one is as before.
